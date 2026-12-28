@@ -366,8 +366,8 @@ impl Hook for Meeting {
 }
 
 /// Two calls at once in one process, in a ledger that fits one of them (ADR 0031,
-/// "Promise 2"), on real runs that hold their memory at the same time. The first call is
-/// admitted and makes its first reservation; there the second call is planned in what
+/// "The guarantee of memory"), on real runs that hold their memory at the same time. The first
+/// call is admitted and makes its first reservation; there the second call is planned in what
 /// the ledger has left and is refused before any work, naming its smallest budget, or
 /// is admitted and runs until it holds half of what it holds alone; it keeps that while
 /// the first call runs to its end, and then ends too. A call that was admitted

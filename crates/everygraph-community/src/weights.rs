@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Real edge weights as fixed-point integers (`docs/research/README.md` N1;
-//! `docs/research/sota-numerics.md` § 3.3, option B).
+//! Real edge weights as fixed-point integers (`docs/spec/graph-semantics.md` § 5.5).
 //!
 //! Every weight `w` becomes the integer `round(w·2^s)`. The scale `s` is chosen once,
 //! from the exact total `T` of the weight columns (`everygraph_core::ExactSum`): the
@@ -39,7 +38,7 @@ pub enum EdgeWeights<'a> {
     /// of `u`, `out` holds the weight of `(u, v)` and `inn` that of `(v, u)`, 0 for an
     /// arc that does not exist; so `out` at the entry of `v` in `u`'s list equals `inn`
     /// at the entry of `u` in `v`'s. A kept loop's entry holds its weight in both. Its
-    /// pair weighs `out + inn` (`docs/spec/graph-semantics.md`, Q9), and `use_direction`
+    /// pair weighs `out + inn` (`docs/spec/graph-semantics.md` § 3), and `use_direction`
     /// reads the two apart.
     Directed {
         /// The weight of each entry's arc from the list's node.

@@ -279,10 +279,9 @@ pub(crate) fn fadvise(file: &File, range: Range<u64>, hint: AccessHint) {
 /// Maps `len` bytes of `file` from `offset`, read-only. memmap2 maps from the page
 /// boundary at or below `offset` and hands out exactly the bytes asked for.
 ///
-/// Sound only under the invariant of `design/DECISIONS.md`, "Memory-mapped files are read
-/// through a safe constructor", which `MmapSource` documents: no writer, in this process
-/// or any other, modifies the mapped bytes or truncates the file into them while they
-/// are mapped.
+/// Sound only under the invariant of `docs/spec/eg-container.md` § 11, which `MmapSource`
+/// documents: no writer, in this process or any other, modifies the mapped bytes or
+/// truncates the file into them while they are mapped.
 pub(crate) fn map(file: &File, offset: u64, len: usize) -> io::Result<Mmap> {
     let mut options = memmap2::MmapOptions::new();
     options.offset(offset).len(len);

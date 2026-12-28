@@ -1,43 +1,35 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 #
-# Issue #57: production Leiden
-# (crates/everygraph-community, example `leiden_bench`) against the lab prototype it
-# replaces (lab/b2-leiden, `b2`), same algorithm, same build profile (release, fat LTO,
-# no target-cpu=native in either), in-process kernel time (both exclude loading the
-# graph and the final evaluation). Graph: raw CSR read into the heap (prod) or mapped and
-# pre-faulted (b2), warm. Weights: integers (prod: u64 fixed point, exact; b2: f64,
-# exact on integer weights). b2 runs the sub-round rule that prod has fixed,
-# L64k = clamp(next_pow2(n / 65536), 4, 1024) (9f0476a5d069:lab/m1-04-det-leiden-scaling).
+# The communities of everygraph-community (example `leiden_bench`), in the deterministic
+# and the fast mode (#457). The time is that of the kernel in the process: it excludes the
+# load of the graph and the last evaluation. Input: raw CSR in the heap, warm. The weights
+# are integers, in u64 fixed point, so they are exact.
 #
 # Groups:
-# - `vs-lab`: det and fast, 1 iteration at 1-16 threads and 3 iterations at 16 threads,
-#   lj and orkut. Gives the #57 time criteria (fast: lj <= 0.8 s, orkut <= 1.5 s;
-#   det <= 2x fast at 16 threads), the det hash at every thread count (the field
-#   `hash_levels_low53` must be one value per graph, mode and iteration count), and the
-#   modularity and disconnected count of both. prod's `check_modularity` evaluates the
-#   result again on level 0 and must equal `modularity`.
-# - `sources`: prod det at 16 threads over the compressed format in the heap, mapped
-#   and streamed: the hash must equal the raw rows'.
-# - `quality`: the experiments of #57 on prod, det, 16 threads, lj and orkut: 1
-#   iteration with prolongation against 3 iterations; greedy against randomized
-#   refinement at 3 and 10 iterations; split every level against split last; iterations
-#   until stable.
-# - `friendster`: prod in RAM, det and fast, 1 and 3 iterations, 16 threads, under
-#   48 GiB (graph 15 GB in the heap; Leiden's own reservations bounded at 30 GiB).
+# - `modes`: both modes, 1 iteration at 1 to 16 threads and 3 iterations at 16, lj and
+#   orkut. `hash_levels_low53` must be one value for each graph and iteration count of the
+#   deterministic mode, at every thread count. `check_modularity` evaluates the result
+#   again on level 0 and must equal `modularity`.
+# - `sources`: the deterministic mode at 16 threads over the compressed format in the heap,
+#   mapped and streamed. The hash must equal that of `modes`.
+# - `quality`: deterministic, 16 threads, lj and orkut: 1 iteration with prolongation
+#   against 3 iterations; greedy against randomized refinement at 3 and 10 iterations; a
+#   split at every level against one at the end; iterations until stable.
+# - `friendster`: in memory, both modes, 1 and 3 iterations, 16 threads, under 48 GiB (the
+#   graph takes 15 GB of the heap; the reservations of the kernel are at most 30 GiB).
 #
-# Wall time (estimate, not measured: lab runs of the same sizes took 1-45 s each):
-# vs-lab about 50 minutes, sources 5, quality 15, friendster about 40. Disk: two
-# compressed stores, about 2 GB, under {work}/{spec}.
+# Time, an estimate: modes about 25 minutes, sources 5, quality 15, friendster 40. Disk:
+# two compressed stores of about 2 GB together, under {work}/{spec}.
 #
 # Run, on an idle machine (`--only` selects groups by substring):
 #   everygraph-bench run leiden --official --data "$EVERYGRAPH_DATA"
-#   everygraph-bench run leiden --official --data "$EVERYGRAPH_DATA" --only vs-lab
+#   everygraph-bench run leiden --official --data "$EVERYGRAPH_DATA" --only modes
 
 schema = 1
 name = "leiden"
-description = "Production Leiden against lab/b2-leiden, det and fast, lj and orkut; quality experiments; Friendster in RAM"
-reference = "#57; 9f0476a5d069:lab/m1-04-det-leiden-scaling/README.md; docs/FINDINGS.md § B2"
-binaries = ["{bench}", "{b2}"]
+description = "The communities of the product: both modes, the sources, the quality of the variants, Friendster in memory"
+reference = "#457; docs/adr/0015-leiden-visiting-order.md"
+binaries = ["{bench}"]
 
 [defaults]
 memory_limit = "8G"
@@ -53,7 +45,6 @@ disturbed_above_io_mb_s = 50
 
 [vars]
 bench = "{repo}/target/release/examples/leiden_bench"
-b2 = "{repo}/lab/b2-leiden/target/release/b2"
 stores = "{work}/{spec}"
 
 [[prepare]]
@@ -65,13 +56,7 @@ command = ["{everygraph_bench}", "--data", "{data}", "export", "lj", "orkut", "f
 name = "build-bench"
 cwd = "{repo}"
 command = ["cargo", "build", "--release", "--offline", "--locked", "-p", "everygraph-community", "--features", "arms", "--example", "leiden_bench"]
-needed_by = ["prod", "sources", "quality", "friendster"]
-
-[[prepare]]
-name = "build-b2"
-cwd = "{repo}/lab/b2-leiden"
-command = ["cargo", "build", "--release", "--offline", "--locked"]
-needed_by = ["b2"]
+needed_by = ["modes", "sources", "quality", "friendster"]
 
 [[prepare]]
 name = "stores"
@@ -80,27 +65,9 @@ creates = "{stores}/store-orkut/adjacency.data"
 needed_by = ["sources"]
 
 [[benchmark]]
-name = "b2"
-group = "vs-lab"
-description = "lab/b2-leiden, rule L64k (det) or async (fast)"
-dataset_path = "export/{graph}"
-matrix = { graph = ["lj", "orkut"], mode = ["det", "fast"], iterations = [1, 3] }
-exclude = [{ iterations = 3, threads = 1 }, { iterations = 3, threads = 2 }, { iterations = 3, threads = 4 }, { iterations = 3, threads = 8 }]
-shell = "case {mode} in det) a='--det --sub-div 65536 --sub-min 4 --sub-max 1024';; fast) a='';; esac; exec {b2} run --algo leiden --graph {dataset} --threads {threads} --iterations {iterations} $a"
-conditions = { graph = "{graph}", code = "lab/b2-leiden", algorithm = "Leiden, {iterations} iteration(s), {mode}", storage = "raw CSR mapped, pre-faulted, warm", precision = "f64 weights (integers)", timing = "kernel only: excludes loading and evaluation" }
-metric = [
-  { name = "seconds", json = "/time_s", unit = "s" },
-  { name = "modularity", json = "/modularity" },
-  { name = "communities", json = "/communities" },
-  { name = "disconnected", json = "/disconnected" },
-  { name = "hash_levels_low53", json = "/hash_levels_low53" },
-]
-primary = "seconds"
-
-[[benchmark]]
-name = "prod"
-group = "vs-lab"
-description = "crates/everygraph-community, the same algorithm and rule"
+name = "modes"
+group = "modes"
+description = "the deterministic and the fast mode, 1 and 3 iterations"
 dataset_path = "export/{graph}"
 matrix = { graph = ["lj", "orkut"], mode = ["det", "fast"], iterations = [1, 3] }
 exclude = [{ iterations = 3, threads = 1 }, { iterations = 3, threads = 2 }, { iterations = 3, threads = 4 }, { iterations = 3, threads = 8 }]
@@ -120,7 +87,7 @@ primary = "seconds"
 [[benchmark]]
 name = "sources"
 group = "sources"
-description = "prod det, 1 iteration, over the other sources: the hash equals the raw rows'"
+description = "deterministic, 1 iteration, over the other sources: the hash equals the raw rows'"
 dataset_path = "export/{graph}"
 threads = [16]
 repetitions = 1
@@ -138,7 +105,7 @@ primary = "seconds"
 [[benchmark]]
 name = "quality"
 group = "quality"
-description = "prod det, 16 threads: prolongation, randomized refinement, split every level, iterations until stable"
+description = "deterministic, 16 threads: prolongation, randomized refinement, split every level, iterations until stable"
 dataset_path = "export/{graph}"
 threads = [16]
 repetitions = 1
@@ -158,7 +125,7 @@ primary = "modularity"
 [[benchmark]]
 name = "friendster"
 group = "friendster"
-description = "prod in RAM, 16 threads, under 48 GiB"
+description = "in memory, 16 threads, under 48 GiB"
 dataset_path = "export/friendster"
 memory_limit = "48G"
 threads = [16]

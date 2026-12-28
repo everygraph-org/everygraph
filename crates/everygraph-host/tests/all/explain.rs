@@ -1,20 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The text of `explain` (`docs/ux-contract.md` § 3.4, `design/preview/explain.md`), whole,
-//! drawn from the plan document alone (H-0), for the plans of the preview, made by the
-//! planner on the counts of three graphs of the preview and a machine of 16 cores: a plan
-//! in memory at the default budget, a plan that streams, a plan that builds the in-lists
-//! first, a refusal with its two budgets on either surface, a plan after a run, an
-//! experimental operation whose state grows with the entries and the threads, and a plan
-//! decided after counting; and the plan and the refusal of a graph of 7 nodes, whole.
+//! The text of `explain` (`docs/ux-contract.md` § 3.4), whole, drawn from the plan document
+//! alone (H-0), for plans that the planner makes on the counts of three graphs and a
+//! machine of 16 cores: a plan in memory at the default budget, a plan that streams, a plan
+//! that builds the in-lists first, a refusal with its two budgets on either surface, a plan
+//! after a run, an experimental operation whose state grows with the entries and the
+//! threads, and a plan decided after counting; and the plan and the refusal of a graph of 7
+//! nodes, whole.
 //!
 //! The goldens are plans of entries declared in the engine's tests
 //! (`everygraph-engine/tests/declared`), whose holders are fixed: their text changes only
 //! when the planner or its text does. Some figures of theirs are the edge-map framework's,
 //! not the entry's: the partial values (`edge_map::blocks`), the readers' buffers (the
-//! kernels' batch and a stream's window) and every figure summed from them. `masked` shows those as `#` and keeps the words and
-//! the columns of the rest. The plans of the registry's own entries keep the words and the
-//! layout of the preview, whatever their figures (`shape`).
+//! kernels' batch and a stream's window) and every figure summed from them. `masked` shows
+//! those as `#` and keeps the words and the columns of the rest. The plans of the
+//! registry's own entries keep the same words and layout, whatever their figures
+//! (`shape`).
 
 #![forbid(unsafe_code)]
 
@@ -127,7 +128,8 @@ fn orkut() -> GraphFacts {
     )
 }
 
-/// twitter-2010, directed, without its in-lists (`docs/FINDINGS.md`).
+/// twitter-2010, directed, without its in-lists (`docs/FINDINGS.md`, "The machine and the
+/// graphs").
 fn twitter() -> GraphFacts {
     file(
         "twitter-2010.eg",
@@ -409,7 +411,7 @@ fn shape(text: &str) -> String {
         .join("\n")
 }
 
-/// § 1: in memory at the default budget. The `fits` line names where the budget came
+/// A plan in memory at the default budget. The `fits` line names where the budget came
 /// from; the `plan` line gives the regime and its reason; the stages list their holders,
 /// with the count behind a figure that is one count times a size, `≤` before a bound
 /// with no known least, and the stage of the peak marked. A stage that only opens the
@@ -477,9 +479,9 @@ Plan for pagerank() on com-orkut.eg
     );
 }
 
-/// § 2: a plan that streams, in a container of 400 MB with a budget of 400 MB. The
-/// readers' buffers show the threads behind them; the origin of the budget is spelled as
-/// each interface takes it. `PageRank` reads alike.
+/// A plan that streams, in a container of 400 MB with a budget of 400 MB. The readers'
+/// buffers show the threads behind them; the origin of the budget is spelled as each
+/// interface takes it. `PageRank` reads alike.
 #[test]
 fn a_plan_that_streams_names_the_budget_as_each_interface_takes_it() {
     let p = plan_of(&ranking(), &orkut(), Some(400 * MB), Some(400 * MB));
@@ -548,10 +550,10 @@ Plan for pagerank() on com-orkut.eg
     );
 }
 
-/// § 10.18 (E25): on a machine whose page cache can keep the edges, a stream whose budget
-/// does not hold the stream that reads through the page cache reads direct, and the
-/// `reads` line says what the budget lacks of that stream, rounded up as a budget is. At
-/// that stream's smallest budget the read is buffered, with its own reason.
+/// On a machine whose page cache can keep the edges, a stream whose budget does not hold
+/// the stream that reads through the page cache reads direct, and the `reads` line says
+/// what the budget lacks of that stream, rounded up as a budget is. At that stream's
+/// smallest budget the read is buffered, with its own reason.
 #[test]
 fn a_direct_read_that_the_budget_asks_for_says_what_the_budget_lacks() {
     let one = NonZeroUsize::MIN;
@@ -596,8 +598,8 @@ fn a_direct_read_that_the_budget_asks_for_says_what_the_budget_lacks() {
     );
 }
 
-/// § 3: a directed graph whose file does not hold its in-lists. The build is a stage of
-/// its own, here the peak, and the kernel's stage holds the in-lists it built. `PageRank`
+/// A directed graph whose file does not hold its in-lists. The build is a stage of its
+/// own, here the peak, and the kernel's stage holds the in-lists it built. `PageRank`
 /// reads alike.
 #[test]
 fn a_plan_that_builds_the_in_lists_lists_both_stages() {
@@ -673,8 +675,8 @@ Plan for pagerank() on twitter-2010.eg
     );
 }
 
-/// § 4: a refusal before any work. Its sentence says what the plan needs on the threads
-/// it would take, so that a smaller smallest budget does not read as a contradiction. A
+/// A refusal before any work. Its sentence says what the plan needs on the threads it
+/// would take, so that a smaller smallest budget does not read as a contradiction. A
 /// refused plan shows no regime. It offers the smallest budget on one thread and the
 /// budget for all the threads, which round apart. `PageRank`'s refusal reads alike.
 #[test]
@@ -738,12 +740,12 @@ fn a_refusal_says_the_threads_of_what_it_needs() {
     );
 }
 
-/// § 4 and § 7: an entry whose tables are per thread has a budget for all the threads
-/// well above the one-thread budget: the refusal offers both, as commands on the command
-/// line and as calls in Python. Its state grows with the entries and the threads, so the
-/// sentence names the two largest holders, with their counts. The error document keeps
-/// its keys: the smallest budget is the one-thread figure, and each way has what it needs.
-/// Leiden's tables take little on any number of threads, so its refusal has one way.
+/// An entry whose tables are per thread has a budget for all the threads well above the
+/// one-thread budget: the refusal offers both, as commands on the command line and as
+/// calls in Python. Its state grows with the entries and the threads, so the sentence
+/// names the two largest holders, with their counts. The error document keeps its keys:
+/// the smallest budget is the one-thread figure, and each way has what it needs. Leiden's
+/// tables take little on any number of threads, so its refusal has one way.
 #[test]
 fn a_refusal_offers_the_smallest_budget_and_the_one_for_all_threads() {
     let p = plan_of(&grouping(), &orkut(), None, Some(5 * GB));
@@ -848,7 +850,7 @@ fn a_way_forward_in_python_is_a_call_that_runs() {
 
 /// A refused plan's Python ways after a long call that leaves the note's first clause no
 /// room: the note starts the next line at its column, 34, and goes on under itself, not
-/// one word a line (E18; the call of a read with `out=` is the long one).
+/// one word a line (the call of a read with `out=` is the long one).
 #[test]
 fn a_way_after_a_long_call_wraps_its_note_in_words() {
     let p = plan_of(&ranking(), &orkut(), Some(400 * MB), Some(100 * MB));
@@ -874,8 +876,8 @@ fn a_way_after_a_long_call_wraps_its_note_in_words() {
 }
 
 /// The note on the figures of an experimental operation is there only where they are
-/// upper bounds (§ 7): not on triangles, whose figures hold an exact count and a range
-/// (§ 5), nor on strong components, which hold pairs of no bound.
+/// upper bounds: not on triangles, whose figures hold an exact count and a range, nor on
+/// strong components, which hold pairs of no bound.
 #[test]
 fn only_figures_that_are_upper_bounds_say_so() {
     let strong = everygraph_engine::call("components", [("strong", Arg::Bool(true))]).unwrap();
@@ -890,7 +892,7 @@ fn only_figures_that_are_upper_bounds_say_so() {
     }
 }
 
-/// § 6: after a run, the lines of what it measured, under the same plan.
+/// After a run, the lines of what it measured, under the same plan.
 #[test]
 fn a_plan_after_a_run_shows_what_was_measured() {
     let facts = RunFacts {
@@ -923,9 +925,9 @@ fn a_plan_after_a_run_shows_what_was_measured() {
     );
 }
 
-/// § 7: an experimental operation whose entry declares each holder as an upper bound says
-/// so with a note on its figures, and where its state grows with the entries or the
-/// threads, the `why` line points to the holders.
+/// An experimental operation whose entry declares each holder as an upper bound says so
+/// with a note on its figures, and where its state grows with the entries or the threads,
+/// the `why` line points to the holders.
 #[test]
 fn an_experimental_operation_says_its_figures_are_upper_bounds() {
     let p = plan_of(&grouping(), &orkut(), None, None);
@@ -1196,7 +1198,7 @@ fn the_why_lines_say_what_holds_the_edges_and_why_the_budget() {
         lines(&cached)[1],
         "           the edges (481 MB) are read from the page cache, beside the budget"
     );
-    // Past 80 columns, the line goes on under its value (E16).
+    // Past 80 columns, the line goes on under its value.
     let smallest = [
         "           the budget is the smallest that fits: the system reports no memory",
         "           figure",
@@ -1303,10 +1305,10 @@ Plan for joining() on test.eg
     );
 }
 
-/// The text of a plan decided after counting (`design/preview/explain.md` § 5): two
-/// `fits` lines, with what counting holds and what it counts, then the most after; the
-/// holder counted first with its range, on a line of its own under a long name, and the
-/// stage with the range of the two, aligned alike in ASCII.
+/// The text of a plan decided after counting: two `fits` lines, with what counting holds
+/// and what it counts, then the most after; the holder counted first with its range, on a
+/// line of its own under a long name, and the stage with the range of the two, aligned
+/// alike in ASCII.
 #[test]
 fn a_plan_decided_after_counting_says_what_it_counts() {
     let op = declared::counting::COUNTING.call([]).unwrap();
@@ -1384,7 +1386,7 @@ fn a_plan_decided_after_counting_says_what_it_counts() {
         assert_eq!(words(a), words(&swapped), "{a}");
     }
     // The run counts more than the budget holds: refused there, with what it counted in
-    // words (E10), and one budget on the thread it runs on.
+    // words, and one budget on the thread it runs on.
     let counted = Counted {
         holders: &[(declared::counting::KEPT, 8 << 24)],
         lists: ListCounts {
@@ -1472,14 +1474,13 @@ fn shown(doc: &Value, given_in: Option<&str>) -> String {
     explain(doc, Surface::Python, true, given_in)
 }
 
-/// The forms of `design/preview/explain.md` § 10 that the host draws, each as the preview
-/// draws it. E8: the budget's origin names where to change it. E12: `forced` in place of
-/// the reason on each line a forced choice changes. E14: only the parameters set away
-/// from their defaults, a node as the caller typed it, and past 80 columns a break after a
-/// comma. E15: columns as wide as the plan needs, a long row's work on the next line. E16:
-/// a long `plan` line broken at its clause. E19: a long `threads` line broken after a
-/// comma, under the first phase. E20: the count a kept result gives. And no line passes
-/// 80 columns.
+/// The forms of the text that few plans show. The budget's origin names where to change
+/// it. `forced` in place of the reason on each line a forced choice changes. Only the
+/// parameters set away from their defaults, a node as the caller typed it, and past 80
+/// columns a break after a comma. Columns as wide as the plan needs, a long row's work on
+/// the next line. A long `plan` line broken at its clause. A long `threads` line broken
+/// after a comma, under the first phase. The count a kept result gives. And no line
+/// passes 80 columns.
 #[test]
 fn the_forms_of_section_10() {
     let at = |origin| {
@@ -1569,7 +1570,7 @@ fn the_forms_of_section_10() {
     assert!(shown(&doc, None).starts_with("Plan for bfs() on com-orkut.eg — source Q42\n"));
     assert_eq!(doc["parameters"]["source"], "Q42");
 
-    // The rows of § 10.8, the work of the second on the line under it.
+    // Two rows, the work of the second on the line under it.
     let mut doc = everygraph_host::document::plan(&p);
     doc["steps"] = serde_json::json!([
         {"step": "keep per-node state", "where": "memory", "memory_bytes": 1_600_000, "work": null},
@@ -1578,7 +1579,7 @@ fn the_forms_of_section_10() {
         {"step": "peel cores", "where": "memory", "memory_bytes": 1_200_000, "work": "2 passes"},
         {"step": "write the result", "where": "disk", "memory_bytes": null, "work": null},
     ]);
-    // The reason of § 10.9 and three phases of § 10.12.
+    // A long reason, and three phases.
     doc["regime"]["name"] = "streamed".into();
     doc["regime"]["reason"] =
         "the graph is 0.1× the memory budget, and the state leaves 1.9 MB of it".into();
@@ -1618,7 +1619,7 @@ fn the_forms_of_section_10() {
     );
     assert!(long.lines().all(|l| l.chars().count() <= 80), "{long}");
 
-    // § 10.13: the nodes of the largest component, from a kept `components()`.
+    // The nodes of the largest component, from a kept `components()`.
     let mut road = file("roadnet-ca.eg", (1_965_206, 11_066_428, 12), 9 * MB, false);
     road.hints.largest_component = Some(everygraph_engine::hints::Hint {
         value: 1_957_027,
@@ -1685,8 +1686,8 @@ mod loose {
     }
 }
 
-/// § 10.2: a plan without a bound shows its stages: its holder says `no bound` and its
-/// stage `at least`, and the `fits` line names the budget's origin.
+/// A plan without a bound shows its stages: its holder says `no bound` and its stage
+/// `at least`, and the `fits` line names the budget's origin.
 #[test]
 fn a_plan_without_a_bound_shows_its_stages() {
     let call = loose::LOOSE.call([]).unwrap();

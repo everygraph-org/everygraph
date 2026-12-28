@@ -134,8 +134,8 @@ pub struct PlainCopy<'a> {
 }
 
 /// The error document of the refusal `r` of a read asked as `asked`: its `cause` says what
-/// the `copy` of its input showed, if that is why (R2 of `design/preview/refusals.md`), and
-/// that its scratch is held `in_memory`, for which a disk is the first way forward (P-18).
+/// the `copy` of its input showed, if that is why, and that its scratch is held
+/// `in_memory`, for which a disk is the first way forward (P-18).
 ///
 /// # Panics
 ///
@@ -204,7 +204,7 @@ pub(super) fn figure(v: &Value) -> u64 {
 }
 
 /// The line under a result made on `on` threads, fewer than the `asked`, which needed
-/// `need` bytes (O8 of `design/preview/operations.md`).
+/// `need` bytes.
 #[must_use]
 pub fn threads_note(on: NonZeroUsize, asked: NonZeroUsize, need: Option<u64>) -> String {
     let need = need.map_or_else(String::new, |n| {
@@ -330,9 +330,8 @@ fn at_count(d: &Value) -> bool {
     d["when"] == "checkpoint" && d["cause"]["parts"].is_null()
 }
 
-/// What the plain copy of the read refused as `d` showed, in words (R2 of
-/// `design/preview/refusals.md`): `the plain copy of edges.csv.gz holds 1.2 GB, more
-/// than the 400 MB its plan guessed`.
+/// What the plain copy of the read refused as `d` showed, in words: `the plain copy of
+/// edges.csv.gz holds 1.2 GB, more than the 400 MB its plan guessed`.
 fn copy(d: &Value) -> Option<String> {
     let copy = d["cause"]["copy"].as_object()?;
     Some(format!(
@@ -343,9 +342,8 @@ fn copy(d: &Value) -> Option<String> {
     ))
 }
 
-/// What the run of the refusal `d` counted at its checkpoint, in words (E10 of
-/// `design/preview/explain.md`): `the forward lists of 1,134,890 nodes hold 2,987,624
-/// entries`.
+/// What the run of the refusal `d` counted at its checkpoint, in words: `the forward
+/// lists of 1,134,890 nodes hold 2,987,624 entries`.
 fn lists(d: &Value) -> Option<String> {
     let counted = &d["cause"]["counted"];
     let lists = counted["lists"].as_str().filter(|_| at_count(d))?;

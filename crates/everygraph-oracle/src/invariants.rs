@@ -7,8 +7,8 @@
 //! Where a kernel has one, the checks form a certificate, as in LEDA's checkers
 //! ("Certifying algorithms", Computer Science Review 5(2), 2011): a witness, derived here
 //! from the result in linear time, that proves the result right, not only plausible. A
-//! bound in one direction is not enough: r7-trust E3 (`docs/research/review-2026-12`) fed
-//! ten wrong outputs to such bounds and all ten passed.
+//! bound in one direction is not enough: ten wrong outputs pass such bounds
+//! (`outputs_that_a_bound_accepts_are_rejected`, `tests/all/invariants.rs`).
 //!
 //! | Invariant | Applies to |
 //! |---|---|

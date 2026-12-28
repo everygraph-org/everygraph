@@ -4,8 +4,8 @@
 
 use serde::{Deserialize, Serialize};
 
-/// What happens to an edge from a node to itself (`docs/spec/graph-semantics.md`,
-/// `design/preview/choices.md` A3). Either way the loops are counted.
+/// What happens to an edge from a node to itself (`docs/spec/graph-semantics.md` § 2.3).
+/// Either way the loops are counted.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SelfLoops {
@@ -21,7 +21,7 @@ pub enum SelfLoops {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Duplicates {
-    /// The default (A1): every row is an event; the pair has their multiplicity and
+    /// The default: every row is an event; the pair has their multiplicity and
     /// aggregates.
     #[default]
     Events,

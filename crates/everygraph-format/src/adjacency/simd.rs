@@ -5,10 +5,9 @@
 //!
 //! **Why safe code is not enough.** Stream VByte decodes four words with one byte shuffle, which
 //! only SIMD instructions provide; so are four entries of a short list read, and the node bytes
-//! of a line added up. The shuffle and the prefix sum fused into the same loop are what made the
-//! format faster than raw arrays on scans in the lab (FINDINGS § C and § M1-13, "Decoder").
-//! Loads and stores of SIMD registers, and calls of functions compiled for a CPU feature, are
-//! `unsafe`.
+//! of a line added up. The shuffle and the prefix sum fused into the same loop keep a
+//! scan as fast as one of plain arrays (ADR 0004). Loads and stores of SIMD registers,
+//! and calls of functions compiled for a CPU feature, are `unsafe`.
 //!
 //! **What keeps it sound.**
 //! - The value of a SIMD kernel can only be made after its CPU feature was detected at run time
@@ -25,7 +24,7 @@
 //!
 //! A kernel may write past the entries that it was asked for, up to the end of a group of four
 //! (never past `out`), when `out` is long enough; callers pass that slack when they have it, so
-//! that the last group needs no scalar loop (the lab's "pad" decoder).
+//! that the last group needs no scalar loop.
 //!
 //! One loop for the records, [`groups_from`], and one for the short lists, [`shorts_with`],
 //! serve every instruction set; each provides the primitives of [`Lanes`]. The loops are

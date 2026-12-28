@@ -4,8 +4,7 @@
 // graph, one per line: SourcePicker (src/benchmark.h) with GAP's fixed seed, which
 // draws node ids uniformly and skips nodes of degree 0. Every tool of
 // bench/specs/references.toml starts from this list, so all run the same 64 searches
-// that `bfs -n 64` and `sssp -n 64` run (comparison protocol rule 3,
-// #100).
+// that `bfs -n 64` and `sssp -n 64` run.
 //
 // Built against GAP's sources: g++ -O3 -fopenmp -I gapbs/src gap_sources.cc
 // Usage: gap_sources -f GRAPH.sg -n K

@@ -1,17 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! [`Compressed`]: a graph in the compressed adjacency format (DESIGN D4). Its index is
+//! [`Compressed`]: a graph in the compressed adjacency format (ADR 0004). Its index is
 //! in memory. Its data part has one of two backings:
 //!
 //! - **In memory**: a heap buffer or a memory map. Each batch of lists is decoded in
 //!   place.
 //! - **Read through a [`ByteSource`]** in large positional reads: the semi-external
-//!   regime (DESIGN D11, FINDINGS § B1). The kernel's O(n) state and the index are in
-//!   memory; the records are not, and no memory map holds them. Each reader holds a
-//!   window of the data part, one aligned buffer that a read fills. A stream whose
-//!   `ByteSource` holds all its bytes in memory decodes them in place, as the first
-//!   backing does: a window copied from memory costs 1.22–1.65× of in memory, a cost per
-//!   node of the window path (r11 G1, exploratory; ADR 0011).
+//!   regime (ADR 0011). The kernel's O(n) state and the index are in memory; the records
+//!   are not, and no memory map holds them. Each reader holds a window of the data part,
+//!   one aligned buffer that a read fills. A stream whose `ByteSource` holds all its
+//!   bytes in memory decodes them in place, as the first backing does: a window copied
+//!   from memory costs more, for each node.
 //!
 //! Both backings hand out the same lists through the same decode batch
 //! ([`DecodeReader`]), so a kernel gives the same bits on either.
@@ -19,9 +18,8 @@
 //! # The stream
 //!
 //! Each pass of a kernel costs about one sequential read of the data part. So a kernel
-//! that is cheap in memory slows down by the ratio of the read time to its compute time:
-//! components on Friendster took 0.34 s in memory and 3.55 s streamed under 8 GB, both
-//! on raw arrays (FINDINGS § B1). Iterative kernels such as `PageRank` lose less.
+//! that is cheap in memory slows down by the ratio of the read time to its compute time.
+//! Iterative kernels such as `PageRank` lose less.
 //!
 //! - **Scans read ahead.** When a task needs a record outside the window, one read fills
 //!   the window from that record, up to the window's size or the task's end. The bytes
@@ -45,7 +43,7 @@
 //! direct read needs no copy. The stream counts the bytes it reads
 //! ([`Compressed::bytes_read`]). It advises
 //! [`AccessHint::Sequential`] before scans and [`AccessHint::Normal`] before frontiers:
-//! advice per phase (ADR 0029).
+//! advice per phase (ADR 0011).
 
 use std::fmt;
 use std::ops::Range;
@@ -64,7 +62,8 @@ use super::{Error, FRONTIER_GRAIN, Settings, Source, block_nodes, ix};
 
 const ALIGN: u64 = SEGMENT_ALIGN as u64;
 
-/// Largest window: 8 MiB, the lab's per-worker read (FINDINGS § B1).
+/// Largest window: 8 MiB, the request at which the drive reaches its full rate
+/// (`docs/FINDINGS.md`, "Constants of the code").
 const MAX_WINDOW: u64 = DEFAULT_SEGMENT_SIZE;
 
 /// Fewest bytes of records in a task of [`Compressed::settings`] for a stream. A task's

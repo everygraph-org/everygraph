@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 #
-# The trees on which `tools/gate.sh merge` or `full` passed, so that tools/merge.sh does not
-# run the same gate again on the same tree (a fixer's branch merged with the tip of dev,
-# then its squash on that tip). One `TREE FLAGS` line per green run, FLAGS as `merge`,
-# `merge+oracle`, `merge+full+miri+oracle`, in <common git dir>/everygraph-green-trees; the
-# file keeps the last 300 lines.
+# The trees on which `tools/gate.sh merge` or `full` passed, so that the same gate need not
+# run again on the same tree (a branch merged with the tip of dev, then its squash on that
+# tip). One `TREE FLAGS` line per green run, FLAGS as `merge`, `merge+oracle`,
+# `merge+full+miri+oracle`, in <common git dir>/everygraph-green-trees; the file keeps the
+# last 300 lines.
 #
 #   tools/green_tree.sh tree               the tree of HEAD, when the work tree has no
 #                                          change git sees (modified or untracked); else

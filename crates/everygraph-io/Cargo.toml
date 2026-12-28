@@ -12,7 +12,7 @@ publish.workspace = true
 
 [dependencies]
 everygraph-core = { path = "../everygraph-core", default-features = false }
-# Memory maps (D11: mmap warm is the only in-RAM mode). The one crate allowed to map
+# Memory maps (ADR 0011: a warm map is the only in-RAM mode). The one crate allowed to map
 # files (deny.toml).
 memmap2 = "0.9"
 # `everygraph_io::table` (feature `tables`): result tables as Parquet and Arrow IPC files,

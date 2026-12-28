@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 #
-# The oracle suite that runs on every pull request (issue #6; job `gate (oracle)` in
-# .github/workflows/ci.yml). Needs cargo, uv, zstd and tar. The only download after
-# `uv sync` is the LDBC test graphs (registry dataset ldbc-test, 10 kB, checksums pinned),
-# and none when $EVERYGRAPH_DATA/ldbc-test holds them: they are copied from there and
-# verified against the registry's checksums. They are not committed: LDBC states no
-# licence for them (datasets.toml, `local_only`).
+# The oracle suite of CI (job `gate (oracle)` in .github/workflows/ci.yml). Needs cargo,
+# uv, zstd and tar. The only download after `uv sync` is the LDBC test graphs (registry
+# dataset ldbc-test, 10 kB, checksums pinned), and none when $EVERYGRAPH_DATA/ldbc-test
+# holds them: they are copied from there and verified against the registry's checksums.
+# They are not committed: LDBC states no licence for them (datasets.toml, `local_only`).
 #
 #   oracle/run-ci.sh                      # work directory under $TMPDIR, removed at the end
 #   ORACLE_WORK=dir oracle/run-ci.sh      # keep the corpus and references in `dir`
@@ -83,11 +82,11 @@ if part corpus; then
     step "Toy kernel against everything"
     "$ORACLE" check --corpus "$WORK/ci" --plugin toy --require-python
 
-    step "Edge-map kernels (#44, #47–#50) against everything, on every source and configuration"
+    step "Edge-map kernels against everything, on every source and configuration"
     EVERYGRAPH_ORACLE_CORPUS="$WORK/ci" cargo test -p everygraph-kernels --release --locked \
         --test oracle -- --nocapture
 
-    step "Point queries (#90) against everything, on every source"
+    step "Point queries against everything, on every source"
     EVERYGRAPH_ORACLE_CORPUS="$WORK/ci" cargo test -p everygraph-query --release --locked \
         --test oracle -- --nocapture
 

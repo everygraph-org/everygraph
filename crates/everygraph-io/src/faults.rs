@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Fault injection for tests (`docs/research/sota-testing.md`, challenge 4).
+//! Fault injection for tests.
 //! Built only with the feature `faults`, which no shipped crate enables.
 //!
 //! [`Faulty`] wraps any [`ByteSource`] or [`ByteSink`], and [`FaultyWriter`] any

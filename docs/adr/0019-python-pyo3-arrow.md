@@ -1,48 +1,40 @@
-# ADR 0019 — Python through PyO3 abi3 and the Arrow PyCapsule interface
+# ADR 0019: Python binds the core with PyO3 on the stable ABI, and results leave as Arrow
 
 - **Status:** accepted
-- **Decision:** D19 in [DESIGN.md](../DESIGN.md#4-decisions)
-- **Date:** 2026-11-25
-- **Amended:** 2026-11-30, by the review of 2026-12 (r12 T3, PEP 803): two stable-ABI wheels
-  per platform.
+- **Open:** #83, results without a copy in each library, and the structure of a graph as Arrow
 
 ## Context
 
-The first users are data scientists in Python (DESIGN § 2). Results must reach NumPy,
-pandas, Polars and DuckDB without copies, one wheel should cover many Python versions, and
-per-call overhead must not dominate.
+The first users work in Python. Results must reach NumPy, pandas, Polars and DuckDB without a
+copy, few wheels must cover many versions of Python, and the cost of a call must not count.
 
 ## Decision
 
-The Python package binds the core with PyO3 against the stable ABI (abi3) and exchanges
-results through the Arrow PyCapsule interface. The API is bulk and columnar.
+- The package binds the core with PyO3 on the stable ABI.
+- **Two wheels for each platform:** `cp310-abi3` for CPython 3.10 and later, and
+  `cp315-abi3.abi3t` for 3.15 and later, the free-threaded build too. There is no wheel for one
+  version of Python.
+- **Results leave through the Arrow PyCapsule interface.** The API works on whole columns; a
+  call for one node is there for convenience.
+- The methods, their options and their help come from the registry
+  ([ADR 0032](0032-operation-registry.md)).
+- A kernel runs without the GIL.
 
-## Evidence
+## Why
 
-From the Python experiment (FINDINGS § F2; shared machine; lj):
-- **Zero copy**: verified by buffer address for NumPy views into the mmap and for Arrow
-  PyCapsule export into pyarrow, Polars and pandas; a 4 M-row result became a table in
-  0.5–4.4 ms. The GIL is released during kernels.
-- **Per-call cost**: an empty method call costs 28 ns (dev cores) and 40 ns (32 threads)
-  (`9f0476a5d069:lab/f2-python/results/goalB_lj_dev.json`, `9f0476a5d069:lab/f2-python/results/goalB_lj_t32.json`).
-  A neighbour list as a zero-copy NumPy view costs 238 ns per call, against 171 ns per node in a
-  batch call (`goalB_lj_t32.json`).
-- **Packaging**: one 525 KB abi3 wheel for CPython 3.10–3.14 (FINDINGS § F2; the wheel
-  size is **not traced** to a result file and is labelled an estimate since on 2026-11-25). Free-threaded CPython needs separate wheels.
+- A result of 4 million rows became a table in 0.5 to 4.4 ms, at the same address in memory, in
+  pyarrow, Polars and pandas.
+- An empty call costs about 30 to 40 ns. The neighbours of one node cost 238 ns in a call for
+  each node, and 171 ns in a call for many.
+
+Both exploratory, com-livejournal.
 
 ## Consequences
 
-- Every per-node operation has a bulk form; per-call methods exist for convenience only.
-- #81 builds the API, #82 the wheels, #83 the Arrow interop.
-- Two stable-ABI wheels per platform: `cp310-abi3` for the GIL builds of CPython 3.10
-  and later, and `cp315-abi3.abi3t` for the free-threaded builds (PEP 803). No wheel per
-  CPython version. A free-threaded test job runs in CI (r12 T3, read in full).
-- The Python methods, their options and their help are derived from the operation
-  registry (ADR 0032), not written per operation.
+- Every operation on one node has a form for many nodes.
+- The tests run on a free-threaded Python too (`.github/workflows/wheels.yml`).
 
-## What would change our mind
+## What would change it
 
-- The abi3 restriction blocks a feature needed for v0.1, or free-threaded CPython becomes
-  the default interpreter so that per-version wheels are needed anyway.
-- A supported consumer (pyarrow, Polars, pandas, DuckDB) cannot import the PyCapsule
-  without a copy (#83's tests).
+- The stable ABI has no way to do something that the package needs.
+- A supported library cannot import a result without a copy.

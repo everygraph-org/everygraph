@@ -3,7 +3,7 @@
 //! One measured run ([`measure`]) and what is built on it: the growth of untracked heap
 //! with the graph's size ([`slope`]), the smallest budget that succeeds
 //! ([`Boundary`]), and the sweep that refuses each reservation in turn
-//! ([`refuse_each`]). Challenge 3 of `docs/research/sota-testing.md`, items 1, 4 and 5.
+//! ([`refuse_each`]).
 
 use std::num::NonZeroUsize;
 use std::panic::{AssertUnwindSafe, catch_unwind};

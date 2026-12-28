@@ -1,11 +1,6 @@
-/* Everygraph design tokens — the "Vernier" system.
-   This file is the single source of truth for the viewer, the docs site, the notebook, the
-   terminal and the previews. Stylesheets use these variables and never hard-code a colour.
-   tokens.json and mark/ are generated from it: tools/build.py. */
-/* Rules that values cannot say: design/preview/style/SPEC.md.
-
-   Character: a calm measuring instrument. Warm paper and soft black, one ink-blue accent,
-   exact numbers in monospace, hairlines instead of boxes, almost no shadow, no gradients. */
+/* The design tokens of Everygraph: every value of the design system, and its only source.
+   A stylesheet uses these variables and has no colour of its own. tools/build.py writes
+   tokens.json, mark/ and the drawings of the pages from this file. SPEC.md has the rules. */
 
 :root {
   /* ---- type ---- */
@@ -91,18 +86,17 @@
   --map-bg: #f1ede4;        /* light map canvas */
   --map-ink: #22201c;
 
-  /* categorical data palette — measured (see data.html): worst pair ΔE 15.1 normal vision,
-     7.3 protan/deutan over all ten; d1–d5 (the region set) 16.0 / 14.0 / 11.6. All ten only
-     with labels; no data colour equals the accent or a status colour. */
+  /* the data palette, always with labels; d10 is the neutral. tools/measure.mjs measures it:
+     the closest pair has ΔE 15.1 for normal vision and 7.3 for protan and deutan */
   --d1: #7861cb; --d2: #604100; --d3: #739400; --d4: #522e95; --d5: #c36f8b;
   --d6: #0091bc; --d7: #007122; --d8: #005369; --d9: #8e1953; --d10: #766d5f;
-  /* sequential (even lightness steps) and diverging (symmetric arms, rust ↔ blue) */
+  /* a sequence in equal steps of lightness; a diverging scale with equal arms, rust to blue */
   --s1: #dde4f9; --s2: #b9c6ef; --s3: #97a8e4; --s4: #768ad8; --s5: #576bcb; --s6: #3d4cb8; --s7: #2a3590;
   --v1: #8c3700; --v2: #c16d45; --v3: #e2ad96; --v4: #e8e4dc; --v5: #a7bae9; --v6: #6782ce; --v7: #324ca7;
 
-  /* syntax colours: their own hues, so code never borrows the accent or a status colour */
+  /* code has its own hues, never the accent or a status colour */
   --syn-keyword: #5a3ea8; --syn-string: #1f6f5c; --syn-number: #8a4a12; --syn-comment: var(--muted);
-  /* figures for print: no chrome colours at all */
+  /* figures for print */
   --print-paper: #ffffff; --print-ink: #000000;
 }
 
@@ -137,8 +131,7 @@
   --map-bg: #131210;        /* dark map canvas: the viewer's default */
   --map-ink: #ece8dd;
 
-  /* categorical data palette, dark surfaces — same hue per slot as the light set;
-     worst pair ΔE 15.0 normal, 7.3 protan, 7.7 deutan; d1–d5: 15.3 / 14.2 / 9.7 */
+  /* the data palette on dark: the same hue for each number; closest pair ΔE 15.0, 7.3, 7.7 */
   --d1: #9383dc; --d2: #f1b959; --d3: #6e8a25; --d4: #d9d0ff; --d5: #c26083;
   --d6: #52c0eb; --d7: #a0eca6; --d8: #008bad; --d9: #fa94bb; --d10: #a69b89;
   --s1: #222741; --s2: #343b6a; --s3: #475195; --s4: #5c69bc; --s5: #7483e0; --s6: #90a0f9; --s7: #b3c0ff;

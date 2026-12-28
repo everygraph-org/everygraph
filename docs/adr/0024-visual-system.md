@@ -1,42 +1,32 @@
-# ADR 0024 — One visual system, Vernier
+# ADR 0024: one visual system, Vernier, for every surface
 
 - **Status:** accepted
-- **Decision:** D24 in [DESIGN.md](../DESIGN.md#4-decisions)
-- **Date:** 2026-11-25
+- **Open:** #77, contrast and colours checked on the built viewer
 
 ## Context
 
-Everygraph shows itself in a map viewer, documentation, notebooks, a terminal and
-exported figures. Without one system each surface drifts, and data colours chosen by eye
-fail colour-blind readers.
+Everygraph shows itself in a map viewer, documents, notebooks, a terminal and figures. Without
+one system each of them drifts, and colours chosen by eye fail people who do not see all
+colours.
 
 ## Decision
 
-One visual system, "Vernier", for viewer, docs, notebook, terminal and figures: warm paper
-and soft black, one ink-blue accent, every number in monospace, the two-ring mark. Values
-live in `design/system/tokens.css`, rules in `design/preview/style/SPEC.md`.
+One system, Vernier: warm paper and soft black, one ink-blue accent, every number in a
+fixed-width font, and the mark of two rings. The values are in `design/system/tokens.css`, and
+the rules in `design/system/SPEC.md`. A surface that needs something else changes the rule there.
 
-## Evidence
+## Why
 
-This is a design decision approved by the owner, not a lab measurement:
-- Three rounds of previews; Vernier approved by the owner on 2026-11-25
-  (`design/DECISIONS.md`, row "Visual identity, round 2").
-- Contrast and palette were measured, not assumed (`design/preview/style/SPEC.md`, last
-  section): text tokens reach 4.5:1 on every surface they are allowed on, control borders
-  3:1, computed live by `foundations.html` from the tokens; the ten data colours keep
-  ΔE ≥ 15 for normal vision and about 7.3 for protanopia and deuteranopia, which is why
-  they are always used with labels. These figures are computed by the preview pages, not
-  stored as result files.
+- **Contrast is computed, not judged.** Text reaches 4.5:1 on every surface where it is allowed,
+  and the borders of controls 3:1.
+- **Ten colours are the most that can be told apart.** They differ by ΔE 15 or more in normal
+  vision, and by about 7.3 with the two common kinds of colour blindness. So a colour always has
+  a label beside it.
 
 ## Consequences
 
-- #121 turns the tokens into the shared design-system package used by the viewer, docs
-  and notebook widget.
-- Any surface that departs from `SPEC.md` is a decision change recorded in
-  `design/DECISIONS.md`, not a local choice.
+- The viewer builds the tokens in, and no surface has a colour of its own.
 
-## What would change our mind
+## What would change it
 
-- A contrast or colour-vision check run on the built viewer (#77) fails for a token, or
-  user testing shows the region colours are confused on real maps; the
-  palette is then re-measured and amended in `SPEC.md` and `design/DECISIONS.md`.
+- A token fails on the built viewer, or people confuse the colours of regions on real maps.

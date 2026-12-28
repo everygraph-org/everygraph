@@ -10,8 +10,8 @@ engine.
 
 ## Fonts of the design system
 
-Shipped with the design system (`design/system/`) and used by the previews under
-`design/preview/`, through `design/system/fonts.css`. Unmodified.
+Shipped with the design system (`design/system/`) and used by the pages under `design/`, through
+`design/system/fonts.css`. Unmodified.
 
 | Files | Font | Copyright | Licence | Licence text |
 |---|---|---|---|---|

@@ -5,7 +5,7 @@
 //! | Source | Lists | Per-worker reader |
 //! |---|---|---|
 //! | [`Raw`] | raw offsets and targets in memory: borrowed slices, or an owned copy in parts | nothing |
-//! | [`Compressed`](super::Compressed) | the adjacency codec (DESIGN D4): bytes in memory (a heap buffer or a memory map), or read through a [`ByteSource`](everygraph_core::ByteSource) in windows | a decode batch, and a read window for a stream |
+//! | [`Compressed`](super::Compressed) | the adjacency codec (ADR 0004): bytes in memory (a heap buffer or a memory map), or read through a [`ByteSource`](everygraph_core::ByteSource) in windows | a decode batch, and a read window for a stream |
 //! | [`View`](super::View) | a filtered view of another source: a mask over its lists, or a [`Raw`] copy of the view | the parent's reader and a list buffer |
 //!
 //! Every source checks what it hands out: a list names only nodes below
@@ -348,7 +348,7 @@ impl<T> Array<'_, T> {
 
 /// A graph as raw offsets and targets in memory: `n + 1` offsets, and the targets in
 /// parts that end at list ends. Borrowed slices are one part ([`new`](Self::new)). An
-/// owned copy is the decode tier of DESIGN D4, which the planner builds for a session of
+/// owned copy is the decode tier of ADR 0004, which the planner builds for a session of
 /// repeated traversals ([`decode`](Raw::decode)), or a materialized
 /// [`View`](super::View) ([`copy`](Raw::copy)). Its arrays come from the budget's pages,
 /// each part one segment (ADR 0002): one part on 64-bit targets.

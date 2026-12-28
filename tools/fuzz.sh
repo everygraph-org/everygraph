@@ -4,7 +4,7 @@
 # The fuzz targets (CONTRIBUTING.md, "Fuzzing"), as CI runs them.
 #
 #   tools/fuzz.sh list                    the targets, as CRATE/TARGET
-#   tools/fuzz.sh replay [TARGET...]      run each corpus once (seconds; every PR)
+#   tools/fuzz.sh replay [TARGET...]      run each corpus once (seconds)
 #   tools/fuzz.sh run TARGET SECONDS      fuzz TARGET, adding what it finds to its corpus
 #   tools/fuzz.sh merge TARGET            keep only the new inputs of TARGET's corpus (the
 #                                         files git does not track) that add coverage
@@ -23,9 +23,8 @@
 # The toolchain is the pinned nightly of tools/nightly-toolchain unless FUZZ_TOOLCHAIN
 # says otherwise; `compare` uses the default toolchain. Every libFuzzer run refuses a
 # single allocation above 64 MiB, so that a size an input declares (a zstd window) never
-# turns into memory (docs/research/sota-testing.md, challenge 10), and an input that
-# runs for more than 10 seconds. The targets also bound the work and the heap of each
-# input (tools/fuzz-harness).
+# turns into memory, and an input that runs for more than 10 seconds. The targets also
+# bound the work and the heap of each input (tools/fuzz-harness).
 
 set -euo pipefail
 
@@ -149,8 +148,7 @@ case "${1:-}" in
         git -C "$corpus" ls-files --others -z . | (cd "$corpus" && xargs -0 -r mv -t "$new")
         # libFuzzer's merge adds to the first directory the inputs of the others that
         # reach coverage it does not have; without counters, coverage is the edges
-        # reached, not how often (with them, 102 of 126 inputs of a 30-second run were
-        # kept for one new edge).
+        # reached, not how often, which would keep most inputs.
         # shellcheck disable=SC2046
         fuzz "$2" run "$2" "fuzz/corpus/$2" "$new" -- -merge=1 -use_counters=0 $(limits "$2")
         echo "$2: $(git -C "$corpus" ls-files --others . | wc -l) of $(find "$new" -type f | wc -l) new inputs add coverage"

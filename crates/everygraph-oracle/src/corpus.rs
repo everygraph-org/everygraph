@@ -290,7 +290,7 @@ pub fn specs(tier: Tier) -> Vec<GraphSpec> {
         };
         push(family, directed, decorations, semantics, seed);
     }
-    // Sparse ids last, so that adding them did not rename the graphs above. Gaps cross
+    // Sparse ids last: a graph's name holds its place in the list. Gaps cross
     // 2^7, 2^14 and 2^21 (4-byte LEB128 codes); 2^28 would need n > 2^28, whose O(n)
     // reference arrays do not fit the memory limit.
     let sparse: &[(u32, bool)] = match tier {
@@ -313,7 +313,7 @@ pub fn specs(tier: Tier) -> Vec<GraphSpec> {
         );
     }
     // Kept loops and every `duplicates` mode on weighted graphs with repeated rows; last,
-    // so that adding them renamed no graph above.
+    // so that the graphs above keep their names.
     for directed in [false, true] {
         for (i, (f, d, sem)) in semantic_cases().into_iter().enumerate() {
             push(f, directed, d, sem, 500 + i as u64);

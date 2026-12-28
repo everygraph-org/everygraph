@@ -1,6 +1,5 @@
-# Cargo build output. `target-*/` covers the per-configuration directories the lab
-# scripts use; the pattern is not `target*/`, which would also hide a source directory
-# named `targets`.
+# Cargo build output. `target-*/` covers the directories of one configuration; the pattern
+# is not `target*/`, which would also hide a source directory named `targets`.
 target/
 **/target-*/
 
@@ -41,7 +40,7 @@ oracle/.cache/
 # The host's paths and sizes (.env.local.example lists them)
 .env.local
 
-# Claude Code: local settings and agents' worktrees
+# Local settings of tools
 .claude/settings.local.json
 .claude/worktrees/
 

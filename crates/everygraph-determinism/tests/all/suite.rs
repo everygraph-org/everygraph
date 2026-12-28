@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! DESIGN D14 across threads, chunkings, sources and repetition (#54): the graph build,
-//! every whole-graph kernel, weighted `PageRank`, eigenvector and SSSP with weights
-//! over 2^-20 to 2^21, and Leiden, also with those weights; and order probes of the
-//! reduction primitives.
+//! ADR 0014 across threads, chunkings, sources and repetition: the graph build, every
+//! whole-graph kernel, weighted `PageRank`, eigenvector and SSSP with weights over 2^-20
+//! to 2^21, and Leiden, also with those weights; and order probes of the reduction
+//! primitives.
 
 #![forbid(unsafe_code)]
 #![allow(
@@ -539,7 +539,7 @@ fn bits(l: &Lanes) -> Vec<u64> {
     l.0.iter().map(|x| x.to_bits()).collect()
 }
 
-/// R15b of `docs/research/sota-numerics.md`: the summation tree of the edge-map
+/// R15b of `docs/spec/numerics.md`: the summation tree of the edge-map
 /// framework's reduction (every scan, as `PageRank`'s float sums would use it) and of
 /// `par::map_ranges` is the specified one at every thread count, chunking and source.
 #[test]

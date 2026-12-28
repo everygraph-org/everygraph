@@ -4,8 +4,8 @@
 //! climb over [`Recipe`]s with a fixed seed (targeted property-based testing). A recipe
 //! is kept when it raises, for some operation, the slope between its two largest sizes
 //! ([`top_slope`]) or the maximum of any
-//! phase, even if nothing failed (`MemLock`, `PerfFuzz`;
-//! `docs/research/sota-testing.md` challenge 3, items 2 and 3). Fitness is counted in
+//! phase, even if nothing failed (`MemLock`, `PerfFuzz`).
+//! Fitness is counted in
 //! bytes, never in time or resident memory.
 
 use std::collections::BTreeMap;
@@ -77,8 +77,7 @@ pub fn growth(ops: &[Op], recipe: &Recipe, sizes: &[u32], dir: &Path) -> Vec<Gro
             };
             let exempt = known(op).map_or(&[][..], |k| k.phases);
             // Twice, and the lesser: heap one run holds for a moment and the next does
-            // not is not growth (the search saw 1.7 B/node once on a hubs recipe that
-            // measures 0.02 again); untracked heap that grows is in both.
+            // not is not growth; untracked heap that grows is in both.
             let again = at(budget);
             let run = if again.outcome == Outcome::Done
                 && again.untracked_outside(exempt) < run.untracked_outside(exempt)

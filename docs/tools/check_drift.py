@@ -1,47 +1,42 @@
 #!/usr/bin/env python3
-"""Check the drift that the repository sweeps find most often (standard library only).
+"""Check what drifts most often in the repository (standard library only).
 
 Checks:
   1. Code under crates/, tools/ and bench/ names no closed issue: a `TODO(#N)` tag, a #N
      in a string literal or an `issues/N` link fails when N is closed and the same line
      names no other issue: with --github, no open one. Closed issues are those that
      --closes names ("Closes #N" in a pull request) and, with --github, those GitHub lists
-     as closed. A `reference` or
-     `source` of a benchmark spec says where a number comes from: it may be closed. The
-     tests of the tools (tools/test_*) hold made-up numbers.
-  2. No file outside the records (lab/, bench/results/, docs/research/) names an issue in
-     the old way: a path under the plan's old directory, or a name shaped like the old
-     ones (a milestone or a track, two digits). An issue is `#N`;
-     docs/research/issue-names.md has the number of each old name. A path of lab/ and a
-     path pinned to a commit (`COMMIT:path`) keep their words.
-  3. Every Rust file outside lab/ that allows `unsafe_code` says in its module comment
+     as closed. A `reference` or `source` of a benchmark spec says where a number comes
+     from: it may be closed. The tests of the tools (tools/test_*) hold made-up numbers.
+  2. No file outside bench/results/ names an issue in the old way: a path under the plan's
+     old directory, or a name shaped like the old ones (a milestone or a track, two
+     digits). An issue is `#N`. A path pinned to a commit (`COMMIT:path`) keeps its words.
+  3. Every Rust file that allows `unsafe_code` says in its module comment
      (`//!`) why safe code is not enough ("Why safe code is not enough" or "Why
      `unsafe`") and which Miri test reaches its `unsafe` code ("Miri test", or why none
      is possible). These files are the list of `unsafe` modules: --unsafe prints it.
-  4. Every card id of the review of 2026-12 that a tracked text file or an open issue
-     cites names a card: a word shaped like an id (`zheng-2015-flashgraph`: a name, a
-     year, a word) is a `## <id>` heading of some
-     `docs/research/review-2026-12/*/cards.md`, unless NOT_CARDS lists it; a link
-     `cards.md#<id>` names a heading of the file it points to.
+  4. No document has a private numbering (PRIVATE): a decision by its row (`DESIGN D9`), a
+     section of a review (`REPORT § 8`), a study of the research (`sota-…`), a milestone by
+     a letter and a number. Cite the decision record, the specification or the open issue.
+     The documents are those of check 5; a path pinned to a commit keeps its words.
   5. No document cites in backticks a repository path or a test that is gone. The
-     documents are the tracked Markdown files outside the records and docs/reports/, and
-     the open issues. Only inline code spans count: fenced blocks hold commands and
-     outputs, and a ticked box (`- [x]`) is a record of what was done.
+     documents are the tracked Markdown files outside bench/results/, and the open
+     issues. Only inline code spans count: fenced blocks hold commands and outputs, and a
+     ticked box (`- [x]`) is a record of what was done.
      - A path is a word of a span made of names joined by `/`, or one file name with a
        known extension (FILE_EXT). A word with a variable, a glob or a placeholder (`$`,
        `*`, `?`, `{`, `<`, `…`, `~`), an absolute path and a URL are not paths; a
-       trailing `:LINE`, `#anchor` or `::item` is dropped. Paths under lab/ (history)
-       and bench/results/ (old runs) are not checked.
+       trailing `:LINE`, `#anchor` or `::item` is dropped. Paths under bench/results/
+       (old runs) are not checked.
      - A test name is a span that is one snake_case word of four parts or more, the shape
        of this repository's test names, after a `path::` prefix or `()` is dropped.
      - A citation fails only when it is gone: a path that git history deleted or moved
-       (renames count as deletions) and that no tracked file or directory outside lab/
-       now ends with, under its crate too (`core/src` is `everygraph-core/src`); a test
-       name that a removed `fn` or `def` line held and that no code file outside the
-       records still names. A path or name that never existed passes: a file that a run
-       creates (`results.txt`, `.env.local`), a path of the data root, a file or test
-       that an open issue will add. A shallow clone sees less history, so it finds
-       less, never more.
+       (renames count as deletions) and that no tracked file or directory now ends with,
+       under its crate too (`core/src` is `everygraph-core/src`); a test name that a
+       removed `fn` or `def` line held and that no code file still names. A path or name
+       that never existed passes: a file that a run creates (`results.txt`, `.env.local`),
+       a path of the data root, a file or test that an open issue will add. A shallow
+       clone sees less history, so it finds less, never more.
   6. No open issue cites a line number of a file in the repository ("l. 85", "lines 3-4",
      "path.rs:447", "#L12"): it goes stale after a refactor, so cite the item (function,
      type, section) instead. Code outside the repository may keep its line numbers.
@@ -49,7 +44,7 @@ Checks:
 Without --github the checks read the tree (and --closes) alone, so they fail only on a
 change of the tree: they run in every gate, in docs.yml and in the pre-commit hook. What
 needs the issues (the closed ones, the text of the open ones) runs with --github, after a
-merge (tools/merge.sh). Only the issues that the owner's account wrote are read as text.
+merge. Only the issues that the repository's own account wrote are read as text.
 
 Usage: python3 docs/tools/check_drift.py [--root REPO] [--closes TEXT] [--github] [--unsafe]
 Exit status 0 when every check passes, 1 otherwise.
@@ -70,8 +65,8 @@ CODE_EXT = {".rs", ".py", ".pyi", ".sh", ".toml", ".yml", ".yaml", ".js", ".mjs"
 PROVENANCE = re.compile(r'\b(?:reference|source) = "')
 OLD_NAME = re.compile(r"(?<![\w.-])(?:(?:\.\.?/)*plan(?=/)[\w./-]*[\w/]"
                       r"|(?:[fm]\d|g|rs|v02|x-(?:an|dyn|proj|scale|ui))-\d\d[a-z]?(?:-[a-z0-9]+)*(?![A-Za-z0-9-]))")
-# What makes an old name the name of something else: a path of lab/, or a commit.
-KEEPS_NAME = re.compile(r"(?:^|[/:])lab/\S*$|\b[0-9a-f]{7,40}:\S*$")
+# What makes an old name the name of something else: a commit.
+KEEPS_NAME = re.compile(r"\b[0-9a-f]{7,40}:\S*$")
 TODO_REF = re.compile(r"\b(?:TODO|FIXME)\(#(\d+)\)")
 LINK_REF = re.compile(r"\bissues/(\d+)\b")
 ISSUE_REF = re.compile(r"(?<![\w/&#])#(\d+)\b")
@@ -84,13 +79,9 @@ BACKTICK = re.compile(r"`([^`]+)`")
 ALLOW_UNSAFE = re.compile(r"#!?\[\s*(?:allow|expect)\s*\([^)]*\bunsafe_code\b")
 UNSAFE_REASON = re.compile(r"Why (?:safe code is not enough|`unsafe`)")
 MIRI_TEST = re.compile(r"\bMiri test\b")
-REVIEW = "docs/research/review-2026-12"
-CARD_HEAD = re.compile(r"^## ([a-z0-9-]+)$", re.M)
-CARD_ID = re.compile(r"(?<![\w/.#-])[a-z][a-z0-9]*-(?:19|20)\d\d-[a-z][a-z0-9]*(?:-[a-z0-9]+)*"
-                     r"(?![\w-]|\.[a-z])")
-CARD_LINK = re.compile(r"\]\(((?:[\w.-]+/)*cards\.md)#([^)]+)\)")
-TEXT_EXT = {".md", ".py", ".rs", ".toml", ".yml", ".yaml", ".txt", ".sh", ".html", ".js", ".mjs"}
-RECORDS = ("lab/", "bench/results/", "docs/research/")
+PRIVATE = re.compile(r"\bDESIGN(?:\.md)?`? D\d+\b|§ ?M\d-\d+|\bREPORT(?:\.md)?`? §|\bsota-[a-z][a-z-]*"
+                     r"|\br\d{1,2}(?:-[a-z]+)?,? (?:[A-Z]\d|§)|\bmilestones? [FM]\d\b")
+RECORDS = "bench/results/"
 FENCE = re.compile(r"^\s*(```|~~~)")
 TICKED = re.compile(r"^\s*[-*] \[[xX]\]")
 PATH_WORD = re.compile(r"[\w.+-]+(?:/[\w.+-]+)*/?")
@@ -100,8 +91,6 @@ FILE_EXT = {".rs", ".py", ".pyi", ".md", ".toml", ".yml", ".yaml", ".json", ".sh
 TEST_NAME = re.compile(r"[a-z][a-z0-9]*(?:_[a-z0-9]+){3,}")
 WORD = re.compile(r"\w+")
 REMOVED_DEF = re.compile(r"^-.*?\b(?:fn|def)\s+(\w+)", re.M)
-# Words shaped like a card id that name something else.
-NOT_CARDS = {"sk-2005-sym": "a LAW graph", "gsh-2015-host": "a LAW graph"}
 
 
 def tracked(root):
@@ -126,7 +115,7 @@ def check_code(root, files, closed, opened):
     out = []
     for rel in files:
         if (not rel.startswith(tuple(d + "/" for d in CODE_DIRS))
-                or rel.startswith((*RECORDS, "tools/test_"))
+                or rel.startswith((RECORDS, "tools/test_"))
                 or pathlib.PurePath(rel).suffix not in CODE_EXT):
             continue
         for k, line in enumerate(read(root / rel).splitlines(), 1):
@@ -145,8 +134,7 @@ def check_code(root, files, closed, opened):
 
 
 def check_old_names(root, files):
-    return [(f"{rel}:{k}", f"cites '{m.group()}' of the old plan; an issue is #N "
-                           f"(docs/research/issue-names.md)")
+    return [(f"{rel}:{k}", f"cites '{m.group()}' of the old plan; an issue is #N")
             for rel in files if not rel.startswith(RECORDS)
             for k, line in enumerate(read(root / rel).splitlines(), 1)
             for m in OLD_NAME.finditer(line)
@@ -170,10 +158,10 @@ def check_line_numbers(files, bodies):
 
 
 def unsafe_modules(root, files):
-    """The tracked Rust files outside lab/ that allow `unsafe_code`."""
+    """The tracked Rust files that allow `unsafe_code`."""
     out = []
     for rel in files:
-        if not rel.endswith(".rs") or rel.startswith("lab/"):
+        if not rel.endswith(".rs"):
             continue
         code = (line for line in read(root / rel).splitlines() if not line.lstrip().startswith("//"))
         if any(ALLOW_UNSAFE.search(line) for line in code):
@@ -196,27 +184,19 @@ def check_unsafe(root, files):
     return out
 
 
-def check_card_ids(root, files, bodies):
-    cards = {rel: set(CARD_HEAD.findall(read(root / rel)))
-             for rel in files if rel.startswith(REVIEW + "/") and rel.endswith("/cards.md")}
-    ids = set().union(*cards.values())
-    texts = {rel: read(root / rel) for rel in files
-             if pathlib.PurePath(rel).suffix in TEXT_EXT}
-    out = []
-    for place, text in {**texts, **bodies}.items():
-        for k, line in enumerate(text.splitlines(), 1):
-            if place in cards and CARD_HEAD.fullmatch(line):
-                continue
-            for key in CARD_ID.findall(line):
-                if key not in ids and key not in NOT_CARDS:
-                    out.append((f"{place}:{k}", f"cites '{key}', which is no card of the review "
-                                                f"of 2026-12 (a `## {key}` in a cards.md)"))
-            for target, key in CARD_LINK.findall(line):
-                path = posixpath.normpath(posixpath.join(posixpath.dirname(place), target))
-                if key not in cards.get(path, ()):
-                    out.append((f"{place}:{k}", f"links {target}#{key}, which is no heading "
-                                                f"of {path}"))
-    return out
+def documents(root, files):
+    """The tracked Markdown files outside the records, with their text."""
+    return {f: read(root / f) for f in files
+            if f.endswith(".md") and not f.startswith(RECORDS)}
+
+
+def check_private_names(root, files):
+    return [(f"{place}:{k}", f"has the private name '{m.group()}'; cite the decision record, "
+                             f"the specification or the open issue")
+            for place, text in documents(root, files).items()
+            for k, line in enumerate(text.splitlines(), 1)
+            for m in PRIVATE.finditer(line)
+            if not KEEPS_NAME.search(re.split(r"[\s`'\"(|]", line[:m.start()])[-1])]
 
 
 def spans(text):
@@ -270,19 +250,16 @@ def suffixes(paths):
 
 def check_citations(root, files, bodies):
     deleted, removed = history(root)
-    live = [f for f in files if not f.startswith("lab/")]
-    present = suffixes(live)
-    gone = suffixes(p for p in deleted if not p.startswith("lab/"))
+    present = suffixes(files)
+    gone = suffixes(deleted)
     words = set()
-    for rel in live:
+    for rel in files:
         if not rel.startswith(RECORDS) and pathlib.PurePath(rel).suffix in CODE_EXT:
             words |= set(WORD.findall(read(root / rel)))
-    crates = {f.split("/")[1][len("everygraph-"):] for f in live
+    crates = {f.split("/")[1][len("everygraph-"):] for f in files
               if f.startswith("crates/everygraph-")}
-    docs = {f: read(root / f) for f in files
-            if f.endswith(".md") and not f.startswith((*RECORDS, "docs/reports/"))}
     out = []
-    for place, text in {**docs, **bodies}.items():
+    for place, text in {**documents(root, files), **bodies}.items():
         here = posixpath.dirname(place)
         for k, span in spans(text):
             name = re.sub(r"^(?:[\w./-]+::)+|\(\)$", "", span)
@@ -293,7 +270,7 @@ def check_citations(root, files, bodies):
                 continue
             for word in span.split():
                 path = cited_path(word)
-                if path is None or path.startswith(("lab/", "bench/results/")):
+                if path is None or path.startswith(RECORDS):
                     continue
                 path = path.rstrip("/")
                 forms = {path}
@@ -314,7 +291,7 @@ def check(root, closes="", closed=None, opened=None, bodies=None):
     closed = set(closed or ()) | {int(n) for n in CLOSING.findall(closes or "")}
     findings = (check_code(root, files, closed, opened) + check_old_names(root, files)
                 + check_line_numbers(files, bodies) + check_unsafe(root, files)
-                + check_card_ids(root, files, bodies) + check_citations(root, files, bodies))
+                + check_private_names(root, files) + check_citations(root, files, bodies))
     return [f"{place}: {message}" for place, message in findings]
 
 

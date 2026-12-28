@@ -209,7 +209,7 @@ impl fmt::Display for OwnedKey {
 
 /// How the identifiers of a column are represented: chosen by [`KeyKind::detect`] from
 /// a sample and checked on every key while the dictionary is built. A key that does
-/// not fit is an invalid row (`design/DECISIONS.md`, "Identifier columns"): it is left
+/// not fit is an invalid row (`docs/spec/graph-semantics.md` § 2.3): it is left
 /// out and reported, and the kind does not change.
 ///
 /// Every kind but [`KeyKind::Bytes`] stores its keys as fixed-width bytes, so the key

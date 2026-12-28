@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 #
-# The nightly oracle suite (issue #6): the CI suite at larger scale, the golden files of
-# every tier-1 dataset of the registry and of the extra SNAP graphs, the LDBC Graphalytics
-# graphs of the S class (issue #177). Needs network (SNAP, Wikimedia, LDBC).
+# The nightly oracle suite: the CI suite at larger scale, the golden files of every tier-1
+# dataset of the registry and of the extra SNAP graphs, the LDBC Graphalytics graphs of
+# the S class. Needs network (SNAP, Wikimedia, LDBC).
 #
 #   oracle/run-nightly.sh               # work directory under $TMPDIR, removed at the end
 #   ORACLE_WORK=dir oracle/run-nightly.sh

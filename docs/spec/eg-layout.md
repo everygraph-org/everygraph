@@ -1,8 +1,8 @@
 # The layout of a map tree: layout, version 1
 
-Status: specification, not frozen (`eg-container.md`, "Status"). Implemented by
-`crates/everygraph-map/src/layout/`. A **layout** gives a disc to every region of a map
-tree (`eg-communities.md` § 6) and to every node, nested (DESIGN D17, ADR 0017).
+A **layout** gives a disc to every region of a map tree (`eg-communities.md` § 6) and to
+every node, one inside the other (ADR 0017). `crates/everygraph-map/src/layout/` writes and
+reads it. It is a stored result of the graph file (`eg-container.md` § 6).
 
 ## 1. Names
 
@@ -41,8 +41,9 @@ is in the file; it lists the others as unchecked.
 
 - **A pair has no direction**, as in the map tree: a node's place depends on the pairs inside
   its leaf, and a pair in one of the two lists is one. A loop is none.
-- **The parent's frame**, not the map's: the precision does not fall with the depth, and a
-  subtree is laid out, stored and checked alone.
-- **One radius for the nodes of a leaf**: they are equal, so a copy a node says nothing.
+- **Each disc is in the frame of its parent**, not of the map: the precision does not fall
+  with the depth, and one subtree is laid out, stored and checked alone.
+- **One radius for all the nodes of a leaf**: they are equal, so a copy for each node says
+  nothing.
 - **No seed and no option in the key**: the solver draws no random number. A change of the
   solver is a new version.

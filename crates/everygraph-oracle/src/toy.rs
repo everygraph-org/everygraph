@@ -4,12 +4,12 @@
 //! catches the mistakes chunked, parallel graph code makes.
 //!
 //! The toy builds an undirected adjacency from the events (two storages: raw arrays and a
-//! delta + LEB128 code; a kept loop is its node's own entry, once), cuts it into chunks of about `chunk_entries` entries the way the
-//! lab prototype does, and runs degrees, components (min-label propagation), PageRank and
-//! a quotient graph over the chunks on `threads` scoped threads; and the modularity of the
-//! graph's partition, also of a directed graph, on the weight of each pair of the
-//! undirected projection. Without a bug its results are identical under every
-//! configuration and pass every check.
+//! delta + LEB128 code; a kept loop is its node's own entry, once), cuts it into chunks
+//! of about `chunk_entries` entries, and runs degrees, components (min-label
+//! propagation), PageRank and a quotient graph over the chunks on `threads` scoped
+//! threads; and the modularity of the graph's partition, also of a directed graph, on the
+//! weight of each pair of the undirected projection. Without a bug its results are
+//! identical under every configuration and pass every check.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -260,7 +260,7 @@ fn decode(bytes: &[u8]) -> Vec<u32> {
     out
 }
 
-/// Contiguous node ranges holding about `target` entries each (the lab's `edge_chunks`).
+/// Contiguous node ranges holding about `target` entries each.
 fn chunks(offsets: &[u64], target: u64) -> Vec<(usize, usize)> {
     let n = offsets.len() - 1;
     let mut out = Vec::new();

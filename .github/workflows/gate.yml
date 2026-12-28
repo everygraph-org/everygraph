@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 #
-# The regression gate (#55; bench/specs/gate.toml, bench/README.md "The regression
-# gate"): a base and a head commit, built in two parallel jobs, each linked in 4 code
-# layouts, then run in paired, interleaved rounds of one harness run on one free runner,
-# the layouts pooled. The verdict of each pair comes from ratios inside this job; no time
-# is compared with a number from another run or another machine (REPORT § 8.3). The job
-# fails when a pair is slower by more than δ, or has too few rounds to judge.
+# The regression gate (bench/specs/gate.toml, bench/README.md "The regression gate"): a
+# base and a head commit, built in two parallel jobs, each linked in 4 code layouts, then
+# run in paired, interleaved rounds of one harness run on one free runner, the layouts
+# pooled. The verdict of each pair comes from ratios inside this job; no time is compared
+# with a number from another run or another machine (bench/README.md). The job fails when
+# a pair is slower by more than δ, or has too few rounds to judge.
 #
 # Called by ci.yml each night and each week on dev: the base is the head of the last
 # scheduled run whose paired rounds passed, so one run judges every commit merged since,

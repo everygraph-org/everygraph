@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Leiden (Traag, Waltman and van Eck 2019) with the choices of DESIGN D14 and D15: the
+//! Leiden (Traag, Waltman and van Eck 2019) with the choices of ADR 0014 and 0015: the
 //! driver over levels and iterations, and its options and result.
 //!
 //! One iteration: on each level, local moving, then refinement inside the communities
@@ -67,7 +67,7 @@ impl Coarsening {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mode {
     /// The same result for the same input and seed, at any thread count, chunking and
-    /// source (DESIGN D14). The default.
+    /// source (ADR 0014). The default.
     #[default]
     Deterministic,
     /// Moves applied as they are found, by every thread at once, except the heavy nodes,
@@ -80,7 +80,7 @@ pub enum Mode {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[cfg_attr(not(feature = "arms"), allow(dead_code))]
 pub enum Refinement {
-    /// The best positive gain (the lab's choice, FINDINGS § B2).
+    /// The best positive gain (#455).
     #[default]
     Greedy,
     /// A draw among the gains of at least zero, with probability proportional to
@@ -151,7 +151,7 @@ pub struct Arms {
 pub struct Options {
     /// Deterministic (the default) or fast.
     pub mode: Mode,
-    /// Iterations: one by default; three is the quality mode (DESIGN D15).
+    /// Iterations: one by default; three is the quality mode (ADR 0015).
     pub iterations: NonZeroU32,
     /// Modularity by default.
     pub objective: Objective,
@@ -183,7 +183,7 @@ impl Default for Options {
 }
 
 impl Options {
-    /// The quality mode: three iterations (DESIGN D15).
+    /// The quality mode: three iterations (ADR 0015).
     #[must_use]
     pub fn quality() -> Self {
         Self {

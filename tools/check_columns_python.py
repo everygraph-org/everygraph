@@ -31,7 +31,7 @@ out-adjacency and the in-adjacency
 event weights and the pair sums add up to the input's weights, the event times are the
 input's, `edges` adds up to the rows, and `first` is never after `last`.
 
-With `--big` it runs instead the check of docs/research/sota-ingest-query.md C4: a
+With `--big` it runs instead the check of a large file: a
 float32 column of 2^27 rows in two batches and a dictionary-encoded uint8 column,
 written twice (RAYON_NUM_THREADS=1 and 32) to identical bytes, then read as above.
 Run it under a memory limit (about 3 GB):

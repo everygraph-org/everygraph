@@ -8,11 +8,10 @@
 //! neighbour drawn by a counter-based hash of the node from the first
 //! [`PREFIX`](crate::edge_map::PREFIX) entries of its list, so that a compressed list is
 //! decoded no further, and the forest is flattened. The most frequent label among 1,024
-//! drawn nodes is then the giant component. First neighbours alone ("kout-afforest",
-//! the lab's Afforest) fail on graphs whose lists are in a locally clustered order, as a
-//! community order makes them: the first neighbour is then in the node's own cluster
-//! (`ConnectIt` § 5.2; `docs/research/sota-kernels.md`, challenge 6). Sampling is
-//! skipped when there are fewer than three entries per node.
+//! drawn nodes is then the giant component. First neighbours alone ("kout-afforest") fail
+//! on graphs whose lists are in a locally clustered order, as a community order makes
+//! them: the first neighbour is then in the node's own cluster (`ConnectIt` § 5.2).
+//! Sampling is skipped when there are fewer than three entries per node.
 //!
 //! **Finish** (UF-Rem-CAS with splicing). Every list is joined, except, on a symmetric
 //! graph, the lists of the giant component's nodes: an edge from the giant component to
@@ -20,7 +19,7 @@
 //!
 //! **Labels.** A parent is never larger than its child, so a root is the smallest node of
 //! its tree, and after the final flattening every node holds the smallest node of its
-//! component, whatever order the joins land in (DESIGN D14). The sampling changes only
+//! component, whatever order the joins land in (ADR 0014). The sampling changes only
 //! the work.
 
 use std::num::NonZeroUsize;

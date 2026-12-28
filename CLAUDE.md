@@ -1,9 +1,9 @@
 # Everygraph: the coordinator's rules
 
 Everygraph is a single-machine graph engine: a Rust core, with Python, a command line and
-a map viewer. The owner delegated its development to Claude. Sessions end and context is
-lost, so **the repository and its GitHub issues are the memory**. Follow these rules even
-when a shortcut looks safe.
+a map viewer. These are the rules for who coordinates the work in this repository. Sessions
+end and context is lost, so **the repository and its GitHub issues are the memory**. Follow
+these rules even when a shortcut looks safe.
 
 **What the owner wants**
 
@@ -131,10 +131,10 @@ that is normal while it is seen, owned and fixed soon.
 
 ## 5. Changing a decision
 
-A decision of `docs/DESIGN.md` changes by a new or amended ADR (context, measurement,
-decision, consequences), with its rows of DESIGN.md and `docs/adr/README.md` in the same
-pull request. Never build something different without one. When a specification changes,
-tell the open pull requests that implement it.
+A decision of `docs/DESIGN.md` changes by a new or amended ADR (context, measurement, decision,
+consequences), with its row in `docs/adr/README.md` in the same pull request. Never build
+something different without one. When a specification changes, tell the open pull requests that
+implement it.
 
 ## 6. Agents
 
@@ -182,8 +182,8 @@ advice. Prepare everything, say what is needed and why, and go on with other wor
   in `docs/STATE.md`, and done in a later session.
 - **The guard rails stay on.** The settings deny publishing, visibility changes,
   force-pushes and deleting the repository. Only the owner changes permissions.
-- **The three product promises** (`docs/DESIGN.md` § 2) change only with evidence and an
-  ADR, reported prominently.
+- **The two guarantees** (`docs/DESIGN.md` § 1) change only with evidence and an ADR, reported
+  prominently.
 - **No money:** free GitHub-hosted runners only, no self-hosted runner.
 - **No credit** to an assistant or a tool in a commit, a pull request, an issue or a
   comment (`docs/WORKER.md` § 6).

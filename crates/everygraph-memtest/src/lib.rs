@@ -24,8 +24,7 @@
 //! Why two measures: the counting allocator sees every byte asked for, by any code, so
 //! a buffer that nobody reserved shows at any size, but not what the allocator keeps
 //! after a free; the control group sees what the process really holds, but only at
-//! sizes where the difference is larger than the noise (`design/DECISIONS.md`, "The
-//! memory promise covers the process").
+//! sizes where the difference is larger than the noise (ADR 0035).
 
 pub mod cgroup;
 pub mod counting;

@@ -2,7 +2,7 @@
 
 //! Graphs for the search: a [`Recipe`] of components (random edges, hubs, a long chain,
 //! many small components, repeated rows, isolated nodes, sparse or text identifiers;
-//! Singularity's generator components, `docs/research/sota-testing.md` challenge 3)
+//! Singularity's generator components)
 //! written as a text edge list. [`FAMILIES`] are the fixed recipes every operation is
 //! checked on.
 

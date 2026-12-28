@@ -1,0 +1,348 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Everygraph style — Data &amp; map</title>
+<link rel="stylesheet" href="../fonts.css">
+<link rel="stylesheet" href="../tokens.css">
+<link rel="stylesheet" href="assets/base.css">
+<style>
+/* layout of this page; every colour, radius and duration is a token */
+.section, .sub { scroll-margin-top: calc(var(--topbar) + var(--space-3)); }
+.toc { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-4); margin-top: var(--space-4); font-size: var(--text-sm); }
+.toc a { color: var(--ink-2); } .toc .num { color: var(--muted); margin-right: 4px; }
+.section > h2 .num { color: var(--muted); font-weight: var(--weight-regular); margin-right: var(--space-2); }
+.stack { display: grid; gap: var(--space-4); } .sub > p, .sub > .note { margin-bottom: var(--space-3); }
+.pair > [data-theme] > h4 { margin-bottom: var(--space-3); font-size: var(--text-sm); color: var(--ink-2); font-weight: var(--weight-medium); }
+.pair > [data-theme] { min-width: 0; }
+.pair.maps > [data-theme] { padding: var(--space-3); }
+table.mx td.near { background: var(--warn-soft); }
+.fail { color: var(--err); font-weight: var(--weight-medium); }
+td .chip-sw, .chip-sw { display: inline-block; width: 12px; height: 12px; border-radius: var(--radius-xs); margin-right: 6px; vertical-align: -1px; }
+.spec-list { display: grid; grid-template-columns: 28px 170px 1fr; gap: 6px var(--space-3); font-size: var(--text-sm); line-height: var(--lh-sm); align-items: baseline; }
+.spec-list .n { font: var(--weight-medium) var(--text-xs)/18px var(--font-mono); width: 20px; height: 20px; border: var(--border) solid var(--ink); border-radius: var(--radius-round); text-align: center; }
+.spec-list b { font-weight: var(--weight-semibold); } .spec-list span { color: var(--ink-2); }
+.two { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-5); align-items: start; }
+.rules { display: grid; gap: var(--space-2); padding-left: 18px; font-size: var(--text-sm); line-height: var(--lh-md); color: var(--ink-2); max-width: var(--content); }
+.rules b { color: var(--ink); font-weight: var(--weight-semibold); }
+
+/* palette specimens */
+.sw-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: var(--space-4) var(--space-3); }
+.sw-cell { display: grid; grid-template-columns: 1fr auto; gap: 6px var(--space-2); align-items: center; }
+.sw-fill { grid-column: 1 / -1; height: 36px; border-radius: var(--radius-sm); display: flex; align-items: flex-end; padding: 4px 6px; font-size: var(--text-xs); font-weight: var(--weight-medium); }
+.sw-out { height: 26px; border: var(--border-strong) solid; border-radius: var(--radius-round); }
+.sw-dots { display: flex; gap: 5px; align-items: center; } .sw-dots i { border-radius: var(--radius-round); display: block; }
+.sw-name { grid-column: 1 / -1; font-size: var(--text-xs); line-height: var(--lh-xs); font-weight: var(--weight-medium); }
+.sw-cell > .num { grid-column: 1 / -1; margin-top: -6px; }
+.sim-rows { margin-top: var(--space-4); display: grid; gap: 4px; }
+.sim-row { display: grid; grid-template-columns: 96px repeat(10, 1fr); gap: 3px; align-items: center; } .sim-row i { height: 10px; border-radius: var(--radius-xs); }
+.mx-block { margin-top: var(--space-4); } .mx-block > h4 { margin-bottom: var(--space-2); }
+.mx-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: var(--space-4); padding: var(--space-4); border: var(--border) solid var(--line); border-radius: var(--radius-md); background: var(--bg); color: var(--ink); }
+.mx-h { font-size: var(--text-sm); margin-bottom: 6px; } .mx-f { font-size: var(--text-xs); line-height: var(--lh-md); margin-top: 6px; color: var(--ink-2); }
+table.mx { border-collapse: collapse; font: var(--text-xs)/1 var(--font-mono); font-variant-numeric: tabular-nums; }
+table.mx td, table.mx th { width: 23px; height: 21px; text-align: center; padding: 0; font-weight: var(--weight-regular); color: var(--ink-2); font-size: 11px; }
+table.mx th i { display: block; width: 13px; height: 13px; margin: 0 auto; border-radius: var(--radius-xs); }
+table.mx td.dg { background: var(--surface-2); }
+table.mx td.bad { background: var(--err-soft); color: var(--err); font-weight: var(--weight-bold); text-decoration: underline; }
+table.mx td.near { color: var(--ink); font-weight: var(--weight-medium); }
+.lg { background: var(--surface); border: var(--border) solid var(--line); border-radius: var(--radius-md); padding: var(--space-3) var(--space-4); font-size: var(--text-sm); width: 300px; }
+.lg-t { font-weight: var(--weight-semibold); margin-bottom: 6px; }
+.lg-row { display: grid; grid-template-columns: 12px 1fr auto; gap: var(--space-2); align-items: center; padding: 2px 0; } .lg-row i { width: 12px; height: 12px; border-radius: var(--radius-xs); }
+.lg-row.other { border-top: var(--border) solid var(--line); margin-top: 4px; padding-top: 6px; }
+.lg-n { margin-top: 6px; font-size: var(--text-xs); line-height: var(--lh-xs); color: var(--muted); }
+
+/* the map specimen frame */
+.mapframe { position: relative; background: var(--map-bg); color: var(--ink); border: var(--border) solid var(--line); border-radius: var(--radius-md); overflow: hidden; }
+.mf-canvas { position: relative; } .mf-canvas svg { display: block; width: 100%; height: auto; }
+.mf-crumbs { position: absolute; left: var(--space-3); top: var(--space-3); display: flex; gap: var(--space-2); }
+.crumbbar, .levelind { display: inline-flex; align-items: center; gap: 6px; height: var(--control-sm); padding: 0 var(--space-2); background: var(--surface); border: var(--border) solid var(--line); border-radius: var(--radius-sm); font-size: var(--text-sm); color: var(--ink-2); white-space: nowrap; }
+.crumbbar b, .levelind b { color: var(--ink); font-weight: var(--weight-semibold); } .crumbbar .sep { color: var(--muted); }
+.levelind .ticks { display: inline-flex; gap: 2px; align-items: center; } .ticks i { width: 9px; height: 4px; background: var(--line-strong); border-radius: 1px; } .ticks i.on { background: var(--ink); } .ticks i.leaf { width: 4px; border-radius: var(--radius-round); }
+.capstrip { padding: 6px var(--space-3); background: var(--surface); border-top: var(--border) solid var(--line); font-size: var(--text-xs); line-height: var(--lh-xs); color: var(--ink-2); }
+.capstrip b { color: var(--ink); font-weight: var(--weight-medium); } .capstrip .sep { color: var(--muted); margin: 0 2px; }
+.mf-tip { position: absolute; padding: 6px var(--space-2); font-size: var(--text-xs); line-height: var(--lh-xs); white-space: nowrap; border-radius: var(--radius-md); }
+.mf-tip b { font-weight: var(--weight-semibold); }
+.mf-legend { position: absolute; left: var(--space-3); top: var(--space-3); background: var(--surface); border: var(--border) solid var(--line); border-radius: var(--radius-md); padding: var(--space-2) var(--space-3); font-size: var(--text-xs); line-height: var(--lh-xs); width: 232px; }
+.mf-legend.strip { position: static; width: auto; border: 0; border-top: var(--border) solid var(--line); border-radius: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px var(--space-4); }
+.mf-legend .lg-t { margin: 0; } .mf-legend .lg-n { margin: 0; } .lg-scale { width: 200px; flex: none; }
+.lg-steps { display: grid; grid-template-columns: repeat(5, 1fr); gap: 1px; } .lg-steps.seven { grid-template-columns: repeat(7, 1fr); } .lg-steps i { height: 10px; }
+.lg-ticks { display: flex; justify-content: space-between; margin-top: 2px; color: var(--ink-2); font-size: 11px; line-height: 12px; } .lg-ticks.seven { padding: 0 calc(100% / 14); font-size: 10px; }
+.lg-ticks.seven span { width: 0; display: flex; justify-content: center; white-space: nowrap; }
+.lg-cats { display: flex; flex-wrap: wrap; gap: 2px var(--space-3); } .lg-r { display: inline-flex; align-items: center; gap: 5px; color: var(--ink-2); } .lg-r i { width: 11px; height: 11px; border: var(--border-strong) solid; border-radius: var(--radius-round); flex: none; }
+.mf-msg { min-height: 262px; display: grid; place-items: center; padding: var(--space-4); text-align: center; } .mf-msg > div { max-width: 320px; display: grid; gap: var(--space-2); justify-items: center; }
+.mf-hist { position: relative; display: grid; grid-template-columns: repeat(12, 1fr); gap: 2px; align-items: end; height: 34px; padding: 4px var(--space-3) 0; background: var(--surface); border-top: var(--border) solid var(--line); }
+.mf-hist i { background: var(--line-strong); } .mf-hist i.in { background: var(--ink); }
+.mf-win { position: absolute; top: 2px; bottom: 0; margin: 0 var(--space-3); border: var(--border) solid var(--accent); background: color-mix(in srgb, var(--accent-soft) 50%, transparent); border-radius: var(--radius-xs); }
+
+/* drawing classes used inside the SVG specimens */
+.m-link { fill: none; stroke: var(--map-ink); stroke-linecap: round; } .m-line-halo { fill: none; stroke: var(--map-bg); stroke-linecap: round; }
+.m-sel { fill: none; stroke: var(--map-ink); stroke-width: 2; } .m-hover { fill: none; stroke: var(--map-ink); stroke-opacity: .55; stroke-width: 1; }
+.m-halo { paint-order: stroke; stroke: var(--map-bg); stroke-width: 3px; stroke-linejoin: round; }
+.m-chip { fill: var(--surface); stroke: var(--line); stroke-width: 1; }
+.m-path-case { fill: none; stroke: var(--map-bg); stroke-width: 6.5; stroke-linecap: round; stroke-opacity: .9; } .m-path { fill: none; stroke: var(--map-ink); stroke-width: 2.5; stroke-linecap: round; }
+.m-end { fill: var(--map-ink); stroke: var(--map-bg); stroke-width: 2; } .m-hop { fill: var(--map-bg); stroke: var(--map-ink); stroke-width: 2; }
+.m-mk { font: 700 12px var(--font-mono); fill: var(--map-ink); } .m-mk.end { fill: var(--map-bg); }
+.m-skel { fill: var(--map-ink); fill-opacity: .06; stroke: var(--line-strong); stroke-width: 1; stroke-opacity: .6; }
+.m-adj { stroke: var(--map-ink); stroke-width: 1; stroke-opacity: .75; }
+.co-line { stroke: var(--ink); stroke-width: 1; } .co-dot { fill: var(--ink); } .co-mk { fill: var(--surface); stroke: var(--ink); stroke-width: 1; } .co-n { font: 500 11px var(--font-mono); fill: var(--ink); }
+.c-axis { stroke: var(--line-strong); stroke-width: 1; } .c-grid { stroke: var(--line); stroke-width: 1; }
+.c-tick { font: 11px var(--font-mono); fill: var(--muted); } .c-tick.in { fill: var(--ink); } .c-title { font: var(--text-xs) var(--font-sans); fill: var(--ink-2); }
+.c-bar { fill: var(--line-strong); } .c-bar.in { fill: var(--ink); }
+.c-win-fill { fill: var(--accent-soft); } .c-win { fill: var(--accent-soft); fill-opacity: 0; stroke: var(--accent); stroke-width: 1; cursor: grab; } .c-handle { fill: var(--accent); cursor: ew-resize; }
+.c-line { fill: none; stroke: var(--ink); stroke-width: 1.5; stroke-linejoin: round; stroke-linecap: round; } .c-dot { fill: var(--ink); } .c-pt { fill: var(--ink); fill-opacity: .75; }
+
+/* ramps */
+.rampbox { display: grid; gap: var(--space-5); }
+.ramp-h { font-size: var(--text-sm); margin-bottom: 6px; } .ramp { display: grid; grid-template-columns: repeat(7, 52px); }
+.ramp > div { display: grid; justify-items: center; gap: 1px; font-size: 11px; } .ramp i { display: block; width: 52px; height: 28px; margin-bottom: 3px; }
+.ramp-l { display: block; margin-top: 2px; } .ramp-v { margin-top: 4px; color: var(--ink-2); }
+
+/* zoom levels, states */
+.zrow { display: grid; grid-template-columns: repeat(5, 1fr); gap: var(--space-3); } .zrow.three { grid-template-columns: repeat(3, 1fr); max-width: 760px; }
+.zl { min-width: 0; } .zl figcaption { margin-top: var(--space-2); display: grid; gap: 6px; } .zl-lv { display: flex; align-items: center; }
+.zl-lv .levelind { border: 0; background: none; padding: 0; font-size: var(--text-xs); height: auto; }
+.st-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--space-5) var(--space-4); } .st { min-width: 0; } .st h4 { margin-bottom: var(--space-2); } .st figcaption { margin-top: var(--space-2); }
+.cap2 { padding: 4px var(--space-2); background: var(--surface); border-top: var(--border) solid var(--line); }
+.ex { display: grid; grid-template-columns: 150px 1fr 1fr; gap: 6px var(--space-4); font-size: var(--text-sm); align-items: baseline; } .ex > b { font-weight: var(--weight-medium); } .ex .h { color: var(--muted); font-size: var(--text-xs); }
+
+/* charts and tables */
+.chart { background: var(--surface); border: var(--border) solid var(--line); border-radius: var(--radius-md); padding: var(--space-4); min-width: 0; }
+.chart > h4 { margin-bottom: 2px; } .chart > .sub2 { font-size: var(--text-xs); color: var(--muted); margin-bottom: var(--space-3); }
+#hist { touch-action: none; user-select: none; } #hist svg, #degree svg { display: block; }
+.rb-h { display: flex; justify-content: space-between; font-size: var(--text-xs); margin-bottom: var(--space-2); font-weight: var(--weight-medium); } .rb-h .muted { font-weight: var(--weight-regular); }
+.rb { display: grid; grid-template-columns: 18px 1fr auto; gap: 0 var(--space-2); align-items: baseline; padding: 5px 0 6px; font-size: var(--text-sm); }
+.rb > .muted { font-size: var(--text-xs); text-align: right; } .rb-v { font-weight: var(--weight-medium); } .rb-b { grid-column: 2 / 4; height: 3px; background: var(--surface-2); margin-top: 3px; } .rb-b i { display: block; height: 100%; background: var(--ink-2); }
+.rb-f { margin-top: var(--space-2); padding-top: var(--space-2); border-top: var(--border) solid var(--line); }
+td.sp { padding-top: 5px !important; padding-bottom: 3px !important; } td.sp svg { display: block; }
+table.t th.sorted { color: var(--ink); font-weight: var(--weight-semibold); } table.t td.sorted { color: var(--ink); font-weight: var(--weight-medium); }
+table.t tfoot td { border-bottom: 0; font-size: var(--text-sm); color: var(--ink-2); padding-top: var(--space-3); } table.t tfoot td > span:last-child { float: right; }
+table.t.bars td.bc { position: relative; padding-bottom: 11px; } table.t.bars td.bc i { position: absolute; right: var(--space-3); bottom: 5px; height: 3px; background: var(--ink-2); max-width: calc(100% - 2 * var(--space-3)); }
+table.t th[colspan] { text-align: left; border-bottom-width: var(--border); }
+.tablewrap { background: var(--surface); border: var(--border) solid var(--line); border-radius: var(--radius-md); padding: var(--space-2) var(--space-3) var(--space-3); overflow-x: auto; }
+</style>
+</head>
+<body>
+<main class="page">
+  <header>
+    <h1>Data &amp; map</h1>
+    <p>How data looks in Everygraph: the colours that carry it, the map and each of its states, the small charts and the tables around it. The page draws each specimen from <code>tokens.css</code>, so it shows and measures the values in force. Every map, number and name is invented. The rules are in <a href="../SPEC.md">SPEC.md</a>, and the geometry of a map in <code>docs/spec/egmap.md</code>.</p>
+    <nav class="toc" aria-label="Sections">
+      <a href="#s1"><span class="num">1</span>Categorical palette</a><a href="#s2"><span class="num">2</span>Colouring regions</a><a href="#s3"><span class="num">3</span>Sequential and diverging</a><a href="#s4"><span class="num">4</span>Map anatomy</a><a href="#s5"><span class="num">5</span>Zoom levels</a><a href="#s6"><span class="num">6</span>States</a><a href="#s7"><span class="num">7</span>Labels</a><a href="#s8"><span class="num">8</span>Small charts</a><a href="#s9"><span class="num">9</span>Tables</a>
+    </nav>
+  </header>
+
+  <!-- ============================== 1 ============================== -->
+  <section class="section" id="s1">
+    <h2><span class="num">1</span>Categorical palette</h2>
+    <p>Ten slots, <code>--d1</code> to <code>--d10</code>, for things that have no order: categories, labels, regions. One hue for a slot in both themes, each with its own lightness, so that a colour-blind reader can still use light against dark. No slot equals the accent or a status colour.</p>
+    <div class="sub">
+      <p class="note">Each slot as a fill with a label, as the outline of a region with its 12&#8239;% tint, and as dots of 8, 5 and 3&#8239;px. The three strips are the same ten colours as seen with each kind of colour blindness.</p>
+      <div class="pair"><div data-theme="light"><h4>Light</h4><div data-swatches></div></div><div data-theme="dark"><h4>Dark</h4><div data-swatches></div></div></div>
+    </div>
+    <div class="sub"><h3>How far apart they are</h3><div class="tablewrap" id="verdict-table"></div>
+      <p class="note" style="margin-top:var(--space-3)">ΔE is the Euclidean distance in OKLab × 100. Colour blindness is simulated with Machado, Oliveira and Fernandes (2009) at full severity, in linear RGB. The floors are 15 between two colours for normal vision and 8 under protanopia and deuteranopia; 6 to 8 is allowed only where something other than colour tells the two apart. <code>design/system/tools/measure.mjs</code> refuses a token below its floor.</p></div>
+
+    <div class="sub"><h3>Every pair, measured</h3>
+      <p class="note">Each cell is the distance between two slots. Cells under the floor are underlined on a tinted ground. The header squares show each colour as that reader sees it.</p>
+      <div class="mx-block"><h4>Light</h4><div data-matrices="light"></div></div>
+      <div class="mx-block"><h4>Dark</h4><div data-matrices="dark"></div></div>
+      <p class="note" style="margin-top:var(--space-4)"><b>What ten colours cannot do.</b> With one hue for both themes, 3&nbsp;:&nbsp;1 against the paper and a calm chroma, they cannot all be 8 apart for a red–green colour-blind reader: a search over that space ends near 7.5. So the ten are for charts and legends, where a label sits next to the colour. Where two colours meet with no label between them, use fewer:</p>
+      <div class="tablewrap" id="subset-table" style="margin-top:var(--space-3)"></div>
+    </div>
+
+    <div class="sub"><h3>Contrast against each surface</h3>
+      <p class="note">An outline or a dot needs 3 : 1 against what it sits on. Text never wears a data colour: labels stay in ink, with a coloured mark beside them.</p>
+      <div class="tablewrap" data-contrast></div>
+    </div>
+
+    <div class="sub"><h3>More than ten categories</h3>
+      <div class="two"><div><ol class="rules">
+        <li><b>Nine hues, then “other”.</b> The nine largest categories take <code>--d1</code> to <code>--d9</code> in order of size. Everything else is drawn in <code>--d10</code> and named “other”, with its total and the number of categories folded into it.</li>
+        <li><b>Never a generated tenth hue,</b> never a second pass through the palette, never lighter and darker versions of the same slot.</li>
+        <li><b>Colour follows the category, not the rank.</b> A category keeps its slot when a filter changes the order.</li>
+        <li><b>The reader can choose</b> which categories get a hue; the default is by size.</li>
+        <li><b>On the map, three hues at most</b> for an attribute, plus “other” and “none”. Any two regions can touch there.</li>
+      </ol></div><div class="lg" id="other-legend"></div></div>
+    </div>
+  </section>
+
+  <!-- ============================== 2 ============================== -->
+  <section class="section" id="s2">
+    <h2><span class="num">2</span>Colouring regions</h2>
+    <p>Each region of the top level gets a hue, and all that is in it keeps that hue: a region inside shifts a little for each sibling and moves towards the canvas with depth. So one hue means “inside the same region”, which is true. The nine anchors are <code>--d1</code> to <code>--d9</code>; regions that touch never share one. A region of leftovers (an aggregate, the nodes without a group) is grey, <code>--d10</code>: colour does not name what has no name.</p>
+    <p class="note">The viewer draws five hues by the id of the region today, and two that touch can have the same one (#1124).</p>
+    <div class="sub"><h3>The sample map, both themes</h3>
+      <div class="pair maps"><div data-theme="light"><div data-regionmap="family"></div></div><div data-theme="dark"><div data-regionmap="family"></div></div></div>
+      <p class="note" style="margin-top:var(--space-3)"><b>Why.</b> Readers take the same colour to mean “related”. In the one study found, a point in a region of the same hue was rated 6.8 on a scale of 9 for relatedness, where 5 is neutral (48 people, 2006). A few colours used again over the whole map would tie regions that have nothing in common. <b>What it costs.</b> Past nine hued regions a hue comes back on a region that does not touch it, so a legend by colour is not possible: the name says which region it is. <b>Which anchor.</b> Of the choices that keep each touching pair above the floors, the one that uses the most anchors wins, then the one whose closest pair is furthest apart.</p></div>
+    <div class="sub"><h3>Measured on the sample</h3>
+      <div class="two"><div><div id="adjacency"></div><p class="xs muted" style="margin-top:var(--space-2)">The graph that is coloured: a line joins two regions that touch.</p></div>
+        <div class="stack"><p class="note" id="region-facts"></p>
+        <div class="callout"><span class="ico" aria-hidden="true">i</span><div><b>Measured as in section 1.</b> ΔE between the colours of two regions that touch, with normal vision and under each simulated colour-vision deficiency, per theme. The palette passes simulated colour-vision-deficiency floors. It is never called colour-blind safe.</div></div></div></div>
+      <div class="tablewrap" id="region-table" style="margin-top:var(--space-4)"></div>
+      <p class="note" style="margin-top:var(--space-3)">Read it as: of all pairs of regions that touch on this map, the two closest colours, and which regions they are.</p>
+    </div>
+  </section>
+
+  <!-- ============================== 3 ============================== -->
+  <section class="section" id="s3">
+    <h2><span class="num">3</span>Sequential and diverging scales</h2>
+    <p>For quantities. Sequential: one hue, light to dark on paper and dark to light on the dark canvas, so “more” is always “further from the background”. Diverging: two hues around a neutral midpoint, for values with a meaningful zero.</p>
+    <div class="sub"><h3>Ramps and their lightness steps</h3>
+      <p class="note">Under each swatch is its OKLCH lightness. The small plot is that lightness step by step: a straight line means equal steps, which is what makes equal differences in the data look equal.</p>
+      <div class="pair">
+        <div data-theme="light"><div class="rampbox"><div data-ramp="seq"></div><div data-ramp="div"></div></div></div>
+        <div data-theme="dark"><div class="rampbox"><div data-ramp="seq"></div><div data-ramp="div"></div></div></div>
+      </div>
+    </div>
+    <div class="sub"><h3>A measure on the map: PageRank in fifths</h3>
+      <p class="note">Designed, not in the viewer yet (#1129).</p>
+      <p class="note">Five classes, <code>--s2</code> to <code>--s6</code>; the two ends of the ramp are kept back so the lowest class still stands off the canvas and the highest still takes a label. Fills carry the value at full strength, outlines go to the canvas colour, and each label picks light or dark ink from the fill under it. A region that is showing its children has no fill of its own.</p>
+      <div class="pair maps"><div data-theme="light"><div data-metricmap="metric"></div></div><div data-theme="dark"><div data-metricmap="metric"></div></div></div></div>
+    <div class="sub"><h3>A change on the map: second half of the year against the first</h3>
+      <p class="note">Seven classes around “no change”. The midpoint is neutral, close to the canvas on purpose: what did not change recedes.</p>
+      <div class="pair maps"><div data-theme="light"><div data-metricmap="div"></div></div><div data-theme="dark"><div data-metricmap="div"></div></div></div></div>
+    <div class="sub"><h3>Legend rules</h3><ol class="rules">
+      <li><b>Stepped, never a smooth gradient.</b> One block per class, 10 px high, 1 px apart. In the viewer the legend is a surface card in the top-left corner of the map; in a small view or an exported figure it is a strip under the map, above the caption, as here.</li>
+      <li><b>Bounds under the edges between blocks</b>, in JetBrains Mono; the title says what is measured and over what (“summed over members”).</li>
+      <li><b>One line saying how classes were made</b> (“percentile among regions of the same level”), because fifths at one level are not fifths at another.</li>
+      <li><b>Diverging legends label the midpoint class</b> in words and put the sign on every bound.</li>
+      <li><b>The caption strip repeats the encoding</b> in words, so an exported image explains itself.</li></ol></div>
+  </section>
+
+  <!-- ============================== 4 ============================== -->
+  <section class="section" id="s4">
+    <h2><span class="num">4</span>Map anatomy</h2>
+    <p>Every part of the map and its look. The numbers on the specimens match the lists under them. The first specimen is a map at rest, at the level of regions; the second is a selected node with its links.</p>
+    <div class="sub"><h3>Regions, at rest</h3>
+      <div data-theme="dark"><div data-anatomy="a-full"></div></div>
+      <div class="spec" style="margin-top:var(--space-4)"><div class="spec-list">
+        <i class="n">1</i><b>Canvas</b><span><code>--map-bg</code>, flat. No grid, no vignette, no texture. Empty space means nothing and is left empty.</span>
+        <i class="n">2</i><b>Region: outline and tint</b><span>In the colour of the region, by rank: 2&#8239;px at the top level, 1.5&#8239;px below it, 1&#8239;px for a leaf whose nodes show, for an aggregate and for any circle under 9&#8239;px radius. Every outline keeps 3&nbsp;:&nbsp;1 against the canvas. The fill is the same colour at 12&#8239;%, and at 5&#8239;% when the region shows what it holds, so that nested tints never pile up. A region that covers the view has no tint.</span>
+        <i class="n">3</i><b>Found community</b><span>Solid outline: a result of the method.</span>
+        <i class="n">4</i><b>Part made for reading</b><span>Dashed outline, 4 on 3 off: a large community that is split only to be readable. It ends when its nodes show.</span>
+        <i class="n">5</i><b>Aggregate</b><span>Many small communities shown as one: hatched at 45°, lines of 1&#8239;px every 6&#8239;px at 60&#8239;% of its colour, and a 1&#8239;px solid outline.</span>
+        <i class="n">6</i><b>Nesting</b><span>What a region holds is drawn inside it and never over its outline. Area goes with the number of nodes.</span>
+        <i class="n">7</i><b>Label</b><span>The name in Inter 600 and the exact count under it in JetBrains Mono, both 12&#8239;px, at every radius. An edge of 1.5&#8239;px in the colour of the canvas keeps it readable over a line. When the contents show, the label goes to the top of the disc.</span>
+        <i class="n">10</i><b>Band</b><span>The links between two regions, as one line from outline to outline, in <code>--map-ink</code>. Its width is the amount on one scale for the whole map; its ink is the strength inside the region that holds the two.</span>
+        <i class="n">9</i><b>Pointer</b><span>One ring of 1&#8239;px in <code>--map-ink</code>, 2&#8239;px outside. The popover with name, kind and count is designed, not built yet (#72).</span>
+        <i class="n">12</i><b>Breadcrumb</b><span>Top left, 12&#8239;px in; 28&#8239;px high, <code>--surface</code>, 1&#8239;px <code>--line</code>, radius 3&#8239;px, text 13&#8239;px. The place where one is has weight 600, and each step is a button. Not built yet (#72).</span>
+        <i class="n">13</i><b>Level</b><span>Beside the breadcrumb, in the same box: a tick for each level, filled up to the one on the screen, and a dot for single nodes. Not built yet (#72).</span>
+        <i class="n">14</i><b>Caption</b><span>Under every view, and in every exported image. <code>--surface</code>, a hairline above, 12&#8239;px, numbers in mono. “Distance is not a measurement” comes first, then what the lines show and what is left out.</span>
+      </div>
+      </div>
+      <div style="margin-top:var(--space-4)"><div data-theme="light"><div data-anatomy="a-small"></div></div></div>
+      <p class="xs muted" style="margin-top:var(--space-2)">The same view on the light canvas: only the values of the tokens change.</p>
+    </div>
+    <div class="sub"><h3>A weak split</h3>
+      <div class="pair maps"><div data-theme="dark"><div data-weakmap="closed"></div></div><div data-theme="light"><div data-weakmap="open"></div></div></div>
+      <p class="note" style="margin-top:var(--space-3)">A split is weak when its parts do not shorten the description length of the graph (degree-corrected block model). Its parts have a dashed outline, 4 on 3 off, over half the usual tint. Before they show, a dashed line of 1&#8239;px, 5&#8239;px inside the outline of the parent, says it (left: “Unlabelled cluster B” and “C”); right, the split opened. The caption names it when one is on the screen, and the panel gives both lengths. Designed, not built yet: the engine does not compute it (#456, #78).</p></div>
+    <div class="sub"><h3>Single nodes, one selected</h3>
+      <div data-theme="light"><div data-anatomy="b-full"></div></div>
+      <div class="spec" style="margin-top:var(--space-4)"><div class="spec-list">
+        <i class="n">15</i><b>Node</b><span>A filled disc in the colour of its region. Its radius goes with its degree and is at most 14&#8239;px on the screen.</span>
+        <i class="n">16</i><b>Small nodes</b><span>A node shows from 2&#8239;px radius. It has a name when there is room for one under its disc.</span>
+        <i class="n">8</i><b>Selection</b><span>Two rings of 2&#8239;px in <code>--map-ink</code>, 3&#8239;px and 7&#8239;px outside the outline, for a node and for a region. No other hue. Discs are never dimmed.</span>
+        <i class="n">9</i><b>Pointer</b><span>The same single ring as on a region.</span>
+        <i class="n">10</i><b>Links</b><span>Curves from edge to edge, in <code>--map-ink</code>. At rest their ink is 25 to 90&#8239;% by strength. The links of the selection are lit, 35 to 100&#8239;%, and the others keep 30&#8239;% of their ink. A line that carries meaning always keeps 3&nbsp;:&nbsp;1 when it is lit.</span>
+        <i class="n">11</i><b>“+<span class="num">k</span> more”</b><span>A hatched disc with a dashed outline (3 on 3 off) and <code>+k</code> in JetBrains Mono 500: nodes that are counted and not drawn. Designed, not used yet.</span>
+        <i class="n">17</i><b>Node label</b><span>The identifier at 12&#8239;px, weight 400, centred under the disc; in JetBrains Mono when it has digits and no spaces.</span>
+        <i class="n">18</i><b>Marker on the border</b><span>A link of the selection that leaves the view ends in a marker: a dot in the colour of the target, its name and the exact amount in mono. 20&#8239;px high, <code>--surface</code>, 1&#8239;px <code>--line</code>, radius 2&#8239;px.</span>
+      </div>
+      <div style="margin-top:var(--space-4)"><h4>Width and ink of a line</h4><p class="note" style="margin:4px 0 var(--space-2)">From 1.5&#8239;px up: 0.8&#8239;px more for each power of ten between the least and the largest amount of the map, at most 4.5&#8239;px more. From 2.5&#8239;px up a line has a dot at both ends, so that one sees where it stops. The panel gives the exact amounts. Shown: amounts in a map from 1 to 1,000,000.</p><div id="width-legend"></div></div>
+      </div>
+      <div style="margin-top:var(--space-4)"><div data-theme="dark"><div data-anatomy="b-small"></div></div></div>
+    </div>
+  </section>
+
+  <!-- ============================== 5 ============================== -->
+  <section class="section" id="s5">
+    <h2><span class="num">5</span>Zoom levels</h2>
+    <p>The same place at five depths, from the whole graph to single nodes. Size on the screen decides what shows, never the number of the zoom: a region from 3&#8239;px radius, a node from 2&#8239;px, and what a region holds from 12&#8239;px on (<code>docs/spec/egmap.md</code> § 3.1).</p>
+    <div class="zrow" id="zoomrow"></div>
+    <div class="sub"><h3>How a region opens</h3>
+      <p class="note">Discs follow the zoom: what is inside comes in over half a zoom, and goes back the same way. A name cannot be half there, so names follow the clock: a change takes 190&#8239;ms. With reduced motion both are instant.</p>
+      <div class="zrow three" id="handover"></div></div>
+  </section>
+
+  <!-- ============================== 6 ============================== -->
+  <section class="section" id="s6">
+    <h2><span class="num">6</span>States of the map</h2>
+    <p>Each with its caption. The caption is a part of the state: there the map says what it does not show. A state with an issue number is designed and not built yet.</p>
+    <div class="st-grid" id="states"></div>
+  </section>
+
+  <!-- ============================== 7 ============================== -->
+  <section class="section" id="s7">
+    <h2><span class="num">7</span>Labels</h2>
+    <p>The builder of the map chooses the labels, and writes them in the file: which one shows, where, and from which zoom (<code>docs/spec/egmap.md</code> § 3.4). The viewer draws them. This section is about how they look.</p>
+    <div class="two">
+      <ol class="rules">
+        <li><b>One size: 12&#8239;px.</b> It is also the smallest text of the product. Fewer labels, all readable: a label is never shrunk to fit, and two never overlap.</li>
+        <li><b>A region says who is in it.</b> Its label is its main members, one a line, at most three, then the count. A name that the user gives wins. A region with neither has its key, <code>#3</code>, and the count.</li>
+        <li><b>A region label stands inside its disc.</b> What does not fit is not shown, and comes with the zoom.</li>
+        <li><b>A name comes in once and stays.</b> Going closer never takes a name away, but when its region ends.</li>
+        <li><b>The size of a disc follows a count only,</b> and a label never says it with the size of its letters.</li>
+        <li><b>An edge in the colour of the canvas</b> is under every letter, so that no line cuts through a word. On a fill that carries a value there is no edge: the ink changes instead.</li>
+      </ol>
+      <div class="stack">
+        <div class="spec"><span class="cap">Shortening</span><div class="ex">
+          <span class="h">Kind</span><span class="h">Full</span><span class="h">On the map</span>
+          <b>Identifier</b><span class="num xs" style="overflow-wrap:anywhere">0x634c0a2f9b1d77e04c3a51f2aa90d6be13c48ea3</span><span class="num">0x634c…8ea3</span>
+          <b>Name with spaces</b><span>Centralised exchanges and custody desks</span><span>Centralised exchanges a…</span>
+          <b>Region without a name</b><span>none</span><span class="num">#3</span>
+          <b>Number</b><span class="num">51,197,779</span><span class="num">51,197,779</span>
+        </div><p class="note" style="margin-top:var(--space-3)">A name has at most 24 characters. An identifier is cut in the middle, its first 6 and last 4 characters stay: both ends are what people compare. A name with spaces is cut at the end. A number is never cut and never rounded on the map.</p></div>
+        <div id="halo-demo" class="two" style="gap:var(--space-3)"></div>
+      </div>
+    </div>
+    <div class="sub"><h3>With names, and without</h3>
+      <p class="note">Most graphs have few names or none. The map must still read as a map: outline, tint, key and exact count carry it.</p>
+      <div class="two"><div><div id="lab-counts"></div><p class="xs muted" style="margin-top:var(--space-2)">Every region has a name.</p></div><div><div id="lab-honest"></div><p class="xs muted" style="margin-top:var(--space-2)">Five names in all: the other regions have their key and their count.</p></div></div></div>
+  </section>
+
+  <!-- ============================== 8 ============================== -->
+  <section class="section" id="s8">
+    <h2><span class="num">8</span>Small charts around the map</h2>
+    <p>Charts here are ink on paper. A data colour appears in a chart only when the same colour is on the map for the same thing; the accent appears only on what can be dragged or pressed.</p>
+    <div class="two">
+      <div class="chart"><h4>Activity over time, with a window</h4><div class="sub2">Drag the window or its edges; click a month to start a new one.</div><div id="hist"></div><div class="small" id="hist-read" style="margin-top:var(--space-2)"></div></div>
+      <div class="chart"><h4>Ranked bars with exact values</h4><div class="sub2">The number is the content; the bar is a reading aid.</div><div id="ranked"></div></div>
+      <div class="chart"><h4>Degree distribution, logarithmic axes</h4><div class="sub2">One dot per degree value up to 100, then logarithmic bins, as addresses per unit of degree.</div><div id="degree"></div></div>
+      <div class="chart"><h4>Sparklines in a table</h4><div class="sub2">96 × 22 px, 1.5 px line, one dot on the peak. No axis: the peak month is in the next column.</div><div id="sparks" style="overflow-x:auto"></div></div>
+    </div>
+    <div class="sub"><h3>Axis, grid and tick style</h3><ol class="rules">
+      <li><b>One axis line</b>, the baseline: 1 px <code>--line-strong</code>. Grid lines 1 px <code>--line</code>, horizontal only, four or five at most.</li>
+      <li><b>Tick labels</b> in JetBrains Mono 11 px, <code>--muted</code>; units follow a thin space (“150 M”); powers of ten as 10³, 10⁶. Axis titles in Inter 12 px, <code>--ink-2</code>, sentence case.</li>
+      <li><b>Marks are thin:</b> bars with a 2 px gap on each side, lines 1.5 px, dots 1.6 to 2.5 px. No rounded bar ends, no gradients, no shadows.</li>
+      <li><b>Emphasis by ink, not hue:</b> what is inside the window is <code>--ink</code>, what is outside is <code>--line-strong</code>.</li>
+      <li><b>The window is a selection</b>, so it wears the accent: 1 px outline over an <code>--accent-soft</code> ground behind the bars, two 8 × 28 px handles.</li>
+      <li><b>Every mark has the exact value on hover</b> (a native title on this page; the popover in the product), and the same numbers exist as a table.</li>
+      <li><b>Logarithmic axes say so</b> in the title or subtitle, show minor ticks at 2 to 9, and never start at zero.</li></ol></div>
+  </section>
+
+  <!-- ============================== 9 ============================== -->
+  <section class="section" id="s9">
+    <h2><span class="num">9</span>Tables of results</h2>
+    <p>The standard result table. Exact numbers, right-aligned in mono so digits line up; the unit once, in the header; the sorted column marked in words and by weight; and a footer that says when the result was cut short.</p>
+    <div class="tablewrap" id="result-table"></div>
+    <ol class="rules" style="margin-top:var(--space-4)">
+      <li><b>Numbers:</b> JetBrains Mono, tabular, right-aligned, thousands separators, a fixed number of decimals per column. Text and identifiers are left-aligned.</li>
+      <li><b>Units live in the header</b>, in parentheses, never repeated in cells.</li>
+      <li><b>Sorted column:</b> header in <code>--ink</code> 600 with an arrow and <code>aria-sort</code>; its cells in 500. One sorted column at a time.</li>
+      <li><b>Missing values</b> say “none” in <code>--muted</code>; never an empty cell, never a zero that is not a zero.</li>
+      <li><b>The footer is not optional</b> when rows were cut: how many are shown, of how many, in what order, and the ways to get the rest.</li>
+      <li><b>Selected row</b> on <code>--accent-soft</code>; hover on <code>--surface-2</code>.</li></ol>
+    <div class="sub"><h3>With a bar in the cell</h3>
+      <p class="note">For columns where rank matters at a glance. A 3 px bar under the number, right-aligned with it, scaled to the largest value in the column. The number stays the content.</p>
+      <div class="tablewrap" id="bar-table"></div></div>
+  </section>
+</main>
+<script src="assets/data-sample.js"></script>
+<script src="assets/drawings.js"></script>
+<script src="assets/kit.js"></script>
+<script src="assets/shell.js" data-page="data"></script>
+<script src="assets/region-family.js"></script>
+<script src="assets/data-page.js"></script>
+</body>
+</html>

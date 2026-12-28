@@ -1,0 +1,21 @@
+name: An idea, or something that is missing
+description: What you want to find out about a graph, and cannot today.
+labels: []
+body:
+  - type: textarea
+    id: question
+    attributes:
+      label: The question that you have about your graph
+      description: What you want to know, and what you would do with the answer.
+    validations:
+      required: true
+  - type: textarea
+    id: today
+    attributes:
+      label: How you do it today
+      description: The tool, the steps, and where it is slow, hard or impossible.
+  - type: textarea
+    id: idea
+    attributes:
+      label: How it could look
+      description: A command, a line of Python, a sketch of the map. It need not be complete.

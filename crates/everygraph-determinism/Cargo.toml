@@ -2,7 +2,7 @@
 
 [package]
 name = "everygraph-determinism"
-description = "The determinism suite of Everygraph (DESIGN D14): the same bits from the build, the kernels and Leiden at any thread count, chunking, source and repetition. A development crate; never shipped."
+description = "The determinism suite of Everygraph (ADR 0014): the same bits from the build, the kernels and Leiden at any thread count, chunking, source and repetition. A development crate; never shipped."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

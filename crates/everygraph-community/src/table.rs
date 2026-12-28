@@ -23,10 +23,11 @@ use crate::array::{Whole, array};
 use crate::level::{SERIAL, Weights};
 
 const EMPTY: u32 = u32::MAX;
-/// The most slots of a table; half of them hold keys (FINDINGS § K).
+/// The most slots of a table; half of them hold keys (`docs/FINDINGS.md`, "Constants of
+/// the code").
 const SLOTS: u64 = 1 << 16;
 /// The entries above which a row is set aside untried: one worker would hold it while the
-/// others wait (FINDINGS § K).
+/// others wait.
 pub(crate) const WHOLE: u64 = 1 << 18;
 /// Bytes per slot: a key and its sum; and, for each of the half that holds keys, its
 /// position and the place where its key was first added.

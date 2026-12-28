@@ -1,0 +1,20 @@
+cff-version: 1.2.0
+message: If you use Everygraph in your work, please cite it.
+type: software
+title: Everygraph
+abstract: >-
+  An engine for the analysis and the visualization of graphs of any size on one computer, inside a
+  memory budget, with the same result bit for bit on every machine.
+authors:
+  - name: The Everygraph contributors
+url: https://everygraph.org
+repository-code: https://github.com/everygraph-org/everygraph
+license:
+  - Apache-2.0
+  - MIT
+keywords:
+  - graph analysis
+  - graph visualization
+  - network science
+  - community detection
+  - out-of-core

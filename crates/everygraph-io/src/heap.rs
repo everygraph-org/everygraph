@@ -46,23 +46,23 @@ use crate::pages::{self, REMAP, mapped, sys};
 /// Other code takes large blocks from the global allocator: a section parsed whole, a
 /// hash set of std, the columns of a piece of text. glibc raises its mmap and trim
 /// thresholds each time such a block is freed (mallopt(3)), and each thread's heap then
-/// keeps what it frees below them, outside every ledger: a directed ingest on 16 threads
-/// held its thread heaps outside every ledger and was killed at a budget it fits
-/// (`docs/FINDINGS.md`, "Memory and native I/O"). This allocator gives glibc no large
-/// block of the Rust code it serves. In the command line, which has no other code, no
-/// threshold then moves. In a Python process the host's own code (the interpreter and its
-/// libraries) still frees large glibc blocks and raises the thresholds for the whole
-/// process; glibc may then keep the blocks below a page of this allocator too, outside
-/// every count, and the reserve covers that (`docs/ux-contract.md` P-21). It sets nothing
-/// for the process (no `mallopt`), so an extension module can use it.
+/// keeps what it frees below them, outside every ledger, so a run can be killed at a
+/// budget that it fits (`docs/FINDINGS.md`, "Memory and native I/O"). This allocator
+/// gives glibc no large block of the Rust code it serves. In the command line, which has
+/// no other code, no threshold then moves. In a Python process the host's own code (the
+/// interpreter and its libraries) still frees large glibc blocks and raises the
+/// thresholds for the whole process; glibc may then keep the blocks below a page of this
+/// allocator too, outside every count, and the reserve covers that (`docs/ux-contract.md`
+/// P-21). It sets nothing for the process (no `mallopt`), so an extension module can use
+/// it.
 ///
 /// **Why blocks from a page up are slots.** glibc keeps a freed block below its mmap
 /// threshold in the heap of the thread that made it, and a heap shrinks only from its
-/// top: the buffers of 16 to 32 KiB that the threads of a build free stayed resident
-/// below the small blocks made after them, outside every ledger, and builds were killed
-/// at budgets they fit (`docs/FINDINGS.md`, "Memory and native I/O"). A freed slot is
-/// free for every thread, and the pages of freed slots go back to the system once they
-/// pass 2 MiB, on every Unix. The blocks left to the system allocator are below a page.
+/// top: the buffers of 16 to 32 KiB that the threads of a build free stay resident below
+/// the small blocks made after them, outside every ledger (`docs/FINDINGS.md`, "Memory
+/// and native I/O"). A freed slot is free for every thread, and the pages of freed slots
+/// go back to the system once they pass 2 MiB, on every Unix. The blocks left to the
+/// system allocator are below a page.
 ///
 /// **What it counts.** The bytes of the blocks in use, mapped or not, less what the
 /// ledger holds, is a fact of each run (`everygraph_core::untracked`). Mapped blocks and
@@ -226,7 +226,7 @@ impl Heap {
 // same slot, and makes any other change by allocate, copy, free. Counting touches no
 // block and allocates nothing. No method unwinds.
 //
-// Not inlined: they are called from every allocation site, and inlined they made the
+// Not inlined: they are called from every allocation site, and inlined they make the
 // Python extension grow ten times as much as called (`docs/FINDINGS.md`, "Memory and
 // native I/O").
 unsafe impl GlobalAlloc for Heap {

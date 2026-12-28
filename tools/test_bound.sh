@@ -51,7 +51,7 @@ PY
     "$(status systemd-run --user --pipe --wait -q --collect -E EVERYGRAPH_SLICE -E EVERYGRAPH_CAP "$bound" --first 1G sh -c 'exit 7')"
   declare -A pid
   settled() { [ -e "$tmp/$1" ] || ! kill -0 "${pid[$1]}" 2>/dev/null; }  # it holds its memory, or it ended
-  collide() {  # collide ORDER: the statuses of what is first and of the lane
+  collide() {  # collide ORDER: the statuses of what is first and of the other
     rm -f "$tmp"/{first,lane}{,.end}
     for who in $1; do
       options=(); mib=150; [ "$who" = lane ] || { options=(--first); mib=200; }
@@ -65,9 +65,9 @@ PY
     wait "${pid[lane]}" || lane=$?
   }
   collide "first lane"
-  expect "a lane that passes the cap is ended, and what is first lives on" "0 137" "$first $lane"
+  expect "what is not first and passes the cap is ended, and what is first lives on" "0 137" "$first $lane"
   collide "lane first"
-  expect "when what is first passes the cap, the lane is ended" 137 "$lane"
+  expect "when what is first passes the cap, the other is ended" 137 "$lane"
 fi
 [ "$fails" = 0 ] || { echo "$fails failed"; exit 1; }
 echo "bound: all ok"

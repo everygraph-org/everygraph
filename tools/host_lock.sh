@@ -1,12 +1,12 @@
 # shellcheck shell=bash
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 #
-# The host's lock, sourced by tools/gate.sh, tools/mutants.sh and tools/longrun.sh. It has
-# two classes, each a flock(1) on a file of its own and each on its own half of the cores:
+# The host's lock, sourced by tools/gate.sh and tools/mutants.sh. It has two classes, each
+# a flock(1) on a file of its own and each on its own half of the cores:
 #
 #   gate   the test steps of the gates (tools/gate.sh merge, full and changed, from any
-#          worktree, tools/merge.sh's included): they take turns
-#   long   the long runs (each job of tools/longrun.sh, each run of tools/mutants.sh):
+#          worktree): they take turns
+#   long   the long runs (tools/mutants.sh, and what sets EVERYGRAPH_HOST_CLASS=long):
 #          they take turns
 #
 # A gate and a long run go at once, so a mutant run never holds up a merge. host_pin puts
@@ -15,8 +15,8 @@
 # may use. The halves are whole cores (lscpu), the lower core numbers for `gate`. Under CI
 # (CI=true) nothing is pinned.
 #
-# A script run inside a long run (tools/longrun.sh sets EVERYGRAPH_HOST_CLASS=long and
-# EVERYGRAPH_LOCK_HELD=long) takes the class `long` and does not take its lock again: a
+# A script run inside a long run, which sets EVERYGRAPH_HOST_CLASS=long and
+# EVERYGRAPH_LOCK_HELD=long, takes the class `long` and does not take its lock again: a
 # nested flock deadlocks.
 #
 # The files are everygraph-gate.lock and everygraph-long.lock in $EVERYGRAPH_LOCK_DIR

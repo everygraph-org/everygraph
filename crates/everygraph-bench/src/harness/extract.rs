@@ -137,7 +137,7 @@ mod tests {
         }
     }
 
-    /// One line of `glab run` output, as the lab prototype prints it.
+    /// The output of a tool that prints progress, then its record as one line of JSON.
     const GLAB: &str = r#"progress text
 {"algo":"pr32","cmd":"run","seconds_all":[0.41,0.38,0.39],"seconds_best":0.38,"peak_rss_gb":0.94,"result":{"iters":20}}
 "#;

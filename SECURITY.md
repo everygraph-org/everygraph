@@ -44,9 +44,8 @@ In scope: code under `crates/` and the software built from it.
 
 Out of scope:
 
-- The prototypes under `lab/` and the mockups under `design/`. They are research and
-  design material, not software anyone is meant to run on untrusted input. A flaw there
-  that also exists in `crates/` is in scope there.
+- The pages under `design/`. They are design material, not software that anyone is meant to run
+  on untrusted input.
 - Wrong results, crashes on valid input and slowness. These are bugs: report them as
   ordinary issues.
 - Vulnerabilities in a dependency that do not affect how Everygraph uses it: report

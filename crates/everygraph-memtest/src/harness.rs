@@ -2,11 +2,11 @@
 
 //! The `main` of a test binary whose one test must be the only thread of its process.
 //! The counting allocator's counts are global, and libtest runs a test on a thread of
-//! its own while its main thread records it: under load, 900 bytes of that record were
-//! counted in the test's measure. Such a binary is a `[[test]]` with
-//! `harness = false` in `Cargo.toml`, and its `main` calls [`main`], which runs the test
-//! on the main thread and answers the part of libtest's command line that `cargo test`
-//! and `cargo nextest` use.
+//! its own while its main thread records it: under load, the bytes of that record count
+//! in the test's measure. Such a binary is a `[[test]]` with `harness = false` in
+//! `Cargo.toml`, and its `main` calls [`main`], which runs the test on the main thread
+//! and answers the part of libtest's command line that `cargo test` and `cargo nextest`
+//! use.
 
 /// Runs `test`, named `name`, as libtest would with these arguments: `--list` names it,
 /// `--ignored` selects nothing (the test is not ignored), and the filters and `--skip`

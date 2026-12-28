@@ -982,7 +982,7 @@ impl ByteSource for Sparse {
 }
 
 /// Opening a file of 15 GB, three sections of 5 GB and the table of contents past
-/// 4 GiB, costs the same two reads. The i686 lane of `tools/gate.sh full` runs it on a
+/// 4 GiB, costs the same two reads. The i686 run of `tools/gate.sh full` runs it on a
 /// 32-bit target, where it checks that no position the reader handles goes through
 /// `usize`.
 #[test]

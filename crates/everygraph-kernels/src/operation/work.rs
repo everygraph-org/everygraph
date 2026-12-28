@@ -287,7 +287,7 @@ impl Holder {
     }
 }
 
-/// How a kernel reads its lists (ADR 0029).
+/// How a kernel reads its lists (ADR 0011).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Access {
     /// Whole passes in node order.

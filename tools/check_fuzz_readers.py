@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0 OR MIT
-"""The Rust and the Python readers agree on every file the fuzz corpora reach (#191).
+"""The Rust and the Python readers agree on every file the fuzz corpora reach.
 
 The fuzz package of `everygraph-format` writes the whole file of each corpus input of
 its `container` and `egmap` targets (`replay --files`): the input itself, or the valid

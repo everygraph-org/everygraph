@@ -13,7 +13,7 @@ use crate::widen;
 /// A file, a memory map, an HTTP resource read by range requests and a `File` dropped on
 /// a browser page are all byte sources. Parsers and readers are written against this
 /// trait and never against any of those, which is what lets them run everywhere
-/// (DESIGN D2). The contract:
+/// (ADR 0002). The contract:
 ///
 /// - **Positional.** There is no cursor. Every read names its offset and takes `&self`,
 ///   so several workers can read different parts of one source.
@@ -82,9 +82,9 @@ pub trait ByteSource {
     /// never changes what is read, and a backend may ignore it, which is the default.
     /// The part of `range` outside the source is ignored.
     ///
-    /// The lab's case for it: on a cold memory-mapped graph, asking for a whole BFS
-    /// frontier with [`AccessHint::WillNeed`] before touching it took a 2-hop query
-    /// from 8.7 to 0.47 ms (FINDINGS § F1, orkut, lab prototype).
+    /// On a cold memory-mapped graph, a whole BFS frontier asked for with
+    /// [`AccessHint::WillNeed`] before it is touched is read many times faster
+    /// (`docs/FINDINGS.md`, "Reading and writing files").
     fn advise(&self, range: Range<u64>, hint: AccessHint) {
         let _ = (range, hint);
     }

@@ -3,9 +3,9 @@
 //! The `everygraph` command (`docs/api-sketch.md` § 5, `docs/ux-contract.md`).
 //!
 //! What it owns: reading the command line (with `clap`, the operations derived from the
-//! registry: `design/DECISIONS.md`, "Reading the command line, with `clap`"), choosing the rendering of each stream (ux-contract § 2.2), and
-//! printing plans, progress, results, errors and exit statuses (§ 6.4). The work is
-//! done by the library crates.
+//! registry), choosing the rendering of each stream (ux-contract § 2.2), and printing
+//! plans, progress, results, errors and exit statuses (§ 6.4). The work is done by the
+//! library crates.
 
 #![forbid(unsafe_code)]
 
@@ -35,7 +35,7 @@ use args::Command;
 
 /// The allocator of the command line and of the Python module: large blocks go back to
 /// the system when they are freed, and what it holds beyond the ledger is a fact of each
-/// run (`design/DECISIONS.md`, "One counted allocator").
+/// run (ADR 0031).
 #[global_allocator]
 static HEAP: everygraph_io::Heap = everygraph_io::Heap;
 

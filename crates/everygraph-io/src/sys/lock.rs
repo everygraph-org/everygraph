@@ -18,7 +18,7 @@ pub(crate) fn try_lock(file: &File) -> io::Result<bool> {
             Ok(()) => Ok(true),
             Err(std::fs::TryLockError::WouldBlock) => Ok(false),
             // A Unix that std has no lock for (Solaris, Haiku): none of the release's
-            // platforms (D14). Only the in-process guard then keeps writers apart.
+            // platforms. Only the in-process guard then keeps writers apart.
             Err(std::fs::TryLockError::Error(e)) if e.kind() == io::ErrorKind::Unsupported => {
                 Ok(true)
             }

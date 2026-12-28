@@ -9,8 +9,7 @@
 //! Windows. Each `unsafe` block below is one call into the C library, the Mach interface
 //! or the Windows API (or memmap2's `MmapOptions::map`, which is one `mmap`). A map of a
 //! range of a file is sound under the invariant that no writer modifies the mapped bytes
-//! or truncates the file into them (`design/DECISIONS.md`, "Memory-mapped files are read
-//! through a safe constructor" and "Range maps of a graph file"); in the process, the
+//! or truncates the file into them (`docs/spec/eg-container.md` § 11); in the process, the
 //! sinks refuse every write that would reach a mapped range (`src/claim.rs`).
 //! The Unix calls pass no pointer, but for three: their arguments are a file descriptor
 //! this module borrows from a live `File`, and integers. `cachestat` also passes

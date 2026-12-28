@@ -71,10 +71,10 @@ pub enum Placement {
 /// array made by `try_from_fn` on a 64-bit target it is always the whole array.
 /// Indexing the array (`a[i]`) costs what a slice index costs within the first segment.
 ///
-/// **Indices** are `usize`, so node ids wider than the `u32` of today need no change
-/// here. Kernels index with their own checked node type, through the slice.
+/// **Indices** are `usize`, so node ids wider than `u32` need no change here. Kernels
+/// index with their own checked node type, through the slice.
 ///
-/// A result must not depend on where segments end (DESIGN D14): their length depends
+/// A result must not depend on where segments end (ADR 0014): their length depends
 /// on the target and on `size_of::<T>()`.
 pub struct NodeArray<T> {
     /// Elements `0..min(len, 2^bits)`: all of them under the 64-bit rule.

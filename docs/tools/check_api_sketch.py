@@ -4,7 +4,7 @@
 usage: python3 docs/tools/check_api_sketch.py [FILE] [--usage JSON] [--github]
        (from the repository root; FILE defaults to the sketch; JSON is the output of
        `everygraph --json-usage`, which crates/everygraph-cli/tests/all/commands.rs passes;
-       --github also reads the issues, after a merge: tools/merge.sh)
+       --github also reads the issues, after a merge)
 
   * there are ten stories, each with Python code, a command-line session
     and a line naming its issues;
@@ -20,8 +20,6 @@ usage: python3 docs/tools/check_api_sketch.py [FILE] [--usage JSON] [--github]
   * the rule of section 2.1 holds for every stub: at most two positional
     parameters, each of them a subject of the call (a name in SUBJECTS), and
     no two methods of one name take them in opposite orders;
-  * every name of the stubs that the approved previews do not show is listed
-    in section 9 B or 9 C;
   * with --usage, the tables of section 6 and the command's operations agree:
     the names of the row of `everygraph run` are its operations, and every
     parameter and flag of an operation is named as `name=` and by its options
@@ -30,7 +28,6 @@ usage: python3 docs/tools/check_api_sketch.py [FILE] [--usage JSON] [--github]
 Exit status 0 when all hold. No third-party imports.
 """
 import ast
-import html
 import json
 import pathlib
 import re
@@ -40,9 +37,6 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "tools"))
 import issues  # noqa: E402
 
 DOC = "docs/api-sketch.md"
-PREVIEWS = ["design/preview/api.md", "design/preview/cli.md",
-            "design/preview/choices.md", "design/preview/style/notebook.html",
-            "design/preview/style/terminal.html"]
 
 # How section 6 writes a member of each class of the stubs.
 PREFIX = {
@@ -60,37 +54,20 @@ SPELLED = {
     ("Table", "__len__"): "len(t)",
     ("Table", "__arrow_c_schema__"): "the Arrow interface of `Table`",
     ("Table", "__arrow_c_stream__"): "the Arrow interface of `Table`",
-    ("Communities", "__arrow_c_schema__"): "and `Communities`",
-    ("Communities", "__arrow_c_stream__"): "and `Communities`",
+    ("Communities", "__arrow_c_schema__"): "the Arrow interface of `Communities`",
+    ("Communities", "__arrow_c_stream__"): "the Arrow interface of `Communities`",
 }
 # Classes whose fields are parameters, written `name=` in section 6.
 PARAMETER_CLASSES = {"Run"}
 # The subjects of a call (section 2.1): the only names a stub may take
 # positionally.
-SUBJECTS = {"data", "path", "source", "target", "matrix", "by", "n", "operation",
+SUBJECTS = {"data", "path", "source", "target", "matrix", "graph", "by", "n", "operation",
             "nodes", "node", "a", "b", "start", "end", "level", "community",
             "other", "requested_schema", "region", "text", "name"}
 
 
 def section(text, start, end):
     return text[text.index(start):text.index(end)]
-
-
-def preview_text():
-    parts = []
-    for path in PREVIEWS:
-        t = open(path, encoding="utf-8").read()
-        if path.endswith(".html"):
-            t = html.unescape(re.sub(r"<[^>]+>", "", t))
-        parts.append(t)
-    return "\n".join(parts)
-
-
-def shown(name, previews):
-    """Whether a preview shows the name: as `.name`, `name=` or `name`."""
-    return bool(re.search(r"\." + re.escape(name) + r"\b", previews)
-                or re.search(r"(?<![\w-])" + re.escape(name) + "=", previews)
-                or "`" + name + "`" in previews)
 
 
 def stub_items(stubs):
@@ -200,10 +177,8 @@ def main(doc, usage=None, milestones=None):
     names = "\n".join(line for line in section(
         text, "## 6. Every public name", "## 7. Gaps").split("\n")
         if line.startswith("|"))
-    decided = text[text.index("**B. Names taken from issues**"):]
-    previews = preview_text()
 
-    missing, positional, undecided = [], [], []
+    missing, positional = [], []
     orders = {}
     checked = 0
     for cls, name, kind, node in stub_items(stubs):
@@ -250,15 +225,6 @@ def main(doc, usage=None, milestones=None):
                 checked += 1
                 if not re.search(r"(?<![\w-])" + re.escape(a.arg) + "=", names):
                     missing.append(a.arg + "=")
-                if not (shown(a.arg, previews)
-                        or re.search(r"\b" + re.escape(a.arg) + r"\b", decided)):
-                    undecided.append(a.arg + "=")
-        if kind in ("function", "method", "attribute") and not name.startswith("__"):
-            if cls in PARAMETER_CLASSES:
-                continue
-            listed = re.search(r"\b" + re.escape(name) + r"\b", decided)
-            if not shown(name, previews) and not listed:
-                undecided.append((PREFIX.get(cls) or "") + name)
 
     if usage is not None:
         problems += usage_problems(usage, names)
@@ -267,9 +233,6 @@ def main(doc, usage=None, milestones=None):
     if positional:
         problems.append(f"the rule of section 2.1 is broken: "
                         f"{positional}")
-    if undecided:
-        problems.append(f"in no preview and not in section 9 B or C: "
-                        f"{sorted(set(undecided))}")
 
     for p in problems:
         print(p)

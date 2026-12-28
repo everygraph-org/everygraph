@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! `everygraph verify FILE [--deep] [--strict] [--json]` (issue #41;
-//! `docs/api-sketch.md` § 5.1).
+//! `everygraph verify FILE [--deep] [--strict] [--json]` (`docs/api-sketch.md` § 5.1).
 //!
 //! The report is the command's result, intact or not, so it goes to standard output;
 //! a damaged file exits with status 5. A file that cannot be read at all is an
-//! `IoError` on standard error, status 1 (`design/DECISIONS.md`, "`everygraph verify`
-//! reports on standard output"). A newest commit that cannot be read is a warning on
-//! standard error, status 0, or 5 with `--strict` ("A lost newest commit").
+//! `IoError` on standard error, status 1. A newest commit that cannot be read is a
+//! warning on standard error, status 0, or 5 with `--strict` (`docs/api-sketch.md`
+//! § 5.3).
 
 use std::fmt::Write as _;
 use std::io;

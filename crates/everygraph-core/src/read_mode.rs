@@ -9,7 +9,7 @@ use std::fmt;
 use crate::ByteSource;
 
 /// How the data part of a graph is read (`docs/ux-contract.md` § 3.2,
-/// `regime.read_mode`). A result never depends on it (DESIGN D14).
+/// `regime.read_mode`). A result never depends on it (ADR 0014).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ReadMode {
     /// In place, from memory: a memory map of the file, or bytes already in memory.
@@ -51,7 +51,7 @@ impl fmt::Display for ReadMode {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum NoDirect {
     /// Direct reads are used on Linux only: on macOS `F_NOCACHE` still serves cached
-    /// pages, and on Windows direct reads drop them (#480).
+    /// pages, and on Windows direct reads drop them (ADR 0011).
     Platform,
     /// The file is on a file system held in memory (tmpfs, ramfs): every byte is cached.
     MemoryBacked,

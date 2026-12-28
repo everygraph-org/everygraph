@@ -2,13 +2,13 @@
 
 //! Sinks: where graphs and spill files are written.
 //!
-//! Two shapes, one per way the lab wrote files, and one for formats updated in place:
+//! Two for files written once, and one for formats updated in place:
 //!
 //! - [`AppendSink`]: one writer, front to back, through a large buffer.
 //! - [`BlockWriter`]: a file of known length filled in place by many threads, in aligned
-//!   blocks, after preallocating it. In the lab, 32 threads `pwrite`-ing into one output
-//!   file did not scale (FINDINGS § B1); this writer is the proposed fix and has not
-//!   been measured yet.
+//!   blocks, after preallocating it. Without that, many threads that write one file do
+//!   not scale (`docs/FINDINGS.md`, "Reading and writing files"). How this writer scales
+//!   is not measured.
 //! - [`FileSink`]: a file read and written at any offset, with durable syncs: the
 //!   [`ByteSink`] of the `.eg` container's update protocol
 //!   (`docs/spec/eg-container.md` § 8).
@@ -298,18 +298,18 @@ impl BlockWriter {
 /// straight to the file (`pwrite`), unbuffered: the container writes sections in
 /// pieces the caller chose, and a commit in a few large writes.
 ///
-/// **One writer at a time, across processes** (`design/DECISIONS.md`, "A second writer
-/// on a graph file is refused"). The sink holds an exclusive lock on its file for as
-/// long as it lives, and a second `FileSink` on the file, in this process or another,
-/// is refused at once with [`io::ErrorKind::ResourceBusy`]; nothing waits. The sink
-/// releases the lock when it is dropped, and the operating system when the process
-/// dies, so a crash never leaves a stale lock. On Unix it is `File::try_lock` (`flock`), which
-/// is **advisory**: a program that does not take it (an editor, `cp`, `dd`) is not
-/// stopped; where the platform has no such lock (`File::try_lock` is `Unsupported`), only
-/// the guard within the process remains. On Windows it is the share mode of the open
-/// (not `File::try_lock`, whose mandatory lock would stop readers too): no other handle
-/// may open the file for writing while the sink is open, whichever program asks.
-/// Within the process no other sink of this crate may open the file either.
+/// **One writer at a time, across processes** (`docs/spec/eg-container.md` § 11). The
+/// sink holds an exclusive lock on its file for as long as it lives, and a second
+/// `FileSink` on the file, in this process or another, is refused at once with
+/// [`io::ErrorKind::ResourceBusy`]; nothing waits. The sink releases the lock when it is
+/// dropped, and the operating system when the process dies, so a crash never leaves a
+/// stale lock. On Unix it is `File::try_lock` (`flock`), which is **advisory**: a program
+/// that does not take it (an editor, `cp`, `dd`) is not stopped; where the platform has
+/// no such lock (`File::try_lock` is `Unsupported`), only the guard within the process
+/// remains. On Windows it is the share mode of the open (not `File::try_lock`, whose
+/// mandatory lock would stop readers too): no other handle may open the file for writing
+/// while the sink is open, whichever program asks. Within the process no other sink of
+/// this crate may open the file either.
 ///
 /// **Replacing the file.** The lock is on the open file, not on its name. A sink that
 /// finds the file at its path replaced while it opens opens it again; one that is open

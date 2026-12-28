@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Idea: the matrix of the connections</title>
+<!-- Real counts of a trial map (assets/matrix-data.js); colours and sizes come from design/system/tokens.css. -->
+<link rel="stylesheet" href="../system/fonts.css">
+<link rel="stylesheet" href="../system/tokens.css">
+<style>
+*, *::before, *::after { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: var(--weight-regular) var(--text-md)/1.5 var(--font-sans); -webkit-font-smoothing: antialiased; }
+main { max-width: 1120px; margin: 0 auto; padding: 24px; }
+h1 { font-size: var(--text-2xl); margin: 0 0 8px; }
+h2 { font-size: var(--text-xl); margin: 40px 0 8px; }
+p, ul { max-width: 78ch; margin: 0 0 12px; }
+ul { padding-left: 20px; } li { margin: 4px 0; }
+a { color: var(--accent-ink); text-underline-offset: 3px; }
+button { font: inherit; color: inherit; cursor: pointer; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.muted { color: var(--muted); }
+.num { font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-variant-ligatures: none; font-size: 0.95em; white-space: nowrap; }
+.bar { display: flex; flex-wrap: wrap; gap: 12px; margin: 16px 0; align-items: center; }
+.seg { display: flex; background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 2px; gap: 2px; }
+.seg button { border: 1px solid transparent; background: none; border-radius: var(--radius-xs); height: 24px; padding: 0 10px; color: var(--ink-2); font-size: var(--text-sm); }
+.seg button[aria-checked=true] { background: var(--surface); color: var(--accent-ink); font-weight: var(--weight-medium); border-color: var(--accent); }
+#matrix { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-md); width: max-content; max-width: 100%; }
+#matrix .mx { padding: 12px 16px; overflow: auto; }
+#matrix .grid { display: grid; gap: 1px; width: max-content; }
+#matrix .rh, #matrix .ch { font-family: var(--font-mono); font-size: var(--text-xs); line-height: 1; color: var(--ink-2); display: flex; align-items: center; gap: 4px; white-space: nowrap; }
+#matrix .rh { justify-content: flex-end; padding-right: 4px; }
+#matrix .ch { writing-mode: vertical-rl; transform: rotate(180deg); padding-top: 4px; }
+#matrix .hl { color: var(--ink); font-weight: var(--weight-medium); }
+#matrix .c { box-shadow: inset 0 0 0 1px var(--line); }
+#matrix .c[style] { box-shadow: none; }
+#matrix .c.d { background: repeating-linear-gradient(135deg, transparent 0 2px, var(--line-strong) 2px 3px); }
+#matrix .c:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; position: relative; z-index: 1; }
+#matrix .foot { width: 0; min-width: 100%; border-top: 1px solid var(--line); padding: 8px 16px 12px; font-size: var(--text-sm); color: var(--ink-2); display: grid; gap: 8px; }
+#matrix .foot b { color: var(--ink); font-weight: var(--weight-medium); }
+#read { min-height: 3em; }
+.ramp { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; font-size: var(--text-xs); color: var(--muted); }
+.ramp .r { display: flex; gap: 1px; } .ramp .r i { width: 18px; height: 10px; }
+</style>
+</head>
+<body>
+<main>
+<h1>The matrix of the connections</h1>
+<p class="muted">An idea for what is not built (<a href="https://github.com/everygraph-org/everygraph/issues/504">#504</a>). A direction, not an obligation: the builder may do better. The counts are exact, of a trial map of two real graphs.</p>
+<p>The lines of the map show the heaviest connections of a view. A matrix shows all of them: a row and a column for each part of a region, and a cell for each pair. It opens from the Connections panel, over the map. On LiveJournal the 12 heaviest connections hold a quarter of the edges between the top regions, 11 of them touch the largest region, and none is among the ten most tightly coupled pairs.</p>
+
+<div class="bar">
+  <div class="seg" role="radiogroup" aria-label="Graph" data-k="g"><button role="radio" data-v="lj">LiveJournal</button><button role="radio" data-v="orkut">Orkut</button></div>
+  <div class="seg" role="radiogroup" aria-label="Shade by" data-k="shade"><button role="radio" data-v="coupling">Coupling</button><button role="radio" data-v="edges">Edges</button></div>
+</div>
+<div id="matrix"></div>
+
+<h2>What it does</h2>
+<ul>
+<li><b>Coupling</b> is the edges between two rows over the number expected if the edges of the parent were wired at random with the same degrees. It has six fixed steps that halve, from “expected or more” to “under 1/16”, so two matrices compare. “Edges” is the other shading: equal steps of the logarithm.</li>
+<li><b>Tightly coupled rows sit together:</b> the rows are in the spectral order of the coupling.</li>
+<li>The parts under 0.1&nbsp;% of the nodes are one row, <span class="num">+N</span>, so the sum stays whole.</li>
+<li>A row has the key that its region has on the map: <span class="num">#3</span> is the third largest in its parent.</li>
+<li>The cell under the pointer or the focus says its exact count, and its two regions are marked on the map. A click, or Enter, draws that pair on the map.</li>
+<li>For the keyboard it is a grid: the arrows move, Home and End go to the ends of a row, Esc closes it.</li>
+</ul>
+<p class="muted">Its cost, on a trial map: the matrices of every parent take 11.2&nbsp;MB on LiveJournal and 8.5&nbsp;MB on Orkut, read one parent at a time, the largest in 11.9&nbsp;kB (<span class="num">9f0476a5d069:lab/m1-06-edge-rendering/results/</span>).</p>
+</main>
+<script src="assets/matrix-data.js"></script>
+<script>
+'use strict';
+const $ = s => document.querySelector(s), fmt = n => Math.round(n).toLocaleString('en-US');
+const pct = (a, b) => (b > 0 ? (100 * a / b).toFixed(1) : '0') + ' %', times = c => (c >= 10 ? c.toFixed(0) : c >= 1 ? c.toFixed(1) : c.toFixed(2)) + '×';
+const state = { g: 'lj', shade: 'coupling' };
+for (const kv of location.hash.slice(1).split('&')) { const [k, v] = kv.split('='); if (k === 'g' && MATRIX_DATA[v]) state.g = v; if (k === 'shade' && v === 'edges') state.shade = v; }
+const STEPS = [.0625, .125, .25, .5, 1];                 // coupling: fixed, so that two matrices compare
+let D, ROWS, CELL, at = [0, 1];
+const keyOf = r => ROWS[r].index < 0 ? '+' + ROWS[r].sums : '#' + (ROWS[r].index + 1);
+function load() {
+  D = MATRIX_DATA[state.g];
+  ROWS = D.rows.map(([index, sums, nodes, inside, degrees]) => ({ index, sums, nodes, inside, degrees, out: degrees - 2 * inside }));
+  CELL = new Map();
+  for (const [i, j, w] of D.pairs) { const p = { w, c: w * D.vol / (ROWS[i].degrees * ROWS[j].degrees) }; CELL.set(i + '-' + j, p); CELL.set(j + '-' + i, p); }
+}
+function shade(p, lo, hi) {
+  let step = 0;
+  if (state.shade === 'coupling') while (step < 5 && p.c >= STEPS[step]) step++;
+  else step = hi > lo ? Math.min(5, Math.floor(6 * (Math.log(p.w) - lo) / (hi - lo))) : 5;
+  return 'var(--s' + (step + 2) + ')';
+}
+function render() {
+  load();
+  document.querySelectorAll('.seg button').forEach(b => b.setAttribute('aria-checked', state[b.parentNode.dataset.k] === b.dataset.v));
+  const o = D.order, n = o.length, size = Math.max(14, Math.min(28, Math.floor(700 / (n + 2)))), ws = D.pairs.map(p => Math.log(p[2])), lo = Math.min(...ws), hi = Math.max(...ws), between = D.pairs.reduce((s, p) => s + p[2], 0);
+  at = [Math.min(at[0], n - 1), Math.min(at[1], n - 1)];
+  let h = '<div class="mx"><div class="grid" role="grid" aria-label="Edges between each pair of regions" style="grid-template-columns:auto repeat(' + n + ',' + size + 'px);grid-template-rows:auto repeat(' + n + ',' + size + 'px)"><div></div>';
+  h += o.map(r => '<div class="ch" data-r="' + r + '">' + keyOf(r) + '</div>').join('');
+  for (let a = 0; a < n; a++) {
+    h += '<div class="rh" role="rowheader" data-r="' + o[a] + '">' + keyOf(o[a]) + '</div>';
+    for (let b = 0; b < n; b++) { const p = a === b ? null : CELL.get(o[a] + '-' + o[b]); h += '<div role="gridcell" class="c' + (a === b ? ' d' : '') + '" tabindex="' + (a === at[0] && b === at[1] ? 0 : -1) + '" data-a="' + a + '" data-b="' + b + '"' + (p ? ' style="background:' + shade(p, lo, hi) + '"' : '') + '></div>'; }
+  }
+  const last = ROWS[ROWS.length - 1], ends = state.shade === 'edges' ? [fmt(Math.exp(lo)) + ' edges', fmt(Math.exp(hi))] : ['under 1/16 of expected', 'expected or more'];
+  h += '</div></div><div class="foot"><div id="read" aria-live="polite"></div><div class="ramp"><span>' + ends[0] + '</span><span class="r">' + [2, 3, 4, 5, 6, 7].map(i => '<i style="background:var(--s' + i + ')"></i>').join('') + '</span><span>' + ends[1] + '</span><span>· hollow: no edge · hatched: the region itself</span></div>' +
+    '<div>All <b>' + D.regions + ' regions</b> of ' + D.name + ', all <b>' + fmt(D.pairs.length) + ' pairs</b>, all of the <b>' + fmt(between) + ' edges</b> between them.' + (last.index < 0 ? ' Row ' + keyOf(ROWS.length - 1) + ' sums the ' + last.sums + ' smallest, each under 0.1 % of the nodes.' : '') + '</div></div>';
+  $('#matrix').innerHTML = h; read(...at);
+}
+function read(a, b) {
+  const ra = D.order[a], rb = D.order[b], A = ROWS[ra], B = ROWS[rb], p = CELL.get(ra + '-' + rb);
+  $('#read').innerHTML = a === b ? '<b>' + keyOf(ra) + '</b> itself: <b class="num">' + fmt(A.inside) + '</b> edges inside.'
+    : '<b>' + keyOf(ra) + '</b> and <b>' + keyOf(rb) + '</b>: ' + (p ? '<b class="num">' + fmt(p.w) + '</b> edges, ' + pct(p.w, A.out) + ' of the edges that leave ' + keyOf(ra) + ' and ' + pct(p.w, B.out) + ' of those that leave ' + keyOf(rb) + '; <b class="num">' + times(p.c) + '</b> the number expected.' : 'no edge between them.');
+  document.querySelectorAll('#matrix .hl').forEach(e => e.classList.remove('hl'));
+  document.querySelectorAll('#matrix [data-r="' + ra + '"], #matrix [data-r="' + rb + '"]').forEach(e => e.classList.add('hl'));
+}
+function move(a, b) {
+  const n = D.order.length; at = [Math.max(0, Math.min(n - 1, a)), Math.max(0, Math.min(n - 1, b))];
+  $('#matrix .c[tabindex="0"]').tabIndex = -1;
+  const c = $('#matrix .c[data-a="' + at[0] + '"][data-b="' + at[1] + '"]'); c.tabIndex = 0; c.focus(); read(...at);
+}
+document.addEventListener('click', e => {
+  const b = e.target.closest('.seg button'), c = e.target.closest('#matrix .c');
+  if (b) { state[b.parentNode.dataset.k] = b.dataset.v; history.replaceState(null, '', '#g=' + state.g + '&shade=' + state.shade); render(); }
+  if (c) move(+c.dataset.a, +c.dataset.b);
+});
+$('#matrix').addEventListener('mouseover', e => { const c = e.target.closest('.c'); if (c) read(+c.dataset.a, +c.dataset.b); });
+$('#matrix').addEventListener('mouseleave', () => read(...at));
+$('#matrix').addEventListener('keydown', e => {
+  const [a, b] = at, to = { ArrowUp: [a - 1, b], ArrowDown: [a + 1, b], ArrowLeft: [a, b - 1], ArrowRight: [a, b + 1], Home: [a, 0], End: [a, D.order.length - 1] }[e.key];
+  if (to && e.target.closest('.c')) { e.preventDefault(); move(...to); }
+});
+render();
+</script>
+</body>
+</html>

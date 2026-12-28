@@ -660,7 +660,7 @@ fn bits(flags: impl ExactSizeIterator<Item = bool>) -> NodeArray<u64> {
     b
 }
 
-/// The kernels through views of padded graphs (#93): each kernel runs on the view of
+/// The kernels through views of padded graphs: each kernel runs on the view of
 /// the padded out- and in-lists that removes the padding, as a mask and materialized,
 /// which must give the same output. The oracle then checks it against the graph's
 /// references, NetworkX's among them when the corpus is on disk.

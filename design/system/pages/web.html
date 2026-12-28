@@ -1,0 +1,836 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Everygraph design system: Web and docs</title>
+<link rel="stylesheet" href="../fonts.css">
+<link rel="stylesheet" href="../tokens.css">
+<link rel="stylesheet" href="assets/base.css">
+<style>
+/* Page-specific layout only; colours, sizes and radii come from tokens.css.
+   Two groups: (1) the frames of this page, (2) the site of Everygraph (.site …). */
+
+/* ---------- 1. the frames of this page ---------- */
+.fr-cap { display: flex; gap: var(--space-3); align-items: baseline; flex-wrap: wrap; font-size: var(--text-xs); line-height: var(--lh-xs); color: var(--muted); margin: var(--space-5) 0 var(--space-2); }
+.fr-cap b { color: var(--ink-2); font-weight: var(--weight-medium); }
+.fr-cap a { font-family: var(--font-mono); }
+.fr { border: var(--border) solid var(--line); border-radius: var(--radius-md); overflow: hidden; background: var(--bg); color: var(--ink); position: relative; }
+.fit { transform-origin: 0 0; }
+.mobiles { display: flex; gap: var(--space-5); align-items: flex-start; flex-wrap: wrap; }
+.mobiles .fr { width: 390px; flex: none; }
+.rules { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--space-5); margin-top: var(--space-5); }
+.rules h4 { margin-bottom: var(--space-1); }
+.rules p { font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--ink-2); }
+body.only { background: var(--bg); }
+body.only main { display: none; }
+.only-wrap > .fr { border: 0; border-radius: 0; }
+.only-wrap.exact { width: max-content; }
+
+/* ---------- 2. the website ---------- */
+.site { container-type: inline-size; background: var(--bg); color: var(--ink); font-size: var(--text-md); line-height: var(--lh-md); }
+.site a.plain, .site-nav a, .site-foot a, .tree a, .toc a { text-decoration: none; }
+.site-in { max-width: var(--page); margin: 0 auto; padding: 0 var(--space-5); }
+.nest { flex: none; color: var(--ink); }
+.wordmark { display: inline-flex; align-items: center; gap: var(--space-2); font-size: var(--text-xl); line-height: var(--lh-xl); color: var(--ink); letter-spacing: var(--tracking-tight); }
+.wordmark b { font-weight: var(--weight-semibold); }
+.site-nav { border-bottom: var(--border) solid var(--line); }
+.site-nav > div { height: calc(var(--topbar) + var(--space-2)); display: flex; align-items: center; gap: var(--space-4); }
+.site-nav .links { margin-left: auto; display: flex; gap: var(--space-5); align-items: center; }
+.site-nav .links a { color: var(--ink-2); font-weight: var(--weight-medium); }
+.site-nav .links a:hover, .site-nav .links a[aria-current] { color: var(--ink); }
+.site-nav .links a[aria-current] { box-shadow: 0 2px 0 var(--ink); }
+.site-nav .menu { display: none; margin-left: auto; }
+.searchbox { display: flex; align-items: center; gap: var(--space-2); width: 260px; height: var(--control-md); padding: 0 var(--space-2) 0 var(--space-3); border: var(--border) solid var(--line-strong); border-radius: var(--radius-sm); background: var(--surface); color: var(--muted); }
+.searchbox span { flex: 1; }
+
+/* landing */
+.lp .hero { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: var(--space-8); align-items: end; padding: var(--space-8) 0 var(--space-7); }
+.lp h1 { font-size: var(--text-5xl); line-height: var(--lh-5xl); margin: var(--space-3) 0 var(--space-5); max-width: 11em; }
+.lp .lead { font-size: var(--text-xl); line-height: var(--lh-xl); color: var(--ink-2); max-width: 30em; }
+.install { display: flex; align-items: center; gap: var(--space-3); height: calc(var(--control-lg) + var(--space-2)); padding: 0 var(--space-2) 0 var(--space-4); background: var(--surface); border: var(--border) solid var(--line-strong); border-radius: var(--radius-sm); font-family: var(--font-mono); font-size: var(--text-md); }
+.install .p { color: var(--muted); user-select: none; }
+.install code { flex: 1; background: none; padding: 0; font-size: inherit; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hero-act .row { margin-top: var(--space-3); }
+.hero-act .also { margin-top: var(--space-3); font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); }
+.mapfig .frame { border: var(--border) solid var(--line); border-radius: var(--radius-md); overflow: hidden; background: var(--map-bg); line-height: 0; }
+.mapfig svg { display: block; width: 100%; height: auto; }
+.mapcap { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-2) var(--space-5); padding-top: var(--space-3); font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--ink-2); }
+.mapcap .what b { color: var(--ink); font-weight: var(--weight-semibold); }
+.mapcap .how { color: var(--muted); max-width: 62em; }
+.mapcap .hint { color: var(--muted); text-align: right; white-space: nowrap; }
+.lp section.band { padding: var(--space-8) 0; border-top: var(--border) solid var(--line); margin-top: var(--space-8); }
+.lp section.band + section.band { margin-top: 0; }
+.lp h2 { font-size: var(--text-3xl); line-height: var(--lh-3xl); }
+.lp .sec-lede { font-size: var(--text-lg); line-height: var(--lh-lg); color: var(--ink-2); max-width: var(--content); margin-top: var(--space-3); }
+.promises { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: repeat(4, auto); }
+.promise { padding: 0 var(--space-6); border-left: var(--border) solid var(--line); display: grid; grid-row: span 4; grid-template-rows: subgrid; }
+.promise:first-child { padding-left: 0; border-left: 0; }
+.promise:last-child { padding-right: 0; }
+.promise .n { font-family: var(--font-mono); font-size: var(--text-sm); color: var(--muted); }
+.promise h3 { font-size: var(--text-2xl); line-height: var(--lh-2xl); letter-spacing: var(--tracking-tight); margin: var(--space-2) 0 var(--space-3); }
+.promise p { font-size: var(--text-lg); line-height: var(--lh-lg); color: var(--ink-2); }
+.ph { margin-top: var(--space-5); padding: var(--space-3) var(--space-4); border: var(--border) dashed var(--line-strong); border-radius: var(--radius-sm); }
+.ph .slot { display: flex; align-items: baseline; gap: var(--space-3); }
+.ph .fig { font-family: var(--font-mono); font-size: var(--text-2xl); line-height: var(--lh-2xl); color: var(--line-strong); letter-spacing: var(--tracking-wide); }
+.ph p { font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); margin-top: var(--space-1); }
+.ph-note { margin-top: var(--space-5); font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); }
+.example { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: var(--space-8); margin-top: var(--space-6); align-items: start; }
+.steps { list-style: none; padding: 0; counter-reset: st; }
+.steps li { counter-increment: st; display: grid; grid-template-columns: var(--space-5) 1fr; gap: var(--space-3); padding: var(--space-4) 0; border-top: var(--border) solid var(--line); }
+.steps li:last-child { border-bottom: var(--border) solid var(--line); }
+.steps li::before { content: counter(st); font-family: var(--font-mono); font-size: var(--text-sm); color: var(--muted); line-height: var(--lh-lg); }
+.steps b { display: block; font-size: var(--text-lg); line-height: var(--lh-lg); font-weight: var(--weight-semibold); }
+.steps span { color: var(--ink-2); }
+.else-t { margin-top: var(--space-6); }
+.else-t td { font-size: var(--text-lg); line-height: var(--lh-lg); padding-top: var(--space-3); padding-bottom: var(--space-3); }
+.else-t td:nth-child(2) { font-weight: var(--weight-semibold); white-space: nowrap; }
+.else-t td:nth-child(3) { color: var(--ink-2); }
+.else-t th:first-child, .else-t td:first-child, .prose table.t th:first-child, .prose table.t td:first-child { padding-left: 0; }
+.gallery { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-5); margin-top: var(--space-6); }
+.gallery figcaption { padding-top: var(--space-2); font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--ink-2); }
+.gallery figcaption b { display: block; color: var(--ink); font-weight: var(--weight-semibold); }
+.site-foot { border-top: var(--border) solid var(--line); margin-top: var(--space-8); }
+.site-foot > div { display: flex; gap: var(--space-5); align-items: center; flex-wrap: wrap; padding-top: var(--space-5); padding-bottom: var(--space-6); color: var(--ink-2); font-size: var(--text-sm); line-height: var(--lh-sm); }
+.site-foot .links { margin-left: auto; display: flex; gap: var(--space-5); }
+.site-foot .fine { flex-basis: 100%; color: var(--muted); }
+.lp .site-foot { margin-top: 0; }
+
+/* JetBrains Mono joins -- and -> into one glyph by default; flags and arrows must stay as typed.
+   (This belongs in base.css for code, pre, kbd and .term; set here because assets/ is not ours to edit.) */
+.site code, .site pre, .site kbd, .site .term, .install, .grid .code pre { font-variant-ligatures: none; }
+/* code blocks with a header strip: language on the left, Copy on the right */
+.code { border: var(--border) solid var(--line); border-radius: var(--radius-md); overflow: hidden; background: var(--surface-2); }
+.code-h { display: flex; align-items: center; justify-content: space-between; height: calc(var(--control-sm) + var(--space-2)); padding: 0 var(--space-1) 0 var(--space-4); background: var(--surface); border-bottom: var(--border) solid var(--line); font-size: var(--text-xs); color: var(--muted); }
+.code pre { border-radius: 0; }
+.code .p { color: var(--muted); user-select: none; }
+.code.out { background: var(--surface); } .code.out pre { background: var(--surface); }
+.code.out .code-h { height: var(--control-sm); border-bottom-style: dashed; }
+.code .term { border-radius: 0; }
+.code.lg pre { font-size: var(--text-md); line-height: var(--lh-lg); padding: var(--space-5); }
+.term .cur { color: var(--term-dim); }
+
+/* docs */
+.docs-grid { display: grid; grid-template-columns: 216px minmax(0, var(--content)) 184px; gap: var(--space-6); justify-content: space-between; padding-top: var(--space-6); padding-bottom: var(--space-8); }
+.tree { font-size: var(--text-md); }
+.tree h4 { font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); font-weight: var(--weight-medium); margin: var(--space-5) 0 var(--space-1); }
+.tree h4:first-child { margin-top: 0; }
+.tree ul { list-style: none; padding: 0; margin: 0; }
+.tree a { display: block; padding: var(--space-1) var(--space-3); margin-left: calc(-1 * var(--space-3)); border-radius: var(--radius-sm); color: var(--ink-2); }
+.tree a:hover { background: var(--surface-2); color: var(--ink); }
+.tree a[aria-current] { background: var(--accent-soft); color: var(--accent-ink); font-weight: var(--weight-medium); }
+.tree ul ul { margin-left: var(--space-3); padding-left: var(--space-3); border-left: var(--border) solid var(--line); }
+.tree .mono a { font-family: var(--font-mono); font-size: var(--text-sm); }
+.toc { font-size: var(--text-sm); line-height: var(--lh-sm); position: sticky; top: var(--space-5); align-self: start; }
+.toc h4 { font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); font-weight: var(--weight-medium); margin-bottom: var(--space-2); }
+.toc ul { list-style: none; padding: 0; border-left: var(--border) solid var(--line); }
+.toc a { display: block; padding: var(--space-1) var(--space-3); color: var(--ink-2); margin-left: -1px; border-left: var(--border-strong) solid transparent; }
+.toc a[aria-current] { color: var(--ink); border-left-color: var(--ink); font-weight: var(--weight-medium); }
+.toc .meta { margin-top: var(--space-5); padding-top: var(--space-3); border-top: var(--border) solid var(--line); color: var(--muted); display: grid; gap: var(--space-1); }
+.crumbs { font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); margin-bottom: var(--space-3); }
+.crumbs a { color: var(--ink-2); text-decoration: none; }
+.prose { font-size: var(--text-lg); line-height: var(--lh-lg); }
+.prose > * + * { margin-top: var(--space-4); }
+.prose .lede { font-size: var(--text-xl); line-height: var(--lh-xl); color: var(--ink-2); margin-bottom: 0; }
+.prose h2 { margin-top: var(--space-7); padding-top: var(--space-5); border-top: var(--border) solid var(--line); }
+.prose h3 { font-size: var(--text-xl); line-height: var(--lh-xl); margin-top: var(--space-6); }
+.prose ul, .prose ol { padding-left: var(--space-5); }
+.prose li + li { margin-top: var(--space-2); }
+.prose li::marker { color: var(--muted); font-family: var(--font-mono); font-size: var(--text-sm); }
+.prose table.t { font-size: var(--text-md); line-height: var(--lh-md); }
+.prose :not(pre) > code { white-space: nowrap; }
+.prose code, .prose kbd { line-height: 1; }
+.site th.r { text-align: right; }
+.prose table.t caption { caption-side: bottom; text-align: left; padding-top: var(--space-2); font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); }
+.prose .callout { font-size: var(--text-md); line-height: var(--lh-md); }
+.prose .callout p + p { margin-top: var(--space-1); }
+.prose figure.fig { border: var(--border) solid var(--line); border-radius: var(--radius-md); background: var(--surface); }
+.prose figure.fig svg { display: block; width: 100%; height: auto; }
+.prose figure.fig figcaption { padding: var(--space-3) var(--space-4); border-top: var(--border) solid var(--line); font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--ink-2); }
+.bud text { font-family: var(--font-sans); font-size: var(--text-sm); fill: var(--ink); }
+.bud .m { font-family: var(--font-mono); font-size: var(--text-xs); fill: var(--muted); }
+.bud .mi { font-family: var(--font-mono); font-size: var(--text-xs); fill: var(--ink); }
+.bud .need { fill: var(--d10); }
+.bud .track { fill: var(--surface-2); }
+.bud .tick { stroke: var(--line-strong); stroke-width: 1; }
+.bud .lim { stroke: var(--ink); stroke-width: 1.5; }
+.bud .over { stroke: var(--err); stroke-width: 1; }
+.bud .overt { fill: var(--err); font-weight: var(--weight-medium); }
+.prose dl { display: grid; grid-template-columns: 168px minmax(0, 1fr); gap: 0; margin-bottom: 0; }
+.prose dt, .prose dd { padding: var(--space-3) 0; border-top: var(--border) solid var(--line); margin: 0; }
+.prose dt { font-weight: var(--weight-semibold); padding-right: var(--space-4); }
+.prose dd { color: var(--ink-2); }
+.pn { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-4); margin-top: var(--space-7) !important; }
+.pn a { display: block; padding: var(--space-3) var(--space-4); border: var(--border) solid var(--line); border-radius: var(--radius-md); text-decoration: none; color: var(--ink); background: var(--surface); }
+.pn a:hover { border-color: var(--line-strong); }
+.pn a span { display: block; font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); }
+.pn a b { font-weight: var(--weight-semibold); color: var(--accent-ink); }
+.pn a.next { text-align: right; }
+.helpful { display: flex; gap: var(--space-3); align-items: center; font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); margin-top: var(--space-5) !important; }
+
+/* API reference */
+.api h1 { font-family: var(--font-mono); font-size: var(--text-2xl); line-height: var(--lh-2xl); letter-spacing: 0; font-weight: var(--weight-medium); }
+.api h1 .q { color: var(--muted); font-weight: var(--weight-regular); }
+.sig { font-size: var(--text-md); line-height: var(--lh-lg); border: var(--border) solid var(--line); border-left: 3px solid var(--ink); border-radius: 0 var(--radius-md) var(--radius-md) 0; background: var(--surface); }
+.sig .ret { color: var(--muted); }
+.api .facts { display: flex; gap: var(--space-2); flex-wrap: wrap; }
+.api table.t code { white-space: nowrap; }
+.api table.t td:first-child code { background: none; padding: 0; font-weight: var(--weight-medium); font-size: var(--text-md); }
+.api h2 { font-size: var(--text-xl); line-height: var(--lh-xl); letter-spacing: 0; }
+.seealso { list-style: none; padding: 0 !important; display: grid; grid-template-columns: 1fr 1fr; gap: 0 var(--space-5); }
+.seealso li { margin: 0 !important; padding: var(--space-2) 0; border-top: var(--border) solid var(--line); font-size: var(--text-md); line-height: var(--lh-md); }
+.seealso li span { color: var(--ink-2); display: block; }
+
+/* search overlay */
+.searchdemo { height: 760px; }
+.searchdemo .scrim { position: absolute; inset: 0; background: var(--scrim); }
+.search { position: absolute; left: 50%; top: var(--space-8); width: 640px; margin-left: -320px; padding: 0; overflow: hidden; }
+.search .q { display: flex; align-items: center; gap: var(--space-3); height: calc(var(--control-lg) + var(--space-3)); padding: 0 var(--space-4); border-bottom: var(--border) solid var(--line); font-size: var(--text-lg); }
+.search .q .v { flex: 1; } .search .q .caret { display: inline-block; width: var(--border-strong); height: var(--text-xl); background: var(--accent); vertical-align: text-bottom; margin-left: 1px; }
+.search h4 { font-size: var(--text-xs); line-height: var(--lh-xs); color: var(--muted); font-weight: var(--weight-medium); padding: var(--space-3) var(--space-4) var(--space-1); }
+.search ul { list-style: none; padding: 0 var(--space-2); }
+.search li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 var(--space-3); padding: var(--space-2); border-radius: var(--radius-sm); }
+.search li.is-selected { background: var(--accent-soft); }
+.search li b { font-weight: var(--weight-medium); }
+.search li .where { grid-column: 2; grid-row: 1; font-size: var(--text-xs); color: var(--muted); align-self: center; }
+.search li p { grid-column: 1 / -1; font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.search mark { background: none; color: inherit; font-weight: var(--weight-semibold); box-shadow: inset 0 -2px 0 var(--ink); }
+.search .foot { display: flex; gap: var(--space-4); align-items: center; padding: var(--space-2) var(--space-4); margin-top: var(--space-2); border-top: var(--border) solid var(--line); font-size: var(--text-xs); color: var(--muted); }
+.search .foot .cnt { margin-right: auto; }
+.search.empty .none { padding: var(--space-5) var(--space-4); color: var(--ink-2); }
+.search.empty .none p + p { margin-top: var(--space-2); font-size: var(--text-sm); color: var(--muted); }
+.search-pair { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-5); }
+.search-pair .pop { position: static; margin: 0; width: auto; }
+.search-pair > [data-theme] { background: var(--bg); color: var(--ink); padding: var(--space-5); border: var(--border) solid var(--line); border-radius: var(--radius-md); }
+.search { color: var(--ink); }
+
+/* 404 */
+.nf { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: var(--space-8); align-items: center; padding-top: var(--space-9); padding-bottom: var(--space-9); }
+.nf .code404 { font-family: var(--font-mono); font-size: var(--text-sm); color: var(--muted); }
+.nf h1 { font-size: var(--text-4xl); line-height: var(--lh-4xl); margin: var(--space-2) 0 var(--space-4); }
+.nf p { font-size: var(--text-lg); line-height: var(--lh-lg); color: var(--ink-2); max-width: 34em; }
+.nf ul { list-style: none; padding: 0; margin: var(--space-5) 0; max-width: 34em; }
+.nf li { padding: var(--space-3) 0; border-top: var(--border) solid var(--line); display: flex; justify-content: space-between; gap: var(--space-4); }
+.nf li:last-child { border-bottom: var(--border) solid var(--line); }
+.nf li span { color: var(--muted); font-size: var(--text-sm); }
+.nf svg text { font-family: var(--font-mono); font-size: var(--text-sm); fill: var(--muted); text-anchor: middle; }
+.nf svg .e { fill: none; stroke: var(--line-strong); stroke-width: 1.5; }
+
+/* changelog */
+.cl { display: grid; grid-template-columns: 200px minmax(0, var(--content)); gap: var(--space-6); padding-top: var(--space-7); padding-bottom: var(--space-8); }
+.cl .ver { position: sticky; top: var(--space-5); align-self: start; }
+.cl .ver .v { font-family: var(--font-mono); font-size: var(--text-2xl); line-height: var(--lh-2xl); font-weight: var(--weight-medium); }
+.cl .ver .d { font-family: var(--font-mono); font-size: var(--text-sm); color: var(--muted); margin: var(--space-1) 0 var(--space-3); }
+.cl .body { font-size: var(--text-lg); line-height: var(--lh-lg); }
+.cl .body > p { color: var(--ink-2); }
+.cl h3 { display: flex; align-items: center; gap: var(--space-2); margin: var(--space-6) 0 var(--space-2); padding-bottom: var(--space-2); border-bottom: var(--border) solid var(--line); }
+.cl ul { padding-left: var(--space-5); } .cl li + li { margin-top: var(--space-2); } .cl li::marker { color: var(--muted); }
+.cl .code { margin-top: var(--space-3); }
+
+/* the slide */
+.slide { width: 1280px; height: 720px; background: var(--bg); color: var(--ink); display: grid; grid-template-columns: 1fr 520px; }
+.slide .txt { padding: var(--space-8); display: flex; flex-direction: column; }
+.slide .wordmark { font-size: var(--text-2xl); line-height: var(--lh-2xl); }
+.slide h1 { font-size: var(--text-5xl); line-height: var(--lh-5xl); margin-top: auto; max-width: 10em; }
+.slide .sub { font-size: var(--text-2xl); line-height: var(--lh-2xl); color: var(--ink-2); margin-top: var(--space-4); max-width: 22em; }
+.slide .who { margin-top: auto; padding-top: var(--space-4); border-top: var(--border) solid var(--line); display: flex; justify-content: space-between; font-size: var(--text-xl); line-height: var(--lh-xl); color: var(--ink-2); }
+.slide .map { background: var(--map-bg); border-left: var(--border) solid var(--line); display: flex; flex-direction: column; }
+.slide .map .cap { margin-top: auto; padding: var(--space-3) var(--space-4); border-top: var(--border) solid var(--line); font-size: var(--text-md); line-height: var(--lh-md); color: var(--ink-2); background: var(--bg); }
+
+/* ---------- narrow: the site reflows by container, so the 390 px specimen is the real thing ---------- */
+@container (max-width: 720px) {
+  .site-in { padding: 0 var(--space-4); }
+  .site-nav .links, .site-nav .tag { display: none; }
+  .site-nav .menu { display: inline-flex; }
+  .lp .hero { grid-template-columns: minmax(0, 1fr); gap: var(--space-5); padding: var(--space-6) 0 var(--space-5); }
+  .lp h1 { font-size: var(--text-4xl); line-height: var(--lh-4xl); }
+  .lp .lead { font-size: var(--text-lg); line-height: var(--lh-lg); }
+  .hero-act .row .btn { flex: 1; }
+  .mapcap { grid-template-columns: minmax(0, 1fr); }
+  .mapcap .hint { text-align: left; white-space: normal; }
+  .lp section.band { padding: var(--space-7) 0; margin-top: var(--space-7); }
+  .lp h2 { font-size: var(--text-2xl); line-height: var(--lh-2xl); }
+  .promises, .example, .gallery { grid-template-columns: minmax(0, 1fr); }
+  .promises { grid-template-rows: none; } .promise { display: block; }
+  .promise { padding: var(--space-5) 0 0; margin-top: var(--space-5); border-left: 0; border-top: var(--border) solid var(--line); }
+  .promise:first-child { padding-top: 0; margin-top: 0; border-top: 0; }
+  .example { gap: var(--space-5); }
+  .code.lg pre { font-size: var(--text-xs); line-height: var(--lh-md); padding: var(--space-3); }
+  .else-t, .else-t tbody, .else-t tr, .else-t td { display: block; }
+  .else-t thead { display: none; }
+  .else-t tr { padding: var(--space-3) 0; border-bottom: var(--border) solid var(--line); }
+  table.else-t td { border: 0; padding: 0 !important; }
+  .else-t td:nth-child(1) { color: var(--ink-2); font-size: var(--text-md); line-height: var(--lh-md); }
+  .else-t td:nth-child(3) { font-size: var(--text-md); line-height: var(--lh-md); }
+  .site-foot .links { margin-left: 0; flex-basis: 100%; flex-wrap: wrap; gap: var(--space-4); }
+}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="nest" viewBox="0 0 32 32"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.4"/><circle cx="18.5" cy="18" r="7" fill="none" stroke="currentColor" stroke-width="2.4"/><circle cx="20" cy="19.2" r="2.6" fill="var(--accent)"/></symbol>
+  <symbol id="i-search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10.5 10.5 14 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></symbol>
+  <symbol id="i-info" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 7.2v4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="8" cy="4.9" r="0.9" fill="currentColor"/></symbol>
+  <symbol id="i-warn" viewBox="0 0 16 16"><path d="M8 2.2 14.3 13H1.7Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M8 6.4v3.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="8" cy="11.2" r="0.85" fill="currentColor"/></symbol>
+</svg>
+
+<main class="page">
+  <header><h1>Web &amp; docs</h1>
+    <p>The site, the documentation, and the small things around them: search, a missing page, a changelog entry, a social card and a slide.</p>
+    <p class="note">Designed, not used yet. The site of today is one page with the tokens, the type and the mark of this system. <a href="https://github.com/everygraph-org/everygraph/issues/1064">#1064</a> builds the pages of the site and <a href="https://github.com/everygraph-org/everygraph/issues/99">#99</a> the documentation. The maps show invented data. No number of performance is on this page: its places are marked.</p></header>
+
+  <section class="section"><h2>Landing page</h2>
+    <p>One screen says what Everygraph is and how to get it, and the map is the picture. Each promise has a marked place for a measured number. One primary action on the page. The accent is only on what a person can press.</p>
+    <div class="fr-cap"><b>Landing, light</b><span>1,200 px page</span><a href="web.html#only=landing&chrome=0">#only=landing&amp;chrome=0</a></div>
+    <div class="fr" data-use="landing" data-theme="light" data-only="landing"></div>
+    <div class="fr-cap"><b>Landing, dark</b><a href="web.html#only=landing&theme=dark&chrome=0">#only=landing&amp;theme=dark&amp;chrome=0</a></div>
+    <div class="fr" data-use="landing" data-theme="dark"></div>
+    <div class="fr-cap"><b>Landing at 390 px</b><span>the same markup in one column: the table becomes a list, and the map is drawn again for the width, so its labels keep their size</span></div>
+    <div class="mobiles">
+      <div class="fr" data-use="landing" data-theme="light"></div>
+      <div class="fr" data-use="landing" data-theme="dark"></div>
+    </div>
+    <div class="rules">
+      <div><h4>Placeholders are visible</h4><p>A dashed outline, the word “Placeholder” and a sentence on the number that goes there. No number is on the site until the released software is measured: an empty place is better than a number that nobody can reproduce.</p></div>
+      <div><h4>The map sits on its own canvas</h4><p>The map has the dark canvas of the viewer on both themes, in a hairline frame. Its caption is below: what is on the screen, what is left out, what distance means.</p></div>
+      <div><h4>When to use something else</h4><p>A plain table, as large as the promises. It names other tools and what they do better, and ranks none.</p></div>
+    </div>
+  </section>
+
+  <section class="section"><h2>Documentation page</h2>
+    <p>The tree on the left, a reading column of 720 px at 16 px, “on this page” on the right. The page below has every element that a guide needs: headings, lists, a table, Python and shell blocks with copy buttons, terminal output, an error as output, callouts, a figure, a definition list, keys, links, previous and next.</p>
+    <div class="fr-cap"><b>Docs, light</b><a href="web.html#only=docs&chrome=0">#only=docs&amp;chrome=0</a></div>
+    <div class="fr" data-use="docs" data-theme="light" data-only="docs"></div>
+    <div class="fr-cap"><b>Docs, dark</b><a href="web.html#only=docs&theme=dark&chrome=0">#only=docs&amp;theme=dark&amp;chrome=0</a></div>
+    <div class="fr" data-use="docs" data-theme="dark"></div>
+    <div class="fr-cap"><b>Copy button</b><span>at rest, under the pointer, and pressed: the word changes and a tick appears, then both go back. No colour changes.</span></div>
+    <div class="grid g3">
+      <div class="code"><div class="code-h"><span>Shell</span><button class="btn sm" data-copy>Copy</button></div><pre data-lang="sh">$ pip install everygraph</pre></div>
+      <div class="code"><div class="code-h"><span>Shell</span><button class="btn sm is-hover">Copy</button></div><pre data-lang="sh">$ pip install everygraph</pre></div>
+      <div class="code"><div class="code-h"><span>Shell</span><button class="btn sm">✓ Copied</button></div><pre data-lang="sh">$ pip install everygraph</pre></div>
+    </div>
+  </section>
+
+  <section class="section"><h2>API reference entry</h2>
+    <p>One function for each page. The name and the signature are monospace. The first sentence says what you get. A table has the parameters, with a column for the type and one for the default. The examples show the output as it is printed.</p>
+    <div class="fr-cap"><b>Graph.communities</b><a href="web.html#only=api&chrome=0">#only=api&amp;chrome=0</a></div>
+    <div class="fr" data-use="api" data-theme="light" data-only="api"></div>
+  </section>
+
+  <section class="section"><h2>Search</h2>
+    <p>The overlay has a shadow, as every popover. The results are grouped by kind. Weight and an underline mark the match, never a coloured background. The selected row has the soft accent. The keys are listed at the foot.</p>
+    <div class="fr-cap"><b>Search overlay over the docs</b><a href="web.html#only=search&chrome=0">#only=search&amp;chrome=0</a></div>
+    <div class="fr searchdemo" data-theme="light" data-only="search">
+      <div data-use="docs"></div>
+      <div class="scrim"></div>
+      <div class="pop search" role="dialog" aria-label="Search the documentation">
+        <div class="q"><svg width="16" height="16" class="muted"><use href="#i-search"/></svg><span class="v">budget<span class="caret"></span></span><kbd>Esc</kbd></div>
+        <h4>Guides</h4>
+        <ul>
+          <li class="is-selected"><b>Memory budgets and what the planner does</b><span class="where">Guides</span><p>A memory <mark>budget</mark> is the most memory a job may hold at once. It is a limit, not a hint.</p></li>
+          <li><b>Communities</b><span class="where">Guides › When it does not fit</span><p>…needs 5.1 GB for per-node state; raise the <mark>budget</mark> or use less state.</p></li>
+        </ul>
+        <h4>Reference</h4>
+        <ul>
+          <li><b><code>Graph.communities</code></b><span class="where">Python API › parameter <code>memory</code></span><p>Memory <mark>budget</mark> for this call, for example <code>"6GB"</code>.</p></li>
+          <li><b><code>InsufficientBudget</code></b><span class="where">Python API › errors</span><p>Raised when a step does not fit in the memory <mark>budget</mark>.</p></li>
+          <li><b><code>Graph.khop</code></b><span class="where">Python API › parameter <code>limit</code></span><p>Stops at this many nodes and says so: <code>limit=10_000</code>. A node count, not a memory <mark>budget</mark>.</p></li>
+          <li><b><code>everygraph run</code></b><span class="where">Command line › <code>--memory</code></span><p>The memory <mark>budget</mark> for the step, for example <code>--memory 6GB</code>.</p></li>
+        </ul>
+        <div class="foot"><span class="cnt"><span class="num">6</span> results</span><span><kbd>↑</kbd> <kbd>↓</kbd> move</span><span><kbd>Enter</kbd> open</span><span><kbd>Esc</kbd> close</span></div>
+      </div>
+    </div>
+    <div class="fr-cap"><b>States</b><span>nothing found, in both themes: it says so and gives the next step</span></div>
+    <div class="search-pair">
+      <div data-theme="light"><div class="pop search empty">
+        <div class="q"><svg width="16" height="16" class="muted"><use href="#i-search"/></svg><span class="v">sharding<span class="caret"></span></span><kbd>Esc</kbd></div>
+        <div class="none"><p>No page mentions “sharding”.</p><p>Everygraph works on one machine. See <a href="#">When to use something else</a>, or search the <a href="#">Python API</a> by name.</p></div>
+        <div class="foot"><span class="cnt"><span class="num">0</span> results</span><span><kbd>Esc</kbd> close</span></div>
+      </div></div>
+      <div data-theme="dark"><div class="pop search empty">
+        <div class="q"><svg width="16" height="16" class="muted"><use href="#i-search"/></svg><span class="v">sharding<span class="caret"></span></span><kbd>Esc</kbd></div>
+        <div class="none"><p>No page mentions “sharding”.</p><p>Everygraph works on one machine. See <a href="#">When to use something else</a>, or search the <a href="#">Python API</a> by name.</p></div>
+        <div class="foot"><span class="cnt"><span class="num">0</span> results</span><span><kbd>Esc</kbd> close</span></div>
+      </div></div>
+    </div>
+  </section>
+
+  <section class="section"><h2>A page that is not there</h2>
+    <p>What happened, the likely reason, and where to go. The picture is an empty region with its exact count.</p>
+    <div class="fr-cap"><b>404</b><a href="web.html#only=404&chrome=0">#only=404&amp;chrome=0</a></div>
+    <div class="fr" data-use="nf" data-theme="light" data-only="404"></div>
+  </section>
+
+  <section class="section"><h2>Changelog entry</h2>
+    <p>The version and the date are monospace and stay in view. Plain words group the changes. A breaking change says what to type now. A release that changes a published number gives the old one and the new one.</p>
+    <div class="fr-cap"><b>One entry</b><span>an example of the shape, not a release</span><a href="web.html#only=changelog&chrome=0">#only=changelog&amp;chrome=0</a></div>
+    <div class="fr" data-use="changelog" data-theme="light" data-only="changelog"></div>
+  </section>
+
+  <section class="section"><h2>Social card and slide</h2>
+    <p>The card is what a link shows in a message: the mark, the headline, one sentence and a piece of the map. The slide is a title slide with the same parts and a place for the speaker.</p>
+    <div class="fr-cap"><b>Social card</b><span class="num">1280 × 640</span><span>made by <code>social/render.mjs</code> from <code>social/card.html</code></span></div>
+    <div class="fr"><img src="../social/everygraph-social.png" width="1280" height="640" style="display:block;width:100%;height:auto" alt="The social card: the wordmark, the headline and a piece of a map"></div>
+    <div class="fr-cap"><b>Slide title</b><span class="num">1280 × 720</span><span>16:9</span><a href="web.html#only=slide&chrome=0">#only=slide&amp;chrome=0</a></div>
+    <div class="fr"><div class="fit" data-w="1280" data-h="720"><div class="slide" data-only="slide" data-theme="light">
+      <div class="txt">
+        <span class="wordmark"><svg class="nest" width="32" height="32"><use href="#nest"/></svg><span>every<b>graph</b></span></span>
+        <h1>Every graph, every size, every machine.</h1>
+        <p class="sub">Any network, understood on your own computer.</p>
+        <div class="who"><span>Speaker name · affiliation</span><span class="num">date</span></div>
+      </div>
+      <div class="map" data-theme="dark"><svg data-map='{"w":519,"h":640,"aspect":2,"zoom":2.4,"focus":0,"dx":0.35,"dy":0,"fs":14,"fixed":true}' width="519" height="640"></svg>
+        <div class="cap" data-theme="light"><b>transfers.eg</b> · part of a map of <span class="num">212,418,907</span> addresses. Each circle is a community; the number is exact. Invented data.</div></div>
+    </div></div></div>
+  </section>
+</main>
+
+<!-- ======================= templates: each is instantiated into every [data-use] host ======================= -->
+
+<template id="tpl-nav">
+  <nav class="site-nav"><div class="site-in">
+    <a class="wordmark plain" href="#"><svg class="nest" width="24" height="24"><use href="#nest"/></svg><span>every<b>graph</b></span></a>
+    <div class="links"><a href="#" data-nav="docs">Docs</a><a href="#" data-nav="gallery">Gallery</a><a href="#" data-nav="changelog">Changelog</a><a href="#">GitHub</a>
+      <span class="searchbox"><svg width="16" height="16"><use href="#i-search"/></svg><span>Search the docs</span><kbd>/</kbd></span></div>
+    <button class="btn menu">Menu</button>
+  </div></nav>
+</template>
+
+<template id="tpl-landing">
+<div class="site lp">
+  <div data-use="nav"></div>
+  <div class="site-in">
+    <section class="hero">
+      <div>
+        <div class="overline">Open-source graph engine · Python, command line, map</div>
+        <h1>Every graph, every size, every machine.</h1>
+        <p class="lead">Everygraph makes any network understandable on your own computer. Open it, ask it questions, see it. It stays inside the memory you give it, and the same question always has the same answer.</p>
+      </div>
+      <div class="hero-act">
+        <div class="install"><span class="p">$</span><code>pip install everygraph</code><button class="btn sm" data-copy>Copy</button></div>
+        <div class="row"><a class="btn primary lg" href="#">Get started</a><a class="btn lg" href="#">Open a sample map</a></div>
+        <p class="also">Also a single binary for the command line: <code>everygraph</code>. Apache-2.0 or MIT. No telemetry.</p>
+      </div>
+    </section>
+    <figure class="mapfig">
+      <div class="frame" data-theme="dark"><svg data-map='{"ratio":0.5,"aspect":2,"narrow":{"ratio":1.05,"zoom":2.3,"focus":0,"dx":0.1,"dy":0}}'></svg></div>
+      <figcaption class="mapcap">
+        <span class="what"><b>transfers.eg</b> · <span class="num">212,418,907</span> addresses · <span class="num">1,830,397,917</span> transfers · <span class="num">83</span> regions: the <span class="num">74</span> largest communities, and <span class="num">9</span> circles for the other <span class="num">31,886</span></span>
+        <span class="hint">Drag to move · scroll to zoom · click a region for its numbers</span>
+        <span class="how">Distance is not a measurement. Each circle is a community of addresses; its area is the number of addresses in it. A dashed circle is a part of a large community, made to show what is inside; a hatched circle stands for many small communities. The strongest connections are drawn. Invented data.</span>
+      </figcaption>
+    </figure>
+
+    <section class="band">
+      <div class="promises">
+        <div class="promise"><span class="n">1</span><h3>Open anything fast</h3>
+          <p>Give it a file of edges. Before anything long runs, it says what it read, what it will do and what that needs. Then the file is a graph that you can analyze.</p>
+          <div class="ph"><div class="slot"><span class="fig">— — —</span><span class="tag">Placeholder</span></div><p>Measured figure goes here: edges per second, from file to analysis-ready graph.</p></div></div>
+        <div class="promise"><span class="n">2</span><h3>Never run out of memory</h3>
+          <p>The engine plans first and stays inside the memory budget. When it cannot, it says why, with the arithmetic and the smallest budget that works.</p>
+          <div class="ph"><div class="slot"><span class="fig">— — —</span><span class="tag">Placeholder</span></div><p>Measured figure goes here: the same analysis in memory and under a small budget, side by side.</p></div></div>
+        <div class="promise"><span class="n">3</span><h3>See it and trust it</h3>
+          <p>A map of the whole graph, with exact numbers at every zoom. The same input gives the same result on any number of cores. The map is one file that you can share.</p>
+          <div class="ph"><div class="slot"><span class="fig">— — —</span><span class="tag">Placeholder</span></div><p>Measured figure goes here: the thread counts at which results were checked identical.</p></div></div>
+      </div>
+      <p class="ph-note">Each dashed box waits for one number of the released software, with the hardware that it was measured on and the script that measures it. <a href="#">How figures are measured</a></p>
+    </section>
+
+    <section class="band">
+      <h2>From a file to a map</h2>
+      <div class="example">
+        <div class="code lg"><div class="code-h"><span>Python</span><button class="btn sm" data-copy>Copy</button></div><pre data-lang="py">import everygraph as eg
+
+g = eg.read("transfers.parquet", source="from", target="to",
+            weight="value", time="block_time", directed=True)
+
+pr = g.pagerank()
+pr.top(5)
+
+c = g.communities()            # same answer every run, on any machine
+
+m = g.map()                    # the map of the communities
+m.export("shared.egmap", reveal="summary")  # to share: no node ids</pre></div>
+        <div>
+          <div class="overline">What happens</div>
+          <ol class="steps" style="margin-top: var(--space-3)">
+            <li><div><b>It says what it is about to do.</b><span>What it read, the plan and what it needs come before anything long.</span></div></li>
+            <li><div><b>The file is read once.</b><span>The graph is written beside the input as <code>transfers.eg</code>. To open it later repeats no work.</span></div></li>
+            <li><div><b>An analysis returns a table.</b><span>An Arrow table with your own identifiers, which Polars, pandas and DuckDB read.</span></div></li>
+            <li><div><b>The map is a file.</b><span>No server: open it on your own computer, or put the exported file on any static host.</span></div></li>
+          </ol>
+        </div>
+      </div>
+    </section>
+
+    <section class="band">
+      <h2>When to use something else</h2>
+      <p class="sec-lede">Everygraph analyzes and shows a graph on the computer you have. It is no database, no cluster and no drawing program.</p>
+      <table class="t else-t">
+        <thead><tr><th>When you need to</th><th>Use</th><th>Because</th></tr></thead>
+        <tbody>
+          <tr><td>Polish a figure of a few thousand nodes by hand</td><td>Gephi</td><td>You place and style every node yourself.</td></tr>
+          <tr><td>Serve many users reading and writing at once, with transactions</td><td>Neo4j</td><td>It is a database. Everygraph analyzes a file.</td></tr>
+          <tr><td>Ask questions that are really joins and sums over tables</td><td>DuckDB</td><td>SQL answers those better than a graph engine.</td></tr>
+          <tr><td>Try many algorithms on a graph that fits easily in memory</td><td>NetworkX</td><td>The widest choice of algorithms, and nothing to prepare.</td></tr>
+          <tr><td>Train graph neural networks</td><td>PyG or DGL</td><td>They are built for tensors and GPUs.</td></tr>
+          <tr><td>Work on data that does not fit on one machine’s disk</td><td>a cluster</td><td>Everygraph is one machine, by design.</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section class="band">
+      <h2>Three views of one map</h2>
+      <p class="sec-lede">The same file at three moments, on an invented graph. The gallery is the place of maps of public graphs.</p>
+      <div class="gallery">
+        <figure class="mapfig"><div class="frame" data-theme="light"><svg data-map='{"ratio":0.72,"aspect":2,"fs":11,"zoom":1.45,"focus":0,"dx":0,"dy":0}'></svg></div>
+          <figcaption><b>On the light canvas</b>The middle of the map; every address is inside one of the <span class="num">83</span> regions.</figcaption></figure>
+        <figure class="mapfig"><div class="frame" data-theme="dark"><svg data-map='{"ratio":0.72,"aspect":2,"fs":11,"select":2,"links":true,"zoom":1.5,"focus":0,"dx":0.1,"dy":0}'></svg></div>
+          <figcaption><b>A region selected</b>Token swaps with its <span class="num">7</span> strongest connections. The other lines keep 30% of their ink.</figcaption></figure>
+        <figure class="mapfig"><div class="frame" data-theme="dark"><svg data-map='{"ratio":0.72,"aspect":2,"fs":11,"zoom":3.4,"focus":1,"dx":-0.55,"dy":-0.1}'></svg></div>
+          <figcaption><b>Closer</b>Between Exchange deposits and Stablecoin transfers: communities inside communities.</figcaption></figure>
+      </div>
+    </section>
+  </div>
+  <footer class="site-foot"><div class="site-in">
+    <span class="wordmark" style="font-size: var(--text-lg)"><svg class="nest" width="20" height="20"><use href="#nest"/></svg><span>every<b>graph</b></span></span>
+    <span>Apache-2.0 or MIT, at your option</span>
+    <div class="links"><a href="#">Docs</a><a href="#">Gallery</a><a href="#">How figures are measured</a><a href="#">Changelog</a><a href="#">GitHub</a></div>
+    <span class="fine">No telemetry. Every number on this site has a published script and the hardware that it was measured on.</span>
+  </div></footer>
+</div>
+</template>
+
+<template id="tpl-tree">
+  <aside class="tree">
+    <h4>Get started</h4>
+    <ul><li><a href="#">Install</a></li><li><a href="#">Your first graph</a></li><li><a href="#">Your first map</a></li></ul>
+    <h4>Guides</h4>
+    <ul><li><a href="#">Reading files</a></li><li><a href="#" data-cur="guide">Memory budgets</a></li><li><a href="#">Communities</a></li><li><a href="#">Paths and neighbourhoods</a></li><li><a href="#">Views and time windows</a></li><li><a href="#">Maps</a></li><li><a href="#">Sharing a map</a></li></ul>
+    <h4>Reference</h4>
+    <ul><li><a href="#">Python API</a>
+        <ul class="mono" data-api><li><a href="#">eg.read</a></li><li><a href="#">eg.open</a></li><li><a href="#">Graph.bfs</a></li><li><a href="#" data-cur="api">Graph.communities</a></li><li><a href="#">Graph.components</a></li><li><a href="#">Graph.degrees</a></li><li><a href="#">Graph.filter</a></li><li><a href="#">Graph.kcore</a></li><li><a href="#">Graph.khop</a></li><li><a href="#">Graph.map</a></li><li><a href="#">Graph.neighbors</a></li><li><a href="#">Graph.pagerank</a></li><li><a href="#">Graph.path</a></li><li><a href="#">Graph.subgraph</a></li><li><a href="#">Graph.triangles</a></li><li><a href="#">Graph.window</a></li></ul></li>
+      <li><a href="#">Command line</a></li><li><a href="#">File formats: .eg and .egmap</a></li></ul>
+    <h4>About</h4>
+    <ul><li><a href="#">When to use something else</a></li><li><a href="#">How figures are measured</a></li><li><a href="#">Changelog</a></li></ul>
+  </aside>
+</template>
+
+<template id="tpl-docs">
+<div class="site docs">
+  <div data-use="nav" data-current="docs"></div>
+  <div class="site-in docs-grid">
+    <div data-use="tree" data-current="guide"></div>
+    <article class="prose">
+      <div class="crumbs"><a href="#">Docs</a> / <a href="#">Guides</a> / Memory budgets</div>
+      <h1>Memory budgets and what the planner does</h1>
+      <p class="lede">You tell Everygraph how much memory it may use. Before anything long runs, the planner works out whether the job fits, how it will be done and what it will cost, and prints that.</p>
+
+      <h2 id="limit">The budget is a limit</h2>
+      <p>A memory budget is the most memory a job may hold at once. It is a limit, not a hint: the engine plans to stay inside it, and stops before changing anything when it cannot. Set it for one call, or for one command.</p>
+      <div class="code"><div class="code-h"><span>Python</span><button class="btn sm" data-copy>Copy</button></div><pre data-lang="py">import everygraph as eg
+
+g = eg.open("transfers.eg")
+c = g.communities(memory="6GB")     # this call may use up to 6 GB</pre></div>
+      <div class="code"><div class="code-h"><span>Shell</span><button class="btn sm" data-copy>Copy</button></div><pre data-lang="sh">$ everygraph run communities transfers.eg --memory 6GB</pre></div>
+      <p>When you do not set one, the default is the smaller of a share of the memory this process may use (the container's limit when there is one, otherwise the computer's memory) and the memory available when the run starts, less a reserve for memory the engine does not count. One budget covers the whole process: every graph and every call share it; <code>eg.config(memory=)</code> sets it, and <code>memory=</code> on a call limits that call inside it. <code>everygraph doctor</code> shows the default on the machine it runs on. Sizes are decimal: <span class="num">1</span>&#8239;GB is <span class="num">10⁹</span> bytes, as disks show it.</p>
+
+      <h2 id="planner">What the planner decides</h2>
+      <p>Given the graph and the budget, the planner settles four things before the first byte is read, and revisits the last one after the first pass:</p>
+      <ol>
+        <li><b>Where the work happens.</b> A graph that fits in the budget is built in memory. A larger one is built on disk, in parts.</li>
+        <li><b>What must stay in memory.</b> Edges can stay on disk. What an analysis remembers for every node cannot, and that sets the smallest budget that works.</li>
+        <li><b>How much scratch space it needs</b>, and where it will be written.</li>
+        <li><b>How the edges are read:</b> directly from disk where the system allows it. After the first pass the engine knows the read rate it measured, and may keep the most re-read part of the edges in memory if budget is left. The result is the same either way.</li>
+      </ol>
+      <p>For <code>transfers.eg</code>, with <span class="num">212,418,907</span> nodes:</p>
+      <table class="t">
+        <thead><tr><th>Step</th><th>Kept in memory</th><th class="r">Per node</th><th class="r">On this graph</th></tr></thead>
+        <tbody>
+          <tr><td><code>eg.read(…)</code></td><td>the peak while building on disk</td><td class="num">—</td><td class="num">5.9 GB</td></tr>
+          <tr><td><code>g.communities()</code></td><td>per-node state</td><td class="num">24 bytes</td><td class="num">5.1 GB</td></tr>
+        </tbody>
+        <caption>The arithmetic is the one the messages print: <span class="num">212,418,907</span> nodes × <span class="num">24</span> bytes = <span class="num">5.1</span>&#8239;GB.</caption>
+      </table>
+
+      <h2 id="plan">Reading the plan</h2>
+      <p>Add <code>--dry-run</code> on the command line, or <code>dry_run=True</code> in Python, to see the plan without running it.</p>
+      <div class="code"><div class="code-h"><span>Shell</span><button class="btn sm" data-copy>Copy</button></div><pre data-lang="sh">$ everygraph ingest transfers.parquet --source from --target to \
+      --weight value --time block_time --dry-run</pre></div>
+      <div class="code"><div class="code-h"><span>Terminal output</span></div><div class="term"><b>transfers.parquet</b> · 38.2 GB · 1,830,402,118 rows
+
+  <span class="dim">ids</span>       hex addresses (20 bytes) · ~212 M distinct
+  <span class="dim">edges</span>     directed · duplicates kept as events · self-loops dropped
+  <span class="dim">columns</span>   value → weight · block_time → time · ignored: gas, nonce, input
+
+  <span class="dim">machine</span>   16 cores · 61 GB RAM (16 GB free) · 1.4 TB free on disk
+  <span class="dim">budget</span>    8.0 GB memory (default)
+  <span class="dim">plan</span>      build on disk — the graph is 4.6× the memory budget
+  <span class="dim">needs</span>     peak 5.9 GB · 61 GB scratch · result 9.3 GB
+
+  <span class="dim">phases</span>    reading → identifiers → building → checking
+  <span class="dim">result</span>    transfers.eg, beside the input
+
+Dry run: nothing was written.
+  <span class="dim">to run it:</span> the same command without --dry-run</div></div>
+      <ul>
+        <li><b>budget</b> is the limit in force and the rule that chose it.</li>
+        <li><b>plan</b> says where the work happens, and why.</li>
+        <li><b>needs</b> gives the peak memory, the scratch space and the size of the result. The peak is always below the budget; if it could not be, there would be no plan.</li>
+        <li><b>No time is predicted.</b> Time is shown as it is measured: the time each phase took and the time left in the running one, and after a run, the read rate in <code>g.explain()</code>.</li>
+      </ul>
+      <figure class="fig">
+        <svg class="bud" viewBox="0 0 720 236" role="img" aria-label="Two bars comparing the memory a step needs with its budget">
+          <defs><pattern id="UIDover" patternUnits="userSpaceOnUse" width="6" height="6" patternTransform="rotate(45)"><line class="over" x1="0" y1="0" x2="0" y2="6"/></pattern></defs>
+          <g transform="translate(24,0)">
+            <text x="0" y="34"><tspan font-weight="600">Ingest</tspan> · peak 5.9 GB, budget 8.0 GB · fits</text>
+            <rect class="track" x="0" y="46" width="640" height="24"/><rect class="need" x="0" y="46" width="377.6" height="24"/>
+            <line class="lim" x1="512" y1="38" x2="512" y2="78"/><text class="mi" x="518" y="42">budget 8.0 GB</text>
+            <text x="0" y="118"><tspan font-weight="600">Communities</tspan> · needs 5.6 GB, budget 4.0 GB · <tspan class="overt">does not fit: 1.6 GB over</tspan></text>
+            <rect class="track" x="0" y="130" width="640" height="24"/><rect class="need" x="0" y="130" width="256" height="24"/>
+            <rect x="256" y="130" width="102.4" height="24" fill="url(#UIDover)"/><rect x="256.5" y="130.5" width="101.4" height="23" fill="none" class="over"/>
+            <line class="lim" x1="256" y1="122" x2="256" y2="162"/><text class="mi" x="262" y="176">budget 4.0 GB</text>
+            <g><line class="tick" x1="0" y1="196" x2="640" y2="196"/>
+              <line class="tick" x1="0.5" y1="196" x2="0.5" y2="201"/><line class="tick" x1="128" y1="196" x2="128" y2="201"/><line class="tick" x1="256" y1="196" x2="256" y2="201"/><line class="tick" x1="384" y1="196" x2="384" y2="201"/><line class="tick" x1="512" y1="196" x2="512" y2="201"/><line class="tick" x1="639.5" y1="196" x2="639.5" y2="201"/>
+              <text class="m" x="0" y="216">0</text><text class="m" x="128" y="216" text-anchor="middle">2 GB</text><text class="m" x="256" y="216" text-anchor="middle">4 GB</text><text class="m" x="384" y="216" text-anchor="middle">6 GB</text><text class="m" x="512" y="216" text-anchor="middle">8 GB</text><text class="m" x="640" y="216" text-anchor="end">10 GB</text></g>
+          </g>
+        </svg>
+        <figcaption><b>Figure 1.</b> The same graph under two budgets. Ingest peaks at <span class="num">5.9</span>&#8239;GB and fits in <span class="num">8.0</span>&#8239;GB. Communities need <span class="num">5.6</span>&#8239;GB, <span class="num">5.1</span>&#8239;GB of it per-node state, and do not fit in <span class="num">4.0</span>&#8239;GB; the hatched part is what is over.</figcaption>
+      </figure>
+
+      <h2 id="refusal">When a step does not fit</h2>
+      <p>The step is refused before it starts. The message gives the arithmetic and the ways out, written as calls you can copy. See <a href="#"><code>Graph.communities</code></a> for the parameters it mentions.</p>
+      <div class="code"><div class="code-h"><span>Python</span><button class="btn sm" data-copy>Copy</button></div><pre data-lang="py">g.communities(memory="4GB")</pre></div>
+      <div class="code out"><div class="code-h"><span>Output</span></div><pre>InsufficientBudget: communities() needs 5.6 GB: 5.1 GB for per-node state
+(212,418,907 nodes × 24 bytes), and 500 MB for buffers and the graph's indexes;
+the budget is 4.0 GB.
+
+  Ways forward:
+    g.communities(memory="6GB")       the smallest budget that works
+
+Nothing was changed.</pre></div>
+      <div class="callout warn"><svg class="ico" width="16" height="16"><use href="#i-warn"/></svg><div><p><b>Warning: a faster mode can change the result.</b></p><p><code>deterministic=False</code> is faster and may give different communities from run to run. Say which one you used when you report a result.</p></div></div>
+      <div class="callout"><svg class="ico" width="16" height="16"><use href="#i-info"/></svg><div><p><b>Note: a refusal changes nothing.</b></p><p>The graph file and every earlier result stay exactly as they were.</p></div></div>
+
+      <h2 id="terms">Terms</h2>
+      <dl>
+        <dt>Memory budget</dt><dd>The most memory a job may hold at once. <code>memory="8GB"</code> in Python, <code>--memory 8GB</code> on the command line.</dd>
+        <dt>Per-node state</dt><dd>What an analysis remembers for every node while it runs. It stays in memory, so it sets the smallest budget that works.</dd>
+        <dt>Scratch space</dt><dd>Temporary files written while building on disk. The plan says how much and where.</dd>
+        <dt>Plan</dt><dd>What the engine will do: in memory or on disk, and why.</dd>
+        <dt>Needs</dt><dd>Peak memory, scratch space and size of the result, printed with the plan. Never a time.</dd>
+      </dl>
+
+      <h2 id="stop">Stopping a job</h2>
+      <p>Press <kbd>Ctrl</kbd> <kbd>C</kbd> to stop. Phases that finished are kept; running the same command again continues from there. On these pages, <kbd>/</kbd> opens search and <kbd>Esc</kbd> closes it.</p>
+
+      <div class="pn"><a href="#"><span>← Previous</span><b>Reading files</b></a><a class="next" href="#"><span>Next →</span><b>Communities</b></a></div>
+      <div class="helpful"><span>Something wrong or unclear on this page?</span><a href="#">Edit it on GitHub</a><a href="#">Open an issue</a></div>
+    </article>
+    <aside class="toc">
+      <h4>On this page</h4>
+      <ul><li><a href="#">The budget is a limit</a></li><li><a href="#">What the planner decides</a></li><li><a href="#" aria-current="true">Reading the plan</a></li><li><a href="#">When a step does not fit</a></li><li><a href="#">Terms</a></li><li><a href="#">Stopping a job</a></li></ul>
+      <div class="meta"><span>Applies to version <span class="num">0.1</span></span><span>Last changed <span class="num">date</span></span></div>
+    </aside>
+  </div>
+  <footer class="site-foot"><div class="site-in">
+    <span class="wordmark" style="font-size: var(--text-lg)"><svg class="nest" width="20" height="20"><use href="#nest"/></svg><span>every<b>graph</b></span></span>
+    <span>Apache-2.0 or MIT, at your option</span>
+    <div class="links"><a href="#">Docs</a><a href="#">Gallery</a><a href="#">How figures are measured</a><a href="#">Changelog</a><a href="#">GitHub</a></div>
+  </div></footer>
+</div>
+</template>
+
+<template id="tpl-api">
+<div class="site docs api">
+  <div data-use="nav" data-current="docs"></div>
+  <div class="site-in docs-grid">
+    <div data-use="tree" data-current="api"></div>
+    <article class="prose">
+      <div class="crumbs"><a href="#">Docs</a> / <a href="#">Python API</a> / Graph</div>
+      <h1><span class="q">Graph.</span>communities</h1>
+      <pre class="sig"><span class="q muted">Graph.</span><b>communities</b>(*, method=<span class="tok-s">"leiden"</span>, resolution=<span class="tok-n">1.0</span>, deterministic=<span class="tok-k">True</span>,
+                  memory=<span class="tok-k">None</span>) <span class="ret">→</span> Communities</pre>
+      <p>Find the communities of the graph: sets of nodes with more edges between them than to the rest. The answer is the same on every run and on any machine unless you ask otherwise.</p>
+      <div class="facts"><span class="tag">Works on views</span><span class="tag">Ignores edge direction</span><span class="tag">Per-node state: <span class="num">24</span> bytes</span></div>
+
+      <h2>Parameters</h2>
+      <table class="t">
+        <thead><tr><th>Name</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead>
+        <tbody>
+          <tr><td><code>method</code></td><td><code>str</code></td><td><code>"leiden"</code></td><td>How communities are found.</td></tr>
+          <tr><td><code>resolution</code></td><td><code>float</code></td><td><code>1.0</code></td><td>Higher values give more, smaller communities.</td></tr>
+          <tr><td><code>deterministic</code></td><td><code>bool</code></td><td><code>True</code></td><td>Identical result at any number of cores. <code>False</code> is faster and may differ between runs.</td></tr>
+          <tr><td><code>memory</code></td><td><code>str | None</code></td><td><code>None</code></td><td>Memory budget for this call, for example <code>"6GB"</code>. <code>None</code> uses the budget already in force.</td></tr>
+        </tbody>
+      </table>
+
+      <h2>Returns</h2>
+      <p><a href="#"><code>Communities</code></a>. Printing it gives the summary shown below. <code>c.table()</code> has one row for each community; <code>c.of(node)</code> says which community a node is in, at every level; <code>c[0]</code> is the largest community, and can be passed to <a href="#"><code>Graph.subgraph</code></a>.</p>
+
+      <h2>Raises</h2>
+      <table class="t">
+        <tbody>
+          <tr><td><code>InsufficientBudget</code></td><td>The per-node state does not fit in the memory budget. The message gives the arithmetic, the smallest budget that works, and the other way out. Nothing is changed.</td></tr>
+        </tbody>
+      </table>
+
+      <h2>Examples</h2>
+      <div class="code"><div class="code-h"><span>Python</span><button class="btn sm" data-copy>Copy</button></div><pre data-lang="py">c = g.communities()
+c</pre></div>
+      <div class="code out"><div class="code-h"><span>Output</span></div><pre>Communities of transfers.eg — Leiden, resolution 1.0, deterministic
+  31,960 communities · modularity 0.6033 · 0 disconnected
+  levels   212,418,907 nodes → 17,704,266 → 1,548,912 → 153,208 → 31,960
+  largest  18,204,551 nodes (8.57%) · median 37 · 12,877 singletons
+  weight   value, summed per pair
+  note     direction was ignored (use_direction=False)
+  took     2 min 11 s</pre></div>
+      <div class="code"><div class="code-h"><span>Python</span><button class="btn sm" data-copy>Copy</button></div><pre data-lang="py">c.table().head(3)</pre></div>
+      <div class="code out"><div class="code-h"><span>Output</span></div><pre>┌───────────┬────────────┬────────────────┬────────────────┬───────┐
+│ community │ nodes      │ internal_edges │ external_edges │ share │
+├───────────┼────────────┼────────────────┼────────────────┼───────┤
+│         0 │ 18,204,551 │    402,118,330 │     96,410,227 │ 8.57% │
+│         1 │ 11,930,204 │    188,300,412 │     71,002,118 │ 5.62% │
+│         2 │  9,410,877 │    151,902,006 │     40,331,905 │ 4.43% │
+└───────────┴────────────┴────────────────┴────────────────┴───────┘</pre></div>
+      <div class="code"><div class="code-h"><span>Python</span><button class="btn sm" data-copy>Copy</button></div><pre data-lang="py">c.of("0x28c6…1d60")            # which community, at every level
+g.subgraph(c[0]).pagerank()    # any analysis inside one community</pre></div>
+
+      <h2>See also</h2>
+      <ul class="seealso">
+        <li><a href="#"><code>Graph.components</code></a><span>Connected components and their sizes.</span></li>
+        <li><a href="#"><code>Graph.subgraph</code></a><span>Any analysis inside one community.</span></li>
+        <li><a href="#"><code>Graph.map</code></a><span>The communities, laid out as a map.</span></li>
+        <li><a href="#">Memory budgets and what the planner does</a><span>Guide: what fits, and what happens when it does not.</span></li>
+      </ul>
+    </article>
+    <aside class="toc">
+      <h4>On this page</h4>
+      <ul><li><a href="#" aria-current="true">Parameters</a></li><li><a href="#">Returns</a></li><li><a href="#">Raises</a></li><li><a href="#">Examples</a></li><li><a href="#">See also</a></li></ul>
+      <div class="meta"><span>Since version <span class="num">0.1</span></span><a href="#">Source on GitHub</a></div>
+    </aside>
+  </div>
+</div>
+</template>
+
+<template id="tpl-nf">
+<div class="site">
+  <div data-use="nav"></div>
+  <div class="site-in nf">
+    <div>
+      <div class="code404">404 · /docs/guides/memory-budget</div>
+      <h1>There is no page at this address.</h1>
+      <p>The page may have moved, or the link may be mistyped. These are the closest pages that exist:</p>
+      <ul>
+        <li><a href="#">Memory budgets and what the planner does</a><span>Guides</span></li>
+        <li><a href="#"><code>InsufficientBudget</code></a><span>Python API</span></li>
+        <li><a href="#">Reading files</a><span>Guides</span></li>
+      </ul>
+      <div class="row"><a class="btn primary" href="#">Go to the documentation</a><a class="btn" href="#">Search <kbd>/</kbd></a><a class="btn quiet" href="#">Report a broken link</a></div>
+    </div>
+    <svg viewBox="0 0 300 300" width="300" height="300" aria-hidden="true">
+      <circle class="e" cx="150" cy="150" r="128" stroke-dasharray="4 3"/>
+      <text x="150" y="148" style="font-family: var(--font-sans); font-weight: 600; fill: var(--ink-2)">Nothing here</text><text x="150" y="168">0 pages</text>
+    </svg>
+  </div>
+</div>
+</template>
+
+<template id="tpl-changelog">
+<div class="site">
+  <div data-use="nav" data-current="changelog"></div>
+  <div class="site-in cl">
+    <div class="ver"><div class="v">X.Y.Z</div><div class="d">YYYY-MM-DD</div><span class="tag warn">Example · not a release</span></div>
+    <div class="body">
+      <p>One or two sentences on what this release is for.</p>
+      <h3>Added</h3>
+      <ul>
+        <li><code>g.example()</code>: what it does, in one sentence.</li>
+        <li><code>everygraph example</code>: the same on the command line.</li>
+      </ul>
+      <h3>Changed <span class="tag err">Breaking</span></h3>
+      <ul>
+        <li>What changed and why. To keep the old behaviour, type this:
+          <div class="code"><div class="code-h"><span>Shell</span><button class="btn sm" data-copy>Copy</button></div><pre data-lang="sh">$ everygraph ingest transfers.parquet --example old</pre></div></li>
+      </ul>
+      <h3>Fixed</h3>
+      <ul>
+        <li>What was wrong, who was affected, and what to do: <span class="num">8,402</span> was reported, <span class="num">4,201</span> is right. The graph itself was correct.</li>
+      </ul>
+      <h3>Published numbers that changed</h3>
+      <ul>
+        <li>The old value, the new value and the script that measures it. “None” when nothing moved.</li>
+      </ul>
+    </div>
+  </div>
+</div>
+</template>
+
+<script src="assets/drawings.js"></script>
+<script src="assets/kit.js"></script>
+<script src="assets/shell.js" data-page="web"></script>
+<script src="assets/map.js"></script>
+<script>
+(function () {
+  var opts = (window.EGStyle && EGStyle.opts) || {};
+  var n = 0;
+  /* a small highlighter for the two languages the site shows */
+  function esc(s) { return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+  function hl(pre) {
+    var t = esc(pre.textContent);
+    if (pre.dataset.lang === 'py') t = t.replace(/(#[^\n]*)|("(?:[^"\\]|\\.)*")|\b(import|as|from|for|in|def|return|True|False|None)\b|\b(\d[\d_]*(?:\.\d+)?)\b/g, function (m, c, s, k, d) {
+      return '<span class="tok-' + (c ? 'c' : s ? 's' : k ? 'k' : 'n') + '">' + m + '</span>'; });
+    else t = t.replace(/^\$ /gm, '<span class="p">$ </span>').replace(/(#[^\n]*)/g, '<span class="tok-c">$1</span>');
+    pre.innerHTML = '<code>' + t + '</code>';
+  }
+  function use(host) {
+    var tpl = document.getElementById('tpl-' + host.dataset.use); if (!tpl) return;
+    host.appendChild(tpl.content.cloneNode(true));
+    host.querySelectorAll('[data-use]').forEach(function (h) { if (!h.firstChild) use(h); });
+  }
+  document.querySelectorAll('[data-use]').forEach(function (h) { if (!h.firstChild) use(h); });
+  /* current items in the shared navigation and tree */
+  document.querySelectorAll('[data-current]').forEach(function (h) {
+    var cur = h.dataset.current;
+    h.querySelectorAll('[data-nav="' + cur + '"], [data-cur="' + cur + '"]').forEach(function (a) { a.setAttribute('aria-current', 'page'); });
+    if (h.dataset.use === 'tree' && cur !== 'api') { var api = h.querySelector('[data-api]'); if (api) api.remove(); }
+  });
+  document.querySelectorAll('pre[data-lang]').forEach(hl);
+  document.querySelectorAll('svg.bud').forEach(function (s) { n++; s.innerHTML = s.innerHTML.replace(/UIDover/g, 'over' + n); });
+  document.querySelectorAll('[data-copy]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var src = b.closest('.code, .install'), el = src && src.querySelector('pre, code');
+      var text = el ? el.textContent.replace(/^\$ /gm, '') : '';
+      try { if (navigator.clipboard) navigator.clipboard.writeText(text).catch(function () {}); } catch (e) {}
+      b.textContent = '✓ Copied'; setTimeout(function () { b.textContent = 'Copy'; }, 1200);
+    });
+  });
+
+  /* #only=<id>: show one specimen alone, at the theme given in the hash */
+  var only = opts.only && document.querySelector('[data-only="' + opts.only + '"]');
+  if (only) {
+    document.body.classList.add('only');
+    var wrap = document.createElement('div'); wrap.className = 'only-wrap' + (only.matches('.slide') ? ' exact' : '');
+    if (opts.theme && only.hasAttribute('data-theme')) only.setAttribute('data-theme', opts.theme);
+    wrap.appendChild(only); document.body.insertBefore(wrap, document.querySelector('main'));
+  }
+  /* specimens larger than the column are reduced to fit (never in #only, where they are exact) */
+  document.querySelectorAll('.fit').forEach(function (f) {
+    var w = +f.dataset.w, h = +f.dataset.h, k = Math.min(1, f.parentNode.clientWidth / w);
+    f.style.width = w + 'px'; f.style.transform = 'scale(' + k + ')'; f.parentNode.style.height = Math.round(h * k) + 'px';
+  });
+  /* maps are drawn for the width they are shown at, so labels keep their size */
+  document.querySelectorAll('svg[data-map]').forEach(function (svg) {
+    if (!svg.closest('main, .only-wrap') || !svg.getClientRects().length) return;   /* templates and hidden specimens are not drawn */
+    var o = JSON.parse(svg.dataset.map);
+    if (!o.fixed) {
+      o.w = Math.round(svg.parentNode.clientWidth);
+      if (o.w < 420 && o.narrow) { Object.assign(o, o.narrow); }   /* on a phone the hero shows the middle of the same map, not a miniature */
+      o.h = Math.round(o.w * o.ratio); if (o.w < 420) { o.fs = Math.min(o.fs || 12, 11); o.pad = 8; }
+    }
+    egMap(svg, o);
+  });
+})();
+</script>
+</body>
+</html>

@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! A slow drive in the read path (REPORT § 8.3): a [`ByteSource`] that counts the bytes
+//! A slow drive in the read path: a [`ByteSource`] that counts the bytes
 //! read through it and, with a rate, lets them through no faster than that rate, all
 //! threads together, as one drive's bandwidth is shared. The io controller of cgroups
-//! would do this in the kernel, but systemd does not delegate it to user scopes on the
-//! lab machine (`bench/README.md`, "Every repetition").
+//! would do this in the kernel, but systemd does not delegate it to user scopes
+//! (`bench/README.md`, "Every repetition").
 //!
 //! A read of `n` bytes is due when the bytes granted before it, plus `n`, have taken
 //! their time at the rate since the first read began; it waits until then. So no span

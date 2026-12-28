@@ -15,11 +15,10 @@ use crate::text::{command, counted, parse_size, rough_size, size, typed};
 
 /// The note of a process that peaked at `peak`, as its system counts it, above its
 /// `budget`, in which the run held `held` at most, as its ledger counts it: the rest are
-/// pages of the graph file `file` that the system can drop
-/// (`design/preview/friction.md`, F2). Said only when it is true: the pages of the file
-/// that the process holds resident, `file_pages`, are no less than the rest, the peak
-/// beyond what the run held. `None` when the peak is within the budget, is not of
-/// resident pages, or the file's pages cannot be counted
+/// pages of the graph file `file` that the system can drop. Said only when it is true:
+/// the pages of the file that the process holds resident, `file_pages`, are no less than
+/// the rest, the peak beyond what the run held. `None` when the peak is within the
+/// budget, is not of resident pages, or the file's pages cannot be counted
 /// ([`crate::GraphFile::resident`], read only past the budget).
 #[must_use]
 pub fn memory_note(
@@ -97,7 +96,7 @@ pub struct Shortfall<'a> {
     /// The scratch of a run is held in memory, so it counts against the budget (P-18).
     pub scratch_in_memory: bool,
     /// What the other graphs and calls of the process hold, of the process's budget
-    /// (ADR 0031, "Promise 2").
+    /// (ADR 0031, "The guarantee of memory").
     pub held_elsewhere: Option<(u64, u64)>,
     /// `checkpoint` when the run had started (P-22).
     pub when: Option<&'a str>,
@@ -153,8 +152,7 @@ fn refused_step(surface: Surface, s: &Shortfall<'_>, way: Way) -> Message {
             "Not enough memory for this step.".to_owned(),
             {
                 // At a default that says why it is too small, the reason stands in
-                // the sentence, with the one figure P-11's rule uses (E11 of
-                // `design/preview/explain.md`).
+                // the sentence, with the one figure P-11's rule uses.
                 let (needs, budget) = match s.default {
                     Some(why) => (format!("{} needs {why}.", s.subject), None),
                     None => (
@@ -228,13 +226,12 @@ pub(super) fn on_disk(python: &str) -> Way {
 }
 
 /// A run that needs more than its plan counted, on `surface`: a reservation past its
-/// plan `s` that the ledger refused during the run (P-22, R1 of
-/// `design/preview/refusals.md`). `s.step` names the operation. The run needs at least
-/// what it held and asked for; `counted` is what its plan counted, when the plan has a
-/// bound: then the graph's statistics are wrong, and `verify --deep` on `graph` checks
-/// them. The least that works is not known, so `smallest_budget_bytes` is null; and where
-/// the scratch is held in memory, what the run still writes there would ask for more, so
-/// that the way forward is a disk (P-18).
+/// plan `s` that the ledger refused during the run (P-22). `s.step` names the operation.
+/// The run needs at least what it held and asked for; `counted` is what its plan counted,
+/// when the plan has a bound: then the graph's statistics are wrong, and `verify --deep`
+/// on `graph` checks them. The least that works is not known, so `smallest_budget_bytes`
+/// is null; and where the scratch is held in memory, what the run still writes there
+/// would ask for more, so that the way forward is a disk (P-18).
 #[must_use]
 pub fn overrun(
     surface: Surface,
@@ -290,7 +287,7 @@ pub fn overrun(
 /// A budget larger than the machine's memory in all (P-16), given as `given`
 /// (`--memory 80GB`, `memory='80GB'`, `EVERYGRAPH_MEMORY=80GB`): a usage error before
 /// any plan. Its ways change the setting that gave the budget: the option, or the
-/// variable on both surfaces (R3 of `design/preview/refusals.md`).
+/// variable on both surfaces.
 #[must_use]
 pub fn budget_above_machine(
     given: &str,
@@ -343,7 +340,7 @@ fn free_now(free: u64, total: u64, variable: bool) -> Way {
 }
 
 /// What the other graphs and calls of the process hold of its budget, when they hold
-/// anything (ADR 0031, "Promise 2").
+/// anything (ADR 0031, "The guarantee of memory").
 pub(super) fn held_elsewhere(held: Option<(u64, u64)>) -> Option<String> {
     held.filter(|&(held, _)| held > 0).map(|(held, process)| {
         format!(
@@ -376,7 +373,7 @@ pub fn process(surface: Surface, s: &Shortfall<'_>) -> Message {
         }
     }
     // What is left of the budget says nothing here: nothing was spent before. A default of
-    // 0 says its reason in the sentence instead (E11 of `design/preview/explain.md`).
+    // 0 says its reason in the sentence instead.
     if s.default.is_none() {
         let reserve = "It is what the process itself takes, whatever it does.".to_owned();
         match surface {

@@ -246,7 +246,7 @@ impl std::ops::AddAssign for LeadingZeros {
 }
 
 /// What a read must say of the rows that it took: what it gave otherwise than it is
-/// written, or cannot show in every form (`design/preview/own-data.md` D7).
+/// written, or cannot show in every form.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Remarks {
     /// Lines at the head of the text passed over as comments.

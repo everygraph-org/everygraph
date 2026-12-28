@@ -226,7 +226,7 @@ fn run(args: &Args, machine: &planner::Machine) -> Result<u8, Failure> {
         return Err(plan.refusal(args, &root));
     }
     // The build takes its budget from the process's ledger in one reservation (ADR 0031,
-    // "Promise 2").
+    // "The guarantee of memory").
     let ledger =
         planner::process_ledger(plan.budget(), everygraph_io::PAGES).map_err(|refused| {
             failure::process(plan.budget(), plan.machine_memory(), &refused, None)

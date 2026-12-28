@@ -136,7 +136,7 @@ def compute(p: Projection, partition, kernel: dict) -> dict[str, dict]:
         G = to_networkx(p, loops=loops)
         H = to_igraph(p, loops=loops)
         if k == "degree":
-            # Distinct neighbours in either direction: the undirected projection (Q10),
+            # Distinct neighbours in either direction: the undirected projection,
             # not NetworkX's and igraph's in + out on a directed graph.
             Gu = to_networkx(p, undirected=True, loops=loops)
             Hu = to_igraph(p, undirected=True, loops=loops)

@@ -632,7 +632,7 @@ fn a_page_of_dictionary_indices_reads_under_either_name() {
 
 /// Ids are compared by their bytes: a column whose equal values may differ in their
 /// bytes, or that holds numbers, is refused as ids on every physical type
-/// (design/DECISIONS.md); text, an enumeration, a UUID are read.
+/// (`docs/spec/graph-semantics.md` § 2.6); text, an enumeration, a UUID are read.
 #[test]
 fn ids_whose_bytes_are_not_their_identity_are_refused() {
     let bytes: Vec<u8> = [1_u32, 2]

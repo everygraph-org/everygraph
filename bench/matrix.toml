@@ -1,14 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 #
-# The validation matrix (ADR 0030; REPORT § 8 of docs/research/review-2026-12): its
-# subsets, machine shapes and graphs. `python3 -I tools/matrix.py run SUBSET` runs one
-# subset; `bench/README.md`, "The validation matrix", says what a run does.
+# The validation matrix (ADR 0030): its subsets, machine shapes and graphs. `python3 -I
+# tools/matrix.py run SUBSET` runs one subset; bench/README.md, "The validation matrix",
+# has its rules and says what a run does.
 #
-# The calibration and validation subsets are fixed here before their first run. A
-# constant, a rule or a model is fitted on `calibration` only and judged on
-# `validation` (r11 E3: shapes fitted on three graphs failed out of sample). Each
-# milestone's close uses `validation`, for the guarantees; `timing` holds the comparisons, which need a
-# quiet machine (ADR 0030). A graph moves between them only with a reason in the commit.
+# A constant, a rule or a model is fitted on `calibration` only and judged on
+# `validation`. A graph moves between them only with a reason in the commit. `validation`
+# judges the guarantees; `timing` holds the comparisons, which need a quiet machine.
 #
 # Subset fields:
 #   kind         "grid" (the default): the budgets below, each plan in rounds, timed;
@@ -16,14 +14,14 @@
 #                thresholds that the sweep finds: one byte below each smallest budget
 #                (of the chosen plan and of each regime forced), refused; at each
 #                threshold, run; each thread count after the first once, at the
-#                largest threshold of the first (bench/README.md, "The validation matrix")
+#                largest threshold of the first (bench/README.md, "A run")
 #   graphs       registry names (datasets/datasets.toml); the run reads
 #                <data>/<name>/<name>.eg, and with --ingest makes it from the registry's
 #                files with the options under [graphs.<name>]
 #   ops          pagerank (f64; 2 iterations in a thresholds subset, else 20), wcc, kcore,
 #                degrees, communities; build: the graph built from its registry file as a
 #                cell, at the smallest budget that a bisection of runs finds it accepts
-#                (bench/README.md, "The validation matrix")
+#                (bench/README.md, "A run")
 #   threads      "default" (the planner's choice) or a thread cap
 #   budgets      measured budgets from each sweep: the smallest that fits, one byte
 #                below it, the chosen plan's thresholds, the in-memory need and twice it,
@@ -43,7 +41,7 @@ schema = 1
 
 [[subset]]
 name = "runner"
-purpose = "Free GitHub-hosted runners, the owner's laptop and CI: tier 1, every family but citation, 10^2 to 6 x 10^6 edges"
+purpose = "Free GitHub-hosted runners, a laptop and CI: tier 1, every family but citation, 10^2 to 6 x 10^6 edges"
 graphs = [
   "synth-gnm-1000-5000", "synth-rmat-12", "synth-grid-30x30", "synth-path-100",
   "synth-forest-12", "synth-bipartite-300x200", "com-youtube", "soc-epinions1",
@@ -78,7 +76,7 @@ shapes = ["host", "laptop", "slow-drive"]
 
 [[subset]]
 name = "validation"
-purpose = "The guarantees at the planner's thresholds, judging what calibration fitted; for a milestone's close: every other graph of tiers 2 and 3"
+purpose = "The guarantees at the planner's thresholds, judging what calibration fitted: every other graph of tiers 2 and 3"
 kind = "thresholds"
 graphs = [
   "com-orkut", "twitter-2010", "com-friendster", "sk-2005", "europe-osm",
@@ -92,14 +90,14 @@ default = 0.5
 shapes = ["host", "laptop", "slow-drive"]
 # laptop: one graph of each family whose every threshold is within its 8 GiB; slow-drive:
 # a local, a skewed and a web graph whose streamed runs read their data part at 150 MB/s
-# in minutes (ADR 0030, "The thresholds").
+# in minutes.
 shape_graphs = { laptop = [
   "com-orkut", "europe-osm", "dblp-author-paper", "sx-stackoverflow", "rmat-20-a450", "openalex-2026-10-08",
 ], slow-drive = ["europe-osm", "com-orkut", "rmat-20-a450"] }
 
 [[subset]]
 name = "communities"
-purpose = "The guarantees of an operation that is decided at a checkpoint, whose plan at the start says two bounds (ADR 0015, third amendment)"
+purpose = "The guarantees of an operation that is decided at a checkpoint, whose plan at the start says two bounds"
 kind = "thresholds"
 graphs = ["com-livejournal", "com-orkut"]
 ops = ["communities"]
@@ -233,7 +231,7 @@ ingest = ["--duplicates", "collapse"]
 #   budgets_up_to  the largest budget it covers
 #   issue, cause   the issue that holds the cause, and the cause
 
-# The rows of the table of docs/ux-contract.md P-21 (ADR 0035, decision 8), in its order.
+# The rows of the table of docs/ux-contract.md P-21, in its order.
 # `everygraph-bench matrix report --matrix bench/matrix.toml` names, for each machine's
 # cells, the first row whose fields all hold the system they ran on (the cell's `system`
 # record, else the run's `machine`). A field left out holds every system.

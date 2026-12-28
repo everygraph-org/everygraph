@@ -196,7 +196,7 @@ done
 repo=$tmp/repo
 mkdir -p "$repo/tools" "$repo/crates/a" "$repo/crates/b" "$repo/crates/c" "$repo/crates/d" "$repo/crates/e" \
   "$repo/crates/everygraph-oracle" "$repo/docs" \
-  "$repo/lab" "$repo/oracle" "$repo/viewer" "$tmp/changed"
+  "$repo/design" "$repo/oracle" "$repo/viewer" "$tmp/changed"
 # shellcheck disable=SC2016  # expands in the fake script
 printf '#!/bin/sh\necho "$ORACLE_PART" >>"%s/seeded"\n' "$tmp" >"$repo/oracle/run-ci.sh"
 chmod +x "$repo/oracle/run-ci.sh"
@@ -204,7 +204,7 @@ cp "$src/tools/gate.sh" "$src/tools/host_lock.sh" "$src/tools/changed_crates.py"
   "$repo/tools/"
 for c in a b c d e everygraph-oracle; do echo "$c" >"$repo/crates/$c/lib.rs"; done
 echo '#[path = "../a/lib.rs"]' >"$repo/crates/d/heap.rs"
-echo base >"$repo/docs/x.md"; echo base >"$repo/lab/x.md"
+echo base >"$repo/docs/x.md"; echo base >"$repo/design/x.md"
 # shellcheck disable=SC2016  # expands in the fake script
 printf '#!/bin/sh\n[ "$1" = xvfb ] || echo "check $*" >>"%s/viewer"\n[ "$1" != xvfb ] || [ -e "%s/display" ]\n' \
   "$tmp" "$tmp" >"$repo/viewer/check.sh"
@@ -230,7 +230,7 @@ changed() {  # changed ID: tools/gate.sh changed in the scratch repository; prin
   (cd "$repo" && PATH=$tmp/changed:$PATH EVERYGRAPH_GATE_LOG=$tmp/log-$1 tools/gate.sh changed 2>"$tmp/err-$1") |
     tail -n 1 | sed 's/ log=.*//; s/ [0-9a-f]\{7,\}//'
 }
-echo new >>"$repo/lab/x.md"; echo new >"$repo/viewer/x.ts"
+echo new >>"$repo/design/x.md"; echo new >"$repo/viewer/x.ts"
 expect "no package changed: the steps are skipped" "gate: green changed skipped=changed-build,changed, " \
   "$(changed k), $(cat "$tmp/nextest")"
 echo new >>"$repo/crates/a/lib.rs"

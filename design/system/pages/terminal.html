@@ -1,0 +1,587 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Everygraph style — Terminal</title>
+<link rel="stylesheet" href="../fonts.css">
+<link rel="stylesheet" href="../tokens.css">
+<link rel="stylesheet" href="assets/base.css">
+<style>
+/* page-specific layout only; colours, sizes and radii come from tokens.css */
+
+/* Three 80-column terminals side by side need more room than the 1200 px page;
+   on narrower windows the row wraps to two and one. Prose stays at the reading width. */
+.page { max-width: 2112px; }
+.narrow { max-width: var(--page); }
+.section > p, .tx > p, .section li { max-width: var(--content); }
+.section > p + p { margin-top: var(--space-3); }
+
+.tx { margin-top: var(--space-6); }
+.tx > h3 { display: flex; align-items: center; gap: var(--space-3); margin-bottom: var(--space-1); }
+.tx > p { color: var(--ink-2); font-size: var(--text-sm); line-height: var(--lh-sm); margin-bottom: var(--space-3); }
+.ways { display: flex; flex-wrap: wrap; gap: var(--space-4); align-items: flex-start; }
+.way { margin: 0; }
+.way > figcaption { display: flex; justify-content: space-between; align-items: baseline; gap: var(--space-3);
+  font-size: var(--text-xs); line-height: var(--lh-xs); color: var(--muted); margin-bottom: var(--space-2); }
+.way > figcaption b { font-weight: var(--weight-medium); color: var(--ink-2); }
+/* the content box of a specimen is exactly 80 columns wide: its right padding edge is column 80 */
+/* JetBrains Mono joins "->" and "--" into single glyphs; a terminal shows the characters that were sent */
+.term, td.mono, code, .ruler { font-variant-ligatures: none; }
+.term.c80 { box-sizing: content-box; width: 80ch; border: var(--border) solid var(--line); overflow: hidden; position: relative; }
+.term.c60 { box-sizing: content-box; width: 60ch; border: var(--border) solid var(--line); overflow: hidden; }
+
+/* a light terminal: the terminal's own names on the tokens of the light theme */
+.th-light { --term-bg: var(--surface); --term-ink: var(--ink); --term-dim: var(--muted); --term-ok: var(--ok);
+  --term-warn: var(--warn); --term-err: var(--err); }
+/* the default palettes of three programs, not colours of Everygraph: they show that the output stays readable when the
+   terminal of the user decides the hues. Faint is drawn as terminals draw it, mixed towards the background. */
+.th-xterm { --term-bg: #000000; --term-ink: #e5e5e5; --term-ok: #00cd00; --term-warn: #cdcd00; --term-err: #cd0000; }
+.th-campbell { --term-bg: #0c0c0c; --term-ink: #cccccc; --term-ok: #13a10e; --term-warn: #c19c00; --term-err: #c50f1f; }
+.th-solarized { --term-bg: #fdf6e3; --term-ink: #657b83; --term-ok: #859900; --term-warn: #b58900; --term-err: #dc322f; }
+.th-xterm, .th-campbell, .th-solarized { --term-dim: color-mix(in srgb, var(--term-ink) 60%, var(--term-bg)); }
+.sw { background: var(--term-bg); color: var(--term-ink); font-family: var(--font-mono); white-space: nowrap; }
+table.t td.sw { border-bottom-color: transparent; }
+.sw .ratio { color: var(--term-dim); margin-left: var(--space-3); font-size: var(--text-xs); }
+@media (max-width: 1000px) { table.t.ansi { display: block; overflow-x: auto; } }
+table.t tr:hover td.sw { background: var(--term-bg); }
+.ansi td, .ansi th { font-size: var(--text-sm); }
+.ansi td:first-child, .ansi td:nth-child(2), .ansi td:nth-child(3) { white-space: nowrap; }
+
+/* anatomy: brackets under one line, measured in the terminal's own columns */
+.anat { width: max-content; max-width: 100%; }
+.segs { display: flex; font: var(--text-sm)/20px var(--font-mono); padding: 0 calc(var(--space-4) + var(--border)); margin-top: var(--space-2); height: 28px; }
+.segs > span { box-sizing: border-box; height: 6px; border-top: var(--border) solid var(--ink-2); border-left: var(--border) solid var(--ink-2); position: relative; flex: none; }
+.segs > span.gap { border-top-color: transparent; }
+.segs > span.end { border-top-color: transparent; width: 0; }
+.segs > span > i { position: absolute; top: 8px; left: 0; right: 0; text-align: center; font-style: normal; font-size: var(--text-xs); line-height: var(--lh-xs); color: var(--ink-2); }
+.legend { display: grid; grid-template-columns: auto 1fr; gap: var(--space-2) var(--space-3); margin-top: var(--space-3); max-width: var(--content); font-size: var(--text-sm); line-height: var(--lh-sm); }
+.legend > dt { font-family: var(--font-mono); color: var(--ink-2); }
+.legend > dd { margin: 0; color: var(--ink-2); }
+.legend > dd b { color: var(--ink); font-weight: var(--weight-medium); }
+.ruler { font: var(--text-sm)/20px var(--font-mono); color: var(--muted); white-space: pre; padding: 0 calc(var(--space-4) + var(--border)); }
+/* guide lines inside a specimen, at a column */
+.term .g { position: absolute; top: 0; bottom: 0; width: 0; left: calc(var(--space-4) + var(--col) * 1ch); }
+.term .g::before, .term .g::after { content: ""; position: absolute; left: 0; width: var(--border); height: var(--space-3); background: var(--term-ink); }
+.term .g::before { top: 0; } .term .g::after { bottom: 0; }
+.rules { padding-left: var(--space-5); display: grid; gap: var(--space-2); color: var(--ink-2); }
+.rules b { color: var(--ink); font-weight: var(--weight-medium); }
+.cols2 { display: flex; flex-wrap: wrap; gap: var(--space-6); align-items: flex-start; }
+.cols2 > div { min-width: 0; }
+.readout { font-size: var(--text-xs); line-height: var(--lh-xs); color: var(--muted); margin-top: var(--space-2); display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); max-width: calc(80ch * 1.1); }
+.readout .low { color: var(--err); font-weight: var(--weight-medium); }
+.only-wrap { padding: var(--space-5); }
+.only-wrap > .section { margin-top: 0; }
+table.t.fit { width: auto; min-width: 640px; }
+table.t td.mono { font-family: var(--font-mono); font-size: var(--text-sm); white-space: nowrap; }
+</style>
+</head>
+<body>
+<main class="page">
+  <header>
+    <h1>Terminal</h1>
+    <p>How the output of the <code>everygraph</code> command looks. The words, the symbols, the widths and the numbers are rules of <code>docs/ux-contract.md</code> § 2 to § 6, and <code>crates/everygraph-cli/tests/golden/</code> has the real transcripts. This page shows them on the terminal surface, with colour and without: colour is an enhancement, and the other two forms are complete on their own.</p>
+  </header>
+
+  <!-- ============================================================ -->
+  <section class="section" data-only="three">
+    <h2>One transcript, three ways</h2>
+    <p>The page makes the three columns from one source. The right edge of every specimen is column <span class="num">80</span>; the figure above each one is its longest line, measured by the page.</p>
+    <div class="tx" data-src="t-ingest-done" style="margin-top:0"></div>
+
+    <div class="sub narrow">
+      <h3>Which one you get</h3>
+      <table class="t">
+        <thead><tr><th>Rendering</th><th>When</th><th>What it changes</th></tr></thead>
+        <tbody>
+          <tr><td>Colour and Unicode</td><td>The output is a terminal, it accepts UTF-8 and colour has not been turned off.</td><td>Nothing: this is the full form.</td></tr>
+          <tr><td>No colour</td><td><code>NO_COLOR</code> has a value, or <code>TERM=dumb</code>.</td><td>Colour, bold and dim are removed. Symbols and words carry the status.</td></tr>
+          <tr><td>ASCII only</td><td>The encoding of the terminal is not UTF-8.</td><td>Every symbol is replaced as in the <a href="#symbols">table of fallbacks</a>. Colour is decided separately.</td></tr>
+          <tr><td>Piped</td><td>The output is not a terminal: a pipe, a file, a job log.</td><td>ASCII, no colour, no bars, one line for each finished phase; tables become tab-separated.</td></tr>
+        </tbody>
+      </table>
+      <p class="note" style="margin-top:var(--space-3)">Colour and Unicode are found independently, and for standard output and standard error apart. So colour with ASCII symbols exists too: the third column with the colours of the first. Progress has its piped form also under <code>TERM=dumb</code> and with <code>--progress=plain</code>, because bars that are redrawn are noise for a screen reader.</p>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section class="section" data-only="colour" id="colour">
+    <h2>Colour</h2>
+    <p>The command sends six instructions and nothing else: reset, bold, faint, green, yellow and red. It never sets a background and never sends an exact colour, so the theme of the user's terminal decides the hues. The swatches show what the documentation and a matching theme use; the figure beside each is its contrast against the background, measured by the page.</p>
+
+    <div class="sub narrow">
+      <h3>What Everygraph emits</h3>
+      <table class="t ansi" id="roles">
+        <thead><tr><th>Role</th><th>Code</th><th>Dark terminal</th><th>Light terminal</th><th>Used for</th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <p class="note" style="margin-top:var(--space-3)">Dim is the <em>faint</em> attribute, not "bright black": several popular themes draw bright black in the background colour, where it disappears, while a terminal that does not know faint shows ordinary text. Colour goes on the symbol, not on the sentence: the words must read the same in the second column. What can be copied and run is bold, never blue: the blue of two widespread dark palettes reaches only 2.2&#8239;:&#8239;1.</p>
+    </div>
+
+    <div class="sub narrow">
+      <h3>The 16 ANSI colours, from the palette</h3>
+      <p class="note" style="margin-bottom:var(--space-3)">For a terminal theme that matches Everygraph, and for every terminal drawn in the documentation. Slots the command never emits are filled so that other programs look at home; the palette has one tier of status colours, so the bright slots repeat the normal ones.</p>
+      <table class="t ansi" id="ansi16">
+        <thead><tr><th class="num">Slot</th><th>Name</th><th>Code</th><th>Dark terminal</th><th>Token</th><th>Light terminal</th><th>Token</th><th>Emitted by Everygraph</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section class="section" data-only="symbols" id="symbols">
+    <h2>Symbols and their fallbacks</h2>
+    <p>All are in the common monospace fonts and one cell wide. The command prints no box-drawing characters: its tables are aligned with spaces. Status fallbacks are words, so a log can be searched for <code>error:</code> and <code>warning:</code>.</p>
+    <div class="narrow">
+      <table class="t fit">
+        <thead><tr><th>Unicode</th><th>ASCII</th><th>Meaning</th><th>Colour</th><th class="num">Width change</th></tr></thead>
+        <tbody>
+          <tr><td class="mono">✓</td><td class="mono">ok</td><td>Done; a check that passed.</td><td>green, symbol only</td><td class="num">+1</td></tr>
+          <tr><td class="mono">✗</td><td class="mono">error:</td><td>Refused or failed. Always followed by one sentence.</td><td>red, symbol only</td><td class="num">+5</td></tr>
+          <tr><td class="mono">!</td><td class="mono">warning:</td><td>It will go on, but there is something to know.</td><td>yellow, symbol only</td><td class="num">+7</td></tr>
+          <tr><td class="mono">█</td><td class="mono">#</td><td>A filled cell of a progress bar.</td><td>none; dim once the phase is finished</td><td class="num">0</td></tr>
+          <tr><td class="mono">░</td><td class="mono">.</td><td>A cell not yet filled.</td><td>dim</td><td class="num">0</td></tr>
+          <tr><td class="mono">·</td><td class="mono">|</td><td>Separates facts on one line.</td><td>none</td><td class="num">0</td></tr>
+          <tr><td class="mono">—</td><td class="mono">-</td><td>Joins a statement to its reason.</td><td>none</td><td class="num">0</td></tr>
+          <tr><td class="mono">→</td><td class="mono">-&gt;</td><td>Becomes; leads to.</td><td>none</td><td class="num">+1</td></tr>
+          <tr><td class="mono">…</td><td class="mono">...</td><td>Something was shortened; a range.</td><td>none</td><td class="num">+2</td></tr>
+          <tr><td class="mono">×</td><td class="mono">x</td><td>Times, in arithmetic.</td><td>none</td><td class="num">0</td></tr>
+          <tr><td class="mono">≤</td><td class="mono">&lt;=</td><td>At most.</td><td>none</td><td class="num">+1</td></tr>
+        </tbody>
+      </table>
+      <p class="note" style="margin-top:var(--space-3)">Some fallbacks are wider, so the Unicode form of a line leaves room for them. The page checks that every ASCII column on it has only ASCII and stays inside <span class="num">80</span> columns.</p>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section class="section" data-only="anatomy" id="anatomy">
+    <h2>Progress, alignment and width</h2>
+    <p>The grid of every line that the command prints.</p>
+
+    <div class="sub">
+      <h3>Anatomy of a progress line</h3>
+      <div class="anat">
+        <div class="term c80" id="anat-line"></div>
+        <div class="segs">
+          <span style="width:2ch"><i>1</i></span><span style="width:13ch"><i>2</i></span><span style="width:16ch"><i>3</i></span><span class="gap" style="width:2ch"></span><span style="width:32ch"><i>4</i></span><span class="gap" style="width:3ch"></span><span style="width:10ch"><i>5</i></span><span class="end"></span>
+        </div>
+      </div>
+      <dl class="legend">
+        <dt>1</dt><dd><b>Indent, 2 columns.</b> Phases belong to the command above them.</dd>
+        <dt>2</dt><dd><b>Phase name, 13 columns.</b> One lowercase word, left-aligned: the longest name plus two.</dd>
+        <dt>3</dt><dd><b>Bar, 16 cells.</b> A cell fills when its sixteenth is complete. Whole blocks only: no partial blocks, brackets, spinners or colour.</dd>
+        <dt>4</dt><dd><b>Detail, up to 32 columns.</b> While running: percent, rate, time left in this phase (never a time for later phases). When finished: the exact count of what was made.</dd>
+        <dt>5</dt><dd><b>Elapsed time, right-aligned to column 78.</b> Units are written out on every line.</dd>
+      </dl>
+      <div class="cols2" style="margin-top:var(--space-5)">
+        <div>
+          <p class="small muted" style="margin-bottom:var(--space-2)">The three states: finished (bar recedes, numbers stay), running, waiting</p>
+          <div class="term c80" id="anat-states"></div>
+        </div>
+        <div>
+          <p class="small muted" style="margin-bottom:var(--space-2)">The same, ASCII only</p>
+          <div class="term c80" id="anat-states-ascii"></div>
+        </div>
+      </div>
+      <p class="note" style="margin-top:var(--space-3)">On a terminal the running line is redrawn in place a few times a second and the lines above it never move. When the output is not a terminal nothing is redrawn: each phase prints one line when it finishes, without a bar.</p>
+    </div>
+
+    <div class="sub">
+      <h3>Column alignment</h3>
+      <div class="cols2">
+        <div>
+          <p class="small muted" style="margin-bottom:var(--space-2)">Labels and values: the ticks mark two left edges and one right edge</p>
+          <div class="term c80" id="align-labels"></div>
+        </div>
+        <div>
+          <p class="small muted" style="margin-bottom:var(--space-2)">A table: text starts on a line, numbers end on one</p>
+          <div class="term c80" id="align-table"></div>
+        </div>
+      </div>
+      <ol class="rules" style="margin-top:var(--space-4)">
+        <li><b>Two spaces of indent</b> under a headline, four under a sub-heading. Nothing is indented with tabs.</li>
+        <li><b>Labels are lowercase, dim and left-aligned</b>; the values start at the longest label plus two.</li>
+        <li><b>Text is left-aligned, numbers are right-aligned</b> so that digits of the same weight sit under each other; a column of decimals shows the same number of decimals on every row.</li>
+        <li><b>A header aligns like its column</b>, is dim, and uses the column's real name, so it can be typed back.</li>
+        <li><b>At least two spaces between columns</b>; no rules, borders or zebra stripes.</li>
+        <li><b>Numbers to read have thousands separators</b> (<span class="num">1,830,397,917</span>); numbers to copy do not (a line number, a port, <code>--memory 6GB</code>). In a terminal the thin space before a unit is an ordinary space.</li>
+        <li><b>Durations are right-aligned</b> and written as they are said: <span class="num">38 s</span>, <span class="num">1 min 41 s</span>. No zero padding.</li>
+      </ol>
+    </div>
+
+    <div class="sub">
+      <h3>Maximum line width</h3>
+      <p class="lede" style="margin-bottom:var(--space-3)">Nothing the command prints is longer than <span class="num">80</span> columns, in any rendering. A wider terminal changes nothing, so a transcript pasted into an issue looks the way it did on screen.</p>
+      <div class="anat">
+        <div class="ruler" id="ruler"></div>
+        <div class="term c80" id="width-lines"></div>
+      </div>
+      <ol class="rules" style="margin-top:var(--space-4)">
+        <li><b>Lines that are redrawn stop at column 78</b>, because a progress line that wraps cannot be redrawn in place.</li>
+        <li><b>A table with identifiers too long for the width</b> shortens them in the middle (<span class="num">0x28c6…1d60</span>) on a terminal, and never when piped.</li>
+        <li><b>Machine output is exempt</b>: tab-separated rows and JSON are as long as the data.</li>
+        <li><b>In a terminal narrower than 80 columns</b> a progress line gives up its bar first, then its detail; other lines are left to the terminal to wrap.</li>
+      </ol>
+      <p class="small muted" style="margin:var(--space-4) 0 var(--space-2)">A 60-column terminal: the bars are gone, the numbers are not</p>
+      <div class="term c60" id="narrow-60"></div>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section class="section" data-only="kinds" id="kinds">
+    <h2>One of each kind</h2>
+    <p>A result, a refusal and a stopped run. A refusal says what, then why with its arithmetic, then the ways forward, then the state in which things are left. Stopping is not an error and has no symbol.</p>
+    <div class="tx" data-src="t-pagerank"></div>
+    <div class="tx" data-src="t-refusal"></div>
+    <div class="tx" data-src="t-interrupt"></div>
+  </section>
+
+  <!-- ============================================================ -->
+  <section class="section" data-only="light" id="light">
+    <h2>On a light terminal, and on other palettes</h2>
+    <p>The same bytes on a light background. Nothing depends on the background being dark: no background is set, no white or black is named, and dim is an attribute of whatever the foreground is.</p>
+    <div class="sub">
+      <h3>Everygraph's light terminal</h3>
+      <div class="ways" data-theme="light">
+        <figure class="way"><figcaption><b>Colour and Unicode, light background</b><span id="light-a-cols"></span></figcaption><div class="term c80 th-light" id="light-a"></div><div class="readout" id="light-a-read"></div></figure>
+        <figure class="way"><figcaption><b>A refusal, light background</b><span id="light-b-cols"></span></figcaption><div class="term c80 th-light" id="light-b"></div></figure>
+      </div>
+    </div>
+    <div class="sub">
+      <h3>Three widespread default palettes</h3>
+      <p class="lede" style="margin-bottom:var(--space-3)">The command only names colours; these are the hues three widespread defaults give them. Figures are contrast against each background; anything under <span class="num">4.5</span>&#8239;:&#8239;<span class="num">1</span> is marked. Solarized is low in contrast by design, for every program.</p>
+      <div class="ways">
+        <figure class="way"><figcaption><b>xterm, default colours</b></figcaption><div class="term c80 th-xterm" id="proof-xterm"></div><div class="readout" id="proof-xterm-read"></div></figure>
+        <figure class="way"><figcaption><b>Windows Terminal, Campbell</b></figcaption><div class="term c80 th-campbell" id="proof-campbell"></div><div class="readout" id="proof-campbell-read"></div></figure>
+        <figure class="way"><figcaption><b>Solarized Light</b></figcaption><div class="term c80 th-solarized" id="proof-solarized"></div><div class="readout" id="proof-solarized-read"></div></figure>
+      </div>
+    </div>
+  </section>
+</main>
+
+<!-- ===================== transcript sources =====================
+  Inline tags: <d> dim  <b> bold  <ok> green  <w> yellow  <e> red.
+  Directives:  @phase STATE|name|detail|elapsed   STATE = done | run:CELLS | wait
+  -->
+
+<script type="text/x-eg-term" id="t-ingest-done" data-title="`everygraph ingest`" data-note="What it understood, what it will do and what that costs, then one line for each phase, the result and the next command.">
+<d>$</d> everygraph ingest transfers.parquet --source from --target to \
+      --weight value --time block_time
+<b>transfers.parquet</b> · 38.2 GB · 1,830,402,118 rows
+
+  <d>ids</d>       hex addresses (20 bytes) · ~212 M distinct
+  <d>edges</d>     directed · duplicates kept as events · self-loops dropped
+  <d>columns</d>   value → weight · block_time → time · ignored: gas, nonce, input
+
+  <d>machine</d>   16 cores · 61 GB RAM (16 GB free) · 1.4 TB free on disk
+  <d>budget</d>    8.0 GB memory (default)
+  <d>plan</d>      build on disk — the graph is 4.6× the memory budget
+  <d>needs</d>     peak 5.9 GB · 61 GB scratch · result 9.3 GB
+
+@phase done|reading|1,830,402,118 rows|1 min 41 s
+@phase done|identifiers|212,418,907 addresses|38 s
+@phase done|building|2,048 parts|59 s
+@phase done|checking|sorted · symmetric counts|12 s
+
+<ok>✓</ok> <b>transfers.eg</b> · 9.3 GB · 212,418,907 nodes · 1,830,397,917 edges · 3 min 30 s
+  <d>dropped:</d> 4,201 self-loops
+  <d>next:</d> <b>everygraph map transfers.eg</b>
+</script>
+
+<script type="text/x-eg-term" id="t-pagerank" data-title="A result: `everygraph run pagerank --top 5`" data-note="A table without rules or borders. The header is dim and ends where its numbers end.">
+<d>$</d> everygraph run pagerank transfers.eg --top 5
+<d>node                                           pagerank  rank</d>
+0x28c6c06298d514db089934071355e5743bf21d60   0.00412907     1
+0xdac17f958d2ee523a2206206994597c13d831ec7   0.00388114     2
+0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48   0.00301775     3
+0x21a31ee1afc51d94c2efccaa2092ad1028285549   0.00214466     4
+0x7a250d5630b4cf539739df2c5dacb4c659f2488d   0.00198203     5
+
+<d>full result: transfers.eg (cached) · export with --out pagerank.parquet</d>
+</script>
+
+<script type="text/x-eg-term" id="t-refusal" data-title="A refusal: not enough memory" data-note="The cross is red and the sentence bold in the colour of the text, so the second column loses nothing.">
+<d>$</d> everygraph run communities com-orkut.eg --memory 300MB
+<e>✗</e> <b>Not enough memory for this step.</b>
+
+  communities needs 4.3 GB on 16 threads: 3.9 GB for the quotient graphs, 178 MB
+  for the level state and 199 MB for the rest. The budget is 300 MB. The edges
+  stay on disk either way.
+
+  Ways forward:
+    <b>--memory 4.3GB</b>           the smallest budget that works
+
+Nothing was changed.
+</script>
+
+<script type="text/x-eg-term" id="t-interrupt" data-title="A run stopped with `Ctrl-C`" data-note="From the phase lines onward. The terminal echoes ^C; the command answers with what it kept.">
+@phase done|reading|1,830,402,118 rows|1 min 41 s
+@phase done|identifiers|212,418,907 addresses|38 s
+@phase run:9|building|61% · 3 of 5 rounds · about 40 s left|36 s
+^C
+Stopped at your request, during building.
+
+  <d>kept</d>      reading, identifiers · 31 GB of scratch in .everygraph-7c1e
+  <d>dropped</d>   building at 61% — that phase starts again from its beginning
+  <d>written</d>   nothing: there is no transfers.eg yet
+
+  <d>continue:</d>  run the same command again
+  <d>discard:</d>   delete the directory .everygraph-7c1e
+</script>
+
+<script type="text/x-eg-term" id="p-anat-line">
+@phase run:9|identifiers|61% · 5.6 M/s · about 15 s left|23 s
+</script>
+<script type="text/x-eg-term" id="p-anat-states">
+@phase done|reading|1,830,402,118 rows|1 min 41 s
+@phase run:9|identifiers|61% · 5.6 M/s · about 15 s left|23 s
+@phase wait|building
+@phase wait|checking
+</script>
+<script type="text/x-eg-term" id="p-align-labels">
+<b>transfers.eg</b> · 9.3 GB · created 2025-01-02 from transfers.parquet
+
+  <d>nodes</d>       212,418,907
+  <d>edges</d>     1,830,397,917 · directed · duplicates kept as events
+  <d>ids</d>       hex addresses
+  <d>time</d>      2024-01-01 … 2024-12-31
+  <d>columns</d>   value (weight), block_time (time)
+</script>
+<script type="text/x-eg-term" id="p-align-table">
+<d>node                                           pagerank  rank</d>
+0x28c6c06298d514db089934071355e5743bf21d60   0.00412907     1
+0xdac17f958d2ee523a2206206994597c13d831ec7   0.00388114     2
+0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48   0.00301775     3
+0x21a31ee1afc51d94c2efccaa2092ad1028285549   0.00214466     4
+0x7a250d5630b4cf539739df2c5dacb4c659f2488d   0.00198203     5
+</script>
+<script type="text/x-eg-term" id="p-width-lines">
+@phase done|communities|31,960 · modularity 0.603|2 min 11 s
+<ok>✓</ok> <b>transfers.eg</b> · 9.3 GB · 212,418,907 nodes · 1,830,397,917 edges · 3 min 30 s
+  <d>needs</d>     peak 5.9 GB · 61 GB scratch · result 9.3 GB
+</script>
+<script type="text/x-eg-term" id="p-narrow-60">
+  reading       1,830,402,118 rows                1 min 41 s
+  identifiers  61% · 5.6 M/s · about 15 s left         23 s
+  <d>building</d>
+  <d>checking</d>
+</script>
+<script type="text/x-eg-term" id="p-light-b">
+<d>$</d> everygraph run communities com-orkut.eg --memory 300MB
+<e>✗</e> <b>Not enough memory for this step.</b>
+
+  communities needs 4.3 GB on 16 threads: 3.9 GB for the quotient graphs, 178 MB
+  for the level state and 199 MB for the rest. The budget is 300 MB. The edges
+  stay on disk either way.
+
+  Ways forward:
+    <b>--memory 4.3GB</b>           the smallest budget that works
+
+Nothing was changed.
+</script>
+<script type="text/x-eg-term" id="p-proof">
+@phase done|building|2,048 parts|59 s
+@phase run:11|checking|70% · about 5 s left|8 s
+
+<ok>✓</ok> <b>transfers.eg</b> · 9.3 GB · 212,418,907 nodes · 1,830,397,917 edges · 3 min 30 s
+  <d>next:</d> <b>everygraph map transfers.eg</b>
+
+<w>!</w> <b>The budget is more than the memory free now.</b>
+
+<d>$</d> everygraph run communities com-orkut.eg --memory 300MB
+<e>✗</e> <b>Not enough memory for this step.</b>
+
+  communities needs 4.3 GB on 16 threads: 3.9 GB for the quotient graphs, 178 MB
+  for the level state and 199 MB for the rest. The budget is 300 MB. The edges
+  stay on disk either way.
+
+  Ways forward:
+    <b>--memory 4.3GB</b>           the smallest budget that works
+
+Nothing was changed.
+</script>
+
+<script src="assets/drawings.js"></script>
+<script src="assets/kit.js"></script>
+<script src="assets/shell.js" data-page="terminal"></script>
+<script>
+(function () {
+  'use strict';
+  var MAX = 80;                      /* nothing printed is wider than this */
+  var NAME = 13, CELLS = 16, RIGHT = 78;   /* progress line: name field, bar cells, right edge of the elapsed time */
+  var ASCII = { '✓': 'ok', '✗': 'error:', '█': '#', '░': '.', '·': '|', '—': '-', '→': '->', '…': '...', '×': 'x', '≤': '<=' };
+  var CLS = { d: 'dim', ok: 'ok', w: 'warn', e: 'err' };
+  var TAG = /<(\/?)(d|b|ok|w|e)>/g;
+
+  function chars(s) { return Array.from(s).length; }
+  function strip(s) { return s.replace(TAG, ''); }
+  function rep(c, n) { return n > 0 ? new Array(n + 1).join(c) : ''; }
+  function pad(s, n) { return s + rep(' ', n - chars(strip(s))); }
+  function esc(s) { return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+  function glyphs(s, mode) { return mode === 'ascii' ? Array.from(s).map(function (c) { return ASCII[c] || c; }).join('') : s; }
+
+  /* directives → tagged lines (still in Unicode) */
+  function expand(src) {
+    var out = [];
+    src.replace(/^\n/, '').replace(/\n$/, '').split('\n').forEach(function (line) {
+      var m;
+      if ((m = /^@phase (.*)$/.exec(line))) {
+        var p = m[1].split('|'), state = p[0], name = p[1], detail = p[2] || '', time = p[3] || '';
+        if (state === 'wait') { out.push('  <d>' + pad(name, NAME) + rep('░', CELLS) + '</d>'); return; }
+        var n = state === 'done' ? CELLS : +state.split(':')[1];
+        var bar = state === 'done' ? '<d>' + rep('█', CELLS) + '</d>' : rep('█', n) + '<d>' + rep('░', CELLS - n) + '</d>';
+        var head = '  ' + pad(name, NAME) + bar + '  ' + detail;
+        out.push(head + rep(' ', RIGHT - chars(strip(head)) - chars(strip(time))) + time); return;
+      }
+      out.push(line);
+    });
+    return out;
+  }
+
+  /* one source, three renderings: 'colour' | 'plain' | 'ascii' */
+  function render(src, mode) {
+    var text = [], html = expand(src).map(function (line) {
+      var res = '', last = 0, m; TAG.lastIndex = 0;
+      var plain = glyphs(strip(line), mode); text.push(plain);
+      while ((m = TAG.exec(line))) {
+        res += esc(glyphs(line.slice(last, m.index), mode)); last = TAG.lastIndex;
+        if (mode === 'colour') res += m[2] === 'b' ? (m[1] ? '</b>' : '<b>') : (m[1] ? '</span>' : '<span class="' + CLS[m[2]] + '">');
+      }
+      return res + esc(glyphs(line.slice(last), mode));
+    }).join('\n');
+    var width = Math.max.apply(null, text.map(chars));
+    return { html: html, text: text.join('\n'), width: width };
+  }
+  function source(id) { var el = document.getElementById(id); if (!el) throw new Error('no transcript ' + id); return el.textContent; }
+  function check(id, mode, r) {
+    if (r.width > MAX) console.error(id + ' (' + mode + '): a line is ' + r.width + ' columns, over ' + MAX);
+    if (mode === 'ascii' && /[^\x00-\x7f]/.test(r.text)) console.error(id + ' (ascii): contains non-ASCII: ' + r.text.match(/[^\x00-\x7f]/)[0]);
+    if (mode !== 'colour' && /<span|<b>/.test(r.html)) console.error(id + ' (' + mode + '): contains styling');
+  }
+  function put(target, id, mode, colsEl) {
+    var r = render(source(id), mode); check(id, mode, r);
+    var el = typeof target === 'string' ? document.getElementById(target) : target;
+    el.innerHTML = r.html;
+    if (colsEl) colsEl.innerHTML = '<span class="num">' + r.width + '</span> of <span class="num">' + MAX + '</span> columns';
+    return r;
+  }
+
+  /* the catalogue: every .tx becomes a title, a note and its renderings */
+  var NAMES = { colour: 'Colour and Unicode', plain: 'No colour', ascii: 'ASCII only' };
+  document.querySelectorAll('.tx[data-src]').forEach(function (tx) {
+    var id = tx.getAttribute('data-src'), s = document.getElementById(id);
+    var h = '<h3><span>' + esc(s.getAttribute('data-title')).replace(/`([^`]+)`/g, '<code>$1</code>') + '</span>'+'</h3>' +
+      '<p>' + esc(s.getAttribute('data-note') || '') + '</p><div class="ways"></div>';
+    tx.innerHTML = h;
+    var ways = tx.querySelector('.ways');
+    ['colour', 'plain', 'ascii'].forEach(function (mode) {
+      var f = document.createElement('figure'); f.className = 'way';
+      f.innerHTML = '<figcaption><b>' + NAMES[mode] + '</b><span></span></figcaption><div class="term c80"></div>';
+      ways.appendChild(f);
+      put(f.querySelector('.term'), id, mode, f.querySelector('figcaption span'));
+    });
+  });
+
+  /* reference pieces */
+  put('anat-line', 'p-anat-line', 'colour');
+  put('anat-states', 'p-anat-states', 'colour');
+  put('anat-states-ascii', 'p-anat-states', 'ascii');
+  put('align-labels', 'p-align-labels', 'colour');
+  put('align-table', 'p-align-table', 'colour');
+  put('width-lines', 'p-width-lines', 'colour');
+  put('narrow-60', 'p-narrow-60', 'colour');
+  put('light-a', 't-ingest-done', 'colour', document.getElementById('light-a-cols'));
+  put('light-b', 'p-light-b', 'colour', document.getElementById('light-b-cols'));
+  ['xterm', 'campbell', 'solarized'].forEach(function (t) { put('proof-' + t, 'p-proof', 'colour'); });
+  function guide(id, cols) { var el = document.getElementById(id); cols.forEach(function (c) { var g = document.createElement('i'); g.className = 'g'; g.style.setProperty('--col', c); el.appendChild(g); }); }
+  guide('align-labels', [2, 12, 25]);
+  guide('align-table', [0, 55, 61]);
+  guide('anat-states', [2, 15, 31, 33, 78]);
+  guide('width-lines', [78, 80]);
+
+  /* an 80-column ruler */
+  (function () {
+    var a = [], b = '';
+    for (var c = 1; c <= MAX; c++) { a.push(' '); b += c % 10 === 0 ? '|' : c % 5 === 0 ? ':' : '·'; }
+    for (c = 10; c <= MAX; c += 10) { var s = String(c); for (var k = 0; k < s.length; k++) a[c - s.length + k] = s[k]; }
+    a = a.join('');
+    document.getElementById('ruler').textContent = a + '\n' + b;
+  })();
+
+  /* ---- colour tables, with measured contrast ---- */
+  function rgb(str) {
+    var n = (str.match(/-?[\d.]+(e-?\d+)?/g) || []).map(Number);
+    if (/^color\(srgb/.test(str)) return [n[0] * 255, n[1] * 255, n[2] * 255];
+    return n.slice(0, 3);
+  }
+  function lum(c) { var a = c.map(function (v) { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }); return 0.2126 * a[0] + 0.7152 * a[1] + 0.0722 * a[2]; }
+  function contrast(fg, bg) { var a = lum(rgb(fg)), b = lum(rgb(bg)); return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05); }
+  function ratioOf(chip, cell) { return contrast(getComputedStyle(chip).color, getComputedStyle(cell).backgroundColor); }
+  function ratioHtml(r) { return '<span class="num">' + r.toFixed(1) + '</span>&#8239;:&#8239;<span class="num">1</span>'; }
+  function cell(theme, style, sample, inner) {
+    /* theme 'dark' = the terminal tokens of the current guide theme; 'light' = the local light terminal */
+    return '<td class="sw' + (theme === 'light' ? ' th-light' : '') + '"' + (theme === 'light' ? ' data-theme="light"' : '') + '><span class="chip"' + (inner ? ' data-theme="' + inner + '"' : '') +
+      ' style="' + style + '">' + sample + '</span><span class="ratio"></span></td>';
+  }
+  var roles = [
+    ['Default text', '<span class="num">0</span> (reset)', 'color:var(--term-ink)', 'transfers.eg', 'Everything that is not one of the rows below.'],
+    ['Bold', '<span class="num">1</span>', 'color:var(--term-ink);font-weight:700', 'transfers.eg', 'The headline of a block: a file, the sentence of an error or a warning. What can be copied and run: the next command, an option, an address.'],
+    ['Dim', '<span class="num">2</span> (faint)', 'color:var(--term-dim)', 'needs', 'Labels, the prompt, table headers, finished bars and empty cells, remarks.'],
+    ['Done', '<span class="num">32</span> green', 'color:var(--term-ok)', '✓', 'The check mark, and only the check mark.'],
+    ['Warning', '<span class="num">33</span> yellow', 'color:var(--term-warn)', '!', 'The warning sign.'],
+    ['Failure', '<span class="num">31</span> red', 'color:var(--term-err)', '✗', 'The cross.']
+  ];
+  document.querySelector('#roles tbody').innerHTML = roles.map(function (r) {
+    return '<tr><td>' + r[0] + '</td><td>' + r[1] + '</td>' + cell('dark', r[2], r[3]) + cell('light', r[2], r[3]) + '<td>' + r[4] + '</td></tr>';
+  }).join('');
+  /* slot, name, fg code, dark: [css colour, token label, inner theme], light: [...], emitted */
+  var D4 = ['color:var(--d4)', '--d4 (dark)', 'dark'], INFO = ['color:var(--info)', '--info (dark)', 'dark'];
+  var base = [
+    ['black', ['color:var(--term-bg)', '--term-bg'], ['color:var(--ink)', '--ink'], 'no'],
+    ['red', ['color:var(--term-err)', '--term-err'], ['color:var(--err)', '--err'], '✗'],
+    ['green', ['color:var(--term-ok)', '--term-ok'], ['color:var(--ok)', '--ok'], '✓'],
+    ['yellow', ['color:var(--term-warn)', '--term-warn'], ['color:var(--warn)', '--warn'], '!'],
+    ['blue', ['color:var(--term-accent)', '--term-accent'], ['color:var(--accent-ink)', '--accent-ink'], 'no'],
+    ['magenta', D4, ['color:var(--d4)', '--d4'], 'no'],
+    ['cyan', INFO, ['color:var(--info)', '--info'], 'no'],
+    ['white', ['color:var(--term-ink)', '--term-ink'], ['color:var(--surface-2)', '--surface-2'], 'no']
+  ];
+  var rows = [];
+  for (var i = 0; i < 16; i++) {
+    var b = base[i % 8], bright = i >= 8, d = b[1], l = b[2];
+    if (i === 8) { d = ['color:var(--term-dim)', '--term-dim']; l = ['color:var(--muted)', '--muted']; }
+    if (i === 15) { l = ['color:var(--surface)', '--surface']; }
+    rows.push('<tr><td class="num">' + i + '</td><td>' + (bright ? 'bright ' : '') + b[0] + '</td><td class="num">' + ((bright ? 90 : 30) + i % 8) + '</td>' +
+      cell('dark', d[0], 'Aa 0123', d[2]) + '<td><code>' + d[1] + '</code></td>' + cell('light', l[0], 'Aa 0123') + '<td><code>' + l[1] + '</code></td>' +
+      '<td>' + (bright ? 'no' : b[3]) + '</td></tr>');
+  }
+  document.querySelector('#ansi16 tbody').innerHTML = rows.join('');
+  function measure() {
+    document.querySelectorAll('td.sw').forEach(function (td) {
+      var r = ratioOf(td.querySelector('.chip'), td);
+      td.querySelector('.ratio').innerHTML = r < 1.05 ? 'the background' : ratioHtml(r);
+    });
+    [['light-a', 'light-a-read'], ['proof-xterm', 'proof-xterm-read'], ['proof-campbell', 'proof-campbell-read'], ['proof-solarized', 'proof-solarized-read']].forEach(function (p) {
+      var term = document.getElementById(p[0]), cs = getComputedStyle(term), bg = cs.backgroundColor;
+      var probe = document.createElement('span'); term.appendChild(probe);
+      var parts = [['text', '--term-ink'], ['dim', '--term-dim'], ['green', '--term-ok'], ['yellow', '--term-warn'], ['red', '--term-err']].map(function (k) {
+        probe.style.color = 'var(' + k[1] + ')';
+        var r = contrast(getComputedStyle(probe).color, bg);
+        return '<span' + (r < 4.5 ? ' class="low"' : '') + '>' + k[0] + ' ' + ratioHtml(r) + (r < 4.5 ? ' — low' : '') + '</span>';
+      });
+      term.removeChild(probe);
+      document.getElementById(p[1]).innerHTML = parts.join('');
+    });
+  }
+  (document.fonts && document.fonts.ready ? document.fonts.ready : Promise.resolve()).then(measure);
+
+  /* #only=<id>&chrome=0 shows one section alone, for clean captures */
+  var only = window.EGStyle && EGStyle.opts.only;
+  if (only) {
+    var el = document.querySelector('[data-only="' + only + '"]');
+    if (el) { var w = document.createElement('div'); w.className = 'only-wrap'; document.body.appendChild(w); w.appendChild(el); document.querySelector('main').hidden = true; }
+  }
+})();
+</script>
+</body>
+</html>

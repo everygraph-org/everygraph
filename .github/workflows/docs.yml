@@ -10,8 +10,7 @@
 # `jsonschema`; about a minute. They run on every pull request and push to dev, including
 # documentation-only ones, which ci.yml skips. A push to dev is never cancelled, and its
 # failure opens an issue (job `issue`). They read the tree alone, so a run is red only for
-# what its commits changed: the checks that read GitHub (`--github`) run at the end of
-# tools/merge.sh.
+# what its commits changed: the checks that read GitHub (`--github`) run after a merge.
 
 name: Docs
 

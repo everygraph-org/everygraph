@@ -2,7 +2,7 @@
 
 //! Comparators: exact for integers, canonical relabelling for labels, a documented
 //! tolerance for reals (`oracle/tolerances.json`), and bit-for-bit identity for results of
-//! the same kernel under different configurations (DESIGN D14).
+//! the same kernel under different configurations (ADR 0014).
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;

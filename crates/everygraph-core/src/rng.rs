@@ -6,7 +6,7 @@
 //! SC 2011), a pure function of a key and a counter, with no state and no sequence.
 //! The same draw is computed wherever and whenever it is needed, so a result that uses
 //! random numbers is the same at any thread count, in any execution regime and on
-//! every platform (DESIGN D14, D15; rule R9 of `docs/research/sota-numerics.md`). It
+//! every platform (ADR 0014, 0015; rule R9 of `docs/spec/numerics.md`). It
 //! uses only 32-bit integer multiplications, so its bits are the same everywhere.
 //!
 //! # The key schema

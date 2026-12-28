@@ -20,12 +20,13 @@
 //!   intersected by galloping through the longer one when it is more than `SKEW` times the
 //!   other, else by a merge, in blocks of 4 nodes where both are long: the processor cannot
 //!   guess which of two nodes is lower, and a block asks it a quarter as often. Ranks, not
-//!   ids, take fewer instructions and cycles (FINDINGS § K).
+//!   ids, take fewer instructions and cycles (`docs/FINDINGS.md`, "Constants of the
+//!   code").
 //! - **Counts per node.** The task of `v` counts its own triangles, and for each node of
 //!   its forward list the triangles that list position takes part in; it then adds each
 //!   to the node's counter, once per position. So a counter takes an atomic add per
 //!   forward entry, not per triangle. The sums are integers, the same in any order
-//!   (DESIGN D14).
+//!   (ADR 0014).
 //!
 //! On a directed graph, Graphalytics counts, for each node, the arcs among its
 //! neighbours in either direction. The forward lists are then built from the out- and
@@ -49,12 +50,12 @@ pub(crate) use entry::{DIRECTED, ENTRY};
 /// A list more than this many times longer than the other is searched by galloping, not
 /// merged. A merge reads `a + b` entries, a block of 4 at a time where both are long;
 /// galloping makes about `a · log2(b / a)` probes, each a branch that the processor cannot
-/// guess (FINDINGS § K).
+/// guess (`docs/FINDINGS.md`, "Constants of the code").
 const SKEW: usize = 16;
 
 /// Two lists of at least this many nodes each are compared in blocks of 4 nodes, shorter
 /// ones node by node: there the blocks spare fewer wrong guesses than they cost
-/// (FINDINGS § K).
+/// (`docs/FINDINGS.md`, "Constants of the code").
 const BLOCKS: usize = 16;
 
 /// Degrees below which a node has its place by the counting sort of [`ranks`], at most.

@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 #
 # Benchmark driver of bench/specs/references.toml: Everygraph's kernels next to GAP, GBBS,
-# NetworKit and igraph, including BFS and SSSP from a list of sources, which the kernels'
-# own example (`edge_map_bench`) cannot take. Not part of the product workspace; it calls
-# the product kernels unchanged.
+# NetworKit and igraph. Not part of the product workspace; it calls the product kernels
+# unchanged.
 
 [package]
 name = "eg-driver"

@@ -54,14 +54,11 @@ go into the issues, and nothing of them is built now.
 - **The lines of the map (#73) are in `dev`.** To show the owner, because the approved page does not
   have it: the `Connections` button in the caption, and the panel that opens by itself after a
   first selection. The pictures are in `scratch/maps-0.2/pictures`, beside the four real maps.
-- **The text of the repository is made clean** (the owner's request of 28 December), by the monitor
-  session in a copy of its own: only the present, and the reasons without the dates. It gives its
-  branches when #1136, #1137 and the repair of #837 are in `dev`: the documents, then
-  `docs/spec` (with an independent reviewer), then the comments of the code. Until then no lane
-  rewrites those texts. `docs/research`, `docs/reports` and the old results leave the tree; git
-  keeps them. The working files (`CLAUDE.md`, `.claude/`, this page, the tools) stay here. The
-  first of these pull requests must bring `.github/ISSUE_TEMPLATE`, `CITATION.cff` and the new
-  `GOVERNANCE.md`: #1045 and #105 count them as done.
+- **The text of the repository says only the present** (the owner's request of 28 December): one
+  pull request, on the branch `the-repository-says-only-the-present`. The history, the prototypes
+  and the results of settled experiments leave the tree; `git show 3ee50142d:PATH` prints them.
+  What it leaves as it was, because only the owner's word changes them: `CLAUDE.md` and
+  `.claude/`. #292 takes its new text after the merge.
 - **The long queue** (`tools/longrun.sh`, the unit `everygraph-queue`; `scratch/longrun/queue` and
   `results.txt`): `matrix validation` on the new files of `data/`, `mutants diff last`, then the
   times of the two formats, which hold no merge (#476). The mutants of the map are done: 433
@@ -106,8 +103,8 @@ go into the issues, and nothing of them is built now.
 
 - The pre-release (#1045), when the owner says so: on TestPyPI first, then on PyPI and GitHub,
   after #450.
-- New repositories of `everygraph-org` (ADR 0036): `everygraph-bench` and the private
-  `everygraph-research`; #100, #209 and #470 wait for the first. `everygraph-site` exists (public).
+- A new repository of `everygraph-org` (ADR 0036): `everygraph-bench`; #100, #209 and #470 wait
+  for it. `everygraph-site` exists (public).
 
 ## Waiting on the owner's hands
 
@@ -115,15 +112,13 @@ go into the issues, and nothing of them is built now.
   off): on test.pypi.org a pending publisher (project `everygraph`, owner `everygraph-org`,
   repository `everygraph`, workflow `wheels.yml`, environment `testpypi`); on GitHub the
   environment `testpypi` and the variable `PUBLISH_TO_TESTPYPI` = `true`.
-- **A decision, after the ingest's theme:** the number of promise 1 (`docs/DESIGN.md` § 2,
-  "about 100 M edges a second"), from the measure of the product (#439).
-- **A second machine for the official measurements,** or this host alone, as REPORT § 8.3
-  says (#451, #100). Version 0.1 does not wait for it.
+- **A second machine for the official measurements,** or this host alone (#451, #100). Version 0.1
+  does not wait for it.
 - Accounts with 2FA on PyPI, crates.io and npm, and trusted publishers, at the first
   release (the names are reserved as 0.0.0 placeholders).
 - A trademark and a patent professional (#122), when the owner chooses.
 - The registries' organizations: npm `@everygraph` created and the PyPI Organization
   `everygraph` requested (2026-12-09; PyPI approves by hand). At the first release:
   `everygraph` into each, the crates.io team, trusted publishers (#1045).
-- REPORT § 10: multi-socket servers for a day, a run script on the owner's laptop, a
-  slow drive, the colour rule of the map (preview first), RAPL access.
+- Hardware for the trials: multi-socket servers for a day, a run script on the owner's laptop, a
+  slow drive, access to the energy counters (RAPL).

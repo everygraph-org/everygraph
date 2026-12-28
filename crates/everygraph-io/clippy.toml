@@ -82,7 +82,7 @@ disallowed-methods = [
     { path = "fastrand::f64", reason = "not reproducible across threads, versions or platforms: use `everygraph_core::rng` (rule R9)", allow-invalid = true },
     { path = "fastrand::shuffle", reason = "not reproducible across threads, versions or platforms: use `everygraph_core::rng` (rule R9)", allow-invalid = true },
     # allocation
-    { path = "std::vec::Vec::with_capacity", reason = "size large buffers through the memory budget: `NodeArray::try_from_fn` for a fixed length, `SegVec::try_reserve` for a vector that grows (DESIGN D11)" },
+    { path = "std::vec::Vec::with_capacity", reason = "size large buffers through the memory budget: `NodeArray::try_from_fn` for a fixed length, `SegVec::try_reserve` for a vector that grows (ADR 0011)" },
     { path = "std::vec::Vec::reserve", reason = "growth must be reserved against the memory budget: `SegVec::try_reserve`" },
     { path = "std::vec::Vec::reserve_exact", reason = "growth must be reserved against the memory budget: `SegVec::try_reserve`" },
     { path = "std::vec::Vec::try_reserve", reason = "fallible, but not counted: `SegVec::try_reserve` reserves against the memory budget" },

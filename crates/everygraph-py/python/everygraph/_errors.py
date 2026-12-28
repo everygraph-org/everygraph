@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
-"""The exceptions and the warning of `docs/api-sketch.md` § 3.10, whose text follows the
-pattern of `docs/ux-contract.md` § 6.1: what; why, with the arithmetic; the ways
-forward as code that can be copied; and what state things were left in."""
+"""The exceptions and the warning. Their text says what; why, with the arithmetic; the
+ways forward as code that can be copied; and what state things were left in."""
 
 from __future__ import annotations
 
@@ -141,9 +140,9 @@ class ConvergenceWarning(UserWarning):
 
 
 def text(message: str, why: str | None, ways: list[Way], written: bool | str) -> str:
-    """The message of `docs/ux-contract.md` § 6.1 as Python shows it (M-3): what, then
-    why, each wrapped at 80 columns; the ways forward as calls; and `written`: whether
-    nothing was written or nothing changed, or the line that says what was kept (C-8)."""
+    """The message as Python shows it: what, then why, each wrapped at 80 columns; the
+    ways forward as calls; and `written`: whether nothing was written or nothing changed,
+    or the line that says what was kept."""
     document = {"message": message, "why": why or "", "ways_forward": [w.to_dict() for w in ways]}
     kept = written if isinstance(written, str) else None
     return _native.error_text(json.dumps(document), bool(written), kept)
@@ -156,9 +155,9 @@ def _ways(document: Mapping[str, Any]) -> list[Way]:
 def from_plan(fields: Mapping[str, Any], operation: str, where: str, *, written: bool = False) -> Exception:
     """The exception of a plan's refusal, from the engine's `fields`: its error document
     and, for a budget, the engine's verdicts on the disk and the machine, worded by the
-    catalogue the command line shares (`InsufficientBudget` in the words of story 8, or `Unsupported`); `where`
+    catalogue the command line shares (`InsufficientBudget` or `Unsupported`); `where`
     names the graph, and `written` says that the call would have written a file. A
-    budget above the machine (`UsageError`, P-16) is a `ValueError`."""
+    budget above the machine (`UsageError`) is a `ValueError`."""
     document = json.loads(fields["document"])
     if document.get("error") == "UsageError":
         return usage(document)
@@ -176,7 +175,7 @@ def native(cls: str, fields: Mapping[str, Any], operation: str, call: str, where
 
 
 def usage(document: Mapping[str, Any]) -> ValueError:
-    """The `ValueError` of a budget above the machine (P-16), with its ways forward; its
+    """The `ValueError` of a budget above the machine, with its ways forward; its
     `document` is the error document that the `error` event carries."""
     error = ValueError(text(document["message"], document.get("why"), _ways(document), False))
     error.document = dict(document)  # type: ignore[attr-defined]
@@ -195,9 +194,9 @@ _KNOWN = {"schema", "error", "message", "why", "arithmetic", "ways_forward", "ch
 
 
 def from_document(document: Mapping[str, Any], *, written: bool | str, machine_memory: int | None) -> Exception:
-    """The exception of an error document (`docs/ux-contract.md` M-5). `UsageError` is a
-    `ValueError` (P-16), `IoError` is Python's own `OSError` (`docs/api-sketch.md`
-    § 2.7), and a class this package does not know is an `EverygraphError`."""
+    """The exception of an error document. `UsageError` is a `ValueError`, `IoError` is
+    Python's own `OSError`, and a class this package does not know is an
+    `EverygraphError`."""
     name = document.get("error")
     if name == "UsageError":
         return usage(document)

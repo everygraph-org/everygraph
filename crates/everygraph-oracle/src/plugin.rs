@@ -9,7 +9,7 @@
 //!
 //! 1. it runs under each of the plug-in's [`Config`]s;
 //! 2. **cross-configuration identity**: every result must equal the first one bit for bit
-//!    (DESIGN D14: same input, same output, whatever the threads, storage or regime);
+//!    (ADR 0014: same input, same output, whatever the threads, storage or regime);
 //! 3. **in-process reference**: every distinct result is compared with
 //!    [`crate::reference`];
 //! 4. **Python references**: and with each library's answer in `reference.json`
@@ -46,11 +46,11 @@ use crate::relations::Relation;
 pub enum Storage {
     /// Plain arrays of offsets and targets.
     Raw,
-    /// The compressed adjacency codec (DESIGN D4).
+    /// The compressed adjacency codec (ADR 0004).
     Compressed,
 }
 
-/// The execution regime (DESIGN D11).
+/// The execution regime (ADR 0011).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Regime {
@@ -135,8 +135,8 @@ pub struct Case<'a> {
 
 /// A kernel implementation under test.
 ///
-/// Implement it for an engine kernel (from #45 on), for a prototype behind an adapter
-/// (see [`crate::external`]), or for a deliberately broken toy ([`crate::toy`]).
+/// Implement it for an engine kernel, for a prototype behind an adapter (see
+/// [`crate::external`]), or for a deliberately broken toy ([`crate::toy`]).
 pub trait KernelUnderTest {
     /// A short name for reports.
     fn name(&self) -> String;

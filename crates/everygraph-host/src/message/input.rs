@@ -119,7 +119,7 @@ pub fn corrupt(path: &str, what: &str, section: Option<&str>) -> Message {
 }
 
 /// A file at `path` that was opened as a graph and is none, or is the start of one, as `e`
-/// says (U7 of `design/preview/first-use.md`); `None` for any other error.
+/// says; `None` for any other error.
 #[must_use]
 pub fn not_a_graph(path: &str, e: &ContainerError) -> Option<Message> {
     let read_again = Way::phrase("read the input again", "");
@@ -441,8 +441,7 @@ impl<'a> Read<'a> {
 
     /// An input with invalid rows (M-6): each problem at its line, how many there are and
     /// how many lines were checked. Where every invalid row has an identifier that starts
-    /// with a zero, the file is right and its identifiers are text (U1 of
-    /// `design/preview/first-use.md`).
+    /// with a zero, the file is right and its identifiers are text.
     fn invalid_rows(&self, summary: &Summary) -> Message {
         let (invalid, zeros) = (summary.invalid_rows, summary.leading_zeros);
         if zeros.rows == invalid {
@@ -485,8 +484,7 @@ impl<'a> Read<'a> {
             ways.push(Way::phrase(&format!("or, {NEIGHBOURS}"), ""));
         } else {
             ways.extend(self.other_reading(summary));
-            // Where almost no row is valid, what is left is no table of edges (D2 of
-            // `design/preview/own-data.md`).
+            // Where almost no row is valid, what is left is no table of edges.
             if summary.rows.saturating_mul(9) >= invalid {
                 let rows = counted(invalid, "row", "rows");
                 let what = if invalid == 1 { "it" } else { "them" };
@@ -561,8 +559,7 @@ impl<'a> Read<'a> {
         ways
     }
 
-    /// A file that is no table of edges, `e`, by its `first` rows (D6 of
-    /// `design/preview/own-data.md`).
+    /// A file that is no table of edges, `e`, by its `first` rows.
     fn no_table(&self, e: &TextError, first: &Summary) -> Message {
         let mut why = self.shown(&first.problems[..first.problems.len().min(1)]);
         why.pop();
@@ -576,8 +573,7 @@ impl<'a> Read<'a> {
     }
 
     /// A file of a `format` that is not read: what reading it as edges would do, when it
-    /// looks like them (U2 of `design/preview/first-use.md`), and what to do with it (D6 of
-    /// `design/preview/own-data.md`).
+    /// looks like them, and what to do with it.
     fn other_format(&self, format: Format, compression: Compression) -> Message {
         const SIZES: &str = "Its line of sizes would be read as an edge.";
         let path = self.asked.path.display().to_string();
@@ -743,8 +739,7 @@ impl Role {
     }
 }
 
-/// The way of a file whose rows are of different lengths (D5 of
-/// `design/preview/own-data.md`).
+/// The way of a file whose rows are of different lengths.
 const NEIGHBOURS: &str = "if each line is a node and its neighbours: write one edge in each row";
 
 const AS_CSV: &str = "write the table as CSV, one edge in each row";

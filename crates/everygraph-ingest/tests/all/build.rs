@@ -453,7 +453,7 @@ fn shifted_negative_identifiers_build_the_same_graph() {
     }
 }
 
-/// The example of the issue: `-1 5`, `5 6` gives the `int64` nodes -1, 5, 6.
+/// `-1 5`, `5 6` gives the `int64` nodes -1, 5, 6.
 #[test]
 fn a_negative_identifier_gives_int64_nodes() {
     let run = Run {
@@ -1356,8 +1356,8 @@ fn a_row_left_out_makes_no_node() {
 }
 
 /// The parameters of two builds of one text differ when the rows, the identifiers or the
-/// times that they read do, and are those of a graph that an older program built (whose
-/// `ids` of every column of integers was `integer`) for none.
+/// times that they read do. None gives `ids` as `integer`: a file that does was read by
+/// other rules.
 #[test]
 fn the_parameters_name_each_rule_that_makes_another_graph() {
     use everygraph_ingest::text::{Header, IdType::*, OnInvalid, TimeUnit::*};

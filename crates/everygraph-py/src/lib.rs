@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The native module of the Python package, `everygraph._native` (`PyO3`, abi3; DESIGN
-//! D19). What lives here: graphs opened or built for Python (modules `graph`, `read`),
-//! the operations of the registry as the package reads them (`operations`), each planned
-//! and run on them with the interpreter released through one generic call (`kernels`,
-//! through `everygraph_engine::planner` and `run::execute`), and results
+//! The native module of the Python package, `everygraph._native` (`PyO3`, abi3;
+//! ADR 0019). What lives here: graphs opened or built for Python (modules `graph`,
+//! `read`), the operations of the registry as the package reads them (`operations`), each
+//! planned and run on them with the interpreter released through one generic call
+//! (`kernels`, through `everygraph_engine::planner` and `run::execute`), and results
 //! handed over as Arrow C streams without copying their numeric columns (module
 //! `table`).
 //!
@@ -30,7 +30,7 @@ use pyo3::prelude::*;
 
 /// The allocator of this module's Rust code, not of the Python process: large blocks go
 /// back to the system when they are freed, and what it holds beyond the ledger is a fact
-/// of each run (`design/DECISIONS.md`, "One counted allocator").
+/// of each run (ADR 0031).
 #[global_allocator]
 static HEAP: everygraph_io::Heap = everygraph_io::Heap;
 
@@ -72,8 +72,8 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
 }
 
 /// The memory the process may use in all and can take now, and the default budget of
-/// the process from them on its default threads (P-11, `SystemMemory::default_budget`),
-/// in bytes; `None` where the system reports no memory figure
+/// the process from them on its default threads (`SystemMemory::default_budget`), in
+/// bytes; `None` where the system reports no memory figure
 /// (`everygraph_io::SystemMemoryProbe`).
 #[pyfunction]
 fn machine_memory() -> Option<(u64, u64, u64)> {
@@ -83,16 +83,16 @@ fn machine_memory() -> Option<(u64, u64, u64)> {
     Some((memory.total(), memory.available(), default))
 }
 
-/// The 16 hexadecimal digits that name a job (`docs/ux-contract.md` G-19): the one
-/// fingerprint of `everygraph_ingest::native::job_id`.
+/// The 16 hexadecimal digits that name a job: the one fingerprint of
+/// `everygraph_ingest::native::job_id`.
 #[pyfunction]
 fn job_id(parts: Vec<String>) -> String {
     let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
     everygraph_ingest::native::job_id(&parts)
 }
 
-/// The threads a call uses at most by default: the physical cores this process may use
-/// (`docs/api-sketch.md` § 2.4, DESIGN D13); the planner may take fewer.
+/// The threads a call uses at most by default: the physical cores this process may use;
+/// the planner may take fewer.
 #[pyfunction]
 fn default_threads() -> usize {
     everygraph_io::physical_cores().get()

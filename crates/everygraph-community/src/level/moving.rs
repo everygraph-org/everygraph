@@ -379,9 +379,8 @@ fn relocate<'g, S: Source>(
 
 /// The heavy nodes of a level, in id order: a strength above [`HEAVY`] of `2W`, so at
 /// most 1,000. Two of them deciding at once can each join a community that does not yet
-/// hold the other, and lose `2·k_u·k_v / (2W)²` together; on Friendster's coarse levels
-/// such pairs cycled until the sweep cap and made the asynchronous result collapse
-/// (FINDINGS § M1-03).
+/// hold the other, and lose `2·k_u·k_v / (2W)²` together, again and again until the sweep
+/// cap (`docs/FINDINGS.md`, "Communities: order, sub-rounds, refinement").
 pub(super) fn heavy<'g, S: Source>(g: LevelGraph<'_, '_, 'g, S>, total: u64) -> Vec<Node<'g>> {
     let n = g.plan.nodes() as usize;
     let parts = par::map_ranges(n, GRAIN, |r| {

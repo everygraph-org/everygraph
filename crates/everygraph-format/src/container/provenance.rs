@@ -41,7 +41,7 @@ pub struct Input {
     /// Its modification time, in nanoseconds since 1970-01-01 UTC; `None` if not known.
     pub modified: Option<i64>,
     /// What [`digest`](Self::digest) is, such as `"blake3"` (of the whole input) or
-    /// `"blake3-first-last-1MiB"` (`docs/ux-contract.md` R-6); empty if there is none.
+    /// `"xxh3-128-first-last-1MiB"` (`docs/ux-contract.md` R-6); empty if there is none.
     pub algorithm: String,
     /// The digest's bytes.
     pub digest: Vec<u8>,

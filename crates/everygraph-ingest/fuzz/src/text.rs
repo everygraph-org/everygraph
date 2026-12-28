@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The text reader on untrusted bytes: it must never panic, and a frame's
-//! declared size must not become an allocation (`docs/research/sota-testing.md`,
-//! challenge 10). Run with `-malloc_limit_mb=64` (tools/fuzz.sh does), so that one
-//! allocation of a zstd frame's 128 MiB window fails the run.
+//! declared size must not become an allocation. Run with `-malloc_limit_mb=64`
+//! (`tools/fuzz.sh` does), so that one allocation of a zstd frame's 128 MiB window fails
+//! the run.
 //!
 //! The first byte picks the mode, its remainder by 3:
 //! - 0: the rest is the input, plain or compressed as its magic says;

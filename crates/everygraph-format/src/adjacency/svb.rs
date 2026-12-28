@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! Adjacency records: Stream VByte (Lemire, Kurz and Rupp, 2018) of zigzag-coded first
-//! neighbours and gaps (`docs/spec/eg-adjacency.md`, "Records").
+//! neighbours and gaps (`docs/spec/eg-adjacency.md` § 1.2).
 //!
 //! A record of `d ≥ 1` neighbours `x_0 < … < x_{d-1}` of node `v` codes the words
 //! `w_0 = zigzag32(x_0 − v)` and `w_j = x_j − x_{j−1} − 1`, all in 32-bit wrapping

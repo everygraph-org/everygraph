@@ -1,52 +1,43 @@
-# ADR 0005 — webgraph-rs is an optional feature, not the core codec
+# ADR 0005: the WebGraph codec is an optional feature, not the storage
 
 - **Status:** accepted
-- **Decision:** D5 in [DESIGN.md](../DESIGN.md#4-decisions)
-- **Date:** 2026-11-25
+- **Open:** #720, the reader, the export and the archival tier; none of them is built
 
 ## Context
 
-BVGraph (WebGraph), through webgraph-rs, is the reference for compressing web graphs and
-brings LLP reordering. The question was whether it should be the default codec.
+BVGraph, the codec of WebGraph, is the reference for compressed web graphs, and webgraph-rs is
+its Rust form. It also brings LLP, an order of the nodes that makes files smaller. Many public
+web graphs are published only in this format.
 
 ## Decision
 
-webgraph-rs is an optional feature: BV import and export, LLP ordering, and an archival
-tier for web graphs. The default codec is our own (ADR 0004). The default build contains
-no webgraph code.
+The storage of Everygraph is its own (ADR 0004). webgraph-rs may come in only behind an optional
+feature, for three uses: to read and write BVGraph files, to compute an LLP order, and to keep a
+web graph in an archival form. The default build contains no webgraph code and no dependency of
+it.
 
-## Evidence
+## Why
 
-From the codec bake-off (FINDINGS § C; shared machine; 32 threads unless noted;
-`9f0476a5d069:lab/c-compression/results/bakeoff.jsonl`, `9f0476a5d069:lab/c-compression/results/summary.txt`):
-- **Space**: on the web graph uk-2005 BV takes 2.11 bits/edge against 11.43 for Stream
-  VByte; on social graphs the gap is small (orkut 15.41 vs 16.66; twitter-sym 13.92 vs
-  16.11).
-- **Decode speed**, sequential scan, Stream VByte ÷ BV: at 1 thread 18.7× (orkut), 14.6×
-  (twitter-sym), 5.0× (uk-2005); at 32 threads 9.1×, 21.9×, 5.2×: 5.0–21.9× in all,
-  9.1–21.9× on the social graphs.
-- **PageRank iteration**: BV 0.18 s vs 0.051 s (orkut), 2.9 vs 0.85 s (twitter-sym).
-- **Cold reads**, twitter-sym, 6 threads: BV is decode-bound at 0.19–0.50 G edges/s against
-  2.67 for Stream VByte (`9f0476a5d069:lab/c-compression/results/dev6_cold8g.jsonl`).
-- **Reordering**: LLP cut orkut's BV size by 26% (15.25 → 11.32 bits/arc) and made raw
-  PageRank 32% faster; LLP took about 9 minutes (FINDINGS § C;
-  `9f0476a5d069:lab/c-compression/results/dev6_order.jsonl`).
-- **Project facts** (FINDINGS § C, not measurements): about 100 M arcs/s per core; four
-  breaking releases in 12 months; non-optional native dependencies make a WebAssembly
-  build unlikely (judged, not tried); licence Apache-2.0 OR MIT since 0.7.0.
+All figures are of one shared host and exploratory.
+
+- **It is much smaller only on web graphs.** uk-2005 takes 2.11 bits an edge against 11.43
+  with Stream VByte. On orkut it is 15.41 against 16.66.
+- **It decodes 5 to 22 times slower** in a scan, at 1 and at 32 threads: about 100 million arcs
+  a second on one core. An iteration of PageRank on orkut takes 3.5 times as long.
+- **LLP helps and is slow.** It takes 26 % off the size of orkut in BVGraph, in about 9
+  minutes.
+- **It is hard to carry.** It has native dependencies that cannot be switched off (ADR 0001) and
+  had four breaking releases in a year.
 
 ## Consequences
 
-- #720 builds the feature; its acceptance requires that the default build has no webgraph
-  code or dependencies.
-- Web-graph users who need the smallest files use the archival tier and accept slower
-  decode; kernels run on the default codec after import.
-- Hierarchy-based reordering (#23) is tested as a cheaper substitute for LLP.
+- Who needs the smallest file of a web graph will use the archival form and accept slow
+  decoding. Every operation runs on the default storage, after an import.
+- Today a graph that exists only as BVGraph must be turned into a list of edges by another tool.
 
-## What would change our mind
+## What would change it
 
-- Web graphs become the main workload and the validation matrix (#525) shows the 5× size difference matters more
-  to users than decode speed.
-- webgraph-rs gains a WebAssembly-capable pure-Rust build, a stable release line, and a
-  codec whose decode speed on social graphs at 16 threads, compared like for like with
-  Stream VByte, no longer outweighs its size gain on the validation matrix (ADR 0030).
+- On the validation matrix (ADR 0030), the size of web graphs costs a user more than the time to
+  decode them.
+- webgraph-rs has a build in Rust alone that runs in WebAssembly, stable releases, and a decoder
+  whose speed at 16 threads no longer outweighs its gain in size.

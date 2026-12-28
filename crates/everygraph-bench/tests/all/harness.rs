@@ -318,7 +318,7 @@ fn every_spec_in_the_repository_passes_the_check() {
         text(&out.stderr)
     );
     assert!(
-        text(&out.stdout).contains("kernels: "),
+        text(&out.stdout).contains("references: "),
         "{}",
         text(&out.stdout)
     );
@@ -825,9 +825,9 @@ fn an_official_run_marks_a_disturbed_repetition() {
     );
 }
 
-/// #142: a warm-up that the OOM killer ends writes a row with its whole measurement —
-/// status `oom`, the anonymous peak it reached, the OOM events, the exit, I/O — marked
-/// as warm-up 1 (repetition 0, never counted), and the repetitions are skipped.
+/// A warm-up that the OOM killer ends writes a row with its whole measurement — status
+/// `oom`, the anonymous peak it reached, the OOM events, the exit, I/O — marked as
+/// warm-up 1 (repetition 0, never counted), and the repetitions are skipped.
 #[test]
 fn a_failed_warm_up_writes_its_measurement() {
     if !systemd_run_works() {
@@ -877,12 +877,12 @@ command = ["python3", "-c", "import time\nx = []\nfor _ in range(256):\n    x.ap
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// #142: a command that forks a child doing known reads and is cut by the timeout
-/// counts those reads as its own. The scope's SIGKILL orphans the child; the helper,
-/// a child subreaper, reaps it before reading `/proc/self/io`. Without that, init reaps
-/// the child and `read_bytes` is near 0. Others' traffic is the machine's minus these
-/// bytes (`gate::others_io`, tested on its own); it is not checked here, because the
-/// other tests of a parallel run read storage at the same time.
+/// A command that forks a child doing known reads and is cut by the timeout counts those
+/// reads as its own. The scope's SIGKILL orphans the child; the helper, a child
+/// subreaper, reaps it before reading `/proc/self/io`. Without that, init reaps the child
+/// and `read_bytes` is near 0. Others' traffic is the machine's minus these bytes
+/// (`gate::others_io`, tested on its own); it is not checked here, because the other
+/// tests of a parallel run read storage at the same time.
 #[test]
 fn a_timed_out_run_counts_the_reads_of_its_orphaned_children() {
     use everygraph_bench::harness::cache::evict;
@@ -934,10 +934,10 @@ shell = "sh -c 'cat {} > /dev/null; exec sleep 60' & wait"
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// #142: when the run's own I/O cannot be established — here a descendant moved itself
-/// into a scope of its own and is still running when the helper reaps — the row says so,
-/// its byte counts are no metric, and others' traffic during the run is not computed
-/// (it would otherwise be all the machine's traffic).
+/// When the run's own I/O cannot be established — here a descendant moved itself into a
+/// scope of its own and is still running when the helper reaps — the row says so, its
+/// byte counts are no metric, and others' traffic during the run is not computed (it
+/// would otherwise be all the machine's traffic).
 #[test]
 fn a_run_whose_own_io_is_unknown_says_so() {
     if !systemd_run_works() {

@@ -7,8 +7,8 @@
 //!
 //! - **work**: the units of output the target counted (values decoded, lines read, bytes
 //!   read back) stay within a linear bound of the input size, so a decoder cannot loop
-//!   or spin on a short input (`docs/research/review-2026-12/r7-trust`, § 4.1). The
-//!   bound is deterministic: it does not depend on the machine or on time.
+//!   or spin on a short input. The bound is deterministic: it does not depend on the
+//!   machine or on time.
 //! - **heap**: the most bytes the program holds while the target runs stay within a
 //!   linear bound of the input size and what the target's ledger counted. The counts are
 //!   the sizes requested from the allocator ([`Counting`]), so they do not depend on the
