@@ -1,14 +1,17 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 #
-# The nightly oracle suite (issue #6): oracle/run-nightly.sh, nightly and by hand. The
-# oracle's CI part runs in ci.yml's job `gate (oracle)`.
+# The nightly runs of oracle/, also by hand. The oracle's CI part runs in ci.yml's job
+# `gate (oracle)`.
 #
-# - `nightly`: the nightly corpus through the Python and in-process references, 2,000
-#   cases per property, the golden files of every tier-1 dataset of the registry and of
-#   the extra SNAP graphs, and the LDBC Graphalytics graphs against their reference
-#   outputs (oracle/README.md, "What runs where"). The downloads are kept in a cache
-#   keyed by the dataset registry and the expected LDBC outputs, so a night downloads
-#   them only when either changes.
+# - `nightly`, the oracle suite (oracle/run-nightly.sh): the nightly corpus through the
+#   Python and in-process references, 2,000 cases per property, the golden files of every
+#   tier-1 dataset of the registry and of the extra SNAP graphs, and the LDBC Graphalytics
+#   graphs against their reference outputs (oracle/README.md, "What runs where"). The
+#   downloads are kept in a cache keyed by the dataset registry and the expected LDBC
+#   outputs, so a night downloads them only when either changes.
+# - `quality`: the communities of Everygraph and of the reference tools on small graphs of
+#   six families and on planted ones, measured by one routine: oracle/run-quality.sh. The
+#   table is in the run's summary, its rows in the artifact `quality`.
 # - A failed scheduled or hand-started run opens an issue, or comments on the one
 #   already open (.github/actions/report-failure).
 #
@@ -74,9 +77,51 @@ jobs:
       - name: oracle/run-nightly.sh
         run: oracle/run-nightly.sh
 
+  quality:
+    name: Quality of the communities
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      ORACLE_DATA: ${{ github.workspace }}/oracle-data
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install
+          rustc --version
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: oracle-quality
+          save-if: ${{ github.ref == 'refs/heads/dev' }}
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.13"
+          enable-cache: true
+          cache-python: true
+          cache-dependency-glob: oracle/uv.lock
+          save-cache: false
+      # Only read: the job `nightly` saves the whole set under this key.
+      - name: Restore the datasets
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.ORACLE_DATA }}
+          key: oracle-data-${{ hashFiles('datasets/datasets.toml', 'oracle/ldbc-expected.json') }}
+      - name: oracle/run-quality.sh
+        run: oracle/run-quality.sh "$RUNNER_TEMP/quality"
+      - name: The table in the summary
+        if: ${{ !cancelled() }}
+        run: cat "$RUNNER_TEMP/quality/quality.md" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: quality
+          path: ${{ runner.temp }}/quality/quality.*
+
   issue:
     name: open or update an issue (failed run)
-    needs: [nightly]
+    needs: [nightly, quality]
     if: ${{ !cancelled() && (failure() || contains(needs.*.result, 'cancelled')) && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dev')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5

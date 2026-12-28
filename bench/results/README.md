@@ -11,6 +11,10 @@ are in [bench/README.md](../README.md); the rules for a measurement are in
   idle machine, the benchmark harness, one result file per run.
 - `<spec>/exploratory/`: rows that a pull request, an issue or an ADR cites as evidence.
   They come from a shared or loaded machine and are not official numbers.
+- `quality/exploratory/`: what `oracle-ref quality run` writes, the quality of the
+  communities beside the reference tools. It has no spec: its rows and the command that
+  prints them are in [oracle/README.md](../../oracle/README.md), "The quality of the
+  communities".
 
 ## How a result file is named
 
