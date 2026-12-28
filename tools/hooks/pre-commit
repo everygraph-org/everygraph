@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 #
 # The document checks of the tree, on a commit that changes docs/; a code commit skips
-# them. Those that read GitHub (--github) run at the end of tools/merge.sh.
-# Enabled for every worktree by `git config core.hooksPath tools/hooks`.
+# them. Those that read GitHub (--github) run after a merge. Enabled for every worktree by
+# `git config core.hooksPath tools/hooks`.
 set -euo pipefail
 grep -qE '^docs/' <<<"$(git diff --cached --name-only)" || exit 0
 for check in docs/tools/check_adrs.py docs/tools/check_drift.py; do

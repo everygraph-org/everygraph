@@ -6,8 +6,7 @@ use std::fmt;
 
 use super::find;
 
-/// What a file is when it is no edge list, or one of a form that is not read
-/// (`design/preview/own-data.md` D6).
+/// What a file is when it is no edge list, or one of a form that is not read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Format {

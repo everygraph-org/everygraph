@@ -19,8 +19,7 @@
 //! has room for the rows twice, the count keeps them, encoded, and the arrays are decoded
 //! from them ([`Kept`]); where it has not, they are built a second time.
 //!
-//! Out of core (#60) the same quotient comes from one sequential pass into buckets
-//! (FINDINGS § M1-02); the partition does not depend on which, because every sum is an
+//! The partition does not depend on how a row is built, because every sum is an
 //! integer and no step depends on the order of a list.
 
 use std::num::NonZeroUsize;
@@ -40,8 +39,8 @@ use crate::level::{Strengths, Weights};
 use crate::shared::{On, Shared, Wide, visit};
 use crate::table::{Aside, SumTable, Tables, WHOLE};
 
-/// Entries per task of a quotient graph's build, with one a member (FINDINGS § K); a graph
-/// has at most [`TASKS`] tasks.
+/// Entries per task of a quotient graph's build, with one a member (`docs/FINDINGS.md`,
+/// "Constants of the code"); a graph has at most [`TASKS`] tasks.
 const TASK: u64 = 1 << 14;
 const TASKS: u64 = 1 << 12;
 /// Nodes per block when members are moved to their buckets.

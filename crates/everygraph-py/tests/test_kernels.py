@@ -207,7 +207,7 @@ def test_a_refusal_at_a_checkpoint_says_when(small, validate):
     assert (doc["when"], e.value.when, doc["changed"]) == ("checkpoint", "checkpoint", False)
     assert str(e.value).splitlines()[-1] == "Nothing was changed."
     # In the run of a plan with a bound, it says what the run held against what its plan
-    # counted, and offers `verify --deep` on the graph file (R1 of `design/preview/refusals.md`).
+    # counted, and offers `verify --deep` on the graph file.
     overrun = {"step": "pairs found", "needs_bytes": 4096, "available_bytes": 1024, "budget_bytes": 1 << 20,
                "kind": "overrun", "counted_bytes": 1 << 19, "path": "web.eg"}
     with pytest.raises(eg.InsufficientBudget) as e:
@@ -403,9 +403,9 @@ def test_explain_is_the_plan_of_a_dry_run(small, validate):
     doc = plan.to_dict()
     assert doc["budget"]["memory_bytes"] == 10**9 and doc["budget"]["memory_from"] == "argument"
     assert doc["estimate"]["peak_memory_bytes"]["value"] == plan.estimate["peak_memory_bytes"]["value"]
-    # The step table of `design/preview/api.md` and `notebook.html`, cell 3.
+    # The step table (`docs/ux-contract.md` § 3.4).
     lines = repr(plan).splitlines()
-    # Only the parameters set away from their defaults (E14 of `design/preview/explain.md`).
+    # Only the parameters set away from their defaults.
     assert lines[0] == "Plan for pagerank() on the graph"
     assert repr(g.explain("pagerank", damping=0.9)).startswith("Plan for pagerank() on the graph — damping 0.9\n")
     # Where the budget came from, as Python takes it; the regime and its reason (P-6).
@@ -430,8 +430,8 @@ def test_explain_is_the_plan_of_a_dry_run(small, validate):
 
 
 def test_a_plan_says_where_its_budget_was_set_and_the_node_as_given(tmp_path, small, monkeypatch):
-    # E8 of `design/preview/explain.md`: the place to change the budget; the headline gives
-    # a node as the call gave it, not by its number in the graph.
+    # The place to change the budget; the headline gives a node as the call gave it, not by
+    # its number in the graph.
     nx_graph, path = small
     read = eg.read(path, out=tmp_path / "g.eg", memory="1GB", progress=False)
     opened = eg.open(tmp_path / "g.eg", memory="1GB")
@@ -473,8 +473,8 @@ def test_a_result_on_a_file_is_kept_and_served_from_it(tmp_path, small, validate
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the writer's lock is flock(2), which Windows has not")
 def test_a_result_is_returned_at_once_when_another_writer_holds_the_file(tmp_path):
-    """A second writer on a graph file is refused, and nothing waits (`design/DECISIONS.md`,
-    2026-11-26): the result is returned with a warning, and kept by a later call."""
+    """A second writer on a graph file is refused, and nothing waits (`docs/api-sketch.md`
+    § 2.9): the result is returned with a warning, and kept by a later call."""
     import fcntl
     import threading
     import warnings
@@ -513,7 +513,7 @@ def test_a_result_is_returned_at_once_when_another_writer_holds_the_file(tmp_pat
 def test_a_file_that_cannot_keep_a_result_is_said_before_the_work(tmp_path, validate):
     path = write_edges(tmp_path / "e.csv", [(0, 1), (1, 2), (2, 0), (2, 3)])
     eg.read(path, out=tmp_path / "g.eg", progress=False)
-    # A result that no file keeps is said under its table (U5 of `design/preview/first-use.md`).
+    # A result that no file keeps is said under its table.
     last = "not kept in g.eg: the next call computes it again"
     g = eg.open(tmp_path / "g.eg")
     assert repr(g.communities(progress=False)).splitlines()[-1] == last
@@ -880,8 +880,8 @@ def test_edges_beyond_the_budget_are_read_from_the_page_cache(tmp_path):
 def test_a_forced_stream_reads_the_file_and_gives_the_same_bits(tmp_path):
     # The streamed path end to end (`Shared::stream`, the claim of a streamed plan, the
     # facts `read_mode` and `bytes_read`), which no budget reaches on a test machine: a
-    # test forces it with the private `_force`, in no signature (E13 of
-    # `design/preview/explain.md`). The run gives the bits of the run in memory.
+    # test forces it with the private `_force`, in no signature. The run gives the bits of
+    # the run in memory.
     n = 200_000
     path = write_edges(tmp_path / "path.csv", [(i, i + 1) for i in range(n - 1)])
     reference = eg.read(path, out=tmp_path / "reference.eg", progress=False).pagerank(progress=False)

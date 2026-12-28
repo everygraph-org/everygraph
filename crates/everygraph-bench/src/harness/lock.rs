@@ -5,8 +5,8 @@
 //! An official run takes this lock, without waiting, before anything else, and holds it
 //! to the end; nothing else in the harness takes a lock. A second official run — from
 //! another shell, or nested inside a benchmark command — fails at once with the holder's
-//! description instead of queueing (a nested `flock` once deadlocked a lab run for half
-//! an hour).
+//! description instead of queueing: a nested run that waited for the lock would wait for
+//! itself.
 //!
 //! It is an `flock` on a file under `/run/user/<uid>` (one per user and machine; the
 //! idle gate catches other users' work). The kernel releases it when the holder exits,

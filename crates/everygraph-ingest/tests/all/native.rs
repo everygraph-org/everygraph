@@ -121,8 +121,7 @@ fn a_job_maps_only_the_files_it_looks_records_up_in() {
     assert_eq!(section.as_slice(), Some(&b"kept"[..]));
 }
 
-/// A killed run can leave a scratch file under the first name the next run makes
-/// (`a_killed_ingest_leaves_no_damaged_graph` once failed so).
+/// A killed run can leave a scratch file under the first name the next run makes.
 #[test]
 fn a_scratch_file_left_by_a_stopped_run_is_skipped() {
     let dir = dir("stale-scratch");

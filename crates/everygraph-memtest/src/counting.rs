@@ -10,7 +10,7 @@
 //! atomic operation: the figure after each change pairs the heap and the ledger at the
 //! same point, whatever the threads do. A copy of a ledger's total stored after each
 //! change could be overwritten by an older copy from another thread, and a heap figure
-//! read before a ledger figure missed the frees in between.
+//! read before a ledger figure would miss the frees in between.
 //!
 //! The counts are requested sizes, so they do not depend on the allocator underneath;
 //! what an allocator keeps after a free is measured by the control group
@@ -41,7 +41,7 @@
 //!
 //! A phase is the purpose of the last reservation made on the thread that allocates, or,
 //! on a thread that made none since [`start`], the last purpose reserved on any thread
-//! (the map of maxima of `PerfFuzz`, `docs/research/sota-testing.md` challenge 3, item 3).
+//! (the map of maxima of `PerfFuzz`).
 //! A release made before the free of what it covered puts bytes beyond the ledger with
 //! no allocation: it is recorded in the phase of the reservation released.
 //!

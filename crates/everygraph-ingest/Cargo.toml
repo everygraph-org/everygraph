@@ -13,8 +13,7 @@ publish.workspace = true
 [dependencies]
 everygraph-core = { path = "../everygraph-core", default-features = false }
 everygraph-format = { path = "../everygraph-format" }
-# gzip through zlib-rs, a pure-Rust zlib: no C (DESIGN D1), it builds for wasm32, and it
-# is the inflate the lab measured (FINDINGS § B1).
+# gzip through zlib-rs, a pure-Rust zlib: no C (ADR 0001), and it builds for wasm32.
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 # A zstd decoder in pure Rust; the `zstd` crate wraps the C library. 0.9.1 or later:
 # earlier releases can be made to allocate gigabytes by a small input (RUSTSEC-2026-0344).
@@ -57,7 +56,7 @@ everygraph-ingest = { path = ".", features = ["native", "test-hooks"] }
 # tests check that its results do not depend on how many).
 everygraph-core = { path = "../everygraph-core", features = ["parallel"] }
 everygraph-oracle = { path = "../everygraph-oracle" }
-# The page backend of native builds (the dictionary benchmark and the retention test)
+# The page backend of native builds (the retention test)
 # and the failing scratch of the error-path sweep (tests/all/faults.rs).
 everygraph-io = { path = "../everygraph-io", features = ["faults", "tables"] }
 proptest = { version = "1.7", default-features = false, features = ["std"] }
@@ -66,10 +65,6 @@ blake3 = { version = "1.8", default-features = false, features = ["std", "pure"]
 # The tests' Parquet files, written by arrow-rs's own writer with the codecs that have
 # no C (zstd pages come from fixtures; `tests/all/parquet.rs`).
 parquet = { version = "58.4", default-features = false, features = ["snap", "flate2-zlib-rs"] }
-
-# The dictionary benchmark evicts its scratch files from the page cache for cold look-ups.
-[target.'cfg(target_os = "linux")'.dev-dependencies]
-rustix = { version = "1.1", default-features = false, features = ["std", "fs"] }
 
 [lints]
 workspace = true

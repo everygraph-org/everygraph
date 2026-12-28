@@ -16,14 +16,14 @@ use crate::{backend_error, check_bounds, sys};
 /// A file mapped read-only into memory, whole or one range of it: the engine's in-RAM
 /// mode.
 ///
-/// In the lab a kernel over a warm map ran as fast as over the same bytes on the heap
-/// (orkut, `PageRank` f32, 32 threads: 0.380 s mapped, 0.375 s on the heap; FINDINGS § B1,
-/// ADR 0011), so there is no separate "load into memory" backend: a graph in RAM is a
-/// mapped graph whose pages are resident. The mapped bytes are handed to readers without
-/// copying ([`as_slice`](ByteSource::as_slice) for a whole-file map,
-/// [`slice`](ByteSource::slice) for any part of the mapped range), and
-/// [`advise`](ByteSource::advise) passes hints on to `madvise` — [`AccessHint::WillNeed`]
-/// on a whole frontier is what made cold 2-hop queries fast in the lab (FINDINGS § F1).
+/// A kernel over a warm map runs as fast as over the same bytes on the heap
+/// (`docs/FINDINGS.md`, "Reading and writing files"; ADR 0011), so there is no separate
+/// "load into memory" backend: a graph in RAM is a mapped graph whose pages are resident.
+/// The mapped bytes are handed to readers without copying
+/// ([`as_slice`](ByteSource::as_slice) for a whole-file map, [`slice`](ByteSource::slice)
+/// for any part of the mapped range), and [`advise`](ByteSource::advise) passes hints on
+/// to `madvise` — [`AccessHint::WillNeed`] on a whole frontier is what makes a cold 2-hop
+/// query fast.
 ///
 /// A **range map** ([`from_file_range`](Self::from_file_range)) maps one range of the file. The
 /// source is still the whole file, as long as it was when mapped: offsets are offsets in
@@ -34,22 +34,20 @@ use crate::{backend_error, check_bounds, sys};
 ///
 /// # The mapped bytes must not change
 ///
-/// The constructors are safe under an invariant recorded in `design/DECISIONS.md`
-/// ("Memory-mapped files are read through a safe constructor"): Everygraph maps only
-/// files it wrote itself, and **no writer anywhere — another process or this one —
-/// modifies the mapped bytes, or truncates the file into them, while they are mapped**.
-/// Breaking it is undefined behaviour (bytes change under the `&[u8]` handed out) or
-/// ends the process with `SIGBUS` (a truncation removed the pages being read). That
-/// includes this crate's own sinks and `std::fs` writes on the same file, under any path
-/// or hard link.
+/// The constructors are safe under the invariant of `docs/spec/eg-container.md` § 11:
+/// Everygraph maps only files it wrote itself, and **no writer anywhere — another process
+/// or this one — modifies the mapped bytes, or truncates the file into them, while they
+/// are mapped**. Breaking it is undefined behaviour (bytes change under the `&[u8]`
+/// handed out) or ends the process with `SIGBUS` (a truncation removed the pages being
+/// read). That includes this crate's own sinks and `std::fs` writes on the same file,
+/// under any path or hard link.
 ///
-/// **A graph file is mapped by range** (`design/DECISIONS.md`, "Range maps of a graph
-/// file"; `docs/spec/eg-container.md` § 11). A commit to an `.eg` file writes 128 bytes
-/// of a header block and bytes from the committed end on, and shortens the file only to
-/// a length at or past every earlier committed end. So a map of `8192 … committed end`
-/// of the commit a reader opened (`Container::stable_range`) is safe against every
-/// commit, by this process or any other that follows the container's protocol. The
-/// header blocks and the table are read once, by the probe:
+/// **A graph file is mapped by range** (`docs/spec/eg-container.md` § 11). A commit to an
+/// `.eg` file writes 128 bytes of a header block and bytes from the committed end on, and
+/// shortens the file only to a length at or past every earlier committed end. So a map of
+/// `8192 … committed end` of the commit a reader opened (`Container::stable_range`) is
+/// safe against every commit, by this process or any other that follows the container's
+/// protocol. The header blocks and the table are read once, by the probe:
 ///
 /// ```no_run
 /// use everygraph_format::container::Container;

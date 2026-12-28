@@ -559,8 +559,8 @@ pub struct NotAdmitted {
 }
 
 /// What a stopped or refused build left that the same call goes on from, in the words of
-/// its last line and of its stop block (O9 of `design/preview/operations.md`): the plain copy
-/// of a compressed input, then the phases.
+/// its last line and of its stop block: the plain copy of a compressed input, then the
+/// phases.
 #[must_use]
 pub fn kept(left: &Leftover) -> Vec<&'static str> {
     let copy = left.copy.then_some("the plain copy");

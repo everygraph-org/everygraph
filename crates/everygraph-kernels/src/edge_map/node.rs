@@ -8,8 +8,9 @@
 //! Every list a [`Source`](super::Source) hands out is checked to name only nodes below
 //! the node count. Kernels then index per-node arrays with those targets many times per
 //! entry, and the compiler cannot see that the targets are in range. The bounds checks
-//! cost up to a third of the time of WCC (FINDINGS § K). So the proof that a target is
-//! in range is carried in its type, and indexing with it skips the check.
+//! cost up to a third of the time of WCC (`docs/FINDINGS.md`, "Constants of the code").
+//! So the proof that a target is in range is carried in its type, and indexing with it
+//! skips the check.
 //!
 //! # The proof
 //!
@@ -348,12 +349,13 @@ const SPARSE_WORDS: usize = 1 << 10;
 
 /// Marked words of a node set per task of a parallel pass. A road graph's frontier holds
 /// a few nodes a word, so a task of `EdgeMap::frontier_set` reads a few hundred lists at
-/// most (FINDINGS § K).
+/// most (`docs/FINDINGS.md`, "Constants of the code").
 const TASK_WORDS: usize = 32;
 
 /// Tasks per job of the passes that clear, keep, list or add up a set: `8 ×
 /// TASK_WORDS` marked words, 2^14 nodes when the words are full. Those passes do little
-/// per node: 2^14 nodes a task is faster than 2^18 (FINDINGS § K).
+/// per node: 2^14 nodes a task is faster than 2^18 (`docs/FINDINGS.md`, "Constants of the
+/// code").
 const PASS_TASKS: NonZeroUsize = NonZeroUsize::new(8).expect("non-zero");
 
 /// The marks of a [`NodeSet`]'s words: a tree of 64-bit words, a level at a time. A bit

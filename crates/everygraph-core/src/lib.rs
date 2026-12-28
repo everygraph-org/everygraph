@@ -4,18 +4,17 @@
 //!
 //! Everything above this crate — formats, ingest, kernels, communities, the map — is
 //! written against the few types defined here, so that the same code runs on a
-//! workstation, out of core, and in a browser tab (DESIGN D2). What lives here:
+//! workstation, out of core, and in a browser tab (ADR 0002). What lives here:
 //!
 //! - [`NodeId`] and [`EdgeOffset`]: 32-bit node ids, 64-bit offsets, and the checked
-//!   conversions between them and `usize` (DESIGN D3).
+//!   conversions between them and `usize` (ADR 0003).
 //! - [`ByteSource`]: positional, re-readable access to bytes, read in bounded chunks.
 //!   [`MemorySource`] is the in-memory backend; files, mmap and HTTP ranges live in
-//!   `everygraph-io`. [`Segments`] and [`SegmentReader`] cut a source into the bounded,
-//!   aligned chunks that readers and kernels loop over. [`ByteSink`] is its writable
-//!   counterpart for formats updated in place (the `.eg` container): positional
-//!   writes, a length and a durability barrier. [`ReadMode`] says how a graph's edges
-//!   are read, and [`ReadModes`] is a part of a file that the engine streams in the read
-//!   mode of its plan.
+//!   `everygraph-io`. [`Segments`] and [`SegmentReader`] cut a source into bounded,
+//!   aligned chunks. [`ByteSink`] is its writable counterpart for formats updated in
+//!   place (the `.eg` container): positional writes, a length and a durability barrier.
+//!   [`ReadMode`] says how a graph's edges are read, and [`ReadModes`] is a part of a
+//!   file that the engine streams in the read mode of its plan.
 //! - [`Clock`]: the time of a call, which the caller gives the layers that cannot read a
 //!   clock; `everygraph-io` has the native one.
 //! - [`widen`], [`usize_of`], [`index`] and [`le`]: the integer conversions and the
@@ -28,14 +27,14 @@
 //!   reservation: [`NodeArray`], the fixed-length array of per-node or per-entry
 //!   state; [`SegVec`], a vector that grows; and [`ScratchPool`],
 //!   per-thread scratch. Every large allocation goes through them, and a request that
-//!   does not fit the budget is refused before anything is allocated (DESIGN D2,
-//!   D11). [`NodeArray`] and [`SegVec`] apply the segment rule of ADR 0002
+//!   does not fit the budget is refused before anything is allocated (ADR 0035).
+//!   [`NodeArray`] and [`SegVec`] apply the segment rule of ADR 0002
 //!   ([`MAX_SEGMENT_BYTES`]): one segment on 64-bit targets, 1 GiB segments on wasm32.
 //!   Their buffers come from the accountant's [`Pages`], which a native build
 //!   points at an allocator that maps large blocks on their own pages. [`MemoryProbe`] is the
 //!   interface through which the layers above read what the machine has, and
 //!   [`Storage`] what holds a file.
-//! - Numerics that give the same bits on every platform (DESIGN D14): [`math`], the
+//! - Numerics that give the same bits on every platform (ADR 0014): [`math`], the
 //!   pinned transcendentals and the canonical form of floats; [`ExactSum`], an exact
 //!   accumulator for global scalars; [`rng`], the counter-based random numbers and
 //!   their key schema.

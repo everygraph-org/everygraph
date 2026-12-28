@@ -192,10 +192,10 @@ fn every_single_bit_flip_is_detected() {
 /// The same on a file of two commits. A flip in the newest header block (block 1) makes
 /// the file read as generation 1: it cannot be told from a second commit cut short
 /// while its header block was written, so it is a note, and generation 2 is named as
-/// lost when the block still points to its table of contents (`design/DECISIONS.md`, "A
-/// lost newest commit"). A flip in the newest table of contents makes the file read as
-/// generation 1 too, with generation 2 named as lost. A flip in the table of generation 1,
-/// which no reader of generation 2 reads, changes nothing.
+/// lost when the block still points to its table of contents
+/// (`docs/api-sketch.md` § 5.3). A flip in the newest table of contents makes the file
+/// read as generation 1 too, with generation 2 named as lost. A flip in the table of
+/// generation 1, which no reader of generation 2 reads, changes nothing.
 #[test]
 fn every_single_bit_flip_of_a_file_of_two_commits_is_detected_or_harmless() {
     let mut w = Writer::update(Mem::new(graph(&triangle(), UNDIRECTED))).unwrap();

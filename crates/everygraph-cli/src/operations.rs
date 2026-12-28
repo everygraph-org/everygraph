@@ -280,8 +280,7 @@ pub(crate) fn asked(listing: &[Listed], name: &str, matches: &ArgMatches) -> Opt
     Some(asked)
 }
 
-/// The help of `verb`, in the layout of the other commands' (`design/DECISIONS.md`,
-/// "Reading the command line, with `clap`").
+/// The help of `verb`, in the layout of the other commands'.
 pub(crate) fn help(listing: &[Listed], verb: Verb) -> String {
     let node = listing
         .iter()

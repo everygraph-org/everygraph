@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The `.eg` container (DESIGN D7, ADR 0007 and 0027, `docs/spec/eg-container.md`).
+//! The `.eg` container (ADR 0007 and 0027, `docs/spec/eg-container.md`).
 //!
 //! A graph file is a set of named, content-hashed **sections** found through a **table
 //! of contents** (TOC) at the end of what was last committed, which one of two **header
@@ -311,9 +311,8 @@ pub enum ContainerError {
     Recovered,
     /// The generation counter would pass 2^64 − 1.
     GenerationExhausted,
-    /// The file holds a graph whose provenance gives no graph identity (spec § 6):
-    /// written before the identity was recorded, or damaged. No result is served or
-    /// stored for it.
+    /// The file holds a graph whose provenance gives no graph identity (spec § 6). No
+    /// result is served or stored for it.
     NoIdentity,
     /// A name or kind reserved for segments ([`SEGMENT_PREFIX`], [`Kind::SEGMENTS`]),
     /// which this version does not write.

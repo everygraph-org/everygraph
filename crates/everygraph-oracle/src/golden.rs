@@ -85,8 +85,8 @@ struct Value {
     value: serde_json::Value,
 }
 
-/// Bytes the in-process check needs per row and per node, measured: web-google (5.1 M
-/// rows, 876 k nodes) peaked at 1.76 GB, about 345 bytes per row; the estimate rounds up.
+/// Bytes the in-process check needs per row and per node: about 345 per row measured on
+/// web-google, rounded up.
 pub const BYTES_PER_ROW: u64 = 400;
 /// See [`BYTES_PER_ROW`].
 pub const BYTES_PER_NODE: u64 = 160;

@@ -14,9 +14,9 @@
 //!   the run's own (`/proc/self/io` of the helper).
 //!
 //! User time only during the run, because the kernel's work for the run (write-back,
-//! reclaim) is system time charged outside its cgroup. One busy core skewed lab timings
-//! by 10–40%; in an official run a repetition above a threshold is kept, marked
-//! disturbed, and left out of every summary.
+//! reclaim) is system time charged outside its cgroup. One busy core can change a time by
+//! 10 to 42 % (`docs/FINDINGS.md`, "The machine and the graphs"); in an official run a
+//! repetition above a threshold is kept, marked disturbed, and left out of every summary.
 
 use std::time::Duration;
 
@@ -50,7 +50,7 @@ pub fn check_start(r: &StartReadings, gate: &Gate, need: u64, max_load: f64) -> 
     if r.load.one > max_load {
         return Err(format!(
             "the machine is not idle: the 1-minute load average is {:.2}, above {max_load:.2}. \
-             Official results are measured on an idle machine only (docs/WORKER.md § 1): wait \
+             Official results are measured on an idle machine only (CONTRIBUTING.md): wait \
              until nothing else runs (`uptime`; the average falls by about 63% a minute), \
              or run without --official",
             r.load.one

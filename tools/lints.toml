@@ -33,7 +33,7 @@ everygraph-format = ["VByte", "AArch64", "FlatBuffers", "FlatBuffer", ".."]
 everygraph-map = ["PMTiles", ".."]
 everygraph-oracle = ["NetworkX", "PageRank", "SplitMix64", "LEB128", ".."]
 
-# Numerics (DESIGN D14; rules R2 and R9 of docs/research/sota-numerics.md): a result has
+# Numerics (ADR 0014; rules R2 and R9 of docs/spec/numerics.md): a result has
 # the same bits on every platform. The harness (bench) computes statistics about runs,
 # not results, and the oracle is a test tool, so neither takes it.
 [[lists.numerics.types]]
@@ -70,7 +70,7 @@ paths = [
     "fastrand::{u32,u64,usize,f64,shuffle}",
 ]
 
-# Portability (DESIGN D2, FINDINGS § G): a portable crate does not open files, start
+# Portability (ADR 0002): a portable crate does not open files, start
 # threads, read the clock or the environment, or call the operating system; it reaches
 # bytes through `ByteSource` and threads through `everygraph_core::par`. Everything here
 # compiles for wasm32-unknown-unknown and then fails or panics when called, so the wasm32
@@ -206,14 +206,14 @@ paths = ["std::io::{stdin,stdout,stderr}"]
 reason = "no standard streams in a portable crate"
 paths = ["std::{print,println,eprint,eprintln,dbg}"]
 
-# Allocation (DESIGN D11): every large buffer is reserved against the memory budget before
+# Allocation (ADR 0011): every large buffer is reserved against the memory budget before
 # it is allocated, through `everygraph_core::NodeArray` (a fixed length), `SegVec` (a
 # vector that grows), `ScratchPool` or next to a `Reservation`, never sized directly. What
 # it does not catch: growth through `push`, `extend`, `collect` and `clone`, which a lint
 # cannot tell apart from small vectors; a counting global allocator in the kernel tests
 # catches those (#53).
 [[lists.allocation.methods]]
-reason = "size large buffers through the memory budget: `NodeArray::try_from_fn` for a fixed length, `SegVec::try_reserve` for a vector that grows (DESIGN D11)"
+reason = "size large buffers through the memory budget: `NodeArray::try_from_fn` for a fixed length, `SegVec::try_reserve` for a vector that grows (ADR 0011)"
 paths = ["std::vec::Vec::with_capacity"]
 
 [[lists.allocation.methods]]

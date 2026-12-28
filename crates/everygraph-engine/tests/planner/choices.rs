@@ -133,8 +133,8 @@ fn the_edge_map_settings_follow_the_regime_and_the_access() {
 
 proptest! {
     #![proptest_config(everygraph_oracle::strategies::config(256))]
-    /// The advice of a phase (ADR 0029), for every regime and on each side of its room:
-    /// a graph in memory is warmed, a stream reads in order, and a mapped phase is random
+    /// The advice of a phase (ADR 0011), for every regime and on each side of its room: a
+    /// graph in memory is warmed, a stream reads in order, and a mapped phase is random
     /// only when it reads at random and its working set is above the room.
     #[test]
     fn advice_is_random_only_for_random_access_over_its_budget(

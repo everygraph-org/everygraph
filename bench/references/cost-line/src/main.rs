@@ -3,8 +3,8 @@
 // Derived from github.com/frankmcsherry/COST, src/bin/union_find.rs and
 // src/bin/pagerank.rs, Copyright (c) 2015 Frank McSherry, under the MIT licence in
 // LICENSE-COST next to this crate. The loops run over the edges in CSR order, which is
-// COST's `vertex` mode, with COST's unchecked indexing (safe indexing took 1.2–1.3 times
-// as long: lab/m3-12-reference-runs/results/ab-cost-indexing-orkut.txt). Changes:
+// COST's `vertex` mode, with COST's unchecked indexing (safe indexing took 1.2 to 1.3
+// times as long on com-orkut, one thread). Changes:
 // PageRank in f64 (the protocol's precision; COST uses f32) and started from rank 1
 // instead of 0, so that its 20 iterations are the 20 of every other tool (COST's first
 // iteration only sets the start); the union-find also returns each node's root, for

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! `everygraph-bench export`: the raw CSR that reference tools and lab harnesses read,
-//! written from a graph file with the product's reader (`bench/README.md`, "Inputs").
+//! `everygraph-bench export`: the raw CSR that reference tools read, written from a graph
+//! file with the product's reader (`bench/README.md`, "Inputs").
 //!
 //! A raw CSR is a directory: `offsets.u64` (n + 1 little-endian offsets), `targets.u32`
 //! (the lists, each strictly increasing, without self-loops) and `meta.json`, written

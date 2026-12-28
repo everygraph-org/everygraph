@@ -439,8 +439,7 @@ impl Table {
     }
 
     /// The `n` rows with the largest value of `by`, largest first, ties in table order,
-    /// rows whose value is null left out (`docs/api-sketch.md` § 2.12), with a column
-    /// `rank` from 1.
+    /// rows whose value is null left out, with a column `rank` from 1.
     fn top(&self, py: Python<'_>, n: usize, by: &str) -> PyResult<Self> {
         let value = values(self.values(by)?)?;
         let memory = self.graph.memory();

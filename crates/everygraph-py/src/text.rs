@@ -23,7 +23,7 @@ fn json(text: &str) -> PyResult<Value> {
 }
 
 /// The headline of an operation on a graph from its plan document, and with `long` its
-/// plan block (§ 3.4).
+/// plan block.
 #[pyfunction]
 pub(crate) fn plan_text(document: &str, long: bool) -> PyResult<String> {
     let document = json(document)?;
@@ -33,14 +33,14 @@ pub(crate) fn plan_text(document: &str, long: bool) -> PyResult<String> {
     }]))
 }
 
-/// Whether the operation of the plan document `document` is long (P-3,
-/// `everygraph_host::render::long`): its plan block and phase lines are printed.
+/// Whether the operation of the plan document `document` is long
+/// (`everygraph_host::render::long`): its plan block and phase lines are printed.
 #[pyfunction]
 pub(crate) fn long(document: &str) -> PyResult<bool> {
     Ok(everygraph_host::render::long(&json(document)?))
 }
 
-/// The line of a phase that ended: done in `seconds`, or kept when `None` (§ 4.2).
+/// The line of a phase that ended: done in `seconds`, or kept when `None`.
 #[pyfunction]
 #[pyo3(signature = (name, detail, seconds))]
 pub(crate) fn phase_line(name: &str, detail: &str, seconds: Option<f64>) -> String {
@@ -51,9 +51,9 @@ pub(crate) fn phase_line(name: &str, detail: &str, seconds: Option<f64>) -> Stri
     }])
 }
 
-/// How far a running phase is, as its event (§ 4.6) and its line on a terminal say it:
-/// its `fraction`, `pass`, `rate`, `eta_seconds`, and the line, of `unit`, `done` of
-/// `total`, and `items` for the rate, in `seconds`.
+/// How far a running phase is, as its event and its line on a terminal say it: its
+/// `fraction`, `pass`, `rate`, `eta_seconds`, and the line, of `unit`, `done` of `total`,
+/// and `items` for the rate, in `seconds`.
 #[pyfunction]
 #[pyo3(signature = (name, unit, done, total, items, seconds))]
 pub(crate) fn running(
@@ -95,7 +95,7 @@ pub(crate) fn redrawn() -> String {
     python(&[Event::Redrawn])
 }
 
-/// The stop block of the `stopped` object of a stop event (§ 5.4).
+/// The stop block of the `stopped` object of a stop event.
 #[pyfunction]
 pub(crate) fn stop_text(stopped: &str, written: &str) -> PyResult<String> {
     let stopped = json(stopped)?;
@@ -105,8 +105,8 @@ pub(crate) fn stop_text(stopped: &str, written: &str) -> PyResult<String> {
     }]))
 }
 
-/// The text of an exception from its error document (M-3), with no line end after its
-/// last line, which says what was `kept`, or that nothing was written, or nothing changed.
+/// The text of an exception from its error document, with no line end after its last line,
+/// which says what was `kept`, or that nothing was written, or nothing changed.
 #[pyfunction]
 #[pyo3(signature = (document, written, kept=None))]
 pub(crate) fn error_text(document: &str, written: bool, kept: Option<String>) -> PyResult<String> {
@@ -123,7 +123,7 @@ pub(crate) fn error_text(document: &str, written: bool, kept: Option<String>) ->
     Ok(text.trim_end_matches('\n').to_owned())
 }
 
-/// The text of a warning (§ 6.2), on one line with no line end.
+/// The text of a warning, on one line with no line end.
 #[pyfunction]
 pub(crate) fn warning_text(message: &str, why: &str, continuing: &str) -> String {
     let ways: [Way; 0] = [];
@@ -136,9 +136,9 @@ pub(crate) fn warning_text(message: &str, why: &str, continuing: &str) -> String
     text.trim_end_matches('\n').to_owned()
 }
 
-/// What a read made (G-11): its name, its facts, its time, what was dropped and what was
-/// changed (`everygraph_host::render::changes`), what was merged, and the graph file it can
-/// be opened from again.
+/// What a read made: its name, its facts, its time, what was dropped and what was changed
+/// (`everygraph_host::render::changes`), what was merged, and the graph file it can be
+/// opened from again.
 #[pyfunction]
 #[pyo3(signature = (name, facts, seconds, changes, merged, file))]
 pub(crate) fn made_text(
@@ -169,25 +169,25 @@ pub(crate) fn counted(n: u64, one: &str, many: &str) -> String {
     text::counted(n, one, many)
 }
 
-/// An exact size or a budget (§ 2.6).
+/// An exact size or a budget.
 #[pyfunction]
 pub(crate) fn size(bytes: u64) -> String {
     text::size(bytes)
 }
 
-/// The words of the column that weighs the pairs (`design/DECISIONS.md`).
+/// The words of the column that weighs the pairs.
 #[pyfunction]
 pub(crate) fn weighted_by(column: &str) -> String {
     explain::weighted_by(column)
 }
 
-/// A duration (§ 2.6).
+/// A duration.
 #[pyfunction]
 pub(crate) fn duration(seconds: f64) -> String {
     text::duration(seconds)
 }
 
-/// The bytes of a size as it is typed (`docs/api-sketch.md` § 2.3), or `None`.
+/// The bytes of a size as it is typed, or `None`.
 #[pyfunction]
 pub(crate) fn parse_size(text: &str) -> Option<u64> {
     text::parse_size(text)
@@ -288,7 +288,7 @@ pub(crate) fn message(
 }
 
 /// What the warning that a result could not be kept in `file`, for `why`, says, and what
-/// happens now (§ 6.2).
+/// happens now.
 #[pyfunction]
 pub(crate) fn unkept(file: &str, why: &str) -> (String, &'static str) {
     catalogue::unkept(Surface::Python, file, why)
@@ -301,14 +301,14 @@ pub(crate) fn nearest(asked: &str, names: Vec<String>) -> Option<String> {
     near.map(str::to_owned)
 }
 
-/// The budget that one of `bytes` is on a machine of `total`, or `None` above it (P-16).
+/// The budget that one of `bytes` is on a machine of `total`, or `None` above it.
 #[pyfunction]
 pub(crate) fn budget_on_machine(bytes: u64, total: u64) -> Option<u64> {
     everygraph_host::budget::on_machine(bytes, total)
 }
 
 /// The error document of a budget of `bytes`, given as `given`, above the machine's
-/// `total` (P-16), with what is `free` now and the `default` budget.
+/// `total`, with what is `free` now and the `default` budget.
 #[pyfunction]
 pub(crate) fn budget_above_machine(
     given: &str,

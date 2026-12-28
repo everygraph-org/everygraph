@@ -17,8 +17,8 @@
 //!   batches are the same at any thread count.
 //! - **gzip** (also several members, as `bgzip` writes) is inflated on one core, which
 //!   is the bottleneck: inflate is many times slower than parallel parsing
-//!   (`docs/FINDINGS.md` § B1). The command line warns and suggests decompressing once
-//!   (`docs/ux-contract.md` § 6.2).
+//!   (`docs/FINDINGS.md`, "Reading and writing files"). The command line warns and
+//!   suggests decompressing once (`docs/ux-contract.md` § 6.2).
 //! - **zstd** files with several frames (as `pzstd` writes them, or several files
 //!   concatenated) have their frames decoded in parallel, a group of up to 16 MiB of
 //!   compressed bytes at a time, fewer where the budget does not hold them. A frame may

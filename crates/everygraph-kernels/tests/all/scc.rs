@@ -311,12 +311,12 @@ fn in_lists_of_another_graph_and_a_small_budget_are_refused() {
     .unwrap();
 }
 
-/// The review's probe of the bound on the pairs a step adds. Every `a` has a loop and an
+/// A probe of the bound on the pairs a step adds. Every `a` has a loop and an
 /// arc to the hub `h`; `h` has a loop and arcs to every `b`; every `b` has a loop. The ids
 /// are chosen against the kernel's order (seed 0, purpose `SCC_ORDER`): the first source
 /// is a `b`, which puts `h` and the `a`s in one part, and `h` and the `a`s are all in the
 /// last batch. Then `h` gets `k` new sources at once, and none of its targets is in its
-/// part: a bound by degree reserved `k × D` pairs.
+/// part: a bound by degree would reserve `k × D` pairs.
 #[test]
 fn a_hub_reached_by_many_sources_reserves_only_the_pairs_it_finds() {
     let (k, d) = (1_000_u32, 50_000_u32);

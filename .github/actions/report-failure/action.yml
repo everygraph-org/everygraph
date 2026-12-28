@@ -109,7 +109,7 @@ runs:
         gh api --paginate "repos/$GITHUB_REPOSITORY/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100" \
           --jq '.[] | select(.pull_request == null) | [.number, .title] | @tsv' > "$RUNNER_TEMP/open.tsv"
         while IFS=$'\t' read -r job url before; do
-          what=failed next="\`main..dev\` is the suspect list; the fix goes to the author of that lane while other lanes keep merging (\`CLAUDE.md\` § 4). Close this issue with the fix."
+          what=failed next="\`main..dev\` is the suspect list; fix it before new work on the same code. Close this issue with the fix."
           if [ -n "$before" ]; then
             what="did not reach its tests"
             next="It stopped at: $before. That says nothing of the code. Close this issue when the job passes in a later run; when it comes back within a week, remove the cause."

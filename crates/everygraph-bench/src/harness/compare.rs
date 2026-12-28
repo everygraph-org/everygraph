@@ -22,18 +22,16 @@
 //!
 //! So a verdict is a minimum-effect test: a change of at most δ is reported in at most
 //! 5% of runs, whatever the number of rounds. δ is the change that matters, chosen, not
-//! fitted to noise (review r7 E5: a δ calibrated on one A/A run alarmed on 47% of
-//! unchanged cases). More rounds narrow the interval and find smaller changes above δ
-//! (`tests/all/compare.rs`). A pair with too few paired rounds for the simultaneous level
-//! is *not comparable*, and says how many rounds it needs.
+//! fitted to the noise of one run. More rounds narrow the interval and find smaller
+//! changes above δ (`tests/all/compare.rs`). A pair with too few paired rounds for the
+//! simultaneous level is *not comparable*, and says how many rounds it needs.
 //!
 //! A pooled variable (`--pool VAR`) joins the pairs that differ only in it into one,
 //! whose paired ratios are those of all of them. The gate pools code layouts: the same
 //! source linked with its functions in another order can be 3% slower or faster on one
-//! case, steadily in every round (A/A runs of `gate.yml` 47530956445 and 47530961979 on
-//! runners), so a pair measured on one layout of each side judges the layouts, not the
-//! change (Mytkowicz et al., "Producing wrong data without doing anything obviously
-//! wrong", ASPLOS'09: randomize the setup).
+//! case, steadily in every round, so a pair measured on one layout of each side judges
+//! the layouts, not the change (Mytkowicz et al., "Producing wrong data without doing
+//! anything obviously wrong", ASPLOS'09: randomize the setup).
 
 use std::fmt::Write as _;
 
@@ -326,7 +324,7 @@ pub fn compare(rows: &[Row], opts: &CompareOptions) -> Comparison {
     if pairs.iter().any(|p| !p.other().official) {
         let _ = writeln!(
             out,
-            "Exploratory rows: quote the ratios, never the times (docs/WORKER.md § 1).\n"
+            "Exploratory rows: quote the ratios, never the times (CONTRIBUTING.md, \"Numbers\").\n"
         );
     }
     let _ = writeln!(

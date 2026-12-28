@@ -178,9 +178,8 @@ fn shortfall(l: &Lists, o: &Options, reference: f64, what: &str) -> f64 {
 /// #61, there against a best). The margins are printed.
 ///
 /// Except `w-karate`, 34 nodes, where the deterministic sub-rounds stop at weaker local
-/// optima: on this head its means are 5.0% (modularity, default), 0.9% (modularity,
-/// quality), 5.4% (CPM, default) and 3.4% (CPM, quality) below the references', pinned
-/// at 6%, 1% and 6%, 4%. Every other case is within 0.35%.
+/// optima: its means are pinned at 6% (modularity, default), 1% (modularity, quality), 6%
+/// (CPM, default) and 4% (CPM, quality) below the references'.
 #[test]
 fn weighted_results_are_within_the_gates_of_the_references() {
     let refs = references();
@@ -465,11 +464,11 @@ fn scaled_weights_give_the_same_bits() {
     }
 }
 
-/// D14 for real weights: wide (log-uniform over 2^-20 to 2^20) and `f32` weights give
-/// the same bits at 1, 3 and 8 threads, chunks of 64 and 65,536 entries, raw arrays and
-/// the compressed format, and under the smallest budget that suffices and an unlimited
-/// one; for modularity, CPM and directed modularity. 10,000 nodes give sub-rounds that
-/// run on every thread.
+/// The promise of ADR 0014 for real weights: wide (log-uniform over 2^-20 to 2^20) and
+/// `f32` weights give the same bits at 1, 3 and 8 threads, chunks of 64 and 65,536
+/// entries, raw arrays and the compressed format, and under the smallest budget that
+/// suffices and an unlimited one; for modularity, CPM and directed modularity. 10,000
+/// nodes give sub-rounds that run on every thread.
 #[test]
 fn weighted_results_do_not_depend_on_threads_chunks_sources_or_budgets() {
     let (n, edges) = sparse_planted(40, 250, 8, 2, 5);

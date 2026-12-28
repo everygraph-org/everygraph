@@ -86,8 +86,7 @@ impl Failure {
     }
 
     /// The failure of an output whose result `graph` keeps, by this run when `now`: the
-    /// last line says so, instead of `Nothing was written.` (U3 of
-    /// `design/preview/first-use.md`).
+    /// last line says so, instead of `Nothing was written.`
     pub(crate) fn kept_in(self, graph: &Path, now: bool) -> Self {
         let file = graph.file_name().unwrap_or_default().to_string_lossy();
         let then = if self.0.full {
@@ -375,7 +374,7 @@ pub(crate) fn overrun(
 }
 
 /// The process's own reserve that `budget` cannot hold (P-21); `default` says why the
-/// budget, the default, is 0 (P-11, E11 of `design/preview/explain.md`).
+/// budget, the default, is 0 (P-11).
 pub(crate) fn process(
     budget: u64,
     machine: Option<u64>,

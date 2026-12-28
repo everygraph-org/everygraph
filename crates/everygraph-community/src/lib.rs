@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Community detection (DESIGN D14–D16): Leiden on the edge-map framework, and the
+//! Community detection (ADR 0014–0016): Leiden on the edge-map framework, and the
 //! community table and modularity of a partition.
 //!
 //! - [`leiden`]: the communities of an undirected graph given as any
@@ -15,7 +15,7 @@
 //!   § 5.5 counts them.
 //! - [`hierarchy`]: every level of a result with exact counts and its quotient graph,
 //!   kept in the graph file (`docs/spec/eg-communities.md`), read back, and checked.
-//! - [`map`]: the map tree of a partition (DESIGN D16): fan-out bounded for the map,
+//! - [`map`]: the map tree of a partition (ADR 0016): fan-out bounded for the map,
 //!   every region of a known kind, kept in the graph file as a tree with the graph
 //!   between siblings, read back, and checked.
 //!

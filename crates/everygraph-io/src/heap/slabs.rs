@@ -21,11 +21,10 @@
 //! One lock guards every slab: a block of these sizes is made or freed in the time it
 //! takes to fill a small part of it. The system calls of a new slab and of the pages
 //! given back run under it. A fork holds the lock (`heap::fork`). Shards of the slabs,
-//! each with its lock and its freed slots, removed the lock's waits, but each shard
+//! each with its lock and its freed slots, remove the lock's waits, but each shard
 //! maps slabs of its own: a header page and a page of page tables for each slab of each
-//! slot size each thread used, which no term of the reserve holds, and Leiden's page
-//! tables passed their allowance in the no-OOM suite; product runs were no faster
-//! (`docs/FINDINGS.md`, "Memory and native I/O").
+//! slot size each thread uses, which no term of the reserve holds, and product runs are
+//! no faster (`docs/FINDINGS.md`, "Memory and native I/O").
 //!
 //! Why safe code is not enough: the slabs are anonymous maps, their headers live at
 //! their start and are reached from a block's address, and pages go back to the system

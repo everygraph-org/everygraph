@@ -112,7 +112,7 @@ pub enum BuildError {
     /// The Parquet input could not be read, or has invalid rows.
     Parquet(ParquetError),
     /// Identifiers that do not fit the kind of their column, which makes their rows
-    /// invalid (`design/DECISIONS.md`, "Identifier columns").
+    /// invalid (`docs/spec/graph-semantics.md` § 2.3).
     InvalidKeys(InvalidKeys),
     /// The identifier dictionary failed.
     Dictionary(DictionaryError),

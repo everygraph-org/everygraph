@@ -260,9 +260,9 @@ pub trait KeySource: Sync {
     fn read_chunk(&self, chunk: usize, f: &mut Batches<'_>) -> Result<(), DictionaryError>;
 }
 
-/// Keys that did not fit the column's kind: invalid rows (`design/DECISIONS.md`,
-/// "Identifier columns"). They are left out of the dictionary; a look-up of one finds
-/// nothing. The reader reports them with their lines.
+/// Keys that did not fit the column's kind: invalid rows (`docs/spec/graph-semantics.md`
+/// § 2.3). They are left out of the dictionary; a look-up of one finds nothing. The
+/// reader reports them with their lines.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct InvalidKeys {
     /// How many were met.
@@ -347,7 +347,7 @@ pub struct Built<'a, S> {
 /// their 128-bit hash or a part cannot be solved, the build is repeated with the next
 /// hash seed. The ids and the sections are the same at any thread count and any budget:
 /// the bitmap of dense integer keys is chosen from the keys alone, and a budget that
-/// cannot hold it is refused, never answered with the hashed form (DESIGN D14): once
+/// cannot hold it is refused, never answered with the hashed form (ADR 0014): once
 /// the keys are read again and counted, so that the source is told what the bitmap
 /// takes ([`KeySource::collected`]).
 ///

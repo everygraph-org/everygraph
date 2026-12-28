@@ -39,7 +39,7 @@ KEPT = {
     "graph_position": "#179",
     # The communities inside a community, for the levels in Python.
     "descendants": "#281",
-    # What the close of Speed deletes, makes private or gives a caller.
+    # What #451 deletes, makes private or gives a caller.
     "zip_pieces": "#451", "BlockWriter": "#451", "NUMERICS": "#451",
     "LIBM_VERSION": "#451",
     # The point queries and the views, which no command and no Python call reaches yet.
@@ -52,6 +52,12 @@ KEPT = {
     "for_each_tile": "the tests of the map",
     # The probe of a graph file goes on to the map of its range.
     "with_source": "#874",
+    # A breadth-first search from many sources, which gets its entry in the registry.
+    "multi_bfs": "#440",
+    # Only tests call them: the reader of a source in segments, and three parts of the
+    # identifier dictionary.
+    "Segments": "#451", "SegmentReader": "#451", "with_order": "#451", "prefix_search": "#451",
+    "MemoryScratch": "the tests of the builds, in four crates",
 }
 WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 

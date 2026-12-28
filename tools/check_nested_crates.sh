@@ -4,16 +4,14 @@
 # Clippy over the crates outside the workspace that have their own lock file: the
 # reference drivers under bench/references/, the programs of the wasm32 checks, the TSan
 # canary and the fuzz packages. They build against the product crates of this commit, so
-# a change of a product API breaks them; the workspace's checks never compile them. Lab
-# prototypes and review experiments keep the lock they were measured with and are left
-# out, as in the lint job's lock check.
+# a change of a product API breaks them; the workspace's checks never compile them.
 #
 #   tools/check_nested_crates.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
 target=${CARGO_TARGET_DIR:-target}
 # Pruned, not filtered: other steps of the gate write and delete under target/ meanwhile.
-find . \( -name target -o -name .git -o -path ./lab -o -path ./docs/research \) -prune -o \
+find . \( -name target -o -name .git \) -prune -o \
   -name Cargo.lock -not -path ./Cargo.lock -print | sort | while read -r lock; do
   dir=$(dirname "${lock#./}")
   # A fuzz package compiles with `--cfg fuzzing`, as `cargo fuzz` builds it.

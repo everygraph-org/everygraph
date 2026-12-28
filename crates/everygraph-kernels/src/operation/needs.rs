@@ -59,7 +59,7 @@ impl Representation {
         Self::Values,
     ];
 
-    /// The column of [`Representation::Degrees`] (`docs/spec/graph-semantics.md` § 9:
+    /// The column of [`Representation::Degrees`] (`docs/spec/graph-semantics.md` § 6:
     /// `degree` of a directed graph).
     pub const DEGREE: &'static str = "degree";
 

@@ -229,8 +229,7 @@ fn call_of(args: &Args, machine: &Machine, at: &Watched) -> Result<u8, Failure> 
 }
 
 /// A node typed before the graph: when the graph named is not a file and the node is,
-/// a usage error says the order, with the command to type (`design/preview/friction.md`,
-/// F1).
+/// a usage error says the order, with the command to type.
 fn graph_first(args: &Args) -> Result<(), Failure> {
     let Some((_, node)) = args.asked.nodes.first() else {
         return Ok(());
@@ -581,9 +580,8 @@ fn no_room(op: &Call, out: &Path, needs: u64) -> Option<Failure> {
 }
 
 /// The dim line under the result of a process that peaked above the budget of `root`,
-/// as its system counts it, the rest being pages of `file`
-/// (`design/preview/friction.md`, F2). The run is the process: what it held is the peak
-/// of `root`, with the reserve that the budget holds (P-21).
+/// as its system counts it, the rest being pages of `file`. The run is the process: what
+/// it held is the peak of `root`, with the reserve that the budget holds (P-21).
 fn memory_note(file: &GraphFile<MmapSource>, root: &Budget) {
     let name = file
         .path()

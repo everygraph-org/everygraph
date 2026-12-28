@@ -7,13 +7,12 @@
 //! what the allocator keeps after a free, thread stacks, and any buffer that nobody
 //! reserved. The reserve covers that gap (`docs/ux-contract.md` P-21), and a run must not
 //! pass it. `ClickHouse` resets its memory tracker to the control group's figure every
-//! 50–100 ms, because a tracker that drifts makes every allocation fail
-//! (`docs/research/sota-io-memory.md` § 4 C3). Here the ledger stays exact, and the
-//! monitor acts on the process instead: every 100 ms it reads the process's
-//! anonymous memory, and when that passes the root ledger's reservations, the blocks
-//! [`PAGES`](crate::PAGES) keeps and the reserve, it has the kept blocks unmapped and, in
-//! the command line, glibc's free heap memory given back too (`malloc_trim(0)`). It
-//! never changes a result. The bytes written to files and not yet on the drive, which
+//! 50–100 ms, because a tracker that drifts makes every allocation fail. Here, the ledger
+//! stays exact, and the monitor acts on the process instead: every 100 ms it reads the
+//! process's anonymous memory, and when that passes the root ledger's reservations, the
+//! blocks [`PAGES`](crate::PAGES) keeps and the reserve, it has the kept blocks unmapped
+//! and, in the command line, glibc's free heap memory given back too (`malloc_trim(0)`).
+//! It never changes a result. The bytes written to files and not yet on the drive, which
 //! `PAGES` counts beside its kept blocks for the root's limit, are left out: they are
 //! page cache, not anonymous memory, and writing them back does not lower it.
 //!

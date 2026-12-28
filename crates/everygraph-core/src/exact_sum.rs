@@ -21,7 +21,7 @@ const PENDING_LIMIT: u32 = 1 << 30;
 /// residual — whose parts are summed per chunk: each chunk adds its values into its own
 /// `ExactSum`, and the parts are merged in any order. The value does not depend on the
 /// chunk size, the thread count or the merge order (rule R6 of
-/// `docs/research/sota-numerics.md`), so a reduction tree does not have to be fixed.
+/// `docs/spec/numerics.md`), so a reduction tree does not have to be fixed.
 ///
 /// It is a long fixed-point accumulator, like the "small superaccumulator" of Neal
 /// (arXiv 1505.05571): 68 signed digits of 32 bits, with carries propagated every 2^30

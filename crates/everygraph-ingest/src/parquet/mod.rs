@@ -6,9 +6,9 @@
 //! The values are decoded by the column readers of arrow-rs's `parquet` crate
 //! (definition levels, the plain, dictionary, delta and byte-stream-split encodings).
 //! Everything before them is this module's own, because a Parquet file declares sizes
-//! that a reader must not trust (`docs/research/review-2026-12/r7-trust/synthesis.md`,
-//! T6): `parquet` allocates from a footer's list lengths and a page's declared sizes
-//! before it has read the bytes behind them, and it has no fuzz target of its own.
+//! that a reader must not trust: `parquet` allocates from a footer's list lengths and a
+//! page's declared sizes before it has read the bytes behind them, and it has no fuzz
+//! target of its own.
 //!
 //! - **The footer** must lie inside the file. Its Thrift is read by a decoder that
 //!   checks each declared length against the bytes left and allocates nothing; what is

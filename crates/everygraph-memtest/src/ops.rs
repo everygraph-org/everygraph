@@ -378,7 +378,7 @@ fn ingest_plan(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Failure {
     /// The budget was too small: the variant of the operation's error type that says
-    /// so (DESIGN D2), written out.
+    /// so (ADR 0002), written out.
     Budget(String),
     /// Any other error, written out.
     Other(String),
@@ -452,7 +452,7 @@ impl KeySource for Ends<'_> {
 /// How a call reads its lists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Regime {
-    /// The compressed lists of the graph file, mapped (the in-memory mode, D11).
+    /// The compressed lists of the graph file, mapped (ADR 0011).
     Mapped,
     /// The compressed lists of the graph file, read by buffered positional reads in
     /// windows (the semi-external mode).
@@ -586,7 +586,7 @@ pub enum Op {
     Compact,
 }
 
-/// Untracked heap that an operation holds today, outside the ledger, in some of its
+/// Untracked heap that an operation holds outside the ledger, in some of its
 /// phases, with the issue that removes it. The suite exempts those phases only, and
 /// checks that they still hold it, so that the entry goes with the fix.
 #[derive(Clone, Copy, Debug)]
@@ -607,7 +607,7 @@ pub struct Known {
     pub why: &'static str,
 }
 
-/// The known findings: none today.
+/// The known findings.
 pub const KNOWN: [Known; 0] = [];
 
 /// The known finding of `op`, if there is one: its own entry, or for an ingest the first

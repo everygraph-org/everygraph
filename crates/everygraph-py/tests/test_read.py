@@ -189,7 +189,7 @@ def test_integers_no_64_bit_type_holds_are_text_and_the_summary_says_why(tmp_pat
 
 
 def test_an_identifier_that_starts_with_a_zero_is_text_or_refused(tmp_path, capsys, validate):
-    # U1 of `design/preview/first-use.md`, in the words of the command line.
+    # The words are those of the command line.
     path = write_edges(tmp_path / "zips.csv", [("00100", "20121"), ("20121", "100")], header="zip_from,zip_to")
     g = eg.read(path)
     assert "ids       text (00100 starts with a zero: as an integer it would be 100)" in capsys.readouterr().err
@@ -223,7 +223,7 @@ def test_an_identifier_that_starts_with_a_zero_is_text_or_refused(tmp_path, caps
     ],
 )
 def test_a_format_that_looks_like_an_edge_list_is_refused(tmp_path, validate, text, reason, way):
-    # U2 of `design/preview/first-use.md`, in the words of the command line.
+    # The words are those of the command line.
     path = tmp_path / "edges"
     path.write_text(text)
     with pytest.raises(eg.InvalidInput) as e:
@@ -316,7 +316,7 @@ def test_wrong_arguments_are_type_and_value_errors(tmp_path, monkeypatch):
     monkeypatch.setenv("EVERYGRAPH_MEMORY", "1000TB")
     with pytest.raises(ValueError, match="more than this machine") as above:
         eg.read(path, progress=False)
-    # Its ways change the variable, where the budget was set (R3 of `design/preview/refusals.md`).
+    # Its ways change the variable, where the budget was set.
     text = str(above.value)
     assert "EVERYGRAPH_MEMORY=1000TB asks for" in text and "leave out EVERYGRAPH_MEMORY" in text, text
     assert "memory=" not in text.replace("EVERYGRAPH_MEMORY=", ""), text
@@ -864,14 +864,14 @@ def test_every_read_sends_its_plan_first_and_one_final_event(tmp_path, validate)
     error = events[-1]["error"]
     assert error["when"] == "checkpoint" and error["needs_bytes"] > least == error["budget_bytes"]
     # Its plan is of a sample of the copy, with its parts: what the copy showed against the
-    # model's guess, then the words of P-13 (R2 of `design/preview/refusals.md`).
+    # model's guess, then the words of P-13.
     copy = error["cause"]["copy"]
     assert copy == {"input": str(keys), "bytes": len(gzip.decompress(keys.read_bytes())),
                     "guessed_bytes": 4 * keys.stat().st_size}, copy
     assert error["message"].startswith(f"read() cannot go on: the plain copy of {keys} holds "), error["message"]
     assert ", so it needs " in error["message"] and error["cause"]["parts"]["holders"]
     assert error == refused.to_dict() and not (tmp_path / "k.eg").exists()
-    # What it keeps, in its last line (O9 of `design/preview/operations.md`).
+    # What it keeps, in its last line.
     last = " ".join(str(refused).split())
     assert re.search(r"Kept the plain copy in \S*\.everygraph-\w+: once there is room, make the same call "
                      r"again\.$", last), last

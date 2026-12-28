@@ -1,23 +1,22 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 #
-# The regression gate (#55): a base build against the
-# head build of the same work, in paired and interleaved rounds of one run. Each process
-# is `everygraph-bench matrix cell`: it opens the .eg file, plans the operation at the
-# planner's default budget and runs it 3 times, as the Python package does; the metric is
-# the median of those 3 runs. The gate's verdicts come from the paired rounds
-# (`bench/README.md`, "The regression gate"):
+# The regression gate: a base build against the head build of the same work, in paired and
+# interleaved rounds of one run. Each process is `everygraph-bench matrix cell`: it opens
+# the .eg file, plans the operation at the planner's default budget and runs it 3 times,
+# as the Python package does; the metric is the median of those 3 runs. The gate's
+# verdicts come from the paired rounds (`bench/README.md`, "The regression gate"):
 #
 #   EVERYGRAPH_GATE_BASE=origin/dev everygraph-bench run gate --interleave --compare-by build=base --pool layout
 #
 # The base is a revision (default origin/dev), built from `git archive`, so the working
 # tree is not touched. With EVERYGRAPH_GATE_BASE=HEAD both builds are of the same source:
-# an A/A run. The `gate` workflow runs this spec on every pull request that changes a
-# benchmarked crate, on a free runner (4 vCPUs): the ratios are in-job, never times.
+# an A/A run. The `gate` workflow runs this spec every night on a free runner (4 vCPUs):
+# the ratios are in-job, never times.
 #
 # Each side is linked in 4 code layouts (lld's --shuffle-sections, seeds 1 to 4), and the
 # gate pools them: one layout of one side alone moved a case by up to 3.3% in A/A runs on
-# runners (gate.yml 47530956445, 47530961979), steadily in every round (bench/README.md,
-# "The regression gate"). The layouts need lld, rustc's default linker on x86-64 Linux.
+# runners, steadily in every round. The layouts need lld, rustc's default linker on
+# x86-64 Linux.
 #
 # 4 graphs (social, web, road, R-MAT) x 3 operations = 12 pairs, each of 4 layouts x 5
 # rounds = 20 paired ratios: from tests/compare.rs, they find most changes of 5% and all
@@ -27,7 +26,7 @@
 schema = 1
 name = "gate"
 description = "The regression gate, a base build against the head build in paired, interleaved rounds"
-reference = "#55"
+reference = "bench/README.md, The regression gate"
 binaries = ["{gate}/{build}/layout-{layout}/everygraph-bench"]
 
 [defaults]

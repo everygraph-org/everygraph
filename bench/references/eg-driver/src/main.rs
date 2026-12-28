@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! Everygraph's kernels as bench/specs/references.toml compares them with the reference
-//! tools: the product functions, called as
-//! `crates/everygraph-kernels/examples/edge_map_bench.rs --source raw` calls them, plus
-//! what that example cannot do (searches from a list of sources, the result written out)
-//! and a load that does not hold the graph twice.
+//! tools: the product functions, unchanged, on plain arrays in the heap, with searches
+//! from a list of sources and the result written out.
 //!
 //! ```text
 //! eg-driver --graph DIR --kernel pr64|cc|kcore|tc|bfs|sssp --threads T
@@ -12,7 +10,7 @@
 //! ```
 //!
 //! - `pr64`: PageRank in f64, damping 0.85, 20 iterations, tol 0 (strength included);
-//! - `cc`: components with hybrid sampling (`edge_map_bench --kernel cc`);
+//! - `cc`: components with hybrid sampling;
 //! - `kcore`: core numbers (Liu et al. SIGMOD 2025);
 //! - `tc`: triangles per node, clustering and transitivity; the result is the per-node
 //!   counts, and `triangles` in the line their total, as GAP and GBBS print it;
@@ -26,10 +24,9 @@
 //! Prints one JSON line: `load_seconds` (reading the arrays into the heap),
 //! `seconds_all`, and `seconds`: the median of `--reps` runs for the whole-graph
 //! kernels (`seconds_min` beside it), the mean over the sources for the searches.
-//! `hash` is the FNV-1a hash of the last result, as `edge_map_bench` computes it for
-//! `pr64`, `cc` and `kcore`. `--dump` writes the last result, or the first source's, as
-//! little-endian words: ranks and SSSP distances as f64, labels, core numbers and BFS
-//! distances as u32.
+//! `hash` is the FNV-1a hash of the last result. `--dump` writes the last result, or the
+//! first source's, as little-endian words: ranks and SSSP distances as f64, labels, core
+//! numbers and BFS distances as u32.
 
 #![forbid(unsafe_code)]
 #![allow(clippy::print_stdout, clippy::cast_precision_loss)]

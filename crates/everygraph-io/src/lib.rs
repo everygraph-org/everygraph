@@ -2,14 +2,14 @@
 
 //! Native I/O for Everygraph: the crate where the file system and the operating system
 //! are allowed. Everything above reads through [`ByteSource`] and stays portable
-//! (DESIGN D2); this crate supplies the backends a native build plugs in.
+//! (ADR 0002); this crate supplies the backends a native build plugs in.
 //!
 //! **Sources** (all implement [`ByteSource`] and are `Send + Sync`):
 //!
 //! | Backend | For | Zero-copy | Advice |
 //! |---|---|---|---|
 //! | [`MemorySource`] (from the core) | bytes already in memory | yes | ignored |
-//! | [`MmapSource`] | the in-RAM mode: a mapped file, warm or under pressure (D11) | yes | `madvise` |
+//! | [`MmapSource`] | the in-RAM mode: a mapped file, warm or under pressure (ADR 0011) | yes | `madvise` |
 //! | [`FileSource::open`] | positional reads through the page cache | no | `posix_fadvise` |
 //! | [`FileSource::open_direct`] | a large input read once (`O_DIRECT`, `F_NOCACHE` on macOS) | no | ignored |
 //!
@@ -18,16 +18,16 @@
 //! the page cache, or around it on Linux. It also says how many of its bytes the page
 //! cache holds (`cachestat`, or `mincore` before Linux 6.5).
 //!
-//! Readers and kernels loop over a source in bounded chunks with
 //! [`Segments`](everygraph_core::Segments) and
-//! [`SegmentReader`](everygraph_core::SegmentReader), one reader per worker, which
-//! zero-copy backends serve in place and direct backends fill without a bounce copy.
+//! [`SegmentReader`](everygraph_core::SegmentReader) read a source in bounded chunks,
+//! which zero-copy backends serve in place and direct backends fill without a bounce
+//! copy.
 //!
 //! **Sinks:** [`AppendSink`] (buffered, front to back), [`BlockWriter`] (a preallocated
 //! file filled in aligned blocks by many threads), [`FileSink`] (a file read and written
 //! in place, with `fsync`: the `ByteSink` of formats updated in place, such as the `.eg`
 //! container), and [`persist`], the rename that makes a finished file take its name
-//! durably. See the [`sink`] module for which lab result each answers.
+//! durably. The [`sink`] module says why there are three.
 //!
 //! **Later backends** need no change here or in the trait. An HTTP-range source
 //! implements `len` and `read_at` (one range request each) and may take

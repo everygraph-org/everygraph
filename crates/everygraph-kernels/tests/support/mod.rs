@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! Helpers that more than one test uses, here and in `everygraph-engine`'s
-//! `tests/planner.rs` (included by path): the in-adjacency of a directed
+//! `tests/planner/main.rs` (included by path): the in-adjacency of a directed
 //! graph as a graph file stores it, derived from the out-adjacency by
 //! `everygraph-ingest`, and an analytic adjacency with its kept loops written in.
 

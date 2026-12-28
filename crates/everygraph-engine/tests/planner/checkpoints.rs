@@ -2,9 +2,9 @@ use super::*;
 
 // ---- Admission ------------------------------------------------------------------------
 
-/// A plan decided after counting (`design/preview/explain.md` § 5) says in its document
-/// what it counts, the text of `everygraph-host` draws from; and at the checkpoint, the
-/// refusal of what the run counted, with one budget on the threads it was forced to.
+/// A plan decided after counting says in its document what it counts, the text of
+/// `everygraph-host` draws from; and at the checkpoint, the refusal of what the run
+/// counted, with one budget on the threads it was forced to.
 #[test]
 fn a_plan_decided_after_counting_says_what_it_counts() {
     use counting::{KEPT, said};

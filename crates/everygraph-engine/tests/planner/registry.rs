@@ -720,7 +720,7 @@ fn every_representation_an_entry_declares_is_one_and_counted() {
     }
 }
 
-/// The estimate is monotone in the budget (r7 E4a): as the budget rises, a plan that
+/// The estimate is monotone in the budget: as the budget rises, a plan that
 /// fits keeps fitting, its thread count never falls, and every refusal below the
 /// smallest budget names the same one.
 #[test]
@@ -979,11 +979,10 @@ fn every_refusal_of_an_entry_has_a_way_forward_that_runs() {
     );
 }
 
-/// Audit D-01: the default `PageRank` of Python, which counts the edges of each pair, on
-/// a multigraph of more than 2^27 entries runs within the budget its plan names. Its
-/// pair weights were one segment of at most 2^27 values, so the run failed after a plan
-/// that fit. The graph is the audit's: a ring lattice of 8.4 M nodes, each joined to
-/// the next eight, with the pair 0–1 twice; 134.4 M entries.
+/// The default `PageRank` of Python, which counts the edges of each pair, on a multigraph
+/// of more than 2^27 entries runs within the budget its plan names: a segment holds at
+/// most 2^27 weights, so they take more than one. The graph is a ring lattice of 8.4 M
+/// nodes, each joined to the next eight, with the pair 0–1 twice; 134.4 M entries.
 #[test]
 #[ignore = "a graph of 134 M entries, about 6 GB: run with --release --ignored"]
 fn edge_counted_pagerank_runs_above_2_27_entries() {

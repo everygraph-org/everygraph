@@ -16,8 +16,7 @@ use super::svb::Corrupt;
 use super::{DecodeError, Decoder, FormatError, ListError};
 
 /// Lists that [`Adjacency::decode_picked`] reads ahead together. The processor waits for about
-/// this many cache lines at once: 12 to 32 take the same time, 8 more (measured on europe-osm,
-/// com-orkut and six smaller graphs; exploratory).
+/// this many cache lines at once: 12 to 32 take the same time, 8 more (exploratory).
 const AHEAD: usize = 16;
 /// Bytes of a cache line.
 const CACHE_LINE: u64 = 64;

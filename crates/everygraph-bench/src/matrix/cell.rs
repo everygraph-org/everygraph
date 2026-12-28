@@ -49,7 +49,7 @@ pub const ITERATIONS: u32 = 20;
 pub enum Op {
     /// `PageRank`, f64, damping 0.85, every pair counts 1.
     Pagerank,
-    /// The same with f32 state, as the read-mode A/B of r1 P1 ran it.
+    /// The same with f32 state.
     Pagerank32,
     /// Weak components.
     Wcc,
@@ -575,7 +575,7 @@ fn with_held_peaks<R>(
 }
 
 /// The budget of a run: its large buffers on pages of their own, as the Python package
-/// gives them (`design/DECISIONS.md`, "Large buffers get pages of their own").
+/// gives them (ADR 0031).
 pub(crate) fn budget(limit: u64) -> Budget {
     Budget::new(limit).with_pages(everygraph_io::PAGES)
 }

@@ -735,9 +735,9 @@ fn plain(message: &message::Message, surface: Surface, width: usize) -> String {
     render(&[event], surface, Style::PLAIN, width)
 }
 
-/// E18 of `design/preview/explain.md`: a note too long for its line breaks at a clause
-/// and goes on under itself, on both surfaces, at the two widths of the golden files
-/// (W-1); where a clause is longer than the room, it breaks between words.
+/// A note too long for its line breaks at a clause and goes on under itself, on both
+/// surfaces, at the two widths of the golden files (W-1); where a clause is longer than
+/// the room, it breaks between words.
 #[test]
 fn a_long_way_forward_breaks_at_a_clause_under_its_note() {
     let message = message::Message::new("InsufficientBudget", "Not enough memory for this step.")
@@ -823,8 +823,8 @@ fn a_long_way_forward_breaks_at_a_clause_under_its_note() {
     );
 }
 
-/// E17 of `design/preview/explain.md`: a `plan` line too long for its reason breaks at
-/// its clause and goes on under the value; at a width that holds it, it is one line.
+/// A `plan` line too long for its reason breaks at its clause and goes on under the
+/// value; at a width that holds it, it is one line.
 #[test]
 fn a_long_plan_line_breaks_at_its_clause() {
     let plan = json!({
@@ -864,8 +864,7 @@ fn a_long_plan_line_breaks_at_its_clause() {
 "
     );
     // A build's regime in the words of § 3.2, with its reason (P-6) worded from the
-    // engine's code and ratio: on disk as § 3.4's ingest plan says it, in memory as
-    // `design/DECISIONS.md`, "The reason of a build planned in memory", says it.
+    // engine's code and ratio: on disk and in memory.
     for (name, because, ratio, line) in [
         (
             "in_memory",
@@ -895,12 +894,11 @@ fn a_long_plan_line_breaks_at_its_clause() {
     }
 }
 
-/// E11 of `design/preview/explain.md`: a default budget of 0 says why in the refusal's
-/// sentence, with the figures of P-11's rule (`SystemMemory::default_budget`); its way
-/// forward is never a budget above the machine, a usage error (P-16): a budget the
-/// container has, or, in a container below the reserve of the process and one thread,
-/// the machine the budget needs. A command whose budget only the variable sets types
-/// the variable.
+/// A default budget of 0 says why in the refusal's sentence, with the figures of P-11's
+/// rule (`SystemMemory::default_budget`); its way forward is never a budget above the
+/// machine, a usage error (P-16): a budget the container has, or, in a container below
+/// the reserve of the process and one thread, the machine the budget needs. A command
+/// whose budget only the variable sets types the variable.
 #[test]
 fn a_default_of_0_says_why_in_its_refusal() {
     let mib = 1 << 20;
@@ -981,8 +979,8 @@ Nothing was changed.
 /// more with their count, never as the process's own. On several threads one thread is
 /// the first way forward, with its budget where the budget is below its reserve and
 /// alone where it holds it; then the budget for all of them, where the machine has it;
-/// below the reserve of one thread, the machine it needs. A default of 0 says why
-/// (E11 of `design/preview/explain.md`). No refusal names a smallest budget.
+/// below the reserve of one thread, the machine it needs. A default of 0 says why. No
+/// refusal names a smallest budget.
 #[test]
 fn a_command_below_its_reserve_says_the_reserve_of_its_threads() {
     /// Threads, the container in MiB, the budget given, then the first line of why and
@@ -1123,7 +1121,7 @@ fn the_two_figures_of_a_budget_above_the_machine_differ() {
 }
 
 /// P-16 for a budget from `EVERYGRAPH_MEMORY` names the variable as it was set, and its
-/// ways change the variable, on both surfaces (R3 of `design/preview/refusals.md`).
+/// ways change the variable, on both surfaces.
 #[test]
 fn a_budget_above_the_machine_names_the_variable() {
     let variable = message::budget_above_machine(
@@ -1162,11 +1160,11 @@ Nothing was changed.
 }
 
 /// The note of a process above its budget says that the rest of its peak, beyond what
-/// the run held, are pages of the graph file (`design/preview/friction.md`, F2): it is
-/// said only when the pages of the file that the process holds are no less than that
-/// rest. Not when other memory made the peak (an interpreter's 44.4 MB over a file of
-/// 15.2 MB), when the file's pages cannot be counted, when the peak is within the budget
-/// (the pages are then not read), or of a peak that is not of resident pages.
+/// the run held, are pages of the graph file: it is said only when the pages of the file
+/// that the process holds are no less than that rest. Not when other memory made the peak
+/// (an interpreter's 44.4 MB over a file of 15.2 MB), when the file's pages cannot be
+/// counted, when the peak is within the budget (the pages are then not read), or of a
+/// peak that is not of resident pages.
 #[test]
 fn the_memory_note_is_said_only_when_the_graph_file_holds_the_rest() {
     const MB: u64 = 1_000_000;
@@ -1205,10 +1203,9 @@ fn the_memory_note_is_said_only_when_the_graph_file_holds_the_rest() {
 }
 
 /// A reservation past its plan, refused during the run, is the refusal at a checkpoint
-/// of P-22 in the words of R1 of `design/preview/refusals.md`: what the run held and
-/// asked for against what its plan counted, at least that much as a budget, and
-/// `verify --deep`. A plan without a bound counted nothing to compare: its refusal says
-/// the figure alone and does not blame the statistics.
+/// of P-22: what the run held and asked for against what its plan counted, at least that
+/// much as a budget, and `verify --deep`. A plan without a bound counted nothing to
+/// compare: its refusal says the figure alone and does not blame the statistics.
 #[test]
 fn a_run_that_passes_its_plan_says_by_how_much() {
     let refused = |subject| Shortfall {
@@ -1592,8 +1589,7 @@ fn the_words_of_a_refusal_come_from_its_cause() {
          for the rest. The budget is 2.0 GB."
     );
     // Once the copy shows more text than the plan guessed, the refusal says so first,
-    // then P-13's sentence of the plan made on the copy (R2 of
-    // `design/preview/refusals.md`), on both surfaces.
+    // then P-13's sentence of the plan made on the copy, on both surfaces.
     sampled["cause"]["copy"] =
         json!({"input": "e.txt.gz", "bytes": 1_200_000_000_u64, "guessed_bytes": 400_000_000_u64});
     let copied = message::refusal(&sampled, message::PythonCall::Read("eg.read(\"e.txt.gz\")"));
@@ -1847,8 +1843,7 @@ fn the_sizes_of_a_refusal_round_as_every_size_the_product_prints() {
     );
     assert_eq!(doc["ways_forward"][0]["note"], "the default: 100 MB now");
     // The size of each item behind a count is in bytes below 1 kB, one of them singular
-    // (`design/DECISIONS.md`, "The reason of a build planned in memory"), and a size of
-    // § 2.6 from 1 kB on.
+    // (`docs/ux-contract.md` § 2.6), and a size from 1 kB on.
     for (each, words) in [(1, "1 byte"), (999, "999 bytes"), (1000, "1.0 kB")] {
         let mut counted = engine.clone();
         counted["cause"]["parts"]["holders"][0]["count"] = json!(16);
@@ -1861,8 +1856,7 @@ fn the_sizes_of_a_refusal_round_as_every_size_the_product_prints() {
         );
     }
     // At a count, the two sizes take as many more decimals as they need to read apart
-    // (`design/DECISIONS.md`, "The refusal of a build at its cut"), and none when they
-    // read apart already.
+    // (`docs/ux-contract.md` § 3.5), and none when they read apart already.
     for (needs, budget, said) in [
         (2_540_000_000_u64, 2_500_000_000_u64, ("2.54 GB", "2.50 GB")),
         (1500, 1499, ("1.500 kB", "1.499 kB")),

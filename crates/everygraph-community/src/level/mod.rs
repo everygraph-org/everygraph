@@ -12,7 +12,7 @@
 //! integers (`crate::weights`). At coarser levels each entry holds the sum of `A`
 //! between two communities, and the diagonal entry the sum inside one. So every sum
 //! here (strengths, community volumes, quotient weights) is exact in any order
-//! (`docs/research/README.md` N1), and the deterministic result does not depend on
+//! (`docs/spec/graph-semantics.md` § 5.5), and the deterministic result does not depend on
 //! threads, chunking or the source. Gains are `f64` expressions of these exact
 //! integers.
 //!
@@ -29,15 +29,14 @@
 //! # Deterministic mode
 //!
 //! A sweep visits the nodes in sub-rounds; their count per level is
-//! `clamp(next_pow2(m / 65,536), 4, 1,024)` (rule L64k, FINDINGS § M1-04).
-//! In local moving a sub-round is drawn from the seed for each block of nodes: a run of
-//! consecutive nodes that holds about `E` entries of positive weight, cut at the
-//! multiples of `E` of the prefix sums of those entries ([`block_shift`] gives `E`). So
-//! a sub-round reads whole runs of lists, and a sweep reads each list once, whatever the
-//! source (ADR 0015, "Amendment"). In refinement a sub-round is drawn for each node. In
-//! a sub-round every node decides against the state frozen at its start; the moves are
-//! then committed with commutative integer updates. A sub-round of fewer than 1,024
-//! nodes runs on the calling thread.
+//! `clamp(next_pow2(m / 65,536), 4, 1,024)` (ADR 0015). In local moving a sub-round is
+//! drawn from the seed for each block of nodes: a run of consecutive nodes that holds
+//! about `E` entries of positive weight, cut at the multiples of `E` of the prefix sums
+//! of those entries ([`block_shift`] gives `E`). So a sub-round reads whole runs of
+//! lists, and a sweep reads each list once, whatever the source. In refinement a
+//! sub-round is drawn for each node. In a sub-round every node decides against the state
+//! frozen at its start; the moves are then committed with commutative integer updates. A
+//! sub-round of fewer than 1,024 nodes runs on the calling thread.
 //!
 //! Neighbours in one block decide together, and pairs of their moves can undo each
 //! other: one node goes from `C` to `D` while another goes from `D` to `C`. Swap
@@ -66,7 +65,7 @@
 //! labels' order, and a community starts named by its smallest node. So the result does
 //! not depend on the nodes without an entry, nor on the ids beyond their order: a view
 //! as a mask over its graph and the same view materialized give the same communities
-//! (DESIGN D14).
+//! (ADR 0014).
 //!
 //! # Fast mode
 //!
@@ -120,8 +119,8 @@ const ORDER_BLOCK: u32 = 64;
 /// [`block_shift`]: schedule::block_shift
 const MAX_BLOCK_SHIFT: u32 = 14;
 /// A block holds at most `1 / BLOCKS_PER_ROUND` of the entries of an average sub-round
-/// ([`block_shift`]). A choice, not a measurement: #259 measures 8,
-/// 32 and 128.
+/// ([`block_shift`]). A choice, not a measurement: #1057 has the trial of
+/// 8, 32 and 128.
 ///
 /// [`block_shift`]: schedule::block_shift
 const BLOCKS_PER_ROUND: u64 = 32;

@@ -17,13 +17,13 @@ case $flavour in
   native) arch=-march=native ;;
   *) echo "flavour: generic or native" >&2; exit 2 ;;
 esac
-# github.com/sbeamer/gapbs (BSD-3-Clause), the newest commit on 2026-11-26.
+# github.com/sbeamer/gapbs (BSD-3-Clause).
 gap=941462c7c42e786e4e006a9211b0576ef78d23f7
 # github.com/ldhulipala/gbbs (MIT): the last commit with makefiles, and the parlaylib
 # commit its submodule pins. ConnectIt is in this tree.
 gbbs=b1a90f5fa3b36b8be9fa5c336e3dc5783ae75d76 gbbs_parlay=6b4a4cdbfeb3c481608a42db0230eb6ebb87bf8d
 # github.com/ucrparlay/Parallel-KCore (no licence) and github.com/ucrparlay/PASGAL (MIT),
-# newest on 2026-11-26, with the parlaylib commits their submodules pin.
+# with the parlaylib commits their submodules pin.
 pkc=b4966c8ffc48f6e0de8c6a50ffb626af37a91bb8 pkc_parlay=e1f1dc0ccf930492a2723f7fbef8510d35bf57f5
 pasgal=f7817baf0826803bfee157bd25fcbc1768387c4a pasgal_parlay=c655b8f3c127bd3c93918d1548db0ca5989cffa0
 # github.com/puzzlef/leiden-communities-openmp (MIT), as bench/specs/baselines.toml.

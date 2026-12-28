@@ -576,8 +576,7 @@ pub enum PlanError {
 ///
 /// Why the result could not be kept, in words; the file then has its length of before
 /// ([`Writer::poison`]). A file that another writer holds is refused at once, with what
-/// `FileSink::open` says of it: nothing waits (`design/DECISIONS.md`, "A second writer on a
-/// graph file is refused").
+/// `FileSink::open` says of it: nothing waits (`docs/api-sketch.md` § 2.9).
 pub fn keep<S: ByteSource + Sync>(
     file: &GraphFile<S>,
     op: &Call,

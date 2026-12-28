@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! A kernel in another process: how prototypes (the lab binaries), other languages and,
-//! later, the Python binding are put through the oracle without linking them.
+//! A kernel in another process: how prototypes and other languages are put through the
+//! oracle without linking them.
 //!
 //! # Protocol
 //!

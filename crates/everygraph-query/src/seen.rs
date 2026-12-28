@@ -59,7 +59,7 @@ fn bits_bytes(n: u32, most: usize) -> u64 {
 }
 
 /// Whether a set of at most `most` of `n` nodes is bits: only when they take less memory
-/// than the table: bits that take more made 3-hop queries slower (FINDINGS § K).
+/// than the table (`docs/FINDINGS.md`, "Constants of the code").
 fn as_bits(n: u32, most: usize) -> bool {
     bits_bytes(n, most) < table_bytes(most)
 }

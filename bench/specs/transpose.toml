@@ -1,25 +1,24 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 #
-# The in-adjacency of issue #38: `add_in_adjacency`
-# on a graph file that holds only the out-adjacency of twitter-2010 (41.7 M nodes,
-# 1.47 B arcs), through the example `crates/everygraph-ingest/examples/transpose.rs`.
-# Timed inside the process: the out-adjacency's sections checked against their hashes,
-# read compressed, transposed, the in-adjacency encoded and written, the commit with
-# fsync. Each repetition copies the base file first (not timed) and is a separate
-# process, which then compares every in-list with the raw transpose in
-# `export/twitter-dir-in` (after the timer).
+# The lists of in-edges: `add_in_adjacency` on a graph file that holds only the
+# out-adjacency of twitter-2010 (41.7 M nodes, 1.47 B arcs), through the example
+# `crates/everygraph-ingest/examples/transpose.rs`. Timed inside the process: the
+# out-adjacency's sections checked against their hashes, read compressed, transposed, the
+# in-adjacency encoded and written, the commit with fsync. Each repetition copies the
+# base file first (not timed) and is a separate process, which then compares every in-list
+# with the raw transpose in `export/twitter-dir-in` (after the timer).
 #
-# Acceptance (#38): <= 15 s at 16 threads in RAM. The 24 GB budget holds every bucket in
-# memory (the harness's write_bytes is then about the output alone); 4 GB spills, for the record.
+# The 24 GB budget holds every bucket in memory (the harness's write_bytes is then about
+# the output alone); 4 GB spills.
 #
-# Run (an estimate, not measured: about 12 minutes with the checks, plus a release build and about
-# 1 minute to encode the base file the first time):
+# Run (an estimate, not measured: about 12 minutes with the checks, plus a release build
+# and about 1 minute to encode the base file the first time):
 #   everygraph-bench run transpose --official --data "$EVERYGRAPH_DATA"
 
 schema = 1
 name = "transpose"
 description = "add_in_adjacency: the in-adjacency of twitter-2010, in memory and with spills"
-reference = "#38, Acceptance"
+reference = "docs/FINDINGS.md, Opening a file"
 binaries = ["{transpose}"]
 
 [defaults]

@@ -419,11 +419,10 @@ fn scc_condensation_acyclic() {
     );
 }
 
-/// Review 2026-12, r7-trust E3 (`docs/research/review-2026-12/r7-trust/experiments/e3.md`):
-/// the ten wrong outputs that the checks of the time accepted, and its four controls.
+/// Ten wrong outputs that a bound in one direction accepts, and four controls.
 /// Each must be rejected, and the right answer must pass.
 #[test]
-fn the_wrong_outputs_of_r7_e3_are_rejected() {
+fn outputs_that_a_bound_accepts_are_rejected() {
     let weighted = |n, edges: &[(u32, u32)], w: &[f64]| {
         let mut g = graph(n, edges, true);
         g.weight = Some(w.to_vec());

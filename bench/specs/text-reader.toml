@@ -1,19 +1,17 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 #
-# The text reader of everygraph-ingest (issue #32): parse rate of plain text from the
-# page cache, and the cost of reading the same file compressed.
+# The text reader of everygraph-ingest: parse rate of plain text from the page cache, and
+# the cost of reading the same file compressed.
 #
 # What is timed: `TextReader::read` over the whole file through the example
 # `crates/everygraph-ingest/examples/text_parse.rs` (a positional-read file adapter in
-# place of everygraph-io, #29), handing out batches of integer (source, target) ids
+# place of everygraph-io), handing out batches of integer (source, target) ids
 # that are dropped at once. Layout detection (`TextReader::open_within`, 64 KiB) is outside
 # the clock. Each process parses the file 3 times and prints the time and rate of each
 # pass; `seconds` is their median, `seconds_min` the fastest.
 #
-# Acceptance of #32: >= 5 GB/s at 16 threads on plain text from the page cache, that
-# is `gb_per_s` of the `plain` cases at 16 threads. The compressed cases are
-# reported only: gzip is inflated on one core, single-frame zstd is decoded on one core
-# by ruzstd, and pzstd's frames are decoded in parallel.
+# The rate is `gb_per_s`. Of the compressed cases, gzip is inflated on one core,
+# single-frame zstd is decoded on one core by ruzstd, and pzstd's frames in parallel.
 #
 # Run (about 3 minutes, plus a release build and about 30 s of preparation the first
 # time): everygraph-bench run text-reader --official --data "$EVERYGRAPH_DATA"
@@ -21,7 +19,7 @@
 schema = 1
 name = "text-reader"
 description = "everygraph-ingest text reader: parse rate of plain text, gzip and zstd"
-reference = "#32, acceptance: >= 5 GB/s at 16 threads"
+reference = "#451"
 
 binaries = ["{parse}"]
 

@@ -33,7 +33,7 @@
 //! schedule (the order of spill chunks) is followed by a sort of each list, whose key is
 //! total (an item with columns carries its input position); the scatter is stable; the dictionary's form depends on its keys alone. So
 //! the sections are a function of the input and the options: a budget gives these
-//! bytes or a refusal, never other bytes (DESIGN D14).
+//! bytes or a refusal, never other bytes (ADR 0014).
 //!
 //! # The input
 //!
@@ -97,7 +97,7 @@ pub const OUT_EVENTS: &str = "adjacency.out.events";
 /// The statistics of the out-adjacency (`docs/spec/eg-adjacency.md` § 3.3).
 pub const OUT_STATS: &str = "adjacency.out.stats";
 /// The data of the in-adjacency of a directed graph: the transpose of the out-adjacency
-/// (DESIGN D6), derived from it.
+/// (ADR 0006), derived from it.
 pub const IN_DATA: &str = "adjacency.in.data";
 /// The index of the in-adjacency.
 pub const IN_INDEX: &str = "adjacency.in.index";
@@ -637,9 +637,8 @@ impl<S: ByteSource> ByteSource for Stoppable<'_, S> {
 }
 
 /// An empty buffer with room for `len` elements, from the pages of `memory`: a large one
-/// goes back to the system when it is dropped, so that no thread's heap keeps it
-/// (`design/DECISIONS.md`, "Large buffers get pages of their own"). The caller has
-/// reserved it as `purpose`.
+/// goes back to the system when it is dropped, so that no thread's heap keeps it. The
+/// caller has reserved it as `purpose`.
 pub(crate) fn buffer<T>(
     memory: &Memory,
     len: usize,

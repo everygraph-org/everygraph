@@ -308,7 +308,7 @@ fn a_stream_of_bytes_in_memory_reads_nothing() {
 
 /// A reader that reads one short list reserves about its record, not a window: frontier
 /// kernels make as many readers as the schedule needs, so a window each would make a
-/// run's peak depend on the schedule (the no-OOM suite saw SSSP's peak vary 3×).
+/// run's peak depend on the schedule.
 #[test]
 fn a_reader_of_one_short_list_reserves_about_its_record() {
     let (records, index) = encoded(20_000);

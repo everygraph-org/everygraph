@@ -13,9 +13,9 @@ use crate::{MAX_SEGMENT_BYTES, widen};
 
 /// The largest buffer that code which cuts its work by bytes allocates at once, on
 /// every target: 1 GiB. It is the segment of wasm32 ([`MAX_SEGMENT_BYTES`]): wasm32
-/// refuses any single allocation above 2 GiB (DESIGN D2; the lab hit it at 275 M
-/// edges), and a 1 GiB ceiling leaves room for the allocator's own rounding. Arrays of
-/// per-node and per-entry state follow [`MAX_SEGMENT_BYTES`] instead.
+/// refuses any single allocation above 2 GiB (ADR 0002), and a 1 GiB ceiling leaves room
+/// for the allocator's own rounding. Arrays of per-node and per-entry state follow
+/// [`MAX_SEGMENT_BYTES`] instead.
 pub const MAX_ALLOCATION_BYTES: u64 = 1 << 30;
 
 /// Smallest capacity a growing vector allocates, in elements.
@@ -53,13 +53,11 @@ type Segment<T> = Vec<T, &'static (dyn Allocator + Sync)>;
 /// the compiler removes bounds checks as for any slice. Indexing (`v[i]`) costs what a
 /// slice index costs within the first segment; beyond it, a shift, a mask, a load of
 /// the segment's address and two bounds checks. Random access spread over many
-/// segments is much slower than over one (1.71–1.84× in `PageRank` on lj and orkut with
-/// segments of 2^16 elements; ADR 0002,
-/// `bench/results/segvec/20261125T210132Z-14b90a211e8d.jsonl`).
+/// segments is much slower than over one (ADR 0002).
 ///
 /// A result must not depend on where segments end: their length depends on
 /// `size_of::<T>()`, and code that reduces per segment would change its answer with it
-/// (DESIGN D14). Chunks of [`for_each_chunk_mut`](Self::for_each_chunk_mut) and of
+/// (ADR 0014). Chunks of [`for_each_chunk_mut`](Self::for_each_chunk_mut) and of
 /// [`par`] are placed by the grain only.
 pub struct SegVec<T: Copy> {
     // Dropped before the reservation: memory is freed before it is given back.

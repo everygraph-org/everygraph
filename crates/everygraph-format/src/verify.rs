@@ -120,7 +120,7 @@ pub struct Report {
     /// reads as [`generation`](Self::generation): its table of contents is damaged, or
     /// its header block is damaged or was cut short while it was written. No reader can
     /// tell these from a commit that never finished, so it is not a problem
-    /// (`design/DECISIONS.md`, "A lost newest commit").
+    /// (`docs/api-sketch.md` § 5.3).
     pub lost_generation: Option<u64>,
     /// Sections in the table of contents.
     pub sections: usize,

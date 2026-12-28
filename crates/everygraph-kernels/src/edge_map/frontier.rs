@@ -99,10 +99,9 @@ impl<'g> Frontier<'g> {
 }
 
 /// Beamer's switch to pulling: when the frontier's out-entries exceed the entries of the
-/// nodes not reached over `ALPHA` (GAP's and the lab's 15, FINDINGS § B1).
+/// nodes not reached over `ALPHA` (15, GAP's).
 const ALPHA: u64 = 15;
-/// Back to pushing when a shrinking frontier holds at most `n / BETA` nodes (GAP's and
-/// the lab's 18).
+/// Back to pushing when a shrinking frontier holds at most `n / BETA` nodes (18, GAP's).
 const BETA: u64 = 18;
 
 /// The sum of a push step: the out-entries of the nodes it claims, and their number.

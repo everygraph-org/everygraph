@@ -3,9 +3,10 @@
 //! The planner through `run::execute`, on the oracle's CI corpus:
 //!
 //! - every choice it can make — tier, regime, threads, read mode, advice — gives the
-//!   bits of the in-memory run on raw arrays (DESIGN D14), the mapped regime reading a
-//!   memory map of a file and the streamed regime the file in its plan's read mode; a directed graph's operations read its in-lists as a graph file stores
-//!   them, and its undirected projection, merged in memory;
+//!   bits of the in-memory run on raw arrays (ADR 0014), the mapped regime reading a
+//!   memory map of a file and the streamed regime the file in its plan's read mode; a
+//!   directed graph's operations read its in-lists as a graph file stores them, and its
+//!   undirected projection, merged in memory;
 //! - a plan's peak bounds what the run reserves, and at a budget of exactly the
 //!   smallest budget it names the run fits, while one byte less is refused before any
 //!   work; the smallest budget is the one of the fewest threads, and every forced choice

@@ -708,11 +708,11 @@ proptest! {
     }
 }
 
-/// D27, refined: a build whose stages after its cut do not fit at the least its sample
-/// allows is refused before any work, also where what it holds until its cut fits, since
-/// its cut would refuse it with all its input read. From that least on it is admitted, and
-/// holds its budget until its cut decides it: the budget is its peak's value and high
-/// end (P-7, as a call admitted to its checkpoint).
+/// A build whose stages after its cut do not fit at the least its sample allows is refused
+/// before any work, also where what it holds until its cut fits, since its cut would
+/// refuse it with all its input read. From that least on it is admitted, and holds its
+/// budget until its cut decides it: the budget is its peak's value and high end (P-7, as a
+/// call admitted to its checkpoint).
 #[test]
 fn a_build_its_cut_would_refuse_is_refused_before_any_work() {
     // One block, whose index and spill buffers after the cut pass what the counting
@@ -858,11 +858,11 @@ fn kept_blocks_leave_room_for_the_whole_reserve_of_a_build() {
 }
 
 /// A budget that a refusal names completes with the same command, whatever its threads
-/// (P-14, box "the most threads" of #702): asked for 1 to 8 threads, at budgets from the
-/// least one thread is admitted in to the least of all, a build completes on the most
-/// threads its budget holds, or it is refused after its read, once, and completes at each
-/// budget named there, typed as the refusal types it. 250,000 rows `i i+1000000`, and the
-/// same with a hub that only the cut knows ([`with_late_hubs`]).
+/// (P-14): asked for 1 to 8 threads, at budgets from the least one thread is admitted in
+/// to the least of all, a build completes on the most threads its budget holds, or it is
+/// refused after its read, once, and completes at each budget named there, typed as the
+/// refusal types it. 250,000 rows `i i+1000000`, and the same with a hub that only the
+/// cut knows ([`with_late_hubs`]).
 #[test]
 fn a_budget_named_completes_whatever_the_threads_asked() {
     use everygraph_ingest::build::{BuildOptions, GraphOptions};
@@ -2743,9 +2743,8 @@ fn the_document_of_a_build_says_its_sample_its_regime_and_its_kept_phases() {
     }
     assert_eq!(regimes, ["in_memory", "on_disk"]);
     // On disk below 1×, at every budget from the least to the one in memory, the reason
-    // says what the rest of the build leaves for the items (E17 of
-    // `design/preview/explain.md`): what the build's rule gives them of the ledger less
-    // the other holders of the stages that hold items, never 0 B.
+    // says what the rest of the build leaves for the items: what the build's rule gives
+    // them of the ledger less the other holders of the stages that hold items, never 0 B.
     let least = admitted_least(&many, 2);
     let mut below = 0;
     // Refused budgets too, of the small input below its least: there the other holders

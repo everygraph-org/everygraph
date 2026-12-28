@@ -15,7 +15,7 @@ use crate::text::{Layout as TextLayout, OnInvalid, Times};
 /// What happens to a row from a node to itself (`docs/spec/graph-semantics.md` § 2.3).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SelfLoops {
-    /// Dropped and counted (the default, A3).
+    /// Dropped and counted (the default).
     #[default]
     Drop,
     /// Kept: a pair of the node with itself.
@@ -25,7 +25,7 @@ pub enum SelfLoops {
 /// What happens to a row whose pair was seen before (`graph-semantics.md` § 2.4).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Duplicates {
-    /// Each row is an event of its pair (the default, A1).
+    /// Each row is an event of its pair (the default).
     #[default]
     Events,
     /// The pair keeps its first row; the others are dropped and counted.

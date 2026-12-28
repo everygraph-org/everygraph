@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The compressed adjacency codec (DESIGN D4, ADR 0042, `docs/spec/eg-adjacency.md`).
+//! The compressed adjacency codec (ADR 0004, `docs/spec/eg-adjacency.md`).
 //!
 //! An adjacency of `n` sorted lists is stored as two parts:
 //!

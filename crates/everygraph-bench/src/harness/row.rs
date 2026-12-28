@@ -145,7 +145,7 @@ pub struct MemoryRecord {
     /// Largest anonymous memory sampled. This is what a planner must budget.
     pub anon_peak_bytes: u64,
     /// Largest page cache charged to the run, sampled. Memory maps live here, which
-    /// is why RSS alone misleads (FINDINGS § B1).
+    /// is why RSS alone misleads (`docs/FINDINGS.md`, "Reading and writing files").
     pub file_peak_bytes: u64,
     /// Number of samples.
     pub samples: u64,
@@ -758,9 +758,9 @@ pub(crate) mod tests {
         assert_eq!(read_rows(&path).expect("read"), rows);
     }
 
-    /// The fields added by #142, #195 and #286 are additive: a row written before them
-    /// reads with "not a warm-up", "not interleaved", "I/O known", "levels and
-    /// GiB-seconds not recorded", and keeps its metrics.
+    /// A field that a row lacks is read with its default: such a row reads with "not a
+    /// warm-up", "not interleaved", "I/O known", "levels and GiB-seconds not recorded",
+    /// and keeps its metrics.
     #[test]
     fn rows_without_the_later_fields_still_read() {
         let mut v = serde_json::to_value(sample_row("pr32", 1, 0.38)).expect("serializes");

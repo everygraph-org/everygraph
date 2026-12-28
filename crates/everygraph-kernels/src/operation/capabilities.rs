@@ -25,7 +25,7 @@ pub enum Stability {
     Stable,
 }
 
-/// How an operation reads its lists (DESIGN D11, ux-contract § 3.2), the fastest first.
+/// How an operation reads its lists (ADR 0011, ux-contract § 3.2), the fastest first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Regime {
     /// The state and the compressed edges fit the budget.
@@ -48,7 +48,7 @@ pub const DETERMINISTIC: &str = "deterministic";
 /// What an operation can do, whatever its parameters.
 #[derive(Clone, Copy, Debug)]
 pub struct Capabilities {
-    /// The same bits at any thread count, chunking and source (DESIGN D14), for every
+    /// The same bits at any thread count, chunking and source (ADR 0014), for every
     /// call that does not set its flag [`DETERMINISTIC`] to false.
     pub deterministic: bool,
     /// The regimes it runs in.

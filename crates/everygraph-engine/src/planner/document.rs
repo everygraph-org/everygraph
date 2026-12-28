@@ -667,8 +667,8 @@ impl Plan {
     }
 
     /// Whether the figures of an experimental operation are upper bounds: each holder its
-    /// entry declares has a bound and no known least, so a run holds less, often far less
-    /// (`design/preview/explain.md` § 7).
+    /// entry declares has a bound and no known least, so a run holds less, often far
+    /// less.
     fn upper_bounds(&self) -> bool {
         let mut state = self.cost.stages.iter().flat_map(|s| &s.state);
         self.call.entry().sheet.stability == Stability::Experimental
@@ -977,7 +977,7 @@ impl Plan {
                 "ratio": self.ratio(),
                 "read_mode": self.read_mode.name(),
                 "read_mode_because": self.read_because(),
-                // A resident share is chosen at a pass boundary (#447).
+                // A resident share is chosen at a pass boundary (#434).
                 "resident_share": 0,
                 "resident": match self.resident {
                     Resident::Budget => "budget",

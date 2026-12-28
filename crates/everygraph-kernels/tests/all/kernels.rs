@@ -180,7 +180,7 @@ impl Stream {
 
 /// How a kernel reads a graph. A relation runs one side `Plain` and the other `Spread`,
 /// so a relation that holds bit for bit also holds across sources, threads, chunks,
-/// scan orders and budgets (DESIGN D14).
+/// scan orders and budgets (ADR 0014).
 #[derive(Clone, Copy, Debug)]
 enum Read {
     /// Raw arrays, on 1 thread, with the default settings.

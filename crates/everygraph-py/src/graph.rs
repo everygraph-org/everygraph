@@ -51,7 +51,7 @@ static ROOT: OnceLock<Arc<Budget>> = OnceLock::new();
 /// [`process_budget`] when a graph or a call first needs it, and raised to any larger
 /// budget given to a call or a build once it fits. It holds the process's own part of
 /// the reserve once (P-21), so that no call claims it again. Its large buffers are on
-/// pages of their own (`design/DECISIONS.md`, "Large buffers get pages of their own").
+/// pages of their own (ADR 0031).
 ///
 /// # Panics
 ///
@@ -62,8 +62,8 @@ pub(crate) fn root() -> &'static Arc<Budget> {
 }
 
 /// Sets the process budget, the first time only: `bytes` (`EVERYGRAPH_MEMORY`, which
-/// the package reads and passes), or the default now on the physical cores (P-11).
-/// Returns it, `None` when the process has none ([`NO_LIMIT`]).
+/// the package reads and passes), or the default now on the physical cores. Returns it,
+/// `None` when the process has none ([`NO_LIMIT`]).
 ///
 /// # Errors
 ///

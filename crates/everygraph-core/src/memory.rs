@@ -2,11 +2,10 @@
 
 //! Memory accounting: the budget, reservations, and the system probe interface.
 //!
-//! The promise "never run out of memory" (DESIGN § 2, D11) is kept by asking before
+//! The promise "never run out of memory" (ADR 0035) is kept by asking before
 //! allocating: every large buffer is reserved against the user's budget first, and a
 //! request that does not fit is refused with a typed error while nothing has been
-//! allocated yet. The only out-of-memory kill in the lab came from O(n) state that
-//! nobody had counted.
+//! allocated yet.
 //!
 //! # How memory is meant to be held
 //!
@@ -28,8 +27,8 @@
 //!   untracked memory; prefer the two types above.
 //!
 //! The accountant of the engine is [`Budget`]. It limits anonymous memory, records
-//! file-backed memory without limiting it (a mapped file is reclaimable page cache,
-//! FINDINGS § B1), and keeps the current and peak bytes per purpose for reports.
+//! file-backed memory without limiting it (a mapped file is reclaimable page cache), and
+//! keeps the current and peak bytes per purpose for reports.
 //!
 //! What the operating system states about memory (physical memory, a container's limit,
 //! what is available now) is read outside this crate, through [`MemoryProbe`]: the core
@@ -51,17 +50,16 @@
 //!
 //! # Where the buffers come from
 //!
-//! The budget bounds the process's anonymous memory, not only the ledger
-//! (`design/DECISIONS.md`, "The memory promise covers the process"). A general
-//! allocator keeps blocks that were freed, so the process can hold more than the
-//! ledger says: glibc kept more than the budget in the dictionary builds
-//! (`docs/FINDINGS.md`, "Memory and native I/O"). So the buffers that [`SegVec`](crate::SegVec) and
-//! [`ScratchPool`](crate::ScratchPool) allocate come from the accountant's [`Pages`]: an
-//! allocator that a native build points at `everygraph_io::PAGES`, which maps every
-//! large block on its own and unmaps it when the block is freed. The core makes no
-//! system call: it only holds the allocator it is given. [`Pages::HEAP`], the global
-//! allocator, is the default and what wasm32 uses. An allocator may keep freed blocks for
-//! reuse ([`Kept`]); a root budget counts them as held.
+//! The budget bounds the process's anonymous memory, not only the ledger (ADR 0035). A
+//! general allocator keeps blocks that were freed, so the process can hold more than the
+//! ledger says (`docs/FINDINGS.md`, "Memory that the allocator keeps"). So the buffers
+//! that [`SegVec`](crate::SegVec) and [`ScratchPool`](crate::ScratchPool) allocate come
+//! from the accountant's [`Pages`]: an allocator that a native build points at
+//! `everygraph_io::PAGES`, which maps every large block on its own and unmaps it when the
+//! block is freed. The core makes no system call: it only holds the allocator it is
+//! given. [`Pages::HEAP`], the global allocator, is the default and what wasm32 uses. An
+//! allocator may keep freed blocks for reuse ([`Kept`]); a root budget counts them as
+//! held.
 
 use std::alloc::{Allocator, Global};
 use std::error::Error;

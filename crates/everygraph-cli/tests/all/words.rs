@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! What a new user is told (`design/preview/first-use.md`, U7): a refusal names the thing
-//! that is wrong and a way that works.
+//! What a new user is told: a refusal names the thing that is wrong and a way that works.
 
 #![forbid(unsafe_code)]
 

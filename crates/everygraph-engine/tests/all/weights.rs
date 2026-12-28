@@ -391,7 +391,7 @@ fn ignores_direction(call: &Call) -> bool {
 /// An operation that ignores the direction gives on a directed graph the result of the same
 /// rows read as undirected, where a pair weighs what its two arcs weigh. A directed graph has
 /// the columns `in_degree` and `out_degree` too, which count the arcs of one direction
-/// (`docs/spec/graph-semantics.md` § 9).
+/// (`docs/spec/graph-semantics.md` § 6).
 ///
 /// It fails when one of two opposite arcs is dropped, or when a pair of the projection
 /// weighs 1.

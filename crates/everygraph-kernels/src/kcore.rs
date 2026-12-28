@@ -22,7 +22,7 @@
 //!   is detected, so it costs time and never gives a wrong core number.
 //!
 //! Core numbers are unique, so the result does not depend on the threads, the order in
-//! which updates land, or the draws (DESIGN D14). Lists are those of the undirected
+//! which updates land, or the draws (ADR 0014). Lists are those of the undirected
 //! projection: symmetric, one entry per pair.
 //!
 //! A node's own entry (a kept loop) is not a neighbour (`docs/spec/graph-semantics.md`
@@ -53,7 +53,8 @@ const UNSET: u32 = u32::MAX;
 const QUEUE: usize = 128;
 
 /// Entries of a list that a local queue does not take: 16 parts of [`PART_ENTRIES`].
-/// Lower, the subrounds add up to more than the parts save (FINDINGS § K).
+/// Lower, the subrounds add up to more than the parts save (`docs/FINDINGS.md`,
+/// "Constants of the code").
 const LONG: usize = 16 * PART_ENTRIES;
 
 /// Nodes per task of the passes outside the drivers.

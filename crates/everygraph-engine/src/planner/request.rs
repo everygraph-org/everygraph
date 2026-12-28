@@ -30,7 +30,7 @@ pub enum Origin {
     Default,
 }
 
-/// Where the kernels read lists from (DESIGN D4).
+/// Where the kernels read lists from (ADR 0004).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tier {
     /// The compressed adjacency of the graph file.

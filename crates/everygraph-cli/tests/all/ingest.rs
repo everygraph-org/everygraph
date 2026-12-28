@@ -436,10 +436,9 @@ fn sparse_integers_complete_on_any_threads_where_one_does() {
     }
 }
 
-/// O8 of `design/preview/operations.md`: a build whose budget does not hold the threads
-/// asked for says so in its plan and in one line under its result, with what they all need;
-/// its document has both numbers. One that runs on all of them says nothing, nor does
-/// `--json` on standard error.
+/// A build whose budget does not hold the threads asked for says so in its plan and in one
+/// line under its result, with what they all need; its document has both numbers. One that
+/// runs on all of them says nothing, nor does `--json` on standard error.
 #[test]
 fn a_build_on_fewer_threads_than_asked_says_so() {
     let dir = dir("ingest", "fewer-threads");
@@ -508,9 +507,8 @@ fn invalid_rows_are_refused_with_their_lines() {
     assert!(reason.starts_with("the gzip data is damaged"), "{reason}");
 }
 
-/// The words of a read that the previews of `design/preview/own-data.md` draw: `args` on a
-/// file of `text`, its exit status, and what it prints, without its phases, its times and
-/// sizes.
+/// The words of a read: `args` on a file of `text`, its exit status, and what it prints,
+/// without its phases, its times and sizes.
 #[test]
 fn a_file_is_read_and_refused_in_the_words_of_the_previews() {
     let summary = "  edges     undirected (the column names give no direction)\n            \
@@ -682,9 +680,9 @@ fn refused(dir: &Path, file: &str) -> (serde_json::Value, String) {
     (document, words[error..].to_owned())
 }
 
-/// `00100` and `100` are two nodes (U1 of `design/preview/first-use.md`): in the first lines
-/// it makes the column text, and the plan says why; after them it is refused with its line
-/// and the way, which works; with another invalid row, both ways are given.
+/// `00100` and `100` are two nodes: in the first lines it makes the column text, and the
+/// plan says why; after them it is refused with its line and the way, which works; with
+/// another invalid row, both ways are given.
 #[test]
 fn an_identifier_that_starts_with_a_zero_is_kept_or_refused() {
     let dir = dir("ingest", "zeros");
@@ -738,9 +736,9 @@ fn an_identifier_that_starts_with_a_zero_is_kept_or_refused() {
     );
 }
 
-/// A Matrix Market file and a KONECT file of two kinds of node are refused before the read
-/// (U2 of `design/preview/first-use.md`), whatever their names; what each refusal says to
-/// change makes the file one that is read. `% sym` is a comment.
+/// A Matrix Market file and a KONECT file of two kinds of node are refused before the
+/// read, whatever their names; what each refusal says to change makes the file one that is
+/// read. `% sym` is a comment.
 #[test]
 fn a_format_that_looks_like_an_edge_list_is_refused_before_the_read() {
     let dir = dir("ingest", "formats");
@@ -979,7 +977,7 @@ fn a_dry_run_prints_the_plan_and_writes_nothing() {
 
     // The least it names is the smallest budget admitted before any work; one byte less
     // is refused. Admitted, the build is decided at its cut: until then it holds its
-    // budget, the peak's value and high end, and the text's `needs peak` (P-7, D27).
+    // budget, the peak's value and high end, and the text's `needs peak` (P-7, ADR 0031).
     let dry = |budget: u64, json: bool| {
         let memory = budget.to_string();
         let mut args = vec!["ingest", "edges.txt", "--dry-run", "--threads", "1"];
@@ -1177,8 +1175,8 @@ fn a_zstd_frame_with_a_larger_window_names_a_budget_that_completes() {
 /// A compressed input is planned from a guess, and once its plain copy is written, on a
 /// sample of that, before the read (P-22): refused there, it goes on from the copy at the
 /// budget named, to the graph of the plain text. gzip, and zstd whose text is many times
-/// what its size says, which is told so (R2 of `design/preview/refusals.md`). A run told
-/// the last budget at once completes as well.
+/// what its size says, which is told so. A run told the last budget at once completes as
+/// well.
 #[test]
 fn a_compressed_input_is_planned_again_on_its_plain_copy() {
     let dir = dir("ingest", "compressed-budget");
@@ -1208,8 +1206,7 @@ fn a_compressed_input_is_planned_again_on_its_plain_copy() {
         // Its two largest holders, not what the read counted.
         assert!(copied["cause"]["parts"].is_object(), "{copied}");
         assert_eq!(copied["cause"]["copy"].is_object(), larger, "{copied}");
-        // Refused before the copy, nothing is there; refused on it, it is kept (O9 of
-        // `design/preview/operations.md`).
+        // Refused before the copy, nothing is there; refused on it, it is kept.
         assert!(before.trim_end().ends_with("Nothing was written."));
         let last = words.lines().map(str::trim).collect::<Vec<_>>().join(" ");
         assert!(

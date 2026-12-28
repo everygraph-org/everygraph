@@ -23,7 +23,7 @@ parallel = ["dep:rayon"]
 # "The portability rule").
 rayon = { workspace = true, optional = true }
 # The transcendentals of `math`. Pinned exactly: another version may return other bits
-# (docs/research/sota-numerics.md, rule R14). Without the `arch` feature it has one
+# (docs/spec/numerics.md, R14). Without the `arch` feature it has one
 # code path, in Rust, for every target.
 libm = { version = "=0.2.16", default-features = false }
 

@@ -30,8 +30,8 @@ use crate::graph::{self, Graph, Shared};
 use crate::run::{Event, Events, run};
 
 /// Plain text at least this large is built into `NAME.eg` beside the input when `out`
-/// is not given; less stays in memory (`docs/api-sketch.md` § 2.8, a † value). The
-/// plain text of a compressed input is as large as [`Prepared::plain_bytes`] guesses.
+/// is not given; less stays in memory (`docs/api-sketch.md` § 2.8). The plain text of a
+/// compressed input is as large as [`Prepared::plain_bytes`] guesses.
 const FILE_FROM_BYTES: u64 = 100_000_000;
 
 /// The phases of a build, in order.
@@ -183,8 +183,8 @@ fn open_input(ask: &Ask, limit: u64, memory: &Memory) -> Result<Opened, Fail> {
 }
 
 /// The job of a read of the text edge list at `path` with the arguments `asked`, from its
-/// first lines, before any work: its fingerprint (`docs/ux-contract.md` G-19), and the call
-/// as the ways forward of its errors write it again ([`Asked::again`]). The read is given `memory` bytes.
+/// first lines, before any work: its fingerprint, and the call as the ways forward of its
+/// errors write it again ([`Asked::again`]). The read is given `memory` bytes.
 #[pyfunction]
 #[pyo3(signature = (path, asked, *, memory))]
 pub(crate) fn inspect(

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The determinism suite (issue #54, DESIGN D14): a deterministic operation gives the
-//! same bits at any thread count, chunking, source and repetition. A development crate
+//! The determinism suite (ADR 0014): a deterministic operation gives the same bits at any
+//! thread count, chunking, source and repetition. A development crate
 //! (`publish = false`): nothing shipped depends on it.
 //!
 //! - [`grid`]: the configurations a result must not depend on: 1, 2, 3, 8 and 32
@@ -231,7 +231,7 @@ fn at_once<T: Send>(grid: &[Config], f: impl Fn(Config) -> T + Sync) -> Vec<T> {
 
 /// A weight log-uniform over 2^-20 to 2^21 from `rng`: a random exponent and mantissa.
 /// Such weights make a float sum depend on its order, where unit weights do not
-/// (`docs/research/sota-numerics.md`, R15a).
+/// (`docs/spec/numerics.md`, R15a).
 pub fn wide_weight(rng: &mut SplitMix64) -> f64 {
     let exponent = 1023 - 20 + rng.below(41);
     f64::from_bits(exponent << 52 | rng.next_u64() >> 12)

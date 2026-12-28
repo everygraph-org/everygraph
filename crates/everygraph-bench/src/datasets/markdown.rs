@@ -176,8 +176,8 @@ mod tests {
         let current = readme.get(start..end).expect("in bounds");
         assert!(
             current == generated.trim_end(),
-            "datasets/README.md is out of date: run `everygraph-bench list --markdown` and \
-             paste its output between the markers"
+            "datasets/README.md is out of date: run \
+             `everygraph-bench list --write-readme datasets/README.md`"
         );
     }
 

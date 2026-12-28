@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 """Every test that a tool names exists: a renamed or moved test fails here, at the merge,
-not later in the job that names it (the TSan job of dev failed for a day after a test
-file moved, #817).
+not later in the job that names it.
 
 It reads the workspace's tests from `cargo nextest list` (after the nextest step of the
 gate, which built them) and checks what these files name:

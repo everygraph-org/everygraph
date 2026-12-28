@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Property columns (DESIGN D9, ADR 0009 and 0028, `docs/spec/eg-columns.md`).
+//! Property columns (ADR 0009 and 0028, `docs/spec/eg-columns.md`).
 //!
 //! A column is stored as up to three container sections:
 //!

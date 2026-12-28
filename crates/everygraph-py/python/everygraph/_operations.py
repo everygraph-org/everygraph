@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
-"""The operations of the registry as `Graph` methods (`docs/api-sketch.md` § 3.2). At
-import, each operation that `_native.operations()` lists (a JSON array) becomes a method of
-`Operations`, which `Graph` inherits, with the operation's name, parameters, defaults and
-doc lines. No method is written per operation: each calls `Graph._operation`, which
-checks the values by their types and runs the operation through the engine.
-`tools/python_stubs.py` writes the type stubs (`_operations.pyi`) from the same listing.
+"""The operations of the registry as `Graph` methods. At import, each operation that
+`_native.operations()` lists (a JSON array) becomes a method of `Operations`, which `Graph`
+inherits, with the operation's name, parameters, defaults and doc lines. No method is
+written per operation: each calls `Graph._operation`, which checks the values by their
+types and runs the operation through the engine. `tools/python_stubs.py` writes the type
+stubs (`_operations.pyi`) from the same listing.
 """
 
 from __future__ import annotations
@@ -18,8 +18,8 @@ from . import _native
 
 Op = dict[str, Any]
 
-# The parameters of every planned call, after the operation's own (§ 2.4): name,
-# annotation, default.
+# The parameters of every planned call, after the operation's own (`docs/api-sketch.md`
+# § 2.4): name, annotation, default.
 RUN = (
     ("memory", "Size | None", None),
     ("threads", "int | None", None),
@@ -32,8 +32,8 @@ _TYPES = {"bool": "bool", "count": "int", "int": "int", "real": "float", "node":
 
 
 def is_weight(param: dict[str, Any]) -> bool:
-    """Whether `param` is the `weight` of § 2.4, which Python takes as `True`, `False` or
-    the name of a weight column."""
+    """Whether `param` is the `weight` that Python takes as `True`, `False` or the name of
+    a weight column."""
     return param["column"]
 
 
@@ -125,7 +125,7 @@ def method(op: Op) -> Callable[..., Any]:
     sig = signature(op)
 
     def call(self: Any, /, *args: Any, **kwargs: Any) -> Any:
-        # `_force` is for tests, in no signature (E13 of `design/preview/explain.md`).
+        # `_force` is for tests, in no signature.
         force = kwargs.pop("_force", None)
         bound = sig.bind(self, *args, **kwargs)
         bound.apply_defaults()

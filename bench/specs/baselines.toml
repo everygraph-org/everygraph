@@ -1,23 +1,19 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 #
-# Reference tools on the kernels and community detection of FINDINGS § B1 and § B2:
-# NetworKit, python-igraph, GVE-Louvain/Leiden and DuckDB (the ingest bar). The runners
-# are bench/runners/run.py (uv-locked, versions there). Every row stores the runner's
-# own account of what ran (`tool`, `version`, `algorithm`, `options`), and the SHA-256
-# of the Python interpreter, of run.py and of the GVE binaries.
-#
-# The lab's numbers for these tools (9f0476a5d069:lab/a-baselines/results/, FINDINGS § B1 "NetworKit
-# 3.42 s", § B2 "GVE-Leiden binary") were taken on a shared machine; this spec has no
-# references for them, so its first official run is their first idle measurement.
+# Other tools on the kernels, the communities and the ingest of a text file: NetworKit,
+# python-igraph, GVE-Louvain and GVE-Leiden, and DuckDB. The runners are
+# bench/runners/run.py (uv-locked, with the versions). Every row stores the runner's own
+# account of what ran (`tool`, `version`, `algorithm`, `options`), and the SHA-256 of the
+# Python interpreter, of run.py and of the GVE binaries.
 #
 # Run: everygraph-bench run baselines --official --data "$EVERYGRAPH_DATA"
-# (about 35 minutes, an estimate from the lab's timings; the preparation downloads the
-# runners' wheels and GVE's sources the first time, and needs the network then).
+# (about 35 minutes, an estimate; the preparation downloads the runners' wheels and GVE's
+# sources the first time, and needs the network then).
 
 schema = 1
 name = "baselines"
-description = "NetworKit, igraph, GVE and DuckDB on the kernels, communities and ingest of § B1/B2"
-reference = "9f0476a5d069:lab/a-baselines; docs/FINDINGS.md § B1, § B2"
+description = "NetworKit, igraph, GVE and DuckDB on kernels, communities and ingest"
+reference = "#100"
 # Every row records the SHA-256 of the interpreter and of the runner.
 binaries = ["{py}", "{repo}/bench/runners/run.py"]
 
@@ -34,8 +30,7 @@ timeout = "15m"
 py = "{repo}/bench/runners/.venv/bin/python"
 run = "{py} {repo}/bench/runners/run.py"
 gve = "{work}/gve"
-# Pinned commits of github.com/puzzlef/{louvain,leiden}-communities-openmp (MIT), the
-# newest on 2026-11-25 (both of 2025-04-08). The lab did not record which it built.
+# Pinned commits of github.com/puzzlef/{louvain,leiden}-communities-openmp (MIT).
 louvain_commit = "e228af3e1e611ce3d94f984b5217b2bc367875b5"
 leiden_commit = "f741a40717a1b207d53289c5cdda36ce858477a7"
 
@@ -84,7 +79,7 @@ done
 creates = "{gve}/leiden-{leiden_commit}-t32"
 needed_by = ["gve-louvain", "gve-leiden"]
 
-# --- kernels: NetworKit and igraph on orkut, as § B1 compares -------------------------------
+# --- kernels: NetworKit and igraph on orkut ------------------------------------------------
 
 [[benchmark]]
 name = "networkit-kernels"
@@ -120,7 +115,7 @@ metric = [
   { name = "load_seconds", json = "/load_seconds", unit = "s" },
 ]
 
-# --- community detection on lj and orkut, as § B2 compares ----------------------------------
+# --- community detection on lj and orkut ---------------------------------------------------
 
 [[benchmark]]
 name = "networkit-communities"
@@ -190,7 +185,7 @@ metric = [
   { name = "modularity", regex = '([0-9.]+) modularity[^}]*\} leidenStaticOmp' },
 ]
 
-# --- the ingest bar of § B1 --------------------------------------------------------------------
+# --- the ingest of a text file: DuckDB -----------------------------------------------------
 
 [[benchmark]]
 name = "duckdb-ingest"

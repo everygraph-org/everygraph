@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! `everygraph compact FILE [--out NEW]` (`docs/api-sketch.md` § 5.1; ADR 0027;
-//! `design/DECISIONS.md`, "The `compact` command"): a copy of the graph file that holds
-//! only what its newest commit uses.
+//! `everygraph compact FILE [--out NEW]` (`docs/api-sketch.md` § 5.1; ADR 0027): a copy
+//! of the graph file that holds only what its newest commit uses.
 //!
 //! In place, the copy is written as `FILE.partial` and renamed over `FILE` once
 //! durable; a `FileSink` on `FILE` is held from before the copy starts until the

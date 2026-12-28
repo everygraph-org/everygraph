@@ -13,10 +13,9 @@ use crate::{MAX_ALLOCATION_BYTES, widen};
 /// Scratch buffers for the chunks of a parallel loop: one buffer per chunk that can run
 /// at once, all reserved when the pool is made and released when it is dropped.
 ///
-/// Per-thread scratch is the memory a lab accountant missed most easily: a hash table
-/// or a dense array per worker, allocated inside the loop, multiplied by a thread count
-/// nobody wrote down. A pool makes that product a reservation the plan can check
-/// before work starts.
+/// Per-thread scratch is the memory that is most easily not counted: a hash table
+/// or a dense array per worker, allocated inside the loop, multiplied by the thread
+/// count. A pool makes that product a reservation the plan can check before work starts.
 ///
 /// [`with`](Self::with) lends a free buffer to a chunk. It never waits: when every
 /// buffer is in use, the chunk gets a temporary buffer, reserved for the duration of
@@ -36,7 +35,7 @@ use crate::{MAX_ALLOCATION_BYTES, widen};
 /// value, and must be returned that way — the usual idiom is a dense array plus a list
 /// of the positions touched, reset before returning. Which buffer a chunk gets depends
 /// on timing, so a buffer returned dirty would make results depend on the schedule
-/// (DESIGN D14). Debug builds check it on every return (so `fill` must equal itself: not
+/// (ADR 0014). Debug builds check it on every return (so `fill` must equal itself: not
 /// a NaN). A buffer whose user panicked is never lent again.
 ///
 /// Elements are `Copy`, so that a buffer holds no heap memory outside the budget. The

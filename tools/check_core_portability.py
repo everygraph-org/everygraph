@@ -11,8 +11,8 @@ checked here:
    everygraph-core, direct and transitive, must be in ALLOWED_DEPENDENCIES.
 2. Conditional compilation. Code under `#[cfg(not(clippy))]`, or under a target that
    the lint run does not build (`#[cfg(windows)]`), is never linted. So every `cfg`
-   in the crate must use only the predicates in ALLOWED_CFG, and CONTRIBUTING.md
-   lists a lint run for each configuration those predicates can select.
+   in the crate must use only the predicates in ALLOWED_CFG, and tools/gate.sh has a lint
+   run for each configuration those predicates can select.
 3. The `forbid` line. The lints cannot be switched off with an inner `#[allow]`
    because the crate root forbids them. So every crate root of everygraph-core
    (lib.rs, and any file under tests/, benches/, examples/ or src/bin/) must
@@ -49,7 +49,7 @@ CORE = ROOT / "crates" / "everygraph-core"
 
 # Every package everygraph-core may link, with any feature, on any target (normal and
 # build dependencies; dev-dependencies are for tests only and are not listed).
-# All of these are pure Rust: the core takes no C or C++ dependency (DESIGN D1).
+# All of these are pure Rust: the core takes no C or C++ dependency (ADR 0001).
 ALLOWED_DEPENDENCIES = {
     # The `parallel` feature. Only `everygraph_core::par` uses it.
     "rayon",

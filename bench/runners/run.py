@@ -11,27 +11,24 @@ and prints one JSON line:
      "load_seconds", "seconds", "result": {...}}
 
 `algorithm` names exactly what was called, with the options that change what is
-computed: a "triangle count" baseline once turned out to be a clustering coefficient
-in a slow mode (docs/WORKER.md § 1). `seconds` times the tool's call alone, in process:
-loading and conversion are in `load_seconds`, and turning the tool's answer into
-`result` (summing scores, computing modularity) is after the clock stops. The harness
-measures the whole process around it and stores `tool`, `version`, `algorithm` and
-`options` in every row. Thread counts come from the environment the spec sets
-(OMP_NUM_THREADS before any import) and from `--threads`.
+computed: a "triangle count" can be a clustering coefficient in a slow mode. `seconds`
+times the tool's call alone, in process: loading and conversion are in `load_seconds`,
+and turning the tool's answer into `result` (summing scores, computing modularity) is
+after the clock stops. The harness measures the whole process around it and stores
+`tool`, `version`, `algorithm` and `options` in every row. Thread counts come from the
+environment the spec sets (OMP_NUM_THREADS before any import) and from `--threads`.
 
 `--trials K` runs the call K times in the process; `seconds` is their median,
 `seconds_min` the fastest. `--dump FILE` writes the result for `validate`.
 
 Also `python run.py convert mtx --graph DIR --out FILE`: MatrixMarket for GVE; `sg`,
-`wsg`, `wsg-sym` and `wsg-sym64`: GAP's serialized graphs, the last three weighted:
-`wsg` with the costs of `edge_map_bench --kernel sssp` (integers 1 to 255, a function of
-the entry), the `-sym` ones with the same draw on the undirected pair (`pair_costs`), as
-int32 or f64; `ldbc-csr --input DATASET --out DIR`: a weighted LDBC data set as a CSR directory
-with its costs; `gbbs`: GBBS's binary symmetric format (also Parallel-KCore's and
-PASGAL's `.bin`). And `python run.py gap|gbbs|pkc|pasgal TASK --graph DIR --work DIR
-[--trees DIR]`: the C++ reference tools that bench/references/build.sh builds, on the
-graph files made in `--work` (`GAP_TASKS`, `GBBS_TASKS`, `UCR`); `seconds` is the
-tool's own kernel time (the median trial, or the mean over the sources of `--sources`).
+`wsg-sym` and `wsg-sym64`: GAP's serialized graphs, the last two with the cost of each
+undirected pair (`pair_costs`), as int32 or f64; `gbbs`: GBBS's binary symmetric format
+(also Parallel-KCore's and PASGAL's `.bin`). And `python run.py gap|gbbs|pkc|pasgal TASK
+--graph DIR --work DIR [--trees DIR]`: the C++ reference tools that
+bench/references/build.sh builds, on the graph files made in `--work` (`GAP_TASKS`,
+`GBBS_TASKS`, `UCR`); `seconds` is the tool's own kernel time (the median trial, or the
+mean over the sources of `--sources`).
 `python run.py validate --graph DIR --work DIR ...` checks every tool's result against
 Everygraph's (`validate`).
 `python run.py evict FILE|DIR...` drops the files' pages from the page cache, so that a
@@ -48,7 +45,7 @@ import time
 
 import numpy as np
 
-QUERY_SEED = 42  # the lab's query set (9f0476a5d069:lab/f2-python/scripts/engines/make_queries.py)
+QUERY_SEED = 42
 
 
 # ----------------------------------------------------------------------------- input
@@ -200,7 +197,7 @@ def need_edges(args):
 def igraph(task, csr, args):
     import igraph as ig
 
-    # From text, as F2 did: the numpy 2-D constructor needed more than 6 GB on lj.
+    # From text: the numpy 2-D constructor needs more than 6 GB on lj.
     edges = need_edges(args)
     t = time.perf_counter()
     g = ig.Graph.Read_Edgelist(edges, directed=False)
@@ -239,7 +236,7 @@ def igraph(task, csr, args):
         "leiden": ("igraph.Graph.community_leiden(objective_function='modularity', n_iterations=2)",
                    lambda: g.community_leiden(objective_function="modularity", n_iterations=2),
                    lambda c: modularity(csr, c.membership)),
-        "queries": ("neighbors(), neighborhood_size(order=2), get_shortest_path() on the lab's seed-42 query set", queries),
+        "queries": ("neighbors(), neighborhood_size(order=2), get_shortest_path() on the seed-42 query set", queries),
     }
     dumps = {
         "components": lambda c: np.asarray(c.membership, dtype=np.uint32),
@@ -333,7 +330,7 @@ def duckdb(task, csr, args):
 
     tasks = {
         "ingest": ("DuckDB SQL: read_csv -> dense ids (row_number) -> symmetric, deduplicated, sorted (src, dst) "
-                   "-> Parquet ZSTD (9f0476a5d069:lab/a-baselines/duck_ingest.py)", ingest),
+                   "-> Parquet ZSTD", ingest),
     }
     return ddb.__version__, 0.0, tasks, f"text edge list {args.input}; memory_limit {args.memory_limit}", {}
 
@@ -355,7 +352,7 @@ def gfql(task, csr, args):
         res = g.gfql([n({"id": x}), e_undirected(hops=k), n()], engine="polars")
         return len(res._nodes) - 1
 
-    k = 30  # each hop scans the whole edge frame: the lab used the first 30 inputs
+    k = 30  # each hop scans the whole edge frame, so only the first 30 inputs
     tasks = {
         "queries": ("graphistry GFQL chain [n({id}), e_undirected(hops=k), n()], engine='polars'; first 30 inputs; "
                     "no shortest-path operator",
@@ -426,18 +423,8 @@ TOOLS = {"networkit": networkit, "igraph": igraph, "rustworkx": rustworkx, "duck
 # ----------------------------------------------------------------------------- main
 
 
-def uniform_costs(m, start=0):
-    """`cost(e, false)` of crates/everygraph-kernels/examples/edge_map_bench.rs, for the
-    entries start .. start + m."""
-    z = np.arange(start, start + m, dtype=np.uint64) + np.uint64(0x9E3779B97F4A7C15)
-    z = (z ^ (z >> np.uint64(30))) * np.uint64(0xBF58476D1CE4E5B9)
-    z = (z ^ (z >> np.uint64(27))) * np.uint64(0x94D049BB133111EB)
-    z ^= z >> np.uint64(31)
-    return (np.uint64(1) + z % np.uint64(255)).astype(np.int32)
-
-
 def mix(z):
-    """SplitMix64's finalizer, as edge_map_bench's `cost` applies it."""
+    """SplitMix64's step and finalizer, the same as in the drivers of bench/references."""
     z = z + np.uint64(0x9E3779B97F4A7C15)
     z = (z ^ (z >> np.uint64(30))) * np.uint64(0xBF58476D1CE4E5B9)
     z = (z ^ (z >> np.uint64(27))) * np.uint64(0x94D049BB133111EB)
@@ -464,9 +451,9 @@ WNODE = {"int32": np.dtype([("v", "<i4"), ("w", "<i4")]),
          "f64": np.dtype([("v", "<i4"), ("pad", "<i4"), ("w", "<f8")])}
 
 
-def write_targets(csr, f, weights=None, pairs=False):
-    """The targets, or (target, cost) records: entry costs (`uniform_costs`) or, with
-    `pairs`, the costs of the undirected pairs (`pair_costs`)."""
+def write_targets(csr, f, weights=None):
+    """The targets, or (target, cost) records with the costs of the undirected pairs
+    (`pair_costs`)."""
     m = len(csr.targets)
     with np.errstate(over="ignore"):
         for lo in range(0, m, CHUNK):
@@ -474,18 +461,15 @@ def write_targets(csr, f, weights=None, pairs=False):
             if weights:
                 rec = np.zeros(len(t), dtype=WNODE[weights])
                 rec["v"] = t.view(np.int32)
-                if pairs:
-                    entries = np.arange(lo, lo + len(t), dtype=np.uint64)
-                    u = np.searchsorted(csr.offsets, entries, side="right") - 1
-                    rec["w"] = pair_costs(u, t)
-                else:
-                    rec["w"] = uniform_costs(len(t), lo)
+                entries = np.arange(lo, lo + len(t), dtype=np.uint64)
+                u = np.searchsorted(csr.offsets, entries, side="right") - 1
+                rec["w"] = pair_costs(u, t)
                 rec.tofile(f)
             else:
                 t.tofile(f)
 
 
-def gap_serialized(csr, weights, out, pairs=False):
+def gap_serialized(csr, weights, out):
     """GAP's .sg / .wsg (src/reader.h, ReadSerializedGraph), undirected: a bool, the
     number of entries and of nodes as int64, the int64 offsets, then the int32 targets,
     or (target, weight) records (`WNODE`)."""
@@ -495,7 +479,7 @@ def gap_serialized(csr, weights, out, pairs=False):
         f.write(np.array([0], dtype=np.uint8).tobytes())
         f.write(np.array([m, csr.n], dtype=np.int64).tobytes())
         csr.offsets.astype(np.int64).tofile(f)
-        write_targets(csr, f, weights, pairs)
+        write_targets(csr, f, weights)
     os.replace(tmp, out)
 
 
@@ -512,41 +496,15 @@ def gbbs_binary(csr, out):
     os.replace(tmp, out)
 
 
-def ldbc_csr(dataset, out):
-    """An undirected, weighted LDBC Graphalytics data set (`<g>.v`, `<g>.e` with "u v w"
-    lines) as a CSR directory: `offsets.u64`, `targets.u32` and `costs.f64`, one cost per
-    entry. Vertex ids become dense indices in increasing id order, as the oracle's
-    `ldbc::read` does; each edge is listed both ways."""
-    import pyarrow.csv as pc
-
-    name = os.path.basename(os.path.normpath(dataset))
-    opts = pc.ReadOptions(autogenerate_column_names=True)
-    parse = pc.ParseOptions(delimiter=" ")
-    ids = np.sort(pc.read_csv(os.path.join(dataset, f"{name}.v"), opts, parse).column(0).to_numpy())
-    e = pc.read_csv(os.path.join(dataset, f"{name}.e"), opts, parse)
-    u = np.searchsorted(ids, e.column(0).to_numpy()).astype(np.uint32)
-    v = np.searchsorted(ids, e.column(1).to_numpy()).astype(np.uint32)
-    w = e.column(2).to_numpy().astype(np.float64)
-    src, dst, cost = np.concatenate([u, v]), np.concatenate([v, u]), np.concatenate([w, w])
-    order = np.lexsort((dst, src))
-    offsets = np.zeros(len(ids) + 1, dtype=np.uint64)
-    np.cumsum(np.bincount(src, minlength=len(ids)), out=offsets[1:])
-    os.makedirs(out, exist_ok=True)
-    offsets.tofile(os.path.join(out, "offsets.u64"))
-    dst[order].tofile(os.path.join(out, "targets.u32"))
-    cost[order].tofile(os.path.join(out, "costs.f64"))
-
-
 def convert(csr, kind, out):
-    """`mtx`: MatrixMarket 'pattern symmetric', each edge once, 1-based (as
-    9f0476a5d069:lab/a-baselines/csr2mtx.py, for GVE). `edges`: "u v" lines, each edge once, 0-based
-    (for igraph and rustworkx, as 9f0476a5d069:lab/f2-python). `sg`, `wsg`: GAP's (above), `wsg`
-    with entry costs (bench/specs/kernels.toml); `wsg-sym` and `wsg-sym64` with pair costs,
-    int32 or f64 (for a GAP built with WeightT = double)."""
-    kinds = {"sg": (None, False), "wsg": ("int32", False), "wsg-sym": ("int32", True), "wsg-sym64": ("f64", True)}
+    """`mtx`: MatrixMarket 'pattern symmetric', each edge once, 1-based (for GVE).
+    `edges`: "u v" lines, each edge once, 0-based (for igraph and rustworkx). `sg`: GAP's
+    (above); `wsg-sym` and `wsg-sym64`: the same with pair costs, int32 or f64 (for a GAP
+    built with WeightT = double)."""
+    kinds = {"sg": None, "wsg-sym": "int32", "wsg-sym64": "f64"}
     if kind in kinds:
         os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
-        gap_serialized(csr, kinds[kind][0], out, kinds[kind][1])
+        gap_serialized(csr, kinds[kind], out)
         return
     if kind == "gbbs":
         os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
@@ -565,7 +523,7 @@ def convert(csr, kind, out):
         cols = {"u": src[keep].astype(np.int64), "v": csr.targets[keep].astype(np.int64)}
         header = ""
     else:
-        raise SystemExit(f"convert {kind}: use mtx, edges, sg, wsg, wsg-sym, wsg-sym64 or gbbs")
+        raise SystemExit(f"convert {kind}: use mtx, edges, sg, wsg-sym, wsg-sym64 or gbbs")
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     tmp = out + ".part"
     with open(tmp, "wb") as f:
@@ -575,9 +533,7 @@ def convert(csr, kind, out):
 
 
 # GAP tasks: (binary, graph kind, arguments, how the trial times reduce, algorithm).
-# `bfs` and `sssp` start from the hub, 5 trials, their median (bench/specs/kernels.toml).
-# The others are those of bench/specs/references.toml: whole-graph kernels 5 trials, their
-# median;
+# As bench/specs/references.toml runs them: whole-graph kernels 5 trials, their median;
 # `bfs64` and `sssp64` from GAP's own 64 seeded non-zero-degree sources (no -r:
 # SourcePicker, the list that bench/references/gap_sources.cc prints), one trial each,
 # their mean, on the pair costs (`<g>-sym.wsg`). `pr` is pr_spmv.cc (Jacobi) with ScoreT
@@ -585,10 +541,6 @@ def convert(csr, kind, out):
 # float; `sssp64-f64` is sssp.cc with WeightT changed from int32 to double, on the same
 # costs (the references spec builds both).
 GAP_TASKS = {
-    "bfs": ("bfs", "sg", lambda c: ["-r", str(c.hub()), "-n", "5"], statistics.median,
-            "bfs.cc direction-optimizing, from the hub"),
-    "sssp": ("sssp", "wsg", lambda c: ["-r", str(c.hub()), "-n", "5", "-d", "2"], statistics.median,
-             "sssp.cc delta-stepping, -d 2, from the hub"),
     "bfs64": ("bfs", "sg", lambda c: ["-n", "64"], statistics.mean,
               "bfs.cc direction-optimizing, parents, 64 sources of SourcePicker, mean per source"),
     "sssp64": ("sssp", "sym.wsg", lambda c: ["-n", "64", "-d", "2"], statistics.mean,
@@ -887,7 +839,7 @@ def validate(csr, args):
                     detail = f"{int(np.isfinite(d).sum())} reached, max distance {d[np.isfinite(d)].max():g}"
             results.append({"kernel": kernel, "tool": tool, "valid": ok, "detail": detail})
     if args.tc:
-        # No Everygraph kernel: the tools are compared with each other.
+        # The tools are compared with each other; Everygraph's count is not among them (#100).
         def count(cmd, pattern):
             out = subprocess.run(cmd, check=True, capture_output=True, text=True).stdout
             return int(re.search(pattern, out).group(1))
@@ -917,8 +869,8 @@ def validate(csr, args):
 
 # A Leiden or Louvain run whose modularity is further than this below the best run on the
 # graph is broken, not just another local optimum. The working tools of the references
-# spec lie up to 0.049 below the best (GVE-Leiden f64 on orkut,
-# lab/m3-12-reference-runs/results/validation-orkut.json); a broken run lies far below.
+# spec lie up to 0.049 below the best (GVE-Leiden f64 on orkut); a broken run lies far
+# below.
 LEIDEN_FLOOR = 0.10
 
 
@@ -930,10 +882,7 @@ def leiden_checks(csr, args, run, without):
     w, g, t = args.work, csr.name, str(args.threads)
     gve = os.path.join(tool_tree(args, "gve"), "leiden-{}-t" + t)
     gve_q = r"([0-9.]+) modularity[^}]*\} leidenStaticOmp"
-    b2 = [args.b2, "run", "--graph", args.graph, "--algo", "leiden", "--threads", t, "--iterations", "2"]
     runs = {
-        "lab": (b2, r'"modularity":([0-9.]+)'),
-        "lab-det": (b2 + ["--det"], r'"modularity":([0-9.]+)'),
         "gve-f32": ([gve.format("f32"), os.path.join(w, f"{g}.mtx"), "1", "0"], gve_q),
         "gve-f64": ([gve.format("f64"), os.path.join(w, f"{g}.mtx"), "1", "0"], gve_q),
     }
@@ -1015,19 +964,13 @@ def main():
     p.add_argument("--kernels", default="cc,kcore,pr64,bfs,sssp", help="validate: the kernels to check")
     p.add_argument("--without", default="", help="validate: tools not run on this graph, comma-separated")
     p.add_argument("--leiden", action="store_true", help="validate: the modularity floor of the Leiden tools")
-    p.add_argument("--b2", help="validate --leiden: the lab Leiden program")
     args = p.parse_args()
-    if args.tool == "convert" and args.task == "ldbc-csr":
-        if not (args.input and args.out):
-            p.error("convert ldbc-csr --input DATASET_DIR --out DIR")
-        ldbc_csr(args.input, args.out)
-        return
     if not args.graph and args.tool != "duckdb":
         p.error("--graph is required")
     csr = Csr(args.graph, mapped=args.tool in ("convert", "validate")) if args.graph else None
     if args.tool == "convert":
         if not args.out:
-            p.error("convert mtx|edges|sg|wsg|wsg-sym|wsg-sym64|gbbs --graph DIR --out FILE")
+            p.error("convert mtx|edges|sg|wsg-sym|wsg-sym64|gbbs --graph DIR --out FILE")
         convert(csr, args.task, args.out)
         return
     if args.tool in ("gap", "gbbs"):

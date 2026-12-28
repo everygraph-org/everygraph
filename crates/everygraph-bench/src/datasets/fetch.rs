@@ -272,11 +272,11 @@ fn place(part: &Path, final_path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Copies a local file into the `.part`. A copy, never a hard link: the source (on the
-/// lab machine, the read-only `raw/` directory) must not share an inode with anything
-/// in the data root. `std::fs::copy` uses `copy_file_range` on Linux, which shares
-/// extents (a reflink) on file systems that support it, and copies otherwise. A
-/// symbolic link as source is followed.
+/// Copies a local file into the `.part`. A copy, never a hard link: the source, which may
+/// be a read-only store, must not share an inode with anything in the data root.
+/// `std::fs::copy` uses `copy_file_range` on Linux, which shares extents (a reflink) on
+/// file systems that support it, and copies otherwise. A symbolic link as source is
+/// followed.
 fn copy_into(from: &Path, to: &Path) -> Result<()> {
     let _ignored = fs::remove_file(to);
     fs::copy(from, to).context(|| format!("copying {} to {}", from.display(), to.display()))?;

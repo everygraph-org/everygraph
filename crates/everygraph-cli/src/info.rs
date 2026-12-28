@@ -269,7 +269,7 @@ impl Info<'_> {
         let width = nodes.len().max(edges.len());
         let (direction, rows) = self.edges_text();
         let _ = writeln!(t, "  {}{nodes:>width$}", label("nodes"));
-        // The degrees count the pairs (Q1 of `docs/spec/graph-semantics.md`).
+        // The degrees count the pairs (`docs/spec/graph-semantics.md` § 3).
         let between = match self.parameter("counts.pairs").parse() {
             Ok(pairs) if pairs != self.graph.edges() => {
                 format!(" between {}", counted(pairs, "pair", "pairs"))

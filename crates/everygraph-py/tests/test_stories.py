@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
-"""The steps of the user stories of `docs/api-sketch.md` § 1 that this slice covers, as
-written there, on small stand-ins for their data sets. Steps that need what is not built
-yet (communities, Parquet, views, point queries, `from_edges`) are left out."""
+"""Steps of the user stories of `docs/api-sketch.md` § 1, as written there, on small
+stand-ins for their data sets. Steps that need what is not built yet (Parquet, views,
+point queries, `from_edges`) are left out."""
 
 from __future__ import annotations
 
@@ -68,7 +68,7 @@ def test_story_8_an_operation_that_does_not_fit(friends):
         g.pagerank(memory="1kB")  # or just try: it is refused first
     text = str(refused.value)
     # The state of this dense multigraph is mostly its pair weights, one per entry: the
-    # sentence names its largest holders (`design/preview/explain.md` § 7).
+    # sentence names its largest holders.
     assert text.startswith("pagerank() needs ") and " for the pair weights " in " ".join(text.split())
     assert "Ways forward:" in text and text.endswith("Nothing was changed.")
     smallest = refused.value.smallest_budget_bytes

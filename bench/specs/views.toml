@@ -1,20 +1,20 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 #
-# The crossover of filtered views (#93; ADR 0010): PageRank
-# (f64, 20 iterations), BFS and weak components on the whole graph, on a view held as a
-# mask, and on the same view materialized, at 1, 5, 10, 25, 50 and 90 % selectivity,
-# for an edge view and a node view, on orkut and twitter-sym at 16 threads, through the
-# example `view_bench` (raw CSR in the heap, kernel time inside the process). Each row
+# The crossover of filtered views (#1037; ADR 0010): PageRank (f64, 20 iterations), BFS and
+# weak components on the whole graph, on a view held as a mask, and on the same view
+# materialized, at 1, 5, 10, 25, 50 and 90 % selectivity, for an edge view and a node
+# view, on orkut and twitter-sym at 16 threads, through the example `view_bench` (raw CSR
+# in the heap, kernel time inside the process). Each row
 # records the time to make the view (`build_seconds`: the predicate's bitsets and the
 # pass that counts the view), the time to materialize it, the view's bytes, the peak
 # resident memory, and the hash of the result, which is the same for the mask and the
 # view materialized.
 #
-# The planner's rule (`planner::view_form`) is then written from the
-# crossover: the number of passes after which the materialized view, its build
-# included, is faster than the mask, by selectivity, and what each form holds.
+# The planner's rule (`planner::view_form`) is written from the crossover: the number of
+# passes after which the materialized view, its build included, is faster than the mask,
+# by selectivity, and what each form holds.
 #
-# Acceptance (#93), from the medians of the rows:
+# What #1037 expects of the medians of the rows:
 # - orkut, edge view, 5 %, `pr64`, 16 threads: whole / (materialized, build and
 #   materialization included) ≥ 5;
 # - `identity`: orkut, 10 % edge view and 10 % node view, `pr64`, at 1 and 16 threads:
@@ -30,8 +30,8 @@
 
 schema = 1
 name = "views"
-description = "Issue #93: kernels on filtered views as a mask and materialized, against the whole graph"
-reference = "#93; docs/adr/0010-views-mask-or-materialize.md; docs/FINDINGS.md § F1"
+description = "Kernels on filtered views as a mask and materialized, against the whole graph"
+reference = "#1037; docs/adr/0010-views-mask-or-materialize.md"
 binaries = ["{bench}"]
 
 [defaults]

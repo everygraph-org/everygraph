@@ -25,7 +25,7 @@ pub const UNVERIFIABLE_FIELDS: &[&str] = &[
 ];
 
 /// The kind of graph a dataset stands for. Every family of the validation matrix
-/// (`docs/research/review-2026-12/REPORT.md` § 8.1) has at least one dataset;
+/// (`bench/README.md`, "The validation matrix") has at least one dataset;
 /// the registry tests check it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
 #[serde(rename_all = "kebab-case")]

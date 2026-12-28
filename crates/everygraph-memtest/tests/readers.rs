@@ -141,7 +141,7 @@ fn beyond(run: impl FnOnce(&Memory)) -> u64 {
 
 /// On a pool whose threads have all started ([`alone`]): a thread that starts during a
 /// measurement counts its own state against the readers, up to 139 KB over the slack
-/// with 64 threads on 32 cores (exploratory, PR #251).
+/// with 64 threads on 32 cores (exploratory).
 #[test]
 fn readers_hold_no_more_heap_than_they_reserve() {
     alone(|| {

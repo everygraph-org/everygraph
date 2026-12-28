@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! Golden vectors of the portable numerics (rules R15c and R15d of
-//! `docs/research/sota-numerics.md`): each function of `everygraph_core::math`, `sqrt`
+//! `docs/spec/numerics.md`): each function of `everygraph_core::math`, `sqrt`
 //! and `mul_add` on 100,000 inputs, `ExactSum` over the same inputs, 100,000 draws of
 //! `everygraph_core::rng`, and NaN and −0.0 made at run time, each reduced to one digest
 //! and compared with a frozen value. Results are hashed as raw bits, so the sign of a
