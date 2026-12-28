@@ -118,17 +118,20 @@ test("what the links of a region or a node lead to is that of the recount, and a
     })) {
       const { thing: said, ...view } = all[at++]!;
       const what = `${name}, ${said.thing} at ${JSON.stringify(view)}`;
-      const { me, isHere, total, unlisted, ends, lines, dashes, isSigned } = lit!;
+      const { me, isHere, total, unlisted, ends, lines, dashes, isShared } = lit!;
       assert.deepEqual([nameOf(me!), isHere], [said.thing, said.isHere], what);
       assert.ok(isAmount(total!.amount, said.total), `${what}: ${total!.amount} is not ${said.total}`);
-      assert.ok(isAmount(unlisted, said.unlisted), `${what}: ${unlisted} is not ${said.unlisted}`);
+      assert.ok(isAmount(unlisted.amount, said.unlisted), `${what}: ${unlisted.amount} is not ${said.unlisted}`);
+      assert.deepEqual([total!.links, unlisted.links], said.links.map(BigInt), what);
+      assert.equal(ends.reduce((sum, { links }) => sum + links, 0n) + unlisted.links, total!.links, what);
       for (const [i, way] of (said.ways ?? []).entries()) assert.ok(isAmount(total!.ways![i]!, way), `${what}: way ${i}`);
       const order = (a: readonly [string, ...unknown[]], b: readonly [string, ...unknown[]]): number => (a[0] < b[0] ? -1 : 1);
       const [is, told] = [ends.map(({ name, where, amount }) => [nameOf(name), where, amount] as const).sort(order), said.ends.toSorted(order)];
       assert.deepEqual(is.map(([name, where]) => [name, where]), told.map(([name, where]) => [name, where]), what);
       for (const [i, [end, , amount]] of is.entries()) assert.ok(isAmount(amount, told[i]![2]), `${what}: ${end} has ${amount}, not ${told[i]![2]}`);
       // The strongest first, and a line to each that is here.
-      if (!isSigned) assert.ok(ends.every(({ amount }, i) => i === 0 || ends[i - 1]!.amount >= amount), what);
+      const by = isShared ? "amount" : "links";
+      assert.ok(ends.every((end, i) => i === 0 || ends[i - 1]![by] >= end[by]), what);
       const here = ends.filter(({ where }) => where === "here");
       assert.equal(lines.length, here.length, what);
       assert.equal(dashes, lines.filter(({ isDash }) => isDash).length, what);
@@ -138,24 +141,38 @@ test("what the links of a region or a node lead to is that of the recount, and a
   assert.ok(Object.values(wheres).every((count) => count > 10), JSON.stringify(wheres));
 });
 
-test("what is in the regions at the top, between them, and the most tightly coupled pairs are those of the recount", async () => {
-  let seen = 0;
+test("the groups at the top, what is in them, in the circle of the small ones and between, and the pairs with the most between them are those of the recount", async () => {
+  let [seen, small] = [0, 0];
   for (const [name, { overview: said }] of await counted()) {
     const source = await openMap(await mapFile(name), 1 << 26);
+    const { arrays, metadata: { measures: [main] } } = source.about;
     const view = { x: 0.5, y: 0.5, zoom: 0, width: 256, height: 256 };
     for await (const overview of seenIn(source, [view], (layer) => layer.overview)) {
-      const { regions, nodes, pairs, inside, between, coupled } = overview!;
+      const { groups, small: groupsInOne, links } = overview!;
+      const { all, inside, small: many, ungrouped, pairs, between, strongest } = links!;
+      assert.deepEqual(groups.map(({ name, nodes }) => [nameOf(name), nodes]), said.groups, name);
+      assert.equal(groupsInOne, said.small?.groups ?? 0, name);
+      assert.deepEqual([inside, many, ungrouped, between].map((part) => Number(part?.links ?? 0)), said.links, name);
+      assert.equal(all.links, BigInt(said.links.reduce((sum, n) => sum + n)), name);
+      // Each link of the bar is in one of them, but for a loop of a node that is in no region.
+      if (!arrays.has("adjacency.loops")) assert.equal(all.links, source.about.edges, name);
       // A map with pairs that no list says has no number of them.
-      assert.deepEqual([regions, nodes, pairs ?? said.pairs], [said.regions, said.nodes, said.pairs], name);
-      assert.ok(isAmount(inside, said.inside) && isAmount(between, said.between), `${name}: ${inside} and ${between}`);
-      assert.deepEqual(coupled.map(({ ends }) => ends.map(nameOf)), said.coupled.map(([a, b]) => [a, b]), name);
-      for (const [i, { amount, times }] of coupled.entries()) {
-        assert.ok(isAmount(amount, said.coupled[i]![2]) && Math.abs(times / said.coupled[i]![3] - 1) < 1e-9, `${name}: pair ${i}`);
+      assert.equal(pairs ?? said.pairs, said.pairs, name);
+      for (const [is, told] of [[inside, said.inside], [many, said.small?.amount], [between, said.between]] as const) {
+        assert.ok(is === null ? told === undefined : isAmount(is.amount, told!), `${name}: ${is?.amount} is not ${told}`);
       }
-      seen += coupled.length;
+      // A loop of a node that is in no region joins nothing.
+      const [whole] = await source.values(`measures.${main!.name}.internal`, 0, 1);
+      if (typeof whole === "bigint" && !arrays.has("adjacency.loops")) {
+        assert.equal([inside, many, ungrouped, between].reduce((sum, part) => sum + BigInt(part?.amount ?? 0), 0n), whole, name);
+      }
+      assert.deepEqual(strongest.map(({ ends }) => ends.map(({ name }) => nameOf(name))), said.most.map(([a, b]) => [a, b]), name);
+      for (const [i, pair] of strongest.entries()) assert.ok(isAmount(Number(pair[links!.isShared ? "amount" : "links"]), said.most[i]![2]), `${name}: pair ${i}`);
+      seen += strongest.length;
+      small += groupsInOne;
     }
   }
-  assert.ok(seen > 30, `${seen} pairs`);
+  assert.ok(seen > 10 && small > 2, `${seen} pairs, ${small} small groups`);
 });
 
 /** Those of a made graph in a part of the map. */
@@ -219,8 +236,10 @@ test("a loop is no part of what joins the things at the top", async () => {
   const told = Promise.withResolvers<void>();
   const layer = everyLine(graphSource(graph).source, () => told.resolve());
   if (layer.overview === undefined) await told.promise;
-  const { regions, nodes, inside, between, pairs } = layer.overview!;
-  assert.deepEqual([regions, nodes, inside, between, pairs], [1, 2, 2n, 2n, 2]);
+  const { groups, small, links } = layer.overview!;
+  assert.deepEqual([groups.length, small, links!.inside.links, links!.between.links], [1, 0, 2n, 2n]);
+  // A pair with a node is none of two groups.
+  assert.deepEqual([links!.pairs, links!.strongest], [0, []]);
   layer.stop();
 });
 

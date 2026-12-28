@@ -14,7 +14,8 @@ import { atRest, captionIs, colours, drawn, isEmpty, moved, shown, strips, text 
 import { test } from "./page.ts";
 import { said } from "./said.ts";
 
-const FULL = "Distance is not a measurement · 47 nodes · 130 edges";
+const FULL = "Distance is not a measurement · 47 nodes · 130 links";
+const fullWith = (said: string): string => FULL.replace(" · ", ` · ${said} · `);
 
 /** What the page has started and ended since this was called. */
 interface Life { workers: { isEnded: boolean }[]; frames: number }
@@ -73,8 +74,9 @@ test("while a server delays every tile, the nearest one that is there is on the 
     regions: (regions as bigint[][]).map(([id]) => Number(id)), nodes: (nodes as bigint[][]).map(([id]) => Number(id)),
   }]));
   const { file, loaded, held } = holding(server, "full");
-  await shown(viewer, server, "full");
-  await captionIs(viewer, `${FULL} · loading`);
+  // With another width the map would ask again for what is held here.
+  await shown(viewer, server, "full", { hasPanel: true });
+  await captionIs(viewer, fullWith("loading"));
   let steps = 0;
   /** What the last picture must have: of each place of the view, what the nearest tile that is there says. */
   const check = async (what: string): Promise<void> => {
@@ -221,7 +223,7 @@ test("a map that is stopped before it knows its tree draws no more", async ({ vi
   withParents(server, () => { asked++; });
   await shown(viewer, server, "full");
   await expect.poll(() => asked).toBeGreaterThan(0);
-  await captionIs(viewer, `${FULL} · loading`);
+  await captionIs(viewer, fullWith("loading"));
   const frames = await viewer.evaluate(async () => {
     const { life } = window as unknown as { life: Life };
     // After the pictures that are on their way.
@@ -240,7 +242,7 @@ test("a tree that could not be read is said, and read with the next tiles", asyn
   for (const status of [503, 404]) {
     withParents(server, (_request, response) => void response.writeHead(status).end());
     await drawn(viewer, server, "full");
-    await captionIs(viewer, `${FULL} · a part of the map could not be loaded`);
+    await captionIs(viewer, fullWith("a part of the map could not be loaded"));
     withParents(server, answerRange);
     await moved(viewer, { x: 0.8, y: 0.56, zoom: 4 });
     await captionIs(viewer, FULL);
@@ -256,7 +258,7 @@ const sayings = (page: Page): Promise<void> => page.evaluate(() => {
   Object.assign(window, { said });
 });
 const allSaid = (page: Page): Promise<string[]> => page.evaluate(() => (window as unknown as { said: string[] }).said);
-const FAILED = `${FULL} · a part of the map could not be loaded`;
+const FAILED = fullWith("a part of the map could not be loaded");
 
 test("when the network is back, what is missing comes without a move, and the caption says so until then", async ({ viewer, server }) => {
   await drawn(viewer, server, "full");
@@ -388,17 +390,17 @@ test("lines that come from an array are drawn when it is there; until then the m
           void source.values("adjacency.offsets", 0, 2)
             .then(() => { own.lines = [line]; }, (e: unknown) => { own.failure = e; })
             .finally(() => { own.isSettled = true; changed(); });
-          return Object.assign(own, { of: () => ({ lines: own.lines, bandsEnd: new Map(), loops: [] }), isMissing: false, lit: () => null, sums: () => null, called: () => undefined, overview: undefined, retry() {}, stop: () => { own.stops++; } });
+          return Object.assign(own, { of: () => ({ lines: own.lines, bandsEnd: new Map(), loops: [] }), isMissing: false, lit: () => null, sums: () => null, called: () => undefined, homeOf: () => undefined, mains: () => undefined, way: () => [], overview: null, retry() {}, sweep() {}, stop: () => { own.stops++; } });
         },
       });
       Object.assign(window, { map: window.showing.map, own });
     }, [`${server.url}/maps/full.egmap`, line] as const);
     await expect.poll(() => waiting.length).toBeGreaterThan(0);
-    await captionIs(viewer, `${FULL} · loading`);
+    await captionIs(viewer, fullWith("loading"));
     isHeld = false;
     for (const answer of waiting) answer();
     await atRest(viewer);
-    await captionIs(viewer, isGiven ? FULL : `${FULL} · a part of the map could not be loaded`);
+    await captionIs(viewer, isGiven ? FULL : fullWith("a part of the map could not be loaded"));
     const camera = await moved(viewer, { x: 0.62, y: 0.15, zoom: 3 });
     const size = { width: 900, height: 700 - await strips(viewer) };
     const [seen, ground] = await colours(viewer, [toScreen(camera, size, 0.62, 0.15), toScreen(camera, size, 0.62, 0.17)]);

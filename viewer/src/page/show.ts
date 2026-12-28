@@ -7,10 +7,11 @@ import { openMap, type OpenMap } from "../load/open.ts";
 import { everyLine } from "../links/layer.ts";
 import type { LineRule } from "../links/line.ts";
 import { SourceError } from "../source/bytes.ts";
+import { bar } from "../tools/bar.ts";
 import { caption } from "../tools/caption.ts";
-import { connections } from "../tools/connections.ts";
 import { gestures } from "../tools/gestures.ts";
 import { notices } from "../tools/notices.ts";
+import { panel } from "../tools/panel.ts";
 import * as words from "../words.ts";
 
 /** The tokens of design/system/ and viewer.css, which scripts/build.ts puts here. */
@@ -121,7 +122,7 @@ export async function show(place: HTMLElement, from: string | File, options: Sho
     // The source has three quarters of it, and the tiles that stand in for others the rest.
     source = await openMap(from, bytes * 0.75, until);
     const drawn = await showMap(root, source, {
-      links, keepBytes: bytes * 0.25, tools: [gestures, notices, caption, connections], signal: until,
+      links, keepBytes: bytes * 0.25, tools: [bar, gestures, notices, caption, panel], signal: until,
     });
     if (drawn === null) {
       source.close();

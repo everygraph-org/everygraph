@@ -7,7 +7,7 @@ import { scaleOf, toScreen } from "../../src/view/view.ts";
 import { OUT } from "../unit/expected.ts";
 import { drawn, moved } from "./map.ts";
 import { test } from "./page.ts";
-import { said, type Disc, type Node, type Region } from "./said.ts";
+import { said, saysOf, type Disc, type Node, type Region } from "./said.ts";
 
 for (const name of ["full", "directed-pairs", "grid", "folded", "grouped", "beside"]) {
   test(`${name}: at rest a label is there or it is not, once, in its place, and on no other`, async ({ viewer, server }) => {
@@ -35,9 +35,9 @@ for (const name of ["full", "directed-pairs", "grid", "folded", "grouped", "besi
         const [cx, cy] = toScreen(camera, size, disc.x, disc.y);
         const r = disc.r * scaleOf(camera.zoom);
         const { lines: all, labelTop } = disc as Region;
-        const lines = a.kind === "node" ? 1 : all.filter(({ on }) => on <= last).length;
-        expect(a.lines, `${at}: ${a.kind} ${a.id}`).toBe(lines);
-        const tall = 14 * (a.kind === "node" ? 1 : lines + 1);
+        if (a.kind === "node") expect(a.says.length).toBe(1);
+        else expect(saysOf(all[0]!.text, (disc as Region).nodes), `${at}: region ${a.id}`).toContainEqual(a.says);
+        const tall = 14 * a.says.length;
         expect(a.top, `${at}: ${a.kind} ${a.id}`)
           .toBeCloseTo(a.kind === "node" ? (last < (disc as Node).below ? cy - 7 : cy + Math.min(r, 14)) : labelTop <= last ? cy - r + 6 : cy - tall / 2, 2);
         expect(a.left + a.width / 2).toBeCloseTo(cx, 2);
@@ -50,7 +50,7 @@ for (const name of ["full", "directed-pairs", "grid", "folded", "grouped", "besi
       };
       const want = [
         ...[...map.nodes.values()].filter((node) => node.on <= last && isIn(node)).map(({ id }) => `node ${id}`),
-        ...[...map.regions.values()].filter((region) => region.labelEnd > last && region.lines.some(({ on }) => on <= last)
+        ...[...map.regions.values()].filter((region) => region.labelEnd > last && region.lines.length > 0 && region.lines[0]!.on <= last
           && region.labelTop > last && isIn(region)).map(({ id }) => `region ${id}`),
       ];
       const got = new Set(labels.map(({ kind, id }) => `${kind} ${id}`));
@@ -63,7 +63,7 @@ for (const name of ["full", "directed-pairs", "grid", "folded", "grouped", "besi
 
 for (const name of ["full", "folded", "grouped"]) {
   test(`${name}: in a small element, which has the whole map before zoom 0, no label lies on another`, async ({ viewer, server }) => {
-    for (const [width, height] of [[320, 240], [260, 220], [200, 160]] as const) {
+    for (const [width, height] of [[320, 320], [260, 300], [200, 240]] as const) {
       await drawn(viewer, server, name, { width, height });
       const { zoom, labels } = await viewer.evaluate(() => ({ zoom: window.map.home.zoom, labels: window.map.shown.labels }));
       if (width < 300) expect(zoom).toBeLessThan(0);
@@ -84,7 +84,7 @@ for (const name of ["full", "folded", "grouped"]) {
 test("a name that moves goes in one place while it comes in the other, and nothing else is drawn again", async ({ viewer, server }) => {
   const map = await said("directed-pairs");
   const region = [...map.regions.values()].find(({ lines, labelTop, labelEnd }) =>
-    lines.length > 0 && lines[0]!.on < labelTop && lines.every(({ on }) => on !== labelTop) && labelTop > 8 && labelTop < labelEnd)!;
+    lines.length > 0 && lines[0]!.on < labelTop && labelTop > 8 && labelTop < labelEnd)!;
   await viewer.clock.install();
   await viewer.evaluate(() => {
     const pictures: number[] = [];
@@ -125,7 +125,7 @@ for (const [name, rows] of Object.entries(ROOMS)) {
   test(`${name}: at each quarter nothing is drawn of a label outside the room that the file has for it`, async ({ viewer, server }) => {
     const map = await said(name);
     // What is small on the map is seen from far away in a small element alone.
-    await drawn(viewer, server, name, name === "middle" ? { width: 200, height: 160 } : {});
+    await drawn(viewer, server, name, name === "middle" ? { width: 200, height: 240 } : {});
     const { size, home } = await viewer.evaluate(() => ({ size: window.map.size, home: window.map.home }));
     const seen = { box: 0, below: 0, region: 0 };
     for (let q = Math.max(Math.ceil(4 * home.zoom), 0); q <= Math.max(...rows.map(([q]) => q)); q++) {
@@ -133,7 +133,13 @@ for (const [name, rows] of Object.entries(ROOMS)) {
       // A view on an entity whose label is on, another one at each quarter.
       const [, kind, id] = here[q % here.length]!;
       const { x, y } = (kind === "node" ? map.nodes : map.regions).get(id)!;
-      const camera = await moved(viewer, { x, y, zoom: q / 4 });
+      await moved(viewer, { x, y, zoom: q / 4 });
+      // The file has the room of what a label says last; for more than that the viewer finds the room itself.
+      await viewer.evaluate(() => {
+        for (const { label: { forms } } of window.map.shown.labels) (forms as unknown[]).splice(0, forms.length - 1);
+      });
+      const camera = await moved(viewer, { x, y, zoom: q / 4 + 1e-9 });
+      expect(await viewer.evaluate(() => window.map.shown.labels.every(({ label: { forms } }) => forms.length === 1)), `quarter ${q}`).toBe(true);
       const labels = await viewer.evaluate(() => window.map.shown.labels.map(({ label, isOnBox, left, top, width, height }) =>
         ({ kind: label.kind, id: label.id, isOnBox, place: [left - 2, top - 2, left + width + 2, top + height + 2] as const })));
       expect(labels.length, `quarter ${q}`).toBeGreaterThan(0);

@@ -5,44 +5,65 @@
 import { need } from "../format/bytes.ts";
 import type { Tile } from "../format/tile.ts";
 import type { Source } from "../source/source.ts";
-import { written } from "../words.ts";
-import type { Tree } from "./tree.ts";
+import type { Called } from "../words.ts";
+import { AGGREGATE, type Tree } from "./tree.ts";
 
-export interface Called {
-  /** The name that a user gave it, or that of its main node; null when it has none. */
-  readonly name: string | null;
-  /** Of a region, `#` and its rank among its siblings, or `+` and the number of regions that it merges. */
-  readonly key: string;
-  /** The keys from the top down to the region, or to that which holds the node. */
-  readonly path: string;
-  /** The nodes of a region. */
-  readonly nodes: number;
-}
-
-/** Kinds of region of several that are merged (docs/spec/egmap.md § 3.2). */
-const AGGREGATE = 2;
+/** The other kind of region that stands for many, and that of the nodes without a group (docs/spec/egmap.md § 3.2). */
 const OTHER = 3;
+const UNGROUPED = 7;
 /** In the place of a main member that there is not. */
 const NONE = 4294967295;
+/** So many main members has a region at most. */
+const MAINS = 3;
+
+/** Whether a region stands for many, or for the nodes in none: what is in it was not found together. */
+export const kindOf = (kind: number): Exclude<Called["kind"], "node"> =>
+  (kind === AGGREGATE || kind === OTHER ? "small" : kind === UNGROUPED ? "ungrouped" : "group");
+
+/** How many groups a region stands for, those in an aggregate inside it one by one. */
+export const mergedIn = async (source: Source, id: number, signal: AbortSignal): Promise<number> =>
+  Number((await source.values("regions.merged", id, id + 1, signal))[0]);
 
 export async function calledRegion(source: Source, tree: Tree, id: number, signal: AbortSignal): Promise<Called> {
-  const { from, to } = await tree.region(id);
-  const [way, given, [main]] = await Promise.all([
-    tree.wayTo(id), givenName(source, id, signal), source.values("regions.main", 3 * id, 3 * id + 1, signal),
+  const { from, to, kind: code } = await tree.region(id);
+  const kind = kindOf(code);
+  const [given, [main], groups] = await Promise.all([
+    givenName(source, id, signal), mainsIn(source, id, 1, signal), kind === "small" ? mergedIn(source, id, signal) : 0,
   ]);
-  const keys = await Promise.all(way.map(async ({ id, rank }) => {
-    const { kind } = await tree.region(id);
-    return kind === AGGREGATE || kind === OTHER ? `+${written(Number((await source.values("regions.merged", id, id + 1, signal))[0]))}` : `#${written(rank)}`;
-  }));
-  const member = to - from === 1 ? from : Number(main);
-  const name = given || (member === NONE ? null : await nameAt(source, member, signal));
-  return { name, key: keys.at(-1) ?? "", path: keys.join("/"), nodes: to - from };
+  const nodes = to - from;
+  // What one sees of a region of one node is that node; a summary has no nodes to name.
+  const at = nodes === 1 && kind === "group" && source.about.arrays.has("order.map") ? from : main;
+  const node = at === undefined || given !== null ? null : await nodeAt(source, at, signal);
+  return nodes === 1 && node !== null
+    ? { kind: "node", id: node.id, name: node.name, isGiven: true, groups: 0, nodes }
+    : { kind, id, name: given ?? node?.name ?? null, isGiven: given !== null, groups, nodes };
 }
 
-export async function calledNode(source: Source, tree: Tree, id: number, signal: AbortSignal): Promise<Called> {
+export async function calledNode(source: Source, id: number, signal: AbortSignal): Promise<Called> {
   const at = Number((await source.values("order.inverse", id, id + 1, signal))[0]);
-  const [name, home] = await Promise.all([nameAt(source, at, signal), tree.homeOf(at)]);
-  return { name, key: "", path: (await calledRegion(source, tree, home, signal)).path, nodes: 1 };
+  return { kind: "node", id, name: (await nodeAt(source, at, signal)).name, isGiven: true, groups: 0, nodes: 1 };
+}
+
+/** A main node of a region. */
+export interface Main {
+  readonly id: number;
+  /** Whole. This and the degree are null when no tile has the node. */
+  readonly name: string | null;
+  readonly degree: bigint | null;
+  /** Its disc, `r` 0 when no tile has it. */
+  readonly at: { readonly x: number; readonly y: number; readonly r: number };
+}
+/** Its main nodes, the first first; none for a region of one node. */
+export async function mainsOf(source: Source, tree: Tree, id: number, signal: AbortSignal): Promise<Main[]> {
+  const { from, to } = await tree.region(id);
+  return to - from === 1 ? [] : Promise.all((await mainsIn(source, id, MAINS, signal)).map((at) => nodeAt(source, at, signal)));
+}
+
+/** The map positions of the first main members of a region. */
+async function mainsIn(source: Source, id: number, most: number, signal: AbortSignal): Promise<number[]> {
+  // A summary map has none (docs/spec/egmap.md § 5.3).
+  if (!source.about.arrays.has("regions.main")) return [];
+  return Array.from(await source.values("regions.main", MAINS * id, MAINS * id + most, signal), Number).filter((at) => at !== NONE);
 }
 
 async function givenName(source: Source, id: number, signal: AbortSignal): Promise<string | null> {
@@ -54,15 +75,18 @@ async function givenName(source: Source, id: number, signal: AbortSignal): Promi
   return from === to ? null : new TextDecoder().decode(await source.values("regions.name.bytes", from, to, signal) as Uint8Array<ArrayBuffer>);
 }
 
-/** The name of the node at a map position, from the deepest tile there; null when it is in none. */
-async function nameAt(source: Source, position: number, signal: AbortSignal): Promise<string | null> {
+/** The node at a map position, from the deepest tile there. */
+async function nodeAt(source: Source, position: number, signal: AbortSignal): Promise<Main> {
   const [[id], place] = await Promise.all([
     source.values("order.map", position, position + 1, signal), source.values("positions", 2 * position, 2 * position + 2, signal),
   ]);
   const { maxZoom } = source.about;
-  const [x, y] = [place[0]!, place[1]!].map((v) => Math.min(Math.max(Math.floor(Number(v) * 2 ** maxZoom), 0), 2 ** maxZoom - 1)) as [number, number];
+  const [mx, my] = [Number(place[0]), Number(place[1])];
+  const [x, y] = [mx, my].map((v) => Math.min(Math.max(Math.floor(v * 2 ** maxZoom), 0), 2 ** maxZoom - 1)) as [number, number];
   let tile: Tile | null = null;
   for (let up = 0; tile === null && up <= maxZoom; up++) tile = await source.tile(maxZoom - up, x >>> up, y >>> up, signal);
   const row = tile?.nodes.id.indexOf(Number(id)) ?? -1;
-  return row < 0 ? null : tile!.strings[tile!.nodes.name[row]!] ?? null;
+  if (row < 0) return { id: Number(id), name: null, degree: null, at: { x: mx, y: my, r: 0 } };
+  const { strings, nodes } = tile!;
+  return { id: Number(id), name: strings[nodes.name[row]!] || null, degree: nodes.degree[row]!, at: { x: mx, y: my, r: nodes.r[row]! } };
 }

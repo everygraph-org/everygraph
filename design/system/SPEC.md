@@ -130,8 +130,16 @@ each change is at once.
 - A summary uses the nouns of the user's columns (addresses, transfers) when it knows them.
   The names of the API are "nodes" and "edges".
 - **"Budget" means memory and nothing else.** A limit of a walk is `limit=` or `timeout=`.
-- "Community" is what community detection finds. "Region" is a circle of the map, whatever it
-  holds. "Connection" is what the interface of the map says for the lines.
+- "Community" is what community detection finds. **The reader of a map finds "group"** for each
+  circle that holds nodes, "link" for what joins two nodes, in every count too, and "joined" for
+  what it does. "Region" and "edge" are words of the format, of the code, of the API and of these
+  documents: on a road network a region would be a place. A sum has the name of its column.
+- **"Links" are always the joined pairs of nodes,** each once however often it is in the data, in the
+  bar, the panel and the line under the map. Where the main measure of a map is how often, its amounts
+  are "events": a link that is in the data five times is one link with five events. A sentence about
+  links that is counted by another measure says by which: "82 % of the links stay inside a group, by
+  minutes". Where a part of the measure is no share, since some of it is or may be below 0 or all of it
+  is 0, the parts, the bars and the numbers beside them are of the links.
 
 ## The map
 
@@ -204,14 +212,16 @@ shown, and none when it covers the view: nested tints would colour the canvas.
   region.** With one grey for all, nobody saw which bands are strong nor where they end.
 - A band has a halo of 1.5 px of the canvas. It passes under the discs that it only crosses,
   with a quarter of its ink there. The stronger band lies above.
-- From 2.5 px on a band ends in a dot. On a graph with directions an arrowhead takes the
-  place of the dot at the end that receives more, or at both ends when the smaller amount is
-  at least half of the larger.
+- **At rest a band has nothing at its ends.** It says that two groups are joined, and how much.
+  With a hundred of them the ends were all that one saw. A line between two nodes always has its ends.
+- Under the pointer and in a selection a band from 2.5 px on ends in a dot. On a graph with
+  directions an arrowhead takes the place of the dot, on each line between two nodes too: at the end
+  that receives more, or at both ends when the smaller amount is at least half of the larger.
 - **Under the pointer and in a selection** the lines of that thing are lit: they start at the
   ink that has 3:1 on the canvas (37 % on the dark one, 50 % on the light one). The other
   lines keep 30 % of theirs. With `prefers-contrast: more` each line starts at that ink.
 - A weak line at rest is under 3:1 on purpose: its amount is also under the pointer, in the
-  selection and in the list of connections.
+  selection and in the panel.
 - A node linked to itself has a small ring beside it.
 - A path (#74) is a dashed line with arrowheads and numbered points.
 

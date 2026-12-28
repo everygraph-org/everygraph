@@ -35,7 +35,7 @@ const GRAPH: Graph = {
 test("a value that no file may have is refused with the name of its array", async () => {
   const { source } = graphSource(GRAPH);
   const lines = {
-    way: (from: Source) => new Tree(from, signal).wayTo(1),
+    inside: (from: Source) => new Tree(from, signal).inside(1),
     region: (from: Source) => new Tree(from, signal).region(1),
     node: (from: Source) => linksOf(from, Amounts.of(from)!, 0, signal),
     outer: (from: Source) => outerOf(from, new Tree(from, signal), Amounts.of(from)!, 3, signal),
@@ -46,8 +46,8 @@ test("a value that no file may have is refused with the name of its array", asyn
   };
   for (const ask of Object.values(lines)) await ask(source);
   for (const [name, array, place, value, why] of [
-    // Region 2 is after region 1, and its own parent is the root: the way up would end.
-    ["way", "regions.parent", 1, 2, /regions.parent: 2, the parent of 1, does not come before it/],
+    // Region 2 is after region 1.
+    ["inside", "regions.parent", 1, 2, /regions.parent: 2, the parent of 1, does not come before it/],
     ["region", "regions.disc", 5, 0, /regions.disc: the radius of region 1 is not above 0/],
     ["region", "regions.disc", 5, -0.1, /regions.disc: the radius/],
     ["region", "regions.disc", 5, NaN, /regions.disc: the radius/],
@@ -61,5 +61,16 @@ test("a value that no file may have is refused with the name of its array", asyn
     ["node", "adjacency.targets", 2, 8, /adjacency.targets: the links of node 0 do not increase, or lead to no node/],
   ] as const) {
     await assert.rejects(lines[name](broken(source, array, place, value)), why, `${name}: ${array}[${place}] = ${value}`);
+  }
+});
+
+test("a node is said to be in the outermost group that does not hold them all", async () => {
+  const around = { parent: 0, ...at, r: 0.45, from: 0, to: 8 };
+  const inner = GRAPH.regions.map((region) => ({ ...region, parent: region.parent + 1 }));
+  for (const [regions, homes] of [
+    [GRAPH.regions, [1, 1, 2]], [[around, ...inner], [2, 2, 3]], [[around], [1, 1, 1]], [[GRAPH.regions[0]!], [1, 1, 0]],
+  ] as const) {
+    const tree = new Tree(graphSource({ ...GRAPH, regions }).source, signal);
+    assert.deepEqual(await Promise.all([0, 3, 7].map((position) => tree.homeOf(position))), homes);
   }
 });

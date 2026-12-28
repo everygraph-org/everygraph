@@ -8,9 +8,9 @@ import { markerBoxes, mostMarkers } from "../draw/markers.ts";
 import { Renderer, type Colours, type Frame, type Rgb } from "../draw/renderer.ts";
 import { CLOSER } from "../format/directory.ts";
 import type { Tile } from "../format/tile.ts";
-import { INK, LIT_INK, type Area, type Drawn, type Far, type Line, type LineLayer, type LineRule, type Lit, type Overview } from "../links/line.ts";
+import { INK, LIT_INK, type Area, type Drawn, type Far, type Line, type LineLayer, type LineRule, type Lit, type Overview, type Placed } from "../links/line.ts";
 import { add, restOf } from "../links/amounts.ts";
-import type { Called } from "../links/names.ts";
+import type { Main } from "../links/names.ts";
 import type { Amount } from "../links/rule.ts";
 import type { Sums } from "../links/sums.ts";
 import { Loader } from "../load/loader.ts";
@@ -18,7 +18,7 @@ import { Parents, readAhead } from "../load/parents.ts";
 import { Tries } from "../load/tries.ts";
 import { linesFor, ringsFor, sceneOf, type Discs, type Lines, type Rings, type Scene } from "../scene/scene.ts";
 import type { Source } from "../source/source.ts";
-import { nameless, short, writtenAmount } from "../words.ts";
+import { nameOf, short, writtenAmount, type Called } from "../words.ts";
 import {
   fade, fit, flight, isSameThing, kept, NODE_PX, scaleOf, toMap, toScreen, type Camera, type Entity, type Flight, type Limits, type Size,
   type Disc, type ViewState, zoomIn,
@@ -91,10 +91,16 @@ export interface MapHandle {
   set(change: Change, how: "step" | "move"): void;
   /** Calls the listener after each picture, and when what is asked for changes, until the function that it gives is called. */
   on(listener: () => void): () => void;
-  /** The regions of the whole map and what joins them; undefined until it is known, as `called`. */
-  readonly overview: Overview | undefined;
-  /** What a region or a node is called; undefined until it is known, and then the listeners are called. */
+  /** The regions of the whole map and what joins them; undefined until it is known, and then the listeners are called, as for all below. Null for a map without a node. */
+  readonly overview: Overview | null | undefined;
+  /** The regions that hold the middle of the view, or of the one that it flies to, and fill a part of it, from the outermost one in; none while the whole map is in view. */
+  readonly way: readonly Placed[] | undefined;
+  /** What a region or a node is called. */
   called(entity: Entity): Called | undefined;
+  /** The outermost region that holds a node and not all of them, 0 for none. */
+  homeOf(node: number): number | undefined;
+  /** The main nodes of a region. */
+  mains(region: number): readonly Main[] | undefined;
   /** What is seen at a point of the map, in pixels from its top left. */
   at(x: number, y: number): Entity | Line | null;
 }
@@ -139,6 +145,9 @@ export async function showMap(place: HTMLElement, source: Source, options: MapOp
   }
 }
 
+/** A region is on the way to where one is when it is so wide, a part of the shorter side of the view. */
+const WAY_PART = 0.4;
+
 const NO_LINES: Drawn = { lines: [], bandsEnd: new Map(), loops: [] };
 
 const isSame = (a: Camera, b: Camera): boolean => a.x === b.x && a.y === b.y && a.zoom === b.zoom;
@@ -178,6 +187,8 @@ class DrawnMap implements MapHandle {
   readonly #hasContrast: boolean;
   #style: LabelStyle;
   #scene: Scene | null = null;
+  /** Whether the tools have not asked yet for what they show with this scene. */
+  #isSceneNew = false;
   /** What is lit with the pointer on this scene; undefined until it is asked for. */
   #lit: { readonly lit: Lit & { readonly list: Lines | null }; readonly camera: Camera } | null | undefined;
   /** The selection with its markers; undefined until it is asked for. */
@@ -246,13 +257,16 @@ class DrawnMap implements MapHandle {
       () => sizes.disconnect(), () => document.fonts.removeEventListener("loadingdone", fonts),
       () => document.removeEventListener("visibilitychange", seen), () => window.removeEventListener("online", online),
     );
-    this.#ask();
-    this.#draw();
     for (const tool of tools) {
       const own = document.createElement("div");
       place.append(own);
       this.#ends.push(tool(this, own));
     }
+    // The tools took their room.
+    this.#size = this.#measure();
+    this.#state = { ...this.#state, camera: this.home, goal: this.home };
+    this.#ask();
+    this.#draw();
   }
 
   get state(): ViewState {
@@ -331,8 +345,25 @@ class DrawnMap implements MapHandle {
     return { kind: found.kind, id: (found.kind === "node" ? scene.nodes : scene.regions).id[found.at]! };
   }
 
-  get overview(): Overview | undefined {
-    return this.#links?.overview;
+  get overview(): Overview | null | undefined {
+    return this.#links === undefined ? null : this.#links.overview;
+  }
+
+  get way(): readonly Placed[] | undefined {
+    const { goal } = this.#state;
+    const [k, { width, height }] = [scaleOf(goal.zoom), this.#size];
+    // Who sees the whole map is in none of its groups, however large the one in the middle is.
+    const [across, down] = [width / 2 / k, height / 2 / k];
+    if (this.#homeDiscs.every(({ x, y, r }) => Math.abs(x - goal.x) + r <= across && Math.abs(y - goal.y) + r <= down)) return [];
+    return this.#links === undefined ? [] : this.#links.way(goal, WAY_PART * Math.min(across, down));
+  }
+
+  homeOf(node: number): number | undefined {
+    return this.#links?.homeOf(node);
+  }
+
+  mains(region: number): readonly Main[] | undefined {
+    return this.#links?.mains(region);
   }
 
   called(entity: Entity): Called | undefined {
@@ -442,6 +473,11 @@ class DrawnMap implements MapHandle {
   #tell(): void {
     this.#shown = null;
     for (const listener of [...this.#listeners]) listener();
+    // Not when the scene is made: a pointer can ask for that too, and the tools have asked for nothing then.
+    if (this.#isSceneNew) this.#links?.sweep();
+    this.#isSceneNew = false;
+    // What they asked for may be on its way now.
+    this.#shown = null;
   }
 
   #theScene(): Scene {
@@ -453,6 +489,7 @@ class DrawnMap implements MapHandle {
       this.#scene = sceneOf(held.tiles, this.source.about, this.#parents.of, (links === "automatic" ? drawn : undefined) ?? NO_LINES,
         this.#hasContrast ? raised(INK, this.#seenInk) : undefined);
       this.#parents.read();
+      this.#isSceneNew = true;
       this.#forgetPointed();
     }
     return this.#scene;
@@ -481,7 +518,7 @@ class DrawnMap implements MapHandle {
       const lit = (what && this.#links?.lit(what.kind === "line" ? what.ends : what, this.#box(), zoomIn(camera))) ?? null;
       const isHidden = links === "none";
       // The others keep their ink where none can be lit.
-      const list = lit === null || isHidden || lit.degree !== null || !lit.isHere ? null : linesFor(lit.lines, raised(LIT_INK, this.#seenInk));
+      const list = lit === null || isHidden || lit.degree !== null || !lit.isHere ? null : linesFor(lit.lines, raised(LIT_INK, this.#seenInk), true);
       this.#lit = lit && { lit: { ...lit, ...(isHidden ? { lines: [], amounts: [] } : {}), list }, camera };
     }
     return this.#lit?.lit ?? null;
@@ -502,7 +539,7 @@ class DrawnMap implements MapHandle {
     const middle = isHere ? me : camera;
     const plates = said.map(({ entity, at, end }, i) => {
       const called = names[i];
-      const name = called === undefined ? "" : short(called.name ?? (called.key || nameless(entity)));
+      const name = called === undefined ? "" : short(nameOf(called));
       const text = end === null ? name : `${name}  ${writtenAmount(end.amount, measure.scale)}`;
       return { entity, called, end, text, at: toScreen(camera, this.#size, at.x, at.y), ...this.#labels.plateOf(text, this.#style) };
     });
@@ -513,7 +550,7 @@ class DrawnMap implements MapHandle {
     const [drawn, marked] = [sumOf(ends.filter(({ where }) => where === "here")), sumOf(markers.flatMap(({ end }) => end ?? []))];
     return this.#selected = {
       ...lit, entity, called: this.called(entity), markers: names.includes(undefined) ? undefined : markers,
-      drawn, marked, rest: restOf(whole, [drawn, marked, lit.unlisted]),
+      drawn, marked, rest: restOf(whole, [drawn, marked, lit.unlisted.amount]),
     };
   }
 
