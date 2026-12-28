@@ -55,11 +55,20 @@ fn file(rows: u64) -> Sections {
         .collect()
 }
 
+/// The record of a directed graph.
+fn directed_graph() -> Provenance {
+    Provenance {
+        parameters: [("directed".to_owned(), "true".to_owned())].into(),
+        ..Provenance::default()
+    }
+}
+
 fn rebuild(sections: &Sections) -> Vec<u8> {
     let mut w = Writer::create(Mem::default()).unwrap();
     for (name, kind, bytes) in sections {
         w.add_section(name, *kind, bytes, None).unwrap();
     }
+    seal(&mut w, "provenance/ingest", directed_graph());
     w.commit().unwrap();
     w.into_sink().into_inner()
 }
@@ -92,16 +101,18 @@ fn a_column_must_have_the_rows_of_its_scope() {
 
 #[test]
 fn a_column_needs_its_layout_and_a_numeric_one_its_statistics() {
-    for missing in [names().layout, names().stats] {
+    // The identity cannot be computed of a file without its layout, which is a problem too.
+    let without = |missing: String| {
         let mut sections = file(3);
         sections.retain(|s| s.0 != missing);
-        let found = problems(&sections);
-        assert_eq!(found.len(), 1, "{missing}: {found:?}");
+        let mut found = problems(&sections);
+        found.retain(|p| !p.contains("graph identity"));
+        found
+    };
+    for missing in [names().layout, names().stats] {
+        assert_eq!(without(missing.clone()).len(), 1, "{missing}");
     }
-    let mut sections = file(3);
-    sections.retain(|s| s.0 != names().column);
-    let found = problems(&sections);
-    assert_eq!(found.len(), 2, "{found:?}");
+    assert_eq!(without(names().column).len(), 2);
 }
 
 #[test]
@@ -417,6 +428,7 @@ fn a_column_of_an_in_adjacency_must_hold_the_values_of_its_out_adjacency() {
         let spec = ColumnSpec::new("w", ColumnType::Float64, 3);
         write_column(&mut w, PAIR, &spec, &[1.0, 2.0, 3.0][..], None).unwrap();
         write_column(&mut w, "adjacency.in.pair", &spec, &w_in[..], None).unwrap();
+        seal(&mut w, "provenance/ingest", directed_graph());
         w.commit().unwrap();
         let bytes = w.into_sink().into_inner();
         let report = verify(

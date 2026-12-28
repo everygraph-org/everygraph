@@ -878,7 +878,7 @@ fn a_file_of_another_version_is_refused_with_both_numbers_and_the_way() {
 #[test]
 fn a_file_without_a_column_that_its_record_names_is_damaged() {
     use everygraph_core::MemorySource;
-    use everygraph_format::container::Writer;
+    use everygraph_format::container::{Container, Writer};
 
     let dir = dir("commands", "missing-column");
     let text = "from,to,amount,at\na,b,2,7\nb,c,3,9\n";
@@ -905,6 +905,28 @@ fn a_file_without_a_column_that_its_record_names_is_damaged() {
             let named = format!("its record names the column \"{column}\"");
             assert!(said.contains(&named), "{command:?}: {said}");
         }
+    }
+
+    // The name of a column is bytes of the file, and none reaches the terminal as a control.
+    let file = Container::open(MemorySource::new(&whole[..])).unwrap();
+    let mut record = file.graph_record().unwrap();
+    record
+        .parameters
+        .insert("weight".into(), "a\u{1b}]0;b\u{7}c".into());
+    let mut file = Writer::update(MemorySource::new(whole)).unwrap();
+    file.add_provenance("provenance/second", &record).unwrap();
+    file.set_provenance("adjacency.out.index", Some("provenance/second"))
+        .unwrap();
+    file.commit().unwrap();
+    std::fs::write(dir.join("t.eg"), file.into_sink().into_inner()).unwrap();
+    for command in [["info", "t.eg"], ["verify", "t.eg"]] {
+        let out = run(&dir, &command);
+        assert_eq!(out.status.code(), Some(5), "{command:?}");
+        let said = stdout(&out) + &stderr(&out);
+        assert!(
+            !said.contains(|c: char| c.is_control() && c != '\n'),
+            "{command:?}: {said:?}"
+        );
     }
 }
 

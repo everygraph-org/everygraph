@@ -137,6 +137,9 @@ pub const SEGMENT_PREFIX: &str = "seg/";
 /// `.data` and `.events`, and the provenance record of its index holds the graph
 /// identity and the column digests (spec § 6).
 pub(crate) const GRAPH_ADJACENCY: &str = "adjacency.out";
+
+/// The index of [`GRAPH_ADJACENCY`], which refers to the record of the graph.
+pub(crate) const GRAPH_INDEX: &str = "adjacency.out.index";
 /// Sections whose names begin with this hold the in-adjacency of a directed graph
 /// (`docs/spec/eg-adjacency.md` § 3.2), derived from the out-adjacency: its columns
 /// have no digest of their own (spec § 6).

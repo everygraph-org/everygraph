@@ -346,8 +346,8 @@ count of a column of scope `nodes` or `edges`. It also checks what a reader leav
 - It computes the column's digest (`eg-container.md` § 6) and compares it with the one of its
   record.
 - A column that the record of the graph names (the weight, the time, and what § 6 stores with
-  them) and that lacks one of its three sections is an error. A reader finds this when it opens
-  the graph, and refuses the file.
+  them) and that lacks one of its three sections, each of its kind, is an error. A reader finds
+  this when it opens the graph, and refuses the file.
 - A column of scope `<adj>.pair` or `<adj>.event` whose adjacency is not in the file is an
   error. A column of an in-adjacency must have the statistics of the same column of its
   out-adjacency, whose values it holds in its own order.

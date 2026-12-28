@@ -15,7 +15,6 @@ use everygraph_format::container::{FACTS, FORMAT, Form, Kind, ListedResult, Prov
 use everygraph_host::explain::shown_parameter;
 use everygraph_host::render::dropped;
 use everygraph_host::text::{FORMAT_NOTE, command, format_of_file, phrases};
-use everygraph_ingest::build::PROVENANCE;
 use everygraph_ingest::graph::Graph;
 use everygraph_ingest::ids::KeyKind;
 use everygraph_io::MmapSource;
@@ -72,7 +71,7 @@ fn run(path: &Path, json: bool) -> Result<u8, Failure> {
         graph::open(path, &memory, (budget, machine.total())).map_err(Failure::by_variable)?;
     let record = graph
         .container()
-        .read_provenance(PROVENANCE)
+        .graph_record()
         .map_err(|e| graph::container_error(path, &e))?;
     let results = graph
         .container()

@@ -9,8 +9,8 @@ use everygraph_core::{AccessHint, ByteSource, ReadError};
 
 use super::layout::{self, BLOCK_USIZE, Block, Header, KNOWN_REQUIRED, padded, small};
 use super::{
-    Codec, ContainerError, Entry, FORMAT, GraphIdentity, HEADER_BYTES, Kind, MAX_PROVENANCE_BYTES,
-    Provenance, SEGMENT_PREFIX,
+    Codec, ContainerError, Entry, FORMAT, GRAPH_INDEX, GraphIdentity, HEADER_BYTES, Kind,
+    MAX_PROVENANCE_BYTES, Provenance, SEGMENT_PREFIX,
 };
 
 /// The most bytes read at a time when a section is hashed from a source that is not in
@@ -319,6 +319,19 @@ impl<S: ByteSource> Container<S> {
     /// section is not a provenance record.
     pub fn read_provenance(&self, name: &str) -> Result<Provenance, ContainerError> {
         read_record(&self.source, self.entry(name)?)
+    }
+
+    /// The record of the graph: the one that `adjacency.out.index` refers to. The identity,
+    /// the options and the names of the columns are read from it and from no other (spec § 6).
+    ///
+    /// # Errors
+    ///
+    /// [`ContainerError::NoSuchSection`] when the file holds no graph;
+    /// [`ContainerError::NoIdentity`] when its index refers to no record; the errors of
+    /// [`read_provenance`](Self::read_provenance).
+    pub fn graph_record(&self) -> Result<Provenance, ContainerError> {
+        self.provenance(GRAPH_INDEX)?
+            .ok_or(ContainerError::NoIdentity)
     }
 
     /// The end of the committed part of the file: the end of the TOC's padding. A

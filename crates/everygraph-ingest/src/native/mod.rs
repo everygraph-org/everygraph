@@ -26,9 +26,7 @@ use everygraph_core::{ByteSource, Memory, MemoryError, MemoryKind, MemorySource,
 use everygraph_format::container::{Container, ContainerError, Input, Provenance};
 use everygraph_io::{FileSource, ScratchFile, now_ns};
 
-use crate::build::{
-    self, BuildError, BuildOptions, BuildPhase, Checked, Keys, PROVENANCE, Progress, Report,
-};
+use crate::build::{self, BuildError, BuildOptions, BuildPhase, Checked, Keys, Progress, Report};
 use crate::ids::Scratch;
 use crate::table::EdgeTable;
 use crate::text::{PlainCopy, SCRATCH_IN_MEMORY, TextError, TextReader};
@@ -343,7 +341,7 @@ pub fn held(output: &Path, input: &Input, parameters: &BTreeMap<String, String>)
         Ok(Err(ContainerError::UnsupportedVersion { .. })) => return Held::OtherGraph,
         _ => return Held::NotOurs,
     };
-    let Ok(stored) = file.read_provenance(PROVENANCE) else {
+    let Ok(stored) = file.graph_record() else {
         return Held::OtherGraph;
     };
     let same_input = stored.inputs.first().is_some_and(|i| {

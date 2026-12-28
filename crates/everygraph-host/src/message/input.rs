@@ -112,7 +112,9 @@ pub fn over_input(input: &Path, out: &Path, call: &super::Call) -> Option<Messag
 #[must_use]
 pub fn corrupt(path: &str, what: &str, section: Option<&str>) -> Message {
     let verify = command("verify", path, &[]);
-    Message::new("CorruptFile", format!("{path} is damaged: {what}."))
+    // What is damaged may name a section or a column by the bytes that the file has for it.
+    let headline = printable(&format!("{path} is damaged: {what}."));
+    Message::new("CorruptFile", headline)
         .key("path", path)
         .key("section", section)
         .ways(vec![Way::new(&verify, &verify, "what is damaged")])

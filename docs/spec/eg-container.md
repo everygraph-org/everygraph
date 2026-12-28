@@ -244,6 +244,10 @@ links are followed: a graph file is shared, and the folders of the machine that 
 else's concern. A reader that must know whether an input is the same one compares the name, the
 length, the time and the digest.
 
+**The record of the graph** is the one that `adjacency.out.index` refers to. A reader takes the
+options of the graph and the names of its columns from it and from no other record. A graph whose
+index refers to no record is damaged.
+
 ### Graph identity
 
 The **graph identity** names the logical graph that a file holds: its node count, whether it is
@@ -539,10 +543,9 @@ little-endian, in lowercase hexadecimal (32 digits). Two sets of one count have 
 
 The parameter `weight` is `pairs` when each pair weighs 1, `edges` when it weighs its number of
 edges, or for a column of the edges the word `column`, a space and the column's name, so that a
-column named `edges` has a key of its own. A result that depends on a column of the pairs (the one that `weight` names, or
-with `edges` the column `edges` of a graph read with `duplicates="sum"`) names the column's
-section in the out-adjacency as an input. A reader does not serve a result that depends on such
-a column and does not name it.
+column named `edges` has a key of its own. A result that depends on a column of the pairs (the
+one that `weight` names, or with `edges` the column `edges` of a graph read with
+`duplicates="sum"`) names the column's section in the out-adjacency as an input.
 
 ## 7. Reading
 
@@ -747,10 +750,10 @@ from the TOC alone (`Container::reclaimable_bytes`).
   that hash; without it, it would read the block as torn, and a writer could overwrite the newer
   commit. A later version may add header fields after byte 128 under a hash of its own.
 - **Required features.** A bit set in the header: a reader refuses a file in which a bit that it
-  does not know is set, without falling back to an older commit. A bit is for what must be understood, such as a section
-  kind without which the graph would read wrong. None is defined. Bit 0, `segments`, is reserved (§ 13), and a reader refuses a
-  file that sets it. The bit goes with kind 6: a file holds the segment manifest exactly when it
-  sets bit 0.
+  does not know is set, without falling back to an older commit. A bit is for what must be
+  understood, such as a section kind without which the graph would read wrong. None is defined.
+  Bit 0, `segments`, is reserved (§ 13), and a reader refuses a file that sets it. The bit goes
+  with kind 6: a file holds the segment manifest exactly when it sets bit 0.
 - **Optional features.** A bit set that a reader may ignore; writers keep the bits that they find.
   None is defined.
 - **Unknown kinds** are listed and skipped (§ 5). **Unknown codecs** make a section unreadable

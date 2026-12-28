@@ -441,7 +441,8 @@ fn a_graph_gives_back_the_edge_columns_it_was_read_with() {
 /// A file that lacks a section of a column that its record names (the weight, the time, or
 /// what the build derives from them) is damaged: `verify` finds it at both depths, under the
 /// index of the adjacency and with the name of the column, and the graph does not open. So
-/// for every column of both adjacencies, whichever of its sections is gone.
+/// for every column of both adjacencies, whichever of its sections is gone, or is there with
+/// the same bytes and a kind that no reader knows.
 #[test]
 fn a_file_without_a_column_that_its_record_names_is_refused() {
     let memory = Memory::unlimited();
@@ -461,9 +462,21 @@ fn a_file_without_a_column_that_its_record_names_is_refused() {
                 let index = format!("{adjacency}.index");
                 let of = |part: &str| format!("{scope}/{part}/{column}");
                 let parts = [of("arrow"), of("layout"), of("stats")];
-                for gone in [&parts[..], &parts[..1], &parts[1..2], &parts[2..]] {
-                    let kept = |name: &str, b| (!gone.iter().any(|g| g == name)).then_some(b);
-                    let without = rewritten(&bytes, &|_| {}, &kept);
+                let cases = [&parts[..], &parts[..1], &parts[1..2], &parts[2..]];
+                for (gone, kind) in cases
+                    .into_iter()
+                    .flat_map(|c| [(c, None), (c, Kind::new(999))])
+                {
+                    let mut w = Writer::update(MemorySource::new(bytes.clone())).unwrap();
+                    for name in gone {
+                        w.remove(name).unwrap();
+                        if let Some(kind) = kind {
+                            let same = section(&bytes, name);
+                            w.add_section(name, kind, &same, Some(PROVENANCE)).unwrap();
+                        }
+                    }
+                    w.commit().unwrap();
+                    let without = w.into_sink().into_inner();
                     let source = MemorySource::new(&without[..]);
                     for depth in [Depth::Fast, Depth::Deep] {
                         let found = verify(&source, depth, &memory).unwrap().problems;
@@ -472,7 +485,7 @@ fn a_file_without_a_column_that_its_record_names_is_refused() {
                                 && p.what.contains(&format!("the column {column:?}"))
                                 && p.what.contains(&gone[0])
                         });
-                        assert!(named, "{graph:?} {gone:?}: {found:?}");
+                        assert!(named, "{graph:?} {gone:?} {kind:?}: {found:?}");
                     }
                     let refused = Graph::open(source, &memory).unwrap_err();
                     assert!(matches!(refused, OpenError::Corrupt { .. }), "{refused:?}");
@@ -483,6 +496,47 @@ fn a_file_without_a_column_that_its_record_names_is_refused() {
     // Twice, for loops dropped and kept: of an undirected and a directed graph, whose rows
     // are in one adjacency and in two, the columns of the events, collapsed and summed.
     assert_eq!(columns, 2 * (1 + 2) * (3 + 2 + 4));
+}
+
+/// One record says what the columns of a graph are: the one that its index refers to. The
+/// check of the columns reads it, and so does the graph, whatever else the record of the build
+/// says. A graph whose index refers to no record is damaged at both depths and does not open.
+#[test]
+fn the_columns_of_a_graph_are_those_of_the_record_of_its_index() {
+    let memory = Memory::unlimited();
+    let bytes = with_columns(Some("w"), Some("at"), GraphOptions::default());
+    let file = Container::open(MemorySource::new(&bytes[..])).unwrap();
+    let mut second = file.read_provenance(PROVENANCE).unwrap();
+    second.parameters.remove("weight");
+    // The file whose index refers to `record`, without the columns `gone`.
+    let referring = |record: Option<&str>, gone: &str| {
+        let mut w = Writer::update(MemorySource::new(bytes.clone())).unwrap();
+        w.add_provenance("provenance/second", &second).unwrap();
+        w.set_provenance(OUT_INDEX, record).unwrap();
+        for e in file.entries().iter().filter(|e| e.name.ends_with(gone)) {
+            w.remove(&e.name).unwrap();
+        }
+        w.commit().unwrap();
+        w.into_sink().into_inner()
+    };
+    let problems = |bytes: &[u8], depth| {
+        let report = verify(&MemorySource::new(bytes), depth, &memory).unwrap();
+        report.problems.into_iter().map(|p| (p.section, p.what))
+    };
+
+    let without = referring(Some("provenance/second"), "/w");
+    assert_eq!(problems(&without, Depth::Deep).count(), 0);
+    let graph = Graph::open(MemorySource::new(&without[..]), &memory).unwrap();
+    assert_eq!((graph.weight(), graph.edge_columns()), (None, vec!["at"]));
+
+    let none = referring(None, "/w");
+    let what = "it refers to no provenance record";
+    let found = (Some(OUT_INDEX.to_owned()), what.to_owned());
+    for depth in [Depth::Fast, Depth::Deep] {
+        assert!(problems(&none, depth).any(|p| p == found), "{depth:?}");
+    }
+    let refused = Graph::open(MemorySource::new(&none[..]), &memory).unwrap_err();
+    assert_eq!(refused.to_string(), format!("{OUT_INDEX}: {what}"));
 }
 
 /// Multiplicities of every size come back, those of one byte and of several (LEB128).
@@ -534,22 +588,22 @@ fn a_file_whose_parts_do_not_make_one_graph_is_refused_with_the_part_at_fault() 
     let same = |_: &str, b: Vec<u8>| Some(b);
     let cases: [(&str, Parameters<'_>, Edit<'_>, &str); 5] = [
         (
-            PROVENANCE,
+            OUT_INDEX,
             &|p| drop(p.remove("directed")),
             &same,
-            "no parameter directed",
+            "its record has no parameter directed",
         ),
         (
-            PROVENANCE,
+            OUT_INDEX,
             &|p| drop(p.insert("directed".into(), "yes".into())),
             &same,
-            "directed is not true or false",
+            "directed is not true or false in its record",
         ),
         (
-            PROVENANCE,
+            OUT_INDEX,
             &|p| drop(p.insert("counts.edges".into(), "many".into())),
             &same,
-            "counts.edges is not a count",
+            "counts.edges is not a count in its record",
         ),
         (
             IN_INDEX,
