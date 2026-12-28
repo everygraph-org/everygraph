@@ -17,10 +17,11 @@ import pytest
 from conftest import write_edges
 
 import everygraph as eg
-from everygraph import _native, _operations
+from everygraph import _graph, _native, _operations
 
 PACKAGE = pathlib.Path(eg.__file__).resolve().parent
 CRATE = PACKAGE.parents[1]
+REPO = CRATE.parents[1]
 RUN = [name for name, _, _ in _operations.RUN]
 
 
@@ -313,14 +314,29 @@ def test_the_crate_has_no_code_per_operation():
         if path.name == "_operations.pyi":
             continue
         tree = ast.parse(path.read_text())
-        # What the registry's entries do not hold yet, named here so that it stays seen:
-        # the measures `top` takes, which are column names (`docs/api-sketch.md` § 3.2).
-        exempt = {id(n) for top in ast.walk(tree) if isinstance(top, ast.Assign)
-                  and any(getattr(t, "id", None) == "_MEASURES" for t in top.targets)
-                  for n in ast.walk(top)}
         found += [(path.name, n.lineno, s) for n, s in _names(tree)
-                  if any(w in names for w in re.split(r"\W+", s)) and id(n) not in exempt]
+                  if any(w in names for w in re.split(r"\W+", s))]
     assert found == []
+
+
+def test_the_measures_of_top_are_those_of_the_docs(tmp_path):
+    """`g.top` takes the columns that the registry gives it, which are those that
+    `docs/api-sketch.md` lists, and each ranks the nodes by its values."""
+    sketch = (REPO / "docs" / "api-sketch.md").read_text()
+    literal = re.search(r"^Measure\s*= (Literal\[.*?\])", sketch, re.M | re.S).group(1)
+    measures = ast.literal_eval(re.sub(r"#.*", "", literal).removeprefix("Literal"))
+    assert set(_graph._MEASURES) == set(measures)
+    path = write_edges(tmp_path / "w.csv", [(0, 1), (1, 2), (2, 0), (2, 3), (3, 4)],
+                       header="from,to")
+    g = eg.read(path, progress=False)
+    for by in measures:
+        if by == "weighted":  # Without a weight column it is refused (test_kernels.py).
+            continue
+        ranked = pa.table(g.top(by, 5, progress=False)).to_pydict()
+        whole = pa.table(getattr(g, _graph._MEASURES[by])(progress=False)).to_pydict()
+        values = dict(zip(whole["node"], whole[by], strict=True))
+        assert ranked[by] == sorted(values.values(), reverse=True)
+        assert [values[n] for n in ranked["node"]] == ranked[by]
 
 
 def test_every_phase_line_fits_80_columns(tmp_path, monkeypatch, capsys):

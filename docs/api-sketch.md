@@ -682,7 +682,7 @@ Size      = str | int                        # "8GB", or bytes (§ 2.3)
 Time      = str | int | datetime.date | datetime.datetime | numpy.datetime64
 Direction = Literal["out", "in", "both"]
 Measure   = Literal["degree", "in_degree", "out_degree", "weighted", "pagerank", "core",
-                    "triangles", "clustering"]      # the last two: planned #1024
+                    "triangles", "clustering"]
 TableLike = ...   # anything with the Arrow PyCapsule stream interface:
                   # pyarrow, Polars, pandas, a DuckDB relation, an eg.Table
 

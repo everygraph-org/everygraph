@@ -10,9 +10,9 @@
 use everygraph_core::Memory;
 use everygraph_kernels::edge_map::{Error, Source};
 use everygraph_kernels::operation::{
-    Arg, Args, Bytes, Capabilities, Category, ColumnSpec, Entry, Holder, Kernel, KernelInput,
-    Needs, Output, Param, Pass, Representation, ResultColumnType, Returns, Schema, Times, Usage,
-    Work, kind,
+    Arg, Args, Bytes, Capabilities, Category, ColumnSpec, Entry, First, Holder, Kernel,
+    KernelInput, Needs, Output, Param, Pass, Representation, ResultColumnType, Returns, Schema,
+    Times, Usage, Work, kind,
 };
 
 static RANKS: [ColumnSpec; 1] = [ColumnSpec::new("rank", ResultColumnType::F64, "a rank")];
@@ -34,7 +34,7 @@ pub static RANKING: Entry = Entry::new(
     "ranking",
     Category::Centrality,
     "a rank for each node",
-    Returns::Fixed(Schema::nodes(&RANKS)),
+    Returns::Fixed(Schema::nodes(&RANKS, First::Highest("rank"))),
     |args, _| {
         Work::one(
             "compute ranks",
@@ -69,7 +69,7 @@ pub static JOINING: Entry = Entry::new(
     "joining",
     Category::Community,
     "a label for each node",
-    Returns::Fixed(Schema::nodes(&LABELS)),
+    Returns::Fixed(Schema::nodes(&LABELS, First::Highest("label"))),
     |_, _| {
         Work::one(
             "join labels",
@@ -95,7 +95,7 @@ pub static GROUPING: Entry = Entry::new(
     "grouping",
     Category::Community,
     "a group for each node",
-    Returns::Fixed(Schema::nodes(&GROUPS)),
+    Returns::Fixed(Schema::nodes(&GROUPS, First::Highest("group"))),
     |_, _| {
         Work::one(
             "find groups",
@@ -145,7 +145,7 @@ pub mod counting {
     use everygraph_kernels::edge_map::{Error, Source, all, one_segment_mut};
     use everygraph_kernels::operation::{
         Arg, Args, Bytes, Capabilities, Category, Column, ColumnSpec, Counting, Counts, Entry,
-        Holder, Holds, Kernel, KernelInput, Needs, Output, Param, Pass, Representation,
+        First, Holder, Holds, Kernel, KernelInput, Needs, Output, Param, Pass, Representation,
         ResultColumnType, Returns, Schema, Times, Usage, Work, kind,
     };
 
@@ -177,7 +177,7 @@ pub mod counting {
             name,
             Category::Structure,
             "the entries of each node that it keeps",
-            Returns::Fixed(Schema::nodes(&COLUMNS)),
+            Returns::Fixed(Schema::nodes(&COLUMNS, First::Highest("kept"))),
             work,
             kernel,
         )
@@ -352,8 +352,8 @@ pub mod rating {
     use everygraph_kernels::edge_map::{Error, Source, all, one_segment_mut};
     use everygraph_kernels::operation::{
         Arg, Args, Building, BuiltValue, Bytes, Category, Column, ColumnSpec, Derived, Entry,
-        Holder, Kernel, KernelInput, Needs, Output, Param, Pass, ResultColumnType, Returns, Schema,
-        Stage, Times, Work, kind,
+        First, Holder, Kernel, KernelInput, Needs, Output, Param, Pass, ResultColumnType, Returns,
+        Schema, Stage, Times, Work, kind,
     };
 
     /// The length of each node's list: built in one scan, 8 bytes a node, with as many
@@ -420,7 +420,7 @@ pub mod rating {
         "rating",
         Category::Structure,
         "the length of each list over the longest",
-        Returns::Fixed(Schema::nodes(&RATES)),
+        Returns::Fixed(Schema::nodes(&RATES, First::Highest("rate"))),
         |_, _| Work {
             stages: vec![
                 Stage {

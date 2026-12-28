@@ -11,7 +11,6 @@ from collections.abc import Mapping
 from typing import Any
 
 from . import _errors, _native
-from ._operations import LISTING
 
 _SHOWN = 10
 """A table of more rows shows its first five, a row of `…`, and its last."""
@@ -75,20 +74,26 @@ class Table:
         return self._derived(self._native.head(_count(n, "n")), self._order, of)
 
     def top(self, n: int = 10, *, by: str | None = None) -> Table:
-        """The `n` rows with the largest value of `by` (default: the column that the
-        operation ranks by, else the last numeric one), largest first, with a `rank`
-        column from 1. Ties keep the table's order; rows whose value is null are left
-        out::
+        """The first `n` rows, with a `rank` column from 1. Without `by`, they are the
+        rows that the operation is about: the nodes with the highest score or the most
+        triangles, the nodes nearest to the source of a search, and of components and
+        communities a row for each group, the largest first, as `sizes()` gives them.
+        `by` takes any numeric column, the largest value first. Ties keep the table's
+        order; rows whose value is null are left out::
 
             >>> g.pagerank().top(5)
         """
-        values = [c for c in self.columns if c not in _IDENTIFIERS]
-        if by is None and not values:
+        if by is not None:
+            end = "highest"
+        elif self._native.first is None:
             raise ValueError("top(): this table has no numeric column")
-        ranked = LISTING.get(self._meta["operation"], {}).get("ranked_by")
-        column = by if by is not None else ranked if ranked in values else values[-1]
-        native = self._native.top(_count(n, "n"), column)
-        return self._derived(native, f"top {n:,} of {self.num_rows:,} rows by {column}")
+        else:
+            end, by = self._native.first
+        if end == "groups":
+            return self.sizes().top(n)
+        native = self._native.top(_count(n, "n"), by, end == "lowest")
+        order = ", the smallest first" if end == "lowest" else ""
+        return self._derived(native, f"top {n:,} of {self.num_rows:,} rows by {by}{order}")
 
     def sizes(self) -> Table:
         """For a table that assigns each node to a component or a core: one row per

@@ -25,7 +25,14 @@ Size = str | int
 ProgressArg = bool | Callable[[dict[str, Any]], None]
 
 _READ_PHASES = ["reading", "identifiers", "building", "checking"]
-_MEASURES = ("degree", "in_degree", "out_degree", "weighted", "pagerank", "core")
+
+_MEASURES = {
+    column: op["name"] for op in LISTING.values()
+    if op["first"][0] != "groups" and not any(p["required"] for p in op["params"])
+    for column, _ in op["columns"] + op["directed_columns"]
+}
+"""The columns that rank the nodes, each with the operation that gives it: those of every
+operation that needs nothing but the graph, groups aside, whose numbers are only names."""
 
 
 def _machine() -> tuple[int, int, int] | None:
@@ -419,16 +426,13 @@ class Graph(Operations):
     def top(self, by: str, n: int = 10, **run: Any) -> Table:
         """The `n` nodes with the highest value of a per-node measure (`"degree"`,
         `"in_degree"`, `"out_degree"`, `"weighted"` with a weight column, `"pagerank"`,
-        `"core"`), largest first, ties in graph order, with `rank`. The same as
+        `"core"`, `"triangles"`, `"clustering"`), largest first, ties in graph order, with `rank`. The same as
         `g.pagerank().top(n)` and so on::
 
             >>> g.top("degree", 100)
         """
-        _choice("by", by, _MEASURES)
-        operation = next(op["name"] for op in LISTING.values()
-                         if not any(p["required"] for p in op["params"])
-                         and by in {c for c, _ in op["columns"] + op["directed_columns"]})
-        return getattr(self, operation)(**run).top(n, by=by)
+        _choice("by", by, tuple(_MEASURES))
+        return getattr(self, _MEASURES[by])(**run).top(n, by=by)
 
     def explain(self, operation: str, /, **parameters: Any) -> Plan:
         """How `operation` would run, with these parameters: the same as calling it with

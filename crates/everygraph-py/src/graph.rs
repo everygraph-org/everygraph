@@ -559,8 +559,8 @@ impl Shared {
             info.set_item("unkept", why)?;
         }
         let table = match out.rows {
-            None => Table::per_node(Arc::clone(self), out.columns),
-            Some(rows) => Table::new(Arc::clone(self), rows, out.columns),
+            None => Table::per_node(Arc::clone(self), out.columns, Some(out.first)),
+            Some(rows) => Table::new(Arc::clone(self), rows, out.columns, Some(out.first)),
         };
         for (name, fact) in out.facts {
             match fact {
@@ -629,7 +629,7 @@ impl Graph {
 
     /// One row per node, in graph order: `node`.
     fn nodes(&self) -> Table {
-        Table::per_node(Arc::clone(&self.0), Vec::new())
+        Table::per_node(Arc::clone(&self.0), Vec::new(), None)
     }
 
     /// The dense ids of `keys`, `None` for an unknown one.

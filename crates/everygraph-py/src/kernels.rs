@@ -31,7 +31,7 @@ use everygraph_ingest::graph::OpenError;
 use everygraph_io::CallClock;
 use everygraph_kernels::edge_map::Error as KernelError;
 use everygraph_kernels::operation::REGIMES;
-use everygraph_kernels::result::{Domain, Fact, is_valid, regime_name};
+use everygraph_kernels::result::{Domain, Fact, First, is_valid, regime_name};
 
 use crate::error::{self, Failure};
 use crate::graph::{self, Shared};
@@ -45,6 +45,7 @@ use crate::{table, text};
 pub(crate) struct Computed {
     pub(crate) columns: Vec<(&'static str, table::Column)>,
     pub(crate) rows: Option<usize>,
+    pub(crate) first: First,
     pub(crate) facts: Vec<(&'static str, Fact)>,
     pub(crate) detail: String,
     /// The text of the warning of a run that did not converge.
@@ -309,6 +310,7 @@ fn failure(
 
 /// The columns of `output`, their bitmaps held under `memory`, its facts and its run's.
 fn computed(op: &Call, output: Table, memory: &Memory) -> Result<Computed, RunError> {
+    let first = output.schema().first;
     let rows = (output.schema().domain != Domain::Nodes).then(|| output.rows());
     let facts = output.facts().map(|(f, v)| (f.name, v)).collect();
     let detail = everygraph_host::text::phase_detail(output.facts(), message::tolerance(op), " · ");
@@ -355,6 +357,7 @@ fn computed(op: &Call, output: Table, memory: &Memory) -> Result<Computed, RunEr
     Ok(Computed {
         columns,
         rows,
+        first,
         facts,
         detail,
         unconverged: unconverged.map(|warning| warning.headline),

@@ -9,8 +9,8 @@
 use everygraph_core::{Budget, Memory, NodeArray, ReadMode};
 use everygraph_kernels::operation::Regime;
 use everygraph_kernels::result::{
-    Adaptation, Column, ColumnSpec, Domain, Fact, FactSpec, FactType, Output, ResultColumnType,
-    RunFacts, Schema, Table, Validity,
+    Adaptation, Column, ColumnSpec, Domain, Fact, FactSpec, FactType, First, Output,
+    ResultColumnType, RunFacts, Schema, Table, Validity,
 };
 
 static SCORE: [ColumnSpec; 1] =
@@ -24,7 +24,12 @@ fn table(values: &[Option<u32>]) -> Table {
     let valid = Validity::from_fn(&memory, values.len(), |i| values[i].is_some()).unwrap();
     let n = u32::try_from(values.len()).unwrap();
     let output = Output::column("score", Column::U32(v)).with_valid(vec![("score", valid)]);
-    Table::new(Schema::nodes(&SCORE).facts(&FACTS), output, n).unwrap()
+    Table::new(
+        Schema::nodes(&SCORE, First::Highest("score")).facts(&FACTS),
+        output,
+        n,
+    )
+    .unwrap()
 }
 
 fn top(t: &Table, n: usize, memory: &Memory) -> Vec<u64> {
@@ -75,13 +80,62 @@ fn the_top_agrees_with_a_full_sort() {
     }
 }
 
+/// What a person sees first follows the schema: the lowest values first where it says so,
+/// a null in none of them, ties in row order.
+#[test]
+fn the_first_rows_are_those_the_schema_declares() {
+    let memory = Memory::unlimited();
+    let values = [Some(2), None, Some(0), Some(1), Some(0)];
+    let first = |first| {
+        let column = NodeArray::try_from_fn(&memory, "t", 5, |i| values[i].unwrap_or(0)).unwrap();
+        let valid = Validity::from_fn(&memory, 5, |i| values[i].is_some()).unwrap();
+        let output =
+            Output::column("score", Column::U32(column)).with_valid(vec![("score", valid)]);
+        let table = Table::new(Schema::nodes(&SCORE, first), output, 5).unwrap();
+        assert!(table.groups(&memory).unwrap().is_none());
+        table.first(3, &memory).unwrap().rows
+    };
+    assert_eq!(first(First::Highest("score")), [0, 3, 2]);
+    assert_eq!(first(First::Lowest("score")), [2, 4, 3]);
+}
+
+/// The groups of a result are a row each, the most nodes first and a tie by number, whatever
+/// the order of the numbers; a number of no node has no row, and no node gives no row.
+#[test]
+fn the_groups_of_a_result_are_the_largest_first() {
+    static GROUPS: [ColumnSpec; 2] =
+        ColumnSpec::new("group", ResultColumnType::U32, "a group").groups();
+    static COLUMNS: [ColumnSpec; 1] = [ColumnSpec::new("group", ResultColumnType::U32, "a group")];
+    let memory = Memory::unlimited();
+    let groups = |of: &[u32]| {
+        let column = NodeArray::try_from_fn(&memory, "t", of.len(), |i| of[i]).unwrap();
+        let schema = Schema::nodes(&COLUMNS, First::Groups(&GROUPS));
+        let output = Output::column("group", Column::U32(column));
+        let nodes = u32::try_from(of.len()).unwrap();
+        let table = Table::new(schema, output, nodes).unwrap();
+        let groups = table.groups(&memory).unwrap().unwrap();
+        assert_eq!(groups.schema().domain, Domain::Rows);
+        let columns: Vec<_> = groups.columns().collect();
+        assert_eq!([columns[0].0.name, columns[1].0.name], ["group", "nodes"]);
+        (0..groups.rows())
+            .map(|i| [0, 1].map(|c: usize| columns[c].1.integer(i, None).unwrap()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        groups(&[0, 1, 2, 2, 1, 2, 3]),
+        [[2, 3], [1, 2], [0, 1], [3, 1]]
+    );
+    assert_eq!(groups(&[4, 1, 4]), [[4, 2], [1, 1]]);
+    assert!(groups(&[]).is_empty());
+}
+
 /// An output unlike its schema is refused: another name, type or order of columns,
 /// rows that are not one per node, a fact it does not declare or of another type.
 #[test]
 fn an_output_unlike_its_schema_is_refused() {
     let memory = Memory::unlimited();
     let col = |n: usize| NodeArray::try_from_fn(&memory, "t", n, |_| 1_u32).unwrap();
-    let schema = Schema::nodes(&SCORE).facts(&FACTS);
+    let schema = Schema::nodes(&SCORE, First::Highest("score")).facts(&FACTS);
     let ok = Table::new(schema, Output::column("score", Column::U32(col(3))), 3);
     assert!(ok.is_ok());
     for (output, nodes) in [

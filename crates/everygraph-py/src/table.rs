@@ -6,7 +6,6 @@
 //! stream interface (`__arrow_c_stream__`), with the result's metadata under the key
 //! `everygraph` of the schema.
 
-use std::cmp::Reverse;
 use std::sync::Arc;
 
 use arrow_array::ffi_stream::FFI_ArrowArrayStream;
@@ -19,7 +18,7 @@ use arrow_buffer::{BooleanBuffer, Buffer, NullBuffer, ScalarBuffer, ToByteSlice}
 use arrow_schema::ffi::FFI_ArrowSchema;
 use arrow_schema::{ArrowError, DataType, Field, Schema, SchemaRef};
 use everygraph_core::{Memory, MemoryError, MemoryKind, NodeArray, Reservation};
-use everygraph_kernels::result::Validity;
+use everygraph_kernels::result::{First, Validity};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyCapsule, PyList, PyTuple};
@@ -244,28 +243,40 @@ pub(crate) struct Table {
     names: Vec<String>,
     columns: Vec<Column>,
     rows: usize,
+    /// What a person sees first of it; `None`: it has no column to say.
+    first: Option<First>,
 }
 
 /// The null of an identifier column.
 pub(crate) const NULL: u32 = u32::MAX;
 
 impl Table {
-    /// `rows` rows of `columns`, of the nodes of `graph`.
-    pub(crate) fn new(graph: Arc<Shared>, rows: usize, columns: Vec<(&str, Column)>) -> Self {
+    /// `rows` rows of `columns`, of the nodes of `graph`, a person seeing `first` first.
+    pub(crate) fn new(
+        graph: Arc<Shared>,
+        rows: usize,
+        columns: Vec<(&str, Column)>,
+        first: Option<First>,
+    ) -> Self {
         let (names, columns) = columns.into_iter().map(|(n, c)| (n.into(), c)).unzip();
         Self {
             graph,
             names,
             columns,
             rows,
+            first,
         }
     }
 
     /// One row per node: `node`, then `columns`.
-    pub(crate) fn per_node(graph: Arc<Shared>, mut columns: Vec<(&str, Column)>) -> Self {
+    pub(crate) fn per_node(
+        graph: Arc<Shared>,
+        mut columns: Vec<(&str, Column)>,
+        first: Option<First>,
+    ) -> Self {
         let rows = graph.nodes();
         columns.insert(0, ("node", Column::Ids(Ids::All)));
-        Self::new(graph, rows, columns)
+        Self::new(graph, rows, columns, first)
     }
 
     fn data_type(&self, column: &Column) -> DataType {
@@ -352,6 +363,7 @@ impl Table {
             names: self.names.clone(),
             columns,
             rows: rows.len(),
+            first: self.first,
         })
     }
 
@@ -432,16 +444,26 @@ impl Table {
         self.names.clone()
     }
 
+    /// What a person sees first of it, `(end, column)`: an end `highest`, `lowest` or
+    /// `groups`.
+    #[getter]
+    fn first(&self) -> Option<(&'static str, &'static str)> {
+        self.first.map(|first| (first.name(), first.column()))
+    }
+
     /// The first `n` rows.
     fn head(&self, n: usize) -> PyResult<Self> {
         let rows: Vec<u32> = (0..self.rows.min(n)).map(row).collect();
         self.take(&rows)
     }
 
-    /// The `n` rows with the largest value of `by`, largest first, ties in table order,
-    /// rows whose value is null left out, with a column `rank` from 1.
-    fn top(&self, py: Python<'_>, n: usize, by: &str) -> PyResult<Self> {
+    /// The `n` rows with the largest value of `by`, or the smallest with `lowest`, in
+    /// that order, ties in table order, rows whose value is null left out, with a column
+    /// `rank` from 1.
+    fn top(&self, py: Python<'_>, n: usize, by: &str, lowest: bool) -> PyResult<Self> {
         let value = values(self.values(by)?)?;
+        let sign = if lowest { -1.0 } else { 1.0 };
+        let value = |i| value(i).map(|x| sign * x);
         let memory = self.graph.memory();
         let ranked = py
             .detach(|| everygraph_kernels::result::top(self.rows, n, value, memory))
@@ -469,35 +491,22 @@ impl Table {
             .map(|c| c.as_any().downcast_ref::<UInt32Array>())
             .collect::<Option<_>>()
             .ok_or_else(|| PyValueError::new_err(format!("{column} is not uint32")))?;
-        // Components and cores are numbered densely from 0: one count per number.
-        let largest = values.iter().filter_map(|v| v.iter().flatten().max()).max();
-        let len = largest.map_or(0, |m| m as usize + 1);
-        let _held = self
-            .graph
-            .memory()
-            .reserve("sizes", MemoryKind::Anonymous, len as u64 * 12)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        let mut counts = vec![0_u32; len];
-        py.detach(|| {
-            for v in values.iter().flat_map(|a| a.iter().flatten()) {
-                counts[v as usize] += 1;
-            }
-        });
-        let mut numbers: Vec<u32> = (0..len)
-            .map(row)
-            .filter(|&v| counts[v as usize] > 0)
-            .collect();
-        numbers.sort_by_key(|&v| (Reverse(counts[v as usize]), v));
-        let sizes: Vec<u32> = numbers.iter().map(|&v| counts[v as usize]).collect();
-        Ok(Self {
-            graph: Arc::clone(&self.graph),
-            names: vec![column.into(), "nodes".into()],
-            rows: numbers.len(),
-            columns: vec![
-                Column::Values(vec![Arc::new(UInt32Array::from(numbers))]),
-                Column::Values(vec![Arc::new(UInt32Array::from(sizes))]),
-            ],
-        })
+        let numbers = || values.iter().flat_map(|a| a.iter().flatten());
+        let memory = self.graph.memory();
+        let (numbers, nodes) = py
+            .detach(|| everygraph_kernels::result::sizes(numbers, memory))
+            .map_err(|e| error::kernel("sizes", e, self.graph.budget_bytes()).into_err(py))?;
+        let rows = numbers.len();
+        let columns = vec![
+            (column, Column::Values(lend::<UInt32Type>(numbers))),
+            ("nodes", Column::Values(lend::<UInt32Type>(nodes))),
+        ];
+        Ok(Self::new(
+            Arc::clone(&self.graph),
+            rows,
+            columns,
+            Some(First::Highest("nodes")),
+        ))
     }
 
     /// The rows `start..stop` as tuples of Python values: for display, a few at a time.

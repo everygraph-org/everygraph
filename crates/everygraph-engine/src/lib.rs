@@ -46,7 +46,7 @@
 use everygraph_kernels::operation::{
     ArgError, Call, ColumnSpec, Entry, Literal, Range, Shape, Type, Value,
 };
-use everygraph_kernels::result::{Domain, FactSpec};
+use everygraph_kernels::result::{Domain, FactSpec, First};
 use serde_json::{Value as Json, json};
 
 pub mod hints;
@@ -154,6 +154,8 @@ pub struct Listed {
     pub directed: &'static [ColumnSpec],
     /// What the rows of its result are.
     pub domain: Domain,
+    /// What a person sees first of its result.
+    pub first: First,
     /// The facts its run measures.
     pub facts: &'static [FactSpec],
 }
@@ -164,7 +166,8 @@ impl Listed {
     /// `choice`, `property`), `choices`, `column` (whether it takes the name of a column of
     /// the edges too), `required`, `default`, `doc`, `range` (its two
     /// ends, `null` for an end at infinity, or `null`) and `range_text`; `rows`, the
-    /// parameter that selects the rows of its result, or `null`; `flags`, each
+    /// parameter that selects the rows of its result, or `null`; `first`, `[end, column]` of what
+    /// a person sees first ([`First`]), an end `highest`, `lowest` or `groups`; `flags`, each
     /// `[flag, the entry it selects, listed the same way]`; `columns` and
     /// `directed_columns`, each `[name, doc]`; and `facts`, each `[name, doc]`.
     #[must_use]
@@ -218,7 +221,7 @@ impl Listed {
             "domain": self.domain.name(),
             "params": params,
             "rows": entry.rows,
-            "ranked_by": entry.ranked_by,
+            "first": [self.first.name(), self.first.column()],
             "flags": self
                 .flags
                 .iter()
@@ -290,6 +293,7 @@ fn listed(entry: &'static Entry, flags: Vec<(&'static str, Listed)>) -> Listed {
         undirected: undirected.columns,
         directed: schema(true).columns,
         domain: undirected.domain,
+        first: undirected.first,
         facts: undirected.facts,
     }
 }

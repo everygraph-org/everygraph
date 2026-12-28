@@ -35,7 +35,7 @@ use everygraph_ingest::native;
 use everygraph_io::{CallClock, MmapSource};
 use everygraph_kernels::edge_map::Error;
 use everygraph_kernels::operation::{ArgError, Representation, Type, Value as Arg};
-use everygraph_kernels::result::ResultColumnType;
+use everygraph_kernels::result::Domain;
 use serde_json::{Value, json};
 
 use crate::args::{Common, Planned};
@@ -492,7 +492,11 @@ fn carry_out(
     // The rows are held once the run has given back its grant: the plan counts them in
     // the stage after the run.
     drop(grant);
-    let shown = shown(op, &output, args, (memory, limits))?;
+    // What a person sees of a result of groups is a row for each group.
+    let groups = output
+        .groups(memory)
+        .map_err(|e| kernel_failure(e.into(), op, &args.graph, limits, None))?;
+    let shown = shown(groups.as_ref().unwrap_or(&output), args, (memory, limits))?;
     if let Some(out) = &common.out {
         let nodes_written = u64::from(file.graph().nodes());
         lines.start(Phase::told("writing", "rows", Some(nodes_written)));
@@ -556,14 +560,7 @@ fn carry_out(
             shown
                 .aligned(nodes, memory, (stdout, &head), &mut out, &corrupt)
                 .map_err(unprinted)?;
-            footer(
-                &args.graph,
-                op,
-                &shown,
-                file.graph().nodes(),
-                cached,
-                stored_in.is_some(),
-            );
+            footer(&args.graph, op, &shown, cached, stored_in.is_some());
         } else {
             let mut out = io::BufWriter::new(io::stdout().lock());
             shown
@@ -1019,51 +1016,41 @@ fn shown_rows(args: &Args, rows: usize) -> usize {
     shown.min(rows)
 }
 
-/// The rows to show: the first `--top N` (10 on a terminal, every row when piped), or
-/// with `--top` the `N` largest values of the column that `op` ranks its rows by, else of
-/// the last one that is not of nodes, as Python's `top` (`docs/api-sketch.md` § 2.12): the
-/// order of the rows is held in `memory`, within `limits`.
+/// The rows of `table` to show: with `--top N` the `N` that its operation declares to be
+/// the first ([`Table::first`]), as Python's `top` (`docs/api-sketch.md` § 2.12); without
+/// it, 10 on a terminal and every row when piped, in the order of the table, which for
+/// groups is the largest first. The order of the rows is held in `memory`, within
+/// `limits`.
 fn shown<'o>(
-    op: &Call,
-    output: &'o Table,
+    table: &'o Table,
     args: &Args,
     (memory, limits): (&Memory, Limits),
 ) -> Result<Shown<'o>, Failure> {
-    let rows = output.rows();
-    let n = shown_rows(args, rows);
-    let specs = || output.columns().map(|(spec, ..)| spec);
-    let by = specs()
-        .position(|spec| Some(spec.name) == op.entry().ranked_by)
-        .or_else(|| {
-            let values = specs().enumerate();
-            let values = values.filter(|(_, spec)| spec.ty != ResultColumnType::Node);
-            values.map(|(i, _)| i).last()
-        });
-    let rows = match (args.top, by) {
-        (Some(_), Some(by)) => Rows::Chosen(
-            output
-                .top(by, n, memory)
-                .map_err(|e| failure::memory("--top", limits, &e))?,
-        ),
-        _ => Rows::First(n),
+    let n = shown_rows(args, table.rows());
+    let ranked = args.top.is_some();
+    let rows = if ranked && table.schema().domain == Domain::Nodes {
+        let ranked = table.first(n, memory);
+        Rows::Chosen(ranked.map_err(|e| failure::memory("--top", limits, &e))?)
+    } else {
+        Rows::First(n)
     };
     Ok(Shown {
-        table: output,
-        ranked: matches!(rows, Rows::Chosen(_)),
+        table,
         rows,
+        ranked,
         limits,
     })
 }
 
 /// The dim lines under a table on a terminal, on standard error (M-10, § 6.3); the first
 /// names the column that the result of `op` is weighted by.
-fn footer(graph: &Path, op: &Call, shown: &Shown<'_>, nodes: u32, cached: bool, stored: bool) {
+fn footer(graph: &Path, op: &Call, shown: &Shown<'_>, cached: bool, stored: bool) {
     let style = crate::render::stderr();
     let dot = style.dot();
     let mut text = format!(
         "{} of {} shown",
         count(shown.rows.len() as u64),
-        counted(u64::from(nodes), "row", "rows")
+        counted(shown.table.rows() as u64, "row", "rows")
     );
     if let Some(column) = op.args().column() {
         text.push_str(&format!("{dot}{}", weighted_by(column)));
@@ -1075,7 +1062,16 @@ fn footer(graph: &Path, op: &Call, shown: &Shown<'_>, nodes: u32, cached: bool, 
         ));
     }
     let mut text = crate::render::wrap("", 0, &text, crate::render::WIDTH);
-    let export = format!("export with --out {}.parquet", op.name());
+    let schema = shown.table.schema();
+    let export = match schema.domain {
+        Domain::Nodes => format!("export with --out {}.parquet", op.name()),
+        // The rows are groups, and the file has a row for each node.
+        _ => format!(
+            "the {} of each node: --out {}.parquet",
+            schema.columns[0].name,
+            op.name()
+        ),
+    };
     if stored {
         let how = if cached { " (cached)" } else { "" };
         text.push_str(&format!("\nfull result: {file}{how}{dot}{export}"));
@@ -1187,7 +1183,7 @@ impl Done<'_> {
         });
         let after = json!({
             "rows_returned": self.shown.rows.len(),
-            "rows_total": nodes.dictionary().len(),
+            "rows_total": self.shown.table.rows(),
             "stored_in": self.stored_in,
             "cached": self.cached,
             "truncated": null,

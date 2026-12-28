@@ -38,7 +38,7 @@ mod run;
 mod work;
 
 pub use crate::result::{
-    Column, ColumnSpec, Domain, Fact, FactSpec, FactType, Output, ResultColumnType, Schema,
+    Column, ColumnSpec, Domain, Fact, FactSpec, FactType, First, Output, ResultColumnType, Schema,
 };
 
 pub use capabilities::{Capabilities, Category, DETERMINISTIC, REGIMES, Regime, Stability};

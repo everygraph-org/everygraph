@@ -22,7 +22,7 @@ use everygraph_kernels::operation::{
     Args, Category, Entry, Kernel, Regime, Returns, Shape, Value, Work,
 };
 use everygraph_kernels::result::{
-    ColumnSpec, Domain, Fact, RUN_FACTS, ResultColumnType, RunFacts, Schema, is_valid,
+    ColumnSpec, Domain, Fact, First, RUN_FACTS, ResultColumnType, RunFacts, Schema, is_valid,
 };
 
 fn values(table: &Table) -> &[u32] {
@@ -44,6 +44,29 @@ fn computed(call: &Call, csr: &Raw<'_>, n: u32) -> Result<Table, RunError> {
         run(call, &KernelInput::out(&plan, false), &memory)
     })?;
     Ok(Table::new(call.result(UNDIRECTED), output, n)?)
+}
+
+/// Every operation declares what a person sees first of its result: by a column that the
+/// result has, of values that have an order or of group numbers, whatever its parameters and
+/// its graph.
+#[test]
+fn every_operation_declares_its_first_rows() {
+    let shapes = [(false, false), (true, false), (true, true)];
+    for entry in everygraph_engine::operations() {
+        for call in entry.variants(0) {
+            for (directed, in_lists) in shapes {
+                let schema = call.result(Shape { directed, in_lists });
+                let what = format!("{} {:?} {directed} {in_lists}", call.name(), entry.flag);
+                let column = schema.first.column();
+                let spec = schema.columns.iter().find(|c| c.name == column);
+                let spec = spec.unwrap_or_else(|| panic!("{what}: no column {column}"));
+                match schema.first {
+                    First::Groups(_) => assert_eq!(spec.ty, ResultColumnType::U32, "{what}"),
+                    _ => assert_ne!(spec.ty, ResultColumnType::Node, "{what}"),
+                }
+            }
+        }
+    }
 }
 
 #[test]
@@ -418,13 +441,16 @@ static MIXED: Entry = Entry::new(
     "mixed",
     Category::Structure,
     "nullable columns",
-    Returns::Fixed(Schema::nodes(&[
-        ColumnSpec::new("flag", ResultColumnType::Bool, "a flag").nullable(),
-        ColumnSpec::new("real", ResultColumnType::F64, "a real").nullable(),
-        ColumnSpec::new("count", ResultColumnType::U64, "a count").nullable(),
-        ColumnSpec::new("node", ResultColumnType::Node, "a node").nullable(),
-        ColumnSpec::new("none", ResultColumnType::Node, "no node").nullable(),
-    ])),
+    Returns::Fixed(Schema::nodes(
+        &[
+            ColumnSpec::new("flag", ResultColumnType::Bool, "a flag").nullable(),
+            ColumnSpec::new("real", ResultColumnType::F64, "a real").nullable(),
+            ColumnSpec::new("count", ResultColumnType::U64, "a count").nullable(),
+            ColumnSpec::new("node", ResultColumnType::Node, "a node").nullable(),
+            ColumnSpec::new("none", ResultColumnType::Node, "no node").nullable(),
+        ],
+        First::Highest("count"),
+    )),
     |_, _| Work::one("mix", Vec::new(), 0, Vec::new()),
     &Mixed,
 );

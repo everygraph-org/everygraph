@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! A result table of the domain nodes — the `node` column, then one value per node —
-//! in its three forms (`docs/api-sketch.md` § 5.3): aligned for a terminal,
+//! A result table — of the domain nodes, the `node` column, then one value per node; of
+//! groups, a row for each — in its three forms (`docs/api-sketch.md` § 5.3): aligned for a terminal,
 //! tab-separated when piped, and the rows of the result document; and written whole to
 //! a file with `--out`. Columns of nodes (`bfs`'s `parent`) show the nodes' identifiers.
 //!
@@ -21,7 +21,7 @@ use everygraph_engine::run::{Column, Table, Validity};
 use everygraph_ingest::ids::{Dictionary, DictionaryError, IdColumnType, KeyKind};
 use everygraph_io::table::{Format, TableError, TableWriter, Type, Values};
 use everygraph_kernels::operation::{Call, Shape};
-use everygraph_kernels::result::{ColumnSpec, Ranked, ResultColumnType, is_valid};
+use everygraph_kernels::result::{ColumnSpec, Domain, First, Ranked, ResultColumnType, is_valid};
 use serde_json::Value;
 
 use crate::failure::{self, Failure};
@@ -256,7 +256,8 @@ impl Rows {
     }
 }
 
-/// The rows of one result to show, and whether they are ranked.
+/// The rows of one result to show, and whether they are ranked: a node each, with its
+/// identifier, or a group each ([`Table::groups`]).
 pub(crate) struct Shown<'r> {
     pub(crate) table: &'r Table,
     pub(crate) rows: Rows,
@@ -265,19 +266,28 @@ pub(crate) struct Shown<'r> {
     pub(crate) limits: Limits,
 }
 
-/// One batch of rows with their identifiers: of the rows, and of each column of nodes.
+/// One batch of rows with their identifiers: of the rows, where each is a node, and of
+/// each column of nodes.
 struct Batch {
     ids: Vec<u32>,
-    nodes: Ids,
+    nodes: Option<Ids>,
     columns: Vec<Option<Ids>>,
     /// The rank of the first row.
     first: u64,
 }
 
 impl Shown<'_> {
+    /// Whether each row is of a node.
+    fn by_node(&self) -> bool {
+        self.table.schema().domain == Domain::Nodes
+    }
+
     /// The column names, as the result document lists them.
     pub(crate) fn names(&self) -> Vec<&'static str> {
-        let mut names = vec!["node"];
+        let mut names = Vec::new();
+        if self.by_node() {
+            names.push("node");
+        }
         names.extend(self.table.columns().map(|(s, _, _)| s.name));
         if self.ranked {
             names.push("rank");
@@ -294,11 +304,12 @@ impl Shown<'_> {
         aligned: bool,
         corrupt: &dyn Fn(DictionaryError) -> Failure,
     ) -> Result<Reservation, Failure> {
-        let ids = 1 + self
-            .table
-            .columns()
-            .filter(|(_, c, _)| matches!(c, Column::Node(_)))
-            .count();
+        let ids = usize::from(self.by_node())
+            + self
+                .table
+                .columns()
+                .filter(|(_, c, _)| matches!(c, Column::Node(_)))
+                .count();
         let text = ids * nodes.longest().map_err(corrupt)?;
         memory
             .reserve(
@@ -344,7 +355,10 @@ impl Shown<'_> {
                 .collect::<Result<_, _>>()
                 .map_err(corrupt)?;
             let batch = Batch {
-                nodes: nodes.ids(ids.iter().copied().map(Some)).map_err(corrupt)?,
+                nodes: (self.by_node())
+                    .then(|| nodes.ids(ids.iter().copied().map(Some)))
+                    .transpose()
+                    .map_err(corrupt)?,
                 columns,
                 ids,
                 first: start as u64 + 1,
@@ -359,7 +373,7 @@ impl Shown<'_> {
     /// plain otherwise, N-2), and the rank.
     fn cells(&self, batch: &Batch, j: usize, human: Option<&[usize]>) -> Vec<String> {
         let id = batch.ids[j] as usize;
-        let mut row = vec![batch.nodes.text(j)];
+        let mut row: Vec<String> = batch.nodes.iter().map(|ids| ids.text(j)).collect();
         for (k, (_, c, s)) in self.table.columns().enumerate() {
             let none = if human.is_some() { "-" } else { "" };
             let floating = matches!(c, Column::F32(_) | Column::F64(_));
@@ -414,7 +428,7 @@ impl Shown<'_> {
             |batch| {
                 for j in 0..batch.ids.len() {
                     let id = batch.ids[j] as usize;
-                    let mut row = vec![batch.nodes.json(j)];
+                    let mut row: Vec<Value> = batch.nodes.iter().map(|ids| ids.json(j)).collect();
                     for (k, (_, c, s)) in self.table.columns().enumerate() {
                         row.push(match (&batch.columns[k], integer(s, c, id)) {
                             (Some(ids), _) => ids.json(j),
@@ -520,7 +534,8 @@ impl Shown<'_> {
             corrupt,
         )?;
         let total: usize = widths.iter().sum::<usize>() + 3 * (widths.len() - 1);
-        let room = (total > WIDTH).then(|| widths[0].saturating_sub(total - WIDTH).max(11));
+        let room = (self.by_node() && total > WIDTH)
+            .then(|| widths[0].saturating_sub(total - WIDTH).max(11));
         if let Some(room) = room {
             widths[0] = widths[0].min(room);
         }
@@ -593,9 +608,10 @@ fn file_type<S: ByteSource>(spec: &ColumnSpec, nodes: &Nodes<'_, S>) -> Option<T
 /// Bytes the rows of the result of `call` on a graph of `rows` nodes, `directed` or not,
 /// hold while `shown` of them are printed, `aligned` for a terminal or not, or written to
 /// `out`: a batch of those, with its identifiers' text ([`printing_bytes`]); for `out`, a
-/// bound of its file's writer (`write_result`), as the call declares its columns; and
-/// with `ranked` the order of every row that `Table::top` sorts. A name of no format is
-/// refused before the plan.
+/// bound of its file's writer (`write_result`), as the call declares its columns; the
+/// table of the groups, which has at most a group for each node ([`Table::groups`]); and
+/// with `ranked` the order of every row that `Table::first` sorts, where each is a node. A
+/// name of no format is refused before the plan.
 ///
 /// # Errors
 ///
@@ -623,12 +639,16 @@ pub(crate) fn rows_bytes<S: ByteSource>(
             let writer = out.and_then(Format::of).map_or(0, |format| {
                 format.bound(&columns, rows as u64, BATCH, longest)
             });
-            printing_bytes(shown, ids * longest, aligned) + writer
+            let order = match schema.first {
+                First::Groups(columns) => columns.iter().map(|c| c.ty.bytes()).sum(),
+                _ if ranked => size_of::<u64>() as u64,
+                _ => 0,
+            };
+            printing_bytes(shown, ids * longest, aligned) + writer + rows as u64 * order
         })
         .max()
         .unwrap_or(0);
-    let order = if ranked { rows as u64 * 8 } else { 0 };
-    Ok(batch + order)
+    Ok(batch)
 }
 
 /// The bytes that `out` takes with the result of `call` on a graph of `rows` nodes and
@@ -809,7 +829,7 @@ pub(crate) fn write_result<S: ByteSource>(
                         _ => Held::Valid(v.map(|v| range.clone().map(|i| v.get(i)).collect())),
                     })
                     .collect();
-                let mut values = vec![batch.nodes.values()];
+                let mut values: Vec<Values<'_>> = batch.nodes.iter().map(Ids::values).collect();
                 for (((_, c, _), ids), held) in table.columns().zip(&batch.columns).zip(&held) {
                     values.push(match (c, ids, held) {
                         (_, Some(ids), _) => ids.values(),
@@ -1078,9 +1098,8 @@ pub(crate) mod tests {
                         .unwrap();
                         let budget = std::sync::Arc::new(Budget::new(counted));
                         let memory = Memory::from(std::sync::Arc::clone(&budget));
-                        let by = table.columns().len() - 1 - usize::from(call.name() == "bfs");
                         let rows = if ranked {
-                            Rows::Chosen(table.top(by, n as usize, &memory).unwrap())
+                            Rows::Chosen(table.first(n as usize, &memory).unwrap())
                         } else {
                             Rows::First(n as usize)
                         };
