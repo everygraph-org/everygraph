@@ -9,7 +9,10 @@ use everygraph_core::{Memory, par};
 
 use crate::edge_map::{Error, ix};
 
-/// The most keys, few enough for the sort's table to be small beside the nodes.
+/// The most keys. The order is the same with any number, and the cost of this one is bounded
+/// on every graph: the table is at most 6 bytes a node ([`table_bytes`]), and from `4 KEYS`
+/// nodes on the caller itself sorts at most `E / KEYS` nodes by degree, or `n / KEYS`
+/// components by size.
 const KEYS: u32 = 512;
 
 /// The most blocks of the sort, and the fewest nodes of one unless it is alone.

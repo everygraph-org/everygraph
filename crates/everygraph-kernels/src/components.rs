@@ -37,7 +37,10 @@ pub(crate) use entry::ENTRY;
 /// Nodes per task of the passes outside the drivers.
 const GRAIN: NonZeroUsize = NonZeroUsize::new(1 << 14).expect("non-zero");
 
-/// The nodes drawn for the hub.
+/// The nodes drawn for the hub. No value can harm: the draws are a few reads of the index,
+/// and a hub outside the giant component costs one pass that reads each list whole, or, in the
+/// strong components, one round more. All 1,024 draws miss a component of a hundredth of the
+/// nodes once in 30,000 graphs.
 const DRAWN: u32 = 1024;
 
 /// The seed of the draws. Labels do not depend on it.
@@ -85,6 +88,8 @@ pub fn wcc<S: Source>(
     };
     plan.scan((), all, |(): &mut (), (), _, row, _| {
         let v = row.node;
+        // The hub's own list is read whole. The labels do not need it: its many neighbours
+        // join its tree at once, and their lists then end early.
         let giant = hub.filter(|&h| h != v).map(|h| parent.load(h, Relaxed));
         for &u in row.list {
             parent.unite(v, u);

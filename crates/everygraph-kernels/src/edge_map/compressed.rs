@@ -29,10 +29,10 @@
 //!   `tests/all/stream.rs`.
 //! - **Only active lists.** In a block where fewer than half the nodes pass the filter,
 //!   only the records of the nodes that pass are read, merged where they are less than
-//!   16 KiB apart. So a kernel whose active set shrinks (bottom-up BFS, the finish of
-//!   components) reads less as it goes (on-demand reads through the offsets: Seraph,
-//!   FAST 2024). Reads are whole 4 KiB pages, so this saves bytes only where the active
-//!   nodes are sparser than about one per page of records.
+//!   16 KiB apart. So a kernel whose active set shrinks (bottom-up BFS) reads less as it
+//!   goes (on-demand reads through the offsets: Seraph, FAST 2024). Reads are whole 4 KiB
+//!   pages, so this saves bytes only where the active nodes are sparser than about one per
+//!   page of records.
 //! - **Frontiers and random access** read the records asked for, merged in the same way.
 //!
 //! Whether reads go through the page cache or around it is the [`ByteSource`]'s: a file
