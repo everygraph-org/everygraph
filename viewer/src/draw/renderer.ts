@@ -30,6 +30,8 @@ export interface Frame {
   readonly rings: Rings;
   /** The lines that are lit with it, above every disc; null for none. */
   readonly lit: Lines | null;
+  /** No line has less ink. */
+  readonly leastInk: number;
   /** The discs of regions and the lines at half the size, and the first nodes alone. */
   readonly isCoarse: boolean;
 }
@@ -209,6 +211,7 @@ export class Renderer {
     this.#use(program, frame, ratio);
     gl.uniform1i(program.at("u_first"), from);
     gl.uniform1f(program.at("u_dim"), name === "lines" && frame.lit !== null ? DIM : 1);
+    gl.uniform1f(program.at("u_least"), frame.leastInk);
     this.#channel(0, `${name} ends`, 2 * from, { stride: 2 });
     this.#channel(1, `${name} ends`, 2 * from + 1, { stride: 2 });
     this.#channel(2, `${name} form`, from);

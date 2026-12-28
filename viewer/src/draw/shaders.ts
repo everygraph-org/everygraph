@@ -148,7 +148,8 @@ layout(location = 1) in vec3 a_to;
 layout(location = 2) in vec3 a_form;    // bow, width, ink
 layout(location = 3) in vec2 a_zooms;
 layout(location = 4) in uvec4 a_ends;   // whether each is drawn as a node; the mark of each, and with the first one, DASH
-uniform float u_dim;                    // the part of its ink that a line keeps
+uniform float u_dim;                    // the part of its ink that a line keeps, and no less than the next
+uniform float u_least;
 
 vec2 p0, p1, p2;
 float from, to;
@@ -221,7 +222,7 @@ void main() {
   v_side = float(gl_VertexID & 1) * 2.0 * edge - edge;
   vec2 v = along(t);
   put(at(t) + v_side * vec2(-v.y, v.x) / max(length(v), 1e-3));
-  v_form = vec3(halfWidth, a_form.z * u_dim, there);
+  v_form = vec3(halfWidth, max(a_form.z * u_dim, u_least), there);
   v_index = u_first + gl_InstanceID;
 }`;
 
@@ -267,7 +268,7 @@ void main() {
   float t = isLast ? to : from;
   vec2 ahead = normalize(along(t) + vec2(1e-6, 0)) * (isLast ? 1.0 : -1.0);
   put(there > 0.0 ? at(t) + ahead * v_at.x + vec2(-ahead.y, ahead.x) * v_at.y : vec2(0));
-  v_form = vec3(isHead ? size : 0.0, min(a_form.z * (isHead ? 1.3 : 1.15), 1.0) * u_dim, there);
+  v_form = vec3(isHead ? size : 0.0, max(min(a_form.z * (isHead ? 1.3 : 1.15), 1.0) * u_dim, u_least), there);
 }`;
 
 export const MARK_FRAGMENT = `${HEAD}${COVER}${TARGETS}

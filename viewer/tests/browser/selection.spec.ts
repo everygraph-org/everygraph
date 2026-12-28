@@ -3,6 +3,7 @@
 // caption and the panel, each amount against the file.
 
 import { expect, type Page } from "@playwright/test";
+import { contrast } from "../../src/draw/contrast.ts";
 import { overlap, type Box } from "../../src/draw/markers.ts";
 import type { LinkChoice, Entity } from "../../src/view/view.ts";
 import { CAPTION, PANEL, written } from "../../src/words.ts";
@@ -477,5 +478,52 @@ test("a selection and a pan read the rows that they need alone, and no list of l
   for (const [name, chunks, whole] of large) {
     expect(whole, `${name} has many chunks`).toBeGreaterThanOrEqual(8);
     expect(chunks, `${name}: ${chunks} of ${whole} chunks`).toBeLessThan(whole);
+  }
+});
+
+test("lines, markers and bars that say something have a contrast of 3 to 1, and with more contrast asked for every line has", async ({ viewer, server }) => {
+  const map = await graphFile(WHEEL);
+  for (const theme of ["dark", "light"] as const) {
+    for (const asked of ["no-preference", "more"] as const) {
+      await viewer.emulateMedia({ contrast: asked });
+      serves(server, map);
+      await drawn(viewer, server, "meeting", { hasOwnLines: true, width: 1300, theme });
+      /** The least contrast to the canvas of these lines, each in the middle of its way. */
+      const least = async (which: "lines" | "lit"): Promise<number> => {
+        const [canvas, at] = await viewer.evaluate((which) => {
+          const { shown: { lines, selected }, state: { camera }, size } = window.map;
+          const k = 256 * 2 ** camera.zoom;
+          return [[2, 2] as const, (which === "lit" ? selected!.lines : lines).map(({ ends: [a, b], bow }): [number, number] =>
+            [size.width / 2 + ((a.x + b.x) / 2 - bow * (b.y - a.y) - camera.x) * k, size.height / 2 + ((a.y + b.y) / 2 + bow * (b.x - a.x) - camera.y) * k])] as const;
+        }, which);
+        expect(at.length).toBe(FAR);
+        // A thin line has its whole ink in one of the pixels around that point.
+        const around = at.flatMap(([x, y]) => Array.from({ length: 25 }, (_, i): [number, number] => [x + (i % 5) - 2, y + Math.floor(i / 5) - 2]));
+        const [ground, ...all] = (await colours(viewer, [canvas, ...around])).map((colour) => colour.map((c) => c / 255));
+        return Math.min(...at.map((_, i) => Math.max(...all.slice(25 * i, 25 * i + 25).map((colour) => contrast(colour, ground!)))));
+      };
+      const [rest, what] = [await least("lines"), `${theme}, ${asked}`];
+      // What is under 3 is the rounding of a colour to 8 bits.
+      if (asked === "more") expect(rest, what).toBeGreaterThan(2.9);
+      else expect(rest, `${what}: a weak line recedes`).toBeLessThan(2.5);
+      await selected(viewer, { kind: "region", id: 1 });
+      expect(await least("lit"), what).toBeGreaterThan(2.9);
+
+      const [bar, behind, surface, plate, canvas] = await viewer.evaluate(() => {
+        const root = document.querySelector("div")!.shadowRoot!;
+        const pixel = document.createElement("canvas").getContext("2d", { willReadFrequently: true })!;
+        const rgb = (colour: string): number[] => {
+          pixel.fillStyle = colour;
+          pixel.fillRect(0, 0, 1, 1);
+          return [...pixel.getImageData(0, 0, 1, 1).data.slice(0, 3)].map((c) => c / 255);
+        };
+        const ground = (selector: string): number[] => rgb(getComputedStyle(root.querySelector(selector)!).backgroundColor);
+        const token = (name: string): number[] => rgb(getComputedStyle(root.querySelector(".map")!).getPropertyValue(name));
+        return [ground(".bar i"), ground(".bar"), ground(".panel"), token("--map-ink"), token("--map-bg")];
+      });
+      expect(contrast(bar!, behind!), `${what}: the bar`).toBeGreaterThan(3);
+      expect(contrast(bar!, surface!), `${what}: the bar`).toBeGreaterThan(3);
+      expect(contrast(plate!, canvas!), `${what}: a marker`).toBeGreaterThan(3);
+    }
   }
 });

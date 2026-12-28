@@ -10,7 +10,7 @@ import { writtenAmount } from "../words.ts";
 import { add, Amounts, less, turned, type Joint, type Ways } from "./amounts.ts";
 import { allOpen, contentsOf, linksOf, outerOf, readAhead, type AllOpen, type Contents, type Joined, type Outer, type Own } from "./contents.ts";
 import { Known } from "./known.ts";
-import { ABOVE, type Area, type Drawn, type End, type Line, type LineLayer, type LineRule, type Lit, type Mark, type Name, type Overview, type Tiles } from "./line.ts";
+import { ABOVE, INK, LIT_INK, type Area, type Drawn, type End, type Line, type LineLayer, type LineRule, type Lit, type Mark, type Name, type Overview, type Tiles } from "./line.ts";
 import { calledNode, calledRegion, type Called } from "./names.ts";
 import { discOf, ofNode, ofRegion, type Reached, type Seen } from "./reach.ts";
 import { bowOf, LINK_BOW, NODE_LINES, rank, tightest, type Amount } from "./rule.ts";
@@ -75,13 +75,12 @@ const MOST_NODES = 16_384;
 /** No region is open at a smaller radius: of one node, and of two members or more. */
 const LEAST_OPEN_PX = { one: 8, more: 12 } as const;
 const WIDTH = { least: 1.5, tenfold: 0.8, most: 4.5 } as const;
-const INK = { least: 0.25, most: 0.9, equal: 0.55 } as const;
+/** Where all lines of a region are equal. */
+const EQUAL_INK = 0.55;
 /** So many of the strongest ends say their amounts. */
 const MOST_SAID = 8;
 /** From so many pixels on a band has a dot at its ends. */
 const DOT_FROM = 2.5;
-/** Of a line that is lit, by its part of the strongest one. */
-const LIT_INK = { least: 0.35, more: 0.65 } as const;
 
 const scaleAt = (zoom: number): number => 256 * 2 ** zoom;
 const zoomAt = (scale: number): number => (scale === Infinity ? NEVER : Math.log2(scale / 256));
@@ -89,7 +88,7 @@ const zoomAt = (scale: number): number => (scale === Infinity ? NEVER : Math.log
 /** The ink of an amount among those from `least` to `most`. */
 const inkOf = (amount: Amount, least: Amount, most: Amount): number => {
   const [w, low, high] = [amount, least, most].map((v) => Math.sqrt(Number(v))) as [number, number, number];
-  return low < high ? INK.least + ((INK.most - INK.least) * (w - low)) / (high - low) : INK.equal;
+  return low < high ? INK.least + ((INK.most - INK.least) * (w - low)) / (high - low) : EQUAL_INK;
 };
 
 /** An arrow has its head where more goes in than out, and two when the smaller amount is at least half of the larger. */
@@ -270,7 +269,7 @@ class Layer implements LineLayer {
     const { ends: [from, to], bow, amount } = line;
     const at = { x: (from.x + to.x) / 2 - bow * (to.y - from.y), y: (from.y + to.y) / 2 + bow * (to.x - from.x), r: 0 };
     return {
-      ...this.#nothing, me: null, lines: [{ ...line, depth: ABOVE, ink: LIT_INK.least + LIT_INK.more }],
+      ...this.#nothing, me: null, lines: [{ ...line, depth: ABOVE, ink: LIT_INK.most }],
       amounts: [{ at, isNode: false, text: writtenAmount(amount, this.#amounts.main.scale) }],
     };
   }
@@ -334,7 +333,7 @@ class Layer implements LineLayer {
       const [end, { joint, bow }] = [{ end: endOf(far.name, far), from: from(far.name) }, far];
       const form = {
         first: end.from, until: Infinity, depth: ABOVE,
-        ink: LIT_INK.least + LIT_INK.more * (most > 0 ? Math.sqrt(Number(joint.amount) / most) : 1),
+        ink: LIT_INK.least + (LIT_INK.most - LIT_INK.least) * (most > 0 ? Math.sqrt(Number(joint.amount) / most) : 1),
       };
       // Round a node there is room for so many lines, and each other end has a dash.
       return me.isNode && i >= NODE_LINES ? this.#line(end, start, turned(joint), { ...form, bow: -bow, isDash: true }) : this.#line(start, end, joint, { ...form, bow });

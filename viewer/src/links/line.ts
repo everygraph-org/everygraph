@@ -24,6 +24,10 @@ export interface End {
 /** What a line has at an end: the head is that of an arrow, where more goes in than out. */
 export type Mark = "none" | "dot" | "head";
 
+/** From the weakest line of a region to its strongest one, and of those that are lit. */
+export const INK = { least: 0.25, most: 0.9 } as const;
+export const LIT_INK = { least: 0.35, most: 1 } as const;
+
 /** The depth of a line that lies above every disc: a link between nodes of two regions. */
 export const ABOVE = 255;
 

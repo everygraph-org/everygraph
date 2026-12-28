@@ -3,11 +3,12 @@
 // stands on the map or beside it is a tool, which has the handle and nothing else.
 
 import { forgetWidths, Labels, type LabelPlace, type LabelStyle, type Plate, type Under } from "../draw/labels.ts";
+import { leastInk, raised } from "../draw/contrast.ts";
 import { markerBoxes, mostMarkers } from "../draw/markers.ts";
 import { Renderer, type Colours, type Frame, type Rgb } from "../draw/renderer.ts";
 import { CLOSER } from "../format/directory.ts";
 import type { Tile } from "../format/tile.ts";
-import type { Area, Drawn, Far, Line, LineLayer, LineRule, Lit, Overview } from "../links/line.ts";
+import { INK, LIT_INK, type Area, type Drawn, type Far, type Line, type LineLayer, type LineRule, type Lit, type Overview } from "../links/line.ts";
 import type { Called } from "../links/names.ts";
 import type { Sums } from "../links/sums.ts";
 import { Loader } from "../load/loader.ts";
@@ -166,6 +167,9 @@ class DrawnMap implements MapHandle {
   #state: ViewState;
   #size: Size;
   #colours: Colours;
+  /** With this ink a line is seen on the canvas, and whether the reader asked that every one is. */
+  readonly #seenInk: number;
+  readonly #hasContrast: boolean;
   #style: LabelStyle;
   #scene: Scene | null = null;
   /** What is lit with the pointer on this scene; undefined until it is asked for. */
@@ -202,8 +206,9 @@ class DrawnMap implements MapHandle {
     place.replaceChildren(stage);
     this.#stage = stage;
     this.#size = this.#measure();
-    const { colours, style, duration, labelMs } = lookOf(place);
-    [this.#colours, this.#style, this.#duration, this.#labelMs] = [colours, style, duration, labelMs];
+    const { colours, style, duration, labelMs, hasContrast } = lookOf(place);
+    [this.#colours, this.#style, this.#duration, this.#labelMs, this.#hasContrast] = [colours, style, duration, labelMs, hasContrast];
+    this.#seenInk = leastInk(colours.canvas, colours.ink);
     this.#state = { camera: this.home, goal: this.home, pointer: null, selection: null, links: "automatic" };
     const changed = (): void => {
       this.#scene = null;
@@ -439,7 +444,8 @@ class DrawnMap implements MapHandle {
       const { links, selection } = this.#state;
       // Those of the selection come from them, also while they are not drawn.
       const drawn = links === "automatic" || selection !== null ? this.#links?.of(held) : undefined;
-      this.#scene = sceneOf(held.tiles, this.source.about, this.#parents.of, (links === "automatic" ? drawn : undefined) ?? NO_LINES);
+      this.#scene = sceneOf(held.tiles, this.source.about, this.#parents.of, (links === "automatic" ? drawn : undefined) ?? NO_LINES,
+        this.#hasContrast ? raised(INK, this.#seenInk) : undefined);
       this.#parents.read();
       this.#forgetPointed();
     }
@@ -469,7 +475,7 @@ class DrawnMap implements MapHandle {
       const lit = (what && this.#links?.lit(what.kind === "line" ? what.ends : what, this.#box(), zoomIn(camera))) ?? null;
       const isHidden = links === "none";
       // The others keep their ink where none can be lit.
-      const list = lit === null || isHidden || lit.degree !== null || !lit.isHere ? null : linesFor(lit.lines);
+      const list = lit === null || isHidden || lit.degree !== null || !lit.isHere ? null : linesFor(lit.lines, raised(LIT_INK, this.#seenInk));
       this.#lit = lit && { lit: { ...lit, ...(isHidden ? { lines: [], amounts: [] } : {}), list }, camera };
     }
     return this.#lit?.lit ?? null;
@@ -513,7 +519,7 @@ class DrawnMap implements MapHandle {
     const lit = all?.list ?? null;
     return {
       camera: this.#state.camera, size: this.#size, ratio: window.devicePixelRatio,
-      colours: this.#colours, isCoarse, lit,
+      colours: this.#colours, isCoarse, lit, leastInk: this.#hasContrast ? this.#seenInk : 0,
       rings: this.#rings ??= ringsFor(this.#theScene(), this.#state.pointer, lit?.list ?? [], this.#state.selection && (all?.me ?? null)),
     };
   }
@@ -558,7 +564,7 @@ class DrawnMap implements MapHandle {
 }
 
 /** The colours, the fonts and the times of a flight and of a label, from the tokens that the element has. */
-function lookOf(place: HTMLElement): { colours: Colours; style: LabelStyle; duration: number; labelMs: number } {
+function lookOf(place: HTMLElement): { colours: Colours; style: LabelStyle; duration: number; labelMs: number; hasContrast: boolean } {
   const style = getComputedStyle(place);
   const token = (name: string): string => style.getPropertyValue(name).trim();
   const probe = document.createElement("canvas").getContext("2d")!;
@@ -587,5 +593,6 @@ function lookOf(place: HTMLElement): { colours: Colours; style: LabelStyle; dura
       figure: `${px} ${token("--font-mono")}`,
     },
     duration: ms("--dur-slow"), labelMs: ms("--dur-base"),
+    hasContrast: window.matchMedia("(prefers-contrast: more)").matches,
   };
 }

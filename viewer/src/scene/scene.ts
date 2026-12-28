@@ -118,7 +118,9 @@ interface Contents {
   hasEdges: boolean;
 }
 
-export function sceneOf(tiles: readonly Tile[], map: MapFigures, parentOf: ParentOf, { lines, bandsEnd }: Drawn): Scene {
+export function sceneOf(
+  tiles: readonly Tile[], map: MapFigures, parentOf: ParentOf, { lines, bandsEnd }: Drawn, inkOf?: InkOf,
+): Scene {
   // An entity has one record in every tile that holds it.
   const byZoom = tiles.toSorted((a, b) => a.z - b.z);
   const regions = joinRegions(byZoom);
@@ -174,7 +176,7 @@ export function sceneOf(tiles: readonly Tile[], map: MapFigures, parentOf: Paren
       });
     }
   }
-  return { regions: discs, nodes: dots, lines: linesFor(lines), layers: layersOf(discs, lines), labels };
+  return { regions: discs, nodes: dots, lines: linesFor(lines, inkOf), layers: layersOf(discs, lines), labels };
 }
 
 /**
@@ -270,12 +272,15 @@ function linesOf(tiles: readonly Tile[]): Map<number, LabelLine[]> {
   return all;
 }
 
-export function linesFor(list: readonly Line[]): Lines {
+/** The ink that a line has here, by the one that it says. */
+export type InkOf = (ink: number) => number;
+
+export function linesFor(list: readonly Line[], inkOf: InkOf = (ink) => ink): Lines {
   const disc = ({ x, y, r }: End): number[] => [x, y, r];
   return {
     list,
     ends: new Float32Array(list.flatMap(({ ends: [a, b] }) => [...disc(a), ...disc(b)])),
-    form: new Float32Array(list.flatMap(({ bow, width, ink }) => [bow, width, ink])),
+    form: new Float32Array(list.flatMap(({ bow, width, ink }) => [bow, width, inkOf(ink)])),
     zooms: new Float32Array(list.flatMap(({ first, last }) => [first, last])),
     look: new Uint8Array(list.flatMap(({ ends, marks: [a, b], isDash }) =>
       [...ends.map(({ isNode }) => Number(isNode)), MARKS[a] + (isDash ? DASH : 0), MARKS[b]])),

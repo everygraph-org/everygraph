@@ -46,12 +46,28 @@ export function saidOfSelected({ entity: { kind }, isHere, total, unlisted, dash
   return said;
 }
 
+/** Less than this long the line stays as it was while something loads: else it flickers under a pointer that moves. */
+const LATE_MS = 200;
+
 export const caption: Tool = (map, place) => {
   place.className = "caption";
   const hasLinks = map.source.about.arrays.has("adjacency.targets");
   const { nodes, edges, summary, metadata: { undrawn_nodes } } = map.source.about;
+  let [waiting, isLate] = [0, false];
   const say = (): void => {
     const { isSettled, failure, degree, sums, selected } = map.shown;
+    if (isSettled || failure !== undefined || place.textContent === "") {
+      clearTimeout(waiting);
+      [waiting, isLate] = [0, false];
+    } else if (!isLate) {
+      if (waiting === 0) {
+        waiting = window.setTimeout(() => {
+          isLate = true;
+          say();
+        }, LATE_MS);
+      }
+      return;
+    }
     const { links, selection } = map.state;
     const parts = [
       CAPTION.first,
@@ -71,5 +87,9 @@ export const caption: Tool = (map, place) => {
     place.textContent = place.title = text;
   };
   say();
-  return map.on(say);
+  const end = map.on(say);
+  return () => {
+    clearTimeout(waiting);
+    end();
+  };
 };
