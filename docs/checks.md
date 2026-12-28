@@ -8,6 +8,8 @@ header of each script says exactly what it proves.
 
 - A check runs in the cheapest phase that still finds its defects soon, and first on the
   maintainer's machine ("Host" in the table).
+- A change of documents alone (`tools/changed_crates.py --documents`) runs the document
+  checks and the tests that read a document that differs, in `changed` and in `merge`.
 - A gate is red only for its diff. What reads GitHub's issues runs after a merge.
 - GitHub runs what that machine lacks (macOS, Windows, Linux aarch64, a clean runner) and the
   scheduled runs. No merge waits for it.

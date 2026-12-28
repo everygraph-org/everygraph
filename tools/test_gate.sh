@@ -10,7 +10,8 @@
 # also when two steps fail at once. `changed`: the tests of the changed packages and of
 # their dependents, built first without the lock, and the oracle's seeded half only when a
 # package it builds changed, in a scratch repository. `merge` on a tree that `changed`
-# passed: without the tests of the packages that it ran, and no others. The viewer's steps: only when the
+# passed: without the tests of the packages that it ran, and no others. Documents only: their
+# checks and the tests that read them. The viewer's steps: only when the
 # branch reaches what they read.
 #
 #   tools/test_gate.sh
@@ -243,6 +244,9 @@ git -C "$repo" checkout -q crates/a/lib.rs
 echo new >"$repo/crates/c/new.rs"
 expect "a new file counts" "pr --locked --no-tests=fail --workspace -E package(=c)" "$(changed m >/dev/null; tail -n 1 "$tmp/nextest")"
 echo new >>"$repo/docs/x.md"
+expect "a document that no test reads adds no package" "pr --locked --no-tests=fail --workspace -E package(=c)" \
+  "$(changed n1 >/dev/null; tail -n 1 "$tmp/nextest")"
+echo new >"$repo/deny.toml"
 expect "a file outside every package: the workspace" "pr --locked --no-tests=fail --workspace" \
   "$(changed n >/dev/null; tail -n 1 "$tmp/nextest")"
 expect "nothing the seeded half builds changed: no seeded bugs" "" "$(cat "$tmp/seeded")"
@@ -282,11 +286,53 @@ echo more >>"$repo/crates/c/new.rs"
 expect "with a change that is not in the tree: all run" "$all" "$(merged s7)"
 commit_all more
 expect "on another tree: all run" "$all" "$(merged s8)"
-echo new >>"$repo/docs/x.md"; commit_all docs
+echo new >>"$repo/deny.toml"; commit_all lock
 changed s9 >/dev/null
 expect "when \`changed\` ran the workspace: built, not run again" "none --workspace --locked --no-run" "$(merged s10)"
 expect "and listed as skipped" 1 "$(grep -c '^\[gate\] nextest skipped: .changed. passed every test on this tree$' "$tmp/err-s10")"
-git -C "$repo" switch -q dev; echo new >>"$repo/docs/x.md"; echo new >"$repo/viewer/x.ts"
+
+# Only documents differ: the document checks and the tests that read a document that differs.
+steps_of() { grep -oE '^\[gate\] [a-z0-9-]+ (ok|FAILED|skipped)' "$tmp/err-$1" | cut -d' ' -f2 | paste -sd,; }
+doc_steps=$("$src/tools/gate.sh" list | awk '$1 == "merge" && $2 == "docs" { print $3 }' | paste -sd,)
+readers="(package(=everygraph-cli) & binary(=all) & test(/^commands::/)) | (package(=everygraph-host) & binary(=all) & test(/^render::/))"
+mkdir "$repo/docs/tools"
+git -C "$repo" switch -q -c words dev; echo new >>"$repo/docs/x.md"; echo rule >"$repo/RULES.md"; commit_all words
+expect "a document that no test reads: no test in \`merge\`" "" "$(merged w1)"
+expect "but its checks, and the host paths" "host-paths,$doc_steps,nextest-build,nextest" "$(steps_of w1)"
+expect "and in \`changed\` too" " host-paths,$doc_steps,changed-build,changed" "$(changed w2 >/dev/null; cat "$tmp/nextest") $(steps_of w2)"
+# shellcheck disable=SC2016  # Markdown, not a command
+printf 'Text.\n```json\n{"$schema": 1}\n```\n' >"$repo/docs/ux-contract.md"; commit_all contract
+expect "a contract with a new schema: every test" "$all" "$(merged w3)"
+git -C "$repo" update-ref refs/remotes/origin/dev HEAD
+echo More. >>"$repo/docs/ux-contract.md"; commit_all text
+expect "a contract with the same schemas: the tests that read its text" \
+  "none --workspace --locked --no-run|none --locked --workspace -E $readers" "$(merged w4)"
+expect "in \`changed\` too" "pr --locked --no-run --workspace -E $readers|pr --locked --no-tests=fail --workspace -E $readers" \
+  "$(changed w5 >/dev/null; paste -sd'|' "$tmp/nextest")"
+for f in crates/c/lib.rs tools/x.sh docs/tools/x.py viewer/x.ts README.md .config/nextest.toml oracle/x.md; do
+  git -C "$repo" switch -q -C one words; mkdir -p "$(dirname "$repo/$f")"; echo new >>"$repo/$f"; commit_all one
+  expect "with $f, every step runs" "$all $(steps_of s3)" "$(merged w6) $(steps_of w6 | sed s/,viewer,viewer-firefox//)"
+done
+git -C "$repo" update-ref refs/remotes/origin/dev HEAD
+expect "nothing differs from dev: every step runs" "$all $(steps_of s3)" "$(merged w7) $(steps_of w7)"
+git -C "$repo" switch -q -C one words
+# A green run of the document checks says nothing of a base that dev does not have.
+mkdir -p "$repo/docs/tools"
+for t in $("$src/tools/gate.sh" list | awk '$1 == "merge" && $2 == "docs"' | grep -oE '[a-z/]+/[a-z_]+\.py') tools/check_host_paths.py; do
+  mkdir -p "$(dirname "$repo/$t")"; : >"$repo/$t"
+done
+commit_all checks; checks=$(git -C "$repo" rev-parse HEAD)
+echo new >>"$repo/docs/x.md"; commit_all words
+green() { (cd "$repo" && tools/green_tree.sh has "$(git rev-parse 'HEAD^{tree}')" merge && echo green || echo no); }
+merged w8 EVERYGRAPH_BASE="$checks" >/dev/null
+expect "green against a base that is not in dev: the tree is not recorded" "0 no" \
+  "$(grep -c FAILED "$tmp/err-w8") $(green)"
+git -C "$repo" update-ref refs/remotes/origin/dev "$checks"
+merged w9 >/dev/null
+expect "green against dev: it is" "0 green" "$(grep -c FAILED "$tmp/err-w9") $(green)"
+git -C "$repo" switch -q -C dev "$(git -C "$repo" rev-list --max-parents=0 dev)"
+git -C "$repo" update-ref refs/remotes/origin/dev HEAD
+echo new >>"$repo/docs/x.md"; echo new >"$repo/viewer/x.ts"
 
 # The viewer's steps, in the same repository: in `merge` only when the branch reaches what
 # they read, the one in Firefox only with a display.
