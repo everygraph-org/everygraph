@@ -75,7 +75,7 @@ pub use result::{
 };
 pub(crate) use stored::verify_results;
 pub use stored::{Descriptor, Domain, FACTS, ResultColumn, ResultColumns, Role, result_room};
-pub use write::{SectionWriter, Writer, compact};
+pub use write::{SectionWriter, Writer, compact, compact_only};
 
 /// The number of the format, as the header of a file holds it: `0.1`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

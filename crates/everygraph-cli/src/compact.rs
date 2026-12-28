@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! `everygraph compact FILE [--out NEW]` (`docs/api-sketch.md` § 5.1; ADR 0027): a copy
-//! of the graph file that holds only what its newest commit uses.
+//! `everygraph compact FILE [--drop-results] [--out NEW]` (`docs/api-sketch.md` § 5.1; ADR
+//! 0027): a copy of the graph file that holds only what its newest commit uses, or of that
+//! the graph alone.
 //!
 //! In place, the copy is written as `FILE.partial` and renamed over `FILE` once
 //! durable; a `FileSink` on `FILE` is held from before the copy starts until the
@@ -14,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use everygraph_core::{ByteSink, ByteSource, ReadError, WriteError};
-use everygraph_format::container::{ContainerError, compact};
+use everygraph_format::container::{ContainerError, Entry, RESULTS, compact_only};
 use everygraph_host::render::MadeReport;
 use everygraph_io::FileSink;
 use serde_json::json;
@@ -33,9 +34,11 @@ Write a copy of a graph file that holds only what its newest commit uses, and so
 reclaim the bytes of replaced results.
 
 Usage
-  everygraph compact FILE [--out NEW] [OPTIONS]
+  everygraph compact FILE [--drop-results] [--out NEW] [OPTIONS]
 
 Options
+  --drop-results        leave out every kept result: a copy of the graph alone, to
+                        give away
   --out NEW             write the copy to NEW and leave FILE as it is; without it,
                         the copy replaces FILE once it is complete
   --overwrite           replace NEW if it is in the way
@@ -52,6 +55,8 @@ Short form: -o for --out.
 pub(crate) struct Args {
     #[arg(value_name = "FILE")]
     file: PathBuf,
+    #[arg(long)]
+    drop_results: bool,
     #[arg(long, short = 'o', value_name = "NEW")]
     out: Option<PathBuf>,
     #[arg(long)]
@@ -71,7 +76,7 @@ pub(crate) fn main(args: &Args) -> u8 {
         progress: args.progress,
         ..Common::default()
     };
-    run(&args.file, &common).unwrap_or_else(|failure| failure.report(args.json))
+    run(&args.file, args.drop_results, &common).unwrap_or_else(|failure| failure.report(args.json))
 }
 
 /// The copy as it is written, which tells `lines` its bytes.
@@ -106,7 +111,7 @@ impl ByteSink for Copied<'_> {
     }
 }
 
-fn run(path: &Path, common: &Common) -> Result<u8, Failure> {
+fn run(path: &Path, drop_results: bool, common: &Common) -> Result<u8, Failure> {
     let started = Instant::now();
     // `--out FILE` is in place.
     let out = common.out.as_ref().filter(|out| {
@@ -147,21 +152,30 @@ fn run(path: &Path, common: &Common) -> Result<u8, Failure> {
     let partial = everygraph_io::partial(&destination);
     let sink = FileSink::create(&partial).map_err(|e| failure::io("write", &partial, &e))?;
     let mut guard = Partial(Some(partial.clone()));
-    let copied = file.entries().iter().map(|e| e.len).sum();
+    let results = if drop_results {
+        let results = file
+            .results()
+            .map_err(|e| graph::container_error(path, &e))?;
+        results.len() as u64
+    } else {
+        0
+    };
+    let keep = |e: &Entry| !(drop_results && e.name.starts_with(RESULTS));
+    let kept = || file.entries().iter().filter(|e| keep(e));
+    let (copied, sections) = (kept().map(|e| e.len).sum(), kept().count() as u64);
     let lines = Lines::of_bytes(crate::render::stderr().progress(common.plain()), copied);
     lines.start(Phase::told("copying", "bytes", Some(copied)));
     let sink = Copied {
         sink,
         lines: &lines,
     };
-    let sink = compact(&file, sink).map_err(|e| match e {
+    let sink = compact_only(&file, sink, keep).map_err(|e| match e {
         ContainerError::Write(e) => failure::io("write", &partial, &io::Error::other(e)),
         e => graph::container_error(path, &e),
     })?;
     let bytes = sink.len();
     drop(sink);
     let before = file.source().len();
-    let sections = file.entries().len() as u64;
     drop(file);
     everygraph_io::persist(&partial, &destination)
         .map_err(|e| failure::io("write", &destination, &e))?;
@@ -172,7 +186,15 @@ fn run(path: &Path, common: &Common) -> Result<u8, Failure> {
 
     let seconds = started.elapsed().as_secs_f64();
     let made = MadeReport {
-        facts: vec![size(bytes), format!("{} reclaimed", size(reclaimed))],
+        facts: vec![
+            size(bytes),
+            if drop_results {
+                let left_out = counted(results, "result", "results");
+                format!("the graph alone: {left_out} left out")
+            } else {
+                format!("{} reclaimed", size(reclaimed))
+            },
+        ],
         seconds,
         ..MadeReport::default()
     };
@@ -189,7 +211,7 @@ fn run(path: &Path, common: &Common) -> Result<u8, Failure> {
             "operation": "compact",
             "made": {"path": destination.display().to_string(), "kind": "graph", "bytes": bytes},
             "counts": {"sections": sections, "reclaimed_bytes": reclaimed},
-            "dropped": {},
+            "dropped": if drop_results { json!({"results": results}) } else { json!({}) },
             "kept": [],
             "elapsed_seconds": seconds,
         });
@@ -200,6 +222,8 @@ fn run(path: &Path, common: &Common) -> Result<u8, Failure> {
 
 #[cfg(test)]
 mod tests {
+    use everygraph_format::container::compact;
+
     use super::*;
     use crate::progress::tests::{PIPED, done};
     use crate::render::to_f64;

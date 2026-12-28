@@ -576,10 +576,24 @@ pub fn compact<R: ByteSource, S: ByteSink>(
     from: &Container<R>,
     to: S,
 ) -> Result<S, ContainerError> {
+    compact_only(from, to, |_| true)
+}
+
+/// As [`compact`], of the live sections that `keep` says. A section whose provenance record
+/// is left out must be left out too.
+///
+/// # Errors
+///
+/// As [`compact`]; as [`Writer::copy_section`] for a section kept without its record.
+pub fn compact_only<R: ByteSource, S: ByteSink>(
+    from: &Container<R>,
+    to: S,
+    keep: impl Fn(&Entry) -> bool,
+) -> Result<S, ContainerError> {
     let mut writer = Writer::create(to)?;
     writer.optional = from.optional_features();
     // Records first, so that references to them can be checked; then in file order.
-    let mut order: Vec<&Entry> = from.entries().iter().collect();
+    let mut order: Vec<&Entry> = from.entries().iter().filter(|e| keep(e)).collect();
     order.sort_by_key(|e| (e.kind != Kind::PROVENANCE, e.offset));
     for entry in order {
         writer.copy_section(from, &entry.name)?;
