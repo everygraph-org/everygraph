@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! What a table of Parquet files is asked for ([`ParquetOptions`]) and what it settles
-//! ([`ParquetLayout`]).
+//! What a table of Parquet files is asked for ([`ParquetOptions`]).
 
 #[cfg(doc)]
 use super::ParquetTable;
-use crate::text::{IdType, OnInvalid, TimeUnit, Times};
+use crate::text::{IdType, OnInvalid, TimeUnit};
 
 /// Options of [`ParquetTable::open`]. The default reads the source and target columns
 /// the text reader would pick by name, else the first two that have one, and refuses invalid
@@ -27,6 +26,8 @@ pub struct ParquetOptions {
     /// The unit of a time column that holds plain numbers. Without it integers are kept as
     /// they are, and a column of floating-point numbers is refused.
     pub time_unit: Option<TimeUnit>,
+    /// The type of the identifiers. Their columns say it: another one is refused.
+    pub ids: IdType,
     /// How many of the files, the first ones, are a table of nodes: each of their rows is an
     /// identifier, and a node of the graph also when no edge has it.
     pub node_files: usize,
@@ -47,46 +48,11 @@ impl Default for ParquetOptions {
             weight: None,
             time: None,
             time_unit: None,
+            ids: IdType::Auto,
             node_files: 0,
             node_id: None,
             on_invalid: OnInvalid::Refuse,
             max_problems: 10,
         }
     }
-}
-
-/// What [`ParquetTable::open`] settled. Positions index [`ParquetLayout::columns`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ParquetLayout {
-    /// The names of the columns: those at the top of the schema of the first file of edges,
-    /// then those that the names of its folders give.
-    pub columns: Vec<String>,
-    /// Position of the source column.
-    pub source: usize,
-    /// Position of the target column.
-    pub target: usize,
-    /// Position of the weight column.
-    pub weight: Option<usize>,
-    /// Position of the time column.
-    pub time: Option<usize>,
-    /// How the time column is read, when there is one.
-    pub times: Option<Times>,
-    /// [`IdType::Integer`], [`IdType::Signed`] or [`IdType::String`], from the type of
-    /// the id columns.
-    pub ids: IdType,
-    /// Rows of the files of edges, as they declare them.
-    pub rows: u64,
-    /// The table of nodes, when there is one.
-    pub nodes: Option<NodesLayout>,
-}
-
-/// What [`ParquetTable::open`] settled of a table of nodes.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NodesLayout {
-    /// The names of its columns, as [`ParquetLayout::columns`].
-    pub columns: Vec<String>,
-    /// Position of the column of the identifiers.
-    pub id: usize,
-    /// Rows of its files.
-    pub rows: u64,
 }

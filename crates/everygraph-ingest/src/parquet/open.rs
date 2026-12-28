@@ -12,11 +12,11 @@ use super::meta::{self, Footer};
 use super::pages::{Start, Walk};
 use super::select::{self, Picked, Table};
 use super::{
-    AGAIN, Block, File, Files, NodesLayout, ParquetError, ParquetLayout, ParquetOptions,
-    ParquetTable, Part, Room, Slot, TUNING, Tuning, Value, invalid, unsupported,
+    AGAIN, Block, File, Files, ParquetError, ParquetOptions, ParquetTable, Part, Room, Slot,
+    TUNING, Tuning, Value, invalid, unsupported,
 };
 use crate::table::EdgeTable as _;
-use crate::text::{time_of, weight_of};
+use crate::text::{Comments, Compression, Delimiter, Layout, NodesLayout, time_of, weight_of};
 
 const ONE: NonZeroUsize = NonZeroUsize::MIN;
 
@@ -29,7 +29,7 @@ type OpenedFile = Option<Result<Opened, ParquetError>>;
 impl<F: Files> ParquetTable<F> {
     /// Reads the footers of `files`, in their order those of nodes
     /// ([`ParquetOptions::node_files`]) and then those of edges, settles their
-    /// [`ParquetLayout`] and walks the pages of the columns read, within `memory`, which also
+    /// [`Layout`] and walks the pages of the columns read, within `memory`, which also
     /// holds what the table keeps.
     ///
     /// # Errors
@@ -58,20 +58,26 @@ impl<F: Files> ParquetTable<F> {
         }
         let open = |files: &F, file: usize, options: &ParquetOptions, exact: bool| {
             Opened::of(files, file, options, exact, (tuning, memory))
-                .map_err(|e| e.in_file(file, count))
+                .map_err(|e| e.in_file(files, file))
         };
         // The first file of each part settles the columns, and the others have them by name.
         let edges = open(&files, of_nodes, options, false)?;
         let nodes = (of_nodes > 0)
             .then(|| open(&files, 0, options, false))
             .transpose()?;
-        let layout = ParquetLayout::of(&edges, nodes.as_ref());
-        let named = layout.asked_again(options);
+        let mut layout = layout(&edges, options);
+        layout.nodes = nodes.as_ref().map(|nodes| NodesLayout {
+            columns: nodes.names.clone(),
+            id: nodes.picked.source,
+            rows: 0,
+        });
+        let named = asked_again(options, &layout);
         let parts = [nodes.as_ref(), Some(&edges)].map(|part| part.map(|part| part.part.clone()));
         let mut firsts = [(of_nodes, Some(edges)), (0, nodes)];
         let [nodes, edges] = parts;
         let mut table = Self {
             layout,
+            rows: 0,
             kept: Vec::new(),
             edges: edges.expect("a file of edges was opened"),
             nodes,
@@ -89,8 +95,12 @@ impl<F: Files> ParquetTable<F> {
         if let Some(nodes) = &table.nodes
             && nodes.plan.role != table.edges.plan.role
         {
-            let other = unsupported("an identifier of another type than those of the edges");
-            return Err(other.in_file(0, count));
+            let typed = |slot: &Slot| (slot.name.clone(), select::describe(slot.leaf));
+            let types = [
+                &nodes.slots[nodes.plan.source],
+                &table.edges.slots[table.edges.plan.source],
+            ];
+            return Err(ParquetError::TwoTypes(types.map(typed)).in_file(&table.files, 0));
         }
         let mut opening = Reservation::empty(memory, "parquet table", MemoryKind::Anonymous);
         opening.try_grow(widen(count.min(AT_ONCE) * size_of::<OpenedFile>()))?;
@@ -121,7 +131,7 @@ impl<F: Files> ParquetTable<F> {
                     Some(one) => one,
                 }?;
                 let added = table.add(file, one, of_nodes);
-                added.map_err(|e| e.in_file(file, count))?;
+                added.map_err(|e| e.in_file(&table.files, file))?;
             }
         }
         // On a 32-bit target, a block may need more than an allocation can hold.
@@ -153,14 +163,14 @@ impl<F: Files> ParquetTable<F> {
                 "a column of another type than in the first file",
             ));
         }
-        let first_row = self.layout.all_rows();
+        let first_row = self.all_rows();
         let rows = match &mut self.layout.nodes {
             Some(layout) if nodes => &mut layout.rows,
-            _ => &mut self.layout.rows,
+            _ => &mut self.rows,
         };
         *rows += opened.rows;
         // Positions are twice a row, and one more for its target.
-        if self.layout.all_rows() >= 1 << 63 {
+        if self.all_rows() >= 1 << 63 {
             return Err(invalid("the files have more rows than a table can"));
         }
         // What the table keeps, while it grows and its lists are held twice.
@@ -193,6 +203,11 @@ impl<F: Files> ParquetTable<F> {
         Ok(())
     }
 
+    /// Rows of all the files.
+    fn all_rows(&self) -> u64 {
+        self.rows + self.layout.nodes.as_ref().map_or(0, |nodes| nodes.rows)
+    }
+
     /// Bytes that the table keeps from [`open`](Self::open) on.
     pub(super) fn kept_bytes(&self) -> u64 {
         fn list<T>(list: &Vec<T>) -> u64 {
@@ -211,12 +226,14 @@ impl<F: Files> ParquetTable<F> {
             + list(&self.starts)
             + self
                 .layout
-                .columns
+                .header
                 .iter()
+                .flatten()
                 .chain(nodes)
                 .map(name)
                 .sum::<u64>()
             + slots.sum::<u64>()
+            + self.files.holds()
     }
 }
 
@@ -237,47 +254,45 @@ fn grow<T>(v: &mut Vec<T>, more: usize) {
     }
 }
 
-impl ParquetLayout {
-    /// The layout that the first file of edges and the first one of nodes settle, of no rows
-    /// yet.
-    fn of(edges: &Opened, nodes: Option<&Opened>) -> Self {
-        let picked = &edges.picked;
-        Self {
-            columns: edges.names.clone(),
-            source: picked.source,
-            target: picked.target,
-            weight: picked.weight,
-            time: picked.time,
-            times: picked.times,
-            ids: picked.ids,
-            rows: 0,
-            nodes: nodes.map(|nodes| NodesLayout {
-                columns: nodes.names.clone(),
-                id: nodes.picked.source,
-                rows: 0,
-            }),
-        }
-    }
+/// The layout that the first file of `edges` settles, read as `options` ask.
+fn layout(edges: &Opened, options: &ParquetOptions) -> Layout {
+    let picked = &edges.picked;
+    let mut layout = Layout {
+        compression: Compression::None,
+        delimiter: Delimiter::Auto,
+        comments: Comments::default(),
+        direction: None,
+        header: Some(edges.names.clone()),
+        columns: edges.names.len(),
+        source: picked.source,
+        target: picked.target,
+        weight: picked.weight,
+        time: picked.time,
+        times: picked.times,
+        kind: None,
+        extra: Vec::new(),
+        ids: picked.ids,
+        ids_asked: false,
+        ids_note: None,
+        one_set: false,
+        digits: None,
+        on_invalid: options.on_invalid,
+        nodes: None,
+    };
+    layout.one_set = !layout.names_direction();
+    layout
+}
 
-    /// The options that ask for the same columns by their names.
-    fn asked_again(&self, options: &ParquetOptions) -> ParquetOptions {
-        let name = |at: usize| Some(self.columns[at].clone());
-        ParquetOptions {
-            source: name(self.source),
-            target: name(self.target),
-            weight: self.weight.and_then(name),
-            time: self.time.and_then(name),
-            node_id: self
-                .nodes
-                .as_ref()
-                .map(|nodes| nodes.columns[nodes.id].clone()),
-            ..options.clone()
-        }
-    }
-
-    /// Rows of all the files.
-    fn all_rows(&self) -> u64 {
-        self.rows + self.nodes.as_ref().map_or(0, |nodes| nodes.rows)
+/// The `options` that ask for the columns of `layout` and `nodes` by their names.
+fn asked_again(options: &ParquetOptions, layout: &Layout) -> ParquetOptions {
+    let name = |at: usize| layout.header.as_ref().map(|names| names[at].clone());
+    ParquetOptions {
+        source: name(layout.source),
+        target: name(layout.target),
+        weight: layout.weight.and_then(name),
+        time: layout.time.and_then(name),
+        node_id: (layout.nodes.as_ref()).map(|nodes| nodes.columns[nodes.id].clone()),
+        ..options.clone()
     }
 }
 

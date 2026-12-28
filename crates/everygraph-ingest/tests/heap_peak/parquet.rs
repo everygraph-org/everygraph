@@ -7,7 +7,7 @@ use crate::support::dictionary::splitmix;
 use crate::zstd::{huffman_overrun, matches, zero_runs, zstd_frame};
 use crate::{alone, counting, ledger, scope, support};
 
-/// Parquet files whose headers declare sizes far above their length (issue #33): the
+/// Parquet files whose headers declare sizes far above their length: the
 /// reader refuses them before it allocates anything of the declared size.
 #[test]
 fn parquet_sizes_a_file_declares_are_not_allocated() {

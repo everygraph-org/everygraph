@@ -4,7 +4,7 @@
 //! of a table of nodes has their identifiers.
 
 use super::meta::{Field, Leaf, Logical, Physical, Unit};
-use super::{ParquetError, ParquetOptions, Plan, Role, Time, Value, unsupported};
+use super::{ParquetError, ParquetOptions, Plan, Role, Time, Value};
 use crate::text::{IdType, TimeUnit, Times, column_at, source_and_target};
 
 /// What was picked in the columns of a file: how they are read, and where each one is among
@@ -37,6 +37,11 @@ impl<'a> Table<'a> {
         fields.chain(self.folders.iter().map(|(name, _)| name.as_str()))
     }
 
+    /// The name of the column `at`.
+    fn name(self, at: usize) -> String {
+        self.names().nth(at).unwrap_or_default().to_owned()
+    }
+
     fn find(self, asked: &str) -> Result<usize, ParquetError> {
         let columns = self.fields.len() + self.folders.len();
         let found = if self.exact {
@@ -53,33 +58,34 @@ impl<'a> Table<'a> {
         })
     }
 
-    fn leaf(self, at: usize, role: &str) -> Result<Leaf, ParquetError> {
+    fn leaf(self, at: usize, role: &'static str) -> Result<Leaf, ParquetError> {
         let what = match self.fields.get(at) {
             None => "the name of a folder",
             Some(Field {
                 leaf: Some(leaf), ..
             }) if !leaf.repeated => return Ok(*leaf),
-            Some(Field { leaf: Some(_), .. }) => "the list column",
-            Some(_) => "the nested column",
+            Some(Field { leaf: Some(_), .. }) => "a list",
+            Some(_) => "a nested column",
         };
-        let name = self.names().nth(at).unwrap_or_default();
-        Err(ParquetError::Unsupported(format!(
-            "{what} {name} as {role}"
-        )))
+        Err(ParquetError::WrongType {
+            column: self.name(at),
+            of: what.to_owned(),
+            role,
+        })
     }
 
-    fn wrong(self, at: usize, leaf: Leaf, role: &str) -> ParquetError {
-        ParquetError::Unsupported(format!(
-            "the column {} of type {} as {role}",
-            self.fields[at].name,
-            describe(leaf)
-        ))
+    fn wrong(self, at: usize, leaf: Leaf, role: &'static str) -> ParquetError {
+        ParquetError::WrongType {
+            column: self.name(at),
+            of: describe(leaf),
+            role,
+        }
     }
 
     /// How an identifier is read. It is compared by its integer or its bytes: a column whose
     /// equal values may differ in their bytes, or that holds numbers, is refused
     /// (`docs/spec/graph-semantics.md` § 2.6).
-    fn id(self, at: usize, role: &str) -> Result<Role, ParquetError> {
+    fn id(self, at: usize, role: &'static str) -> Result<Role, ParquetError> {
         let leaf = self.leaf(at, role)?;
         let bytes = matches!(leaf.physical, Physical::ByteArray | Physical::Fixed(_));
         if integer(leaf) && leaf.logical == Logical::Unsigned {
@@ -95,7 +101,6 @@ impl<'a> Table<'a> {
 
     /// How the time in column `at` is read, in the unit asked for.
     fn time(self, at: usize, unit: Option<TimeUnit>) -> Result<Value<Time, Times>, ParquetError> {
-        let name = || self.names().nth(at).unwrap_or_default().to_owned();
         if let Some((name, value)) = at
             .checked_sub(self.fields.len())
             .map(|at| &self.folders[at])
@@ -117,7 +122,7 @@ impl<'a> Table<'a> {
             (Physical::Int32, Logical::Date) => Time::Date,
             (Physical::Int96, Logical::Plain) => Time::Int96,
             (Physical::Float | Physical::Double, _) => {
-                return unit.map_or(Err(ParquetError::FractionOfTime(name())), |unit| {
+                return unit.map_or(Err(ParquetError::FractionOfTime(self.name(at))), |unit| {
                     Ok(Value::Column(at, Time::Since1970(unit)))
                 });
             }
@@ -128,7 +133,7 @@ impl<'a> Table<'a> {
             _ => return Err(self.wrong(at, leaf, role)),
         };
         match unit {
-            Some(_) => Err(ParquetError::UnitOfDates(name())),
+            Some(_) => Err(ParquetError::UnitOfDates(self.name(at))),
             None => Ok(Value::Column(at, time)),
         }
     }
@@ -173,14 +178,22 @@ pub(super) fn edges(
         });
     }
     if source == target {
-        let name = table.names().nth(source).unwrap_or_default();
-        return Err(ParquetError::SameColumn(name.to_owned()));
+        return Err(ParquetError::SameColumn(table.name(source)));
     }
     let role = table.id(source, "a source")?;
     if role != table.id(target, "a target")? {
-        return Err(unsupported(
-            "a source and a target column of different types",
-        ));
+        let typed =
+            |at, role| Ok::<_, ParquetError>((table.name(at), describe(table.leaf(at, role)?)));
+        return Err(ParquetError::TwoTypes([
+            typed(source, "a source")?,
+            typed(target, "a target")?,
+        ]));
+    }
+    if ![IdType::Auto, role.ids()].contains(&options.ids) {
+        return Err(ParquetError::IdsOfType {
+            column: table.name(source),
+            of: describe(table.leaf(source, "a source")?),
+        });
     }
     let weighted = weight
         .map(|at| {

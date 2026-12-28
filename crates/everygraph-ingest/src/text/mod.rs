@@ -117,8 +117,8 @@ use everygraph_core::{
 
 pub use format::Format;
 pub use options::{
-    Comments, Compression, Delimiter, Direction, Header, IdType, Layout, OnInvalid, TextOptions,
-    TimeUnit, Times,
+    Comments, Compression, Delimiter, Direction, Header, IdType, Layout, NodesLayout, OnInvalid,
+    TextOptions, TimeUnit, Times,
 };
 pub(crate) use options::{column_at, source_and_target};
 pub use output::{
@@ -508,16 +508,6 @@ impl<S: ByteSource + Sync> TextReader<S> {
     #[must_use]
     pub fn text_len(&self) -> u64 {
         self.text().len()
-    }
-
-    /// Bytes [`decompress_into`](Self::decompress_into) holds at the least: its piece, and
-    /// the most that decompressing the source is known to have held at once. 0 for plain
-    /// text.
-    pub(crate) fn copying_bytes(&self) -> u64 {
-        if !self.compressed() {
-            return 0;
-        }
-        widen(decompress::READ_BLOCK) + self.decoder.load(Ordering::Relaxed)
     }
 
     /// What [`open_within`](Self::open_within) settled.
@@ -1182,6 +1172,25 @@ impl<S: ByteSource + Sync> EdgeTable for TextReader<S> {
     /// identifiers.
     fn ids_at_most(&self) -> u64 {
         self.text_len() / 2 + 1
+    }
+
+    /// The bytes of its text.
+    fn share(&self, block: usize, _: u64) -> (u64, u64) {
+        let part = self.chunk_range(block);
+        (
+            part.end - part.start,
+            self.text_len() - self.chunk_range(0).start,
+        )
+    }
+
+    /// Bytes [`decompress_into`](Self::decompress_into) holds at the least: its piece, and
+    /// the most that decompressing the source is known to have held at once. 0 for plain
+    /// text.
+    fn copying_bytes(&self) -> u64 {
+        if !self.compressed() {
+            return 0;
+        }
+        widen(decompress::READ_BLOCK) + self.decoder.load(Ordering::Relaxed)
     }
 
     fn tallies(&self, blocks: usize) -> Tallies<Tally> {

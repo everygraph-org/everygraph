@@ -419,9 +419,9 @@ transfers.csv · 240 GB · ~1.83 B rows
 
 | Line | Content, in order | Variants |
 |---|---|---|
-| headline | name · size · rows | `~1.83 B rows` when the count is estimated from the sample; `no valid row` when none that was looked at is one. For a graph: name · size · nodes · edges |
+| headline | name · size · rows | `~1.83 B rows` when the count is estimated from the sample; `no valid row` when none that was looked at is one. A Parquet file declares its rows, so they are exact. A folder or a pattern of them says how many files it has, with the size of all: `transfers · 366 Parquet files · 41 GB · 1,204,113,920 rows`. For a graph: name · size · nodes · edges |
 | `ids` | the kind of identifier | `integers`, `text`; `text (negative and above 2^63 - 1: no 64-bit integer type holds both)`; `text (00100 starts with a zero: as an integer it would be 100)` |
-| `nodes` | `one set: user 1 and film 1 are the same node` | only when two columns may be two types of node: the names of the columns are no known pair of a direction, and the identifiers are integers or text. Without a header `one set: 1 in column 1 and 1 in column 2 are the same node` |
+| `nodes` | `one set: user 1 and film 1 are the same node` | only when two columns may be two types of node: the names of the columns are no known pair of a direction, and the identifiers are integers or text. Without a header `one set: 1 in column 1 and 1 in column 2 are the same node`. With a table of nodes, the line is its rows, its name and the column of its identifiers: `68,310,442 rows of accounts.parquet · address → identifier`, then `ignored:` the rest |
 | `edges` | direction · repeated edges · self-loops | the direction, when the caller did not say it, has its origin: `directed (from the column names)`, `undirected (the column names give no direction)`, `directed (from the comment # Directed graph)`. Repeated edges: `duplicates kept as events`, `duplicates collapsed`, `duplicates summed`. `self-loops dropped` or `self-loops kept`. A second line when one does not fit |
 | `columns` | each used column `name → role` · `ignored:` the rest | more than three ignored columns are counted: `ignored: 12 columns`. Without a header the names are `column 3`; a column with an empty name is `column 1 (it has no name)`. A time that is a number has its unit, `when → time (milliseconds)`, or `when → time (whole numbers, as written; a unit: --time-unit ms)`. As many as fit on a line, the next under the first. Then `to choose: --source NAME --target NAME`, when the names of a header are no known pair (`from`/`to`, `source`/`target`, `src`/`dst`), neither end was asked for, and a column with a name is left |
 | `comments` | `4 lines at the head, the first: ` and the start of that line, cut with `…` | only when lines at the head were passed over; a second line, `if they are rows: --no-comments`, when one of them has as many fields as the first row and no blank after its `#` or `%` |
@@ -1041,9 +1041,20 @@ this contract (plan, error, event, stop, file) and for the result document of
       "properties": {
         "path": {"type": "string"},
         "bytes": {"$ref": "#/$defs/count"},
-        "format": {"type": "string"},
+        "format": {"enum": ["text", "parquet"]},
         "compression": {"enum": ["none", "gzip", "zstd"]},
-        "rows": {"$ref": "#/$defs/estimate"}
+        "rows": {"$ref": "#/$defs/estimate"},
+        "files": {"$ref": "#/$defs/count"},
+        "nodes": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["path", "rows", "column"],
+          "properties": {
+            "path": {"type": "string"},
+            "rows": {"$ref": "#/$defs/count"},
+            "column": {"type": "string"}
+          }
+        }
       }
     },
     "graph": {
@@ -2538,6 +2549,7 @@ Nothing was changed.
   | `machine_memory_bytes`, `available_bytes` | The machine's memory in all; the free disk (`InsufficientDisk`) or the free memory of the machine. |
   | `holds` | For `OutputExists`, what the file in the way holds: `other graph`; `not ours`; `the input`, the file that the call reads, which no option replaces; or `a file` in the way of a result, whose contents are not looked at. |
   | `column` | For an `InvalidInput` or an `Unsupported` about a column, its name. |
+  | `problems` | The first rows that are not valid, each with its `file` and, from 1, its `line` in a text or its `row` in a Parquet file. |
   | `ways_forward` | Each way has the same three keys: `command` (what the command line shows: an option, a command or a phrase), `python` (the same for Python) and `note` (its consequence, possibly empty). It may carry `needs_bytes`. In Python `ways_forward` is a list of objects with these fields. |
   | `cause` | For a refusal of the engine, the same refusal as data. `everygraph-host` writes `message`, `why`, `reason` and `ways_forward` from it; the engine writes no words. |
 
@@ -2603,10 +2615,12 @@ Nothing was changed.
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["file", "line", "problem"],
+        "required": ["file", "problem"],
+        "oneOf": [{"required": ["line"]}, {"required": ["row"]}],
         "properties": {
           "file": {"type": "string"},
           "line": {"type": "integer", "minimum": 1},
+          "row": {"type": "integer", "minimum": 1},
           "problem": {"type": "string"},
           "column": {"type": ["string", "null"]},
           "excerpt": {"type": "string"}
@@ -2896,7 +2910,7 @@ The headline of each kind of error, and its exception (the classes are in
 |---|---|
 | `InsufficientBudget` | `Not enough memory for this step.`, or at a checkpoint `Not enough memory to go on.` |
 | `InsufficientDisk` | `Not enough disk space for this step.` |
-| `InvalidInput` | `Cannot read FILE: N lines are not valid rows.`, or the one thing that is wrong: `it is a zip archive`, `it is empty: there is no header and no row to read`, `it does not look like a table of edges: 97 of its first 100 lines are not valid rows`, `it has 3 columns, so there is no column 7`, `when has numbers with a fraction, and no unit`. For a weight column: `Cannot use COLUMN as a weight: it has negative values.` (or `NaN values`, `infinite values`, `a total too large to sum`, `a total too small to sum`, `values too far apart`) |
+| `InvalidInput` | `Cannot read FILE: N lines are not valid rows.`, or the one thing that is wrong: `it is a zip archive`, `it is empty: there is no header and no row to read`, `it does not look like a table of edges: 97 of its first 100 lines are not valid rows`, `it has 3 columns, so there is no column 7`, `when has numbers with a fraction, and no unit`. For Parquet also `its pages are compressed with LZ4, which is not read`, `from is DOUBLE, which cannot be a source`; the FILE is then the one of the folder that is wrong. For a weight column: `Cannot use COLUMN as a weight: it has negative values.` (or `NaN values`, `infinite values`, `a total too large to sum`, `a total too small to sum`, `values too far apart`) |
 | `InvalidExpression`: `planned #1037` | `Cannot understand the filter.` |
 | `UnknownNode` | `ID is not in FILE.` |
 | `Unsupported` | `OPERATION cannot be done on FILE.` |

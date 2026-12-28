@@ -77,12 +77,6 @@ impl Tally for Rows {
     }
 }
 
-impl Arrays {
-    fn node_rows(&self) -> usize {
-        self.nodes.as_ref().map_or(0, Ids::len)
-    }
-}
-
 impl EdgeTable for Arrays {
     type Buffers = ();
     type Tally = Rows;
@@ -96,7 +90,7 @@ impl EdgeTable for Arrays {
     }
 
     fn node_blocks(&self) -> usize {
-        self.node_rows().div_ceil(self.block)
+        self.nodes.as_ref().map_or(0, Ids::len).div_ceil(self.block)
     }
 
     fn first_row(&self, block: usize) -> u64 {
@@ -122,7 +116,19 @@ impl EdgeTable for Arrays {
     }
 
     fn ids_at_most(&self) -> u64 {
-        widen(self.node_rows() + 2 * self.source.len())
+        self.node_rows() + widen(2 * self.source.len())
+    }
+
+    fn node_rows(&self) -> u64 {
+        self.nodes.as_ref().map_or(0, |nodes| widen(nodes.len()))
+    }
+
+    fn share(&self, block: usize, rows: u64) -> (u64, u64) {
+        let first = (block - self.node_blocks()) * self.block;
+        (
+            rows.min(widen(self.source.len() - first)),
+            widen(self.source.len()),
+        )
     }
 
     fn tallies(&self, blocks: usize) -> Tallies<Rows> {

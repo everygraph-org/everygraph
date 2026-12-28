@@ -7,9 +7,7 @@
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 use std::num::NonZeroUsize;
 
-use everygraph_core::{
-    ByteSource, InsufficientBudget, Memory, MemoryKind, Rounding, usize_of, widen,
-};
+use everygraph_core::{InsufficientBudget, Memory, MemoryKind, Rounding, usize_of, widen};
 use everygraph_format::identity;
 
 use super::columns::{FromRow, Layouts, Tagged};
@@ -25,13 +23,11 @@ use super::{
     BuildError, BuildOptions, Duplicates, Resources, SLACK_SHIFT, SelfLoops, TUNING, Tuning,
 };
 use crate::ids::{
-    Collected, KeyKind, KeyLengths, PLACING_BLOCKS, SetBytes, Stored, Working, bitmap_limit,
-    bitmap_tried, resident_least, working_for,
+    Collected, Key, KeyKind, KeyLengths, Keys, PLACING_BLOCKS, SetBytes, Stored, Working,
+    bitmap_limit, bitmap_tried, resident_least, working_for,
 };
-use crate::table::{BlockSizes, EdgeTable as _};
-use crate::text::{
-    Batch, IdType, Ids, ReaderBytes, SCRATCH_IN_MEMORY, TextError, TextReader, sampled_blocks,
-};
+use crate::table::{BlockSizes, Column, EdgeTable, Edges, SAMPLED_ROWS, Say};
+use crate::text::{IdType, ReaderBytes, SCRATCH_IN_MEMORY, sampled_blocks};
 
 /// The input as sampled before the build.
 #[derive(Clone, Copy, Debug)]
@@ -39,8 +35,12 @@ use crate::text::{
 pub struct Sample {
     /// Rows of the input (an estimate unless the sample was the whole input).
     pub rows: u64,
+    /// Rows of its table of nodes, each an identifier.
+    pub node_rows: u64,
     /// Blocks of the input.
     pub blocks: u64,
+    /// Whether the rows sampled are the whole input.
+    whole: bool,
     /// What reading a block holds.
     pub block: BlockSizes,
     /// The bytes of the names of the weight and the time column that are read.
@@ -76,25 +76,26 @@ pub struct Sample {
 }
 
 impl Sample {
-    /// A sample of `rows` rows in `blocks` blocks of the input `reader` reads.
+    /// A sample of `rows` rows in `blocks` blocks of `table`.
     #[must_use]
-    pub fn new<S: ByteSource + Sync>(reader: &TextReader<S>, rows: u64, blocks: u64) -> Self {
-        let layout = reader.layout();
+    pub fn new<E: EdgeTable>(table: &E, rows: u64, blocks: u64) -> Self {
+        let columns = table.columns();
+        let name = |column: Option<Column>| column.map(|column| column.name.len());
+        let reader = table.holds();
         Self {
             rows,
+            node_rows: 0,
             blocks,
-            block: reader.block_sizes(),
-            names: (
-                layout.weight.map(|c| layout.column_name(c).len()),
-                layout.time.map(|c| layout.column_name(c).len()),
-            ),
+            whole: false,
+            block: table.block_sizes(),
+            names: (name(columns.weight), name(columns.time)),
             loops: 0,
             hubs: Hubs::default(),
             distinct: 0,
             nodes: 0,
             largest: None,
-            reader: reader.holds(),
-            before: BuildNeed::exact(COPYING, reader.copying_bytes() + reader.holds().header),
+            reader,
+            before: BuildNeed::exact(COPYING, table.copying_bytes() + reader.header),
             bitmap: SetBytes::default(),
             lengths: KeyLengths::default(),
         }
@@ -118,88 +119,104 @@ impl Sample {
         self
     }
 
-    /// Whether the rows sampled are the whole input, not a guess, which has no identifier.
-    fn whole(&self) -> bool {
-        self.blocks <= 1 && self.distinct > 0
-    }
-
-    /// The sample of a plain-text input: its first block, as the build reads it, and as
-    /// many rows in each block; and of its middle block, how often the identifiers most
-    /// often seen in the first come back (`Hubs`). `None` for a compressed input, which
-    /// has no blocks until it is decompressed. The blocks are read into buffers of their
-    /// own and the identifiers of the first kept, 8 bytes each, both reserved in `memory`.
+    /// The sample of `table`: its first block of edges, as the build reads it, and as many rows
+    /// in each part of it; and of its middle block, how often the identifiers most often seen in
+    /// the first come back (`Hubs`). Of a table of nodes, its rows count: each names a node.
+    /// `None` for a compressed text, which has no blocks until it is decompressed. The blocks
+    /// are read into buffers of their own and the identifiers of the first kept, of at most
+    /// [`SAMPLED_ROWS`], 8 bytes each, both reserved in `memory`.
     ///
     /// # Errors
     ///
-    /// [`TextError::Read`] when a block could not be read, [`TextError::Budget`] when
-    /// `memory` does not hold the sample.
-    pub fn within<S: ByteSource + Sync>(
-        reader: &TextReader<S>,
-        memory: &Memory,
-    ) -> Result<Option<Self>, TextError> {
-        let Some(blocks) = reader.blocks()? else {
-            return Ok(None);
+    /// A block could not be read, or `memory` does not hold the sample
+    /// ([`BuildError::Budget`]).
+    pub fn within<E: EdgeTable>(table: &E, memory: &Memory) -> Result<Option<Self>, BuildError> {
+        let blocks = match table.blocks() {
+            Ok(blocks) => blocks,
+            Err(BuildError::Compressed) => return Ok(None),
+            Err(e) => return Err(e),
         };
-        if blocks == 0 {
-            return Ok(Some(Self::new(reader, 0, 0)));
+        let first = table.node_blocks();
+        let input = Self {
+            node_rows: table.node_rows(),
+            nodes: table.node_rows(),
+            ..Self::new(table, 0, widen(blocks))
+        };
+        if blocks == first {
+            return Ok(Some(input));
         }
-        // Whole pages for the text, and the block's tally once it is read.
-        let block =
-            reader.block_memory() + memory.pages().rounding().most(2) + reader.problems_bytes();
-        let mut held = memory
-            .reserve(SAMPLED, MemoryKind::Anonymous, block)
-            .map_err(TextError::Budget)?;
-        let mut buffers = reader.block_buffers(memory.pages());
-        let seen = reader.read_block_into(0, &mut buffers)?.tally().rows();
-        // Two identifiers a row, never more than the bytes of the block's text.
-        let ids = usize::try_from(2 * seen).unwrap_or_else(|_| reader.text_bytes());
-        let sampled = block + 8 * widen(ids);
-        held.try_resize(sampled).map_err(TextError::Budget)?;
-        let mut keys = Vec::with_capacity(ids);
+        // Whole pages for what a block is read in.
+        let block = input.block.memory + memory.pages().rounding().most(2);
+        let mut held = memory.reserve(SAMPLED, MemoryKind::Anonymous, block)?;
+        let mut buffers = table.buffers(memory);
+        // Calls `f` with the edges of each batch of a block, up to the most rows sampled, and
+        // returns their number.
+        let mut read = |block, f: &mut dyn FnMut(&Edges<'_>)| -> Result<u64, BuildError> {
+            let mut left = SAMPLED_ROWS;
+            let ended = table.read_block(block, &mut buffers, Say::Nothing, |edges| {
+                let rows = edges.len().min(left);
+                f(&edges.of(0..rows));
+                left -= rows;
+                match left {
+                    0 => Err(Sampled::Enough),
+                    _ => Ok(()),
+                }
+            });
+            match ended {
+                Ok(_) | Err(Sampled::Enough) => Ok(widen(SAMPLED_ROWS - left)),
+                Err(Sampled::Failed(e)) => Err(e),
+            }
+        };
+        let seen = read(first, &mut |_| {})?;
+        let whole = blocks == 1 && (1..widen(SAMPLED_ROWS)).contains(&seen);
+        let sampled = block + 16 * seen;
+        held.try_resize(sampled)?;
+        let mut keys = Vec::with_capacity(usize::try_from(2 * seen).unwrap_or(0));
         let mut loops = 0;
-        let mut pieces = reader.read_block_into(0, &mut buffers)?;
-        while let Some(batch) = pieces.next() {
-            each_row(batch, |source, target| {
+        read(first, &mut |edges| {
+            each_row(edges, |source, target| {
                 keys.extend([source, target]);
                 loops += u64::from(source == target);
             });
-        }
+        })?;
         keys.sort_unstable();
-        // The rows of the input, when each byte of it has as many as those of a block.
-        let input = reader.chunk_range(0).start..reader.text_len();
-        let in_all = |rows: u64, block| {
-            let block = reader.chunk_range(block);
-            let (all, part) = (input.end - input.start, (block.end - block.start).max(1));
-            let rows = (u128::from(rows) * u128::from(all)).div_ceil(part.into());
+        // The rows of the table, when each part of it has as many as the `seen` of `block`.
+        let in_all = |rows: u64, (block, seen): (usize, u64)| {
+            let (part, all) = table.share(block, seen);
+            let rows = (u128::from(rows) * u128::from(all)).div_ceil(part.max(1).into());
             u64::try_from(rows).unwrap_or(u64::MAX)
         };
         let (often, rest) = often(&keys);
         let mut hubs = vec![Hub::MOST; often.len()];
-        for block in sampled_blocks(blocks) {
-            let mut seen = vec![Hub::default(); often.len()];
-            let mut pieces = reader.read_block_into(block, &mut buffers)?;
-            while let Some(batch) = pieces.next() {
-                each_row(batch, |source, target| {
+        for block in sampled_blocks(blocks - first) {
+            let block = first + block;
+            let mut of_block = vec![Hub::default(); often.len()];
+            let rows = read(block, &mut |edges| {
+                each_row(edges, |source, target| {
                     if source != target {
                         let hub = |key| often.binary_search(&key).ok();
-                        hub(source).into_iter().for_each(|h| seen[h].sources += 1);
-                        hub(target).into_iter().for_each(|h| seen[h].targets += 1);
+                        hub(source)
+                            .into_iter()
+                            .for_each(|h| of_block[h].sources += 1);
+                        hub(target)
+                            .into_iter()
+                            .for_each(|h| of_block[h].targets += 1);
                     }
                 });
-            }
-            for (hub, seen) in hubs.iter_mut().zip(seen) {
-                *hub = hub.least(seen.in_all(blocks == 1, |rows| in_all(rows, block)));
+            })?;
+            for (hub, seen) in hubs.iter_mut().zip(of_block) {
+                *hub = hub.least(seen.in_all(whole, |seen| in_all(seen, (block, rows))));
             }
         }
         // The whole input bounds the lists of the identifiers not followed too.
         let of_hubs = hubs.iter().map(|hub| hub.surely).sum();
-        let hubs = Hubs::of(&hubs, if blocks == 1 { rest } else { SHORT });
+        let hubs = Hubs::of(&hubs, if whole { rest } else { SHORT });
         drop(buffers);
         // Text identifiers are counted by their hash, and a collision only lowers the
         // counts.
-        let limit = bitmap_limit(Some(reader.ids_at_most())).min(1 << 32);
+        let limit = bitmap_limit(Some(table.ids_at_most())).min(1 << 32);
         let integers = |distinct: Frequencies| KeyLengths::uniform(distinct.distinct, 8);
-        let (distinct, largest, bitmap, lengths) = match reader.layout().ids {
+        let (distinct, largest, bitmap, lengths) = match table.columns().ids {
             IdType::String => {
                 let mut lengths = KeyLengths::default();
                 let distinct = frequencies(&keys, |h| lengths.add(h & LENGTH));
@@ -225,17 +242,18 @@ impl Sample {
                 (distinct, largest, bitmap_tried(held), integers(distinct))
             }
         };
-        let rows = in_all(seen, 0);
-        let nodes = estimate(2 * seen, 2 * rows, of_hubs, distinct);
-        let input = Self::new(reader, rows, widen(blocks));
+        let rows = in_all(seen, (first, seen));
+        let nodes = estimate(2 * seen, 2 * rows, of_hubs, distinct).max(input.nodes);
         let taken = BuildNeed::exact(SAMPLED, sampled + input.reader.header);
         Ok(Some(Self {
+            rows,
+            whole,
             distinct: distinct.distinct,
             nodes,
             largest,
             bitmap,
             lengths: lengths.scaled(nodes),
-            loops: if blocks == 1 { loops } else { 0 },
+            loops: if whole { loops } else { 0 },
             hubs,
             before: if input.before.least > taken.least {
                 input.before
@@ -253,21 +271,30 @@ const LENGTH: u64 = (1 << 17) - 1;
 /// Calls `f` with the source and the target of each row of `batch`, as a `u64` each in the
 /// order of its own kind: signed integers with their sign bit flipped, text as a hash with
 /// its length in its low bits.
-fn each_row(batch: &Batch, mut f: impl FnMut(u64, u64)) {
+fn each_row(edges: &Edges<'_>, mut f: impl FnMut(u64, u64)) {
     let hasher = BuildHasherDefault::<DefaultHasher>::default();
     let text = |k: &[u8]| hasher.hash_one(k) & !LENGTH | widen(k.len()).min(LENGTH);
     let signed = |k: i64| u64::from_ne_bytes(k.to_ne_bytes()) ^ (1 << 63);
-    match (&batch.source, &batch.target) {
-        (Ids::Integer(s), Ids::Integer(t)) => s.iter().zip(t).for_each(|(&s, &t)| f(s, t)),
-        (Ids::Signed(s), Ids::Signed(t)) => {
-            (s.iter().zip(t)).for_each(|(&s, &t)| f(signed(s), signed(t)));
-        }
-        (Ids::String(s), Ids::String(t)) => {
-            s.iter()
-                .zip(t.iter())
-                .for_each(|(s, t)| f(text(s), text(t)));
-        }
-        _ => {}
+    let key = |keys: &Keys<'_>, row| match keys.key(row) {
+        Key::UInt(k) => k,
+        Key::Int(k) => signed(k),
+        Key::Bytes(k) => text(k),
+    };
+    for row in 0..edges.len() {
+        f(key(&edges.source, row), key(&edges.target, row));
+    }
+}
+
+/// Why a read of a block for a sample ended before the block.
+enum Sampled {
+    /// It has as many rows as a sample takes.
+    Enough,
+    Failed(BuildError),
+}
+
+impl From<BuildError> for Sampled {
+    fn from(e: BuildError) -> Self {
+        Self::Failed(e)
     }
 }
 
@@ -757,7 +784,7 @@ impl Identifiers {
     pub fn needs(&self, sample: &Sample, options: &BuildOptions, ledger: u64) -> BuildNeeds {
         let (nodes, resident, working, stored) = match self.keys {
             Known::Collected(keys) => {
-                let keys = if sample.whole() {
+                let keys = if sample.whole {
                     keys.with(sample.nodes, lengths(sample, options))
                 } else {
                     keys
@@ -789,7 +816,7 @@ impl Identifiers {
             rows: self.rows,
             loops: self.loops,
             // An estimate, unless the sample is the input.
-            hubs: if sample.whole() {
+            hubs: if sample.whole {
                 sample.hubs
             } else {
                 Hubs::default()
@@ -904,7 +931,7 @@ fn staged_in(
     };
     // The sample is the input when it is the only block.
     let resident = found.map_or_else(
-        || resident_least(nodes, largest, sample.whole()),
+        || resident_least(nodes, largest, sample.whole),
         |f| f.resident,
     );
     let dictionary = per_node(RESIDENT, resident);
@@ -918,7 +945,8 @@ fn staged_in(
     } else if let Some(f) = found {
         f.stored
     } else {
-        let reading = (sample.rows.saturating_mul(2), widen(threads));
+        let keys = (sample.rows.saturating_mul(2)).saturating_add(sample.node_rows);
+        let reading = (keys, widen(threads));
         Stored::ahead(&lengths(sample, options), largest, reading)
     };
     let scratch = sample.reader.scratch.map(|copy| copy + stored.built + own);
@@ -949,7 +977,7 @@ fn staged_in(
         }
         None => {
             let lengths = lengths(sample, options);
-            let all = sample.whole();
+            let all = sample.whole;
             let built = working_for(&lengths, largest, tried, all, shape.rounding);
             (
                 read,
@@ -991,11 +1019,12 @@ fn staged_in(
     } else {
         0
     };
-    // On an undirected graph only a node whose rows are all loops may have no item.
+    // On an undirected graph only a node whose rows are all loops, or one of the table of nodes,
+    // may have no item.
     let empty = match (graph.directed, graph.self_loops) {
         (true, _) => nodes,
-        (false, SelfLoops::Drop) => sample.loops,
-        (false, SelfLoops::Keep) => 0,
+        (false, SelfLoops::Drop) => sample.loops.saturating_add(sample.node_rows).min(nodes),
+        (false, SelfLoops::Keep) => sample.node_rows.min(nodes),
     };
     let bounds = |longest: [u64; 2]| {
         let mean = sampled.div_ceil(nodes.max(1));
@@ -1534,7 +1563,7 @@ mod tests {
 
     use super::*;
     use crate::build::GraphOptions;
-    use crate::text::TextOptions;
+    use crate::text::{TextOptions, TextReader};
 
     /// The plan of a compressed input once it is read rests on nothing of its guess: at
     /// com-friendster's counts, guessed as 2.5 billion rows in too few blocks or as 4 rows

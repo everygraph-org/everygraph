@@ -235,6 +235,11 @@ before reading it. The operation that writes a record chooses the values, which 
 its input file the build writes the algorithm `xxh3-128-first-last-1MiB`: XXH3-128 of the first
 and the last MiB of the file, or of the whole file up to 2 MiB, least significant byte first.
 
+Of a folder, a pattern or a table of nodes in Parquet it writes one input: the name that was
+given, the bytes of all the files, the latest time, and the algorithm `xxh3-128-parquet-files`.
+This is XXH3-128 of the number of files of nodes and then, for each file in order, of its name
+(its length first), its bytes, its time and XXH3-128 of its last 64 KiB, which hold the footer.
+
 ### Graph identity
 
 The **graph identity** names the logical graph that a file holds: its node count, whether it is

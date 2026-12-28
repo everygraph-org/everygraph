@@ -50,11 +50,12 @@ fn columns(layout: &Layout) -> Vec<Value> {
         .collect()
 }
 
-/// The rows of the input (P-7): exact when the sample is the whole input, else the
-/// sample's rows in every block; of an input not read, the model's figure with no range.
-fn rows(sample: &Sample) -> Value {
+/// The rows of the input (P-7): exact when the sample is the whole input, or when its files
+/// `declared` them, else the sample's rows in every block; of an input not read, the model's
+/// figure with no range.
+fn rows(sample: &Sample, declared: bool) -> Value {
     let value = to_f64(sample.rows);
-    match (read(sample), sample.blocks <= 1) {
+    match (declared || read(sample), declared || sample.blocks <= 1) {
         (true, true) => json!({"value": value, "low": value, "high": value, "basis": "exact"}),
         (true, false) => {
             json!({"value": value, "low": value * 0.7, "high": value * 1.3, "basis": "sampled"})
@@ -64,15 +65,16 @@ fn rows(sample: &Sample) -> Value {
 }
 
 /// The distinct identifiers of the input (P-7): at least those of the sample, at most two
-/// a row, and as many in each block as in the sample; of an input not read, one a row of
-/// the model's figure, with no range.
-fn distinct(sample: &Sample) -> Value {
-    if !read(sample) {
+/// a row and those of the table of nodes, and as many in each block as in the sample; of an
+/// input not read, one a row of the model's figure, with no range.
+fn distinct(sample: &Sample, declared: bool) -> Value {
+    if !declared && !read(sample) {
         let value = to_f64(sample.rows);
         return json!({"value": value, "low": 0, "high": NO_BOUND, "basis": "model"});
     }
     let low = to_f64(sample.distinct);
-    let high = to_f64(sample.rows.saturating_mul(2)).max(low);
+    let most = sample.rows.saturating_mul(2);
+    let high = to_f64(most.saturating_add(sample.node_rows)).max(low);
     let value = (low * to_f64(sample.blocks)).clamp(low, high);
     json!({"value": value, "low": low, "high": high, "basis": "sampled"})
 }
@@ -210,22 +212,33 @@ impl BuildPlan {
         if let Some(bytes) = self.all_need {
             budget["threads_asked_need_bytes"] = json!(bytes);
         }
+        let mut input = json!({
+            "path": site.input.display().to_string(),
+            "bytes": site.input_bytes,
+            "format": if site.parquet_files.is_some() { "parquet" } else { "text" },
+            "compression": match layout.compression {
+                Compression::None => "none",
+                Compression::Gzip => "gzip",
+                Compression::Zstd => "zstd",
+            },
+            "rows": rows(sample, site.parquet_files.is_some()),
+        });
+        if let Some(files) = site.parquet_files {
+            input["files"] = json!(files);
+        }
+        if let (Some(path), Some(nodes)) = (site.nodes, &layout.nodes) {
+            input["nodes"] = json!({
+                "path": path.display().to_string(),
+                "rows": nodes.rows,
+                "column": nodes.columns[nodes.id],
+            });
+        }
         json!({
             "schema": 1,
             "operation": INGEST,
             "parameters": parameters,
             "call": {"python": site.python, "command": site.command},
-            "input": {
-                "path": site.input.display().to_string(),
-                "bytes": site.input_bytes,
-                "format": "text",
-                "compression": match layout.compression {
-                    Compression::None => "none",
-                    Compression::Gzip => "gzip",
-                    Compression::Zstd => "zstd",
-                },
-                "rows": rows(sample),
-            },
+            "input": input,
             "graph": null,
             "detected": {
                 "ids": {
@@ -235,7 +248,7 @@ impl BuildPlan {
                         _ => "integer",
                     },
                     "note": layout.ids_note(),
-                    "distinct": distinct(sample),
+                    "distinct": distinct(sample, site.parquet_files.is_some()),
                 },
                 "nodes": nodes,
                 "edges": {

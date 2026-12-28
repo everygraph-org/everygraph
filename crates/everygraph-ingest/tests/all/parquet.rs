@@ -265,7 +265,7 @@ fn text_rows(table: &Table) -> Option<(Vec<Row>, Summary)> {
             invalid_rows: s.invalid_rows,
             rounded_weights: s.remarks.rounded_weights,
             truncated_times: s.remarks.truncated_times,
-            problems: Vec::new(),
+            ..Summary::default()
         },
     ))
 }
@@ -655,7 +655,7 @@ fn ids_whose_bytes_are_not_their_identity_are_refused() {
     };
     assert!(matches!(
         open(decimal.bytes()),
-        Err(ParquetError::Unsupported(_))
+        Err(ParquetError::WrongType { .. })
     ));
 }
 
@@ -812,46 +812,40 @@ fn a_column_that_cannot_take_its_role_is_refused_with_a_sentence_that_names_it()
             },
             "it has 13 columns, so there is no column 100",
         ),
-        (
-            ids("l", "dst"),
-            "the list column l as a source is not supported",
-        ),
+        (ids("l", "dst"), "l is a list, which cannot be a source"),
         (
             ids("src", "n"),
-            "the nested column n as a target is not supported",
+            "n is a nested column, which cannot be a target",
         ),
-        (
-            ids("w", "dst"),
-            "the column w of type DOUBLE as a source is not supported",
-        ),
+        (ids("w", "dst"), "w is DOUBLE, which cannot be a source"),
         (
             ids("j", "s"),
-            "the column j of type BYTE_ARRAY (with a logical type) as a source is not supported",
+            "j is BYTE_ARRAY (with a logical type), which cannot be a source",
         ),
         (
             ids("src", "s"),
-            "a source and a target column of different types is not supported",
+            "src is INT64 and s is BYTE_ARRAY (string), and identifiers have one type",
         ),
         (
             ParquetOptions {
                 weight: name("s"),
                 ..ParquetOptions::default()
             },
-            "the column s of type BYTE_ARRAY (string) as a weight is not supported",
+            "s is BYTE_ARRAY (string), which cannot be a weight",
         ),
         (
             ParquetOptions {
                 time: name("b"),
                 ..ParquetOptions::default()
             },
-            "the column b of type BOOLEAN as a time is not supported",
+            "b is BOOLEAN, which cannot be a time",
         ),
         (
             ParquetOptions {
                 time: name("l"),
                 ..ParquetOptions::default()
             },
-            "the list column l as a time is not supported",
+            "l is a list, which cannot be a time",
         ),
     ] {
         let error = support::parquet::open(bytes.clone(), &options).unwrap_err();

@@ -269,7 +269,6 @@ pub(crate) fn message(
         ("OutputExists", _) => {
             catalogue::output_exists(&text("path"), text("holds") == "other graph", &call)
         }
-        ("Unsupported", Some("parquet")) => catalogue::parquet(Surface::Python, &text("file")),
         ("Unsupported", _) => catalogue::unsupported(
             Surface::Python,
             operation,

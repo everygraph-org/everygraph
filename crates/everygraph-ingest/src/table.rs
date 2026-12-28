@@ -7,7 +7,10 @@
 //! caller can give columns that it holds in memory. Integers go in as integers, text as bytes
 //! with where each value ends, and a column that names its values by their positions in a
 //! dictionary as these positions ([`Keys::Coded`]). The build knows nothing else of its input, so the same
-//! rows with the same [`Columns`] give the same graph, whatever holds them.
+//! rows with the same [`Columns`] give the same graph, whatever holds them. [`Either`] is a table
+//! of one of two kinds, known when it is opened.
+
+use std::ops::Range;
 
 use everygraph_core::Memory;
 
@@ -41,6 +44,8 @@ pub struct Columns {
     pub weight: Option<Column>,
     /// The time.
     pub time: Option<Column>,
+    /// The identifiers of the table of nodes that is read with the edges.
+    pub node: Option<Column>,
     /// How the time column is read, when there is one.
     pub times: Option<Times>,
     /// Whether the names are those of a header.
@@ -66,6 +71,10 @@ impl From<&Layout> for Columns {
             target: column(layout.target),
             weight: layout.weight.map(column),
             time: layout.time.map(column),
+            node: layout.nodes.as_ref().map(|nodes| Column {
+                position: nodes.id,
+                name: nodes.columns[nodes.id].clone(),
+            }),
             times: layout.times,
             header: layout.header.is_some(),
             comments: layout.comments.lines > 0,
@@ -88,7 +97,17 @@ pub struct Edges<'a> {
     pub time: Option<&'a [i64]>,
 }
 
-impl Edges<'_> {
+impl<'a> Edges<'a> {
+    /// Those of `rows`.
+    pub(crate) fn of(&self, rows: Range<usize>) -> Self {
+        Self {
+            source: self.source.of(rows.clone()),
+            target: self.target.of(rows.clone()),
+            weight: self.weight.map(|weights: &'a [f64]| &weights[rows.clone()]),
+            time: self.time.map(|times: &'a [i64]| &times[rows]),
+        }
+    }
+
     /// Number of rows.
     #[must_use]
     pub fn len(&self) -> usize {
@@ -138,6 +157,9 @@ impl BlockSizes {
         rows.div_ceil(self.batch_rows.max(1)) + blocks.saturating_mul(self.batches)
     }
 }
+
+/// The most rows of a block that a plan samples.
+pub(crate) const SAMPLED_ROWS: usize = 1 << 20;
 
 /// What a read of a block says of its rows beside their number.
 #[derive(Clone, Copy, Debug)]
@@ -292,6 +314,21 @@ pub trait EdgeTable: Sync {
 
     /// The tallies of `blocks` blocks, none recorded yet.
     fn tallies(&self, blocks: usize) -> Tallies<Self::Tally>;
+
+    /// Rows of its table of nodes, as it declares them.
+    fn node_rows(&self) -> u64 {
+        0
+    }
+
+    /// What the first `rows` rows of block `block`, of edges, are of all the edges: the part and
+    /// the whole, in a measure that the rows follow. A text gives the bytes of the whole block:
+    /// none has more than [`SAMPLED_ROWS`].
+    fn share(&self, block: usize, rows: u64) -> (u64, u64);
+
+    /// What makes it ready to be read holds, before it has blocks: what decompresses a text.
+    fn copying_bytes(&self) -> u64 {
+        0
+    }
 
     /// The memory for a block. The caller has reserved [`BlockSizes::memory`] for it in
     /// `memory`, where what a block takes beyond that is reserved as it is read.

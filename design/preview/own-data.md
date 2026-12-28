@@ -123,16 +123,18 @@ What is refused says what works:
 error: Cannot read t.parquet: its pages are compressed with LZ4, which is not read.
 
   Ways forward:
-    write it again with zstd:
-    duckdb -c "copy (from 't.parquet') to 't-zstd.parquet' (codec zstd)"
+    duckdb -c 'COPY (FROM '\''t.parquet'\'') TO '\''t-zstd.parquet'\'' (CODEC zstd)'
+                            write it again with zstd, which is read
 
-Nothing was changed.
+Nothing was written.
 ```
 
 ```text
-error: Cannot read transfers: value is DOUBLE, and INT64 in the first file.
+error: Cannot read transfers/day=2024-03-02/part-0.parquet: value is DOUBLE, and
+  INT64 in the first file.
 
-  The file is transfers/day=2024-03-02/part-0.parquet.
+  Ways forward:
+    write the files again with one type for that column
 ```
 
 The memory that the pages are read in is `Parquet pages in flight`, where a text has

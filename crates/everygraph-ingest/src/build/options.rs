@@ -107,7 +107,8 @@ impl BuildOptions {
 /// columns, the weight and time columns when there are, whether these are names of a header
 /// and the positions of the four, since two columns may have one name, how the times are
 /// read, and the rules that change which rows and identifiers there are: comments passed
-/// over, invalid rows skipped, and zeros at the start of an integer dropped. Two builds with the same
+/// over, invalid rows skipped, zeros at the start of an integer dropped, and the column of the
+/// identifiers of a table of nodes. Two builds with the same
 /// parameters from the same input make the same graph, so a file whose provenance holds
 /// these is the cache of that build (`docs/api-sketch.md` § 2.7).
 #[must_use]
@@ -155,6 +156,7 @@ pub fn parameters(graph: &GraphOptions, columns: impl Into<Columns>) -> BTreeMap
         Some(columns.comments.to_string()),
         Some((columns.on_invalid == OnInvalid::Skip).to_string()),
         Some(columns.drops_zeros.to_string()),
+        columns.node.map(|column| column.name),
     ];
     PARAMETERS
         .into_iter()

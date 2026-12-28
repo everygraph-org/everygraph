@@ -620,9 +620,9 @@ fn column_chunk(
         1 => Codec::Snappy,
         2 => Codec::Gzip,
         6 => Codec::Zstd,
-        3 => return Err(unsupported("LZO compression")),
-        4 => return Err(unsupported("Brotli compression")),
-        5 | 7 => return Err(unsupported("LZ4 compression")),
+        3 => return Err(ParquetError::Codec("LZO")),
+        4 => return Err(ParquetError::Codec("Brotli")),
+        5 | 7 => return Err(ParquetError::Codec("LZ4")),
         _ => return Err(invalid("a column chunk has an unknown compression")),
     };
     let values = u64::try_from(m.num_values)

@@ -786,7 +786,7 @@ where
 }
 
 /// The keys of [`parameters`].
-pub(crate) const PARAMETERS: [&str; 14] = [
+pub(crate) const PARAMETERS: [&str; 15] = [
     "directed",
     "self_loops",
     "duplicates",
@@ -801,6 +801,7 @@ pub(crate) const PARAMETERS: [&str; 14] = [
     "comments",
     "skip_invalid",
     "leading_zeros_dropped",
+    "node_id",
 ];
 
 /// What [`copy_dictionary`] reserves: a piece of a section.

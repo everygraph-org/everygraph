@@ -292,7 +292,9 @@ fn ingest_into<S: ByteSource + Sync>(
     reader.release();
     let sample = match Sample::within(&reader, memory) {
         Ok(sample) => sample,
-        Err(TextError::Budget(e)) => return Err(Failure::Budget(format!("{e:?}"))),
+        Err(BuildError::Text(TextError::Budget(e))) => {
+            return Err(Failure::Budget(format!("{e:?}")));
+        }
         Err(e) => return Err(other(e)),
     };
     let ledger = ledger.filter(|ledger| ledger.limit() < u64::MAX);

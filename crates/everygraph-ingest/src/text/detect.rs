@@ -189,6 +189,7 @@ pub(super) fn detect(
         one_set: false,
         digits,
         on_invalid: options.on_invalid,
+        nodes: None,
     };
     layout.one_set =
         !layout.names_direction() && digits.is_none() && rows.may_share_ids(ids_at, ids);

@@ -8,10 +8,12 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use everygraph_ingest::build::{DirectedFrom, Duplicates, GraphOptions, Report, SelfLoops};
-use everygraph_ingest::text::{Comments, IdType, Layout, TextOptions, TimeUnit, Times};
+use everygraph_ingest::build::{DirectedFrom, Duplicates, Report, SelfLoops};
+use everygraph_ingest::parquet::Place;
+use everygraph_ingest::text::{Comments, IdType, Layout, TimeUnit, Times};
 use serde_json::Value;
 
+use crate::build::{Asked, Prepared};
 use crate::message::{LastLine, Way};
 use crate::progress::Reached;
 use crate::text::{
@@ -40,6 +42,10 @@ pub struct Input {
     pub rows: (u64, bool),
     /// The kind of its identifiers, with what made it so when that is not plain.
     pub ids: String,
+    /// The number of its files, when it is a dataset in Parquet and not one file.
+    pub files: Option<u64>,
+    /// The table of nodes that is read with it.
+    pub node_table: Option<NodeTable>,
     /// That the two columns are one set of nodes, when they may be two kinds of node.
     pub nodes: Option<String>,
     /// `directed`, with where the direction came from when the caller did not say.
@@ -61,19 +67,48 @@ pub struct Input {
     pub comments: Comments,
 }
 
+/// The table of nodes of a read, as its summary has it.
+#[derive(Clone, Debug)]
+pub struct NodeTable {
+    /// Its name.
+    pub name: String,
+    /// Its rows.
+    pub rows: u64,
+    /// The column of the identifiers.
+    pub column: String,
+    /// The columns that are not read.
+    pub ignored: Vec<String>,
+}
+
 impl Input {
-    /// What a read of the file `name`, of `bytes`, understood as `asked`: its layout, its
-    /// `rows` and whether they are exact, and the graph it makes, with where its direction
-    /// came from.
+    /// What a read of `input`, that was `asked` for, understood: its layout, its `rows` and
+    /// whether they are exact, and the graph it makes, with where its direction came from.
     #[must_use]
-    pub fn of(
-        name: String,
-        bytes: u64,
-        (asked, layout): (&TextOptions, &Layout),
-        rows: (u64, bool),
-        graph: &GraphOptions,
-        from: DirectedFrom,
-    ) -> Self {
+    pub fn of(asked: &Asked, input: &Prepared, rows: (u64, bool)) -> Self {
+        let (layout, graph) = (input.reader.layout(), &input.graph);
+        let named = |path: &Path| {
+            let name = path.file_name();
+            name.map_or_else(
+                || path.display().to_string(),
+                |name| name.to_string_lossy().into_owned(),
+            )
+        };
+        let place = Place::of(&asked.path);
+        let name = match &place {
+            // A pattern says more than its last part.
+            Some(_) if asked.path != input.beside => asked.path.display().to_string(),
+            _ => named(&asked.path),
+        };
+        let nodes = layout.nodes.as_ref().zip(asked.nodes.as_ref());
+        let node_table = nodes.map(|(nodes, path)| NodeTable {
+            name: named(path),
+            rows: nodes.rows,
+            column: cut(&printable(&nodes.columns[nodes.id]), 40),
+            ignored: (nodes.columns.iter().enumerate())
+                .filter(|&(at, _)| at != nodes.id)
+                .map(|(_, name)| cut(&printable(name), 40))
+                .collect(),
+        });
         let kind = match layout.ids {
             IdType::String => "text",
             IdType::Hex => "hex addresses",
@@ -103,7 +138,7 @@ impl Input {
         } else {
             "undirected"
         };
-        let direction = match from {
+        let direction = match input.from {
             DirectedFrom::ColumnNames => format!("{directed} (from the column names)"),
             DirectedFrom::Comment(words) => format!("{directed} (from the comment {words})"),
             DirectedFrom::Default => format!("{directed} (the column names give no direction)"),
@@ -125,14 +160,16 @@ impl Input {
             .collect();
         let free = |i| !used.contains(&i) && !layout.is_nameless(i);
         let to_choose = layout.header.is_some()
-            && (asked.source.is_none() && asked.target.is_none())
+            && (asked.text.source.is_none() && asked.text.target.is_none())
             && !layout.names_direction()
             && (0..layout.columns).any(free);
         Self {
             name,
-            bytes,
+            bytes: input.identity.bytes,
+            files: input.reader.parquet_files().filter(|_| place.is_some()),
             rows,
             ids,
+            node_table,
             nodes,
             direction,
             duplicates: match graph.duplicates {
@@ -436,14 +473,38 @@ fn input_text(out: &mut String, input: &Input, surface: Surface, style: Style, w
         (n, true) => counted(n, "row", "rows"),
         (n, false) => format!("~{} rows", rough_count(n)),
     };
+    let files = input.files.map_or_else(String::new, |files| {
+        format!("{}{dot}", counted(files, "Parquet file", "Parquet files"))
+    });
     let _ = write!(
         out,
-        "{}{dot}{}{dot}{rows}\n\n",
+        "{}{dot}{files}{}{dot}{rows}\n\n",
         style.bold(&printable(&input.name)),
         size(input.bytes)
     );
     let _ = writeln!(out, "  {}       {}", style.dim("ids"), input.ids);
-    if let Some(nodes) = &input.nodes {
+    let ignored = |columns: &[String]| match columns.len() {
+        0 => None,
+        n @ 4.. => Some(format!("ignored: {n} columns")),
+        _ => Some(format!("ignored: {}", columns.join(", "))),
+    };
+    let arrow = style.arrow();
+    let node_table = input.node_table.as_ref().map(|nodes| {
+        let line = format!(
+            "{} of {}{dot}{} {arrow} identifier",
+            counted(nodes.rows, "row", "rows"),
+            printable(&nodes.name),
+            nodes.column,
+        );
+        match ignored(&nodes.ignored) {
+            Some(ignored) if 12 + format!("{line}{dot}{ignored}").chars().count() <= width => {
+                format!("{line}{dot}{ignored}")
+            }
+            Some(ignored) => format!("{line}\n{}{ignored}", " ".repeat(12)),
+            None => line,
+        }
+    });
+    for nodes in [&node_table, &input.nodes].into_iter().flatten() {
         let _ = writeln!(out, "  {}     {nodes}", style.dim("nodes"));
     }
     let (duplicates, loops) = (input.duplicates, input.self_loops);
@@ -461,7 +522,6 @@ fn input_text(out: &mut String, input: &Input, surface: Surface, style: Style, w
             "            duplicates {duplicates}{dot}self-loops {loops}"
         );
     }
-    let arrow = style.arrow();
     let mut columns: Vec<String> = input
         .columns
         .iter()
@@ -487,11 +547,7 @@ fn input_text(out: &mut String, input: &Input, surface: Surface, style: Style, w
     if let Some(time) = columns.last_mut() {
         time.push_str(times);
     }
-    match input.ignored.len() {
-        0 => {}
-        n @ 4.. => columns.push(format!("ignored: {n} columns")),
-        _ => columns.push(format!("ignored: {}", input.ignored.join(", "))),
-    }
+    columns.extend(ignored(&input.ignored));
     // As many as fit on a line, the next under the first.
     let mut lines: Vec<String> = Vec::new();
     for column in columns {

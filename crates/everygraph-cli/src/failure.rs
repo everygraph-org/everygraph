@@ -12,7 +12,7 @@ use everygraph_core::par::ThreadsError;
 use everygraph_core::{InsufficientBudget, MemoryError};
 use everygraph_engine::planner::{Plan, Refusal};
 use everygraph_format::container::Container;
-use everygraph_host::build::Asked;
+use everygraph_host::build::{Asked, unread};
 use everygraph_host::message::{self, Call, LastLine, Message, PythonCall, Shortfall, Way};
 use everygraph_host::render::{Event, Surface, render};
 use everygraph_host::text::Style;
@@ -289,13 +289,11 @@ pub(crate) fn is_graph(path: &Path) -> bool {
     path.is_file() && FileSource::open(path).is_ok_and(|s| Container::open(s).is_ok())
 }
 
-/// A failure of the text reader on the input that was `asked` for, which reads within
-/// `limits`.
-pub(crate) fn text(asked: &Asked, limits: Limits, e: TextError) -> Failure {
+/// A failure of the read, before its build, of the input that was `asked` for within `limits`.
+pub(crate) fn read(asked: &Asked, limits: Limits, e: BuildError) -> Failure {
     match e {
-        TextError::Budget(refused) => memory("The read", limits, &refused),
-        TextError::Read(cause) => io("read", &asked.path, &io::Error::other(cause)),
-        e => build(asked, limits, false, BuildError::Text(e)),
+        BuildError::Budget(refused) => memory("The read", limits, &refused),
+        e => build(asked, limits, false, e),
     }
 }
 
@@ -306,13 +304,16 @@ pub(crate) fn build(asked: &Asked, limits: Limits, in_memory: bool, e: BuildErro
     if let Some(message) = message::invalid_input(&e, asked, limits.0) {
         return Failure::of(message, INVALID);
     }
+    let e = match unread(e, asked) {
+        Ok((path, e)) => return io("read", &path, &e),
+        Err(e) => e,
+    };
     match e {
         BuildError::Budget(refused)
         | BuildError::Text(TextError::Budget(refused))
         | BuildError::Memory(MemoryError::Budget(refused)) => {
             overrun("ingest", limits, &refused, None, in_memory)
         }
-        BuildError::Text(e) => text(asked, limits, e),
         BuildError::Threads(e) => threads(&e),
         BuildError::Scratch(e) => io("write", Path::new("the scratch files"), &e),
         BuildError::ScratchRead(e) => io("read", Path::new("the scratch files"), &e),
@@ -464,7 +465,7 @@ mod tests {
             );
             doc
         };
-        let before = checked(super::text(input, limits, TextError::Budget(refused)));
+        let before = checked(super::read(input, limits, BuildError::Budget(refused)));
         assert_eq!(before["step"], "layout sample", "{before}");
         assert!(before.get("when").is_none(), "{before}");
         for e in [

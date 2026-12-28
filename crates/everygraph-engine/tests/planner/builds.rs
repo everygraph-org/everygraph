@@ -2568,6 +2568,8 @@ fn the_document_of_a_build_says_its_sample_its_regime_and_its_kept_phases() {
         command: "everygraph ingest e.txt",
         input: std::path::Path::new("e.txt"),
         input_bytes: text.len() as u64,
+        parquet_files: None,
+        nodes: None,
         layout: reader.layout(),
         kept,
         directed_from: DirectedFrom::Caller,

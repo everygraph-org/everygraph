@@ -6,7 +6,7 @@ use std::fmt;
 
 use everygraph_core::{InsufficientBudget, MemoryError, ReadError};
 
-use super::thrift;
+use super::{Files, thrift};
 #[cfg(doc)]
 use super::{ParquetOptions, ParquetTable};
 use crate::table;
@@ -73,6 +73,9 @@ pub struct Summary {
     pub truncated_times: u64,
     /// The first [`ParquetOptions::max_problems`] problems, in row order.
     pub problems: Vec<Problem>,
+    /// The names of the files that these are in ([`Files::name`]), in their order: of an error,
+    /// when the table has several.
+    pub files: Vec<(usize, String)>,
 }
 
 /// The rows and problems of one block, for [`ParquetTable::summary`].
@@ -122,6 +125,20 @@ pub enum ParquetError {
     InvalidInput(String),
     /// The file uses a feature this reader does not read.
     Unsupported(String),
+    /// The pages of a column are compressed with this codec, which is not read.
+    Codec(&'static str),
+    /// A column of a type that its role does not take.
+    WrongType {
+        /// The column.
+        column: String,
+        /// What it is: `a list`, `DOUBLE`.
+        of: String,
+        /// The role: `a source`, `a weight`.
+        role: &'static str,
+    },
+    /// Two columns of identifiers are of two types: a source and a target, or one of a table of
+    /// nodes and one of the edges. Each is its name and its type.
+    TwoTypes([(String, String); 2]),
     /// A column was asked for by a name the schema does not have at its top.
     UnknownColumn {
         /// The name asked for.
@@ -146,6 +163,13 @@ pub enum ParquetError {
     FractionOfTime(String),
     /// A unit was given for this column, whose type of times has its own.
     UnitOfDates(String),
+    /// The identifiers were asked for in another type than that of their column.
+    IdsOfType {
+        /// The column.
+        column: String,
+        /// Its type.
+        of: String,
+    },
     /// This column is not of the type it has in the first file.
     OtherType {
         /// The column.
@@ -164,8 +188,8 @@ pub enum ParquetError {
     },
     /// Of the many files of a table, one cannot be read.
     InFile {
-        /// Its position among them.
-        file: usize,
+        /// Its name ([`Files::name`]).
+        file: String,
         /// Why.
         cause: Box<ParquetError>,
     },
@@ -185,6 +209,18 @@ impl fmt::Display for ParquetError {
             Self::Changed => f.write_str("it changed while it was read"),
             Self::InvalidInput(reason) => write!(f, "it is not a valid Parquet file ({reason})"),
             Self::Unsupported(what) => write!(f, "{what} is not supported"),
+            Self::Codec(name) => {
+                write!(f, "its pages are compressed with {name}, which is not read")
+            }
+            Self::WrongType { column, of, role } => {
+                write!(f, "{column} is {of}, which cannot be {role}")
+            }
+            Self::TwoTypes([(a, of_a), (b, of_b)]) => {
+                write!(
+                    f,
+                    "{a} is {of_a} and {b} is {of_b}, and identifiers have one type"
+                )
+            }
             Self::UnknownColumn { name, .. } => write!(f, "it has no column named {name}"),
             Self::BeyondColumns { position, columns } => {
                 f.write_str(&beyond_columns(*position, *columns))
@@ -195,11 +231,17 @@ impl fmt::Display for ParquetError {
                 write!(f, "{column} has numbers with a fraction, and no unit")
             }
             Self::UnitOfDates(column) => write!(f, "{column} has dates, which take no unit"),
+            Self::IdsOfType { column, of } => {
+                write!(
+                    f,
+                    "{column} is {of}, which says how its identifiers are read"
+                )
+            }
             Self::OtherType { column, of, first } => {
                 write!(f, "{column} is {of}, and {first} in the first file")
             }
             Self::Folder { folder, role } => write!(f, "the folder {folder} is not a {role}"),
-            Self::InFile { file, cause } => write!(f, "file {}: {cause}", file + 1),
+            Self::InFile { file, cause } => write!(f, "{file}: {cause}"),
             Self::Budget(e) => e.fmt(f),
             Self::Memory(e) => e.fmt(f),
             Self::InvalidRows(summary) => match summary.invalid_rows {
@@ -223,14 +265,14 @@ impl std::error::Error for ParquetError {
 }
 
 impl ParquetError {
-    /// The error of file `file` of `count`: which one it is, where there are several and it
+    /// The error of file `file` of `files`: which one it is, where there are several and it
     /// says something of the file alone.
-    pub(super) fn in_file(self, file: usize, count: usize) -> Self {
+    pub(super) fn in_file(self, files: &impl Files, file: usize) -> Self {
         match self {
             Self::Changed | Self::Budget(_) | Self::Memory(_) | Self::InvalidRows(_) => self,
             Self::InFile { .. } => self,
-            cause if count > 1 => Self::InFile {
-                file,
+            cause if files.count() > 1 => Self::InFile {
+                file: files.name(file),
                 cause: Box::new(cause),
             },
             cause => cause,

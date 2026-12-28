@@ -34,7 +34,7 @@
 //! block makes of a byte, the ratio the text reader accepts. So the work of a read is at most
 //! linear in the bytes of the file, with that factor; a run-length encoding still makes many
 //! rows of a few bytes, and a caller that bounds its work tighter looks at
-//! [`ParquetLayout::rows`] first.
+//! [`ParquetTable::edge_rows`] first.
 //!
 //! # Columns
 //!
@@ -56,6 +56,13 @@
 
 mod cells;
 mod column;
+#[cfg(feature = "native")]
+#[allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    reason = "it lists folders and opens files; wasm32 builds leave out its feature"
+)]
+mod dataset;
 mod meta;
 mod open;
 mod options;
@@ -68,12 +75,14 @@ mod values;
 use everygraph_core::{ByteSource, Memory, Reservation, widen};
 
 use crate::build::BuildError;
-use crate::table::{self, BlockSizes, Counts, EdgeTable, Edges, Say, Tallies};
-use crate::text::{IdType, OnInvalid, ReaderBytes, Remarks, TimeUnit, Times, grow_within};
+use crate::table::{self, BlockSizes, Counts, EdgeTable, Edges, SAMPLED_ROWS, Say, Tallies};
+use crate::text::{IdType, Layout, OnInvalid, ReaderBytes, Remarks, TimeUnit, Times, grow_within};
 use cells::{time, weight};
 use column::Column;
+#[cfg(feature = "native")]
+pub use dataset::{Dataset, FindError, Place};
 use meta::{Leaf, MAGIC, Unit};
-pub use options::{NodesLayout, ParquetLayout, ParquetOptions};
+pub use options::ParquetOptions;
 pub use output::{ParquetError, Problem, ProblemKind, Summary, Tally};
 use output::{invalid, unsupported};
 use pages::{Room, Start};
@@ -121,6 +130,16 @@ pub trait Files: Sync {
     fn folders(&self, file: usize) -> Vec<(String, String)> {
         let _ = file;
         Vec::new()
+    }
+
+    /// What an error calls file `file`.
+    fn name(&self, file: usize) -> String {
+        format!("file {}", file + 1)
+    }
+
+    /// The bytes that the list of the files holds.
+    fn holds(&self) -> u64 {
+        0
     }
 }
 
@@ -274,7 +293,9 @@ impl Part {
 #[derive(Debug)]
 pub struct ParquetTable<F> {
     files: F,
-    layout: ParquetLayout,
+    layout: Layout,
+    /// Rows of the files of edges, as they declare them.
+    rows: u64,
     /// What is kept of each file.
     kept: Vec<File>,
     edges: Part,
@@ -296,10 +317,18 @@ pub struct ParquetTable<F> {
 }
 
 impl<F: Files> ParquetTable<F> {
-    /// What [`open`](Self::open) settled.
+    /// What [`open`](Self::open) settled of the edges: the names of its header are those at the
+    /// top of the schema of the first file, then those that the names of its folders give. It is
+    /// that of a text of the same rows, without what only a text has.
     #[must_use]
-    pub const fn layout(&self) -> &ParquetLayout {
+    pub const fn layout(&self) -> &Layout {
         &self.layout
+    }
+
+    /// Rows of the files of edges, as they declare them.
+    #[must_use]
+    pub const fn edge_rows(&self) -> u64 {
+        self.rows
     }
 
     /// The files.
@@ -361,6 +390,12 @@ impl<F: Files> ParquetTable<F> {
                 .extend(tally.problems.into_iter().take(room));
         }
         if summary.invalid_rows > 0 && self.on_invalid == OnInvalid::Refuse {
+            if self.kept.len() > 1 {
+                let mut files: Vec<usize> = summary.problems.iter().map(|p| p.file).collect();
+                files.dedup();
+                let named = files.into_iter().map(|file| (file, self.files.name(file)));
+                summary.files = named.collect();
+            }
             return Err(ParquetError::InvalidRows(Box::new(summary)));
         }
         Ok(summary)
@@ -384,7 +419,7 @@ impl<F: Files> ParquetTable<F> {
         let kept = &self.kept[file];
         let failed = |e: ParquetError| {
             E::from(match BuildError::from(e).of_block() {
-                BuildError::Parquet(e) => e.in_file(file, self.kept.len()).into(),
+                BuildError::Parquet(e) => e.in_file(&self.files, file).into(),
                 e => e,
             })
         };
@@ -617,24 +652,7 @@ impl<F: Files> EdgeTable for ParquetTable<F> {
     type Tally = Tally;
 
     fn columns(&self) -> table::Columns {
-        let layout = &self.layout;
-        let column = |position: usize| table::Column {
-            position,
-            name: layout.columns[position].clone(),
-        };
-        table::Columns {
-            ids: layout.ids,
-            kind: None,
-            source: column(layout.source),
-            target: column(layout.target),
-            weight: layout.weight.map(column),
-            time: layout.time.map(column),
-            times: layout.times,
-            header: true,
-            comments: false,
-            drops_zeros: false,
-            on_invalid: self.on_invalid,
-        }
+        (&self.layout).into()
     }
 
     fn blocks(&self) -> Result<usize, BuildError> {
@@ -661,7 +679,6 @@ impl<F: Files> EdgeTable for ParquetTable<F> {
             let slot = widen(size_of::<(usize, Problem)>());
             (problems.saturating_mul(name)).saturating_add(slots.saturating_mul(slot))
         };
-        let of_nodes = self.layout.nodes.as_ref().map_or(0, |nodes| nodes.rows);
         BlockSizes {
             name: "Parquet pages in flight",
             memory: parts()
@@ -674,7 +691,7 @@ impl<F: Files> EdgeTable for ParquetTable<F> {
             batches: self.batches,
             tally: widen(size_of::<Option<Tally>>()),
             problems: problems(self.most_rows),
-            kept: problems(self.layout.rows.saturating_add(of_nodes)),
+            kept: problems(self.rows.saturating_add(self.node_rows())),
         }
     }
 
@@ -686,8 +703,20 @@ impl<F: Files> EdgeTable for ParquetTable<F> {
     }
 
     fn ids_at_most(&self) -> u64 {
-        let nodes = self.layout.nodes.as_ref().map_or(0, |nodes| nodes.rows);
-        self.layout.rows.saturating_mul(2).saturating_add(nodes)
+        self.rows.saturating_mul(2).saturating_add(self.node_rows())
+    }
+
+    fn node_rows(&self) -> u64 {
+        self.layout.nodes.as_ref().map_or(0, |nodes| nodes.rows)
+    }
+
+    fn share(&self, block: usize, rows: u64) -> (u64, u64) {
+        let part = match rows < widen(SAMPLED_ROWS) {
+            // Those that are not valid too.
+            true => self.blocks[block].rows,
+            false => rows,
+        };
+        (part, self.rows)
     }
 
     fn tallies(&self, blocks: usize) -> Tallies<Tally> {
