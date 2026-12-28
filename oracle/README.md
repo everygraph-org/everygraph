@@ -250,6 +250,9 @@ scikit-learn, igraph, NetworkX, leidenalg or the definition:
   the element-centric similarity, with the *frustrated* nodes, those whose mean similarity
   is under one half, and NMI beside it; the share of the pairs of nodes, and of the
   communities of 10 nodes or more, that a second seed keeps;
+- between two tools, or two stored orders: the difference of the mean modularity, with the p
+  of a permutation test over the seeds (`report` prints them). Below 0.01 it is a
+  difference;
 - against SNAP's 5,000 best groups: the precision and the recall of the community that fits
   each best. This is agreement with one kind of metadata, not accuracy;
 - on planted graphs, LFR and a nested block model over the mixing: the similarity with the
