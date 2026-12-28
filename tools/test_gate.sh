@@ -17,9 +17,9 @@
 #
 #   tools/test_gate.sh
 set -euo pipefail
+unset CI RUSTC_WRAPPER "${!EVERYGRAPH_@}"  # what the gate, CI or a person sets is not the test's
 # This test may run inside a gate step; its gates take their own lock file and logs.
 # The host lock is off under CI; these tests check it everywhere.
-unset CI EVERYGRAPH_LOCK_HELD EVERYGRAPH_HOST_CLASS EVERYGRAPH_GATE_LOG EVERYGRAPH_GATE_LOGS
 src=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/test-gate.XXXXXX")
 pids=()
@@ -390,6 +390,10 @@ expect "a change of the viewer: its checks, and Firefox skipped without a displa
   "gate: green merge skipped=viewer-firefox check " "$(viewer q | paste -sd' ')"
 touch "$tmp/display"
 expect "and in Firefox with one" "gate: green merge check ,check firefox" "$(viewer r | paste -sd' ')"
+
+# shellcheck disable=SC2016  # the line itself
+expect "each test of a tool drops the variables of who runs it" "" \
+  "$(cd "$src" && grep -LF 'unset CI RUSTC_WRAPPER "${!EVERYGRAPH_@}"' tools/test_*.sh)"
 
 # A merge gate goes first: a step of another gate waits while the merge gate lives.
 first_dir=$(mktemp -d "$tmp/first.XXXXXX")

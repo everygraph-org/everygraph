@@ -10,8 +10,8 @@
 #
 #   tools/test_merge.sh
 set -euo pipefail
+unset CI RUSTC_WRAPPER "${!EVERYGRAPH_@}"  # what the gate, CI or a person sets is not the test's
 # The scratch repository has its own lock: this test may run inside tools/merge.sh's gate.
-unset EVERYGRAPH_MERGE_LOCKED
 src=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/test-merge.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
