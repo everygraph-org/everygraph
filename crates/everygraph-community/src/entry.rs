@@ -164,8 +164,10 @@ const ENDS: u64 = 128;
 /// - local moving: the schedule (4), a community, a tie draw, a volume and an active flag
 ///   (17); in the deterministic mode a size (4), the frontier of a round (4) and its moves
 ///   (20), in the fast mode the frontier as it is cut (8). A round is at most every node;
-/// - refinement: of local moving a community, a tie draw and a volume (16); the schedule
-///   (4), a refined community and its mass (12), in the deterministic mode a proposal (8),
+/// - refinement: of local moving a community and a tie draw (8), a refined community and its
+///   mass (12). In the deterministic mode the blocks of the schedule, no more than the nodes
+///   (8), and what each node decided (4); and for the nodes of the blocks that run at once
+///   their list (4) and the communities that gained (12). In the fast mode the schedule (4)
 ///   and a frontier as it is cut (8);
 /// - the quotient graph's build: the communities of local moving and of refinement (8),
 ///   the members (4), and for each refined community where its members start, the entries
@@ -183,7 +185,7 @@ fn level_state(deterministic: bool, before: bool, c: &Counts) -> Bytes {
         table::wide(c.nodes.into(), c.entries) > 0,
     );
     let shared = if wide { 8 } else { 0 };
-    let (moving, refining) = if deterministic { (49, 48) } else { (29, 40) };
+    let (moving, refining) = if deterministic { (49, 48) } else { (29, 32) };
     let merging = 32 + 2 * shared;
     let per_node = (moving + shared)
         .max(refining + shared)

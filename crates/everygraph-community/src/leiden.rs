@@ -382,13 +382,13 @@ fn level<S: Source>(
         let parts = split(plan, memory, w, &st.comm)?;
         st.relabel(plan, k, parts)?;
     }
-    st.end(memory)?;
+    st.end(memory, ctx)?;
     let schedule = match schedule {
         Schedule::Rounds { .. } => {
             drop(schedule);
-            Schedule::refining(&ranks, memory, ctx)?
+            Schedule::refining(g, &ranks, memory, ctx)?
         }
-        order @ Schedule::Order { .. } => order,
+        order => order,
     };
     // Of the refinement only its communities outlive it, and so of local moving.
     step();

@@ -126,21 +126,87 @@ fn random_lists(n: u32, seed: u64) -> (Vec<u64>, Vec<u32>) {
     (offsets, targets)
 }
 
+/// The nodes with an entry of each block, and the draw of each block for `purpose`, from the
+/// module documentation: blocks of `2^b` entries cut from the prefix sums of `degree`. The
+/// draw counts by the number of the block of entries, or by its place among those with a
+/// node when it is `placed`.
+fn reference_rounds(
+    degree: &[u64],
+    seed: u64,
+    purpose: Purpose,
+    placed: bool,
+) -> Vec<Vec<Vec<u32>>> {
+    let alive = degree.iter().filter(|&&d| d > 0).count() as u32;
+    let rounds = (alive / 65_536).next_power_of_two().clamp(4, 1024);
+    let b = (degree.iter().sum::<u64>() / (u64::from(rounds) * 32))
+        .ilog2()
+        .min(14);
+    let mut blocks = std::collections::BTreeMap::<u64, Vec<u32>>::new();
+    let mut at = 0;
+    for (u, &d) in (0..).zip(degree) {
+        if d > 0 {
+            blocks.entry(at >> b).or_default().push(u);
+        }
+        at += d;
+    }
+    let mut round: Vec<Vec<Vec<u32>>> = (0..rounds).map(|_| Vec::new()).collect();
+    for (place, (block, nodes)) in (0..).zip(blocks) {
+        let counter = if placed { place } else { block as u32 };
+        let r = draw(seed, purpose, [counter, 0, 0, 0]) >> (64 - rounds.ilog2());
+        round[r as usize].push(nodes);
+    }
+    round
+}
+
 /// Greedy refinement with every node in one community of local moving, against a
-/// sequential reference of its sub-rounds: in each, every node still alone picks the
-/// refined community of best positive gain against the state at the sub-round's start,
-/// and joins it unless that community's node also picked one. Returns the joins and the
-/// nodes that stayed alone with a neighbour.
-fn refinement_against_a_reference(n: u32, seed: u64, resolution: f64) -> (usize, usize) {
+/// sequential reference written from the module documentation: in a sub-round each block
+/// visits its nodes on a copy of the state at the sub-round's start, where every node still
+/// alone joins the refined community of best positive gain; then the joins of all blocks are
+/// made, but for those into a node that also joined another. With `skews`, for directed
+/// modularity. Returns the joins, the joins undone, and the nodes that stayed alone with a
+/// neighbour.
+fn refinement_against_a_reference(
+    n: u32,
+    seed: u64,
+    resolution: f64,
+    skews: bool,
+) -> (usize, usize, usize) {
     let (offsets, targets) = random_lists(n, seed);
     let csr = Raw::new(&offsets, &targets).unwrap();
     let memory = Memory::unlimited();
     let options = Options {
         resolution,
+        use_direction: skews,
         ..Options::default()
     };
+    // Each pair is an arc from its smaller node, or both ways.
+    let list = |u: u32| &targets[offsets[u as usize] as usize..offsets[u as usize + 1] as usize];
+    let arc = |u: u32, v: u32| u < v || (u + v) % 5 == 0;
+    let side = |out: bool| -> Vec<f64> {
+        let of = |u, v| if out { arc(u, v) } else { arc(v, u) };
+        (0..n)
+            .flat_map(|u| list(u).iter().map(move |&v| f64::from(u8::from(of(u, v)))))
+            .collect()
+    };
+    let (out, inn) = (side(true), side(false));
+    let w = if skews {
+        Weights::Directed {
+            out: &out,
+            inn: &inn,
+            unit: 1.0,
+        }
+    } else {
+        Weights::Unit
+    };
+    let weight = |u: u32, v: u32| {
+        if skews {
+            u64::from(arc(u, v)) + u64::from(arc(v, u))
+        } else {
+            1
+        }
+    };
     EdgeMap::with(&csr, &memory, Settings::default(), |plan| {
-        let k = strengths(&plan, &memory, Weights::Unit, &options).unwrap();
+        let k = strengths(&plan, &memory, w, &options).unwrap();
         let ctx = Ctx {
             options: &options,
             total: k.total,
@@ -154,8 +220,8 @@ fn refinement_against_a_reference(n: u32, seed: u64, resolution: f64) -> (usize,
         let ranks = Ranks::new(k.of.whole());
         let one: Vec<u32> = (0..n).map(|_| 0).collect();
         let st = Moving::new(&plan, &memory, &k, &ranks, Some(&one), &ctx).unwrap();
-        let schedule = Schedule::refining(&ranks, &memory, &ctx).unwrap();
-        let g = LevelGraph::new(&plan, Weights::Unit, &k);
+        let g = LevelGraph::new(&plan, w, &k);
+        let schedule = Schedule::refining(g, &ranks, &memory, &ctx).unwrap();
         let tables = Tables::new(&memory, plan.nodes(), csr.entries()).unwrap();
         let rcomm = refine(g, &memory, &st, &schedule, &tables, &ctx).unwrap();
         let got: Vec<u32> = (0..plan.nodes())
@@ -163,30 +229,43 @@ fn refinement_against_a_reference(n: u32, seed: u64, resolution: f64) -> (usize,
             .map(|v| rcomm.load(v, Relaxed).get())
             .collect();
 
-        let Schedule::Rounds { ids, starts } = &schedule else {
-            unreachable!("the deterministic mode")
-        };
-        let list =
-            |u: u32| &targets[offsets[u as usize] as usize..offsets[u as usize + 1] as usize];
+        let degree: Vec<u64> = (0..n).map(|u| list(u).len() as u64).collect();
+        let rounds = reference_rounds(&degree, 0, Purpose::LEIDEN_REFINE_ROUND, true);
         let gamma = resolution * (1.0 / k.total as f64);
-        let mut rcomm: Vec<u32> = (0..n).collect();
-        let mut rsigma: Vec<u64> = k.of.iter().copied().collect();
-        for w in starts.windows(2) {
-            let picks: Vec<(u32, u32)> = ids.whole()[w[0]..w[1]]
-                .iter()
-                .filter_map(|&u| {
+        let skew = |u: u32| k.skew.as_ref().map_or(0, |s| s[u as usize]);
+        // Per community its mass and its skew.
+        let mut state: (Vec<u32>, Vec<(u64, i64)>) =
+            (0..n).map(|u| (u, (k.of[u as usize], skew(u)))).unzip();
+        let mut undone = 0;
+        let join = |(rcomm, of): &mut (Vec<u32>, Vec<(u64, i64)>), u: u32, d: u32| {
+            rcomm[u as usize] = d;
+            of[d as usize].0 += k.of[u as usize];
+            of[d as usize].1 += skew(u);
+            of[u as usize].0 -= k.of[u as usize];
+            of[u as usize].1 -= skew(u);
+        };
+        for round in &rounds {
+            let mut picks = std::collections::BTreeMap::new();
+            for block in round {
+                let mut own = state.clone();
+                for &u in block {
                     let ku = k.of[u as usize];
-                    if rcomm[u as usize] != u || rsigma[u as usize] != ku {
-                        return None;
+                    if own.0[u as usize] != u || own.1[u as usize].0 != ku {
+                        continue;
                     }
                     let mut sums = std::collections::BTreeMap::new();
                     for &v in list(u) {
-                        *sums.entry(rcomm[v as usize]).or_insert(0_u64) += 1;
+                        *sums.entry(own.0[v as usize]).or_insert(0_u64) += weight(u, v);
                     }
                     let f = gamma * ku as f64;
+                    let h = gamma * skew(u) as f64;
                     let mut best = None::<(f64, u32)>;
                     for (&d, &kud) in &sums {
-                        let value = kud as f64 - f * rsigma[d as usize] as f64;
+                        let (mass, other) = own.1[d as usize];
+                        let mut value = kud as f64 - f * mass as f64;
+                        if skews {
+                            value += h * other as f64;
+                        }
                         let better = best.is_none_or(|(b, bd)| {
                             value > b
                                 || (value == b
@@ -196,39 +275,44 @@ fn refinement_against_a_reference(n: u32, seed: u64, resolution: f64) -> (usize,
                             best = Some((value, d));
                         }
                     }
-                    best.map(|(_, d)| (u, d))
-                })
-                .collect();
-            let picked: std::collections::BTreeSet<u32> = picks.iter().map(|p| p.0).collect();
-            for (u, d) in picks {
-                if !picked.contains(&d) {
-                    let ku = k.of[u as usize];
-                    rcomm[u as usize] = d;
-                    rsigma[d as usize] += ku;
-                    rsigma[u as usize] -= ku;
+                    if let Some((_, d)) = best {
+                        picks.insert(u, d);
+                        join(&mut own, u, d);
+                    }
+                }
+            }
+            for (&u, d) in &picks {
+                if picks.contains_key(d) {
+                    undone += 1;
+                } else {
+                    join(&mut state, u, *d);
                 }
             }
         }
+        let rcomm = state.0;
         assert_eq!(
             got, rcomm,
-            "{n} nodes, seed {seed}, resolution {resolution}"
+            "{n} nodes, seed {seed}, resolution {resolution}, skews {skews}"
         );
         let joins = (0..n).filter(|&v| rcomm[v as usize] != v).count();
         let alone = (0..n)
             .filter(|&v| rcomm[v as usize] == v && !list(v).is_empty())
             .count();
-        (joins, alone)
+        (joins, undone, alone)
     })
 }
 
 #[test]
 fn greedy_refinement_follows_its_sequential_reference() {
     for (n, seed, resolution) in [(300, 1, 1.0), (300, 2, 4.0), (2000, 3, 1.0), (2000, 4, 8.0)] {
-        let (joins, alone) = refinement_against_a_reference(n, seed, resolution);
-        assert!(
-            joins > 0 && alone > 0,
-            "{n}, {seed}: {joins} joins, {alone} alone"
-        );
+        for skews in [false, true] {
+            let found = refinement_against_a_reference(n, seed, resolution, skews);
+            let (joins, undone, alone) = found;
+            assert!(
+                joins > 0 && undone > 0 && alone > 0,
+                "{n}, {seed}, {skews}: {joins} joins, {undone} undone, {alone} alone"
+            );
+        }
     }
 }
 
@@ -272,21 +356,9 @@ fn local_moving_against_a_reference(n: u32, seed: u64, resolution: f64, tol: f64
             .collect();
 
         let degree = |u: u32| offsets[u as usize + 1] - offsets[u as usize];
-        let with_entry: Vec<u32> = (0..n).filter(|&u| degree(u) > 0).collect();
-        let rounds = (with_entry.len() as u32 / 65_536)
-            .next_power_of_two()
-            .clamp(4, 1024);
-        let b = (offsets[n as usize] / (u64::from(rounds) * 32))
-            .ilog2()
-            .min(14);
-        let mut round: Vec<Vec<u32>> = (0..rounds).map(|_| Vec::new()).collect();
-        let mut at = 0;
-        for &u in &with_entry {
-            let block = u32::try_from(at >> b).unwrap();
-            let r = draw(seed, Purpose::LEIDEN_ROUND, [block, 0, 0, 0]) >> (64 - rounds.ilog2());
-            round[r as usize].push(u);
-            at += degree(u);
-        }
+        let degrees: Vec<u64> = (0..n).map(degree).collect();
+        let round = reference_rounds(&degrees, seed, Purpose::LEIDEN_ROUND, false);
+        let round: Vec<Vec<u32>> = round.iter().map(|blocks| blocks.concat()).collect();
         let list =
             |u: u32| &targets[offsets[u as usize] as usize..offsets[u as usize + 1] as usize];
         let mut comm: Vec<u32> = (0..n).collect();
