@@ -117,22 +117,16 @@ fn coefficients(
     let k = one_segment(neighbours)?;
     let t = one_segment(&triangles)?;
     let clustering = NodeArray::try_from_fn(memory, "clustering", k.len(), |v| {
-        ratio(2 * t[v], pairs(k[v]))
+        ratio((2 * t[v]).into(), pairs(k[v]).into())
     })?;
     let wedges: u128 = sum_chunks(memory, k.len(), |r| {
         k[r].iter().map(|&k| u128::from(pairs(k) / 2)).sum()
     })?;
-    #[expect(clippy::cast_precision_loss, reason = "one rounding of each sum")]
-    let transitivity = if wedges == 0 {
-        0.0
-    } else {
-        (3 * u128::from(total)) as f64 / wedges as f64
-    };
     Ok(Triangles {
         triangles,
         clustering,
         total,
-        transitivity,
+        transitivity: ratio(3 * u128::from(total), wedges),
     })
 }
 
@@ -160,7 +154,7 @@ pub fn directed_clustering<'s, 'g, S: Source>(
         memory,
         "clustering",
         k.len(),
-        |v| ratio(c[v].load(Relaxed), pairs(k[v])),
+        |v| ratio(c[v].load(Relaxed).into(), pairs(k[v]).into()),
     )?)
 }
 
@@ -169,10 +163,30 @@ fn pairs(k: u32) -> u64 {
     u64::from(k) * u64::from(k.saturating_sub(1))
 }
 
-/// `a / b`, 0 when `b` is 0: correctly rounded while both are below 2^53, which a
-/// neighbourhood of fewer than 94 million nodes keeps.
-fn ratio(a: u64, b: u64) -> f64 {
-    if b == 0 { 0.0 } else { to_f64(a) / to_f64(b) }
+/// `a / b` of two counts below 2^120, rounded once; 0 when `a` is 0.
+fn ratio(a: u128, b: u128) -> f64 {
+    const EXACT: u128 = 1 << f64::MANTISSA_DIGITS;
+    if a == 0 {
+        return 0.0;
+    }
+    if let (Ok(x), Ok(y)) = (u64::try_from(a), u64::try_from(b))
+        && a.max(b) <= EXACT
+    {
+        return to_f64(x) / to_f64(y);
+    }
+    // Long division, a byte at a time, until the quotient has two bits more than an `f64`
+    // or more. The last bit then says whether anything is left, so the one conversion
+    // rounds as it would the whole quotient.
+    let (mut quotient, mut rest, mut unit) = (a / b, a % b, 1.0);
+    while quotient < EXACT << 2 {
+        rest <<= 8;
+        quotient = quotient << 8 | rest / b;
+        rest %= b;
+        unit /= 256.0;
+    }
+    #[expect(clippy::cast_precision_loss, reason = "the one rounding")]
+    let quotient = (quotient | u128::from(rest != 0)) as f64;
+    quotient * unit
 }
 
 /// The sum of `f` over chunks of `0..len`, its partial sums reserved.
@@ -706,8 +720,36 @@ mod tests {
     use everygraph_oracle::rng::SplitMix64;
     use proptest::prelude::*;
 
-    use super::{BLOCKS, DEGREES, SKEW, SORT_NODES, common, intersect, ranks};
+    use super::{BLOCKS, DEGREES, SKEW, SORT_NODES, common, intersect, ranks, ratio};
     use crate::edge_map::{EdgeMap, Raw, Settings};
+
+    /// Each quotient is that of the whole numbers, rounded once, as Python's `int / int`
+    /// gives it. Those past 2^53 are one unit in the last place away when each number is
+    /// rounded first.
+    #[test]
+    fn a_ratio_past_2_to_the_53_is_rounded_once() {
+        const BORDER: u128 = 1 << 53;
+        for (a, b, want) in [
+            (0, 0, 0.0),
+            (0, BORDER + 1, 0.0),
+            (1, 3, 1.0 / 3.0),
+            (BORDER, BORDER, 1.0),
+            (BORDER + 1, BORDER + 1, 1.0),
+            (BORDER - 2, BORDER, f64::from_bits(0x3fef_ffff_ffff_fffe)),
+            (
+                6_755_399_441_055_741,
+                9_007_199_254_740_993,
+                f64::from_bits(0x3fe7_ffff_ffff_fffc),
+            ),
+            (
+                24_514_683_659_817_484_401,
+                5_630_962_135_624_682_292_433,
+                f64::from_bits(0x3f71_d507_951e_64fe),
+            ),
+        ] {
+            assert_eq!(ratio(a, b).to_bits(), want.to_bits(), "{a} / {b}");
+        }
+    }
 
     /// `intersect` of `a` and `b` both ways round equals a plain merge.
     fn check(a: &[u32], b: &[u32]) {
