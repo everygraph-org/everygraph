@@ -279,8 +279,8 @@ written go or no-go.
 ## The queues
 
 A crate has one owner at a time (`tools/start.sh`), so the order on a crate is its queue.
-"After" on another queue is a `Depends on` line of the issue. The numbers are the issues
-of the themes above; `·` parts two themes.
+What a theme needs from another queue is in the `Depends on` line of its issue. The numbers
+are the issues of the themes above; `·` parts two themes.
 
 | Queue | Crates | Themes in order |
 |---|---|---|
