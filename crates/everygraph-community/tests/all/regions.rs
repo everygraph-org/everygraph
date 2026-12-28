@@ -39,7 +39,8 @@ use everygraph_core::{
     Budget, ByteSource, ExactSum, InsufficientBudget, Memory, MemoryAccountant, MemoryError,
     MemoryKind, MemorySource, NodeArray, Pages, Rounding, par,
 };
-use everygraph_format::adjacency::{Batch, IndexBuilder, append_record, encode_events};
+use everygraph_fixtures::encoded;
+use everygraph_format::adjacency::encode_events;
 use everygraph_format::columns::{
     Bits, CodeWidth, ColumnSpec, ColumnType, ColumnWriter, Dictionary, TimeUnit, Values,
     write_column,
@@ -48,7 +49,7 @@ use everygraph_format::container::{Container, Kind as Section, Provenance, Resul
 use everygraph_format::identity;
 use everygraph_format::verify::{Depth, Problem, verify};
 use everygraph_io::faults::{FaultPlan, Faulty};
-use everygraph_kernels::edge_map::{Error, Settings, block_nodes};
+use everygraph_kernels::edge_map::{Compressed, Error, Settings, block_nodes};
 use everygraph_oracle::corpus::{PYTHON_MAX_NODES, Tier, specs};
 use everygraph_oracle::generators::generate;
 use everygraph_oracle::graph::{Duplicates, Graph, SelfLoops, Semantics};
@@ -374,23 +375,16 @@ fn add_lists(
     for &(u, v) in pairs.keys() {
         lists[u as usize].push(v);
     }
-    let mut index = IndexBuilder::new(&Memory::unlimited(), g.n).unwrap();
-    let mut data = Vec::new();
-    for (u, list) in (0..).zip(&lists) {
-        let before = data.len();
-        let degree = append_record(u, list.iter().copied(), &mut data).unwrap();
-        index.push(degree, (data.len() - before) as u64).unwrap();
-    }
     let multiplicities = || pairs.values().map(|rows| rows.len() as u64);
     let (entries, events) = (pairs.len() as u64, multiplicities().sum::<u64>());
     let repeated = g.semantics.duplicates == Duplicates::Events && events > entries;
-    let index = index.finish(repeated).unwrap().to_vec();
+    let lists = encoded(lists, repeated);
     let mut section = |name: &str, kind, bytes: &[u8]| {
         w.add_section(&format!("{scope}.{name}"), kind, bytes, None)
             .unwrap();
     };
-    section("index", Section::ADJACENCY_INDEX, &index);
-    section("data", Section::ADJACENCY_DATA, &data);
+    section("index", Section::ADJACENCY_INDEX, lists.index.as_bytes());
+    section("data", Section::ADJACENCY_DATA, &lists.data);
     if repeated {
         let e = encode_events(entries, events, multiplicities()).unwrap();
         section("events", Section::ADJACENCY_EVENTS, &e);
@@ -1152,10 +1146,8 @@ fn a_measure_declares_a_batch_for_each_thread_that_holds_the_longest_list() {
         let threads = NonZeroUsize::new(threads).unwrap();
         par::with_threads(threads, || declared(work).0).unwrap()
     };
-    let batch = |entries: u32| {
-        let block = block_nodes(g.n) as usize;
-        Batch::bytes_for(Batch::entries_for(entries as usize), block) as u64
-    };
+    let batch =
+        |entries| Compressed::batch_bytes(g.n, 2 * u64::from(LEAVES), LEAVES, entries as usize);
     let one = need(1, 1, 64);
     assert_eq!(need(4, 1, 64), one + 3 * batch(LEAVES), "a task a block");
     assert_eq!(need(4, 1 << 16, 64), one, "one task");

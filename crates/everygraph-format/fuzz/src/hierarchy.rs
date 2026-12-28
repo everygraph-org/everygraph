@@ -86,7 +86,7 @@ fn build(bytes: &[u8]) -> Option<Vec<u8>> {
     w.add_section(
         "adjacency.out.index",
         Kind::ADJACENCY_INDEX,
-        &encoded.index,
+        encoded.index.as_bytes(),
         None,
     )
     .ok()?;

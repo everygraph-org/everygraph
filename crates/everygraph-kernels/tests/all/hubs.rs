@@ -16,7 +16,7 @@ use std::collections::BTreeSet;
 use std::num::NonZeroUsize;
 
 use everygraph_core::{Memory, par};
-use everygraph_format::adjacency::{Adjacency, AdjacencyIndex, encode};
+use everygraph_format::adjacency::{Adjacency, encode};
 use everygraph_kernels::edge_map::{Compressed, EdgeMap, Raw, Settings, Source};
 use everygraph_kernels::kcore::kcore;
 use everygraph_kernels::sssp::{Sssp, sssp};
@@ -132,7 +132,7 @@ fn kcore_and_sssp_on_hubs_match_the_references() {
         "the G(n, m) has a core above the hubs"
     );
     let encoded = encode(&offsets, &targets).unwrap();
-    let index = AdjacencyIndex::parse(&encoded.index).unwrap();
+    let index = encoded.index;
     let csr = Raw::new(&offsets, &targets).unwrap();
     let heap = Compressed::new(Adjacency::new(&index, &encoded.data).unwrap());
     for (name, threads, got) in [

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The layout of a map tree (#67, `docs/spec/eg-layout.md`).
+//! The layout of a map tree (`docs/spec/eg-layout.md`).
 //!
 //! - Geometry: on every graph of the oracle's corpus and on graphs of extreme trees, each
 //!   disc is in its parent's, no two siblings and no two nodes of a leaf overlap, and the

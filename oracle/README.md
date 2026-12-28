@@ -353,21 +353,6 @@ uv run oracle-ref golden --check --data-root ROOT
 target/release/everygraph-oracle golden --dir oracle/golden --data-root ROOT --require-all
 ```
 
-**Golden checks of a future kernel (design note, for #45).** Today the golden files are
-checked against the in-process references only. A `KernelUnderTest` will be checked the
-same way:
-
-1. Read the source with the file's `parse` block (`golden::read_rows`); ids then are
-   ranks, the convention every value uses.
-2. Build the engine graph from those rows, so that node `i` of the engine is rank `i`.
-   An engine that renumbers internally maps its output back to ranks before hashing.
-3. Run the kernel and compute each value as `golden::compute` does: counts and the
-   SHA-256 of the per-node arrays as little-endian `u64` in rank order.
-4. Compare with the file.
-
-A `golden::check_kernel(plugin, roots)` helper next to `check_dir` will do this; it is
-not built yet.
-
 ## LDBC Graphalytics
 
 LDBC Graphalytics publishes graphs up to billions of edges with the reference output of

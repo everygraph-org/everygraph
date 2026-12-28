@@ -42,7 +42,11 @@ pub fn undirected(offsets: &[u64], targets: &[u32]) -> Writer<MemorySource<Vec<u
         ..Provenance::default()
     };
     for (name, kind, bytes) in [
-        ("adjacency.out.index", Kind::ADJACENCY_INDEX, &encoded.index),
+        (
+            "adjacency.out.index",
+            Kind::ADJACENCY_INDEX,
+            encoded.index.as_bytes(),
+        ),
         ("adjacency.out.data", Kind::ADJACENCY_DATA, &encoded.data),
     ] {
         w.add_section(name, kind, bytes, None).unwrap();

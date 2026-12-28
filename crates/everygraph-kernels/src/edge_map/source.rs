@@ -142,7 +142,8 @@ pub unsafe trait Source: sealed::Sealed + Sync {
         }
     }
 
-    /// A reader for calls of at most `lists` lists, in batches of about `batch` entries.
+    /// A reader in batches of about `batch` entries and at most `lists` lists. A call with more
+    /// nodes is read in more batches: it holds no more.
     ///
     /// # Errors
     ///
@@ -415,14 +416,21 @@ impl Raw<'static> {
     ) -> Result<Self, Error> {
         let index = adjacency.index();
         let n = index.nodes();
-        let offsets = owned_offsets(memory, n, |v| index.entry_offset(NodeId::new(v)).get())?;
-        let at = offsets.as_slice().ok_or(Error::Invalid("one segment"))?;
-        check_offsets(at, index.entries())?;
+        let entry = |v: u32| index.entry_offset(NodeId::new(v)).get();
+        // Written by the decode, after the first, which is 0.
+        let mut offsets = owned_offsets(memory, n, |_| 0)?;
         let mut parts = Vec::new();
-        for nodes in cut(at, part_entries)? {
-            let (base, mut targets) = owned_part(memory, at, &nodes)?;
+        for nodes in cut(n, entry, part_entries)? {
+            let at = offsets
+                .as_mut_slice()
+                .ok_or(Error::Invalid("one segment"))?;
+            let base = entry(nodes.start);
+            let mut targets = owned_part(memory, entry(nodes.end) - base)?;
             let out = one_part(&mut targets)?;
-            adjacency.decode_lists(nodes.clone(), out)?;
+            let ends = &mut at[ix(nodes.start.into()) + 1..=ix(nodes.end.into())];
+            adjacency.decode_lists(nodes.clone(), ends, out)?;
+            let end = at[ix(nodes.end.into())];
+            assert_eq!(end, base + out.len() as u64, "the lists of a part fill it");
             let ok = par::map_ranges(out.len(), CHECK_GRAIN, |r| in_range(&out[r], n));
             if !ok.into_iter().all(|x| x) {
                 let lists = nodes.clone().map(|v| {
@@ -434,6 +442,8 @@ impl Raw<'static> {
             par::advance(out.len() as u64);
             parts.push((nodes.start, Array::Owned(targets)));
         }
+        let at = offsets.as_slice().ok_or(Error::Invalid("one segment"))?;
+        check_offsets(at, index.entries())?;
         Ok(Self {
             offsets: Array::Owned(offsets),
             parts,
@@ -459,8 +469,9 @@ impl Raw<'static> {
         let at = offsets.as_slice().ok_or(Error::Invalid("one segment"))?;
         check_offsets(at, source.entries())?;
         let mut parts = Vec::new();
-        for nodes in cut(at, Self::PART_ENTRIES)? {
-            let (_, mut targets) = owned_part(memory, at, &nodes)?;
+        for nodes in Self::parts(at)? {
+            let entries = at[ix(nodes.end.into())] - at[ix(nodes.start.into())];
+            let mut targets = owned_part(memory, entries)?;
             let out = one_part(&mut targets)?;
             super::view::by_chunks(out, at, nodes.clone(), |task, rows| {
                 let mut reader = source.reader(memory, 8192, 1024)?;
@@ -510,7 +521,9 @@ impl Raw<'static> {
     ///
     /// [`Error::Invalid`] for a list longer than a part, or offsets that are not a CSR's.
     pub fn parts(offsets: &[u64]) -> Result<Vec<Range<u32>>, Error> {
-        cut(offsets, Self::PART_ENTRIES)
+        let n = u32::try_from(offsets.len().saturating_sub(1))
+            .map_err(|_| Error::Invalid("offsets: 2^32 nodes or more"))?;
+        cut(n, |v| offsets[ix(v.into())], Self::PART_ENTRIES)
     }
 }
 
@@ -591,7 +604,7 @@ impl<'s> Part<'s> {
         let v = ix(v.into());
         // The offsets have `n + 1` elements and never decrease (`check_offsets` in every
         // constructor), and the part's targets are the entries
-        // `at[nodes.start]..at[nodes.end]` (`Raw::new`, `owned_part`), with
+        // `at[nodes.start]..at[nodes.end]` (`Raw::new`, `decode`, `copy`), with
         // `nodes.end <= n`. An owned array is one segment, checked when made, so
         // `Array::get` gives it whole. So, with `nodes.start <= v < nodes.end` (the
         // caller's promise), `v + 1 <= n` and
@@ -625,19 +638,10 @@ fn owned_offsets(
     Ok(offsets)
 }
 
-/// The first entry of the lists of `nodes` by the offsets `at`, and room for their
-/// targets reserved against `memory`.
-fn owned_part(
-    memory: &Memory,
-    at: &[u64],
-    nodes: &Range<u32>,
-) -> Result<(u64, NodeArray<u32>), Error> {
-    let base = at[ix(nodes.start.into())];
-    let len = ix(at[ix(nodes.end.into())] - base);
-    Ok((
-        base,
-        NodeArray::try_from_fn(memory, "raw copy of the edges", len, |_| 0)?,
-    ))
+/// Room for the `entries` targets of a part, reserved against `memory`.
+fn owned_part(memory: &Memory, entries: u64) -> Result<NodeArray<u32>, Error> {
+    let part = NodeArray::try_from_fn(memory, "raw copy of the edges", ix(entries), |_| 0);
+    part.map_err(Error::from)
 }
 
 /// The targets of a part, as one segment.
@@ -647,18 +651,24 @@ fn one_part(targets: &mut NodeArray<u32>) -> Result<&mut [u32], Error> {
         .ok_or(Error::Invalid("raw copy: a part longer than one segment"))
 }
 
-/// The node ranges into which `offsets` cut at list ends hold at most `part_entries`
-/// entries each.
-fn cut(offsets: &[u64], part_entries: u64) -> Result<Vec<Range<u32>>, Error> {
-    let n = u32::try_from(offsets.len().saturating_sub(1))
-        .map_err(|_| Error::Invalid("offsets: 2^32 nodes or more"))?;
+/// The node ranges into which the `n` lists that start at the entries `offset` gives, cut at
+/// list ends, hold at most `part_entries` entries each.
+fn cut(n: u32, offset: impl Fn(u32) -> u64, part_entries: u64) -> Result<Vec<Range<u32>>, Error> {
     let mut parts = Vec::new();
     let mut start = 0;
     while start < n {
-        let limit = offsets[ix(start.into())].saturating_add(part_entries);
-        let end = offsets.partition_point(|&o| o <= limit).saturating_sub(1);
-        let end = u32::try_from(end).map_or(n, |e| e.min(n));
-        if end <= start {
+        let limit = offset(start).saturating_add(part_entries);
+        // The last list end within the limit.
+        let (mut end, mut last) = (start, n);
+        while end < last {
+            let middle = last - (last - end) / 2;
+            if offset(middle) <= limit {
+                end = middle;
+            } else {
+                last = middle - 1;
+            }
+        }
+        if end == start {
             return Err(Error::Invalid("raw copy: a list longer than one part"));
         }
         parts.push(start..end);

@@ -219,7 +219,7 @@ m.show()               # opens the map in the browser, on this computer only
 m.export("shared.egmap", reveal="summary")  # to share: no node ids
 ```
 
-The map inside the notebook, as a widget, comes in 0.2 together with these two:
+The map inside the notebook, as a widget, comes together with these two (#76):
 
 ```python
 m.selection.nodes()                      # what you clicked, back in Python

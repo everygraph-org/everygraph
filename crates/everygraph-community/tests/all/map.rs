@@ -39,8 +39,9 @@ use everygraph_core::{
     Budget, ByteSink, ByteSource, Memory, MemoryKind, MemorySource, Reservation, par,
 };
 use everygraph_fixtures::counted::Counted;
+use everygraph_fixtures::encoded;
 use everygraph_fixtures::file;
-use everygraph_format::adjacency::{IndexBuilder, append_record, encode_events};
+use everygraph_format::adjacency::encode_events;
 use everygraph_format::container::{
     Container, Kind as Section, ResultKey, Value, ValueType, Writer,
 };
@@ -1480,16 +1481,10 @@ impl Parts {
         for (&(a, b), &w) in &self.siblings {
             lists[a as usize].push((b, w));
         }
-        let mut index = IndexBuilder::new(&Memory::unlimited(), r as u32).unwrap();
-        let (mut data, mut weights) = (Vec::new(), Vec::new());
-        for (a, l) in lists.iter().enumerate() {
-            let before = data.len();
-            let d = append_record(a as u32, l.iter().map(|e| e.0), &mut data).unwrap();
-            index.push(d, (data.len() - before) as u64).unwrap();
-            weights.extend(l.iter().map(|e| e.1));
-        }
+        let weights: Vec<_> = lists.iter().flatten().map(|e| e.1).collect();
         let (entries, events) = (weights.len() as u64, weights.iter().sum::<u64>());
-        let index = index.finish(events > entries).unwrap().to_vec();
+        let nodes = lists.iter().map(|l| l.iter().map(|e| e.0));
+        let siblings = encoded(nodes, events > entries);
         let mut w = Writer::update(MemorySource::new(bytes.to_vec())).unwrap();
         w.add_result(key, &about(), &self.head).unwrap();
         w.add_result_part(key, "parent", self.parent.iter().copied())
@@ -1505,8 +1500,12 @@ impl Parts {
         w.add_result_part(key, "membership", self.membership.iter().copied())
             .unwrap();
         let mut parts = vec![
-            ("index", Section::RESULT_ADJACENCY_INDEX, index),
-            ("data", Section::RESULT_ADJACENCY_DATA, data),
+            (
+                "index",
+                Section::RESULT_ADJACENCY_INDEX,
+                siblings.index.as_bytes().to_vec(),
+            ),
+            ("data", Section::RESULT_ADJACENCY_DATA, siblings.data),
         ];
         if events > entries {
             let e = encode_events(entries, events, weights).unwrap();

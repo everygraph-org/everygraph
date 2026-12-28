@@ -1893,7 +1893,8 @@ fn a_build_that_fails_after_a_sketch_is_told_the_keys_read() {
 }
 
 /// A source read on four threads, each a chunk at once, that goes on with one when it is
-/// told its keys.
+/// told its keys. The first four chunks wait for each other with their first key given: each
+/// has a worker of its own then, which none that ends early hands on.
 struct Falling {
     told: Told,
     threads: std::sync::atomic::AtomicUsize,
@@ -1920,10 +1921,14 @@ impl KeySource for Falling {
     }
 
     fn read_chunk(&self, chunk: usize, f: &mut Batches<'_>) -> Result<(), DictionaryError> {
-        if self.reads.fetch_add(1, Ordering::Relaxed) < 4 {
-            self.all.wait();
-        }
-        self.told.read_chunk(chunk, f)
+        let mut waits = self.reads.fetch_add(1, Ordering::Relaxed) < 4;
+        self.told.read_chunk(chunk, &mut |pos, keys| {
+            f(pos, keys)?;
+            if std::mem::take(&mut waits) {
+                self.all.wait();
+            }
+            Ok(())
+        })
     }
 }
 

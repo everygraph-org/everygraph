@@ -78,7 +78,7 @@ pub fn growth(ops: &[Op], recipe: &Recipe, sizes: &[u32], dir: &Path) -> Vec<Gro
             let exempt = known(op).map_or(&[][..], |k| k.phases);
             // Twice, and the lesser: heap one run holds for a moment and the next does
             // not is not growth (the search saw 1.7 B/node once on a hubs recipe that
-            // measures 0.02 again, PR #251); untracked heap that grows is in both.
+            // measures 0.02 again); untracked heap that grows is in both.
             let again = at(budget);
             let run = if again.outcome == Outcome::Done
                 && again.untracked_outside(exempt) < run.untracked_outside(exempt)
@@ -108,7 +108,7 @@ pub fn growth(ops: &[Op], recipe: &Recipe, sizes: &[u32], dir: &Path) -> Vec<Gro
 /// short chain) has fewer than its size: it is made again at the size that gives `n`.
 /// Else the two largest sizes of a chain of 1/16 of the nodes are 3,072 nodes apart, and
 /// the few KB that a run holds more or less from one run to the next read as more than
-/// 1 B/node (issue #666).
+/// 1 B/node.
 fn sized(recipe: &Recipe, n: u32, dir: &Path) -> Input {
     let input = Input::prepare(&recipe.at(n), dir);
     if input.nodes >= n {

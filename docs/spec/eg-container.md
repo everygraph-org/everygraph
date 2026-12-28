@@ -315,7 +315,7 @@ there on, so that the 64-bit ids of ADR 0003 need no new rule; a graph of this v
 has fewer than 2^32 nodes. A group
 holds at most 65,536 nodes, and at most about 65,536 entries but for one long list. Its
 bounds are a function of the degrees alone: the build and `verify` hash groups in
-parallel, and no choice of the encoding (blocks, records cut into chunks) moves them.
+parallel, and no choice of the encoding (the form of a list, records cut into chunks) moves them.
 
 **Column digests.** Each property column (`eg-columns.md`) has a **digest** of its values.
 The build computes it with the graph identity and writes it into the record of the

@@ -14,7 +14,7 @@
 //! - The links between nodes and the amounts between regions are arrays (§ 5.3); a tile
 //!   holds none.
 //!
-//! The zoom rule and the label choice of § 3 are the builder's (#69); this module checks
+//! The zoom rule and the label choice of § 3 are the builder's; this module checks
 //! what a file shows of them.
 //!
 //! Every size a file declares is checked against the bytes that hold it before

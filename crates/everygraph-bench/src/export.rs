@@ -10,12 +10,11 @@
 
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
-use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use everygraph_core::{ByteSource, Memory, NodeId};
-use everygraph_format::adjacency::{self, Adjacency, AdjacencyIndex};
+use everygraph_format::adjacency::{self, Adjacency, AdjacencyIndex, Batch};
 use everygraph_ingest::build::{IN_DATA, IN_INDEX, OUT_DATA, OUT_INDEX};
 use everygraph_ingest::graph::Graph;
 use serde_json::{Value, json};
@@ -26,8 +25,8 @@ use crate::matrix::cell::{budget, open_graph};
 /// The `format` of `meta.json`.
 pub const FORMAT: &str = "everygraph-bench-csr";
 
-/// Entries decoded at a time: bounds the buffer, not a tuning of the result.
-const CHUNK_ENTRIES: u64 = 1 << 24;
+/// Entries decoded at a time, about.
+const BATCH: usize = 1 << 16;
 
 /// Which lists of the graph an export holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
@@ -169,12 +168,8 @@ pub fn export(
             let in_adj = Adjacency::new(index, bytes).map_err(|e| bad("in-lists")(&e))?;
             let (encoded, held) =
                 adjacency::merge(&out_adj, &in_adj, &memory).map_err(|e| bad("union")(&e))?;
-            merged = (
-                AdjacencyIndex::parse(&encoded.index).map_err(|e| bad("union")(&e))?,
-                encoded.data,
-                held,
-            );
-            (&merged.0, &merged.1[..])
+            merged = (encoded, held);
+            (&merged.0.index, &merged.0.data[..])
         }
     };
     let adj = Adjacency::new(index, bytes).map_err(|e| bad("lists")(&e))?;
@@ -238,53 +233,21 @@ struct Counts {
     isolated: u64,
 }
 
-/// Node ranges of at most [`CHUNK_ENTRIES`] entries, or of one node.
-fn chunks(index: &AdjacencyIndex) -> impl Iterator<Item = Range<u32>> + '_ {
-    let n = index.nodes();
-    let at = |v: u32| index.entry_offset(NodeId::new(v)).get();
-    let mut start = 0;
-    std::iter::from_fn(move || {
-        if start == n {
-            return None;
-        }
-        let limit = at(start) + CHUNK_ENTRIES;
-        let (mut lo, mut hi) = (start + 1, n);
-        while lo < hi {
-            let mid = lo + (hi - lo).div_ceil(2);
-            if at(mid) <= limit {
-                lo = mid;
-            } else {
-                hi = mid - 1;
-            }
-        }
-        let range = start..lo;
-        start = lo;
-        Some(range)
-    })
-}
-
 /// Calls `f` with each node and its list without the node itself, in node order.
 fn each_list(
     adj: &Adjacency<'_>,
     mut f: impl FnMut(u32, &[u32]) -> Result<(), String>,
 ) -> Result<(), String> {
-    let index = adj.index();
-    let at = |v: u32| index.entry_offset(NodeId::new(v)).get();
-    let mut targets = Vec::new();
-    let mut list = Vec::new();
-    for nodes in chunks(index) {
-        let base = at(nodes.start);
-        targets.resize(
-            usize::try_from(at(nodes.end) - base).map_err(|e| e.to_string())?,
-            0,
-        );
-        adj.decode_lists(nodes.clone(), &mut targets)
-            .map_err(|e| format!("lists of nodes {nodes:?}: {e}"))?;
-        for v in nodes {
-            let range = usize::try_from(at(v) - base).expect("in the chunk")
-                ..usize::try_from(at(v + 1) - base).expect("in the chunk");
+    let (mut batch, mut list) = (Batch::default(), Vec::new());
+    let (mut at, n) = (0, adj.index().nodes());
+    while at < n {
+        at = adj
+            .decode_nodes(at..n, BATCH, &mut batch)
+            .map_err(|e| format!("the lists from node {at}: {e}"))?;
+        for row in batch.iter() {
+            let v = row.node.get();
             list.clear();
-            list.extend(targets[range].iter().copied().filter(|&u| u != v));
+            list.extend(row.targets.iter().copied().filter(|&u| u != v));
             if list.windows(2).any(|w| w[0] >= w[1]) {
                 return Err(format!("the list of node {v} does not increase"));
             }

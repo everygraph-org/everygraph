@@ -28,20 +28,21 @@ directory the harness has marked as its own; `--spec NAME` for one spec's part,
 ## Retired specs
 
 A spec is deleted when it measures a lab prototype where the product now does the work
-(`lab/README.md`). Its result files stay where a document cites them; each row records
-the command and the SHA-256 of the binary it ran, and git holds the spec. The specs below
-were deleted together, the last commit that holds them is
-`79446ebc88b261a2960b4ef77359139025fb8d04`.
+(`lab/README.md`), or a format that the product no longer reads. Its result files stay where
+a document cites them; each row records the command and the SHA-256 of the binary it ran, and
+git holds the spec: the last commit that holds `codec` is `af90ff49ec6f`, and that of the
+others, deleted together, is `79446ebc88b2`.
 
 | Spec | What it measured | Where the question went |
 |---|---|---|
 | `headline` | the first lab's `glab` (`79446ebc88b2:lab/b1-core`): ingest, in-RAM kernels, larger than RAM | `build`, `kernels`, `components-kcore`, `semi-external` and `references` measure the product |
-| `tracer` | text to a map on Friendster through `glab`, `b2` and `gmap` (#15) | the map pipeline in the product is F4 (#458) |
+| `tracer` | text to a map on Friendster through `glab`, `b2` and `gmap` (#15) | the map pipeline in the product is #1034 |
 | `det-leiden` | the sub-round rule of deterministic Leiden on `b2` and `m102` (#18) | the rule is in the product; `leiden` measures it |
 | `ooc-leiden` | out-of-core Leiden in `9f0476a5d069:lab/m1-02-ooc-leiden` (#16) | the product version is #60 |
 | `mmap-hints` | madvise hints on `gmap`, `pq`, `b2` and `m102` (#172) | ADR 0029; the product reads with `MADV_RANDOM` |
 | `hierarchy-order` | node orders against `b2` and the lab codec (#23) | BP ordering is #179 |
-| `hierarchy-shaping` | the map hierarchy in `m102` and `gmap` (#19) | the product's map hierarchy (#62); its Friendster run is #280 |
+| `codec` | size, scan and random reads of version 1 of the adjacency, through `af90ff49ec6f:lab/m2-03-codec` (#30) | `tools/check_list_cost.py` counts the instructions of a list each night; `docs/spec/eg-adjacency.md` § 7 has the sizes |
+| `hierarchy-shaping` | the map hierarchy in `m102` and `gmap` (#19) | the product's map hierarchy (#62); its Friendster run is #1034 |
 
 ## Inputs
 
@@ -470,8 +471,8 @@ numbers, 4 threads, 4 code layouts of each build × 5 rounds. The `gate` workflo
 in the nightly and weekly runs of `ci.yml`, `dev` against the last commit it passed, on
 one free runner, with the two builds made in
 parallel jobs. The downloads of the graphs come from an Actions cache keyed by
-`datasets/datasets.toml` and the spec; the graph files are made in each run. When a
-download fails, the gate is not run and says why; it does not fail.
+`datasets/datasets.toml` and the spec; the graph files are made in each run, each side's
+by its own build. When a download fails, the gate is not run and says why; it does not fail.
 Only its verdicts are results; its times are not (REPORT § 8.3). With
 `EVERYGRAPH_GATE_BASE=HEAD` both builds are of one source: an A/A run.
 
@@ -491,7 +492,7 @@ everygraph-bench matrix report ROWS.jsonl… [--references bench/results/referen
 ```
 
 **Subsets** (`matrix.toml`). `calibration` is what a constant or a rule is fitted on;
-`validation` is where it is judged, and the F1 exit uses it: the guarantees at the
+`validation` is where it is judged, and each milestone's close uses it: the guarantees at the
 planner's thresholds, one run per cell, and each graph's build; `timing` is the regret and the steps, run in a
 measurement window; `runner` is the tier-1 set
 for the free runners, the owner's laptop and CI; `scale` is the cells above 2^27 nodes
@@ -750,7 +751,7 @@ the specs store those fields in every row. `seconds` is the tool's call alone: l
 is `load_seconds`, and turning the answer into a result (summing scores, modularity)
 happens after the clock stops. The environment is `runners/uv.lock`; the specs'
 preparation step runs `uv sync --frozen --project bench/runners` (it needs the network
-the first time). The F2 engines run on cores 0–2 (`taskset`), as the lab pinned them.
+the first time). The engines of `specs/engines.toml` run on cores 0–2 (`taskset`), as the lab pinned them.
 
 | Tool | Spec | Version | Status |
 |---|---|---|---|

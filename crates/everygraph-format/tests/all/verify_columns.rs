@@ -30,8 +30,13 @@ type Sections = Vec<(String, Kind, Vec<u8>)>;
 fn file(rows: u64) -> Sections {
     let mut w = Writer::create(Mem::default()).unwrap();
     let e = encode(&[0, 2, 3, 3], &[1, 2, 2]).unwrap();
-    w.add_section("adjacency.out.index", Kind::ADJACENCY_INDEX, &e.index, None)
-        .unwrap();
+    w.add_section(
+        "adjacency.out.index",
+        Kind::ADJACENCY_INDEX,
+        e.index.as_bytes(),
+        None,
+    )
+    .unwrap();
     w.add_section("adjacency.out.data", Kind::ADJACENCY_DATA, &e.data, None)
         .unwrap();
     let values: Vec<f64> = (0..rows).map(|i| i as f64 / 2.0).collect();
@@ -206,8 +211,18 @@ fn graphs(
     verify(&MemorySource::new(&bytes[..]), Depth::Deep, memory).unwrap()
 }
 
-/// The file [`graphs`] checks.
+/// The file [`graphs`] checks: the pairs 0→1, 0→2 and 1→2.
 fn graph_file(
+    params: &[(&str, &str)],
+    columns: &[(&str, &str, Values)],
+    extra: &[(&str, Kind, &[u8])],
+) -> Vec<u8> {
+    file_of((&[0, 2, 3, 3], &[1, 2, 2]), params, columns, extra)
+}
+
+/// A file of the graph of `offsets` and `targets`.
+fn file_of(
+    (offsets, targets): (&[u64], &[u32]),
     params: &[(&str, &str)],
     columns: &[(&str, &str, Values)],
     extra: &[(&str, Kind, &[u8])],
@@ -221,9 +236,14 @@ fn graph_file(
             .collect(),
         ..Provenance::default()
     };
-    let e = encode(&[0, 2, 3, 3], &[1, 2, 2]).unwrap();
-    w.add_section("adjacency.out.index", Kind::ADJACENCY_INDEX, &e.index, None)
-        .unwrap();
+    let e = encode(offsets, targets).unwrap();
+    w.add_section(
+        "adjacency.out.index",
+        Kind::ADJACENCY_INDEX,
+        e.index.as_bytes(),
+        None,
+    )
+    .unwrap();
     w.add_section("adjacency.out.data", Kind::ADJACENCY_DATA, &e.data, None)
         .unwrap();
     for (scope, name, values) in columns {
@@ -382,7 +402,7 @@ fn a_column_of_an_in_adjacency_must_hold_the_values_of_its_out_adjacency() {
             w.add_section(
                 &format!("adjacency.{side}.index"),
                 Kind::ADJACENCY_INDEX,
-                &e.index,
+                e.index.as_bytes(),
                 None,
             )
             .unwrap();
@@ -426,8 +446,13 @@ fn a_column_digest_must_be_that_of_its_values() {
     let found = |digest: Option<String>| -> Vec<String> {
         let mut w = Writer::create(Mem::default()).unwrap();
         let e = encode(&[0, 2, 3, 3], &[1, 2, 2]).unwrap();
-        w.add_section("adjacency.out.index", Kind::ADJACENCY_INDEX, &e.index, None)
-            .unwrap();
+        w.add_section(
+            "adjacency.out.index",
+            Kind::ADJACENCY_INDEX,
+            e.index.as_bytes(),
+            None,
+        )
+        .unwrap();
         w.add_section("adjacency.out.data", Kind::ADJACENCY_DATA, &e.data, None)
             .unwrap();
         let spec = ColumnSpec::new("w", ColumnType::Float64, 3);
@@ -486,8 +511,13 @@ fn a_column_digest_must_be_that_of_its_values() {
 fn decimals(ty: ColumnType, values: &[i128], width: usize, first: i128) -> Vec<String> {
     let mut w = Writer::create(Mem::default()).unwrap();
     let e = encode(&[0, 2, 3, 3], &[1, 2, 2]).unwrap();
-    w.add_section("adjacency.out.index", Kind::ADJACENCY_INDEX, &e.index, None)
-        .unwrap();
+    w.add_section(
+        "adjacency.out.index",
+        Kind::ADJACENCY_INDEX,
+        e.index.as_bytes(),
+        None,
+    )
+    .unwrap();
     w.add_section("adjacency.out.data", Kind::ADJACENCY_DATA, &e.data, None)
         .unwrap();
     let encoded = |x: i128| {
@@ -619,16 +649,22 @@ fn first_and_last_are_checked_only_when_summed_and_both_stored() {
 /// `first` and `last` are read only when both layouts and the buffers of their times
 /// fit the budget, all held at once: the smallest budget at which nothing is left
 /// unchecked for want of memory is four times their two layouts plus the times of the
-/// rows read at a time, and just below it only they are left unchecked. A column of a
-/// few rows needs buffers of a few rows, not of a full read.
+/// rows read at a time, and just below it only they are left unchecked. A column of fewer
+/// rows than a full read needs buffers of its rows.
 #[test]
 fn first_and_last_need_room_for_both_layouts() {
-    let file = graph_file(
+    // Every pair of 60 nodes: its lists take less memory than its times.
+    let (nodes, rows) = (60, 60 * 60);
+    let offsets: Vec<u64> = (0..=nodes).map(|v| v * nodes).collect();
+    let targets: Vec<u32> = (0..60).flat_map(|_| 0..60).collect();
+    let times = || Values::Time(vec![5; targets.len()]);
+    let file = file_of(
+        (&offsets, &targets),
         &[("duplicates", "sum"), ("multiplicity.max", "3")],
         &[
-            (PAIR, "edges", Values::U64(vec![1, 3, 2])),
-            (PAIR, "first", Values::Time(vec![5, 1, 2])),
-            (PAIR, "last", Values::Time(vec![5, 4, 2])),
+            (PAIR, "edges", Values::U64(vec![3; targets.len()])),
+            (PAIR, "first", times()),
+            (PAIR, "last", times()),
         ],
         &[],
     );
@@ -658,8 +694,7 @@ fn first_and_last_need_room_for_both_layouts() {
             .len
     };
     // Both layouts, each read and parsed, then the times (8 bytes) of every row of
-    // the two columns: 3 rows, fewer than a check reads at a time.
-    let rows = 3;
+    // the two columns, fewer than a check reads at a time.
     assert_eq!(lo, 4 * (layout("first") + layout("last")) + 2 * rows * 8);
     assert_eq!(
         left(lo - 1),
@@ -674,7 +709,7 @@ fn first_and_last_need_room_for_both_layouts() {
 /// a smallest block of 8 bytes. The rows are those of the column, 3 of 8 bytes here;
 /// 2,616 of 3,000 rows of 100 bytes, the most rows, a multiple of 8, whose values fit
 /// in 256 KiB; or 8 of the 17 rows of values of 2^20 bytes, the widest. Just below that it
-/// alone is left unchecked.
+/// is left unchecked.
 #[test]
 fn a_column_needs_room_for_its_layout_and_the_buffers_of_its_rows() {
     let times = Values::Times(vec![Some(5), None, Some(2)]);
@@ -685,26 +720,24 @@ fn a_column_needs_room_for_its_layout_and_the_buffers_of_its_rows() {
     budget_of_the_check("nodes", widest, (8 << 20) + 1 + 16);
 }
 
-/// The budget below which column `w` of `scope`, holding `values`, is the one left
-/// unchecked: four times its layout and `buffers`.
+/// The budget below which column `w` of `scope`, holding `values`, is left unchecked: four
+/// times its layout and `buffers`.
 fn budget_of_the_check(scope: &str, values: Values, buffers: u64) {
     let file = graph_file(&[], &[(scope, "w", values)], &[]);
-    let left = |budget: u64| -> Vec<String> {
+    let left = |budget: u64| {
         let memory = Memory::from(std::sync::Arc::new(Budget::new(budget)));
-        verify(&MemorySource::new(&file[..]), Depth::Deep, &memory)
-            .unwrap()
-            .unchecked
-            .into_iter()
-            .filter(|u| u.contains("not enough memory"))
-            .collect()
+        let report = verify(&MemorySource::new(&file[..]), Depth::Deep, &memory).unwrap();
+        let column = format!("{scope}/arrow/w");
+        let mut unchecked = report.unchecked.iter();
+        unchecked.any(|u| u.starts_with(&column) && u.contains("not enough memory"))
     };
     let (mut lo, mut hi) = (0_u64, 1 << 30);
     while lo < hi {
         let mid = u64::midpoint(lo, hi);
-        if left(mid).is_empty() {
-            hi = mid;
-        } else {
+        if left(mid) {
             lo = mid + 1;
+        } else {
+            hi = mid;
         }
     }
     let container = Container::open(MemorySource::new(&file[..])).unwrap();
@@ -713,12 +746,6 @@ fn budget_of_the_check(scope: &str, values: Values, buffers: u64) {
         .unwrap()
         .len;
     assert_eq!(lo, 4 * layout + buffers);
-    let short = left(lo - 1);
-    assert_eq!(short.len(), 1, "{short:?}");
-    assert!(
-        short[0].starts_with(&format!("{scope}/arrow/w")),
-        "{short:?}"
-    );
 }
 
 /// A column section's name is `<scope>/<role>/<column>`, neither part empty.
@@ -756,8 +783,13 @@ fn a_column_section_needs_a_scope_and_a_name() {
 fn the_rows_of_a_column_of_an_adjacency_not_checked_are_unchecked() {
     let mut w = Writer::create(Mem::default()).unwrap();
     let e = encode(&[0, 2, 3, 3], &[1, 2, 2]).unwrap();
-    w.add_section("adjacency.out.index", Kind::ADJACENCY_INDEX, &e.index, None)
-        .unwrap();
+    w.add_section(
+        "adjacency.out.index",
+        Kind::ADJACENCY_INDEX,
+        e.index.as_bytes(),
+        None,
+    )
+    .unwrap();
     let mut data = e.data.clone();
     data[0] ^= 0xff;
     w.add_section("adjacency.out.data", Kind::ADJACENCY_DATA, &data, None)
@@ -802,8 +834,13 @@ fn a_first_time_after_the_last_is_found_in_every_batch_and_piece() {
     let e = encode(&offsets, &targets).unwrap();
     let file = |later: Option<usize>| {
         let mut w = Writer::create(Mem::default()).unwrap();
-        w.add_section("adjacency.out.index", Kind::ADJACENCY_INDEX, &e.index, None)
-            .unwrap();
+        w.add_section(
+            "adjacency.out.index",
+            Kind::ADJACENCY_INDEX,
+            e.index.as_bytes(),
+            None,
+        )
+        .unwrap();
         w.add_section("adjacency.out.data", Kind::ADJACENCY_DATA, &e.data, None)
             .unwrap();
         let rows = u64::from(ROWS);

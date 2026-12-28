@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The builder of a map file (#69, ADR 0018).
+//! The builder of a map file (ADR 0018).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
@@ -776,7 +776,8 @@ fn counted_in(purpose: &str) -> usize {
         | "map chunk index"
         | "map measures"
         | "map outer tables"
-        | "edge-map decode batch" => 1,
+        | "edge-map decode batch"
+        | "edge-map nodes" => 1,
         "map links" | "map amounts" | "map rows" | "map runs" | "map tile pairs" => 2,
         "map directory" => 3,
         _ => 0,

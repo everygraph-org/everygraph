@@ -369,8 +369,8 @@ fn longest_in<S: ByteSource>(request: &Request<'_, S>, directed: bool) -> Result
         }
         _ => None,
     };
-    let known = known.and_then(|stats| stats.in_lists());
-    Ok(known.map_or(lists.nodes(), |lists| lists.max_degree).into())
+    let known = known.map(|stats| stats.in_lists().max_degree);
+    Ok(known.unwrap_or(lists.nodes()).into())
 }
 
 type Counts = (Vec<Known>, Vec<LeftOut>, [u64; 2]);

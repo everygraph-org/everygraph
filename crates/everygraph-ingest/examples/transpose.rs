@@ -43,7 +43,7 @@ mod bench {
     use std::time::Instant;
 
     use everygraph_core::{Budget, ByteSource, Memory, NodeId};
-    use everygraph_format::adjacency::{Adjacency, AdjacencyIndex, Batch, encode};
+    use everygraph_format::adjacency::{Adjacency, AdjacencyIndex, BATCH_ENTRIES, Batch, encode};
     use everygraph_format::container::{Container, Kind, Provenance, Writer};
     use everygraph_ingest::build::{
         IN_DATA, IN_INDEX, OUT_DATA, OUT_INDEX, PROVENANCE, Silent, add_in_adjacency,
@@ -152,7 +152,7 @@ mod bench {
         writer.add_section(
             OUT_INDEX,
             Kind::ADJACENCY_INDEX,
-            &encoded.index,
+            encoded.index.as_bytes(),
             Some(PROVENANCE),
         )?;
         writer.add_section(
@@ -182,14 +182,15 @@ mod bench {
             return Err("the node counts differ".into());
         }
         let mut batch = Batch::default();
-        for b in 0..index.blocks() {
-            let nodes = index.block_nodes(b);
-            adjacency.decode_nodes(nodes.clone(), usize::MAX, &mut batch)?;
+        let mut next = 0;
+        while next < index.nodes() {
+            let nodes = next..index.batch_end(next..index.nodes(), BATCH_ENTRIES);
+            next = adjacency.decode_nodes(nodes.clone(), usize::MAX, &mut batch)?;
             let from = usize::try_from(offsets[usize::try_from(nodes.start)?])?;
             let to = usize::try_from(offsets[usize::try_from(nodes.end)?])?;
             let entry = index.entry_offset(NodeId::new(nodes.start)).get();
             if batch.targets() != &targets[from..to] || entry != from as u64 {
-                return Err(format!("the in-lists of block {b} differ").into());
+                return Err(format!("the in-lists of the nodes {nodes:?} differ").into());
             }
         }
         Ok(())

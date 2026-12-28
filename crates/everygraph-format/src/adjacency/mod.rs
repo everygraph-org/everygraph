@@ -1,18 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The compressed adjacency codec (DESIGN D4, `docs/spec/eg-adjacency.md`).
+//! The compressed adjacency codec (DESIGN D4, ADR 0042, `docs/spec/eg-adjacency.md`).
 //!
 //! An adjacency of `n` sorted lists is stored as two parts:
 //!
-//! - **data**: one record per non-empty list, in node order — Stream VByte of the
-//!   zigzag-coded first neighbour (relative to the node) and of the gaps minus one;
-//! - **index**: a header, node-aligned blocks of about 64 Ki entries, and two
-//!   Elias–Fano sequences of `n + 1` values each: the byte offset of every record and the
-//!   entry offset (cumulative degree) of every list.
+//! - **index**: one line of 64 bytes for each 48 nodes, with a byte for each of them, and the
+//!   degrees and lengths of the long lists. Degrees, entry offsets and the place of each list
+//!   come from the line of the node;
+//! - **data**: line by line, the long lists (16 entries or more) as Stream `VByte` records of the
+//!   zigzag-coded first neighbour (relative to the node) and of the gaps minus one, then the short
+//!   ones as the differences of their entries from the node.
 //!
-//! Degrees and entry offsets come from the index alone. A list is found through its
-//! byte offset, and decoded by the scalar decoder or by a SIMD one ([`Decoder`]); all
-//! of them return the same bytes.
+//! A list is decoded by the scalar decoder or by a SIMD one ([`Decoder`]); all of them return
+//! the same entries.
 //!
 //! A list holds each neighbour once (a pair); when some pair has more than one event,
 //! a third part, the **events** ([`AdjacencyEvents`], announced by index flag bit 1),
@@ -25,8 +25,8 @@
 //! gets its degree counts from the index ([`DegreeProfile::of`]).
 //!
 //! [`encode`] encodes a CSR held in memory. A build that does not hold the graph writes
-//! the same bytes list by list: [`append_record`] for the data, [`IndexBuilder`] for the
-//! index and its degree counts, and [`encode_events`] for the events.
+//! the same bytes list by list with [`ListWriter`], in parts that are joined, and
+//! [`encode_events`] makes the events.
 //!
 //! [`merge`] encodes the union of two adjacencies, list by list: the undirected
 //! projection of a directed graph from its out- and in-adjacency. [`union_degrees`]
@@ -34,13 +34,12 @@
 //!
 //! ```
 //! use everygraph_core::{Memory, MemoryKind, NodeId, Reservation};
-//! use everygraph_format::adjacency::{AdjacencyIndex, Adjacency, Batch, encode};
+//! use everygraph_format::adjacency::{Adjacency, Batch, encode};
 //!
 //! // Node 0 lists 1 and 2; node 1 lists 0; node 2 lists 0.
 //! let encoded = encode(&[0, 2, 3, 4], &[1, 2, 0, 0]).unwrap();
-//! let index = AdjacencyIndex::parse(&encoded.index).unwrap();
-//! let adjacency = Adjacency::new(&index, &encoded.data).unwrap();
-//! assert_eq!(index.degree(NodeId::new(0)), 2);
+//! let adjacency = Adjacency::new(&encoded.index, &encoded.data).unwrap();
+//! assert_eq!(encoded.index.degree(NodeId::new(0)), 2);
 //!
 //! let memory = Memory::unlimited();
 //! let mut held = Reservation::empty(&memory, "list", MemoryKind::Anonymous);
@@ -50,41 +49,42 @@
 //!
 //! let mut batch = Batch::default();
 //! assert_eq!(adjacency.decode_nodes(0..3, 8192, &mut batch).unwrap(), 3);
-//! assert_eq!(batch.list(2), &[0]);
+//! assert_eq!(batch.list(2).targets, &[0]);
 //! ```
 
-mod decode;
+mod batch;
 mod ef;
 mod encode;
 mod events;
 mod index;
 mod merge;
 mod reader;
+mod short;
+#[macro_use]
 mod simd;
 mod stats;
-mod stream;
 mod svb;
+mod writer;
 
 use std::error::Error;
 use std::fmt;
 
-use everygraph_core::InsufficientBudget;
+use everygraph_core::{InsufficientBudget, MemoryError};
 
-pub use decode::{Batch, SLACK};
-pub use encode::{BLOCK_ENTRIES, BLOCK_NODES, Encoded, encode};
-pub use events::AdjacencyEvents;
-pub use index::AdjacencyIndex;
-pub use merge::{merge, union_degrees};
+pub use batch::{Batch, List, SLACK};
+pub use encode::{Encoded, encode, encode_within, encoder_bytes};
+pub use events::{AdjacencyEvents, encode_events, events_section_bytes};
+pub use index::{
+    AdjacencyIndex, BATCH_ENTRIES, BATCH_NODES, IndexError, index_bytes_bound, window_bytes_bound,
+};
+pub use merge::{merge, merge_bytes_bound, union_degrees, union_growth};
 pub use reader::Adjacency;
 pub use simd::Decoder;
 pub use stats::{
-    AdjacencyStats, DEGREE_BUCKETS, DegreeProfile, InLists, InListsCounter, LINE_SHIFT, ListCounts,
-    MAX_RANGES, MAX_SECTION_BYTES, STATS_HEAP_BYTES,
+    AdjacencyStats, DEGREE_BUCKETS, DegreeProfile, GROUP_SHIFT, InLists, InListsCounter,
+    ListCounts, MAX_RANGES, MAX_SECTION_BYTES, STATS_HEAP_BYTES,
 };
-pub use stream::{
-    IndexBuilder, append_record, encode_events, events_section_bytes, index_bytes_bound,
-    record_bound, record_bytes,
-};
+pub use writer::{ListWriter, Output, list_bytes, list_bytes_bound};
 
 /// Why index bytes were refused by [`AdjacencyIndex::parse`] or data bytes by
 /// [`Adjacency::new`].
@@ -99,20 +99,21 @@ pub enum FormatError {
     UnsupportedVersion(u32),
     /// Feature flags this reader does not know.
     UnsupportedFlags(u32),
-    /// A block coded with a codec this reader does not know (version 1 reserves the
-    /// field for an archival codec).
-    UnsupportedBlockCodec {
-        /// The block.
-        block: u64,
-        /// Its codec byte.
-        codec: u8,
-    },
     /// The bytes do not have the length the header implies.
     Length {
         /// Length the header implies.
         expected: u64,
         /// Length given.
         actual: u64,
+    },
+    /// The lines of these nodes break a rule: the first that does, in node order.
+    Nodes {
+        /// The first node.
+        first: u32,
+        /// One past the last.
+        end: u32,
+        /// What is wrong.
+        what: &'static str,
     },
     /// Structurally invalid.
     Invalid(&'static str),
@@ -123,23 +124,24 @@ impl fmt::Display for FormatError {
         match self {
             Self::Truncated => write!(f, "adjacency index shorter than its header"),
             Self::BadMagic => write!(f, "not an adjacency index (bad magic)"),
+            Self::UnsupportedVersion(1) => f.write_str(
+                "the adjacency has version 1 of the format, which is no longer read: \
+                 build the graph file again",
+            ),
             Self::UnsupportedVersion(v) => {
                 write!(f, "adjacency format version {v} is not supported")
             }
             Self::UnsupportedFlags(x) => {
                 write!(f, "adjacency format flags {x:#x} are not supported")
             }
-            Self::UnsupportedBlockCodec { block, codec } => {
-                write!(
-                    f,
-                    "block {block} uses codec {codec}, which is not supported"
-                )
-            }
             Self::Length { expected, actual } => {
                 write!(
                     f,
                     "adjacency part is {actual} bytes, its header implies {expected}"
                 )
+            }
+            Self::Nodes { first, end, what } => {
+                write!(f, "invalid adjacency index: nodes {first}..{end}: {what}")
             }
             Self::Invalid(what) => write!(f, "invalid adjacency index: {what}"),
         }
@@ -185,6 +187,16 @@ impl fmt::Display for EncodeError {
 }
 
 impl Error for EncodeError {}
+
+impl From<MemoryError> for EncodeError {
+    fn from(e: MemoryError) -> Self {
+        match e {
+            MemoryError::Budget(refused) => Self::Budget(refused),
+            MemoryError::AllocationFailed { bytes, .. } => Self::OutOfMemory { bytes },
+            _ => Self::OutOfMemory { bytes: u64::MAX },
+        }
+    }
+}
 
 /// Records that do not decode to what the index says: the data part is corrupt, or
 /// does not belong to this index.

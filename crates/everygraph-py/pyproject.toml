@@ -8,6 +8,7 @@ build-backend = "maturin"
 [project]
 name = "everygraph"
 description = "Graphs larger than memory, on one machine."
+readme = "README.md"
 requires-python = ">=3.10"
 license = "Apache-2.0 OR MIT"
 dynamic = ["version"]

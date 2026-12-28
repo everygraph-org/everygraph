@@ -1,18 +1,9 @@
-# Compressed adjacency: byte layout, version 1
+# Compressed adjacency: byte layout, version 2
 
-Status: specification for 0.1, written by #30 (adjacency codec);
-the `.stats` section (§ 3.3) by #422 (graph stats), its version 2
-(the size of the in-lists) by #424 (planner v2).
-**Revision 2, 2026-11-25 (ADR 0028):** an adjacency stores pairs, and the events of a pair
-are found through a third byte string, the `.events` section (§ 3.1), announced by index
-flag bit 1 (§ 3); flag bit 0 is reserved (§ 3); the block rule no longer fixes the order of
-reductions (§ 4); merged runs are byte-identical to encoded ones (§ 4). For a graph without
-repeated pairs the index and the data are byte for byte those of revision 1; their version
-field stays 1 (§ 6). Implemented by
-`crates/everygraph-format/src/adjacency/` (the `.events` section by #35; the in-adjacency of
-§ 3.2 by #38, in `crates/everygraph-ingest/src/build/transpose.rs`). The decision it
-implements is DESIGN D4 with the conditions of ADR 0004; the measurements behind it are
-FINDINGS § C and § M1-13 and the pull request of #30.
+Status: specification for 0.1. It implements DESIGN D4 with the conditions of ADR 0004, as
+[ADR 0042](../adr/0042-lines.md) amends them. The code is
+`crates/everygraph-format/src/adjacency/`. Version 1 (blocks and two Elias–Fano sequences of
+offsets) is no longer read: a file that holds it is built again (§ 6).
 
 An **adjacency** is `n` sorted lists of `u32` (the neighbours of nodes `0 … n − 1`). It is
 stored as two byte strings, the **index** and the **data**, and, when some pair of the
@@ -20,21 +11,36 @@ graph has more than one event, a third, the **events** (§ 3.1). The `.eg` conta
 keeps each as a section; nothing in them refers to the container, and each can be read
 from any positional byte source. All integers are little-endian.
 
-Contents: 1 Records (the data) · 2 Elias–Fano sequences · 3 The index (3.1 Pairs and
-events, 3.2 The in-adjacency, 3.3 Statistics) · 4 Blocks · 5 What a reader checks ·
-6 Versions · 7 Sizes measured · 8 Decided here.
+A list of 1 to 15 entries is **short**, a list of 16 entries or more is **long**. A **line**
+covers 48 nodes: line `l` holds the nodes `48·l … 48·l + 47`, or fewer at the end.
+
+Contents: 1 Lists (the data) · 2 Elias–Fano sequences · 3 The index (3.1 Pairs and
+events, 3.2 The in-adjacency, 3.3 Statistics) · 4 Writers and readers · 5 What a reader
+checks · 6 Versions · 7 Sizes measured · 8 Decided here.
 
 ---
 
-## 1. Records (the data)
+## 1. Lists (the data)
 
-The data is the concatenation, in node order, of one **record** per node whose list is
-not empty. A node with an empty list has no record. Nothing precedes, separates or
-follows the records.
+The data is the concatenation of the lines, in order. A line has first the **records** of its
+long lists, in node order, then its **short lists**, in node order. An empty list has no
+bytes. Nothing precedes, separates or follows the lists.
 
-The list of node `v` with `d ≥ 1` neighbours `x_0 < x_1 < … < x_{d−1}` (strictly
-increasing `u32`: each neighbour once, because an adjacency stores pairs, § 3.1) becomes
-`d` **words**, in 32-bit wrapping arithmetic:
+The list of node `v` with `d ≥ 1` neighbours `x_0 < x_1 < … < x_{d−1}` is strictly
+increasing: each neighbour once, because an adjacency stores pairs (§ 3.1).
+
+### 1.1 A short list
+
+Each entry `x` is stored as `(x − v) mod 2^32`, its `w` low bytes, least significant first. The
+**width** `w ∈ {1, 2, 3, 4}` is one for the whole list: the fewest bytes that hold both
+`x_0 − v` and `x_{d−1} − v`, the exact differences, as signed integers
+(`−2^(8w−1) ≤ x − v < 2^(8w−1)`), and 4 when no width does (nodes `2^31` or more apart). So the
+list takes `d·w` bytes, at most 60. A reader extends the sign of each entry to 32 bits and
+adds `v` modulo `2^32`.
+
+### 1.2 The record of a long list
+
+The list becomes `d` **words**, in 32-bit wrapping arithmetic:
 
 - `w_0 = zigzag32(x_0 − v)`, where the difference is taken modulo 2^32 and read as a
   signed 32-bit integer `t`, and `zigzag32(t) = (t << 1) xor (t >> 31)` (arithmetic
@@ -55,16 +61,14 @@ The data bytes of word `j` start after all control bytes and after the data byte
 words `0 … j − 1`. In the last control byte, the fields of words `≥ d` are **written as
 zero and ignored by readers**. The record's length is `⌈d/4⌉ + Σ L_j`.
 
-Example: node 5 lists 3, 4, 300. Words: `zigzag32(3 − 5) = 3`, `4 − 3 − 1 = 0`,
-`300 − 4 − 1 = 295`. Lengths 1, 1, 2 → control byte `0b00_01_00_00` = `0x10`. Record:
-`10 03 00 27 01` (5 bytes).
-
-For any list whose first neighbour is within 2^31 − 1 of `v`, `w_0` equals the 64-bit
-zigzag of `x_0 − v`, so the records are byte-identical to the Stream VByte records of the
-lab (lab C's `svb` codec and `79446ebc88b2:lab/m1-13-compressed/src/store.rs`), without the lab's
-degree prefix (§ 8).
+The form does not depend on `d`. A list of 3 entries is never stored so, but it shows the
+bytes: node 5 with 3, 4, 300 has the words `zigzag32(3 − 5) = 3`, `4 − 3 − 1 = 0`,
+`300 − 4 − 1 = 295`, of lengths 1, 1, 2 → control byte `0b00_01_00_00` = `0x10`, record
+`10 03 00 27 01`.
 
 ## 2. Elias–Fano sequences
+
+The `.events` section (§ 3.1) is one, and so is the sequence reserved for `sparse` (§ 3).
 
 A non-decreasing sequence of `len ≥ 1` values `y_0 ≤ … ≤ y_{len−1} ≤ U` (the
 **universe**) is stored with `l` low bits per value:
@@ -83,46 +87,94 @@ they are not part of the format.
 
 ## 3. The index
 
+Header, lines, table. The length is exactly this:
+
 ```
-offset  size  field
-0       8     magic          "EGADJIDX"
-8       4     version        1
-12      4     flags          bit 1 `events` (§ 3.1); bit 0 reserved (below); every
-                             other bit 0
-16      8     nodes          n, at most 2^32 − 1
-24      8     entries        Σ d_v
-32      8     data_bytes     length of the data
-40      8     blocks         b: 0 if n = 0, else 1 ≤ b ≤ n
-48            block starts   b + 1 × u32: first node of each block, then n;
-                             zero bytes up to a multiple of 8
-              block codecs   b × u8: 0 for every block (§ 4); zero bytes up to a
-                             multiple of 8
-              byte offsets   Elias–Fano, len = n + 1, U = data_bytes: the offset in
-                             the data of the record of each node (of the next record
-                             for an empty list), then data_bytes
-              entry offsets  Elias–Fano, len = n + 1, U = entries: Σ_{u<v} d_u for
-                             each v, then entries
+offset  size            field
+0       8               magic       "EGADJIDX"
+8       4               version     2
+12      4               flags       bit 1 `events` (§ 3.1); bit 0 reserved (below); every
+                                    other bit 0
+16      8               nodes       n, at most 2^32 − 1
+24      8               entries     Σ d_v
+32      8               data_bytes  length of the data
+40      8               table       T: the length of the table, in units of 4 bytes
+48      16              0
+64      64·(⌈n/48⌉+1)   lines, then one last line
+        4·T             the table of the long lists
 ```
 
-The low part of each sequence is followed directly by its high part; the entry offsets
-follow the byte offsets directly. The index has no other content: its length is
-determined by the header, and must be exactly that.
+**A line** is 64 bytes, at a multiple of 64 in the index:
 
-The degree of `v` is `entry[v + 1] − entry[v]` (distinct neighbours: the number of
-pairs); its record is `data[byte[v] .. byte[v + 1])`. The entry offset of `v` also indexes
-the per-pair edge columns (§ 3.1, #37).
+```
+word 0  bits 0–47    place    in the data: the line's records end there, its short lists
+                              start there
+        bits 48–63   low 16 bits of `first`, the line's first unit in the table
+word 1  bits 0–46    entries  of all the lists before the line
+        bit 47       wide     (below)
+        bits 48–63   high 16 bits of `first`
+bytes 16–63          48 node bytes, the one of node 48·l + i at 16 + i
+```
+
+The **last line** has `data_bytes` as its place, the header's `entries`, `T` as its first unit,
+and zeros. The node bytes at `n` and above are 0. So an adjacency has at most `2^48 − 1` bytes of
+data, `2^47 − 1` entries and `2^32 − 1` units; a writer that would pass a limit refuses.
+
+**The node byte:**
+
+| Value | Meaning |
+|---|---|
+| `0x00` | an empty list |
+| `d << 2 \| (w − 1)`: `0x04` to `0x3F` | a short list of `d` entries of `w` bytes |
+| `0x80` | a long list |
+| `0x01` to `0x03`, `0x40` to `0x7F`, `0x81` to `0xFF` | free: a reader refuses them |
+
+**The table** has one item for each long list, in node order: the pair `(E, S)`. `E` is the
+entries of the long lists of its line up to and including this one. `S` is the bytes from the
+start of its record to the place of the line, so `S` counts back. An item is 2 + 2 bytes (one
+unit), or 8 + 8 bytes (four units, not always at a multiple of 8) in a line that is **wide**. A
+line is wide exactly when it has a long list and the `E` of its last one or the `S` of its first
+one is 65,536 or more.
+
+**To find the list of node `v`,** with `i = v mod 48`, from the line of `v`, its node bytes
+before `i` and at most two items:
+
+- **Degree:** from the node byte; for a long list, its `E` less the `E` of the long list before
+  it in the line (0 for the first).
+- **Place of a short list:** `place + Σ d·w` over the short lists before it in the line.
+- **Record of a long list:** from `place − S` to `place − S'`, with `S'` of the next long list of
+  the line, or 0 for the last one.
+- **Entry offset** (`Σ_{u<v} d_u`): the line's `entries`, plus `Σ d` over the short lists before
+  `v` in the line, plus the `E` of the last long list before it. It holds for `v = n` too. It
+  indexes the per-pair edge columns (§ 3.1, #37): the order of the entries is by node, then by
+  neighbour, whatever the order of the bytes.
+
+**Example:** seven lists.
+
+| Node | List | Node byte | Data |
+|---|---|---|---|
+| 0 | 1, 2 | `08` | `01 02` |
+| 1 | – | `00` | |
+| 2 | 0, 300 | `09` | `FE FF 2A 01` |
+| 3 | 10, 11 … 25 | `80` | before the short ones: `00 00 00 00 0E`, then 15 × `00` |
+| 4 | 4 | `04` | `00` |
+| 5 | 70000 | `06` | `6B 11 01` |
+| 6 | 4294967295 | `07` | `F9 FF FF FF` |
+
+`n` = 7, `entries` = 23, `data_bytes` = 34, `T` = 1. Line 0: `14 00 00 00 00 00 00 00`, 8 zeros,
+`08 00 09 80 04 06 07`, 41 zeros. The last line: `22 00 00 00 00 00 01 00`,
+`17 00 00 00 00 00 00 00`, 48 zeros. The table: `10 00 14 00`. The entry offset of node 5 is
+0 + (2 + 0 + 2 + 1) + 16 = 21.
 
 **Flag bit 1, `events`,** is set exactly when the adjacency has a `.events` section
 (§ 3.1). It makes the presence of the section part of the index, so that a lost section is
-an error and not another valid graph, and it is the signal that a reader must understand
-the section: a reader of revision 1 refuses the bit, as it refuses every flag (§ 6).
+an error and not another valid graph.
 
-**Flag bit 0, `sparse`, is reserved for segments** (ADR 0028; issue #111): the index then
-holds, after the block codecs, an Elias–Fano sequence of the node ids that have a list
-(`len = present`, `U = nodes`), and the offset sequences run over present nodes only, so
-that a small segment of a large graph does not carry a dense index of about `2(n + 1)`
-bits. Its header fields are specified with segments; until then no writer sets the bit,
-and a reader refuses it as it refuses every flag (§ 6).
+**Flag bit 0, `sparse`, is reserved for segments** (ADR 0028; issue #111). The lines then cover
+only the nodes that have a list: line `l` holds those of ranks `48·l … 48·l + 47`. An Elias–Fano
+sequence (§ 2) of these nodes comes after the table, and the 8 bytes at 48 hold their number. The
+differences of § 1 still count from the node. Until #111 no writer sets the bit, and a reader
+refuses it as it refuses every flag that is not defined (§ 6).
 
 ### 3.1 Pairs and events
 
@@ -201,8 +253,8 @@ without the others: they are not known, never 0. It does not enter the graph ide
 ```
 offset  size     field
 0       8        magic          "EGADJSTA"
-8       4        version        1
-12      4        flags          0 (no flag is defined in version 1)
+8       4        version        3
+12      4        flags          0 (no flag is defined in version 3)
 16      32       sections       the binding to the index and data (below)
 48      8        nodes          the index's nodes
 56      8        entries        the index's entries
@@ -210,15 +262,14 @@ offset  size     field
 72      8        loops          entries of a node in its own list
 80      8        gap_bits       the log-gap bits (below)
 88      8        hubs           lists with d · nodes > entries: longer than the mean
-96      8        hub_lines      lines (below) that hold at least one hub
-104     4        range_shift    s: a range holds 2^s nodes (below)
-108     4        reserved       0
-112     33 × 8   lists          lists per degree bucket k, k = 0 … 32
-376     33 × 8   bucket_entries entries of those lists, per bucket
-640     r × 8    range_entries  entries of the lists of each range, in node order
-                 (version 2 only:)
-640+8r  8        in_max_degree  the longest in-list (below)
-648+8r  8        in_data_bytes  the bytes of the in-lists' data part (below)
+96      8        hub_groups     groups (below) that hold at least one hub
+104     8        in_max_degree  the longest in-list (below)
+112     8        in_data_bytes  the bytes of the in-lists' data part (below)
+120     4        range_shift    s: a range holds 2^s nodes (below)
+124     4        reserved       0
+128     33 × 8   lists          lists per degree bucket k, k = 0 … 32
+392     33 × 8   bucket_entries entries of those lists, per bucket
+656     r × 8    range_entries  entries of the lists of each range, in node order
 ```
 
 - **Binding.** `sections` is BLAKE3 of the 32-byte hashes, in the table of contents, of
@@ -237,93 +288,84 @@ offset  size     field
   `g = 0`. `gap_bits` is their sum over all entries.
 - **In-lists.** The in-lists of an adjacency are its transpose: the list of `t` holds
   each `v` whose list holds `t`. `in_max_degree` is the longest of them and
-  `in_data_bytes` the length of their data part as § 1 encodes it, `Σ_t (⌈d_t/4⌉ + the
-  bytes of its words)`. For the out-adjacency of a directed graph they are the
+  `in_data_bytes` the length of their data part as § 1 encodes it: the sum over `t` of
+  `d_t·w_t` for a short list (§ 1.1), and of `⌈d_t/4⌉` and the bytes of its words for a long
+  one (§ 1.2). For the out-adjacency of a directed graph they are the
   in-adjacency's (§ 3.2), whether the file holds it or not; for an in-adjacency they are
-  the out-adjacency's; for an undirected graph they are its own lists. A writer that has
-  not counted them writes version 1.
+  the out-adjacency's; for an undirected graph they are its own lists.
 - **Unchecked counts.** A planner reads `max_degree` and the in-lists as a record gives
   them, checked only by the rules of § 5, so a record can say less than the lists hold.
   The run sizes every buffer from the index and the lists it reads, under the memory
   budget's ledger: a record that lies low turns a plan that fits into a typed refusal
   during the run, never into more memory than the budget.
-- **Lines.** Line `i` holds the nodes `16·i … 16·i + 15`. Sixteen nodes is a fixed
-  resolution of id locality, not the size of a cache line: a reader that needs the count
-  at another width (8-byte values, 128-byte lines) counts it from the index. At this
-  resolution, the packing factor of Balaji and Lucia (IISWC 2018, Algorithm 2) is
-  `hub_lines / ⌈hubs / 16⌉`.
+- **Groups.** Group `i` holds the nodes `16·i … 16·i + 15`. Sixteen nodes is a fixed
+  resolution of id locality, neither the line of § 3 nor the size of a cache line: a reader
+  that needs the count at another width counts it from the index. At this resolution, the
+  packing factor of Balaji and Lucia (IISWC 2018, Algorithm 2) is
+  `hub_groups / ⌈hubs / 16⌉`.
 
-A version-1 record is `640 + 8r` bytes, at most 8,832; a version-2 record is `656 + 8r`
-bytes, at most 8,848. A reader of version 2 reads both: a version-1 record has every
-field but the in-lists, which are then not known.
+A record is `656 + 8r` bytes, at most 8,848.
 
 **A reader uses a record only when it can trust all of it, and otherwise reads the
 section as absent** (the section is optional, and its degree counts come again from the
 index): a record of a version or flags it does not know, a record longer than its
-version gives, and a record whose `sections` is not the binding of the file's index and
-data are ignored, never an error. Later counts may be appended to the record within this
-kind, under a new version; a reader ignores the fields beyond what it knows by ignoring
-the record. A record of version 1 or 2 shorter than its length, or whose counts break a
+length, and a record whose `sections` is not the binding of the file's index and
+data are ignored, never an error. Other counts are a new version of the record within this
+kind. A record of version 3 that is shorter than its length, or whose counts break a
 rule of § 5, is an error.
 
 Each field names its reader (a field without one is not written):
 
 | Field | Reader |
 |---|---|
-| `nodes`, `entries` | they bind the record to its index; their ratio, the entries per node, chooses a flat index (#337) |
+| `nodes`, `entries` | they bind the record to its index; their ratio, the entries per node, chooses a flat index (#840) |
 | `max_degree` | the registry's memory formulas: a reader's longest batch, a merge task, the long lists of a wave (#418, #424) |
 | `lists`, `bucket_entries` | the graph profile's degree histogram (#183); the registry's formulas over the lists and entries above a degree (#444); hub residency |
 | `loops` | the graph profile; `verify` against the provenance `self_loops` |
-| `gap_bits`, `hubs`, `hub_lines` | the choice to offer a reorder, and its line in `explain` (#179) |
+| `gap_bits`, `hubs`, `hub_groups` | the choice to offer a reorder, and its line in `explain` (#179) |
 | `range_entries` | partition-centric layouts (#22) |
 | `in_max_degree`, `in_data_bytes` | the planner's bound of the in-lists a directed file does not hold, which a call builds: their readers and the bytes they hold (#424) |
 
 Not stored, because the file already holds them: the bytes of each section (the table of
-contents), the bytes of each block (the byte offsets at the block starts, § 3), the
-events and the largest number of events of an entry (§ 3.1, and the provenance parameter
-`multiplicity.max`, `eg-container.md` § 6). Counts that depend on results (the largest
+contents), the events and the largest number of events of an entry (§ 3.1, and the
+provenance parameter `multiplicity.max`, `eg-container.md` § 6). Counts that depend on results (the largest
 component, the levels of a BFS or a k-core) are not counts of the build: they come from
 stored results (`everygraph_engine::hints`).
 
-## 4. Blocks
+## 4. Writers and readers
 
-Blocks are node-aligned runs of lists: block `i` holds the lists of nodes
-`start[i] … start[i+1] − 1`. Blocks are the unit of I/O and of encoding. The order of
-result-bearing reductions is not taken from them: it is fixed by reduction blocks of node
-ranges that are a function of the graph, never of the file's blocks, the scan's chunk
-size, the thread count, the memory budget or the storage format (raw or compressed) — the
-reduction blocks of the edge-map framework (#44) and of PageRank (#47). So re-encoding,
-merging segments or compacting never changes a result (DESIGN D14).
+**A writer is a function of the lists.** The form of a list, its width and every byte of a line
+depend on the lists of that line alone, never on sampling, timing, the thread count or the
+memory budget. Equal input gives equal bytes (DESIGN D7, D14), so "compacted" and "built in one
+ingest" are the same bytes for the same history, and a merge of segments (#111) can be checked
+by encoding again. The `.events` section is a pure function of the multiplicities.
 
-The codec byte of a block says how its records are coded. Version 1 defines only 0, the
-records of § 1; a reader refuses any other value. (The issue reserves the field for an
-archival block coding, varint + zstd, measured at 2.4 bits per entry on a web graph in
-FINDINGS § C; it is not specified yet.)
+**A writer holds a line, never its records.** A record goes out when its list is known. Beside
+what is written, the open line needs its 48 node bytes, at most 2,880 bytes of short lists
+(48 · 60) and at most 48 items. A line itself has no bound: on twitter-sym the heaviest one has
+51 million entries. A build in parallel may cut the nodes anywhere: a part gives its whole lines
+with starts from 0, and, of the line at each of its ends, the records and the short lists apart;
+one pass in node order joins the ends and adds the starts.
 
-An encoder is a deterministic function of its input. The codec byte it writes for a block,
-and every parameter of that codec, depend only on the lists of the block and on the
-encoder's fixed settings, never on random sampling, timing, the thread count or the memory
-budget. Equal input therefore gives equal bytes (DESIGN D7, D14). Adaptive formats that
-choose an encoding by sampling with a random generator, as BtrBlocks does
-(`docs/research/sota-ingest-query.md` § 3), are excluded; any sampling a future codec needs
-is seeded by position.
+**The list is the unit of encoding, of input and of memory.** There are no blocks. A pass takes
+its lists in batches: a batch closes before the list that would take it past 65,536 entries, or
+at 65,536 nodes, and a longer list is a batch of its own. A batch, a task and a read may start
+and end at any node. The bytes of consecutive lists inside one line are two runs, the records
+and the short lists. The order of result-bearing reductions is not taken from the file: it is
+fixed by reduction blocks of node ranges that are a function of the graph, never of the lines,
+the batch size, the thread count, the memory budget or the storage format (the edge-map
+framework, #44, and PageRank, #47). So encoding again, merging segments or compacting never
+changes a result (DESIGN D14).
 
-Any valid directory may be written. The encoder of `everygraph-format` writes blocks
-greedily: a block closes before a list that would take it past 65,536 entries, or when it
-holds 65,536 nodes; a list longer than 65,536 entries therefore has a block of its own,
-and no list is ever split.
-
-**No restart points inside a list** (#174, `9f0476a5d069:lab/m1-17-chunked-hub-records/README.md`).
-A record is decoded from its start; version 1 has no chunk directory. A reader splits
-the work on a long list in other ways: prefix decode stops near the entry a body needs,
-and a list decoded once can be handed out in parts. The decision rests on these
-exploratory counts and interleaved times (16 threads unless said):
+**No restart points inside a record** (#174, `9f0476a5d069:lab/m1-17-chunked-hub-records/README.md`).
+A record is decoded from its start. A reader splits the work on a long list in other ways: prefix
+decode stops near the entry a body needs, and a list decoded once can be handed out in parts. The
+decision rests on these exploratory counts and interleaved times (16 threads unless said):
 
 - The decode surplus of compressed BFS is 1.47–2.04× the entries examined on orkut,
-  twitter-sym and Friendster, and 1.67–1.76× for components. None of it is whole-block
-  decode; all of it is the overshoot of prefix decode's pieces. Long lists decoded by
-  one task cost 1.00–1.08× in a span model of BFS and components on eight graphs of
-  four families (1.24× on the smallest, rmat-20-a570).
+  twitter-sym and Friendster, and 1.67–1.76× for components, all of it the overshoot of prefix
+  decode's pieces. Long lists decoded by one task cost 1.00–1.08× in a span model of BFS and
+  components on eight graphs of four families (1.24× on the smallest, rmat-20-a570).
 - Chunks of 256, 1,024 or 4,096 entries, each decodable alone, gave no gain on BFS,
   3-hop, k-core, `PageRank` or the forward lists of triangle counting (twitter-sym,
   sk-2005, Friendster; 16 and 1 threads); chunks of 256 made `PageRank` and the forward
@@ -337,30 +379,44 @@ exploratory counts and interleaved times (16 threads unless said):
   against 1.6 and 1.7 GB of compressed hub records. Restart offsets would cost 0.011
   bits per entry at 1,024 entries per chunk.
 
-The case left, an intersection against a hub that is not held raw (out of memory, or a
-budget too small for the raw lists), can be served later by a new block codec value
-with a chunk directory (§ 6). A version-1 reader refuses any non-zero codec byte when
-it opens the index (`UnsupportedBlockCodec`), so one chunked block makes the whole
-adjacency unreadable to it.
-
-**A merged run is byte-identical to the run an encoder writes for the same pairs** (and
-the same events): records, Elias–Fano sequences, the `.events` section and the greedy
-block rule are pure functions of the lists and their multiplicities. Every writer of
-Everygraph — the in-memory encoder of #30, the streaming encoder of #35, a merge of
-segments (#111) — follows the greedy rule, so "compacted" and "built in one ingest" are
-the same bytes for the same history, and a merge can be checked by re-encoding.
+The case left, an intersection against a hub that is not held raw, can be served later by a form
+of its own, with a chunk directory, under a free node byte (§ 6).
 
 ## 5. What a reader checks
 
-Opening (the index): the magic, version and flags; `nodes < 2^32`; the block count against
-`nodes`; the exact length; strictly increasing block starts from 0 to `nodes`; codec bytes
-and every padding byte or bit zero; the number of set bits of each high part; both
-sequences start at 0 and end at their universe; for every node, offsets that do not
-decrease, a degree below 2^32, and a record length `r` that fits the degree `d`: `r = 0`
-when `d = 0`, else `⌈d/4⌉ + d ≤ r ≤ ⌈d/4⌉ + 4d`. Then the data length must equal
-`data_bytes`.
+**Opening the index.** The bytes are read once into memory. The container's hash and the rules
+below are checked on that copy, never on a file map, which another process can change after the
+check. The header first: the magic, version and flags; zeros at 48 to 63; `nodes < 2^32`; the
+exact length, computed with overflow checks; the first line starts at entry 0 and unit 0, and the
+last line is as § 3 says. Then each line in order:
 
-The events, when flag bit 1 is set (a `.events` section without the flag, and the flag
+1. Its node bytes are valid, and 0 at `n` and above.
+2. From its first unit to the first unit of the next line are as many units as its long lists
+   need, and they lie **inside the table. Only then are its items read.**
+3. Each long degree is 16 to 2^32 − 1. `S` falls from item to item, and each record length `r`
+   fits its degree `d`: `⌈d/4⌉ + d ≤ r ≤ ⌈d/4⌉ + 4d`. The line is wide only when it must be.
+4. Its place less its first `S` is where the lists of the line before end, and its entries are
+   those of the next line less its own. The last line's place is where the last list ends.
+
+Then the data length must equal `data_bytes`. After this no degree, place or length that a reader
+takes from the index is outside the data. A refusal names the rule and the nodes of the line
+(`nodes 48..96: the degree of a long list`), or those of two lines that do not agree, where the
+bytes cannot tell which of them changed (`nodes 0..96: the place in the data`).
+
+**Reading a list.** What a read gives comes from the bytes of its list alone, and no read passes
+the end of the data. A short list must strictly increase. A record that is read to its end must
+end exactly where the index says, and a read that stops earlier must not pass that end. A refusal
+names the node. A reader is not required to detect a record whose words wrap past 2^32, so that
+its list does not increase, nor a target of `n` or more, which is the graph's rule and not the
+codec's (§ 8).
+
+**What the data can hide.** Only `everygraph verify` reads the hash of the data. The part of the
+changed bits of the data that a read does not see, but gives as a wrong list, is 68 to 78 % on
+five graphs (exploratory, ADR 0042). Without the check that a short list increases it would be
+99 % on roadNet-CA. `verify` also refuses a
+short list that is wider than it must be: such a list reads well, but no writer makes it.
+
+**The events,** when flag bit 1 is set (a `.events` section without the flag, and the flag
 without a `.events` section, are errors). On opening: the magic, version and flags; `entries` equal to the index's;
 `events > entries` (a section in which every entry has one event is refused, so that a
 graph has one stored form); the exact length, computed with checked arithmetic (`events`
@@ -371,9 +427,9 @@ zero, and a sequence that starts at 0, ends at `events` and **strictly increases
 entry has at least one event). These read the whole section, `O(entries)` bits; a kernel
 that takes multiplicities from a per-pair column never pays them.
 
-The statistics, when the adjacency has a `.stats` section of kind 14. On opening: the
+**The statistics,** when the adjacency has a `.stats` section of kind 14. On opening: the
 magic; then the record is ignored (§ 3.3) for another version or flags, a length above
-that of version 1, or a binding that is not the file's. Otherwise: the exact length;
+its own, or a binding that is not the file's. Otherwise: the exact length;
 `nodes` and `entries` equal to the index's; `range_shift` equal to the rule of § 3.3 and
 the reserved field zero; `max_degree` below 2^32; the lists of the buckets add up to
 `nodes`, their entries and the range entries to `entries`; the entries of each bucket fit
@@ -382,19 +438,21 @@ bucket 0); `max_degree` lies in the last bucket that holds a list, `t` (bucket 0
 there is no entry), and with `L = lists[t]`, `max_degree + (L − 1)·2^(t−1) ≤
 bucket_entries[t] ≤ L·max_degree`; `loops ≤ entries`, `gap_bits ≤ 32·entries` and
 `gap_bits + loops ≥ entries` (only the first entry of a list can have a gap of 0, and
-only a loop); `hubs ≤ nodes` and `⌈hubs / 16⌉ ≤ hub_lines ≤ min(hubs, ⌈nodes / 16⌉)`;
-in version 2, `in_max_degree` is 0 exactly when `entries` is, `in_max_degree ≤ min(nodes,
-entries)` and `in_max_degree · nodes ≥ entries`, and with `c = ⌈entries / 4⌉` and
-`C = ⌊(entries + 3·min(nodes, entries)) / 4⌋`, `entries + c ≤ in_data_bytes ≤
-4·entries + C` (the control bytes and 1 to 4 bytes a word).
+only a loop); `hubs ≤ nodes` and `⌈hubs / 16⌉ ≤ hub_groups ≤ min(hubs, ⌈nodes / 16⌉)`;
+`in_max_degree` is 0 exactly when `entries` is, `in_max_degree ≤ min(nodes, entries)` and
+`in_max_degree · nodes ≥ entries`. An entry of the in-lists takes 1 to 4 bytes, and only long
+lists have control bytes: `entries ≤ in_data_bytes ≤ 4·entries` when `in_max_degree ≤ 15`,
+else `entries + ⌈in_max_degree / 4⌉ ≤ in_data_bytes ≤ 4·entries + ⌊5·entries / 17⌋` (the
+longest list has that many control bytes, and no list of 16 entries or more has more for each
+entry than one of 17 entries, 5).
 These make one stored form for the counts' shape; whether the counts are those of the
 lists only a pass over the lists tells: `everygraph verify --deep` counts every field
-again and compares (the in-lists in one pass in node order, 8 bytes a node), and reports
+again and compares (the in-lists in one pass in node order, 9 bytes a node), and reports
 a record bound to other sections. The counts are
 estimates to a reader that has not checked them so: none sizes a buffer that a decoder
 writes into.
 
-Across sections (the graph layer, when it opens a graph): a section named `<adj>.events`
+**Across sections** (the graph layer, when it opens a graph): a section named `<adj>.events`
 has container kind 5, and a section of kind 5 is named `<adj>.events` for an adjacency
 `<adj>` of the file. The adjacency of a result part (a quotient graph of a community
 hierarchy) has the same three sections with kinds 11, 12 and 13 instead of 2, 3 and 5,
@@ -408,51 +466,44 @@ events or of counts, in the out- and the in-adjacency of a directed graph and in
 of both ends of an undirected one. A section named `<adj>.stats` has container kind 14, beside an `<adj>.index` of
 kind 2, and a section of kind 14 is named so; the adjacency of a result has none.
 
-Decoding: every read stays inside the data, and a record whose words do not end exactly
-where the next byte offset says is an error. A reader is not required to detect a list
-that decodes out of order (a gap that wraps past 2^32 in a damaged file): the container's
-section hash (#28) covers what structure cannot.
-
-The implementation decodes the same way with every decoder (scalar, SSSE3, NEON, wasm
+The implementation reads the same way with every decoder (scalar, SSSE3, NEON, wasm
 `simd128`): for any bytes, valid or not, the same lists and the same errors; tested with
 the correctness oracle's corpus, property tests and a fuzz target
-(`crates/everygraph-format/fuzz`).
+(`crates/everygraph-format/fuzz`), and against a reader and a writer in plain Python, written
+from this text (`tools/check_adjacency_python.py`).
 
 ## 6. Versions
 
-The version field changes when a reader of the previous version would misread the
-bytes. A new flag needs a new version or a defined flag. A new block codec needs a codec
-value that this revision does not define: a version-1 reader refuses the whole index at
-open (`UnsupportedBlockCodec`) when any block has it, so the version field need not
-change, and such a file is unreadable to version-1 readers. A reader
-refuses what it does not know (unknown version, any flag this revision does not define —
-bit 1 is defined, bit 0 is reserved and refused — any non-zero codec byte), it never
-guesses. Node ids wider than 32 bits (DESIGN D3, a later build) are a new version:
-words are 32-bit here. The `.events` section has its own version field, under the same
-rule. The `.stats` section has one too, but since the section is optional a reader
-ignores a record of a version it does not know instead of refusing the file (§ 3.3).
-Version 2 appends the size of the in-lists; a reader of version 2 reads version 1 too.
+The version field of the index changes when a reader of the version before would misread the
+bytes. A reader refuses what it does not know, and never guesses: an unknown version, a flag that
+§ 3 does not define (bit 1 is defined, bit 0 is reserved and refused), a free node byte. A new
+form of list takes a free node byte: a reader without it refuses the whole index when it opens
+it, so the version need not change. Node ids wider than 32 bits (DESIGN D3, a later build) are a
+new version: words and differences are 32-bit here.
 
-**Revision 2 keeps version 1** for the index and the data. Revision 1's own text already
-required every list to be strictly increasing (§ 1: `x_0 < x_1 < …`,
-`w_j = x_j − x_{j−1} − 1`), so an equal neighbour was never a valid version-1 list,
-whoever wrote it; a crafted word that wraps to an equal neighbour was invalid under
-revision 1 too, and is left to the section hash (§ 5). Revision 2 therefore reads every
-valid revision-1 file as revision 1 did, which is the test of the rule above. What it adds
-is a defined flag — the path this section allows — and a section: bit 1 is set only on an
-adjacency with a `.events` section, and a revision-1 reader refuses it, which is right,
-since it would take every multiplicity as 1. For a graph without repeated pairs the
-index and the data are byte for byte those of revision 1. Reserving flag bit 0 needs no
-version either: every reader refuses it already.
+**Version 2 replaces version 1** (ADR 0042). No format is frozen before #273: a file with an index
+of version 1 is refused with "build it again", and no reader of it is kept.
+
+The `.events` section has its own version field, under the same rule. The `.stats` section has one
+too, but since the section is optional a reader ignores a record of a version it does not know
+instead of refusing the file (§ 3.3).
 
 ## 7. Sizes measured
 
-Bits per entry, index included (official run of #30,
-`bench/results/codec/20261125T205810Z-21498df39590.jsonl`; the counts do not depend on
-machine load): lj 17.99 (data 17.22, index 0.76), orkut 16.64 (16.41 + 0.23),
-twitter-sym 16.09 (15.81 + 0.29), Friendster 23.17 (22.86 + 0.31). The issue's targets:
-≤ 18.5 (lj), ≤ 17 (orkut, twitter-sym), ≤ 24 (Friendster); all four are met. These graphs
-have no repeated pair, so they have no `.events` section.
+Bytes of index and data of one adjacency, which depend on the lists alone (ADR 0042 has the change
+against version 1, −12.6 to +14.3 % on the graphs above 3 MB):
+
+| Graph | Data | Lines | Table | Bits an entry |
+|---|--:|--:|--:|--:|
+| roadNet-CA | 8,582,444 | 2,620,352 | 0 | 16.20 |
+| web-google, out | 14,562,226 | 1,167,744 | 288,060 | 25.10 |
+| rmat-20-a570 | 62,621,956 | 860,992 | 703,328 | 16.35 |
+| forest-20 | 7,563,173 | 1,398,208 | 8 | 28.36 |
+| com-livejournal | 151,744,456 | 5,330,688 | 4,504,848 | 18.64 |
+| com-orkut | 481,611,685 | 4,096,704 | 9,925,112 | 16.92 |
+
+An index takes 10.7 bits a node for its lines, and 32 bits for each long list, or 128 in a wide
+line.
 
 The `.events` section, on an adjacency with `r = events / entries > 1`, takes `1 + r` bits
 per entry when `r < 2`, and between `2 + ⌊log2 r⌋` and `3 + ⌊log2 r⌋` bits per entry
@@ -465,24 +516,24 @@ is the structure alone: the per-pair columns a graph with repeated pairs also st
 
 ## 8. Decided here
 
-- **No degree before each record.** The lab's records began with the degree as a LEB128;
-  the entry offsets (required by ADR 0004, condition 4) give it without touching the
-  data, so the prefix would store it twice. Dropping it saves 0.47 bits per entry on lj
-  and 0.12 on orkut (data 17.69 → 17.22 and 16.54 → 16.41).
-- **The first neighbour stays a Stream VByte word.** The issue's text had it as its own
-  LEB128 of the 64-bit zigzag; that costs 0.10 bits per entry on lj and 0.04 on orkut,
-  and was not what the lab measured. The 32-bit wrapping zigzag makes the word fit for
-  every pair of `u32` ids, which the lab's 64-bit zigzag did only for `|x_0 − v| < 2^31`.
-- **Per-list records, not one stream per block.** The A/B of #30 (single thread,
-  interleaved): block framing ran `PageRank` 2–5% faster on lj and no faster on orkut, scanned
-  orkut 30% slower and random lists 12–24% slower, for 0.2–1.2% fewer bytes; per-list
-  records keep random access to one list a single read
-  (`lab/m2-03-codec/results/framing.jsonl`).
-- **No chunked records for long lists** (§ 4, #174): restart points inside a record
-  gained nothing that hub lists held raw in memory do not give; the out-of-memory case
-  is left to a later codec value.
-- **Readers ignore unused control fields** instead of refusing them: every decoder then
-  counts record lengths the same way without a check per record.
+The reasons of the lines, of the two forms of list and of their price are in ADR 0042. The
+choices inside them:
+
+- **48 nodes a line.** The line is one cache line and one miss. With 32 nodes roadNet-CA grows by
+  7.1 % against version 1, not by 4.1 %; 64 nodes would need two cache lines.
+- **Up to 15 entries a short list,** the most that the node byte counts. Against 8, the data
+  changes by −0.7 to +0.4 % and a scan takes up to 19 % fewer instructions.
+- **Records first, then short lists.** The other order has the same bytes and the same reads, but a
+  record then has no place until every later short list of its line is known, and a writer would
+  hold the line.
+- **The table is in the index,** so that degrees and places need no data and are all checked at
+  open.
+- **Items of 2 + 2 and 8 + 8 bytes only.** A third size would save at most 384 bytes in a line,
+  and would wait for a graph of 2^32 entries to be tested.
+- **The first neighbour of a record is a Stream VByte word,** as its gaps are. The 32-bit
+  wrapping zigzag makes it fit for every pair of `u32` ids.
+- **Readers ignore unused control fields** of a record instead of refusing them: every decoder
+  then counts record lengths the same way without a check per record.
 - **Pairs in the adjacency, events beside it** (ADR 0028), not equal neighbours in the
   lists: every kernel reads pairs at the bits per entry of § 7 and never deduplicates
   events, and an append can add events to an old pair without touching the base's lists.

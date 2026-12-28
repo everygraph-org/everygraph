@@ -68,7 +68,8 @@ use crate::ids::{self, Buf, Dictionary, IdOrder, Scratch, build_dictionary};
 use crate::table::EdgeTable;
 use crate::text::{OnInvalid, Remarks};
 
-pub(crate) use check::read_section;
+pub(crate) use check::open_index;
+use check::read_section;
 pub use check::{Checked, check};
 use columns::{FromRow, Layouts, Out, Tagged};
 use lists::{BeforeCut, Context, Names, Written, fill_lists, write_lists};

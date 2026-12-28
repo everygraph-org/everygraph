@@ -580,8 +580,9 @@ fn the_plan_of_a_run_that_counted_keeps_its_threads_regime_tier_read_mode_and_wi
 #[test]
 fn a_run_refused_at_its_checkpoint_drops_what_its_session_kept_beside_it() {
     // Every node beside the 10 before and after it: 20 entries a node, so that what the
-    // kernel keeps is more than the raw copy of the lists.
-    let n = 300_u32;
+    // kernel keeps is more than the raw copy of the lists. A quarter of the entries still fills
+    // a reader's batch, so that the lie leaves what a reader holds as it is.
+    let n = 1_700_u32;
     let (mut offsets, mut targets) = (vec![0_u64], Vec::new());
     for v in 0..n {
         let mut list: Vec<u32> = (1..=10)

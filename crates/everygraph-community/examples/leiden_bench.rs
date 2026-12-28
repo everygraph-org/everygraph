@@ -484,7 +484,7 @@ fn encode_store(a: &Args) {
     let encoded = encode(&offsets, &targets).expect("encode");
     std::fs::create_dir_all(&out).expect("store directory");
     let (index, data) = store_paths(&out);
-    std::fs::write(index, &encoded.index).expect("write index");
+    std::fs::write(index, encoded.index.as_bytes()).expect("write index");
     std::fs::write(data, &encoded.data).expect("write data");
     println!(
         "{{\"entries\": {}, \"data_bytes\": {}}}",

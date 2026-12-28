@@ -16,13 +16,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 
 use everygraph_core::{
-    Budget, ByteSource, Memory, MemorySource, NodeArray, NodeId, ReadError, ReadMode, ReadModes,
-    par,
+    Budget, ByteSource, Memory, MemoryError, MemorySource, NodeArray, ReadError, ReadMode,
+    ReadModes, par,
 };
 use everygraph_format::adjacency::{Adjacency, AdjacencyIndex, Encoded, encode};
 use everygraph_io::FileRange;
 use everygraph_kernels::components::{WccOptions, wcc};
-use everygraph_kernels::edge_map::{Compressed, EdgeMap, FRONTIER_GRAIN, Node, Settings, Source};
+use everygraph_kernels::edge_map::{
+    Compressed, EdgeMap, Error, FRONTIER_GRAIN, Node, Settings, Source,
+};
 use everygraph_kernels::operation::{
     Call, Counts, Fact, KernelInput, Output, Pass, Representation, Times, Usage,
 };
@@ -116,11 +118,11 @@ fn components(n: u32) -> (Vec<u64>, Vec<u32>) {
     (offsets, pairs.iter().map(|p| p.1).collect())
 }
 
-fn encoded(n: u32) -> (Encoded, AdjacencyIndex) {
+/// The data part of [`components`], and its index.
+fn encoded(n: u32) -> (Vec<u8>, AdjacencyIndex) {
     let (offsets, targets) = components(n);
-    let encoded = encode(&offsets, &targets).unwrap();
-    let index = AdjacencyIndex::parse(&encoded.index).unwrap();
-    (encoded, index)
+    let Encoded { index, data } = encode(&offsets, &targets).unwrap();
+    (data, index)
 }
 
 /// Bytes the stream counts in one scan of `stream` whose filter is `pass`, at `threads`
@@ -156,9 +158,9 @@ fn scan_reads(
 /// moved, not read again, and a task starts at most 4 KiB before its first record.
 #[test]
 fn a_full_scan_reads_the_data_part_about_once() {
-    let (encoded, index) = encoded(20_000);
-    let data = Counted::new(&encoded.data);
-    let size = encoded.data.len() as f64;
+    let (records, index) = encoded(20_000);
+    let data = Counted::new(&records);
+    let size = records.len() as f64;
     for window in [0, 64 << 10] {
         let stream = Compressed::streamed(&index, &data, window).unwrap();
         for threads in [1, 4] {
@@ -176,9 +178,9 @@ fn a_full_scan_reads_the_data_part_about_once() {
 /// window reads nearly all of it.
 #[test]
 fn a_sparse_filter_reads_only_the_records_of_the_nodes_that_pass() {
-    let (encoded, index) = encoded(20_000);
-    let data = Counted::new(&encoded.data);
-    let size = encoded.data.len() as f64;
+    let (records, index) = encoded(20_000);
+    let data = Counted::new(&records);
+    let size = records.len() as f64;
     for window in [0, 64 << 10] {
         let stream = Compressed::streamed(&index, &data, window).unwrap();
         for threads in [1, 4] {
@@ -196,7 +198,7 @@ fn a_sparse_filter_reads_only_the_records_of_the_nodes_that_pass() {
 /// bytes read are those of one pass and at most 0.15 times more.
 #[test]
 fn components_read_one_pass_and_the_small_components() {
-    let (encoded, index) = encoded(20_000);
+    let (records, index) = encoded(20_000);
     let memory = Memory::unlimited();
     let load = |cells: NodeArray<AtomicU32>| -> Vec<u32> {
         cells.iter().map(|a| a.load(Relaxed)).collect()
@@ -205,14 +207,14 @@ fn components_read_one_pass_and_the_small_components() {
         symmetric: true,
         sample: true,
     };
-    let heap = Compressed::new(Adjacency::new(&index, &encoded.data).unwrap());
+    let heap = Compressed::new(Adjacency::new(&index, &records).unwrap());
     let expected = EdgeMap::with(&heap, &memory, Settings::default(), |plan| {
         load(wcc(&plan, &memory, options).unwrap())
     });
     assert!(expected.iter().zip(0..).filter(|&(&l, v)| l == v).count() > 100);
-    let data = Counted::new(&encoded.data);
+    let data = Counted::new(&records);
     let stream = Compressed::streamed(&index, &data, 0).unwrap();
-    let size = encoded.data.len() as f64;
+    let size = records.len() as f64;
     for threads in [1, 4] {
         data.take();
         let labels = EdgeMap::with(&stream, &memory, stream.settings(), |plan| {
@@ -241,17 +243,17 @@ fn each_pass_reads_the_same_bytes_in_every_read_mode() {
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("stream-read-modes");
     std::fs::create_dir_all(&dir).unwrap();
     for (n, window) in [(3_000, 0), (20_000, 0), (20_000, 64 << 10)] {
-        let (encoded, index) = encoded(n);
+        let (records, index) = encoded(n);
         let path = dir.join(format!("data-{n}-{window}"));
         let mut file = vec![0xEE_u8; 8192];
-        file.extend_from_slice(&encoded.data);
+        file.extend_from_slice(&records);
         std::fs::write(&path, &file).unwrap();
         let part = FileRange::new(
             &std::fs::File::open(&path).unwrap(),
             8192..file.len() as u64,
         )
         .unwrap();
-        let counted = Counted::new(&encoded.data);
+        let counted = Counted::new(&records);
         let in_memory = Compressed::streamed(&index, &counted, window).unwrap();
         let passes = |stream: &Compressed<'_>, data| -> Vec<u64> {
             [small as fn(u32) -> bool, |_| true, |v| v % 3 == 0, |_| true]
@@ -281,7 +283,7 @@ fn each_pass_reads_the_same_bytes_in_every_read_mode() {
 /// memory does: the components are the same, and nothing is read through the source.
 #[test]
 fn a_stream_of_bytes_in_memory_reads_nothing() {
-    let (encoded, index) = encoded(20_000);
+    let (records, index) = encoded(20_000);
     let memory = Memory::unlimited();
     let options = WccOptions {
         symmetric: true,
@@ -293,8 +295,8 @@ fn a_stream_of_bytes_in_memory_reads_nothing() {
             labels.iter().map(|l| l.load(Relaxed)).collect::<Vec<u32>>()
         })
     };
-    let heap = Compressed::new(Adjacency::new(&index, &encoded.data).unwrap());
-    let data = Counted::in_memory(&encoded.data);
+    let heap = Compressed::new(Adjacency::new(&index, &records).unwrap());
+    let data = Counted::in_memory(&records);
     let stream = Compressed::streamed(&index, &data, 0).unwrap();
     let expected = components(&heap, Settings::default());
     // The settings of a streamed plan.
@@ -309,8 +311,8 @@ fn a_stream_of_bytes_in_memory_reads_nothing() {
 /// run's peak depend on the schedule (the no-OOM suite saw SSSP's peak vary 3×).
 #[test]
 fn a_reader_of_one_short_list_reserves_about_its_record() {
-    let (encoded, index) = encoded(20_000);
-    let data = Counted::new(&encoded.data);
+    let (records, index) = encoded(20_000);
+    let data = Counted::new(&records);
     let stream = Compressed::streamed(&index, &data, 0).unwrap();
     let budget = Arc::new(Budget::unlimited());
     let memory = Memory::from(budget.clone());
@@ -321,7 +323,7 @@ fn a_reader_of_one_short_list_reserves_about_its_record() {
     // A node of the giant component: about 200 entries, a record of a few hundred bytes.
     let (_, list) = stream.list(&mut reader, 10).unwrap();
     assert!(list.len() > 100);
-    let record = index.record_range(NodeId::new(10));
+    let record = index.data_ranges(10..11)[0].clone();
     let held = budget.used() - before;
     // The record across two 4 KiB pages, the buffer's alignment and the decode batch.
     let bound = (record.end - record.start) + 4 * 4096 + 4 * list.len() as u64;
@@ -339,8 +341,8 @@ fn a_reader_of_one_short_list_reserves_about_its_record() {
 #[test]
 fn a_growing_window_stays_within_reader_bytes() {
     let n = 20_000;
-    let (encoded, index) = encoded(n);
-    let data = Counted::new(&encoded.data);
+    let (records, index) = encoded(n);
+    let data = Counted::new(&records);
     let (window, batch) = (64 << 10, 64);
     let stream = Compressed::streamed(&index, &data, window).unwrap();
     let budget = Arc::new(Budget::unlimited());
@@ -349,7 +351,10 @@ fn a_growing_window_stays_within_reader_bytes() {
     let mut reader = stream.reader(&memory, batch, lists).unwrap();
     let ends = |from: u32, bytes: u64| {
         (from..n)
-            .find(|&v| index.data_range(from..v).end - index.data_range(from..v).start >= bytes)
+            .find(|&v| {
+                let records = index.data_ranges(from..v)[0].clone();
+                records.end - records.start >= bytes
+            })
             .unwrap()
     };
     let first = ends(0, window as u64 * 9 / 10);
@@ -391,9 +396,8 @@ fn a_reader_never_holds_more_than_reader_bytes() {
         targets[at..].sort_unstable();
         offsets.push(targets.len() as u64);
     }
-    let encoded = encode(&offsets, &targets).unwrap();
-    let index = AdjacencyIndex::parse(&encoded.index).unwrap();
-    let data = Counted::new(&encoded.data);
+    let Encoded { index, data } = encode(&offsets, &targets).unwrap();
+    let data = Counted::new(&data);
     let stream = Compressed::streamed(&index, &data, 0).unwrap();
     let batch = Settings::default().batch_entries;
     let budget = Arc::new(Budget::unlimited());
@@ -411,6 +415,150 @@ fn a_reader_never_holds_more_than_reader_bytes() {
         "{} B reserved, {bound} B bound",
         budget.peak()
     );
+}
+
+/// The longest record there is, 5 GiB, is more than a 32-bit target addresses, and no test holds
+/// it: the budget refuses the buffer of a reader that is asked for it, on every target.
+#[test]
+fn a_record_past_4_gib_is_refused_by_the_budget() {
+    /// A data part that nothing reads.
+    struct Unread(u64);
+
+    impl ByteSource for Unread {
+        fn len(&self) -> u64 {
+            self.0
+        }
+
+        fn read_at(&self, _: u64, _: &mut [u8]) -> Result<(), ReadError> {
+            unreachable!("the budget has no room for the record")
+        }
+    }
+
+    let (degree, record) = (u64::from(u32::MAX), (5 << 30) - 1);
+    // The index of one node (`docs/spec/eg-adjacency.md` § 3): the header, the line of the node,
+    // whose one long list is in four units of the table, the last line, and the table.
+    let version = 2;
+    let index: Vec<u8> = [
+        [u64::from_le_bytes(*b"EGADJIDX"), version, 1, degree],
+        [record, 4, 0, 0],
+        [record, 1 << 47, 0x80, 0],
+        [0; 4],
+        [record | 4 << 48, degree, 0, 0],
+        [0; 4],
+    ]
+    .as_flattened()
+    .iter()
+    .chain(&[degree, record])
+    .flat_map(|word| word.to_le_bytes())
+    .collect();
+    let index = AdjacencyIndex::parse(&index).unwrap();
+    let data = Unread(record);
+    let stream = Compressed::streamed(&index, &data, 0).unwrap();
+    let memory = Memory::from(Arc::new(Budget::new(1 << 20)));
+    let mut reader = stream.reader(&memory, 64, 1).unwrap();
+    let refused = stream.list(&mut reader, 0).unwrap_err();
+    assert!(
+        matches!(&refused, Error::Memory(MemoryError::Budget(e)) if e.needed > record),
+        "{refused}"
+    );
+}
+
+/// One reader that reads lists one by one, each much shorter than the window. The first takes two
+/// pages, and a later one of the same length lies on three: the buffer then doubles, to more than
+/// the longest record needs, and what the reader holds stays within [`Source::list_bytes`].
+#[test]
+fn a_buffer_that_doubles_for_a_list_stays_within_list_bytes() {
+    let (n, lists, degree) = (500_000_u32, 60_u32, 1_860_u32);
+    // Gaps of 257: two bytes each, so that a record is near the most that its entries take.
+    let targets: Vec<u32> = (0..lists)
+        .flat_map(|v| (0..degree).map(move |k| v + k * 257))
+        .collect();
+    let offsets: Vec<u64> = (0..=n)
+        .map(|v| u64::from(v.min(lists)) * u64::from(degree))
+        .collect();
+    let Encoded { index, data } = encode(&offsets, &targets).unwrap();
+    let data = Counted::new(&data);
+    let stream = Compressed::streamed(&index, &data, 64 << 10).unwrap();
+    let budget = Arc::new(Budget::unlimited());
+    let mut reader = stream.reader(&budget.clone().into(), 64, 1).unwrap();
+    let held = budget.used();
+    for v in 0..lists {
+        let (_, list) = stream.list(&mut reader, v).unwrap();
+        assert_eq!(list.len(), degree as usize);
+    }
+    let (most, bound) = (
+        budget.peak() - held,
+        stream.list_bytes(degree.into(), degree.into(), 64),
+    );
+    assert!(most <= bound, "{most} B reserved, {bound} B bound");
+}
+
+/// A line of the format holds the records of its long lists, then its short lists. A stream reads
+/// the short lists of a few nodes, and not the record of 400 KB of another node between: one page
+/// for them, and one for the records before, within [`Compressed::reader_bytes`]. Every range of
+/// the nodes, and nodes here and there of them, give the lists of the graph.
+#[test]
+fn a_stream_reads_the_short_lists_of_a_line_without_the_records_between() {
+    let n = 400_000_u32;
+    let degree = |v: u32| match v {
+        5 | 8 => 40,
+        20 => 100_000,
+        0..=47 => v % 4,
+        _ => 0,
+    };
+    let (mut offsets, mut targets) = (vec![0_u64], Vec::new());
+    for v in 0..n {
+        targets.extend((0..degree(v)).map(|k| 4 * k + v % 3));
+        offsets.push(targets.len() as u64);
+    }
+    let list = |v: u32| &targets[offsets[v as usize] as usize..offsets[v as usize + 1] as usize];
+    let Encoded { index, data } = encode(&offsets, &targets).unwrap();
+    let [records, apart] = index.data_ranges(0..10);
+    assert!(apart.start - records.end > 100_000 && !records.is_empty());
+    let data = Counted::new(&data);
+    let budget = Arc::new(Budget::unlimited());
+    let memory = Memory::from(budget.clone());
+    let (window, batch) = (4096, 64);
+    let stream = Compressed::streamed(&index, &data, window).unwrap();
+    let mut read = Vec::new();
+    for from in 0..48 {
+        for to in from..=48 {
+            let mut reader = stream.reader(&memory, batch, FRONTIER_GRAIN).unwrap();
+            read.clear();
+            let nodes: Vec<u32> = (from..to).collect();
+            let keep = |v: u32, _, l: &[u32]| read.push((v, l.to_vec()));
+            stream.lists(&mut reader, &nodes, keep).unwrap();
+            assert!(read.iter().all(|(v, l)| l == list(*v)), "{from}..{to}");
+            assert!(read.iter().map(|(v, _)| v).eq(&nodes));
+            if !(from..to).contains(&20) {
+                assert!(data.take() <= 4 * 4096, "{from}..{to}");
+            }
+            data.take();
+        }
+    }
+    let mut reader = stream.reader(&memory, batch, FRONTIER_GRAIN).unwrap();
+    let mut state = SplitMix64::new(5);
+    for _ in 0..200 {
+        let picked = state.next_u64() & state.next_u64();
+        for scan in [false, true] {
+            read.clear();
+            let keep = |v: u32, _, l: &[u32]| read.push((v, l.to_vec()));
+            let pass = |v: u32| picked >> v & 1 == 1;
+            let nodes: Vec<u32> = (0..64).filter(|&v| pass(v)).collect();
+            if scan {
+                stream.begin_task(&mut reader, 0..64);
+                stream.scan(&mut reader, 0..64, pass, keep).unwrap();
+            } else {
+                stream.lists(&mut reader, &nodes, keep).unwrap();
+            }
+            assert!(read.iter().all(|(v, l)| l == list(*v)), "{nodes:?}");
+            assert!(read.iter().map(|(v, _)| v).eq(&nodes));
+        }
+    }
+    let sizes = (n, index.entries(), index.data_bytes());
+    let bound = Compressed::reader_bytes(sizes.0, sizes.1, sizes.2, 100_000, window, batch);
+    // The readers were alive one at a time, and the last beside none.
+    assert!(budget.peak() <= bound, "{} > {bound}", budget.peak());
 }
 
 /// Records the ranges advised with `WillNeed`.
@@ -440,9 +588,9 @@ impl ByteSource for Advised {
 /// own instead of being taken into it.
 #[test]
 fn prefetch_advises_every_record_of_a_frontier_in_any_order() {
-    let (encoded, index) = encoded(20_000);
+    let (records, index) = encoded(20_000);
     let data = Advised {
-        bytes: MemorySource::new(encoded.data.clone()),
+        bytes: MemorySource::new(records.clone()),
         ranges: std::sync::Mutex::new(Vec::new()),
     };
     let stream = Compressed::streamed(&index, &data, 0).unwrap();
@@ -453,7 +601,7 @@ fn prefetch_advises_every_record_of_a_frontier_in_any_order() {
     stream.prefetch(&nodes);
     let ranges = data.ranges.into_inner().unwrap();
     for &v in &nodes {
-        let r = index.record_range(everygraph_core::NodeId::new(v));
+        let r = index.data_ranges(v..v + 1)[0].clone();
         let covered = r.is_empty() || ranges.iter().any(|a| a.start <= r.start && r.end <= a.end);
         assert!(covered, "the record of {v}, {r:?}, is not advised");
     }
@@ -623,7 +771,7 @@ impl Streamed {
         let e = encode(&l.offsets, &l.targets).unwrap();
         let degrees = l.offsets.windows(2).map(|w| (w[1] - w[0]) as u32);
         Self {
-            index: AdjacencyIndex::parse(&e.index).unwrap(),
+            index: e.index,
             counted: Counted::new(&e.data),
             weight: l.weight.clone(),
             entries: l.targets.len() as u64,

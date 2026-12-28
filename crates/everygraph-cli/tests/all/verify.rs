@@ -68,8 +68,12 @@ fn graph_file(dir: &Path, keys: usize) -> PathBuf {
         ..Provenance::default()
     };
     for (name, kind, bytes) in [
-        ("adjacency.out.index", Kind::ADJACENCY_INDEX, &e.index),
-        ("adjacency.out.data", Kind::ADJACENCY_DATA, &e.data),
+        (
+            "adjacency.out.index",
+            Kind::ADJACENCY_INDEX,
+            e.index.as_bytes(),
+        ),
+        ("adjacency.out.data", Kind::ADJACENCY_DATA, &e.data[..]),
     ] {
         w.add_section(name, kind, bytes, None).unwrap();
     }
@@ -383,8 +387,12 @@ fn with_communities(dir: &Path, volume: [u64; 2]) -> PathBuf {
     w.add_result_part(&key, "1/volume", volume).unwrap();
     let q = encode(&[0, 2, 4], &[0, 1, 0, 1]).unwrap();
     for (part, kind, bytes) in [
-        ("1/quotient.data", Kind::RESULT_ADJACENCY_DATA, &q.data),
-        ("1/quotient.index", Kind::RESULT_ADJACENCY_INDEX, &q.index),
+        ("1/quotient.data", Kind::RESULT_ADJACENCY_DATA, &q.data[..]),
+        (
+            "1/quotient.index",
+            Kind::RESULT_ADJACENCY_INDEX,
+            q.index.as_bytes(),
+        ),
     ] {
         let mut s = w.begin_result_part(&key, part, kind).unwrap();
         s.write(bytes).unwrap();

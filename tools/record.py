@@ -54,7 +54,7 @@ SETTLED = dt.timedelta(seconds=60)
 ADDED = r" \((?:the review of )?PR #\d+\)"
 MARKS = re.compile(rf"(?:{ADDED})?(?: — done: PR #\d+.*)?$")
 # What may follow a box, or its start, in the line that ticks it: the evidence, or nothing.
-REST = re.compile(rf"(?:{ADDED})?\.?\s*(?P<cut>…|\.\.\.)?\s*(?:—\s*(?P<evidence>.*))?")
+REST = re.compile(rf"\.?(?:{ADDED})?\.?\s*(?P<cut>…|\.\.\.)?\s*(?:—\s*(?P<evidence>.*))?")
 
 
 def words(text: str) -> str:

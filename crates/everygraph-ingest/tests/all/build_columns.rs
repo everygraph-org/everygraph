@@ -1010,16 +1010,15 @@ fn text_of(n: u64, f: &dyn Fn(u64) -> (u64, u64)) -> Vec<u8> {
 /// ([`added_at_its_planned_least`]), for 2,400,000 rows `8+s h` (`h` below 8, `s` below
 /// 300,000) and no column: eight in-lists of 300,000 nodes. The graph identity is computed
 /// from the out-adjacency alone, so the in-lists do not size it: the least is the same on 1
-/// and 8 threads (pinned; an identity step over the in-lists made it 25,476,812 on 8
-/// threads and 10,441,740 on 1), and one byte below it the transposition without its
-/// checkpoint is refused for its largest bucket of lists.
+/// and 8 threads (pinned), and one byte below it the transposition without its checkpoint is
+/// refused for its largest bucket of lists.
 #[test]
 fn the_transposition_completes_at_the_least_its_cut_plans() {
     let in_hubs = text_of(2_400_000, &|i| (8 + i / 8, i % 8));
     let none = (false, false);
     let (one, _) = added_at_its_planned_least(&in_hubs, none, 1);
     let (eight, without) = added_at_its_planned_least(&in_hubs, none, 8);
-    assert_eq!((one, eight), (9_433_659, 9_433_659));
+    assert_eq!((one, eight), (6_956_363, 6_956_363));
     let memory = Memory::from(Arc::new(Budget::new(eight - 1)));
     let pool = NonZeroUsize::new(8).unwrap();
     let sink = MemorySource::new(without);

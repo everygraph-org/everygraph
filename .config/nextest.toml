@@ -30,7 +30,7 @@ slow-timeout = { period = "300s", terminate-after = 5 }
 
 # The platforms job of ci.yml (macOS, Windows, Linux aarch64), at tier `nightly`: a
 # hosted Windows runner is the slowest and passes the default five minutes, so a test is
-# killed after ten there, inside the job's 65. No failure stops the run: nobody has these
+# killed after ten there, inside the job's 80. No failure stops the run: nobody has these
 # systems at hand, so one run shows all that is wrong there.
 [profile.platforms]
 fail-fast = false

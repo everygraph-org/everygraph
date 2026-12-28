@@ -108,10 +108,10 @@ where
 }
 
 /// The blocks of out-lists the transposition reads at once, at least `block_entries`
-/// entries each: the first block of each run, and the end.
+/// entries each: the first node of each, and the end.
 #[must_use]
-pub fn transpose_block_runs(index: &AdjacencyIndex, block_entries: u64) -> Vec<usize> {
-    build::transpose::block_runs(index, block_entries)
+pub fn transpose_blocks(index: &AdjacencyIndex, block_entries: u64) -> Vec<u32> {
+    build::transpose::block_starts(index, block_entries)
 }
 
 /// `reader`, decoding `step` rows at a time instead of the product's step.

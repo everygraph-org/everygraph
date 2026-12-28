@@ -558,9 +558,8 @@ Rules for the lines:
     default is the smallest budget that fits the plan on its threads, and the plan says
     why on its `budget` line; a graph file's edges then stay on disk. A read, whose
     smallest budget is not known before its input is read, has no default there and
-    asks for a budget (`eg.read`, until #668 decides a build at its
-    cut; the command line's `ingest`, `info`, `export` and `verify` take 8 GB until
-    #425, while `run` plans).
+    asks for a budget (`eg.read`); the command line's `ingest` takes 8 GB, and its
+    `info`, `export` and `verify` take no limit.
   - The `budget` line always says where the figure came from. This is the one setting a
     user may give; nothing else needs configuring.
 - **P-21** The budget bounds the process, and the ledger gets the budget less a
@@ -726,11 +725,11 @@ Rules for the lines:
 
   | System | What holds for the process | Kind | Evidence (exploratory; rows under `bench/results/matrix/exploratory/`) |
   |---|---|---|---|
-  | Linux on x86-64, kernel 6.12, cgroup v2, pages of 4 KiB, ext4; the process alone in a control group whose hard limit is the budget | No OOM kill at a budget that a plan names | enforced | This host: the no-OOM suite (`crates/everygraph-memtest/tests/cgroup.rs`); `20261201T095800Z-runner-reserve-host-linux-x86_64` (10 graphs, 1 to 16 threads); com-friendster, a file of 10.7 GB read cold, at its smallest budget on the map (PR #846); its stream read direct at 2,313,211,225 bytes, the smallest budget that the planner of PR #895 (600ac6366) named, which counted the whole file's index (`20261209T124652Z-stream-smallest-linux-x86_64`). The planner now names 2,289,484,998 bytes, not yet run (#851) |
+  | Linux on x86-64, kernel 6.12, cgroup v2, pages of 4 KiB, ext4; the process alone in a control group whose hard limit is the budget | No OOM kill at a budget that a plan names | enforced | This host: the no-OOM suite (`crates/everygraph-memtest/tests/cgroup.rs`); `20261201T095800Z-runner-reserve-host-linux-x86_64` (10 graphs, 1 to 16 threads); com-friendster, a file of 10.7 GB read cold, at its smallest budget on the map (PR #846); its stream read direct at 2,313,211,225 bytes, the smallest budget that the planner of PR #895 (600ac6366) named, which counted the whole file's index (`20261209T124652Z-stream-smallest-linux-x86_64`). The planner now names 2,289,484,998 bytes, not yet run (#298) |
   | Linux on the GitHub runners `ubuntu-24.04` (x86-64) and `ubuntu-24.04-arm`, kernel 7.0, cgroup v2, pages of 4 KiB; the same limit | The same | enforced | `20261201T103000Z-runner-reserve-ubuntu-24.04` and `-ubuntu-24.04-arm`: 10 small graphs, 1 to 4 threads, no file read cold; the file system is not recorded |
   | Windows Server 2025 (`windows-latest`); a job object whose memory limit is the budget | The peak commit charge within the budget, and no commit refused | enforced, in the matrix | `20261201T103000Z-runner-reserve-windows-latest` (10 small graphs, 1 to 4 threads, before the job object); matrix run 47655792111 (with it) |
-  | macOS on arm64, Darwin 25.6, pages of 16 KiB (`macos-latest`) | The peak footprint within the budget; nothing enforces it | measured | `20261206T152248Z-runner-footprint-macos-latest`: 3 small graphs, 1 and 3 threads. The footprint beyond the ledger, 2 to 22 MiB, has no cause yet (#566) |
-  | Any other Linux system under a hard limit: another kernel, file system or page size, cgroup v1 | The same reserve. The monitor stops a run that holds more than its reserve outside the ledger, with a refusal that names a budget (not built: #566) | watched | None |
+  | macOS on arm64, Darwin 25.6, pages of 16 KiB (`macos-latest`) | The peak footprint within the budget; nothing enforces it | measured | `20261206T152248Z-runner-footprint-macos-latest`: 3 small graphs, 1 and 3 threads. The footprint beyond the ledger, 2 to 22 MiB, has no cause yet (#1028) |
+  | Any other Linux system under a hard limit: another kernel, file system or page size, cgroup v1 | The same reserve. The monitor stops a run that holds more than its reserve outside the ledger, with a refusal that names a budget (not built: #1028) | watched | None |
   | A control group or a job shared with other processes; the engine inside Python or another program; a system that reports no memory figure | Nothing about the process: the first statement alone | the engine only | — |
 
   A system enters an enforced or a measured row only by a green run of the validation
@@ -2887,8 +2886,8 @@ Nothing was changed.
 
 - **M-4** In a notebook the error is a card with the explanation first and the traceback
   folded beneath it (`notebook.html`, cell 7 and "The error card with the traceback
-  unfolded"); each way forward has a copy button. The card is 0.2's (§ 7); in 0.1 the
-  error prints in its text form.
+  unfolded"); each way forward has a copy button. The card comes with the
+  widget (§ 7); until then the error prints in its text form.
 - **M-5** With `--json` the error is one document on standard output. This is the only
   definition of an error or a refusal: the plan's `refusal` (§ 3.6), the `error` event
   (§ 4.6) and `to_dict()` of every Python exception are this document. Its key names
@@ -3392,7 +3391,7 @@ to go further. The point queries that can be cut short are `neighbors`, `khop`, 
   raise. Python's own formatting puts `FILE:LINE: TruncatedWarning: ` before the text,
   which therefore carries no `!` and no "cut short:" prefix of its own. The result's
   text form says it too, in its footer: `cut short at limit=10,000, in hop 2`
-  (`docs/api-sketch.md` § 2.5). In a notebook (from 0.2, with the cards of § 7) the
+  (`docs/api-sketch.md` § 2.5). In a notebook (with the cards of § 7) the
   result's card carries the "Cut short." note of `notebook.html` cell 8 — the same
   sentence and the call to go further — and the warning is issued as well, so a loop or a
   script that never displays the result still hears of it.
@@ -3486,7 +3485,7 @@ always settle).
 Stable codes of the warnings of an operation in 0.1 (the `code` of the `warning` event):
 `slow-gzip`, `read-only` (a result cannot be stored in the graph file, said before the work
 when the plan knows it (P-5), else after it: it is returned
-and computed again next time; from 0.2 it is kept for the session) and `old-scratch`
+and kept for the session, #464) and `old-scratch`
 (R-10). A result cut short is not one of them:
 point queries take no `progress=`, so they have no event stream; the mark is on the
 result (`truncated`) and the warning is Python's (M-12). Nor is one that did not
@@ -3556,8 +3555,8 @@ From `SPEC.md`, "Words", as rules that can be checked:
 
 The notebook is not a fourth design: each card is the text form with the same facts in
 the same order (`notebook.html`, "Rules for outputs" and "Text equivalents"). The cards
-come with the notebook widget in 0.2 (#76); in 0.1 a notebook shows the piped text form
-of every output, and the rules below that name a card (M-4, M-12) apply from 0.2. What
+come with the notebook widget (#76); until then a notebook shows the piped text form of
+every output, and the rules that name a card (M-4, M-12) do not apply. What
 this contract requires of #76:
 
 - one card per operation, driven only by the events of § 4.6;
