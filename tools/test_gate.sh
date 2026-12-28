@@ -5,11 +5,14 @@
 # host lock's class `gate`: two gates at once run their nextest step one after the other,
 # the second says that it waits and for how long; `fast` takes no lock. The class `long`:
 # a mutant run waits only for another long run, and a gate's test step and a mutant run
-# go at once, each on its half of the cores. The lanes: steps of two lanes run at once,
+# go at once, each on every core. While a measurement of time has the cores, a gate stays on
+# its half, and no measurement starts while a gate runs. The lanes: steps of two lanes run at once,
 # and the messages, the log, the failed and the skipped lists keep the order of the list,
 # also when two steps fail at once. `changed`: the tests of the changed packages and of
 # their dependents, built first without the lock, and the oracle's seeded half only when a
-# package it builds changed, in a scratch repository. The viewer's steps: only when the
+# package it builds changed, in a scratch repository. `merge` on a tree that `changed`
+# passed: without the tests of the packages that it ran, and no others. Documents only: their
+# checks and the tests that read them. The viewer's steps: only when the
 # branch reaches what they read.
 #
 #   tools/test_gate.sh
@@ -70,6 +73,8 @@ expect "both gates are green" "gate: green full,gate: green full" \
   "$(cat "$tmp/out-a" "$tmp/out-b" | paste -sd,)"
 expect "the second gate says how long it waited" 1 \
   "$(grep -c "nextest waited [0-9]* s for the host's gate lock" "$tmp/err-b")"
+expect "and so does its log, with the time of the step" 1 \
+  "$(grep -cE '^\[gate\] nextest ok \([0-9]+ s, after [0-9]+ s for the lock\)$' "$tmp/log-b")"
 expect "the first gate did not wait" 0 "$(grep -c wait "$tmp/err-a" || true)"
 
 # While another gate holds the class: `fast` runs without it; a test step gives up after
@@ -88,11 +93,14 @@ expect "the build of the tests runs without the lock, their run waits for it" \
   "$(EVERYGRAPH_LOCK_WAIT_S=1 gate d full --only nextest-build,nextest || true) $(grep -c "start d" "$tmp/steps")"
 exec 7>&-
 
-# The class `long`: a mutant run waits for another long run and gives up, ...
+# The class `long`: a mutant run waits for another long run and gives up, ... It is a copy: a
+# mutant run empties the build directory of its checkout, where a true one may be at work.
+mkdir -p "$tmp/mutants/tools"
+cp "$src/tools/mutants.sh" "$src/tools/host_lock.sh" "$src/tools/bound.sh" "$tmp/mutants/tools/"
 : >"$tmp/steps"
 exec 7>>"$tmp/everygraph-long.lock"
 flock -n 7
-EVERYGRAPH_LOCK_WAIT_S=1 "$src/tools/mutants.sh" crate x >/dev/null 2>"$tmp/err-m" && status=0 || status=$?
+EVERYGRAPH_LOCK_WAIT_S=1 "$tmp/mutants/tools/mutants.sh" crate x >/dev/null 2>"$tmp/err-m" && status=0 || status=$?
 expect "tools/mutants.sh takes the class long, says that it waits, and gives up" \
   "75 1 1 0" "$status $(grep -c "^\[mutants\] crate waits for the host's long lock $tmp/everygraph-long.lock" "$tmp/err-m") \
 $(grep -c "^\[mutants\] crate: the host's long lock is still taken after" "$tmp/err-m") \
@@ -102,9 +110,9 @@ touch "$tmp/release-e"
 expect "a gate's test step runs while a long run holds the class long" "gate: green full" \
   "$(EVERYGRAPH_LOCK_WAIT_S=1 gate e full --only nextest)"
 exec 7>&-
-# ... and a mutant run and a gate's test step run at once, each on its half of the cores.
+# ... and a mutant run and a gate's test step run at once, each on every core.
 : >"$tmp/steps"
-(FAKE=m "$src/tools/mutants.sh" crate x >/dev/null 2>"$tmp/err-m") & pids+=($!)
+(FAKE=m "$tmp/mutants/tools/mutants.sh" crate x >/dev/null 2>"$tmp/err-m") & pids+=($!)
 await "$tmp/steps" "start m"
 gate f full --only nextest >"$tmp/out-f" & pids+=($!)
 await "$tmp/steps" "start f"
@@ -113,14 +121,43 @@ touch "$tmp/release-m" "$tmp/release-f"
 wait "${pids[@]}"; pids=()
 expect "both end, the gate green" "end f,end m gate: green full" \
   "$(grep end "$tmp/steps" | sort | paste -sd,) $(cat "$tmp/out-f")"
+. "$src/tools/host_lock.sh"
+expect "both on every core" "$(taskset -pc $$ | sed 's/.*: //') $(taskset -pc $$ | sed 's/.*: //')" \
+  "$(cat "$tmp/cpus-f") $(cat "$tmp/cpus-m")"
+timing() { (time_cores && echo free || echo taken); }  # whether a measurement could start
 if [ "$(lscpu -p=CORE | grep -v '^#' | sort -u | wc -l)" -gt 1 ]; then
-  . "$src/tools/host_lock.sh"
   cpus() { taskset -c "$1" sh -c 'taskset -pc $$' | sed 's/.*: //'; }
   expect "the halves are disjoint and hold every CPU" "$(lscpu -p=CPU | grep -v '^#' | sort -n | paste -sd,)" \
     "$(printf '%s,%s' "$(host_half gate)" "$(host_half long)" | tr , '\n' | sort -n | paste -sd,)"
-  expect "the gate runs on the class gate's half, the mutants on the class long's" \
-    "$(cpus "$(host_half gate)") $(cpus "$(host_half long)")" "$(cat "$tmp/cpus-f") $(cat "$tmp/cpus-m")"
+  half=$(cpus "$(host_half gate)")
+  touch "$tmp/release-t"
+  expect "no gate: a measurement of time may start" free "$(timing)"
+  time_cores
+  for mode in "full --only nextest" "fast --only fmt"; do
+    # shellcheck disable=SC2086  # words of a command
+    gate t $mode >/dev/null
+    expect "while a measurement has the cores, \`$mode\` runs on the half of the gates" "$half" "$(cat "$tmp/cpus-t")"
+  done
+  exec 6>&-
+  echo $$ >"$tmp/everygraph-time.first"
+  gate t full --only nextest >/dev/null
+  expect "and while one waits as first" "$half" "$(cat "$tmp/cpus-t")"
+  echo 999999999 >"$tmp/everygraph-time.first"
+  gate t full --only nextest >/dev/null
+  expect "not for one that is gone" "$(taskset -pc $$ | sed 's/.*: //')" "$(cat "$tmp/cpus-t")"
+  rm "$tmp/everygraph-time.first"
 fi
+: >"$tmp/steps"
+gate u fast --only fmt >/dev/null & pids+=($!)
+await "$tmp/steps" "start u"
+expect "while a gate runs, also without the lock, no measurement starts" taken "$(timing)"
+touch "$tmp/release-u"; wait "${pids[@]}"; pids=()
+expect "once it has ended, one may" free "$(timing)"
+for class in gate long; do
+  exec 7>>"$tmp/everygraph-$class.lock"; flock -n 7
+  expect "nor while the class $class is held by what knows no cores lock" taken "$(timing)"
+  exec 7>&-
+done
 
 # A gate started from a shell that ignores SIGINT (a background job) runs its steps with
 # SIGINT at its default: the Python package's Ctrl-C tests need it.
@@ -200,7 +237,7 @@ mkdir -p "$repo/tools" "$repo/crates/a" "$repo/crates/b" "$repo/crates/c" "$repo
 # shellcheck disable=SC2016  # expands in the fake script
 printf '#!/bin/sh\necho "$ORACLE_PART" >>"%s/seeded"\n' "$tmp" >"$repo/oracle/run-ci.sh"
 chmod +x "$repo/oracle/run-ci.sh"
-cp "$src/tools/gate.sh" "$src/tools/host_lock.sh" "$src/tools/changed_crates.py" "$src/tools/nightly-toolchain" \
+cp "$src/tools/gate.sh" "$src/tools/host_lock.sh" "$src/tools/changed_crates.py" "$src/tools/green_tree.sh" "$src/tools/nightly-toolchain" \
   "$repo/tools/"
 for c in a b c d e everygraph-oracle; do echo "$c" >"$repo/crates/$c/lib.rs"; done
 echo '#[path = "../a/lib.rs"]' >"$repo/crates/d/heap.rs"
@@ -214,7 +251,7 @@ cat >"$tmp/changed/cargo" <<EOF
 #!/bin/sh
 case \$1 in
   metadata) echo '{"packages": [$(package a ""), $(package b '{"name": "a"}, {"name": "serde"}'), $(package c ""), $(package d ""), $(package e ""), $(package everygraph-oracle '{"name": "e", "kind": "dev"}')]}' ;;
-  nextest) shift 2; echo "\$EVERYGRAPH_TIER \$*" >>"$tmp/nextest" ;;
+  nextest) shift 2; echo "\${EVERYGRAPH_TIER:-none} \$*" >>"$tmp/nextest"; [ ! -e "$tmp/tests-fail" ] ;;
 esac
 EOF
 chmod +x "$tmp/changed/cargo"
@@ -234,19 +271,108 @@ echo new >>"$repo/design/x.md"; echo new >"$repo/viewer/x.ts"
 expect "no package changed: the steps are skipped" "gate: green changed skipped=changed-build,changed, " \
   "$(changed k), $(cat "$tmp/nextest")"
 echo new >>"$repo/crates/a/lib.rs"
+abd="package(=a) | package(=b) | package(=d)"
 expect "a changed package and its dependents, by Cargo.toml and by #[path], at tier pr, built, then run" \
-  "gate: green changed, pr --locked --no-run -p a -p b -p d|pr --locked --no-tests=fail -p a -p b -p d" \
+  "gate: green changed, pr --locked --no-run --workspace -E $abd|pr --locked --no-tests=fail --workspace -E $abd" \
   "$(changed l), $(paste -sd'|' "$tmp/nextest")"
 git -C "$repo" checkout -q crates/a/lib.rs
 echo new >"$repo/crates/c/new.rs"
-expect "a new file counts" "pr --locked --no-tests=fail -p c" "$(changed m >/dev/null; tail -n 1 "$tmp/nextest")"
+expect "a new file counts" "pr --locked --no-tests=fail --workspace -E package(=c)" "$(changed m >/dev/null; tail -n 1 "$tmp/nextest")"
 echo new >>"$repo/docs/x.md"
+expect "a document that no test reads adds no package" "pr --locked --no-tests=fail --workspace -E package(=c)" \
+  "$(changed n1 >/dev/null; tail -n 1 "$tmp/nextest")"
+echo new >"$repo/deny.toml"
 expect "a file outside every package: the workspace" "pr --locked --no-tests=fail --workspace" \
   "$(changed n >/dev/null; tail -n 1 "$tmp/nextest")"
 expect "nothing the seeded half builds changed: no seeded bugs" "" "$(cat "$tmp/seeded")"
 echo new >"$repo/crates/e/new.rs"
 expect "a package the seeded half builds changed: the seeded half too" "gate: green changed seeded" \
   "$(changed o) $(cat "$tmp/seeded")"
+
+# `merge` leaves out the tests of the packages that `changed` ran and passed on this tree.
+# Its other steps fail here; what the step `nextest` got is what counts.
+commit_all() { git -C "$repo" add -A; git -C "$repo" -c user.name=test -c user.email=test@example.org commit -q -m "$1"; }
+merged() {  # merged ID [NAME=VALUE...]: the arguments of nextest in a whole `merge`
+  local id=$1; shift; : >"$tmp/nextest"
+  (cd "$repo" && env "$@" PATH="$tmp/changed:$PATH" EVERYGRAPH_GATE_LOG="$tmp/log-$id" tools/gate.sh merge >/dev/null 2>"$tmp/err-$id") || true
+  paste -sd'|' "$tmp/nextest"
+}
+marks=$repo/.git/everygraph-green-trees
+all="none --workspace --locked --no-run|none --locked --workspace"
+rest="none --workspace --locked --no-run|none --locked --workspace --no-tests=pass -E not (package(=c))"
+git -C "$repo" switch -q -c lane; git -C "$repo" clean -fdq; git -C "$repo" checkout -q .
+echo new >"$repo/crates/c/new.rs"
+changed s1 >/dev/null
+expect "a green \`changed\` on a tree with a new file leaves no mark" no "$([ -s "$marks" ] && echo yes || echo no)"
+commit_all c
+touch "$tmp/tests-fail"
+expect "a red one neither" "gate: red changed failed=changed-build,changed no" "$(changed s2) $([ -s "$marks" ] && echo yes || echo no)"
+rm "$tmp/tests-fail"
+for v in NEXTEST_PROFILE=queue NEXTEST_RETRIES=2 NEXTEST_NO_TESTS=pass RUSTUP_TOOLCHAIN=nightly RUSTFLAGS=-Cdebug-assertions=off CARGO_PROFILE_DEV_OPT_LEVEL=3; do
+  expect "nor one with ${v%%=*} set: its tests ran in another way" "gate: green changed no" \
+    "$(export "${v?}"; changed s2 | tail -n 1) $([ -s "$marks" ] && echo yes || echo no)"
+done
+expect "no mark: every test" "$all" "$(merged s3)"
+changed s4 >/dev/null
+expect "the mark names the packages that ran" "$(git -C "$repo" rev-parse 'HEAD^{tree}') tests=c" "$(cat "$marks")"
+expect "it is no green merge" 1 "$(cd "$repo" && tools/green_tree.sh has "$(git rev-parse 'HEAD^{tree}')" merge; echo $?)"
+expect "on its tree, \`merge\` builds every test and leaves out those that ran" "$rest" "$(merged s5)"
+expect "and says so" 1 "$(grep -c 'nextest leaves out what .* passed on this tree: c$' "$tmp/err-s5")"
+expect "and leaves out no other step" "$(grep -oE '^\[gate\] [a-z0-9-]+ (ok|FAILED)' "$tmp/err-s3")" \
+  "$(grep -oE '^\[gate\] [a-z0-9-]+ (ok|FAILED)' "$tmp/err-s5")"
+expect "with other time limits: all run" "$all" "$(merged s6 NEXTEST_PROFILE=queue)"
+expect "at another tier the tests are others: all run" "${all//none/nightly}" "$(merged s6 EVERYGRAPH_TIER=nightly)"
+echo more >>"$repo/crates/c/new.rs"
+expect "with a change that is not in the tree: all run" "$all" "$(merged s7)"
+commit_all more
+expect "on another tree: all run" "$all" "$(merged s8)"
+echo new >>"$repo/deny.toml"; commit_all lock
+changed s9 >/dev/null
+expect "when \`changed\` ran the workspace: built, not run again" "none --workspace --locked --no-run" "$(merged s10)"
+expect "and listed as skipped" 1 "$(grep -c '^\[gate\] nextest skipped: .changed. passed every test on this tree$' "$tmp/err-s10")"
+
+# Only documents differ: the document checks and the tests that read a document that differs.
+steps_of() { grep -oE '^\[gate\] [a-z0-9-]+ (ok|FAILED|skipped)' "$tmp/err-$1" | cut -d' ' -f2 | paste -sd,; }
+doc_steps=$("$src/tools/gate.sh" list | awk '$1 == "merge" && $2 == "docs" { print $3 }' | paste -sd,)
+readers="(package(=everygraph-cli) & binary(=all) & test(/^commands::/)) | (package(=everygraph-host) & binary(=all) & test(/^render::/))"
+mkdir "$repo/docs/tools"
+git -C "$repo" switch -q -c words dev; echo new >>"$repo/docs/x.md"; echo rule >"$repo/RULES.md"; commit_all words
+expect "a document that no test reads: no test in \`merge\`" "" "$(merged w1)"
+expect "but its checks, and the host paths" "host-paths,$doc_steps,nextest-build,nextest" "$(steps_of w1)"
+expect "and in \`changed\` too" " host-paths,$doc_steps,changed-build,changed" "$(changed w2 >/dev/null; cat "$tmp/nextest") $(steps_of w2)"
+# shellcheck disable=SC2016  # Markdown, not a command
+printf 'Text.\n```json\n{"$schema": 1}\n```\n' >"$repo/docs/ux-contract.md"; commit_all contract
+expect "a contract with a new schema: every test" "$all" "$(merged w3)"
+git -C "$repo" update-ref refs/remotes/origin/dev HEAD
+echo More. >>"$repo/docs/ux-contract.md"; commit_all text
+expect "a contract with the same schemas: the tests that read its text" \
+  "none --workspace --locked --no-run|none --locked --workspace -E $readers" "$(merged w4)"
+expect "in \`changed\` too" "pr --locked --no-run --workspace -E $readers|pr --locked --no-tests=fail --workspace -E $readers" \
+  "$(changed w5 >/dev/null; paste -sd'|' "$tmp/nextest")"
+for f in crates/c/lib.rs tools/x.sh docs/tools/x.py viewer/x.ts README.md .config/nextest.toml oracle/x.md; do
+  git -C "$repo" switch -q -C one words; mkdir -p "$(dirname "$repo/$f")"; echo new >>"$repo/$f"; commit_all one
+  expect "with $f, every step runs" "$all $(steps_of s3)" "$(merged w6) $(steps_of w6 | sed s/,viewer,viewer-firefox//)"
+done
+git -C "$repo" update-ref refs/remotes/origin/dev HEAD
+expect "nothing differs from dev: every step runs" "$all $(steps_of s3)" "$(merged w7) $(steps_of w7)"
+git -C "$repo" switch -q -C one words
+# A green run of the document checks says nothing of a base that dev does not have.
+mkdir -p "$repo/docs/tools"
+for t in $("$src/tools/gate.sh" list | awk '$1 == "merge" && $2 == "docs"' | grep -oE '[a-z/]+/[a-z_]+\.py') tools/check_host_paths.py; do
+  mkdir -p "$(dirname "$repo/$t")"; : >"$repo/$t"
+done
+commit_all checks; checks=$(git -C "$repo" rev-parse HEAD)
+echo new >>"$repo/docs/x.md"; commit_all words
+green() { (cd "$repo" && tools/green_tree.sh has "$(git rev-parse 'HEAD^{tree}')" merge && echo green || echo no); }
+merged w8 EVERYGRAPH_BASE="$checks" >/dev/null
+expect "green against a base that is not in dev: the tree is not recorded" "0 no" \
+  "$(grep -c FAILED "$tmp/err-w8") $(green)"
+git -C "$repo" update-ref refs/remotes/origin/dev "$checks"
+merged w9 >/dev/null
+expect "green against dev: it is" "0 green" "$(grep -c FAILED "$tmp/err-w9") $(green)"
+git -C "$repo" switch -q -C dev "$(git -C "$repo" rev-list --max-parents=0 dev)"
+git -C "$repo" update-ref refs/remotes/origin/dev HEAD
+echo new >>"$repo/docs/x.md"; echo new >"$repo/viewer/x.ts"
 
 # The viewer's steps, in the same repository: in `merge` only when the branch reaches what
 # they read, the one in Firefox only with a display.
@@ -275,5 +401,36 @@ expect "a step waits for a live merge gate" "yes" "$([ "$waited" -ge 2 ] && echo
 waited=$( (EVERYGRAPH_LOCK_DIR=$first_dir EVERYGRAPH_GATE_FIRST="$merge_pid" EVERYGRAPH_LOCK_HELD="" bash -c '
   . tools/host_lock.sh; t0=$SECONDS; take_host_lock gate "[t]" "a step" 2>/dev/null; echo $((SECONDS - t0))') )
 expect "the merge gate's own steps do not wait" "yes" "$([ "$waited" -le 1 ] && echo yes || echo "no ($waited s)")"
+
+# A suite run by hand is built at once, and runs in its turn with the gates.
+mkdir "$tmp/suite"
+cat >"$tmp/suite/cargo" <<EOF
+#!/usr/bin/env bash
+flock -n "$first_dir/everygraph-gate.lock" true && free=free || free=taken
+echo "\$free \${EVERYGRAPH_LOCK_HELD:-none} \$*" >>"$tmp/suite/ran"
+case "\$*" in
+  *--no-run*) ;;
+  *hang*) trap 'sleep 1; echo ended >>"$tmp/suite/ran"; exit 143' TERM; echo \$\$ >"$tmp/suite/pid"; while :; do sleep 0.2; done ;;
+  *) exit 3 ;;
+esac
+EOF
+chmod +x "$tmp/suite/cargo"
+suite() { env -u EVERYGRAPH_HOST_CLASS -u EVERYGRAPH_LOCK_HELD -u EVERYGRAPH_GATE_FIRST PATH="$tmp/suite:$PATH" \
+  EVERYGRAPH_LOCK_DIR="$first_dir" "$@" tools/suite.sh -p a --no-fail-fast -- b 2>/dev/null || echo "status $?"; }
+wait "$merge_pid" 2>/dev/null || true
+expect "a suite takes the lock of the gates for its run, not for its build, and gives its status" \
+  "status 3 free none nextest run --no-run -p a -- b|taken gate nextest run -p a --no-fail-fast -- b" "$(suite) $(paste -sd'|' "$tmp/suite/ran")"
+rm "$tmp/suite/ran"
+exec 5>>"$first_dir/everygraph-gate.lock"; flock 5
+expect "it does not run while a gate has the lock" "status 75 taken none nextest run --no-run -p a -- b" \
+  "$(suite EVERYGRAPH_LOCK_WAIT_S=1) $(paste -sd'|' "$tmp/suite/ran")"
+exec 5>&-
+rm "$tmp/suite/ran"
+(exec env -u EVERYGRAPH_HOST_CLASS -u EVERYGRAPH_LOCK_HELD -u EVERYGRAPH_GATE_FIRST PATH="$tmp/suite:$PATH" \
+  EVERYGRAPH_LOCK_DIR="$first_dir" tools/suite.sh -p hang >/dev/null 2>&1) & stopped=$!
+for _ in $(seq 100); do [ -s "$tmp/suite/pid" ] && break; sleep 0.1; done
+kill "$stopped"; flock -w 20 "$first_dir/everygraph-gate.lock" echo free >>"$tmp/suite/ran"; wait "$stopped" || true
+expect "a suite that is stopped ends its tests, and then gives the lock back" "ended|free" \
+  "$(sed 1,2d "$tmp/suite/ran" | paste -sd'|')"
 
 if [ $fails = 0 ]; then echo "test_gate: all passed"; else echo "test_gate: $fails failed"; exit 1; fi

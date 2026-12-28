@@ -13,13 +13,15 @@
 # --first goes before one with it (a merge gate, a timed trial), whose memory would have to
 # be half the cap larger. Linux 7.0 often ends a second one too, before the memory of the
 # first is back, when that one is growing; 6.12 does not. --weight is the share of the CPU
-# among them (CPUWeight, 100 for the others).
+# among them (CPUWeight, 100 for the others); `idle` is the least: the command gets only the
+# time of a core that no other wants. The command has it in EVERYGRAPH_CPU_WEIGHT, for the
+# scopes that it opens itself (tools/matrix.py).
 #
-# The server of the shared compile cache is a service of its own in the slice, on the half of
-# the cores of the class `gate` (tools/host_lock.sh) and with a limit of 20G. Else the first
-# command that compiles starts it: it then stays in that command's limit and on that
-# command's cores, and compiles there for everyone. A server that runs already is left as it
-# is.
+# The server of the shared compile cache is a service of its own in the slice, on every core
+# and with a limit of 20G; while a measurement of time runs, tools/longrun.sh keeps it on the
+# half of the gates. Else the first command that compiles starts it: it then stays in that
+# command's limit and on that command's cores, and compiles there for everyone. A server that
+# runs already is left as it is.
 #
 # Pages of a file count while they are in memory, in the limit and in the cap, and leave when
 # the room is needed: a timing says under which limit it ran.
@@ -33,7 +35,7 @@ adjust=500 weight=()
 while :; do
   case ${1:-} in
     --first) adjust=0; shift ;;
-    --weight) weight=(-p "CPUWeight=${2:?}"); shift 2 ;;
+    --weight) weight=(-p "CPUWeight=${2:?}"); export EVERYGRAPH_CPU_WEIGHT=$2; shift 2 ;;
     *) break ;;
   esac
 done
@@ -54,11 +56,9 @@ systemctl --user set-property --runtime "$slice" MemoryMax="$cap" MemorySwapMax=
 server=${slice%.slice}-sccache
 if [ "$(basename "${RUSTC_WRAPPER:-none}")" = sccache ] && ! systemctl --user -q is-active "$server" &&
   ! pgrep -xu "$(id -u)" sccache >/dev/null; then
-  # shellcheck source=tools/host_lock.sh
-  . "$(dirname "${BASH_SOURCE[0]}")/host_lock.sh"
   # Two that start it at once: the second is refused, and the first one serves both.
   systemd-run --user -q --collect --unit="$server" --slice="$slice" -p MemoryMax=20G -p MemorySwapMax=0 \
-    -p OOMPolicy=continue -p OOMScoreAdjust=500 -p CPUAffinity="$(host_half gate)" \
+    -p OOMPolicy=continue -p OOMScoreAdjust=500 \
     -E SCCACHE_START_SERVER=1 -E SCCACHE_NO_DAEMON=1 -E SCCACHE_IDLE_TIMEOUT=0 -E "PATH=$PATH" \
     "$(command -v sccache)" 2>/dev/null || true
 fi

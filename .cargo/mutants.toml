@@ -5,6 +5,11 @@
 test_tool = "nextest"
 additional_cargo_args = ["--locked"]
 
+# A run gets only the time that the other work of the host leaves (tools/mutants.sh), so its
+# tests may take many times as long as in the run without a mutant, which sets the limit.
+timeout_multiplier = 20
+minimum_test_timeout = 60
+
 # cargo-mutants skips the arguments of `with_capacity` by default, as Google's arid-node
 # rules skip capacity arithmetic. Here those mutants test the memory promise: a wrong
 # capacity breaks the budget, and the heap tests compare the ledger with what the
