@@ -4,39 +4,61 @@
 //! from the stored tree before anything is held.
 
 use everygraph_community::hierarchy::HierarchyError;
-use everygraph_community::map::StoredMap;
+use everygraph_community::map::{RegionCounts, StoredMap};
 use everygraph_core::{ByteSource, InsufficientBudget, MAX_ALLOCATION_BYTES, Memory, MemoryError};
 
+use super::leaf::{SOLVED, words};
 use super::place;
 
 /// Bytes a region in the stage that places the regions: its first child (4), its nodes
 /// (4), its internal weight and its volume (16) and its disc (12).
-pub(super) const REGION_PLACES: u64 = 36;
+const REGION_PLACES: u64 = 36;
+/// Bytes a region in the stage that turns them: its first child (4), its disc (12), its first
+/// node (4), the words of the pairs before it (8), its links (24) and its turn (24), which its
+/// parent (4) is gone before.
+const REGION_TURNS: u64 = 76;
+/// Bytes a node in that stage: its leaf (4), and where the scan's blocks start (1 at most).
+const NODE_TURNS: u64 = 5;
 /// Bytes a region in the stage that places the nodes: its disc (12), the radius of its
-/// nodes (4), its first node (4), its first cell (8), and the next node while the nodes
-/// are grouped (4).
-pub(super) const REGION_NODES: u64 = 32;
+/// nodes (4), its first node (4), the words of the pairs before it (8), its disc on the map (24),
+/// and the next node while the nodes are grouped (4).
+const REGION_NODES: u64 = 56;
 /// Bytes a node in that stage: its leaf (4), its position in the order of the leaves (4),
 /// its place (8), and where the scan's blocks start (1 at most).
-pub(super) const PER_NODE: u64 = 17;
+const PER_NODE: u64 = 17;
+/// Bytes a node of a batch, beside the pairs: its links (24), and what finds the twins (8, 4
+/// and 4).
+pub(super) const BATCH_NODE: u64 = 40;
 /// Entries that a reader of the sibling graph decodes at once, about.
 pub(super) const SIBLING_BATCH: usize = 4096;
-/// The least that the pairs inside the leaves get is this share of them all: they are at
-/// most 8 bytes a node in leaves of 64 nodes, so a smaller budget would save less than half
-/// a byte a node and read the graph more times.
+/// The least that the leaves of a batch get is this share of them all: they are about 48 bytes
+/// a node in leaves of 64 nodes, so a smaller budget would save less than 3 bytes a node and
+/// read the graph more times.
 const LEAST_SHARE: u64 = 16;
 /// The arrays that each stage holds at once, at most, each of which a page backend rounds.
 /// The first: the five of [`REGION_PLACES`] and a part of the sibling graph. The second: the
-/// seven of [`REGION_NODES`] and [`PER_NODE`], the pairs, and the starts of the blocks.
-const ARRAYS: [u64; 2] = [6, 9];
+/// parents and five more of [`REGION_TURNS`], the leaves, and the starts of the blocks. The
+/// third: the eight of [`REGION_NODES`] and [`PER_NODE`] beside a batch, its five, and the starts
+/// of the blocks.
+const ARRAYS: [u64; 3] = [6, 8, 14];
 
-/// The cells of 64 bits that hold which nodes of a leaf of `nodes` nodes are neighbours: a
-/// bit for each two. A leaf of one node has none.
-pub(super) fn cells(nodes: u32) -> u64 {
-    if nodes < 2 {
-        return 0;
+/// The words of the pairs inside `region`, a leaf; none for another.
+pub(super) fn leaf_words(region: RegionCounts) -> u64 {
+    if region.children == 0 {
+        words(region.nodes, region.internal)
+    } else {
+        0
     }
-    u64::from(nodes) * u64::from(nodes.div_ceil(64))
+}
+
+/// The bytes that `region` has in a batch when it is a leaf.
+fn batch_bytes(region: RegionCounts) -> u64 {
+    if region.children == 0 {
+        let pairs = leaf_words(region).saturating_mul(8);
+        pairs.saturating_add(BATCH_NODE * u64::from(region.nodes))
+    } else {
+        0
+    }
 }
 
 /// A stage of a layout and the bytes it holds at most.
@@ -48,22 +70,25 @@ pub struct Stage {
     pub state: u64,
     /// The bytes of the workers: their readers and the room they place in.
     pub workers: u64,
-    /// The least it needs for the pairs inside the leaves, 0 for a stage without them.
-    pub least_pairs: u64,
+    /// The least it needs for a batch of leaves, 0 for a stage without them.
+    pub least_batch: u64,
 }
 
 /// The memory and the passes of a layout. [`build`](super::build) stays within it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Plan {
     /// The stages, in order.
-    pub stages: [Stage; 2],
-    /// The bytes given to the pairs inside the leaves of one batch.
+    pub stages: [Stage; 3],
+    /// The bytes given to one batch of leaves.
     pub pairs: u64,
-    /// The batches of whole leaves, each one pass over the graph's lists: at the least budget
+    /// The passes over the graph's lists: one that turns the regions, when some are between the
+    /// root and the leaves, and one for each batch of whole leaves. At the least budget these are
     /// about 16 on a large graph, and nearly twice as many where the leaves are few.
     pub passes: u32,
-    /// The most children of a region or nodes of a leaf.
-    pub(super) widest: u32,
+    /// Whether some regions are turned.
+    pub(super) turned: bool,
+    /// The most discs that are placed at once.
+    pub(super) widest: usize,
     /// The threads that it counts, and the window that they read the sibling graph in.
     pub(super) workers: usize,
     pub(super) window: usize,
@@ -79,7 +104,7 @@ impl Plan {
     ///
     /// A budget error whose `needed` is the least that the layout runs in, before
     /// anything is held; [`MemoryError::AllocationFailed`] for a tree with a region of more
-    /// than 8,191 children or nodes to place, whose room is more than one allocation
+    /// than 8,190 children to place, whose room is more than one allocation
     /// ([`MAX_ALLOCATION_BYTES`]); the errors of the stored tree.
     pub fn new<S: ByteSource + Sync>(
         tree: &StoredMap<'_, S>,
@@ -89,16 +114,21 @@ impl Plan {
         window: usize,
     ) -> Result<Self, HierarchyError> {
         let (regions, nodes) = (u64::from(tree.regions()), u64::from(tree.nodes()));
-        let (mut widest, mut all, mut largest) = (0, 0_u64, 0);
-        tree.each_region(|_, nodes, children| {
-            let leaf = children == 0;
-            widest = widest.max(if leaf { nodes } else { children });
-            if leaf {
-                all = all.saturating_add(8 * cells(nodes));
-                largest = largest.max(8 * cells(nodes));
-            }
+        let (mut most, mut widest, mut turned) = (0, 0, false);
+        let (mut all, mut largest) = (0_u64, 0);
+        tree.each_region(|x, region| {
+            most = most.max(region.children);
+            turned |= x > 0 && region.children > 0;
+            let nodes = if region.children == 0 {
+                region.nodes as usize
+            } else {
+                0
+            };
+            widest = widest.max(nodes.min(SOLVED)).max(region.children as usize);
+            all = all.saturating_add(batch_bytes(region));
+            largest = largest.max(batch_bytes(region));
         })?;
-        let room = place::scratch(widest as usize).saturating_mul(8);
+        let room = place::scratch(widest).saturating_mul(8);
         if room > MAX_ALLOCATION_BYTES {
             let refused = MemoryError::AllocationFailed {
                 purpose: "layout room",
@@ -106,7 +136,7 @@ impl Plan {
             };
             return Err(refused.into());
         }
-        let (siblings, sibling_reader) = tree.sibling_bytes(widest, window, SIBLING_BATCH)?;
+        let (siblings, sibling_reader) = tree.sibling_bytes(most, window, SIBLING_BATCH)?;
         let rounding = ARRAYS.map(|arrays| memory.pages().rounding().most(arrays));
         let each = workers as u64;
         let stages = [
@@ -114,27 +144,40 @@ impl Plan {
                 name: "regions",
                 state: REGION_PLACES * (regions + 1) + siblings + rounding[0],
                 workers: each * (sibling_reader + room),
-                least_pairs: 0,
+                least_batch: 0,
+            },
+            Stage {
+                name: "turns",
+                state: if turned {
+                    REGION_TURNS * (regions + 1) + NODE_TURNS * nodes + rounding[1]
+                } else {
+                    0
+                },
+                workers: each * (reader + room),
+                least_batch: 0,
             },
             Stage {
                 name: "nodes",
-                state: REGION_NODES * (regions + 1) + PER_NODE * nodes + rounding[1],
+                state: REGION_NODES * (regions + 1) + PER_NODE * nodes + rounding[2],
                 workers: each * (reader + room),
-                least_pairs: largest.max(all.div_ceil(LEAST_SHARE)),
+                least_batch: largest.max(all.div_ceil(LEAST_SHARE)),
             },
         ];
         let fixed = |s: &Stage| s.state.saturating_add(s.workers);
-        let least = stages.iter().map(|s| fixed(s) + s.least_pairs).max();
+        let least = stages
+            .iter()
+            .map(|s| fixed(s).saturating_add(s.least_batch))
+            .max();
         let least = least.unwrap_or(0);
         let available = memory.available();
         if available < least {
             let refused = InsufficientBudget::new("layout", least, available);
             return Err(MemoryError::from(refused).into());
         }
-        let pairs = (available - fixed(&stages[1])).min(all);
-        let (mut passes, mut left) = (0, 0);
-        tree.each_region(|_, nodes, children| {
-            let bytes = if children == 0 { 8 * cells(nodes) } else { 0 };
+        let pairs = (available - fixed(&stages[2])).min(all);
+        let (mut passes, mut left) = (u32::from(turned), 0);
+        tree.each_region(|_, region| {
+            let bytes = batch_bytes(region);
             if bytes > left {
                 (passes, left) = (passes + 1, pairs);
             }
@@ -144,6 +187,7 @@ impl Plan {
             stages,
             pairs,
             passes,
+            turned,
             widest,
             workers,
             window,
@@ -153,7 +197,7 @@ impl Plan {
     /// The bytes that the layout holds at most.
     #[must_use]
     pub fn peak(&self) -> u64 {
-        let [regions, nodes] = &self.stages;
-        (regions.state + regions.workers).max(nodes.state + nodes.workers + self.pairs)
+        let [regions, turns, nodes] = self.stages.map(|s| s.state + s.workers);
+        regions.max(turns).max(nodes + self.pairs)
     }
 }

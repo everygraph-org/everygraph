@@ -94,9 +94,10 @@ fn what_is_no_file_is_named_as_what_it_is() {
     let dir = dir("words", "no-file");
     fs::create_dir(dir.join("d")).unwrap();
     let commands = [&READS_A_GRAPH[..], &[&["ingest", "FILE"]]].concat();
+    // An ingest reads a folder of Parquet files.
     let text = "error: Cannot read d: it is a directory.\n\n  Ways forward:\n    \
                 give the path of a file";
-    each_says(&dir, "d", &commands, (1, "IoError"), text);
+    each_says(&dir, "d", &READS_A_GRAPH, (1, "IoError"), text);
     let stream = |name: &str, what: &str| {
         format!(
             "error: Cannot read {name}: it is {what}, and only a file can be read.\n\n  \

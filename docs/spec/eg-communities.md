@@ -106,9 +106,10 @@ is not served.
 
 The **map tree** of a partition (ADR 0016) is a tree of regions: the root is
 the graph, and the regions without children, the leaves, partition its nodes. It is
-the result `results/map/<key>` (operation `map`, version 3). Its key holds the options
+the result `results/map/<key>` (operation `map`, version 4). Its key holds the options
 of the Leiden run that found the partition (as in § 1), and `fan_out` (the most children
-of a region), `leaf` (the most nodes of a leaf), `region_objective`
+of a region), `leaf` (a region of more nodes is split where Leiden finds more than one
+community in it), `region_objective`
 (`modularity` or `cpm`: what Leiden maximizes when it splits a region) and `super`
 (`auto`, `always` or `never`). A rebuild with the same options replaces the map; whether the
 map it replaces had a super level is an input of the rebuild, not part of the key.
@@ -133,7 +134,7 @@ count, then by smallest node. So the numbering is a function of the tree.
 | 0 | root: the graph | — |
 | 1 | super: a group of communities of the partition, found by Leiden on the whole graph at a lower resolution | solid outline |
 | 2 | community: a community of the partition | solid outline |
-| 3 | subcommunity: a part of a community, split again for the map; or a bin of a region that Leiden cannot split, a run of its nodes in a breadth-first order | dashed outline |
+| 3 | subcommunity: a part of a community, split again for the map | dashed outline |
 | 4 | aggregate: the smaller children of one parent, "+N smaller communities"; or the communities without an edge, under the root | hatched; not drawn when its parent is an aggregate |
 
 The communities without an edge (their nodes have no neighbour other than themselves)
@@ -156,7 +157,7 @@ from the root; there is exactly one.
 `everygraph verify --deep` checks every stored map of the file's graph:
 
 1. The parents and the numbering are those above; no region has more than `fan_out`
-   children and no leaf more than `leaf` nodes (from the record); kind 0 is the root's only.
+   children (from the record); kind 0 is the root's only.
 2. On every path from the root, a super region and a community follow no community, a
    subcommunity follows one, an aggregate follows anything; every leaf has a community
    on its path. `membership` names leaves only.
@@ -179,6 +180,9 @@ from the root; there is exactly one.
   the map's levels are not partitions of the nodes, and the sibling graph is what the
   layout reads. Every pair of nodes counts once, so its entries are at most the
   graph's.
+- **A leaf has no bound on its nodes.** A region where Leiden finds one community, or that has
+  no edge between two of its nodes, is one leaf at any size: a star is one. A reader cannot take
+  `leaf` for a bound, and `verify` does not check it.
 - **The kind is stored, the aggregate's count is not**: the communities under an
   aggregate are its descendants of another kind through aggregates, and a stored copy
   could only disagree.

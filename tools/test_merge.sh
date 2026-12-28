@@ -61,6 +61,7 @@ export PATH=$tmp/cargo:$PATH
 cat >"$tmp/gate" <<EOF
 #!/bin/sh
 echo run >>"$runs"
+git rev-parse 'HEAD^{tree}' >>"$tmp/trees"
 test ! -e marker/bad
 EOF
 chmod +x "$tmp/gate"
@@ -70,6 +71,10 @@ out=$(tools/merge.sh --dry-run --head a b bad d 2>/dev/null || true)
 expect "a red batch is halved down to the pull request that breaks it" \
   "merge: tested a b d red bad" "$(last <<<"$out")"
 expect "the gate runs on a b bad d, a b, a b bad d, a b bad, a b d" 5 "$(wc -l <"$runs")"
+# tools/gate.sh keeps a green mark for each step of a tree: a merge made again must have the same.
+trees=$(cat "$tmp/trees"); : >"$tmp/trees"
+tools/merge.sh --dry-run --head a b bad d >/dev/null 2>&1 || true
+expect "the same merges, made again, have the same trees" "$trees" "$(cat "$tmp/trees")"
 expect "the merge worktree is left reset to origin/dev" \
   "$(git rev-parse origin/dev) 0" \
   "$(git -C "$tmp/wt" rev-parse HEAD) $(git -C "$tmp/wt" status --porcelain | wc -l)"

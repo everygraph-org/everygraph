@@ -6,6 +6,10 @@
 
 use std::sync::Arc;
 
+use everygraph_core::{Memory, MemoryKind, MemorySource, widen};
+use everygraph_ingest::build::BuildError;
+use everygraph_ingest::parquet::{Files, ParquetError, ParquetOptions, ParquetTable, Summary};
+use everygraph_ingest::table::{EdgeTable, Edges, Say};
 use parquet::basic::{Compression, Encoding, GzipLevel};
 use parquet::column::writer::ColumnWriter;
 use parquet::data_type::{ByteArray, Int96};
@@ -13,6 +17,49 @@ use parquet::file::properties::{WriterProperties, WriterVersion};
 use parquet::file::writer::SerializedFileWriter;
 use parquet::schema::parser::parse_message_type;
 use parquet::schema::types::ColumnPath;
+
+/// Files that a test holds in memory.
+pub type InMemory = Vec<MemorySource<Vec<u8>>>;
+
+/// The table of the file `bytes`, in no budget.
+pub fn open(
+    bytes: Vec<u8>,
+    options: &ParquetOptions,
+) -> Result<ParquetTable<InMemory>, ParquetError> {
+    ParquetTable::open(
+        vec![MemorySource::new(bytes)],
+        options,
+        &Memory::unlimited(),
+    )
+}
+
+/// Reads every block of `table`, the last one first, in one set of buffers that `memory` holds,
+/// and calls `each` with its batches and its position.
+pub fn read_blocks<F: Files>(
+    table: &ParquetTable<F>,
+    memory: &Memory,
+    mut each: impl FnMut(usize, &Edges<'_>),
+) -> Result<Summary, ParquetError> {
+    let blocks = table.blocks().unwrap();
+    let sizes = table.block_sizes();
+    let bytes = sizes.memory + sizes.problems + widen(blocks) * (sizes.tally + sizes.problems);
+    let _held = memory.reserve("a block", MemoryKind::Anonymous, bytes)?;
+    let mut buffers = table.buffers(memory);
+    let mut tallies = Vec::with_capacity(blocks);
+    for block in (0..blocks).rev() {
+        let read = table.read_block(block, &mut buffers, Say::All(None), |edges| {
+            each(block, &edges);
+            Ok::<_, BuildError>(())
+        });
+        tallies.push(read.map_err(|e| match e {
+            BuildError::Parquet(e) => e,
+            BuildError::InputChanged => ParquetError::Changed,
+            e => panic!("{e}"),
+        })?);
+    }
+    tallies.reverse();
+    table.summary(tallies)
+}
 
 /// The id columns of a table.
 #[derive(Clone, Debug)]
@@ -38,7 +85,8 @@ pub enum TimeType {
     Seconds,
 }
 
-/// An edge table: ids, and optional weight, time and type columns.
+/// An edge table: ids, and optional weight and time columns, and one that no reader is asked
+/// for.
 #[derive(Clone, Debug)]
 pub struct Table {
     pub ids: Ids,
@@ -82,7 +130,29 @@ impl Default for Writing {
     }
 }
 
+impl Ids {
+    /// Those of `rows`.
+    fn of(&self, rows: std::ops::Range<usize>) -> Self {
+        match self {
+            Self::Int64(s, d) => Self::Int64(s[rows.clone()].to_vec(), d[rows].to_vec()),
+            Self::UInt32(s, d) => Self::UInt32(s[rows.clone()].to_vec(), d[rows].to_vec()),
+            Self::Strings(s, d) => Self::Strings(s[rows.clone()].to_vec(), d[rows].to_vec()),
+        }
+    }
+}
+
 impl Table {
+    /// The table of its rows `rows`.
+    pub fn of(&self, rows: std::ops::Range<usize>) -> Self {
+        Self {
+            ids: self.ids.of(rows.clone()),
+            weight: self.weight.as_ref().map(|w| w[rows.clone()].to_vec()),
+            time: (self.time.as_ref()).map(|(ty, t)| (*ty, t[rows.clone()].to_vec())),
+            kind: self.kind.as_ref().map(|k| k[rows.clone()].to_vec()),
+            optional: self.optional,
+        }
+    }
+
     pub fn rows(&self) -> usize {
         match &self.ids {
             Ids::Int64(s, _) => s.len(),
@@ -133,6 +203,13 @@ impl Table {
         } else {
             WriterVersion::PARQUET_1_0
         };
+        // The writer looks at the size of a page after each batch: after each value, two columns
+        // of small pages end theirs at different rows.
+        let batch = if w.page_bytes < 1 << 20 {
+            1
+        } else {
+            w.rows_per_page.min(1024)
+        };
         let mut props = WriterProperties::builder()
             .set_compression(w.compression)
             .set_writer_version(version)
@@ -140,7 +217,7 @@ impl Table {
             .set_data_page_row_count_limit(w.rows_per_page)
             .set_data_page_size_limit(w.page_bytes)
             .set_dictionary_page_size_limit(w.dictionary_bytes)
-            .set_write_batch_size(w.rows_per_page.min(1024))
+            .set_write_batch_size(batch)
             .set_max_row_group_row_count(Some(w.rows_per_group));
         let path = |name: &str| ColumnPath::new(vec![name.to_owned()]);
         if w.delta {
@@ -446,16 +523,24 @@ pub struct Crafted {
     pub declared_uncompressed: i32,
     pub declared_compressed: i32,
     pub values: i32,
+    /// The nulls that a data page of version 2 declares; `None` for a page of version 1.
+    pub nulls: Option<i32>,
     /// A dictionary page before the data page: its stored bytes and its count.
     pub dictionary: Option<(Vec<u8>, i32)>,
     /// The footer's length as the file states it, if not its real length.
     pub footer_len: Option<u32>,
     /// The number of row groups the footer's list declares, if not `groups`.
     pub declared_groups: Option<u64>,
+    /// Whether the footer has a list of row groups.
+    pub group_list: bool,
+    /// The rows that the footer declares, for those of its row groups.
+    pub footer_rows: fn(i64) -> Option<i64>,
     /// Row groups in the footer, each of the same column chunks.
     pub groups: usize,
-    /// Columns `a`, `b`, …, each of a chunk of the same pages.
+    /// Columns `a`, `b`, …, each of a chunk of the same pages, but for the last `null_columns` of
+    /// them: these are optional, each one page of nulls, a run of some bytes.
     pub columns: usize,
+    pub null_columns: usize,
 }
 
 impl Crafted {
@@ -475,11 +560,15 @@ impl Crafted {
             declared_uncompressed: len,
             declared_compressed: len,
             values: i32::try_from(values.len()).unwrap(),
+            nulls: None,
             dictionary: None,
             footer_len: None,
             declared_groups: None,
+            group_list: true,
+            footer_rows: Some,
             groups: 1,
             columns: 2,
+            null_columns: 0,
         }
     }
 
@@ -497,6 +586,50 @@ impl Crafted {
             values: i32::try_from(values).unwrap(),
             ..Self::of(&[])
         }
+    }
+
+    /// A file of `rows` rows whose columns have the one value `value`: a dictionary of it, and
+    /// a run of its position in some bytes.
+    pub fn constant(value: i64, rows: i32) -> Self {
+        let mut run = Compact::default();
+        run.bytes.push(0);
+        run.varint(u64::try_from(rows).unwrap() << 1);
+        let len = i32::try_from(run.bytes.len()).unwrap();
+        Self {
+            rows: rows.into(),
+            values: rows,
+            page: run.bytes,
+            declared_uncompressed: len,
+            declared_compressed: len,
+            dictionary: Some((value.to_le_bytes().to_vec(), 1)),
+            ..Self::of(&[])
+        }
+    }
+
+    /// The header of a data page of version 2 whose definition levels take `levels` bytes, and
+    /// whose `values` values are in `encoding`, `nulls` of them null.
+    fn v2_header(
+        sizes: (i32, i32),
+        (values, nulls): (i32, i32),
+        encoding: i32,
+        levels: i32,
+    ) -> Vec<u8> {
+        let mut c = Compact::default();
+        c.begin(None).i32(1, 3).i32(2, sizes.0).i32(3, sizes.1);
+        c.begin(Some(8)).i32(1, values).i32(2, nulls).i32(3, values);
+        c.i32(4, encoding).i32(5, levels).i32(6, 0).end().end();
+        c.bytes
+    }
+
+    /// A data page of nulls alone.
+    fn null_page(&self) -> Vec<u8> {
+        let mut levels = Compact::default();
+        levels.varint(u64::try_from(self.values).unwrap() << 1);
+        levels.bytes.push(0);
+        let len = i32::try_from(levels.bytes.len()).unwrap();
+        let mut page = Self::v2_header((len, len), (self.values, self.values), 0, len);
+        page.extend(levels.bytes);
+        page
     }
 
     /// A page header of type `kind` (0 data, 2 dictionary), values in `encoding`, with
@@ -529,9 +662,15 @@ impl Crafted {
 
     pub fn bytes(&self) -> Vec<u8> {
         let mut out = b"PAR1".to_vec();
-        // Each column's chunk: where it starts, its data page, its dictionary page.
+        // Each column's chunk: where it starts, its data page, its dictionary page, its bytes.
         let mut chunks = Vec::new();
-        for _ in 0..self.columns {
+        for column in 0..self.columns {
+            if column >= self.columns - self.null_columns {
+                let at = i64::try_from(out.len()).unwrap();
+                out.extend(self.null_page());
+                chunks.push((at, at, None, i64::try_from(out.len()).unwrap() - at));
+                continue;
+            }
             let dictionary_offset = self.dictionary.as_ref().map(|(page, values)| {
                 let at = i64::try_from(out.len()).unwrap();
                 let len = i32::try_from(page.len()).unwrap();
@@ -545,16 +684,21 @@ impl Crafted {
                 .encoding
                 .unwrap_or(if self.dictionary.is_some() { 8 } else { 0 });
             let sizes = (self.declared_uncompressed, self.declared_compressed);
-            let header = Self::page_header(0, sizes, self.values, encoding, self.header_padding);
+            let header = match self.nulls {
+                Some(nulls) => Self::v2_header(sizes, (self.values, nulls), encoding, 0),
+                None => Self::page_header(0, sizes, self.values, encoding, self.header_padding),
+            };
             out.extend_from_slice(&header);
             out.extend_from_slice(&self.page);
+            let start = dictionary_offset.unwrap_or(data_offset);
             chunks.push((
-                dictionary_offset.unwrap_or(data_offset),
+                start,
                 data_offset,
                 dictionary_offset,
+                i64::try_from(out.len()).unwrap() - start,
             ));
         }
-        let total = (i64::try_from(out.len()).unwrap() - 4) / i64::try_from(self.columns).unwrap();
+        let all = i64::try_from(out.len()).unwrap() - 4;
         let names: Vec<[u8; 1]> = (0..self.columns)
             .map(|i| [b'a' + u8::try_from(i).unwrap()])
             .collect();
@@ -566,24 +710,30 @@ impl Crafted {
             .binary(4, b"schema")
             .i32(5, i32::try_from(self.columns).unwrap())
             .end();
-        for name in &names {
+        for (column, name) in names.iter().enumerate() {
             c.begin(None).i32(1, self.physical);
             if let Some(n) = self.type_length {
                 c.i32(2, n);
             }
-            c.i32(3, 0).binary(4, name);
+            let optional = column >= self.columns - self.null_columns;
+            c.i32(3, optional.into()).binary(4, name);
             if let Some(t) = self.converted {
                 c.i32(6, t);
             }
             c.end();
         }
         let groups = u64::try_from(self.groups).unwrap();
-        c.i64(3, self.rows * i64::try_from(groups).unwrap());
-        c.list(4, 12, self.declared_groups.unwrap_or(groups));
+        if let Some(rows) = (self.footer_rows)(self.rows * i64::try_from(groups).unwrap()) {
+            c.i64(3, rows);
+        }
+        if self.group_list {
+            c.list(4, 12, self.declared_groups.unwrap_or(groups));
+        }
         for _ in 0..self.groups {
             c.begin(None)
                 .list(1, 12, u64::try_from(self.columns).unwrap());
-            for (&(start, data_offset, dictionary_offset), name) in chunks.iter().zip(&names) {
+            for (&(start, data_offset, dictionary_offset, total), name) in chunks.iter().zip(&names)
+            {
                 c.begin(None).i64(2, start).begin(Some(3));
                 c.i32(1, self.physical).list(2, 5, 1).element_i32(0);
                 c.list(3, 8, 1).element_binary(name);
@@ -597,9 +747,7 @@ impl Crafted {
                 }
                 c.end().end();
             }
-            c.i64(2, total * i64::try_from(self.columns).unwrap())
-                .i64(3, self.rows)
-                .end();
+            c.i64(2, all).i64(3, self.rows).end();
         }
         c.end();
         let footer = c.bytes;
@@ -642,10 +790,41 @@ pub fn delta_run(first: i64, step: i32, count: u32, last: u32) -> Vec<u8> {
     c.bytes
 }
 
+/// A `DELTA_BYTE_ARRAY` page of `count` values, each the same `length` bytes: the first has them,
+/// and each next one begins with all of the one before.
+pub fn repeated(length: u32, count: u32) -> Vec<u8> {
+    let mut c = Compact::default();
+    // The lengths of the beginnings, 0 and then `length`; and of the rest, the other way.
+    for (first, then) in [(0, length), (length, 0)] {
+        let zigzag = |v: i64| ((v << 1) ^ (v >> 63)).cast_unsigned();
+        let step = i64::from(then) - i64::from(first);
+        c.varint(128);
+        c.varint(4);
+        c.varint(count.into());
+        c.varint(zigzag(first.into()));
+        for block in 0..(count - 1).div_ceil(128) {
+            let least = if block == 0 { step.min(0) } else { 0 };
+            c.varint(zigzag(least));
+            if block > 0 {
+                c.bytes.extend([0; 4]);
+                continue;
+            }
+            c.bytes.extend([32; 4]);
+            for value in 0..128 {
+                let delta = if value == 0 { step } else { 0 };
+                let above = u32::try_from(delta - least).unwrap();
+                c.bytes.extend(above.to_le_bytes());
+            }
+        }
+    }
+    c.bytes.extend(vec![b'a'; length as usize]);
+    c.bytes
+}
+
 /// A `DELTA_LENGTH_BYTE_ARRAY` page with no bytes after its lengths, and its number of
 /// values. As 64-bit integers its lengths are not negative and add up to exactly 2^64,
-/// so that a sum that wraps finds them right; as `parquet` decodes them, 32-bit
-/// integers whose sums wrap, most are negative.
+/// so that a sum that wraps finds them right; as the format has them, 32-bit integers whose
+/// sums wrap, most are negative.
 pub fn wrapping_lengths() -> (Vec<u8>, u32) {
     let step = u128::from(i32::MAX.cast_unsigned());
     let sum = |n: u128| step * n * (n - 1) / 2;

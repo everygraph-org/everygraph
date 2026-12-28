@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use everygraph_core::{
-    ByteSink, ByteSource, Memory, MemorySource, ReadError, WriteError as SinkError, widen,
+    ByteSink, ByteSource, Memory, MemorySource, ReadError, WriteError as SinkError, par, widen,
 };
 use everygraph_format::container::{Input, Provenance};
 
@@ -429,10 +429,14 @@ fn crash_states(base: &Image, log: &[Op], k: usize) -> Vec<Image> {
 
 #[test]
 fn every_crash_state_of_a_job_continues_to_the_same_graph() {
-    // The manifest at the start and at two checkpoints, and once the plain copy is written.
-    for (compressed, manifests) in [(false, 3), (true, 4)] {
-        continues_from_every_crash_state(compressed, manifests);
-    }
+    // Thousands of small runs, each of one thread: on more they spend their time waking others.
+    par::with_threads(NonZeroUsize::MIN, || {
+        // The manifest at the start and at two checkpoints, and once the plain copy is written.
+        for (compressed, manifests) in [(false, 3), (true, 4)] {
+            continues_from_every_crash_state(compressed, manifests);
+        }
+    })
+    .unwrap();
 }
 
 fn continues_from_every_crash_state(compressed: bool, kept: usize) {

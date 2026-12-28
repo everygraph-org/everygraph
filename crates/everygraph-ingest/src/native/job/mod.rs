@@ -802,6 +802,7 @@ impl<F: Store> Job<F> {
             "identifiers": keys.dictionary().len(),
             "rows": counts.rows,
             "invalid_rows": counts.invalid_rows,
+            "invalid_nodes": counts.invalid_nodes,
             "loops": counts.loops,
             "remarks": manifest::remarks_json(&counts.remarks),
         });
@@ -852,6 +853,7 @@ impl<F: Store> Job<F> {
         let counts = KeyCounts {
             rows: count("rows"),
             invalid_rows: count("invalid_rows"),
+            invalid_nodes: count("invalid_nodes"),
             loops: count("loops"),
             remarks: manifest::remarks_of(&detail),
         };

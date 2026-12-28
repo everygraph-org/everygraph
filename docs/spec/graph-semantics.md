@@ -86,14 +86,19 @@ Each row goes through these steps, in this order, and lands in exactly one outco
    edge (§ 2.4) and counted.
 4. **Stored** as an event.
 
-**Input order** is the order of the rows in the file, files in the order given, row
-groups of a Parquet file in file order. It decides which row `collapse` keeps and breaks
+**Input order** is the order of the rows in the file, the files of a folder or a pattern in the
+order of their paths, row groups of a Parquet file in file order. It decides which row `collapse` keeps and breaks
 ties in the storage order (§ 2.5); it never depends on threads or the budget.
 
 **Nodes.** Every identifier that appears in a row that was read (steps 2–4) is a node, including
 one whose only rows were dropped loops: it is then an isolate, counted in the report. *The node
 set does not change with an option that is about edges, and no identifier that the user gave
 disappears without being counted.*
+
+**A table of nodes** (`nodes=` / `--nodes`) adds the identifiers of one of its columns. Each is a
+node, also when no row of the edges has it, and a repeated one is one node. Its rows come before
+those of the edges, so where the order is `first-appearance` its nodes are the first of the graph.
+A row with a null or an empty identifier is rejected, as in step 1.
 
 **Graph order** is the order of the dense node ids at the build, and of `g.nodes()`
 (`docs/api-sketch.md` § 2.2, ADR 0008). Integers are in the order of their values (`sorted-key`).
@@ -163,9 +168,10 @@ A value after the first lines that does not fit the chosen type is an invalid ro
 `00100` does not fit an integer type: `00100` and `100` are two identifiers, and one would
 disappear. A Parquet column has a type: its integers have no zeros to lose, and its text
 stays text. An empty identifier makes its row one that cannot be read, in a text and in a
-table.
+table. The columns of the two ends, and that of a table of nodes, have one type: else 1 and `1`
+would be two nodes, or one. The caller cannot ask for another.
 
-The caller can give the type instead (`ids=` / `--ids`: `uint64`, `int64`, `string`). Every
+Of a text the caller can give the type instead (`ids=` / `--ids`: `uint64`, `int64`, `string`). Every
 value is checked against it. An integer type that was given reads `00100` as 100, because the
 caller said that the column holds numbers, and the identifiers that lost a zero are counted.
 Text is kept as its bytes, also when they are not UTF-8; such identifiers are counted, because
@@ -253,10 +259,16 @@ ordered by graph position, not by storage order; the two differ only after a ren
 
 | Role | Accepted Arrow types | Stored as | Notes |
 |---|---|---|---|
-| source, target | integers; text; byte arrays. Of a Parquet file, planned #33, the byte arrays with no logical type, or with STRING, ENUM, JSON, BSON or UUID | an identifier of the dictionary (ADR 0008) | An identifier is compared by its integer or by its bytes, so equal values must have equal bytes. A decimal, a float, an interval or a time is refused as a column of the wrong type: `0x0001` and `0x01` are both the decimal 1. |
+| source, target | integers; text; byte arrays. Of a Parquet file, the byte arrays with no logical type, or with STRING, ENUM, JSON, BSON or UUID | an identifier of the dictionary (ADR 0008) | An identifier is compared by its integer or by its bytes, so equal values must have equal bytes. A decimal, a float, an interval or a time is refused as a column of the wrong type: `0x0001` and `0x01` are both the decimal 1. |
 | weight | `float32`, `float64`; `int8`–`int64`, `uint8`–`uint64`; `decimal128(p, s)`, `decimal256(p, s)` | the input type, exactly; until #839 always `float64` | Integers and decimals are kept exact: a token amount with 18 decimals does not fit in `float64`. Until #839 a weight is stored as `float64`, and the integers that it cannot hold are counted (§ 2.8). Text in a weight column is `InvalidInput` (3). |
 | time | Arrow `timestamp` (any unit; a zone is converted to UTC, a naive time is UTC), `date32`/`date64` (stored as the day's first instant), any integer type (compared in its own unit: block number, epoch count) | timestamp in UTC, or the integer type | In a text file, whole numbers are an integer type, `int64`, and a date is ISO 8601, stored as `timestamp[us]`; the first time in the first 100 rows says which of the two the column has, and a value of the other is an invalid row. A unit that the caller gives (`time_unit=` / `--time-unit`: `s`, `ms`, `us`, `ns`) makes the numbers of a text or of an integer column times since 1970 in UTC: `ns` is stored as `timestamp[ns]`, the others as `timestamp[us]`. What is kept is a microsecond, or a nanosecond with the unit that asks for it (and of a Parquet timestamp in nanoseconds): a time with a digit beyond that, other than zero, loses it and is counted (§ 2.8), and so does an `INT96`. A floating-point time that is a whole number is that number. One with a fraction is read as the shortest decimal number that gives it, in 32 or in 64 bits as its column has it, which is what a text file has for it. The unit is never guessed: a number with a fraction and no unit is refused, and so is a unit for a column of dates. Windows and filters on it: `docs/api-sketch.md` § 2.3 ("Time windows"). |
 | edge type | a dictionary-encoded or text column with few distinct values | dictionary-encoded, `uint8` codes up to 256 values, `uint16` up to 65,536, otherwise `uint32` (`eg-columns.md` § 6) | A small categorical column, for filters (`g.filter(edges="kind == 'swap'")`). No kernel treats it specially. Not read yet (§ 9). |
+
+**Parquet.** The pages may be plain or compressed with Snappy, gzip or zstd. Those with LZ4,
+Brotli or LZO are refused with `InvalidInput`, which says how to write the file again. No writer
+in wide use takes one of them by default (Spark, pandas, Polars, DuckDB, ClickHouse and Iceberg
+write Snappy or zstd), so each would be a decoder of untrusted bytes more, for files that few
+have. An encrypted file is refused too.
 
 **Nulls.** A null weight is skipped in sums (a pair whose weights are all null weighs 0)
 and never used as a path cost; a null time is never inside a window (a comparison with a

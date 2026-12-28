@@ -7,7 +7,7 @@ use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex, PoisonError};
 
-use everygraph_core::{ByteSource, InsufficientBudget, MemoryAccountant, par, widen};
+use everygraph_core::{ByteSource, InsufficientBudget, MemoryAccountant, par, usize_of, widen};
 
 use super::needs::bitmap_limit;
 use super::phases::Distinct;
@@ -466,6 +466,7 @@ impl<'a, Sc: Scratch> Collector<'a, Sc> {
             collector: self,
             state: Some(state),
             near: None,
+            coded: Vec::new(),
         }
     }
 
@@ -685,6 +686,30 @@ pub struct Worker<'c, 'a, Sc: Scratch> {
     state: Option<WorkerState<'a, Sc::Writer>>,
     /// Where this thread set its last key of a bitmap.
     near: Option<Near<'c>>,
+    /// The values of the dictionary of each column that were added, a bit each
+    /// ([`Keys::Coded`]). A worker reads one chunk, where a column has one dictionary, and what
+    /// it is read in counts them ([`KeySource::read_chunk`]).
+    coded: Vec<Vec<u64>>,
+}
+
+/// Calls `add` with the row of each of `codes` and with the code, below `values`, until it is
+/// kept: then its bit is set in `added`, and it is passed over.
+fn once<E>(
+    codes: &[u32],
+    values: usize,
+    added: &mut Vec<u64>,
+    mut add: impl FnMut(u64, usize) -> Result<Added, E>,
+) -> Result<(), E> {
+    if added.is_empty() {
+        *added = vec![0; values.div_ceil(64)];
+    }
+    for (&code, row) in codes.iter().zip(0..) {
+        let (word, bit) = (usize_of(code / 64), 1 << (code % 64));
+        if added[word] & bit == 0 && add(row, usize_of(code))? == Added::Kept {
+            added[word] |= bit;
+        }
+    }
+    Ok(())
 }
 
 impl<Sc: Scratch> std::fmt::Debug for Worker<'_, '_, Sc> {
@@ -773,8 +798,9 @@ impl<'a, Sc: Scratch> Worker<'_, 'a, Sc> {
         columns: &[Keys<'_>],
     ) -> Result<(), DictionaryError> {
         let row = widen(columns.len());
-        for (keys, first) in columns.iter().zip(position..) {
+        for ((column, keys), first) in columns.iter().enumerate().zip(position..) {
             match *keys {
+                Keys::Coded { values, codes } => self.add_coded(column, first, row, *values, codes),
                 Keys::UInt(keys) => self.add_column(first, row, keys.iter().map(|&k| Key::UInt(k))),
                 Keys::Int(keys) => self.add_column(first, row, keys.iter().map(|&k| Key::Int(k))),
                 Keys::Bytes { .. } => {
@@ -803,6 +829,27 @@ impl<'a, Sc: Scratch> Worker<'_, 'a, Sc> {
             }
         }
         Ok(())
+    }
+
+    /// Adds the keys that `codes` names in the dictionary `values` of column `column`, each of
+    /// them once: an invalid one at every row that has it, which are as many invalid rows.
+    fn add_coded(
+        &mut self,
+        column: usize,
+        position: u64,
+        row: u64,
+        values: Keys<'_>,
+        codes: &[u32],
+    ) -> Result<(), DictionaryError> {
+        if self.coded.len() <= column {
+            self.coded.resize(column + 1, Vec::new());
+        }
+        let mut added = std::mem::take(&mut self.coded[column]);
+        let done = once(codes, values.len(), &mut added, |n, code| {
+            self.add(position + n * row, values.key(code))
+        });
+        self.coded[column] = added;
+        done
     }
 
     /// Counts `key`, which does not fit the collector's kind.
@@ -911,5 +958,28 @@ impl<'a, Sc: Scratch> Worker<'_, 'a, Sc> {
         held_here(me, false, None);
         self.state = c.worker()?.state.take();
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A value of a dictionary is added once for all the batches of a chunk, and an invalid one
+    /// at each of its rows. It fails when the bits are not kept from batch to batch.
+    #[test]
+    fn a_value_of_a_dictionary_is_added_once() {
+        let mut seen = Vec::new();
+        let mut added = Vec::new();
+        for codes in [&[70, 3, 70, 1, 1, 3][..], &[1, 0, 70, 3, 3]] {
+            let done = once(codes, 71, &mut added, |row, code| {
+                seen.push((row, code));
+                let invalid = code == 3;
+                Ok::<_, ()>(if invalid { Added::Invalid } else { Added::Kept })
+            });
+            done.unwrap();
+        }
+        let of_first = [(0, 70), (1, 3), (3, 1), (5, 3)];
+        assert_eq!(seen, [&of_first[..], &[(1, 0), (3, 3), (4, 3)]].concat());
     }
 }

@@ -95,9 +95,9 @@ fn one<S: ByteSource + Sync>(
     let mut first = array(memory, "layout check", r + 1, |_| 1_u32)?;
     let mut sizes = array(memory, "layout check", r, |_| 0_u32)?;
     let of = whole_mut(&mut first);
-    tree.each_region(|x, nodes, children| {
-        of[x as usize + 1] = of[x as usize] + children;
-        sizes[x as usize] = nodes;
+    tree.each_region(|x, region| {
+        of[x as usize + 1] = of[x as usize] + region.children;
+        sizes[x as usize] = region.nodes;
     })?;
     let children = |p: usize| whole(&first)[p] as usize..whole(&first)[p + 1] as usize;
     broken(r, |p| {
@@ -281,8 +281,10 @@ fn grouped<S: ByteSource>(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    use everygraph_core::Budget;
     use everygraph_oracle::rng::SplitMix64;
 
     use super::{Disc, Memory, faulty, overlap};
@@ -322,6 +324,20 @@ mod tests {
             found[usize::from(any)] += 1;
         }
         assert!(found.iter().all(|&n| n > 4000), "{found:?}");
+    }
+
+    /// Discs that touch do not overlap, and the check says what it holds before it does: 32
+    /// bytes a disc and 128 more for the set, and two edges of 16 bytes a disc.
+    #[test]
+    fn touching_discs_are_apart_and_the_set_is_in_the_budget() {
+        let touch = |i: usize| [i as f32 - 0.5, 0.0, 0.5];
+        assert!(!overlap(&Memory::unlimited(), 2, touch).unwrap());
+        for k in [1, 100] {
+            let budget = Arc::new(Budget::new(1 << 20));
+            let memory = Memory::from(budget.clone());
+            assert!(!overlap(&memory, k, |i| [i as f32, 0.0, 0.5]).unwrap());
+            assert_eq!(budget.peak(), 64 * k as u64 + 128);
+        }
     }
 
     /// A disc too small or too large for its nodes is found wherever it is.

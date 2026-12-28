@@ -87,7 +87,7 @@ give it to other tools. `eg.open("messages.eg")` opens the graph file that the c
 wrote.
 
 Your own file goes in the place of `messages.csv`: text with a row for each edge (CSV, TSV
-or separated by spaces), plain or as `.gz` or `.zst`. `everygraph run --help` lists the
+or separated by spaces), plain or as `.gz` or `.zst`, or Parquet. `everygraph run --help` lists the
 calculations, and `everygraph explain pagerank messages.eg` shows how much memory one
 takes before it runs. The budget is `--memory 8GB` on the command line and `memory="8GB"`
 in Python; without one the engine takes a default from the memory that the process may use.

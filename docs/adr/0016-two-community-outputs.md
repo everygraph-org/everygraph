@@ -5,7 +5,6 @@
 - **Open:** #1052, a tree that costs less than its communities, with a top level found on the quotient graph
 - **Open:** #456, how strong each level and each split is
 - **Open:** #78, weak levels shown as weak on the map
-- **Open:** #1047, how the nodes of a small graph are cut into regions
 
 ## Context
 
@@ -22,14 +21,19 @@ limit them while it runs makes the communities worse.
 or aggregate. The regions of kind community are the communities of T, at whatever depth. The
 answer to "which communities" is read from these flags; it is never a depth of the tree.
 
-**Two bounds hold on every graph,** stars and hubs included: a region has at most 64 children, and
-a leaf has at most 64 nodes. `everygraph verify --deep` refuses a tree that breaks one.
+**A region has at most 64 children on every graph,** stars and hubs included. `everygraph verify
+--deep` refuses a tree that breaks this bound.
 
 **Below T,** every region of more than 64 nodes is split again by Leiden on its own subgraph. Each
 region is solved alone, with the seed of the run, so its split depends on its subgraph only.
 Leiden maximises modularity there, or, as an option, the Constant Potts Model at the density of
-the region. A region that Leiden cannot split, such as a star, is cut into bins: runs of at most
-64 nodes in the order of a breadth-first walk.
+the region.
+
+**A region where Leiden finds one community is one leaf, at any size:** a star, a clique, a random
+part, nodes without an edge between them. A leaf of more than 64 nodes therefore says that the
+graph has no groups there. A tile holds only what is in its square, and the layout bounds the
+matrices of such a leaf. It does not bound its pairs: the largest leaf sets the least budget of a
+layout ([ADR 0017](0017-layout-disc-packing.md)).
 
 **Above T there is a super level** when T needs more than 63 communities to cover 90 % of the
 nodes that have an edge.
@@ -46,12 +50,12 @@ nodes that have an edge.
 map draws as one area, "+N smaller communities". An aggregate inside an aggregate is not drawn.
 The communities without an edge are one aggregate under the root.
 
-**A drawing aid is never called a community.** Bins, aggregates and the other subdivisions are
+**A drawing aid is never called a community.** Aggregates and the subdivisions of a community are
 drawn and labelled as what they are.
 
-**A weak split stays, and is labelled.** A region that is a weak partition, or one that only the
-bound forced, stays on the map, because the user needs it to zoom. The label comes from a measure
-of strength (#456), not from a threshold tuned on some graphs.
+**A weak split stays, and is labelled.** A region that is a weak partition stays on the map,
+because the user needs it to zoom. The label comes from a measure of strength (#456), not from a
+threshold tuned on some graphs.
 
 **What a map shows of the tree is stored beside it:** exact measures of the regions and of their
 links (ADR 0037), and summaries of a column of the nodes (`docs/spec/eg-communities.md` §§ 7, 8).
@@ -64,13 +68,17 @@ links (ADR 0037), and summaries of a column of the nodes (`docs/spec/eg-communit
   com-livejournal and 4.3 on orkut. To shape after the run costs T nothing.
 - **The shape is what a map needs.** 99.7 % of the regions with children have 4 to 64 of them on
   Friendster (official), and 91 to 99.9 % on four other graphs.
-- **Bins keep the bound on stars.** Without them, leaves of more than 384 nodes remain on
-  Friendster, com-livejournal and web-google (exploratory).
+- **A cut that the graph does not have is a false finding.** A star of 301 nodes had five groups
+  on the map, and has none in the graph. Leaves of more than 64 nodes
+  hold 17.5 % of the nodes of com-youtube (976 leaves), 2.1 % of web-google, 0.4 % of
+  com-livejournal, 0.3 % of com-orkut, and none of roadNet-CA (exploratory).
 
 Record: `3ee50142d:bench/results/hierarchy-shaping/`.
 
 **Tried and lost:**
 
+- *A region that Leiden cannot split, cut into runs of 64 nodes* in the order of a breadth-first
+  walk. It bounds the leaves, and shows groups where there are none.
 - *The natural hierarchy with aggregates,* and *a limit after the run.* Most regions keep 3
   children, and up to 75 % of the nodes are under aggregates.
 - *Levels from a series of resolutions.* They end in leaves of 1 to 3 nodes.

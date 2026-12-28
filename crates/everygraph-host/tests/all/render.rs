@@ -15,12 +15,13 @@ use std::sync::Once;
 use everygraph_core::{FileBytes, Memory, SystemMemory, reserve};
 use everygraph_host::build::{Asked, AskedRun, prepare};
 use everygraph_host::message::{self, Call, LastLine, Shortfall, Way};
-use everygraph_host::render::{Event, Input, MadeReport, Surface, left_out, render};
+use everygraph_host::render::{Event, Input, MadeReport, NodeTable, Surface, left_out, render};
 #[cfg(unix)]
 use everygraph_host::text::command;
 use everygraph_host::text::{Style, parse_size, shell_word, typed};
 use everygraph_ingest::build::{BuildError, Duplicates, SelfLoops};
 use everygraph_ingest::ids::InvalidKeys;
+use everygraph_ingest::parquet::{self, ParquetError};
 use everygraph_ingest::text::{
     Comments, Compression, IdType, Layout, LeadingZeros, OnInvalid, Problem, ProblemKind, Summary,
     TextError, TextOptions, TimeUnit, Times,
@@ -114,8 +115,9 @@ fn messages() -> Vec<message::Message> {
         message::unknown_node("zz", "g.eg", Some((2, 3))),
         message::unknown_in_file("zz", ("seeds.txt", 3), "g.eg", (2, 4)),
         message::unknown_in_file("zz", ("seeds.txt", 3), "g.eg", (1, 4)),
-        message::parquet(Surface::Command, "t.parquet"),
-        message::parquet(Surface::Python, "t.parquet"),
+        message::no_files(Path::new(".")),
+        message::no_files(Path::new("day=*/*.parquet")),
+        message::nodes_of_text(Path::new("people.csv")),
         message::busy(),
         message::internal("Cannot start the threads: no memory."),
     ]);
@@ -139,7 +141,7 @@ fn messages() -> Vec<message::Message> {
         ));
     }
     let asked = asked();
-    out.extend(refused_inputs().iter().map(|e| {
+    out.extend(refused_inputs().iter().chain(&refused_parquet()).map(|e| {
         message::invalid_input(e, &asked, u64::MAX).unwrap_or_else(|| panic!("{e} is of the input"))
     }));
     out
@@ -201,6 +203,99 @@ fn rows(invalid: u64, kinds: &[ProblemKind], zeros: LeadingZeros) -> Box<Summary
         problems: problems.collect(),
         ..Summary::default()
     })
+}
+
+/// Each way in which an input in Parquet is refused, of one file and of many.
+fn refused_parquet() -> Vec<BuildError> {
+    let named = |i| format!("day=2026-01-0{i}/it's \u{1b}[31m.parquet");
+    let rows = |invalid| {
+        let kinds = [
+            parquet::ProblemKind::Null,
+            parquet::ProblemKind::Empty,
+            parquet::ProblemKind::TimeOutOfRange,
+            parquet::ProblemKind::OutsideI64,
+        ];
+        let problems = kinds
+            .into_iter()
+            .zip(0..)
+            .map(|(kind, i)| parquet::Problem {
+                file: i / 2,
+                row: 48_211_907,
+                column: "when\u{1b}[31m".to_owned(),
+                kind,
+            });
+        ParquetError::InvalidRows(Box::new(parquet::Summary {
+            rows: 1_830_402_119,
+            invalid_rows: invalid,
+            problems: problems
+                .take(usize::try_from(invalid).unwrap_or(4))
+                .collect(),
+            files: vec![(0, named(1))],
+            ..parquet::Summary::default()
+        }))
+    };
+    let [column, of] = ["when".to_owned(), "DOUBLE".to_owned()];
+    let wrong = |role| ParquetError::WrongType {
+        column: column.clone(),
+        of: "a list".to_owned(),
+        role,
+    };
+    let errors = || {
+        [
+            ParquetError::Changed,
+            ParquetError::InvalidInput("a page is cut short".to_owned()),
+            ParquetError::Unsupported("encryption".to_owned()),
+            ParquetError::Codec("LZ4_RAW"),
+            wrong("a source"),
+            wrong("a weight"),
+            wrong("a time"),
+            ParquetError::TwoTypes([(column.clone(), of.clone()), (of.clone(), column.clone())]),
+            ParquetError::UnknownColumn {
+                name: column.clone(),
+                columns: (0..100).map(|i| format!("column\u{7}{i}")).collect(),
+            },
+            ParquetError::NameTwice {
+                name: column.clone(),
+                positions: vec![2, 5],
+            },
+            ParquetError::BeyondColumns {
+                position: 7,
+                columns: 3,
+                of_nodes: false,
+            },
+            ParquetError::BeyondColumns {
+                position: 5,
+                columns: 1,
+                of_nodes: true,
+            },
+            ParquetError::NoColumnLeft(2),
+            ParquetError::SameColumn(column.clone()),
+            ParquetError::FractionOfTime(column.clone()),
+            ParquetError::UnitOfDates(column.clone()),
+            ParquetError::IdsOfType {
+                column: column.clone(),
+                of: of.clone(),
+            },
+            ParquetError::OtherType {
+                column: column.clone(),
+                of: of.clone(),
+                first: "INT64".to_owned(),
+            },
+            ParquetError::Folder {
+                folder: "day=__HIVE_DEFAULT_PARTITION__".to_owned(),
+                role: "time",
+            },
+            rows(1),
+            rows(1_204),
+        ]
+    };
+    let of_many = errors().map(|cause| ParquetError::InFile {
+        file: named(2),
+        cause: Box::new(cause),
+    });
+    (errors().into_iter().chain(of_many))
+        .map(BuildError::Parquet)
+        .collect()
 }
 
 /// Each way in which an input is refused.
@@ -346,6 +441,13 @@ fn visible(line: &str) -> usize {
 fn input() -> Input {
     Input {
         name: "transfers.csv".to_owned(),
+        files: Some(366),
+        node_table: Some(NodeTable {
+            name: "wallets.parquet".to_owned(),
+            rows: 41_652_230,
+            column: "address".to_owned(),
+            ignored: vec!["country".to_owned()],
+        }),
         bytes: 38_200_000_000,
         rows: (1_830_402_118, false),
         ids: "text".to_owned(),
@@ -435,8 +537,8 @@ fn every_rendering_keeps_its_rules() {
         for style in STYLES {
             let text = render(&events, surface, style, 80);
             for line in text.lines() {
-                // A call is copied whole: it is not broken.
-                let call = line.contains("eg.read(");
+                // A call, and a command of another program, are copied whole: they are not broken.
+                let call = line.contains("eg.read(") || line.contains("duckdb -c ");
                 assert!(call || visible(line) <= 80, "{surface:?} {style:?}: {line}");
             }
             if !style.colour {
@@ -531,6 +633,8 @@ fn a_refused_input_has_a_way_forward_that_can_be_typed() {
 fn the_options_of_a_read_are_written_as_each_surface_takes_them() {
     let asked = Asked {
         path: "a.csv".into(),
+        nodes: Some("my nodes".into()),
+        node_id: Some("2".to_owned()),
         out: Some("b c.eg".into()),
         text: TextOptions {
             source: Some("the \"from\"".to_owned()),
@@ -551,17 +655,18 @@ fn the_options_of_a_read_are_written_as_each_surface_takes_them() {
     assert_eq!(
         asked.command(),
         format!(
-            "everygraph ingest a.csv --source {} --target 03 --weight 4 --time=-when \
-             --time-unit ns --undirected --self-loops keep --duplicates sum --ids int64 \
-             --no-comments --skip-invalid --out {}",
+            "everygraph ingest a.csv --nodes {} --node-id 2 --source {} \
+             --target 03 --weight 4 --time=-when --time-unit ns --undirected --self-loops keep \
+             --duplicates sum --ids int64 --no-comments --skip-invalid --out {}",
+            shell_word("my nodes"),
             shell_word("the \"from\""),
             shell_word("b c.eg")
         )
     );
     assert_eq!(
         asked.python(),
-        "eg.read(\"a.csv\", source=\"the \\\"from\\\"\", target=\"03\", weight=4, time=\"-when\", \
-         time_unit=\"ns\", directed=False, self_loops=\"keep\", duplicates=\"sum\", ids=\"int64\", \
+        "eg.read(\"a.csv\", nodes=\"my nodes\", node_id=2, source=\"the \\\"from\\\"\", \
+         target=\"03\", weight=4, time=\"-when\", time_unit=\"ns\", directed=False, self_loops=\"keep\", duplicates=\"sum\", ids=\"int64\", \
          comments=False, skip_invalid=True, out=\"b c.eg\")"
     );
     let plain = Asked {

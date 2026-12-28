@@ -3,18 +3,23 @@
 //! The Parquet reader on untrusted bytes: it must never panic, never hold
 //! more than its budget, and a size the file declares must not become an allocation.
 //!
-//! The first byte picks the mode:
-//! - even: the rest is the file;
-//! - odd: the rest describes a valid file, which is then damaged. Its first bytes choose
-//!   the writer's options and the table (module `table`); the bytes after them are
-//!   pairs (position, value) written over the file.
+//! The first byte picks the mode, by its bits:
+//! - 1 clear: the rest is the file;
+//! - 1 set: the rest describes a valid file, which is then damaged. Its first bytes choose
+//!   the writer's options and the table; the bytes after them are positions and the values
+//!   written over the file there.
+//! - 2: the file is read twice, as two files of one table;
+//! - 4: with 2, the first one is a table of nodes.
 
 use std::sync::Arc;
 
-use everygraph_core::{Budget, Memory, MemorySource};
+use everygraph_core::{Budget, Memory, MemoryKind, MemorySource};
 use everygraph_fuzz_harness::{Linear, Outcome, Target};
-use everygraph_ingest::parquet::{ParquetOptions, ParquetReader};
-use everygraph_ingest::text::{Batch, OnInvalid};
+use everygraph_ingest::build::BuildError;
+use everygraph_ingest::hooks::{ParquetTuning, open_parquet_tuned};
+use everygraph_ingest::parquet::{Files, ParquetError, ParquetOptions, ParquetTable, Summary};
+use everygraph_ingest::table::{EdgeTable, Say};
+use everygraph_ingest::text::OnInvalid;
 use parquet::basic::{Compression, Encoding, GzipLevel};
 use parquet::column::writer::ColumnWriter;
 use parquet::data_type::ByteArray;
@@ -23,20 +28,18 @@ use parquet::file::writer::SerializedFileWriter;
 use parquet::schema::parser::parse_message_type;
 use parquet::schema::types::ColumnPath;
 
-/// The reader's budget: a fixed part for the buffers of a step (32,768 rows of a few
-/// columns) and of the page cursors, and a part per input byte for the pages, which a
-/// codec expands (zstd up to 32,768 times, but a page past the budget is refused before
-/// it is allocated).
+/// The reader's budget: a fixed part for the buffers of a step and of what decompresses, and a
+/// part per input byte for the pages, which a codec expands (zstd up to 32,768 times, but a
+/// block whose pages are past the budget is refused before it is read).
 const BUDGET: Linear = Linear {
     per_byte: 4096,
     fixed: 24 << 20,
 };
 
 /// Rows read per input byte at most: a run-length encoding makes many rows of a few
-/// bytes, and the reader's work is linear in the rows the file declares. The reader
-/// bounds them at 32,768 per byte of a page (module docs of `everygraph_ingest::parquet`);
-/// the target bounds them tighter, so that an input runs in milliseconds: a file that
-/// declares more is opened, not read.
+/// bytes, and the reader's work is linear in the rows the file declares, which a valid file
+/// bounds by nothing (module docs of `everygraph_ingest::parquet`). The target bounds them, so
+/// that an input runs in milliseconds: a file that declares more is opened, not read.
 const ROWS_PER_BYTE: u64 = 1 << 10;
 
 pub const TARGET: Target = Target {
@@ -55,42 +58,82 @@ pub const TARGET: Target = Target {
     file: None,
 };
 
+/// Small, so that a row group is more than one block, and a page more than one batch.
+const TUNING: ParquetTuning = ParquetTuning {
+    step: 100,
+    block: 1 << 10,
+};
+
 fn run(bytes: &[u8], seen: &mut Outcome) {
     let Some((&mode, rest)) = bytes.split_first() else {
         return;
     };
-    let (file, options) = if mode % 2 == 0 {
-        let options = ParquetOptions {
-            on_invalid: OnInvalid::Skip,
-            ..ParquetOptions::default()
-        };
-        (rest.to_vec(), options)
+    let (file, mut options) = if mode & 1 == 0 {
+        (rest.to_vec(), ParquetOptions::default())
     } else {
         damaged(rest)
     };
+    options.on_invalid = OnInvalid::Skip;
+    let mut files = vec![MemorySource::new(file)];
+    if mode & 2 == 2 {
+        files.push(files[0].clone());
+        options.node_files = usize::from(mode >> 2 & 1);
+    }
     let budget = BUDGET.per_byte * (bytes.len() as u64 + 1) + BUDGET.fixed;
     let memory = Memory::from(Arc::new(Budget::new(budget)));
-    let reader = match ParquetReader::open(MemorySource::new(file), &options, &memory) {
-        Ok(reader) => reader,
+    let table = match open_parquet_tuned(files, &options, TUNING, &memory) {
+        Ok(table) => table,
         Err(e) => return seen.see(&e.to_string()),
     };
-    let rows = reader.layout().rows;
-    seen.see(reader.layout());
+    seen.see(table.layout());
+    let rows = table.ids_at_most();
     if rows > ROWS_PER_BYTE * bytes.len() as u64 {
         return;
     }
-    // A second read gives the same rows; so does a read row group by row group.
-    let first = reader.read(&memory, Batch::len).map(|o| o.summary);
-    let second = reader.read(&memory, Batch::len).map(|o| o.summary);
-    seen.work(usize::try_from(rows.saturating_mul(3)).unwrap_or(usize::MAX));
+    // A second read, of the last block first, gives the same rows.
+    let blocks = table.blocks().expect("a table of files has them");
+    let first = read(&table, &memory, 0..blocks);
+    let second = read(&table, &memory, (0..blocks).rev());
+    seen.work(usize::try_from(rows.saturating_mul(2)).unwrap_or(usize::MAX));
     seen.see(&first);
-    assert_eq!(first.as_ref().ok(), second.as_ref().ok());
-    let groups: Result<Vec<_>, _> = (0..reader.layout().row_groups)
-        .map(|g| reader.read_row_group(g, &memory, &mut |_| {}))
-        .collect();
-    if let (Ok(first), Ok(groups)) = (&first, groups) {
-        assert_eq!(reader.summarize(groups).ok().as_ref(), Some(first));
+    assert_eq!(first.ok(), second.ok());
+}
+
+/// What the blocks of `table` hold, read in the order `order` in the memory that it asks for: its
+/// counts, and the sum of the lengths of its batches with the bytes of their identifiers.
+fn read<F: Files>(
+    table: &ParquetTable<F>,
+    memory: &Memory,
+    order: impl Iterator<Item = usize>,
+) -> Result<(Summary, usize), ParquetError> {
+    let sizes = table.block_sizes();
+    let _held = memory.reserve(sizes.name, MemoryKind::Anonymous, sizes.memory)?;
+    let mut buffers = table.buffers(memory);
+    let mut tallies: Vec<_> = Vec::new();
+    let mut sum = 0;
+    for block in order {
+        let mut batches = 0;
+        let read = table.read_block(block, &mut buffers, Say::All(None), |edges| {
+            batches += 1;
+            assert!(edges.passed.rows > 0 && edges.len() <= edges.passed.rows);
+            assert_eq!(edges.len(), edges.target.len());
+            assert!(edges.weight.is_none_or(|w| w.len() == edges.len()));
+            for row in 0..edges.len() {
+                sum += 1 + format!("{:?}", (edges.source.key(row), edges.target.key(row))).len();
+            }
+            Ok::<_, BuildError>(())
+        });
+        let tally = read.map_err(|e| match e {
+            BuildError::Parquet(e) => e,
+            BuildError::InputChanged => ParquetError::Changed,
+            e => panic!("{e}"),
+        })?;
+        assert!(batches <= tally.rows().div_ceil(sizes.batch_rows) + sizes.batches);
+        tallies.push((block, tally));
     }
+    tallies.sort_by_key(|(block, _)| *block);
+    let summary = table.summary(tallies.into_iter().map(|(_, tally)| tally))?;
+    Ok((summary, sum))
 }
 
 /// A file written from the first bytes of `bytes` and damaged by the rest, with the
@@ -179,8 +222,6 @@ fn damaged(bytes: &[u8]) -> (Vec<u8>, ParquetOptions) {
     }
     let options = ParquetOptions {
         weight: Some("w".to_owned()),
-        kind: Some("k".to_owned()),
-        on_invalid: OnInvalid::Skip,
         ..ParquetOptions::default()
     };
     (file, options)

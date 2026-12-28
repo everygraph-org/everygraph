@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The build of a text edge list into a graph, as both surfaces drive it
+//! The build of a table of edges, a text or Parquet, into a graph, as both surfaces drive it
 //! (`docs/api-sketch.md` § 3.1, § 5): [`prepare`] opens the input and reads what its
-//! first lines say, [`plan`] plans the build with the input's [`Prepared::options`] on its
-//! [`Prepared::sample`], [`Prepared::admit`] takes the plan's budget from a ledger, and
+//! first lines or its footers say, [`plan`] plans the build with the input's
+//! [`Prepared::options`] on its [`Prepared::sample`], [`Prepared::admit`] takes the plan's budget from a ledger, and
 //! [`Prepared::spec`] names the job that `native::Job::open` opens. A compressed input is
 //! planned on a guess; its plain copy is written and sampled in the budget admitted on that
 //! ([`Prepared::copied`]), then the build is planned and admitted again, for as long as it is
@@ -21,21 +21,26 @@ use everygraph_core::{Budget, Claim, FileBytes, Memory, MemoryAccountant, PROCES
 use everygraph_engine::planner::{
     self, BuildInput, BuildPlan, Machine, Refusal, RefusedAt, Request,
 };
-use everygraph_format::container::Input;
+use everygraph_format::container::{Input, Provenance};
 use everygraph_ingest::build::{
-    self, BuildOptions, DirectedFrom, Duplicates, GraphOptions, Progress, Sample, SelfLoops,
+    self, BuildError, BuildOptions, DirectedFrom, Duplicates, GraphOptions, Progress, Report,
+    Sample, SelfLoops,
 };
 use everygraph_ingest::ids::KeyKind;
 use everygraph_ingest::native::{
     self, Copied, Held, Job, Leftover, ReadBack, Restart, ResumePoint, Spec, WriteError,
 };
-use everygraph_ingest::parquet;
-use everygraph_ingest::text::{
-    IdType, Layout, OnInvalid, TextError, TextOptions, TextReader, TimeUnit,
+use everygraph_ingest::parquet::{
+    self, Dataset, Files as _, FindError, ParquetError, ParquetOptions, ParquetTable, Place,
 };
+use everygraph_ingest::table::EdgeTable as _;
+use everygraph_ingest::text::{
+    IdType, Layout, OnInvalid, ReaderBytes, TextError, TextOptions, TextReader, TimeUnit,
+};
+use everygraph_io::FileSource;
 use serde_json::Value;
 
-use crate::message::{self, PlainCopy, PythonCall};
+use crate::message::{self, Message, PlainCopy, PythonCall};
 use crate::render::Surface;
 use crate::text::{command, option, python_string};
 
@@ -45,8 +50,8 @@ use crate::text::{command, option, python_string};
 pub const MODEL_COMPRESSION_RATIO: u64 = 4;
 const MODEL_LINE_BYTES: u64 = 15;
 
-/// What an input is opened and sampled in at the least: a header and a row of the longest
-/// lines, a block of the text and an identifier for each two bytes of it.
+/// What an input is opened and sampled in at the least: of a text, a header and a row of the
+/// longest lines, a block of it and an identifier for each two bytes of that.
 const OPENING_LEAST: u64 = 32 << 20;
 
 /// The budget in which the input of a call of `budget` bytes is opened and sampled, before
@@ -61,8 +66,12 @@ pub fn opening(budget: u64) -> u64 {
 /// What a read of a file of edges is asked, as both surfaces take it.
 #[derive(Clone, Debug, Default)]
 pub struct Asked {
-    /// The file.
+    /// The file; or, of a dataset in Parquet, the folder or the pattern of its files.
     pub path: PathBuf,
+    /// The table of nodes in Parquet, named in the same way, when there is one.
+    pub nodes: Option<PathBuf>,
+    /// Its column of identifiers, when that was said.
+    pub node_id: Option<String>,
     /// Where the graph goes, when that was said.
     pub out: Option<PathBuf>,
     /// How its text is read.
@@ -96,7 +105,13 @@ impl Asked {
     fn options(&self) -> Vec<(String, String)> {
         let text = &self.text;
         let mut options = Vec::new();
+        if let Some(nodes) = &self.nodes {
+            let nodes = nodes.display().to_string();
+            let python = format!("nodes={}", python_string(&nodes));
+            options.push((python, option("nodes", &nodes)));
+        }
         for (name, column) in [
+            ("node_id", &self.node_id),
             ("source", &text.source),
             ("target", &text.target),
             ("weight", &text.weight),
@@ -201,7 +216,13 @@ pub(crate) fn unit_option(unit: TimeUnit) -> (String, String) {
 /// returns.
 pub(crate) fn settled(asked: &Asked, budget: u64) -> Option<Layout> {
     let memory = Memory::from(Arc::new(Budget::new(opening(budget))));
+    if Place::of(&asked.path).is_some() {
+        return Some(dataset(asked, &memory).ok()?.layout().clone());
+    }
     let (source, _) = native::open_input(&asked.path).ok()?;
+    if parquet::is_parquet(&asked.path, &source) {
+        return Some(dataset(asked, &memory).ok()?.layout().clone());
+    }
     let reader = TextReader::open_again(ReadBack::Stream(source), &asked.text, &memory).ok()?;
     Some(reader.layout().clone())
 }
@@ -217,19 +238,80 @@ pub(crate) fn column_option(name: &str, column: &str) -> (String, String) {
         true => column.to_owned(),
         false => python_string(column),
     };
-    (format!("{name}={python}"), option(name, column))
+    let command = option(&name.replace('_', "-"), column);
+    (format!("{name}={python}"), command)
 }
 
-/// The input of a build, opened, and what follows from its first lines.
+/// The input of a build, opened.
+#[derive(Debug)]
+pub enum Reader {
+    /// A text; of a compressed one, the text is read from its plain copy once the job holds it
+    /// ([`Prepared::copied`]).
+    Text(Box<TextReader<ReadBack>>),
+    /// One Parquet file or more, with those of a table of nodes.
+    Parquet(Box<ParquetTable<Dataset>>),
+}
+
+impl Reader {
+    /// How the edges are read.
+    #[must_use]
+    pub fn layout(&self) -> &Layout {
+        match self {
+            Self::Text(text) => text.layout(),
+            Self::Parquet(table) => table.layout(),
+        }
+    }
+
+    /// What it holds, which is of the build once that is admitted.
+    #[must_use]
+    pub fn holds(&self) -> ReaderBytes {
+        match self {
+            Self::Text(text) => text.holds(),
+            Self::Parquet(table) => table.holds(),
+        }
+    }
+
+    /// Gives back what it holds in the budget that it was opened in.
+    pub fn release(&mut self) {
+        match self {
+            Self::Text(text) => text.release(),
+            Self::Parquet(table) => table.release(),
+        }
+    }
+
+    /// The text, of an input that is one.
+    fn text(&mut self) -> &mut TextReader<ReadBack> {
+        match self {
+            Self::Text(text) => text,
+            Self::Parquet(_) => panic!("a compressed input is a text"),
+        }
+    }
+
+    /// How many files of edges a dataset in Parquet has; `None` of a text.
+    #[must_use]
+    pub fn parquet_files(&self) -> Option<u64> {
+        match self {
+            Self::Text(_) => None,
+            Self::Parquet(table) => {
+                let files = table.files();
+                u64::try_from(files.count() - files.node_files()).ok()
+            }
+        }
+    }
+}
+
+/// The input of a build, opened, and what follows from its first lines or its footers.
 #[derive(Debug)]
 pub struct Prepared {
-    /// The input as an edge list; of a compressed one, its text is read from its plain copy
-    /// once the job holds it ([`copied`](Self::copied)).
-    pub reader: TextReader<ReadBack>,
+    /// The input as a table of edges.
+    pub reader: Reader,
     /// The input's canonical path, which names the job.
     path: String,
     /// The input's identity (R-6), taken once, when it was opened.
     pub identity: Input,
+    /// The path that the graph's file goes beside, and takes its name from: the file, the
+    /// folder of a dataset, or the last folder before the first wildcard of a pattern.
+    pub beside: PathBuf,
     /// The graph the build makes.
     pub graph: GraphOptions,
     /// Where `graph.directed` came from.
@@ -242,34 +324,116 @@ pub struct Prepared {
 /// Why the input of a build could not be prepared.
 #[derive(Debug)]
 pub enum PrepareError {
-    /// The input cannot be opened or read.
-    Open(io::Error),
-    /// Its first lines are not an edge list that `text` can read.
-    Text(TextError),
-    /// It is a Parquet file (`everygraph_ingest::parquet::is_parquet`), which the build
-    /// does not read yet.
-    Parquet,
+    /// What is at the path cannot be opened or read.
+    Open(PathBuf, io::Error),
+    /// It is not a table of edges that can be read as was asked.
+    Read(BuildError),
+    /// What was asked for is refused before anything is read.
+    Refused(Box<Message>),
 }
 
-/// Opens the input that is `asked` for and reads its first lines: their layout and, unless
-/// that was said, whether the graph is directed (`build::infer_direction`). What it holds is
-/// reserved in `memory`, a budget of [`opening`] bytes.
+impl From<ParquetError> for PrepareError {
+    fn from(e: ParquetError) -> Self {
+        Self::Read(e.into())
+    }
+}
+
+/// The file of the input `asked` for that the system did not read, and why, when `e` is that; else
+/// `e` as it is.
 ///
 /// # Errors
 ///
-/// [`PrepareError::Open`] for an input that cannot be opened or read;
-/// [`PrepareError::Parquet`] for a Parquet file; [`PrepareError::Text`] for one whose
-/// first lines cannot be read.
-pub fn prepare(asked: &Asked, memory: &Memory) -> Result<Prepared, PrepareError> {
-    let (source, identity) = crate::no_file(&asked.path)
-        .and_then(|()| native::open_input(&asked.path))
-        .map_err(PrepareError::Open)?;
-    if parquet::is_parquet(&asked.path, &source) {
-        return Err(PrepareError::Parquet);
+/// `e` says something else.
+pub fn unread(e: BuildError, asked: &Asked) -> Result<(PathBuf, io::Error), BuildError> {
+    match e {
+        BuildError::Text(TextError::Read(cause))
+        | BuildError::Parquet(ParquetError::Read(cause)) => {
+            Ok((asked.path.clone(), io::Error::other(cause)))
+        }
+        BuildError::Parquet(ParquetError::InFile { file, cause }) => match *cause {
+            ParquetError::Read(cause) => Ok((file.into(), io::Error::other(cause))),
+            cause => {
+                let cause = Box::new(cause);
+                Err(ParquetError::InFile { file, cause }.into())
+            }
+        },
+        e => Err(e),
     }
-    let source = ReadBack::Stream(source);
-    let reader =
-        TextReader::open_within(source, &asked.text, memory).map_err(PrepareError::Text)?;
+}
+
+/// The table of the Parquet files that are `asked` for, within `memory`.
+fn dataset(asked: &Asked, memory: &Memory) -> Result<ParquetTable<Dataset>, PrepareError> {
+    let found = Dataset::find(&asked.path, asked.nodes.as_deref(), memory);
+    let (files, held) = found.map_err(|e| match e {
+        FindError::Io { path, error } => PrepareError::Open(path, error),
+        FindError::Empty(path) => PrepareError::Refused(Box::new(message::no_files(&path))),
+        FindError::Budget(e) => e.into(),
+    })?;
+    let text = &asked.text;
+    let options = ParquetOptions {
+        source: text.source.clone(),
+        target: text.target.clone(),
+        weight: text.weight.clone(),
+        time: text.time.clone(),
+        time_unit: text.time_unit,
+        ids: text.ids,
+        node_files: files.node_files(),
+        node_id: asked.node_id.clone(),
+        on_invalid: text.on_invalid,
+        max_problems: text.max_problems,
+    };
+    let table = ParquetTable::open(files, &options, memory)?;
+    // The table counts the list of its files in what it holds.
+    drop(held);
+    Ok(table)
+}
+
+/// Opens the input that is `asked` for and reads its first lines, or its footers: their layout
+/// and, unless that was said, whether the graph is directed (`build::infer_direction`). What it
+/// holds is reserved in `memory`, a budget of [`opening`] bytes.
+///
+/// # Errors
+///
+/// [`PrepareError::Open`] for an input that cannot be opened or read; [`PrepareError::Read`]
+/// for one that is no table of edges; [`PrepareError::Refused`] for a table of nodes with a
+/// text, and for a folder or a pattern without a Parquet file.
+pub fn prepare(asked: &Asked, memory: &Memory) -> Result<Prepared, PrepareError> {
+    let open = |path: &Path| {
+        (crate::no_file(path).and_then(|()| native::open_input(path)))
+            .map_err(|e| PrepareError::Open(path.to_path_buf(), e))
+    };
+    let place = Place::of(&asked.path);
+    let file = (place.is_none()).then(|| open(&asked.path)).transpose()?;
+    if let Some(nodes) = &asked.nodes {
+        let is_text = |file: Option<&(FileSource, Input)>, path| {
+            file.is_some_and(|(source, _)| !parquet::is_parquet(path, source))
+        };
+        let of_nodes = (Place::of(nodes).is_none())
+            .then(|| open(nodes))
+            .transpose()?;
+        if is_text(file.as_ref(), &asked.path) || is_text(of_nodes.as_ref(), nodes) {
+            return Err(PrepareError::Refused(Box::new(message::nodes_of_text(
+                nodes,
+            ))));
+        }
+    }
+    let (reader, identity) = match file {
+        Some((source, identity)) if !parquet::is_parquet(&asked.path, &source) => {
+            let source = ReadBack::Stream(source);
+            let reader = TextReader::open_within(source, &asked.text, memory)
+                .map_err(|e| PrepareError::Read(e.into()))?;
+            (Reader::Text(Box::new(reader)), identity)
+        }
+        file => {
+            let table = dataset(asked, memory)?;
+            let of_folders: Vec<String> = table.read_of_folders().collect();
+            let identity = match file {
+                Some((_, identity)) if asked.nodes.is_none() && of_folders.is_empty() => identity,
+                _ => (table.files()).identity(&asked.path, &of_folders, memory)?,
+            };
+            (Reader::Parquet(Box::new(table)), identity)
+        }
+    };
     let (directed, from) = build::infer_direction(reader.layout(), asked.directed);
     let graph = GraphOptions {
         directed,
@@ -277,10 +441,19 @@ pub fn prepare(asked: &Asked, memory: &Memory) -> Result<Prepared, PrepareError>
         duplicates: asked.duplicates,
     };
     let parameters = build::parameters(&graph, reader.layout());
+    let beside = place.map_or_else(|| asked.path.clone(), |place| place.folder);
     Ok(Prepared {
         reader,
         path: native::canonical(&asked.path).display().to_string(),
         identity,
+        beside: match beside.file_name() {
+            Some(_) => beside,
+            // `.`, `..`, or the working directory of a pattern.
+            None => native::canonical(match beside.as_os_str().is_empty() {
+                true => Path::new("."),
+                false => &beside,
+            }),
+        },
         graph,
         from,
         parameters,
@@ -291,15 +464,28 @@ impl Prepared {
     /// Whether the input is compressed and its plain copy is not written yet.
     #[must_use]
     pub fn compressed(&self) -> bool {
-        self.reader.compressed()
+        matches!(&self.reader, Reader::Text(text) if text.compressed())
     }
 
-    /// The bytes of the input's plain text, as they are guessed for a compressed one.
+    /// The bytes of the input's plain text, as they are guessed for a compressed one; those of
+    /// the files of a dataset in Parquet.
     #[must_use]
     pub fn plain_bytes(&self) -> u64 {
-        match self.compressed() {
-            true => (self.identity.bytes).saturating_mul(MODEL_COMPRESSION_RATIO),
-            false => self.reader.text_len(),
+        match &self.reader {
+            Reader::Text(text) if text.compressed() => {
+                (self.identity.bytes).saturating_mul(MODEL_COMPRESSION_RATIO)
+            }
+            Reader::Text(text) => text.text_len(),
+            Reader::Parquet(_) => self.identity.bytes,
+        }
+    }
+
+    /// The bytes of the input as it is on disk, without those of its table of nodes.
+    #[must_use]
+    pub fn edge_bytes(&self) -> u64 {
+        match &self.reader {
+            Reader::Text(_) => self.identity.bytes,
+            Reader::Parquet(table) => table.files().edge_bytes(),
         }
     }
 
@@ -316,25 +502,36 @@ impl Prepared {
 
     /// What the start of the input says about its rows: the build's sample, taken within
     /// `memory`, and whether its count of rows is exact (`docs/ux-contract.md` N-1). A
-    /// compressed input, which has no blocks to sample, gets the model's guess.
+    /// compressed input, which has no blocks to sample, gets the model's guess, and one in Parquet
+    /// whose pages are too large to be sampled in every budget what their headers say. `progress`
+    /// is asked whether to stop.
     ///
     /// # Errors
     ///
-    /// The start of the input cannot be read, or `memory` does not hold the sample.
-    pub fn sample(&self, memory: &Memory) -> Result<(Sample, bool), TextError> {
-        Ok(
-            if let Some(sample) = Sample::within(&self.reader, memory)? {
-                let exact = sample.blocks <= 1;
-                (sample, exact)
-            } else {
-                let block = u64::try_from(self.reader.block_bytes()).unwrap_or(u64::MAX);
-                let (rows, blocks) = (
-                    self.plain_bytes() / MODEL_LINE_BYTES,
-                    self.plain_bytes().div_ceil(block),
-                );
-                (Sample::new(&self.reader, rows, blocks), false)
-            },
-        )
+    /// The start of the input cannot be read, `memory` does not hold the sample
+    /// ([`BuildError::Budget`]), or `progress` asked to stop.
+    pub fn sample(
+        &self,
+        memory: &Memory,
+        progress: &dyn Progress,
+    ) -> Result<(Sample, bool), BuildError> {
+        let text = match &self.reader {
+            Reader::Text(text) => text,
+            // Every budget that it is opened in holds the least.
+            Reader::Parquet(table) => {
+                return Ok((table.sample(OPENING_LEAST, memory, progress)?, true));
+            }
+        };
+        if let Some(sample) = Sample::within(&**text, memory, progress)? {
+            let exact = sample.blocks <= 1;
+            return Ok((sample, exact));
+        }
+        let block = u64::try_from(text.block_bytes()).unwrap_or(u64::MAX);
+        let (rows, blocks) = (
+            self.plain_bytes() / MODEL_LINE_BYTES,
+            self.plain_bytes().div_ceil(block),
+        );
+        Ok((Sample::new(&**text, rows, blocks), false))
     }
 
     /// Takes the budget of `plan` from `ledger` in one reservation (ADR 0031, "The guarantee of
@@ -368,8 +565,10 @@ impl Prepared {
                 held,
             })
         })?;
-        if self.compressed() {
-            (self.reader.hold_in(&Memory::from(Arc::clone(&budget))))
+        if let Reader::Text(text) = &mut self.reader
+            && text.compressed()
+        {
+            (text.hold_in(&Memory::from(Arc::clone(&budget))))
                 .expect("a budget that holds what its plan counts");
         }
         Ok(Admitted { plan, budget, held })
@@ -391,6 +590,10 @@ impl Prepared {
     ///
     /// As `Job::plain_copy`, and when the sample cannot be read, or `opening` does not hold
     /// it.
+    ///
+    /// # Panics
+    ///
+    /// The input is not [`compressed`](Self::compressed).
     pub fn copied(
         &mut self,
         job: &Job,
@@ -411,26 +614,27 @@ impl Prepared {
             budget.raise_to(plan.budget().saturating_sub(reserve));
         };
         reserve_only(1);
-        let too_large = match job.plain_copy(&self.reader, &memory, progress)? {
+        let too_large = match job.plain_copy(self.reader.text(), &memory, progress)? {
             Copied::TooLarge(bytes) => Some(bytes),
             Copied::Whole(copy) => {
-                self.reader.read_copy(copy);
+                self.reader.text().read_copy(copy);
                 reserve_only(0);
-                match self.sample(&memory) {
-                    Err(TextError::Budget(_)) => {}
+                match self.sample(&memory, progress) {
+                    Err(BuildError::Budget(_)) => {}
                     taken => return Ok(taken?.0),
                 }
-                let bytes = self.reader.text_len();
+                let bytes = self.reader.text().text_len();
                 self.reader.release();
                 job.give_up_copy()?.then_some(bytes)
             }
         };
         budget.trim_claim(Claim::from(0));
         if let Some(bytes) = too_large {
-            let parts = native::sampled_copy(&self.reader, bytes, opening, progress)?;
-            self.reader.read_copy(parts);
+            let text = self.reader.text();
+            let parts = native::sampled_copy(text, bytes, opening, progress)?;
+            text.read_copy(parts);
         }
-        Ok(self.sample(opening)?.0)
+        Ok(self.sample(opening, progress)?.0)
     }
 
     /// The refusal of the build of `input` in `job`, which has its plain text, for a call
@@ -450,16 +654,46 @@ impl Prepared {
             when: RefusedAt::Checkpoint,
             ..refusal
         };
-        let bytes = self.reader.text_len();
         let input = input.display().to_string();
-        let copy = guessed.filter(|&guess| bytes > guess);
-        let copy = copy.map(|guessed| PlainCopy {
-            input: &input,
-            bytes,
-            guessed,
-        });
+        let copy = match (&self.reader, guessed) {
+            (Reader::Text(text), Some(guessed)) if text.text_len() > guessed => Some(PlainCopy {
+                input: &input,
+                bytes: text.text_len(),
+                guessed,
+            }),
+            _ => None,
+        };
         let document = message::refused_read(&refusal, asked, copy, job.in_memory());
         (refusal, document)
+    }
+
+    /// Builds the graph in `job` as `plan` has it, within `memory`, and puts it at `output`
+    /// (`native::write`).
+    ///
+    /// # Errors
+    ///
+    /// As `native::write`.
+    #[expect(clippy::too_many_arguments, reason = "those of `native::write`")]
+    pub fn write(
+        &self,
+        plan: &BuildPlan,
+        memory: &Memory,
+        job: &Job,
+        output: native::Output<'_>,
+        provenance: Provenance,
+        progress: &dyn Progress,
+        keep: &dyn Fn() -> bool,
+    ) -> Result<(native::Written, Report), WriteError> {
+        let (options, scratch) = (plan.options(), job.scratch());
+        let written = match &self.reader {
+            Reader::Text(text) => native::write(
+                &**text, options, memory, scratch, job, output, provenance, progress, keep,
+            ),
+            Reader::Parquet(table) => native::write(
+                &**table, options, memory, scratch, job, output, provenance, progress, keep,
+            ),
+        };
+        written.map(|(written, report, _)| (written, report))
     }
 
     /// What the file at `out` holds for this build (`native::held`).
@@ -624,7 +858,7 @@ pub fn resumed(summary: &str, found: &ResumePoint, width: usize) -> String {
     if found.kept.is_empty() {
         return summary.to_owned();
     }
-    let line = format!("Continuing the run stopped {ago}: the file has not changed since.");
+    let line = format!("Continuing the run stopped {ago}: the input has not changed since.");
     format!("{headline}\n{}\n", wrapped(&line))
 }
 
@@ -640,7 +874,7 @@ pub fn seconds_since(ns: i64) -> u64 {
 fn restart_line(restart: Restart, ago: &str) -> String {
     match restart {
         Restart::InputChanged => {
-            format!("The file has changed since the run stopped {ago}: starting again.")
+            format!("The input has changed since the run stopped {ago}: starting again.")
         }
         Restart::Version(p) => format!(
             "Everygraph has changed since the run stopped {ago}: starting again from {}.",

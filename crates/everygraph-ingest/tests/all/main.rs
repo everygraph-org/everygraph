@@ -14,6 +14,7 @@ mod build;
 mod build_columns;
 mod corpus;
 mod crash;
+mod dataset;
 mod faults;
 mod golden;
 mod graph;

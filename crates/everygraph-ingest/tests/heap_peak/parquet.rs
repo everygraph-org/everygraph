@@ -7,13 +7,13 @@ use crate::support::dictionary::splitmix;
 use crate::zstd::{huffman_overrun, matches, zero_runs, zstd_frame};
 use crate::{alone, counting, ledger, scope, support};
 
-/// Parquet files whose headers declare sizes far above their length (issue #33): the
+/// Parquet files whose headers declare sizes far above their length: the
 /// reader refuses them before it allocates anything of the declared size.
 #[test]
 fn parquet_sizes_a_file_declares_are_not_allocated() {
     let _alone = alone();
     use everygraph_core::{Memory, MemorySource};
-    use everygraph_ingest::parquet::{ParquetError, ParquetOptions, ParquetReader};
+    use everygraph_ingest::parquet::{ParquetError, ParquetOptions, ParquetTable};
     use support::parquet::Crafted;
 
     if cfg!(miri) {
@@ -43,8 +43,8 @@ fn parquet_sizes_a_file_declares_are_not_allocated() {
             let bytes = crafted.bytes();
             let mut result = None;
             let ((), peak) = peak_of(|| {
-                let opened =
-                    ParquetReader::open(MemorySource::new(bytes), &options, &Memory::unlimited());
+                let files = vec![MemorySource::new(bytes)];
+                let opened = ParquetTable::open(files, &options, &Memory::unlimited());
                 result = Some(matches!(opened, Err(ParquetError::InvalidInput(_))));
             });
             assert_eq!(result, Some(true), "{crafted:?}");
@@ -59,22 +59,21 @@ fn parquet_sizes_a_file_declares_are_not_allocated() {
 /// holds beyond what it reserved stays below a few kilobytes (the parallel facade's
 /// vectors, the counts it returns), for tables of strings and numbers, in every codec
 /// and both page versions, for a column whose dictionary overflows into plain pages of
-/// more than 1 MiB (`parquet` then holds a page of each encoding besides the one it
-/// reads), and for the files of production writers (`tests/parquet/`).
+/// more than 1 MiB, and for the files of production writers (`tests/parquet/`). What a
+/// block is read in is reserved once, before the first (`BlockSizes::memory`).
 #[test]
 fn the_heap_of_a_parquet_read_stays_within_its_ledger() {
     let _alone = alone();
-    /// What a read may hold without a reservation: 2.4 KiB at most in these reads
-    /// (exploratory, #33).
+    /// What a read may hold without a reservation: 2.4 KiB at most in these reads.
     const UNRESERVED: u64 = 8 << 10;
 
     use std::path::Path;
 
     use everygraph_core::{Memory, MemorySource, Pages};
-    use everygraph_ingest::parquet::{ParquetOptions, ParquetReader};
-    use everygraph_ingest::text::{Batch, OnInvalid};
+    use everygraph_ingest::parquet::{ParquetOptions, ParquetTable};
+    use everygraph_ingest::text::OnInvalid;
     use parquet::basic::Compression;
-    use support::parquet::{Ids, Table, TimeType, Writing, gzip};
+    use support::parquet::{Ids, Table, TimeType, Writing, gzip, read_blocks};
 
     if cfg!(miri) {
         return;
@@ -139,7 +138,6 @@ fn the_heap_of_a_parquet_read_stays_within_its_ledger() {
                 let options = ParquetOptions {
                     weight: table.weight.as_ref().map(|_| "w".to_owned()),
                     time: table.time.as_ref().map(|_| "t".to_owned()),
-                    kind: table.kind.as_ref().map(|_| "k".to_owned()),
                     on_invalid: OnInvalid::Skip,
                     ..ParquetOptions::default()
                 };
@@ -150,8 +148,7 @@ fn the_heap_of_a_parquet_read_stays_within_its_ledger() {
                 ));
             }
         }
-        // Pages of 40,000 strings in `DELTA_BYTE_ARRAY`: the lengths of a page's values, which
-        // the decoder reads at once, are most of what it holds.
+        // Pages of 40,000 strings in `DELTA_BYTE_ARRAY`, which take more bytes than their pages.
         files.push((
             "delta, pages of 40,000 strings".to_owned(),
             strings.write(&Writing {
@@ -164,7 +161,6 @@ fn the_heap_of_a_parquet_read_stays_within_its_ledger() {
             ParquetOptions {
                 weight: Some("w".to_owned()),
                 time: Some("t".to_owned()),
-                kind: Some("k".to_owned()),
                 on_invalid: OnInvalid::Skip,
                 ..ParquetOptions::default()
             },
@@ -211,7 +207,6 @@ fn the_heap_of_a_parquet_read_stays_within_its_ledger() {
                 target: Some("dst".to_owned()),
                 weight: Some("w".to_owned()),
                 time: Some("t".to_owned()),
-                kind: Some("name".to_owned()),
                 on_invalid: OnInvalid::Skip,
                 ..ParquetOptions::default()
             };
@@ -226,8 +221,8 @@ fn the_heap_of_a_parquet_read_stays_within_its_ledger() {
             let memory = Memory::from(ledger.clone());
             let source = MemorySource::new(bytes);
             counting::start();
-            let reader = ParquetReader::open(source, &options, &memory).unwrap();
-            let rows = reader.read(&memory, Batch::len).unwrap().summary.rows;
+            let reader = ParquetTable::open(vec![source], &options, &memory).unwrap();
+            let rows = read_blocks(&reader, &memory, |_, _| {}).unwrap().rows;
             let phases = counting::untracked_by_phase();
             #[expect(clippy::print_stderr, reason = "the peaks are the test's report")]
             {
@@ -248,9 +243,9 @@ fn the_heap_of_a_parquet_read_stays_within_its_ledger() {
 }
 
 /// A build from a Parquet file holds no heap beyond its ledger, on one thread and on more: the
-/// row groups in flight with the strings of their dictionaries, the tallies with the problems of
-/// their invalid rows, and what the build makes of the rows. It fails when a buffer of rows is
-/// not reserved.
+/// blocks in flight with what is found of the values of their dictionaries, the tallies with the
+/// problems of their invalid rows, and what the build makes of the rows. It fails when a buffer
+/// of rows, or what is found of a dictionary, is not reserved.
 #[test]
 fn a_build_from_parquet_holds_no_heap_beyond_its_ledger() {
     let _alone = alone();
@@ -259,7 +254,7 @@ fn a_build_from_parquet_holds_no_heap_beyond_its_ledger() {
     use everygraph_core::{Memory, MemorySource, Pages};
     use everygraph_format::container::Provenance;
     use everygraph_ingest::build::{BuildOptions, GraphOptions, Silent, build};
-    use everygraph_ingest::parquet::{ParquetOptions, ParquetReader};
+    use everygraph_ingest::parquet::{ParquetOptions, ParquetTable};
     use everygraph_ingest::text::OnInvalid;
     use support::parquet::{Ids, Table, TimeType, Writing};
 
@@ -277,13 +272,20 @@ fn a_build_from_parquet_holds_no_heap_beyond_its_ledger() {
         (0..n).map(|i| key(2 * i).filter(|_| i % 7 != 0)).collect(),
         (0..n).map(|i| key(2 * i + 1)).collect(),
     );
-    let id = |i: u64| Some(node(i).cast_signed());
-    let integers = Ids::Int64(
-        (0..n).map(|i| id(2 * i)).collect(),
-        (0..n).map(|i| id(2 * i + 1)).collect(),
-    );
+    let integers = |nodes: u64| {
+        let id = |i: u64| Some((splitmix(i) % nodes).cast_signed());
+        Ids::Int64(
+            (0..n).map(|i| id(2 * i)).collect(),
+            (0..n).map(|i| id(2 * i + 1)).collect(),
+        )
+    };
     let mut failures = Vec::new();
-    for (name, ids, values) in [("integers", integers, false), ("strings", strings, true)] {
+    // Of a dictionary as large as a page can be, what is found of it is the most of a block.
+    for (name, ids, values, rows_per_group) in [
+        ("integers", integers(20_000), false, 30_000),
+        ("a large dictionary", integers(120_000), false, 200_000),
+        ("strings", strings, true, 30_000),
+    ] {
         let time = (0..n).map(|i| Some(i.cast_signed())).collect();
         let table = Table {
             ids,
@@ -295,7 +297,7 @@ fn a_build_from_parquet_holds_no_heap_beyond_its_ledger() {
         let file = table.write(&Writing {
             dictionary: true,
             rows_per_page: 3_000,
-            rows_per_group: 30_000,
+            rows_per_group,
             ..Writing::default()
         });
         for threads in [4, 1] {
@@ -312,7 +314,7 @@ fn a_build_from_parquet_holds_no_heap_beyond_its_ledger() {
                 let source = MemorySource::new(file.clone());
                 let sink = MemorySource::new(Vec::with_capacity(32 << 20));
                 counting::start();
-                let reader = ParquetReader::open(source, &options, &memory).unwrap();
+                let reader = ParquetTable::open(vec![source], &options, &memory).unwrap();
                 let options = BuildOptions::new(GraphOptions::default(), threads);
                 let built = build(&reader, &options, &memory, &scratch, sink, &Silent);
                 let (_sink, report) = built.unwrap().commit(Provenance::default()).unwrap();
@@ -335,6 +337,95 @@ fn a_build_from_parquet_holds_no_heap_beyond_its_ledger() {
     assert!(failures.is_empty(), "beyond the ledger: {failures:#?}");
 }
 
+/// A build holds the problems of its invalid rows within its ledger, however many it is asked to
+/// keep: those of many small row groups, more than one group has, and those of one large group,
+/// which only the first read of a block keeps. A text likewise.
+#[test]
+fn the_problems_of_a_build_stay_within_its_ledger() {
+    let _alone = alone();
+    use std::num::NonZeroUsize;
+
+    use everygraph_core::{Memory, MemorySource, Pages};
+    use everygraph_ingest::build::{BuildOptions, GraphOptions, Silent, build};
+    use everygraph_ingest::parquet::{ParquetOptions, ParquetTable};
+    use everygraph_ingest::text::{IdType, OnInvalid, TextOptions};
+    use support::parquet::{Ids, Table, Writing};
+
+    if cfg!(miri) {
+        return;
+    }
+    let scratch = support::dictionary::Files::new(
+        std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("heap-{}-problems", std::process::id())),
+    );
+    let n = 200_000_i64;
+    let table = Table {
+        ids: Ids::Int64(
+            (0..n).map(|i| (i % 10 == 0).then_some(i % 5_000)).collect(),
+            (0..n).map(|i| Some(i % 4_999)).collect(),
+        ),
+        weight: None,
+        time: None,
+        kind: None,
+        optional: true,
+    };
+    let text: String = (0..n)
+        .map(|i| {
+            if i % 10 == 0 {
+                format!("{} {}\n", i % 5_000, i % 4_999)
+            } else {
+                "x 1\n".into()
+            }
+        })
+        .collect();
+    let threads = NonZeroUsize::new(4).unwrap();
+    let mut failures = Vec::new();
+    let mut check = |name: &str, build: &(dyn Fn(&Memory, MemorySource<Vec<u8>>) + Sync)| {
+        counting::scope(threads, || {
+            let ledger = std::sync::Arc::new(ledger::Ledger::new(None, Pages::HEAP, None));
+            let memory = Memory::from(ledger);
+            let sink = MemorySource::new(Vec::with_capacity(8 << 20));
+            build(&memory, sink);
+            let phases = counting::untracked_by_phase();
+            let beyond = (phases.iter()).filter(|p| p.1 > crate::build::unreserved(threads.get()));
+            failures.extend(beyond.map(|p| format!("{name}: {p:?}")));
+        });
+    };
+    let options = BuildOptions::new(GraphOptions::default(), threads);
+    for group in [100, 200_000] {
+        let file = table.write(&Writing {
+            rows_per_group: group,
+            ..Writing::default()
+        });
+        check(&format!("row groups of {group}"), &|memory, sink| {
+            let asked = ParquetOptions {
+                on_invalid: OnInvalid::Skip,
+                max_problems: 1_000_000,
+                ..ParquetOptions::default()
+            };
+            let source = MemorySource::new(file.clone());
+            counting::start();
+            let reader = ParquetTable::open(vec![source], &asked, memory).unwrap();
+            build(&reader, &options, memory, &scratch, sink, &Silent).unwrap();
+        });
+    }
+    for chunk in [1 << 12, 4 << 20] {
+        check(&format!("a text in blocks of {chunk}"), &|memory, sink| {
+            let asked = TextOptions {
+                ids: IdType::Integer,
+                on_invalid: OnInvalid::Skip,
+                max_problems: 1_000_000,
+                ..TextOptions::default()
+            };
+            let source = MemorySource::new(text.as_bytes());
+            counting::start();
+            let reader = everygraph_ingest::hooks::open_with_chunk(source, &asked, chunk).unwrap();
+            build(&reader, &options, memory, &scratch, sink, &Silent).unwrap();
+        });
+    }
+    assert!(failures.is_empty(), "beyond the ledger: {failures:#?}");
+}
+
 /// What `ruzstd` 0.9.1 holds for a zstd Parquet page stays within the reservation of
 /// its decompressor: for a valid page whose blocks declare 43,689 then 43,690
 /// sequences, where its list of sequences doubles (the old list beside the new one,
@@ -348,9 +439,8 @@ fn a_build_from_parquet_holds_no_heap_beyond_its_ledger() {
 fn a_zstd_page_holds_no_more_than_its_decompressor_reserves() {
     let _alone = alone();
     use everygraph_core::{Memory, MemorySource, Pages};
-    use everygraph_ingest::parquet::{ParquetError, ParquetOptions, ParquetReader};
-    use everygraph_ingest::text::Batch;
-    use support::parquet::Crafted;
+    use everygraph_ingest::parquet::{ParquetError, ParquetOptions, ParquetTable};
+    use support::parquet::{Crafted, read_blocks};
 
     if cfg!(miri) {
         return;
@@ -426,8 +516,8 @@ fn a_zstd_page_holds_no_more_than_its_decompressor_reserves() {
             let memory = Memory::from(ledger.clone());
             let source = MemorySource::new(file.bytes());
             counting::start();
-            let reader = ParquetReader::open(source, &options, &memory).unwrap();
-            let read = reader.read(&memory, Batch::len).map(|r| r.summary.rows);
+            let reader = ParquetTable::open(vec![source], &options, &memory).unwrap();
+            let read = read_blocks(&reader, &memory, |_, _| {}).map(|summary| summary.rows);
             let phases = counting::untracked_by_phase();
             match rows {
                 Some(rows) => assert_eq!(read.unwrap(), rows, "{name}"),

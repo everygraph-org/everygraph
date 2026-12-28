@@ -84,8 +84,12 @@ pub struct BuildSite<'a> {
     pub command: &'a str,
     /// The input, as it was named.
     pub input: &'a Path,
-    /// Bytes of the input, as it is stored.
+    /// Bytes of the input, as it is stored: of all its files, those of its nodes too.
     pub input_bytes: u64,
+    /// The files of edges of an input in Parquet; `None` for a text.
+    pub parquet_files: Option<u64>,
+    /// The table of nodes that is read with it, as it was named.
+    pub nodes: Option<&'a Path>,
     /// What the first lines of the input say.
     pub layout: &'a Layout,
     /// The phases the job kept from a stopped run, which this run does not do again

@@ -19,7 +19,7 @@ use everygraph_ingest::build::{
 };
 use everygraph_ingest::ids::Scratch;
 use everygraph_ingest::native::*;
-use everygraph_ingest::parquet::{ParquetOptions, ParquetReader};
+use everygraph_ingest::parquet::{Dataset, ParquetOptions, ParquetTable};
 use everygraph_ingest::table::EdgeTable;
 use everygraph_ingest::text::{TextOptions, TextReader};
 use everygraph_oracle::scratch::Dir;
@@ -147,6 +147,7 @@ fn the_output_drops_the_extensions_of_an_edge_list() {
     assert_eq!(out("lj.txt"), Path::new("lj.eg"));
     assert_eq!(out("graph.v2.tsv"), Path::new("graph.v2.eg"));
     assert_eq!(out(".csv"), Path::new(".csv.eg"));
+    assert_eq!(out("a/transfers.parquet"), Path::new("a/transfers.eg"));
 }
 
 /// A job's identifier is the first 16 hexadecimal digits of its fingerprint, the same
@@ -327,7 +328,8 @@ fn a_withdrawn_graph_leaves_the_file_in_the_way_as_it_was() {
 
 /// A graph file is shared, and tells nothing of the folders of who built it: built from an
 /// input named by its absolute path, as text, compressed text or Parquet, no byte of it holds
-/// the name of the input's folder. The name of the input alone is there.
+/// the name of the input's folder. The name of the input alone is there: of a folder of files
+/// its own, and of a pattern its last part.
 #[test]
 fn a_graph_file_holds_the_name_of_its_input_and_no_folder() {
     /// The rows of the text of `source`.
@@ -361,11 +363,13 @@ fn a_graph_file_holds_the_name_of_its_input_and_no_folder() {
     let dir = dir("a-folder-of-mine");
     let folder = dir.path().file_name().unwrap().to_str().unwrap();
     let parquet = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/parquet/polars-zstd.parquet");
+    let parquet = std::fs::read(parquet).unwrap();
+    let options = ParquetOptions::default();
     let holds = |bytes: &[u8], text: &str| bytes.windows(text.len()).any(|w| w == text.as_bytes());
     for (name, bytes) in [
         ("rows.txt", b"1 2\n2 3\n".to_vec()),
         ("rows.txt.gz", crate::support::gzip(b"1 2\n2 3\n")),
-        ("rows.parquet", std::fs::read(parquet).unwrap()),
+        ("rows.parquet", parquet.clone()),
     ] {
         let path = std::path::absolute(dir.path().join(name)).unwrap();
         std::fs::write(&path, bytes).unwrap();
@@ -379,13 +383,32 @@ fn a_graph_file_holds_the_name_of_its_input_and_no_folder() {
                 built(&text(copy.into_source().unwrap()), &job, identity, &out)
             }
             _ => {
-                let options = ParquetOptions::default();
-                let reader = ParquetReader::open(source, &options, &memory).unwrap();
-                built(&reader, &job, identity, &out)
+                let table = ParquetTable::open(vec![source], &options, &memory).unwrap();
+                built(&table, &job, identity, &out)
             }
         };
         assert!(holds(&file, name), "{name}");
         assert!(!holds(&file, folder), "{name}");
+    }
+
+    let moves = std::path::absolute(dir.path().join("moves-of-mine")).unwrap();
+    std::fs::create_dir(&moves).unwrap();
+    std::fs::write(moves.join("part-0.parquet"), parquet).unwrap();
+    let pattern = moves.join("part-*.parquet");
+    for (asked, name, folders) in [
+        (&moves, "moves-of-mine", vec![folder]),
+        (&pattern, "part-*.parquet", vec![folder, "moves-of-mine"]),
+    ] {
+        let (memory, out) = (Memory::unlimited(), dir.path().join("g.eg"));
+        let (files, _held) = Dataset::find(asked, None, &memory).unwrap();
+        let identity = files.identity(asked, &[], &memory).unwrap();
+        let table = ParquetTable::open(files, &options, &memory).unwrap();
+        let job = Job::open(dir.path(), &spec(name), &Silent).unwrap();
+        let file = built(&table, &job, identity, &out);
+        assert!(holds(&file, name), "{name}");
+        for folder in folders {
+            assert!(!holds(&file, folder), "{name}");
+        }
     }
 }
 

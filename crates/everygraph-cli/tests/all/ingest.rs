@@ -36,7 +36,7 @@ fn edges(rows: u64) -> String {
 
 /// The sections that make the graph, by name, with their kind and hash: everything
 /// but the provenance, which holds times.
-fn graph_sections(path: &Path) -> Vec<(String, u32, [u8; 32])> {
+pub(crate) fn graph_sections(path: &Path) -> Vec<(String, u32, [u8; 32])> {
     let file = Container::open(MmapSource::open(path).unwrap()).unwrap();
     file.verify_all().unwrap();
     file.entries()
@@ -865,37 +865,6 @@ fn usage_errors_exit_with_two() {
     }
 }
 
-/// A Parquet file, known by its magic bytes or by its name, is not read as text: its
-/// bytes are not lines. It is refused as an input the build does not read yet, and
-/// nothing is written.
-#[test]
-fn a_parquet_file_is_not_read_as_text() {
-    let dir = dir("ingest", "parquet");
-    let mut bytes = b"PAR1".to_vec();
-    bytes.extend_from_slice(&[0, 1, 2, 0xff, b'\n', 7, 8]);
-    bytes.extend_from_slice(b"\n1 2\nPAR1");
-    std::fs::write(dir.join("edges.bin"), &bytes).unwrap();
-    std::fs::write(dir.join("edges.parquet"), edges(10)).unwrap();
-    for file in ["edges.bin", "edges.parquet"] {
-        let out = run(&dir, &["ingest", file, "--json"]);
-        assert_eq!(out.status.code(), Some(2), "{file}: {}", stderr(&out));
-        let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-        schema::check("error", &doc).unwrap_or_else(|e| panic!("{e}: {doc}"));
-        assert_eq!(doc["error"], "Unsupported");
-        assert_eq!(doc["message"], format!("ingest cannot be done on {file}."));
-        let why = doc["why"].as_str().unwrap();
-        assert!(
-            why.starts_with("It is a Parquet file, and Parquet is not read yet"),
-            "{why}"
-        );
-    }
-    only(&dir, &["edges.bin", "edges.parquet"]);
-    // A text whose first identifier starts with the magic is text.
-    std::fs::write(dir.join("par.txt"), "PAR1 b\nb c\n").unwrap();
-    let out = run(&dir, &["ingest", "par.txt"]);
-    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-}
-
 #[test]
 fn a_dry_run_prints_the_plan_and_writes_nothing() {
     let dir = dir("ingest", "dry-run");
@@ -1267,12 +1236,12 @@ fn the_peak_of_a_compressed_input_counts_its_decompression() {
 /// A directory of a test in the file system held in memory at `/dev/shm`, removed on drop;
 /// `None` where the system has none, which is said.
 #[cfg(target_os = "linux")]
-struct InMemory(std::path::PathBuf);
+pub(crate) struct InMemory(pub(crate) std::path::PathBuf);
 
 #[cfg(target_os = "linux")]
 impl InMemory {
     #[expect(clippy::print_stderr, reason = "a skipped test says so")]
-    fn new(name: &str) -> Option<Self> {
+    pub(crate) fn new(name: &str) -> Option<Self> {
         let shm = Path::new("/dev/shm");
         if !everygraph_io::memory_backed(shm) {
             eprintln!("skipped {name}: /dev/shm is not a file system held in memory");
@@ -1794,7 +1763,7 @@ fn a_changed_input_starts_again_and_says_so() {
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let text = stderr(&out);
     assert_eq!(
-        text.matches("The file has changed since the run stopped")
+        text.matches("The input has changed since the run stopped")
             .count(),
         1,
         "{text}"

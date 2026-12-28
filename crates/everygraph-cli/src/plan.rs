@@ -8,13 +8,12 @@
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
-use everygraph_core::{ByteSource, Memory, Storage};
+use everygraph_core::{Memory, Storage};
 use everygraph_engine::planner::{self, BuildPlan, BuildSite, Origin, Request};
 use everygraph_host::build::{self, Prepared};
 use everygraph_host::message::PythonCall;
 use everygraph_host::render::{Event, Input, Surface, render};
-use everygraph_ingest::build::{DirectedFrom, GraphOptions, Sample};
-use everygraph_ingest::text::TextReader;
+use everygraph_ingest::build::{Sample, Silent};
 use serde_json::Value;
 
 use crate::failure::{self, Failure};
@@ -71,7 +70,6 @@ pub(crate) struct IngestPlan {
     machine: planner::Machine,
     /// The build's sample, and whether its count of rows is exact.
     sample: (Sample, bool),
-    directed: (bool, DirectedFrom),
     scratch_root: PathBuf,
     scratch: Option<Storage>,
     output: PathBuf,
@@ -90,7 +88,9 @@ impl IngestPlan {
         (output, scratch_root): (&Path, &Path),
     ) -> Result<Self, Failure> {
         let limits = (budget, machine.memory.map(|m| m.total()));
-        let sample = (input.sample(memory)).map_err(|e| failure::text(&args.asked(), limits, e))?;
+        // No one handles a signal yet: an interrupt ends the process.
+        let sample =
+            (input.sample(memory, &Silent)).map_err(|e| failure::read(&args.asked(), limits, e))?;
         let on = everygraph_host::build::with_scratch(sample.0, scratch_root);
         let build = planned(args, input, on, machine, &request)?;
         Ok(Self {
@@ -98,7 +98,6 @@ impl IngestPlan {
             request,
             machine: *machine,
             sample,
-            directed: (input.graph.directed, input.from),
             scratch: everygraph_io::storage(scratch_root),
             scratch_root: scratch_root.to_path_buf(),
             output_disk: everygraph_io::storage(build::directory(output)),
@@ -129,8 +128,8 @@ impl IngestPlan {
 
     /// Whether the plan block is printed without being asked (P-3), as for every
     /// operation (`everygraph_host::render::long`).
-    pub(crate) fn long(&self, args: &Args, reader: &TextReader<impl ByteSource + Sync>) -> bool {
-        everygraph_host::render::long(&self.document(args, reader))
+    pub(crate) fn long(&self, args: &Args, input: &Prepared) -> bool {
+        everygraph_host::render::long(&self.document(args, input))
     }
 
     /// The machine's memory in all, if known.
@@ -145,28 +144,11 @@ impl IngestPlan {
     }
 
     /// The headline, the summary and, with `block`, the plan block (§ 3.4).
-    pub(crate) fn text(
-        &self,
-        args: &Args,
-        reader: &TextReader<impl ByteSource + Sync>,
-        style: Style,
-        block: bool,
-    ) -> String {
-        let name = args
-            .input
-            .file_name()
-            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-        let graph = GraphOptions {
-            directed: self.directed.0,
-            self_loops: args.self_loops,
-            duplicates: args.duplicates,
-        };
-        let bytes = reader.source().len();
-        let layout = (&args.asked().text, reader.layout());
+    pub(crate) fn text(&self, args: &Args, input: &Prepared, style: Style, block: bool) -> String {
         let rows = (self.sample.0.rows, self.sample.1);
-        let input = Input::of(name, bytes, layout, rows, &graph, self.directed.1);
-        let document = self.document(args, reader);
-        let mut events = vec![Event::Input(&input)];
+        let summary = Input::of(&args.asked(), input, rows);
+        let document = self.document(args, input);
+        let mut events = vec![Event::Input(&summary)];
         if block {
             events.push(Event::Plan {
                 document: &document,
@@ -178,21 +160,19 @@ impl IngestPlan {
 
     /// The plan document (§ 3.6): the engine's, with the input, the scratch and the
     /// output of `args`, and its words.
-    pub(crate) fn document(
-        &self,
-        args: &Args,
-        reader: &TextReader<impl ByteSource + Sync>,
-    ) -> Value {
+    pub(crate) fn document(&self, args: &Args, input: &Prepared) -> Value {
         let call = crate::ingest::call(args);
         let site = BuildSite {
             python: &call.python,
             command: &call.command,
             input: &args.input,
-            input_bytes: reader.source().len(),
-            layout: reader.layout(),
+            input_bytes: input.edge_bytes(),
+            parquet_files: input.reader.parquet_files(),
+            nodes: args.nodes.as_deref(),
+            layout: input.reader.layout(),
             // A dry run opens no job: what a stopped run kept is told when it runs.
             kept: &[],
-            directed_from: self.directed.1,
+            directed_from: input.from,
             scratch: &self.scratch_root,
             scratch_from: if args.temp_dir.is_some() {
                 Origin::Argument

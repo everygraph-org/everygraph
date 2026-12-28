@@ -1,8 +1,8 @@
-# Idea: a table in memory
+# Idea: a table in memory, a dataset in Parquet
 
-What a person meets with their own data, and that is not built. A direction, not an obligation;
-the figures are invented. The structure of an error is M-1 of `docs/ux-contract.md`. The number
-D8 is the one that the issue cites.
+Two things that a person meets with their own data. A direction, not an obligation; the figures
+are invented. The structure of an error is M-1 of `docs/ux-contract.md`. The numbers D8 and D10
+are those that the issues cite.
 
 ## D8. Data in memory, in Python
 
@@ -55,3 +55,65 @@ file of edges.
   `louvain_communities`, `single_source_shortest_path_length`, `degree`.
 - Once `eg.from_networkx` exists, the refusal of a GraphML, GML or GEXF file has one way more:
   in Python, `networkx.read_graphml` and `eg.from_networkx`.
+
+## D10. Data in Parquet, and a table of nodes
+
+A `.parquet` file is read as a text is, by the same command and with the same summary. The
+types of its columns say what a text has to guess. Issue #33.
+
+A dataset is often a folder of many files. The folder is the input, or a pattern between quotes,
+which the shell must not open:
+
+```text
+$ everygraph ingest transfers --time day --nodes accounts.parquet
+transfers · 366 Parquet files · 41 GB · 1,204,113,920 rows
+
+  ids       text
+  nodes     68,310,442 rows of accounts.parquet · address → identifier
+  edges     directed (from the column names)
+            duplicates kept as events · self-loops dropped
+  columns   from → source · to → target · day → time · ignored: value, hash
+```
+
+- **The files** are those of the folder and of the folders in it whose name ends in `.parquet`,
+  in the order of their paths. A name that starts with `_` or `.` is passed over, as the
+  programs that write such folders do for their own notes.
+- **A folder `day=2024-03-01`** gives the column `day` to the files in it. It can be the time or
+  the weight, by its name, as any column. It does so on the path that is given too.
+- **A pattern** has `*`, `?` and `[a-z]` in a name, and `**` for folders at any depth:
+  `"transfers/day=2024-03-*/*.parquet"`.
+- **The graph goes beside the folder,** as `transfers.eg`; for a pattern, the folder is the last
+  one before the first `*`.
+- **`--nodes FILE`** (`nodes=`) gives a table of nodes: a file, a folder or a pattern, in
+  Parquet. Each of its identifiers is a node, also with no edge. **`--node-id COLUMN`**
+  (`node_id=`) is the column that has them; left out, `id`, else `node`, else the first. Its
+  other columns are listed as ignored until they are read (#839).
+- Names not taken: `--vertices` (the product says node everywhere), `--node-table`,
+  `--isolated` (it says one use only), `--id` (of what?).
+
+What is refused says what works:
+
+```text
+error: Cannot read t.parquet: its pages are compressed with LZ4, which is not read.
+
+  Ways forward:
+    duckdb -c 'COPY (FROM '\''t.parquet'\'') TO '\''t-zstd.parquet'\'' (CODEC zstd)'
+                            write it again with zstd, which is read
+
+Nothing was written.
+```
+
+```text
+error: Cannot read transfers/day=2024-03-02/part-0.parquet: value is DOUBLE, and
+  INT64 in the first file.
+
+  Ways forward:
+    give that column one type in all the files
+```
+
+The memory that the pages are read in is `Parquet pages in flight`, where a text has
+`text blocks in flight`:
+
+```text
+  ingest needs 197 MB on 16 threads: 85.3 MB for the Parquet pages in flight, …
+```
