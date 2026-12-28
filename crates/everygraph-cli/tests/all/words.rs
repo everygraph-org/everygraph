@@ -7,7 +7,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::support::{dir, document, run, run_to_its_end, run_with, schema, stderr, stdout};
+use crate::support::{
+    dir, document, quoted, run, run_to_its_end, run_with, schema, stderr, stdout,
+};
 
 /// `info` says how many pairs the edges are between, where it is another number: the
 /// degrees count the pairs. A line that does not fit goes on under its value.
@@ -361,7 +363,10 @@ fn compact_is_offered_from_a_fifth_of_the_file() {
         let of = |key: &str| info[key].as_u64().unwrap();
         let (frees, bytes) = (of("reclaimable_bytes"), of("bytes"));
         let said = stdout(&run(&dir, &["info", "my g.eg"]));
-        let offered = said.ends_with("\n  next: everygraph compact 'my g.eg'\n");
+        let offered = said.ends_with(&format!(
+            "\n  next: everygraph compact {}\n",
+            quoted("my g.eg")
+        ));
         assert_eq!(offered, frees * 5 >= bytes, "{frees} of {bytes}: {said}");
         assert_eq!(said.contains("next:"), offered, "{said}");
         *(if offered { &mut with } else { &mut without }) += u32::from(frees > 0);

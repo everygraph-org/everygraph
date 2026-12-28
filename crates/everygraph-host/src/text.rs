@@ -558,13 +558,42 @@ pub(crate) fn cut(text: &str, width: usize) -> String {
     }
 }
 
-/// `word` of a command, quoted for a shell where it needs it: with a control character as
-/// `$'…'`, which bash, zsh and ksh read, so that it can be pasted and does nothing to the
-/// terminal.
+/// `word` of a command, quoted where it needs it for the shells of the system that this
+/// program runs on ([`posix_word`], [`windows_word`]).
 #[must_use]
 pub fn shell_word(word: &str) -> String {
-    let plain = |c: char| c.is_ascii_alphanumeric() || "-_./=:,+@%".contains(c);
-    if !word.is_empty() && word.chars().all(plain) {
+    if cfg!(windows) {
+        windows_word(word)
+    } else {
+        posix_word(word)
+    }
+}
+
+/// Whether each character of `word` stands for itself in every shell; `also` are more that
+/// do in this one.
+fn is_plain(word: &str, also: &str) -> bool {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "-_./=:+".contains(c) || also.contains(c);
+    !word.is_empty() && word.chars().all(plain)
+}
+
+/// `word` for PowerShell and for `cmd.exe`: in double quotes, the only ones that both read.
+/// A double quote in it is written twice, a backslash before the closing quote too, or it
+/// would escape the quote (`CommandLineToArgvW`), and a control character is left out: no
+/// form of it is read by both. PowerShell still reads `$NAME` in double quotes, and
+/// `cmd.exe` `%NAME%`: no quoting that both take keeps them.
+fn windows_word(word: &str) -> String {
+    if is_plain(word, "\\") {
+        return word.to_owned();
+    }
+    let word = word.replace(char::is_control, "").replace('"', "\"\"");
+    let trailing = &word[word.trim_end_matches('\\').len()..];
+    format!("\"{word}{trailing}\"")
+}
+
+/// `word` for a shell of POSIX: with a control character as `$'…'`, which bash, zsh and ksh
+/// read, so that it can be pasted and does nothing to the terminal.
+fn posix_word(word: &str) -> String {
+    if is_plain(word, ",@%") {
         return word.to_owned();
     }
     if !word.contains(char::is_control) {
@@ -738,18 +767,48 @@ fn is_unit(word: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// A path of Windows in a suggested command is one that PowerShell and `cmd.exe` both
+    /// read back: a single quote, which `cmd.exe` takes for a letter, is never around it.
+    #[test]
+    fn a_word_is_quoted_for_the_shells_of_its_system() {
+        for (word, windows, posix) in [
+            (r"C:\data\g.eg", r"C:\data\g.eg", r"'C:\data\g.eg'"),
+            (
+                r"C:\my data\g.eg",
+                r#""C:\my data\g.eg""#,
+                r"'C:\my data\g.eg'",
+            ),
+            (
+                r"C:\PROGRA~1\g.eg",
+                r#""C:\PROGRA~1\g.eg""#,
+                r"'C:\PROGRA~1\g.eg'",
+            ),
+            ("C:\\my data\\", r#""C:\my data\\""#, r"'C:\my data\'"),
+            ("it's", r#""it's""#, r"'it'\''s'"),
+            (r#"a"b"#, r#""a""b""#, r#"'a"b'"#),
+            ("", r#""""#, "''"),
+            ("a\u{7}b", r#""ab""#, r"$'a\x07b'"),
+        ] {
+            assert_eq!(windows_word(word), windows);
+            assert_eq!(posix_word(word), posix);
+        }
+    }
+
     #[test]
     fn a_command_that_converts_a_file_unpacks_it_first() {
         use Compression::{Gzip, None, Zstd};
         let iconv = |file: &str, packed| converted(file, packed, "iconv -f UTF-16 -t UTF-8", "");
         assert_eq!(
             iconv("a b.csv", None),
-            "iconv -f UTF-16 -t UTF-8 'a b.csv' > NEW"
+            format!("iconv -f UTF-16 -t UTF-8 {} > NEW", shell_word("a b.csv"))
         );
         // Its bytes say that it is compressed, whatever its name.
         assert_eq!(
             iconv("a b", Gzip),
-            "gunzip -c < 'a b' | iconv -f UTF-16 -t UTF-8 > NEW"
+            format!(
+                "gunzip -c < {} | iconv -f UTF-16 -t UTF-8 > NEW",
+                shell_word("a b")
+            )
         );
         let tr = |file: &str, packed| converted(file, packed, "tr '\\r' '\\n'", "< ");
         assert_eq!(tr("-t", Zstd), "zstd -d -c < ./-t | tr '\\r' '\\n' > NEW");

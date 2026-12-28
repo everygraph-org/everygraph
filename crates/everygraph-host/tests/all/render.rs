@@ -18,7 +18,7 @@ use everygraph_host::message::{self, Call, LastLine, Shortfall, Way};
 use everygraph_host::render::{Event, Input, MadeReport, Surface, left_out, render};
 #[cfg(unix)]
 use everygraph_host::text::command;
-use everygraph_host::text::{Style, parse_size, typed};
+use everygraph_host::text::{Style, parse_size, shell_word, typed};
 use everygraph_ingest::build::{BuildError, Duplicates, SelfLoops};
 use everygraph_ingest::ids::InvalidKeys;
 use everygraph_ingest::text::{
@@ -543,9 +543,13 @@ fn the_options_of_a_read_are_written_as_each_surface_takes_them() {
     };
     assert_eq!(
         asked.command(),
-        "everygraph ingest a.csv --source 'the \"from\"' --target 03 --weight 4 --time=-when \
-         --time-unit ns --undirected --self-loops keep --duplicates sum --ids int64 \
-         --no-comments --skip-invalid --out 'b c.eg'"
+        format!(
+            "everygraph ingest a.csv --source {} --target 03 --weight 4 --time=-when \
+             --time-unit ns --undirected --self-loops keep --duplicates sum --ids int64 \
+             --no-comments --skip-invalid --out {}",
+            shell_word("the \"from\""),
+            shell_word("b c.eg")
+        )
     );
     assert_eq!(
         asked.python(),

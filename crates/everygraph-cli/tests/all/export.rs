@@ -9,7 +9,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 
-use crate::support::{dir, document, run, schema, stderr, stdout};
+use crate::support::{dir, document, quoted, run, schema, stderr, stdout};
 
 /// Runs `args`, which succeed, and returns what they printed as a document.
 fn ok(dir: &Path, args: &[&str]) -> serde_json::Value {
@@ -294,7 +294,11 @@ fn the_command_that_reads_an_export_again_has_a_free_output() {
             &dir,
             &["export", "my g.eg", "--out", "my g.csv", "--overwrite"],
         );
-        let next = format!("  next: everygraph ingest 'my g.csv' --out '{free}'\n");
+        let next = format!(
+            "  next: everygraph ingest {} --out {}\n",
+            quoted("my g.csv"),
+            quoted(free)
+        );
         assert!(stderr(&out).ends_with(&next), "{}", stderr(&out));
         let read = ok(&dir, &["ingest", "my g.csv", "--out", free]);
         assert_eq!(read["counts"]["edges"], 2);
