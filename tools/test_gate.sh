@@ -516,7 +516,7 @@ expect "the one that hung is one of them" 1 "$(grep -c '^end cargo clippy --work
 cat >"$again/viewer/check.sh" <<EOF
 #!/bin/sh
 [ "\$1" != xvfb ] || exit 1
-cargo build --example egmap_sample
+cargo build --package c
 echo "viewer reads \$(cat "\$CARGO_TARGET_DIR/built")" >>"$tmp/ran"
 [ ! -e "$tmp/fails" ]
 EOF
