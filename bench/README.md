@@ -656,13 +656,14 @@ cargo build --release --locked -p everygraph-cli -p everygraph-bench
 python3 -I tools/matrix.py rebuild --data "$EVERYGRAPH_DATA"
 ```
 
-It leaves each file that this version opens, and builds each other one from its input, by its
-recipe in `bench/matrix.toml`. The new file is beside the old one until `verify --deep` finds it
-whole and its nodes, edges and pairs are the `counts` of the recipe; then a rename puts it in
-place. So a stop leaves each file whole, and the same command goes on. At the end it names every
-file with what happened: what has no reader (`unbuilt` in `bench/matrix.toml`), and what no
-subset has, stays as it was. It ends with status 1 when a build failed. The largest input is
-9.4 GB, and a file takes the disk of the old and the new one while it is built.
+It leaves each file that this version opens, and builds each one that has another number from its
+input, by its recipe in `bench/matrix.toml`. A file that does not open for another reason, such as
+damage, stays as it is and counts as a failure. The new file is beside the old one until `verify
+--deep` finds it whole and its nodes, edges and pairs are the `counts` of the recipe; then a
+rename puts it in place. So a stop leaves each file whole, and the same command goes on. At the
+end it names every file with what happened: what has no reader (`unbuilt` in `bench/matrix.toml`),
+and what no subset has, stays as it was. It ends with status 1 when a build or a file failed. The
+largest input is 9.4 GB, and a file takes the disk of the old and the new one while it is built.
 
 ## Comparison runners
 

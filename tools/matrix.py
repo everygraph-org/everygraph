@@ -495,6 +495,10 @@ class Lane:
     whole: bool = False  # the lane holds the whole pool
 
 
+# How the refusal of a graph file whose format has another number ends (docs/ux-contract.md).
+ANOTHER_VERSION = "version of Everygraph wrote it."
+
+
 class Graphs:
     """The graph files under `data`, and how each is built: the registry's files and the
     recipes of bench/matrix.toml. What a build converts goes under `work`."""
@@ -560,9 +564,13 @@ class Graphs:
         source = Path(files[0]).parent if len(files) > 1 else Path(files[0])
         out = into / f"{name}.tsv"
         say(f"converting {source} ({convert}) to {out}")
-        with open(out, "w") as edges:
-            subprocess.run([sys.executable, "-I", str(REPO / "datasets" / "to_edge_list.py"), convert, str(source)],
-                           stdout=edges, check=True)
+        try:
+            with open(out, "w") as edges:
+                subprocess.run([sys.executable, "-I", str(REPO / "datasets" / "to_edge_list.py"), convert, str(source)],
+                               stdout=edges, check=True)
+        except BaseException:
+            out.unlink(missing_ok=True)  # a part of it
+            raise
         return out
 
     def rebuild(self, only: list[str] | None) -> int:
@@ -571,18 +579,31 @@ class Graphs:
         `everygraph verify --deep` and against the counts of [graphs.NAME] in
         bench/matrix.toml, and put in its place by a rename: a stop at any moment leaves each
         file whole, the old one or the new one, and the next run goes on. Says at the end what
-        was built and why each other file was not; returns how many builds failed."""
+        was built and why each other file was not; returns how many failed: a build, or a file
+        that does not open for another reason than its number, which stays as it is."""
         names = sorted({name for subset in self.config["subset"] for name in subset["graphs"]})
+        if unknown := sorted(set(only or []) - set(names)):
+            raise SystemExit(f"no subset of bench/matrix.toml has {', '.join(unknown)}")
+        import fcntl
+
+        lock = os.open(self.data, os.O_RDONLY)  # held until the process ends
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SystemExit(f"another rebuild works in {self.data}")
         said: list[tuple[str, str]] = []
-        for name in names:
+        for name in only or names:
             path = self.file(name)
-            if (only and name not in only) or not path.exists():
-                continue
-            why = "has the format of this version" if self.counts(path) else self.renew(name, path)
+            if not path.exists():
+                why = "not built: there is no graph file of it"
+            elif isinstance(found := self.counts(path), dict):
+                why = "has the format of this version"
+            else:
+                why = self.renew(name, path) if found.endswith(ANOTHER_VERSION) else f"FAILED: {found}"
             said.append((name, why))
         for path in sorted(self.data.glob("*/*.eg")):
             name = path.stem
-            if path == self.file(name) and name not in names and not only and not self.counts(path):
+            if path == self.file(name) and name not in names and not only and isinstance(self.counts(path), str):
                 said.append((name, "not built: no subset of the matrix has it"))
         for name, why in said:
             print(f"{name:28} {why}")
@@ -613,12 +634,11 @@ class Graphs:
         return "built again"
 
     @staticmethod
-    def counts(path: Path) -> dict | None:
-        """The nodes, edges and pairs of a graph file, or None when this version does not
-        open it."""
+    def counts(path: Path) -> dict | str:
+        """The nodes, edges and pairs of a graph file, or why this version does not open it."""
         info = subprocess.run([str(CLI), "info", "--json", str(path)], capture_output=True, text=True)
         if info.returncode != 0:
-            return None
+            return json.loads(info.stdout)["message"]
         info = json.loads(info.stdout)
         return {"nodes": info["graph"]["nodes"], "edges": info["graph"]["edges"], "pairs": info["build"]["counts"]["pairs"]}
 
