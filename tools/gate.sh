@@ -342,6 +342,8 @@ s fast lint clippy-map-i686 cargo clippy -p everygraph-map --target i686-unknown
 s fast lint portability python3 tools/check_core_portability.py
 s fast lint lint-lists python3 tools/lints.py --check
 s fast lint deny cargo deny --locked check
+# It reads the sources of the crates and of the viewer.
+s fast lint changed-crates-test python3 tools/test_changed_crates.py
 s fast lint host-paths python3 tools/check_host_paths.py
 s fast lint unused-pub python3 tools/unused_pub.py
 s fast lint toolchain tools/check_toolchain.sh
@@ -358,8 +360,6 @@ s merge gate gate-test if:tools_changed tools/test_gate.sh
 s merge gate bound-test if:tools_changed tools/test_bound.sh
 s merge gate longrun-test if:tools_changed tools/test_longrun.sh
 s merge gate mutants-test if:tools_changed tools/test_mutants.sh
-# This one reads the sources of the crates and of the viewer.
-s merge gate changed-crates-test python3 tools/test_changed_crates.py
 s merge docs docs-adrs python3 docs/tools/check_adrs.py
 s merge docs docs-drift python3 docs/tools/check_drift.py
 s merge docs docs-drift-tests if:tools_changed python3 docs/tools/test_check_drift.py
