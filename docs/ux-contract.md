@@ -638,7 +638,7 @@ Plan for components() on transfers.eg
 - `plan` gives the regime and its reason (P-6), or `forced` when the caller forced it.
 - `note` follows for what the run will not do as its user may expect, one for each: the file
   is read again (P-23), the result is not kept (P-5). They are the warnings of the run, in one
-  sentence each: `forest.eg does not fit in memory beside this run: it is read many times;
+  sentence each: `g.eg does not fit in memory beside this run: it is read many times;
   with 515 MB more free, once`. Where the passes are known, `…: it is read 12 times, 7.7 GB;
   with …`, or for a bound `…: it is read up to 52 times, 33 GB at most; with …`.
 - `known` follows when a result that the file keeps gives a count of the graph:
@@ -3113,7 +3113,7 @@ known, the second line ends with them: `…, and 130 MB are free for them: 12 pa
 7.7 GB.`, or for a bound `…: up to 52 passes read 33 GB.`
 
 ```console
-! forest.eg does not fit in memory beside this run: it is read many times.
+! g.eg does not fit in memory beside this run: it is read many times.
 
   The run holds 943 MB, the edges take 644 MB, and 130 MB are free for them.
 
@@ -3139,13 +3139,9 @@ are more than this machine has.`
   The run goes on. Ctrl-C stops it safely.
 ```
 
-**A run that begins again**, on fewer threads, or with the same threads `… begins again in
-less memory: what it counted does not fit its budget.`
-
-```console
-! communities begins again on 4 threads: what it counted does not fit its budget
-  on 16.
-```
+**A run that begins again** says it in one line: `communities begins again on 4 threads: what
+it counted does not fit its budget on 16.`, or where the threads stay, `communities begins again
+in less memory: what it counted does not fit its budget.`
 
 **Scratch left by another run:**
 

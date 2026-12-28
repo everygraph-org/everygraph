@@ -126,8 +126,10 @@ communities.
 
 - Out of core, local moving reads the file about once in a sweep, but refinement still reads it
   many times (#1134). Coarser levels are in memory only (#60).
-- A run whose budget is between the plan at the start and the plan at the count can be refused
-  after the first level: work is lost, and the refusal names the smallest budget.
+- A run whose budget is less than its plan at the start can be refused at a count: at the first
+  after about half of its time, at the second late. Work is lost. The first refusal names what is
+  enough for sure, the second the smallest budget, and a run that the second may still refuse
+  says so at the first.
 - Each thread above 16 adds a table of 1.3 MB. A graph of a few thousand nodes reserves the 16
   tables too.
 - On a graph with hardly any communities the quotient graph is almost as large as the graph, and

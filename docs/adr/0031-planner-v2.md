@@ -25,7 +25,7 @@ something must decide how the graph is read, on how many threads, and if the run
   against what the ledger has left.
 - **The guarantee is the refusal at allocation, not the estimate.** The ledger refuses every
   reservation past the budget, with a typed error. The plan decides if a run starts, with which
-  choices, and names the smallest budget.
+  choices, and names a budget that works.
 - **A call is admitted by one reservation,** in the engine (`Plan::admit`): the peak of its
   plan, or the whole budget when the run is decided at its checkpoint (step 1). When another
   call took the memory since the plan was made, the call is planned again in what is left, or

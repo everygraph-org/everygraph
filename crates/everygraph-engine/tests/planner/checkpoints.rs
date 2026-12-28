@@ -711,6 +711,75 @@ fn the_plan_of_a_run_that_counted_keeps_its_threads_regime_tier_read_mode_and_wi
     }
 }
 
+/// The communities of the graphs of the corpus, on one thread, at every budget that their
+/// refusals name as the least: from what the run holds until its first count to the first
+/// budget where it ends. Each refusal names more than the budget it refuses, one byte below
+/// what it names is refused with the same figures, and no figure that is called enough ever
+/// grows. Before the last count a refusal names no smallest budget; after it, that budget
+/// ends the run. At it, and at each budget that was called enough, the run gives the bits of
+/// the run in memory. Kills a least that is not what the run holds until its next count, and
+/// a bound that a later count passes. Every third graph at `pr`.
+#[test]
+fn the_communities_of_the_corpus_end_at_what_their_counts_name() {
+    let op = call("communities", vec![]);
+    let force = Force {
+        threads: Some(threads(1)),
+        ..Force::default()
+    };
+    // What it needs at the least, and what is enough: one figure at the last count.
+    let figures = |r: &Refusal| {
+        let shortfall = r.shortfall.as_ref().unwrap();
+        let ways = &mut r.ways_forward.iter();
+        let sure = ways.find(|w| matches!(w.note, WayNote::Enough(_)));
+        let sure = sure.map(|w| w.needs_bytes.unwrap());
+        let most = sure.or(shortfall.smallest_budget_bytes);
+        (shortfall.needs_bytes, most.unwrap())
+    };
+    let (mut before_last, mut at_last) = (0, 0);
+    for graph in corpus(tier().pick(3, 1, 1), false) {
+        let s = Stored::of(&Projection::new(&graph));
+        let name = &graph.name;
+        let reference = bits(&s.in_memory(&op).unwrap());
+        let run = |budget| planned(&s, &op, budget, force, &mut Session::new()).1;
+        let refused = |budget| match run(budget) {
+            Ok(got) => {
+                assert_eq!(got, reference, "{name} at {budget}");
+                None
+            }
+            Err(RunError::Refused(r)) => Some(r),
+            Err(e) => panic!("{name} at {budget}: {e}"),
+        };
+        let mut sure = vec![];
+        let (mut budget, mut counts) = (1, 0);
+        while let Some(r) = refused(budget) {
+            let smallest = r.shortfall.as_ref().unwrap().smallest_budget_bytes;
+            assert_eq!(
+                r.when == planner::RefusedAt::Checkpoint,
+                counts > 0,
+                "{name}"
+            );
+            let (least, most) = figures(&r);
+            assert!(budget < least, "{name}: {least} at {budget}");
+            let below = refused(least - 1).expect("less than the least");
+            assert_eq!(figures(&below), (least, most), "{name} below {least}");
+            sure.push(most);
+            assert!(sure.is_sorted_by(|a, b| a >= b), "{name}: {sure:?}");
+            (before_last, at_last) = match smallest {
+                Some(smallest) => {
+                    assert_eq!(smallest, least, "{name}");
+                    (before_last, at_last + u32::from(counts > 0))
+                }
+                None => (before_last + 1, at_last),
+            };
+            (budget, counts) = (least, counts + 1);
+        }
+        for budget in sure {
+            assert!(refused(budget).is_none(), "{name}: {budget} is not enough");
+        }
+    }
+    assert!(before_last > 0 && at_last > 0, "{before_last}, {at_last}");
+}
+
 /// A run that does not fit at its checkpoint beside a representation its session keeps and
 /// the run does not read: the session drops that representation, and the run begins again
 /// without it, when the run alone fits; else it is refused, the ledger holds what it held

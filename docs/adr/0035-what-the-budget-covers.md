@@ -9,7 +9,7 @@
 ## Context
 
 The first guarantee of the product is that a run stays within its budget, or is refused before it
-starts with the smallest budget that works. A ledger counts what the engine reserves (ADR 0031).
+starts with a budget that works. A ledger counts what the engine reserves (ADR 0031).
 But the operating system also holds memory for a process that no ledger sees: page tables, the
 index of the page cache, the stacks of the threads. A limit on the process counts them, and kills
 a run that forgot them. How much they are changes with the system, and nobody can list every
@@ -107,7 +107,7 @@ mode depends on the free memory (ADR 0011) and whose index term depends on the r
 **8. Verified on named systems.** The guarantee is two statements:
 
 - *everywhere,* the memory of the engine stays within the budget less the reserve, and a refusal
-  names the smallest budget;
+  names a budget that works, the smallest one where it is known;
 - *on the systems of the table in P-21,* the process as the system counts it stays within the
   budget.
 
