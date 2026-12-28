@@ -18,7 +18,8 @@ use std::ops::Range;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use everygraph_core::{
-    ByteSource, Memory, MemoryError, MemoryKind, NodeArray, NodeId, Reservation, index, par, widen,
+    ByteSource, Memory, MemoryError, MemoryKind, NodeArray, NodeId, ReadError, Reservation, index,
+    par, widen,
 };
 use everygraph_format::adjacency::{Adjacency, AdjacencyEvents, AdjacencyIndex};
 use everygraph_format::columns::{
@@ -727,6 +728,9 @@ impl<S: ByteSource + Sync> EntryValues for Values<'_, S> {
         read.map_err(|e| match e {
             RunError::Kernel(e) => e,
             RunError::Stored(ContainerError::Read(e)) => Error::Read(e),
+            RunError::Stored(ContainerError::Damaged { name }) => {
+                Error::Read(ReadError::Damaged { section: name.into() })
+            }
             _ => Error::Invalid("the values of the entries do not read"),
         })
     }

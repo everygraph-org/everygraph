@@ -464,10 +464,10 @@ fn an_index_opens_from_its_section() {
         "{e}"
     );
     // Bytes that keep the format, but not those that the table of contents names.
-    let mut other = section.clone();
-    other.hash[0] ^= 1;
+    let is_damaged = |e: &IndexError| matches!(e, IndexError::Read(ReadError::Damaged { section: s }) if *s == section.name);
+    let (_, other) = stored(&[&bytes[1..], &[0]].concat());
     let e = AdjacencyIndex::open(&source, &other, &memory).unwrap_err();
-    assert!(matches!(e, IndexError::Damaged), "{e}");
+    assert!(is_damaged(&e), "{e}");
     let mut damaged = file.clone();
     damaged[usize::try_from(section.offset).unwrap() + 64 + 64 + 16 + 1] = 0xff;
     let e = AdjacencyIndex::open(&MemorySource::new(&damaged), &section, &memory).unwrap_err();
@@ -477,7 +477,10 @@ fn an_index_opens_from_its_section() {
     );
     let changed = Changed(file.clone(), AtomicU32::new(0));
     let e = AdjacencyIndex::open(&changed, &section, &memory).unwrap_err();
-    assert!(matches!(e, IndexError::Damaged), "{e}");
+    assert!(
+        matches!(e, IndexError::Format(FormatError::Invalid(_))),
+        "{e}"
+    );
     for at in [0, 1] {
         let faulty = Faulty::new(MemorySource::new(&file), FaultPlan::at(at));
         let e = AdjacencyIndex::open(&faulty, &section, &memory).unwrap_err();

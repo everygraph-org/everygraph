@@ -1046,12 +1046,12 @@ fn run_call(
     let lists = FileAdjacency {
         file: graph.container(),
         index: graph.index(),
-        data: &data,
+        data: data.data_part(),
         stream: Some(&file.part),
         inn: graph
             .in_index()
             .zip(inn.as_ref())
-            .map(|(i, d)| (i, d as &(dyn ByteSource + Sync))),
+            .map(|(i, d)| (i, d.data_part())),
         events: [0, 1].map(|i| events[i].as_ref().map(|(e, _)| e)),
         pairs: None,
         directed: graph.directed(),

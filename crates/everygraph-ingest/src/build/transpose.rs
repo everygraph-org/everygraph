@@ -49,7 +49,7 @@ use super::lists::{
 use super::needs::{BuildNeed, BuildNeeds, BuildStage, DIRECTORY, FINISHING, spilled};
 use super::rows::{BlockCounts, Ends, ItemCounts, Items};
 use super::{
-    BuildError, BuildPhase, DICTIONARY_COPY, Duplicates, GraphOptions, IN_DATA, IN_EVENTS,
+    BuildError, BuildPhase, Duplicates, GraphOptions, IN_DATA, IN_EVENTS,
     IN_INDEX, IN_STATS, ITEMS, ONE, OUT_DATA, OUT_EVENTS, OUT_INDEX, Progress, Resources,
     SelfLoops, TUNING, Tuning, buffer, open_index, read_section, widen,
 };
@@ -710,6 +710,7 @@ where
             ),
             longest,
             digest,
+            copy: cx.copy,
             held: read_on.ledger.saturating_sub(memory.available() + own),
             available: memory.available(),
             resources: read_on,
@@ -810,6 +811,8 @@ pub(super) struct OutPass<'a> {
     pub(super) rounding: Rounding,
     /// What the ledger holds of the build when the transposition starts.
     pub(super) held: u64,
+    /// What the copy of the dictionary holds.
+    pub(super) copy: u64,
     pub(super) scratch_in_memory: bool,
 }
 
@@ -841,6 +844,8 @@ pub struct Transposition<'a> {
     longest: Vec<u64>,
     /// The most a column digest holds (`columns::digest_bytes`).
     digest: u64,
+    /// What the copy of the dictionary holds (`copy_bytes`).
+    copy: u64,
     /// What the build's ledger held beside the transposition (the digests, the
     /// dictionary's resident part, the out-adjacency's statistics), and what was free.
     held: u64,
@@ -919,6 +924,7 @@ impl<'a> Transposition<'a> {
             identity: (out.items, data, events.then_some(out.items)),
             longest: out.longest,
             digest: out.columns.digest(),
+            copy: out.copy,
             held: out.held,
             available: 0,
             resources: Resources {
@@ -971,8 +977,9 @@ impl<'a> Transposition<'a> {
                 + self.reading
                 + self.columns.1,
             batches: widen(threads) * self.sizes.batch,
-            lists: list_buffers(self.columns.0),
+            lists: list_buffers(self.nodes, most, self.events, self.columns.0),
             identity: None,
+            copy: 0,
             rounding: self.rounding,
         };
         let uncut = Uncut {
@@ -1042,7 +1049,7 @@ impl<'a> Transposition<'a> {
             self.rounding,
         );
         // The steps after the lists, one at a time.
-        let sealing = identity.max(self.digest).max(widen(DICTIONARY_COPY));
+        let sealing = identity.max(self.digest).max(self.copy);
         let stage = |name, needs, arrays| BuildStage {
             name,
             needs,
@@ -1174,7 +1181,7 @@ where
         let record = file.get(OUT_INDEX).and_then(|e| e.provenance.clone());
         (columns, record)
     };
-    let mut writer = Writer::update(sink)?;
+    let mut writer = Writer::update(sink)?.within(memory);
     let cx = Context {
         graph: GraphOptions::default(),
         memory,
@@ -1185,6 +1192,7 @@ where
             ledger: memory.available(),
         },
         progress,
+        copy: 0,
     };
     progress.begin(BuildPhase::Building, None);
     let (transposed, _) = transpose_into(&mut writer, &columns, &cx)?;
@@ -1327,6 +1335,7 @@ mod tests {
             columns: Layouts::of_outputs(&[], 0),
             tuning: TUNING,
             rounding: Rounding::NONE,
+            copy: 0,
             held: 0,
             scratch_in_memory: false,
         })

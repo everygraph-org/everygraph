@@ -434,7 +434,7 @@ fn lists_here_and_there_of_a_large_adjacency() {
         let mut batch = Batch::default();
         let got = adjacency.decode_picked(&some, usize::MAX, usize::MAX, &mut batch);
         let end = bad + 1;
-        assert_eq!(got, Err(DecodeError { first: bad, end }));
+        assert_eq!(got, Err(DecodeError::Corrupt { first: bad, end }));
         assert!(batch.is_empty());
         let before = adjacency.decode_picked(&some[..41], usize::MAX, usize::MAX, &mut batch);
         assert_eq!(before, Ok(41));
@@ -536,7 +536,7 @@ fn a_corrupt_list_is_refused_by_name_in_every_way() {
         let at = to_usize(records.start);
         // An entry again; a control byte that takes more bytes than the record has.
         e.data[at] = if v == 53 { e.data[at + 1] } else { 1 };
-        let bad = DecodeError {
+        let bad = || DecodeError::Corrupt {
             first: v,
             end: v + 1,
         };
@@ -544,24 +544,24 @@ fn a_corrupt_list_is_refused_by_name_in_every_way() {
             let ((mut buf, mut held), mut batch) = (unlimited(), Batch::default());
             let v = NodeId::new(v);
             let alone = adjacency.neighbors(v, &mut buf, &mut held);
-            assert_eq!(alone, Err(ListError::Decode(bad)));
-            assert_eq!(adjacency.decode_list(v, &mut batch), Err(bad));
+            assert_eq!(alone, Err(ListError::Decode(bad())));
+            assert_eq!(adjacency.decode_list(v, &mut batch), Err(bad()));
             assert!(batch.is_empty());
             assert_eq!(
                 adjacency.decode_nodes(2..100, usize::MAX, &mut batch),
-                Err(bad)
+                Err(bad())
             );
             assert!(batch.is_empty());
             let some = [50, v.get(), 7];
             let picked = adjacency.decode_picked(&some, usize::MAX, usize::MAX, &mut batch);
-            assert_eq!(picked, Err(bad));
+            assert_eq!(picked, Err(bad()));
             assert!(batch.is_empty());
             assert_eq!(
                 adjacency.decode_nodes(v.get() + 1..100, usize::MAX, &mut batch),
                 Ok(100)
             );
             let (mut offsets, mut targets) = (vec![0; 101], vec![0; ix(950)]);
-            assert_eq!(adjacency.decode_all(&mut offsets, &mut targets), Err(bad));
+            assert_eq!(adjacency.decode_all(&mut offsets, &mut targets), Err(bad()));
             let part = adjacency.decode_part(v, (4, 0), 13, &mut batch);
             assert_eq!(part.is_err(), v.get() == 53);
         }

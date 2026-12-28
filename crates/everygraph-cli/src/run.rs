@@ -28,8 +28,7 @@ use everygraph_host::build::directory;
 use everygraph_host::explain::{explain, weighted_by};
 use everygraph_host::message::{self, AtCounts, Warning};
 use everygraph_host::render::{Event, MadeReport, Surface};
-use everygraph_host::{DataParts, GraphFile, PartsError, PlanError};
-use everygraph_ingest::graph::OpenError;
+use everygraph_host::{DataParts, GraphFile, PlanError};
 use everygraph_ingest::ids::{DictionaryError, Key, KeyKind};
 use everygraph_ingest::native;
 use everygraph_io::{CallClock, MmapSource};
@@ -325,20 +324,20 @@ fn planned<T>(
         (batch, args.top.is_some(), aligned),
         args.common.out.as_deref(),
     )
-    .map_err(|e| failure::corrupt(&args.graph, &e))?;
+    .map_err(|e| graph::dictionary_error(&args.graph, &e))?;
     // An output on the disk of the graph's file goes before the result kept there (P-5).
     let graph = file.graph();
     let size = (u64::from(graph.nodes()), graph.edges(), graph.directed());
     let out = (args.common.out.as_deref())
         .map(|out| table::file_bytes(out, &nodes, &op, size))
         .transpose()
-        .map_err(|e| failure::corrupt(&args.graph, &e))?;
+        .map_err(|e| graph::dictionary_error(&args.graph, &e))?;
     let shared = (args.common.out.as_deref())
         .is_some_and(|out| everygraph_io::same_disk(&args.graph, directory(out)));
     let session = run::Session::new();
     let clock = CallClock::start();
     let parts = DataParts::of(&file, None, &op, &memory)
-        .map_err(|e| parts_failure(e, &args.graph, limits))?
+        .map_err(|e| graph::open_error(&args.graph, e, limits))?
         .one_call(&budget, printing);
     let request = Request {
         memory: asked,
@@ -395,7 +394,7 @@ fn carry_out(
         clock,
     } = call;
     let common = &args.common;
-    let corrupt = |e: DictionaryError| failure::corrupt(&args.graph, &e);
+    let corrupt = |e: DictionaryError| graph::dictionary_error(&args.graph, &e);
     let integers = nodes.dictionary().kind() == KeyKind::Integers;
     lock(&at.at).integers = Some(integers);
     let no_room =
@@ -908,7 +907,7 @@ fn lookup<S: ByteSource>(nodes: &Nodes<'_, S>, text: &str, graph: &Path) -> Resu
     let found = nodes
         .dictionary()
         .lookup(Key::from(text))
-        .map_err(|e| failure::corrupt(graph, &e))?;
+        .map_err(|e| graph::dictionary_error(graph, &e))?;
     found.map(everygraph_core::NodeId::get).ok_or_else(|| {
         let message = message::unknown_node(text, &graph.display().to_string(), None);
         Failure::of(message, failure::UNKNOWN_NODE).on_existing_file()
@@ -961,17 +960,6 @@ fn refused(r: &Refusal, op: &Call, graph: &Path) -> Failure {
     failure::refused(r, message::PythonCall::Call(op), graph).on_existing_file()
 }
 
-/// The failure of a part of the graph that a call reads, within `limits`.
-fn parts_failure(e: PartsError, path: &Path, limits: Limits) -> Failure {
-    match e {
-        PartsError::Events(OpenError::Budget(refused)) => {
-            failure::memory("Opening the events", limits, &refused).on_existing_file()
-        }
-        PartsError::Events(other) => failure::corrupt(path, &other),
-        PartsError::Section(_, e) => graph::container_error(path, &e),
-    }
-}
-
 /// What a kernel's failure means for the person who ran it within `limits`: in the run
 /// of `plan`, a reservation the ledger refused is a run that needs more than its plan
 /// counted (P-22).
@@ -1006,8 +994,9 @@ fn kernel_failure(
         )
         .ways(vec![("everygraph run --help".into(), String::new())])
         .on_existing_file(),
+        RunError::Kernel(Error::Read(e)) => graph::read_error(graph, &e),
         RunError::Kernel(other) => failure::corrupt(graph, &other),
-        RunError::Stored(e) => failure::corrupt(graph, &e),
+        RunError::Stored(e) => graph::container_error(graph, &e),
     }
 }
 

@@ -583,6 +583,7 @@ dependencies = [
  "everygraph-io",
  "everygraph-oracle",
  "proptest",
+ "xxhash-rust",
 ]
 
 [[package]]

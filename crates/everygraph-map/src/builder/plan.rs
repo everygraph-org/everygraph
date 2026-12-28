@@ -361,7 +361,7 @@ fn longest_in<S: ByteSource>(request: &Request<'_, S>, directed: bool) -> Result
         Some(stats) if stats.len <= widen(MAX_SECTION_BYTES) => {
             let mut bytes = [0; MAX_SECTION_BYTES];
             let bytes = &mut bytes[..index(stats.len)];
-            let read = file.source().read_at(stats.offset, bytes);
+            let read = file.section(&stats.name)?.read_at(0, bytes);
             read.map_err(ContainerError::from)?;
             let hash = |name| entry(name).map_or([0; 32], |e| e.hash);
             let binding = AdjacencyStats::binding(&hash("index"), &hash("data"));

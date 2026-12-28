@@ -54,6 +54,7 @@
 //! The crate never opens files: a native file is an `everygraph_io::FileSink` (writing)
 //! or any `ByteSource` of `everygraph-io` (reading).
 
+pub(crate) mod blocks;
 pub(crate) mod layout;
 mod provenance;
 pub(crate) mod read;
@@ -65,8 +66,9 @@ use std::error::Error;
 use std::fmt;
 use std::sync::Arc;
 
-use everygraph_core::{ReadError, WriteError};
+use everygraph_core::{MemoryError, ReadError, WriteError};
 
+pub use blocks::{BLOCK, writing_bytes};
 pub use provenance::{Input, Provenance};
 pub use read::{Container, HASH_CHUNK, Section};
 pub use result::{
@@ -77,7 +79,7 @@ pub(crate) use stored::verify_results;
 pub use stored::{Descriptor, Domain, FACTS, ResultColumn, ResultColumns, Role, result_room};
 pub use write::{SectionWriter, Writer, compact};
 
-/// The number of the format, as the header of a file holds it: `0.1`.
+/// The number of the format, as the header of a file holds it: `0.2`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct FormatVersion {
     /// 0 until the format is frozen.
@@ -107,14 +109,16 @@ impl fmt::Display for FormatVersion {
 /// number goes up by one with each change after which a build would not write the same file:
 /// a section, a field, a meaning. `crates/everygraph-ingest/tests/all/golden.rs` then records
 /// the new bytes, and `tools/matrix.py rebuild` makes the graph files of the matrix again.
-pub const FORMAT: FormatVersion = FormatVersion { major: 0, minor: 1 };
+pub const FORMAT: FormatVersion = FormatVersion { major: 0, minor: 2 };
 
 /// Sections, the TOC and the header blocks start at multiples of this. A constant of the
 /// format, not the system's page size (16 KiB on macOS arm64): a file is the same on
 /// every host.
-pub const BLOCK: u64 = 4096;
+pub const ALIGN: u64 = 4096;
 /// The two header blocks: sections start at or after this offset.
-pub const HEADER_BYTES: u64 = 2 * BLOCK;
+pub const HEADER_BYTES: u64 = 2 * ALIGN;
+/// What is said of a section with a hash that is not that of its bytes.
+pub const DAMAGED: &str = "its bytes are not those that were written";
 /// Zero bytes that follow every section at least, so that SIMD decoders may read past
 /// a section's end.
 pub(crate) const MIN_PADDING: u64 = 16;
@@ -252,15 +256,34 @@ pub struct Entry {
     pub kind: Kind,
     /// How its bytes are encoded.
     pub codec: Codec,
-    /// Where it starts: a multiple of [`BLOCK`], at least [`HEADER_BYTES`].
+    /// Where it starts: a multiple of [`ALIGN`], at least [`HEADER_BYTES`].
     pub offset: u64,
     /// Its length in bytes, padding not included.
     pub len: u64,
     /// BLAKE3-256 of its `len` stored bytes.
     pub hash: [u8; 32],
+    /// The hash of the values of its blocks.
+    pub(crate) values: u64,
     /// The name of the provenance record that says how it was made, if any (never for
     /// a provenance record itself).
     pub provenance: Option<Arc<str>>,
+}
+
+impl Entry {
+    /// Checks that `bytes`, all of the section, are what was written: for a section that is read
+    /// whole, at once, and so needs no value of each block.
+    ///
+    /// # Errors
+    ///
+    /// [`ReadError::Damaged`].
+    pub fn check(&self, bytes: &[u8]) -> Result<(), ReadError> {
+        if blocks::hash_of(bytes) == self.values {
+            return Ok(());
+        }
+        Err(ReadError::Damaged {
+            section: Arc::clone(&self.name),
+        })
+    }
 }
 
 /// Why a container could not be read or written.
@@ -295,7 +318,7 @@ pub enum ContainerError {
     },
     /// The header or the table of contents breaks a rule of the specification.
     Corrupt(&'static str),
-    /// A section's bytes do not match its hash, or its padding is not zero.
+    /// A section's bytes are not those that were written, nor what follows them.
     Damaged {
         /// The section.
         name: String,
@@ -331,6 +354,8 @@ pub enum ContainerError {
     InvalidResult(&'static str),
     /// The table of contents or a record would exceed its limit.
     TooLarge(&'static str),
+    /// The values of the blocks of the file do not fit in the caller's memory.
+    Memory(MemoryError),
     /// An earlier write failed: this writer does nothing more.
     Poisoned,
     /// [`Writer::update`] refuses a file that was opened at an older commit than the
@@ -383,10 +408,10 @@ impl fmt::Display for ContainerError {
                 "the graph file needs features this Everygraph does not have (bits {required:#x})"
             ),
             Self::Corrupt(what) => write!(f, "the graph file is damaged: {what}"),
-            Self::Damaged { name } => write!(
-                f,
-                "section {name:?} of the graph file is damaged: its bytes do not match its hash"
-            ),
+            Self::Damaged { name } => {
+                let section = name.as_str().into();
+                ReadError::Damaged { section }.fmt(f)
+            }
             Self::UnsupportedCodec { name, codec } => write!(
                 f,
                 "section {name:?} is encoded with codec {}, which this Everygraph cannot read",
@@ -408,6 +433,7 @@ impl fmt::Display for ContainerError {
             Self::InvalidProvenance(what) => write!(f, "invalid provenance record: {what}"),
             Self::InvalidResult(what) => write!(f, "invalid result: {what}"),
             Self::TooLarge(what) => write!(f, "too large: {what}"),
+            Self::Memory(e) => e.fmt(f),
             Self::Poisoned => write!(
                 f,
                 "an earlier write to the graph file failed; it still reads as its last commit"
@@ -448,7 +474,18 @@ impl Error for ContainerError {
 
 impl From<ReadError> for ContainerError {
     fn from(e: ReadError) -> Self {
-        Self::Read(e)
+        match e {
+            ReadError::Damaged { section } => Self::Damaged {
+                name: section.to_string(),
+            },
+            e => Self::Read(e),
+        }
+    }
+}
+
+impl From<MemoryError> for ContainerError {
+    fn from(e: MemoryError) -> Self {
+        Self::Memory(e)
     }
 }
 

@@ -478,7 +478,7 @@ fn a_file_without_a_column_that_its_record_names_is_refused() {
                     w.commit().unwrap();
                     let without = w.into_sink().into_inner();
                     let source = MemorySource::new(&without[..]);
-                    for depth in [Depth::Fast, Depth::Deep] {
+                    for depth in [Depth::Bytes, Depth::Deep] {
                         let found = verify(&source, depth, &memory).unwrap().problems;
                         let named = found.iter().any(|p| {
                             p.section.as_deref() == Some(&index)
@@ -532,7 +532,7 @@ fn the_columns_of_a_graph_are_those_of_the_record_of_its_index() {
     let none = referring(None, "/w");
     let what = "it refers to no provenance record";
     let found = (Some(OUT_INDEX.to_owned()), what.to_owned());
-    for depth in [Depth::Fast, Depth::Deep] {
+    for depth in [Depth::Bytes, Depth::Deep] {
         assert!(problems(&none, depth).any(|p| p == found), "{depth:?}");
     }
     let refused = Graph::open(MemorySource::new(&none[..]), &memory).unwrap_err();

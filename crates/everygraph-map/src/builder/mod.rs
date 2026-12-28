@@ -347,7 +347,7 @@ impl<S: ByteSource + Sync> Build<'_, S> {
         let (request, memory, plan) = (self.request, self.memory, self.plan);
         let (file, directed) = (request.file, self.stored.directed);
         let data = file.section("adjacency.out.data")?;
-        let source = Compressed::streamed(request.lists, &data, plan::WINDOW)?;
+        let source = Compressed::streamed(request.lists, data.data_part(), plan::WINDOW)?;
         let lists = Lists {
             index: request.lists,
             source: &source,

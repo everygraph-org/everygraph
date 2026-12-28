@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! `everygraph verify FILE [--deep] [--strict] [--json]` (`docs/api-sketch.md` § 5.1).
+//! `everygraph verify FILE [--quick | --deep] [--strict] [--json]` (`docs/api-sketch.md`
+//! § 5.1). Only a file whose every byte was read is said to be intact.
 //!
 //! The report is the command's result, intact or not, so it goes to standard output;
 //! a damaged file exits with status 5. A file that cannot be read at all is an
@@ -19,6 +20,7 @@ use everygraph_format::container::Container;
 use everygraph_format::verify::{Depth, Problem, Report, verify};
 use everygraph_host::MapError;
 use everygraph_host::message::{self, Warning, Way};
+use everygraph_host::text::command;
 use everygraph_ingest::ids::{Dictionary, DictionaryError};
 use everygraph_io::MmapSource;
 use everygraph_map::layout;
@@ -28,17 +30,21 @@ use crate::args::Common;
 use crate::failure::{self, Failure};
 use crate::machine::Machine;
 use crate::output;
-use crate::render::{Style, WIDTH, count, printable, wrap};
+use crate::render::{Style, WIDTH, count, counted, printable, size, wrap};
 
 const HELP: &str = "\
 Check that a graph file (.eg) is intact.
 
 Usage
-  everygraph verify FILE [--deep] [--strict] [--json]
+  everygraph verify FILE [--quick | --deep] [--strict] [--json]
+
+Every byte is read, and compared with what was written.
 
 Options
-  --deep                every byte and every invariant; without it, the header,
-                        the table of contents and the sections up to 1 MiB
+  --quick               read the header and the table of contents only, as each
+                        command does when it opens a file
+  --deep                also check that the parts agree with each other: every
+                        list, and every number that was counted
   --strict              exit with status 5 also when the newest commit cannot
                         be read and the file reads as the one before
   --json                print the report as JSON, with nothing around it
@@ -55,6 +61,8 @@ read, 2 a usage error, 4 not enough memory.
 pub(crate) struct Args {
     #[arg(value_name = "FILE")]
     file: PathBuf,
+    #[arg(long)]
+    quick: bool,
     #[arg(long)]
     deep: bool,
     #[arg(long)]
@@ -75,6 +83,15 @@ pub(crate) fn main(args: &Args) -> u8 {
 }
 
 fn run(path: &Path, options: &Args) -> u8 {
+    let depth = match (options.quick, options.deep) {
+        (true, true) => {
+            let what = "Use --quick or --deep, not both.".to_owned();
+            return (failure::usage(what, "verify").on_existing_file()).report(options.json);
+        }
+        (true, false) => Depth::Quick,
+        (false, false) => Depth::Bytes,
+        (false, true) => Depth::Deep,
+    };
     let shown = path.display().to_string();
     // The structural check and the dictionary share the budget of the process, on one
     // thread: `EVERYGRAPH_MEMORY`, else the default (P-11); one above the machine is a
@@ -102,7 +119,7 @@ fn run(path: &Path, options: &Args) -> u8 {
         Err(MapError::Container(e)) => message::not_opened(&shown, &e),
         Ok(_) => None,
     };
-    let checked = par::with_threads(NonZeroUsize::MIN, || check(path, options, &memory));
+    let checked = par::with_threads(NonZeroUsize::MIN, || check(path, depth, &memory));
     let report = match checked {
         Err(e) => return failure::threads(&e).report(options.json),
         Ok(Ok(report)) => report,
@@ -129,37 +146,32 @@ fn run(path: &Path, options: &Args) -> u8 {
         });
     }
     let printed = if options.json {
-        output::document(&document(&shown, options.deep, &report))
+        output::document(&document(&shown, depth, &report))
     } else {
         let style = crate::render::stdout();
         output::print(&match unopened {
             Some(message) => {
                 (Failure::of(message, failure::DAMAGED).on_existing_file()).text(style)
             }
-            None => text(&shown, options.deep, &report, style),
+            None => text(&shown, depth, &report, style),
         })
     };
     if let Err(failure) = printed {
         return failure.on_existing_file().report(options.json);
     }
     let lost = options.strict && report.lost_generation.is_some();
-    if report.is_intact() && !lost {
+    if report.problems.is_empty() && !lost {
         0
     } else {
         failure::DAMAGED
     }
 }
 
-fn check(path: &Path, options: &Args, memory: &Memory) -> Result<Report, Stop> {
+fn check(path: &Path, depth: Depth, memory: &Memory) -> Result<Report, Stop> {
     let io = |e: ReadError| Stop::Io(io::Error::other(e));
     let source = MmapSource::open(path).map_err(Stop::Io)?;
-    let depth = if options.deep {
-        Depth::Deep
-    } else {
-        Depth::Fast
-    };
     let mut report = verify(&source, depth, memory).map_err(io)?;
-    if options.deep {
+    if depth == Depth::Deep {
         check_dictionary(&source, memory, &mut report)?;
         if let Ok(file) = Container::open(&source) {
             hierarchy::check(&file, memory, &mut report).map_err(io)?;
@@ -196,7 +208,7 @@ fn check_dictionary(source: &MmapSource, memory: &Memory, report: &mut Report) -
             Ok(())
         }
     };
-    let dictionary = match Dictionary::open(memory.accountant(), |name| file.section(name).ok()) {
+    let dictionary = match Dictionary::open(memory.accountant(), |name| file.find(name)) {
         Ok(d) => d,
         Err(e) => return damaged(report, e),
     };
@@ -229,65 +241,60 @@ fn line(p: &Problem) -> String {
     })
 }
 
-/// The text form: a headline, then labels and values, or the problems.
-fn text(path: &str, deep: bool, report: &Report, style: Style) -> String {
+/// The text form of a check without a problem: a headline, then labels and values.
+fn right(path: &str, depth: Depth, report: &Report, style: Style) -> String {
     let label = |name: &str| style.dim(&format!("{name:<10}"));
+    let (n, read) = (report.sections as u64, report.sections_read as u64);
+    let mut facts = Vec::new();
+    let headline = if depth == Depth::Quick {
+        let rest = format!(
+            "{} in {} of its {}; {} reads them",
+            size(report.bytes_unread),
+            count(n - read),
+            counted(n, "section", "sections"),
+            command("verify", path, &[])
+        );
+        facts.push(("not read", rest));
+        "The header and the table of contents of {} are right. Its data was not read."
+    } else {
+        let every = format!("every byte of its {}", counted(n, "section", "sections"));
+        let agree = match depth {
+            Depth::Deep => ", and that they agree",
+            _ => "; --deep also checks that they agree",
+        };
+        facts.push(("checked", every + agree));
+        facts.push(("read", size(report.bytes_read)));
+        "{} is intact."
+    };
+    if depth != Depth::Quick && report.reclaimable_bytes > 0 {
+        let left = format!(
+            "{} that no section holds, and nothing reads; {} reclaims them",
+            size(report.reclaimable_bytes),
+            command("compact", path, &[])
+        );
+        facts.push(("not read", left));
+    }
+    if let Some(generation) = report.generation {
+        facts.push(("commit", format!("generation {}", count(generation))));
+    }
+    facts.extend(report.unchecked.iter().map(|w| ("unchecked", printable(w))));
+    facts.extend(report.notes.iter().map(|note| ("note", line(note))));
+    let headline = wrap("", 2, &headline.replace("{}", &printable(path)), WIDTH - 2);
+    let mut t = format!("{} {}\n\n", style.ok(), style.bold(&headline));
+    for (name, what) in facts {
+        let line = wrap(&format!("  {}", label(name)), 12, &what, WIDTH);
+        let _ = writeln!(t, "{line}");
+    }
+    t
+}
+
+/// The text form: a headline, then what was checked, or the problems.
+fn text(path: &str, depth: Depth, report: &Report, style: Style) -> String {
+    if report.problems.is_empty() {
+        return right(path, depth, report, style);
+    }
     let path = printable(path);
     let mut t = String::new();
-    if report.is_intact() {
-        let _ = write!(
-            t,
-            "{} {}\n\n",
-            style.ok(),
-            style.bold(&format!("{path} is intact."))
-        );
-        let checked = if deep {
-            format!(
-                "every byte of {} sections and their structure",
-                report.sections
-            )
-        } else {
-            format!(
-                "the header, the table of contents and {} of {} sections; --deep checks every \
-                 byte",
-                report.sections_hashed, report.sections
-            )
-        };
-        let _ = writeln!(
-            t,
-            "{}",
-            wrap(&format!("  {}", label("checked")), 12, &checked, WIDTH)
-        );
-        let _ = writeln!(
-            t,
-            "  {}{} bytes",
-            label("hashed"),
-            count(report.bytes_hashed)
-        );
-        if let Some(generation) = report.generation {
-            let _ = writeln!(t, "  {}generation {}", label("commit"), count(generation));
-        }
-        for what in &report.unchecked {
-            let _ = writeln!(
-                t,
-                "{}",
-                wrap(
-                    &format!("  {}", label("unchecked")),
-                    12,
-                    &printable(what),
-                    WIDTH
-                )
-            );
-        }
-        for note in &report.notes {
-            let _ = writeln!(
-                t,
-                "{}",
-                wrap(&format!("  {}", label("note")), 12, &line(note), WIDTH)
-            );
-        }
-        return t;
-    }
     if report.generation.is_none() {
         // Not a container at all: there is nothing to restore or rebuild.
         let headline = format!("{path} is not an Everygraph graph file.");
@@ -320,7 +327,7 @@ fn text(path: &str, deep: bool, report: &Report, style: Style) -> String {
 }
 
 /// The verify document (`docs/api-sketch.md` § 5.3, `urn:everygraph:schema:verify:1`).
-fn document(path: &str, deep: bool, report: &Report) -> Value {
+fn document(path: &str, depth: Depth, report: &Report) -> Value {
     let list = |problems: &[Problem]| -> Vec<Value> {
         problems
             .iter()
@@ -330,13 +337,19 @@ fn document(path: &str, deep: bool, report: &Report) -> Value {
     json!({
         "schema": 1,
         "verify": path,
-        "deep": deep,
-        "intact": report.is_intact(),
+        "depth": match depth {
+            Depth::Quick => "quick",
+            Depth::Bytes => "bytes",
+            Depth::Deep => "deep",
+        },
+        "intact": report.intact(),
         "generation": report.generation,
         "lost_generation": report.lost_generation,
         "sections": report.sections,
-        "sections_hashed": report.sections_hashed,
-        "bytes_hashed": report.bytes_hashed,
+        "sections_read": report.sections_read,
+        "bytes_read": report.bytes_read,
+        "bytes_unread": report.bytes_unread,
+        "reclaimable_bytes": report.reclaimable_bytes,
         "problems": list(&report.problems),
         "notes": list(&report.notes),
         "unchecked": report.unchecked,

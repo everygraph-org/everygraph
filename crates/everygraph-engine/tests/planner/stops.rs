@@ -155,8 +155,8 @@ fn run_stopping(
     let inn = s.inn.as_ref();
     let inn_data = inn.map(|side| (&side.index, Advised::new(side.data(mapped))));
     let lists = FileAdjacency {
-        data: &out_data,
-        inn: inn_data.as_ref().map(|(index, data)| (*index, data as _)),
+        data: (&out_data).into(),
+        inn: inn_data.as_ref().map(|(index, data)| (*index, data.into())),
         ..s.lists(mapped)
     };
     let phases = Mutex::new(Vec::<Counted>::new());

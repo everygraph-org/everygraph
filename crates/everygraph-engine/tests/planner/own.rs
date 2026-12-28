@@ -223,8 +223,8 @@ fn a_build_from_the_merged_lists_counts_both_and_advises_neither() {
     let mut session = Session::new();
     let [out, inn] = [&s.out, s.inn.as_ref().unwrap()].map(|side| Advised::new(side.data(false)));
     let lists = FileAdjacency {
-        data: &out,
-        inn: s.inn.as_ref().map(|i| (&i.index, &inn as _)),
+        data: (&out).into(),
+        inn: s.inn.as_ref().map(|i| (&i.index, (&inn).into())),
         ..s.lists(false)
     };
     let ask = session.request(&lists, request(PLENTY, ONE()));

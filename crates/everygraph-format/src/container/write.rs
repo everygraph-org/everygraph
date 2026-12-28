@@ -6,20 +6,20 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use everygraph_core::{ByteSink, ByteSource, WriteError};
+use everygraph_core::{ByteSink, ByteSource, Memory, WriteError};
 
-use super::layout::{self, BLOCK_USIZE, Header, pad_end, padded, small};
-use super::read::Container;
+use super::blocks::BlockValues;
+use super::layout::{self, HEADER_BLOCK, Header, pad_end, section_end, small, values_start};
+use super::read::{Container, HASH_CHUNK, check_section};
 use super::{
-    BLOCK, Codec, ContainerError, Entry, HEADER_BYTES, Kind, MIN_PADDING, Provenance,
+    ALIGN, Codec, ContainerError, Entry, HEADER_BYTES, Kind, MIN_PADDING, Provenance,
     SEGMENT_PREFIX, check_name,
 };
 
-/// Bytes copied at a time by [`Writer::copy_section`].
-const COPY_CHUNK: usize = 1 << 20;
 /// Enough zeros for the longest padding.
-const ZEROS: [u8; BLOCK_USIZE + 16] = [0; BLOCK_USIZE + 16];
+const ZEROS: [u8; HEADER_BLOCK + 16] = [0; HEADER_BLOCK + 16];
 const _: () = assert!(MIN_PADDING == 16);
+const PAST_THE_END: ContainerError = ContainerError::TooLarge("the file would exceed 2^64 bytes");
 
 /// Writes a container: a new one ([`create`](Self::create)) or more sections into an
 /// existing one ([`update`](Self::update)).
@@ -48,6 +48,8 @@ pub struct Writer<S: ByteSink> {
     position: u64,
     changed: bool,
     poisoned: bool,
+    /// What holds the values of the blocks of a section while it is written.
+    memory: Memory,
     /// The length of the file before what is not committed, which a failure gives back;
     /// `None` once a commit has begun its header block: that commit may be on the disk.
     length_before: Option<u64>,
@@ -74,6 +76,7 @@ impl<S: ByteSink> Writer<S> {
             position: HEADER_BYTES,
             changed: true,
             poisoned: false,
+            memory: Memory::unlimited(),
             length_before: Some(HEADER_BYTES),
         })
     }
@@ -130,7 +133,17 @@ impl<S: ByteSink> Writer<S> {
             position: committed,
             changed: false,
             poisoned: false,
+            memory: Memory::unlimited(),
         })
+    }
+
+    /// The same writer, which holds in `memory` the values of the blocks of the section that it
+    /// writes, until the section is finished ([`writing_bytes`](super::writing_bytes)). A
+    /// section that it copies takes none.
+    #[must_use]
+    pub fn within(mut self, memory: &Memory) -> Self {
+        self.memory = memory.clone();
+        self
     }
 
     /// The sections the next commit will hold, in increasing byte order of name.
@@ -170,35 +183,46 @@ impl<S: ByteSink> Writer<S> {
         Ok(())
     }
 
-    fn start(
-        &mut self,
+    /// The entry of a section that is appended next, with no byte yet.
+    fn next_entry(
+        &self,
         name: &str,
         kind: Kind,
         codec: Codec,
         provenance: Option<&str>,
-    ) -> Result<SectionWriter<'_, S>, ContainerError> {
+    ) -> Result<Entry, ContainerError> {
         self.check_new(name, provenance)?;
         // Segments are reserved (spec § 13): this version writes neither their names
         // nor their manifest.
         if name.starts_with(SEGMENT_PREFIX) || kind == Kind::SEGMENTS {
             return Err(ContainerError::Reserved(name.to_owned()));
         }
-        let offset = self.position;
         // A reference shares the record's name.
         let provenance = provenance
             .and_then(|record| self.entries.get(record))
             .map(|record| Arc::clone(&record.name));
+        Ok(Entry {
+            name: name.into(),
+            kind,
+            codec,
+            offset: self.position,
+            len: 0,
+            hash: [0; 32],
+            values: 0,
+            provenance,
+        })
+    }
+
+    fn start(
+        &mut self,
+        name: &str,
+        kind: Kind,
+        provenance: Option<&str>,
+    ) -> Result<SectionWriter<'_, S>, ContainerError> {
         Ok(SectionWriter {
-            entry: Entry {
-                name: name.into(),
-                kind,
-                codec,
-                offset,
-                len: 0,
-                hash: [0; 32],
-                provenance,
-            },
+            entry: self.next_entry(name, kind, Codec::NONE, provenance)?,
             hasher: blake3::Hasher::new(),
+            blocks: BlockValues::new(&self.memory),
             writer: self,
         })
     }
@@ -224,7 +248,7 @@ impl<S: ByteSink> Writer<S> {
         if kind == Kind::PROVENANCE {
             return Err(ContainerError::NotProvenance(name.to_owned()));
         }
-        self.start(name, kind, Codec::NONE, provenance)
+        self.start(name, kind, provenance)
     }
 
     /// Appends section `name` holding `bytes`.
@@ -257,19 +281,19 @@ impl<S: ByteSink> Writer<S> {
         record: &Provenance,
     ) -> Result<Entry, ContainerError> {
         let bytes = record.encode()?;
-        let mut section = self.start(name, Kind::PROVENANCE, Codec::NONE, None)?;
+        let mut section = self.start(name, Kind::PROVENANCE, None)?;
         section.write(&bytes)?;
         section.finish()
     }
 
     /// Appends a copy of section `name` of `from` under the same name, kind, codec,
-    /// hash and provenance reference (which must already be here). The bytes are
-    /// checked against the hash as they are copied, so a damaged section is never
+    /// hash and provenance reference (which must already be here), with the values of its
+    /// blocks. The bytes are checked as they are copied, so a damaged section is never
     /// copied as if it were whole.
     ///
     /// # Errors
     ///
-    /// [`ContainerError::Damaged`] when the bytes read do not match the hash;
+    /// [`ContainerError::Damaged`] when the bytes read are not those that were written;
     /// [`ContainerError::Read`]; otherwise as [`begin_section`](Self::begin_section).
     pub fn copy_section<R: ByteSource>(
         &mut self,
@@ -279,34 +303,39 @@ impl<S: ByteSink> Writer<S> {
         let source = from
             .get(name)
             .ok_or_else(|| ContainerError::NoSuchSection(name.to_owned()))?;
-        let mut section = self.start(
-            name,
-            source.kind,
-            source.codec,
-            source.provenance.as_deref(),
-        )?;
-        let mut buf = Vec::new();
-        let mut at = 0;
-        while at < source.len {
-            let n = small((source.len - at).min(COPY_CHUNK as u64));
-            let range = source.offset + at..source.offset + at + n as u64;
-            let piece = match from.source().slice(range) {
-                Some(bytes) => bytes,
-                None => {
-                    buf.resize(n, 0);
-                    from.source().read_at(source.offset + at, &mut buf)?;
-                    &buf[..]
-                }
-            };
-            section.write(piece)?;
-            at += n as u64;
-        }
-        if *section.hasher.finalize().as_bytes() != source.hash {
+        let provenance = source.provenance.as_deref();
+        let entry = Entry {
+            len: source.len,
+            hash: source.hash,
+            values: source.values,
+            ..self.next_entry(name, source.kind, source.codec, provenance)?
+        };
+        let end = section_end(entry.offset, entry.len).ok_or(PAST_THE_END)?;
+        let wrong = check_section(from.source(), source, HASH_CHUNK, |at, bytes| {
+            self.put(entry.offset + at, bytes)
+        })?;
+        if wrong.is_some() {
             return Err(ContainerError::Damaged {
                 name: name.to_owned(),
             });
         }
-        section.finish()
+        Ok(self.add(entry, end))
+    }
+
+    /// Writes `bytes` at byte `at` of the file; a failure poisons the writer.
+    fn put(&mut self, at: u64, bytes: &[u8]) -> Result<(), ContainerError> {
+        self.sink.write_at(at, bytes).map_err(|e| {
+            self.poison();
+            e.into()
+        })
+    }
+
+    /// Adds the section `entry`, which takes the file up to `end`, to the next commit.
+    fn add(&mut self, entry: Entry, end: u64) -> Entry {
+        self.entries.insert(Arc::clone(&entry.name), entry.clone());
+        self.position = end;
+        self.changed = true;
+        entry
     }
 
     /// Makes section `name` refer to the provenance record `record`, or to none, from
@@ -410,8 +439,7 @@ impl<S: ByteSink> Writer<S> {
         let mut toc = layout::encode_toc(self.entries.values())?;
         let toc_offset = self.position;
         let toc_len = toc.len() as u64;
-        let end = pad_end(toc_offset, toc_len)
-            .ok_or(ContainerError::TooLarge("the file would exceed 2^64 bytes"))?;
+        let end = pad_end(toc_offset, toc_len).ok_or(PAST_THE_END)?;
         let header = Header {
             block: self.newest_block.map_or(0, |b| 1 - b),
             generation,
@@ -429,7 +457,7 @@ impl<S: ByteSink> Writer<S> {
             sink.sync()?;
             self.length_before = None;
             sink.write_at(
-                u64::from(header.block) * BLOCK,
+                u64::from(header.block) * ALIGN,
                 &layout::encode_header(&header),
             )?;
             sink.sync()
@@ -479,6 +507,7 @@ pub struct SectionWriter<'w, S: ByteSink> {
     writer: &'w mut Writer<S>,
     entry: Entry,
     hasher: blake3::Hasher,
+    blocks: BlockValues,
 }
 
 impl<'w, S: ByteSink> SectionWriter<'w, S> {
@@ -487,7 +516,8 @@ impl<'w, S: ByteSink> SectionWriter<'w, S> {
     /// # Errors
     ///
     /// [`ContainerError::Write`] when the sink fails (the writer is then poisoned);
-    /// [`ContainerError::TooLarge`] past 2^64 bytes; [`ContainerError::Poisoned`].
+    /// [`ContainerError::TooLarge`] past 2^64 bytes; [`ContainerError::Memory`] when the
+    /// values of its blocks do not fit; [`ContainerError::Poisoned`].
     pub fn write(&mut self, bytes: &[u8]) -> Result<(), ContainerError> {
         if self.writer.poisoned {
             return Err(ContainerError::Poisoned);
@@ -496,17 +526,14 @@ impl<'w, S: ByteSink> SectionWriter<'w, S> {
             .entry
             .len
             .checked_add(bytes.len() as u64)
-            .filter(|&len| pad_end(self.entry.offset, len).is_some())
-            .ok_or(ContainerError::TooLarge("the file would exceed 2^64 bytes"))?;
-        if let Err(e) = self
-            .writer
-            .sink
-            .write_at(self.entry.offset + self.entry.len, bytes)
-        {
+            .filter(|&len| section_end(self.entry.offset, len).is_some())
+            .ok_or(PAST_THE_END)?;
+        (self.writer).put(self.entry.offset + self.entry.len, bytes)?;
+        self.hasher.update(bytes);
+        if let Err(e) = self.blocks.update(bytes) {
             self.writer.poison();
             return Err(e.into());
         }
-        self.hasher.update(bytes);
         self.entry.len = len;
         Ok(())
     }
@@ -523,12 +550,12 @@ impl<'w, S: ByteSink> SectionWriter<'w, S> {
         self.entry.len == 0
     }
 
-    /// Writes the padding and adds the section to the next commit.
+    /// Writes the values of its blocks and the padding, and adds the section to the next commit.
     ///
     /// # Errors
     ///
     /// [`ContainerError::Write`] when the sink fails (the writer is then poisoned);
-    /// [`ContainerError::Poisoned`].
+    /// [`ContainerError::Memory`]; [`ContainerError::Poisoned`].
     pub fn finish(self) -> Result<Entry, ContainerError> {
         self.finish_into_writer().map(|(entry, _)| entry)
     }
@@ -545,20 +572,19 @@ impl<'w, S: ByteSink> SectionWriter<'w, S> {
         if self.writer.poisoned {
             return Err(ContainerError::Poisoned);
         }
-        let end = self.entry.offset + self.entry.len;
-        let padded = padded(self.entry.offset, self.entry.len);
-        let padding = small(padded - end);
-        if let Err(e) = self.writer.sink.write_at(end, &ZEROS[..padding]) {
-            self.writer.poison();
-            return Err(e.into());
-        }
+        let Entry { offset, len, .. } = self.entry;
+        let end = section_end(offset, len).ok_or(PAST_THE_END)?;
+        let writer = self.writer;
+        let mut at = values_start(offset, len);
+        writer.put(offset + len, &ZEROS[..small(at - (offset + len))])?;
+        self.entry.values = self.blocks.finish(|values| {
+            writer.put(at, values)?;
+            at += values.len() as u64;
+            Ok::<_, ContainerError>(())
+        })?;
+        writer.put(at, &ZEROS[..small(end - at)])?;
         self.entry.hash = *self.hasher.finalize().as_bytes();
-        self.writer
-            .entries
-            .insert(self.entry.name.clone(), self.entry.clone());
-        self.writer.position = padded;
-        self.writer.changed = true;
-        Ok((self.entry, self.writer))
+        Ok((writer.add(self.entry, end), writer))
     }
 }
 

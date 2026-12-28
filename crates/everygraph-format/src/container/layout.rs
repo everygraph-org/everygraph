@@ -7,8 +7,9 @@ use std::sync::Arc;
 
 use everygraph_core::le::{array, u16_at, u32_at, u64_at};
 
+use super::blocks::checks_bytes;
 use super::{
-    BLOCK, Codec, ContainerError, Entry, FORMAT, FormatVersion, HEADER_BYTES, Kind, MAX_NAME_BYTES,
+    ALIGN, Codec, ContainerError, Entry, FORMAT, FormatVersion, HEADER_BYTES, Kind, MAX_NAME_BYTES,
     MAX_TOC_BYTES, MIN_PADDING,
 };
 
@@ -30,16 +31,16 @@ const HEADER_HASHED: usize = 96;
 pub(crate) const TOC_MAGIC: [u8; 8] = *b"EGTOC\0\0\0";
 pub(crate) const TOC_HEADER: usize = 32;
 /// Size of a table-of-contents entry.
-pub(crate) const ENTRY: usize = 72;
+pub(crate) const ENTRY: usize = 80;
 pub(crate) const NO_PROVENANCE: u32 = u32::MAX;
 
-/// The end of the zero padding that follows an item of `len` bytes at `offset`: the
-/// first multiple of [`BLOCK`] at least [`MIN_PADDING`] bytes past its last byte.
+/// The end of the zero padding that follows a table of contents of `len` bytes at `offset`:
+/// the first multiple of [`ALIGN`] at least [`MIN_PADDING`] bytes past its last byte.
 pub(crate) fn pad_end(offset: u64, len: u64) -> Option<u64> {
     offset
         .checked_add(len)?
         .checked_add(MIN_PADDING)?
-        .checked_next_multiple_of(BLOCK)
+        .checked_next_multiple_of(ALIGN)
 }
 
 /// [`pad_end`] of an item already checked to have one (saturates instead of panicking).
@@ -47,14 +48,32 @@ pub(crate) fn padded(offset: u64, len: u64) -> u64 {
     pad_end(offset, len).unwrap_or(u64::MAX)
 }
 
+/// Where the values that check a section of `len` bytes at `offset` start: the first multiple of
+/// 8 at least [`MIN_PADDING`] zero bytes past its last byte. Of a section that has a
+/// [`section_end`].
+pub(crate) const fn values_start(offset: u64, len: u64) -> u64 {
+    (offset + len + MIN_PADDING).next_multiple_of(8)
+}
+
+/// The end of a section of `len` bytes at `offset`: of the zero padding that follows its values,
+/// a multiple of [`ALIGN`]. `None` past 2^64.
+pub(crate) fn section_end(offset: u64, len: u64) -> Option<u64> {
+    offset
+        .checked_add(len)?
+        .checked_add(MIN_PADDING)?
+        .checked_next_multiple_of(8)?
+        .checked_add(checks_bytes(len))?
+        .checked_next_multiple_of(ALIGN)
+}
+
 /// A length known to be small (below 16 MiB) as a `usize`.
 pub(crate) fn small(len: u64) -> usize {
     usize::try_from(len).unwrap_or(usize::MAX)
 }
 
-/// [`BLOCK`](super::BLOCK) as a `usize`.
-pub(crate) const BLOCK_USIZE: usize = 4096;
-const _: () = assert!(BLOCK_USIZE as u64 == BLOCK);
+/// Bytes of a header block.
+pub(crate) const HEADER_BLOCK: usize = 4096;
+const _: () = assert!(HEADER_BLOCK as u64 == ALIGN);
 
 /// A decoded header block.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -151,7 +170,7 @@ pub(crate) fn encode_header(h: &Header) -> [u8; HEADER_USED] {
 
 /// The checks on a header's pointer that do not need the table itself.
 pub(crate) fn check_toc_pointer(h: &Header) -> Result<(), ContainerError> {
-    if h.toc_offset < HEADER_BYTES || !h.toc_offset.is_multiple_of(BLOCK) {
+    if h.toc_offset < HEADER_BYTES || !h.toc_offset.is_multiple_of(ALIGN) {
         return Err(ContainerError::Corrupt(
             "the table of contents is not at a block boundary after the header",
         ));
@@ -210,6 +229,7 @@ pub(crate) fn decode_toc(b: &[u8], toc_offset: u64) -> Result<Vec<Entry>, Contai
         let name_at = usize::try_from(u32_at(e, 56)).map_err(|_| corrupt("name offset"))?;
         let name_len = usize::try_from(u32_at(e, 60)).map_err(|_| corrupt("name length"))?;
         let provenance = u32_at(e, 64);
+        let values = u64_at(e, 72);
         if name_len == 0 || name_len > MAX_NAME_BYTES {
             return Err(corrupt("a section name is empty or longer than 1024 bytes"));
         }
@@ -233,12 +253,12 @@ pub(crate) fn decode_toc(b: &[u8], toc_offset: u64) -> Result<Vec<Entry>, Contai
         if kind == Kind::PROVENANCE && provenance != NO_PROVENANCE {
             return Err(corrupt("a provenance record has a provenance reference"));
         }
-        if offset < HEADER_BYTES || !offset.is_multiple_of(BLOCK) {
+        if offset < HEADER_BYTES || !offset.is_multiple_of(ALIGN) {
             return Err(corrupt(
                 "a section does not start at a block boundary after the header",
             ));
         }
-        match pad_end(offset, len) {
+        match section_end(offset, len) {
             Some(end) if end <= toc_offset => {}
             _ => {
                 return Err(corrupt(
@@ -254,6 +274,7 @@ pub(crate) fn decode_toc(b: &[u8], toc_offset: u64) -> Result<Vec<Entry>, Contai
                 offset,
                 len,
                 hash,
+                values,
                 provenance: None,
             },
             provenance,
@@ -268,8 +289,7 @@ pub(crate) fn decode_toc(b: &[u8], toc_offset: u64) -> Result<Vec<Entry>, Contai
     let mut by_offset: Vec<(u64, u64)> = raw.iter().map(|(e, _)| (e.offset, e.len)).collect();
     by_offset.sort_unstable();
     for w in by_offset.windows(2) {
-        let end = padded(w[0].0, w[0].1);
-        if end > w[1].0 {
+        if section_end(w[0].0, w[0].1).is_none_or(|end| end > w[1].0) {
             return Err(corrupt("two sections overlap"));
         }
     }
@@ -325,7 +345,7 @@ pub(crate) fn encode_toc<'a>(
     let mut b = Vec::with_capacity(total);
     b.extend_from_slice(&TOC_MAGIC);
     b.extend_from_slice(&u32::try_from(n).map_err(|_| too_large())?.to_le_bytes());
-    b.extend_from_slice(&u32::try_from(ENTRY).expect("72").to_le_bytes());
+    b.extend_from_slice(&u32::try_from(ENTRY).expect("80").to_le_bytes());
     b.extend_from_slice(&(names_len as u64).to_le_bytes());
     b.extend_from_slice(&[0; 8]);
     let mut name_at = 0u32;
@@ -345,6 +365,7 @@ pub(crate) fn encode_toc<'a>(
         b.extend_from_slice(&name_len.to_le_bytes());
         b.extend_from_slice(&provenance.to_le_bytes());
         b.extend_from_slice(&[0; 4]);
+        b.extend_from_slice(&e.values.to_le_bytes());
         name_at += name_len;
     }
     for e in entries {

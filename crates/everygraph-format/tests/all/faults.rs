@@ -371,7 +371,7 @@ fn read(source: &Faulty<Mem>) -> Result<Answer, String> {
     for e in file.entries().iter().filter(|e| e.kind != Kind::PROVENANCE) {
         let mut buf = vec![0; usize::try_from(e.len).unwrap()];
         file.section(&e.name)
-            .unwrap()
+            .map_err(|e| format!("values: {e}"))?
             .read_at(0, &mut buf)
             .map_err(|e| format!("section: {e}"))?;
         sections.insert(e.name.to_string(), buf);

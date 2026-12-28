@@ -4,17 +4,18 @@
 //! its in-adjacency when the file holds one (a directed graph), its identifier
 //! dictionary and what its provenance says (`docs/api-sketch.md` § 3.2).
 //!
-//! Opening reads the header, the table of contents, the small sections (each checked
-//! against its hash: `everygraph_format::verify`, [`Depth::Fast`]) and the index of each
-//! adjacency, which is held in memory under the budget. The data part, the statistics
-//! (`docs/spec/eg-adjacency.md` § 3.3) and the dictionary's large arrays are read on
-//! demand from the source.
+//! Opening reads the header, the table of contents, the record of the graph
+//! (`everygraph_format::verify`, [`Depth::Quick`]) and the index of each adjacency, which is
+//! held in memory under the budget. The data part, the statistics
+//! (`docs/spec/eg-adjacency.md` § 3.3) and the dictionary's large arrays are read on demand
+//! from the source, and each block of them is checked at its first read
+//! (`docs/spec/eg-container.md` § 7).
 
 use std::fmt;
 
 use everygraph_core::par::{self, ThreadsError};
 use everygraph_core::{
-    ByteSource, InsufficientBudget, Memory, MemoryKind, ReadError, Reservation, widen,
+    ByteSource, InsufficientBudget, Memory, MemoryError, MemoryKind, ReadError, Reservation, widen,
 };
 use everygraph_format::adjacency::{
     AdjacencyEvents, AdjacencyIndex, AdjacencyStats, DegreeProfile, InLists, ListCounts,
@@ -36,10 +37,11 @@ const OUT: [&str; 4] = [OUT_INDEX, OUT_DATA, OUT_EVENTS, OUT_STATS];
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum OpenError {
-    /// The source failed to deliver bytes.
+    /// The source failed to deliver bytes, or gave some that are not those that were written
+    /// ([`ReadError::Damaged`]).
     Read(ReadError),
-    /// The file is not a graph, or fails its quick integrity check: the section it is
-    /// in (`None` for the header and the table of contents) and what is wrong.
+    /// The file is not a graph: the section it is in (`None` for the header and the table of
+    /// contents) and what is wrong.
     Corrupt {
         /// The section, if the problem is in one.
         section: Option<String>,
@@ -79,11 +81,31 @@ fn corrupt(section: &str, what: impl fmt::Display) -> OpenError {
 impl From<ContainerError> for OpenError {
     fn from(e: ContainerError) -> Self {
         match e {
-            ContainerError::Read(e) => Self::Read(e),
+            ContainerError::Read(e) => e.into(),
+            ContainerError::Damaged { name } => Self::Read(ReadError::Damaged {
+                section: name.into(),
+            }),
+            ContainerError::Memory(e) => e.into(),
             other => Self::Corrupt {
                 section: None,
                 what: other.to_string(),
             },
+        }
+    }
+}
+
+impl From<ReadError> for OpenError {
+    fn from(e: ReadError) -> Self {
+        Self::Read(e)
+    }
+}
+
+impl From<MemoryError> for OpenError {
+    fn from(e: MemoryError) -> Self {
+        match e {
+            MemoryError::Budget(refused) => Self::Budget(refused),
+            // The system refused what the budget had room for.
+            e => Self::Read(ReadError::Backend(Box::new(e))),
         }
     }
 }
@@ -111,7 +133,8 @@ impl Lists {
         let index = open_index(file.source(), file.get(index_name), index_name, memory).map_err(
             |e| match e {
                 BuildError::Budget(b) => OpenError::Budget(b),
-                BuildError::Container(ContainerError::Read(e)) => OpenError::Read(e),
+                BuildError::Memory(e) => e.into(),
+                BuildError::Container(e) => e.into(),
                 other => corrupt(index_name, other),
             },
         )?;
@@ -184,9 +207,7 @@ fn record<S: ByteSource>(
     // keeps.
     let mut buf = [0; MAX_SECTION_BYTES];
     let bytes = &mut buf[..usize::try_from(entry.len).unwrap_or(0)];
-    file.source()
-        .read_at(entry.offset, bytes)
-        .map_err(OpenError::Read)?;
+    file.section(stats)?.read_at(0, bytes)?;
     held.try_grow(widen(DegreeProfile::heap_bytes_for(index.nodes())))
         .map_err(OpenError::Budget)?;
     let hash = |name| file.get(name).map_or([0; 32], |e| e.hash);
@@ -236,11 +257,11 @@ impl<S: ByteSource + Sync> Graph<S> {
     ///
     /// # Errors
     ///
-    /// [`OpenError::Corrupt`] for a file that is not a graph or fails the quick check;
-    /// [`OpenError::Read`] when the source fails or no thread can be started;
+    /// [`OpenError::Corrupt`] for a file that is not a graph; [`OpenError::Read`] when the
+    /// source fails, or is damaged where it is read, or no thread can be started;
     /// [`OpenError::Budget`] when an index does not fit.
     pub fn open(source: S, memory: &Memory) -> Result<Self, OpenError> {
-        let report = par::in_call(|| verify(&source, Depth::Fast, memory))
+        let report = par::in_call(|| verify(&source, Depth::Quick, memory))
             .map_err(no_thread)?
             .map_err(OpenError::Read)?;
         if let Some(p) = report.problems.into_iter().next() {
@@ -249,9 +270,9 @@ impl<S: ByteSource + Sync> Graph<S> {
                 what: p.what,
             });
         }
-        let file = Container::open(source)?;
+        let file = Container::open(source)?.within(memory)?;
         let provenance = file.graph_record().map_err(|e| match e {
-            ContainerError::Read(e) => OpenError::Read(e),
+            e @ (ContainerError::Read(_) | ContainerError::Damaged { .. }) => e.into(),
             other => corrupt(OUT_INDEX, other),
         })?;
         let parameter = |key: &str| {
@@ -423,20 +444,17 @@ impl<S: ByteSource + Sync> Graph<S> {
             return Ok(None);
         }
         let name = lists.names[2];
-        let entry = self
+        let section = self
             .file
-            .get(name)
+            .find(name)?
             .ok_or_else(|| corrupt(name, "missing, though the index announces it"))?;
-        let bytes = self
-            .file
-            .source()
-            .slice(entry.offset..entry.offset + entry.len)
-            .ok_or_else(|| corrupt(name, "not held in memory"))?;
+        let bytes = section.in_memory()?;
+        let bytes = bytes.ok_or_else(|| corrupt(name, "not held in memory"))?;
         let held = memory
             .reserve(
                 "adjacency events",
                 MemoryKind::Anonymous,
-                entry.len.saturating_mul(2),
+                section.len().saturating_mul(2),
             )
             .map_err(OpenError::Budget)?;
         let events = AdjacencyEvents::parse(bytes, &lists.index).map_err(|e| corrupt(name, e))?;
@@ -453,7 +471,7 @@ impl<S: ByteSource + Sync> Graph<S> {
         &'a self,
         memory: &'a Memory,
     ) -> Result<Dictionary<'a, Section<'a, S>>, DictionaryError> {
-        let d = Dictionary::open(memory.accountant(), |name| self.file.section(name).ok())?;
+        let d = Dictionary::open(memory.accountant(), |name| self.file.find(name))?;
         if d.len() != self.nodes() {
             return Err(DictionaryError::Corrupt(
                 "the dictionary and the adjacency differ in nodes",

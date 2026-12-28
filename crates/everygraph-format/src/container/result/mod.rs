@@ -158,7 +158,8 @@ impl<S: ByteSource> StoredResult<'_, S> {
     /// # Errors
     ///
     /// [`ContainerError::InvalidResult`] when `T` is not the type of the values or
-    /// `out` reaches past the last one; [`ContainerError::Read`] when the source fails.
+    /// `out` reaches past the last one; [`ContainerError::Damaged`] when one of them is not what
+    /// was written; [`ContainerError::Read`] when the source fails.
     pub fn read<T: Value>(&self, first: u64, out: &mut [T]) -> Result<(), ContainerError> {
         if T::TYPE != self.value_type {
             return Err(ContainerError::InvalidResult(
@@ -230,13 +231,13 @@ impl<S: ByteSource> Container<S> {
     /// computed on), or when an input it names has changed since: a property column it
     /// read, or a result it was computed from (spec § 6). Reads the provenance record
     /// (checked against its hash), the records of the columns it read, and the
-    /// section's first 16 bytes, not the values: like every section, a result is checked
-    /// against its hash by [`verify`](Self::verify), not by reading it (spec § 12).
+    /// section's first 16 bytes, not the values, which are checked when they are read.
     ///
     /// # Errors
     ///
     /// [`ContainerError::InvalidResult`] for a result section that breaks its layout;
-    /// [`ContainerError::Read`] and the errors of [`provenance`](Self::provenance) and
+    /// [`ContainerError::Damaged`], [`ContainerError::Read`] and the errors of
+    /// [`provenance`](Self::provenance) and
     /// [`graph_identity`](Self::graph_identity).
     pub fn find_result(
         &self,
@@ -266,9 +267,10 @@ impl<S: ByteSource> Container<S> {
     ) -> Result<StoredResult<'_, S>, ContainerError> {
         let section = self.section(&name)?;
         let mut head = [0u8; HEAD];
-        section
-            .read_at(0, &mut head)
-            .map_err(|_| ContainerError::InvalidResult("shorter than its header"))?;
+        if section.len() < HEAD as u64 {
+            return Err(ContainerError::InvalidResult("shorter than its header"));
+        }
+        section.read_at(0, &mut head)?;
         if head[..8] != MAGIC {
             return Err(ContainerError::InvalidResult("no magic"));
         }

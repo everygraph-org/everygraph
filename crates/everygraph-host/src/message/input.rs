@@ -108,7 +108,8 @@ pub fn over_input(input: &Path, out: &Path, call: &super::Call) -> Option<Messag
     Some(message)
 }
 
-/// A graph file that is damaged, in `section` when that is known.
+/// A graph file that is damaged, in `section` when that is known. A hash says that some bytes
+/// are wrong and not what they were, so nothing repairs it.
 #[must_use]
 pub fn corrupt(path: &str, what: &str, section: Option<&str>) -> Message {
     let verify = command("verify", path, &[]);
@@ -117,7 +118,13 @@ pub fn corrupt(path: &str, what: &str, section: Option<&str>) -> Message {
     Message::new("CorruptFile", headline)
         .key("path", path)
         .key("section", section)
-        .ways(vec![Way::new(&verify, &verify, "what is damaged")])
+        .ways(vec![
+            Way::new(&verify, &verify, "what is damaged"),
+            Way::phrase(
+                "restore a copy",
+                "of the file, or build it again from your data, with everygraph ingest",
+            ),
+        ])
 }
 
 /// A file at `path` that was opened as a graph and is none, is the start of one, or was

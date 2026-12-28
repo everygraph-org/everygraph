@@ -253,12 +253,12 @@ impl<S: ByteSource + Sync> File<S> {
         let lists = FileAdjacency {
             file: graph.container(),
             index: graph.index(),
-            data: &data,
+            data: data.data_part(),
             stream: None,
             inn: graph
                 .in_index()
                 .zip(back.as_ref())
-                .map(|(i, d)| (i, d as _)),
+                .map(|(i, d)| (i, d.data_part())),
             events: events.each_ref().map(|e| e.as_ref().map(|(e, _)| e)),
             pairs: Some(&self.pairs),
             directed: graph.directed(),

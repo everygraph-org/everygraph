@@ -654,7 +654,7 @@ fn in_lists_a_session_keeps_do_not_stand_in_for_weighted_ones() {
     let lists = FileAdjacency {
         file: file.container(),
         index: file.index(),
-        data: &data,
+        data: data.data_part(),
         stream: None,
         inn: None,
         events: [events.as_ref(), None],

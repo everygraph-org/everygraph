@@ -11,12 +11,12 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
 use everygraph_core::ByteSource;
-use everygraph_format::container::{FACTS, FORMAT, Form, Kind, ListedResult, Provenance};
+use everygraph_format::container::{BLOCK, FACTS, FORMAT, Form, Kind, ListedResult, Provenance};
 use everygraph_host::explain::shown_parameter;
 use everygraph_host::render::dropped;
 use everygraph_host::text::{FORMAT_NOTE, command, format_of_file, phrases};
 use everygraph_ingest::graph::Graph;
-use everygraph_ingest::ids::KeyKind;
+use everygraph_ingest::ids::{DictionaryError, KeyKind};
 use everygraph_io::MmapSource;
 use everygraph_kernels::operation::Shape;
 use everygraph_kernels::result::{Fact, FactSpec, RunFacts};
@@ -77,7 +77,11 @@ fn run(path: &Path, json: bool) -> Result<u8, Failure> {
         .container()
         .results()
         .map_err(|e| graph::container_error(path, &e))?;
-    let ids = graph.dictionary(&memory).ok().map(|d| d.kind());
+    let ids = match graph.dictionary(&memory) {
+        Ok(dictionary) => Some(dictionary.kind()),
+        Err(DictionaryError::Read(e)) => return Err(graph::read_error(path, &e)),
+        Err(_) => None,
+    };
     let info = Info {
         path,
         graph: &graph,
@@ -297,6 +301,12 @@ impl Info<'_> {
             let _ = write!(t, "{dot}{} reclaimable", size(reclaimable));
         }
         let _ = write!(t, "\n  {}{}", label("format"), format_of_file());
+        let block = size(BLOCK);
+        let _ = write!(
+            t,
+            "\n  {}each block of {block}, when a run first reads it",
+            label("checked")
+        );
         t.push_str("\n\n  computed so far\n");
         if self.results.is_empty() {
             t.push_str("    nothing yet\n");
@@ -464,6 +474,7 @@ impl Info<'_> {
                 "dropped": counts("dropped."),
             },
             "reclaimable_bytes": file.reclaimable_bytes(),
+            "block_bytes": BLOCK,
             "sections": sections,
             "results": results,
         })

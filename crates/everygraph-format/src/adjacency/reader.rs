@@ -10,10 +10,11 @@ use everygraph_core::{NodeId, Reservation, index as to_usize, par, usize_of, wid
 
 use super::batch::{Batch, Head, List, SLACK};
 use super::index::{AdjacencyIndex, BATCH_ENTRIES, Line, Lines, Long, outside, split};
-use super::short::{Before, LINE, LONG, SHORT};
+use super::short::{Before, LINE, LONG, SHORT, entries, width};
 use super::simd::{Kernel, Scalar, with_kernel};
 use super::svb::Corrupt;
-use super::{DecodeError, Decoder, FormatError, ListError};
+use super::{DataPart, DecodeError, Decoder, FormatError, ListError};
+use crate::container::blocks::Checks;
 
 /// Lists that [`Adjacency::decode_picked`] reads ahead together. The processor waits for about
 /// this many cache lines at once: 12 to 32 take the same time, 8 more (exploratory).
@@ -50,7 +51,8 @@ impl<'a> Bytes<'a> {
 ///
 /// # Untrusted input
 ///
-/// Every read is checked: a short list strictly increases; a longer one ends where the index
+/// The bytes of a [`DataPart`] of a graph file are checked before they are decoded, each block
+/// once: a list is one that was written, or an error. Then every read is checked: a short list strictly increases; a longer one ends where the index
 /// says, and a read of a part of it stops before that. So the bytes that follow a list never
 /// change what a read of it gives. A damaged or hostile file can still hold lists that name
 /// targets `>= nodes()`, and records that do not increase. Code that indexes arrays with decoded
@@ -65,6 +67,8 @@ pub struct Adjacency<'a> {
     data: Bytes<'a>,
     /// The short lists of line `apart.0`, when `data` does not hold them.
     apart: (usize, Bytes<'a>),
+    /// What `data` is checked against, when it is a whole data part.
+    checks: Option<Checks<'a>>,
     decoder: Decoder,
 }
 
@@ -73,6 +77,8 @@ pub struct Adjacency<'a> {
 struct Place<'a> {
     /// From the first byte of the list on.
     bytes: &'a [u8],
+    /// Where the first byte is in the data part.
+    at: u64,
     /// The bytes of the record, of a long list.
     record: u64,
     /// Entries that a read of it gives.
@@ -85,10 +91,21 @@ impl Place<'_> {
     /// Of an empty list, for an array that is filled later.
     const NONE: Self = Self {
         bytes: &[],
+        at: 0,
         record: 0,
         kept: 0,
         code: 0,
     };
+
+    /// The bytes of the list in the data part.
+    #[inline(always)]
+    fn range(&self) -> Range<u64> {
+        let len = match self.code {
+            LONG => self.record,
+            code => widen(entries(code) * width(code)),
+        };
+        self.at..self.at + len
+    }
 
     /// Decodes the entries that are kept, of the list of `head`, checked as [`Adjacency`] says.
     #[inline(always)]
@@ -120,7 +137,7 @@ fn ends_well(used: usize, bytes: u64, to_end: bool) -> bool {
 }
 
 fn corrupt(v: u32) -> DecodeError {
-    DecodeError {
+    DecodeError::Corrupt {
         first: v,
         end: v + 1,
     }
@@ -141,6 +158,22 @@ impl<'a> Adjacency<'a> {
             });
         }
         Self::window(index, 0..index.nodes(), [data, &[]])
+    }
+
+    /// Pairs an index with its data part, whose bytes are in memory, as [`new`](Self::new). The
+    /// blocks of the lists are checked as they are read.
+    ///
+    /// # Errors
+    ///
+    /// As [`new`](Self::new); [`FormatError::Invalid`] when the bytes are not in memory.
+    pub fn of(index: &'a AdjacencyIndex, data: DataPart<'a>) -> Result<Self, FormatError> {
+        let bytes = data
+            .bytes()
+            .ok_or(FormatError::Invalid("the data part is not in memory"))?;
+        Ok(Self {
+            checks: data.checks(),
+            ..Self::new(index, bytes)?
+        })
     }
 
     /// The lists of `nodes` alone, from the bytes of the two
@@ -181,6 +214,7 @@ impl<'a> Adjacency<'a> {
             end: nodes.end,
             data,
             apart: (last, apart),
+            checks: None,
             decoder: Decoder::best(),
         })
     }
@@ -221,6 +255,21 @@ impl<'a> Adjacency<'a> {
         run.from(line.place() + u64::from(at))
     }
 
+    /// What checks the blocks, while one of them was not checked.
+    #[inline(always)]
+    fn unchecked(&self) -> Option<Checks<'a>> {
+        self.checks.filter(|checks| !checks.blocks.is_done())
+    }
+
+    /// Checks the blocks of `place`.
+    #[inline(always)]
+    fn check(&self, place: &Place<'_>) -> Result<(), DecodeError> {
+        match self.unchecked() {
+            Some(checks) => checks.check_lists(self.data.base, self.data.bytes, &place.range()),
+            None => Ok(()),
+        }
+    }
+
     /// What the index says of the list of `v`, for a read of its first `prefix` entries.
     #[inline(always)]
     fn find<K: Kernel>(&self, kernel: K, v: u32, prefix: usize) -> (Head, Place<'a>) {
@@ -231,17 +280,19 @@ impl<'a> Adjacency<'a> {
         let line = self.lines.line(l);
         let codes = line.codes();
         let (code, before) = (codes[i], kernel.before(codes, i));
-        let (degree, kept, record, bytes);
+        let (degree, kept, record, at, bytes);
         if code == LONG {
             let long = self.long(l, before);
             degree = u32::try_from(long.degree).expect("checked at open");
             kept = u32::try_from(prefix).map_or(degree, |prefix| prefix.min(degree));
-            (record, bytes) = (long.bytes, self.data.from(line.place() - long.back));
+            (record, at) = (long.bytes, line.place() - long.back);
+            bytes = self.data.from(at);
         } else {
             degree = u32::from(code >> 2);
             // All of it.
             kept = degree;
-            (record, bytes) = (0, self.shorts(l, line, before.bytes));
+            (record, at) = (0, line.place() + u64::from(before.bytes));
+            bytes = self.shorts(l, line, before.bytes);
         }
         let entry = self.lines.entry(line, before);
         let head = Head {
@@ -251,6 +302,7 @@ impl<'a> Adjacency<'a> {
         };
         let place = Place {
             bytes,
+            at,
             record,
             kept,
             code,
@@ -310,6 +362,7 @@ impl<'a> Adjacency<'a> {
             if buf.len() < kept + SLACK {
                 grow_held(buf, kept + SLACK, held)?;
             }
+            self.check(&place)?;
             place.read(kernel, &head, buf)?;
             Ok::<_, ListError>(kept.min(k))
         })?;
@@ -369,6 +422,7 @@ impl<'a> Adjacency<'a> {
         with_kernel!(self.decoder, |kernel| {
             batch.clear();
             let (head, place) = self.find(kernel, v.get(), usize::MAX);
+            self.check(&place)?;
             batch.grow(usize_of(head.degree));
             place.read(kernel, &head, &mut batch.targets)?;
             Ok(head.list(&batch.targets[..usize_of(head.degree)]))
@@ -384,6 +438,11 @@ impl<'a> Adjacency<'a> {
         out: &mut [u32],
         ends: &mut [u64],
     ) -> Result<(), DecodeError> {
+        if let Some(checks) = self.unchecked() {
+            for range in self.index.data_ranges(nodes.clone()) {
+                checks.check_lists(self.data.base, self.data.bytes, &range)?;
+            }
+        }
         let run = with_kernel!(self.decoder, |kernel| self.run(
             kernel,
             nodes.clone(),
@@ -398,7 +457,7 @@ impl<'a> Adjacency<'a> {
                 let (head, place) = self.find(Scalar, v, usize::MAX);
                 place.read(Scalar, &head, out).err()
             });
-            bad.unwrap_or(DecodeError {
+            bad.unwrap_or(DecodeError::Corrupt {
                 first: nodes.start,
                 end: nodes.end,
             })
@@ -553,6 +612,16 @@ impl<'a> Adjacency<'a> {
         if far {
             read_ahead(places.iter().map(|place| place.bytes));
         }
+        if let Some(checks) = self.unchecked() {
+            let check = |range| checks.check_lists(self.data.base, self.data.bytes, &range);
+            let mut lists = places.iter().map(Place::range).filter(|r| !r.is_empty());
+            if far {
+                lists.try_for_each(check)?;
+            } else if let Some(all) = lists.reduce(|a, b| a.start.min(b.start)..a.end.max(b.end)) {
+                // They are near each other, in few blocks, and so is what lies between them.
+                check(all)?;
+            }
+        }
         batch.grow(end);
         let mut out = &mut batch.targets[start..];
         for (place, head) in places.iter().zip(&batch.heads[first..]) {
@@ -623,6 +692,7 @@ impl<'a> Adjacency<'a> {
                 from.is_multiple_of(4) && 4 <= from && from < to && to <= d,
                 "entries {from}..{to} of a list of {d}"
             );
+            self.check(&place)?;
             if place.code != LONG {
                 batch.grow(d);
                 place.read(kernel, &head, &mut batch.targets)?;

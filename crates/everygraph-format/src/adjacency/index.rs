@@ -395,12 +395,10 @@ impl Header {
 /// Why [`AdjacencyIndex::open`] gave no index.
 #[derive(Debug)]
 pub enum IndexError {
-    /// The source failed.
+    /// The source failed, or the bytes are not those that were written.
     Read(ReadError),
     /// The bytes break the format.
     Format(FormatError),
-    /// The bytes keep the format, but do not have the hash of their section.
-    Damaged,
     /// The budget or the allocator has no room for them.
     Memory(MemoryError),
 }
@@ -410,7 +408,6 @@ impl std::fmt::Display for IndexError {
         match self {
             Self::Read(e) => e.fmt(f),
             Self::Format(e) => e.fmt(f),
-            Self::Damaged => f.write_str("the adjacency index does not match its hash"),
             Self::Memory(e) => e.fmt(f),
         }
     }
@@ -456,8 +453,8 @@ impl Eq for AdjacencyIndex {}
 
 impl AdjacencyIndex {
     /// The index in the section `entry` of `source`. The bytes are read once into `memory`, and
-    /// both the format and the hash of the section are checked on that copy: what another
-    /// process writes to the file afterwards changes nothing.
+    /// both the format and that they are what was written are checked on that copy: what
+    /// another process writes to the file afterwards changes nothing.
     ///
     /// Everything that later calls rely on is checked here (`docs/spec/eg-adjacency.md` § 5), so
     /// that they cannot fail: each degree is one that its line can hold, and each list is inside
@@ -474,9 +471,7 @@ impl AdjacencyIndex {
         let index = Self::load(entry.len, memory, |bytes| {
             source.read_at(entry.offset, bytes)
         })?;
-        if blake3::hash(index.as_bytes()).as_bytes() != &entry.hash {
-            return Err(IndexError::Damaged);
-        }
+        entry.check(index.as_bytes())?;
         Ok(index)
     }
 
@@ -515,7 +510,7 @@ impl AdjacencyIndex {
         let (mut bytes, held) = buffer(len, memory)?;
         read(bytes.as_mut_slice())?;
         if bytes.as_slice()[..BYTES] != head {
-            return Err(IndexError::Damaged);
+            return Err(FormatError::Invalid("its header changed while it was read").into());
         }
         let index = Self {
             header,

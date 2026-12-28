@@ -124,7 +124,7 @@ impl Shared {
         let ids = file
             .graph()
             .dictionary(&memory)
-            .map_err(|e| error::dictionary(e, limit))?
+            .map_err(|e| error::dictionary(file.path(), e, limit))?
             .column();
         Ok(Self {
             file,
@@ -265,7 +265,7 @@ impl Shared {
         let dictionary = self
             .file()
             .dictionary(&self.memory)
-            .map_err(|e| error::dictionary(e, self.budget.limit()).into_err(keys[0].py()))?;
+            .map_err(|e| error::dictionary(self.path(), e, self.budget.limit()).into_err(keys[0].py()))?;
         keys.iter()
             .map(|key| {
                 let int = if let Ok(v) = key.extract::<u64>() {
@@ -289,7 +289,7 @@ impl Shared {
                 };
                 found
                     .map(|id| id.map(NodeId::get))
-                    .map_err(|e| error::dictionary(e, self.budget.limit()).into_err(key.py()))
+                    .map_err(|e| error::dictionary(self.path(), e, self.budget.limit()).into_err(key.py()))
             })
             .collect()
     }

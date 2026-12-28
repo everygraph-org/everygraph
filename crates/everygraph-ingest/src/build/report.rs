@@ -284,7 +284,10 @@ impl From<io::Error> for BuildError {
 
 impl From<ContainerError> for BuildError {
     fn from(e: ContainerError) -> Self {
-        Self::Container(e)
+        match e {
+            ContainerError::Memory(e) => e.into(),
+            e => Self::Container(e),
+        }
     }
 }
 

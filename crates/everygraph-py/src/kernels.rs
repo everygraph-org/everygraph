@@ -26,7 +26,7 @@ use everygraph_engine::run::{self, Call, Column, Follow, RunError, Session, Tabl
 use everygraph_format::container::Container;
 use everygraph_host::message;
 use everygraph_host::render::Surface;
-use everygraph_host::{DataParts, PartsError, PlanError};
+use everygraph_host::{DataParts, PlanError};
 use everygraph_ingest::graph::OpenError;
 use everygraph_io::CallClock;
 use everygraph_kernels::edge_map::Error as KernelError;
@@ -127,11 +127,9 @@ pub(crate) fn parts<'a>(g: &'a Shared, op: &Call) -> Result<DataParts<'a, Bytes>
         .reread()
         .and_then(|s| Container::open(Bytes::Read(s)).ok());
     DataParts::of(g.opened(), results, op, g.memory()).map_err(|e| match e {
-        PartsError::Events(OpenError::Budget(refused)) => error::budget(&refused, g.budget_bytes()),
-        PartsError::Events(other) => Failure::new("CorruptFile").text("why", other),
-        PartsError::Section(name, e) => Failure::new("CorruptFile")
-            .text("section", name)
-            .text("why", e),
+        OpenError::Budget(refused) => error::budget(&refused, g.budget_bytes()),
+        OpenError::Read(e) => error::stored(g.path(), e.into()),
+        other => error::corrupt(g.path(), other),
     })
 }
 
@@ -161,7 +159,7 @@ pub(crate) fn plan(
     parts
         .plan(op, session, request, (graph::root(), own), &machine)
         .map_err(|e| match e {
-            PlanError::Run(e) => failure(op, e, 0, None),
+            PlanError::Run(e) => failure(op, e, 0, (None, g.path())),
             PlanError::Refused(r) => Failure::new("UsageError").text(
                 "document",
                 message::refused_document(&r, message::PythonCall::Call(op)).to_string(),
@@ -212,7 +210,7 @@ pub(crate) fn execute(
         clock: Some(clock),
         watch: events.watch(),
     };
-    let fail = |e| failure(op, e, plan.budget(), Some((plan, g.path())));
+    let fail = |e| failure(op, e, plan.budget(), (Some(plan), g.path()));
     let lists = parts.lists();
     let finish = |mut output: Table| {
         if !plan.kept() {
@@ -269,18 +267,18 @@ pub(crate) fn refusal(
 
 /// The failure of `op` within a budget of `budget` bytes. A reservation that the ledger
 /// refused during the run is a refusal at a checkpoint (`docs/ux-contract.md` P-22): in
-/// the run of a plan, on the graph file at its path if any, it is a run that needs more
-/// than its plan counted, which the plan's bound and the path tell the message.
+/// the run of `plan` it is a run that needs more than its plan counted, which the plan's
+/// bound and the `path` of the graph file, if any, tell the message.
 fn failure(
     op: &Call,
     e: RunError,
     budget: u64,
-    run: Option<(&planner::Plan, Option<&Path>)>,
+    (plan, path): (Option<&planner::Plan>, Option<&Path>),
 ) -> Failure {
     match e {
         RunError::Kernel(KernelError::Memory(MemoryError::Budget(refused))) => {
             let f = error::budget(&refused, budget);
-            let Some((plan, path)) = run else {
+            let Some(plan) = plan else {
                 return f.text("when", "checkpoint");
             };
             let mut f = f.text("kind", "overrun");
@@ -292,13 +290,11 @@ fn failure(
             }
             f
         }
-        RunError::Kernel(e) => error::kernel(op.name(), e, budget),
+        RunError::Kernel(e) => error::kernel(op.name(), path, e, budget),
         RunError::Unsupported(why) => Failure::new("Unsupported")
             .text("operation", op.name())
             .text("reason", message::cannot(why)),
-        RunError::Stored(e) => Failure::new("CorruptFile")
-            .text("section", "results")
-            .text("why", e),
+        RunError::Stored(e) => error::stored(path, e),
         RunError::Refused(r) => refused(&r, message::PythonCall::Call(op), 0),
         RunError::Threads(e) => Failure::new("EverygraphError")
             .text("message", format!("Cannot start the threads: {e}.")),

@@ -358,7 +358,7 @@ fn open_bytes<'a>(
     budget: &'a Budget,
 ) -> Result<Dictionary<'a, MemorySource<Vec<u8>>>, DictionaryError> {
     Dictionary::open(budget, |name| {
-        bytes.get(name).map(|b| MemorySource::new(b.clone()))
+        Ok(bytes.get(name).map(|b| MemorySource::new(b.clone())))
     })
 }
 
@@ -820,8 +820,8 @@ fn a_failed_read_is_of_the_scratch_or_of_a_section() {
     loop {
         let faults = Faults::new(FaultPlan::at(reads));
         let section = |name: &str| {
-            let bytes = MemorySource::new(sections.get(name)?.clone());
-            Some(Faulty::sharing(bytes, Arc::clone(&faults)))
+            let bytes = sections.get(name).map(|b| MemorySource::new(b.clone()));
+            Ok(bytes.map(|bytes| Faulty::sharing(bytes, Arc::clone(&faults))))
         };
         let looked = Dictionary::open(&budget, section).and_then(|dict| {
             let id = dict.lookup(keys[0].key())?.expect("a key of the input");

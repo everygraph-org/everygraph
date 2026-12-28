@@ -99,13 +99,18 @@ fn problems(file: &[u8]) -> Vec<Problem> {
 }
 
 #[test]
-fn a_sound_file_is_intact_at_both_depths() {
+fn a_sound_file_is_intact_where_every_byte_was_read() {
     let file = graph(&triangle(), UNDIRECTED);
-    for depth in [Depth::Fast, Depth::Deep] {
+    for (depth, intact, read) in [
+        (Depth::Quick, None, 1),
+        (Depth::Bytes, Some(true), 3),
+        (Depth::Deep, Some(true), 3),
+    ] {
         let report = check(&file, depth);
-        assert!(report.is_intact(), "{depth:?}: {:?}", report.problems);
+        assert_eq!(report.intact(), intact, "{depth:?}: {:?}", report.problems);
+        assert_eq!(report.is_intact(), intact.is_some());
         assert_eq!(report.generation, Some(1));
-        assert_eq!((report.sections, report.sections_hashed), (3, 3));
+        assert_eq!((report.sections, report.sections_read), (3, read));
         assert!(report.unchecked.is_empty(), "{:?}", report.unchecked);
         // The second header block of a file of one commit is all zero: no note.
         assert!(report.notes.is_empty(), "{depth:?}: {:?}", report.notes);
@@ -115,7 +120,9 @@ fn a_sound_file_is_intact_at_both_depths() {
             .iter()
             .map(|e| e.len)
             .sum();
-        assert_eq!(report.bytes_hashed, bytes);
+        assert_eq!(report.bytes_read + report.bytes_unread, bytes);
+        assert_eq!(report.bytes_unread > 0, intact.is_none());
+        assert_eq!(report.reclaimable_bytes, 0);
     }
     let deep = check(&file, Depth::Deep);
     assert_eq!(deep.adjacencies.len(), 1);
@@ -234,22 +241,40 @@ fn every_single_bit_flip_of_a_file_of_two_commits_is_detected_or_harmless() {
     );
 }
 
+/// The quick check does not say that a file is intact: of a damaged section that it does not
+/// read, it says that nobody knows. The check of the bytes finds it, in the section and in the
+/// values of its blocks.
 #[test]
-fn the_fast_check_reads_only_small_sections() {
-    let big = vec![7u8; 2 << 20];
+fn a_check_says_intact_only_of_what_it_read() {
+    let big = vec![7u8; 3 << 20];
     let mut w = Writer::create(Mem::default()).unwrap();
     w.add_section("results/big", Kind::new(0x8000_0001).unwrap(), &big, None)
         .unwrap();
     w.commit().unwrap();
-    let mut file = w.into_sink().into_inner();
-    file[8192 + 1000] ^= 1;
-    let fast = check(&file, Depth::Fast);
-    assert!(fast.is_intact());
-    assert_eq!(fast.sections_hashed, 0);
-    let deep = check(&file, Depth::Deep);
-    assert_eq!(deep.problems.len(), 1);
-    assert_eq!(deep.problems[0].section.as_deref(), Some("results/big"));
-    assert_eq!(deep.problems[0].what, "its bytes do not match its hash");
+    let file = w.into_sink().into_inner();
+    let bytes = "its bytes are not those that were written";
+    let values = "the values of its blocks are not those that were written";
+    let after = 8192 + big.len() + 16;
+    for (at, what) in [
+        (8192 + 1000, bytes),
+        // A value of the first page and of the second, and the value of the second page.
+        (after, values),
+        (after + 4096, values),
+        (after + 768 * 8 + 8, values),
+    ] {
+        let mut file = file.clone();
+        file[at] ^= 1;
+        let quick = check(&file, Depth::Quick);
+        assert_eq!((quick.intact(), quick.sections_read), (None, 0));
+        assert_eq!(quick.bytes_unread, big.len() as u64);
+        for depth in [Depth::Bytes, Depth::Deep] {
+            let report = check(&file, depth);
+            assert_eq!(report.intact(), Some(false));
+            assert_eq!(report.problems.len(), 1);
+            assert_eq!(report.problems[0].section.as_deref(), Some("results/big"));
+            assert_eq!(report.problems[0].what, what, "{at}");
+        }
+    }
 }
 
 /// A file holding adjacency `adjacency.out` made of `index` and `data` as given, and
@@ -449,8 +474,7 @@ fn the_hash_buffers_are_reserved_and_fit_the_budget() {
         let t = threads(asked);
         [
             (&file, asked, u64::MAX, Depth::Deep, t * mib),
-            // A section above 1 MiB is not hashed by the fast check.
-            (&file, asked, u64::MAX, Depth::Fast, t * 40_000),
+            (&file, asked, u64::MAX, Depth::Bytes, t * mib),
             (&file, asked, t * mib - 1, Depth::Deep, t * mib / 2),
             (&file, asked, t << 12, Depth::Deep, t << 12),
             // One buffer for all the threads.
@@ -465,12 +489,7 @@ fn the_hash_buffers_are_reserved_and_fit_the_budget() {
         let case = format!("{threads} threads, {limit} B");
         assert_eq!(held, [("section hashes", buffers)], "{case}");
         assert!(report.problems.is_empty() && report.unchecked.is_empty());
-        let hashed = if depth == Depth::Deep {
-            report.sections
-        } else {
-            report.sections - 1
-        };
-        assert_eq!(report.sections_hashed, hashed, "{case}");
+        assert_eq!(report.sections_read, report.sections, "{case}");
     }
     for limit in [u64::MAX, 3 << 12, 1 << 12] {
         let (report, _) = run(&damaged, 3, limit, Depth::Deep);
@@ -478,10 +497,11 @@ fn the_hash_buffers_are_reserved_and_fit_the_budget() {
         assert_eq!(found, [&Some("x.0".to_owned())], "{limit}");
     }
     let (report, held) = run(&file, 3, (1 << 12) - 1, Depth::Deep);
-    assert!(held.is_empty() && report.sections_hashed == 0, "{held:?}");
+    assert!(held.is_empty() && report.sections_read == 0, "{held:?}");
+    assert_eq!(report.intact(), None);
     assert_eq!(
         report.unchecked,
-        ["the hashes of the sections (not enough memory for their buffers)"]
+        ["the bytes of the sections (not enough memory for their buffers)"]
     );
 }
 
@@ -798,14 +818,14 @@ fn a_file_that_reads_as_an_older_commit_names_the_lost_one() {
     {
         let mut damaged = file.clone();
         damaged[at] ^= 1;
-        let report = check(&damaged, Depth::Fast);
-        assert!(report.is_intact(), "{:?}", report.problems);
+        let report = check(&damaged, Depth::Quick);
+        assert!(report.problems.is_empty(), "{:?}", report.problems);
         assert_eq!(
             (report.generation, report.lost_generation),
             (Some(2), Some(3))
         );
     }
-    assert_eq!(check(&file, Depth::Fast).lost_generation, None);
+    assert_eq!(check(&file, Depth::Quick).lost_generation, None);
 
     // Generation 3's block points at a region of the file with its hash: a table as long
     // as `MAX_TOC_BYTES` is named, one byte more is not.
@@ -837,7 +857,7 @@ fn a_file_that_reads_as_an_older_commit_names_the_lost_one() {
         damaged[48..56].copy_from_slice(&at.to_le_bytes());
         damaged[56..64].copy_from_slice(&len.to_le_bytes());
         damaged[64..96].copy_from_slice(hash.as_bytes());
-        let report = check(&damaged, Depth::Fast);
+        let report = check(&damaged, Depth::Quick);
         assert_eq!(
             (report.generation, report.lost_generation),
             (Some(2), lost),
@@ -892,7 +912,7 @@ fn a_commit_torn_over_a_garbage_header_block_reads_as_the_older_commit() {
 
 #[test]
 fn what_is_not_a_graph_file_is_a_problem_and_a_failing_source_an_error() {
-    let report = check(b"source,target\n1,2\n", Depth::Fast);
+    let report = check(b"source,target\n1,2\n", Depth::Quick);
     assert_eq!(report.generation, None);
     assert_eq!(report.problems.len(), 1);
 
@@ -901,7 +921,7 @@ fn what_is_not_a_graph_file_is_a_problem_and_a_failing_source_an_error() {
         bad: 0..u64::MAX,
     };
     assert!(matches!(
-        verify(&failing, Depth::Fast, &Memory::unlimited()),
+        verify(&failing, Depth::Quick, &Memory::unlimited()),
         Err(ReadError::Backend(_))
     ));
 }
@@ -1249,7 +1269,7 @@ fn a_damaged_index_whose_structure_is_whole_is_one_problem() {
         let mut damaged = sound.clone();
         damaged[usize::try_from(byte).unwrap()] ^= 1;
         let found = problems(&damaged);
-        assert_eq!(found[0].what, "its bytes do not match its hash");
+        assert_eq!(found[0].what, "its bytes are not those that were written");
         for problem in &found {
             assert_eq!(problem.section.as_deref(), Some("adjacency.out.index"));
         }
@@ -1390,7 +1410,7 @@ fn a_part_of_a_result_adjacency_without_its_partner_is_a_problem() {
         w.add_section(name, kind, b"alone", None).unwrap();
         seal(&mut w, "provenance/ingest", built_with(UNDIRECTED));
         w.commit().unwrap();
-        let report = check(&w.into_sink().into_inner(), Depth::Fast);
+        let report = check(&w.into_sink().into_inner(), Depth::Quick);
         assert!(
             report
                 .problems
@@ -1416,7 +1436,7 @@ fn a_damaged_block_of_an_older_commit_loses_no_generation() {
     }
     // Generation 3 is in block 0; block 1 holds generation 2. Its own hash is damaged.
     file[4096 + 100] ^= 1;
-    let report = check(&file, Depth::Fast);
+    let report = check(&file, Depth::Quick);
     assert_eq!((report.generation, report.lost_generation), (Some(3), None));
     assert_eq!(report.notes.len(), 1, "{:?}", report.notes);
 }
@@ -1456,7 +1476,7 @@ fn a_record_whose_hash_holds_is_a_problem_exactly_when_it_does_not_decode() {
             vec![Some("provenance/other".to_owned())]
         };
         assert_eq!(found, expected, "{record:?}");
-        assert!(check(&file, Depth::Fast).is_intact());
+        assert!(check(&file, Depth::Bytes).is_intact());
     }
     assert!(seen[0] > 0 && seen[1] > 0, "{seen:?}");
 }
@@ -1495,7 +1515,7 @@ fn with_record(record: &[u8]) -> Vec<u8> {
 
 /// The names of adjacency sections against their kinds (spec § 5), for every kind that
 /// is a part of an adjacency, with and without its partner, under its own suffix and
-/// another; and a section of another kind named like a part. The problems the fast
+/// another; and a section of another kind named like a part. The problems the quick
 /// check finds on the section are exactly those the rules give.
 #[test]
 fn each_part_of_an_adjacency_is_named_for_its_kind_and_has_its_partner() {
@@ -1531,7 +1551,7 @@ fn each_part_of_an_adjacency_is_named_for_its_kind_and_has_its_partner() {
             w.add_section(s, *kind, b"", None).unwrap();
         }
         w.commit().unwrap();
-        check(&w.into_sink().into_inner(), Depth::Fast)
+        check(&w.into_sink().into_inner(), Depth::Quick)
             .problems
             .into_iter()
             .filter(|p| p.section.as_deref() == Some(name))
