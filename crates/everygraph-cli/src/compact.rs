@@ -26,7 +26,7 @@ use crate::graph;
 use crate::output;
 use crate::progress::{self, Lines, Phase};
 use crate::render::{counted, size};
-use crate::table::Partial;
+use everygraph_host::table::Partial;
 use everygraph_ingest::native;
 
 const HELP: &str = "\

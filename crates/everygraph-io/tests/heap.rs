@@ -314,8 +314,8 @@ fn table_batches_are_reserved(
         ("u", Type::U64(true)),
         ("k", Type::U32(true)),
         ("n", Type::U32(false)),
-        ("x", Type::F64),
-        ("y", Type::F32),
+        ("x", Type::F64(false)),
+        ("y", Type::F32(false)),
     ];
     let formats: &[Format] = match batches {
         ..=4 => &[Format::Parquet, Format::Arrow, Format::Csv],
@@ -337,16 +337,18 @@ fn table_batches_are_reserved(
                 .collect();
             let unsigned: Vec<Option<u64>> =
                 (0..rows).map(|i| Some(u64::from(value(i) / 64))).collect();
-            let ids: Vec<u32> = (0..rows).map(value).collect();
-            let valid: Vec<bool> = (0..rows).map(|i| i % 5 != 0).collect();
-            let reals: Vec<f64> = (0..rows).map(|i| f64::from(value(i)) * 0.37).collect();
-            let small: Vec<f32> = (0..rows).map(|i| (value(i) % 100) as f32).collect();
+            let ids: Vec<_> = (0..rows).map(|i| Some(value(i))).collect();
+            let few: Vec<_> = (0..rows).map(|i| (i % 5 != 0).then(|| value(i))).collect();
+            let reals: Vec<_> = (0..rows)
+                .map(|i| Some(f64::from(value(i)) * 0.37))
+                .collect();
+            let small: Vec<_> = (0..rows).map(|i| Some((value(i) % 100) as f32)).collect();
             let batch = [
                 Values::Text(&text),
                 Values::I64(&signed),
                 Values::U64(&unsigned),
-                Values::U32(&ids, Some(&valid)),
-                Values::U32(&ids, None),
+                Values::U32(&few),
+                Values::U32(&ids),
                 Values::F64(&reals),
                 Values::F32(&small),
             ];
@@ -383,15 +385,15 @@ fn export_batches_are_reserved(memory: &Memory) {
     let mut table = TableWriter::create(file, Format::Parquet, &columns, memory).unwrap();
     let rows = 1_u32 << 16;
     for b in 0..6 {
-        let sources: Vec<u32> = (0..rows).map(|i| b * rows + i).collect();
-        let targets: Vec<u32> = sources
+        let sources: Vec<_> = (0..rows).map(|i| Some(b * rows + i)).collect();
+        let targets: Vec<_> = sources
             .iter()
-            .map(|v| v.wrapping_mul(2_654_435_761))
+            .map(|v| v.map(|v| v.wrapping_mul(2_654_435_761)))
             .collect();
         let before = now();
         let measure = untracked::Measure::start();
         table
-            .write(&[Values::U32(&sources, None), Values::U32(&targets, None)])
+            .write(&[Values::U32(&sources), Values::U32(&targets)])
             .unwrap();
         let peak = measure.peak().unwrap();
         drop(measure);

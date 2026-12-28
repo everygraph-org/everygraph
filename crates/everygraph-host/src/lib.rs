@@ -17,6 +17,7 @@
 //!   computed on.
 //! - [`build`]: the build of a text edge list, in the steps both surfaces call in their
 //!   own order; [`budget`]: the budget where the user gave none.
+//! - [`table`]: a table written to a file, for `--out` and Python's `Table.write`.
 //! - [`text`], [`message`], [`document`], [`render`] and [`explain`]: the text both
 //!   surfaces print, from one renderer (`docs/ux-contract.md` H-0): numbers, sizes and
 //!   symbols, errors and their ways forward, the words of the plan and error documents,
@@ -32,6 +33,7 @@ pub mod explain;
 pub mod message;
 pub mod progress;
 pub mod render;
+pub mod table;
 pub mod text;
 
 use std::fs::File;

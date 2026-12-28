@@ -333,25 +333,30 @@ fn computed(op: &Call, output: Table, memory: &Memory) -> Result<Computed, RunEr
                         }
                     })
                     .collect();
-                table::Column::Ids(table::Ids::Some(Arc::new(ids)))
+                table::Column::Ids(table::Ids::Some(Arc::new(ids)), spec.nullable)
             }
-            Column::U32(values) => {
-                table::Column::Values(table::lend_valid::<UInt32Type>(values, valid, memory)?)
-            }
-            Column::U64(values) => {
-                table::Column::Values(table::lend_valid::<UInt64Type>(values, valid, memory)?)
-            }
-            Column::I64(values) => {
-                table::Column::Values(table::lend_valid::<Int64Type>(values, valid, memory)?)
-            }
-            Column::F64(values) => {
-                table::Column::Values(table::lend_valid::<Float64Type>(values, valid, memory)?)
-            }
-            Column::F32(values) => {
-                table::Column::Values(table::lend_valid::<Float32Type>(values, valid, memory)?)
-            }
+            Column::U32(values) => table::Column::Values(
+                table::lend_valid::<UInt32Type>(values, valid, memory)?,
+                spec.nullable,
+            ),
+            Column::U64(values) => table::Column::Values(
+                table::lend_valid::<UInt64Type>(values, valid, memory)?,
+                spec.nullable,
+            ),
+            Column::I64(values) => table::Column::Values(
+                table::lend_valid::<Int64Type>(values, valid, memory)?,
+                spec.nullable,
+            ),
+            Column::F64(values) => table::Column::Values(
+                table::lend_valid::<Float64Type>(values, valid, memory)?,
+                spec.nullable,
+            ),
+            Column::F32(values) => table::Column::Values(
+                table::lend_valid::<Float32Type>(values, valid, memory)?,
+                spec.nullable,
+            ),
             Column::Bool(values) => {
-                table::Column::Values(table::lend_bool(&values, valid, memory)?)
+                table::Column::Values(table::lend_bool(&values, valid, memory)?, spec.nullable)
             }
         };
         columns.push((spec.name, values));

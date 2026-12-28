@@ -57,15 +57,37 @@ pub fn output_exists(path: &str, ours: bool, call: &super::Call) -> Message {
         ])
 }
 
-/// A file at `path`, in the way of a result.
+/// The name `path` of a table to write, whose ending names no format, for the call `call`.
 #[must_use]
-pub fn result_exists(path: &str) -> Message {
+pub fn no_format(path: &Path) -> Message {
+    let ending = path.extension().map_or_else(
+        || "has no extension".to_owned(),
+        |e| format!("ends in .{}", e.to_string_lossy()),
+    );
+    let headline = format!(
+        "Cannot tell the format of {}: its name {ending}.",
+        path.display()
+    );
+    let way = format!(
+        "a name ending in {}",
+        everygraph_io::table::Format::EXTENSIONS
+    );
+    Message::new("UsageError", headline).ways(vec![Way::phrase(&way, "")])
+}
+
+/// A file at `path`, in the way of a result that `call` writes.
+#[must_use]
+pub fn result_exists(path: &str, call: &super::Call) -> Message {
     Message::new("OutputExists", format!("{path} exists."))
         .key("path", path)
         .key("holds", "a file")
         .ways(vec![
-            Way::new("--out FILE", "", "write the result under another name"),
-            Way::new("--overwrite", "", "replace it"),
+            Way::new(
+                "--out FILE",
+                &call.with("path=\"FILE\""),
+                "write the result under another name",
+            ),
+            Way::new("--overwrite", &call.with("overwrite=True"), "replace it"),
         ])
 }
 
@@ -82,9 +104,9 @@ pub fn unreadable(e: &io::Error) -> &'static str {
 /// The output `out` that is the file `input`, which the call reads, by any path or link,
 /// or that is first written under a name that is: `None` where it is neither. The file
 /// would be gone before it is read, so no option replaces it, and another name is the only
-/// way.
+/// way: `elsewhere`, as Python writes it.
 #[must_use]
-pub fn over_input(input: &Path, out: &Path, call: &super::Call) -> Option<Message> {
+pub fn over_input(input: &Path, out: &Path, elsewhere: &str) -> Option<Message> {
     let (path, read) = (out.display(), input.display());
     let why = if everygraph_io::same_file(input, out) {
         format!("it is the same file as the input, {read}")
@@ -102,7 +124,7 @@ pub fn over_input(input: &Path, out: &Path, call: &super::Call) -> Option<Messag
         .key("holds", "the input")
         .ways(vec![Way::new(
             "--out FILE",
-            &call.with("out=\"FILE\""),
+            elsewhere,
             "write it under another name",
         )]);
     Some(message)

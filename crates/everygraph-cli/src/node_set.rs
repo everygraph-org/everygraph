@@ -10,11 +10,11 @@ use std::path::Path;
 
 use everygraph_core::{ByteSource, Held, Memory, MemoryKind, Reservation};
 use everygraph_host::message;
+use everygraph_host::table::Nodes;
 use everygraph_ingest::ids::Key;
 
 use crate::failure::{self, Failure};
 use crate::machine::Limits;
-use crate::table::Nodes;
 
 /// The column of a table that names its nodes.
 const COLUMN: &[u8] = b"node";

@@ -6,6 +6,8 @@
 //! stream interface (`__arrow_c_stream__`), with the result's metadata under the key
 //! `everygraph` of the schema.
 
+use std::io;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use arrow_array::ffi_stream::FFI_ArrowArrayStream;
@@ -18,12 +20,15 @@ use arrow_buffer::{BooleanBuffer, Buffer, NullBuffer, ScalarBuffer, ToByteSlice}
 use arrow_schema::ffi::FFI_ArrowSchema;
 use arrow_schema::{ArrowError, DataType, Field, Schema, SchemaRef};
 use everygraph_core::{Memory, MemoryError, MemoryKind, NodeArray, Reservation};
+use everygraph_host::message;
+use everygraph_host::table::{Cells, Nodes, Read, WriteError, write_rows};
+use everygraph_io::table::{Format, TableError, Type};
 use everygraph_kernels::result::{First, Validity};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyCapsule, PyList, PyTuple};
 
-use crate::error;
+use crate::error::{self, Fail, Failure};
 use crate::graph::Shared;
 
 /// Rows per batch of the stream: the identifiers of one batch are made at a time.
@@ -187,18 +192,20 @@ pub(crate) enum Ids {
     Some(Arc<Vec<u32>>),
 }
 
-/// A column of a table: values, or the nodes named by dense ids.
+/// A column of a table: values, or the nodes named by dense ids; and whether a row of it
+/// may have none.
 #[derive(Clone)]
 pub(crate) enum Column {
-    Values(Vec<ArrayRef>),
-    Ids(Ids),
+    Values(Vec<ArrayRef>, bool),
+    Ids(Ids, bool),
 }
 
 impl Column {
     /// The rows `rows`, in that order; a row [`NULL`] is null.
     fn take(&self, rows: &[u32]) -> Result<Self, ArrowError> {
+        let may = |nullable: &bool| *nullable || rows.contains(&NULL);
         match self {
-            Self::Values(chunks) => {
+            Self::Values(chunks, nullable) => {
                 // The chunks, and after them one null: the source of a null row. Rows are
                 // picked from where they are, so no column is ever joined or copied.
                 let null = arrow_array::new_null_array(chunks[0].data_type(), 1);
@@ -221,16 +228,19 @@ impl Column {
                     .collect();
                 let mut refs: Vec<&dyn Array> = chunks.iter().map(AsRef::as_ref).collect();
                 refs.push(null.as_ref());
-                Ok(Self::Values(vec![arrow_select::interleave::interleave(
-                    &refs, &picks,
-                )?]))
+                let taken = arrow_select::interleave::interleave(&refs, &picks)?;
+                Ok(Self::Values(vec![taken], may(nullable)))
             }
-            Self::Ids(Ids::All) => Ok(Self::Ids(Ids::Some(Arc::new(rows.to_vec())))),
-            Self::Ids(Ids::Some(ids)) => Ok(Self::Ids(Ids::Some(Arc::new(
-                rows.iter()
-                    .map(|&r| if r == NULL { NULL } else { ids[r as usize] })
-                    .collect(),
-            )))),
+            Self::Ids(ids, nullable) => {
+                let taken = match ids {
+                    Ids::All => rows.to_vec(),
+                    Ids::Some(ids) => rows
+                        .iter()
+                        .map(|&r| if r == NULL { NULL } else { ids[r as usize] })
+                        .collect(),
+                };
+                Ok(Self::Ids(Ids::Some(Arc::new(taken)), may(nullable)))
+            }
         }
     }
 }
@@ -275,16 +285,16 @@ impl Table {
         first: Option<First>,
     ) -> Self {
         let rows = graph.nodes();
-        columns.insert(0, ("node", Column::Ids(Ids::All)));
+        columns.insert(0, ("node", Column::Ids(Ids::All, false)));
         Self::new(graph, rows, columns, first)
     }
 
     fn data_type(&self, column: &Column) -> DataType {
         match column {
-            Column::Values(chunks) => chunks
+            Column::Values(chunks, _) => chunks
                 .first()
                 .map_or(DataType::Null, |c| c.data_type().clone()),
-            Column::Ids(_) => self.graph.id_type(),
+            Column::Ids(..) => self.graph.id_type(),
         }
     }
 
@@ -294,9 +304,8 @@ impl Table {
             .iter()
             .zip(&self.columns)
             .map(|(name, column)| {
-                let nullable = matches!(column, Column::Ids(Ids::Some(_)))
-                    || matches!(column, Column::Values(c) if c.iter().any(|a| a.null_count() > 0));
-                Field::new(name, self.data_type(column), nullable)
+                let (Column::Values(_, nullable) | Column::Ids(_, nullable)) = column;
+                Field::new(name, self.data_type(column), *nullable)
             })
             .collect();
         let metadata = meta
@@ -308,8 +317,8 @@ impl Table {
     /// The rows `start..end` of `column`, as one array.
     fn slice(&self, column: &Column, start: usize, end: usize) -> Result<ArrayRef, ArrowError> {
         match column {
-            Column::Values(chunks) if start == end => Ok(chunks[0].slice(0, 0)),
-            Column::Values(chunks) => {
+            Column::Values(chunks, _) if start == end => Ok(chunks[0].slice(0, 0)),
+            Column::Values(chunks, _) => {
                 let mut parts = Vec::new();
                 let mut at = 0;
                 for chunk in chunks {
@@ -328,10 +337,10 @@ impl Table {
                     }
                 }
             }
-            Column::Ids(Ids::All) => self
+            Column::Ids(Ids::All, _) => self
                 .graph
                 .keys((start..end).map(|i| u32::try_from(i).unwrap_or(NULL))),
-            Column::Ids(Ids::Some(ids)) => self.graph.keys(ids[start..end].iter().copied()),
+            Column::Ids(Ids::Some(ids), _) => self.graph.keys(ids[start..end].iter().copied()),
         }
         .map_err(|e| ArrowError::ExternalError(e.into()))
     }
@@ -374,8 +383,10 @@ impl Table {
             .position(|n| n == name)
             .map(|i| &self.columns[i])
         {
-            Some(Column::Values(chunks)) => Ok(chunks),
-            Some(Column::Ids(_)) => Err(PyValueError::new_err(format!("{name} holds identifiers"))),
+            Some(Column::Values(chunks, _)) => Ok(chunks),
+            Some(Column::Ids(..)) => {
+                Err(PyValueError::new_err(format!("{name} holds identifiers")))
+            }
             None => Err(PyValueError::new_err(format!(
                 "this table has no column {name}: its columns are {}",
                 self.names.join(", ")
@@ -384,49 +395,88 @@ impl Table {
     }
 }
 
-/// The value of row `i` of `chunks` as `f64` (exact below 2^53), `None` for a null.
-type Value<'a> = Box<dyn Fn(usize) -> Option<f64> + Send + Sync + 'a>;
-
-/// The values of `chunks`, row by row: each chunk read where it is.
-fn values(chunks: &[ArrayRef]) -> PyResult<impl Fn(usize) -> Option<f64> + Send + Sync + '_> {
+/// The values of `chunks` by row, each read where it is, and their type in a file, with nulls
+/// where `nullable`.
+fn cells(chunks: &[ArrayRef], nullable: bool) -> PyResult<(Type, Cells<'_>)> {
     use arrow_array::cast::AsArray;
     use arrow_array::types::{Float32Type, Int64Type, UInt64Type};
-    fn read<A: ArrowPrimitiveType>(
-        array: &PrimitiveArray<A>,
-        to: impl Fn(A::Native) -> f64 + Send + Sync + 'static,
-    ) -> Value<'_> {
-        Box::new(move |i| array.is_valid(i).then(|| to(array.value(i))))
+    fn numbers<A: ArrowPrimitiveType>(chunks: &[ArrayRef]) -> Read<'_, A::Native> {
+        rows_of(chunks, |chunk| {
+            let array = chunk.as_primitive::<A>();
+            move |i| array.is_valid(i).then(|| array.value(i))
+        })
     }
-    let mut starts = Vec::with_capacity(chunks.len());
-    let mut each: Vec<Value<'_>> = Vec::with_capacity(chunks.len());
+    let ty = chunks.first().map_or(&DataType::Null, |c| c.data_type());
+    Ok(match ty {
+        DataType::UInt32 => (
+            Type::U32(nullable),
+            Cells::U32(numbers::<UInt32Type>(chunks)),
+        ),
+        DataType::UInt64 => (
+            Type::U64(nullable),
+            Cells::U64(numbers::<UInt64Type>(chunks)),
+        ),
+        DataType::Int64 => (
+            Type::I64(nullable),
+            Cells::I64(numbers::<Int64Type>(chunks)),
+        ),
+        DataType::Float32 => (
+            Type::F32(nullable),
+            Cells::F32(numbers::<Float32Type>(chunks)),
+        ),
+        DataType::Float64 => (
+            Type::F64(nullable),
+            Cells::F64(numbers::<Float64Type>(chunks)),
+        ),
+        DataType::Boolean => {
+            let read = rows_of(chunks, |chunk| {
+                let array = chunk.as_boolean();
+                move |i| array.is_valid(i).then(|| array.value(i))
+            });
+            (Type::Bool(nullable), Cells::Bool(read))
+        }
+        t => {
+            return Err(PyValueError::new_err(format!(
+                "no result has a column of {t}"
+            )));
+        }
+    })
+}
+
+/// The value of row `i` of `chunks`, as `value` gives it of a row of one of them.
+fn rows_of<'a, T, F: Fn(usize) -> Option<T> + Send + Sync + 'a>(
+    chunks: &'a [ArrayRef],
+    value: impl Fn(&'a ArrayRef) -> F,
+) -> Read<'a, T> {
     let mut at = 0;
-    for chunk in chunks {
-        starts.push(at);
-        at += chunk.len();
-        each.push(match chunk.data_type() {
-            DataType::Float64 => read(chunk.as_primitive::<Float64Type>(), |v| v),
-            DataType::Float32 => read(chunk.as_primitive::<Float32Type>(), f64::from),
-            DataType::UInt32 => read(chunk.as_primitive::<UInt32Type>(), f64::from),
-            #[expect(
-                clippy::cast_precision_loss,
-                reason = "an order of counts, exact below 2^53"
-            )]
-            DataType::UInt64 => read(chunk.as_primitive::<UInt64Type>(), |v| v as f64),
-            #[expect(
-                clippy::cast_precision_loss,
-                reason = "an order of counts, exact below 2^53"
-            )]
-            DataType::Int64 => read(chunk.as_primitive::<Int64Type>(), |v| v as f64),
-            t => {
-                return Err(PyValueError::new_err(format!(
-                    "cannot order a column of {t}"
-                )));
-            }
-        });
-    }
-    Ok(move |i: usize| {
+    let (starts, each): (Vec<usize>, Vec<F>) = (chunks.iter())
+        .map(|chunk| {
+            let start = at;
+            at += chunk.len();
+            (start, value(chunk))
+        })
+        .unzip();
+    Box::new(move |i| {
         let chunk = starts.partition_point(|&s| s <= i) - 1;
         each[chunk](i - starts[chunk])
+    })
+}
+
+/// The values of `chunks` as `f64`, in whose order they are ranked.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "an order of counts, exact below 2^53"
+)]
+fn values(chunks: &[ArrayRef]) -> PyResult<Read<'_, f64>> {
+    Ok(match cells(chunks, true)?.1 {
+        Cells::F64(read) => read,
+        Cells::F32(read) => Box::new(move |i| read(i).map(f64::from)),
+        Cells::U32(read) => Box::new(move |i| read(i).map(f64::from)),
+        Cells::U64(read) => Box::new(move |i| read(i).map(|v| v as f64)),
+        Cells::I64(read) => Box::new(move |i| read(i).map(|v| v as f64)),
+        Cells::Node(_) | Cells::Bool(_) => {
+            return Err(PyValueError::new_err("cannot order a column of this type"));
+        }
     })
 }
 
@@ -476,9 +526,10 @@ impl Table {
         let mut table = self.take(&picked)?;
         let ranks: Vec<u32> = (1..=picked.len()).map(row).collect();
         table.names.push("rank".into());
-        table
-            .columns
-            .push(Column::Values(vec![Arc::new(UInt32Array::from(ranks))]));
+        table.columns.push(Column::Values(
+            vec![Arc::new(UInt32Array::from(ranks))],
+            false,
+        ));
         Ok(table)
     }
 
@@ -498,8 +549,8 @@ impl Table {
             .map_err(|e| error::kernel("sizes", e, self.graph.budget_bytes()).into_err(py))?;
         let rows = numbers.len();
         let columns = vec![
-            (column, Column::Values(lend::<UInt32Type>(numbers))),
-            ("nodes", Column::Values(lend::<UInt32Type>(nodes))),
+            (column, Column::Values(lend::<UInt32Type>(numbers), false)),
+            ("nodes", Column::Values(lend::<UInt32Type>(nodes), false)),
         ];
         Ok(Self::new(
             Arc::clone(&self.graph),
@@ -507,6 +558,80 @@ impl Table {
             columns,
             Some(First::Highest("nodes")),
         ))
+    }
+
+    /// Writes every row to `path`, in the format of its ending, as `--out` writes a result;
+    /// with `overwrite` in place of a file there. `call` is the call as Python wrote it.
+    #[pyo3(signature = (path, overwrite, call))]
+    fn write(&self, py: Python<'_>, path: PathBuf, overwrite: bool, call: String) -> PyResult<()> {
+        let call = message::Call(call);
+        let refused = |message| error::document(&message).into_err(py);
+        let format = Format::of(&path).ok_or_else(|| refused(message::no_format(&path)))?;
+        let over = (self.graph.path())
+            .and_then(|graph| message::over_input(graph, &path, &call.with("path=\"FILE\"")));
+        if let Some(message) = over {
+            return Err(refused(message));
+        }
+        let name = path.display().to_string();
+        let failed = |e: io::Error| Fail::Os(e, name.clone());
+        everygraph_io::can_create(&path).map_err(|e| failed(e).into_err(py))?;
+        if path.exists() && !overwrite {
+            return Err(refused(message::result_exists(&name, &call)));
+        }
+        let budget = self.graph.budget_bytes();
+        let mut raised = None;
+        let written = py.detach(|| -> Result<u64, Fail> {
+            let memory = self.graph.memory();
+            let ids = |e| Fail::from(error::dictionary(e, budget));
+            let nodes = Nodes::new(self.graph.file().dictionary(memory).map_err(ids)?);
+            let columns = (self.names.iter().zip(&self.columns))
+                .map(|(name, column)| {
+                    let (ty, cells) = match column {
+                        Column::Values(chunks, nullable) => cells(chunks, *nullable)?,
+                        Column::Ids(ids, nullable) => {
+                            let read: Read<'_, u32> = match ids {
+                                Ids::All => Box::new(|i| u32::try_from(i).ok()),
+                                Ids::Some(ids) => {
+                                    Box::new(|i| Some(ids[i]).filter(|&id| id != NULL))
+                                }
+                            };
+                            (nodes.file_type(*nullable), Cells::Node(read))
+                        }
+                    };
+                    Ok((name.as_str(), ty, cells))
+                })
+                .collect::<PyResult<Vec<_>>>()
+                .map_err(|e| Fail::from(internal(&e)))?;
+            #[expect(
+                clippy::redundant_closure_for_method_calls,
+                reason = "the method alone is not general over the lifetime of the attachment"
+            )]
+            let signal = |_| match Python::attach(|py| py.check_signals()) {
+                Ok(()) => true,
+                Err(e) => {
+                    raised = Some(e);
+                    false
+                }
+            };
+            write_rows(
+                (&path, format),
+                &nodes,
+                memory,
+                (&columns, self.rows),
+                signal,
+            )
+            .map_err(|e| match e {
+                WriteError::Table(TableError::Io(e)) => failed(e),
+                WriteError::Table(TableError::Memory(e)) => error::budget(&e, budget).into(),
+                WriteError::Ids(e) => ids(e),
+                // What stopped it is raised in its place.
+                WriteError::Stopped => internal(&"stopped").into(),
+            })
+        });
+        match raised {
+            Some(raised) => Err(raised),
+            None => written.map(|_| ()).map_err(|e| e.into_err(py)),
+        }
     }
 
     /// The rows `start..stop` as tuples of Python values: for display, a few at a time.
@@ -564,6 +689,11 @@ impl Table {
 /// A row number: below 2^32, as a table has one row per node at most.
 fn row(r: usize) -> u32 {
     u32::try_from(r).unwrap_or(u32::MAX)
+}
+
+/// A failure that no input should reach.
+fn internal(e: &dyn std::fmt::Display) -> Failure {
+    Failure::new("EverygraphError").text("message", e)
 }
 
 fn arrow_err(e: ArrowError) -> PyErr {
@@ -760,9 +890,10 @@ mod tests {
         let valid = Validity::from_fn(&memory, len, |i| i != 4).unwrap();
         let column = Column::Values(
             lend_bool(&array(&memory, len, |i| i % 2 == 1), Some(&valid), &memory).unwrap(),
+            true,
         );
         let picks = [12, NULL, 4, 3, 0, 12];
-        let Column::Values(taken) = column.take(&picks).unwrap() else {
+        let Column::Values(taken, true) = column.take(&picks).unwrap() else {
             panic!("values stay values");
         };
         let got = rows(&taken, |a, i| a.as_boolean().value(i));
@@ -777,7 +908,8 @@ mod tests {
                 Some(false)
             ]
         );
-        let Column::Ids(Ids::Some(ids)) = Column::Ids(Ids::All).take(&picks).unwrap() else {
+        let Column::Ids(Ids::Some(ids), true) = Column::Ids(Ids::All, false).take(&picks).unwrap()
+        else {
             panic!("identifiers stay identifiers");
         };
         assert_eq!(*ids, picks);

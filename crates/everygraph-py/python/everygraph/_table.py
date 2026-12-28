@@ -6,15 +6,19 @@ from __future__ import annotations
 import importlib
 import json
 import math
+import os
+import pathlib
 import types
-from collections.abc import Mapping
-from typing import Any
+from collections.abc import Callable, Mapping
+from typing import Any, TypeVar
 
 from . import _errors, _native
 
 _SHOWN = 10
 """A table of more rows shows its first five, a row of `…`, and its last."""
 _WIDTH = 80
+
+_T = TypeVar("_T")
 
 
 class Table:
@@ -91,15 +95,44 @@ class Table:
             end, by = self._native.first
         if end == "groups":
             return self.sizes().top(n)
-        native = self._native.top(_count(n, "n"), by, end == "lowest")
-        order = ", the smallest first" if end == "lowest" else ""
+        rows, lowest = _count(n, "n"), end == "lowest"
+        native = self._made("top", lambda: self._native.top(rows, by, lowest))
+        order = ", the smallest first" if lowest else ""
         return self._derived(native, f"top {n:,} of {self.num_rows:,} rows by {by}{order}")
 
     def sizes(self) -> Table:
         """For a table that assigns each node to a component or a core: one row per
         value with its number of nodes, largest first."""
         column = self.columns[-1]
-        return self._derived(self._native.sizes(column), "sorted by nodes, largest first")
+        native = self._made("sizes", lambda: self._native.sizes(column))
+        return self._derived(native, "sorted by nodes, largest first")
+
+    def write(self, path: str | os.PathLike[str], *, overwrite: bool = False) -> pathlib.Path:
+        """Writes every row to `path`, and returns the path: Parquet, Arrow, CSV or JSON by
+        its ending (`.parquet`, `.arrow`, `.csv`, `.json`), the file that `everygraph run
+        --out` writes. It needs no other package. A file that is there stays, unless
+        `overwrite` is true::
+
+            >>> g.pagerank().write("ranks.parquet")
+        """
+        if not isinstance(overwrite, bool):
+            raise TypeError("overwrite must be True or False")
+        file = pathlib.Path(path)
+        self._made("write", lambda: self._native.write(str(file), overwrite, f"table.write(path={str(file)!r})"))
+        return file
+
+    def _made(self, method: str, make: Callable[[], _T]) -> _T:
+        """What `make` gives; an engine error of it as this package raises it. Its memory is
+        of the budget that the graph was opened with."""
+        try:
+            return make()
+        except _native.NativeError as e:
+            graph = self._meta["graph"]
+            machine = _native.machine_memory()
+            _errors.raise_native(e, method, f"eg.open({graph!r})" if graph else "", written=method == "write",
+                                 where=pathlib.Path(graph).name if graph else "this graph",
+                                 machine_memory=machine[0] if machine else None)
+            raise
 
     def to_arrow(self) -> Any:
         """The table as a `pyarrow.Table` (needs pyarrow)."""

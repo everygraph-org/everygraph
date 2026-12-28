@@ -5,10 +5,13 @@ converge says so."""
 
 from __future__ import annotations
 
+import json
 import os
 import pathlib
+import signal
 import subprocess
 import sys
+import threading
 import warnings
 
 import pytest
@@ -157,3 +160,92 @@ def test_a_name_that_is_almost_right_is_answered_with_the_one_that_was_meant(tab
         g.explain("pagernk")
     with pytest.raises(ValueError, match="not 'frobnicate'$"):
         g.explain("frobnicate")
+
+
+def test_a_table_writes_what_it_shows(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch,
+                                      capsys: pytest.CaptureFixture[str]) -> None:
+    """`write` takes every table: a result, its first rows with their rank, its groups, and
+    rows of nulls. It prints nothing, returns the path, and needs no other package."""
+    for package in ("pyarrow", "pandas", "polars"):
+        monkeypatch.setitem(sys.modules, package, None)
+    (tmp_path / "w.csv").write_text("a,b,w\nx,y,1.5\ny,z,2\np,q,1\n")
+    g = eg.read(tmp_path / "w.csv", weight="w", directed=False, progress=False)
+    capsys.readouterr()
+    parts, strength = g.components(progress=False), g.degrees(["y", "zz"], weight="w", progress=False)
+    cases = [
+        (g.nodes(), "node\nx\ny\nz\np\nq\n"),
+        (parts, "node,component\nx,0\ny,0\nz,0\np,1\nq,1\n"),
+        (parts.head(2), "node,component\nx,0\ny,0\n"),
+        (parts.sizes(), "component,nodes\n0,3\n1,2\n"),
+        (parts.top(1), "component,nodes,rank\n0,3,1\n"),
+        (parts.head(0), "node,component\n"),
+        (strength, "node,degree,weighted\ny,2,3.5\n,,\n"),
+    ]
+    for table, text in cases:
+        path = table.write(tmp_path / "t.csv", overwrite=True)
+        assert path == tmp_path / "t.csv" and path.read_text() == text
+    assert strength.write(str(tmp_path / "t.JSON")).name == "t.JSON"
+    assert json.loads((tmp_path / "t.JSON").read_text())[1] == dict.fromkeys(strength.columns)
+    assert capsys.readouterr() == ("", "")
+    assert not list(tmp_path.glob("*.partial"))
+
+
+def test_a_table_is_never_written_over_what_is_there(tmp_path: pathlib.Path) -> None:
+    """A file there stays without `overwrite`, the graph's own file with it too; a name of no
+    format and a directory that is not there are refused; and no part of a file is left."""
+    (tmp_path / "s.csv").write_text(EDGES)
+    g = eg.read(tmp_path / "s.csv", out=tmp_path / "g.eg", progress=False)
+    table = g.degrees(progress=False)
+    taken = tmp_path / "taken.csv"
+    taken.write_text("mine")
+    with pytest.raises(eg.OutputExists) as refused:
+        table.write(taken)
+    assert refused.value.holds == "a file" and taken.read_text() == "mine"
+    assert [way.python for way in refused.value.ways_forward] == [
+        'table.write(path="FILE")', f"table.write(path={str(taken)!r}, overwrite=True)"]
+    linked = tmp_path / "linked.csv"
+    linked.symlink_to(tmp_path / "g.eg")
+    before = (tmp_path / "g.eg").read_bytes()
+    with pytest.raises(eg.OutputExists) as refused:
+        table.write(linked, overwrite=True)
+    assert refused.value.holds == "the input"
+    assert [way.python for way in refused.value.ways_forward] == ['table.write(path="FILE")']
+    assert (tmp_path / "g.eg").read_bytes() == before
+    with pytest.raises(ValueError, match="its name ends in .txt"):
+        table.write(tmp_path / "t.txt")
+    with pytest.raises(FileNotFoundError):
+        table.write(tmp_path / "none" / "t.csv")
+    with pytest.raises(TypeError, match="overwrite must be True or False"):
+        table.write(tmp_path / "t.csv", overwrite=1)  # type: ignore[arg-type]
+    assert table.write(taken, overwrite=True).read_text().startswith("node,")
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["g.eg", "linked.csv", "s.csv", "taken.csv"]
+
+
+def test_a_write_that_does_not_end_leaves_no_file(tmp_path: pathlib.Path) -> None:
+    """Ctrl-C while the rows are written raises `KeyboardInterrupt`, and a batch that the
+    budget of the graph does not hold is an `InsufficientBudget`: neither leaves a part."""
+    (tmp_path / "s.csv").write_text("a,b\n" + "".join(f"name-{i},name-{i + 1}\n" for i in range(300_000)))
+    g = eg.read(tmp_path / "s.csv", out=tmp_path / "g.eg", progress=False)
+    out = tmp_path / "t.csv"
+
+    def interrupt() -> None:
+        while not (tmp_path / "t.csv.partial").exists():
+            pass
+        signal.raise_signal(signal.SIGINT)
+
+    waiting = threading.Thread(target=interrupt)
+    waiting.start()
+    with pytest.raises(KeyboardInterrupt):
+        g.nodes().write(out)
+    waiting.join()
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["g.eg", "s.csv"]
+    for budget in range(100_000, 10_000_000, 100_000):
+        try:
+            small = eg.open(tmp_path / "g.eg", memory=budget)
+        except eg.InsufficientBudget:
+            continue
+        break
+    with pytest.raises(eg.InsufficientBudget, match="Nothing was written") as refused:
+        small.nodes().write(tmp_path / "t.parquet")
+    assert refused.value.ways_forward[0].python.startswith("eg.open(")
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["g.eg", "s.csv"]

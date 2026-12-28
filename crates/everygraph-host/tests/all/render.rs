@@ -104,7 +104,12 @@ fn messages() -> Vec<message::Message> {
         ),
         message::output_exists("transfers.eg", true, &call),
         message::output_exists("out.csv", false, &Call::default()),
-        message::over_input(Path::new("Cargo.toml"), Path::new("./Cargo.toml"), &call).unwrap(),
+        message::over_input(
+            Path::new("Cargo.toml"),
+            Path::new("./Cargo.toml"),
+            "eg.read(out=\"FILE\")",
+        )
+        .unwrap(),
         message::corrupt("g.eg", "the table of contents is cut short", Some("toc")),
         message::unknown_node("zz", "g.eg", Some((2, 3))),
         message::unknown_in_file("zz", ("seeds.txt", 3), "g.eg", (2, 4)),

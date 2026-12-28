@@ -13,8 +13,8 @@ use std::io::{self, Write as _};
 use std::sync::Arc;
 
 use arrow_array::{
-    Array, ArrayRef, Float32Array, Float64Array, Int64Array, RecordBatch, StringArray, UInt32Array,
-    UInt64Array,
+    Array, ArrayRef, BooleanArray, Float32Array, Float64Array, Int64Array, RecordBatch,
+    StringArray, UInt32Array, UInt64Array,
 };
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 
@@ -22,13 +22,14 @@ use crate::scratch::{Scratch, scratch};
 use everygraph_core::{Budget, Memory};
 use everygraph_io::table::{Format, TableError, TableWriter, Type, Values};
 
-const COLUMNS: [(&str, Type); 6] = [
+const COLUMNS: [(&str, Type); 7] = [
     ("name", Type::Text(true)),
     ("n", Type::I64(true)),
     ("u", Type::U64(true)),
     ("k", Type::U32(true)),
-    ("x", Type::F64),
-    ("y", Type::F32),
+    ("x", Type::F64(true)),
+    ("y", Type::F32(false)),
+    ("b", Type::Bool(true)),
 ];
 
 /// The table, written in two batches, as the file's text.
@@ -52,9 +53,10 @@ fn write(format: Format) -> Scratch {
             Values::Text(&[Some("a,b".to_owned()), None]),
             Values::I64(&[Some(-1), None]),
             Values::U64(&[Some(1), Some(2)]),
-            Values::U32(&[7, 8], Some(&[true, false])),
-            Values::F64(&[1.5, f64::NAN]),
-            Values::F32(&[f32::INFINITY, 0.25]),
+            Values::U32(&[Some(7), None]),
+            Values::F64(&[Some(1.5), Some(f64::NAN)]),
+            Values::F32(&[Some(f32::INFINITY), Some(0.25)]),
+            Values::Bool(&[Some(true), None]),
         ])
         .unwrap();
     table
@@ -62,9 +64,10 @@ fn write(format: Format) -> Scratch {
             Values::Text(&[Some("a b\u{1}".to_owned())]),
             Values::I64(&[Some(3)]),
             Values::U64(&[None]),
-            Values::U32(&[9], None),
-            Values::F64(&[f64::NEG_INFINITY]),
-            Values::F32(&[-0.5]),
+            Values::U32(&[Some(9)]),
+            Values::F64(&[None]),
+            Values::F32(&[Some(-0.5)]),
+            Values::Bool(&[Some(false)]),
         ])
         .unwrap();
     let invalid = |e| matches!(e, TableError::Io(e) if e.kind() == io::ErrorKind::InvalidInput);
@@ -74,9 +77,10 @@ fn write(format: Format) -> Scratch {
         Values::Text(&[None]),
         Values::I64(&[None]),
         Values::U64(&[None, None]),
-        Values::U32(&[1], None),
-        Values::F64(&[1.0]),
-        Values::F32(&[1.0]),
+        Values::U32(&[Some(1)]),
+        Values::F64(&[Some(1.0)]),
+        Values::F32(&[Some(1.0)]),
+        Values::Bool(&[None]),
     ];
     assert!(
         invalid(table.write(&ragged).unwrap_err()),
@@ -90,7 +94,7 @@ fn write(format: Format) -> Scratch {
 fn csv_has_a_header_and_empty_nulls() {
     assert_eq!(
         written(Format::Csv),
-        "name,n,u,k,x,y\n\"a,b\",-1,1,7,1.5,inf\n,,2,,NaN,0.25\na b\u{1},3,,9,-inf,-0.5\n"
+        "name,n,u,k,x,y,b\n\"a,b\",-1,1,7,1.5,inf,true\n,,2,,NaN,0.25,\na b\u{1},3,,9,,-0.5,false\n"
     );
 }
 
@@ -100,11 +104,11 @@ fn json_has_null_for_nulls_and_for_values_that_are_not_finite() {
         written(Format::Json),
         concat!(
             "[\n",
-            r#"{"name":"a,b","n":-1,"u":1,"k":7,"x":1.5,"y":null},"#,
+            r#"{"name":"a,b","n":-1,"u":1,"k":7,"x":1.5,"y":null,"b":true},"#,
             "\n",
-            r#"{"name":null,"n":null,"u":2,"k":null,"x":null,"y":0.25},"#,
+            r#"{"name":null,"n":null,"u":2,"k":null,"x":null,"y":0.25,"b":null},"#,
             "\n",
-            r#"{"name":"a b\u0001","n":3,"u":null,"k":9,"x":null,"y":-0.5}"#,
+            r#"{"name":"a b\u0001","n":3,"u":null,"k":9,"x":null,"y":-0.5,"b":false}"#,
             "\n]\n",
         )
     );
@@ -119,8 +123,9 @@ fn parquet_and_arrow_files_hold_every_row_with_its_type_and_nulls() {
         Arc::new(Int64Array::from(vec![Some(-1), None, Some(3)])),
         Arc::new(UInt64Array::from(vec![Some(1), Some(2), None])),
         Arc::new(UInt32Array::from(vec![Some(7), None, Some(9)])),
-        Arc::new(Float64Array::from(vec![1.5, f64::NAN, f64::NEG_INFINITY])),
+        Arc::new(Float64Array::from(vec![Some(1.5), Some(f64::NAN), None])),
         Arc::new(Float32Array::from(vec![f32::INFINITY, 0.25, -0.5])),
+        Arc::new(BooleanArray::from(vec![Some(true), None, Some(false)])),
     ];
     for format in [Format::Parquet, Format::Arrow] {
         let dir = write(format);
@@ -143,7 +148,7 @@ fn parquet_and_arrow_files_hold_every_row_with_its_type_and_nulls() {
         let nullable: Vec<bool> = schema.fields().iter().map(|f| f.is_nullable()).collect();
         assert_eq!(
             nullable,
-            [true, true, true, true, false, false],
+            [true, true, true, true, true, false, true],
             "{format:?}"
         );
         let mut row = 0;
@@ -180,9 +185,10 @@ fn a_failed_write_reaches_the_caller_with_the_system_s_error() {
                         Values::Text(&[None]),
                         Values::I64(&[None]),
                         Values::U64(&[Some(1)]),
-                        Values::U32(&[1], None),
-                        Values::F64(&[1.0]),
-                        Values::F32(&[1.0]),
+                        Values::U32(&[Some(1)]),
+                        Values::F64(&[Some(1.0)]),
+                        Values::F32(&[Some(1.0)]),
+                        Values::Bool(&[None]),
                     ])
                     .map_err(io)?;
                 table.finish()
@@ -202,13 +208,13 @@ fn a_failed_write_reaches_the_caller_with_the_system_s_error() {
 /// it. Text formats copy no column, and take any batch.
 #[test]
 fn a_batch_the_budget_cannot_hold_is_refused_before_it_is_written() {
-    let values: Vec<f64> = (0..1 << 16).map(f64::from).collect();
+    let values: Vec<_> = (0..1 << 16).map(|i| Some(f64::from(i))).collect();
     for format in [Format::Parquet, Format::Arrow, Format::Csv] {
         let dir = scratch(&format!("refused-{format:?}"));
         let path = dir.join("t");
         let small = Memory::from(Arc::new(Budget::new(1 << 19)));
         let file = File::create(&path).unwrap();
-        match TableWriter::create(file, format, &[("x", Type::F64)], &small) {
+        match TableWriter::create(file, format, &[("x", Type::F64(false))], &small) {
             Err(TableError::Memory(refused)) => assert_eq!(refused.purpose, "a table's file"),
             other => panic!("{format:?}: {other:?}"),
         }
@@ -217,7 +223,7 @@ fn a_batch_the_budget_cannot_hold_is_refused_before_it_is_written() {
         let mut table = TableWriter::create(
             File::create(&path).unwrap(),
             format,
-            &[("x", Type::F64)],
+            &[("x", Type::F64(false))],
             &memory,
         )
         .unwrap();
@@ -282,17 +288,19 @@ fn a_table_holds_no_more_than_its_bound() {
                 .collect();
             let signed: Vec<Option<i64>> = range.clone().map(|i| Some(i64::from(i))).collect();
             let unsigned: Vec<Option<u64>> = range.clone().map(|i| Some(u64::from(i))).collect();
-            let ids: Vec<u32> = range.clone().collect();
-            let reals: Vec<f64> = range.clone().map(f64::from).collect();
-            let small: Vec<f32> = range.map(|i| i as f32).collect();
+            let ids: Vec<_> = range.clone().map(Some).collect();
+            let reals: Vec<_> = range.clone().map(|i| Some(f64::from(i))).collect();
+            let flags: Vec<_> = range.clone().map(|i| Some(i % 2 == 0)).collect();
+            let small: Vec<_> = range.map(|i| Some(i as f32)).collect();
             table
                 .write(&[
                     Values::Text(&text),
                     Values::I64(&signed),
                     Values::U64(&unsigned),
-                    Values::U32(&ids, None),
+                    Values::U32(&ids),
                     Values::F64(&reals),
                     Values::F32(&small),
+                    Values::Bool(&flags),
                 ])
                 .unwrap();
         }
@@ -314,8 +322,8 @@ fn the_room_of_a_table_holds_its_file() {
             ("node", Type::Text(false), 13),
             ("k", Type::U32(false), 5),
             ("n", Type::U64(false), 5),
-            ("x", Type::F64, 0),
-            ("y", Type::F32, 0),
+            ("x", Type::F64(false), 0),
+            ("y", Type::F32(false), 0),
         ];
         for format in [Format::Parquet, Format::Arrow, Format::Csv, Format::Json] {
             let dir = scratch(&format!("room-{format:?}-{rows}"));
@@ -331,14 +339,14 @@ fn the_room_of_a_table_holds_its_file() {
                     .map(|i| Some(format!("node-{i:08}")))
                     .collect();
                 let wide: Vec<_> = range.clone().map(|i| Some(u64::from(i))).collect();
-                let ids: Vec<u32> = range.clone().collect();
+                let ids: Vec<_> = range.clone().map(Some).collect();
                 let score = |i: u32| f64::from(i).sqrt().fract() / f64::from(rows);
-                let reals: Vec<f64> = range.clone().map(score).collect();
-                let small: Vec<f32> = range.map(|i| i as f32 / 7.0).collect();
+                let reals: Vec<_> = range.clone().map(|i| Some(score(i))).collect();
+                let small: Vec<_> = range.map(|i| Some(i as f32 / 7.0)).collect();
                 table
                     .write(&[
                         Values::Text(&text),
-                        Values::U32(&ids, None),
+                        Values::U32(&ids),
                         Values::U64(&wide),
                         Values::F64(&reals),
                         Values::F32(&small),

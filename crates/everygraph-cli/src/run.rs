@@ -28,6 +28,7 @@ use everygraph_host::build::directory;
 use everygraph_host::explain::{explain, weighted_by};
 use everygraph_host::message::{self, AtCounts, Warning};
 use everygraph_host::render::{Event, MadeReport, Surface};
+use everygraph_host::table::Nodes;
 use everygraph_host::{DataParts, GraphFile, PartsError, PlanError};
 use everygraph_ingest::graph::OpenError;
 use everygraph_ingest::ids::{DictionaryError, Key, KeyKind};
@@ -49,7 +50,7 @@ use crate::output::{self, Pipe};
 use crate::progress::{self, Lines, Phase, SharedNow};
 use crate::render::{count, counted, size};
 use crate::stop;
-use crate::table::{self, Nodes, Rows, SHOWN, Shown};
+use crate::table::{self, Rows, SHOWN, Shown};
 
 /// What was asked of `run` or `explain`.
 #[derive(Debug)]

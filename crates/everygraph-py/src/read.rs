@@ -166,7 +166,7 @@ fn open_input(ask: &Ask, limit: u64, memory: &Memory) -> Result<Opened, Fail> {
     let output = match &target {
         Target::File(out) => {
             let call = message::Call(ask.again.clone());
-            if let Some(message) = message::over_input(path, out, &call) {
+            if let Some(message) = message::over_input(path, out, &call.with("out=\"FILE\"")) {
                 return Err(error::document(&message));
             }
             native::canonical(out).display().to_string()
