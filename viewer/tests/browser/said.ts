@@ -53,3 +53,12 @@ export async function said(name: string): Promise<Said> {
   }
   return { regions, nodes, zooms: new Set(tiles.map(({ z }) => Number(z))) };
 }
+
+const many = (n: number, one: string): string => `${n.toLocaleString("en-US")} ${one}${n === 1 ? "" : "s"}`;
+/** What the label of a region may say, the first that has room, from its first line in the file. No node of a fixture has a key as its name. */
+export function saysOf(line: string, nodes: number): string[][] {
+  const [count, n] = [nodes.toLocaleString("en-US"), Number(line.slice(1))];
+  const counts = [many(nodes, "node"), count];
+  const names = /^\+\d+$/.test(line) ? [[many(n, "small group")], [many(n, "group")], []] : /^#\d+$/.test(line) ? [[]] : [[line]];
+  return names.flatMap((name) => counts.map((count) => [...name, count]));
+}

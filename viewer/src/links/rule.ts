@@ -89,17 +89,6 @@ function ordersOf(members: readonly Member[], pairs: readonly Pair[]): Orders {
   };
 }
 
-/**
- * The most tightly coupled pairs of a region, at most so many: of a light pair the coupling says
- * little, so only those are taken that are at least as heavy as the middle one of all.
- */
-export function tightest<P extends Pair>({ members, pairs }: { readonly members: readonly Member[]; readonly pairs: readonly P[] }, most: number): P[] {
-  if (pairs.length === 0) return [];
-  const { all, heavier, tighter } = ordersOf(members, pairs);
-  const least = pairs[all.toSorted(heavier)[Math.ceil(pairs.length / 2) - 1]!]!.amount;
-  return all.filter((i) => pairs[i]!.amount >= least).sort(tighter()).slice(0, most).map((i) => pairs[i]!);
-}
-
 export function rank({ r, members, pairs }: Group): Ranked[] {
   const isOfNodes = isLeaf(members);
   const { all, ways, heavier, tighter } = ordersOf(members, pairs);

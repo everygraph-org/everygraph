@@ -11,7 +11,7 @@
 #
 #   tools/test_longrun.sh
 set -euo pipefail
-unset CI EVERYGRAPH_LOCK_HELD EVERYGRAPH_HOST_CLASS EVERYGRAPH_LOCK_WAIT_S EVERYGRAPH_TIER
+unset CI RUSTC_WRAPPER "${!EVERYGRAPH_@}"  # what the gate, CI or a person sets is not the test's
 src=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/test-longrun.XXXXXX")
 pids=()
@@ -19,7 +19,6 @@ pids=()
 cleanup() { for p in "${pids[@]}"; do kill "$p" 2>/dev/null || true; done; rm -rf "$tmp"; }
 trap cleanup EXIT
 fails=0
-unset EVERYGRAPH_CPU_WEIGHT  # that of the merge gate, which runs this test
 expect() {  # expect NAME WANTED ACTUAL
   if [ "$2" = "$3" ]; then echo "ok: $1"; else echo "FAIL: $1: wanted [$2], got [$3]"; fails=$((fails + 1)); fi
 }

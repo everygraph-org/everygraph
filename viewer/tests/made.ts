@@ -51,6 +51,23 @@ export function withTiles(map: Buffer, bytes: Uint8Array, ...entries: readonly E
   return out;
 }
 
+/** With one more entry in the section table, of an array of elements of this code: the head has free bytes after the last one. */
+export function withEntry(map: Buffer, name: string, code: number): Buffer {
+  const out = Buffer.from(map);
+  const table = 127 + at(map, 16);
+  const count = map.readUInt32LE(table + 12);
+  const end = table + 48 + 64 * count;
+  assert.ok(end + 64 <= 16384 && map.subarray(end, end + 64).every((byte) => byte === 0), "the head has no room for one more entry");
+  const names = Array.from({ length: count }, (_, i) => map.toString("latin1", table + 48 + 64 * i, table + 80 + 64 * i).replace(/\0+$/, ""));
+  const place = table + 48 + 64 * names.filter((one) => one < name).length;
+  out.copyWithin(place + 64, place, end);
+  out.fill(0, place, place + 64);
+  out.write(name, place, "latin1");
+  out.writeUInt8(code, place + 32);
+  out.writeUInt32LE(count + 1, table + 12);
+  return out;
+}
+
 /** With an array of the section table that has these chunks, and the index of them. */
 export function withArray(map: Buffer, name: string, chunk: number, count: number, chunks: readonly Uint8Array[]): Buffer {
   const table = 127 + at(map, 16);

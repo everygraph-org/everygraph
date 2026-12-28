@@ -303,9 +303,9 @@ test("a node and its region say each way in the main measure, also where some of
   };
   const total = async (kind: "region" | "node", id: number) =>
     (await litAt(graphSource(graph).source, [graphTile(graph)], 6, { kind, id })).lit!.total;
-  assert.deepEqual(await total("node", 0), { amount: 10n, ways: [-1n, 11n] });
-  assert.deepEqual(await total("node", 2), { amount: -3n, ways: [2n, -5n] });
-  assert.deepEqual(await total("region", 1), { amount: 6n, ways: [-5n, 11n] });
+  assert.deepEqual(await total("node", 0), { links: 4n, amount: 10n, ways: [-1n, 11n] });
+  assert.deepEqual(await total("node", 2), { links: 2n, amount: -3n, ways: [2n, -5n] });
+  assert.deepEqual(await total("region", 1), { links: 3n, amount: 6n, ways: [-5n, 11n] });
 });
 
 test("what no list says of a region is said to be so: a link to a node beside the region around it", async () => {
@@ -313,8 +313,8 @@ test("what no list says of a region is said to be so: a link to a node beside th
   const { source } = graphSource(graph);
   for (const [id, unlisted] of [[3, 1n], [4, 0n], [1, 0n]] as const) {
     const { lit } = await litAt(source, [graphTile(graph)], 1, { kind: "region", id });
-    assert.equal(lit!.unlisted, unlisted, `region ${id}`);
-    assert.equal(lit!.ends.reduce((sum, { amount }) => sum + (amount as bigint), lit!.unlisted as bigint), lit!.total!.amount);
+    assert.deepEqual(lit!.unlisted, { links: unlisted, amount: unlisted }, `region ${id}`);
+    assert.equal(lit!.ends.reduce((sum, { amount }) => sum + (amount as bigint), lit!.unlisted.amount as bigint), lit!.total!.amount);
     // The part of an end is one of all links, those that are not listed too.
     assert.equal(lit!.ends[0]!.part, Number(lit!.ends[0]!.amount) / Number(lit!.total!.amount));
   }
@@ -392,8 +392,9 @@ test("of a region with more than 262,145 members no list is read whole, open or 
     };
     const tile = graphTile(graph, [0, 5, 6, 200_000, nodes, nodes + 1]);
     // The panel with nothing selected, from far.
-    const { regions, nodes: beside, inside, between } = (await settled(() => layer.overview))!;
-    assert.deepEqual([regions, beside, inside, between], [2, 0, 3n, 2n]);
+    const { groups, links } = (await settled(() => layer.overview))!;
+    const { inside, between } = links!;
+    assert.deepEqual([groups.map(({ nodes }) => nodes), inside.amount, between.amount], [[nodes, 2], 3n, 2n]);
     const at = async (zoom: number) => settled(() => {
       const { lines } = layer.of({ tiles: [tile], zoom, area: ALL });
       return { lines, sums: layer.sums(ALL, zoom)! };
@@ -408,7 +409,7 @@ test("of a region with more than 262,145 members no list is read whole, open or 
     assert.equal(most() >= nodes, isRead);
     const lit = (await settled(() => layer.lit({ kind: "node", id: 5 }, ALL, 10)))!;
     assert.deepEqual(lit.lines.map(nameOf).sort(), ["node 5 - node 200000", "node 5 - node 6"]);
-    assert.deepEqual([lit.total!.amount, lit.unlisted], [2n, 0n]);
+    assert.deepEqual([lit.total!.amount, lit.unlisted.amount], [2n, 0n]);
     layer.stop();
   }
 });
@@ -421,7 +422,7 @@ test("of a node with many neighbours in a region of too many members the 105 str
   const { lit } = await litAt(source, [graphTile(graph, [0, ...links.map(([, node]) => node), nodes])], 10, { kind: "node", id: 0 });
   const amounts = lit!.ends.map(({ amount }) => amount);
   assert.deepEqual(amounts, [...Array.from({ length: 105 }, (_, i) => BigInt(300 - i)), 1n]);
-  assert.equal(lit!.unlisted, BigInt(195 * 196 / 2));
+  assert.equal(lit!.unlisted.amount, BigInt(195 * 196 / 2));
   assert.ok(asked.every(({ array, from, to }) => !/^(order|positions)/.test(array) || to - from <= 4));
 });
 
