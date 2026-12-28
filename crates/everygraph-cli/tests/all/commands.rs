@@ -803,6 +803,132 @@ fn a_process_above_its_budget_says_what_the_rest_is() {
     assert_eq!(json, None, "{text}");
 }
 
+/// The bytes of a graph file with the number `major.minor` of the format in its header.
+fn renumbered(mut bytes: Vec<u8>, major: u16, minor: u16) -> Vec<u8> {
+    for block in [0, 4096] {
+        if bytes[block] != 0 {
+            bytes[block + 12..block + 14].copy_from_slice(&major.to_le_bytes());
+            bytes[block + 14..block + 16].copy_from_slice(&minor.to_le_bytes());
+            let hash = blake3::hash(&bytes[block..block + 96]);
+            bytes[block + 96..block + 128].copy_from_slice(hash.as_bytes());
+        }
+    }
+    bytes
+}
+
+/// A graph file of another number of the format, earlier or later, is refused by every
+/// command that opens one, `verify` too, with both numbers and the way, and is never said to
+/// be damaged. It is in the way of a build as another graph is, and stays as it was.
+#[test]
+fn a_file_of_another_version_is_refused_with_both_numbers_and_the_way() {
+    use everygraph_format::container::FORMAT;
+
+    let dir = graph("commands", "another-version");
+    let file = std::fs::read(dir.join("g.eg")).unwrap();
+    let earlier = "error: Cannot read t.eg: an earlier version of Everygraph wrote it.\n\n  \
+                   The file has format OTHER, and this version reads format OURS only.\n\n  \
+                   Ways forward:\n    \
+                   build it again          from your data, with everygraph ingest\n\n\
+                   Nothing was changed.\n";
+    let later = earlier.replace("an earlier", "a later").replace(
+        "    build",
+        "    update                  Everygraph, to the version that wrote the file\n    build",
+    );
+    for (major, minor, text) in [
+        (FORMAT.major, FORMAT.minor - 1, earlier),
+        (1, 0, earlier),
+        (FORMAT.major, FORMAT.minor + 1, &*later),
+    ] {
+        let text = text
+            .replace("OTHER", &format!("{major}.{minor}"))
+            .replace("OURS", &FORMAT.to_string());
+        let other = renumbered(file.clone(), major, minor);
+        std::fs::write(dir.join("t.eg"), &other).unwrap();
+        for command in [
+            &["run", "degrees", "t.eg"][..],
+            &["explain", "degrees", "t.eg"],
+            &["info", "t.eg"],
+            &["export", "t.eg", "--out", "x.csv"],
+            &["compact", "t.eg"],
+            &["verify", "t.eg"],
+            &["verify", "t.eg", "--deep"],
+        ] {
+            let out = run(&dir, command);
+            assert_eq!(out.status.code(), Some(5), "{command:?}");
+            assert_eq!(stdout(&out) + &stderr(&out), text, "{command:?}");
+        }
+        let out = run(&dir, &["info", "t.eg", "--json"]);
+        let doc = document(&out);
+        assert_eq!(doc["error"], "CorruptFile", "{doc}");
+        let ways = doc["ways_forward"].as_array().unwrap();
+        assert_eq!(ways.last().unwrap()["command"], "build it again", "{doc}");
+        let doc = document(&run(&dir, &["verify", "t.eg", "--json"]));
+        let problem = doc["problems"][0]["problem"].as_str().unwrap();
+        let numbers = format!("has format {major}.{minor}, and this version reads format {FORMAT}");
+        assert!(problem.contains(&numbers), "{doc}");
+        let out = run(&dir, &["ingest", "g.txt", "--undirected", "--out", "t.eg"]);
+        assert!(stderr(&out).contains("t.eg exists and holds another graph."));
+        assert!(std::fs::read(dir.join("t.eg")).unwrap() == other);
+    }
+}
+
+/// A graph file without the sections of a column that its record names, the weight or the
+/// time, is damaged on every command, each with the name of the column: `info` does not list
+/// what the file lacks, and `verify` does not pass it at either depth.
+#[test]
+fn a_file_without_a_column_that_its_record_names_is_damaged() {
+    use everygraph_core::MemorySource;
+    use everygraph_format::container::Writer;
+
+    let dir = dir("commands", "missing-column");
+    let text = "from,to,amount,at\na,b,2,7\nb,c,3,9\n";
+    weighed(&dir, text, &["--weight", "amount", "--time", "at"]);
+    let whole = std::fs::read(dir.join("g.eg")).unwrap();
+    for column in ["amount", "at"] {
+        let mut file = Writer::update(MemorySource::new(whole.clone())).unwrap();
+        for part in ["arrow", "layout", "stats"] {
+            let name = format!("adjacency.out.event/{part}/{column}");
+            file.remove(&name).unwrap();
+        }
+        file.commit().unwrap();
+        std::fs::write(dir.join("t.eg"), file.into_sink().into_inner()).unwrap();
+        for command in [
+            &["info", "t.eg"][..],
+            &["run", "degrees", "t.eg"],
+            &["verify", "t.eg"],
+            &["verify", "t.eg", "--deep"],
+        ] {
+            let out = run(&dir, command);
+            assert_eq!(out.status.code(), Some(5), "{command:?}: {}", stdout(&out));
+            let said = (stdout(&out) + &stderr(&out)).replace("\n  ", " ");
+            let said = said.split_whitespace().collect::<Vec<_>>().join(" ");
+            let named = format!("its record names the column \"{column}\"");
+            assert!(said.contains(&named), "{command:?}: {said}");
+        }
+    }
+}
+
+/// The records of a graph file and of its kept results hold no folder: neither that of the
+/// input, given by its absolute path, nor that of the file.
+#[test]
+fn a_file_with_kept_results_holds_no_folder() {
+    let dir = dir("commands", "a-folder-of-mine");
+    let of = |name: &str| dir.join(name).to_str().unwrap().to_owned();
+    std::fs::write(of("g.txt"), EDGES).unwrap();
+    for command in [
+        &["ingest", &of("g.txt"), "--undirected", "--out", &of("g.eg")][..],
+        &["run", "pagerank", &of("g.eg")],
+    ] {
+        let out = run(&dir, command);
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    }
+    let info = document(&run(&dir, &["info", "g.eg", "--json"]));
+    assert_eq!(info["results"][0]["operation"], "pagerank");
+    assert_eq!(info["build"]["inputs"][0]["name"], "g.txt");
+    let file = std::fs::read(of("g.eg")).unwrap();
+    assert!(!file.windows(16).any(|w| w == b"a-folder-of-mine"));
+}
+
 /// A file that is not a graph is named with the way that fits it, on every command that
 /// opens a graph: a file of edges is offered `ingest`, a `.eg` file its input. A container
 /// that holds no graph, and a graph whose index is damaged, are damaged files whose way
@@ -1892,38 +2018,6 @@ fn a_column_name_in_a_way_forward_does_not_control_the_terminal() {
     }
     let odd = |c: char| c.is_control() && c != '\n';
     assert!(!text.contains(odd), "{text:?}");
-}
-
-/// `info` lists a result as stale that its file does not serve because the version that
-/// made it did not read the rows summed into each pair: its record names no such column.
-#[test]
-fn info_says_that_a_result_which_did_not_read_the_summed_rows_is_stale() {
-    use everygraph_core::Memory;
-    use everygraph_format::container::{Container, Provenance, Writer};
-    use everygraph_kernels::operation::Value as Arg;
-    let dir = dir("commands", "summed-info");
-    weighed(&dir, "a,b\na,b\nb,c\n", &["--duplicates", "sum"]);
-    let stale = || document(&run(&dir, &["info", "g.eg", "--json"]))["results"][0]["stale"].clone();
-    let out = run(&dir, &["run", "pagerank", "g.eg"]);
-    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    assert_eq!(stale(), Value::Null);
-
-    let (path, memory) = (dir.join("g.eg"), Memory::unlimited());
-    let call = everygraph_engine::call("pagerank", [("weight", Arg::Choice("edges"))]).unwrap();
-    let file = Container::open(everygraph_io::MmapSource::open(&path).unwrap()).unwrap();
-    let table = everygraph_engine::run::stored(&file, &call, false, 3, &memory);
-    let mut table = table.unwrap().unwrap();
-    table.inputs.clear();
-    drop(file);
-    let mut writer = Writer::update(everygraph_io::FileSink::open(&path).unwrap()).unwrap();
-    let graph = (writer.graph_identity().unwrap(), false);
-    let about = Provenance::default();
-    everygraph_engine::run::store(&mut writer, &call, graph, &about, &table, &memory).unwrap();
-    writer.commit().unwrap();
-    drop(writer);
-    assert_eq!(stale(), "version");
-    let text = stdout(&run(&dir, &["info", "g.eg"]));
-    assert!(text.contains("stale: of another version"), "{text}");
 }
 
 #[test]

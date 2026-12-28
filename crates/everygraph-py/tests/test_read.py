@@ -8,13 +8,14 @@ import gzip
 import pathlib
 import random
 import re
+import struct
 import subprocess
 import sys
 import tempfile
 
 import pyarrow as pa
 import pytest
-from conftest import write_edges
+from conftest import ROOT, write_edges
 
 import everygraph as eg
 
@@ -265,6 +266,33 @@ def test_a_damaged_file_is_corrupt(tmp_path):
     (tmp_path / "text.eg").write_text("not a graph")
     with pytest.raises(eg.CorruptFile):
         eg.open(tmp_path / "text.eg")
+
+
+def test_a_file_of_another_version_is_refused_with_both_numbers(tmp_path, validate):
+    """A graph file of another number of the format, earlier or later, is not called
+    damaged: the error has both numbers and says to build it again."""
+    sys.path.insert(0, str(ROOT / "tools"))
+    from eg_container import blake3_pure
+
+    path = write_edges(tmp_path / "e.csv", [(1, 2), (2, 3)])
+    g = eg.read(path, out=tmp_path / "e.eg", progress=False)
+    number = re.search(r"\n  format    (\d+)\.(\d+): a later version may not open this file; keep your data$", repr(g))
+    major, minor = map(int, number.groups())
+    whole = (tmp_path / "e.eg").read_bytes()
+    for other, wrote in [((major, minor - 1), "an earlier"), ((major, minor + 1), "a later")]:
+        data = bytearray(whole)
+        for block in (0, 4096):
+            if data[block]:
+                struct.pack_into("<HH", data, block + 12, *other)
+                data[block + 96:block + 128] = blake3_pure(bytes(data[block:block + 96]))
+        (tmp_path / "t.eg").write_bytes(data)
+        with pytest.raises(eg.CorruptFile) as refused:
+            eg.open(tmp_path / "t.eg")
+        text = str(refused.value)
+        assert f"{wrote} version of Everygraph wrote it." in text
+        assert "has format {}.{}".format(*other) in text and f"reads format {major}.{minor} only" in text
+        assert "build it again" in text and "damaged" not in text
+        validate(refused.value.to_dict(), "urn:everygraph:schema:error:1")
 
 
 def test_a_refused_variable_leaves_the_process_budget_unset(tmp_path):

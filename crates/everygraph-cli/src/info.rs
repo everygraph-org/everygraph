@@ -11,15 +11,15 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
 use everygraph_core::ByteSource;
-use everygraph_format::container::{FACTS, Form, Kind, ListedResult, Provenance};
+use everygraph_format::container::{FACTS, FORMAT, Form, Kind, ListedResult, Provenance};
 use everygraph_host::explain::shown_parameter;
 use everygraph_host::render::dropped;
-use everygraph_host::text::{command, phrases};
+use everygraph_host::text::{FORMAT_NOTE, command, format_of_file, phrases};
 use everygraph_ingest::build::PROVENANCE;
 use everygraph_ingest::graph::Graph;
 use everygraph_ingest::ids::KeyKind;
 use everygraph_io::MmapSource;
-use everygraph_kernels::operation::{Key, Shape};
+use everygraph_kernels::operation::Shape;
 use everygraph_kernels::result::{Fact, FactSpec, RunFacts};
 use serde_json::{Map, Value, json};
 
@@ -107,9 +107,6 @@ fn stale(result: &ListedResult) -> Option<&'static str> {
     match result.form {
         // A record that cannot be read vouches for nothing: `verify` names the damage.
         Form::Damaged => return Some("input"),
-        // Typed values without parts, the form before the stored form, and a descriptor
-        // of a later version: never served.
-        Form::Values | Form::Unknown => return Some("version"),
         Form::Columns | Form::Parts => {}
     }
     let version = result.provenance.parameters.get("version");
@@ -213,17 +210,6 @@ impl Info<'_> {
         }
     }
 
-    /// Why `result` is not served any more: also one of a version that weighed the pairs of
-    /// this graph without the number of rows summed into each.
-    fn stale(&self, result: &ListedResult) -> Option<&'static str> {
-        let (file, directed) = (self.graph.container(), self.graph.directed());
-        stale(result).or_else(|| {
-            everygraph_engine::run::lacks_counts(file, directed, &result.provenance)
-                .is_ok_and(|lacks| lacks)
-                .then_some("version")
-        })
-    }
-
     /// The edge column declared at ingest for `role` (`weight`, `time`), if any.
     fn edge_column(&self, role: &str) -> Option<&str> {
         Some(self.parameter(role)).filter(|name| !name.is_empty())
@@ -240,10 +226,7 @@ impl Info<'_> {
 
     fn input_name(&self) -> Option<String> {
         let input = self.record.inputs.first()?;
-        let name = Path::new(&input.name)
-            .file_name()
-            .map_or_else(|| input.name.clone(), |n| n.to_string_lossy().into_owned());
-        Some(printable(&name))
+        Some(printable(&input.name))
     }
 
     fn text(&self, style: Style) -> String {
@@ -314,6 +297,7 @@ impl Info<'_> {
         if reclaimable > 0 {
             let _ = write!(t, "{dot}{} reclaimable", size(reclaimable));
         }
+        let _ = write!(t, "\n  {}{}", label("format"), format_of_file());
         t.push_str("\n\n  computed so far\n");
         if self.results.is_empty() {
             t.push_str("    nothing yet\n");
@@ -336,7 +320,7 @@ impl Info<'_> {
                     facts.extend(ago.ok().map(age));
                 }
             }
-            match self.stale(r) {
+            match stale(r) {
                 Some("graph") => facts.push("stale: of an earlier graph".into()),
                 Some("input") if r.form == Form::Damaged => {
                     facts.push("damaged: everygraph verify says more".into());
@@ -379,11 +363,6 @@ impl Info<'_> {
             bare.insert("deterministic", entry.sheet.deterministic.to_string());
         }
         for param in entry.iter().flat_map(|e| e.params) {
-            if let Key::Unless(value) = param.key
-                && let Some(text) = param.text(&value.into())
-            {
-                asked.entry(param.name).or_insert(text);
-            }
             let default = if param.column {
                 Some(param.weight_of(self.edge_column("weight")))
             } else {
@@ -452,7 +431,7 @@ impl Info<'_> {
                     "parameters": key,
                     "facts": declared,
                     "run": everygraph_engine::run::run_json(&run),
-                    "stale": self.stale(r),
+                    "stale": stale(r),
                 })
             })
             .collect();
@@ -466,6 +445,7 @@ impl Info<'_> {
             "info": self.path.display().to_string(),
             "bytes": file.source().len(),
             "generation": file.generation(),
+            "format": {"number": FORMAT.to_string(), "note": FORMAT_NOTE},
             "graph": {
                 "nodes": self.graph.nodes(),
                 "edges": self.graph.edges(),

@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
 
 use everygraph_core::{ByteSource, Memory, MemoryError, MemoryKind, MemorySource, par};
-use everygraph_format::container::{Container, Input, Provenance};
+use everygraph_format::container::{Container, ContainerError, Input, Provenance};
 use everygraph_io::{FileSource, ScratchFile, now_ns};
 
 use crate::build::{
@@ -271,9 +271,10 @@ const SAMPLE_BYTES: u64 = 1 << 20;
 
 /// The input file at `path`, opened for the build's reader (through the page cache:
 /// it is read once, front to back, and then again only for the rows of a sample), and
-/// its identity (`docs/ux-contract.md` R-6): its canonical name, its size, its
-/// modification time, and XXH3-128 of its first and last MiB, taken from the source
-/// the build reads and recorded in the build's provenance.
+/// its identity (`docs/ux-contract.md` R-6), which the build's provenance records: the last
+/// part of its [`canonical`] path, since the graph file is shared and says nothing of the
+/// folders of who built it, its size, its modification time, and XXH3-128 of its first and
+/// last MiB, taken from the source the build reads.
 ///
 /// # Errors
 ///
@@ -297,8 +298,11 @@ pub fn open_input(path: &Path) -> io::Result<(FileSource, Input)> {
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .and_then(|d| i64::try_from(d.as_nanos()).ok());
+    let path = canonical(path);
     let identity = Input {
-        name: canonical(path).display().to_string(),
+        name: path
+            .file_name()
+            .map_or_else(String::new, |name| name.to_string_lossy().into_owned()),
         bytes: len,
         modified,
         algorithm: "xxh3-128-first-last-1MiB".into(),
@@ -315,7 +319,7 @@ pub enum Held {
     /// The graph that the build would make: built from this input, unchanged, with these
     /// parameters. It is the cache (`docs/api-sketch.md` § 2.7).
     Same,
-    /// Another graph.
+    /// Another graph, or a graph file that another version of Everygraph wrote.
     OtherGraph,
     /// Something Everygraph did not write, or a file that cannot be read.
     NotOurs,
@@ -334,8 +338,10 @@ pub fn held(output: &Path, input: &Input, parameters: &BTreeMap<String, String>)
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Held::Nothing,
         _ => return Held::NotOurs,
     }
-    let Some(file) = (FileSource::open(output).ok()).and_then(|s| Container::open(s).ok()) else {
-        return Held::NotOurs;
+    let file = match FileSource::open(output).map(Container::open) {
+        Ok(Ok(file)) => file,
+        Ok(Err(ContainerError::UnsupportedVersion { .. })) => return Held::OtherGraph,
+        _ => return Held::NotOurs,
     };
     let Ok(stored) = file.read_provenance(PROVENANCE) else {
         return Held::OtherGraph;

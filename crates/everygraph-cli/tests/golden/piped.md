@@ -81,6 +81,7 @@ g.eg | 131 kB | created <date> from g.txt
   ids       text
   dropped   1 self-loop
   file      generation 4 | 23 sections | 12.3 kB reclaimable
+  format    0.1: a later version may not open this file; keep your data
 
   computed so far
     components  <kept> | 3 components | <time> | <date> | <age>
@@ -171,6 +172,7 @@ w.eg | 115 kB | created <date> from w.csv
   ids       text
   columns   amount (weight)
   file      generation 2 | 21 sections | 4.1 kB reclaimable
+  format    0.1: a later version may not open this file; keep your data
 
   computed so far
     pagerank (weight pairs)  <kept> | 38 iterations | <time> | <date> | <age>
@@ -197,6 +199,7 @@ w.eg | 139 kB | created <date> from w.csv
   ids       text
   columns   amount (weight)
   file      generation 3 | 25 sections | 8.2 kB reclaimable
+  format    0.1: a later version may not open this file; keep your data
 
   computed so far
     pagerank                 <kept> | 47 iterations | <time> | <date> | <age>
