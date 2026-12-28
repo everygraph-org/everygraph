@@ -487,7 +487,7 @@ fn within(op: &Call, graph: &GraphFacts, memory: u64, free: u64) -> Plan {
 
 /// A run on the map whose edges do not fit in the memory free beside it says that it reads
 /// its file again, before the work: what it holds, the edges, what is free for them, and how
-/// much more keeps them. One byte more than the memory that is missing, and it says nothing.
+/// much more keeps them. With that much more free it says nothing.
 /// The warning follows the memory and never the budget, and names none: at the least budget
 /// of the same run, on a machine with free memory, nothing is said.
 #[test]
@@ -546,12 +546,11 @@ fn a_run_whose_file_does_not_fit_beside_it_says_so() {
             .ends_with(" and nothing is free for them.")
     );
 
+    let half = budget + again.missing / 2;
+    let p = within(&op, &forest(), budget, half);
+    let left = p.read_again().expect("the other half is missing");
+    assert_eq!(left.missing, again.missing - again.missing / 2);
     let free = budget + again.missing;
-    assert!(
-        within(&op, &forest(), budget, free - 1)
-            .read_again()
-            .is_some()
-    );
     for free in [free, 40 * GB] {
         let p = within(&op, &forest(), budget, free);
         assert_eq!(p.read_again(), None);

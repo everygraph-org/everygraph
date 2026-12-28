@@ -330,7 +330,11 @@ why in the words that the `reads` line prints, and `regime.read_mode_because` by
   - *The bytes in all* are there when the operation counts its passes over the lists of the
     file: the passes times the bytes of the edges, `at most` for a bound.
   - *It is not said* by a stream, whose plan says that it reads in passes; by a run that reads
-    the edges once; on a system that reports no memory figure.
+    the edges once; on a system that reports no memory figure; when less is missing than two
+    readings of the free memory can differ by. Linux counts the memory of a control group in
+    batches of 64 pages for each processor. A reading is behind by up to three of them, 768 KiB
+    for each processor with pages of 4 KiB, and by the page cache's index of the file (P-21).
+    So a plan that finds free what the plan before it named says nothing.
 
 The facts of a run (`meta.run`, `docs/api-sketch.md` § 5.3) say how it read
 (`read_mode`) and how many bytes its stream read (`bytes_read`).

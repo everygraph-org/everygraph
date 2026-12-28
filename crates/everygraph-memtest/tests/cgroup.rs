@@ -297,7 +297,7 @@ const AGAIN: &str = "EVERYGRAPH_MEMTEST_AGAIN";
 /// for a run that reads the lists of its file in no order: k-core.
 ///
 /// It fails when the plan counts what is free from the budget, leaves the run's own memory out
-/// of it, or names less than is missing.
+/// of it, names less than is missing, or names what a second reading of the same memory finds.
 #[test]
 fn with_the_memory_that_the_plan_names_the_edges_are_read_once() {
     read_once_with_what_is_missing(
@@ -382,9 +382,8 @@ fn read_once_with_what_is_missing(test: &str, op: Op, drawn: u32) {
         std::array::from_fn(|_| figures.next().expect("three figures"))
     };
     let [edges, missing, again] = run(room + bytes / 8);
-    // What a person frees: the words of the plan round it up, by more than the few KB that two
-    // processes differ by in what the kernel holds for them.
-    let [_, none, once] = run(room + bytes / 8 + missing.next_multiple_of(1 << 20));
+    // What the plan named, and no more: a limit is a number of whole pages.
+    let [_, none, once] = run((room + bytes / 8 + missing).next_multiple_of(4096));
     let _ = std::fs::remove_dir_all(&dir);
     eprintln!("edges {edges} of {bytes}, missing {missing}: read {again}, then {once}");
     assert!(0 < missing && missing < edges, "{missing} of {edges}");

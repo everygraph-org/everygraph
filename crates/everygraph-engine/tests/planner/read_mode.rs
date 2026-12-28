@@ -779,3 +779,56 @@ fn a_graph_opened_cold_streams_direct_when_the_page_cache_cannot_keep_it() {
     drop((container, file));
     std::fs::remove_file(&path).unwrap();
 }
+
+/// Two readings of the memory free of one control group differ, though it holds no more: the
+/// kernel counts its pages in batches of 64 on each processor, three of them between what is
+/// used and what the count of its file pages leaves out, and the index of the file's pages is
+/// not among these. So a plan says that its run reads the file again only when more than that
+/// is missing, and the bytes that it names then leave a plan with nothing to say, whichever way
+/// the second reading falls. The figures are those of k-core and of `PageRank` on a runner of 4
+/// processors: with the 41,731,815 and the 35,495,191 bytes that their plans named, rounded up
+/// to a MiB, a second plan named 288,487 and 72,983 more, and the edges were read once.
+#[test]
+fn a_plan_names_no_memory_that_a_second_reading_could_find() {
+    const PAGE: u64 = 4096;
+    const FILE: u64 = 55_173_120;
+    let edges = 46_398_684;
+    let graph = GraphFacts {
+        bytes: FILE,
+        data_bytes: edges,
+        ..counted_graph(1 << 16, 1 << 25, 2_000, false, false)
+    };
+    let force = Force {
+        regime: Some(Regime::Mapped),
+        ..Force::default()
+    };
+    let with = |memory| Machine {
+        hardware_threads: threads(4),
+        memory,
+        pages: Rounding {
+            from: 1 << 17,
+            page: PAGE,
+        },
+        ..machine()
+    };
+    let plan =
+        |memory| planner::plan(&kcore(), &graph, &with(memory), &request(1 << 30, force)).unwrap();
+    let holds = plan(None).peak_bytes();
+    let named = |missing: u64| {
+        let free = holds + edges - missing;
+        let memory = SystemMemory::new(1 << 36, 1 << 35, Some(1 << 34), Some(free));
+        let again = plan(Some(memory)).read_again()?;
+        assert_eq!((again.holds, again.edges), (holds, edges));
+        assert_eq!(again.free, edges - missing);
+        Some(again.missing)
+    };
+    // A node of 592 bytes for each 64 pages of the file, and the nodes above.
+    let index = FILE.div_ceil(435);
+    let apart = 4 * 3 * 64 * PAGE + index;
+    for missing in [0, 72_983, 288_487, apart] {
+        assert_eq!(named(missing), None, "{missing}");
+    }
+    for missing in [apart + 1, 35_495_191, 41_731_815] {
+        assert_eq!(named(missing), Some(missing));
+    }
+}
