@@ -80,7 +80,6 @@ pub(super) fn refusal(
         named,
         at_most_bytes: None,
         counting: None,
-        lists: None,
         on_disk: false,
         budget_bytes: plan.budget,
         smallest_budget_bytes: exact.then_some(least),

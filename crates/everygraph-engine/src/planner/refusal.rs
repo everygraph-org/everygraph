@@ -4,9 +4,7 @@
 
 use std::num::NonZeroUsize;
 
-use everygraph_kernels::operation::{
-    Counting, ListCounts, Literal, Representation, Unsupported, Value,
-};
+use everygraph_kernels::operation::{Counting, Literal, Representation, Unsupported, Value};
 
 use crate::weights::BadWeights;
 
@@ -273,9 +271,6 @@ pub struct Shortfall {
     pub(crate) named: Option<NamedBudget>,
     /// With a count ahead, what the kernel counts, in words.
     pub counting: Option<Counting>,
-    /// At the checkpoint of a run, the lists its kernel counted, with the words its
-    /// entry names them in ([`Entry::checkpoint`](everygraph_kernels::operation::Entry)).
-    pub lists: Option<(&'static str, ListCounts)>,
     /// Whether the edges stay on disk, whatever the budget.
     pub on_disk: bool,
     /// The budget.

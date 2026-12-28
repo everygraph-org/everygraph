@@ -7,7 +7,7 @@ use super::*;
 /// counted, with one budget on the threads it was forced to.
 #[test]
 fn a_plan_decided_after_counting_says_what_it_counts() {
-    use counting::{KEPT, said};
+    use counting::KEPT;
 
     let op = counting::COUNTING.call([]).unwrap();
     let one = Force {
@@ -23,7 +23,7 @@ fn a_plan_decided_after_counting_says_what_it_counts() {
     assert_eq!(doc["checkpoint"]["counts"], "the kept lists", "{doc}");
     // The run counts more than the budget holds: refused there, with what it counted,
     // and one budget on the thread it runs on.
-    let refused = p.counted(said(&[(KEPT, Holds::exactly(8 << 24))]));
+    let refused = p.counted(&[(KEPT, Holds::exactly(8 << 24))]);
     let r = refused.refusal().unwrap();
     let s = r.shortfall.as_ref().unwrap();
     assert_eq!(
@@ -57,7 +57,7 @@ fn memory(bytes: u64) -> Change {
 /// threads rounds above the smallest, the refusal offers both (P-14), as before any work.
 #[test]
 fn a_refusal_at_the_checkpoint_offers_the_budget_for_all_threads() {
-    use counting::{KEPT, said};
+    use counting::KEPT;
 
     let op = counting::TALLYING.call([]).unwrap();
     let one = Force {
@@ -73,12 +73,12 @@ fn a_refusal_at_the_checkpoint_offers_the_budget_for_all_threads() {
         (planner::Band::Checkpoint, threads(16))
     );
     let counted = [(KEPT, Holds::exactly(8 << 24))];
-    let refused = p.counted(said(&counted));
+    let refused = p.counted(&counted);
     let least = planner::plan(&op, &g, &machine(), &request(budget, one)).unwrap();
     let r = refused.refusal().unwrap();
     let s = r.shortfall.as_ref().unwrap();
     let needs = (r.when, s.needs_bytes, s.threads);
-    let on_one = least.counted(said(&counted)).peak_bytes();
+    let on_one = least.counted(&counted).peak_bytes();
     assert_eq!(needs, (RefusedAt::Checkpoint, on_one, 16));
     assert_eq!(s.smallest_budget_bytes, Some(on_one));
     let ways: Vec<(u64, WayNote)> = r
@@ -611,7 +611,7 @@ fn a_call_without_a_bound_holds_its_whole_budget_until_it_has_counted() {
 /// run holds until its checkpoint.
 #[test]
 fn the_plan_of_a_run_that_counted_keeps_its_threads_regime_tier_read_mode_and_window() {
-    use counting::{KEPT, said};
+    use counting::KEPT;
 
     let op = counting::COUNTING.call([]).unwrap();
     let ask = request(PLENTY, Force::default());
@@ -646,7 +646,7 @@ fn the_plan_of_a_run_that_counted_keeps_its_threads_regime_tier_read_mode_and_wi
         };
         let p = planner::plan(&op, &g, &m, &ask).unwrap();
         assert_eq!(p.regime(), Regime::Streamed, "{p:?}");
-        let counted = p.counted(said(&[(KEPT, Holds::exactly(0))]));
+        let counted = p.counted(&[(KEPT, Holds::exactly(0))]);
         same(&p, &counted);
         assert!(counted.fits() && counted.peak_bytes() + 8 * entries <= p.peak_bytes());
         // A run admitted to its checkpoint keeps the threads that what it holds until there
@@ -662,7 +662,7 @@ fn the_plan_of_a_run_that_counted_keeps_its_threads_regime_tier_read_mode_and_wi
             (p.band(), p.threads()),
             (planner::Band::Checkpoint, in_memory.threads())
         );
-        let counted = p.counted(said(&[(KEPT, Holds::exactly(0))]));
+        let counted = p.counted(&[(KEPT, Holds::exactly(0))]);
         same(&p, &counted);
         assert!(counted.fits());
         // The least of the kept entries is 8 bytes a node: a smaller count counts as it.
@@ -675,10 +675,7 @@ fn the_plan_of_a_run_that_counted_keeps_its_threads_regime_tier_read_mode_and_wi
             (kept(&counted).least, kept(&counted).most),
             (least, Some(least))
         );
-        let nothing = p.counted(said(&[
-            (KEPT, Holds::exactly(0)),
-            ("spare", Holds::exactly(0)),
-        ]));
+        let nothing = p.counted(&[(KEPT, Holds::exactly(0)), ("spare", Holds::exactly(0))]);
         assert_eq!(nothing.peak_bytes(), p.counting_bytes());
         // A stream admitted to its checkpoint reads through the smallest window, and
         // its readers keep it: the plan of what it counted counts no wider one, though
@@ -702,7 +699,7 @@ fn the_plan_of_a_run_that_counted_keeps_its_threads_regime_tier_read_mode_and_wi
             (p.read_mode(), wider.read_mode()),
             (ReadMode::Direct, ReadMode::Buffered)
         );
-        let counted = p.counted(said(&[(KEPT, Holds::exactly(0))]));
+        let counted = p.counted(&[(KEPT, Holds::exactly(0))]);
         same(&p, &counted);
         assert!(counted.fits());
         // It counts what the earlier runs of its session left of the file, as its plan
@@ -714,7 +711,7 @@ fn the_plan_of_a_run_that_counted_keeps_its_threads_regime_tier_read_mode_and_wi
         };
         let p = planner::plan(&op, &g, &machine(), &after).unwrap();
         assert_eq!(p.files(), left);
-        same(&p, &p.counted(said(&[(KEPT, Holds::exactly(0))])));
+        same(&p, &p.counted(&[(KEPT, Holds::exactly(0))]));
     }
 }
 

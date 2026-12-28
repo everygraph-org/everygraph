@@ -235,10 +235,9 @@ fn words(d: &Value) -> (String, String) {
                 "Not enough memory for this step."
             };
             let (needs, budget) = needs(d);
-            let mut why = match (lists(d), copy) {
-                (Some(lists), _) => format!("{}:\n{operation} {needs}.", capital(&lists)),
-                (None, Some(copy)) => format!("{}. {operation} {needs}.", capital(&copy)),
-                (None, None) => format!("{operation} {needs}."),
+            let mut why = match copy {
+                Some(copy) => format!("{}. {operation} {needs}.", capital(&copy)),
+                None => format!("{operation} {needs}."),
             };
             if let Some(later) = later(d) {
                 why.push_str(&format!(" {later}"));
@@ -333,18 +332,6 @@ fn copy(d: &Value) -> Option<String> {
         copy["input"].as_str().unwrap_or_default(),
         size(figure(&copy["bytes"])),
         size(figure(&copy["guessed_bytes"]))
-    ))
-}
-
-/// What the run of the refusal `d` counted at its checkpoint, in words: `the forward
-/// lists of 1,134,890 nodes hold 2,987,624 entries`.
-fn lists(d: &Value) -> Option<String> {
-    let counted = &d["cause"]["counted"];
-    let lists = counted["lists"].as_str().filter(|_| at_count(d))?;
-    Some(format!(
-        "{lists} of {} hold {}",
-        self::counted(figure(&counted["nodes"]), "node", "nodes"),
-        self::counted(figure(&counted["entries"]), "entry", "entries")
     ))
 }
 
@@ -825,7 +812,7 @@ pub fn refused(surface: Surface, r: &Refused<'_>) -> Message {
             let cause = &d["cause"];
             let machine = d["machine_memory_bytes"].as_u64();
             let counted = at_count(d);
-            let lead = if let Some(seen) = lists(d).or_else(|| copy(d)) {
+            let lead = if let Some(seen) = copy(d) {
                 format!("{}() cannot go on: {seen}, so it", r.operation)
             } else if counted {
                 format!("{}() cannot go on: it", r.operation)

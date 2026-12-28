@@ -274,7 +274,7 @@ fn sweep(
         let most: Vec<(&'static str, Holds)> = counted
             .filter_map(|h| Some((h.name, Holds::exactly(h.most?))))
             .collect();
-        p.fits() && p.counted(counting::said(&most)).fits()
+        p.fits() && p.counted(&most).fits()
     };
     let (mut band, mut on, mut cannot, mut runs) = (Band::Refused, 1, None, None);
     for &b in &budgets {

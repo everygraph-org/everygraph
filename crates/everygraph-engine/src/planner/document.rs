@@ -315,7 +315,6 @@ pub(super) fn refusal(full: &Plan, least: &Plan, on: &dyn Fn(&Call) -> Plan) -> 
             });
         }
     }
-    let counted = full.request.counted.as_ref();
     let shortfall = Shortfall {
         needs_bytes: refused.counting_bytes(),
         at_most_bytes: counting.map(|_| refused.peak_bytes()),
@@ -323,9 +322,6 @@ pub(super) fn refusal(full: &Plan, least: &Plan, on: &dyn Fn(&Call) -> Plan) -> 
         parts: (!checkpoint).then(|| full.parts()),
         named: None,
         counting,
-        lists: counted
-            .and_then(|c| c.lists)
-            .and_then(|lists| Some((call.counting()?.first, lists))),
         on_disk: !cost.held.iter().any(|h| {
             h.holder.planned() > 0
                 && represent::derived(h.rep).is_some_and(|d| matches!(d.read, Read::Lists(_)))
@@ -550,13 +546,6 @@ impl Refusal {
                         if self.when == RefusedAt::Checkpoint {
                             cause["named"] = json!("first_count");
                         }
-                    }
-                    if let Some((words, lists)) = s.lists {
-                        cause["counted"] = json!({
-                            "lists": words,
-                            "nodes": lists.nodes,
-                            "entries": lists.entries,
-                        });
                     }
                     cause["on_disk"] = json!(s.on_disk);
                     cause["beyond_machine"] = json!(s.beyond_machine);

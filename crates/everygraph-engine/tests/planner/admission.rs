@@ -328,7 +328,7 @@ proptest! {
             .into_iter()
             .filter_map(|(name, bytes)| Some((name, Holds::exactly(bytes?))))
             .collect();
-        let c = p.counted(counting::said(&said));
+        let c = p.counted(&said);
         // Whether the counts are within the bounds the entry declares.
         let (n, m) = (u64::from(g.nodes), g.entries);
         let within = kept.is_none_or(|k| k <= 8 * (n + m)) && spare.is_none_or(|s| s <= 64 * n);
@@ -348,7 +348,7 @@ proptest! {
             if let Some(smallest) = named.filter(|_| within || !bound) {
                 let ends = |budget| {
                     let p = planner::plan(op, &g, &machine(), &ask(budget)).unwrap();
-                    p.fits() && p.counted(counting::said(&said)).fits()
+                    p.fits() && p.counted(&said).fits()
                 };
                 prop_assert_eq!((ends(smallest - 1), ends(smallest)), (false, true), "{:?}", c);
             }

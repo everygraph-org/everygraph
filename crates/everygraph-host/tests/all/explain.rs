@@ -30,7 +30,7 @@ use everygraph_host::explain::explain;
 use everygraph_host::message::{self, PythonCall};
 use everygraph_host::render::{Event, Surface, render};
 use everygraph_host::text::Style;
-use everygraph_kernels::operation::{Counted, Holds, ListCounts, Value as Arg};
+use everygraph_kernels::operation::{Holds, Value as Arg};
 use serde_json::Value;
 
 #[path = "../../../everygraph-engine/tests/declared/mod.rs"]
@@ -1354,24 +1354,12 @@ fn a_plan_decided_after_counting_says_what_it_counts() {
         assert_eq!(a.chars().count(), u.chars().count(), "{a}");
         assert_eq!(words(a), words(&swapped), "{a}");
     }
-    // The run counts more than the budget holds: refused there, with what it counted in
-    // words, and one budget on the thread it runs on.
-    let counted = Counted {
-        holders: &[(declared::counting::KEPT, Holds::exactly(8 << 24))],
-        lists: Some(ListCounts {
-            nodes: 1_134_890,
-            entries: 2_987_624,
-        }),
-    };
-    let refused = refusal(&p.counted(counted));
+    // The run counts more than the budget holds: refused there, with one budget on the
+    // thread it runs on.
+    let refused = refusal(&p.counted(&[(declared::counting::KEPT, Holds::exactly(8 << 24))]));
     assert_eq!(refused["message"], "Not enough memory to go on.");
-    let (counts, needs) = words(&refused, "why").split_once('\n').unwrap();
     assert_eq!(
-        counts,
-        "The kept lists of 1,134,890 nodes hold 2,987,624 entries:"
-    );
-    assert_eq!(
-        hidden(needs),
+        hidden(words(&refused, "why")),
         "counting needs #, now counted exactly. The budget is #."
     );
     let python = message::refused(
@@ -1383,24 +1371,10 @@ fn a_plan_decided_after_counting_says_what_it_counts() {
             graph: "g.eg",
         },
     );
-    let (counts, needs) = python.headline.split_once(", so it").unwrap();
     assert_eq!(
-        counts,
-        "counting() cannot go on: the kept lists of 1,134,890 nodes hold 2,987,624 entries"
+        hidden(&python.headline),
+        "counting() cannot go on: it needs #, now counted exactly; the budget is #."
     );
-    assert_eq!(
-        hidden(needs),
-        " needs #, now counted exactly; the budget is #."
-    );
-    // One node holding one entry is said in the singular.
-    let one = refusal(&p.counted(Counted {
-        lists: Some(ListCounts {
-            nodes: 1,
-            entries: 1,
-        }),
-        ..counted
-    }));
-    assert!(words(&one, "why").starts_with("The kept lists of 1 node hold 1 entry:\n"));
     let ways: Vec<(String, String)> = ways(&refused)
         .into_iter()
         .map(|(command, note)| (hidden(&command), note))

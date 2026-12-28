@@ -44,7 +44,7 @@ use everygraph_ingest::graph::{OpenError, out_record};
 use everygraph_kernels::edge_map::{Compressed, EdgeMap, Error, Raw};
 pub use everygraph_kernels::operation::Unsupported;
 use everygraph_kernels::operation::{
-    Args, BuiltValue, Checkpoint, Counted, KernelRunner, KernelSource as Source, Needs, Own,
+    Args, BuiltValue, Checkpoint, Holds, KernelRunner, KernelSource as Source, Needs, Own,
     Representation, Shape,
 };
 pub use everygraph_kernels::operation::{Call, KernelInput};
@@ -670,7 +670,7 @@ impl Checkpoint for Gate<'_> {
     /// Plans the run again with what it counted. When it goes on, lowers its claim to that
     /// plan. When it does not, the error says by how much: the engine reports the plan's
     /// refusal in its place, or begins the run again on that plan.
-    fn reached(&self, counted: Counted<'_>) -> Result<bool, InsufficientBudget> {
+    fn reached(&self, counted: &[(&'static str, Holds)]) -> Result<bool, InsufficientBudget> {
         let before = self.next().take();
         let was = before.as_ref().unwrap_or(self.plan);
         let next = self.plan.counted(counted);

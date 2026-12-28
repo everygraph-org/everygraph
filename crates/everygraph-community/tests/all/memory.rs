@@ -11,9 +11,7 @@ use everygraph_community::map::{self, MapOptions};
 use everygraph_community::{Communities, Mode, Options, leiden, operations};
 use everygraph_core::{Budget, InsufficientBudget, Memory, NodeArray, par};
 use everygraph_kernels::edge_map::{EdgeMap, Error, Settings};
-use everygraph_kernels::operation::{
-    Checkpoint, Counted, Counts, Holder, Holds, KernelInput, Value,
-};
+use everygraph_kernels::operation::{Checkpoint, Counts, Holder, Holds, KernelInput, Value};
 
 use crate::support::{Pairs, Plain, sparse_planted};
 
@@ -146,8 +144,8 @@ struct Watched {
 }
 
 impl Checkpoint for Watched {
-    fn reached(&self, counted: Counted<'_>) -> Result<bool, InsufficientBudget> {
-        let [(QUOTIENTS, holds)] = *counted.holders else {
+    fn reached(&self, counted: &[(&'static str, Holds)]) -> Result<bool, InsufficientBudget> {
+        let [(QUOTIENTS, holds)] = *counted else {
             panic!("{counted:?}")
         };
         let before = peak_of(&self.budget, QUOTIENTS);

@@ -13,7 +13,7 @@ use everygraph_host::explain::explain;
 use everygraph_host::message::{self, PythonCall, Refused, Warning};
 use everygraph_host::render::{Event, Surface, render};
 use everygraph_host::text::{Style, size, typed};
-use everygraph_kernels::operation::{Counted, Holds, Value as Arg};
+use everygraph_kernels::operation::{Holds, Value as Arg};
 use serde_json::Value;
 
 use super::explain::declared::counting::{GATHERING, KEPT, SPLITTING};
@@ -36,11 +36,7 @@ fn least(call: &Call, graph: &GraphFacts, is: impl Fn(&Plan) -> bool) -> u64 {
 /// The warnings of a run of `was` that counted `holds` for the holder `name`, and the plan
 /// that it goes on with.
 fn counted(was: &Plan, name: &'static str, holds: Holds) -> (Plan, Vec<Warning>) {
-    let holders = [(name, holds)];
-    let now = was.counted(Counted {
-        holders: &holders,
-        lists: None,
-    });
+    let now = was.counted(&[(name, holds)]);
     let said = if now.fits() {
         message::at_count(was, &now)
     } else {

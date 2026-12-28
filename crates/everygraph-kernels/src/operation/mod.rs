@@ -49,7 +49,6 @@ pub use param::{
     Arg, ArgError, Args, Kind, Literal, Param, Range, Type, Value, Wants, Weight, kind,
 };
 pub use run::{
-    Checkpoint, Counted, Counting, EntryValues, Holds, Kernel, KernelInput, KernelRunner,
-    KernelSource, ListCounts,
+    Checkpoint, Counting, EntryValues, Holds, Kernel, KernelInput, KernelRunner, KernelSource,
 };
 pub use work::{Access, Bytes, Counts, Holder, Pass, Stage, Times, Work};

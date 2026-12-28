@@ -144,9 +144,9 @@ pub mod counting {
     use everygraph_core::{Memory, NodeArray};
     use everygraph_kernels::edge_map::{Error, Source, all, one_segment_mut};
     use everygraph_kernels::operation::{
-        Arg, Args, Bytes, Category, Column, ColumnSpec, Counted, Counting, Counts, Entry, Holder,
-        Holds, Kernel, KernelInput, ListCounts, Needs, Output, Param, Pass, Representation,
-        ResultColumnType, Returns, Schema, Times, Usage, Work, kind,
+        Arg, Args, Bytes, Category, Column, ColumnSpec, Counting, Counts, Entry, Holder, Holds,
+        Kernel, KernelInput, Needs, Output, Param, Pass, Representation, ResultColumnType, Returns,
+        Schema, Times, Usage, Work, kind,
     };
 
     static PARAMS: [Param; 1] = [Param::choice(
@@ -212,19 +212,6 @@ pub mod counting {
     /// The kept entries, within their bounds.
     fn bounded() -> Holder {
         Holder::upper(KEPT, Bytes::nodes(8).and_entries(8)).at_least(Bytes::nodes(8))
-    }
-
-    /// What a kernel of these entries says at its checkpoint: `holders`, of the lists of
-    /// one node holding none.
-    #[must_use]
-    pub fn said<'a>(holders: &'a [(&'static str, Holds)]) -> Counted<'a> {
-        Counted {
-            holders,
-            lists: Some(ListCounts {
-                nodes: 1,
-                entries: 0,
-            }),
-        }
     }
 
     pub static COUNTING: Entry = entry("counting", |_, _| work(bounded()), &AT_ONCE);
@@ -293,26 +280,19 @@ pub mod counting {
                 .for_each(|c| *c &= u64::from(u32::MAX));
             let first = n as u64 + counts.iter().take(half).sum::<u64>();
             let rest = counts.iter().skip(half).sum::<u64>();
-            let reached = |least, most, entries| {
+            let reached = |least, most| {
                 let holds = Holds {
                     least: 8 * least,
                     most: 8 * most,
                 };
                 let said = [(KEPT, holds)];
-                let lists = ListCounts {
-                    nodes: n as u64,
-                    entries,
-                };
-                let counted = Counted {
-                    holders: if keep == "unsaid" { &[] } else { &said },
-                    lists: (!self.in_two).then_some(lists),
-                };
-                (lanes.checkpoint.reached(counted)).map_err(|e| Error::Memory(e.into()))
+                let said: &[_] = if keep == "unsaid" { &[] } else { &said };
+                (lanes.checkpoint.reached(said)).map_err(|e| Error::Memory(e.into()))
             };
-            let open = reached(first, first + left, first - n as u64)?;
+            let open = reached(first, first + left)?;
             let _first = NodeArray::try_from_fn(memory, KEPT, first as usize, |i| i)?;
             if self.in_two && open {
-                reached(first + rest, first + rest, 0)?;
+                reached(first + rest, first + rest)?;
             }
             let _rest = NodeArray::try_from_fn(memory, KEPT, rest as usize, |i| i)?;
             let _spare = NodeArray::try_from_fn(memory, "spare", 8 * n, |i| i)?;

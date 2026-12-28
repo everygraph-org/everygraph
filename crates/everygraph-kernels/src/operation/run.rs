@@ -70,7 +70,8 @@ pub trait EntryValues: Sync + fmt::Debug {
 ///
 /// [`Entry::checkpoint`]: super::Entry::checkpoint
 pub trait Checkpoint: Sync + fmt::Debug {
-    /// Says what the kernel `counted`. The engine plans the run again with it. Gives
+    /// Says what the kernel `counted`: the bytes that each holder named there holds from here
+    /// on. The engine plans the run again with it. Gives
     /// whether the run is decided again at the kernel's next count: its budget does not
     /// hold the most of what `counted` leaves open. Until then the kernel reserves no more
     /// than the least of it. Else it may reserve the most, and has nothing more to say.
@@ -79,7 +80,7 @@ pub trait Checkpoint: Sync + fmt::Debug {
     ///
     /// [`InsufficientBudget`] when the run does not go on with these holders: the kernel
     /// gives back what it holds and returns it, having reserved nothing more.
-    fn reached(&self, counted: Counted<'_>) -> Result<bool, InsufficientBudget>;
+    fn reached(&self, counted: &[(&'static str, Holds)]) -> Result<bool, InsufficientBudget>;
 }
 
 /// What the kernel of a call counts at its [`Checkpoint`], in the words of its plan, its
@@ -91,17 +92,6 @@ pub struct Counting {
     /// What that count leaves open, up to a bound, for a later one: `the second`. `None` for
     /// a kernel that counts all at once.
     pub then: Option<&'static str>,
-}
-
-/// What a kernel counted at its [`Checkpoint`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Counted<'a> {
-    /// What each holder named here holds from here on.
-    pub holders: &'a [(&'static str, Holds)],
-    /// The lists it counted, for a kernel that counts all at once
-    /// ([`Counting::first`]): a refusal there says them as the reason for what the run
-    /// needs.
-    pub lists: Option<ListCounts>,
 }
 
 /// The bytes that a holder holds from a count on.
@@ -124,21 +114,12 @@ impl Holds {
     }
 }
 
-/// Lists a kernel counted: of how many nodes, holding how many entries.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ListCounts {
-    /// The nodes whose lists they are.
-    pub nodes: u64,
-    /// The entries the lists hold.
-    pub entries: u64,
-}
-
 /// The checkpoint of a run that nothing plans: every count passes, and is the last.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Unplanned;
 
 impl Checkpoint for Unplanned {
-    fn reached(&self, _: Counted<'_>) -> Result<bool, InsufficientBudget> {
+    fn reached(&self, _: &[(&'static str, Holds)]) -> Result<bool, InsufficientBudget> {
         Ok(false)
     }
 }

@@ -10,9 +10,9 @@ use std::sync::Arc;
 use everygraph_core::{Memory, MemoryKind, Reservation, par};
 use everygraph_kernels::edge_map::{Error, Source, one_segment};
 use everygraph_kernels::operation::{
-    Arg, Args, Bytes, Category, Column, ColumnSpec, Counted, Counting, Counts, DETERMINISTIC,
-    Entry, Fact, FactSpec, FactType, Holder, Holds, Kernel, KernelInput, Needs, Output, Param,
-    Pass, Range, Representation, ResultColumnType, Returns, Schema, Times, Usage, Work, kind,
+    Arg, Args, Bytes, Category, Column, ColumnSpec, Counting, Counts, DETERMINISTIC, Entry, Fact,
+    FactSpec, FactType, Holder, Holds, Kernel, KernelInput, Needs, Output, Param, Pass, Range,
+    Representation, ResultColumnType, Returns, Schema, Times, Usage, Work, kind,
 };
 
 use crate::leiden::{
@@ -423,10 +423,7 @@ fn leiden_in<S: Source>(
                 second.max(so_far.get())
             },
         };
-        open.set(lanes.checkpoint.reached(Counted {
-            holders: &[(QUOTIENTS, holds)],
-            lists: None,
-        })?);
+        open.set(lanes.checkpoint.reached(&[(QUOTIENTS, holds)])?);
         let held = if open.get() { holds.least } else { holds.most };
         room.limit(held + rounded(&counts));
         Ok(())

@@ -11,9 +11,9 @@
 use everygraph_core::{InsufficientBudget, Memory};
 use everygraph_kernels::edge_map::{EdgeMap, Error, Raw, Settings, Source};
 use everygraph_kernels::operation::{
-    Access, ArgError, Args, Building, BuiltValue, Bytes, Checkpoint, Counted, Counting, Counts,
-    Derived, Entry, Holder, Holds, Kernel, KernelInput, Needs, Param, Range, Representation, Times,
-    Type, Usage, Value,
+    Access, ArgError, Args, Building, BuiltValue, Bytes, Checkpoint, Counting, Counts, Derived,
+    Entry, Holder, Holds, Kernel, KernelInput, Needs, Param, Range, Representation, Times, Type,
+    Usage, Value,
 };
 use proptest::prelude::*;
 
@@ -72,8 +72,8 @@ fn a_formula_is_its_sizes_times_their_counts() {
 struct Refusing;
 
 impl Checkpoint for Refusing {
-    fn reached(&self, counted: Counted<'_>) -> Result<bool, InsufficientBudget> {
-        let (holder, holds) = counted.holders[0];
+    fn reached(&self, counted: &[(&'static str, Holds)]) -> Result<bool, InsufficientBudget> {
+        let (holder, holds) = counted[0];
         Err(InsufficientBudget::new(holder, holds.least, 0))
     }
 }
@@ -98,10 +98,7 @@ fn the_kernel_reaches_the_checkpoint_of_its_run() {
     let csr = Raw::new(&offsets, &targets).unwrap();
     let memory = Memory::unlimited();
     EdgeMap::with(&csr, &memory, Settings::default(), |plan| {
-        let counted = Counted {
-            holders: &[(KEPT, Holds::exactly(64))],
-            lists: None,
-        };
+        let counted: &[_] = &[(KEPT, Holds::exactly(64))];
         let lanes = KernelInput::out(&plan, false);
         assert_eq!(lanes.checkpoint.reached(counted), Ok(false));
         let lanes = lanes.with_checkpoint(&Refusing);

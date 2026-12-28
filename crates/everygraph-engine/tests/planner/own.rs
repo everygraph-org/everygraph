@@ -370,7 +370,7 @@ fn forward_lists_that_do_not_fit_to_the_end_are_freed_once_read() {
         };
         let shown = planner::plan(&op, &s.graph(), &machine(), &ask).unwrap();
         assert_eq!(lists(&shown, "result").is_none(), alone, "{budget}");
-        let under_way = plan.counted(counting::said(&[]));
+        let under_way = plan.counted(&[]);
         assert!(under_way.fits(), "{under_way:?}");
         assert_eq!(under_way.supply(forward), Some(supply));
     }

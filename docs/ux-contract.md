@@ -2863,16 +2863,6 @@ Nothing was changed.
         "named": {
           "enum": ["exact", "out_adjacency", "identifiers", "first_count"]
         },
-        "counted": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["lists", "nodes", "entries"],
-          "properties": {
-            "lists": {"type": "string"},
-            "nodes": {"$ref": "#/$defs/count"},
-            "entries": {"$ref": "#/$defs/count"}
-          }
-        },
         "on_disk": {"type": "boolean"},
         "beyond_machine": {"type": "boolean"},
         "copy": {

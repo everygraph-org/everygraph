@@ -10,7 +10,7 @@ use everygraph_core::{
     Storage, SystemMemory, widen,
 };
 use everygraph_format::adjacency::{AdjacencyIndex, DegreeProfile, InLists, union_growth};
-use everygraph_kernels::operation::{Holds, ListCounts, Regime, Representation};
+use everygraph_kernels::operation::{Holds, Regime, Representation};
 
 #[cfg(doc)]
 use super::{Plan, Stage};
@@ -296,8 +296,6 @@ pub struct RunCounts {
     /// What each holder named here holds from here on: the plan takes the least of each as
     /// no less than the holder's own.
     pub(super) holders: Vec<(&'static str, Holds)>,
-    /// The lists the kernel counted, which a refusal there gives as its reason.
-    pub(super) lists: Option<ListCounts>,
     /// For the plan of the run as it runs, the read window of its stream, which its readers
     /// keep: 0 when it does not stream. `None` for the plan of a run that begins again.
     pub(super) window: Option<usize>,

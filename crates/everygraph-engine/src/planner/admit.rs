@@ -30,7 +30,7 @@ use everygraph_core::{
     Budget, Claim, FileBytes, InsufficientBudget, Memory, MemoryAccountant, MemoryKind,
     PROCESS_RESERVE, Pages, ledger_within, reserve,
 };
-use everygraph_kernels::operation::Counted;
+use everygraph_kernels::operation::Holds;
 
 use super::{Force, Held, Plan, Request, RunCounts, plan};
 use crate::run::Session;
@@ -282,10 +282,9 @@ impl Plan {
         clippy::iter_cloned_collect,
         reason = "a name and a count for each holder the kernel counted: a handful"
     )]
-    pub fn counted(&self, counted: Counted<'_>) -> Self {
+    pub fn counted(&self, counted: &[(&'static str, Holds)]) -> Self {
         let counts = RunCounts {
-            holders: counted.holders.iter().copied().collect(),
-            lists: counted.lists,
+            holders: counted.iter().copied().collect(),
             window: Some(self.window),
             own_alone: self.own_alone,
             forced: self.request.force.threads,
@@ -298,9 +297,9 @@ impl Plan {
     }
 
     /// Whether this is the plan of a run that `counted` the same.
-    pub(crate) fn knows(&self, counted: Counted<'_>) -> bool {
+    pub(crate) fn knows(&self, counted: &[(&'static str, Holds)]) -> bool {
         let known = self.request.counted.as_ref();
-        known.is_some_and(|c| c.holders == counted.holders && c.lists == counted.lists)
+        known.is_some_and(|c| c.holders == counted)
     }
 
     /// Whether the run that counted what this plan was made with goes on with it, as it runs.
