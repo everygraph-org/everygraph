@@ -50,8 +50,8 @@ use super::needs::{BuildNeed, BuildNeeds, BuildStage, DIRECTORY, FINISHING, spil
 use super::rows::{BlockCounts, Ends, ItemCounts, Items};
 use super::{
     BuildError, BuildPhase, DICTIONARY_COPY, Duplicates, GraphOptions, IN_DATA, IN_EVENTS,
-    IN_INDEX, IN_STATS, ITEMS, ONE, OUT_DATA, OUT_EVENTS, OUT_INDEX, PROVENANCE, Progress,
-    Resources, SelfLoops, TUNING, Tuning, buffer, open_index, read_section, widen,
+    IN_INDEX, IN_STATS, ITEMS, ONE, OUT_DATA, OUT_EVENTS, OUT_INDEX, Progress, Resources,
+    SelfLoops, TUNING, Tuning, buffer, open_index, read_section, widen,
 };
 use crate::ids::{Buf, Scratch};
 
@@ -1145,9 +1145,9 @@ where
     K: ByteSink + Send + Sync,
     Sc: Scratch,
 {
-    let columns = {
+    let (columns, record) = {
         let file = Container::open(&sink)?;
-        let parameters = file.read_provenance(PROVENANCE)?.parameters;
+        let parameters = file.graph_record()?.parameters;
         let get = |key: &str| parameters.get(key).map(String::as_str);
         if get("directed") != Some("true") {
             return Err(BuildError::Undirected);
@@ -1165,12 +1165,14 @@ where
                 file.verify(&e.name)?;
             }
         }
-        outputs_stored(get("weight"), get("time"), duplicates, |names| {
+        let columns = outputs_stored(get("weight"), get("time"), duplicates, |names| {
             let mut held = Reservation::empty(memory, "out-adjacency", MemoryKind::Anonymous);
             let layout = file.get(&names.layout);
             let layout = read_section(&sink, layout, &names.layout, &mut held)?;
             Ok(ColumnLayout::parse(&layout)?.ty())
-        })?
+        })?;
+        let record = file.get(OUT_INDEX).and_then(|e| e.provenance.clone());
+        (columns, record)
     };
     let mut writer = Writer::update(sink)?;
     let cx = Context {
@@ -1193,7 +1195,7 @@ where
         .map(|e| e.name.to_string())
         .collect();
     for name in added {
-        writer.set_provenance(&name, Some(PROVENANCE))?;
+        writer.set_provenance(&name, record.as_deref())?;
     }
     writer.commit()?;
     Ok((writer.into_sink(), true))

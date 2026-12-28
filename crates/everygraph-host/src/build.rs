@@ -226,6 +226,8 @@ pub struct Prepared {
     /// The input as an edge list; of a compressed one, its text is read from its plain copy
     /// once the job holds it ([`copied`](Self::copied)).
     pub reader: TextReader<ReadBack>,
+    /// The input's canonical path, which names the job.
+    path: String,
     /// The input's identity (R-6), taken once, when it was opened.
     pub identity: Input,
     /// The graph the build makes.
@@ -277,6 +279,7 @@ pub fn prepare(asked: &Asked, memory: &Memory) -> Result<Prepared, PrepareError>
     let parameters = build::parameters(&graph, reader.layout());
     Ok(Prepared {
         reader,
+        path: native::canonical(&asked.path).display().to_string(),
         identity,
         graph,
         from,
@@ -471,7 +474,10 @@ impl Prepared {
     pub fn spec(&self, output: String) -> Spec {
         Spec {
             operation: "ingest",
-            input: self.identity.clone(),
+            input: Input {
+                name: self.path.clone(),
+                ..self.identity.clone()
+            },
             output,
             parameters: self.parameters.clone(),
             ..Spec::default()

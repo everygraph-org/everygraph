@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use everygraph_core::{ByteSink, ByteSource, WriteError};
 
-use super::layout::{self, BLOCK_USIZE, Header, MINOR, pad_end, padded, small};
+use super::layout::{self, BLOCK_USIZE, Header, pad_end, padded, small};
 use super::read::Container;
 use super::{
     BLOCK, Codec, ContainerError, Entry, HEADER_BYTES, Kind, MIN_PADDING, Provenance,
@@ -84,9 +84,8 @@ impl<S: ByteSink> Writer<S> {
     ///
     /// # Errors
     ///
-    /// Whatever [`Container::open`] returns; [`ContainerError::NewerMinor`] for a file
-    /// of a newer minor version than [`MINOR`]; [`ContainerError::Recovered`] when the
-    /// file opened at an older commit than the newest it may hold
+    /// Whatever [`Container::open`] returns; [`ContainerError::Recovered`] when the file
+    /// opened at an older commit than the newest it may hold
     /// ([`Container::recovered_from`], [`Container::unreadable_block`]), because the
     /// first commit would write over that newer commit's bytes.
     pub fn update(sink: S) -> Result<Self, ContainerError> {
@@ -120,11 +119,6 @@ impl<S: ByteSink> Writer<S> {
                 .collect();
             (header, entries, file.committed_len())
         };
-        if header.minor > MINOR {
-            return Err(ContainerError::NewerMinor {
-                minor: header.minor,
-            });
-        }
         Ok(Self {
             length_before: Some(sink.len()),
             sink,
@@ -420,7 +414,6 @@ impl<S: ByteSink> Writer<S> {
             .ok_or(ContainerError::TooLarge("the file would exceed 2^64 bytes"))?;
         let header = Header {
             block: self.newest_block.map_or(0, |b| 1 - b),
-            minor: MINOR,
             generation,
             required: self.required,
             optional: self.optional,

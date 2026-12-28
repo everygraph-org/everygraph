@@ -17,7 +17,10 @@ use super::{
     SectionNames,
 };
 use crate::container::layout::small;
-use crate::container::{ColumnDigest, Container, Kind, RESULTS};
+use crate::container::{
+    ColumnDigest, Container, ContainerError, GRAPH_ADJACENCY, GRAPH_INDEX, IN_ADJACENCY, Kind,
+    RESULTS,
+};
 use crate::identity::{ColumnHasher, digested_column, is_summed};
 use crate::verify::{AdjacencyFacts, Report};
 
@@ -243,6 +246,73 @@ fn check_value(
              past its precision",
         ))
     }
+}
+
+/// The columns that the build of a graph with the record `parameters` stores for each
+/// adjacency (`docs/spec/eg-columns.md` § 6): what their rows are, and their names.
+fn declared(parameters: &BTreeMap<String, String>) -> Vec<(&'static str, &str)> {
+    let given = |key: &str| parameters.get(key).map(String::as_str);
+    let (weight, time) = (given("weight"), given("time"));
+    let columns: &[(&'static str, Option<&str>)] = match given("duplicates") {
+        Some("sum") => &[
+            ("pair", weight),
+            ("pair", Some("edges")),
+            ("pair", time.and(Some("first"))),
+            ("pair", time.and(Some("last"))),
+        ],
+        Some("collapse") => &[("pair", weight), ("pair", time)],
+        _ => &[("event", weight), ("pair", weight), ("event", time)],
+    };
+    let named = columns
+        .iter()
+        .filter_map(|&(rows, name)| Some((rows, name?)));
+    named.collect()
+}
+
+/// The columns that the record of the graph names against the sections of `file`: one that
+/// is not there, under its name and of its kind, is a problem of the graph, which `info` and a
+/// run would take from the record. So is a graph without a record. Reads the record alone.
+pub(crate) fn check_declared<S: ByteSource>(
+    file: &Container<S>,
+    report: &mut Report,
+) -> Result<(), ReadError> {
+    let parameters = match file.graph_record() {
+        Ok(record) => record.parameters,
+        Err(ContainerError::Read(e @ ReadError::Backend(_))) => return Err(e),
+        Err(ContainerError::NoIdentity) => {
+            report.problem(Some(GRAPH_INDEX), "it refers to no provenance record");
+            return Ok(());
+        }
+        // No graph, or a record that cannot be read, which other checks report.
+        Err(_) => return Ok(()),
+    };
+    for adjacency in [GRAPH_ADJACENCY, IN_ADJACENCY.trim_end_matches('.')] {
+        let index = format!("{adjacency}.index");
+        if file.get(&index).is_none() {
+            continue;
+        }
+        for (rows, column) in declared(&parameters) {
+            let names = SectionNames::new(&format!("{adjacency}.{rows}"), column);
+            let missing = [
+                (names.column, Kind::COLUMN),
+                (names.layout, Kind::COLUMN_LAYOUT),
+                (names.stats, Kind::COLUMN_STATS),
+            ]
+            .into_iter()
+            .find(|(name, kind)| file.get(name).is_none_or(|e| e.kind != *kind));
+            if let Some((name, _)) = missing {
+                let what = match file.get(&name) {
+                    Some(_) => "has another kind",
+                    None => "is missing",
+                };
+                report.problem(
+                    Some(&index),
+                    format!("its record names the column {column:?}, and {name} {what}"),
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The column sections of `file`, for `verify` (`docs/spec/eg-columns.md` § 6, § 7):

@@ -10,8 +10,8 @@ use everygraph_core::{Memory, MemoryKind, Reservation, par};
 use everygraph_kernels::edge_map::{Error, Source, one_segment};
 use everygraph_kernels::operation::{
     Arg, Args, Bytes, Category, Column, ColumnSpec, Counted, Counts, DETERMINISTIC, Entry, Fact,
-    FactSpec, FactType, Holder, Kernel, KernelInput, ListCounts, Literal, Needs, Output, Param,
-    Pass, Range, Representation, ResultColumnType, Returns, Schema, Times, Usage, Work, kind,
+    FactSpec, FactType, Holder, Kernel, KernelInput, ListCounts, Needs, Output, Param, Pass, Range,
+    Representation, ResultColumnType, Returns, Schema, Times, Usage, Work, kind,
 };
 
 use crate::leiden::{
@@ -28,8 +28,7 @@ static PARAMS: [Param; 7] = [
         &["leiden"],
         "leiden",
         "how the communities are found",
-    )
-    .key_unless(Literal::Choice("leiden")),
+    ),
     Param::real("resolution", 1.0, "larger gives more, smaller communities")
         .range(Range::Real(0.0, MAX_RESOLUTION)),
     Param::choice(
@@ -467,7 +466,9 @@ mod tests {
                 };
                 let work = call.work(&counts);
                 let most = work.holders().map(|h| h.most(&counts).unwrap()).sum();
-                assert_eq!((run(most), run(most - 1)), (1, 2));
+                // On the one worker of the plan: each other one takes a table of its own.
+                let passes = par::with_threads(NonZeroUsize::MIN, || (run(most), run(most - 1)));
+                assert_eq!(passes.unwrap(), (1, 2));
             }
         }
     }

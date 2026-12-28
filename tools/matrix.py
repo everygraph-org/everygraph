@@ -5,6 +5,7 @@
     python3 -I tools/matrix.py run SUBSET [--jobs N] [--ingest] [--only GRAPH ...] [--ops OP ...] [--out FILE]
     python3 -I tools/matrix.py run SUBSET --cell "CELL"   # one cell, named as the report names it
     python3 -I tools/matrix.py laptop          # build, fetch, ingest, run `runner`, report
+    python3 -I tools/matrix.py rebuild [--only GRAPH ...]   # the graph files that this version does not open
 
 For each graph and operation of the subset it asks `everygraph-bench matrix sweep`
 where the planner's thresholds are, then runs each cell in a process of its own with
@@ -494,16 +495,160 @@ class Lane:
     whole: bool = False  # the lane holds the whole pool
 
 
-class Runner:
-    def __init__(self, args: argparse.Namespace):
-        self.args = args
+# How the refusal of a graph file whose format has another number ends (docs/ux-contract.md).
+ANOTHER_VERSION = "version of Everygraph wrote it."
+
+
+class Graphs:
+    """The graph files under `data`, and how each is built: the registry's files and the
+    recipes of bench/matrix.toml. What a build converts goes under `work`."""
+
+    def __init__(self, data: str, work: str, ingest: bool = False):
         self.config = tomllib.loads((REPO / "bench" / "matrix.toml").read_text())
         registry = tomllib.loads((REPO / "datasets" / "datasets.toml").read_text())
         self.registry = {d["name"]: d for d in registry["dataset"]}
+        self.data, self.work, self.ingest = Path(data), Path(work), ingest
+        self.work.mkdir(parents=True, exist_ok=True)
+
+    def graph(self, name: str) -> Path | None:
+        """The graph file of `name`; with `ingest`, one that is absent is built."""
+        path = self.file(name)
+        if path.exists() or not self.ingest:
+            return path if path.exists() else None
+        if self.unbuilt(name):
+            return None
+        return path if self.build(name, path, fetch=True) else None
+
+    def file(self, name: str) -> Path:
+        return self.data / name / f"{name}.eg"
+
+    def build(self, name: str, path: Path, fetch: bool = False) -> bool:
+        """Builds the graph `name` at `path` by its recipe; False when its input is absent."""
+        source = self.source(name, self.work, fetch)
+        if source is None:
+            return False
+        opts = self.recipe(name).get("ingest", [])
+        say(f"ingest {name} {' '.join(opts)}")
+        try:
+            subprocess.run([str(CLI), "ingest", str(source), "--out", str(path), "--progress", "plain", *opts],
+                           check=True)
+        finally:
+            if source.is_relative_to(self.work):
+                source.unlink()  # a converted file
+        return True
+
+    def recipe(self, name: str) -> dict:
+        """How the graph `name` is built: [graphs.NAME] of bench/matrix.toml."""
+        return self.config.get("graphs", {}).get(name, {})
+
+    def unbuilt(self, name: str) -> str | None:
+        """Why the graph `name` cannot be built from its registry file here, or None."""
+        if name not in self.registry:
+            return "not in the registry"
+        return self.recipe(name).get("unbuilt")
+
+    def source(self, name: str, into: Path, fetch: bool = False) -> Path | None:
+        """The edge list that the graph `name` is built from, fetched first with `fetch`:
+        the registry's file, or what `datasets/to_edge_list.py` writes of it under `into`
+        where [graphs.NAME] says `convert`. None when the file is absent."""
+        bench = [str(BENCH), "--data", str(self.data)]
+        if fetch:
+            subprocess.run(bench + ["fetch", name], check=True)
+        files = subprocess.run(bench + ["path", name], check=True, capture_output=True, text=True).stdout.split()
+        if not files or not Path(files[0]).exists():
+            return None
+        convert = self.recipe(name).get("convert")
+        if convert is None:
+            return Path(files[0])
+        # The converter reads a directory of parts, or one file.
+        source = Path(files[0]).parent if len(files) > 1 else Path(files[0])
+        out = into / f"{name}.tsv"
+        say(f"converting {source} ({convert}) to {out}")
+        try:
+            with open(out, "w") as edges:
+                subprocess.run([sys.executable, "-I", str(REPO / "datasets" / "to_edge_list.py"), convert, str(source)],
+                               stdout=edges, check=True)
+        except BaseException:
+            out.unlink(missing_ok=True)  # a part of it
+            raise
+        return out
+
+    def rebuild(self, only: list[str] | None) -> int:
+        """Builds the graph files of every subset again where this version does not open the
+        one in place, whose format has another number. Each is built beside it, checked with
+        `everygraph verify --deep` and against the counts of [graphs.NAME] in
+        bench/matrix.toml, and put in its place by a rename: a stop at any moment leaves each
+        file whole, the old one or the new one, and the next run goes on. Says at the end what
+        was built and why each other file was not; returns how many failed: a build, or a file
+        that does not open for another reason than its number, which stays as it is."""
+        names = sorted({name for subset in self.config["subset"] for name in subset["graphs"]})
+        if unknown := sorted(set(only or []) - set(names)):
+            raise SystemExit(f"no subset of bench/matrix.toml has {', '.join(unknown)}")
+        import fcntl
+
+        lock = os.open(self.data, os.O_RDONLY)  # held until the process ends
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SystemExit(f"another rebuild works in {self.data}")
+        said: list[tuple[str, str]] = []
+        for name in only or names:
+            path = self.file(name)
+            if not path.exists():
+                why = "not built: there is no graph file of it"
+            elif isinstance(found := self.counts(path), dict):
+                why = "has the format of this version"
+            else:
+                why = self.renew(name, path) if found.endswith(ANOTHER_VERSION) else f"FAILED: {found}"
+            said.append((name, why))
+        for path in sorted(self.data.glob("*/*.eg")):
+            name = path.stem
+            if path == self.file(name) and name not in names and not only and isinstance(self.counts(path), str):
+                said.append((name, "not built: no subset of the matrix has it"))
+        for name, why in said:
+            print(f"{name:28} {why}")
+        return sum(why.startswith("FAILED") for _, why in said)
+
+    def renew(self, name: str, path: Path) -> str:
+        """Builds the graph file of `name` again in place of the one at `path`; what
+        happened, in words."""
+        recipe = self.recipe(name)
+        if why := self.unbuilt(name):
+            return f"not built: {why}"
+        if "counts" not in recipe:
+            return "FAILED: bench/matrix.toml has no counts of it"
+        new = path.with_name(f"{name}.new.eg")
+        new.unlink(missing_ok=True)  # of a run that was stopped
+        try:
+            if not self.build(name, new):
+                return "not built: its input is absent (everygraph-bench fetch)"
+            subprocess.run([str(CLI), "verify", "--deep", str(new)], check=True, stdout=subprocess.DEVNULL)
+            if (found := self.counts(new)) != recipe["counts"]:
+                return f"FAILED: the new file has {found}, and bench/matrix.toml says {recipe['counts']}"
+            new.chmod(path.stat().st_mode)
+            os.replace(new, path)
+        except subprocess.CalledProcessError as e:
+            return f"FAILED: {Path(e.cmd[0]).name} {e.cmd[1]} ended with status {e.returncode}"
+        finally:
+            new.unlink(missing_ok=True)
+        return "built again"
+
+    @staticmethod
+    def counts(path: Path) -> dict | str:
+        """The nodes, edges and pairs of a graph file, or why this version does not open it."""
+        info = subprocess.run([str(CLI), "info", "--json", str(path)], capture_output=True, text=True)
+        if info.returncode != 0:
+            return json.loads(info.stdout)["message"]
+        info = json.loads(info.stdout)
+        return {"nodes": info["graph"]["nodes"], "edges": info["graph"]["edges"], "pairs": info["build"]["counts"]["pairs"]}
+
+
+class Runner(Graphs):
+    def __init__(self, args: argparse.Namespace):
+        super().__init__(args.data, args.work, args.ingest)
+        self.args = args
         self.shapes = {s["name"]: s for s in self.config["shape"]}
         self.scoped = scopes_work() and not args.no_scope
-        self.work = Path(args.work)
-        self.work.mkdir(parents=True, exist_ok=True)
         self.out = open(args.out, "a", encoding="utf-8")
         self.writing = threading.Lock()
         # A sweep plans and runs no kernel: it holds the open graph's indexes (at most
@@ -532,54 +677,6 @@ class Runner:
         with self.writing:
             self.out.write(json.dumps(row) + "\n")
             self.out.flush()
-
-    def graph(self, name: str) -> Path | None:
-        path = Path(self.args.data) / name / f"{name}.eg"
-        if path.exists() or not self.args.ingest:
-            return path if path.exists() else None
-        if self.unbuilt(name):
-            return None
-        source = self.source(name, self.work, fetch=True)
-        if source is None:
-            return None
-        opts = self.recipe(name).get("ingest", [])
-        say(f"ingest {name} {' '.join(opts)}")
-        subprocess.run([str(CLI), "ingest", str(source), "--out", str(path), "--progress", "plain", *opts], check=True)
-        if source.is_relative_to(self.work):
-            source.unlink()  # a converted file
-        return path
-
-    def recipe(self, name: str) -> dict:
-        """How the graph `name` is built: [graphs.NAME] of bench/matrix.toml."""
-        return self.config.get("graphs", {}).get(name, {})
-
-    def unbuilt(self, name: str) -> str | None:
-        """Why the graph `name` cannot be built from its registry file here, or None."""
-        if name not in self.registry:
-            return "not in the registry"
-        return self.recipe(name).get("unbuilt")
-
-    def source(self, name: str, into: Path, fetch: bool = False) -> Path | None:
-        """The edge list that the graph `name` is built from, fetched first with `fetch`:
-        the registry's file, or what `datasets/to_edge_list.py` writes of it under `into`
-        where [graphs.NAME] says `convert`. None when the file is absent."""
-        bench = [str(BENCH), "--data", self.args.data]
-        if fetch:
-            subprocess.run(bench + ["fetch", name], check=True)
-        files = subprocess.run(bench + ["path", name], check=True, capture_output=True, text=True).stdout.split()
-        if not files or not Path(files[0]).exists():
-            return None
-        convert = self.recipe(name).get("convert")
-        if convert is None:
-            return Path(files[0])
-        # The converter reads a directory of parts, or one file.
-        source = Path(files[0]).parent if len(files) > 1 else Path(files[0])
-        out = into / f"{name}.tsv"
-        say(f"converting {source} ({convert}) to {out}")
-        with open(out, "w") as edges:
-            subprocess.run([sys.executable, "-I", str(REPO / "datasets" / "to_edge_list.py"), convert, str(source)],
-                           stdout=edges, check=True)
-        return out
 
     def private(self, lane: Lane) -> Path:
         """A copy of the lane's graph file under --work that only its cells read, out of
@@ -1112,6 +1209,11 @@ def main() -> int:
         c.add_argument("--slack", type=size, default=0,
                        help="MemoryMax is the budget plus this (default 0: the guarantee as promised); "
                             "a run with slack still records every peak above the budget")
+    r = sub.add_parser("rebuild")
+    r.add_argument("--data", default=os.environ.get("EVERYGRAPH_DATA", str(REPO / "data")))
+    r.add_argument("--bin", help="where everygraph-bench and everygraph are (default: target/release)")
+    r.add_argument("--work", default=str(REPO / "bench" / "work" / "rebuild"), help="where a converted input goes")
+    r.add_argument("--only", nargs="*", help="these graphs only")
     h = sub.add_parser("hold")
     h.add_argument("bytes", type=int)
     h.add_argument("argv", nargs=argparse.REMAINDER)
@@ -1120,6 +1222,11 @@ def main() -> int:
         hold(a.bytes, a.argv[1:] if a.argv[:1] == ["--"] else a.argv)
         return 0
     binaries(a.bin)
+    if a.command == "rebuild":
+        for name in ("SIGTERM", "SIGHUP"):
+            if hasattr(signal, name):
+                signal.signal(getattr(signal, name), stop)
+        return 1 if Graphs(a.data, a.work).rebuild(a.only) else 0
     if a.command == "laptop":
         a.subset, a.ingest = "runner", True
         say("building everygraph and everygraph-bench (release)")

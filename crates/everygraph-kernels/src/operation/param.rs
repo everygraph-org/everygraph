@@ -123,19 +123,8 @@ impl fmt::Display for Range {
     }
 }
 
-/// How a parameter enters the key a stored result is found by
-/// (`docs/spec/eg-container.md` § 6).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Key {
-    /// Always.
-    Always,
-    /// Except at this value, so that a key that does not name the parameter stays the
-    /// same.
-    Unless(Literal),
-}
-
-/// A parameter of an operation. The constructors give the defaults: in the key always,
-/// no lighter value, any value of its type.
+/// A parameter of an operation. The constructors give the defaults: no lighter value, any
+/// value of its type.
 #[derive(Clone, Copy, Debug)]
 pub struct Param {
     /// The name, as Python spells it (`docs/api-sketch.md` § 3.2).
@@ -146,8 +135,6 @@ pub struct Param {
     pub default: Option<Literal>,
     /// One line for help and docstrings.
     pub doc: &'static str,
-    /// How it enters the key of a stored result.
-    pub key: Key,
     /// A value that needs less memory, and what it gives up: a refusal offers it when it
     /// fits (P-15). It is never chosen for the caller (ADR 0014).
     pub lighter: Option<(Literal, &'static str)>,
@@ -172,7 +159,6 @@ impl Param {
             ty,
             default,
             doc,
-            key: Key::Always,
             lighter: None,
             range: None,
             column: false,
@@ -239,7 +225,7 @@ impl Param {
     }
 
     /// The parameter `weight`, of a pair (`docs/spec/graph-semantics.md` § 4.1): `pairs`,
-    /// every pair weighs 1, left out of the key; `edges`, its number of edges; or the name
+    /// every pair weighs 1; `edges`, its number of edges; or the name
     /// of a numeric column of the edges, its sum over the pair. [`kind::Weight`] reads it.
     #[must_use]
     pub const fn weight(doc: &'static str) -> Self {
@@ -247,7 +233,6 @@ impl Param {
             column: true,
             ..Self::choice("weight", &["pairs", "edges"], "pairs", doc)
         }
-        .key_unless(Literal::Choice("pairs"))
     }
 
     /// The parameter `weight` of an operation whose result has more with a column of the
@@ -342,15 +327,6 @@ impl Param {
         assert!(inside, "a default outside its range");
         Self {
             range: Some(range),
-            ..self
-        }
-    }
-
-    /// The same, left out of the key at `value`.
-    #[must_use]
-    pub const fn key_unless(self, value: Literal) -> Self {
-        Self {
-            key: Key::Unless(value),
             ..self
         }
     }

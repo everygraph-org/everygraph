@@ -323,7 +323,7 @@ fn calls(file: Vec<u8>, case: &Case<'_>, truthful: bool, seen: &mut Outcome) -> 
     let mut graph = planner::GraphFacts {
         directed: case.directed,
         in_memory: true,
-        in_size: Some(stats.in_lists()),
+        in_size: stats.in_lists(),
         ..planner::GraphFacts::of(
             &out.index,
             stats.degrees(),

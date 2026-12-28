@@ -60,7 +60,7 @@ would change it. This index is the only list of the decisions.
 |---|---|---|---|
 | [0007](0007-eg-container.md) | **One `.eg` file for each graph,** of sections with a digest each; results are appended; a map is a file of its own | accepted | |
 | [0027](0027-single-file-builds.md) | **A graph is one file at every moment.** A build keeps its parts in scratch space, and never makes a directory | accepted | |
-| [0004](0004-compressed-adjacency-default.md) | **Lists are stored compressed, in lines of 48 nodes, and every operation runs on that form.** A raw copy is a cache in memory, never the file | accepted | #438, #525, #834, #1141, #840, #1023 |
+| [0004](0004-compressed-adjacency-default.md) | **Lists are stored compressed, in lines of 48 nodes, and every operation runs on that form.** A raw copy is a cache in memory, never the file | accepted | #438, #525, #834, #1141, #840 |
 | [0006](0006-in-adjacency.md) | **A directed graph stores its out-lists and its in-lists;** the undirected form of it is built when needed, not stored | accepted | #435, #439 |
 | [0028](0028-pairs-and-events.md) | **The lists store each pair once, and its events stand beside it,** so that analysis does not pay for the history; the rules for a file that grows | accepted | #1037, #94, #111, #439 |
 | [0003](0003-dense-u32-ids.md) | **Node ids are dense 32-bit numbers inside and can hold 64 bits outside;** an id is never used again | accepted | #114 |

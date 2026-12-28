@@ -123,14 +123,8 @@ fn a_stored_result_is_found_under_its_own_operation_only() {
     let graph = file.graph_identity().unwrap();
     let key = |c: everygraph_engine::run::Call| key(&c, graph, false).unwrap();
     assert_ne!(key(damped(0.85, "pairs")), key(damped(0.5, "pairs")));
-    // Counted edges give other ranks; pairs keep the key every earlier version wrote.
+    // Counted edges give other ranks.
     assert_ne!(key(damped(0.85, "edges")), key(damped(0.85, "pairs")));
-    assert!(
-        !damped(0.85, "pairs")
-            .parameters()
-            .iter()
-            .any(|(name, _)| *name == "weight")
-    );
     // Strong components are an entry of their own, which their flag reaches.
     let strong = call("components", [("strong", Value::Bool(true))]).unwrap();
     let weak = call("components", [("strong", Value::Bool(false))]).unwrap();

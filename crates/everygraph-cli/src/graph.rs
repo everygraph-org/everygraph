@@ -104,7 +104,7 @@ pub(crate) fn dictionary<'g>(
 /// The failure for a container that cannot be opened or read.
 pub(crate) fn container_error(path: &Path, e: &ContainerError) -> Failure {
     let file = path.display().to_string();
-    if let Some(message) = message::not_a_graph(&file, e) {
+    if let Some(message) = message::not_opened(&file, e) {
         return Failure::of(message, failure::DAMAGED).on_existing_file();
     }
     match e {
