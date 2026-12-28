@@ -269,7 +269,7 @@ fn a_map_holds_the_same_on_each_platform() {
             .map(|(_, m)| digest(m.map(&[1, 4], &Memory::unlimited()).0));
         digests.fold(0, |all: u64, d| all.rotate_left(1) ^ d)
     };
-    let expected = [0x2969_A04E_57AB_E1B6, 0xAEAC_FD9A_04D4_A629];
+    let expected = [0xDF9C_5159_2276_B29F, 0x6A17_707E_335C_94F1];
     assert_eq!([false, true].map(of), expected);
 }
 

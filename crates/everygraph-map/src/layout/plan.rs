@@ -37,8 +37,9 @@ pub(super) const SIBLING_BATCH: usize = 4096;
 const LEAST_SHARE: u64 = 16;
 /// The arrays that each stage holds at once, at most, each of which a page backend rounds.
 /// The first: the five of [`REGION_PLACES`] and a part of the sibling graph. The second: the
-/// parents and five more of [`REGION_TURNS`], the leaves, and the starts of the blocks. The third: the eight of
-/// [`REGION_NODES`] and [`PER_NODE`] beside a batch, its five, and the starts of the blocks.
+/// parents and five more of [`REGION_TURNS`], the leaves, and the starts of the blocks. The
+/// third: the eight of [`REGION_NODES`] and [`PER_NODE`] beside a batch, its five, and the starts
+/// of the blocks.
 const ARRAYS: [u64; 3] = [6, 8, 14];
 
 /// The words of the pairs inside `region`, a leaf; none for another.

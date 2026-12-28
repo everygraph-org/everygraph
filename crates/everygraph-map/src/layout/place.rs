@@ -489,7 +489,7 @@ mod tests {
     use everygraph_oracle::rng::SplitMix64;
 
     use super::super::check::faulty;
-    use super::{Room, narrow, place, scratch};
+    use super::{Leaving, Room, narrow, place, scratch};
 
     #[test]
     fn the_room_of_any_width_is_counted_in_64_bits() {
@@ -545,6 +545,32 @@ mod tests {
             (a, b)
         });
         assert!(ways[0] != ways[1] && ways[1] != ways[2] && ways[0] != ways[2]);
+    }
+
+    /// The larger the share of its links that leave, the nearer to the edge a child goes.
+    #[test]
+    fn a_child_goes_toward_its_links_that_leave() {
+        // A grid of 7 by 7, and the child in its middle.
+        let (side, middle) = (7, 24);
+        let k = side * side;
+        let out = |share: f64| {
+            let mut room: Vec<f64> = (0..scratch(k)).map(|_| 0.0).collect();
+            for i in 0..k {
+                for j in [i + 1, i + side] {
+                    if j < k && (j == i + side || j % side > 0) {
+                        (room[i * k + j], room[j * k + i]) = (1.0, 1.0);
+                    }
+                }
+            }
+            let leaving = |i: usize| Leaving {
+                toward: [if i == middle { 4.0 * share } else { 0.0 }, 0.0],
+                links: 4.0,
+            };
+            let placed = place(k, |_| 1.0, Some(&leaving), &mut room);
+            placed.wide(middle)[0]
+        };
+        let far = [1e-6, 0.3, 1.0].map(out);
+        assert!(far[0] < far[1] && far[1] < far[2], "{far:?}");
     }
 
     /// Children without a link to another are one group, apart from those with links; and when

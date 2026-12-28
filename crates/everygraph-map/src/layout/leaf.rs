@@ -27,8 +27,9 @@ use super::turn::{Toward, Turn};
 pub(super) const SOLVED: usize = 512;
 /// The least twins that are one item. Two make no ring.
 const TWINS: usize = 3;
-/// A direction of length 1 in [`Links`]: the sum of 2^32 of them fits 64 bits.
-const UNIT: f64 = (1_u64 << 30) as f64;
+/// A direction of length 1 in [`Links`]. A region adds one for each link of all its nodes, and
+/// the sum of 2^42 of them fits 64 bits.
+const UNIT: f64 = (1_u64 << 20) as f64;
 
 /// The links of a node of a leaf, as the lists give them. The sums are integers, so that no
 /// order of the threads shows in them.
@@ -208,8 +209,11 @@ impl Item {
 }
 
 /// The angle of a direction, in an order that starts at `(1, 0)`: from 0 to 4 for a whole turn.
+/// That of the middle is 0: the sign of `0 / 0` differs by platform, and [`f64::total_cmp`] orders
+/// by it.
 fn angle([x, y]: Toward) -> f64 {
-    let share = y / (x.abs() + y.abs());
+    let size = x.abs() + y.abs();
+    let share = if size > 0.0 { y / size } else { 0.0 };
     match (x < 0.0, y < 0.0) {
         (false, false) => share,
         (false, true) => 4.0 + share,
@@ -474,11 +478,11 @@ mod tests {
         let links: Vec<Links> = (0..nodes).map(|_| Links::default()).collect();
         let len = index(words(number(nodes), pairs.len() as u64 + more));
         let held: Vec<AtomicU64> = (0..len).map(|_| AtomicU64::new(0)).collect();
-        for &(a, b) in pairs {
-            assert!(add_pair(&held, nodes, a, b) && add_pair(&held, nodes, b, a));
-            for v in [a, b] {
-                links[v as usize].add([0; 2], 1);
-            }
+        // Each pair is in two lists, which are not read one after the other.
+        let back = pairs.iter().rev().map(|&(a, b)| (b, a));
+        for (a, b) in pairs.iter().copied().chain(back) {
+            assert!(add_pair(&held, nodes, a, b));
+            links[a as usize].add([0; 2], 1);
         }
         for &(v, toward) in leaving {
             links[v].add(units(toward), 1);
@@ -524,6 +528,8 @@ mod tests {
                     .map(|_| (rng.below_u32(nodes), rng.below_u32(nodes)))
                     .filter(|(a, b)| a < b)
                     .collect();
+                // Ten nodes linked to each other are twins, and only when no pair counts twice.
+                pairs.extend(clique(0, 10.min(nodes)).filter(|_| nodes > 64));
                 pairs.sort_unstable();
                 pairs.dedup();
                 let bits = placed(nodes as usize, &pairs, &[], u64::from(nodes).pow(2));
@@ -543,6 +549,26 @@ mod tests {
         let found = [(4, 9), (9, 4), (4, 9)].map(|(a, b)| add_pair(&list, 200, a, b));
         assert_eq!(found, [true, true, false]);
         assert!(!add_pair(&[], 200, 0, 1), "a leaf that says it has no pair");
+    }
+
+    /// As many links as a graph can have in one direction do not wrap the sum.
+    #[test]
+    fn the_sum_of_the_directions_has_room_for_every_link() {
+        let links = Links::default();
+        links.add(units([1.0, -1.0]).map(|a| a << 41), 1 << 41);
+        let all = (1_u64 << 41) as f64;
+        assert_eq!(links.toward(), [all, -all]);
+    }
+
+    /// The middle has a direction in the order, and the others go around from `(1, 0)`.
+    #[test]
+    fn every_direction_has_a_place_in_the_order() {
+        let middle = [[0.0, 0.0], [-0.0, 0.0], [0.0, -0.0], [-0.0, -0.0]];
+        assert_eq!(middle.map(angle), [0.0; 4]);
+        let right = [[1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [-1.0, 1.0]];
+        assert_eq!(right.map(angle), [0.0, 0.5, 1.0, 1.5]);
+        let left = right.map(|at| at.map(|a| -a));
+        assert_eq!(left.map(angle), [2.0, 2.5, 3.0, 3.5]);
     }
 
     /// Twins that have one neighbour, or one group of them, are around it, and the group is in

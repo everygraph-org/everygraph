@@ -7,7 +7,8 @@
 //!   areas of siblings are as their nodes: checked here, by a reader in Python written
 //!   from the specification (`tests/geometry.py`), and by `layout::check`. Those two also
 //!   find each rule when it is broken.
-//! - Places: linked siblings are nearer than the others, on graphs whose shape is known.
+//! - Places: linked siblings are nearer than the others, on graphs whose shape is known, and
+//!   no region has a better turn toward its links than its own.
 //! - The bits of version 2 on graphs of extreme trees, pinned.
 //! - Determinism: the same file at 1, 2, 8 and 16 threads, at three budgets, and from sources
 //!   in memory and read in windows.
@@ -19,6 +20,7 @@
 //!   next run gives the same bytes.
 
 use std::alloc::Global;
+use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
@@ -177,6 +179,43 @@ fn nested_lists() -> Plain {
     Plain::from_pairs(n, &pairs)
 }
 
+/// Communities of several levels, and small ones beside them that are one leaf, each node of
+/// which has links to nodes deep in the others.
+fn leaves_beside_deep_ones() -> Mapped {
+    let (n, mut pairs) = nested(&[30, 6, 12], &[5, 2, 1, 0], 3);
+    let mut communities: Vec<u32> = (0..n).map(|v| v / 180).collect();
+    for v in 0..60 {
+        let near = (v % 10 + 1..10).map(|i| v / 10 * 10 + i);
+        pairs.extend(near.map(|w| (n + v, n + w)));
+        pairs.extend((0..3).map(|i| (n + v, (v * 97 + i * 13) % n)));
+        communities.push(12 + v / 10);
+    }
+    let lists = Plain::from_pairs(n + 60, &pairs);
+    Mapped::new(
+        "leaves beside deep ones",
+        lists,
+        Some(communities),
+        &small(),
+    )
+}
+
+/// A ring of 10 cliques of 7 nodes, node `i` of each linked to node `i` of the next: every node
+/// has links out of its leaf, and one of them has the place in the middle.
+fn linked_cliques() -> Mapped {
+    let pairs = (0..70).flat_map(|v| {
+        let own = (v % 7 + 1..7).map(move |i| (v, v / 7 * 7 + i));
+        own.chain([(v, (v + 7) % 70)])
+    });
+    let lists = Plain::from_pairs(70, &pairs.collect::<Vec<_>>());
+    let cliques = (0..70).map(|v| v / 7).collect();
+    Mapped::new(
+        "linked cliques",
+        lists,
+        Some(cliques),
+        &MapOptions::default(),
+    )
+}
+
 /// Graphs of extreme trees.
 fn shapes() -> Vec<Mapped> {
     let small = small();
@@ -212,6 +251,7 @@ fn shapes() -> Vec<Mapped> {
             None,
             &MapOptions::default(),
         ),
+        linked_cliques(),
     ]
 }
 
@@ -424,6 +464,106 @@ fn linked_siblings_are_nearer_than_the_others() {
     assert!(ratio < 0.5, "cliques: {ratio}");
 }
 
+/// Whether three nodes of a leaf have the same neighbours in it, each among its own or not: they
+/// are turned by themselves.
+fn has_twins(lists: &Plain, nodes: &[u32], leaf: &[u32]) -> bool {
+    [false, true].into_iter().any(|own| {
+        let mut count = BTreeMap::new();
+        for &v in nodes {
+            let inside = |&&w: &&u32| w != v && leaf[w as usize] == leaf[v as usize];
+            let mut near: Vec<u32> = lists.list(v).iter().filter(inside).copied().collect();
+            near.extend(own.then_some(v));
+            near.sort_unstable();
+            *count.entry(near).or_insert(0) += 1;
+        }
+        count.into_values().any(|n| n > 2)
+    })
+}
+
+/// No other turn of a region, nor of its mirror, has a larger sum over its links of (the place of
+/// the member · the direction of the link): for the children of a region over the links to its
+/// siblings, and for the nodes of a leaf over all that leave it. Read from the stored discs.
+#[test]
+fn no_region_has_a_better_turn_than_its_own() {
+    let direction = |[a, b]: [f64; 2], [c, d]: [f64; 2]| {
+        let len = (c - a).hypot(d - b);
+        [(c - a) / len, (d - b) / len]
+    };
+    let (mut regions, mut leaves, mut uneven) = (0, 0, 0);
+    for m in shapes().into_iter().chain([leaves_beside_deep_ones()]) {
+        let read = Read::of(&m, &m.laid(&Memory::unlimited(), 1).0);
+        let r = read.parent.len();
+        let disc = |x: usize| read.discs[x].map(f64::from);
+        let at = |x: usize| [disc(x)[0], disc(x)[1]];
+        // The discs on the map.
+        let mut map = vec![[0.0, 0.0, 1.0]; r];
+        for x in 1..r {
+            let ([a, b, c], [x_in, y_in, r_in]) = (map[read.parent[x] as usize], disc(x));
+            map[x] = [a + c * x_in, b + c * y_in, c * r_in];
+        }
+        let mut members = vec![Vec::new(); r];
+        let mut nodes = vec![Vec::new(); r];
+        for (v, &l) in (0..).zip(&read.leaf) {
+            nodes[l as usize].push(v);
+            for &w in m.lists.list(v) {
+                let (mut a, mut b) = (l as usize, read.leaf[w as usize] as usize);
+                if a == b {
+                    continue;
+                }
+                let centre = |x: usize| [map[x][0], map[x][1]];
+                let place = read.places[v as usize].map(f64::from);
+                members[a].push((place, direction(centre(a), centre(b))));
+                let (mut child, mut deeper) = (None, false);
+                while read.parent[a] != read.parent[b] {
+                    if a > b {
+                        (child, a) = (Some(a), read.parent[a] as usize);
+                    } else {
+                        (deeper, b) = (true, read.parent[b] as usize);
+                    }
+                }
+                uneven += usize::from(child.is_none() && deeper);
+                if let Some(child) = child {
+                    members[a].push((at(child), direction(at(a), at(b))));
+                }
+            }
+        }
+        for (x, members) in members.iter().enumerate().filter(|(_, of)| !of.is_empty()) {
+            if has_twins(&m.lists, &nodes[x], &read.leaf) {
+                continue;
+            }
+            let sum = |cos: f64, sin: f64, side: f64| -> f64 {
+                let turned = members.iter().map(|&([x, y], [a, b])| {
+                    let y = side * y;
+                    (cos * x - sin * y) * a + (sin * x + cos * y) * b
+                });
+                turned.sum()
+            };
+            let own = sum(1.0, 0.0, 1.0);
+            for step in 0..72 {
+                let (sin, cos) = (f64::from(step) * 5.0).to_radians().sin_cos();
+                for side in [1.0, -1.0] {
+                    let other = sum(cos, sin, side);
+                    let most = own + 1e-5 * members.len() as f64;
+                    assert!(
+                        other <= most,
+                        "{}: region {x} has {own}, and {other} at {step}, {side}",
+                        m.name
+                    );
+                }
+            }
+            *(if nodes[x].is_empty() {
+                &mut regions
+            } else {
+                &mut leaves
+            }) += 1;
+        }
+    }
+    assert!(
+        regions > 50 && leaves > 100 && uneven > 50,
+        "{regions}, {leaves}, {uneven}"
+    );
+}
+
 /// The least budget of a layout of `tree`.
 fn least<S: ByteSource + Sync>(tree: &StoredMap<'_, S>, workers: usize, reader: u64) -> u64 {
     let nothing = Memory::from(Arc::new(Budget::new(0)));
@@ -440,8 +580,17 @@ fn least<S: ByteSource + Sync>(tree: &StoredMap<'_, S>, workers: usize, reader: 
 #[test]
 fn the_same_bytes_at_any_thread_count_budget_and_source_within_the_plan() {
     let (n, pairs) = nested(&[30, 20, 20], &[5, 2, 1, 0], 7);
-    for o in [small(), MapOptions::default()] {
-        let m = Mapped::new("nested", Plain::from_pairs(n, &pairs), None, &o);
+    let nested = |o| Mapped::new("nested", Plain::from_pairs(n, &pairs), None, o);
+    // Half of the nodes are one leaf, more than the least share of a batch.
+    let star = (1..n).map(|v| (n, n + v));
+    let half: Vec<_> = pairs.iter().copied().chain(star).collect();
+    let half = Plain::from_pairs(2 * n, &half);
+    let (small, default) = (small(), MapOptions::default());
+    for m in [
+        nested(&small),
+        nested(&default),
+        Mapped::new("a star beside", half, None, &default),
+    ] {
         let wide = Arc::new(Budget::unlimited());
         let (first, plan) = m.laid(&Memory::from(Arc::clone(&wide)), 1);
         assert_eq!(plan.passes, 2);
@@ -507,12 +656,13 @@ fn the_bits_of_a_version_do_not_change() {
     let expected = [
         ("one node", 0x8AD6_A120_87EE_EF8D),
         ("no edge", 0x2D77_5E65_792B_F7A3),
-        ("path", 0xD53A_7B88_C04D_F526),
+        ("path", 0xE1A8_D514_6D59_414F),
         ("star", 0xD35C_90B9_0846_3F7E),
-        ("grid", 0x7D2D_22E6_8959_7A85),
-        ("uneven", 0x101C_BB55_ED33_0558),
-        ("nested", 0xD3CF_AB62_94F9_869C),
-        ("nested, default", 0xCEC3_5D69_BC36_FC4B),
+        ("grid", 0xB514_F16F_6FAD_FDF8),
+        ("uneven", 0x6CD1_33AA_473B_48F7),
+        ("nested", 0x7CB2_08A2_F597_C069),
+        ("nested, default", 0x9CCF_9413_ECC7_11F9),
+        ("linked cliques", 0x14A5_D81A_3A50_8ADC),
     ];
     let expected: Vec<(String, u64)> = expected.map(|(n, h)| (n.to_owned(), h)).to_vec();
     assert_eq!((layout::VERSION, found), (2, expected));
@@ -756,39 +906,43 @@ fn a_region_of_too_many_children_is_refused() {
 /// one direction, and lists with a loop at every node, give the same layout.
 #[test]
 fn the_lists_of_one_direction_and_loops_give_the_same_layout() {
-    let m = Mapped::new("nested", nested_lists(), None, &small());
-    let (whole, _) = m.laid(&Memory::unlimited(), 1);
     type Keep = fn(u32, u32) -> bool;
     let up: Keep = |v, w| v < w;
     let down: Keep = |v, w| v > w;
     let mixed: Keep = |v, w| (v < w) == ((v + w) % 3 == 0);
-    for (name, keep, loops) in [
-        ("up", up, false),
-        ("down", down, false),
-        ("mixed", mixed, false),
-        ("loops", |_, _| true, true),
+    for m in [
+        Mapped::new("nested", nested_lists(), None, &small()),
+        leaves_beside_deep_ones(),
     ] {
-        let mut lists = Plain {
-            offsets: vec![0],
-            targets: Vec::new(),
-        };
-        for v in 0..m.lists.nodes() {
-            let list = m.lists.list(v).iter().copied();
-            lists.targets.extend(list.filter(|&w| keep(v, w)));
-            if loops {
-                lists.targets.push(v);
+        let (whole, _) = m.laid(&Memory::unlimited(), 1);
+        for (name, keep, loops) in [
+            ("up", up, false),
+            ("down", down, false),
+            ("mixed", mixed, false),
+            ("loops", |_, _| true, true),
+        ] {
+            let mut lists = Plain {
+                offsets: vec![0],
+                targets: Vec::new(),
+            };
+            for v in 0..m.lists.nodes() {
+                let list = m.lists.list(v).iter().copied();
+                lists.targets.extend(list.filter(|&w| keep(v, w)));
+                if loops {
+                    lists.targets.push(v);
+                }
+                let from = lists.offsets[v as usize] as usize;
+                lists.targets[from..].sort_unstable();
+                lists.offsets.push(lists.targets.len() as u64);
             }
-            let from = lists.offsets[v as usize] as usize;
-            lists.targets[from..].sort_unstable();
-            lists.offsets.push(lists.targets.len() as u64);
+            let other = Mapped {
+                lists,
+                directed: !loops,
+                ..m.again()
+            };
+            let (bytes, _) = other.laid(&Memory::unlimited(), 1);
+            assert!(bytes == whole, "{}: {name}", m.name);
         }
-        let other = Mapped {
-            lists,
-            directed: !loops,
-            ..m.again()
-        };
-        let (bytes, _) = other.laid(&Memory::unlimited(), 1);
-        assert!(bytes == whole, "{name}");
     }
 }
 
