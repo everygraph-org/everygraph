@@ -26,33 +26,33 @@ comparisons once, at the end (#100).
 
 ## In flight
 
+- **#838** (`everygraph-kernels`), PR #1162: components, strong components, triangles; approved, it
+  waits for Windows and i686 of its hosted run. After the merge: `bench/references/strong.sh` as a
+  `time` job of the queue (the last box of #838), then #670, #438.
+- **#33** (`everygraph-ingest`), PR #1155: Parquet, whole; the fixes of its 7 must-fixes are
+  being checked, and it takes `dev` again after #1160. After it #1025, #984, #439, #839.
+- **#1141** (`everygraph-format`): a damaged file never gives a number. Each block of 4 KiB has its
+  XXH3-64, checked before it is used; the format goes to 0.2, so the files of `data/` are built
+  again after the merge (`tools/matrix.py rebuild`).
 - **#1047** (`everygraph-map`): small graphs look like what they are. After it #1124.
-- **#33** (`everygraph-ingest`), PR #1155: Parquet, whole; one round of fixes
-  (7 must-fixes: valid files refused, a budget named that did not work, rows lost with no word).
-  After it #1025, #984, #439.
-- **#1021** (`everygraph-engine`), PR #1160: what a run reads and counts is said; one round of fixes
-  (1 must-fix: a budget named to `--fast` did not work). After it #298, then #434.
-- **#838** (`everygraph-kernels`), PR #1162: components, strong components, triangles; in review.
-  After it #670, #438.
-- **#1149** (the viewer), PR #1163: the page of the map; one round of fixes (10 must-fixes).
+- **#866**, a small part: four heap tests counted a late thread of the global pool on a busy machine.
 - **#1134** (its rule is in `dev`): com-friendster at three budgets is measured
   (`scratch/lane1134/friendster2`; the reads follow the model, the hash is that of the run in
   memory). The times are not: the host was busy, so they run again alone. twitter-2010 holds 29 GB
   and is stopped after 22 runs. Both are `time` jobs of the queue (`scratch/lane1134/again/`), which
   start by themselves when nobody works.
-- **The next free place** goes to #1141 (`everygraph-format`), then to #1024 when #1160 is in
-  `dev`, then to the issues of Data after #33. #455, then #259 (`everygraph-community`), only when a
+- **The next free places:** #298 (`everygraph-engine`, xhigh) as soon as #1162 is in, then #434;
+  #1024; then the issues of Data after #33. #455, then #259 (`everygraph-community`), only when a
   place is left.
-- **The graph files of `data/`** are built again in the format of #1154 (`tools/matrix.py rebuild`,
-  log in `scratch/window/rebuild2.log`). The old ones are in `scratch/lane1134/data-old`, for the
-  branches made before it.
+- **The graph files of `data/`** are in the format of #1154, but twitter-2010 and sk-2005, which
+  `scratch/window/again-big.sh` and `again-sk.sh` build now. The old ones are in
+  `scratch/lane1134/data-old`.
 - **The long queue** (`tools/longrun.sh`, the unit `everygraph-queue`; `scratch/longrun/queue` and
-  `results.txt`): the planner's builds, `sizes`, the mutants. `matrix validation` of 28 December is
-  green (875 cells, 5 skipped). The mutants of the map are done: 433 missed of 5,806, in a comment
-  of #1047.
-- **#866** (the slow tests) is the next work of the tools, when #1160 and #1155 have freed the
-  engine and the ingest. A suite run by hand takes its turn now (`tools/suite.sh`).
-- **Red:** nothing on `dev`. #1159 is macOS with no machine: close it by hand when a run finds one.
+  `results.txt`): the planner's builds, `sizes`, the mutants, two `time` jobs. On 28 December `matrix
+  validation` (875 cells), `sizes` and the planner's builds were green. The mutants of the map are
+  done: 433 missed of 5,806, in a comment of #1047.
+- **The slow tests of #866** are the next work of the tools, when the engine and the ingest are free.
+- **Red:** nothing known. #1167 corrected `gate (builds)`; the first green run on `dev` moves `main`.
 
 ## What a session must know
 
