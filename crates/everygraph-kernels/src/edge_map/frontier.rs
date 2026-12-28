@@ -185,6 +185,11 @@ impl<'p, 'g, S: Source> Traversal<'p, 'g, S> {
         self.scout = nodes.iter().map(|&v| u64::from(self.out.degree(v))).sum();
     }
 
+    /// Its frontier, for rounds of another kind between two walks.
+    pub(crate) fn frontier(&mut self) -> &mut Frontier<'g> {
+        &mut self.frontier
+    }
+
     /// The number of nodes of the frontier.
     #[must_use]
     pub fn len(&self) -> u64 {

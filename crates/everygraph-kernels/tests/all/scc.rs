@@ -24,7 +24,9 @@ use everygraph_core::rng::{Purpose, below, draw};
 use everygraph_core::{Budget, Memory, MemorySource, par};
 use everygraph_format::adjacency::encode;
 use everygraph_io::faults::{self, Faulty};
-use everygraph_kernels::edge_map::{Compressed, EdgeMap, Error, Raw, Settings, Source, Traversed};
+use everygraph_kernels::edge_map::{
+    Compressed, EdgeMap, Error, Raw, Settings, Source, Traversed, blocks, set_tasks_bytes,
+};
 use everygraph_kernels::scc::scc;
 use everygraph_oracle::projection::Adjacency as Analytic;
 use everygraph_oracle::reference;
@@ -274,8 +276,8 @@ fn comet(n: u32) -> Digraph {
 }
 
 /// What the largest component leaves is found from one more reading of its out-lists: the
-/// searches of the first round read 4.7 times the entries here, and rounds on the rest, in
-/// place of its copy, would make that 5.4.
+/// searches of the first round and that reading are 5.3 times the entries here, and rounds
+/// on the rest, in place of its copy, would make that 5.9.
 #[test]
 fn a_small_rest_is_read_once() {
     let g = comet(5000);
@@ -287,7 +289,8 @@ fn a_small_rest_is_read_once() {
     let (out, inn) = (Raw::new(&oo, &ot).unwrap(), Raw::new(&io, &it).unwrap());
     let (_, ahead, back) = labels(&out, &inn, 1, 1 << 16);
     let read = ahead.entries + back.entries;
-    assert!(read < 5 * ot.len() as u64, "{read} entries read");
+    let all = ot.len() as u64;
+    assert!(5 * read < 28 * all, "{read} entries read of {all}");
 }
 
 #[test]
@@ -381,7 +384,7 @@ fn within(g: &Digraph, bytes: u64, threads: usize) -> Result<(Vec<u32>, u64), Er
 /// A round whose pairs do not fit what the budget leaves is cut, down to rounds of one
 /// source that keep none. So from the smallest budget that runs up to the peak of a run
 /// with room for every pair, each run gives Tarjan's components, on 1 and 4 threads; and
-/// the smallest is the per-node state that `scc/entry.rs` counts, 21 bytes a node and
+/// the smallest is the per-node state that `scc/entry.rs` counts, 17 bytes a node and
 /// node sets, with the plans' blocks: no pairs.
 #[test]
 fn rounds_cut_to_the_budget_give_tarjans_components() {
@@ -405,12 +408,14 @@ fn rounds_cut_to_the_budget_give_tarjans_components() {
                 low = mid;
             }
         }
-        let state = 22 * u64::from(g.n) + 4096;
+        let state = 19 * u64::from(g.n) + 4096;
         assert!(high <= state, "n {}: runs from {high}, state {state}", g.n);
         assert!(high < full, "n {}: {high} of {full}: no pairs to cut", g.n);
         let mut budget = high;
+        // On several threads the two searches of one source hold the values of a pass each.
+        let second = 8 * u64::from(blocks(g.n)) + set_tasks_bytes::<(u64, u64)>(g.n, 4);
         while budget <= full {
-            for threads in [1, 4] {
+            for (threads, budget) in [(1, budget), (4, budget + second)] {
                 let (labels, peak) = within(&g, budget, threads).unwrap();
                 assert_eq!(labels, want, "n {} at {budget} on {threads}", g.n);
                 assert!(peak <= budget);
