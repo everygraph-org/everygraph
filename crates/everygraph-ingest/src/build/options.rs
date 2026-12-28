@@ -104,10 +104,11 @@ impl BuildOptions {
 /// The parameters that a build of a table read as `columns` with `graph` records in its
 /// provenance, before what the build itself finds (graph order, isolated nodes): the
 /// direction, self-loops, duplicates, the identifier type, the source and target
-/// columns, the weight and time columns when there are, whether these are names of a header
-/// and the positions of the four, since two columns may have one name, how the times are
-/// read, and the rules that change which rows and identifiers there are: comments passed
-/// over, invalid rows skipped, and zeros at the start of an integer dropped. Two builds with the same
+/// columns, the weight and time columns when there are, the column of the identifiers of a
+/// table of nodes, whether these are names of a header and their positions, since two columns
+/// may have one name, how the times are read, and the rules that change which rows and
+/// identifiers there are: comments passed over, invalid rows skipped, and zeros at the start
+/// of an integer dropped. Two builds with the same
 /// parameters from the same input make the same graph, so a file whose provenance holds
 /// these is the cache of that build (`docs/api-sketch.md` § 2.7).
 #[must_use]
@@ -137,7 +138,9 @@ pub fn parameters(graph: &GraphOptions, columns: impl Into<Columns>) -> BTreeMap
         Some(column) => (column.position + 1).to_string(),
         None => "-".to_owned(),
     };
-    let positions = read.each_ref().map(position).join(",");
+    let mut positions = read.each_ref().map(position).to_vec();
+    positions.extend(columns.node.is_some().then(|| position(&columns.node)));
+    let positions = positions.join(",");
     let [source, target, weight, time] = read.map(|column| column.map(|column| column.name));
     let values = [
         Some(graph.directed.to_string()),
@@ -155,6 +158,7 @@ pub fn parameters(graph: &GraphOptions, columns: impl Into<Columns>) -> BTreeMap
         Some(columns.comments.to_string()),
         Some((columns.on_invalid == OnInvalid::Skip).to_string()),
         Some(columns.drops_zeros.to_string()),
+        columns.node.map(|column| column.name),
     ];
     PARAMETERS
         .into_iter()

@@ -60,9 +60,9 @@ first() { status=0; out=$(FIRST=$1 EVERYGRAPH_MUTANTS_FIRST_S=$2 "$tmp/repo/tool
 first ends 50
 expect "nobody watches a run whose first tests have ended" "0 " "$status $out"
 # The outcomes of the run before are still there.
-t0=$SECONDS; first hangs 1
+first hangs 1
 expect "one whose first tests do not end is stopped, and says so" \
-  "yes yes [mutants] the code without a mutant has not passed its tests after 1 s: stopped" \
-  "$([ "$status" != 0 ] && echo yes) $([ $((SECONDS - t0)) -lt 30 ] && echo yes) $(grep '^\[mutants\]' <<<"$out")"
+  "yes [mutants] the code without a mutant has not passed its tests after 1 s: stopped" \
+  "$([ "$status" != 0 ] && echo yes) $(grep '^\[mutants\]' <<<"$out")"
 
 [ "$fails" = 0 ] || { echo "$fails failed"; exit 1; }

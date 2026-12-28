@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use everygraph_core::{InsufficientBudget, MemoryError, ReadError};
 use everygraph_format::container::ContainerError;
-use everygraph_host::build::Asked;
+use everygraph_host::build::{Asked, unread};
 use everygraph_host::message::{self, Message};
 use everygraph_ingest::build::BuildError;
 use everygraph_ingest::graph::OpenError;
@@ -174,24 +174,12 @@ pub(crate) fn document(message: &Message) -> Fail {
         .into()
 }
 
-/// `input` is a Parquet file, which a read does not take yet.
-pub(crate) fn parquet(input: &Path) -> Fail {
-    Failure::new("Unsupported")
-        .text("kind", "parquet")
-        .text("file", input.display().to_string())
-        .into()
-}
-
-/// A failure of the text reader on the input that was `asked` for, which reads within
+/// A failure of the read, before its build, of the input that was `asked` for within
 /// `budget_bytes`.
-pub(crate) fn text(asked: &Asked, budget_bytes: u64, e: TextError) -> Fail {
+pub(crate) fn read(asked: &Asked, budget_bytes: u64, e: BuildError) -> Fail {
     match e {
-        TextError::Budget(refused) => budget(&refused, budget_bytes).into(),
-        TextError::Read(cause) => {
-            let file = asked.path.display().to_string();
-            Fail::Os(std::io::Error::other(cause), file)
-        }
-        e => build(asked, budget_bytes, false, BuildError::Text(e)),
+        BuildError::Budget(refused) => budget(&refused, budget_bytes).into(),
+        e => build(asked, budget_bytes, false, e),
     }
 }
 
@@ -213,6 +201,10 @@ fn build(asked: &Asked, budget_bytes: u64, in_memory: bool, e: BuildError) -> Fa
     if let Some(message) = message::invalid_input(&e, asked, budget_bytes) {
         return document(&message);
     }
+    let e = match unread(e, asked) {
+        Ok((path, e)) => return Fail::Os(e, path.display().to_string()),
+        Err(e) => e,
+    };
     match e {
         BuildError::Budget(refused)
         | BuildError::Text(TextError::Budget(refused))
@@ -221,7 +213,6 @@ fn build(asked: &Asked, budget_bytes: u64, in_memory: bool, e: BuildError) -> Fa
         .text("operation", "ingest")
         .count("scratch_in_memory", in_memory.into())
         .into(),
-        BuildError::Text(e) => text(asked, budget_bytes, e),
         BuildError::Memory(e) => memory(e, budget_bytes).into(),
         BuildError::Scratch(e) | BuildError::ScratchRead(e) => {
             Fail::Os(e, "the scratch files".into())
@@ -328,7 +319,7 @@ mod tests {
             ..super::Asked::default()
         };
         let build = |e| super::write(input, 20_000_000, false, WriteError::Build(e));
-        let text = || super::text(input, 20_000_000, TextError::Budget(refused));
+        let text = || super::read(input, 20_000_000, BuildError::Budget(refused));
         for (fail, key, value) in [
             (text(), "when", None),
             (text().begun(), "when", Some("checkpoint")),

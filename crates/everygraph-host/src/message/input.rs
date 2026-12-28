@@ -12,6 +12,7 @@ use everygraph_core::math::ln;
 use everygraph_format::container::{ContainerError, FormatVersion};
 use everygraph_ingest::build::{BuildError, Duplicates};
 use everygraph_ingest::ids::{InvalidKeys, MAX_KEY_BYTES};
+use everygraph_ingest::parquet::{self, ParquetError};
 use everygraph_ingest::text::{
     Compression, Format, IdType, Layout, OnInvalid, Problem, ProblemKind, Summary, TextError,
     TextOptions, TimeUnit,
@@ -26,6 +27,7 @@ use crate::build::{Asked, column_option, settled, unit_option};
 use crate::render::Surface;
 use crate::text::{
     self, WIDTH, command, converted, count, counted, cut, phrases, printable, python_string,
+    shell_word,
 };
 
 /// A file in the way of an output (M-5): a graph file (`ours`), or another file.
@@ -200,6 +202,13 @@ pub fn invalid_input(e: &BuildError, asked: &Asked, budget: u64) -> Option<Messa
     Some(match e {
         BuildError::Text(TextError::Budget(_) | TextError::Read(_)) => return None,
         BuildError::Text(e) => read.text(e),
+        BuildError::Parquet(ParquetError::Read(_)) => return None,
+        BuildError::Parquet(ParquetError::InFile { cause, .. })
+            if matches!(**cause, ParquetError::Read(_)) =>
+        {
+            return None;
+        }
+        BuildError::Parquet(e) => read.parquet(e),
         BuildError::InputChanged => read.changed(),
         BuildError::InvalidKeys(keys) => read.invalid_keys(keys),
         BuildError::ColumnClash(name) => read.column_clash(name),
@@ -384,19 +393,7 @@ impl<'a> Read<'a> {
                     .ways(left.into_iter().collect())
             }
             TextError::UnknownColumn { name, header } => {
-                const SHOWN: usize = 20;
-                let shown: Vec<String> = header.iter().take(SHOWN).map(|n| printable(n)).collect();
-                let more = match header.len().saturating_sub(SHOWN) {
-                    0 => String::new(),
-                    more => format!(", and {more} more"),
-                };
-                self.cannot(e)
-                    .why(vec![format!("The header has: {}{more}.", shown.join(", "))])
-                    .key("column", name.as_str())
-                    .ways(vec![Way::phrase(
-                        "name a column the header has, or give its position, from 1",
-                        "",
-                    )])
+                self.unknown(e, name, ("The header has", header))
             }
             TextError::NoHeader { name } => self.cannot(e).key("column", name.as_str()).ways(vec![
                 Way::phrase("give the column by its position, from 1", ""),
@@ -438,6 +435,194 @@ impl<'a> Read<'a> {
                 (self.cannot(e).key("reason", e.to_string())).ways(vec![again("correct the file")])
             }
         }
+    }
+
+    /// No column is named `name`: those that there are, after what says it of them.
+    fn unknown(&self, e: &dyn Display, name: &str, (are, names): (&str, &[String])) -> Message {
+        const SHOWN: usize = 20;
+        let shown: Vec<String> = names.iter().take(SHOWN).map(|n| printable(n)).collect();
+        let more = match names.len().saturating_sub(SHOWN) {
+            0 => String::new(),
+            more => format!(", and {more} more"),
+        };
+        self.cannot(e)
+            .why(vec![format!("{are}: {}{more}.", shown.join(", "))])
+            .key("column", name)
+            .ways(vec![Way::phrase(
+                "name one of them, or give its position, from 1",
+                "",
+            )])
+    }
+
+    /// Files in Parquet that are no table of edges, or of which rows are not valid.
+    fn parquet(&self, e: &ParquetError) -> Message {
+        // What a text says too.
+        let same = match e {
+            ParquetError::BeyondColumns {
+                position,
+                columns: 1,
+                of_nodes: true,
+            } => {
+                let asked = self.asked.node_id.as_ref();
+                let left = asked.map(|column| column_option("node_id", column));
+                let way = left.map(|(python, command)| leave_out(&command, &python));
+                return (self.cannot(e).key("column", format!("column {position}")))
+                    .ways(way.into_iter().collect());
+            }
+            ParquetError::BeyondColumns {
+                position, columns, ..
+            } => TextError::BeyondColumns {
+                position: *position,
+                columns: *columns,
+            },
+            ParquetError::NoColumnLeft(columns) => TextError::NoColumnLeft(*columns),
+            ParquetError::SameColumn(name) => TextError::SameColumn(name.clone()),
+            ParquetError::UnitOfDates(column) => TextError::UnitOfDates {
+                column: column.clone(),
+            },
+            ParquetError::UnknownColumn { name, columns } => {
+                return self.unknown(e, name, ("Its columns are", columns));
+            }
+            _ => return self.of_parquet(e),
+        };
+        self.text(&same)
+    }
+
+    /// What only a file in Parquet says.
+    fn of_parquet(&self, e: &ParquetError) -> Message {
+        let again = Way::phrase("write it again, with DuckDB, pandas or Polars", "");
+        let ways =
+            match e {
+                ParquetError::NameTwice { name, positions } => {
+                    let [first, next] = [positions[0], positions[1]];
+                    return (self.cannot(e).key("column", name.as_str()))
+                        .why(vec![format!("Columns {first} and {next} have that name.")])
+                        .ways(vec![Way::phrase(
+                            "give the position of the one to read, from 1",
+                            "",
+                        )]);
+                }
+                ParquetError::InvalidRows(rows) => return self.invalid_parquet_rows(rows),
+                ParquetError::Changed => return self.changed(),
+                ParquetError::InFile { file, cause } => {
+                    let one = Self {
+                        file: printable(file),
+                        layout: self.layout.clone(),
+                        ..*self
+                    };
+                    return one.parquet(cause);
+                }
+                ParquetError::Codec(_) => {
+                    let to = self.file.strip_suffix(".parquet").unwrap_or(&self.file);
+                    let copy = format!(
+                        "COPY (FROM '{}') TO '{}-zstd.parquet' (CODEC zstd)",
+                        self.file.replace('\'', "''"),
+                        to.replace('\'', "''")
+                    );
+                    let note = "write it again with zstd, which is read";
+                    vec![Way::phrase(
+                        &format!("duckdb -c {}", shell_word(&copy)),
+                        note,
+                    )]
+                }
+                ParquetError::FractionOfTime(column) => {
+                    let ways = [self.seconds(), self.leave_out(&[Role::Time])];
+                    return (self.cannot(e).key("column", column.as_str()))
+                        .ways(ways.into_iter().flatten().collect());
+                }
+                ParquetError::WrongType { column, role, .. } => {
+                    let types = match *role {
+                        "a weight" => "a weight has numbers",
+                        "a time" => "a time has timestamps, dates or whole numbers",
+                        _ => "identifiers are integers or text",
+                    };
+                    return (self.cannot(e).key("column", column.as_str())).ways(vec![
+                        Way::phrase(&format!("name another column: {types}"), ""),
+                    ]);
+                }
+                ParquetError::IdsOfType { column, .. } => {
+                    let ids = self.asked.text.ids.name();
+                    let way = leave_out(&format!("--ids {ids}"), &format!("ids=\"{ids}\""));
+                    return (self.cannot(e).key("column", column.as_str())).ways(vec![way]);
+                }
+                ParquetError::TwoTypes(_) => vec![Way::phrase(
+                    "write the two columns with one type: integers, or text",
+                    "",
+                )],
+                ParquetError::OtherType { column, .. } => {
+                    return (self.cannot(e).key("column", column.as_str())).ways(vec![
+                        Way::phrase("give that column one type in all the files", ""),
+                    ]);
+                }
+                ParquetError::Folder { .. } => vec![Way::phrase(
+                    "leave out that folder with a pattern, or give it a value",
+                    "",
+                )],
+                _ => vec![again],
+            };
+        (self.cannot(e).key("reason", e.to_string())).ways(ways)
+    }
+
+    /// Files in Parquet of which rows are not valid: each problem at its row, counted from 1,
+    /// and how many there are.
+    fn invalid_parquet_rows(&self, summary: &parquet::Summary) -> Message {
+        let file = |p: &parquet::Problem| {
+            let named = summary.files.iter().find(|&&(file, _)| file == p.file);
+            named.map_or_else(
+                || self.asked.path.display().to_string(),
+                |(_, name)| name.clone(),
+            )
+        };
+        let mut why: Vec<String> = (summary.problems.iter())
+            .map(|p| {
+                let row = count(p.row + 1);
+                format!(
+                    "{}, row {row}: {}",
+                    printable(&file(p)),
+                    printable(&p.to_string())
+                )
+            })
+            .collect();
+        let invalid = summary.invalid_rows;
+        let shown = u64::try_from(summary.problems.len()).unwrap_or(u64::MAX);
+        if invalid > shown {
+            why.push(format!("and {} more", count(invalid - shown)));
+        }
+        let rows = summary.rows + summary.node_rows + invalid;
+        why.push(format!(
+            "Every row was checked: {}, {} of them invalid.",
+            counted(rows, "row", "rows"),
+            count(invalid)
+        ));
+        let (what, them) = match invalid {
+            1 => ("1 row is not valid".to_owned(), "it"),
+            n => (format!("{} rows are not valid", count(n)), "them"),
+        };
+        let fewer = counted(invalid, "row", "rows");
+        let skip = self.skip(&format!("leave {them} out: the graph has {fewer} fewer"));
+        let problems: Vec<Value> = (summary.problems.iter())
+            .map(|p| {
+                json!({"file": file(p), "row": p.row + 1, "problem": p.to_string(),
+                       "column": p.column})
+            })
+            .collect();
+        let of_nodes = (self.asked.nodes.as_ref()).filter(|_| summary.invalid_nodes == invalid);
+        let read = of_nodes.map_or_else(
+            || self.file.clone(),
+            |nodes| printable(&nodes.display().to_string()),
+        );
+        let headline = format!("Cannot read {read}: {what}.");
+        Message::new("InvalidInput", headline)
+            .why(why)
+            .key("problems", problems)
+            .key("invalid_rows", invalid)
+            .key("rows_checked", rows)
+            .ways(
+                [again("correct those rows")]
+                    .into_iter()
+                    .chain(skip)
+                    .collect(),
+            )
     }
 
     /// The keys that a document has of the rows `summary` that are not valid.
@@ -973,21 +1158,46 @@ pub fn unknown_node(node: &str, graph: &str, of: Option<(u64, u64)>) -> Message 
         )])
 }
 
-/// A Parquet file given to a build on `surface`, which reads text edge lists only for
-/// now.
+/// The folder or the pattern `path` has no Parquet file.
 #[must_use]
-pub fn parquet(surface: Surface, file: &str) -> Message {
-    let operation = match surface {
-        Surface::Command => "ingest",
-        Surface::Python => "eg.read",
+pub fn no_files(path: &Path) -> Message {
+    let name = path.display().to_string();
+    let shown = printable(&name);
+    let (message, reason, way) = if path.is_dir() {
+        (
+            format!("Cannot read {shown}: it has no Parquet file."),
+            "it has no Parquet file",
+            "give a folder of .parquet files, or the path of one file",
+        )
+    } else {
+        (
+            format!("No file matches {shown}."),
+            "no file matches the pattern",
+            "check the pattern: * and ? are of one name, and ** is folders at any depth",
+        )
     };
-    let reason = "it is a Parquet file, and Parquet is not read yet: edges are read from \
-                  text (CSV, TSV or whitespace; plain, .gz or .zst)";
-    let ways = vec![Way::phrase(
-        "write it as CSV with DuckDB or pandas, then read the CSV",
-        "",
-    )];
-    super::unsupported(surface, operation, file, reason, ways)
+    Message::new("InvalidInput", message)
+        .key("path", name)
+        .key("reason", reason)
+        .ways(vec![Way::phrase(way, "")])
+}
+
+/// A table of nodes, `nodes`, of which itself or the edges are a text.
+#[must_use]
+pub fn nodes_of_text(nodes: &Path) -> Message {
+    let nodes = nodes.display().to_string();
+    let headline = format!("Cannot read {} as a table of nodes.", printable(&nodes));
+    let reason = "a table of nodes and its edges are both read from Parquet";
+    Message::new("InvalidInput", headline)
+        .why(vec![
+            "A table of nodes and its edges are both read from Parquet.".to_owned(),
+        ])
+        .key("path", nodes)
+        .key("reason", reason)
+        .ways(vec![Way::phrase(
+            "write the two as Parquet, with DuckDB or pandas",
+            "",
+        )])
 }
 
 /// An export of `graph`, read from `input`, with `count` names that are not UTF-8, the `first`

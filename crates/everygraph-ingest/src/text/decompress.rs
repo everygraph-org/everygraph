@@ -76,6 +76,7 @@ pub(super) fn reader<'a, S: ByteSource + Sync>(
             source,
             next: 0,
             group,
+            threads: par::sum_over_threads(|| Some(1)).unwrap_or(1),
             ready: Vec::new().into_iter(),
             content: None,
             held: Reservation::empty(memory, DECOMPRESSION, MemoryKind::Anonymous),
@@ -229,6 +230,8 @@ struct ZstdReader<'a, S: ByteSource> {
     next: u64,
     /// Compressed bytes decoded in parallel at once; 0 streams every frame.
     group: u64,
+    /// The threads that decode them, counted once: each count calls them all.
+    threads: u64,
     /// The frames of the group not read yet, each with its content; without, it is
     /// streamed.
     ready: std::vec::IntoIter<(DataFrame, Option<Vec<u8>>)>,
@@ -287,7 +290,6 @@ impl<S: ByteSource + Sync> ZstdReader<'_, S> {
         // The list of the last group, which `held` covers.
         self.ready = Vec::new().into_iter();
         self.held.shrink(self.held.bytes());
-        let threads = par::sum_over_threads(|| Some(1)).unwrap_or(1);
         let mut frames = Vec::new();
         let (mut budget, mut contents, mut decoder) = (self.group, 0, 0);
         while self.next < self.source.len() {
@@ -314,7 +316,7 @@ impl<S: ByteSource + Sync> ZstdReader<'_, S> {
             let room = frame.decoded.min(cap);
             let its_decoder = block_of(compressed) + decoder_bytes(history, compressed);
             let with = (contents + room + FRAME_ENTRY, decoder.max(its_decoder));
-            let workers = threads.min(widen(frames.len()) + 1);
+            let workers = self.threads.min(widen(frames.len()) + 1);
             let holds = with.0 + workers * with.1;
             let joins = compressed <= budget
                 && history <= cap

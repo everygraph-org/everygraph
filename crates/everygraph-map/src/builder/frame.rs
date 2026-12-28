@@ -7,7 +7,7 @@
 use std::num::NonZeroUsize;
 use std::ops::Range;
 
-use everygraph_community::map::{Kind, StoredMap};
+use everygraph_community::map::{Kind, RegionCounts, StoredMap};
 use everygraph_core::{ByteSource, Memory, NodeArray, par};
 
 use super::shown::RULE;
@@ -108,7 +108,10 @@ impl Shape {
         let (mut level, mut left, mut below) = (Width::default(), 1_u64, 0_u64);
         level.regions = 1;
         let mut deep = false;
-        tree.each_region(|g, nodes, children| {
+        tree.each_region(|g, region| {
+            let RegionCounts {
+                nodes, children, ..
+            } = region;
             match radius(g) {
                 Ok(radius) => tiles = tiles.saturating_add(begins(nodes, children, radius)),
                 Err(e) => failed = Some(e),
@@ -207,9 +210,9 @@ impl Regions {
         let mut child = array(memory, "map regions", count + 1, |_| 1_u32)?;
         let mut nodes = array(memory, "map regions", count, |_| 0_u32)?;
         let (ends, sizes) = (whole_mut(&mut child), whole_mut(&mut nodes));
-        tree.each_region(|g, size, children| {
-            ends[g as usize + 1] = ends[g as usize].saturating_add(children);
-            sizes[g as usize] = size;
+        tree.each_region(|g, region| {
+            ends[g as usize + 1] = ends[g as usize].saturating_add(region.children);
+            sizes[g as usize] = region.nodes;
         })?;
         let parent = tree.parents(memory)?;
         let mut first = array(memory, "map regions", count, |_| 0_u32)?;
@@ -335,10 +338,7 @@ impl Regions {
     }
 
     /// The disc of each region on the map from that in its parent's: inside its parent's, and
-    /// apart from its siblings', in the stored values (§ 3.5). The centre is the nearest value to
-    /// its exact place, and the radius is that much smaller. One of which nothing is left has the
-    /// centre of its parent and the radius [`NO_ROOM`], and so has all that it holds: were it as
-    /// large as its parent, its nodes would be drawn, one on the other.
+    /// apart from its siblings', in the stored values (§ 3.5).
     pub(super) fn place<S: ByteSource>(
         &self,
         layout: &StoredLayout<'_, S>,
@@ -348,22 +348,27 @@ impl Regions {
         let mut discs = array(memory, "map discs", self.count(), |_| ROOT)?;
         let discs_of = whole_mut(&mut discs);
         for g in 1..self.count() {
-            let around = discs_of[self.parent[g] as usize];
-            let [x, y, r] = own[g].map(f64::from);
-            let (cx, cy) = (at(around.0, around.2, x), at(around.1, around.2, y));
-            let moved = {
-                let of = |c: f32, centre: f32, x: f64| {
-                    f64::from(c) - (f64::from(centre) + f64::from(around.2) * x)
-                };
-                let (dx, dy) = (of(cx, around.0, x), of(cy, around.1, y));
-                (dx * dx + dy * dy).sqrt()
-            };
-            let r = below(f64::from(around.2) * r - moved);
-            let r = shrunk(r, |r| inside((cx, cy, r), around));
-            discs_of[g] = r.map_or((around.0, around.1, NO_ROOM), |r| (cx, cy, r));
+            discs_of[g] = placed(own[g], discs_of[self.parent[g] as usize]);
         }
         Ok(discs)
     }
+}
+
+/// The disc on the map of a region from its disc in that of its parent, which is `around`. The
+/// centre is the nearest value to its exact place, and the radius is that much smaller. One of
+/// which nothing is left has the centre of its parent and the radius [`NO_ROOM`], and so has all
+/// that it holds: were it as large as its parent, its nodes would be drawn, one on the other.
+fn placed(own: crate::layout::Disc, around: Disc) -> Disc {
+    let [x, y, r] = own.map(f64::from);
+    let (cx, cy) = (at(around.0, around.2, x), at(around.1, around.2, y));
+    // The two centres are near each other, so their difference loses nothing. A sum of the
+    // centre and the place would lose all of a place far smaller than the centre.
+    let moved =
+        |c: f32, centre: f32, x: f64| (f64::from(c) - f64::from(centre)) - f64::from(around.2) * x;
+    let (dx, dy) = (moved(cx, around.0, x), moved(cy, around.1, y));
+    let r = below(f64::from(around.2) * r - (dx * dx + dy * dy).sqrt());
+    let r = shrunk(r, |r| inside((cx, cy, r), around));
+    r.map_or((around.0, around.1, NO_ROOM), |r| (cx, cy, r))
 }
 
 /// `centre + radius · x`, in binary32.
@@ -473,6 +478,25 @@ pub(super) fn places<S: ByteSource>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::egmap::geometry::apart;
+
+    /// Two siblings in a disc whose radius is lost beside its centre (6.8e-18 and 8.4e-18 in one
+    /// of 1.7e-17) as in a wide one: each is in its parent's, and they are apart or one has no
+    /// room.
+    #[test]
+    fn siblings_never_overlap_however_small_the_disc_around_them() {
+        let own = [[-0.5, 0.1, 0.4], [0.45, -0.1, 0.495]];
+        let mut radius = 0.017;
+        for exponent in 3..=40 {
+            radius /= 10.0;
+            let around = (0.4, 0.7, radius);
+            let [a, b] = own.map(|own| placed(own, around));
+            let room = |d: Disc| d.2 > NO_ROOM;
+            assert!(!room(a) || !room(b) || apart(a, b), "{a:?} on {b:?}");
+            assert!([a, b].into_iter().all(|d| !room(d) || inside(d, around)));
+            assert_eq!(room(a) && room(b), exponent < 8, "{a:?}, {b:?}");
+        }
+    }
 
     /// A step at a time from 1 down to the least of these is a thousand million steps: a file
     /// whose layout breaks its rules would hold the builder for hours.

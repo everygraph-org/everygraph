@@ -87,7 +87,7 @@ Each long step prints its plan first, with its peak memory, its scratch and the 
 its result, and asks nothing. It never takes more than the budget. The second
 `pagerank` reads the result that the graph file keeps.
 
-Issues: #33, #53, #1132, #467.
+Issues: #53, #1132, #467.
 
 ### Story 3: neighbours, and a path that avoids the hubs
 
@@ -768,7 +768,8 @@ understood, and the plan and the progress when the read is long.
 
 | Parameter | Meaning |
 |---|---|
-| `data` | The path of a text: CSV, TSV or fields separated by spaces, plain, `.gz` or `.zst`. Parquet (planned #33); GraphML, GEXF, Matrix Market (planned #85); a table in memory (planned #1025). A `.eg` file is refused here: `eg.open` opens it. |
+| `data` | The path of a text: CSV, TSV or fields separated by spaces, plain, `.gz` or `.zst`. Or Parquet: a file, a folder of files, or a pattern of their names (§ 3.1.1). GraphML, GEXF, Matrix Market (planned #85); a table in memory (planned #1025). A `.eg` file is refused here: `eg.open` opens it. |
+| `nodes`, `node_id` | A table of nodes in Parquet, named in the same way, and the column of its identifiers, by name or position. Each identifier is a node, also with no edge. Left out, `node_id` is `id`, else `node`, else the first column. The other columns are ignored, and listed (their values: planned #839). |
 | `source`, `target` | The columns of the two ends, by the name in the header or the position from 1 (a header name that is a number comes first). Left out: `from`/`to`, `source`/`target` or `src`/`dst`, else the first two that have a name. |
 | `weight`, `time` | Optional columns, named in the same way. They become the weight and the time of the graph. The other columns are ignored, and listed (all of them: planned #839). |
 | `time_unit` | What the numbers of the time column count since 1970. Without it whole numbers stay as they are written, and a number with a fraction is refused. ISO 8601 dates take no unit. |
@@ -776,12 +777,33 @@ understood, and the plan and the progress when the read is long.
 | `self_loops` | `"drop"` leaves out the edges from a node to itself and counts them. `"keep"` keeps them. |
 | `duplicates` | What to do with several edges between one pair (on an undirected graph `a,b` and `b,a` are one pair). `"events"` keeps each one, and the algorithms read the pair once with its weight. `"collapse"` keeps the first in input order, with its columns, and counts the others as dropped. `"sum"` keeps one edge with the sum of the weights, the number of edges (`edges`) and the first and last time. |
 | `ids` | How identifiers are read. `"auto"` chooses from the first rows (§ 2.2); a value that does not fit is an invalid row, reported with its line. `"uint64"` and `"int64"` read decimal integers, and count those that lose a zero at the start. `"string"` keeps each one as it is written. |
-| `comments` | `True` passes over the lines at the head that start with `#` or `%`, and says so. `False` reads them as rows. |
+| `comments` | `True` passes over the lines at the head that start with `#` or `%`, and says so. `False` reads them as rows. Parquet has no such lines, so it changes nothing there. |
 | `skip_invalid` | `False` refuses a file with an invalid row and shows the rows. `True` leaves them out and counts them. |
 | `out` | Where the `.eg` goes. Left out: beside the input when it has 100 MB or more, else the graph stays in memory (§ 2.8). An existing file: § 2.7. |
 
 `memory`, `threads` and `temp_dir` given here, or to `eg.open`, become the defaults of
 the graph.
+
+#### 3.1.1 Data in Parquet
+
+```python
+g = eg.read("transfers", time="day", nodes="accounts.parquet", node_id="address")
+g = eg.read("transfers/day=2024-03-*/*.parquet")
+```
+
+- **A folder** is read with the folders in it: each file whose name ends in `.parquet`, in the
+  order of the paths. A name that starts with `_` or `.` is passed over. The graph goes beside
+  the folder, as `transfers.eg`. A link to a folder is followed, unless it leads to files that are
+  read without it. A link to a file is one more file: its rows are read again.
+- **A folder `day=2024-03-01`** gives the column `day` to its files, as programs in the style
+  of Hive write it, also when it is on the path that is given. It can be the time or the weight.
+- **A pattern** has `*`, `?` and `[a-z]` in a name, and `**` for folders at any depth. The
+  graph goes beside the last folder before the first of them. In a shell it is in quotes.
+- The columns are found by their names in each file, and a column that was given by its position is
+  at that position in each. A name that two columns have is refused: give the position. A column that
+  is read has one type in all.
+- The types say what the identifiers are, so `ids` of another type is refused.
+- A table of nodes and its edges are both in Parquet, with identifiers of one type.
 
 **`eg.open`** opens a `.eg` file. It reads the header and the table of contents only,
 whatever the size of the file, and raises `CorruptFile` when they are damaged. What it does not
@@ -1585,7 +1607,8 @@ like.
 ### 5.1 Commands
 
 ```text
-everygraph ingest FILE   [--source COLUMN] [--target COLUMN]
+everygraph ingest FILE   [--nodes FILE [--node-id COLUMN]]
+                         [--source COLUMN] [--target COLUMN]
                          [--weight COLUMN]
                          [--time COLUMN [--time-unit s|ms|us|ns]]
                          [--directed | --undirected]
@@ -1609,7 +1632,7 @@ everygraph completions SHELL
 
 | Command | Does | Python | Built |
 |---|---|---|---|
-| `ingest FILE` | Reads a file of edges and builds `NAME.eg` beside it. It always writes a file. An existing one is opened, continued or refused (§ 2.7). | `eg.read(…)` | yes |
+| `ingest FILE` | Reads a table of edges, a text or Parquet (§ 3.1.1), and builds `NAME.eg` beside it. It always writes a file. An existing one is opened, continued or refused (§ 2.7). | `eg.read(…)` | yes |
 | `info GRAPH` | What the file holds and what was computed so far. | `g.info()` (planned #464) | yes |
 | `run NAME GRAPH` | A whole-graph algorithm: `pagerank`, `communities`, `bfs` (it takes one `NODE`), `components`, `kcore`, `degrees`, `triangles`. Its options are the parameters of the method. | `g.NAME(…)` | yes |
 | `explain NAME GRAPH` | The plan of `run NAME GRAPH` with the same options, as `run … --dry-run` prints it. It runs and writes nothing. | `g.explain("NAME", …)` | yes |
@@ -1652,7 +1675,7 @@ An option means on every command what § 2.4 says of its parameter.
 
 | Command | Its own options |
 |---|---|
-| `ingest` | `--source`, `--target`, `--weight`, `--time COLUMN`: each a name in the header or a position from 1. `--time-unit s\|ms\|us\|ns`, `--directed`, `--undirected`, `--self-loops drop\|keep`, `--duplicates events\|collapse\|sum`, `--ids auto\|uint64\|int64\|string`, `--no-comments`, `--skip-invalid` |
+| `ingest` | `--nodes FILE`, `--node-id COLUMN`: a table of nodes. `--source`, `--target`, `--weight`, `--time COLUMN`: each a name in the header or a position from 1. `--time-unit s\|ms\|us\|ns`, `--directed`, `--undirected`, `--self-loops drop\|keep`, `--duplicates events\|collapse\|sum`, `--ids auto\|uint64\|int64\|string`, `--no-comments`, `--skip-invalid` |
 | `run pagerank` | `--damping X`, `--tol X`, `--max-iter N`, `--precision full\|low`; `--personalize FILE`, one identifier per line or a table with a column `node` (planned #1024) |
 | `run components` | `--strong` |
 | `run bfs` | `--direction out\|in\|both`, `--max-hops N` |
@@ -2131,7 +2154,7 @@ stubs of § 3 and against `everygraph --json-usage`.
 | Name | Built | Story |
 |---|---|---|
 | `eg.read` of a text | yes | 1, 2, 9 |
-| `eg.read` of a table in memory; of Parquet | planned #1025; planned #33 | |
+| `eg.read` of a table in memory | planned #1025 | |
 | `eg.open` | yes | 3, 8 |
 | `eg.from_edges` | planned #1025 | 10 |
 | `eg.from_networkx` | planned #1025 | — |
@@ -2242,7 +2265,7 @@ stubs of § 3 and against `everygraph --json-usage`.
 | Story | Data | Memory | Questions | Groups | Map | Product | Insight |
 |---|---|---|---|---|---|---|---|
 | 1 A file to communities | #1025 | | | #281 | | #467 | |
-| 2 Larger than memory | #33 | #53, #1132 | | | | #467 | |
+| 2 Larger than memory | | #53, #1132 | | | | #467 | |
 | 3 Neighbours and a path | | | #840, #1043 | | | #467 | #91 |
 | 4 Between two dates | | | #1037 | #281 | | #467 | |
 | 5 Map and share | | | | | #722, #1033, #1039, #75, #76 | #467 | |
@@ -2263,7 +2286,7 @@ stubs of § 3 and against `everygraph --json-usage`.
 | Overrides of the planner (regime, read mode) | `memory`, `threads`, `temp_dir`, `precision` and `deterministic` are public. The engine has expert overrides, off by default and always shown by `explain`. They get a public name when a measured case shows that the default is wrong. |
 | A variant of community detection with less memory | None: Leiden needs 64-bit weights. A refusal offers a larger budget. |
 | The minimum and the maximum of a weight over repeated edges | `duplicates="sum"` gives the sum, the count and the first and last time. |
-| A table of nodes: identifiers with their properties, isolated nodes included | Planned #33, and their properties #839. Until then `nodes=` of a filter reads the degrees only. |
+| The properties of the nodes, from their table | Planned #839. Until then `nodes=` of a filter reads the degrees only. |
 | The type of an edge as a filter | Planned #839. |
 | Eigenvector centrality | Planned #440, as `g.eigenvector()` (§ 3.2). |
 | Betweenness, closeness and harmonic centrality | Planned #52, by the names `g.betweenness()`, `g.closeness()`, `g.harmonic()`. |

@@ -116,8 +116,21 @@ fn an_export_names_the_command_that_reads_it_as_the_same_graph() {
             identity(&dir, "again.eg"),
             "{asked}"
         );
+        // The types of Parquet say how the identifiers are read.
+        let out = run(&dir, &["export", "g.eg", "--out", "typed.parquet"]);
+        let said = stderr(&out);
+        let next = said.lines().find_map(|l| l.strip_prefix("  next: "));
+        let asked = options.split("--ids").next().unwrap().trim_end();
+        let command = format!("everygraph ingest typed.parquet {asked}");
+        assert_eq!(next, (!asked.is_empty()).then_some(&*command), "{said}");
+        let command = next.unwrap_or("everygraph ingest typed.parquet");
+        let args = [command, "--out typed.eg"].join(" ");
+        ok(&dir, &args.split(' ').skip(1).collect::<Vec<_>>());
+        let ranks = fs::read_to_string(dir.join("pagerank-g.eg.csv")).unwrap();
+        assert_eq!(ranks, pagerank(&dir, "typed.eg"), "{asked}");
+        assert_eq!(identity(&dir, "g.eg"), identity(&dir, "typed.eg"));
         // No line for a file that an ingest refuses.
-        for name in ["e.parquet", "e.arrow", "e.json"] {
+        for name in ["e.arrow", "e.json"] {
             let out = run(&dir, &["export", "g.eg", "--out", name]);
             assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
             assert!(!stderr(&out).contains("next:"), "{}", stderr(&out));

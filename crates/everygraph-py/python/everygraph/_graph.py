@@ -156,6 +156,8 @@ def _choice(name: str, value: str, options: tuple[str, ...]) -> str:
 def read(
     data: str | os.PathLike[str],
     *,
+    nodes: str | os.PathLike[str] | None = None,
+    node_id: str | int | None = None,
     source: str | int | None = None,
     target: str | int | None = None,
     weight: str | int | None = None,
@@ -174,8 +176,9 @@ def read(
     temp_dir: str | os.PathLike[str] | None = None,
     progress: ProgressArg = True,
 ) -> Graph:
-    """Reads a text edge list (CSV, TSV or whitespace; plain, `.gz` or `.zst`) and
-    returns its graph. The ends of an edge are the columns named `from`/`to`,
+    """Reads a table of edges and returns its graph: a text (CSV, TSV or whitespace; plain,
+    `.gz` or `.zst`) or Parquet, one file, a folder of files or a pattern of their names
+    (`"transfers/day=2024-*/*.parquet"`). The ends of an edge are the columns named `from`/`to`,
     `source`/`target` or `src`/`dst`, else the first two that have a name; a column is
     asked for by its name in the header or by its position from 1 (`time=3`). The graph is
     directed when a comment at the head of the file (`# Directed graph`) or those names say
@@ -194,9 +197,17 @@ def read(
         >>> g.num_nodes, g.num_edges
         >>> g = eg.read("calls.csv", weight="minutes", time="when", time_unit="ms")
 
+    With edges in Parquet, `nodes` is a table of nodes in Parquet, named in the same way:
+    each identifier in its column `node_id` (`id`, `node` or the first by default) is a
+    node, also without an edge::
+
+        >>> g = eg.read("transfers", time="day", nodes="accounts.parquet")
+
     `memory`, `threads` and `temp_dir` become the defaults of the graph's calls.
     """
     path = pathlib.Path(data)
+    if node_id is not None and nodes is None:
+        raise ValueError("node_id= is a column of a table of nodes: give the table with nodes=.")
     budget, origin = _build_memory(memory)
     pool = _threads(threads)
     progress = _progress_arg(progress)
@@ -227,6 +238,8 @@ def read(
 
     asked = {
         "out": None if out is None else str(out),
+        "nodes": None if nodes is None else str(pathlib.Path(nodes)),
+        "node_id": column("node_id", node_id),
         "source": column("source", source),
         "target": column("target", target),
         "weight": column("weight", weight),

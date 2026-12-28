@@ -231,11 +231,11 @@ fn input_of(
     block: usize,
     options: everygraph_ingest::build::BuildOptions,
 ) -> BuildInput {
-    use everygraph_ingest::build::Sample;
+    use everygraph_ingest::build::{Sample, Silent};
     use everygraph_ingest::hooks::open_with_chunk;
     let reader = open_with_chunk(MemorySource::new(text), &text_options(text), block).unwrap();
     BuildInput {
-        sample: Sample::within(&reader, &Memory::unlimited())
+        sample: Sample::within(&reader, &Memory::unlimited(), &Silent)
             .unwrap()
             .unwrap(),
         options,
@@ -1853,9 +1853,10 @@ fn a_single_block_build_completes_at_its_least_and_no_lower() {
             block,
         )
         .unwrap();
-        let sample = everygraph_ingest::build::Sample::within(&reader, &Memory::unlimited())
-            .unwrap()
-            .unwrap();
+        let sample =
+            everygraph_ingest::build::Sample::within(&reader, &Memory::unlimited(), &Silent)
+                .unwrap()
+                .unwrap();
         assert_eq!(sample.blocks, 1);
         let graph = everygraph_ingest::build::GraphOptions {
             directed,
@@ -2120,7 +2121,7 @@ fn complete_from_their_least(paged: bool) {
 /// `Identifiers::needs`), the build fails inside them at the least named.
 #[test]
 fn a_build_whose_dictionary_binds_once_its_identifiers_are_read_completes_at_the_least_named() {
-    use everygraph_ingest::build::{BuildOptions, GraphOptions, Sample};
+    use everygraph_ingest::build::{BuildOptions, GraphOptions, Sample, Silent};
     use everygraph_ingest::hooks::open_with_chunk;
     use everygraph_ingest::ids::KeyKind;
     let (block, cores) = (64 << 10, 2);
@@ -2132,7 +2133,7 @@ fn a_build_whose_dictionary_binds_once_its_identifiers_are_read_completes_at_the
     let mut options = BuildOptions::new(GraphOptions::default(), threads(1));
     options.ids = options.ids.with_kind(KeyKind::Bytes);
     let input = BuildInput {
-        sample: Sample::within(&reader.unwrap(), &Memory::unlimited())
+        sample: Sample::within(&reader.unwrap(), &Memory::unlimited(), &Silent)
             .unwrap()
             .unwrap(),
         options,
@@ -2603,6 +2604,8 @@ fn the_document_of_a_build_says_its_sample_its_regime_and_its_kept_phases() {
         command: "everygraph ingest e.txt",
         input: std::path::Path::new("e.txt"),
         input_bytes: text.len() as u64,
+        parquet_files: None,
+        nodes: None,
         layout: reader.layout(),
         kept,
         directed_from: DirectedFrom::Caller,

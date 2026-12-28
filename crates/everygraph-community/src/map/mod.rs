@@ -11,11 +11,10 @@
 //!   smallest cover), each community of T in the group that holds most of its nodes.
 //! - **Below T**, every region of more than `leaf` nodes is split again by Leiden on
 //!   its own induced subgraph, with its own null model ([`MapOptions::region_objective`]),
-//!   until regions are that small. A region where Leiden finds one community is cut
-//!   into bins of consecutive nodes in a breadth-first order of its subgraph, each a
-//!   subcommunity of at most `leaf` nodes. Each region is solved alone, with the run's
-//!   seed, so its split depends only on its subgraph: not on the rest of the graph, its
-//!   id or the order of the work.
+//!   until regions are that small. A region where Leiden finds one community is one
+//!   leaf at any size. Each region is solved alone, with the run's seed, so its split
+//!   depends only on its subgraph: not on the rest of the graph, its id or the order of
+//!   the work.
 //! - **Tails:** a region with more than `F` children keeps its `F − 1` largest and one
 //!   aggregate of the others, "+N smaller communities". The communities without an
 //!   edge are one aggregate of their own under the root.
@@ -50,7 +49,7 @@ use crate::{Objective, Options, modularity};
 
 pub use amount::AmountType;
 pub(crate) use check::check;
-pub use read::StoredMap;
+pub use read::{RegionCounts, StoredMap};
 pub use store::{OPERATION, VERSION, key, store};
 pub use upper::coarse_leiden;
 
@@ -64,9 +63,8 @@ pub enum Kind {
     Super,
     /// A community of the partition.
     Community,
-    /// A part of a community, found by splitting it again for the map, or a bin of a
-    /// region that Leiden cannot split: a subdivision made for readability, never a
-    /// community of the partition.
+    /// A part of a community, found by splitting it again for the map: a subdivision
+    /// made for readability, never a community of the partition.
     Subcommunity,
     /// The smaller children of one parent shown as one region, "+N smaller
     /// communities". An aggregate inside an aggregate is not drawn.
@@ -105,7 +103,7 @@ pub struct MapOptions {
     /// The target fan-out: no region has more children than its end, and [`Shape`]
     /// reports the share of parents inside it. 8 to 64 by default.
     pub fan_out: RangeInclusive<u32>,
-    /// The most nodes of a leaf: regions of more nodes are split again; 64 by default.
+    /// Regions of more nodes are split again, where Leiden finds a split; 64 by default.
     pub leaf: u32,
     /// What Leiden maximizes when it splits a region: the Reichardt–Bornholdt form at
     /// resolution 1 with the region's own null model. [`Objective::Modularity`], the
@@ -168,9 +166,9 @@ pub struct Shape {
     pub super_resolution: Option<f64>,
     /// Rounds of splits below the partition.
     pub rounds: u32,
-    /// Regions above the leaf size that Leiden could not split, so cut into bins, and
-    /// their nodes.
-    pub binned: (u32, u64),
+    /// Leaves of more nodes than the leaf size, one community each to Leiden, and their
+    /// nodes.
+    pub whole: (u32, u64),
     /// Nodes with an aggregate on their path from the root.
     pub under_aggregate: u64,
     /// The modularity of the top level as drawn: the root's children, each aggregate
@@ -403,7 +401,7 @@ pub fn build<S: Source>(
         memory,
         settings,
         &sub,
-        (options.leaf, fan_out),
+        options.leaf,
         &mut tree,
         leaf.whole_mut(),
         first,
@@ -414,7 +412,7 @@ pub fn build<S: Source>(
         cover,
         super_resolution: resolution,
         rounds: done.rounds,
-        binned: done.binned,
+        whole: done.whole,
         ..measure(source, memory, settings, &tree, leaf.whole())?
     };
     Ok(MapTree {
@@ -511,7 +509,7 @@ fn measure<S: Source>(
         cover: 0,
         super_resolution: None,
         rounds: 0,
-        binned: (0, 0),
+        whole: (0, 0),
         under_aggregate,
         top_modularity: modularity(source, memory, settings, top.whole(), 1.0)?,
     })

@@ -161,12 +161,12 @@ fn run(path: &Path, common: &Common, topology: bool) -> Result<u8, Failure> {
         facts: vec![size(written), counted(rows, "edge", "edges")],
         seconds,
         read_again: match format {
-            Format::Csv => {
+            Format::Csv | Format::Parquet => {
                 let ids = nodes.dictionary().column();
-                read_again(&graph, ids, &record, (out, &memory))
+                read_again(&graph, ids, &record, (out, format, &memory))
             }
-            // `ingest` reads no file of these yet.
-            Format::Parquet | Format::Arrow | Format::Json => None,
+            // `ingest` reads no file of these.
+            Format::Arrow | Format::Json => None,
         },
         left_out: left_out(&columns, alone, repeated),
         ..MadeReport::default()
@@ -239,19 +239,19 @@ fn names_come_back<S: everygraph_core::ByteSource + Sync>(
     Err(Failure::of(message, failure::USAGE).on_existing_file())
 }
 
-/// The command that reads `out`, a text of the edges of `graph`, as the same graph; `None`
+/// The command that reads `out`, the edges of `graph` in `format`, as the same graph; `None`
 /// when an ingest without options does.
 ///
 /// The names `source` and `target` say that the edges have a direction, and an ingest drops
-/// the loops. How the identifiers are read, their first rows say, so the reader is asked; an
-/// option that it might not need is named when it does not answer in `memory`. Where the
-/// graph that an ingest writes by itself has a file in its way, which may be `graph`, the
-/// command names a free one.
+/// the loops. How the identifiers are read, the types of Parquet say, and of a text its first
+/// rows, so the reader is asked; an option that it might not need is named when it does not
+/// answer in `memory`. Where the graph that an ingest writes by itself has a file in its way,
+/// which may be `graph`, the command names a free one.
 fn read_again<S: everygraph_core::ByteSource + Sync>(
     graph: &Graph<S>,
     ids: IdColumnType,
     record: &Provenance,
-    (out, memory): (&Path, &Memory),
+    (out, format, memory): (&Path, Format, &Memory),
 ) -> Option<String> {
     let loops = graph.stats(memory).ok().and_then(|s| s.lists);
     let keep = record
@@ -263,14 +263,15 @@ fn read_again<S: everygraph_core::ByteSource + Sync>(
         IdColumnType::Int { .. } => IdType::Signed,
         _ => IdType::String,
     };
-    let guessed = FileSource::open(out).ok().and_then(|text| {
-        let reader = TextReader::open_within(text, &TextOptions::default(), memory).ok()?;
-        Some(reader.layout().ids)
-    });
+    let understood = matches!(format, Format::Parquet)
+        || FileSource::open(out).is_ok_and(|text| {
+            TextReader::open_within(text, &TextOptions::default(), memory)
+                .is_ok_and(|reader| reader.layout().ids == ids)
+        });
     let options = [
         (!graph.directed()).then(|| "--undirected".to_owned()),
         (keep && loops.is_none_or(|l| l.loops > 0)).then(|| "--self-loops keep".to_owned()),
-        (guessed != Some(ids)).then(|| option("ids", ids.name())),
+        (!understood).then(|| option("ids", ids.name())),
         free_output(out).map(|free| option("out", &free.display().to_string())),
     ];
     let options: Vec<&str> = options.iter().flatten().map(String::as_str).collect();
@@ -278,7 +279,7 @@ fn read_again<S: everygraph_core::ByteSource + Sync>(
     (!options.is_empty()).then(|| command("ingest", &file, &options))
 }
 
-/// A name that no file has for the graph of the text `out`; `None` when the one that an
+/// A name that no file has for the graph of the table `out`; `None` when the one that an
 /// ingest gives it is free.
 fn free_output(out: &Path) -> Option<PathBuf> {
     let own = native::default_output(out);
@@ -598,7 +599,7 @@ mod tests {
         (record.parameters).insert("ids".to_owned(), "integer".to_owned());
         let named = super::names_come_back(&graph_file, &nodes, &record, (graph, Format::Csv));
         let ids = nodes.dictionary().column();
-        let again = super::read_again(&graph_file, ids, &record, (out, &memory));
+        let again = super::read_again(&graph_file, ids, &record, (out, Format::Csv, &memory));
         (named.is_ok(), again)
     }
 

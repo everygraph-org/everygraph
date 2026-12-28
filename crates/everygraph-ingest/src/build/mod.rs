@@ -257,6 +257,8 @@ pub struct KeyCounts {
     pub rows: u64,
     /// Invalid rows (left out under [`OnInvalid::Skip`]).
     pub invalid_rows: u64,
+    /// Of these, those of a table of nodes.
+    pub invalid_nodes: u64,
     /// Rows from an identifier to itself.
     pub loops: u64,
     /// What there is to say of the valid rows.
@@ -420,6 +422,7 @@ where
         counts: KeyCounts {
             rows: summary.rows,
             invalid_rows: summary.invalid_rows,
+            invalid_nodes: summary.invalid_nodes,
             loops,
             remarks: summary.remarks,
         },
@@ -570,7 +573,7 @@ where
         Duplicates::Sum => (0, pairs.repeats, 0),
     };
     let report = Report {
-        rows: pass.rows + invalid_rows,
+        rows: pass.rows + (invalid_rows - keys.counts.invalid_nodes),
         rejected,
         dropped_self_loops: pass.dropped_loops,
         dropped_duplicates,
@@ -661,8 +664,8 @@ pub(crate) fn buffer<T>(
 }
 
 /// [`BuildError::Stopped`] if `progress` asked to stop: checked at the start of each
-/// phase, once per block of input and once per round of lists (`docs/ux-contract.md`
-/// C-4).
+/// phase, once per block of input and per batch of it, and once per round of lists
+/// (`docs/ux-contract.md` C-4).
 pub(crate) fn go_on(progress: &dyn Progress) -> Result<(), BuildError> {
     if progress.stopped() {
         Err(BuildError::Stopped)
@@ -793,7 +796,7 @@ where
 }
 
 /// The keys of [`parameters`].
-pub(crate) const PARAMETERS: [&str; 14] = [
+pub(crate) const PARAMETERS: [&str; 15] = [
     "directed",
     "self_loops",
     "duplicates",
@@ -808,6 +811,7 @@ pub(crate) const PARAMETERS: [&str; 14] = [
     "comments",
     "skip_invalid",
     "leading_zeros_dropped",
+    "node_id",
 ];
 
 /// What [`copy_dictionary`] reserves: a piece of a section.

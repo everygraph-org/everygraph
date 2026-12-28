@@ -24,9 +24,9 @@ use everygraph_host::render::{Event, MadeReport, Surface, changes, render};
 use everygraph_host::text::python_string;
 use everygraph_ingest::build::{BuildError, BuildPhase, Duplicates, Progress, Report, SelfLoops};
 use everygraph_ingest::native::{
-    self, Call, Held, Job, JobError, Leftover, ReadBack, Spec, StaleScratch, WriteError,
+    self, Call, Held, Job, JobError, Leftover, Spec, StaleScratch, WriteError,
 };
-use everygraph_ingest::text::{IdType, OnInvalid, TextOptions, TextReader, TimeUnit};
+use everygraph_ingest::text::{IdType, OnInvalid, TextOptions, TimeUnit};
 use everygraph_kernels::result::RunFacts;
 use serde_json::{Map, Value, json};
 
@@ -47,6 +47,10 @@ use crate::stop::{self, Reason};
 pub(crate) struct Args {
     #[arg(value_name = "FILE")]
     pub(crate) input: PathBuf,
+    #[arg(long, value_name = "FILE")]
+    pub(crate) nodes: Option<PathBuf>,
+    #[arg(long, value_name = "COLUMN")]
+    node_id: Option<String>,
     #[arg(long, value_name = "COLUMN")]
     source: Option<String>,
     #[arg(long, value_name = "COLUMN")]
@@ -84,8 +88,12 @@ pub(crate) struct Args {
 }
 
 impl Args {
-    /// Refuses a unit without the column that it is of.
-    pub(crate) fn unit_of_a_time(&self) -> Result<(), Failure> {
+    /// Refuses an option that says more of another one, which was not given.
+    pub(crate) fn complete(&self) -> Result<(), Failure> {
+        if self.node_id.is_some() && self.nodes.is_none() {
+            let what = "--node-id is a column of the table of nodes: give the table with --nodes.";
+            return Err(failure::usage(what.to_owned(), "ingest"));
+        }
         if self.time_unit.is_some() && self.time.is_none() {
             let what = "--time-unit is the unit of a time column: name it with --time.";
             return Err(failure::usage(what.to_owned(), "ingest"));
@@ -97,6 +105,8 @@ impl Args {
     pub(crate) fn asked(&self) -> Asked {
         Asked {
             path: self.input.clone(),
+            nodes: self.nodes.clone(),
+            node_id: self.node_id.clone(),
             out: self.common.out.clone(),
             text: TextOptions {
                 source: self.source.clone(),
@@ -138,10 +148,13 @@ pub(crate) fn main(args: &Args) -> u8 {
 }
 
 const HELP: &str = "\
-Read a file of edges and build a graph (.eg) beside it.
+Read a table of edges and build a graph (.eg) beside it.
 
 Usage
   everygraph ingest FILE [OPTIONS]
+
+FILE is a text (CSV, TSV or spaces; plain, .gz or .zst) or Parquet: a file, a folder
+of files, or a pattern between quotes (\"transfers/day=2024-*/*.parquet\").
 
 Options
   --source COLUMN       the source column (default: from, source or src, else the
@@ -152,6 +165,10 @@ Options
   --time COLUMN         a time column, stored with the edges
   --time-unit s|ms|us|ns    the unit of its numbers since 1970 (default: none,
                         whole numbers stay as they are written)
+  --nodes FILE          a table of nodes, when FILE is Parquet: each of its
+                        identifiers is a node, also without an edge
+  --node-id COLUMN      its column of identifiers (default: id, node, else the
+                        first)
   --directed            the edges have a direction
   --undirected          they do not (default unless a comment at the head says
                         directed, or the columns are named from/to)
@@ -186,19 +203,21 @@ fn run(args: &Args, machine: &planner::Machine) -> Result<u8, Failure> {
     let opening = Budget::new(build::opening(asked.1)).with_pages(everygraph_io::PAGES);
     let opening = Memory::from(Arc::new(opening));
     let mut prepared = build::prepare(&read, &opening).map_err(|e| match e {
-        PrepareError::Open(e) => failure::io("read", &args.input, &e),
-        PrepareError::Text(e) => failure::text(&read, limits, e),
-        PrepareError::Parquet => Failure::of(
-            message::parquet(Surface::Command, &args.input.display().to_string()),
-            failure::USAGE,
-        ),
+        PrepareError::Open(path, e) => failure::io("read", &path, &e),
+        PrepareError::Read(e) => failure::read(&read, limits, e),
+        PrepareError::Refused(message) => Failure::of(*message, failure::INVALID),
     })?;
     let output = args
         .common
         .out
         .clone()
-        .unwrap_or_else(|| native::default_output(&args.input));
-    failure::over_input(&args.input, &output)?;
+        .unwrap_or_else(|| native::default_output(&prepared.beside));
+    for input in [Some(&args.input), args.nodes.as_ref()]
+        .into_iter()
+        .flatten()
+    {
+        failure::over_input(input, &output)?;
+    }
     // A graph built from this input, unchanged, with these parameters is opened; anything
     // else in the way is refused unless `--overwrite` (`docs/api-sketch.md` § 2.7).
     if !args.common.overwrite {
@@ -210,18 +229,17 @@ fn run(args: &Args, machine: &planner::Machine) -> Result<u8, Failure> {
     }
     failure::can_create(&output)?;
     let root = build::scratch_root(args.temp_dir.as_deref(), &output);
-    let ran_on = RanOn::now(&args.input, Some(&root), machine.pages.page);
+    let ran_on = RanOn::now(&prepared.beside, Some(&root), machine.pages.page);
     let plan = IngestPlan::new(args, &prepared, machine, asked, &opening, (&output, &root))?;
-    let reader = &prepared.reader;
     if args.dry_run {
-        return dry_run(args, reader, &plan, &output, &root);
+        return dry_run(args, &prepared, &plan, &output, &root);
     }
     let err = crate::render::stderr();
     if !plan.fits() {
         let _ = writeln!(
             io::stderr(),
             "{}",
-            plan.text(args, reader, err, plan.long(args, reader))
+            plan.text(args, &prepared, err, plan.long(args, &prepared))
         );
         return Err(plan.refusal(args, &root));
     }
@@ -231,8 +249,8 @@ fn run(args: &Args, machine: &planner::Machine) -> Result<u8, Failure> {
         planner::process_ledger(plan.budget(), everygraph_io::PAGES).map_err(|refused| {
             failure::process(plan.budget(), plan.machine_memory(), &refused, None)
         })?;
-    let long = plan.long(args, reader);
-    let text = plan.text(args, reader, err, long);
+    let long = plan.long(args, &prepared);
+    let text = plan.text(args, &prepared, err, long);
     let admitted =
         (prepared.admit(&plan.build, &ledger)).map_err(|not| refused(args, &not.refusal, &root))?;
     let untracked = untracked::Measure::start();
@@ -433,17 +451,17 @@ fn old_scratch_text(others: &[StaleScratch], style: Style) -> String {
 /// (§ 2.1: all of it on standard output; with `--json` the plan document alone, S-2).
 fn dry_run(
     args: &Args,
-    reader: &TextReader<ReadBack>,
+    input: &Prepared,
     plan: &IngestPlan,
     output: &Path,
     root: &Path,
 ) -> Result<u8, Failure> {
     let refusal = (!plan.fits()).then(|| plan.refusal(args, root));
     if args.common.json {
-        output::document(&plan.document(args, reader))?;
+        output::document(&plan.document(args, input))?;
     } else {
         let style = crate::render::stdout();
-        let mut text = plan.text(args, reader, style, true);
+        let mut text = plan.text(args, input, style, true);
         let arrow = style.arrow();
         text.push_str(&format!(
             "\n  {}    reading {arrow} identifiers {arrow} building {arrow} checking\n  {}    {}\n\n{}",
@@ -595,11 +613,9 @@ impl Run<'_> {
         let checkpoint = planner::Checkpoint::new(&plan, &budget, &self.lines);
         // The build makes a pool for each part of it, on the threads it has there.
         let written = in_pool(NonZeroUsize::MIN, || {
-            native::write(
-                &prepared.reader,
-                plan.options(),
+            prepared.write(
+                &plan,
                 &memory,
-                job.scratch(),
                 job,
                 native::Output::File(output),
                 provenance,
@@ -608,7 +624,7 @@ impl Run<'_> {
                 &|| stop::requested().is_none(),
             )
         });
-        let (written, report, _) = written.map_err(|e| match checkpoint.refusal() {
+        let (written, report) = written.map_err(|e| match checkpoint.refusal() {
             Some(refusal) => self.refused(prepared, refusal.clone(), None),
             None => self.end(e),
         })?;

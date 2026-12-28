@@ -26,6 +26,17 @@ use crate::hierarchy::read::{
 use crate::hierarchy::{HierarchyError, StoredQuotient};
 use crate::quality::CommunityTable;
 
+/// The counts of a region of a stored map.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RegionCounts {
+    /// Its nodes.
+    pub nodes: u32,
+    /// The regions whose parent it is; none for a leaf.
+    pub children: u32,
+    /// The weight of the pairs inside it: how many they are, and its loops.
+    pub internal: u64,
+}
+
 /// A map tree found in a graph file: see [`StoredMap::find`]. Region 0 is the root;
 /// regions are numbered breadth first, the children of each region together, by
 /// decreasing node count, then smallest node.
@@ -172,15 +183,17 @@ impl<'f, S: ByteSource> StoredMap<'f, S> {
         })
     }
 
-    /// Calls `f(region, nodes, children)` with the counts of every region in order, read
-    /// through small buffers: what a plan counts before it holds anything.
+    /// Calls `f` with every region in order and its counts, read through small buffers: what a
+    /// plan counts before it holds anything.
     ///
     /// # Errors
     ///
     /// [`HierarchyError::Invalid`] for parents that are not numbered breadth first, the
     /// children of a region together; the file's errors.
-    pub fn each_region(&self, mut f: impl FnMut(u32, u32, u32)) -> Result<(), HierarchyError> {
+    pub fn each_region(&self, mut f: impl FnMut(u32, RegionCounts)) -> Result<(), HierarchyError> {
         const PIECE: usize = 1024;
+        let pairs = typed::<u64, S>(self.file, &self.root, INTERNAL)?;
+        let mut internal = [0_u64; PIECE];
         let nodes = typed::<u32, S>(self.file, &self.root, NODES)?;
         let parents = typed::<u32, S>(self.file, &self.root, PARENT)?;
         let mut buffers = [[0_u32; PIECE]; 2];
@@ -208,7 +221,17 @@ impl<'f, S: ByteSource> StoredMap<'f, S> {
                 child += 1;
                 next = parent(child)?;
             }
-            f(x, read(&nodes, sizes, x)?, child - first);
+            let at = x as usize % PIECE;
+            if at == 0 {
+                let len = PIECE.min((self.regions - x) as usize);
+                pairs.read(u64::from(x), &mut internal[..len])?;
+            }
+            let counts = RegionCounts {
+                nodes: read(&nodes, sizes, x)?,
+                children: child - first,
+                internal: internal[at],
+            };
+            f(x, counts);
         }
         if next.is_some() {
             return Err(invalid(

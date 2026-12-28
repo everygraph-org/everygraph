@@ -17,7 +17,7 @@ use crate::array::{array, whole_mut};
 /// The operation of the result (`results/layout/<key>`).
 pub const OPERATION: &str = "layout";
 /// The version of the bytes and of the algorithm that fills them, in the key.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 /// The parameter of the key that names the map tree.
 pub(super) const TREE: &str = "tree";
@@ -218,12 +218,62 @@ mod tests {
     use everygraph_community::map::{self, MapOptions, StoredMap};
     use everygraph_core::{Memory, MemorySource};
     use everygraph_fixtures::file;
-    use everygraph_format::container::{Container, Provenance, Writer};
+    use everygraph_format::container::{Container, Provenance, ResultKey, Writer};
     use everygraph_kernels::edge_map::{Raw, Settings};
 
     use super::super::{Plan, build};
     use super::{Layout, StoredLayout, key, store};
     use crate::array::whole_mut;
+
+    /// The bytes of a file with the graph of `offsets` and `targets` and the map tree of
+    /// `communities`, and the key of the tree.
+    fn mapped(offsets: &[u64], targets: &[u32], communities: &[u32]) -> (Vec<u8>, ResultKey) {
+        let lists = Raw::new(offsets, targets).unwrap();
+        let (memory, settings) = (Memory::unlimited(), Settings::default());
+        let options = MapOptions::default();
+        let made = map::build(&lists, &memory, settings, communities, &options).unwrap();
+        let mut w = file::undirected(offsets, targets);
+        let tree = map::key(w.graph_identity().unwrap(), &options).unwrap();
+        let about = Provenance::default();
+        map::store(&mut w, &tree, &about, &lists, &memory, settings, &made).unwrap();
+        w.commit().unwrap();
+        (w.into_sink().into_inner(), tree)
+    }
+
+    /// The radii come through the small buffer as they are in the file, past its end too, and the
+    /// layout that was stored has the same nodes.
+    #[test]
+    fn the_radius_of_each_region_is_read_in_order() {
+        // 3,000 communities of two nodes.
+        let nodes = 6_000_u32;
+        let offsets: Vec<u64> = (0..=nodes.into()).collect();
+        let targets: Vec<u32> = (0..nodes).map(|v| v ^ 1).collect();
+        let communities: Vec<u32> = (0..nodes).map(|v| v / 2).collect();
+        let (bytes, tree) = mapped(&offsets, &targets, &communities);
+        let (memory, settings) = (Memory::unlimited(), Settings::default());
+        let file = Container::open(MemorySource::new(&bytes[..])).unwrap();
+        let read = StoredMap::find(&file, &tree).unwrap().unwrap();
+        let plan = Plan::new(&read, &memory, 1, 0, 4096).unwrap();
+        let lists = Raw::new(&offsets, &targets).unwrap();
+        let layout = build(&read, &lists, false, &memory, settings, &plan).unwrap();
+        let key = key(tree.graph(), &tree).unwrap();
+        let mut w = Writer::update(MemorySource::new(bytes.clone())).unwrap();
+        store(&mut w, &key, &Provenance::default(), &read, &layout).unwrap();
+        w.commit().unwrap();
+        let file = Container::open(MemorySource::new(w.into_sink().into_inner())).unwrap();
+        let stored = StoredLayout::find(&file, &key).unwrap().unwrap();
+        let radius = stored.radius(&memory).unwrap();
+        assert!(radius.len() > 3_000);
+        let leaf = read.membership(&memory).unwrap();
+        let places = stored.places(&memory).unwrap();
+        for (v, (&l, &[x, y])) in (0..).zip(leaf.iter().zip(places.iter())) {
+            assert_eq!(layout.node(v, l), [x, y, radius[l as usize]], "node {v}");
+        }
+        let mut each = stored.each_radius().unwrap();
+        for (x, r) in (0..).zip(radius.iter()) {
+            assert_eq!(each(x).unwrap(), *r, "region {x}");
+        }
+    }
 
     /// Whatever made it, a value that is not finite is refused before anything is written,
     /// and the writer goes on.
@@ -231,23 +281,13 @@ mod tests {
     fn a_value_that_is_not_finite_is_never_stored() {
         let (offsets, targets) = ([0, 1, 2], [1, 0]);
         let lists = Raw::new(&offsets, &targets).unwrap();
-        let (memory, settings, options) = (
-            Memory::unlimited(),
-            Settings::default(),
-            MapOptions::default(),
-        );
-        let made = map::build(&lists, &memory, settings, &[0, 0], &options).unwrap();
-        let mut w = file::undirected(&offsets, &targets);
-        let tree = map::key(w.graph_identity().unwrap(), &options).unwrap();
+        let (memory, settings) = (Memory::unlimited(), Settings::default());
+        let (bytes, tree) = mapped(&offsets, &targets, &[0, 0]);
         let about = Provenance::default();
-        map::store(&mut w, &tree, &about, &lists, &memory, settings, &made).unwrap();
-        w.commit().unwrap();
-        let bytes = w.into_sink().into_inner();
-
         let file = Container::open(MemorySource::new(&bytes[..])).unwrap();
         let read = StoredMap::find(&file, &tree).unwrap().unwrap();
         let plan = Plan::new(&read, &memory, 1, 0, 4096).unwrap();
-        let mut layout = build(&read, &lists, &memory, settings, &plan).unwrap();
+        let mut layout = build(&read, &lists, false, &memory, settings, &plan).unwrap();
         let key = key(tree.graph(), &tree).unwrap();
         let mut w = Writer::update(MemorySource::new(bytes.clone())).unwrap();
         type Value = fn(&mut Layout) -> &mut f32;

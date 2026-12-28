@@ -606,7 +606,6 @@ name = "everygraph-ingest"
 version = "0.0.0"
 dependencies = [
  "blake3",
- "bytes",
  "everygraph-core",
  "everygraph-format",
  "everygraph-ingest",
