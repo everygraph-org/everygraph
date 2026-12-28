@@ -75,6 +75,7 @@
     clippy::disallowed_macros
 )]
 
+mod by_key;
 pub mod components;
 pub mod degrees;
 pub mod edge_map;

@@ -577,9 +577,10 @@ fn every_entry_declares_what_the_engine_reads() {
 }
 
 /// Every exact holder of every entry whose state is counted equals the peak of the
-/// reservations it names, on directed graphs and the oracle's CI corpus ([`corpus`]; the
-/// graph of 2^21 sparse identifiers from `nightly` on); the plan's peak bounds the run's
-/// (`check` does that for every choice).
+/// reservations it names, on directed graphs and the oracle's CI corpus ([`corpus`]); the
+/// plan's peak bounds the run's (`check` does that for every choice). The graph of 2^21 sparse
+/// identifiers, the one whose triangles are counted by identifier, takes all the operations
+/// from `nightly` on, and the triangles alone before.
 #[test]
 fn exact_holders_equal_what_runs_reserve() {
     use everygraph_kernels::operation::Counts;
@@ -591,7 +592,7 @@ fn exact_holders_equal_what_runs_reserve() {
         ),
         ("small".into(), small()),
     ];
-    for graph in corpus(1, tier() != TestTier::Pr) {
+    for graph in corpus(1, true) {
         let p = Projection::new(&graph);
         graphs.push((graph.name.clone(), Stored::of(&p)));
     }
@@ -602,9 +603,11 @@ fn exact_holders_equal_what_runs_reserve() {
         ..Force::default()
     };
     let mut checked = 0;
+    let mut by_id = Vec::new();
     for (name, s) in &graphs {
+        let few = s.nodes() > 1 << 20 && tier() == TestTier::Pr;
         for op in operations(s.nodes()) {
-            if op.needs(s.directed).is_err() {
+            if op.needs(s.directed).is_err() || few && op.name() != "triangles" {
                 continue;
             }
             let g = s.graph();
@@ -625,6 +628,10 @@ fn exact_holders_equal_what_runs_reserve() {
                 workers: 1,
             };
             let report = budget.report();
+            let made = |purpose| report.purposes.iter().any(|u| u.purpose == purpose);
+            if made("triangle counts") && !made("triangle ranks") {
+                by_id.push(name);
+            }
             for h in op
                 .work(&counts)
                 .holders()
@@ -649,6 +656,7 @@ fn exact_holders_equal_what_runs_reserve() {
         }
     }
     assert!(checked > 10, "{checked}");
+    assert_eq!(by_id, ["0288-sparse_ids-u-s400"]);
 }
 
 /// What the entries declare of their own representations (`operation::Derived`): one

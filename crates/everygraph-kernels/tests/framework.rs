@@ -859,7 +859,9 @@ fn search<'g, S: Source>(
 /// A star whose leaf `n / 2` starts a path: a traversal from the hub pulls (the hub's
 /// list is most of the entries), then pushes along the path once the frontier shrinks.
 /// The same traversal, stopped while it pulls and started again from the path's end,
-/// claims the nodes of a new search only.
+/// claims the nodes of a new search only. Started again from the hub, it goes in the same
+/// directions as at first. Kills a start that keeps the count of the entries not explored:
+/// each step along the path then pulls, over every node.
 #[test]
 fn a_traversal_pushes_after_pulling_and_starts_again() {
     let n = 20_000_u32;
@@ -893,6 +895,7 @@ fn a_traversal_pushes_after_pulling_and_starts_again() {
             .collect();
         assert!(got == want, "hops from the hub");
         assert_eq!(ways[0], (false, true), "the first step pulls");
+        let first = ways.clone();
         let pushes_after_a_pull = ways
             .windows(2)
             .any(|w| w[0] == (false, true) && w[1] == (true, false));
@@ -909,6 +912,8 @@ fn a_traversal_pushes_after_pulling_and_starts_again() {
             })
             .collect();
         assert!(got == want, "hops from the path's end");
+        let (_, ways) = search(&mut walk, &po, &pi, 0, u32::MAX);
+        assert!(ways == first, "the directions of a second search");
     })
     .unwrap();
 }

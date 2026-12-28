@@ -6,9 +6,9 @@
 use everygraph_core::Memory;
 
 use super::{PAIRS, most_slots, scc};
-use crate::components::entry::{FACTS, numbered, numbering};
+use crate::components::entry::{FACTS, numbered};
 use crate::components::number;
-use crate::edge_map::{Error, NodeSet, Source, set_tasks_bytes, traversal_tasks};
+use crate::edge_map::{Error, NodeSet, Source, blocks, set_tasks_bytes};
 use crate::operation::{
     Args, Bytes, Capabilities, Category, ColumnSpec, Counts, Entry, First, Holder, Kernel,
     KernelInput, Literal, Needs, Output, Pass, Representation, ResultColumnType, Returns, Schema,
@@ -47,30 +47,26 @@ pub(crate) static ENTRY: Entry = Entry::new(
     }
 });
 
-/// The parts (8), the parent cells (4) and the batch of each node (1), and a node set of
-/// the nodes done, at the least. The two searches of the first round, one after the
-/// other: the distances of both (8), and the two node sets of one (`traversal::bfs`).
-/// Later rounds hold less per node: the sources of a batch, with room for every node
-/// (4), and five node sets: the batch's, the frontier's two, and the two of a round of
-/// one source. Then the numbering ([`numbering`]): the rounds' state is freed by then
-/// but the parent cells, which are its labels, so its 12 bytes a node fit in the
-/// rounds' 21 and only its fixed bytes are added. A pass over a node set holds a few
-/// bytes a task (`set_tasks_bytes`, `traversal_tasks`).
+/// The parts (8), the parent cells (4), the sources of a batch, with room for every node (4),
+/// and eight node sets: the nodes done, those of a batch, and for each direction the nodes
+/// that a search reached and the two of its frontier. The batch of each node (1), once the
+/// first is needed. Then the numbering, which adds 72 bytes at most: the rounds' state is
+/// freed by then but the parent cells, which are its labels, and it takes 12 bytes a node and
+/// at most 6 a node and 72 of a table (`by_key::table_bytes`). A pass over a node set holds a
+/// few bytes a task, and the two searches of one source run at once: each has its tasks
+/// (`set_tasks_bytes`), and the second its partial values beside those of a plan.
 ///
 /// The pairs of a round of many sources take what the budget leaves, and none at the
 /// least: a round they do not fit is cut ([`super`], "Pairs"). The copy of the rest, which
 /// takes their place, needs less than the pairs may take: 4 bytes a node, and 32 a node and
 /// 4 an entry of the rest.
 fn work(_: &Args, c: &Counts) -> Work {
-    let rounds = Bytes::nodes(21).and(6 * c.node_set());
-    let most = Bytes {
-        fixed: rounds.fixed + numbering(c).fixed,
-        ..rounds
-    };
+    let sets = 8 * c.node_set();
     Work::one(
         "search both ways from sources",
         vec![
-            Holder::upper("per-node state", most).at_least(Bytes::nodes(13).and(c.node_set())),
+            Holder::upper("per-node state", Bytes::nodes(17).and(sets + 72))
+                .at_least(Bytes::nodes(16).and(sets)),
             Holder::elastic(
                 "pairs found",
                 Bytes::ZERO,
@@ -80,10 +76,12 @@ fn work(_: &Args, c: &Counts) -> Work {
             ),
             Holder::upper(
                 "node set tasks",
-                Bytes::fixed(set_tasks_bytes::<u64>(c.nodes, 5).max(traversal_tasks(c.nodes))),
+                Bytes::fixed(
+                    2 * set_tasks_bytes::<(u64, u64)>(c.nodes, 4) + 8 * u64::from(blocks(c.nodes)),
+                ),
             ),
         ],
-        // A bottom-up step of the first round's search has a second reader (`Plan::scan_until`).
+        // A step that pulls has a second reader, for what is past the first piece of a list.
         2,
         vec![Pass::mixed("rounds", Times::Open("rounds that double"))],
     )

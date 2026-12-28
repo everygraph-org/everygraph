@@ -100,4 +100,12 @@ files:
 python3 bench/references/tables.py --order IN_A_ROW.jsonl INTERLEAVED.jsonl
 ```
 
+**The strong components** are apart from the spec, on three directed graphs: Tarjan's algorithm on
+one thread, Everygraph, PASGAL and GBBS, in turn, with the times in ms. [`strong.sh`](strong.sh)
+builds and runs them; it is a `time` job of the long-run queue. `REFS` holds the built tools:
+
+```sh
+bench/references/strong.sh REFS [ROUNDS]
+```
+
 The test of `tables.py`: `python3 -m unittest test_tables` in this directory.

@@ -18,16 +18,18 @@
 # runners, steadily in every round. The layouts need lld, rustc's default linker on
 # x86-64 Linux.
 #
-# 4 graphs (social, web, road, R-MAT) x 3 operations = 12 pairs, each of 4 layouts x 5
-# rounds = 20 paired ratios: from tests/compare.rs, they find most changes of 5% and all
-# of 10% at δ = 1%, and give no verdict on a change of δ or less in at least 95% of runs.
-# A 95% interval over 12 pairs needs at least 10 ratios.
+# 4 graphs (social, web, road, R-MAT) x 3 operations, the triangles on the social and the
+# road graph (long lists and short ones are counted in two ways) and the strong components
+# on the web graph, the directed one: 15 pairs, each of 4 layouts x 5 rounds = 20 paired
+# ratios. From tests/all/compare.rs, they find most changes of 5% and all of 10% at δ = 1%,
+# and give no verdict on a change of δ or less in at least 95% of runs. A 95% interval over
+# 15 pairs needs at least 10 ratios.
 
 schema = 1
 name = "gate"
 description = "The regression gate, a base build against the head build in paired, interleaved rounds"
 reference = "bench/README.md, The regression gate"
-binaries = ["{gate}/{build}/layout-{layout}/everygraph-bench"]
+binaries = ["{gate}/cells/{build}/{op}/layout-{layout}/everygraph-bench"]
 
 [defaults]
 memory_limit = "4G"
@@ -40,6 +42,7 @@ timeout = "5m"
 [vars]
 gate = "{work}/gate"
 graphs = "com-youtube web-google roadnet-ca synth-rmat-12"
+ops = "pagerank wcc kcore triangles strong"
 
 [[prepare]]
 name = "build-head"
@@ -94,13 +97,31 @@ name = "graphs"
 memory_limit = "4G"
 shell = """
 set -e
-mkdir -p {gate}/graphs/base {gate}/graphs/head
+mkdir -p {gate}/base/graphs {gate}/head/graphs
 for g in {graphs}; do
   f=$({gate}/head/layout-1/everygraph-bench --data {data} path $g | head -n 1)
   case $g in web-google) o=--directed ;; roadnet-ca|synth-rmat-12) o="--duplicates collapse" ;; *) o= ;; esac
   for b in base head; do
-    rm -f {gate}/graphs/$b/$g.eg
-    {gate}/$b/everygraph ingest "$f" --out {gate}/graphs/$b/$g.eg --progress plain $o
+    rm -f {gate}/$b/graphs/$g.eg
+    {gate}/$b/everygraph ingest "$f" --out {gate}/$b/graphs/$g.eg --progress plain $o
+  done
+done
+"""
+
+# What each side runs an operation with: its own build and graph files. A base from before
+# an operation became a case of the gate cannot run it: the head then runs on both sides,
+# and the pair finds nothing, until a later night has a base that can.
+[[prepare]]
+name = "cells"
+memory_limit = "1G"
+shell = """
+set -e
+for b in base head; do
+  mkdir -p {gate}/cells/$b
+  for op in {ops}; do
+    from=$b
+    {gate}/$b/layout-1/everygraph-bench matrix cell --help | grep -qw "$op" || from=head
+    ln -sfn {gate}/$from {gate}/cells/$b/$op
   done
 done
 """
@@ -108,8 +129,9 @@ done
 [[benchmark]]
 name = "kernel"
 group = "gate"
-dataset_path = "{work}/gate/graphs/{build}/{graph}.eg"
-matrix = { build = ["base", "head"], layout = ["1", "2", "3", "4"], graph = ["com-youtube", "web-google", "roadnet-ca", "synth-rmat-12"], op = ["pagerank", "wcc", "kcore"] }
-command = ["{gate}/{build}/layout-{layout}/everygraph-bench", "matrix", "cell", "{dataset}", "--op", "{op}", "--threads", "{threads}", "--repetitions", "3"]
+dataset_path = "{work}/gate/cells/{build}/{op}/graphs/{graph}.eg"
+matrix = { build = ["base", "head"], layout = ["1", "2", "3", "4"], graph = ["com-youtube", "web-google", "roadnet-ca", "synth-rmat-12"], op = ["pagerank", "wcc", "kcore", "triangles", "strong"] }
+exclude = [{ op = "triangles", graph = "web-google" }, { op = "triangles", graph = "synth-rmat-12" }, { op = "strong", graph = "com-youtube" }, { op = "strong", graph = "roadnet-ca" }, { op = "strong", graph = "synth-rmat-12" }]
+command = ["{gate}/cells/{build}/{op}/layout-{layout}/everygraph-bench", "matrix", "cell", "{dataset}", "--op", "{op}", "--threads", "{threads}", "--repetitions", "3"]
 conditions = { graph = "{graph}", operation = "{op}", storage = "the planner's choice at its default budget" }
 metric = [{ name = "seconds", json = "/seconds_all", reduce = "median", unit = "s" }]

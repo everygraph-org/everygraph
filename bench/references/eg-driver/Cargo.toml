@@ -15,6 +15,7 @@ publish = false
 
 [dependencies]
 everygraph-core = { path = "../../../crates/everygraph-core" }
+everygraph-format = { path = "../../../crates/everygraph-format" }
 everygraph-kernels = { path = "../../../crates/everygraph-kernels" }
 
 [profile.release]
