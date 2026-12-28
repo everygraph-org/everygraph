@@ -1138,24 +1138,25 @@ fn decided(
 
 /// [`decided_at_its_cut`] on random inputs ([`inputs`]), in four runs at once: a case
 /// builds its graph about ten times, and a case of a million rows takes seconds for each.
-/// The first run alone replays the cases that failed once.
+/// The first run alone replays the cases that failed once; each saves the one that fails.
 #[test]
 fn a_build_is_decided_at_its_cut_with_the_exact_smallest_budget() {
+    use everygraph_oracle::strategies::{config, config_without_replay};
     use proptest::test_runner::{Config, TestRunner};
 
     const AT_ONCE: u32 = 4;
-    let config = Config {
-        source_file: Some(file!()),
-        ..everygraph_oracle::strategies::config(tier().pick(8_u32, 24, 240).div_ceil(AT_ONCE))
-    };
+    let cases = tier().pick(8_u32, 24, 240).div_ceil(AT_ONCE);
     let budgets = (0_u64..1_000, 0_u64..(4 << 20));
     std::thread::scope(|scope| {
         let runs: Vec<_> = (0..AT_ONCE)
             .map(|run| {
-                let source_file = config.source_file.filter(|_| run == 0);
                 let config = Config {
-                    source_file,
-                    ..config.clone()
+                    source_file: Some(file!()),
+                    ..if run == 0 {
+                        config(cases)
+                    } else {
+                        config_without_replay(cases)
+                    }
                 };
                 let budgets = budgets.clone();
                 scope.spawn(move || {
