@@ -153,7 +153,9 @@ there is one, and opens one pull request, on a branch `sweep-DATE` that starts f
 - **You run the tests of what you change; the merge gate runs the rest.**
   - `tools/gate.sh fast` before every push.
   - `tools/gate.sh changed` once, when the pull request leaves draft. Its review starts at
-    the same time.
+    the same time. When it is red, and after a fix round or a merge of `dev`, run by name the
+    tests that failed or that you changed: the merge gate runs what has no green mark. The gate
+    stops a second whole run (`--again`, for a run that the host broke).
   - With it, when the change reaches `crates/` or `Cargo.lock`, start macOS, Windows, Linux
     aarch64 and the 32-bit tests on the branch, whole, and do not wait for them:
     `gh workflow run ci.yml --ref BRANCH -f only=ready`. The merge waits for the result

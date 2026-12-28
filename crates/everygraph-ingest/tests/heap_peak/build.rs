@@ -474,7 +474,7 @@ fn the_transposition_in_a_small_ledger_holds_no_heap_beyond_it() {
         std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
             .join(format!("heap-{}-transposition", std::process::id())),
     );
-    let without = {
+    let without = scope(|| {
         let text_options = TextOptions {
             weight: Some("3".into()),
             time: Some("4".into()),
@@ -502,7 +502,7 @@ fn the_transposition_in_a_small_ledger_holds_no_heap_beyond_it() {
             .unwrap()
             .0
             .into_inner()
-    };
+    });
     let add = |limit: Option<u64>| {
         counting::scope(threads, || {
             let ledger = std::sync::Arc::new(ledger::Ledger::new(limit, Pages::HEAP, None));

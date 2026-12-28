@@ -341,7 +341,8 @@ fn opening_a_dictionary_holds_its_part_table_inside_its_ledger() {
         make: short,
     };
     let ledger = Budget::new(64 << 20);
-    let built = build_dictionary(&source, &BuildOptions::default(), &ledger, &scratch).unwrap();
+    let built =
+        scope(|| build_dictionary(&source, &BuildOptions::default(), &ledger, &scratch).unwrap());
     let mut sections: BTreeMap<&str, Vec<u8>> = built
         .dictionary
         .sections()
@@ -477,7 +478,8 @@ fn a_check_of_a_dictionary_reserves_its_buffers_before_it_reads_a_key() {
         make: short,
     };
     let ledger = ledger::Ledger::new(Some(64 << 20), everygraph_core::Pages::HEAP, None);
-    let built = build_dictionary(&source, &BuildOptions::default(), &ledger, &scratch).unwrap();
+    let built =
+        scope(|| build_dictionary(&source, &BuildOptions::default(), &ledger, &scratch).unwrap());
     let room = widen(MAX_KEY_BYTES) * 3 / 2;
     ledger
         .try_reserve(
@@ -517,7 +519,9 @@ fn a_check_of_a_dictionary_holds_no_heap_per_range() {
             stream: n,
             make: short,
         };
-        let built = build_dictionary(&source, &BuildOptions::default(), &ledger, &scratch).unwrap();
+        let built = scope(|| {
+            build_dictionary(&source, &BuildOptions::default(), &ledger, &scratch).unwrap()
+        });
         scope(|| {
             counting::start();
             built.dictionary.verify().unwrap();

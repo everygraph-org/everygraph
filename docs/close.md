@@ -36,7 +36,13 @@ the agents (`CLAUDE.md` § 6).
    under `bench/results/matrix/`. A broken guarantee is a bug, fixed before the close. The rows are
    no timings: the `timing` subset and the official runs wait for an idle host (`docs/WORKER.md`
    § 2).
-8. **Full mutants** of core, io, format, ingest and engine: `mutants crate` in the queue, on the
+8. **Seeded bugs and full mutants.** The review of a pull request seeds bugs only in memory
+   accounting, the formats, `unsafe` and the readers of files. Here, once, on the merged code, a
+   reviewer for each group of crates seeds them in the rest of what the milestone changed: the
+   kernels, the communities, the map and its viewer, the planner's choices, the command line, Python.
+   A test that misses a seeded wrong result is a box of the close.
+
+   **Full mutants** of core, io, format, ingest and engine: `mutants crate` in the queue, on the
    baseline commit and on the closing one, the large crates in shards. Compare the two sets of
    caught mutants. Kill or explain each missed one. The kernels, community and query crates are the
    oracle's (`docs/checks.md`, "Mutation testing").
