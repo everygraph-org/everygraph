@@ -8,6 +8,21 @@
     trial.py hash    --out DIR --after BIN GRAPH...             1, 4 and 16 threads
     trial.py table   --out DIR                                  the rows as tables
 
+com-friendster at 16, 8 and 4 GiB is one command, after `check`:
+
+    trial.py budgets --first --out DIR --after BIN friendster
+
+- Time: about an hour on 16 threads of a quiet host. Two rounds of seven runs of level 0, of
+  about 100 s each: com-orkut's 6 to 9 s, for 15 times the entries and 4 sweeps, not 6. Then
+  the first quotient graph: the case that is ended runs on one thread, 20 to 30 minutes.
+- Disk: 10.7 GB in DIR/stores, written once, for the store; the rows are small. The runs read
+  up to 0.9 TB from the drive.
+- Memory: a hard limit of 32G for the runs in RAM, of which level 0 uses about 14; the others
+  run at their budgets.
+
+`twitter-sym` can follow `friendster`, for two thirds of that. DIR holds no other graph's rows of
+an older program: a row that is there is not run again.
+
 BIN is `leiden_bench` (`cargo build --release -p everygraph-community --features arms --example
 leiden_bench`); `--before` is the same program from the commit before the rule changed. GRAPH is
 a directory of $EVERYGRAPH_DATA/export, or a path. `--cpus` pins the runs (default: the half of
@@ -56,13 +71,15 @@ its lists, and one of 2^15 to 2^18 entries up to three (com-orkut read 1.2 times
 is what this explains; it was added after that run). com-friendster: 65.6 M nodes, so at most
 279 GB, 27 stores for the walk of a pass; in the ADR's third amendment the wide rows hold 31 % of
 its entries. A run whose walk says more than MOST_STORES and more than
-WHOLE bytes is not run whole: one case ends after STOP stores of that step, and its bytes for each
-entry stand against the walk's of the rows that are not set aside, which are the ones it reads.
+WHOLE bytes is not run whole: one case, on one thread, ends after STOP stores of that step. One
+thread builds the rows in order, so the entries that it has read stand against those that the
+walk has passed after as many bytes (`model_first`).
 
-The buckets of #60 read the store once in the order of the nodes and write an entry (its two
-communities, 8 bytes; 7.6 measured in FINDINGS M1-02) to a bucket, which is read back: S and, where
-the buckets do not fit in the budget, 2 x 8 bytes x the entries: on com-friendster 10.3 GB, and at
-most 58 GB more; half of that when each pair is written once.
+The buckets of #60, by the same model: one pass in the order of the nodes reads S. Each entry goes
+to a bucket as a record, 16 bytes in the design of #60 and 8 in the prototype (7.6 measured,
+FINDINGS M1-02); a bucket that leaves the memory is written once and read back once. On
+com-friendster that is 10.3 GB when the buckets stay in memory, and when all of them leave it
+58 GB written and 58 read more at 16 bytes an entry, 29 and 29 at 8.
 """
 
 import argparse
@@ -126,6 +143,7 @@ def busy(spec):
 class Trial:
     def __init__(self, a, kind):
         self.a = a
+        self.first = ["--first"] if a.first else []
         self.path = Path(a.out) / f"{kind}.jsonl"
         Path(a.out).mkdir(parents=True, exist_ok=True)
         self.done = {r["key"] for r in rows(self.path)}
@@ -140,7 +158,7 @@ class Trial:
                 os.fsync(fd)
                 os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
                 os.close(fd)
-        command = [str(ROOT / "tools/bound.sh"), limit, "taskset", "-c", self.a.cpus]
+        command = [str(ROOT / "tools/bound.sh"), *self.first, limit, "taskset", "-c", self.a.cpus]
         command += [binary, *map(str, args)]
         load = os.getloadavg()[0]
         own = resource.getrusage(resource.RUSAGE_CHILDREN)
@@ -239,7 +257,7 @@ def budgets(a, graphs, limits=None, rounds=2):
         model, size = row["out"]["model_quotient"][0], row["out"]["store_bytes"]
         tops = limits or ["16G", "8G"]
         if model > MOST_STORES * size and model > WHOLE:
-            stop = ["--stop-step", STOP * size]
+            stop = ["--stop-step", STOP * size, "--threads", 1]
             case("quotient", tops[0], [*common, *streamed, "--direct", 1, *stop], 0)
             continue
         # To the last level: the quotient graphs are in memory, whatever the budget.
@@ -349,10 +367,15 @@ def table_budgets(path):
         if model is None:
             continue
         size, m = model["store_bytes"], model["stats"][0]["entries"]
-        walk, alone, long, long_entries, maybe = model["model_quotient"]
+        walk, alone, long, _, maybe = model["model_quotient"]
         if entries:
-            each, by = read / entries, (walk - long) / (m - long_entries)
-            read, by = f"ended at {read / size:.1f}: {each:.1f} bytes an entry", f"{by:.1f}"
+            # Between two stores the walk's entries go up in a line.
+            at = [[0, 0], *model["model_first"]]
+            k = next((k for k in range(1, len(at)) if at[k][0] >= read), len(at) - 1)
+            (a, x), (b, y) = at[k - 1], at[k]
+            by = x + (y - x) * (read - a) / (b - a)
+            read = f"ended at {read / size:.2f}: {entries / m:.4f} of the entries"
+            by = f"{by / m:.4f}"
         else:
             # Of a second pass, a row that was set aside is not tried in a table again.
             passes = r["out"]["stats"][0]["passes"]
@@ -418,6 +441,7 @@ def main():
     p.add_argument("--limits", help="the budgets, such as 16G,8G,4G")
     p.add_argument("--rounds", type=int, default=2)
     p.add_argument("--cpus", default=None)
+    p.add_argument("--first", action="store_true", help="as tools/bound.sh, for a timed trial")
     a = p.parse_args()
     a.cpus = a.cpus or cpu_half()
     limits = a.limits.split(",") if a.limits else None

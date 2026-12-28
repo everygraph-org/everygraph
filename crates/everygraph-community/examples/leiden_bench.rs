@@ -36,7 +36,8 @@
 //! order of the members, once each. Its fields: the bytes; the bytes when each list is read
 //! alone; the bytes and the entries of the rows of more than 2^18 entries, which are set aside
 //! untried; and the bytes of the others of more than 2^15 entries, which may be too wide for a
-//! table. `--stop-step BYTES` ends a run once one step has read so many, and gives its steps
+//! table. `model_first` holds the bytes and the entries of the rows that are not set aside
+//! untried, after each of the first stores that they read. `--stop-step BYTES` ends a run once one step has read so many, and gives its steps
 //! and `entries`, the entries that it had read. `--advise random`
 //! gives the memory map `MADV_RANDOM` for the whole run. Every run reports `read_bytes`,
 //! the process's bytes read from storage while Leiden ran (`/proc/self/io`, Linux),
@@ -528,7 +529,7 @@ fn model_sweep_bytes(index: &AdjacencyIndex) -> u64 {
 /// the members of its `count` communities, by one reader that keeps the
 /// pages of 4 KiB of the last list (`Compressed`'s read of one list): the fields that the
 /// documentation of this program names.
-fn model_quotient(index: &AdjacencyIndex, of: &[u32], count: u32) -> [u64; 5] {
+fn model_quotient(index: &AdjacencyIndex, of: &[u32], count: u32) -> ([u64; 5], Vec<[u64; 2]>) {
     let mut at = vec![0_u32; count as usize + 1];
     of.iter().for_each(|&c| at[c as usize + 1] += 1);
     for c in 0..count as usize {
@@ -542,6 +543,7 @@ fn model_quotient(index: &AdjacencyIndex, of: &[u32], count: u32) -> [u64; 5] {
     let (mut held, [mut bytes, mut alone, mut long, mut entries, mut maybe]) =
         ([0..0, 0..0], [0; 5]);
     let (mut row, mut first, mut degrees) = (0, 0, 0);
+    let (mut tried, mut stores) = ([0; 2], Vec::new());
     for (i, &v) in members.iter().enumerate() {
         for (held, need) in held.iter_mut().zip(index.data_ranges(v..v + 1)) {
             if need.is_empty() {
@@ -568,10 +570,16 @@ fn model_quotient(index: &AdjacencyIndex, of: &[u32], count: u32) -> [u64; 5] {
                 0x8001..=0x4_0000 => maybe += bytes - first,
                 _ => (long, entries) = (long + bytes - first, entries + degrees),
             }
+            if degrees <= 0x4_0000 {
+                tried = [tried[0] + bytes - first, tried[1] + degrees];
+                if stores.len() < 8 && tried[0] > (stores.len() as u64 + 1) * index.data_bytes() {
+                    stores.push(tried);
+                }
+            }
             (row, first, degrees) = (row + 1, bytes, 0);
         }
     }
-    [bytes, alone, long, entries, maybe]
+    ([bytes, alone, long, entries, maybe], stores)
 }
 
 fn store_paths(store: &Path) -> (PathBuf, PathBuf) {
@@ -673,8 +681,8 @@ fn run(a: &Args) {
             );
             if a.get("refined").is_some_and(|r| r == "1") {
                 let of = c.membership.as_slice().expect("one segment");
-                let model = model_quotient(&index, of, c.count);
-                store += &format!(", \"model_quotient\": {model:?}");
+                let (model, first) = model_quotient(&index, of, c.count);
+                store += &format!(", \"model_quotient\": {model:?}, \"model_first\": {first:?}");
             }
             (load, format!("{result}, {store}, {}", steps.report()))
         }
