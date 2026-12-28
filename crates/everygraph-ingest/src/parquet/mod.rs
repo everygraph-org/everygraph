@@ -79,7 +79,7 @@ use everygraph_core::{
 
 use crate::build::BuildError;
 use crate::ids::KeyKind;
-use crate::table::{BlockSizes, Column, Columns, Counts, EdgeTable, Edges, Tallies};
+use crate::table::{BlockSizes, Column, Columns, Counts, EdgeTable, Edges, Say, Tallies};
 use crate::text::{
     Batch, Ids, OnInvalid, ReaderBytes, Remarks, Strings, TimeUnit, grow_within, truncate,
 };
@@ -540,7 +540,7 @@ impl<S: ByteSource + Send + Sync + 'static> ParquetReader<S> {
             MemoryKind::Anonymous,
             self.row_group_memory(group),
         )?;
-        self.read_group(group, memory, None, &mut |batch| {
+        self.read_group(group, memory, Say::All(None), &mut |batch| {
             f(batch);
             ControlFlow::Continue(())
         })
@@ -549,12 +549,12 @@ impl<S: ByteSource + Send + Sync + 'static> ParquetReader<S> {
     /// Decodes row group `group` and calls `f` on each batch of its valid rows, in order, until
     /// it breaks. The caller has reserved [`row_group_memory`](Self::row_group_memory) in
     /// `memory`, where the strings that it does not bound are reserved as they come. The tally
-    /// has no remark of the rows with an identifier that does not fit `only`.
+    /// has what `say` asks for.
     fn read_group(
         &self,
         group: usize,
         memory: &Memory,
-        only: Option<KeyKind>,
+        say: Say,
         f: &mut dyn FnMut(&Batch) -> ControlFlow<()>,
     ) -> Result<Tally, ParquetError> {
         // The strings that `row_group_memory` bounds are reserved in it.
@@ -604,10 +604,10 @@ impl<S: ByteSource + Send + Sync + 'static> ParquetReader<S> {
             }
             truncate(&mut batch, 0);
             self.room_for_strings(&columns, &mut batch, &mut grow)?;
-            let whole = self.columns(&columns, n, only, &mut batch, &mut tally);
+            let whole = self.columns(&columns, n, say.only(), &mut batch, &mut tally);
             if whole.is_none() {
                 truncate(&mut batch, 0);
-                self.rows(&columns, (n, row), only, &mut next, &mut batch, &mut tally);
+                self.rows(&columns, (n, row), say, &mut next, &mut batch, &mut tally);
             }
             if !batch.is_empty() && f(&batch).is_break() {
                 break;
@@ -635,6 +635,8 @@ impl<S: ByteSource + Send + Sync + 'static> ParquetReader<S> {
             summary.rounded_weights += tally.rounded_weights;
             summary.truncated_times += tally.truncated_times;
             let room = self.max_problems - summary.problems.len();
+            let more = tally.problems.len().min(room);
+            grow_within(&mut summary.problems, more, self.max_problems);
             summary
                 .problems
                 .extend(tally.problems.into_iter().take(room));
@@ -739,18 +741,18 @@ impl<S: ByteSource + Send + Sync + 'static> ParquetReader<S> {
     }
 
     /// Puts the valid rows of the step, `n` rows from row `first` of the file, into the empty
-    /// `batch`, and counts the others. `next` holds a cursor per slot. Only the rows whose
-    /// identifiers fit `only` are remarked on.
+    /// `batch`, and counts the others, with what `say` asks for. `next` holds a cursor per slot.
     fn rows(
         &self,
         columns: &[decode::ChunkReader<S>],
         (n, first): (usize, u64),
-        only: Option<KeyKind>,
+        say: Say,
         next: &mut [usize],
         batch: &mut Batch,
         tally: &mut Tally,
     ) {
         let p = &self.plan;
+        let (only, most) = (say.only(), say.problems(self.max_problems));
         next.fill(0);
         for r in 0..n {
             let cell =
@@ -799,8 +801,8 @@ impl<S: ByteSource + Send + Sync + 'static> ParquetReader<S> {
                 }
                 Err((slot, kind)) => {
                     tally.invalid += 1;
-                    if tally.problems.len() < self.max_problems {
-                        grow_within(&mut tally.problems, 1, self.max_problems);
+                    if tally.problems.len() < most {
+                        grow_within(&mut tally.problems, 1, most);
                         tally.problems.push(Problem {
                             row: first + widen(r),
                             column: self.layout.columns[self.footer.read[slot]].clone(),
@@ -874,13 +876,16 @@ impl<S: ByteSource + Send + Sync + 'static> EdgeTable for ParquetReader<S> {
         };
         let name = self.layout.columns.iter().map(String::len).max();
         let most = widen(self.max_problems);
-        let rows = (self.footer.row_groups.iter())
-            .map(|group| group.rows)
-            .max();
-        let problems = most.min(rows.unwrap_or(0));
-        // The slots of a list that grows by `grow_within`.
-        let slots = most.min(problems.saturating_mul(2).max(4));
-        let slot = widen(size_of::<(usize, Problem)>());
+        let problems = |rows: u64| {
+            let problems = most.min(rows);
+            // The slots of a list that grows by `grow_within`.
+            let slots = most.min(problems.saturating_mul(2).max(4));
+            let slot = widen(size_of::<(usize, Problem)>());
+            problems
+                .saturating_mul(widen(name.unwrap_or(0)))
+                .saturating_add(slots.saturating_mul(slot))
+        };
+        let rows = self.footer.row_groups.iter().map(|group| group.rows);
         BlockSizes {
             memory: (groups
                 .clone()
@@ -891,9 +896,8 @@ impl<S: ByteSource + Send + Sync + 'static> EdgeTable for ParquetReader<S> {
             batch_rows: widen(self.step),
             batches: groups.map(batches).max().unwrap_or(0),
             tally: widen(size_of::<Option<Tally>>()),
-            problems: problems
-                .saturating_mul(widen(name.unwrap_or(0)))
-                .saturating_add(slots.saturating_mul(slot)),
+            problems: problems(rows.max().unwrap_or(0)),
+            kept: problems(self.layout.rows),
         }
     }
 
@@ -918,22 +922,17 @@ impl<S: ByteSource + Send + Sync + 'static> EdgeTable for ParquetReader<S> {
         &self,
         block: usize,
         memory: &mut Memory,
-        only: Option<KeyKind>,
+        say: Say,
         mut each: impl FnMut(Edges<'_>) -> Result<(), E>,
     ) -> Result<Tally, E> {
         let mut failed = None;
-        let tally = self.read_group(
-            block,
-            memory,
-            only,
-            &mut |batch| match each(batch.edges()) {
-                Ok(()) => ControlFlow::Continue(()),
-                Err(e) => {
-                    failed = Some(e);
-                    ControlFlow::Break(())
-                }
-            },
-        );
+        let tally = self.read_group(block, memory, say, &mut |batch| match each(batch.edges()) {
+            Ok(()) => ControlFlow::Continue(()),
+            Err(e) => {
+                failed = Some(e);
+                ControlFlow::Break(())
+            }
+        });
         match failed {
             Some(e) => Err(e),
             None => tally.map_err(|e| BuildError::from(e).of_block().into()),

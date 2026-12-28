@@ -22,7 +22,7 @@ use super::{BuildError, BuildPhase, GraphOptions, ONE, Progress, SelfLoops, buff
 use crate::ids::{
     Batches, Buf, Collected, Dictionary, DictionaryError, IdColumnType, Key, KeyKind, KeySource,
 };
-use crate::table::{Counts, EdgeTable, Edges, Tallies, Tally as _};
+use crate::table::{Counts, EdgeTable, Edges, Say, Tallies, Tally as _};
 use crate::text::{HEADER, OnInvalid, ReaderBytes, SCRATCH_IN_MEMORY};
 
 /// The input as the dictionary reads it: the source and target keys of every row, in
@@ -170,7 +170,7 @@ impl<E: EdgeTable> KeySource for TableKeys<'_, E> {
         let mut at = 2 * self.table.first_row(chunk);
         let mut loops = 0;
         let column = self.column();
-        let tally = (self.table).read_block(chunk, &mut buffers, kind, |edges| {
+        let tally = (self.table).read_block(chunk, &mut buffers, Say::All(kind), |edges| {
             loops += digest.add(&edges);
             let columns = [edges.source, edges.target];
             // The rows that fit, in runs: all of them, but for a kind that some do not.
@@ -756,7 +756,7 @@ impl<E: EdgeTable, D: ByteSource + Sync, T: FromRow> Items<T> for Rows<'_, '_, E
         let mut digest = Digest::default();
         let mut kept = Vec::new();
         let mut at = self.table.first_row(block);
-        (self.table).read_block(block, &mut buffers, None, |edges| {
+        (self.table).read_block(block, &mut buffers, Say::Nothing, |edges| {
             digest.add(&edges);
             let rows = self.map(&edges, at)?;
             let read = widen(edges.len());

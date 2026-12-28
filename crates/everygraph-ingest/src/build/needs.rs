@@ -547,15 +547,16 @@ pub(super) const DIRECTORY: &str = "bucket directory";
 
 /// What the first pass holds for the tallies of `blocks` blocks (`rows::TableKeys`)
 /// of `block`'s sizes: the counts of each, and the problems of each of the `sets` blocks
-/// read at once, the first problems of the input kept, twice while a block's are added to
-/// them, and their summary.
+/// read at once, and three times the problems of the input that are kept: twice while those of a
+/// block are added to them, or while they are given back to their blocks, and their summary.
 pub(super) fn tallies_bytes(blocks: u64, sets: u64, block: &BlockSizes) -> u64 {
     if blocks == 0 {
         return 0;
     }
     blocks
         .saturating_mul(block.tally)
-        .saturating_add((sets + 3).saturating_mul(block.problems))
+        .saturating_add(sets.saturating_mul(block.problems))
+        .saturating_add(block.kept.saturating_mul(3))
 }
 
 /// The sizes a build's holders take, for its kind of item.

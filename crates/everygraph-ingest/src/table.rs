@@ -117,12 +117,42 @@ pub struct BlockSizes {
     pub tally: u64,
     /// The bytes of the problems of its tally.
     pub problems: u64,
+    /// The bytes of the problems of the table that are kept ([`Tallies`]).
+    pub kept: u64,
 }
 
 impl BlockSizes {
     /// The most batches that `rows` valid rows in `blocks` blocks are read in.
     pub(crate) fn most_batches(&self, rows: u64, blocks: u64) -> u64 {
         rows.div_ceil(self.batch_rows.max(1)) + blocks.saturating_mul(self.batches)
+    }
+}
+
+/// What a read of a block says of its rows beside their number.
+#[derive(Clone, Copy, Debug)]
+pub enum Say {
+    /// Its problems, and its remarks: of the rows whose two identifiers fit the kind, of every
+    /// row without one.
+    All(Option<KeyKind>),
+    /// Nothing: a read before it said it. It holds no problem.
+    Nothing,
+}
+
+impl Say {
+    /// Of the `most` problems that a table keeps, those that the read keeps.
+    pub(crate) fn problems(self, most: usize) -> usize {
+        match self {
+            Self::All(_) => most,
+            Self::Nothing => 0,
+        }
+    }
+
+    /// The kind whose rows alone are remarked on.
+    pub(crate) fn only(self) -> Option<KeyKind> {
+        match self {
+            Self::All(only) => only,
+            Self::Nothing => None,
+        }
     }
 }
 
@@ -140,8 +170,7 @@ pub trait Tally: Send {
 
 /// The tallies of every block of a table, recorded in any order and more than once, for
 /// [`EdgeTable::summarize`]: each block's counts, and of their problems only the first of the
-/// table, as many as are kept, so that they hold the problems of a block or two at most,
-/// whatever the number of blocks.
+/// table, as many as are kept.
 #[derive(Debug)]
 pub struct Tallies<T: Tally> {
     blocks: Vec<Option<T>>,
@@ -246,8 +275,8 @@ pub trait EdgeTable: Sync {
     fn buffers(&self, memory: &Memory) -> Self::Buffers;
 
     /// Reads block `block` in `buffers`, and calls `each` with the valid rows of each batch,
-    /// in their order. The rows with an identifier that does not fit `only` are given too, but
-    /// the tally has no remark of them.
+    /// in their order; the tally has what `say` asks for. The rows with an identifier that does
+    /// not fit its kind are given too.
     ///
     /// # Errors
     ///
@@ -257,7 +286,7 @@ pub trait EdgeTable: Sync {
         &self,
         block: usize,
         buffers: &mut Self::Buffers,
-        only: Option<KeyKind>,
+        say: Say,
         each: impl FnMut(Edges<'_>) -> Result<(), E>,
     ) -> Result<Self::Tally, E>;
 

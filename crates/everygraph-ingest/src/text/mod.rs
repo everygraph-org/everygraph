@@ -134,8 +134,8 @@ use parts::{Ended, Part};
 pub(crate) use time::of_float;
 
 use crate::build::BuildError;
-use crate::ids::{Buf, KeyKind};
-use crate::table::{BlockSizes, Columns, Counts as TableCounts, EdgeTable, Edges, Tallies};
+use crate::ids::Buf;
+use crate::table::{BlockSizes, Columns, Counts as TableCounts, EdgeTable, Edges, Say, Tallies};
 use head::Head;
 use parse::Counts;
 use tuning::{TUNING, Tuning};
@@ -782,7 +782,7 @@ impl<S: ByteSource + Sync> TextReader<S> {
         let (segment, overlong) = self.block_text(block, &mut buffers.text)?;
         let part = &mut buffers.part;
         part.counts = Counts::default();
-        part.kind = None;
+        part.say = Say::All(None);
         Ok(Pieces {
             plan: &self.plan,
             buffers,
@@ -1050,10 +1050,9 @@ pub struct Pieces<'r, 'b> {
 }
 
 impl Pieces<'_, '_> {
-    /// Remarks ([`Remarks`]) only on the rows whose two identifiers fit `kind`: the caller
-    /// leaves the others out.
-    pub(crate) fn remark_only(self, kind: Option<KeyKind>) -> Self {
-        self.buffers.part.kind = kind;
+    /// The same rows, whose tally has what `say` asks for.
+    fn saying(self, say: Say) -> Self {
+        self.buffers.part.say = say;
         self
     }
 
@@ -1149,6 +1148,7 @@ impl<S: ByteSource + Sync> EdgeTable for TextReader<S> {
             batches: widen(self.block_pieces()),
             tally: widen(size_of::<Option<Tally>>()),
             problems: self.problems_bytes(),
+            kept: self.plan.problems_bytes(self.text_len() / 2 + 1),
         }
     }
 
@@ -1174,13 +1174,13 @@ impl<S: ByteSource + Sync> EdgeTable for TextReader<S> {
         &self,
         block: usize,
         buffers: &mut BlockBuffers,
-        only: Option<KeyKind>,
+        say: Say,
         mut each: impl FnMut(Edges<'_>) -> Result<(), E>,
     ) -> Result<Tally, E> {
         let pieces = self.read_block_into(block, buffers);
         let mut pieces = pieces
             .map_err(|e| BuildError::from(e).of_block())?
-            .remark_only(only);
+            .saying(say);
         while let Some(batch) = pieces.next() {
             each(batch.edges())?;
         }

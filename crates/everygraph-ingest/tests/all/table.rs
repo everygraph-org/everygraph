@@ -15,7 +15,7 @@ use everygraph_ingest::build::{
 use everygraph_ingest::hooks::{self, BUILD_TUNING, BuildTuning, build_tuned, open_with_chunk};
 use everygraph_ingest::ids::{KeyKind, MemoryScratch};
 use everygraph_ingest::parquet::{ParquetError, ParquetOptions, ParquetReader};
-use everygraph_ingest::table::{EdgeTable, Edges, Tally as _};
+use everygraph_ingest::table::{EdgeTable, Edges, Say, Tally as _};
 use everygraph_ingest::text::{OnInvalid, TextError};
 use proptest::prelude::*;
 
@@ -248,7 +248,9 @@ fn a_parquet_table_says_the_most_that_a_block_holds() {
                 Ok::<_, BuildError>(())
             };
             let mut buffers = reader.buffers(&memory);
-            let mut tally = reader.read_block(block, &mut buffers, None, each).unwrap();
+            let mut tally = reader
+                .read_block(block, &mut buffers, Say::All(None), each)
+                .unwrap();
             let problems = tally.problems();
             assert!(problems.len() >= 100, "{} problems", problems.len());
             let names: usize = problems.iter().map(|p| p.column.capacity()).sum();

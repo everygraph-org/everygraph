@@ -335,6 +335,95 @@ fn a_build_from_parquet_holds_no_heap_beyond_its_ledger() {
     assert!(failures.is_empty(), "beyond the ledger: {failures:#?}");
 }
 
+/// A build holds the problems of its invalid rows within its ledger, however many it is asked to
+/// keep: those of many small row groups, more than one group has, and those of one large group,
+/// which only the first read of a block keeps. A text likewise.
+#[test]
+fn the_problems_of_a_build_stay_within_its_ledger() {
+    let _alone = alone();
+    use std::num::NonZeroUsize;
+
+    use everygraph_core::{Memory, MemorySource, Pages};
+    use everygraph_ingest::build::{BuildOptions, GraphOptions, Silent, build};
+    use everygraph_ingest::parquet::{ParquetOptions, ParquetReader};
+    use everygraph_ingest::text::{IdType, OnInvalid, TextOptions};
+    use support::parquet::{Ids, Table, Writing};
+
+    if cfg!(miri) {
+        return;
+    }
+    let scratch = support::dictionary::Files::new(
+        std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("heap-{}-problems", std::process::id())),
+    );
+    let n = 200_000_i64;
+    let table = Table {
+        ids: Ids::Int64(
+            (0..n).map(|i| (i % 10 == 0).then_some(i % 5_000)).collect(),
+            (0..n).map(|i| Some(i % 4_999)).collect(),
+        ),
+        weight: None,
+        time: None,
+        kind: None,
+        optional: true,
+    };
+    let text: String = (0..n)
+        .map(|i| {
+            if i % 10 == 0 {
+                format!("{} {}\n", i % 5_000, i % 4_999)
+            } else {
+                "x 1\n".into()
+            }
+        })
+        .collect();
+    let threads = NonZeroUsize::new(4).unwrap();
+    let mut failures = Vec::new();
+    let mut check = |name: &str, build: &(dyn Fn(&Memory, MemorySource<Vec<u8>>) + Sync)| {
+        counting::scope(threads, || {
+            let ledger = std::sync::Arc::new(ledger::Ledger::new(None, Pages::HEAP, None));
+            let memory = Memory::from(ledger);
+            let sink = MemorySource::new(Vec::with_capacity(8 << 20));
+            build(&memory, sink);
+            let phases = counting::untracked_by_phase();
+            let beyond = (phases.iter()).filter(|p| p.1 > crate::build::unreserved(threads.get()));
+            failures.extend(beyond.map(|p| format!("{name}: {p:?}")));
+        });
+    };
+    let options = BuildOptions::new(GraphOptions::default(), threads);
+    for group in [100, 200_000] {
+        let file = table.write(&Writing {
+            rows_per_group: group,
+            ..Writing::default()
+        });
+        check(&format!("row groups of {group}"), &|memory, sink| {
+            let asked = ParquetOptions {
+                on_invalid: OnInvalid::Skip,
+                max_problems: 1_000_000,
+                ..ParquetOptions::default()
+            };
+            let source = MemorySource::new(file.clone());
+            counting::start();
+            let reader = ParquetReader::open(source, &asked, memory).unwrap();
+            build(&reader, &options, memory, &scratch, sink, &Silent).unwrap();
+        });
+    }
+    for chunk in [1 << 12, 4 << 20] {
+        check(&format!("a text in blocks of {chunk}"), &|memory, sink| {
+            let asked = TextOptions {
+                ids: IdType::Integer,
+                on_invalid: OnInvalid::Skip,
+                max_problems: 1_000_000,
+                ..TextOptions::default()
+            };
+            let source = MemorySource::new(text.as_bytes());
+            counting::start();
+            let reader = everygraph_ingest::hooks::open_with_chunk(source, &asked, chunk).unwrap();
+            build(&reader, &options, memory, &scratch, sink, &Silent).unwrap();
+        });
+    }
+    assert!(failures.is_empty(), "beyond the ledger: {failures:#?}");
+}
+
 /// What `ruzstd` 0.9.1 holds for a zstd Parquet page stays within the reservation of
 /// its decompressor: for a valid page whose blocks declare 43,689 then 43,690
 /// sequences, where its list of sequences doubles (the old list beside the new one,

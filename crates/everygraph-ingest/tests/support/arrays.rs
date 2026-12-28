@@ -4,8 +4,10 @@
 
 use everygraph_core::{Memory, widen};
 use everygraph_ingest::build::BuildError;
-use everygraph_ingest::ids::{KeyKind, Keys};
-use everygraph_ingest::table::{BlockSizes, Columns, Counts, EdgeTable, Edges, Tallies, Tally};
+use everygraph_ingest::ids::Keys;
+use everygraph_ingest::table::{
+    BlockSizes, Columns, Counts, EdgeTable, Edges, Say, Tallies, Tally,
+};
 use everygraph_ingest::text::{ReaderBytes, Remarks};
 
 /// The identifiers of a column.
@@ -93,6 +95,7 @@ impl EdgeTable for Arrays {
             batches: 1,
             tally: widen(size_of::<Option<Rows>>()),
             problems: 0,
+            kept: 0,
         }
     }
 
@@ -114,7 +117,7 @@ impl EdgeTable for Arrays {
         &self,
         block: usize,
         (): &mut (),
-        _: Option<KeyKind>,
+        _: Say,
         mut each: impl FnMut(Edges<'_>) -> Result<(), E>,
     ) -> Result<Rows, E> {
         let first = block * self.block;
