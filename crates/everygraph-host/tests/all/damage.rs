@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
-use everygraph_core::{Memory, MemorySource, NodeId, ReadError, ReadMode};
+use everygraph_core::{Memory, MemorySource, NodeId, ReadError, ReadMode, index};
 use everygraph_engine::planner::{self, Force, Machine, Origin, Request};
 use everygraph_engine::run::{self, Call, RunError, Session};
 use everygraph_format::container::{Container, ContainerError, Provenance};
@@ -343,7 +343,7 @@ fn answer(
     let table = computed(file, call, way, read_mode)?;
     let mut text = String::new();
     for (spec, column, valid) in table.columns() {
-        write!(text, "{} {column:?} {valid:?}\n", spec.name).unwrap();
+        writeln!(text, "{} {column:?} {valid:?}", spec.name).unwrap();
     }
     for (fact, value) in table.facts() {
         writeln!(text, "{} {value}", fact.name).unwrap();
@@ -414,7 +414,7 @@ fn an_operation_on_a_file_with_a_changed_bit_gives_the_same_or_names_the_damaged
         let mut rng = SplitMix64::new(i as u64);
         let mut found = BTreeSet::new();
         for place in 0..places {
-            let section = rng.below(subject.sections.len() as u64) as usize;
+            let section = index(rng.below(subject.sections.len() as u64));
             let (name, bytes) = &subject.sections[section];
             let at = bytes.start + rng.below(bytes.end - bytes.start);
             let bit = rng.below_u32(8);

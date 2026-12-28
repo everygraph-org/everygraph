@@ -559,9 +559,11 @@ impl Checks<'_> {
 
 #[cfg(test)]
 mod tests {
+    use std::num::NonZeroUsize;
+    use std::ops::Range;
     use std::sync::atomic::Ordering::Relaxed;
 
-    use everygraph_core::{ByteSource, MemorySource};
+    use everygraph_core::{ByteSource, MemorySource, par};
 
     use super::{BLOCK, BYTES, Blocks};
     use crate::container::{Container, Kind, Writer};
@@ -584,22 +586,19 @@ mod tests {
             let given = source
                 .slice(entry.offset..entry.offset + entry.len)
                 .unwrap();
+            let three = NonZeroUsize::new(3).unwrap();
             let start = std::sync::Barrier::new(3);
-            std::thread::scope(|s| {
-                for thread in 0..3 {
-                    let (body, start) = (&body, &start);
-                    s.spawn(move || {
-                        start.wait();
-                        for i in 0..BLOCKS - 1 {
-                            let block = (i + thread) % (BLOCKS - 1);
-                            let range = block * BYTES..(block + 1) * BYTES;
-                            let wanted = range.start as u64..range.end as u64;
-                            blocks.check(source, 0, given, &wanted).unwrap();
-                            assert_eq!(given[range.clone()], body[range]);
-                        }
-                    });
+            let read = |thread: Range<usize>| {
+                start.wait();
+                for i in 0..BLOCKS - 1 {
+                    let block = (i + thread.start) % (BLOCKS - 1);
+                    let range = block * BYTES..(block + 1) * BYTES;
+                    let wanted = range.start as u64..range.end as u64;
+                    blocks.check(source, 0, given, &wanted).unwrap();
+                    assert_eq!(given[range.clone()], body[range]);
                 }
-            });
+            };
+            par::with_threads(three, || par::for_each_range(3, NonZeroUsize::MIN, read)).unwrap();
             assert!(!blocks.is_done());
             assert_eq!(blocks.left.load(Relaxed), 1);
             let last = (LEN as u64) / BLOCK * BLOCK;

@@ -96,7 +96,6 @@ defect. Close: #1131.
 | What a user gets | Issues |
 |---|---|
 | An export that reads back as the same graph, the right rows, no file written over its input, a graph file left as it was | #837, #1024 |
-| A file that is never misread: every byte that a run reads is checked | #1141 |
 | An honest ingest: the disk that it takes, true figures, a budget that completes | #1022 |
 | A table saved by a spreadsheet, in any country | #1142 |
 | Parquet, whole: files, datasets, tables of nodes | #33 |
@@ -298,7 +297,7 @@ The blocks before the trial of the package (#450), beside the queues below:
 
 | Queue | Crates | Themes in order |
 |---|---|---|
-| Lists and kernels | `everygraph-format`, `everygraph-kernels` | #1141 · #438 · #670 · #585 · #435 · #448 · #434 · #472. When a file is free: #838, #834, then #1128, #52, #489, #65 |
+| Lists and kernels | `everygraph-format`, `everygraph-kernels` | #438 · #670 · #585 · #435 · #448 · #434 · #472. When a file is free: #838, #834, then #1128, #52, #489, #65 |
 | Engine and entry points | `everygraph-engine`, `everygraph-host`, `everygraph-cli`, `everygraph-py`, `everygraph-query` | #837 and #1024 · #874 · #298 and #835 · #1027 · #440, #641 and #613 · #840 · #1037 · #1043 · #1028 · #183 · #464 · #247 · #723 and #1146 · #1148. On the planner, after #298: #1054 |
 | Entry points of the map | the same crates, between two themes of the queue above | #722 · #1033 · #1039 · #76 |
 | Ingest | `everygraph-ingest` | #1022 · #1142 · #33 · #1025 · #984 · #839 · #439 · #752 · #1029 · #1112. When Python is free: #83, #85 |

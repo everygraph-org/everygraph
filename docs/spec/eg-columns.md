@@ -325,8 +325,8 @@ A reader of a column:
 
 What a reader does not check, because it would read every value: that floats are
 canonical, that the values of null rows are zero, that dictionary codes name a string
-and decimals fit their precision, that the statistics are those of the values. The
-container's section hash covers them (`eg-container.md` § 7). A dictionary string is
+and decimals fit their precision, that the statistics are those of the values. That
+the bytes are those that were written, the container checks (`eg-container.md` § 7). A dictionary string is
 checked when it is read: its offsets in order and inside the strings, its bytes UTF-8.
 
 **No amplification**: a reader allocates nothing larger than the layout section (whose

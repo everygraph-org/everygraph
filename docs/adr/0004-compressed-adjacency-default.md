@@ -5,7 +5,6 @@
 - **Open:** #525, the size of the files, and a processor without SSSE3
 - **Open:** #834, compressed against raw on web, weighted and directed graphs, and when a decoded
   copy pays
-- **Open:** #1141, the damage that a read misses
 - **Open:** #840, whether point queries need a flat index
 
 ## Context
@@ -46,9 +45,17 @@ It holds under six conditions, which code and documents cite by number:
 6. **A flat index, 16 bytes for each node, is only a derived copy in memory** and never part of
    a file. It is not built: no measurement on lines shows a use for it.
 
-**Checks.** The index is read once into the ledger, and its hash and its rules are checked on
-that copy, because another process can change a mapped file after a check. Each read of a short
-list checks that its entries rise.
+**A block is checked at its first read.** Beside each section the file holds an XXH3-64 value of
+each block of 4 KiB, and a value of each page of these values. The first time that a process
+reads a block, it checks it, before it uses a byte. A block that is not what was written ends the
+run with the name of the section, and nothing is kept. There is no setting that leaves the check
+out. One bit a block and the values of the pages are in the ledger from the opening of the file,
+and the plan counts them: 1/32,768 of the file. `docs/spec/eg-container.md` § 7 owns the rule,
+for the lists and for every other section.
+
+The index is read once into the ledger, and its hash and its rules are checked on that copy,
+because another process can change a mapped file after a check. Each read of a short list checks
+that its entries rise.
 
 **One writer and one reader.** A file with an earlier form of the index is refused with "build
 it again", until the formats freeze (#273).
@@ -83,9 +90,22 @@ they lose more than 2 %, both on com-orkut, where a list costs three misses in a
 −12.6 to +14.3 % in bytes on the graphs above 3 MB. No form is the best on every graph; lines
 have the smaller harm in their worst case, which is the rule of ADR 0039.
 
-**What damage a read can miss.** 68 to 78 % of the changed bits in the data give a wrong list
-with no error (five graphs). Only `everygraph verify --deep`, which reads the hash of the data, finds
-them all. Without the check on short lists it would be 99 % on roadNet-CA.
+**A check of each block, because the form of a list does not show the damage.** Without it, 68 to
+78 % of the changed bits in the data give a wrong list with no error (five graphs).
+
+- **XXH3-64 finds what a disk or a network does,** at 0.65 instructions a byte. BLAKE3 takes 3.2
+  with AVX2 and 15.9 where it has no vector code, as in a browser. What it adds, that
+  nobody can make another block with the same value, protects nothing here: who changes the file
+  can write the hash again. The table keeps a BLAKE3 hash of each section, as its identity.
+- **The cost is that of the first read,** in instructions more than without a check, on six graphs
+  of six families: 0.9 to 4.2 % on an iteration of PageRank, 1.7 to 6.9 % on components. A second
+  pass costs nothing. A search that reads few of the lists pays more, up to 49 %, and 10,000
+  look-ups of a list take 1.2 to 4.3 times the instructions the first time.
+- **A block of 4 KiB is what a direct read takes,** so the check reads no byte more from the drive.
+  Larger blocks save at most 0.4 % of the instructions of a full pass, and read up to 11.8 times
+  the bytes for the look-ups.
+
+The tables are in [FINDINGS.md](../FINDINGS.md#the-check-of-the-blocks): counts, exploratory.
 
 Records: `3ee50142d:docs/adr/0042-lines.md`, `af90ff49ec6f:lab/lines/`.
 
@@ -106,6 +126,15 @@ Records: `3ee50142d:docs/adr/0042-lines.md`, `af90ff49ec6f:lab/lines/`.
   neighbours is never smaller than their gap, and each list wastes about half a word.
 - *FrontOrder as the order of storage.* It spreads nodes that are close over partitions, which
   works against the gaps.
+- *BLAKE3 for the blocks, as a tree that ends in the hash of the section.* One hash would serve
+  both uses. It costs 3 to 19 % on an iteration of PageRank and 6 to 31 % on components, with
+  AVX2.
+- *Blocks of 16, 64 and 256 KiB.* A search on ldbc-dota-league reads 1.6, 2.9 and 3.5 times the
+  bytes from the drive, and 10,000 look-ups on com-orkut 3.4, 8.3 and 11.8 times.
+- *The values of all the blocks in memory.* 0.96 MB for com-orkut and 20.6 MB for com-friendster,
+  4 % of its smallest budget for the degrees. In two levels it is 17 kB and 0.36 MB, for one more
+  block to check in each 2 MB of data.
+- *A check that is asked for.* Who has a damaged file does not know it.
 
 Not tried: short lists coded by gaps (#1056), and other codings of long lists (#173).
 
@@ -114,6 +143,11 @@ Not tried: short lists coded by gaps (#1056), and other codings of long lists (#
 - An index takes 10.7 bits for each node, and 32 bits more for each long list (128 in a line
   with very long ones). A graph of long lists therefore needs a larger smallest budget. A graph
   of ten nodes takes some hundred bytes more than it must.
+- A file is 0.2 % longer for the values of its blocks. A reader of one list reads and checks the
+  whole of its block.
+- The check finds a change since the block was written. It does not find one that comes after it:
+  in memory, in a mapped file that another program writes, or on the drive when a run reads the
+  block a second time.
 - A raw copy costs 4 bytes an entry and 8 a node of memory: 13.95 GiB on Friendster.
 - "Compressed is faster than raw" is said only with its conditions: the kernel, the graph, the
   threads and the machine. BYO (PVLDB 2024) finds compressed arrays 1.23 times slower on 64
@@ -133,6 +167,9 @@ validation matrix (ADR 0030), and says at which level: a kernel, a single list, 
 - The build of twitter-2010 needs a larger smallest budget with lines than with the earlier
   index.
 - A processor without SSSE3 reads lines slower than the earlier index.
+- In paired rounds of time the two hashes, or the sizes of a block, stand in another order than in
+  instructions and bytes; or a check at each read from the drive costs no more than one at the
+  first.
 
 After the freeze (#273) a change of these bytes costs a user's files. Until then it costs one
 more build.

@@ -3137,6 +3137,10 @@ A damaged file has the same words at each depth, one line for each problem:
 Nothing was changed.
 ```
 
+The usual check reads every byte, because who asks if a copy is good wants that answer. Not
+`--deep` alone: "intact" would then be said of a file whose data nobody read. And not "intact as
+far as it was read" after `--quick`: people read the word and not the rest.
+
 **Worked example: invalid input rows.** Each problem is located as `file:line`, the line
 number without separators so it can be pasted into an editor. Lines count from 1 and
 include the header. For a format without lines the location is `file: row N`. The excerpt

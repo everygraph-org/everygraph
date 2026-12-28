@@ -653,8 +653,8 @@ program, since they were written. A change of a block is missed with probability
 is a checksum, and not a signature, so it does not stop a person who changes the file on purpose.
 Neither does the BLAKE3 hash of a section, which whoever changes the file can write again; what
 such a file can do is bounded below. What this does not find: a change after the check, in
-memory or in a file that another program writes under a map (§ 11), and a change made before the
-writer had the bytes.
+memory, in a file that another program writes under a map (§ 11), or on a drive that the same
+process reads a second time; and a change made before the writer had the bytes.
 
 **What `everygraph verify` reads.** Usually, every byte of the committed state: each section
 against its BLAKE3 hash and against the values of its blocks, these against the hash of the

@@ -26,4 +26,3 @@ that owns it.
 | [`operations.md`](operations.md) | `distances`, `reach`, `eigenvector`; which rows come first; a result that is not kept | #440, #1024, #837 |
 | [`own-data.md`](own-data.md) | a table in memory | #1025 |
 | [`refusals.md`](refusals.md) | two drives | #1027 |
-| [`verify.md`](verify.md) | what `verify`, `info` and a run say of a damaged graph file | #1141 |

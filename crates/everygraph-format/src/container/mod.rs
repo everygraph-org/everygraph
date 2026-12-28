@@ -118,7 +118,7 @@ pub const ALIGN: u64 = 4096;
 /// The two header blocks: sections start at or after this offset.
 pub const HEADER_BYTES: u64 = 2 * ALIGN;
 /// What is said of a section with a hash that is not that of its bytes.
-pub const DAMAGED: &str = "its bytes are not those that were written";
+pub(crate) const DAMAGED: &str = "its bytes are not those that were written";
 /// Zero bytes that follow every section at least, so that SIMD decoders may read past
 /// a section's end.
 pub(crate) const MIN_PADDING: u64 = 16;
