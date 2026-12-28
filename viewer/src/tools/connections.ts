@@ -10,6 +10,8 @@ import { nameless, PANEL, percent, unitOf, written, writtenAmount } from "../wor
 const ROWS = { first: 10, more: 20 } as const;
 /** After the first click of a double one, the map stays where it is until the second one. */
 const DOUBLE_MS = 400;
+/** In no more than this the panel lies over the map (viewer.css), and opens when it is asked for alone. */
+const OVER_PX = 720;
 /** Pixels around a region that one flies to, and the zoom at which one looks at a node. */
 const MARGIN = 48;
 
@@ -236,7 +238,7 @@ export const connections: Tool = (map, place) => {
       most = ROWS.first;
       // What is selected is said beside the map.
       clearTimeout(opening);
-      if (selection !== null && selected === null) opening = window.setTimeout(() => open(true), DOUBLE_MS);
+      if (selection !== null && selected === null && map.size.width > OVER_PX) opening = window.setTimeout(() => open(true), DOUBLE_MS);
       selected = selection;
     }
     show();

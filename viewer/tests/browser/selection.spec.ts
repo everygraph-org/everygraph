@@ -24,7 +24,11 @@ const PANEL_OF = ".panel";
 /** Selects, and waits until the names of what it is joined to are there, and the panel. */
 async function selected(viewer: Page, entity: Entity | null): Promise<void> {
   await viewer.evaluate((selection) => window.map.set({ selection }, "step"), entity);
-  if (entity !== null) await expect(viewer.locator(PANEL_OF)).toBeVisible();
+  if (entity !== null) {
+    const panel = viewer.locator(PANEL_OF);
+    if (await viewer.evaluate(() => window.map.size.width <= 720) && !(await panel.isVisible())) await viewer.locator(".toggle").click();
+    await expect(panel).toBeVisible();
+  }
   await atRest(viewer);
 }
 interface End { name: string; where: string; amount: string; part: number }
@@ -331,6 +335,17 @@ test("a click selects what is there, and beside everything it clears the selecti
   await atRest(viewer);
   await viewer.mouse.click(...await at(0.86, 0.14));
   expect(await selection()).toBeNull();
+});
+
+test("in a narrow map the panel does not come over what was selected, but when it is asked for", async ({ viewer, server }) => {
+  serves(server, await graphFile(WHEEL));
+  await drawn(viewer, server, "meeting", { hasOwnLines: true, width: 720 });
+  await viewer.evaluate(() => window.map.set({ selection: { kind: "region", id: 1 } }, "step"));
+  await viewer.waitForTimeout(600);
+  await expect(viewer.locator(PANEL_OF)).toBeHidden();
+  await viewer.locator(".toggle").click();
+  await expect(viewer.locator(`${PANEL_OF} .path`)).toHaveText("#1");
+  expect(await viewer.evaluate(() => window.map.size.width)).toBe(720);
 });
 
 test("under the pointer a region, a node and a band have their links lit, with the amounts of the eight strongest", async ({ viewer, server }) => {
