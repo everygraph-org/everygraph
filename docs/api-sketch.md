@@ -243,8 +243,10 @@ $ echo $?
 ```
 
 The refusal comes before any work, or at a checkpoint once a count is exact. It says what
-takes the memory, with the arithmetic, and names the smallest budget that works. A person
-who gives that budget gets the result. It offers only ways forward that exist.
+takes the memory, with the arithmetic, and names a budget that works: the smallest one, or for
+communities, which learn their size on the way, the one that is enough for sure and the least
+that is worth a try. A person who gives the first gets the result. It offers only ways forward
+that exist.
 
 Issues: #1027, #53, #60, #467.
 
@@ -471,7 +473,7 @@ forward as code to copy, and what state things are in. Its attributes hold the s
 
 | Exception | Also a | Raised when | Particular attributes | Exit status |
 |---|---|---|---|---|
-| `InsufficientBudget` | | An operation does not fit the memory budget: before any work, or at a checkpoint of the run (`when` is then `"checkpoint"`, `docs/ux-contract.md` P-22). | `step`, `needs_bytes`, `budget_bytes`, `smallest_budget_bytes` (`None` when it is not known), `when` | 4 |
+| `InsufficientBudget` | | An operation does not fit the memory budget: before any work, or at a checkpoint of the run (`when` is then `"checkpoint"`, `docs/ux-contract.md` P-22). | `step`, `needs_bytes`, `budget_bytes`, `smallest_budget_bytes` (`None` when it is not known, as before the last count of `communities`), `when` | 4 |
 | `InsufficientDisk` | | The scratch or output directory lacks room for the plan, or the disk fills during a run. | `step`, `needs_bytes`, `available_bytes`, `path` | 4 |
 | `InvalidInput` | | The input cannot be read as described: a row with the wrong number of fields, a value that is not of its column's type, a missing column, a file with no bytes. Or a weight is negative, NaN or infinite where an operation needs weights (§ 2.13). | `problems` (each with `file`, `line`, `problem`, `column`, `excerpt`), `invalid_rows`, `rows_checked`; for a weight, `column` | 3 |
 | `InvalidExpression` | `ValueError` | A filter does not parse, or names a column that the graph lacks. `g.filter()` itself raises it (planned #1037). | `expression`, `position` | 2 |

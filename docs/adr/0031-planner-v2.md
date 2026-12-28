@@ -1,8 +1,6 @@
 # ADR 0031: the planner counts memory exactly, takes the obvious choice, and predicts no time
 
 - **Status:** accepted
-- **Open:** #1021, a run that learns its size in two counts, the two figures of its refusal, and
-  a run that reads its file again and says so before the start
 - **Open:** #448, frontier kernels that read only the lists of active nodes from the drive
 - **Open:** #435, streams of the in-lists and of the projection
 - **Open:** #434, data kept in memory beside a stream, and memory that is given back between two
@@ -52,20 +50,34 @@ something must decide how the graph is read, on how many threads, and if the run
   and if it can work with less than `most`. They come from the operation's entry
   ([ADR 0032](0032-operation-registry.md)) and the counts stored in the file. The peak of a plan
   is its largest stage.
-- *Admission has three bands.*
+- *Admission has three bands.* A plan has two figures: what the run holds until its next
+  checkpoint, and its peak. A checkpoint is the end of a pass that counts.
   1. The peak is within the budget: the run starts.
-  2. What the run holds until its checkpoint is above the budget: the call is refused before any
-     work, with the exact smallest budget.
-  3. Between the two: the run goes to its checkpoint, the end of a pass that counts. The same
-     function plans again from the counts. The run continues, and gives back what it does not
-     need, or it is refused with the exact smallest budget.
+  2. What it holds until the checkpoint is above the budget: the call is refused before any work.
+  3. Between the two: the run goes to its checkpoint. The same function plans again from the
+     counts, with the same three bands.
+- *An operation can count more than once.* Its entry says what each count finds, and what a count
+  still ahead leaves open. A holder that a later count decides stays at its least until then, and
+  its most is what the counts so far bound it by. At the last count the two figures are one.
+- *What a refusal names.* Without a count ahead, the exact smallest budget. With one, both
+  figures: the least that reaches the count, and the budget that is enough whatever it finds. It
+  never calls the second the smallest, because a smaller one may do, and nobody knows it yet.
+- *At a checkpoint the run goes on as it runs* when the new plan fits on its threads, beside what
+  its session keeps. When only a plan on fewer threads fits, or one with nothing kept beside it,
+  the run begins again on that plan: a kernel has no way to give back half of its threads'
+  buffers in the middle of a pass. When none fits, it is refused, and the budgets that it names
+  are of the fewest threads. When the count is not the last and only the first figure fits, the
+  run goes on and warns that it may still need more.
 - *An operation without a checkpoint has no band in between.* It is refused before any work,
   because a refusal at any other point could not name an exact budget.
 - *A run that goes to its checkpoint keeps nothing beside it:* its session first drops the
-  representations that the run does not read. A refusal at a checkpoint gives back all that the
-  run took, and leaves the graph file unchanged.
+  representations that the run does not read. It reads the edges as the plan that needs least,
+  so every budget that a refusal names is of one way to read. A refusal at a checkpoint gives
+  back all that the run took, and leaves the graph file unchanged.
 - *Threads* are those of [ADR 0013](0013-threads-per-kernel.md). A plan takes fewer only while
-  its peak is above the budget, so the named budget is the smallest over all thread counts.
+  what it holds until its checkpoint, or its peak when it has none, is above the budget. So a
+  bound that the count will lower takes no thread away, the plan at a checkpoint is that of the
+  threads that run, and a refusal names the smallest budget over all thread counts.
 
 **Step 2. The obvious choice.** With `S` the bytes of the graph's lists in the file, and `M` the
 memory that the system could give its page cache beside this run (what is available, less what
@@ -139,6 +151,12 @@ default is wrong, is off by default, is always shown by `explain`, and changes n
 - **The checkpoint** is there because some sizes are known only after a pass. A refusal on the
   upper bound refused runs that fit: the named budget of communities was up to 3.95 times their
   peak.
+- **Two figures and not one.** Until the count, the upper bound of communities was named as the
+  smallest budget that works: 520 MB on web-google, where 280 MB runs, and 4.3 GB on com-orkut,
+  where 1.3 GB runs. A person who believes it buys memory, or gives up.
+- **The threads follow the first figure.** When they followed the peak, communities of
+  com-friendster at the default budget of a machine with 64 GB took 1 thread and 985 s, where 16
+  threads take 113 s and hold a third of that peak.
 - **Direct only when the page cache cannot hold the data:** a second pass through the page cache
   takes 0.009 to 0.34 times the time of a second direct one.
 - **The map on all threads, not a stream on fewer,** rests on one case: PageRank on

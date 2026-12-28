@@ -37,9 +37,8 @@ Two of them are **guarantees**, because the others lean on them
 ([ADR 0044](adr/0044-two-guarantees.md)). Every part keeps both:
 
 1. **It stays within the memory you give it.** The engine plans before it starts. When no plan
-   fits, it refuses before any work and names the smallest budget that works. A run is never
-   refused for being slow; it will say so before it starts
-   ([#1021](https://github.com/everygraph-org/everygraph/issues/1021)).
+   fits, it refuses before any work and names a budget that works, the smallest one where it is
+   known before the work. A run is never refused for being slow: it says so before it starts.
 2. **The same question has the same answer.**
 
 ### The principles, in order

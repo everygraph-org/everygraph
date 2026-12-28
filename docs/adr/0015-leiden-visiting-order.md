@@ -6,7 +6,6 @@
 - **Open:** #455, the number of iterations, the rule that stops, and block order against id order on more families
 - **Open:** #61, our quality against the reference tools on six families of graphs
 - **Open:** #259, where the time goes
-- **Open:** #1021, a second quotient graph planned from its own count
 
 ## Context
 
@@ -66,9 +65,11 @@ applies each move at once. Its result changes from run to run.
    them, encoded, while there is room; when there is none it drops them, and the rows are built
    again. So the kept rows never refuse a budget that holds two passes.
 5. **Its weights take 4 bytes** when those of the graph add up to less than 2^32, else 8.
-6. **Every holder but the quotient graphs is exact** and is reserved before the work. The first
-   quotient graph is counted at a checkpoint (ADR 0031) before a byte of it is reserved. The
-   second is planned as large as the first.
+6. **Every holder but the quotient graphs is exact** and is reserved before the work. Each of the
+   first two quotient graphs is counted at a checkpoint of its own (ADR 0031) before a byte of it
+   is reserved. Until its count the second is planned from none to as large as the first: it has no
+   more nodes and no more entries. The later ones are no larger than the two that a level holds, so
+   they need no count.
 
 **A change of the schedule changes every deterministic result.** It is made on purpose: the
 recorded hashes change in the same commit, and this record states the new rule.

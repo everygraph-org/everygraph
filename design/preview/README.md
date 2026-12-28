@@ -25,4 +25,4 @@ that owns it.
 | [`node-types.md`](node-types.md) | two types of node in one table | #984 |
 | [`operations.md`](operations.md) | `distances`, `reach`, `eigenvector`; which rows come first; a result that is not kept | #440, #1024, #837 |
 | [`own-data.md`](own-data.md) | a table in memory; a graph file of another version | #1025, #1023 |
-| [`refusals.md`](refusals.md) | two drives; a file that does not fit beside its run; a run that counts twice | #1027, #1021 |
+| [`refusals.md`](refusals.md) | two drives | #1027 |

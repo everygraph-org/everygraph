@@ -2,7 +2,6 @@
 
 - **Status:** accepted
 - **Open:** #1028, a run that stops with its cause when the system is about to kill it
-- **Open:** #1021, a plan and a progress that say when a run reads its file again
 - **Open:** #298, what a kernel holds that its registry entry does not count yet
 - **Open:** #525, the validation matrix on graphs of 2^29 nodes and on a slow drive
 - **Open:** #852, the default budget, measured on Linux, macOS and Windows
@@ -119,11 +118,12 @@ validation matrix on it, named in the row. A run records the system it ran on.
 
 **9. A slow run is said, never refused.** A run is refused when it does not fit the budget or
 the disk. It is not refused or stopped because it reads its file again and again: the result is
-right, and only the user knows whether it is worth the wait. The plan will say before the run
-that the file does not stay in memory, what is read again, and how much more free memory would
-hold it, and the progress will say it while the run goes. Neither is built (#1021). A run does
-not change its regime while it goes. **The plan counts no room for the pages of the file:** they
-get what the run leaves unused.
+right, and only the user knows whether it is worth the wait. The plan says before the run that
+the file does not stay in memory, how much is read where the passes are known, and how much more
+free memory would hold it; the progress says while the run goes how much it has read from the
+disk (`docs/ux-contract.md` P-23, G-24). A run does not change its regime while it goes. **The
+plan counts no room for the pages of the file:** they get what the run leaves unused, so what is
+said names free memory and never a budget.
 
 **10. Not covered, and said so:**
 
