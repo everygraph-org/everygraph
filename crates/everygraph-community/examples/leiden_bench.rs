@@ -16,6 +16,7 @@
 //!     [--chunk ENTRIES] [--budget-gib G | --budget-mib M] [--pages heap|io]
 //!     [--check 1] [--hier FILE]
 //!     [--direct 1] [--window BYTES] [--prefetch 1] [--refined 1] [--directed 1]
+//!     [--stop-step BYTES]
 //! ```
 //!
 //! `encode` writes the store list by list: it never holds the graph. `arcs` reads the arcs of
@@ -27,10 +28,14 @@
 //! `--window` bytes (4 KiB at least), from the file opened for direct reads with
 //! `--direct 1`, and reports what each step read: `step_bytes` holds the bytes asked for
 //! before the first sweep, in each sweep of local moving, in the refinement of the level and
-//! after it, level after level; `step_begins` the seconds and the bytes read from storage at
-//! the first read of each. `model_sweep_bytes` is what a sweep of level 0 reads when it reads
+//! after it, level after level; `step_begins` the seconds, the bytes read from storage and the
+//! entries read at the first read of each. `model_sweep_bytes` is what a sweep of level 0 reads when it reads
 //! each block of the schedule once, in whole pages of 4 KiB. `--refined 1` stops after the
-//! refinement of level 0 and gives its communities. `--advise random`
+//! refinement of level 0 and gives its communities; for a stream it then says what the build
+//! of their quotient graph reads by its model: `model_quotient`, the bytes and the reads of a
+//! walk over the lists in the order of the members, and the bytes when each list is read
+//! alone. `--stop-step BYTES` ends a run once one step has read so many, and gives its steps
+//! and `entries`, the entries that it had read. `--advise random`
 //! gives the memory map `MADV_RANDOM` for the whole run. Every run reports `read_bytes`,
 //! the process's bytes read from storage while Leiden ran (`/proc/self/io`, Linux),
 //! `peak_reserved`, the budget's peak, and `rss_peak`, the process's peak resident
@@ -295,7 +300,7 @@ fn rss_peak() -> u64 {
         .map_or(0, |kb| kb << 10)
 }
 
-fn time<S: Source>(source: &S, a: &Args, settings: Settings) -> String {
+fn time<S: Source>(source: &S, a: &Args, settings: Settings) -> (String, Communities) {
     let budget = &budget(a);
     let memory = Memory::new(budget.clone());
     let reps: usize = a.get("reps").map_or(1, |s| s.parse().expect("--reps"));
@@ -337,7 +342,7 @@ fn time<S: Source>(source: &S, a: &Args, settings: Settings) -> String {
             format!(
                 "{{\"iteration\": {}, \"level\": {}, \"nodes\": {}, \"entries\": {}, \"sweeps\": {}, \
                  \"moves\": {}, \"parallel_rounds\": {}, \"serial_rounds\": {}, \"communities\": {}, \
-                 \"heavy\": {}}}",
+                 \"heavy\": {}, \"passes\": {}}}",
                 s.iteration,
                 s.level,
                 s.nodes,
@@ -347,7 +352,8 @@ fn time<S: Source>(source: &S, a: &Args, settings: Settings) -> String {
                 s.parallel_rounds,
                 s.serial_rounds,
                 s.communities,
-                s.heavy
+                s.heavy,
+                s.passes
             )
         })
         .collect();
@@ -380,7 +386,7 @@ fn time<S: Source>(source: &S, a: &Args, settings: Settings) -> String {
         )
     });
     let all: Vec<String> = secs.iter().map(f64::to_string).collect();
-    format!(
+    let row = format!(
         "\"mode\": \"{:?}\", \"iterations\": \"{}{}\", \"iterations_run\": {}, \"seed\": {}, \
          \"refinement\": \"{:?}\", \"prolong\": {}, \"split\": \"{:?}\", \
          \"seconds_all\": [{}], \"modularity\": {}, \"quality\": {}, \"weight_scale\": {}, \
@@ -406,7 +412,8 @@ fn time<S: Source>(source: &S, a: &Args, settings: Settings) -> String {
         budget.peak(),
         rss_peak(),
         stats.join(", "),
-    )
+    );
+    (row, c)
 }
 
 /// The steps that [`Steps`] tells apart: 50 iterations of 10 levels would have more.
@@ -417,17 +424,23 @@ struct Steps {
     file: FileSource,
     start: Instant,
     bytes: Vec<AtomicU64>,
-    /// The seconds and the bytes read from storage at the first read of each step.
-    begins: Vec<OnceLock<(f64, u64)>>,
+    /// The seconds, the bytes read from storage and the entries read at the first read of each
+    /// step.
+    begins: Vec<OnceLock<(f64, u64, u64)>>,
+    /// The run's, asked to stop once a step has read `most` bytes.
+    watch: Arc<par::Watch>,
+    most: u64,
 }
 
 impl Steps {
-    fn new(file: FileSource) -> Self {
+    fn new(file: FileSource, watch: &Arc<par::Watch>, most: u64) -> Self {
         Self {
             file,
             start: Instant::now(),
             bytes: (0..MOST_STEPS).map(|_| AtomicU64::new(0)).collect(),
             begins: (0..MOST_STEPS).map(|_| OnceLock::new()).collect(),
+            watch: Arc::clone(watch),
+            most,
         }
     }
 
@@ -441,8 +454,9 @@ impl Steps {
         let begins: Vec<String> = self.begins[..steps]
             .iter()
             .map(|b| {
-                b.get()
-                    .map_or("null".into(), |(t, read)| format!("[{t:.3}, {read}]"))
+                b.get().map_or("null".into(), |(t, read, e)| {
+                    format!("[{t:.3}, {read}, {e}]")
+                })
             })
             .collect();
         format!(
@@ -460,8 +474,14 @@ impl ByteSource for Steps {
 
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), ReadError> {
         let step = STEPS.load(Relaxed).min(MOST_STEPS - 1);
-        self.begins[step].get_or_init(|| (self.start.elapsed().as_secs_f64(), read_bytes()));
-        self.bytes[step].fetch_add(buf.len() as u64, Relaxed);
+        self.begins[step].get_or_init(|| {
+            let seconds = self.start.elapsed().as_secs_f64();
+            (seconds, read_bytes(), self.watch.read())
+        });
+        let before = self.bytes[step].fetch_add(buf.len() as u64, Relaxed);
+        if before >= self.most {
+            self.watch.stop();
+        }
         self.file.read_at(offset, buf)
     }
 
@@ -502,6 +522,45 @@ fn model_sweep_bytes(index: &AdjacencyIndex) -> u64 {
     sum + pages(first..end)
 }
 
+/// What the build of the quotient graph of the partition `of` reads in a pass, in the order of
+/// the members of its `count` communities: the bytes and the reads of one reader that keeps the
+/// pages of 4 KiB of the last list (`Compressed`'s read of one list), and the bytes when each
+/// list is read alone. A row that is too wide for a table is read again, which this leaves out.
+fn model_quotient(index: &AdjacencyIndex, of: &[u32], count: u32) -> [u64; 3] {
+    let mut at = vec![0_u32; count as usize + 1];
+    of.iter().for_each(|&c| at[c as usize + 1] += 1);
+    for c in 0..count as usize {
+        at[c + 1] += at[c];
+    }
+    let mut members = vec![0_u32; of.len()];
+    for (v, &c) in (0..).zip(of) {
+        members[at[c as usize] as usize] = v;
+        at[c as usize] += 1;
+    }
+    let (mut held, [mut bytes, mut reads, mut alone]) = ([0..0, 0..0], [0; 3]);
+    for v in members {
+        for (held, need) in held.iter_mut().zip(index.data_ranges(v..v + 1)) {
+            if need.is_empty() {
+                continue;
+            }
+            let pages = need.start / 4096 * 4096..need.end.next_multiple_of(4096);
+            alone += pages.end - pages.start;
+            if held.start <= need.start && need.end <= held.end {
+                continue;
+            }
+            let from = if held.contains(&pages.start) {
+                held.end
+            } else {
+                pages.start
+            };
+            bytes += pages.end - from;
+            reads += 1;
+            *held = pages;
+        }
+    }
+    [bytes, reads, alone]
+}
+
 fn store_paths(store: &Path) -> (PathBuf, PathBuf) {
     (store.join("adjacency.index"), store.join("adjacency.data"))
 }
@@ -522,12 +581,14 @@ fn run(a: &Args) {
         ..Settings::default()
     };
     let t = Instant::now();
-    let (load, result) = par::with_threads(threads, || match source {
+    let watch = Arc::new(par::Watch::default());
+    let steps = OnceLock::new();
+    let done = par::with_threads_until(threads, &watch, || match source {
         "raw" => {
             let offsets = read_words(&graph.join("offsets.u64"), u64::from_le_bytes);
             let targets = read_words(&graph.join("targets.u32"), u32::from_le_bytes);
             let csr = Raw::new(&offsets, &targets).expect("a CSR");
-            (t.elapsed().as_secs_f64(), time(&csr, a, settings))
+            (t.elapsed().as_secs_f64(), time(&csr, a, settings).0)
         }
         "compressed" | "mmap" => {
             let (index, data) = store_paths(Path::new(&a["store"]));
@@ -548,7 +609,7 @@ fn run(a: &Args) {
             } else {
                 Compressed::new(Adjacency::new(&index, &heap).expect("data part"))
             };
-            (t.elapsed().as_secs_f64(), time(&adj, a, settings))
+            (t.elapsed().as_secs_f64(), time(&adj, a, settings).0)
         }
         "eg" => {
             // The undirected `adjacency.out` of a graph file, read into memory: the file
@@ -566,7 +627,7 @@ fn run(a: &Args) {
             let adj = Compressed::new(
                 Adjacency::new(&index, part("adjacency.out.data")).expect("data part"),
             );
-            (t.elapsed().as_secs_f64(), time(&adj, a, settings))
+            (t.elapsed().as_secs_f64(), time(&adj, a, settings).0)
         }
         "streamed" => {
             let (index, data) = store_paths(Path::new(&a["store"]));
@@ -580,24 +641,42 @@ fn run(a: &Args) {
             }
             .expect("data");
             let window = a.get("window").map_or(0, |w| w.parse().expect("--window"));
-            let steps = Steps::new(file);
-            let stream = Compressed::streamed(&index, &steps, window).expect("data part");
+            let most = a
+                .get("stop-step")
+                .map_or(u64::MAX, |m| m.parse().expect("--stop-step"));
+            let steps = steps.get_or_init(|| Steps::new(file, &watch, most));
+            let stream = Compressed::streamed(&index, steps, window).expect("data part");
             let settings = Settings {
                 prefetch: settings.prefetch,
                 ..stream.settings()
             };
-            let (load, result) = (t.elapsed().as_secs_f64(), time(&stream, a, settings));
-            let store = format!(
+            let load = t.elapsed().as_secs_f64();
+            let (result, c) = time(&stream, a, settings);
+            let mut store = format!(
                 "\"store_bytes\": {}, \"index_bytes\": {}, \"model_sweep_bytes\": {}",
                 index.data_bytes(),
                 index.heap_bytes(),
                 model_sweep_bytes(&index)
             );
+            if a.get("refined").is_some_and(|r| r == "1") {
+                let of = c.membership.as_slice().expect("one segment");
+                let model = model_quotient(&index, of, c.count);
+                store += &format!(", \"model_quotient\": {model:?}");
+            }
             (load, format!("{result}, {store}, {}", steps.report()))
         }
         other => panic!("unknown --source {other}"),
     })
     .expect("a thread pool");
+    let Ok((load, result)) = done else {
+        let steps = steps.get().expect("only a stream is stopped").report();
+        println!(
+            "{{\"stopped\": true, \"entries\": {}, \"peak_rss\": {}, {steps}}}",
+            watch.read(),
+            rss_peak()
+        );
+        return;
+    };
     println!(
         "{{\"graph\": \"{}\", \"source\": \"{source}\", \"threads\": {threads}, \"chunk\": {}, \
          \"load_seconds\": {load}, {result}}}",

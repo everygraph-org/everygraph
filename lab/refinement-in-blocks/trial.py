@@ -27,14 +27,38 @@ store, B what a sweep reads when it reads each block of the schedule once in who
     refinement               <= B     only the nodes that are still alone
     after it                 S        a scan, for the modularity of the refined communities
 
+The bound of a sweep holds for one reader. The workers of a sweep take a reader for each 256
+nodes, and one that gets another worker's reads the page at the cut again: a small part of a
+block of 2^14 entries, a large one where the lists are short (roadnet-ca on one thread is at
+the model, on 16 above it).
+
 With direct reads none of these depends on the budget. With reads through the page cache they
 fall as far as the budget leaves room for a part of S, and are never more than read-ahead adds.
 What a run holds on n nodes, by the model: 12 bytes a node for the strengths and the result, and
 the larger of local moving (25, and 24 for each node of its largest round) and refinement (24,
-and 16 for each node of the blocks that run), with 8 more where a list is too wide for a table;
+and 16 for each node of its largest round), with 8 more where a list is too wide for a table;
 so about 45 bytes a node: 2.95 GB on com-friendster and 1.9 GB on twitter-2010, beside the index
-and the buffers. The first quotient graph comes after that, in memory (#60): com-friendster held
-17.2 GB in all with the rule of before, more than 16 GiB leave.
+and the buffers.
+
+The build of the first quotient graph, by its model, written after the first runs on web-google,
+com-livejournal and roadnet-ca and before any on com-orkut and com-friendster. It reads the lists
+in the order of the members of the refined communities, one or two times (a second time where the
+budget has no room for the rows beside the graph). A read takes the pages of 4 KiB of one list,
+less those that the reader kept from the list before it; the window plays no part, as nothing is
+read ahead. So a pass reads
+
+    at most    n' x 4 KiB + S     n' nodes with an entry, no two after one another in a page
+    by a walk  model_quotient     over the members that refinement gave, which `--refined 1` does
+
+and more where a row is too wide for a table, which is read again. com-friendster: 65.6 M nodes,
+so at most 279 GB, 27 stores a pass. A run whose walk says more than MOST_STORES and more than
+WHOLE bytes is not run whole: one case ends after STOP stores of that step, and its bytes for each
+entry stand against the walk's.
+
+The buckets of #60 read the store once in the order of the nodes and write an entry (its two
+communities, 8 bytes; 7.6 measured in FINDINGS M1-02) to a bucket, which is read back: S and, where
+the buckets do not fit in the budget, 2 x 8 bytes x the entries: on com-friendster 10.3 GB, and at
+most 58 GB more; half of that when each pair is written once.
 """
 
 import argparse
@@ -64,6 +88,11 @@ OUTSIDE = 160 << 20
 # The hard limits of the runs in RAM, and the budgets of `budgets`, by the bytes of the raw
 # lists: the graphs of the issue in GiB, any other in parts of what its state needs.
 LIMITS = {"friendster": "32G", "twitter-sym": "32G"}
+# When the build of the first quotient graph is run to its end, by its model, and the stores
+# after which it is ended where it is not.
+MOST_STORES = 20
+WHOLE = 64e9
+STOP = 3
 
 
 def cpu_half():
@@ -198,9 +227,20 @@ def budgets(a, graphs, limits=None, rounds=2):
                 cases.append(("buffered", limit, [*steps, *streamed]))
             for i in range(len(cases)):
                 case(*cases[(i + r) % len(cases)], r)
+        row = next((r for r in rows(trial.path) if r["graph"] == name and "out" in r
+                    and "model_quotient" in r["out"]), None)
+        if row is None:
+            print(f"{name}: no run of level 0 gave the model of the quotient graph")
+            continue
+        model, size = row["out"]["model_quotient"][0], row["out"]["store_bytes"]
+        tops = limits or ["16G", "8G"]
+        if model > MOST_STORES * size and model > WHOLE:
+            stop = ["--stop-step", STOP * size]
+            case("quotient", tops[0], [*common, *streamed, "--direct", 1, *stop], 0)
+            continue
         # To the last level: the quotient graphs are in memory, whatever the budget.
         case("whole-ram", usual_limit(name), [*common, "--source", "compressed"], 0)
-        for limit in limits or ["16G", "8G"]:
+        for limit in tops:
             case("whole-direct", limit, [*common, *streamed, "--direct", 1], 0)
 
 
@@ -262,6 +302,8 @@ def split_steps(out):
 def table_budgets(path):
     found = rows(path)
     ram = {(r["graph"], r["what"], r["round"]): r for r in found if "ram" in r["what"]}
+    models = {r["graph"]: r["out"] for r in found if "model_quotient" in r.get("out", {})}
+    quotients = []
     print("graph | case | limit | round | hash as in RAM | stores: before; sweeps; refinement;"
           " after; total | model of a sweep | read from the drive, GB | ledger, process: GB |"
           " time / RAM | others")
@@ -271,6 +313,13 @@ def table_budgets(path):
             print(f"{head} | exit {r['exit']}: {r.get('error', '')}")
             continue
         out = r["out"]
+        model = models.get(r["graph"])
+        if out.get("stopped"):
+            # The step that was ended, and the entries read since its start.
+            at = max(range(len(out["step_bytes"])), key=lambda i: out["step_bytes"][i])
+            entries = out["entries"] - out["step_begins"][at][2]
+            quotients.append((r, out["step_bytes"][at] / entries, entries, model))
+            continue
         whole = "whole-" if r["what"].startswith("whole") else ""
         ref = ram.get((r["graph"], f"{whole}ram", r["round"]), {}).get("out")
         same = ref and ref["hash_levels"] == out["hash_levels"]
@@ -279,6 +328,9 @@ def table_budgets(path):
         if "step_bytes" in out:
             s = out["store_bytes"]
             b, sweeps, refinement, after = split_steps(out)
+            if whole:
+                m = out["stats"][0]["entries"] * out["stats"][0].get("passes", 1)
+                quotients.append((r, after / m, m, model))
             each = " ".join(f"{x / s:.3f}" for x in sweeps)
             total = sum(out["step_bytes"]) / s
             reads = (f"{b / s:.3f}; {each}; {refinement / s:.3f}; {after / s:.3f}; {total:.3f}"
@@ -286,6 +338,17 @@ def table_budgets(path):
         print(f"{head} | {'yes' if same else 'NO'} | {reads} | {out['read_bytes'] / 1e9:.2f} |"
               f" {out['peak_reserved'] / 1e9:.2f}, {out['rss_peak'] / 1e9:.2f} | {ratio:.2f} |"
               f" {r['others_share']}")
+
+
+    print("\ngraph | limit | the first quotient graph: entries read, of those of the graph |"
+          " bytes an entry | by the walk | stores a pass | by the walk | every list alone")
+    for r, each, entries, model in quotients:
+        if model is None:
+            continue
+        size, m = model["store_bytes"], model["stats"][0]["entries"]
+        walk, _, alone = model["model_quotient"]
+        print(f"{r['graph']} | {r['limit']} | {entries / m:.3f} | {each:.1f} | {walk / m:.1f} |"
+              f" {each * m / size:.1f} | {walk / size:.1f} | {alone / size:.1f}")
 
 
 def table_quality(path):
