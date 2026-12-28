@@ -17,8 +17,8 @@ method and what "done" means. Read all of `docs/WORKER.md` first, and the sectio
   coordinator runs it.
 - State for each number: graph, threads, memory limit, precision, storage format, warm or
   cold cache, and whether the time includes loading or `fsync`.
-- The code goes under `lab/`, in a pull request, and stays only as `CONTRIBUTING.md`,
-  "Nothing unused", says.
+- The code goes under `lab/` on your branch, in a pull request. It leaves the branch before the
+  merge, and the evidence cites the commit that holds it (`CONTRIBUTING.md`, "Nothing unused").
 - Never credit an assistant or a tool in a commit, a pull request or a comment.
 
 Your final message, as plain text: the questions with their answers, the numbers with their

@@ -16,8 +16,7 @@ honest numbers" and the rules of the crates you touch.
   review there. Propose only what needs a crate or lock you lack, a preview or a decision.
 - Write the simplest form that serves the issue. Where the issue changes a design, rework
   or delete the old code; never leave a second path beside it. Rename when it is clearer.
-- Start from how production systems solve the problem. A `lab/` prototype gives ideas, not
-  code.
+- Start from how production systems solve the problem. A prototype gives ideas, not code.
 - Leave open a box you could not show, and say why.
 - Never credit an assistant or a tool in a commit, a pull request or a comment.
 
