@@ -4,17 +4,23 @@
 //! and § 5.4 define them, and the local clustering coefficient of LDBC Graphalytics on
 //! a directed graph (specification § 2.3.5).
 //!
-//! The orientation is that of GAP's and GBBS's triangle counts:
+//! Each pair `{u, v}` of the undirected projection is read once, from one of its ends, as
+//! GAP's and GBBS's triangle counts do:
 //!
-//! - **Orientation.** Each pair `{u, v}` of the undirected projection is kept once, in
-//!   the forward list of its end of lower rank, the rank being (degree, id). A forward
-//!   list then holds at most `√E` nodes, `E` the entries read: each of its nodes has at
-//!   least as many entries as the list. The forward lists are a raw copy in the budget,
-//!   built in two scans: one counts each list, one writes it. They hold ranks, sorted,
-//!   as GAP's lists after it relabels the graph by degree. A node's own entry (a kept
-//!   loop) is in no list: a loop is never a side of a triangle (§ 5). The operation
-//!   declares them as a representation of the graph (`entry::FORWARD`), which a session
-//!   keeps: a later count reads no edges.
+//! - **By id.** Where a node has few neighbours, and no few nodes have many (`FLAT`), the
+//!   lists are short in any order, and are read as they are: from each node, the nodes
+//!   before it in its list. Nothing is made but the counts. It reads lists by random
+//!   access, so only of a source in memory.
+//! - **By degree.** Elsewhere the lists are oriented first: the forward list of a node
+//!   holds its neighbours of higher rank, the rank being (degree, id). It then holds at
+//!   most `√E` nodes, `E` the entries read: each of its nodes has at least as many entries
+//!   as the list. The forward lists are a raw copy in the budget, built in two scans: one
+//!   counts each list, one writes it. They hold ranks, sorted, as GAP's lists after it
+//!   relabels the graph by degree.
+//! - A node's own entry (a kept loop) is passed over: a loop is never a side of a triangle
+//!   (§ 5). The operation declares the forward lists, or the counts by id, as a
+//!   representation of the graph (`entry::FORWARD`), which a session keeps: a later count
+//!   reads no edges.
 //! - **Intersection.** Each triangle `v < u < w` in rank is found once, from `v`: `w`
 //!   is in the forward list of `u`, and after `u` in that of `v`. The two are
 //!   intersected by galloping through the longer one when it is more than `SKEW` times the
@@ -40,8 +46,10 @@ use std::sync::{Mutex, PoisonError};
 
 use everygraph_core::{Memory, MemoryKind, NodeArray, SegVec, par, to_f64};
 
+use crate::by_key;
 use crate::edge_map::{
-    EdgeMap, Error, Raw, Settings, Source, all, ids, ix, one_segment, one_segment_mut,
+    Compressed, EdgeMap, Error, Raw, Reduce, Settings, Source, all, ids, ix, one_segment,
+    one_segment_mut,
 };
 
 mod entry;
@@ -58,12 +66,20 @@ const SKEW: usize = 16;
 /// (`docs/FINDINGS.md`, "Constants of the code").
 const BLOCKS: usize = 16;
 
-/// Degrees below which a node has its place by the counting sort of [`ranks`], at most.
-const DEGREES: u32 = 512;
+/// The mean degree of the node of an entry, `Σ d² / Σ d`, at most, where triangles are
+/// counted by id (`docs/FINDINGS.md`, "Constants of the code"). The two lists of a pair are
+/// about that long, and a count by id decodes one of them again for each pair; a rank by
+/// degree costs a copy of the pairs, and cuts the lists that a few long ones make.
+const FLAT: u64 = 32;
 
-/// The most blocks of that sort, and the fewest nodes of one unless it is alone.
-const SORT_BLOCKS: u32 = 1024;
-const SORT_NODES: u32 = 1 << 14;
+/// The most that an entry adds to `Σ d²`: far above [`FLAT`], and small enough for the sum
+/// over 2^52 entries.
+const MOST_DEGREE: u64 = 1 << 12;
+
+/// What the ledger calls the buffers that both ways of counting hold.
+const COUNTS: &str = "triangle counts";
+const NEIGHBOURS: &str = "triangle neighbours";
+const SCRATCH: &str = "triangle scratch";
 
 /// Nodes per chunk of the sums over all nodes.
 const GRAIN: NonZeroUsize = NonZeroUsize::new(1 << 14).expect("non-zero");
@@ -88,8 +104,8 @@ pub struct Triangles {
 /// The state, besides the result's two columns: the forward lists (`Forward`) until their
 /// triangles are counted, and each node's neighbours (4 bytes) to the end; the ranks while
 /// the lists are built (4); a counter per node (8); and per worker a count per entry of
-/// the longest forward list (8). The counted work of the entry and of its representation
-/// adds it up by stage.
+/// the longest forward list (8). Where they are counted by id, no forward list and no rank.
+/// The counted work of the entry and of its representation adds it up by stage.
 ///
 /// # Errors
 ///
@@ -99,9 +115,9 @@ pub fn triangles<S: Source>(
     memory: &Memory,
     settings: Settings,
 ) -> Result<Triangles, Error> {
-    let forward = orient(plan, None, memory, settings.batch_entries)?;
-    let counted = count(&forward, memory, settings)?;
-    coefficients(counted, &forward.into_neighbours(), memory)
+    let prepared = prepare(plan, memory, settings)?;
+    let counted = prepared.counts(memory, settings)?;
+    coefficients(counted, &prepared.into_neighbours(), memory)
 }
 
 /// The triangles of the undirected graph of these `neighbours`, `counts` through each node
@@ -180,7 +196,7 @@ fn ratio(a: u128, b: u128) -> f64 {
     let (mut quotient, mut rest, mut unit) = (a / b, a % b, 1.0);
     while quotient < EXACT << 2 {
         rest <<= 8;
-        quotient = quotient << 8 | rest / b;
+        quotient = (quotient << 8) | (rest / b);
         rest %= b;
         unit /= 256.0;
     }
@@ -198,6 +214,176 @@ fn sum_chunks(
     let chunks = len.div_ceil(GRAIN.get()) as u64;
     let _held = memory.reserve("triangle sums", MemoryKind::Anonymous, chunks * 16)?;
     Ok(par::map_ranges(len, GRAIN, f).into_iter().sum())
+}
+
+/// What a count of an undirected graph reads in place of its edges.
+#[expect(clippy::large_enum_variant, reason = "one value a call")]
+enum Prepared {
+    /// Its forward lists.
+    Lists(Forward),
+    /// The triangles counted by id: those through each node and in all, and each node's
+    /// neighbours other than itself.
+    Counted(NodeArray<AtomicU64>, u64, NodeArray<u32>),
+}
+
+impl Prepared {
+    /// The bytes it holds of its budget.
+    fn reserved_bytes(&self) -> u64 {
+        match self {
+            Self::Lists(forward) => forward.reserved_bytes(),
+            Self::Counted(counts, _, k) => counts.reserved_bytes() + k.reserved_bytes(),
+        }
+    }
+
+    /// The triangles through each node, and in all.
+    fn counts(
+        &self,
+        memory: &Memory,
+        settings: Settings,
+    ) -> Result<(NodeArray<AtomicU64>, u64), Error> {
+        match self {
+            Self::Lists(forward) => count(forward, memory, settings),
+            Self::Counted(counts, total, _) => {
+                let c = one_segment(counts)?;
+                let copy = |v: usize| AtomicU64::new(c[v].load(Relaxed));
+                let counts = NodeArray::try_from_fn(memory, COUNTS, c.len(), copy)?;
+                Ok((counts, *total))
+            }
+        }
+    }
+
+    /// Each node's neighbours other than itself.
+    fn neighbours(&self) -> &NodeArray<u32> {
+        match self {
+            Self::Lists(forward) => &forward.neighbours,
+            Self::Counted(_, _, neighbours) => neighbours,
+        }
+    }
+
+    /// [`neighbours`](Self::neighbours), the rest freed.
+    fn into_neighbours(self) -> NodeArray<u32> {
+        match self {
+            Self::Lists(forward) => forward.into_neighbours(),
+            Self::Counted(_, _, neighbours) => neighbours,
+        }
+    }
+}
+
+/// Reads the edges of the undirected graph of `plan`: counts by id where its degrees are
+/// flat and its lists in memory, and orients them elsewhere.
+fn prepare<S: Source>(
+    plan: &EdgeMap<'_, '_, S>,
+    memory: &Memory,
+    settings: Settings,
+) -> Result<Prepared, Error> {
+    if plan.source().in_memory()
+        && let Some(longest) = flat(plan)?
+        && by_id_fits(plan, longest, settings.batch_entries)
+    {
+        return count_by_id(plan, longest, memory);
+    }
+    orient(plan, None, memory, settings.batch_entries).map(Prepared::Lists)
+}
+
+/// The longest list, where the mean degree of the node of an entry is at most [`FLAT`].
+fn flat<S: Source>(plan: &EdgeMap<'_, '_, S>) -> Result<Option<u32>, Error> {
+    #[derive(Clone, Copy)]
+    struct Degrees(u64, u32);
+    impl Reduce for Degrees {
+        const ZERO: Self = Self(0, 0);
+        fn add(self, other: Self) -> Self {
+            Self(self.0 + other.0, self.1.max(other.1))
+        }
+    }
+    let Degrees(squares, longest) = plan.vertices((), |sum: &mut Degrees, (), _, _, d| {
+        let d64 = u64::from(d);
+        *sum = sum.add(Degrees(d64 * d64.min(MOST_DEGREE), d));
+    })?;
+    Ok((squares <= FLAT * plan.source().entries()).then_some(longest))
+}
+
+/// Whether a count by id holds no more than the build of the forward lists may, which is
+/// what a plan has room for: beside its counters and the neighbours, it holds for each
+/// worker a second reader and a count for each entry of the longest list, and no rank, no
+/// offset and no pair.
+fn by_id_fits<S: Source>(plan: &EdgeMap<'_, '_, S>, longest: u32, batch: usize) -> bool {
+    let (n, entries) = (plan.nodes(), plan.source().entries());
+    let reader = if size_of::<S::Reader>() == 0 {
+        0
+    } else {
+        Compressed::batch_bytes(n, entries, longest, batch)
+    };
+    let workers = par::sum_over_threads(|| Some(1)).unwrap_or(u64::MAX);
+    let each = reader + 8 * u64::from(longest);
+    workers.saturating_mul(each) <= 8 * u64::from(n) + 2 * entries
+}
+
+/// Counts the triangles of the undirected graph of `plan`, whose longest list has
+/// `longest` entries, on its own lists: each from its node of highest id, `u < w < v`,
+/// `w` and `u` in the list of `v` and `u` in that of `w`.
+fn count_by_id<S: Source>(
+    plan: &EdgeMap<'_, '_, S>,
+    longest: u32,
+    memory: &Memory,
+) -> Result<Prepared, Error> {
+    let n = ix(plan.nodes().into());
+    let counts = NodeArray::try_from_fn(memory, COUNTS, n, |_| AtomicU64::new(0))?;
+    let mut neighbours = NodeArray::try_from_fn(memory, NEIGHBOURS, n, |_| 0_u32)?;
+    let counter = plan.per_node(one_segment(&counts)?)?;
+    let total = plan.scan_with(
+        one_segment_mut(&mut neighbours)?,
+        all,
+        || SegVec::new(memory, SCRATCH),
+        |own: &mut u64, k: &mut &mut [u32], i, row, worker| {
+            let (v, list) = (row.node, row.list);
+            let before = list.iter().take_while(|&&u| u < v).count();
+            let itself = list.get(before) == Some(&v);
+            k[i] = u32::try_from(list.len() - usize::from(itself)).expect("a degree below 2^32");
+            let list = &list[..before];
+            if before < 2 {
+                return ControlFlow::Continue(());
+            }
+            let found = positions(worker.scratch, ix(longest.into())).and_then(|cnt| {
+                let mut mine = 0;
+                for (j, &w) in list.iter().enumerate().skip(1) {
+                    let lw = worker.lists.get(w)?.list;
+                    let mut via_w = 0;
+                    intersect(ids(&list[..j]), ids(lw), |i, _| {
+                        cnt[i] += 1;
+                        via_w += 1;
+                    });
+                    cnt[j] += via_w;
+                    mine += via_w;
+                }
+                if mine > 0 {
+                    for (&u, c) in list.iter().zip(cnt) {
+                        add(&counter[u], std::mem::take(c));
+                    }
+                    add(&counter[v], mine);
+                }
+                *own += mine;
+                Ok(())
+            });
+            found.map_or_else(ControlFlow::Break, ControlFlow::Continue)
+        },
+    )?;
+    Ok(Prepared::Counted(counts, total, neighbours))
+}
+
+/// The worker's counts per position of a list, all zero between lists, `longest` of them.
+fn positions(scratch: &mut SegVec<u64>, longest: usize) -> Result<&mut [u64], Error> {
+    if scratch.len() < longest {
+        scratch.try_resize(longest, 0)?;
+    }
+    one_segment_mut(scratch)
+}
+
+/// Adds `x` to a counter that all workers add to, if it changes it.
+#[inline]
+fn add(counter: &AtomicU64, x: u64) {
+    if x > 0 {
+        counter.fetch_add(x, Relaxed);
+    }
 }
 
 /// The forward lists, by node id: for each node, the ranks of its neighbours of higher
@@ -226,7 +412,7 @@ impl Forward {
             + self.neighbours.reserved_bytes()
     }
 
-    /// Each node's neighbours, the rest freed.
+    /// [`neighbours`](Self::neighbours), the rest freed.
     fn into_neighbours(self) -> NodeArray<u32> {
         self.neighbours
     }
@@ -249,7 +435,7 @@ fn orient<'s, 'g, S: Source>(
     let (ranked, nodes) = ranks(out, inn, memory)?;
     let (ranked, by_rank) = (one_segment(&ranked)?, one_segment(&nodes)?);
     let rank = |v: u32| ranked[ix(v.into())].load(Relaxed);
-    let mut neighbours = NodeArray::try_from_fn(memory, "triangle neighbours", n, |_| 0_u32)?;
+    let mut neighbours = NodeArray::try_from_fn(memory, NEIGHBOURS, n, |_| 0_u32)?;
     let mut offsets = NodeArray::try_from_fn(memory, "forward offsets", n + 1, |_| 0_u64)?;
     // The chunks are the scans' tasks, so that a stream reads each window once.
     let read = Read {
@@ -270,13 +456,14 @@ fn orient<'s, 'g, S: Source>(
         let k = one_segment_mut(&mut neighbours)?;
         let rows = (&mut at[1..], k);
         read.by_nodes(rows, ends, |first, (at, k), v, row| {
-            let (own, mut forward, mut all) = (rank(v), 0_u64, 0_u32);
-            for u in row {
-                all += 1;
-                forward += u64::from(own < rank(u));
-            }
             let i = ix((v - first).into());
-            (at[i], k[i]) = (forward, all);
+            let own = rank(v);
+            let (mut forward, mut all) = (0_u32, 0_u32);
+            row.for_each(|u| {
+                all += 1;
+                forward += u32::from(own < rank(u));
+            });
+            (at[i], k[i]) = (forward.into(), all);
         })?;
     }
     // Each list's end within its chunk, then in all.
@@ -308,23 +495,21 @@ fn orient<'s, 'g, S: Source>(
     let fill = |first: u32, rows: &mut dyn Rows, v: u32, row: Neighbours<'_>| {
         let base = at[ix(first.into())];
         let list = ix(at[ix(v.into())] - base)..ix(at[ix(v.into()) + 1] - base);
-        let (out, inn) = (row.a, row.b);
         let (list, arcs) = rows.list(list);
-        let own = rank(v);
-        let mut higher = row.map(rank).filter(|&u| own < u);
-        let mut written = 0;
-        for (slot, u) in list.iter_mut().zip(&mut higher) {
-            *slot = u;
-            written += 1;
-        }
-        debug_assert!(
-            written == list.len() && higher.next().is_none(),
-            "the two scans of node {v} disagree"
-        );
+        let (own, mut written) = (rank(v), 0);
+        row.for_each(|u| {
+            let u = rank(u);
+            if own < u {
+                if let Some(slot) = list.get_mut(written) {
+                    *slot = u;
+                }
+                written += 1;
+            }
+        });
+        debug_assert_eq!(written, list.len(), "the two scans of node {v} disagree");
         list.sort_unstable();
         for (a, &r) in arcs.iter_mut().zip(list.iter()) {
-            let u = by_rank[ix(r.into())];
-            *a = u8::from(out.binary_search(&u).is_ok()) + u8::from(inn.binary_search(&u).is_ok());
+            *a = row.arcs(by_rank[ix(r.into())]);
         }
     };
     let arcs = if inn.is_some() {
@@ -350,7 +535,7 @@ fn orient<'s, 'g, S: Source>(
 /// Each node's rank, and the node of each rank: by degree, then id. The degree is that of
 /// `out`, plus that of `inn` when given, at most `n`.
 ///
-/// A counting sort, in parallel, puts the nodes in order of the degrees below [`DEGREES`].
+/// A counting sort, in parallel, puts the nodes in order of the lower degrees ([`by_key`]).
 /// The others are then sorted on the calling thread: there are few beside the entries.
 fn ranks<'s, 'g, S: Source>(
     out: &EdgeMap<'s, 'g, S>,
@@ -369,24 +554,9 @@ fn ranks<'s, 'g, S: Source>(
     let d = &*d;
     let mut nodes = NodeArray::try_from_fn(memory, "triangle rank nodes", len, |_| 0_u32)?;
     let by_rank = one_segment_mut(&mut nodes)?;
-    let grain = ix(n.div_ceil(SORT_BLOCKS).max(SORT_NODES).into());
-    // The degrees that have a bucket of their own, few enough for the sort's table to be
-    // small beside the nodes.
-    let last = (n / 4).min(DEGREES);
-    let starts = par::scatter(
-        memory,
-        "triangle degree counts",
-        len.div_ceil(grain),
-        NonZeroUsize::MIN.saturating_add(ix(last.into())),
-        |b, sink| {
-            let from = grain * b;
-            for (v, &x) in (0..n).skip(from).zip(&d[from..]).take(grain) {
-                sink.push(ix(x.min(last).into()), v);
-            }
-            Ok::<_, Error>(())
-        },
-        [&mut *by_rank],
-    )?;
+    let last = by_key::last_key(n);
+    let key = |v: u32| Some(d[ix(v.into())].min(last));
+    let starts = by_key::sort(memory, "triangle degree counts", n, key, by_rank)?;
     by_rank[starts[ix(last.into())]..].sort_unstable_by_key(|&v| (d[ix(v.into())], v));
     drop(degree);
     let rank = NodeArray::try_from_fn(memory, "triangle ranks", len, |_| AtomicU32::new(0))?;
@@ -516,40 +686,35 @@ impl<S: Source> Read<'_, '_, '_, '_, S> {
 
 /// The neighbours of a node `v` other than itself, each once, in id order: the union of
 /// its lists `a` and `b`.
+#[derive(Clone, Copy)]
 struct Neighbours<'a> {
     v: u32,
     a: &'a [u32],
     b: &'a [u32],
 }
 
-impl Iterator for Neighbours<'_> {
-    type Item = u32;
-
-    fn next(&mut self) -> Option<u32> {
-        loop {
-            let u = match (self.a.first(), self.b.first()) {
-                (None, None) => return None,
-                (Some(&x), Some(&y)) if x == y => {
-                    (self.a, self.b) = (&self.a[1..], &self.b[1..]);
-                    x
-                }
-                (Some(&x), Some(&y)) if x < y => {
-                    self.a = &self.a[1..];
-                    x
-                }
-                (Some(&x), None) => {
-                    self.a = &self.a[1..];
-                    x
-                }
-                (_, Some(&y)) => {
-                    self.b = &self.b[1..];
-                    y
-                }
-            };
-            if u != self.v {
-                return Some(u);
+impl Neighbours<'_> {
+    /// Calls `f` on each.
+    #[inline]
+    fn for_each(self, mut f: impl FnMut(u32)) {
+        let Self { v, mut a, mut b } = self;
+        while let (Some(&x), Some(&y)) = (a.first(), b.first()) {
+            a = &a[usize::from(x <= y)..];
+            b = &b[usize::from(y <= x)..];
+            if x.min(y) != v {
+                f(x.min(y));
             }
         }
+        // `for_each`: a `for` over a chain asks at each step which part it is in.
+        a.iter().chain(b).filter(|&&u| u != v).for_each(|&u| f(u));
+    }
+
+    /// The arcs between `v` and `u`, in either direction.
+    fn arcs(self, u: u32) -> u8 {
+        [self.a, self.b]
+            .iter()
+            .map(|list| u8::from(list.binary_search(&u).is_ok()))
+            .sum()
     }
 }
 
@@ -564,68 +729,57 @@ fn count(
     let raw = Raw::new(at, one_segment(&forward.targets)?)?;
     let arcs = forward.arcs.as_ref().map(one_segment).transpose()?;
     let n = at.len() - 1;
-    let counts = NodeArray::try_from_fn(memory, "triangle counts", n, |_| AtomicU64::new(0))?;
+    let counts = NodeArray::try_from_fn(memory, COUNTS, n, |_| AtomicU64::new(0))?;
     let longest = ix(forward.longest);
     let total = EdgeMap::with(&raw, memory, settings, |plan| {
         let counter = plan.per_node(one_segment(&counts)?)?;
-        let by_rank = plan.per_node(one_segment(&forward.nodes)?)?;
+        let nodes = plan.per_node(one_segment(&forward.nodes)?)?;
+        let node = |rank| {
+            let node = plan.node(nodes[rank]);
+            node.ok_or(Error::Invalid("a rank without its node"))
+        };
         let arc = |e: usize| arcs.map_or(1, |a| u64::from(a[e]));
         plan.scan_with(
             (),
             all,
-            || SegVec::new(memory, "triangle scratch"),
+            || SegVec::new(memory, SCRATCH),
             |own: &mut u64, (), _, row, worker| {
                 let fv = row.list;
                 if fv.len() < 2 {
                     return ControlFlow::Continue(());
                 }
                 let at_v = row.entries().start;
-                let cnt = &mut *worker.scratch;
-                if cnt.len() < longest {
-                    if let Err(e) = cnt.try_resize(longest, 0_u64) {
-                        return ControlFlow::Break(e.into());
+                // The entries of the other lists are told as they are read. A search of a
+                // longer list for them takes a few steps an entry.
+                par::worked(fv.len() as u64);
+                let found = positions(worker.scratch, longest).and_then(|cnt| {
+                    let mut mine = 0;
+                    // The last node of the list has none after it.
+                    for (k, &u) in fv[..fv.len() - 1].iter().enumerate() {
+                        let fu = worker.lists.get(node(u)?)?;
+                        let at_u = fu.entries().start;
+                        let (vu, mut via_u) = (arc(at_v + k), 0);
+                        // The third node ranks above `u`: it is after `u` in `v`'s list.
+                        intersect(ids(&fv[k + 1..]), ids(fu.list), |j, q| {
+                            let j = k + 1 + j;
+                            mine += arc(at_u + q);
+                            via_u += arc(at_v + j);
+                            cnt[j] += vu;
+                        });
+                        cnt[k] += via_u;
                     }
-                }
-                let Some(cnt) = cnt.as_mut_slice() else {
-                    return ControlFlow::Break(Error::Invalid("triangle scratch: one segment"));
-                };
-                let mut mine = 0;
-                for (k, &u) in fv.iter().enumerate() {
-                    let Some(u) = plan.node(by_rank[u]) else {
-                        return ControlFlow::Break(Error::Invalid("a rank without its node"));
-                    };
-                    let fu = match worker.lists.get(u) {
-                        Ok(r) => r,
-                        Err(e) => return ControlFlow::Break(e),
-                    };
-                    let at_u = fu.entries().start;
-                    let (vu, mut via_u) = (arc(at_v + k), 0);
-                    // The third node ranks above `u`: it is after `u` in `v`'s list. The
-                    // entries of `fu` are told as they are read.
-                    par::worked((fv.len() - k) as u64);
-                    intersect(ids(&fv[k + 1..]), ids(fu.list), |j, q| {
-                        let j = k + 1 + j;
-                        mine += arc(at_u + q);
-                        via_u += arc(at_v + j);
-                        cnt[j] += vu;
-                    });
-                    cnt[k] += via_u;
-                }
-                for (k, c) in cnt[..fv.len()].iter_mut().enumerate() {
-                    if *c > 0 {
-                        let Some(w) = plan.node(by_rank[fv[k]]) else {
-                            return ControlFlow::Break(Error::Invalid("a rank without its node"));
-                        };
-                        counter[w].fetch_add(std::mem::take(c), Relaxed);
+                    if mine > 0 {
+                        for (&u, c) in fv.iter().zip(cnt) {
+                            add(&counter[node(u)?], std::mem::take(c));
+                        }
+                        add(&counter[row.node], mine);
                     }
-                }
-                if mine > 0 {
-                    counter[row.node].fetch_add(mine, Relaxed);
-                }
-                // Undirected, every pair has one arc: `mine` counts the triangles
-                // found from `v`.
-                *own += mine;
-                ControlFlow::Continue(())
+                    // Undirected, every pair has one arc: `mine` counts the triangles
+                    // found from `v`.
+                    *own += mine;
+                    Ok(())
+                });
+                found.map_or_else(ControlFlow::Break, ControlFlow::Continue)
             },
         )
     })?;
@@ -658,16 +812,13 @@ fn intersect(a: &[u32], b: &[u32], mut found: impl FnMut(usize, usize)) {
             q += 4 * usize::from(y <= x);
         }
     }
-    while j < a.len() && q < b.len() {
-        match a[j].cmp(&b[q]) {
-            std::cmp::Ordering::Less => j += 1,
-            std::cmp::Ordering::Greater => q += 1,
-            std::cmp::Ordering::Equal => {
-                found(j, q);
-                j += 1;
-                q += 1;
-            }
+    // No branch depends on which is lower: it is as often one as the other.
+    while let (Some(&x), Some(&y)) = (a.get(j), b.get(q)) {
+        if x == y {
+            found(j, q);
         }
+        j += usize::from(x <= y);
+        q += usize::from(y <= x);
     }
 }
 
@@ -720,7 +871,8 @@ mod tests {
     use everygraph_oracle::rng::SplitMix64;
     use proptest::prelude::*;
 
-    use super::{BLOCKS, DEGREES, SKEW, SORT_NODES, common, intersect, ranks, ratio};
+    use super::{BLOCKS, SKEW, common, intersect, ranks, ratio};
+    use crate::by_key::last_key;
     use crate::edge_map::{EdgeMap, Raw, Settings};
 
     /// Each quotient is that of the whole numbers, rounded once, as Python's `int / int`
@@ -811,12 +963,7 @@ mod tests {
         ignore = "safe code; Miri checks the unsafe code, which the framework tests reach"
     )]
     fn ranks_follow_degree_then_id() {
-        for (n, most) in [
-            (1, 1),
-            (3, 3),
-            (5000, DEGREES + 3),
-            (3 * SORT_NODES + 7, 40),
-        ] {
+        for (n, most) in [(1, 1), (3, 3), (5000, last_key(5000) + 3), (50_000, 40)] {
             let mut rng = SplitMix64::new(n.into());
             let degrees: Vec<u32> = (0..n)
                 .map(|v| {

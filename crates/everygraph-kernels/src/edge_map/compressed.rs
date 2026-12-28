@@ -135,7 +135,7 @@ impl<'a> Compressed<'a> {
     /// decoded.
     #[must_use]
     pub fn new(adjacency: Adjacency<'a>) -> Self {
-        Self::in_memory(adjacency, None)
+        Self::resident(adjacency, None)
     }
 
     /// The adjacency of `index` over the data part held by `source` (a memory map,
@@ -153,7 +153,7 @@ impl<'a> Compressed<'a> {
             .as_slice()
             .ok_or(Error::Invalid("the data part is not in memory"))?;
         let adjacency = Adjacency::new(index, data).map_err(Error::Format)?;
-        Ok(Self::in_memory(adjacency, Some(source)))
+        Ok(Self::resident(adjacency, Some(source)))
     }
 
     /// The adjacency of `index` whose data part `data` holds, read in windows of
@@ -233,7 +233,7 @@ impl<'a> Compressed<'a> {
         Ok(())
     }
 
-    fn in_memory(adjacency: Adjacency<'a>, hints: Option<&'a (dyn ByteSource + Sync)>) -> Self {
+    fn resident(adjacency: Adjacency<'a>, hints: Option<&'a (dyn ByteSource + Sync)>) -> Self {
         let index = adjacency.index();
         Self {
             index,
@@ -837,6 +837,10 @@ unsafe impl Source for Compressed<'_> {
 
     fn entry_offset(&self, v: u32) -> u64 {
         self.index.entry_offset(NodeId::new(v)).get()
+    }
+
+    fn in_memory(&self) -> bool {
+        matches!(self.backing, Backing::Memory { .. })
     }
 
     #[inline]
