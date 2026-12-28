@@ -8,8 +8,9 @@
 //!
 //! - [`Depth::Fast`] reads the header blocks (bytes 128 to 4095 zero; the other block
 //!   valid or empty, else a note), the table of contents, the file's length and the
-//!   table's padding, the names and kinds of the adjacency sections, and the hash and
-//!   padding of every section of at most [`FAST_SECTION_BYTES`].
+//!   table's padding, the names and kinds of the adjacency sections, the columns that the
+//!   record of the graph names, and the hash and padding of every section of at most
+//!   [`FAST_SECTION_BYTES`].
 //! - [`Depth::Deep`] reads everything: the hash and padding of every section, and the
 //!   structure of every adjacency — its index, every record, lists strictly increasing
 //!   with every neighbour below the node count; no self-loops and symmetric lists when
@@ -55,7 +56,9 @@ use crate::adjacency::{
 use crate::columns::ColumnError;
 use crate::container::layout::{self, BLOCK_USIZE, Block, HEADER_USED, padded, small};
 use crate::container::read::{HASH_CHUNK, hash_range};
-use crate::container::{Container, ContainerError, Entry, GRAPH_ADJACENCY, Kind, MAX_TOC_BYTES};
+use crate::container::{
+    Container, ContainerError, Entry, FORMAT, GRAPH_ADJACENCY, Kind, MAX_TOC_BYTES,
+};
 use crate::identity::{
     Bytes, Counts, Pass, SUMMED_EVENTS, Scan, Stop, counts_section, graph_identity, hex, in_lists,
     is_summed, scan, sections_hash, whole,
@@ -191,6 +194,7 @@ pub fn verify<S: ByteSource + Sync>(
     check_commit(&file, &mut report)?;
     check_sections(&file, depth, memory, &mut report)?;
     check_names(&file, &mut report);
+    crate::columns::check_declared(&file, &mut report)?;
     if depth == Depth::Deep {
         check_adjacencies(&file, memory, &mut report)?;
         let adjacencies = std::mem::take(&mut report.adjacencies);
@@ -237,7 +241,7 @@ fn check_commit<S: ByteSource>(file: &Container<S>, report: &mut Report) -> Resu
                 format!("header block {index}: bytes 128 to 4095 are not zero"),
             );
         }
-        match layout::decode_header(head, index) {
+        match layout::decode_header(head, index, FORMAT) {
             Block::Valid(_) => {}
             Block::Absent if head.iter().all(|&b| b == 0) => {}
             // Not the block the file reads from (that one is valid): a commit cut short
@@ -617,10 +621,10 @@ fn check_adjacency<S: ByteSource + Sync>(
                 Err(ColumnError::Read(e @ ReadError::Backend(_))) => return Err(e),
                 Err(e) => {
                     let column = counts_section(base, summed);
-                    // Its record says that the graph has the column.
-                    let missing = file.get(&column).is_none();
-                    let section = if missing { &index_name } else { &column };
-                    report.problem(Some(section), e.to_string());
+                    // One that is not there is a problem that `check_declared` found.
+                    if file.get(&column).is_some() {
+                        report.problem(Some(&column), e.to_string());
+                    }
                     return Ok(None);
                 }
             }
@@ -687,21 +691,14 @@ fn check_adjacency<S: ByteSource + Sync>(
         }
     }
     if identified {
-        let made_for = |counts: Option<&Entry>| {
-            let sections = sections_hash(index_entry, data_entry, counts);
-            param("graph.sections") == Some(&*hex(&sections))
-        };
+        let counts = file.get(&counts_section(base, summed));
+        let sections = hex(&sections_hash(index_entry, data_entry, counts));
         match (param("directed"), param("graph")) {
             (_, None) if params.is_some() => report.problem(
                 Some(&index_name),
                 "its provenance holds no graph identity (`graph`)",
             ),
-            (_, Some(_)) if summed && made_for(None) => report.unchecked.push(format!(
-                "{base}: the graph identity (an earlier version of Everygraph computed it, \
-                 without the rows of each pair; no result is served from this file until it is \
-                 built again from its input)"
-            )),
-            (_, Some(_)) if !made_for(file.get(&counts_section(base, summed))) => {
+            (_, Some(_)) if param("graph.sections") != Some(&*sections) => {
                 report.problem(
                     Some(&index_name),
                     "its provenance gives the identity of other sections (`graph.sections`)",

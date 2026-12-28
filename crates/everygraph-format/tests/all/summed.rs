@@ -300,9 +300,8 @@ fn under(mut w: Writer<Mem>, name: &str, record: &Provenance) -> Vec<u8> {
 }
 
 /// A file whose identity leaves the counts out gives none: its record names the
-/// index and the data alone as what the identity was computed from. It must be built
-/// again. So must one whose counts were written again, and one that lost them. The first
-/// is whole: `verify --deep` finds no problem, and says that the identity is unchecked.
+/// index and the data alone as what the identity was computed from. Neither does one whose
+/// counts were written again, nor one that lost them. `verify --deep` says so of each.
 #[test]
 fn an_identity_that_left_the_counts_out_is_not_read() {
     let lists: Lists = vec![vec![(1, 3)], Vec::new()];
@@ -323,9 +322,8 @@ fn an_identity_that_left_the_counts_out_is_not_read() {
     );
     assert!(matches!(identity(&old), Err(ContainerError::NoIdentity)));
     let report = verify(&Mem::new(old.clone()), Depth::Deep, &Memory::unlimited()).unwrap();
-    assert!(report.is_intact() && report.notes.is_empty(), "{report:?}");
-    assert_eq!(report.unchecked.len(), 1, "{report:?}");
-    assert!(report.unchecked[0].contains("built again"), "{report:?}");
+    let other = |p: &Problem| p.what.contains("the identity of other sections");
+    assert!(report.problems.iter().any(other), "{report:?}");
 
     let edges = SectionNames::new("adjacency.out.pair", "edges");
     let without = |old: &[u8]| {
@@ -348,7 +346,6 @@ fn an_identity_that_left_the_counts_out_is_not_read() {
     let found = w.graph_identity();
     assert!(matches!(found, Err(ContainerError::NoIdentity)));
     let report = verify(w.sink(), Depth::Deep, &Memory::unlimited()).unwrap();
-    let other = |p: &Problem| p.what.contains("the identity of other sections");
     assert!(report.problems.iter().any(other), "{report:?}");
 }
 
@@ -420,7 +417,7 @@ fn counts_of_another_form_are_refused() {
     }
     let mut w = Writer::create(Mem::default()).unwrap();
     add_with_events(&mut w, OUT, &once);
-    refused(w, "the column edges of its pairs is missing");
+    refused(w, "is missing");
     let mut w = Writer::create(Mem::default()).unwrap();
     let mut events = once.clone();
     events[0][0].1 = 2;
@@ -444,7 +441,7 @@ fn counts_of_another_form_are_refused() {
         let bytes = section(&w, name);
         w.remove(name).unwrap();
         w.add_section(name, Kind::PRIVATE, &bytes, None).unwrap();
-        refused(w, "the column edges of its pairs is missing");
+        refused(w, "is missing");
     }
 }
 

@@ -18,8 +18,7 @@ use everygraph_engine::planner::{
     self, Force, GraphFacts, Machine, Origin, Plan, RefusedAt, Regime, Request, Tier,
 };
 use everygraph_engine::run::{
-    Call, Column, FileAdjacency, Follow, RunError, Session, Table, execute_then, kept, store,
-    stored,
+    Call, Column, FileAdjacency, Follow, RunError, Session, Table, execute_then, store, stored,
 };
 use everygraph_engine::weights::{BadWeights, PairColumn, PairColumns};
 use everygraph_format::container::{Container, ContainerError, Provenance, Writer};
@@ -199,11 +198,11 @@ fn facts<S: ByteSource + Sync>(graph: &Opened<S>, pairs: &PairColumns, bytes: u6
     let stats = graph.stats(&memory).unwrap();
     let mut facts = GraphFacts {
         directed: graph.directed(),
-        in_size: stats.in_lists,
         in_memory: true,
         hints: Hints::of(graph.container(), graph.directed(), graph.nodes()).unwrap(),
         ..GraphFacts::of(graph.index(), &stats.profile, None, bytes, graph.edges())
-    };
+    }
+    .with_in_size(stats.in_lists);
     if let (Some(index), Some(inn)) = (graph.in_index(), graph.in_stats(&memory).unwrap()) {
         facts = facts.with_in(index, &inn.profile);
     }
@@ -1073,16 +1072,16 @@ fn a_stored_result_is_served_to_the_weight_that_it_read_and_names_its_column() {
         .chain(columns.iter().map(|(call, _)| call))
         .collect();
     let keys = [
-        None,
-        Some("edges"),
-        Some("column amount"),
-        Some("column edges"),
-        Some("column pairs"),
+        "pairs",
+        "edges",
+        "column amount",
+        "column edges",
+        "column pairs",
     ];
     for (call, key) in calls.iter().zip(keys) {
         let parameters = call.parameters();
         let weight = parameters.iter().find(|(name, _)| *name == "weight");
-        assert_eq!(weight.map(|(_, text)| &**text), key);
+        assert_eq!(weight.unwrap().1, key);
     }
     for (rule, (own, (_, name))) in [
         (Sum, of_column(0)),
@@ -1117,31 +1116,6 @@ fn a_stored_result_is_served_to_the_weight_that_it_read_and_names_its_column() {
                 );
             }
         }
-    }
-}
-
-/// A result under the key of `edges` that names no input was made by a build that did not
-/// read the number of rows summed into a pair, and weighed each pair 1: it is not served on a
-/// graph of summed rows. On one that keeps its events it is right, and is.
-///
-/// It fails when a result is served by its key alone.
-#[test]
-fn a_result_that_does_not_name_the_column_it_should_have_read_is_not_served() {
-    let edges = everygraph_engine::call("pagerank", [("weight", Value::Choice("edges"))]).unwrap();
-    for (rule, right) in [
-        (oracle::Duplicates::Sum, false),
-        (oracle::Duplicates::Events, true),
-    ] {
-        let mut g = graph("older", false, &[(0, 1), (0, 1), (0, 1), (0, 1), (1, 2)]);
-        g.semantics.duplicates = rule;
-        let file = file(&g, true);
-        let mut table = file.run(&edges);
-        table.inputs.clear();
-        let older = with_result(&file, &edges, &table).unwrap();
-        let served = stored(&older, &edges, false, g.n, &Memory::unlimited()).unwrap();
-        assert_eq!(served.is_some(), right, "{rule:?}");
-        let facts = kept(&older, &edges, false, g.n).unwrap();
-        assert_eq!(facts.is_some(), right, "{rule:?}");
     }
 }
 

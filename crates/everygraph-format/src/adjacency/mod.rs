@@ -124,10 +124,6 @@ impl fmt::Display for FormatError {
         match self {
             Self::Truncated => write!(f, "adjacency index shorter than its header"),
             Self::BadMagic => write!(f, "not an adjacency index (bad magic)"),
-            Self::UnsupportedVersion(1) => f.write_str(
-                "the adjacency has version 1 of the format, which is no longer read: \
-                 build the graph file again",
-            ),
             Self::UnsupportedVersion(v) => {
                 write!(f, "adjacency format version {v} is not supported")
             }

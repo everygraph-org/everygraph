@@ -325,7 +325,7 @@ pub(crate) fn open(py: Python<'_>, path: PathBuf, memory: Option<u64>) -> PyResu
 pub(crate) fn open_path(path: &Path, budget: Arc<Budget>, limit: u64) -> Result<Shared, Fail> {
     let (file, map) = everygraph_host::map(path).map_err(|e| match e {
         MapError::Io(e) => Fail::Os(e, path.display().to_string()),
-        MapError::Container(e) => match message::not_a_graph(&path.display().to_string(), &e) {
+        MapError::Container(e) => match message::not_opened(&path.display().to_string(), &e) {
             Some(message) => error::document(&message),
             None => error::open(path, e.into(), limit),
         },

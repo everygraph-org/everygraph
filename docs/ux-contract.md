@@ -3037,10 +3037,30 @@ The headline of each kind of error, and its exception (the classes are in
 | `UnknownNode` | `ID is not in FILE.` |
 | `Unsupported` | `OPERATION cannot be done on FILE.` |
 | `OutputExists` | `FILE exists and holds another graph.` or `FILE exists and was not written by Everygraph.`; for a result, `FILE exists.`; for an output that is the file that the call reads, by any path or link, `Cannot write FILE: it is the same file as the input, INPUT.`, or `Cannot write FILE: it is first written as FILE.partial, the same file as the input, INPUT.` |
-| `CorruptFile` | `FILE is damaged: REASON.`; for one that was cut, `FILE is damaged: it ends at 1.0 MB, and its contents need 37.0 MB.`; for one that is none, `FILE is not a graph file.` |
+| `CorruptFile` | `FILE is damaged: REASON.`; for one that was cut, `FILE is damaged: it ends at 1.0 MB, and its contents need 37.0 MB.`; for one that is none, `FILE is not a graph file.`; for one of another format, `Cannot read FILE: an earlier version of Everygraph wrote it.` (or `a later version`) |
 | `IoError` (command line only; in Python the operating system's own `OSError` subclass, with its own text) | `Cannot read FILE: REASON.` or `Cannot write FILE: REASON.`, the reason as the operating system gives it, or `it is a directory`, or `it is a pipe, and only a file can be read` |
 | `UsageError` (command line only; in Python the same case is a `TypeError` or a `ValueError`) | the one thing that is wrong: `Unknown option --memroy: did you mean --memory?` (the same for an algorithm and a command; without the question when no name is within one edit for each three characters), `The memory budget is more than this machine has.` (P-16), `EVERYGRAPH_MEMORY=X is not a size, such as 8GB.`, `run bfs takes the GRAPH first, then the NODE.` |
 | `EverygraphError` (no more specific class) | one sentence of what, for example `Another run of this job is in progress.` |
+
+**A graph file of another version.** A version reads one format. The message has both numbers and
+the way, on every surface and from `verify` too, and never says that the file is damaged. It
+cannot name the input, because only the first bytes of a file keep their place in every version.
+
+```text
+error: Cannot read t.eg: a later version of Everygraph wrote it.
+
+  The file has format 0.2, and this version reads format 0.1 only.
+
+  Ways forward:
+    update                  Everygraph, to the version that wrote the file
+    build it again          from your data, with everygraph ingest
+
+Nothing was changed.
+```
+
+For a file of an earlier version the only way is to build it again. `info` and the text of a graph
+that was opened from a file say it before anybody relies on the file: `format    0.1: a later
+version may not open this file; keep your data`.
 
 **Worked example: invalid input rows.** Each problem is located as `file:line`, the line
 number without separators so it can be pasted into an editor. Lines count from 1 and

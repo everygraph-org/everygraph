@@ -9,7 +9,7 @@ use everygraph_core::Memory;
 use super::param::same;
 use super::{
     ArgError, Args, Capabilities, Category, Counting, Counts, DETERMINISTIC, KernelInput,
-    KernelRunner, KernelSource, Key, Needs, Output, Own, Param, Representation, Schema, Type,
+    KernelRunner, KernelSource, Needs, Output, Own, Param, Representation, Schema, Type,
     Unsupported, Value, Work,
 };
 use crate::edge_map::Error;
@@ -312,22 +312,10 @@ impl Call {
     /// [`Param::text`] writes it.
     #[must_use]
     pub fn parameters(&self) -> Vec<(&'static str, String)> {
-        self.written(|p, v| !matches!(p.key, Key::Unless(at) if Value::from(at) == *v))
-    }
-
-    /// [`parameters`](Self::parameters), with those that have the value which a key leaves
-    /// out.
-    #[must_use]
-    pub fn all_parameters(&self) -> Vec<(&'static str, String)> {
-        self.written(|_, _| true)
-    }
-
-    fn written(&self, with: impl Fn(&Param, &Value) -> bool) -> Vec<(&'static str, String)> {
         let flag = self.entry.flag.map(|f| (f, true.to_string()));
         let params = self
             .args
             .iter()
-            .filter(|(p, v)| with(p, v))
             .filter(|(p, _)| self.entry.rows != Some(p.name))
             .filter_map(|(p, v)| Some((p.name, p.text(v)?)));
         flag.into_iter().chain(params).collect()

@@ -589,7 +589,7 @@ impl Run<'_> {
         let provenance = Provenance {
             engine: format!("everygraph {}", env!("CARGO_PKG_VERSION")),
             started: self.started_at,
-            inputs: vec![job.input()],
+            inputs: vec![prepared.identity.clone()],
             ..Provenance::default()
         };
         let checkpoint = planner::Checkpoint::new(&plan, &budget, &self.lines);

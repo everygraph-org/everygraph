@@ -1339,9 +1339,16 @@ fn the_subsets_name_registered_graphs_and_calibration_is_disjoint_from_validatio
         );
         for key in recipe.as_table().expect("a recipe").keys() {
             assert!(
-                ["ingest", "convert", "unbuilt"].contains(&key.as_str()),
+                ["ingest", "convert", "unbuilt", "counts"].contains(&key.as_str()),
                 "[graphs.{g}] {key}"
             );
+        }
+        if let Some(counts) = recipe.get("counts") {
+            let counts = counts.as_table().expect("counts");
+            let of = |key: &str| counts[key].as_integer().expect("a count");
+            assert_eq!(counts.len(), 3, "[graphs.{g}] nodes, edges and pairs");
+            assert!(of("nodes") > 0, "[graphs.{g}]");
+            assert!((1..=of("edges")).contains(&of("pairs")), "[graphs.{g}]");
         }
     }
     let families = |set: &BTreeSet<&str>| -> BTreeSet<String> {

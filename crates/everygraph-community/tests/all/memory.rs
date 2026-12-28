@@ -195,7 +195,7 @@ fn a_run_holds_what_its_entry_declares() {
         let free = Memory::unlimited();
         let weights = NodeArray::try_from_fn(&free, "test", entries, |_| 1.5).unwrap();
         for (iterations, call) in &calls {
-            let what = format!("{name}, {:?}", call.all_parameters());
+            let what = format!("{name}, {:?}", call.parameters());
             let weighted = call.weight().is_some();
             // The fast mode gives one result again on one thread only.
             let threads = if call.deterministic() { 4 } else { 1 };

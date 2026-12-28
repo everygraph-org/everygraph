@@ -55,7 +55,7 @@ pub use everygraph_kernels::result::{
 use crate::planner::{self, CannotRun, Request, Supply, Tier};
 use crate::represent::{self, Builder, DERIVED, Encoded};
 use crate::weights::{self, Beside, PairColumns, Weights};
-pub use results::{kept, key, lacks_counts, run_json, store, stored};
+pub use results::{kept, key, run_json, store, stored};
 use timed::Timed;
 
 /// Why an operation did not run, as data: `everygraph-host` words it.

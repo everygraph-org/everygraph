@@ -140,6 +140,12 @@ pub(crate) fn warning(warning: &Warning) -> (String, String) {
     (document, text.trim_end_matches('\n').to_owned())
 }
 
+/// The format of a graph file that this version opened, and what to expect of it.
+#[pyfunction]
+pub(crate) fn format_of_file() -> String {
+    everygraph_host::text::format_of_file()
+}
+
 /// What a read made: its name, its facts, its time, what was dropped and what was changed
 /// (`everygraph_host::render::changes`), what was merged, and the graph file it can be
 /// opened from again.

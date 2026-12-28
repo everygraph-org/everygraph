@@ -19,7 +19,6 @@ use everygraph_format::container::{Provenance, Section};
 use everygraph_host::message;
 use everygraph_host::render::{MadeReport, left_out};
 use everygraph_host::text::{command, option};
-use everygraph_ingest::build::PROVENANCE;
 use everygraph_ingest::graph::{Graph, OpenError};
 use everygraph_ingest::ids::{DictionaryError, IdColumnType, KeyKind};
 use everygraph_ingest::text::{IdType, TextOptions, TextReader};
@@ -103,8 +102,8 @@ fn run(path: &Path, common: &Common, topology: bool) -> Result<u8, Failure> {
     let limits = (budget, machine.total());
     let graph = graph::open(path, &memory, limits)?;
     let nodes = Nodes::new(graph::dictionary(&graph, path, &memory, limits)?);
-    let record = (graph.container().read_provenance(PROVENANCE))
-        .map_err(|e| graph::container_error(path, &e))?;
+    let record =
+        (graph.container().graph_record()).map_err(|e| graph::container_error(path, &e))?;
     names_come_back(&graph, &nodes, &record, (path, format))?;
     if topology {
         let _ = writeln!(
@@ -586,10 +585,7 @@ mod tests {
         let limits = (u64::MAX, None);
         let graph_file = crate::graph::open(graph, &memory, limits).unwrap();
         let nodes = Nodes::new(graph_file.dictionary(&memory).unwrap());
-        let mut record = graph_file
-            .container()
-            .read_provenance(super::PROVENANCE)
-            .unwrap();
+        let mut record = graph_file.container().graph_record().unwrap();
         for key in without {
             assert!(record.parameters.remove(*key).is_some(), "{key}");
         }

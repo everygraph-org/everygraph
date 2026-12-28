@@ -670,4 +670,5 @@ class Graph(Operations):
         if self.file is None:
             return f"Graph in memory · {self.num_nodes:,} nodes · {self.num_edges:,} edges\n  edges     {kind}"
         size = _native.size(self._native.bytes)
-        return f"{self.file.name} · {size} · {self.num_nodes:,} nodes · {self.num_edges:,} edges\n  edges     {kind}"
+        return (f"{self.file.name} · {size} · {self.num_nodes:,} nodes · {self.num_edges:,} edges\n  edges     {kind}\n"
+                f"  format    {_native.format_of_file()}")

@@ -102,7 +102,8 @@ impl<S> Copied<S> {
 pub struct Spec {
     /// `ingest`.
     pub operation: &'static str,
-    /// The input's identity ([`super::open_input`]); its name is the canonical path.
+    /// The input's identity ([`super::open_input`]), but its name is the whole canonical
+    /// path.
     pub input: Input,
     /// The destination: a canonical path, or the words a caller uses when it decides
     /// later.
@@ -553,12 +554,6 @@ impl<F: Store> Job<F> {
     #[must_use]
     pub fn scratch(&self) -> &JobScratch {
         &self.scratch
-    }
-
-    /// The input's identity, as the job was asked for.
-    #[must_use]
-    pub fn input(&self) -> Input {
-        self.state().manifest.input.clone()
     }
 
     /// What opening the job found.

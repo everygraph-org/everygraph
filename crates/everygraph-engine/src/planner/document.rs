@@ -875,7 +875,7 @@ impl Plan {
             .filter(|(p, v)| !matches!(v, Arg::Unset) && default(p).as_ref() != Some(*v));
         let names: Vec<&str> = flag.into_iter().chain(away.map(|(p, _)| p.name)).collect();
         self.call
-            .all_parameters()
+            .parameters()
             .into_iter()
             .map(|(name, _)| name)
             .filter(|name| names.contains(name))
@@ -899,7 +899,7 @@ impl Plan {
 
     fn parameters(&self) -> Value {
         let mut p = serde_json::Map::new();
-        for (name, value) in self.call.all_parameters() {
+        for (name, value) in self.call.parameters() {
             let v = match (value.parse::<u64>(), value.parse::<f64>()) {
                 (Ok(i), _) => json!(i),
                 (_, Ok(x)) => json!(x),

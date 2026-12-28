@@ -7,6 +7,7 @@
 
 pub use everygraph_core::to_f64;
 use everygraph_engine::planner::rounded;
+use everygraph_format::container::FORMAT;
 use everygraph_ingest::text::Compression;
 use everygraph_kernels::result::{Fact, FactSpec};
 
@@ -434,6 +435,15 @@ pub(crate) fn each(bytes: u64) -> String {
 /// A figure that is one count times a size: `16 × 4.2 MB`.
 pub(crate) fn times(count_of: u64, each_bytes: u64) -> String {
     format!("{} × {}", count(count_of), each(each_bytes))
+}
+
+/// What is said of the format of a graph file before anybody relies on the file.
+pub const FORMAT_NOTE: &str = "a later version may not open this file; keep your data";
+
+/// The format of a graph file that this version opened, with [`FORMAT_NOTE`].
+#[must_use]
+pub fn format_of_file() -> String {
+    format!("{FORMAT}: {FORMAT_NOTE}")
 }
 
 /// The most columns of the detail of a phase line: `  NAME  BAR  DETAIL  TIME`, a name

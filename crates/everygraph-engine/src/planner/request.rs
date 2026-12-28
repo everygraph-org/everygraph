@@ -15,6 +15,7 @@ use everygraph_kernels::operation::{Holds, ListCounts, Regime, Representation};
 #[cfg(doc)]
 use super::{Plan, Stage};
 use crate::hints::Hints;
+use crate::represent::in_lists_bound;
 use crate::weights::PairColumns;
 
 /// Where a setting came from (`origin` of `docs/ux-contract.md` § 3.6).
@@ -91,9 +92,9 @@ pub struct GraphFacts {
     pub opened: u64,
     /// The in-adjacency of a directed graph, when the file holds one.
     pub inn: Option<InLists>,
-    /// The size of the in-lists, as the out-adjacency's statistics count it: what
-    /// building them makes when the file does not hold them. `None` for a file without them.
-    pub in_size: Option<InLists>,
+    /// The size of the in-lists, which building them makes when the file does not hold them:
+    /// as the out-adjacency's statistics count it, else at most ([`in_lists_bound`]).
+    pub in_size: InLists,
     /// What the lists can grow by when each is joined with one in the other direction
     /// ([`union_growth`]).
     pub union_growth: u64,
@@ -165,7 +166,7 @@ impl GraphFacts {
             held: held_for(index, degrees),
             opened: 0,
             inn: None,
-            in_size: None,
+            in_size: in_lists_bound(degrees.nodes(), degrees.entries()),
             union_growth: union_growth(degrees),
             hints: Hints::default(),
             in_memory: false,
@@ -181,6 +182,16 @@ impl GraphFacts {
         self.held = self.held.saturating_add(pairs.held());
         self.hints.pairs = Arc::clone(pairs.columns());
         self
+    }
+
+    /// The same graph, its in-lists as large as its statistics `counted` them, when the file
+    /// has them.
+    #[must_use]
+    pub fn with_in_size(self, counted: Option<InLists>) -> Self {
+        Self {
+            in_size: counted.unwrap_or(self.in_size),
+            ..self
+        }
     }
 
     /// The same graph, with `index` as its in-adjacency, of the degree counts

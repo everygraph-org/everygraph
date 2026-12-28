@@ -28,7 +28,8 @@ pub fn in_adjacency(out: &Encoded) -> Encoded {
         ..Provenance::default()
     };
     w.add_provenance(PROVENANCE, &record).unwrap();
-    w.add_section(OUT_INDEX, Kind::ADJACENCY_INDEX, out.index.as_bytes(), None)
+    let (index, record) = (out.index.as_bytes(), Some(PROVENANCE));
+    w.add_section(OUT_INDEX, Kind::ADJACENCY_INDEX, index, record)
         .unwrap();
     w.add_section(OUT_DATA, Kind::ADJACENCY_DATA, &out.data, None)
         .unwrap();

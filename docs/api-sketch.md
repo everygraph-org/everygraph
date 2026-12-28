@@ -586,7 +586,9 @@ Where no bound is proven, the result says "no proven bound".
 Nothing is frozen, and no release freezes it, 0.1 included. A better name, default or
 document takes the place of the one before, which leaves the code; this document changes
 with it, and the release notes name it. The names freeze by a decision of its
-own (planned #465). A graph file of another version is built again.
+own (planned #465). A graph file has the number of its format, and a version of Everygraph
+opens one number: a file of another is refused with both, and is built again from its data
+(`docs/spec/eg-container.md` § 10).
 
 From the freeze on, these do not change without a deprecation: the Python names,
 parameters and defaults of § 3; the names and types of the columns, but the 32-bit width
@@ -928,6 +930,7 @@ A graph prints its headline and its kind:
 >>> eg.open("transfers.eg")
 transfers.eg · 9.3 GB · 212,418,907 nodes · 1,830,397,917 edges
   edges     directed
+  format    0.1: a later version may not open this file; keep your data
 >>> eg.read("friends.csv")
 Graph in memory · 68,304 nodes · 999,962 edges
   edges     undirected
@@ -946,6 +949,7 @@ transfers.eg · 9.3 GB · created 2026-12-28 from transfers.csv
   columns   value (weight), block_time (time)
   dropped   7 self-loops
   file      generation 2 · 38 sections · 850 MB reclaimable
+  format    0.1: a later version may not open this file; keep your data
 
   computed so far
     pagerank  850 MB · 15 iterations · 41 s · 2026-12-28 · 3 min ago
@@ -1898,7 +1902,8 @@ one damaged section:
 
 **The info document** is what `everygraph info` prints, as data: the file, its graph, the
 record of its build, the bytes that `compact` would reclaim, every section, and every
-stored result with its record. The `parameters` of a result are its key, `facts` are what
+stored result with its record. `format` has the number of the file's format and what to expect
+of it. The `parameters` of a result are its key, `facts` are what
 its operation measured, and `run` is as in `meta.run`. `stale` is `null` for a result that
 is served, `"graph"` for one of an earlier graph, `"input"` for one whose inputs changed,
 and `"version"` for one of another version of its algorithm. `self_loops`, `duplicates`,
@@ -1913,7 +1918,7 @@ and `"version"` for one of another version of its algorithm. `self_loops`, `dupl
   "type": "object",
   "additionalProperties": false,
   "required": [
-    "schema", "info", "bytes", "generation", "graph", "build",
+    "schema", "info", "bytes", "generation", "format", "graph", "build",
     "reclaimable_bytes", "sections", "results"
   ],
   "properties": {
@@ -1921,6 +1926,15 @@ and `"version"` for one of another version of its algorithm. `self_loops`, `dupl
     "info": {"type": "string"},
     "bytes": {"$ref": "#/$defs/count"},
     "generation": {"type": "integer", "minimum": 1},
+    "format": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["number", "note"],
+      "properties": {
+        "number": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+$"},
+        "note": {"type": "string"}
+      }
+    },
     "graph": {
       "type": "object",
       "additionalProperties": false,
@@ -2027,6 +2041,10 @@ After `run pagerank`, with the sections of the dictionary left out:
   "info": "lj.eg",
   "bytes": 236478464,
   "generation": 2,
+  "format": {
+    "number": "0.1",
+    "note": "a later version may not open this file; keep your data"
+  },
   "graph": {
     "nodes": 3997962, "edges": 34681189, "directed": false,
     "self_loops": "drop", "duplicates": "events", "ids": "integers",
@@ -2084,7 +2102,7 @@ puts its document on standard output.
 | 2 | Usage: the command could not be understood or cannot be honoured. An unknown command or option, a missing argument (`UsageError`), a budget larger than the machine's memory, a filter that does not parse (`InvalidExpression`), or what the graph or the file does not support (`Unsupported`). |
 | 3 | The input is not valid (`InvalidInput`): rows that cannot be read, a column that it lacks, or a weight that is negative, NaN or infinite where an operation needs weights. |
 | 4 | Refused for lack of memory or disk (`InsufficientBudget`, `InsufficientDisk`), or the disk fills during a run. Also a dry run whose plan does not fit. |
-| 5 | A graph file is damaged or is not one (`CorruptFile`), or `everygraph verify` found a problem. |
+| 5 | A graph file is damaged, is not one or has the format of another version (`CorruptFile`), or `everygraph verify` found a problem. |
 | 6 | No such node: an identifier that is not in the graph or the view (`UnknownNode`). |
 | 130 | Stopped by `Ctrl-C` (SIGINT). |
 | 143 | Stopped by SIGTERM. |
