@@ -119,12 +119,23 @@ three, for the same partition:** level after level, no node moves and refinement
 The rule stays, because to end too early gives a wrong picture of the groups with nothing said,
 and the other error is only time. #455 looks for a rule that sees both cases.
 
-**The memory.** Friendster on 16 threads holds 17.2 GB in the ledger. Its plan says 66.7 GB at the
-start and 30.3 GB once the first quotient graph is counted. com-livejournal runs in 1 GB on one
-thread. The time against tables that grow with the widest row is 0.61 to 0.99 on nine graphs. The
-sizes are counts that hold on every machine: tables of 2^16 and 2^17 keys gain nothing that can be
-measured, and tables of 2^14 and 2^13 take 1.43 and 1.94 times as long on a graph with few
-communities.
+**The memory.** com-friendster on 16 threads holds 18.0 GB in the ledger. What its plan says:
+
+| When | Needs at least | Enough for sure |
+|---|--:|--:|
+| before the work | 5.8 GB | 66.9 GB |
+| once the first quotient graph is counted | 20.2 GB | 31.7 GB |
+| once the second is | 20.2 GB | 20.2 GB |
+
+It ends on all 16 threads, with the same communities, in the default budget of a machine with 64 GB
+(51.2 GB) and in that of one with 32 GB (25.6 GB), each under a hard limit of that budget with no
+swap. In the first it reads 31 GB from the disk, in the second 163 GB, 15.7 times the edges, for 5.4
+GB are left to them (`bench/results/no-oom/exploratory/20261228T170017Z-ea2c4dde0d77.jsonl`).
+
+com-livejournal runs in 1 GB on one thread. The time against tables that grow with the widest row is
+0.61 to 0.99 on nine graphs. The sizes are counts that hold on every machine: tables of 2^16 and
+2^17 keys gain nothing that can be measured, and tables of 2^14 and 2^13 take 1.43 and 1.94 times as
+long on a graph with few communities.
 
 **Tried and lost:**
 

@@ -152,11 +152,11 @@ default is wrong, is off by default, is always shown by `explain`, and changes n
   upper bound refused runs that fit: the named budget of communities was up to 3.95 times their
   peak.
 - **Two figures and not one.** Until the count, the upper bound of communities was named as the
-  smallest budget that works: 520 MB on web-google, where 280 MB runs, and 4.3 GB on com-orkut,
-  where 1.3 GB runs. A person who believes it buys memory, or gives up.
+  smallest budget that works: 520 MB on web-google, where 260 MB runs, and 4.3 GB on com-orkut,
+  where 800 MB runs. A person who believes it buys memory, or gives up.
 - **The threads follow the first figure.** When they followed the peak, communities of
   com-friendster at the default budget of a machine with 64 GB took 1 thread and 985 s, where 16
-  threads take 113 s and hold a third of that peak.
+  threads take 113 s and hold about a quarter of that peak.
 - **Direct only when the page cache cannot hold the data:** a second pass through the page cache
   takes 0.009 to 0.34 times the time of a second direct one.
 - **The map on all threads, not a stream on fewer,** rests on one case: PageRank on
