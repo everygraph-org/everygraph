@@ -2802,7 +2802,7 @@ igraph's Leiden (2 iterations) and multilevel, leidenalg (2 iterations) and GVE-
 - **w-karate** (34 nodes): the exact optimum is 0.4362. The default finds it with 1 seed of
   7, 3 iterations with 3 of 7, NetworKit's Leiden with 1 of 7; the others end in one of a
   few local optima. The gap is the choice of the seed on a graph this small. On karate the
-  optimum, 0.4198, is what 3 iterations always give and the default most often.
+  optimum, 0.4198, is what 3 iterations always give, and the default with 3 seeds of 7.
 - **Connected communities:** no partition of Everygraph, of NetworKit's, igraph's or
   leidenalg's Leiden or of GVE-Leiden has a disconnected community. The two Louvain
   implementations, PLM and igraph's multilevel, leave some in 56 of their 154 partitions
@@ -2843,15 +2843,16 @@ partition:
 - On LFR the default is within 0.0006 of the best up to a mixing of 0.6. No tool recovers
   the planted communities whole at γ = 1.
 - **A defect, on the nested block model.** With 0.4 of mixing the default ends at 0.597 to
-  0.614 on 3 seeds of 7 and with 0.2 at the 100 inner blocks (0.7898) on 5 of 7, where every
-  reference finds the 10 groups; more iterations change nothing. Cause: a level on which
+  0.614 on 3 seeds of 7 and with 0.2 at the 100 inner blocks (0.7898) on 5 of 7, where the
+  references find the 10 groups (PLM not with every seed at 0.4); more iterations change nothing. Cause: a level on which
   local moving makes no move ends the iteration (`level`, `crates/everygraph-community/src/leiden.rs`),
   also when a community still has several refined nodes. On seed 2 at 0.4, level 1 has 1,834
   nodes in 82 communities: none of them gains by moving alone, so the iteration ends, and
   the 82 communities are never nodes that could join. Leiden ends when every community is
   one node (Traag et al. 2019). With that rule in a trial copy the default gives 0.8005 on
   all 7 seeds at 0.4 and 0.8499 (0.8489–0.8501) at 0.2, at 3 iterations 0.8501, and
-  the same modularity to 4 digits on com-youtube, web-google, roadnet-ca and cit-patents.
+  the same modularity to 4 digits on com-youtube, com-livejournal, web-google, roadnet-ca
+  and cit-patents.
   The rule is part of the stopping rule of #455.
 
 **The order of the stored nodes** (#146 measured it on lj and orkut only). The same graph
