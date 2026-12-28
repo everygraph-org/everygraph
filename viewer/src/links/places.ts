@@ -39,7 +39,6 @@ export class Places implements LineLayer {
   }
 
   of(_: Tiles): Drawn {
-    this.sweep();
     return { lines: [], bandsEnd: new Map(), loops: [] };
   }
   lit(_what: Name | readonly [Name, Name] | null, _box: Area, _zoom: number): Lit | null {
@@ -79,8 +78,7 @@ export class Places implements LineLayer {
     return way;
   }
 
-  /** Leaves what nobody asked for since the last time. */
-  protected sweep(): void {
+  sweep(): void {
     for (const known of [this.insides, this.#homes, this.#mains, ...Object.values(this.#called)]) known.sweep();
   }
 

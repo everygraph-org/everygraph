@@ -187,6 +187,8 @@ class DrawnMap implements MapHandle {
   readonly #hasContrast: boolean;
   #style: LabelStyle;
   #scene: Scene | null = null;
+  /** Whether the tools have not asked yet for what they show with this scene. */
+  #isSceneNew = false;
   /** What is lit with the pointer on this scene; undefined until it is asked for. */
   #lit: { readonly lit: Lit & { readonly list: Lines | null }; readonly camera: Camera } | null | undefined;
   /** The selection with its markers; undefined until it is asked for. */
@@ -471,6 +473,9 @@ class DrawnMap implements MapHandle {
   #tell(): void {
     this.#shown = null;
     for (const listener of [...this.#listeners]) listener();
+    // Not when the scene is made: a pointer can ask for that too, and the tools have asked for nothing then.
+    if (this.#isSceneNew) this.#links?.sweep();
+    this.#isSceneNew = false;
     // What they asked for may be on its way now.
     this.#shown = null;
   }
@@ -484,6 +489,7 @@ class DrawnMap implements MapHandle {
       this.#scene = sceneOf(held.tiles, this.source.about, this.#parents.of, (links === "automatic" ? drawn : undefined) ?? NO_LINES,
         this.#hasContrast ? raised(INK, this.#seenInk) : undefined);
       this.#parents.read();
+      this.#isSceneNew = true;
       this.#forgetPointed();
     }
     return this.#scene;

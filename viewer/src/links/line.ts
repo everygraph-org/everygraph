@@ -166,7 +166,7 @@ export interface LineLayer {
   sums(box: Area, zoom: number): Sums | null;
   /** Undefined while it is not known, as all below; null for a map without a node. */
   readonly overview: Overview | null | undefined;
-  /** What this is called. It is forgotten when nobody asked for it between two calls of `of`, as all below. */
+  /** What this is called. It is forgotten when nobody asked for it between two calls of `sweep`, as all below. */
   called(name: Name): Called | undefined;
   /** The outermost region that holds a node and not all of them; 0 for none. */
   homeOf(node: number): number | undefined;
@@ -181,6 +181,8 @@ export interface LineLayer {
   /** Whether something failed that may come if it is asked for again, which `retry` lets the next `of` do. */
   readonly isMissing: boolean;
   retry(): void;
+  /** Forgets what nobody asked for since the last time: called when all that show the tiles of the last `of` have asked. */
+  sweep(): void;
   stop(): void;
 }
 

@@ -195,7 +195,6 @@ class Layer extends Places {
         ink: inkOf(joint.amount, this.#links.least, this.#links.most), depth: ABOVE,
       }));
     }
-    this.sweep();
     for (const known of [this.#groups, this.#allOpen]) known.sweep();
     lines.sort((a, b) => a.depth - b.depth || a.ink - b.ink || a.width - b.width);
     this.#view = { here, insides, nodes, lines, untilOf, scale: scaleAt(zoom) };

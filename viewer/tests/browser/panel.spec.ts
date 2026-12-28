@@ -547,6 +547,28 @@ test("the way has no step of the view before while the names of this one are on 
   expect(await viewer.evaluate(() => window.map.state.camera.x)).toBeLessThan(0.88);
 });
 
+test("the panel keeps what it says while more comes, also with the pointer on the map between two pictures", async ({ viewer, server }) => {
+  await serves(server, NEST);
+  await drawn(viewer, server, "meeting", open);
+  await select(viewer, { kind: "region", id: 1 });
+  const said = await viewer.locator(".panel").innerText();
+  expect(said).toContain(PANEL.main);
+  const next = await viewer.evaluate(async () => {
+    const { requestAnimationFrame: real } = window;
+    const held: FrameRequestCallback[] = [];
+    window.requestAnimationFrame = (paint) => held.push(paint);
+    // Two names come before the next picture, and after each the pointer asks what is under it.
+    for (const id of [37, 38]) {
+      while (window.map.called({ kind: "node", id }) === undefined) await new Promise((done) => setTimeout(done, 5));
+      window.map.at(300, 300);
+    }
+    window.requestAnimationFrame = real;
+    for (const paint of held) paint(performance.now());
+    return [held.length > 0, (document.querySelector("div")!.shadowRoot!.querySelector(".panel") as HTMLElement).innerText];
+  });
+  expect(next).toEqual([true, said]);
+});
+
 test("a group is on the way from 0.4 of the shorter side of the view on", async ({ viewer, server }) => {
   await serves(server, NEST);
   await drawn(viewer, server, "meeting", open);
