@@ -467,8 +467,8 @@ pub(crate) const DENSE_BITS_PER_KEY: u64 = 64;
 /// The source is told what holds whatever the keys ([`Collected::sure`]). The passes need
 /// more than the room they failed in: what they held of it, and what they were refused.
 ///
-/// A source that then goes on with fewer threads has that room. The figures it was told are
-/// returned, and the keys are read again.
+/// A source that then goes on with fewer threads, or in a larger budget, has that room. The
+/// figures it was told are returned, and the keys are read again.
 ///
 /// # Errors
 ///
@@ -487,7 +487,7 @@ pub(super) fn replanned(
                 failed_below: accountant.available().saturating_add(short),
                 ..told.sure()
             };
-            if tell(source, &sure)? {
+            if tell(source, &sure, accountant)? {
                 Ok(sure)
             } else {
                 Err(failed)

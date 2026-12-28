@@ -442,10 +442,10 @@ pub fn build_dictionary<'a, Sc: Scratch>(
             Some((_, largest)) => keys.in_bitmap(largest, counted),
             None => keys,
         };
-        // Tells the source of keys: whether it goes on with fewer threads; or its refusal
+        // Tells the source of keys: whether the build has more room from there; or its refusal
         // of keys counted without their bitmap, which one thread may hold: the bounds of
         // that count are above the keys that it counts.
-        let tell = |keys: &Collected| match tell(source, keys) {
+        let tell = |keys: &Collected| match tell(source, keys, accountant) {
             Err(e @ DictionaryError::Budget(_)) if refused.is_some() && on_fewer(|_| 1) => {
                 Ok(Err(e))
             }
@@ -477,16 +477,16 @@ pub fn build_dictionary<'a, Sc: Scratch>(
             let keys = distinct.collected();
             let keys = formed(if keys.agrees { keys } else { keys.sure() });
             drop(distinct);
-            // The bitmap fits beside the chunks read on fewer threads.
+            // The bitmap fits beside the chunks read, in more room.
             options.dense = true;
-            let fell = match tell(&keys)? {
-                Ok(fell) => fell,
+            let roomier = match tell(&keys)? {
+                Ok(roomier) => roomier,
                 Err(e) => {
                     refused_on_all = Some(e);
                     continue;
                 }
             };
-            told = Some(if fell {
+            told = Some(if roomier {
                 keys
             } else {
                 // A source that takes what it is told leaves the bitmap's refusal, which
@@ -567,16 +567,21 @@ fn on<R: Send>(
     }
 }
 
-/// Tells `source` of `keys` ([`KeySource::collected`]): whether it goes on with fewer
-/// threads than it read them on.
+/// Tells `source` of `keys` ([`KeySource::collected`]): whether the build has more room from
+/// there, on fewer threads than the keys were read on or in a larger budget of `accountant`.
 ///
 /// # Errors
 ///
 /// The source's, which ends the build.
-fn tell(source: &dyn KeySource, keys: &Collected) -> Result<bool, DictionaryError> {
-    let read_on = source.threads();
+fn tell(
+    source: &dyn KeySource,
+    keys: &Collected,
+    accountant: &dyn MemoryAccountant,
+) -> Result<bool, DictionaryError> {
+    let read_in = (source.threads(), accountant.available());
     source.collected(keys)?;
-    Ok(source.threads() != read_on)
+    let (threads, available) = (source.threads(), accountant.available());
+    Ok(threads != read_in.0 || available > read_in.1)
 }
 
 /// The kind of the column, from its first keys, and whether those keys allow the
