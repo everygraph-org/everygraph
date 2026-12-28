@@ -96,8 +96,8 @@ of the level: with a fixed 2^12 a coarse level of 38 nodes was one block, and th
 orkut fell to 0.003.
 
 **Against the other tools.** On twelve graphs of six families, one iteration is 0.0006 to 0.028 of
-modularity below the best of six tools, which run two or three. With three it is above on three
-graphs, below on one by 0.0001, and the seeds do not tell them apart on the other eight
+modularity below the best of six tools, which run two or three. With three it is above on four
+graphs, below on one by 0.0001, and the seeds do not tell them apart on the other seven
 ([FINDINGS](../FINDINGS.md#quality-of-the-communities)).
 
 **Refinement in blocks.** It reads the file 1.1 to 1.7 times on six graphs, in place of 15 to 54
