@@ -17,13 +17,14 @@
 # (tools/start.sh --on) only when that one is merged and its final head is in this one; in the
 # worktree, reset to the tip, then `git merge --squash` and one commit per pull request (one
 # that does not apply is left out: merge dev into its branch); the gate on the result, unless
-# tools/green_tree.sh has that tree green with the flags it needs. Green and origin/dev still at the tip: `gh pr merge --squash --match-head-commit`
-# in the same order (the commit is the title and the number, its body only the pull request's
-# own closing keywords), tools/start.sh --release of each branch, and the record in the issues
-# (tools/record.py: the ticked boxes, the new ones, the closed and the reopened issues), then
-# the tree of origin/dev must be the tested tree, or the script stops and runs the gate on
-# origin/dev. Last, the document checks that read GitHub, whose findings are printed. Red: a
-# batch is tested again as halves, so that only the failing pull requests stay out.
+# tools/green_tree.sh has that tree green with the flags it needs. Green and origin/dev still
+# at the tip: `gh pr merge --squash --match-head-commit` in the same order (the commit is the
+# title and the number, its body only the pull request's own closing keywords), tools/start.sh
+# --release of each branch, and the record in the issues (tools/record.py: the ticked boxes,
+# the new ones, the closed and the reopened issues), then the tree of origin/dev must be the
+# tested tree, or the script stops and runs the gate on origin/dev. Last, the document checks
+# that read GitHub, whose findings are printed. Red: a batch is tested again as halves, so that
+# only the failing pull requests stay out.
 #
 # EVERYGRAPH_MERGE_WT      the kept worktree (default merge-wt beside $EVERYGRAPH_DATA)
 # EVERYGRAPH_MERGE_GATE    the gate command, run in the worktree (default tools/gate.sh merge,
