@@ -6,7 +6,7 @@ import { expect, type Page } from "@playwright/test";
 import { contrast } from "../../src/draw/contrast.ts";
 import { overlap, type Box } from "../../src/draw/markers.ts";
 import type { LinkChoice, Entity } from "../../src/view/view.ts";
-import { CAPTION, PANEL, written } from "../../src/words.ts";
+import { BAR, CAPTION, PANEL, written } from "../../src/words.ts";
 import { graphFile } from "../graph-file.ts";
 import { answerRange, type Server } from "../server.ts";
 import { counted } from "../unit/expected.ts";
@@ -26,7 +26,7 @@ async function selected(viewer: Page, entity: Entity | null): Promise<void> {
   await viewer.evaluate((selection) => window.map.set({ selection }, "step"), entity);
   if (entity !== null) {
     const panel = viewer.locator(PANEL_OF);
-    if (await viewer.evaluate(() => window.map.size.width <= 720) && !(await panel.isVisible())) await viewer.locator(".toggle").click();
+    if (!(await panel.isVisible())) await viewer.locator(".toggle").click();
     await expect(panel).toBeVisible();
   }
   await atRest(viewer);
@@ -35,7 +35,7 @@ interface End { name: string; where: string; amount: string; part: number }
 interface Found {
   isHere: boolean; total: string; unlisted: string; dashes: number; lines: number;
   ends: End[];
-  markers: (Box & { text: string; name: string; called: string; path: string; amount: string })[];
+  markers: (Box & { text: string; name: string; called: string | null; amount: string })[];
   width: number; height: number;
 }
 const found = (viewer: Page): Promise<Found> => viewer.evaluate(() => {
@@ -46,7 +46,7 @@ const found = (viewer: Page): Promise<Found> => viewer.evaluate(() => {
     isHere, total: String(total?.amount), unlisted: String(unlisted), dashes, lines: lines.length, ...size,
     ends: ends.map(({ name, where, amount, part }) => ({ name: nameOf(name), where, amount: String(amount), part })),
     markers: markers!.map(({ entity, called, end, text, left, top, width, height }) => ({
-      text, left, top, width, height, name: nameOf(entity), called: called.name ?? called.key, path: called.path, amount: String(end?.amount),
+      text, left, top, width, height, name: nameOf(entity), called: called.name, amount: String(end?.amount),
     })),
   };
 });
@@ -110,7 +110,7 @@ test("the ends of a selection outside the view have markers on the border, at mo
       // What is drawn, at the border and in the panel alone is all of it.
       const [drawnSum, marked] = [sum(here.map(({ amount }) => amount)), sum(markers.map(({ amount }) => amount))];
       const amounts = [
-        `${CAPTION.first} · ${CAPTION.leaving(entity.kind, `${written(total)} edges`, false)}`,
+        `${CAPTION.first} · One ${entity.kind === "node" ? "node" : "group"} selected${CAPTION.leaving(`${written(total)} edges`, false)}`,
         ...(here.length > 0 ? [CAPTION.here(written(drawnSum), drawnSum === 1, here.length)] : []),
         CAPTION.markers(markers.length, written(marked)), CAPTION.listed(written(total - drawnSum - marked)),
       ];
@@ -119,7 +119,7 @@ test("the ends of a selection outside the view have markers on the border, at mo
       expect(sum(ends.map(({ amount }) => amount)), what).toBe(total);
 
       // The panel has the strongest ones first, and the rest after some clicks.
-      const listed = await rows(viewer);
+      const listed = (await rows(viewer)).slice(entity.kind === "region" ? 1 : 0);
       expect(listed.map(([, amount]) => amount), what).toEqual(ends.slice(0, 10).map(({ amount }) => written(BigInt(amount))));
       await selected(viewer, null);
     }
@@ -132,20 +132,22 @@ test("the panel lists everything that a region is joined to, and a row goes ther
   await selected(viewer, { kind: "region", id: 1 });
   const panel = viewer.locator(PANEL_OF);
   await expect(panel.locator("h2")).toHaveText("0");
-  await expect(panel.locator(".path")).toHaveText("#1");
+  await expect(panel.locator(".kind")).toHaveText("Group of");
   await expect(panel.locator(".stat")).toHaveText([`${PANEL.all}${written(TOTAL)}`]);
+  // Its main node is the first row, before those that it is joined to.
+  const joined = panel.locator("section", { hasText: PANEL.strongest });
   for (const count of [30, 50, 60]) {
     await panel.locator(".more").click();
-    await expect(panel.locator(".row")).toHaveCount(count);
+    await expect(joined.locator(".row")).toHaveCount(count);
   }
   await expect(panel.locator(".more")).toHaveCount(0);
   await expect(panel.locator(".shown")).toHaveText("Showing 60 of 60 · 100 % of the edges");
-  const all = await rows(viewer);
+  const all = (await rows(viewer)).slice(1);
   expect(all.reduce((sum, [, amount]) => sum + Number(amount), 0)).toBe(TOTAL);
   // The strongest of all is the one with 40 links.
   const strongest = Array.from({ length: FAR }, (_, i) => i).find((i) => linksTo(i) === 40)!;
-  expect(all[0]).toEqual([`${10 + 4 * strongest}#${strongest + 2}`, "40"]);
-  await panel.locator(".row").first().click();
+  expect(all[0]).toEqual([String(10 + 4 * strongest), "40"]);
+  await joined.locator(".row").first().click();
   await atRest(viewer);
   const { selection, camera } = await viewer.evaluate(() => window.map.state);
   expect(selection).toEqual({ kind: "region", id: strongest + 2 });
@@ -155,7 +157,7 @@ test("the panel lists everything that a region is joined to, and a row goes ther
   await expect(panel.locator(".kind")).toHaveText(PANEL.overview);
 });
 
-test("a marker has the name and the amount, and the pointer over it says the whole path", async ({ viewer, server }) => {
+test("a marker has the name and the amount, and the pointer over it says what it is", async ({ viewer, server }) => {
   const nested: Graph = {
     nodes: 12, maxZoom: 6,
     regions: [
@@ -169,16 +171,16 @@ test("a marker has the name and the amount, and the pointer over it says the who
   await selected(viewer, { kind: "region", id: 3 });
   await moved(viewer, { x: 0.15, y: 0.5, zoom: 4 });
   const { markers } = await found(viewer);
-  expect(markers.map(({ text, path }) => [text, path])).toEqual([["4  2", "#1/#2"], ["8  1", "#2"]]);
+  expect(markers.map(({ text }) => text)).toEqual(["4  2", "8  1"]);
   const box = await viewer.locator(".gestures").boundingBox();
   const { left, top, width, height } = markers[0]!;
   await viewer.mouse.move(box!.x + left + width / 2, box!.y + top + height / 2);
-  await expect(viewer.locator(".gestures")).toHaveAttribute("title", "#1/#2");
-  await expect(viewer.locator(`${PANEL_OF} .row`).first()).toHaveText("4#1/#22");
+  await expect(viewer.locator(".gestures")).toHaveAttribute("title", "The group of 4");
+  expect((await rows(viewer)).slice(1)).toEqual([["4", "2"], ["8", "1"]]);
   // Out of the view, what is selected is itself at the border.
   await moved(viewer, { x: 0.75, y: 0.5, zoom: 4 });
   expect((await found(viewer)).markers.map(({ text }) => text)).toEqual(["0"]);
-  expect(await text(viewer, ".caption")).toContain(CAPTION.outside("region"));
+  expect(await text(viewer, ".caption")).toContain(CAPTION.outside);
 });
 
 test("a node has at most 105 lines around it, each other leaf a dash, and the caption says how many", async ({ viewer, server }) => {
@@ -245,12 +247,16 @@ test("what the panel, the lines and the markers say of fixtures is what a recoun
     await viewer.locator(".toggle").click();
     await atRest(viewer);
     const top = await viewer.evaluate(() => {
-      const { regions, nodes, inside, between, coupled } = window.map.overview!;
-      return { regions, nodes, inside: String(inside), between: String(between), coupled: coupled.map(({ ends }) => ends.map(({ kind, id }) => `${kind} ${id}`)) };
+      const { groups, inside, between, coupled } = window.map.overview!;
+      const nameOf = ({ name: { kind, id } }: (typeof groups)[number] | (typeof coupled)[number]["ends"][number]): string => `${kind} ${id}`;
+      return {
+        groups: groups.map((group) => [nameOf(group), group.nodes]), inside: String(inside.amount), between: String(between.amount),
+        coupled: coupled.map(({ ends: [a, b] }) => [nameOf(a), nameOf(b)]),
+      };
     });
-    const { regions, nodes, inside, between, coupled } = overview;
-    expect(top, name).toEqual({ regions, nodes, inside, between, coupled: coupled.map(([a, b]) => [a, b]) });
-    await expect(viewer.locator(`${PANEL_OF} .row`)).toHaveCount(coupled.length);
+    const { groups, inside, between, coupled } = overview;
+    expect(top, name).toEqual({ groups, inside, between, coupled: coupled.map(([a, b]) => [a, b]) });
+    await expect(viewer.locator(`${PANEL_OF} .row`)).toHaveCount(Math.min(groups.length, 6) + coupled.length);
     for (const { view: { x, y, zoom }, things } of views.filter(({ view, things }) => things !== undefined && view.width === 900).slice(0, 3)) {
       for (const { thing, total, unlisted, ends } of things!) {
         const [kind, id] = thing.split(" ") as ["region" | "node", string];
@@ -279,7 +285,7 @@ test("links are drawn always, for the selection only, or not at all, and the cap
   const all = await lines();
   expect(all).toBeGreaterThan(0);
   const drawnFor = async (choice: LinkChoice, entity: Entity | null) => {
-    await viewer.getByText(PANEL.choices[choice], { exact: true }).click();
+    await viewer.getByLabel(BAR.links).selectOption(BAR.choices[choice]);
     await selected(viewer, entity);
     return { lines: await lines(), plates: await viewer.evaluate(() => window.map.shown.plates.length), caption: (await text(viewer, ".caption"))! };
   };
@@ -289,7 +295,7 @@ test("links are drawn always, for the selection only, or not at all, and the cap
   expect(none.caption).toMatch(new RegExp(`edges · ${CAPTION.hidden}$`));
   const hidden = await drawnFor("none", region);
   expect([hidden.lines, hidden.plates]).toEqual([0, 0]);
-  expect(hidden.caption).toContain("One region selected: ");
+  expect(hidden.caption).toContain("One group selected: ");
   expect(hidden.caption).toMatch(new RegExp(`edges · ${CAPTION.hidden}$`));
   const waiting = await drawnFor("selection", null);
   expect(waiting.lines).toBe(0);
@@ -306,12 +312,12 @@ test("the choice of links is in the address of the page", async ({ page, server 
   const caption = page.locator(".caption");
   await page.goto(`${url}#links=none`);
   await expect(caption).toContainText(CAPTION.hidden);
-  await page.locator(".toggle").click();
-  await expect(page.getByLabel(PANEL.choices.none)).toBeChecked();
-  await page.getByText(PANEL.choices.selection, { exact: true }).click();
+  const choice = page.getByLabel(BAR.links);
+  await expect(choice).toHaveValue("none");
+  await choice.selectOption("selection");
   await expect(caption).toContainText(CAPTION.untilSelected);
   expect(page.url()).toBe(`${url}#links=selection`);
-  await page.getByText(PANEL.choices.automatic, { exact: true }).click();
+  await choice.selectOption("automatic");
   await expect(caption).toContainText("connected pairs drawn");
   expect(page.url()).toBe(url);
   // As when the reader changes the address, or goes back to one.
@@ -322,7 +328,11 @@ test("the choice of links is in the address of the page", async ({ page, server 
 test("a click selects what is there, and beside everything it clears the selection; a drag and a double click leave it", async ({ viewer, server }) => {
   serves(server, await graphFile(WHEEL));
   await viewer.clock.install();
-  await drawn(viewer, server, "meeting", { hasOwnLines: true, width: 1300 });
+  // The panel is closed, and nobody closed it: the map was narrow at first.
+  await drawn(viewer, server, "meeting", { hasOwnLines: true, width: 720 });
+  await viewer.setViewportSize({ width: 1300, height: 700 });
+  await viewer.evaluate(() => { document.querySelector("div")!.style.width = "1300px"; });
+  await atRest(viewer);
   const selection = (): Promise<Entity | null> => viewer.evaluate(() => window.map.state.selection);
   const top = (await viewer.locator(".gestures").boundingBox())!.y;
   /** Where a place of the map is on the page. */
@@ -375,7 +385,7 @@ test("in a narrow map the panel does not come over what was selected, but when i
   await viewer.waitForTimeout(600);
   await expect(viewer.locator(PANEL_OF)).toBeHidden();
   await viewer.locator(".toggle").click();
-  await expect(viewer.locator(`${PANEL_OF} .path`)).toHaveText("#1");
+  await expect(viewer.locator(`${PANEL_OF} h2`)).toHaveText("0");
   expect(await viewer.evaluate(() => window.map.size.width)).toBe(720);
 });
 
@@ -567,7 +577,7 @@ test("lines, markers and bars that say something have a contrast of 3 to 1, and 
     for (const asked of ["no-preference", "more"] as const) {
       await viewer.emulateMedia({ contrast: asked });
       serves(server, map);
-      await drawn(viewer, server, "meeting", { hasOwnLines: true, width: 1300, theme });
+      await drawn(viewer, server, "meeting", { hasOwnLines: true, width: 1300, height: 750, theme });
       /** The least contrast to the canvas of these lines, each in the middle of its way. */
       const least = async (which: "lines" | "lit"): Promise<number> => {
         const [canvas, at] = await viewer.evaluate((which) => {

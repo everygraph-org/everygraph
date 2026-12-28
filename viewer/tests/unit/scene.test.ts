@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { NEVER, type Tile } from "../../src/format/tile.ts";
 import { ABOVE, type Drawn, type Line } from "../../src/links/line.ts";
-import { DASH, DASHED, HATCHED, OUTLINE, sceneOf, type Discs, type ParentOf, type Scene } from "../../src/scene/scene.ts";
+import { DASH, DASHED, HATCHED, linesFor, OUTLINE, sceneOf, type Discs, type ParentOf, type Scene } from "../../src/scene/scene.ts";
 import type { Source } from "../../src/source/source.ts";
 import { openMap } from "../../src/source/static.ts";
 import { short, written } from "../../src/words.ts";
@@ -54,6 +54,12 @@ const shortOf = (name: string): string => {
   return name.includes(" ") ? `${head!.trimEnd()}…` : `${/^.{6}/su.exec(name)![0]}…${tail!}`;
 };
 
+/** What the label of a region says for a line of the file and the number of its nodes; no node of the fixtures has a key as its name. */
+const formsOf = (line: string, nodes: string): string =>
+  (/^#\d+$/.test(line) ? `${nodes} node${nodes === "1" ? "" : "s"}/null,null/${nodes}`
+    : /^\+\d+$/.test(line) ? `${line.slice(1)} small group${line === "+1" ? "" : "s"}/${nodes},${line.slice(1)} group${line === "+1" ? "" : "s"}/${nodes},null/${nodes}`
+      : `${line}/${nodes}`);
+
 test("at each zoom the lists have the regions, the nodes and the labels of its tiles, each once", async () => {
   let compared = 0;
   for await (const line of expected()) {
@@ -70,15 +76,16 @@ test("at each zoom the lists have the regions, the nodes and the labels of its t
         regions.map((row) => [row[0], row[1], row[2], row[3], row[zmin]].join(" ")))), `${what}: regions`);
       assert.deepEqual(rowsOf(scene.nodes), sorted(tiles.flatMap(({ nodes }) =>
         nodes.map((row) => [row[0], row[2], row[3], row[4], row[zmin]].join(" ")))), `${what}: nodes`);
-      const labels = scene.labels.flatMap(({ kind, id, lines, count, atEdge, off }) =>
-        lines.map(({ text, on }) => [kind, id, text, on, count, atEdge, off].join(" ")));
+      const labels = scene.labels.map(({ kind, id, forms, on, atEdge, off }) =>
+        [kind, id, forms.map(({ name, count }) => `${name}/${count}`).join(), on, atEdge, off].join(" "));
       const saidLabels = tiles.flatMap(({ regions, nodes, lines, strings }) => [
-        ...lines.map(([row, text, on]) => {
+        // The first line of each region.
+        ...lines.filter(([row], i) => lines.findIndex(([other]) => other === row) === i).map(([row, text, on]) => {
           const [id, , , , count, , , , , , zTop, zOff] = regions[Number(row)]!;
-          return ["region", id, strings[Number(text)], on, count!.toLocaleString("en-US"), zTop, zOff].join(" ");
+          return ["region", id, formsOf(strings[Number(text)]!, count!.toLocaleString("en-US")), on, zTop, zOff].join(" ");
         }),
         ...nodes.filter((row) => row[zOn] !== 255n)
-          .map((row) => ["node", row[0], shortOf(strings[Number(row[5])]!), row[zOn], null, row[zBelow], NEVER].join(" ")),
+          .map((row) => ["node", row[0], `${shortOf(strings[Number(row[5])]!)}/null`, row[zOn], row[zBelow], NEVER].join(" ")),
       ]);
       assert.deepEqual(labels.sort(), sorted(saidLabels), `${what}: labels`);
       compared += scene.regions.count + scene.nodes.count + labels.length;
@@ -288,7 +295,11 @@ test("the lines of a depth come after its discs and before those of the next one
       assert.equal(place(`disc ${disc}`) < place(`line ${i}`), depth(disc) <= of, `disc ${disc} of depth ${depth(disc)}, line of depth ${of}`);
     }
   }
-  assert.deepEqual([...listed.look.subarray(0, 8)], [0, 1, 1, 2, 0, 1, 1 + DASH, 2]);
+  // At rest a line that ends at a circle has no mark at either end, and one of two nodes has its own.
+  assert.deepEqual([...listed.look.subarray(0, 8)], [0, 1, 0, 0, 0, 1, DASH, 0]);
+  assert.deepEqual([...linesFor(lines, undefined, true).look.subarray(0, 8)], [0, 1, 1, 2, 0, 1, 1 + DASH, 2]);
+  const ends = line(0).ends.map((end) => ({ ...end, isNode: true })) as unknown as Line["ends"];
+  assert.deepEqual([...linesFor([{ ...line(0), ends }]).look], [1, 1, 1, 2]);
   assert.deepEqual([listed.ends.length, listed.form.length, listed.zooms.length], [24, 12, 8]);
   assert.equal((await drawnFrom(map, tiles)).layers.length, 1, "without a line all the discs go together");
 });

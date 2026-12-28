@@ -73,7 +73,8 @@ test("while a server delays every tile, the nearest one that is there is on the 
     regions: (regions as bigint[][]).map(([id]) => Number(id)), nodes: (nodes as bigint[][]).map(([id]) => Number(id)),
   }]));
   const { file, loaded, held } = holding(server, "full");
-  await shown(viewer, server, "full");
+  // With another width the map would ask again for what is held here.
+  await shown(viewer, server, "full", { hasPanel: true });
   await captionIs(viewer, `${FULL} · loading`);
   let steps = 0;
   /** What the last picture must have: of each place of the view, what the nearest tile that is there says. */
@@ -388,7 +389,7 @@ test("lines that come from an array are drawn when it is there; until then the m
           void source.values("adjacency.offsets", 0, 2)
             .then(() => { own.lines = [line]; }, (e: unknown) => { own.failure = e; })
             .finally(() => { own.isSettled = true; changed(); });
-          return Object.assign(own, { of: () => ({ lines: own.lines, bandsEnd: new Map(), loops: [] }), isMissing: false, lit: () => null, sums: () => null, called: () => undefined, overview: undefined, retry() {}, stop: () => { own.stops++; } });
+          return Object.assign(own, { of: () => ({ lines: own.lines, bandsEnd: new Map(), loops: [] }), isMissing: false, lit: () => null, sums: () => null, called: () => undefined, homeOf: () => undefined, mains: () => undefined, way: () => undefined, overview: null, retry() {}, stop: () => { own.stops++; } });
         },
       });
       Object.assign(window, { map: window.showing.map, own });

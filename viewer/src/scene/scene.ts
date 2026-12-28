@@ -6,7 +6,7 @@
 import { NEVER, type Tile } from "../format/tile.ts";
 import { ABOVE, type Drawn, type End, type Line, type Mark } from "../links/line.ts";
 import type { Disc, Entity, Pointed } from "../view/view.ts";
-import { short, written } from "../words.ts";
+import { NODES, short, SMALL_FORMS, written } from "../words.ts";
 
 /** The figures of a map that its drawing needs. */
 export interface MapFigures {
@@ -58,16 +58,18 @@ export interface Rings {
   readonly form: Float32Array<ArrayBuffer>;
 }
 
-export interface LabelLine {
-  readonly text: string;
-  readonly on: number;
+/** A name, and below it the number of nodes of a region, written out. */
+export interface Form {
+  readonly name: string | null;
+  readonly count: string | null;
 }
 
 /** When it changes is in quarters of a zoom, but for the last one. */
 export interface Label extends Entity, Disc {
-  readonly lines: readonly LabelLine[];
-  /** The number of nodes of a region, written out. */
-  readonly count: string | null;
+  /** What it may say, the first that has room. The file has made it for the last one. */
+  readonly forms: readonly Form[];
+  /** From this quarter on it is there. */
+  readonly on: number;
   /**
    * From this quarter it is at the edge of its disc: that of a region inside, at the top, and
    * that of a node below. Before, it is at the centre: that of a node on a filled box.
@@ -148,10 +150,10 @@ export function sceneOf(
       tile.regions.colour[row]!,
       (kind === SUBCOMMUNITY ? DASHED : 0) | (isHatched ? HATCHED : 0), depth, outline,
     ], 4 * i);
-    const name = said.get(id);
-    if (name === undefined) continue;
+    const first = said.get(id);
+    if (first === undefined) continue;
     labels.push({
-      kind: "region", id, x, y, r, lines: name, count: written(region.nodes), atEdge: tile.regions.zTop[row]!,
+      kind: "region", id, x, y, r, forms: formsOf(first.text, region), on: first.on, atEdge: tile.regions.zTop[row]!,
       off: tile.regions.zOff[row]!, hatched: isHatched ? open : 0,
     });
   }
@@ -173,7 +175,7 @@ export function sceneOf(
     dots.look.set([from.colour[row]!, 0, regions[home]?.depth ?? 1, 0], 4 * at);
     if (on !== NEVER) {
       labels.push({
-        kind: "node", id, x, y, r, lines: [{ text: short(tile.strings[from.name[row]!]!), on }], count: null,
+        kind: "node", id, x, y, r, forms: [{ name: short(tile.strings[from.name[row]!]!), count: null }], on,
         atEdge: from.zBelow[row]!, off: NEVER, hatched: 0,
       });
     }
@@ -258,34 +260,54 @@ function contentsOf(
   return all;
 }
 
-/** The lines of each region that has a label, from the tile that has most of them: they grow
- * with the zoom, and from the one at which the label is gone a tile has none. */
-function linesOf(tiles: readonly Tile[]): Map<number, LabelLine[]> {
-  const all = new Map<number, LabelLine[]>();
+interface Said {
+  readonly text: string;
+  readonly on: number;
+}
+/** The first line that the file has for each region: its name, or that of its first main node, or its key. */
+function linesOf(tiles: readonly Tile[]): Map<number, Said> {
+  const all = new Map<number, Said>();
   for (const { regions, lines, strings } of tiles) {
-    const here = new Map<number, LabelLine[]>();
     for (const [i, row] of lines.region.entries()) {
       const id = regions.id[row]!;
-      if (!here.has(id)) here.set(id, []);
-      here.get(id)!.push({ text: strings[lines.text[i]!]!, on: lines.zOn[i]! });
+      if (!all.has(id)) all.set(id, { text: strings[lines.text[i]!]!, on: lines.zOn[i]! });
     }
-    for (const [id, said] of here) if (said.length > (all.get(id)?.length ?? 0)) all.set(id, said);
   }
   return all;
+}
+
+/** A key as the file writes it (docs/spec/egmap.md § 3.4), a rank or how many regions are merged. No reader can use it. */
+const KEY = /^([#+])(\d+)$/;
+function formsOf(text: string, { id, kind, depth, nodes }: Region): Form[] {
+  const count = written(nodes);
+  const [, sign, digits] = KEY.exec(text) ?? [];
+  const n = Number(digits);
+  if (sign === "+" && (kind === AGGREGATE || kind === OTHER)) {
+    return [...SMALL_FORMS(n).map((name) => ({ name, count })), { name: null, count }];
+  }
+  // A node can have such a name too: the rank of a region is at most its id, and at the top it is that.
+  if (sign === "#" && (depth === 1 ? n === id : n <= id)) return [{ name: NODES(nodes), count: null }, { name: null, count }];
+  return [{ name: text, count }];
 }
 
 /** The ink that a line has here, by the one that it says. */
 export type InkOf = (ink: number) => number;
 
-export function linesFor(list: readonly Line[], inkOf: InkOf = (ink) => ink): Lines {
+/**
+ * Those of the zoom, or with `isLit` those of what is under the pointer or selected. At rest a line
+ * has something at its ends only between two nodes: with a hundred bands the ends are all one sees.
+ */
+export function linesFor(list: readonly Line[], inkOf: InkOf = (ink) => ink, isLit = false): Lines {
   const disc = ({ x, y, r }: End): number[] => [x, y, r];
   return {
     list,
     ends: new Float32Array(list.flatMap(({ ends: [a, b] }) => [...disc(a), ...disc(b)])),
     form: new Float32Array(list.flatMap(({ bow, width, ink }) => [bow, width, inkOf(ink)])),
     zooms: new Float32Array(list.flatMap(({ first, last }) => [first, last])),
-    look: new Uint8Array(list.flatMap(({ ends, marks: [a, b], isDash }) =>
-      [...ends.map(({ isNode }) => Number(isNode)), MARKS[a] + (isDash ? DASH : 0), MARKS[b]])),
+    look: new Uint8Array(list.flatMap(({ ends, marks, isDash }) => {
+      const [a, b] = isLit || ends.every(({ isNode }) => isNode) ? marks : (["none", "none"] as const);
+      return [...ends.map(({ isNode }) => Number(isNode)), MARKS[a] + (isDash ? DASH : 0), MARKS[b]];
+    })),
   };
 }
 

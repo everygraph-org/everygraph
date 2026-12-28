@@ -12,7 +12,9 @@ things from the links one by one: the viewer takes it from the matrix and the ou
 The first views of a map have two more: `marks`, the pairs of things with a line, each with its depth
 (null above all), its width, its ink and what it has at its two ends, and `things`, what the
 links of some regions and nodes lead to (§ 3.8, "The links of one thing"). And each map has a line with
-`overview`: how much is in the regions at the top and between them, and their most tightly coupled pairs.
+`overview`: the groups at the top, how much is in them, in the region that stands for the small ones and
+between what is drawn there, the most tightly coupled pairs, and what a sentence says a part of: how
+much is in the groups and in all, and for each group what it is joined to most.
 """
 
 import importlib.util
@@ -37,6 +39,7 @@ rule = module("lines", sys.argv[2])
 MOST = 20_000  # nodes of a map that is counted
 VIEWS = 60
 NEVER = math.inf
+MANY = egmap.AGGREGATE, egmap.OTHER, egmap.UNGROUPED
 DEPTH, ZMIN = 7, 8  # the columns of a region in a tile; a node has its zoom in the same one
 
 
@@ -114,7 +117,7 @@ class Map:
     def of_region(self, measure, what, i):
         return self.number(measure, self.vals[f"measures.{measure['name']}.{what}"][i])
 
-    def form(self, amount, ways, smallest, largest, has_region):
+    def form(self, amount, ways, smallest, largest, has_circle):
         """The width and the ink of a line, and what is at its two ends."""
         extents = [q for q in (self.counted.get("between_regions"), self.counted.get("between_nodes")) if q]
         least, most = min(Fraction(q["least"]) for q in extents), max(Fraction(q["most"]) for q in extents)
@@ -129,7 +132,7 @@ class Map:
             both = 2 * min(ways) >= max(ways)
             ends = ["head" if both or back > there else "none", "head" if both or there > back else "none"]
         else:
-            ends = ["dot" if has_region and width >= 2.5 else "none"] * 2
+            ends = ["dot" if has_circle and width >= 2.5 else "none"] * 2
         return [width, ink, *ends]
 
     @staticmethod
@@ -285,7 +288,8 @@ class Map:
                 pairs += 1
                 if room is not None and max(first, room) <= scale:
                     marks.append([keys[a], keys[b], self.depth[d], *self.form(
-                        amount_of[a, b], group["ways"][a, b], min(amount_of.values()), max(amount_of.values()), bool(ends))])
+                        amount_of[a, b], group["ways"][a, b], min(amount_of.values()), max(amount_of.values()),
+                        any(self.span[i][1] - self.span[i][0] > 1 for i in ends))])
                     lines, drawn = lines + 1, drawn + group["main"][a, b]
                 else:
                     left += group["main"][a, b]
@@ -363,10 +367,13 @@ class Map:
     def overview(self):
         top = 0
         while len(self.members[top][0]) == 1 and not self.members[top][1]:
-            top = self.members[top][0][0]
+            only = self.members[top][0][0]
+            # One that holds the whole graph is no group beside others, unless nothing but subcommunities is in it.
+            if self.kind[only] in MANY or all(self.kind[i] == egmap.SUBCOMMUNITY for i in self.members[only][0]):
+                break
+            top = only
         group = self.regions[top]
         keys, pairs, volume = group["keys"], group["pairs"], group["volumes"]
-        inside = sum(self.of_region(self.main, "internal", i) for kind, i in keys if kind == "r")
         regions, nodes = self.members[top]
         spans = [self.span[i] for i in regions] + [(u, u + 1) for u in nodes]
         member = {u: n for n, (a, b) in enumerate(spans) for u in range(a, b)}
@@ -384,10 +391,37 @@ class Map:
         heavy = sorted((Fraction(p[2]) for p in pairs), reverse=True)
         tight = sorted((p for p in pairs if Fraction(p[2]) >= heavy[(len(heavy) + 1) // 2 - 1]),
                        key=lambda p: (-coupling(p), way(p), p[0], p[1]))[:10]
-        twice = 2 * Fraction(self.of_region(self.counted, "internal", top))
-        return {"regions": len(regions), "nodes": len(nodes), "pairs": len(pairs), "inside": self.plain(inside), "between": self.plain(between),
-                "coupled": [[self.named(keys[p[0]]), self.named(keys[p[1]]), self.plain(group["main"][p[0], p[1]]), float(coupling(p) * twice)]
+
+        def inside(regions):
+            return self.plain(sum(self.of_region(self.main, "internal", i) for i in regions))
+
+        groups = sorted((i for i in regions if self.kind[i] not in MANY), key=lambda i: (self.span[i][0] - self.span[i][1], i))
+        small = [i for i in regions if self.kind[i] in (egmap.AGGREGATE, egmap.OTHER)]
+        return {"groups": [[self.named(("r", i)), self.span[i][1] - self.span[i][0]] for i in groups], "inside": inside(groups),
+                "small": {"groups": sum(self.merged(i) for i in small), "amount": inside(small)} if small else None,
+                "pairs": len(pairs), "between": self.plain(between),
+                "held": self.held(groups, regions, member), "strongest": [self.strongest(i, member) for i in groups],
+                "coupled": [[self.named(keys[p[0]]), self.named(keys[p[1]]), self.plain(group["main"][p[0], p[1]])]
                             for p in tight]}
+
+    def held(self, groups, regions, member):
+        """The part of the links inside the groups, by the measure that no amount below 0 is in."""
+        each = [self.of_region(self.counted, "internal", i) for i in regions]
+        across = sum(self.said(self.counted, self.amount(self.counted, e)) for u, w, e in self.links if u < w and u in member and member[u] != member[w])
+        return [float(sum(x for x, i in zip(each, regions) if i in groups)), float(sum(each) + across)]
+
+    def strongest(self, i, member):
+        """How much joins a group to the one that it is joined to most, and to all outside; and to how many it is joined so much."""
+        ends = defaultdict(int)
+        for u, w, e in self.links:
+            if self.holds(i, u) and not self.holds(i, w):
+                ends[member[w]] += self.said(self.counted, self.amount(self.counted, e))
+        most = max(ends.values(), default=0)
+        return [float(most), float(sum(ends.values())), sum(x == most for x in ends.values())]
+
+    def merged(self, i):
+        """The groups in an aggregate, one by one, and in those inside it."""
+        return sum(self.merged(c) if self.kind[c] == egmap.AGGREGATE else 1 for c in self.children[i])
 
     def is_part(self, d):
         """Two regions of one parent in it are never drawn, so some pairs may have no row."""

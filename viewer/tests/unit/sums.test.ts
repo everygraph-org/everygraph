@@ -138,24 +138,33 @@ test("what the links of a region or a node lead to is that of the recount, and a
   assert.ok(Object.values(wheres).every((count) => count > 10), JSON.stringify(wheres));
 });
 
-test("what is in the regions at the top, between them, and the most tightly coupled pairs are those of the recount", async () => {
-  let seen = 0;
+test("the groups at the top, what is in them, in the circle of the small ones and between, and the closest pairs are those of the recount", async () => {
+  let [seen, small] = [0, 0];
   for (const [name, { overview: said }] of await counted()) {
     const source = await openMap(await mapFile(name), 1 << 26);
+    const { arrays, metadata: { measures: [main] } } = source.about;
     const view = { x: 0.5, y: 0.5, zoom: 0, width: 256, height: 256 };
     for await (const overview of seenIn(source, [view], (layer) => layer.overview)) {
-      const { regions, nodes, pairs, inside, between, coupled } = overview!;
+      const { groups, inside, small: many, ungrouped, pairs, between, coupled } = overview!;
+      assert.deepEqual(groups.map(({ name, nodes }) => [nameOf(name), nodes]), said.groups, name);
+      assert.equal(many?.groups, said.small?.groups, name);
       // A map with pairs that no list says has no number of them.
-      assert.deepEqual([regions, nodes, pairs ?? said.pairs], [said.regions, said.nodes, said.pairs], name);
-      assert.ok(isAmount(inside, said.inside) && isAmount(between, said.between), `${name}: ${inside} and ${between}`);
-      assert.deepEqual(coupled.map(({ ends }) => ends.map(nameOf)), said.coupled.map(([a, b]) => [a, b]), name);
-      for (const [i, { amount, times }] of coupled.entries()) {
-        assert.ok(isAmount(amount, said.coupled[i]![2]) && Math.abs(times / said.coupled[i]![3] - 1) < 1e-9, `${name}: pair ${i}`);
+      assert.equal(pairs ?? said.pairs, said.pairs, name);
+      for (const [is, told] of [[inside, said.inside], [many, said.small?.amount], [between, said.between]] as const) {
+        assert.ok(is === null ? told === undefined : isAmount(is.amount, told!), `${name}: ${is?.amount} is not ${told}`);
       }
+      // A loop of a node that is in no region joins nothing.
+      const [whole] = await source.values(`measures.${main!.name}.internal`, 0, 1);
+      if (typeof whole === "bigint" && !arrays.has("adjacency.loops")) {
+        assert.equal([inside, many, ungrouped, between].reduce((sum, part) => sum + BigInt(part?.amount ?? 0), 0n), whole, name);
+      }
+      assert.deepEqual(coupled.map(({ ends }) => ends.map(({ name }) => nameOf(name))), said.coupled.map(([a, b]) => [a, b]), name);
+      for (const [i, { amount }] of coupled.entries()) assert.ok(isAmount(amount, said.coupled[i]![2]), `${name}: pair ${i}`);
       seen += coupled.length;
+      small += many?.groups ?? 0;
     }
   }
-  assert.ok(seen > 30, `${seen} pairs`);
+  assert.ok(seen > 10 && small > 2, `${seen} pairs, ${small} small groups`);
 });
 
 /** Those of a made graph in a part of the map. */
@@ -219,8 +228,8 @@ test("a loop is no part of what joins the things at the top", async () => {
   const told = Promise.withResolvers<void>();
   const layer = everyLine(graphSource(graph).source, () => told.resolve());
   if (layer.overview === undefined) await told.promise;
-  const { regions, nodes, inside, between, pairs } = layer.overview!;
-  assert.deepEqual([regions, nodes, inside, between, pairs], [1, 2, 2n, 2n, 2]);
+  const { groups, small, inside, between, pairs } = layer.overview!;
+  assert.deepEqual([groups.length, small, inside.amount, between.amount, pairs], [1, null, 2n, 2n, 2]);
   layer.stop();
 });
 

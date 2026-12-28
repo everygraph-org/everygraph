@@ -13,14 +13,14 @@ const of = (sums: Partial<Sums>): string =>
 
 test("the caption says the three amounts in the approved words, and none that is 0", () => {
   assert.equal(of({ pairs: 1973, lines: 110, drawn: 3_790_825n, leftOut: 2_128_308n, inside: 28_762_056n }),
-    "110 of 1,973 connected pairs drawn: 64 % of the edges between what is shown. 2,128,308 edges left out. 28,762,056 edges are inside closed regions");
+    "110 of 1,973 connected pairs drawn: 64 % of the edges between what is shown. 2,128,308 edges left out. 28,762,056 edges are inside closed groups");
   assert.equal(of({ pairs: 254, lines: 254, drawn: 254n }), "254 of 254 connected pairs drawn: 100 % of the edges between what is shown");
   assert.equal(of({ pairs: 1256, lines: 105, dashes: 1151, drawn: 105n, leftOut: 1151n }),
     "105 of 1,256 connected pairs drawn: 8 % of the edges between what is shown. 1,151 edges left out. 1,151 leaves on the screen show a dash toward their node");
   assert.equal(of({ pairs: 1, drawn: 0n, leftOut: 1n, inside: 1n, dashes: 1 }),
-    "0 of 1 connected pair drawn: 0 % of the edges between what is shown. 1 edge left out. 1 edge is inside closed regions. 1 leaf on the screen shows a dash toward its node");
+    "0 of 1 connected pair drawn: 0 % of the edges between what is shown. 1 edge left out. 1 edge is inside closed groups. 1 leaf on the screen shows a dash toward its node");
   assert.equal(of({ isFar: true, pairs: 120, leftOut: 120n, inside: 120n }),
-    "0 of 120 connected pairs drawn: zoom in to see them. 120 edges left out. 120 edges are inside closed regions");
+    "0 of 120 connected pairs drawn: zoom in to see them. 120 edges left out. 120 edges are inside closed groups");
   assert.equal(of({}), "");
 });
 
@@ -35,7 +35,7 @@ test("a sum is in the name of its column, exact where the file is, rounded and s
   assert.equal(of({ ...sums, measure: measure({ kind: "sum", type: "decimal128", scale: 2, column: "clicks" }), drawn: 123_456_789n }),
     "2 of 3 connected pairs drawn: over 99 % of the clicks between what is shown. 0.50 clicks left out");
   assert.equal(of({ ...sums, measure: measure({ kind: "sum", type: "float64", column: "clicks" }), drawn: 0.1, leftOut: 0.1 + 0.2, inside: 1 / 3 }),
-    "2 of 3 connected pairs drawn: 25 % of the clicks between what is shown. ≈ 0.3 clicks left out. ≈ 0.333333 clicks inside closed regions");
+    "2 of 3 connected pairs drawn: 25 % of the clicks between what is shown. ≈ 0.3 clicks left out. ≈ 0.333333 clicks inside closed groups");
   // With amounts below 0 a part of the sum says nothing.
   assert.equal(of({ ...sums, isSigned: true, measure: measure({ kind: "sum", type: "decimal128", scale: 0, column: "rating" }), drawn: -7n }),
     "2 of 3 connected pairs drawn: −7 rating. 50 rating left out");

@@ -8,7 +8,7 @@ import { scaleOf, toScreen, type Size } from "../../src/view/view.ts";
 import { withMadeTiles, type MadeTile } from "../made.ts";
 import { answerRange, mapBytes, type Server } from "../server.ts";
 import { OUT } from "../unit/expected.ts";
-import { colours, drawn, isEmpty, moved, strips, type Drawing } from "./map.ts";
+import { atRest, colours, drawn, isEmpty, moved, strips, type Drawing } from "./map.ts";
 import { test } from "./page.ts";
 import { said } from "./said.ts";
 
@@ -308,6 +308,31 @@ test("an arrow is wider than its line at its head and has none at the other end;
   expect(dots[0], "the ink of a dot is 1.15 times that of the line").toBeGreaterThan(0.62);
   expect(dots[1]).toBeGreaterThan(0.62);
   expect(dots[2]).toBeLessThan(0.55);
+});
+
+test("at rest a line that ends at a circle has no mark, and one between two nodes has its own; with the pointer on it each has", async ({ viewer, server }) => {
+  /** Beside the two ends of a line, the ink that a head or a dot has and the line has not. */
+  const inks = async (marks: Line["marks"], other: End["kind"], isLit: boolean): Promise<boolean[]> => {
+    // Of a circle of 20 px the line ends at its edge, 80 px from the middle of the view.
+    const one = line(away(-100, 0, "region", 20), away(100, 0, other, other === "region" ? 20 : 1), { width: marks[0] === "dot" ? 2.6 : 4, ink: 0.6, marks });
+    const both = other === "node" ? { ...one, ends: [away(-100), one.ends[1]] as const } : one;
+    await drawn(viewer, server, "empty", { lines: [both], lit: { ...LIT, lines: [both] } });
+    const size = { ...SIZE, height: SIZE.height - await strips(viewer) };
+    const camera = await moved(viewer, BESIDE);
+    if (isLit) await viewer.evaluate(() => window.map.set({ selection: { kind: "region", id: 1 } }, "step"));
+    await atRest(viewer);
+    const [x, y] = toScreen(camera, size, BESIDE.x, BESIDE.y);
+    const edge = other === "region" ? 80 : 100;
+    // A head is wider than the line beside it, and a dot has more ink where the line ends.
+    const [places, beside, least] = marks[1] === "head" ? [[-edge + 12, edge - 12], 3, 0.3] : [[-edge + 1, edge - 2], 1, 0.62];
+    return (await colours(viewer, places.map((dx) => [x + dx, y + beside] as const))).map((colour) => inkOf(colour, CANVAS) > least);
+  };
+  expect(await inks(["head", "head"], "region", false)).toEqual([false, false]);
+  expect(await inks(["head", "head"], "region", true)).toEqual([true, true]);
+  expect(await inks(["none", "head"], "region", true)).toEqual([false, true]);
+  expect(await inks(["dot", "dot"], "region", false)).toEqual([false, false]);
+  expect(await inks(["dot", "dot"], "region", true)).toEqual([true, true]);
+  expect(await inks(["none", "head"], "node", false)).toEqual([false, true]);
 });
 
 test("a dash has the first 6 px of its way", async ({ viewer, server }) => {

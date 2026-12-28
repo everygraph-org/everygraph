@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+// The words that a reader finds, and those that they must not.
+
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import { nameOf, ofGroup, ofNode, ofWhole, PANEL, said, type Called, type WholeSaid } from "../../src/words.ts";
+
+const called = (more: Partial<Called> = {}): Called => ({ kind: "group", id: 1, name: "ann", isGiven: false, groups: 0, nodes: 40, ...more });
+const most = { called: called(), part: "12 %", others: 0, column: null };
+
+test("no word for the reader is one of the format or of the code", () => {
+  const code = readFileSync(new URL("../../src/words.ts", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\/|\/\/.*/g, "");
+  assert.ok(code.includes("Largest groups") && code.length > 5000);
+  assert.deepEqual(code.match(/region|expected|aggregate|communit/gi) ?? [], []);
+});
+
+test("a circle has its own name, that of its main node, or how much it holds", () => {
+  const forms = [
+    called(), called({ isGiven: true }), called({ name: null }), called({ name: null, nodes: 1 }), called({ kind: "small", name: null, groups: 2731 }),
+    called({ kind: "small", name: null, groups: 1 }), called({ kind: "ungrouped", name: null }), called({ kind: "node", isGiven: true }), called({ kind: "node", name: null, id: 7 }),
+  ];
+  assert.deepEqual(forms.map(nameOf), ["ann", "ann", "Group of 40 nodes", "Group of 1 node", "2,731 small groups", "1 small group", "Nodes in no group", "ann", "node 7"]);
+  assert.deepEqual(forms.map(said), ["the group of ann", "the group ann", "a group of 40 nodes", "a group of 1 node", "2,731 small groups", "1 small group", "the nodes in no group", "ann", "node 7"]);
+  assert.equal(PANEL.both(called({ name: null }), called({ name: null, nodes: 1200 })), "Groups of 40 and 1,200 nodes");
+  assert.equal(PANEL.both(called(), called({ name: null })), "ann and Group of 40 nodes");
+});
+
+test("the sentence of the whole map is right for each kind of graph", () => {
+  const whole = (more: Partial<WholeSaid> = {}): string =>
+    ofWhole({ nodes: 90, groups: 3, small: 0, isOne: false, links: { inside: 82n, rest: 18n }, column: null, ...more });
+  assert.equal(whole(), "82 % of the links stay inside a group.");
+  assert.equal(whole({ column: "minutes" }), "82 % of the links stay inside a group, by minutes.");
+  assert.equal(whole({ small: 2 }), "82 % of the links stay inside the groups that are drawn one by one.");
+  assert.equal(whole({ links: { inside: 1n, rest: 999n } }), "Under 1 % of the links stay inside a group.");
+  assert.equal(whole({ small: 3 }), "All its groups are small, and one circle stands for them.");
+  assert.equal(whole({ links: { inside: 0n, rest: 0n } }), "It has no links, so nothing joins the groups.");
+  assert.equal(whole({ groups: 1, isOne: true, links: { inside: 5n, rest: 0n } }), "All its nodes are in one group.");
+  assert.equal(whole({ groups: 1, isOne: true, links: { inside: 0n, rest: 0n } }), "All its nodes are in one group. It has no links.");
+  assert.equal(whole({ groups: 0 }), "This graph has nodes, and none of them is in a group.");
+  assert.equal(whole({ links: null }), "A summary: it has the groups, and no single node or link.");
+  assert.equal(whole({ nodes: 0, groups: 0 }), "This graph has no nodes.");
+});
+
+test("the sentence of a group says how large it is and what it is joined to most", () => {
+  assert.equal(ofGroup(called(), 100, most), "40 nodes, 40 % of the graph. Most joined to the group of ann: 12 % of its links to the outside.");
+  assert.equal(ofGroup(called({ name: null }), 100, { ...most, column: "minutes" }), "40 % of the graph. Most joined to the group of ann: 12 % of its links to the outside, by minutes.");
+  assert.equal(ofGroup(called(), 100, { ...most, others: 2 }), "40 nodes, 40 % of the graph. Most joined to the group of ann and, as much, to 2 others: 12 % of its links to the outside each.");
+  assert.equal(ofGroup(called({ nodes: 100 }), 100, null), "100 nodes, 100 % of the graph. Nothing outside is joined to it.");
+  assert.equal(ofGroup(called({ kind: "small", name: null, groups: 5 }), 100, undefined), "40 nodes, 40 % of the graph, in groups too small to be drawn one by one.");
+});
+
+test("the sentence of a node says where it is and what it is joined to most", () => {
+  assert.equal(ofNode(called(), false, most), "In the group of ann. Most joined to the group of ann: 12 % of its links.");
+  assert.equal(ofNode(called(), true, null), "The main node of its group, which has 40 nodes. No other node is joined to it.");
+  assert.equal(ofNode(called({ kind: "small", name: null, groups: 5 }), false, undefined), "In one of 5 small groups.");
+  assert.equal(ofNode(called({ kind: "ungrouped", name: null }), false, null), "In no group. No other node is joined to it.");
+  assert.equal(ofNode(null, false, undefined), "");
+});

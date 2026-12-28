@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 // The labels, on a 2D canvas above the map: the places are the file's (docs/spec/egmap.md
-// § 3.4), so nothing is moved here, and nothing left out from zoom 0 on.
+// § 3.4), so nothing is moved here, and nothing left out from zoom 0 on. Only what the viewer says
+// in its own words has to find its room.
 
 import type { Label } from "../scene/scene.ts";
 import { MARGIN_PX as MARKER_MARGIN_PX, overlap, type Box } from "./markers.ts";
@@ -23,8 +24,8 @@ export interface LabelStyle {
 /** Where a label is on the screen, and how much of it is there. */
 export interface LabelPlace extends Box {
   readonly label: Label;
-  /** How many of its lines are there. */
-  readonly lines: number;
+  /** What it says, one a line. */
+  readonly says: readonly string[];
   /** A node's name, over its disc and maybe others. */
   readonly isOnBox: boolean;
   readonly part: number;
@@ -81,10 +82,9 @@ function widthOf(on: CanvasRenderingContext2D, font: string, text: string): numb
 /** Forgets the widths that were measured before a font was there. */
 export const forgetWidths = (): void => widths.clear();
 
-/** How a label is written: with so many lines, in one of its two places. */
-interface Form {
+/** A label in one of its two places. */
+interface Shape {
   readonly label: Label;
-  readonly lines: number;
   readonly isAtEdge: boolean;
   /** How much of it is there. */
   part: number;
@@ -93,16 +93,16 @@ interface Form {
 
 /**
  * At rest a label is there or it is not, by the zoom alone: a box that fits at one quarter of a
- * zoom may lie on another before it, so none is there in part. When its form changes, the one
+ * zoom may lie on another before it, so none is there in part. When its place changes, the one
  * goes while the other comes.
  */
 export class Labels {
   readonly #on: CanvasRenderingContext2D;
-  readonly #forms = new Map<string, Form>();
-  /** The labels and the quarter that the forms are of. */
+  readonly #shapes = new Map<string, Shape>();
+  /** The labels and the quarter that the shapes are of. */
   #of: { readonly labels: readonly Label[]; readonly quarter: number } | null = null;
   #last = 0;
-  /** Whether a form comes or goes, so that another picture must follow. */
+  /** Whether a shape comes or goes, so that another picture must follow. */
   isMoving = false;
   /** The markers and the amounts of the last picture. */
   plates: readonly Plate[] = [];
@@ -132,26 +132,37 @@ export class Labels {
     this.#change(labels, quarterOf(zoom), now, ms);
     const plates = this.plates = [...markers, ...this.#amounts(said, markers, style, camera, size)];
     const drawn: LabelPlace[] = [];
-    for (const { label, lines, isAtEdge, part } of this.#forms.values()) {
-      if (part === 0) continue;
-      const { kind, count } = label;
+    // Those with a choice take what the others leave.
+    const shapes = [...this.#shapes.values()].filter(({ part }) => part > 0).sort((a, b) => Math.min(a.label.forms.length, 2) - Math.min(b.label.forms.length, 2));
+    for (const { label, isAtEdge, part } of shapes) {
+      const { kind, forms } = label;
       const [x, y] = toScreen(camera, size, label.x, label.y);
       const r = label.r * k;
+      if (y + Math.max(r, NODE_PX) + 2 * LINE_PX < 0 || y - r - 2 * LINE_PX > size.height) continue;
       const isNode = kind === "node";
       const [font, colour] = isNode ? [style.node, style.soft] : [style.name, style.ink];
-      const rows = label.lines.slice(0, lines).map(({ text }) => ({ text, font: isFigure(text) ? style.figure : font, colour }));
-      if (count !== null) rows.push({ text: count, font: style.figure, colour: style.soft });
-      const tall = rows.length * LINE_PX;
-      const top = !isAtEdge ? y - tall / 2 : isNode ? y + Math.min(r, NODE_PX) : y - r + TOP_PX;
-      if (top > size.height || top + tall < 0) continue;
-      const wides = rows.map(({ font, text }) => widthOf(on, font, text));
-      const wide = Math.max(...wides);
-      if (x + wide / 2 < 0 || x - wide / 2 > size.width) continue;
-      const place = { left: x - wide / 2, top, width: wide, height: tall };
-      // The names come from the file, which knows of no amount and no marker.
-      if (plates.some((plate) => overlap(place, plate))) continue;
-      // The places of the file have room from zoom 0 on, and a small element has its whole map before it.
-      if (camera.zoom < 0 && drawn.some((other) => overlap(place, other))) continue;
+      const said = forms.map(({ name, count }) => {
+        const rows = [
+          ...(name === null ? [] : [{ text: name, font: isFigure(name) ? style.figure : font, colour }]),
+          ...(count === null ? [] : [{ text: count, font: style.figure, colour: style.soft }]),
+        ];
+        const tall = rows.length * LINE_PX;
+        const top = !isAtEdge ? y - tall / 2 : isNode ? y + Math.min(r, NODE_PX) : y - r + TOP_PX;
+        const wides = rows.map(({ font, text }) => widthOf(on, font, text));
+        const wide = Math.max(...wides);
+        return { rows, wides, place: { left: x - wide / 2, top, width: wide, height: tall } };
+      }).find(({ place }, i) => {
+        // The names come from the file, which knows of no amount and no marker.
+        if (plates.some((plate) => overlap(place, plate))) return false;
+        const isLast = i === forms.length - 1;
+        // The places of the file have room from zoom 0 on, and a small element has its whole map before it.
+        if ((!isLast || camera.zoom < 0) && drawn.some((other) => overlap(place, other))) return false;
+        return isLast || (isAtEdge ? place.width <= 1.25 * r : Math.hypot(place.width / 2 + MARGIN_PX, place.height / 2 + MARGIN_PX) <= r);
+      });
+      if (said === undefined) continue;
+      const { rows, wides, place } = said;
+      const { top, width: wide, height: tall } = place;
+      if (top > size.height || top + tall < 0 || x + wide / 2 < 0 || x - wide / 2 > size.width) continue;
       const isOnBox = isNode && !isAtEdge;
       const box = isOnBox ? 1 : label.hatched > 0 ? 1 - fade(zoom, label.hatched) : 0;
       const around = new Path2D();
@@ -182,7 +193,7 @@ export class Labels {
         on.fill();
         on.restore();
       }
-      drawn.push({ label, lines, isOnBox, ...place, part });
+      drawn.push({ label, says: rows.map(({ text }) => text), isOnBox, ...place, part });
     }
     on.globalAlpha = 1;
     for (const { left, top, width, height, text } of plates) {
@@ -225,29 +236,28 @@ export class Labels {
     return boxes;
   }
 
-  /** Takes the forms to a time, on their way to those of this quarter. */
+  /** Takes the shapes to a time, on their way to those of this quarter. */
   #change(labels: readonly Label[], quarter: number, now: number, ms: number): void {
     const step = ms === 0 ? 1 : this.isMoving ? Math.max(now - this.#last, 0) / ms : 0;
     this.#last = now;
     if (this.#of?.labels !== labels || this.#of.quarter !== quarter) {
       this.#of = { labels, quarter };
-      for (const form of this.#forms.values()) form.isGoing = true;
+      for (const shape of this.#shapes.values()) shape.isGoing = true;
       for (const label of labels) {
-        const lines = label.off > quarter ? label.lines.filter(({ on }) => on <= quarter).length : 0;
-        if (lines === 0) continue;
+        if (label.off <= quarter || label.on > quarter) continue;
         const isAtEdge = label.atEdge <= quarter;
-        const name = `${label.kind} ${label.id} ${lines} ${isAtEdge}`;
-        const part = this.#forms.get(name)?.part ?? 0;
+        const name = `${label.kind} ${label.id} ${isAtEdge}`;
+        const part = this.#shapes.get(name)?.part ?? 0;
         // In the order of the labels, whatever was there before.
-        this.#forms.delete(name);
-        this.#forms.set(name, { label, lines, isAtEdge, part, isGoing: false });
+        this.#shapes.delete(name);
+        this.#shapes.set(name, { label, isAtEdge, part, isGoing: false });
       }
     }
     this.isMoving = false;
-    for (const [name, form] of this.#forms) {
-      form.part = Math.min(Math.max(form.part + (form.isGoing ? -step : step), 0), 1);
-      if (form.isGoing && form.part === 0) this.#forms.delete(name);
-      else if (form.isGoing || form.part < 1) this.isMoving = true;
+    for (const [name, shape] of this.#shapes) {
+      shape.part = Math.min(Math.max(shape.part + (shape.isGoing ? -step : step), 0), 1);
+      if (shape.isGoing && shape.part === 0) this.#shapes.delete(name);
+      else if (shape.isGoing || shape.part < 1) this.isMoving = true;
     }
   }
 }

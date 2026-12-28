@@ -5,7 +5,8 @@
 import type { Measure } from "../format/metadata.ts";
 import type { Tile } from "../format/tile.ts";
 import type { Source } from "../source/source.ts";
-import type { Called } from "./names.ts";
+import type { Called } from "../words.ts";
+import type { Main } from "./names.ts";
 import type { Where } from "./reach.ts";
 import type { Amount } from "./rule.ts";
 import type { Sums } from "./sums.ts";
@@ -21,7 +22,7 @@ export interface End {
   readonly isNode: boolean;
 }
 
-/** What a line has at an end: the head is that of an arrow, where more goes in than out. */
+/** What a line has at an end where it is lit, or joins two nodes: the head is that of an arrow, where more goes in than out. */
 export type Mark = "none" | "dot" | "head";
 
 /** From the weakest line of a region to its strongest one, and of those that are lit. */
@@ -93,16 +94,35 @@ export interface Lit {
   readonly isSigned: boolean;
 }
 
-/** The regions of a map, and what joins them, in the main measure. */
-export interface Overview {
-  /** How many regions there are at the top, how many nodes beside them, and how many pairs of all these are joined: null when the file does not say it. */
-  readonly regions: number;
+/** A region or a node, and its disc. */
+export interface Placed {
+  readonly name: Name;
+  readonly at: Place;
+}
+/** A region with the number of its nodes. */
+export interface Sized extends Placed {
   readonly nodes: number;
+}
+/** An amount in the main measure, and in the one that the lines go by, which is never negative. */
+export interface Part {
+  readonly amount: Amount;
+  readonly counted: Amount;
+}
+
+/** What a map has at the top, and what joins it: each link is in one of the four parts. */
+export interface Overview {
+  /** The regions that are one group each, the largest first. */
+  readonly groups: readonly Sized[];
+  readonly inside: Part;
+  /** What the regions that stand for many small groups have; null when there is none. */
+  readonly small: (Part & { readonly groups: number }) | null;
+  /** What the region of the nodes in no group has; null when there is none. */
+  readonly ungrouped: Part | null;
+  readonly between: Part;
+  /** How many pairs of the regions, and of the nodes beside them, are joined: null when the file does not say it. */
   readonly pairs: number | null;
-  readonly inside: Amount;
-  readonly between: Amount;
-  /** The most tightly coupled pairs, the tightest first: `times` as much as the same degrees would have at random. */
-  readonly coupled: readonly { readonly ends: readonly [Name, Name]; readonly amount: Amount; readonly times: number }[];
+  /** The most tightly coupled ones, the tightest first. */
+  readonly coupled: readonly { readonly ends: readonly [Placed, Placed]; readonly amount: Amount }[];
   readonly measure: Measure;
   readonly isSigned: boolean;
 }
@@ -141,10 +161,16 @@ export interface LineLayer {
   lit(what: Name | readonly [Name, Name] | null, box: Area, zoom: number): Lit | null;
   /** How much the lines show in a part of the area of the last `of`, at this zoom; null while it is not known, and for a map without links. */
   sums(box: Area, zoom: number): Sums | null;
-  /** Undefined while it is not known, and for a map without links. */
-  readonly overview: Overview | undefined;
-  /** What this is called; undefined while it is not known, and for a map without links. It is forgotten when nobody asked for it between two calls of `of`. */
+  /** Undefined while it is not known, as all below; null for a map without links, of which nothing below is known. */
+  readonly overview: Overview | null | undefined;
+  /** What this is called. It is forgotten when nobody asked for it between two calls of `of`, as all below. */
   called(name: Name): Called | undefined;
+  /** The outermost region that holds a node and not all of them; 0 for none. */
+  homeOf(node: number): number | undefined;
+  /** The main nodes of a region. */
+  mains(id: number): readonly Main[] | undefined;
+  /** The regions around a point that have at least this radius, from the outermost one in; none that has every node or one alone. */
+  way(at: Pick<Place, "x" | "y">, least: number): readonly Placed[] | undefined;
   /** Whether nothing more comes for the tiles that it was asked for last. */
   readonly isSettled: boolean;
   /** Why something will not come. */

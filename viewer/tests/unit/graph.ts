@@ -18,6 +18,8 @@ export interface GraphRegion {
   readonly from: number;
   readonly to: number;
   readonly kind?: number;
+  /** Of one that stands for many. */
+  readonly merged?: number;
 }
 /** Two nodes, or one with a loop, and in a graph with amounts that of the pair, or of the pair each way: null for no pair. */
 export type GraphLink = readonly [a: number, b: number, there?: Amount | null, back?: Amount | null];
@@ -34,6 +36,8 @@ export interface Graph {
   readonly maxZoom?: number;
 }
 
+/** In the place of a main member that there is not. */
+export const NONE = 4294967295;
 /** The chunk of every array: small, so that what is read is a small part of them. */
 const CHUNK = 1024;
 
@@ -44,7 +48,7 @@ const add = (a: Amount, b: Amount): Amount => (a === 0n ? b : b === 0n ? a : typ
 export function graphSource({
   nodes, regions: listed, links, place = () => [0.5, 0.5], isDirected = false, hasAmounts = false, maxZoom = 0,
 }: Graph): { source: Source; asked: { array: string; from: number; to: number }[] } {
-  const regions = [{ parent: 0, x: 0.5, y: 0.5, r: 0.5, from: 0, to: nodes, kind: 5 }, ...listed];
+  const regions = [{ parent: 0, x: 0.5, y: 0.5, r: 0.5, from: 0, to: nodes, kind: 5, merged: 0 }, ...listed];
   const flows = (): Map<number, Flow>[] => regions.map(() => new Map());
   const [matrix, outer, inside, crossing] = [flows(), flows(), flows(), flows()];
   const adjacency = Array.from({ length: nodes }, () => [] as [number, Flow][]);
@@ -125,6 +129,8 @@ export function graphSource({
   arrays.set("regions.disc", Float32Array.from(discs));
   arrays.set("regions.parent", Uint32Array.from(regions, ({ parent }) => parent));
   arrays.set("regions.kind", Uint8Array.from(regions, ({ kind = 0 }) => kind));
+  arrays.set("regions.merged", Uint32Array.from(regions, ({ merged = 0 }) => merged));
+  arrays.set("regions.main", Uint32Array.from(regions.flatMap(({ from }) => [from, NONE, NONE])));
   arrays.set("regions.first", BigUint64Array.from(regions, ({ from }) => BigInt(from)));
   arrays.set("regions.nodes", BigUint64Array.from(regions, ({ from, to }) => BigInt(to - from)));
   arrays.set("order.inverse", Uint32Array.from({ length: nodes }, (_, i) => i));

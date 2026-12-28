@@ -9,8 +9,6 @@ import { withArray, withMadeTiles, withMetadata, type MadeNode, type MadeRegion 
 import { mapBytes } from "./server.ts";
 import { graphSource, type Graph } from "./unit/graph.ts";
 
-/** In the place of a main member that there is not. */
-const NONE = 4294967295;
 const CODES = new Map<unknown, number>([[Uint8Array, 1], [Uint32Array, 3], [BigUint64Array, 4], [Float32Array, 5]]);
 /** So small that what is read of an array is a small part of it. */
 const CHUNK_BYTES = 1024;
@@ -37,8 +35,6 @@ export async function graphFile(graph: Graph, shown: Iterable<number> = Array(gr
   for (const [i, { from, to }] of regions.entries()) homes.fill(i + 1, from, to);
   const degrees = new Uint32Array(nodes);
   for (const [a, b] of links) for (const end of [a, b]) degrees[end]!++;
-  read.set("regions.main", Uint32Array.from([{ from: 0 }, ...regions].flatMap(({ from }) => [from, NONE, NONE])));
-  read.set("regions.merged", new Uint32Array(counts));
   read.set("regions.partner", new Uint32Array(counts));
 
   let map = mapBytes("meeting.egmap");

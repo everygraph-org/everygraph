@@ -23,12 +23,13 @@ export function saidOf({ measure, isSigned, isFar, pairs, lines, dashes, drawn, 
 }
 
 /** What joins the selection to the rest, and where one reads it: by a line, at the border, or in the panel. */
-export function saidOfSelected({ entity: { kind }, isHere, total, unlisted, dashes, ends, drawn, markers, marked, rest, measure }: Selected, hasLines: boolean): string[] {
-  if (!isHere) return [CAPTION.outside(kind)];
+export function saidOfSelected({ called, entity, isHere, total, unlisted, dashes, ends, drawn, markers, marked, rest, measure }: Selected, hasLines: boolean): string[] {
+  const what = CAPTION.selected(called ?? { kind: entity.kind === "node" ? "node" : "group", groups: 0 });
+  if (!isHere) return [what + CAPTION.outside];
   if (total === null) return [];
   const written = (amount: Amount): string => writtenAmount(amount, measure.scale);
-  const said = [total.ways === null ? CAPTION.leaving(kind, withUnit(total.amount, measure), isOne(total.amount, measure))
-    : CAPTION.both(kind, withUnit(total.ways[0], measure), withUnit(total.ways[1], measure))];
+  const said = [what + (total.ways === null ? CAPTION.leaving(withUnit(total.amount, measure), isOne(total.amount, measure))
+    : CAPTION.both(withUnit(total.ways[0], measure), withUnit(total.ways[1], measure)))];
   if (!hasLines) return said;
   const here = ends.filter(({ where }) => where === "here").length;
   if (here > 0) said.push(CAPTION[total.ways === null ? "here" : "hereBoth"](written(drawn), isOne(drawn, measure), here));

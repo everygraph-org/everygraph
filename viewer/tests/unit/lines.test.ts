@@ -392,8 +392,8 @@ test("of a region with more than 262,145 members no list is read whole, open or 
     };
     const tile = graphTile(graph, [0, 5, 6, 200_000, nodes, nodes + 1]);
     // The panel with nothing selected, from far.
-    const { regions, nodes: beside, inside, between } = (await settled(() => layer.overview))!;
-    assert.deepEqual([regions, beside, inside, between], [2, 0, 3n, 2n]);
+    const { groups, inside, between } = (await settled(() => layer.overview))!;
+    assert.deepEqual([groups.map(({ nodes }) => nodes), inside.amount, between.amount], [[nodes, 2], 3n, 2n]);
     const at = async (zoom: number) => settled(() => {
       const { lines } = layer.of({ tiles: [tile], zoom, area: ALL });
       return { lines, sums: layer.sums(ALL, zoom)! };

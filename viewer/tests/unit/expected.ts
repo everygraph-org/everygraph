@@ -81,12 +81,16 @@ export interface CountedThing {
   readonly ends: readonly (readonly [name: string, where: Where, amount: string | number])[];
 }
 export interface CountedTop {
-  readonly regions: number;
-  readonly nodes: number;
-  readonly pairs: number;
+  readonly groups: readonly (readonly [name: string, nodes: number])[];
   readonly inside: string | number;
+  readonly small: { readonly groups: number; readonly amount: string | number } | null;
   readonly between: string | number;
-  readonly coupled: readonly (readonly [a: string, b: string, amount: string | number, times: number])[];
+  readonly pairs: number;
+  /** In the groups and in all, by the measure that a part is taken of. */
+  readonly held: readonly [inside: number, all: number];
+  /** For each group, how much joins it to the one that it is joined to most, and to all, and how many are joined to it so much. */
+  readonly strongest: readonly (readonly [most: number, all: number, ends: number])[];
+  readonly coupled: readonly (readonly [a: string, b: string, amount: string | number])[];
 }
 
 /** All that it counted, by map. */

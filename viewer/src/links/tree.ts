@@ -47,8 +47,9 @@ export interface Inside {
   readonly open: number;
 }
 
-/** A kind of region (docs/spec/egmap.md § 3.2). */
-const AGGREGATE = 2;
+/** Kinds of region (docs/spec/egmap.md § 3.2). */
+export const AGGREGATE = 2;
+export const SUBCOMMUNITY = 1;
 /** Of the arrays of the regions, and of what was found in them. */
 const KEPT_BYTES = 1 << 24;
 const KEPT_REGIONS = 1 << 17;
@@ -78,12 +79,16 @@ export class Tree {
     return this.#insides.get(String(id), () => this.#read(id));
   }
 
-  /** The deepest drawn region that holds the node at a map position, 0 for none. */
+  /**
+   * The outermost drawn region that holds the node at a map position, 0 for none: it is what one
+   * sees before any zoom. One that has every node counts only where nothing smaller is inside it.
+   */
   async homeOf(position: number): Promise<number> {
     for (let id = 0; ;) {
       const inner = (await this.inside(id)).regions.find(({ from, to }) => from <= position && position < to);
       if (inner === undefined) return id;
-      id = inner.id;
+      if (inner.to - inner.from < this.#source.about.nodes) return inner.id;
+      ({ id } = inner);
     }
   }
 
@@ -98,17 +103,6 @@ export class Tree {
       blocks.set(block, await this.#regions(block * BLOCK, Math.min((block + 1) * BLOCK, this.#source.about.regions)));
     }));
     return ids.map((id) => blocks.get(Math.floor(id / BLOCK))![id % BLOCK]!);
-  }
-
-  /** The regions from the top down to this one, each with its rank among its siblings, from 1. */
-  async wayTo(id: number): Promise<{ readonly id: number; readonly rank: number }[]> {
-    const way: { id: number; rank: number }[] = [];
-    while (id > 0) {
-      const parent = await this.#parent(id);
-      way.unshift({ id, rank: id - (await this.#firstIn(parent)) + 1 });
-      id = parent;
-    }
-    return way;
   }
 
   /** The values `from` to `to` of an array, by the whole chunks that are kept. */

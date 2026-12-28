@@ -26,23 +26,30 @@ export interface Drawing {
   readonly lit?: Lit;
   /** Flights, and labels that come and go, take their time. */
   readonly motion?: boolean;
+  /** The panel stays open beside the map, as it is at the start in more than 720 px. */
+  readonly hasPanel?: boolean;
 }
 
 /** Shows a map in an element of this size, with what is there of it by then. */
 export async function shown(
-  viewer: Page, server: Server, name: string, { width = 900, height = 700, theme = "dark", lines = [], hasOwnLines = false, lit, motion = false }: Drawing = {},
+  viewer: Page, server: Server, name: string, { width = 900, height = 700, theme = "dark", lines = [], hasOwnLines = false, lit, motion = false, hasPanel = false }: Drawing = {},
 ): Promise<void> {
   await viewer.setViewportSize({ width: Math.max(width, 200), height: Math.max(height, 200) });
   await viewer.emulateMedia({ reducedMotion: motion ? "no-preference" : "reduce" });
-  await viewer.evaluate(async ([url, css, theme, lines, hasOwnLines, lit]) => {
+  await viewer.evaluate(async ([url, css, theme, lines, hasOwnLines, lit, hasPanel, width]) => {
     document.body.style.margin = "0";
     const place = document.createElement("div");
     place.style.cssText = css;
     document.body.replaceChildren(place);
-    const given: LineRule = () => ({ of: () => ({ lines, bandsEnd: new Map(), loops: [] }), isSettled: true, isMissing: false, failure: undefined, lit: (what) => (what && lit) ?? null, sums: () => null, called: () => undefined, overview: undefined, retry() {}, stop() {} });
+    const given: LineRule = () => ({ of: () => ({ lines, bandsEnd: new Map(), loops: [] }), isSettled: true, isMissing: false, failure: undefined, lit: (what) => (what && lit) ?? null, sums: () => null, called: () => undefined, homeOf: () => undefined, mains: () => undefined, way: () => undefined, overview: null, retry() {}, stop() {} });
     window.showing = await window.viewer.show(place, url, { theme, ...(hasOwnLines ? {} : { links: given }) });
     if (window.showing.map !== null) window.map = window.showing.map;
-  }, [`${server.url}/maps/${name}.egmap`, `width:${width}px;height:${height}px`, theme, lines, hasOwnLines, lit] as const);
+    const toggle = place.shadowRoot!.querySelector<HTMLElement>(".toggle[aria-expanded=true]");
+    if (hasPanel || !toggle) return;
+    toggle.click();
+    // The map learns after a frame that it is wider.
+    while (window.map.size.width !== width) await new Promise(requestAnimationFrame);
+  }, [`${server.url}/maps/${name}.egmap`, `width:${width}px;height:${height}px`, theme, lines, hasOwnLines, lit, hasPanel, width] as const);
 }
 
 /** Shows a map, and waits until it is whole. */
