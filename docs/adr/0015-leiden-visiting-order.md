@@ -67,7 +67,8 @@ All idle, 16 threads, async mode unless noted (FINDINGS § B2 and "Idle-machine 
   more than the spread from seed to seed, or its time costs more than its quality gains
   against the best references (#61).
 - Three iterations fall below the best reference on a family by more than the spread
-  from seed to seed (#61 records the comparison). The schedule chosen by r3 E1
+  from seed to seed (FINDINGS, "Quality of the communities": on web-google they do, by
+  0.0001, and on two LFR graphs by 0.0003; #455). The schedule chosen by r3 E1
   (#454) may amend this ADR: done, "Amendment" below.
 
 ## Amendment (2026-12-01, #454): the schedule of the deterministic mode

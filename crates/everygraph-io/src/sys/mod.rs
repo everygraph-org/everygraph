@@ -4,14 +4,14 @@
 //! crate.
 //!
 //! Why safe code is not enough: std has no memory maps, no way to preallocate a file,
-//! no `posix_fadvise`, no `F_NOCACHE`, no way to ask what the page cache holds, and no
-//! way to read what memory macOS has free or Windows can commit. Each `unsafe` block
-//! below is one call into the C library, the Mach interface or the Windows API (or
-//! memmap2's `MmapOptions::map`, which is one `mmap`). A map of a range of a file is
-//! sound under the invariant that no writer modifies the mapped bytes or truncates the
-//! file into them (`design/DECISIONS.md`, "Memory-mapped files are read through a safe
-//! constructor" and "Range maps of a graph file"); in the process, the sinks refuse
-//! every write that would reach a mapped range (`src/claim.rs`).
+//! no `posix_fadvise`, no `F_NOCACHE`, no way to ask what the page cache holds, no way to
+//! read what memory macOS has free or Windows can commit, and no number of a file on
+//! Windows. Each `unsafe` block below is one call into the C library, the Mach interface
+//! or the Windows API (or memmap2's `MmapOptions::map`, which is one `mmap`). A map of a
+//! range of a file is sound under the invariant that no writer modifies the mapped bytes
+//! or truncates the file into them (`design/DECISIONS.md`, "Memory-mapped files are read
+//! through a safe constructor" and "Range maps of a graph file"); in the process, the
+//! sinks refuse every write that would reach a mapped range (`src/claim.rs`).
 //! The Unix calls pass no pointer, but for three: their arguments are a file descriptor
 //! this module borrows from a live `File`, and integers. `cachestat` also passes
 //! pointers to two local structures of the layout it is told, `mincore` the address
@@ -19,8 +19,10 @@
 //! and `clock_gettime` a local `timespec`. The Windows calls of [`windows_memory`] and
 //! the macOS calls of [`mach_memory`] and the process's peaks of [`windows_peak_commit`]
 //! and [`mach_peak_resident`] pass a pointer to a local structure of the size they are
-//! told, and `GetThreadTimes` pointers to four local `FILETIME`s. `malloc_trim` takes an
-//! integer ([`trim_heap`]). A test's `prctl` passes a pointer to a local seccomp filter.
+//! told, and `GetThreadTimes` pointers to four local `FILETIME`s. That of [`same_path`]
+//! passes the handle of a live `File` and a pointer to a local structure. `malloc_trim`
+//! takes an integer ([`trim_heap`]). A test's `prctl` passes a pointer to a local seccomp
+//! filter.
 //!
 //! Miri test: none possible. Miri cannot run foreign calls or map files, nor model the
 //! real hazard of a map, a writer outside the process. The crate's tests reach every
@@ -36,7 +38,8 @@
 //! map against another process's commits); and, on the macOS and Windows runners of
 //! `ci.yml`'s platforms job, `tests/all/memory_query.rs` (the process's peak against an
 //! array it wrote, the figures against `sysctl` and `vm_stat`, and against
-//! `GlobalMemoryStatusEx`), `tests/commit_limit.rs` and `tests/job_memory_limit.rs`.
+//! `GlobalMemoryStatusEx`), `tests/commit_limit.rs`, `tests/job_memory_limit.rs` and
+//! `sys::tests::a_hard_link_is_the_same_file_and_a_copy_is_not`.
 //! `malloc_trim` is reached by `everygraph-cli`'s runs, through the monitor.
 //!
 //! Platforms: Linux and Android bypass the page cache with `O_DIRECT`, macOS and iOS
@@ -48,6 +51,8 @@
 
 mod cache;
 mod file;
+#[cfg(any(windows, test))]
+mod identity;
 mod lock;
 mod process;
 #[cfg(test)]
@@ -58,6 +63,8 @@ pub(crate) use file::{
     fadvise, map, open_uncached, preallocate, read_exact_at, read_up_to, reopen_direct,
     write_all_at, write_back,
 };
+#[cfg(windows)]
+pub(crate) use identity::same_path;
 pub(crate) use lock::{
     is_sharing_violation, is_user_mapped, lock_holder, lock_options, same_file, try_lock, unlock,
 };

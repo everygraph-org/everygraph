@@ -20,7 +20,7 @@ runner) and the scheduled runs. Nothing waits for it.
 | After each merge | The document checks that read the issues: `docs/tools/check_adrs.py`, `check_drift.py` and `check_api_sketch.py`, each with `--github` | Host |
 | Daily | The oracle's seeded half; `sizes` after a merge of memory accounting, the planner or ingest | Host, queue |
 | Each push to `dev` | `ci.yml`: lint, the Linux lanes, the three platforms; Miri and TSan when the push reaches `unsafe` code. `docs.yml`. `viewer.yml` when the push reaches the viewer, also on such a pull request | GitHub |
-| Nightly | `fuzz.yml`, an hour a target; `determinism.yml`, the full grid; `oracle.yml`, the nightly suite; in `ci.yml`, the no-OOM sizes and the performance gate (`gate.yml`, `dev` against the last commit it passed) | GitHub |
+| Nightly | `fuzz.yml`, an hour a target; `determinism.yml`, the full grid; `oracle.yml`, the nightly suite and the quality of the communities; in `ci.yml`, the no-OOM sizes and the performance gate (`gate.yml`, `dev` against the last commit it passed) | GitHub |
 | Weekly | `matrix validation` on the shape `host`; `tier release` | Host, queue |
 | Weekly | Every job of `ci.yml`, with Miri and TSan; `matrix.yml`; the fuzz canary; the Miri run of the `adjacency` corpus | GitHub |
 | A milestone's close | The steps of `docs/close.md` | Host |
