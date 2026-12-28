@@ -10,7 +10,7 @@ use everygraph_engine::planner::rounded;
 use everygraph_ingest::text::Compression;
 use everygraph_kernels::result::{Fact, FactSpec};
 
-use crate::progress::Reached;
+use crate::progress::{NO_BAR, Reached};
 
 /// The width text is broken at (W-1).
 pub const WIDTH: usize = 80;
@@ -136,16 +136,21 @@ impl Style {
     }
 
     /// The line of a running phase (§ 4.2, § 4.3): the cells of its bar whose sixteenth is
-    /// complete are filled, in the text colour.
+    /// complete are filled, in the text colour. That of a run that reads its file again has
+    /// no bar: what it has read takes its place (§ 4.4).
     pub(crate) fn phase_running(self, name: &str, reached: &Reached<'_>) -> String {
+        let detail = reached.detail(self);
+        let time = duration(reached.seconds);
+        if reached.from_disk.is_some() {
+            return format!("  {name:<13}{detail:<NO_BAR$}{time:>13}");
+        }
         let done = reached.fraction().unwrap_or(0.0);
         let filled = (1..=BAR)
             .filter(|&cell| done * f64::from(BAR) >= f64::from(cell))
             .count();
         let empty = self.pick("░", ".").repeat(BAR as usize - filled);
         let bar = self.pick("█", "#").repeat(filled) + &self.dim(&empty);
-        let detail = reached.detail(self);
-        self.barred(name, &bar, &detail, &duration(reached.seconds))
+        self.barred(name, &bar, &detail, &time)
     }
 
     fn phase_line(self, name: &str, detail: &str, time: &str) -> String {

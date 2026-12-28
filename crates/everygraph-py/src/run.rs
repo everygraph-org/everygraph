@@ -54,6 +54,8 @@ pub(crate) enum Event {
     End(&'static str, u64),
     /// A phase is served by a kept result.
     Kept(&'static str),
+    /// A warning: the document of its event, and its text.
+    Warning(String, String),
 }
 
 /// A phase of a calculation.
@@ -180,6 +182,7 @@ type Tell<'a> = dyn Fn(&str, &str, Value, f64) -> PyResult<()> + 'a;
 enum Value {
     Count(Option<u64>),
     Passes((f64, u64)),
+    Text(String),
 }
 
 /// The phase that runs, as the calling thread knows it.
@@ -230,12 +233,14 @@ fn told(
             tell("end", name, Value::Count(Some(*made)), t)
         }
         Event::Kept(name) => tell("kept", name, Value::Count(None), t),
+        Event::Warning(document, text) => tell("warning", document, Value::Text(text.clone()), t),
     }
 }
 
 /// Runs `work` on a pool of `threads` threads. `on_event(kind, phase, value, t, peak)`
 /// is called on this thread for each event, `kind` being `input` (with the summary's
-/// text in place of the phase), `plan` (with the plan document), `begin`, `advance`,
+/// text in place of the phase), `plan` (with the plan document), `warning` (with its
+/// document, and its text in place of the count), `begin`, `advance`,
 /// `read` (how far a calculation is: its passes and the entries it read), `end` or `kept`,
 /// `value` the count (or `None`), `t` the seconds since the start, `peak` what `peak`
 /// gives: the most bytes the work's budget has held. While a phase runs with no event of

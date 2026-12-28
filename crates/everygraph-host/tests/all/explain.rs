@@ -29,32 +29,32 @@ use everygraph_host::explain::explain;
 use everygraph_host::message::{self, PythonCall};
 use everygraph_host::render::{Event, Surface, render};
 use everygraph_host::text::Style;
-use everygraph_kernels::operation::{Counted, ListCounts, Value as Arg};
+use everygraph_kernels::operation::{Counted, Holds, ListCounts, Value as Arg};
 use serde_json::Value;
 
 #[path = "../../../everygraph-engine/tests/declared/mod.rs"]
-mod declared;
+pub(crate) mod declared;
 
-const GB: u64 = 1_000_000_000;
-const MB: u64 = 1_000_000;
+pub(crate) const GB: u64 = 1_000_000_000;
+pub(crate) const MB: u64 = 1_000_000;
 
 /// The text of `explain` of `plan` on `surface`, drawn from its document.
-fn text(plan: &Plan, surface: Surface) -> String {
+pub(crate) fn text(plan: &Plan, surface: Surface) -> String {
     explain(&everygraph_host::document::plan(plan), surface, true, None)
 }
 
 /// The error document of the refusal of `plan`, with its words.
-fn refusal(plan: &Plan) -> Value {
+pub(crate) fn refusal(plan: &Plan) -> Value {
     message::refused_document(plan.refusal().unwrap(), PythonCall::Call(plan.call()))
 }
 
 /// The text of `key` of a document.
-fn words<'a>(doc: &'a Value, key: &str) -> &'a str {
+pub(crate) fn words<'a>(doc: &'a Value, key: &str) -> &'a str {
     doc[key].as_str().unwrap()
 }
 
 /// The command and the note of each way forward of an error document.
-fn ways(doc: &Value) -> Vec<(String, String)> {
+pub(crate) fn ways(doc: &Value) -> Vec<(String, String)> {
     doc["ways_forward"]
         .as_array()
         .unwrap()
@@ -65,7 +65,7 @@ fn ways(doc: &Value) -> Vec<(String, String)> {
 
 /// A machine of 16 cores and 61 GB, 40 GB of it available, in a container of `limit`
 /// bytes when there is one.
-fn machine(limit: Option<u64>) -> Machine {
+pub(crate) fn machine(limit: Option<u64>) -> Machine {
     let n = |n| NonZeroUsize::new(n).unwrap();
     Machine {
         cores: n(16),
@@ -84,7 +84,7 @@ fn machine(limit: Option<u64>) -> Machine {
 
 /// A graph file `name` of `nodes` nodes and `entries` entries in lists of at most
 /// `longest`, whose data part holds `data` bytes, cold in the page cache.
-fn file(
+pub(crate) fn file(
     name: &str,
     (nodes, entries, longest): (u32, u64, u32),
     data: u64,
@@ -119,7 +119,7 @@ fn file(
 }
 
 /// com-orkut: 3,072,441 nodes, 117,185,083 edges, edges 481 MB.
-fn orkut() -> GraphFacts {
+pub(crate) fn orkut() -> GraphFacts {
     file(
         "com-orkut.eg",
         (3_072_441, 234_370_166, 33_313),
@@ -139,7 +139,7 @@ fn twitter() -> GraphFacts {
     )
 }
 
-fn call(name: &str) -> Call {
+pub(crate) fn call(name: &str) -> Call {
     let call = everygraph_engine::call(name, Vec::new()).unwrap();
     // The weight of a call that a user makes without one.
     match call.entry().params.iter().find(|p| p.column) {
@@ -163,7 +163,7 @@ fn a_weight_is_named_by_its_column_or_its_choice() {
 }
 
 /// The bytes of a budget as a way forward types it: `39MB`, `1.5GB`.
-fn typed_bytes(text: &str) -> u64 {
+pub(crate) fn typed_bytes(text: &str) -> u64 {
     let number = text.trim_end_matches(char::is_alphabetic);
     let unit: u64 = match &text[number.len()..] {
         "kB" => 1_000,
@@ -181,7 +181,12 @@ fn plan(name: &str, graph: &GraphFacts, limit: Option<u64>, memory: Option<u64>)
 }
 
 /// The plan of `call` on `graph`, with the budget `memory` given, else the default.
-fn plan_of(call: &Call, graph: &GraphFacts, limit: Option<u64>, memory: Option<u64>) -> Plan {
+pub(crate) fn plan_of(
+    call: &Call,
+    graph: &GraphFacts,
+    limit: Option<u64>,
+    memory: Option<u64>,
+) -> Plan {
     let request = Request {
         memory: memory.map(|m| (m, Origin::Argument)),
         ..Request::default()
@@ -744,8 +749,7 @@ fn a_refusal_says_the_threads_of_what_it_needs() {
 /// one-thread budget: the refusal offers both, as commands on the command line and as
 /// calls in Python. Its state grows with the entries and the threads, so the sentence
 /// names the two largest holders, with their counts. The error document keeps its keys:
-/// the smallest budget is the one-thread figure, and each way has what it needs. Leiden's
-/// tables take little on any number of threads, so its refusal has one way.
+/// the smallest budget is the one-thread figure, and each way has what it needs.
 #[test]
 fn a_refusal_offers_the_smallest_budget_and_the_one_for_all_threads() {
     let p = plan_of(&grouping(), &orkut(), None, Some(5 * GB));
@@ -763,41 +767,24 @@ fn a_refusal_offers_the_smallest_budget_and_the_one_for_all_threads() {
     g.grouping(memory=\"#\")  the budget for all 16 threads"
     ));
     assert!(notes_aligned(&text(&p, Surface::Python)));
-    let communities = plan("communities", &orkut(), None, Some(300 * MB));
-    assert_eq!(
-        shape(words(&refusal(&communities), "why")),
-        shape(
-            "communities needs 4.3 GB on 16 threads: 3.9 GB for the quotient graphs, 178 MB for \
-             the level state and 199 MB for the rest. The budget is 300 MB. The edges stay on \
-             disk either way."
-        )
-    );
-    for (call, p, budgets) in [(grouping(), p, 2), (call("communities"), communities, 1)] {
-        let one = Force {
-            threads: Some(NonZeroUsize::MIN),
-            ..Force::default()
-        };
-        // The plan that no budget fits on one thread is the one that needs least.
-        let request = Request {
-            memory: Some((1, Origin::Argument)),
-            force: one,
-            ..Request::default()
-        };
-        let least = planner::plan(&call, &orkut(), &machine(None), &request)
-            .unwrap()
-            .peak_bytes();
-        let doc = refusal(&p);
-        assert_eq!(doc["smallest_budget_bytes"], least);
-        assert_eq!(doc["needs_bytes"], p.peak_bytes());
-        let needs: Vec<&Value> = doc["ways_forward"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|w| &w["needs_bytes"])
-            .collect();
-        let both = [&Value::from(least), &Value::from(p.peak_bytes())];
-        assert_eq!(needs, both[..budgets]);
-    }
+    let one = Force {
+        threads: Some(NonZeroUsize::MIN),
+        ..Force::default()
+    };
+    // The plan that no budget fits on one thread is the one that needs least.
+    let request = Request {
+        memory: Some((1, Origin::Argument)),
+        force: one,
+        ..Request::default()
+    };
+    let least = planner::plan(&grouping(), &orkut(), &machine(None), &request);
+    let least = least.unwrap().peak_bytes();
+    let doc = refusal(&p);
+    assert_eq!(doc["smallest_budget_bytes"], least);
+    assert_eq!(doc["needs_bytes"], p.peak_bytes());
+    let ways = doc["ways_forward"].as_array().unwrap();
+    let needs: Vec<&Value> = ways.iter().map(|w| &w["needs_bytes"]).collect();
+    assert_eq!(needs, [&least.into(), &Value::from(p.peak_bytes())]);
 }
 
 /// A way forward never names a budget this machine does not have: with 8 GB in all, the
@@ -875,23 +862,6 @@ fn a_way_after_a_long_call_wraps_its_note_in_words() {
     );
 }
 
-/// The note on the figures of an experimental operation is there only where they are
-/// upper bounds: not on triangles, whose figures hold an exact count and a range, nor on
-/// strong components, which hold pairs of no bound.
-#[test]
-fn only_figures_that_are_upper_bounds_say_so() {
-    let strong = everygraph_engine::call("components", [("strong", Arg::Bool(true))]).unwrap();
-    let request = Request::default();
-    for p in [
-        plan("triangles", &orkut(), None, None),
-        planner::plan(&strong, &twitter(), &machine(None), &request).unwrap(),
-    ] {
-        let shown = text(&p, Surface::Command);
-        assert!(shown.contains("\n  plan     "), "{shown}");
-        assert!(!shown.contains("\n  note "), "{shown}");
-    }
-}
-
 /// After a run, the lines of what it measured, under the same plan.
 #[test]
 fn a_plan_after_a_run_shows_what_was_measured() {
@@ -925,11 +895,10 @@ fn a_plan_after_a_run_shows_what_was_measured() {
     );
 }
 
-/// An experimental operation whose entry declares each holder as an upper bound says so
-/// with a note on its figures, and where its state grows with the entries or the threads,
-/// the `why` line points to the holders.
+/// Where the state of an operation grows with the entries or the threads, the `why` line
+/// points to the holders, each with its bound.
 #[test]
-fn an_experimental_operation_says_its_figures_are_upper_bounds() {
+fn a_state_that_grows_with_the_entries_is_counted_per_holder() {
     let p = plan_of(&grouping(), &orkut(), None, None);
     assert_eq!(
         masked(&text(&p, Surface::Python)),
@@ -937,7 +906,6 @@ fn an_experimental_operation_says_its_figures_are_upper_bounds() {
 Plan for grouping() on com-orkut.eg
   fits     peak # of 39.9 GB budget (default)
   plan     in memory — the graph fits the memory budget
-  note     experimental: these figures are upper bounds; a run holds far less
 
   1  keep per-node state  memory  9.1 GB
   2  find groups          memory       #  at most 24 passes
@@ -1388,11 +1356,11 @@ fn a_plan_decided_after_counting_says_what_it_counts() {
     // The run counts more than the budget holds: refused there, with what it counted in
     // words, and one budget on the thread it runs on.
     let counted = Counted {
-        holders: &[(declared::counting::KEPT, 8 << 24)],
-        lists: ListCounts {
+        holders: &[(declared::counting::KEPT, Holds::exactly(8 << 24))],
+        lists: Some(ListCounts {
             nodes: 1_134_890,
             entries: 2_987_624,
-        },
+        }),
     };
     let refused = refusal(&p.counted(counted));
     assert_eq!(refused["message"], "Not enough memory to go on.");
@@ -1425,10 +1393,10 @@ fn a_plan_decided_after_counting_says_what_it_counts() {
     );
     // One node holding one entry is said in the singular.
     let one = refusal(&p.counted(Counted {
-        lists: ListCounts {
+        lists: Some(ListCounts {
             nodes: 1,
             entries: 1,
-        },
+        }),
         ..counted
     }));
     assert!(words(&one, "why").starts_with("The kept lists of 1 node hold 1 entry:\n"));

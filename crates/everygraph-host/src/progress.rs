@@ -13,8 +13,18 @@ pub const PASSES: &str = "passes";
 /// claimed (G-7; placeholders).
 const CLAIM_AFTER: (f64, f64) = (3.0, 0.02);
 
-/// The most columns of a line's detail (§ 4.2).
+/// The most columns of a line's detail (§ 4.2), after a bar and in its place.
 const DETAIL: usize = 32;
+pub(crate) const NO_BAR: usize = 50;
+
+/// What the process has read from the disk while a run reads its graph file again (§ 4.4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FromDisk {
+    /// The bytes so far.
+    pub read: u64,
+    /// The bytes of the edges, which the run would read once if they stayed in memory.
+    pub edges: u64,
+}
 
 /// How far a running phase is.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -29,6 +39,8 @@ pub struct Reached<'a> {
     pub items: f64,
     /// Seconds since it began.
     pub seconds: f64,
+    /// What was read from the disk, when the run reads its file again and the system says.
+    pub from_disk: Option<FromDisk>,
 }
 
 impl Reached<'_> {
@@ -88,7 +100,9 @@ impl Reached<'_> {
 
     /// The detail of its line (§ 4.4), in at most 32 columns: the percentage, the rate and
     /// the time left, or the percentage and the pass; the count so far or the pass, and the
-    /// rate, when its total is not known.
+    /// rate, when its total is not known. For a run that reads its file again, in at most 50
+    /// columns, in the place of the bar too: the pass, the bytes read from the disk, and how
+    /// often that is the edges.
     #[must_use]
     pub fn detail(&self, style: Style) -> String {
         let rate = self.rate().map(|r| {
@@ -102,30 +116,44 @@ impl Reached<'_> {
             Some(of) => format!("pass {index} of {of}"),
             None => format!("pass {index}"),
         });
-        let parts = match self.percent() {
-            Some(percent) => {
+        let so_far = || match self.unit {
+            "bytes" => rough_size(whole(self.done)),
+            unit => format!("{} {unit}", count(whole(self.done))),
+        };
+        let parts = match (self.percent(), self.from_disk) {
+            (_, Some(disk)) => {
+                let times = disk.read / disk.edges.max(1);
+                let read = format!("{} read", rough_size(disk.read));
+                let often =
+                    (times > 1).then(|| format!("{read}, {} times the edges", count(times)));
+                [Some(pass.unwrap_or_else(so_far)), Some(read), often]
+            }
+            (Some(percent), None) => {
                 let left = (self.seconds_left()).map(|s| format!("about {} left", duration(s)));
                 let second = pass.filter(|_| self.several()).or(rate);
                 [Some(format!("{percent}%")), second, left]
             }
-            None => {
-                let so_far = match self.unit {
-                    "bytes" => rough_size(whole(self.done)),
-                    unit => format!("{} {unit}", count(whole(self.done))),
-                };
-                [Some(pass.unwrap_or(so_far)), rate, None]
-            }
+            (None, None) => [Some(pass.unwrap_or_else(so_far)), rate, None],
         };
         let joined = |parts: &[&Option<String>]| {
             let parts: Vec<&str> = parts.iter().filter_map(|p| p.as_deref()).collect();
             parts.join(style.dot())
         };
         let [first, second, third] = &parts;
-        [&[first, second, third][..], &[first, third], &[first]]
-            .into_iter()
-            .map(joined)
-            .find(|detail| detail.chars().count() <= DETAIL)
-            .unwrap_or_default()
+        let (forms, columns) = match self.from_disk {
+            // The third says what the second does, and more.
+            Some(_) if third.is_some() => {
+                ([&[first, third][..], &[first, second], &[first]], NO_BAR)
+            }
+            Some(_) => ([&[first, second][..], &[first], &[]], NO_BAR),
+            None => (
+                [&[first, second, third][..], &[first, third], &[first]],
+                DETAIL,
+            ),
+        };
+        let mut details = forms.into_iter().map(joined);
+        let fits = details.find(|detail| detail.chars().count() <= columns);
+        fits.unwrap_or_default()
     }
 }
 

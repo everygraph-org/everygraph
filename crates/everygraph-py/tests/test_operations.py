@@ -268,7 +268,7 @@ def test_a_toy_operation_of_the_registry_becomes_a_method_with_no_code(small):
 NATIVE = {"NativeError", "Graph", "Table", "open", "operations", "process_budget", "read", "inspect",
           "machine_memory", "default_threads", "job_id",
           # The text of the renderer the command line shares.
-          "plan_text", "long", "phase_line", "running", "redrawn", "stop_text", "error_text", "warning_text", "made_text", "counted", "size",
+          "plan_text", "long", "phase_line", "running", "redrawn", "stop_text", "error_text", "disk_read", "made_text", "counted", "size",
           "weighted_by",
           "duration", "parse_size", "message", "unkept",
           "budget_above_machine", "budget_on_machine", "nearest"}

@@ -289,6 +289,88 @@ fn the_page_tables_of_kept_blocks_stay_within_the_budget() {
     drop(std::hint::black_box(outside));
 }
 
+/// The variable that makes the test below the run in the scope, on the graph of the directory
+/// that it names.
+const AGAIN: &str = "EVERYGRAPH_MEMTEST_AGAIN";
+
+/// The promise of a plan whose edges do not fit beside its run (`docs/ux-contract.md` P-23),
+/// as the disk sees it. K-core on the memory map of 4 million drawn edges, 50 or so of the
+/// lists on each page and read in no order of the file, under a hard limit that leaves room
+/// for half of them: its plan says that it reads the file again, and it reads several times
+/// the edges. Under the same limit and what the plan said is missing, the plan says nothing
+/// and the run reads the edges once. The bytes are those that the process read from the disk,
+/// and no page of the file is in memory before a run.
+///
+/// It fails when the plan counts what is free from the budget, leaves the run's own memory out
+/// of it, or names less than is missing.
+#[test]
+fn with_the_memory_that_the_plan_names_the_edges_are_read_once() {
+    const TEST: &str = "with_the_memory_that_the_plan_names_the_edges_are_read_once";
+    let op = Op::named("kcore on undirected/mapped").expect("k-core on the map");
+    if let Some(dir) = std::env::var_os(AGAIN) {
+        on_one_cpu();
+        let input = Input::reopen(Path::new(&dir));
+        let before = everygraph_io::disk_read().expect("/proc/self/io");
+        let ledger = op.declared_minimum(&input).expect("k-core declares it");
+        let again = op
+            .run_here(&input, ledger)
+            .map_or([0; 2], |a| [a.edges, a.missing]);
+        let read = everygraph_io::disk_read().expect("/proc/self/io") - before;
+        #[expect(clippy::print_stdout, reason = "the parent reads the figures here")]
+        {
+            println!("figures {} {} {read}", again[0], again[1]);
+        }
+        return;
+    }
+    if !cgroup::required() {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("everygraph-memtest-again-{}", std::process::id()));
+    let recipe = Recipe {
+        degree16: 4096,
+        ..FAMILIES[0].at(1 << 16)
+    };
+    let input = Input::prepare(&recipe, &dir);
+    let ledger = op.declared_minimum(&input).expect("k-core declares it");
+    // The scope holds the input's own arrays beside the run.
+    let room = input.budget_for(ledger, op) + input.heap_bytes();
+    drop(input);
+    let graph = dir.join("graph.eg");
+    let bytes = std::fs::metadata(&graph).expect("the graph").len();
+    let run = |limit: u64| {
+        // Only pages that are on the disk can be dropped (`posix_fadvise(2)`), and coreutils
+        // drops those of a whole file so.
+        let file = std::fs::File::open(&graph).expect("the graph");
+        file.sync_all().expect("the graph on the disk");
+        let dropped = std::process::Command::new("dd")
+            .args(["iflag=nocache", "count=0", "status=none"])
+            .arg(format!("if={}", graph.display()))
+            .status();
+        assert!(dropped.expect("dd").success());
+        let out = cgroup::scoped(TEST, limit, &[(AGAIN, dir.to_str().expect("a path"))]);
+        let said = String::from_utf8_lossy(&out.stdout);
+        let figures = said.split_once("figures ").map(|(_, f)| f.lines().next());
+        let figures = figures
+            .flatten()
+            .unwrap_or_else(|| panic!("{limit}: {out:?}"));
+        let mut figures = figures
+            .split(' ')
+            .map(|f| f.parse::<u64>().expect("a figure"));
+        std::array::from_fn(|_| figures.next().expect("three figures"))
+    };
+    let [edges, missing, again] = run(room + bytes / 8);
+    // What a person frees: the words of the plan round it up, by more than the few KB that two
+    // processes differ by in what the kernel holds for them.
+    let [_, none, once] = run(room + bytes / 8 + missing.next_multiple_of(1 << 20));
+    let _ = std::fs::remove_dir_all(&dir);
+    eprintln!("edges {edges}, missing {missing}: read {again}, then {once}");
+    assert!(0 < missing && missing < edges, "{missing} of {edges}");
+    assert_eq!(none, 0, "with {missing} more, {none} are missing");
+    assert!(again > 2 * edges, "{again} of {edges} read");
+    assert!(once <= bytes, "{once} read of a file of {bytes}");
+}
+
 /// Keeps the calling thread on one processor. The kernel charges a control group in
 /// batches of up to 64 pages for each processor that the group ran on
 /// (`MEMCG_CHARGE_BATCH`), and may kill before it takes back what is left of them: 5 MB

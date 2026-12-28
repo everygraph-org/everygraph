@@ -21,7 +21,7 @@ use everygraph_kernels::result::{Fact, FactSpec};
 use serde_json::{Value, json};
 
 use super::engine::apart;
-use super::{Message, Way};
+use super::{Message, Warning, Way};
 use crate::build::{Asked, column_option, settled, unit_option};
 use crate::render::Surface;
 use crate::text::{
@@ -759,19 +759,28 @@ fn leave_out(command: &str, python: &str) -> Way {
     )
 }
 
-/// The result of an operation could not be kept in its graph file `file`, for `why`:
-/// what the warning says, and what happens now, on `surface` (§ 6.2).
+/// The result of an operation could not be kept in its graph file `file`, for `why`, on
+/// `surface` (§ 6.2).
 #[must_use]
-pub fn unkept(surface: Surface, file: &str, why: &str) -> (String, &'static str) {
-    match surface {
+pub fn unkept(surface: Surface, file: &str, why: String) -> Warning {
+    let (message, why, continuing) = match surface {
         Surface::Command => (
             format!("The result could not be kept in {file}."),
+            why,
             "It is in the output, and is computed again next time.",
         ),
         Surface::Python => (
             format!("The result could not be kept in {file}: {why}."),
+            String::new(),
             "It is returned, and is computed again next time.",
         ),
+    };
+    Warning {
+        code: "read-only",
+        message,
+        why,
+        continuing: continuing.to_owned(),
+        ..Warning::default()
     }
 }
 

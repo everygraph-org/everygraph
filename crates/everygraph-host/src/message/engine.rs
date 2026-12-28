@@ -214,7 +214,7 @@ pub fn threads_note(on: NonZeroUsize, asked: NonZeroUsize, need: Option<u64>) ->
 }
 
 /// The words of `n` threads: `1 thread`, `16 threads`.
-fn threads(n: u64) -> String {
+pub(super) fn threads(n: u64) -> String {
     counted(n, "thread", "threads")
 }
 
@@ -240,14 +240,8 @@ fn words(d: &Value) -> (String, String) {
                 (None, Some(copy)) => format!("{}. {operation} {needs}.", capital(&copy)),
                 (None, None) => format!("{operation} {needs}."),
             };
-            match cause["named"].as_str() {
-                Some("out_adjacency") => {
-                    why.push_str(" The in-adjacency is counted once that is written.");
-                }
-                Some("identifiers") => {
-                    why.push_str(" The size of the largest lists is known only after them.");
-                }
-                _ => {}
+            if let Some(later) = later(d) {
+                why.push_str(&format!(" {later}"));
             }
             match d["machine_memory_bytes"].as_u64() {
                 Some(m) if cause["beyond_machine"] == true => why.push_str(&format!(
@@ -362,21 +356,68 @@ fn capital(text: &str) -> String {
         .map_or_else(String::new, |c| c.to_uppercase().chain(chars).collect())
 }
 
+/// What a kernel counts, as `checkpoint` names it, in the words of its run: `its first
+/// quotient graph is counted`.
+pub(super) fn is_counted(checkpoint: &Value) -> String {
+    let verb = if checkpoint["then"].is_null() {
+        "are"
+    } else {
+        "is"
+    };
+    format!("{} {verb} counted", its(checkpoint))
+}
+
+/// What a kernel counts first, as `checkpoint` names it, as its own: `its first quotient
+/// graph`.
+fn its(checkpoint: &Value) -> String {
+    let first = checkpoint["counts"].as_str().unwrap_or_default();
+    format!("its {}", first.strip_prefix("the ").unwrap_or(first))
+}
+
+/// What the refusal `d` for a budget says of what is not counted yet, as a sentence; `None`
+/// when all is.
+fn later(d: &Value) -> Option<String> {
+    let cause = &d["cause"];
+    let checkpoint = &cause["checkpoint"];
+    Some(match cause["named"].as_str() {
+        Some("out_adjacency") => "The in-adjacency is counted once that is written.".to_owned(),
+        Some("identifiers") => "The size of the largest lists is known only after them.".to_owned(),
+        Some("first_count") => format!(
+            "The size of {} is known only late in the run.",
+            checkpoint["then"].as_str().unwrap_or("the rest")
+        ),
+        _ => format!(
+            "Once {} counted, it needs at most {}.",
+            if checkpoint["then"].is_null() {
+                "they are"
+            } else {
+                "it is"
+            },
+            size(cause["at_most_bytes"].as_u64()?)
+        ),
+    })
+}
+
 /// What a refusal for a budget says the plan needs, after the operation's name
 /// (`needs 238 MB on 16 threads: …`), and its budget, as `d` names them.
 fn needs(d: &Value) -> (String, String) {
     let cause = &d["cause"];
     let (bytes, budget) = (figure(&d["needs_bytes"]), figure(&d["budget_bytes"]));
     let Some(named) = cause["named"].as_str() else {
+        let on = || threads(figure(&cause["threads"]));
         let words = if at_count(d) {
             format!("needs {}, now counted exactly", size(bytes))
         } else {
-            format!(
-                "needs {} on {}: {}",
-                size(bytes),
-                threads(figure(&cause["threads"])),
-                parts_words(&cause["parts"], d)
-            )
+            let needs = match &cause["checkpoint"] {
+                Value::Null => format!("needs {} on {}", size(bytes), on()),
+                first => format!(
+                    "needs at least {} on {} to count {}",
+                    size(bytes),
+                    on(),
+                    its(first)
+                ),
+            };
+            format!("{needs}: {}", parts_words(&cause["parts"], d))
         };
         return (words, size(budget));
     };
@@ -386,6 +427,10 @@ fn needs(d: &Value) -> (String, String) {
             format!("needs at least {needs} for its out-adjacency, now counted exactly")
         }
         "identifiers" => format!("needs at least {needs}, now its identifiers are read"),
+        "first_count" => format!(
+            "needs at least {needs}, now {}",
+            is_counted(&cause["checkpoint"])
+        ),
         _ => format!("needs {needs}, now counted exactly"),
     };
     (words, budget)
@@ -696,7 +741,17 @@ fn note(n: &Value) -> String {
             }
             text
         }
-        "works" => format!("a budget that works for this graph ({})", on()),
+        "enough" => match n["then"].as_str() {
+            Some(left) => format!("enough, whatever the size of {left}"),
+            None => "enough for sure".to_owned(),
+        },
+        "at_least" => format!(
+            "at least this; it may be refused again {}",
+            n["then"].as_str().map_or_else(
+                || "once it has counted".to_owned(),
+                |left| format!("at {left}")
+            )
+        ),
         "for_all" => format!("the budget for all {}", on()),
         "gives" => n["words"].as_str().unwrap_or_default().to_owned(),
         _ => String::new(),
@@ -782,7 +837,7 @@ pub fn refused(surface: Surface, r: &Refused<'_>) -> Message {
                 needs(d).0,
                 size(d["budget_bytes"].as_u64().unwrap_or(0))
             );
-            let mut after = Vec::new();
+            let mut after = Vec::from_iter(later(d));
             if let (Some(machine), true) = (machine, cause["beyond_machine"] == true) {
                 after.push(format!(
                     "This machine has {} of memory in all, so no budget on it is enough.",

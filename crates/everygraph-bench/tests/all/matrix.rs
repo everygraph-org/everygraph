@@ -211,9 +211,9 @@ fn run(
     .expect("cell")
 }
 
-/// Communities are decided at a checkpoint: the smallest budget that a refusal names is
-/// the most that they can need, so a sweep asks for no refusal below it, and the cell there
-/// runs to the same result as at each threshold.
+/// Communities are decided at a checkpoint: the budget that a refusal says is enough is
+/// the most that they can need, so a sweep starts there and asks for no refusal below it,
+/// and the cell there runs to the same result as at each threshold.
 #[test]
 fn a_sweep_asks_for_no_refusal_of_an_operation_with_a_checkpoint() {
     let dir = scratch("checkpoint");

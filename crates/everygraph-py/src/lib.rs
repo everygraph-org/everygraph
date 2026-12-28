@@ -56,7 +56,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(text::redrawn, m)?)?;
     m.add_function(wrap_pyfunction!(text::stop_text, m)?)?;
     m.add_function(wrap_pyfunction!(text::error_text, m)?)?;
-    m.add_function(wrap_pyfunction!(text::warning_text, m)?)?;
+    m.add_function(wrap_pyfunction!(text::disk_read, m)?)?;
     m.add_function(wrap_pyfunction!(text::made_text, m)?)?;
     m.add_function(wrap_pyfunction!(text::message, m)?)?;
     m.add_function(wrap_pyfunction!(text::unkept, m)?)?;

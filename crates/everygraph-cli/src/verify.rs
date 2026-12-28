@@ -18,7 +18,7 @@ use everygraph_core::{InsufficientBudget, Memory, ReadError, par};
 use everygraph_format::container::Container;
 use everygraph_format::verify::{Depth, Problem, Report, verify};
 use everygraph_host::MapError;
-use everygraph_host::message::{self, Way};
+use everygraph_host::message::{self, Warning, Way};
 use everygraph_ingest::ids::{Dictionary, DictionaryError};
 use everygraph_io::MmapSource;
 use everygraph_map::layout;
@@ -117,15 +117,16 @@ fn run(path: &Path, options: &Args) -> u8 {
         }
     };
     if let (Some(lost), Some(generation)) = (report.lost_generation, report.generation) {
-        failure::warning(
-            &format!("The newest commit, generation {lost}, could not be read."),
-            &format!(
+        failure::warning(&Warning {
+            message: format!("The newest commit, generation {lost}, could not be read."),
+            why: format!(
                 "The file reads as generation {generation}, which is whole. Generation {lost} \
                  is damaged, or its commit was cut short."
             ),
-            &[Way::phrase("restore a copy of the file to get it back", "")],
-            "Nothing was changed.",
-        );
+            ways: vec![Way::phrase("restore a copy of the file to get it back", "")],
+            continuing: "Nothing was changed.".to_owned(),
+            ..Warning::default()
+        });
     }
     let printed = if options.json {
         output::document(&document(&shown, options.deep, &report))

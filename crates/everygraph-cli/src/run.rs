@@ -26,7 +26,7 @@ use everygraph_format::container::Section;
 use everygraph_host::budget;
 use everygraph_host::build::directory;
 use everygraph_host::explain::{explain, weighted_by};
-use everygraph_host::message;
+use everygraph_host::message::{self, Warning};
 use everygraph_host::render::{Event, MadeReport, Surface};
 use everygraph_host::{DataParts, GraphFile, PartsError, PlanError};
 use everygraph_ingest::graph::OpenError;
@@ -418,8 +418,8 @@ fn carry_out(
     let plan = grant.plan();
     let style = crate::render::stderr();
     let document = everygraph_host::document::plan(plan);
-    if let Some(unkept) = document["output"]["unkept"]["reason"].as_str() {
-        failure::warning(unkept, "", &[], "");
+    for warning in message::of_plan(&document) {
+        failure::warning(&warning);
     }
     // A long operation prints its plan block, and then its phase line (P-3).
     let long = everygraph_host::render::long(&document);
@@ -438,8 +438,19 @@ fn carry_out(
     lock(&at.at).now = Some(Arc::clone(lines.now()));
     // The watch of a call ends the process ([`watch`]): this one counts.
     let read = Arc::default();
+    if let Some(again) = plan.read_again() {
+        lines.reads_again(again.edges);
+    }
     let follow = Follow {
         begin: &|p, pass| lines.start(Phase::read(p.name, p.passes, pass, &read)),
+        counted: &|was, now| {
+            for warning in message::at_count(was, now) {
+                failure::warning(&warning);
+            }
+            if let (None, Some(again)) = (was.read_again(), now.read_again()) {
+                lines.reads_again(again.edges);
+            }
+        },
         clock: Some(&clock),
         watch: &read,
     };
@@ -460,8 +471,7 @@ fn carry_out(
                 Ok(()) => stored_in = Some(args.graph.display().to_string()),
                 Err(why) => {
                     let file = args.graph.display().to_string();
-                    let (message, continuing) = message::unkept(Surface::Command, &file, &why);
-                    failure::warning(&message, &why, &[], continuing);
+                    failure::warning(&message::unkept(Surface::Command, &file, why));
                 }
             }
         }
@@ -558,7 +568,12 @@ fn carry_out(
         }
     }
     if let Some(short) = message::not_converged(Surface::Command, op, output.facts()) {
-        failure::warning(&short.headline, &short.why.join("\n"), &short.ways, "");
+        failure::warning(&Warning {
+            message: short.headline,
+            why: short.why.join("\n"),
+            ways: short.ways,
+            ..Warning::default()
+        });
     }
     if !common.json {
         memory_note(file, root);

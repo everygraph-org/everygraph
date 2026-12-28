@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use everygraph_core::{
-    Budget, ByteSource, Claim, FileBytes, Memory, MemoryAccountant, MemoryError, PROCESS_RESERVE,
-    ReadMode, ReadModes, Reservation, widen,
+    Budget, ByteSource, Claim, FileBytes, Memory, MemoryAccountant, MemoryError, MemoryProbe as _,
+    PROCESS_RESERVE, ReadMode, ReadModes, Reservation, SystemMemory, widen,
 };
 use everygraph_engine::planner;
 use everygraph_engine::run::{self, Call, FileAdjacency, RunError, Session};
@@ -778,7 +778,7 @@ impl Op {
                 let memory = Memory::unlimited();
                 let mut g = Opened::open(file, &memory).expect("the graph file");
                 events(c, &g.graph, &mut g.facts, &memory).ok()?;
-                let plan = plan(c, Regime::Mapped, &g.facts, u64::MAX >> 2).ok()?;
+                let plan = plan(c, Regime::Mapped, &g.facts, u64::MAX >> 2, None).ok()?;
                 Some(plan.peak_bytes() - plan.reserve())
             }
             _ => None,
@@ -800,6 +800,27 @@ impl Op {
         let memory = Memory::unlimited();
         let g = Opened::open(input.graph_of(self), &memory).expect("the graph file");
         g.facts.held
+    }
+
+    /// Runs the call as [`run`](Self::run) does in a ledger of `ledger` bytes, planned for the
+    /// memory that the system says it has now, as the product plans it. Returns what its plan
+    /// said that it reads again.
+    ///
+    /// # Panics
+    ///
+    /// If the operation is not a call, the system does not say its memory, or the run fails.
+    #[must_use]
+    pub fn run_here(self, input: &Input, ledger: u64) -> Option<planner::ReadAgain> {
+        let Self::Call(called, regime) = self else {
+            panic!("{} is not a call", self.name())
+        };
+        let system = everygraph_io::SystemMemoryProbe::new().probe();
+        let system = system.expect("the system's memory");
+        let memory = Memory::from(Arc::new(
+            Budget::new(ledger).with_pages(everygraph_io::PAGES),
+        ));
+        let plan = run_call(called, regime, input, &memory, Some(system)).expect("the run");
+        plan.read_again()
     }
 
     /// Whether the operation takes a budget. One that does not is still checked: all
@@ -837,7 +858,7 @@ impl Op {
                     Err(e) => Err(Failure::of(matches!(e, DictionaryError::Budget(_)), e)),
                 }
             }
-            Self::Call(c, r) => run_call(c, r, input, memory),
+            Self::Call(c, r) => run_call(c, r, input, memory, None).map(drop),
             Self::Sssp(r) => {
                 let g = Graph::open(&input.graph.map, memory)
                     .map_err(|e| Failure::of(matches!(e, OpenError::Budget(_)), e))?;
@@ -939,18 +960,20 @@ fn events<'g>(
 }
 
 /// The plan of `called` in `regime` on the graph of `facts` within `budget`, on
-/// [`THREADS`] threads, read by buffered reads when it streams.
+/// [`THREADS`] threads, read by buffered reads when it streams, on a machine whose memory is
+/// `system`.
 fn plan(
     called: Called,
     regime: Regime,
     facts: &planner::GraphFacts,
     budget: u64,
+    system: Option<SystemMemory>,
 ) -> Result<planner::Plan, Failure> {
     let call = called.call();
     let machine = planner::Machine {
         cores: THREADS,
         hardware_threads: THREADS,
-        memory: None,
+        memory: system,
         storage: None,
         pages: everygraph_io::PAGES.rounding(),
     };
@@ -969,8 +992,15 @@ fn plan(
 
 /// Runs `called` in `regime` on its graph file of `input` within `memory`, as `everygraph
 /// run` does: the graph opened in the budget, the call planned in the budget whose ledger
-/// `memory` is (refused before any work below the plan's peak), then carried out.
-fn run_call(called: Called, regime: Regime, input: &Input, memory: &Memory) -> Result<(), Failure> {
+/// `memory` is (refused before any work below the plan's peak), then carried out. Returns the
+/// plan.
+fn run_call(
+    called: Called,
+    regime: Regime,
+    input: &Input,
+    memory: &Memory,
+    system: Option<SystemMemory>,
+) -> Result<planner::Plan, Failure> {
     let op = Op::Call(called, regime);
     let file = input.graph_of(op);
     let mut g = Opened::open(file, memory)
@@ -979,7 +1009,7 @@ fn run_call(called: Called, regime: Regime, input: &Input, memory: &Memory) -> R
     let events = events(called, graph, &mut g.facts, memory)?;
     // The ledger is what is left and what the open file holds.
     let budget = input.budget_for(memory.available().saturating_add(g.facts.held), op);
-    let plan = plan(called, regime, &g.facts, budget)?;
+    let plan = plan(called, regime, &g.facts, budget, system)?;
     if let Some(r) = plan.refusal() {
         let budget = r.error != "Unsupported";
         return Err(Failure::of(budget, r));
@@ -1004,7 +1034,7 @@ fn run_call(called: Called, regime: Regime, input: &Input, memory: &Memory) -> R
     };
     let mut session = Session::new();
     match run::execute(&plan, &lists, memory, &mut session, &|_| {}, None) {
-        Ok(_) => Ok(()),
+        Ok(_) => Ok(plan),
         Err(RunError::Kernel(e)) => Err(kernel(e)),
         Err(RunError::Refused(r)) => Err(Failure::Budget(format!("{r:?}"))),
         Err(e) => Err(other(e)),

@@ -217,15 +217,12 @@ impl Doc<'_> {
             let reason = regime["reason"].as_str().unwrap_or_default();
             labelled(out, "plan", &format!("{words} — {reason}"));
             known(out, &d["graph"]);
-            if d["state"]["upper_bounds"].as_bool() == Some(true) {
-                labelled(
-                    out,
-                    "note",
-                    "experimental: these figures are upper bounds; a run holds far less",
-                );
-            }
-            if let Some(reason) = d["output"]["unkept"]["reason"].as_str() {
-                labelled(out, "note", reason);
+            let notes = [
+                &regime["read_again"]["reason"],
+                &d["output"]["unkept"]["reason"],
+            ];
+            for note in notes.into_iter().filter_map(Value::as_str) {
+                labelled(out, "note", note);
             }
         }
         out.push('\n');
@@ -386,20 +383,26 @@ impl Doc<'_> {
         let from = self.origin();
         let peak = size(self.peak("bytes"));
         let refusal = &d["refusal"];
-        let counts = d["checkpoint"]["counts"].as_str();
+        let checkpoint = &d["checkpoint"];
         let disk = refusal["error"] == "InsufficientDisk";
         let memory = refusal["needs_bytes"].as_u64().filter(|_| !disk);
-        let value = match (refusal.is_null(), counts) {
+        let value = match (refusal.is_null(), checkpoint["counts"].as_str()) {
             (true, _) if !self.bounded() => {
                 format!("peak at least {peak} of {budget} budget{from}: no bound")
             }
             (true, Some(what)) => {
                 let counting = size(self.peak("counting_bytes"));
                 let count = format!("{counting} of {budget} budget{from} to count {what},");
-                let then = format!("then up to {peak}: decided once they are counted");
+                let decided = match checkpoint["then"].as_str() {
+                    Some(left) => format!("it is counted, and again at {left}"),
+                    None => "they are counted".to_owned(),
+                };
+                let then = format!("then up to {peak}: decided once {decided}");
                 // Two lines, broken after the count; filled to 80 where the first passes.
                 let text = if VALUE_AT + count.chars().count() <= WIDTH {
-                    format!("  fits     {count}\n{:VALUE_AT$}{then}", "")
+                    let under = " ".repeat(VALUE_AT);
+                    let then = wrap(&under, VALUE_AT, &then, WIDTH);
+                    format!("  fits     {count}\n{then}")
                 } else {
                     wrap("  fits     ", VALUE_AT, &format!("{count} {then}"), WIDTH)
                 };
@@ -408,7 +411,14 @@ impl Doc<'_> {
             }
             (true, None) => format!("peak {peak} of {budget} budget{from}"),
             (false, _) => match memory {
-                Some(needs) => format!("no — needs {}, the budget is {budget}", size(needs)),
+                Some(needs) => {
+                    let least = if refusal["cause"]["checkpoint"].is_null() {
+                        ""
+                    } else {
+                        "at least "
+                    };
+                    format!("no — needs {least}{}, the budget is {budget}", size(needs))
+                }
                 None => format!("no — {}", refusal["why"].as_str().unwrap_or_default()),
             },
         };
