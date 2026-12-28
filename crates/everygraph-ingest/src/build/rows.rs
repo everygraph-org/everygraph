@@ -325,12 +325,16 @@ impl Digest {
             Key::Bytes(id) => xxh3_64(id),
         };
         let mut loops = 0;
-        let Ok(()) = edges.source.rows(edges.target, |_, source, target| {
-            self.mix(id(source));
-            self.mix(id(target));
-            loops += u64::from(source == target);
-            Ok::<_, Infallible>(())
-        });
+        let Ok(()) = edges.source.rows(
+            edges.target,
+            #[inline(always)]
+            |_, source, target| {
+                self.mix(id(source));
+                self.mix(id(target));
+                loops += u64::from(source == target);
+                Ok::<_, Infallible>(())
+            },
+        );
         self.rows += widen(edges.len());
         loops
     }
@@ -693,18 +697,22 @@ impl<'a, 'd, E: EdgeTable, D: ByteSource + Sync, T: FromRow> Rows<'a, 'd, E, D, 
         let mut rows = buffer(&self.in_flight.memory, edges.len(), IN_FLIGHT)?;
         // The source before, and its id: in rows sorted by source, that of the next one too.
         let mut last = None;
-        edges.source.rows(edges.target, |row, source, target| {
-            let u = match last {
-                Some((key, id)) if key == source => id,
-                _ => self.dictionary.id_of_member(source)?,
-            };
-            last = Some((source, u));
-            if let (Some(u), Some(v)) = (u, self.dictionary.id_of_member(target)?) {
-                let pair = u64::from(u.get()) << 32 | u64::from(v.get());
-                rows.push((pair, T::payload(edges, row, at + widen(row))));
-            }
-            Ok::<_, DictionaryError>(())
-        })?;
+        edges.source.rows(
+            edges.target,
+            #[inline(always)]
+            |row, source, target| {
+                let u = match last {
+                    Some((key, id)) if key == source => id,
+                    _ => self.dictionary.id_of_member(source)?,
+                };
+                last = Some((source, u));
+                if let (Some(u), Some(v)) = (u, self.dictionary.id_of_member(target)?) {
+                    let pair = u64::from(u.get()) << 32 | u64::from(v.get());
+                    rows.push((pair, T::payload(edges, row, at + widen(row))));
+                }
+                Ok::<_, DictionaryError>(())
+            },
+        )?;
         Ok(rows)
     }
 }

@@ -743,7 +743,7 @@ impl<'a, Sc: Scratch> Worker<'_, 'a, Sc> {
     /// # Panics
     ///
     /// Never: a worker holds its state from [`Collector::worker`] until it is dropped.
-    #[inline]
+    #[inline(always)]
     pub fn add(&mut self, position: u64, key: Key<'_>) -> Result<Added, DictionaryError> {
         let c = self.collector;
         let Some(dense) = &c.dense else {

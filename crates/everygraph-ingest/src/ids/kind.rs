@@ -146,7 +146,8 @@ impl<'a> Keys<'a> {
     }
 
     /// Calls `f` with the number and the two keys of each row of two columns of one type. It
-    /// is one loop for each type, so that what `f` does of a key is chosen once.
+    /// is one loop for each type, so that what `f` does of a key, when it is inlined, is chosen
+    /// once.
     #[inline]
     pub(crate) fn rows<E>(
         self,

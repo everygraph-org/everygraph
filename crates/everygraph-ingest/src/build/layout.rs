@@ -732,6 +732,9 @@ pub(super) struct Layout {
 
 const WINDOW_BITS: u32 = 16;
 
+/// The buckets of a window that are passed one by one ([`Layout::bucket_of`]).
+const FEW: usize = 4;
+
 /// Windows of `2^WINDOW_BITS` nodes, the end of `nodes` nodes in the last.
 fn windows(nodes: u32) -> u64 {
     u64::from(nodes >> WINDOW_BITS) + 1
@@ -802,9 +805,22 @@ impl Layout {
     }
 
     /// The bucket of node `v`.
+    #[inline]
     pub(super) fn bucket_of(&self, v: u32) -> usize {
         let w = usize_of(v >> WINDOW_BITS);
-        let low = usize_of(self.windows[w]);
+        let first = usize_of(self.windows[w]);
+        // Most windows hold a few buckets, passed one by one; only one of many is searched.
+        for b in first..first + FEW {
+            if v < self.starts[b + 1] {
+                return b;
+            }
+        }
+        self.bucket_from(w, first + FEW, v)
+    }
+
+    /// The bucket of node `v` of window `w`, `low` or one after it.
+    #[inline(never)]
+    fn bucket_from(&self, w: usize, low: usize, v: u32) -> usize {
         let high = self
             .windows
             .get(w + 1)

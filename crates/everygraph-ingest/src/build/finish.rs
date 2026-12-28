@@ -157,49 +157,60 @@ fn finish_bucket<T: Item>(
         held.bytes(),
         "a bucket makes what its plan counts"
     );
-    let mut repeated = false;
+    let mut counts = PairCounts::default();
     for local in 0..nodes {
         let v = first + u32::try_from(local).expect("buckets hold 2^16 nodes");
         let (s, e) = (usize_of(starts[local]), usize_of(starts[local + 1]));
         let run = &mut ordered[s..e];
         run.sort_unstable_by_key(|x| x.key(events));
         let (mut distinct, mut j) = (0, 0);
-        while j < run.len() {
-            let t = run[j].target();
-            let k = j + run[j..].partition_point(|x| x.target() == t);
+        while let Some(&item) = run.get(j) {
+            let t = item.target();
+            let same = |x: &T| x.target() == t;
+            let mut k = j + 1;
+            while run.get(k).is_some_and(same) {
+                k += 1;
+            }
             let m = widen(k - j);
             T::pair(&run[j..k], how.columns, &mut out.columns);
             // Each pair once, in place: what is overwritten is done with.
-            run[distinct] = run[j];
-            distinct += 1;
+            run[distinct] = item;
             j = k;
-            let c = &mut out.counts;
-            c.entries += 1;
-            c.events += if events { m } else { 1 };
-            c.most = c.most.max(m);
-            if graph.directed || v <= t {
-                c.pairs += 1;
-                c.repeats += m - 1;
-                if v == t {
-                    c.loop_pairs += 1;
-                    c.loop_rows += m;
+            counts.pairs += u64::from(graph.directed || v <= t);
+            if m > 1 {
+                counts.most = counts.most.max(m);
+                counts.repeats += if graph.directed || v <= t { m - 1 } else { 0 };
+                if let Some(ms) = &mut out.multiplicities {
+                    // Every entry before this one that is not there has one.
+                    ms.resize(to_usize(counts.entries) + distinct, 1);
+                    ms.push(
+                        u32::try_from(m)
+                            .map_err(|_| BuildError::TooLarge("a pair with 2^32 events or more"))?,
+                    );
                 }
             }
-            if let Some(ms) = &mut out.multiplicities {
-                ms.push(
-                    u32::try_from(m)
-                        .map_err(|_| BuildError::TooLarge("a pair with 2^32 events or more"))?,
-                );
-                repeated |= m > 1;
+            if v == t {
+                counts.loop_pairs += 1;
+                counts.loop_rows += m;
             }
+            distinct += 1;
         }
+        counts.entries += widen(distinct);
         let targets = run[..distinct].iter().map(|x| x.target());
         out.lists.add_list(v, targets.clone());
         out.index.push(targets, &mut out.data)?;
     }
-    if !repeated {
-        out.multiplicities = None;
-    }
+    counts.most = counts.most.max(u64::from(counts.entries > 0));
+    counts.events = if events { widen(n) } else { counts.entries };
+    // Only of a bucket in which a pair repeats.
+    out.multiplicities = out
+        .multiplicities
+        .filter(|ms| !ms.is_empty())
+        .map(|mut ms| {
+            ms.resize(to_usize(counts.entries), 1);
+            ms
+        });
+    out.counts = counts;
     // Freed before `held` shrinks to what the result keeps.
     drop((starts, ordered));
     // Each buffer from the pages holds whole pages.
