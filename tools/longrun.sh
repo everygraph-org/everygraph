@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 #
-# The long-run queue of this host: the checks too slow for a gate, one job at a time, at
-# any hour, on the half of the cores of the host lock's class `long` (tools/host_lock.sh),
-# so that the gates go on beside it.
+# The long-run queue of this host: the checks too slow for a gate and the measurements of
+# time, one job at a time, at any hour.
 #
-#   tools/longrun.sh add [@REF] JOB...   append a job to the queue
+#   tools/longrun.sh add [--now] [@REF] JOB...
+#                                        append a job to the queue; --now: a measurement that
+#                                        a decision waits for (below)
 #   tools/longrun.sh start               start the runner, detached, unless one runs; it is
 #                                        the main checkout's, whatever worktree starts it
-#   tools/longrun.sh run                 the runner: runs the queue's first job until the
-#                                        queue is empty
+#   tools/longrun.sh run                 the runner: runs the queue's jobs until it is empty
 #   tools/longrun.sh list                the running job, the queue, the last results
 #
 # A job runs on origin/dev as fetched when it starts, or on origin's REF. Jobs:
@@ -28,7 +28,26 @@
 #   gate ARGS...               tools/gate.sh ARGS, for example `gate full --miri`, or
 #                              `gate merge --only oracle-seeded` (the oracle's seeded half)
 #   repeat PACKAGE TEST NAME N  N runs of test NAME of test binary TEST of PACKAGE
-#                              (release), as many at once as the half has CPUs
+#                              (release), as many at once as there are CPUs
+#   time COMMAND...            a measurement of time: a command, run in the worktree
+#
+# A job that measures no time gives way to all other work: it has the CPU weight `idle`
+# (tools/bound.sh), so it gets what the gates leave of the cores, and its tests get long time
+# limits (the nextest profile `queue`).
+#
+# A measurement of time (`time`, and a `matrix` subset whose kind in bench/matrix.toml is not
+# `thresholds`) goes first in the queue, and has the half `long` of the cores for itself
+# (tools/host_lock.sh). It starts by itself when nobody works: no gate runs, and at ten looks
+# $EVERYGRAPH_LONGRUN_POLL seconds apart (default 60) no command but a shell has its directory
+# in a worktree beside the main checkout. Until then the other jobs run, and with none of them
+# the runner looks again. With --now it waits only for what holds the cores: a mutant run
+# started by hand, then the gates that run already. Those that start later stay on the other
+# half.
+#
+# The queue keeps the words of a job, not their quotes: a word with a space in it, or an empty
+# one, is refused. Put such a command in a script.
+#
+# A runner that is stopped (SIGTERM, SIGINT) stops its job, which stays in the queue.
 #
 # Each job holds the class `long` (scripts inside it do not take it again) and runs under
 # tools/bound.sh with a limit of $EVERYGRAPH_LONGRUN_MEMORY (default 24G), and at most
@@ -37,11 +56,12 @@
 #
 #   DATE COMMIT JOB...: ok|failed|empty EVIDENCE exit=N wall=Ns log=PATH
 #
-# `ok` is exit 0 with evidence that the job ran something: tests=, runs=, mutants= or
-# steps= above zero. `empty` is exit 0 without it: the job counts as not run. `failed` is
-# any other exit (a failed test or run, a fuzz find, a missed mutant, a build error). A job
-# stays first in the queue until its line is written, so a runner that dies leaves it for
-# the next one.
+# `ok` is exit 0 with evidence that the job ran something: tests=, runs=, mutants=, steps= or
+# lines= (of the output of a `time` job) above zero. `empty` is exit 0 without it: the job
+# counts as not run. `failed` is any other exit (a failed test or run, a fuzz find, a missed
+# mutant, a build error). The log of a mutant job ends with its missed mutants and, apart,
+# those that timed out. A job stays in the queue until its line is written, so a runner that
+# dies leaves it for the next one.
 #
 # `ok` for a matrix job is exit 0 with cells= above zero; `failed` includes a broken
 # guarantee outside the known list of bench/matrix.toml (--check). A matrix job's cells
@@ -56,7 +76,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 root=$PWD
 
-usage() { sed -n '8,31p' "$root/tools/longrun.sh" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '7,34p' "$root/tools/longrun.sh" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 dir=${EVERYGRAPH_LONGRUN:-}
 if [ -z "$dir" ]; then
   dir=${EVERYGRAPH_SCRATCH:-$(dirname "${EVERYGRAPH_DATA:?set EVERYGRAPH_LONGRUN, EVERYGRAPH_SCRATCH or EVERYGRAPH_DATA}")/scratch}/longrun
@@ -69,7 +89,7 @@ touch "$queue" "$results"
 check() {
   case "${1:-} $#" in
     "sizes 1" | "fuzz 2" | "fuzz 3" | "mutants 3" | "mutants 4" | "repeat 5") ;;
-    tier\ * | gate\ * | matrix\ *) [ $# -ge 2 ] ;;
+    tier\ * | gate\ * | matrix\ * | time\ *) [ $# -ge 2 ] ;;
     *) return 1 ;;
   esac
   case $1 in
@@ -79,17 +99,89 @@ check() {
   esac
 }
 
-# The queue's first line; empty when there is none.
-first() { (flock 6; head -n 1 "$queue") 6>>"$dir/queue.lock"; }
+# timed JOB...: status 0 when the job measures time. A subset that this checkout does not
+# know counts as one: it waits for a quiet host, where it does no harm.
+timed() {
+  case $1 in
+    time) ;;
+    matrix) python3 -I - "$root/bench/matrix.toml" "$2" <<'PY'
+import sys, tomllib
+kinds = {s["name"]: s.get("kind") for s in tomllib.load(open(sys.argv[1], "rb"))["subset"]}
+sys.exit(kinds.get(sys.argv[2]) == "thresholds")
+PY
+      ;;
+    *) return 1 ;;
+  esac
+}
+
+# at_work: a line for each command that works in a worktree of the repository: its directory
+# is there, and it is no shell (one may stay open for days) and not of the queue. The main
+# checkout, the first of the list, is no place of work.
+at_work() {
+  local dir cwd w trees name
+  mapfile -t trees < <(git worktree list --porcelain | sed -n 's/^worktree //p' | tail -n +2 | grep -vxF "$wt")
+  while read -r dir cwd; do
+    for w in "${trees[@]}"; do
+      [[ $cwd/ == "$w"/* ]] || continue
+      name=$(cat "$dir/comm" 2>/dev/null) || break
+      case $name in bash | sh | dash | zsh | fish | tmux* | claude | sccache) ;; *) echo "$name (pid ${dir#/proc/}) in $w" ;; esac
+      break
+    done
+  done < <(find /proc/[0-9]*/cwd -maxdepth 0 -printf '%h %l\n' 2>/dev/null)
+}
+
+# quiet: status 0 when nobody works at any of ten looks, $poll seconds apart. Between two
+# commands of someone who works there is none for a while.
+quiet() {
+  local _
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    [ -z "$(at_work)" ] || return 1
+    sleep "$poll" 9>&-
+  done
+}
+
+# next: sets `line` to the line of the queue to run now, and `kind` to `time` or `work`; `line` is
+# empty when each job that is left waits for a quiet host. Status 1 when the queue is empty. For
+# a measurement that is due it holds the cores (time_cores) on return.
+next() {
+  local lines l words work="" have=0 busy=0
+  line="" kind=work
+  mapfile -t lines < <( (flock 5; cat "$queue") 5>>"$dir/queue.lock")
+  for l in "${lines[@]}"; do
+    [ -n "$l" ] || continue
+    have=1
+    read -ra words <<<"$l"
+    [ "${words[0]}" != --now ] || words=("${words[@]:1}")
+    [[ ${words[0]:-} != @* ]] || words=("${words[@]:1}")
+    if ! check "${words[@]}" || ! timed "${words[@]}"; then work=${work:-$l}; continue; fi
+    if [[ $l == "--now "* ]]; then
+      echo "$$ nothing: $l waits for what holds the cores" >"$dir/running"
+      until time_cores; do
+        # The gates leave it a half only once no long run is in its way.
+        # shellcheck disable=SC2154  # from tools/host_lock.sh
+        if class_free long; then echo $$ >"$host_time_first"; else rm -f "$host_time_first"; fi
+        sleep "$poll" 9>&-
+      done
+      rm -f "$host_time_first"
+    else
+      if [ "$busy" = 1 ] || ! quiet || ! time_cores; then busy=1; continue; fi
+    fi
+    line=$l kind=time
+    return 0
+  done
+  line=$work
+  [ $have = 1 ]
+}
 
 # result LINE TEXT: writes TEXT to results.txt and removes the first LINE from the queue.
 result() {
   echo "$2" >>"$results"
   (
-    flock 6
-    awk -v job="$1" '!done && $0 == job { done = 1; next } { print }' "$queue" >"$queue.new"
+    flock 5
+    # Not `-v`, which changes a backslash.
+    job="$1" awk '!done && $0 == ENVIRON["job"] { done = 1; next } { print }' "$queue" >"$queue.new"
     mv "$queue.new" "$queue"
-  ) 6>>"$dir/queue.lock"
+  ) 5>>"$dir/queue.lock"
 }
 
 # evidence KIND LOG: the job's evidence, as NAME=COUNT [more]; COUNT 0 when none.
@@ -111,6 +203,7 @@ evidence() {
         t=$((t + n)); s+=" $k=$n"
       done
       echo "mutants=$t$s" ;;
+    time) echo "lines=$(grep -c . "$log" || true)" ;;
     repeat) echo "tests=$(grep -c '^pass$' "$log" || true) failed=$(grep -c '^fail$' "$log" || true)" ;;
     matrix) local rows k n s=""
       rows=$(sed -n 's/^matrix rows: //p' "$log" | tail -n 1)
@@ -132,6 +225,7 @@ job() {
     fuzz) CARGO_TARGET_DIR=$CARGO_TARGET_DIR/fuzz tools/fuzz.sh run "$1" "${2:-1800}" ;;
     mutants)
       rm -rf target/mutants/mutants.out  # the evidence of an earlier run
+      local status=0
       if [ "$1" = diff ]; then
         local base=$2
         if [ "$base" = last ]; then
@@ -142,10 +236,13 @@ job() {
           [ -n "$base" ] || { echo "mutants diff last: no earlier mutants diff on dev; queue one with a BASE"; return 1; }
         fi
         echo "mutants of the diff since $base: $(tools/mutants.sh diff "$base")"
-        tools/mutants.sh pr 0/1
+        tools/mutants.sh pr 0/1 || status=$?
       else
-        tools/mutants.sh crate "$2" ${3:+"$3"}
-      fi ;;
+        tools/mutants.sh crate "$2" ${3:+"$3"} || status=$?
+      fi
+      tools/mutants.sh report "mutants $*"
+      return $status ;;
+    time) "$@" ;;
     tier) EVERYGRAPH_TIER=$1 cargo nextest run --workspace --locked --no-fail-fast "${@:2}" ;;
     gate) tools/gate.sh "$@" ;;
     matrix)
@@ -172,8 +269,18 @@ case ${1:-} in
   add)
     shift
     [ $# -gt 0 ] || usage
-    if [[ $1 == @* ]]; then check "${@:2}" || usage; else check "$@" || usage; fi
-    (flock 6; echo "$*" >>"$queue") 6>>"$dir/queue.lock"
+    words=("$@")
+    [ "$1" != --now ] || words=("${words[@]:1}")
+    [[ ${words[0]:-} != @* ]] || words=("${words[@]:1}")
+    check "${words[@]}" || usage
+    for w in "$@"; do
+      [[ -n $w && $w != *[[:space:]]* ]] ||
+        { echo "longrun: the queue does not keep the word \"$w\" whole: put the command in a script" >&2; exit 2; }
+    done
+    if [ "$1" = --now ] && ! timed "${words[@]}"; then
+      echo "longrun: --now is for a measurement of time; $* measures none" >&2; exit 2
+    fi
+    (flock 5; echo "$*" >>"$queue") 5>>"$dir/queue.lock"
     echo "longrun: queued: $* ($(wc -l <"$queue") in the queue)" ;;
   start)
     [ $# = 1 ] || usage
@@ -199,35 +306,60 @@ case ${1:-} in
     flock -n 9 || { echo "longrun: a runner already runs"; exit 75; }
     # shellcheck source=tools/host_lock.sh
     . tools/host_lock.sh
-    host_pin long
+    poll=${EVERYGRAPH_LONGRUN_POLL:-60}
     export EVERYGRAPH_HOST_CLASS=long CARGO_TARGET_DIR=$dir/target TMPDIR=$dir/tmp
     wt=$dir/wt
     [ -d "$wt" ] || git worktree add -q --detach "$wt" origin/dev
-    trap 'rm -f "$dir/running"' EXIT
-    while line=$(first) && [ -n "$line" ]; do
+    trap 'rm -f "$dir/running"; [ "$(cat "$host_time_first" 2>/dev/null)" != $$ ] || rm -f "$host_time_first"' EXIT
+    # stop: ends the running job, whose `timeout` passes the signal on to all that it started. Set
+    # only while a job runs: bash runs a trap after the command in the foreground, and a wait
+    # for the lock may take a day.
+    # shellcheck disable=SC2317  # called by the trap
+    stop() { kill "$running" 2>/dev/null; wait "$running"; [ "$kind" = work ] || server_cores all; exit 143; }
+    while next; do
+      if [ -z "$line" ]; then
+        echo "$$ nothing: what is left waits until nobody works" >"$dir/running"
+        sleep "$poll" 9>&-; continue
+      fi
       read -ra words <<<"$line"
+      [ "${words[0]}" != --now ] || words=("${words[@]:1}")
+      shown=${line#--now }
       ref=origin/dev
       if [[ ${words[0]} == @* ]]; then ref=origin/${words[0]#@}; words=("${words[@]:1}"); fi
-      if ! check "${words[@]}"; then result "$line" "$(date +%FT%T) - $line: refused, not a job"; continue; fi
+      if ! check "${words[@]}"; then result "$line" "$(date +%FT%T) - $shown: refused, not a job"; continue; fi
       git -C "$wt" fetch -q origin || echo "longrun: fetch failed; $ref as last fetched"
       if ! git -C "$wt" checkout -q -f --detach "$ref"; then
-        result "$line" "$(date +%FT%T) - $line: refused, no commit $ref"; continue
+        result "$line" "$(date +%FT%T) - $shown: refused, no commit $ref"; continue
       fi
       commit=$(git -C "$wt" rev-parse --short HEAD)
       log=$dir/logs/$(date +%Y%m%dT%H%M%S)-${words[0]}.log
       echo "$$ $commit $line since $(date +%T)" >"$dir/running"
       EVERYGRAPH_LOCK_WAIT_S=${EVERYGRAPH_LOCK_WAIT_S:-86400} take_host_lock long "[longrun] ${words[0]}" "tools/longrun.sh: $line" ||
-        { result "$line" "$(date +%FT%T) $commit $line: failed no long lock exit=75 wall=0s"; continue; }
+        { exec 6>&-; result "$line" "$(date +%FT%T) $commit $shown: failed no long lock exit=75 wall=0s"; continue; }
       t0=$SECONDS status=0
       mark=$dir/tmp/start; touch "$mark"
       # SIGINT back to its default: a runner started in the background ignores it, and the
       # Python package's Ctrl-C tests then fail.
       # A mutant or a test that the kernel kills for memory is one result of the job, which
-      # goes on. Without the shared compile cache: its server is on the lanes' half of the
-      # cores, and the build of a mutant is of no use to anyone else.
-      (EVERYGRAPH_LOCK_HELD=long "$root/tools/bound.sh" --first "${EVERYGRAPH_LONGRUN_MEMORY:-24G}" \
-        env --default-signal=INT -u RUSTC_WRAPPER timeout -k 60 "${EVERYGRAPH_LONGRUN_TIMEOUT:-43200}" "$root/tools/longrun.sh" job "$wt" "${words[@]}") \
-        8>&- 9>&- </dev/null >"$log" 2>&1 || status=$?
+      # goes on. Without the shared compile cache: its server compiles at the weight of the
+      # gates, and on their half while a measurement runs.
+      (
+        bound=("$root/tools/bound.sh" --first)
+        if [ "$kind" = time ]; then
+          host_pin long; server_cores gate
+        else
+          bound+=(--weight idle)
+          # A REF from before the profile has the time limits of its own.
+          ! grep -qxF '[profile.queue]' "$wt/.config/nextest.toml" 2>/dev/null || export NEXTEST_PROFILE=queue
+        fi
+        EVERYGRAPH_LOCK_HELD=long exec "${bound[@]}" "${EVERYGRAPH_LONGRUN_MEMORY:-24G}" \
+        env --default-signal=INT -u RUSTC_WRAPPER timeout -k 60 "${EVERYGRAPH_LONGRUN_TIMEOUT:-43200}" "$root/tools/longrun.sh" job "$wt" "${words[@]}"
+      ) 6>&- 8>&- 9>&- </dev/null >"$log" 2>&1 & running=$!
+      trap stop TERM INT
+      wait "$running" || status=$?
+      trap - TERM INT
+      [ "$kind" = work ] || server_cores all
+      exec 6>&-
       [ "$host_lock_taken" = 0 ] || exec 8>&-
       if [ "${words[0]}" = fuzz ]; then
         find "$wt"/crates/*/fuzz/artifacts -type f -newer "$mark" -exec cp {} "$dir/finds/" \; 2>/dev/null || true
@@ -236,7 +368,8 @@ case ${1:-} in
       if [ $status != 0 ]; then verdict=failed
       elif [[ $ev =~ ^[a-z]+=[1-9] ]]; then verdict=ok
       else verdict=empty; fi
-      result "$line" "$(date +%FT%T) $commit $line: $verdict $ev exit=$status wall=$((SECONDS - t0))s log=$log"
+      result "$line" "$(date +%FT%T) $commit $shown: $verdict $ev exit=$status wall=$((SECONDS - t0))s log=$log"
+      rm -f "$dir/running"
     done ;;
   job) shift; job "$@" ;;
   *) usage ;;

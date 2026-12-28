@@ -169,8 +169,18 @@ pub fn arb_undirected_graph(max_n: u32) -> impl Strategy<Value = Graph> {
 pub fn config(cases: u32) -> ProptestConfig {
     ProptestConfig {
         cases,
-        failure_persistence: Some(Box::new(Saved)),
+        failure_persistence: Some(Box::new(Saved { replay: true })),
         ..ProptestConfig::default()
+    }
+}
+
+/// [`config`] that saves a failing case and replays none: for the runs of one property that
+/// go beside the one that replays.
+#[must_use]
+pub fn config_without_replay(cases: u32) -> ProptestConfig {
+    ProptestConfig {
+        failure_persistence: Some(Box::new(Saved { replay: false })),
+        ..config(cases)
     }
 }
 
@@ -186,13 +196,15 @@ pub fn config_with_miri(native: u32, miri: u32) -> ProptestConfig {
 /// integration test in `tests/` as well as for a unit test in `src/`.
 const FILE: FileFailurePersistence = FileFailurePersistence::WithSource("proptest-regressions");
 
-/// The failure persistence of [`config`].
+/// The failure persistence of [`config`], and without `replay` of [`config_without_replay`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Saved;
+struct Saved {
+    replay: bool,
+}
 
 impl FailurePersistence for Saved {
     fn load_persisted_failures2(&self, source_file: Option<&'static str>) -> Vec<PersistedSeed> {
-        if cfg!(miri) {
+        if cfg!(miri) || !self.replay {
             return Vec::new();
         }
         FILE.load_persisted_failures2(source_file)
@@ -220,7 +232,7 @@ impl FailurePersistence for Saved {
     }
 
     fn eq(&self, other: &dyn FailurePersistence) -> bool {
-        other.as_any().is::<Self>()
+        other.as_any().downcast_ref() == Some(self)
     }
 
     fn as_any(&self) -> &dyn Any {

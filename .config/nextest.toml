@@ -23,6 +23,24 @@ final-status-level = "slow"
 slow-timeout = { period = "60s", terminate-after = 8 }
 final-status-level = "slow"
 
+# The jobs of the long-run queue that measure no time: they get only the time that the other
+# work of the host leaves (tools/longrun.sh), so a test is killed after an hour, whatever the
+# overrides of `default` say.
+[profile.queue]
+
+[[profile.queue.overrides]]
+filter = "all()"
+slow-timeout = { period = "60s", terminate-after = 60 }
+
+# The mutant runs (tools/mutants.sh): no test is killed here. A killed test is a failed one, and
+# would make a mutant that never ends a caught one; cargo-mutants has the limit, and lists it
+# as a TIMEOUT.
+[profile.mutants]
+
+[[profile.mutants.overrides]]
+filter = "all()"
+slow-timeout = { period = "60s" }
+
 # Coverage runs (`cargo llvm-cov nextest --profile coverage`): instrumented code runs
 # slower: a test is reported after 5 minutes and killed after 25.
 [profile.coverage]
