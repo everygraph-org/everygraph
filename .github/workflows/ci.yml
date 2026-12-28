@@ -14,13 +14,16 @@
 # Which jobs run (the job `plan` decides; every job but the no-OOM one also needs lint):
 # - push to dev: every job, but Miri and TSan only when the push changes a module that
 #   allows `unsafe`, the safe code it relies on, its Miri tests, or what they run with
-#   (UNSAFE_PATHS below), since the last push run that passed;
+#   (UNSAFE_PATHS below), and the 32-bit tests of the engine only when it changes the
+#   planner, since the last push run that passed;
 # - nightly: the no-OOM nightly sizes and the performance gate (gate.yml, dev against the
-#   last commit it passed) and lint (new advisories); every other job too when dev
-#   differs from the last push run that passed by more than documents;
+#   last commit it passed), lint (new advisories) and the 32-bit tests of the engine, which
+#   a push may have left out; every other job too when dev differs from the last push run
+#   that passed by more than documents;
 # - weekly (Sunday): every job, Miri and TSan included;
 # - by hand: what a push runs, Miri and TSan included, or one group (input `only`); `ready`
-#   is what no gate runs before a merge: the three platforms and the 32-bit tests.
+#   is what no gate runs before a merge: the three platforms and the 32-bit tests, those of
+#   the engine when the branch changes a crate that they build.
 # `ci-ok` is the summary of the run; `main` moves only to a commit whose push run passed.
 
 name: CI
@@ -101,12 +104,36 @@ jobs:
       linux: ${{ steps.jobs.outputs.linux }}
       i686: ${{ steps.jobs.outputs.i686 }}
       platforms: ${{ steps.jobs.outputs.platforms }}
+      platforms-matrix: ${{ steps.matrix.outputs.platforms }}
       sanitizers: ${{ steps.jobs.outputs.sanitizers }}
       no-oom: ${{ steps.jobs.outputs.no-oom }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # macOS and Windows take two jobs, since the build of the tests is more than half of their
+      # time. The packages of `rest` are all but those of `first`: a new one is in it.
+      - name: The parts of the platforms job
+        id: matrix
+        env:
+          PLATFORM: ${{ inputs.platform || 'all' }}
+          WHOLE: --workspace --exclude everygraph-memtest
+          PACKAGES: ${{ inputs.packages }}
+        run: |
+          first="-p everygraph-engine -p everygraph-ingest -p everygraph-kernels"
+          parts=()
+          part() { parts+=("$(jq -cn --arg os "$1" --arg part "$2" --arg packages "$3" '$ARGS.named')"); }
+          for system in macos=macos-15 windows=windows-2025 linux-arm=ubuntu-24.04-arm; do
+            os=${system#*=}
+            [[ $PLATFORM == all || $PLATFORM == "${system%=*}" ]] || continue
+            if [[ $system == linux-arm=* || ${PACKAGES:-$WHOLE} != "$WHOLE" ]]; then
+              part "$os" whole "${PACKAGES:-$WHOLE}"
+            else
+              part "$os" first "$first"
+              part "$os" rest "$WHOLE ${first//-p /--exclude }"
+            fi
+          done
+          echo "platforms=$(printf '%s\n' "${parts[@]}" | jq -cs .)" | tee -a "$GITHUB_OUTPUT"
       # Besides the modules that allow `unsafe` (docs/tools/check_drift.py --unsafe): the
       # rest of a module that is a directory; the safe code that their SAFETY comments rely
       # on (`par.rs` for the core's `node_array/fill.rs`, io's `claim.rs` and `mmap.rs` for
@@ -136,6 +163,7 @@ jobs:
         run: |
           runs="repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs"
           linux=true i686=true platforms=true sanitizers=true no_oom=false
+          engine=true  # the 32-bit tests of the engine, a part of i686
           # The files that differ from the last push run that passed, in changed.txt.
           changed_since_green() {
             local base
@@ -161,19 +189,31 @@ jobs:
                   ! grep -qE "${UNSAFE_PATHS// /}" "$RUNNER_TEMP/changed.txt"; then
                   sanitizers=false
                 fi
+                grep -qE '^crates/everygraph-engine/(src|tests)/planner/' "$RUNNER_TEMP/changed.txt" || engine=false
               fi
               ;;
             workflow_dispatch)
               if [ "$ONLY" != all ]; then
-                linux=false i686=false platforms=false sanitizers=false
+                linux=false i686=false platforms=false sanitizers=false engine=false
                 case $ONLY in
-                  ready) i686=true platforms=true ;;
-                  linux) linux=true i686=true ;; platforms) platforms=true ;;
+                  ready)
+                    i686=true platforms=true engine=true
+                    if git fetch -q --unshallow --filter=blob:none origin "$GITHUB_SHA" +refs/heads/dev:refs/remotes/origin/dev &&
+                      python3 tools/changed_crates.py origin/dev > "$RUNNER_TEMP/crates.txt"; then
+                      # Nothing differs on dev itself: the whole.
+                      [ ! -s "$RUNNER_TEMP/crates.txt" ] ||
+                        grep -qxE 'everygraph-engine|--workspace' "$RUNNER_TEMP/crates.txt" || engine=false
+                    fi ;;
+                  linux) linux=true i686=true engine=true ;; platforms) platforms=true ;;
                   sanitizers) sanitizers=true ;; no-oom) no_oom=true ;;
                 esac
               fi
               ;;
           esac
+          parts=()
+          [ $i686 = false ] || parts+=('"i686"')
+          [ $engine = false ] || parts+=('"i686-engine"')
+          i686="[$(IFS=,; echo "${parts[*]}")]"
           for job in linux i686 platforms sanitizers no-oom; do
             v=${job//-/_}; echo "$job: ${!v}"; echo "$job=${!v}" >> "$GITHUB_OUTPUT"
           done
@@ -329,12 +369,17 @@ jobs:
         with:
           only: ${{ matrix.only }}
 
-  # The 32-bit tests (they link with the 32-bit C runtime): a job of its own, so that a
-  # branch can start it without the other jobs. The engine's are two thirds of its time.
+  # The 32-bit tests (they link with the 32-bit C runtime): jobs of their own, so that a
+  # branch can start them without the others. The engine's are two thirds of the time, and
+  # do not run on every push.
   i686:
-    name: gate (i686)
+    name: gate (${{ matrix.part }})
     needs: [plan, lint]
-    if: needs.plan.outputs.i686 == 'true'
+    if: needs.plan.outputs.i686 != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(needs.plan.outputs.i686) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 65
     steps:
@@ -384,10 +429,10 @@ jobs:
           key: multilib-${{ steps.image.outputs.version }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.ref == 'refs/heads/dev' }}
+          save-if: ${{ github.ref == 'refs/heads/dev' && matrix.part == 'i686' }}
       - uses: ./.github/actions/gate
         with:
-          only: i686
+          only: ${{ matrix.part }}
 
   # Miri and ThreadSanitizer, on the pinned nightly, over the tests that reach `unsafe`
   # code (`docs/tools/check_drift.py --unsafe` lists the modules, each with its Miri test
@@ -504,26 +549,20 @@ jobs:
   # read_modes), and it times its reads with the platform's clock (everygraph-engine's
   # measured).
   platforms:
-    name: platforms (${{ matrix.os }})
+    name: platforms (${{ matrix.os }}, ${{ matrix.part }})
     needs: [plan, lint]
     if: needs.plan.outputs.platforms == 'true'
     strategy:
       fail-fast: false
       matrix:
-        os: >-
-          ${{ fromJSON(
-            inputs.platform == 'macos' && '["macos-15"]'
-            || inputs.platform == 'windows' && '["windows-2025"]'
-            || inputs.platform == 'linux-arm' && '["ubuntu-24.04-arm"]'
-            || '["macos-15", "windows-2025", "ubuntu-24.04-arm"]') }}
+        include: ${{ fromJSON(needs.plan.outputs.platforms-matrix) }}
     runs-on: ${{ matrix.os }}
-    # Windows is the slowest: up to 52 minutes, about half of them the build of the workspace.
     timeout-minutes: 80
     defaults:
       run:
         shell: bash
     env:
-      PACKAGES: ${{ inputs.packages || '--workspace --exclude everygraph-memtest' }}
+      PACKAGES: ${{ matrix.packages }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -535,7 +574,7 @@ jobs:
           rustc --version --verbose
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.ref == 'refs/heads/dev' }}
+          save-if: ${{ github.ref == 'refs/heads/dev' && matrix.part != 'first' }}
       # Clippy on each platform: it compiles code under that platform's `cfg`, which
       # the Linux lint runs never see.
       - name: clippy
@@ -550,8 +589,10 @@ jobs:
           cargo nextest run $PACKAGES --no-tests=warn --locked --profile platforms
           cargo test $PACKAGES --doc --locked
       - name: cargo test (core, no default features)
+        if: matrix.part != 'first'
         run: cargo test -p everygraph-core --no-default-features --locked
       - name: wasm32 build (core, no default features)
+        if: matrix.part != 'first'
         run: cargo build -p everygraph-core --target wasm32-unknown-unknown --no-default-features --locked
 
   # The performance gate (gate.yml) each night and each week, dev against the last commit

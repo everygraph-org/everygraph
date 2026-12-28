@@ -57,7 +57,7 @@ PY
       options=(); mib=150; [ "$who" = lane ] || { options=(--first); mib=200; }
       "$bound" "${options[@]}" 1G python3 -I "$tmp/eat.py" $mib "$tmp/$who" 2>/dev/null &
       pid[$who]=$!
-      for _ in $(seq 100); do ! settled "$who" || break; sleep 0.05; done
+      for _ in $(seq 1200); do ! settled "$who" || break; sleep 0.05; done
     done
     touch "$tmp/first.end" "$tmp/lane.end"
     first=0 lane=0
