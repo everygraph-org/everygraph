@@ -516,7 +516,14 @@ fn keeping() -> Vec<&'static str> {
 fn a_copy_without_results_is_the_graph_alone() {
     let dir = graph("commands", "drop-results");
     let answer = |name: &str, file: &str| {
-        let out = run(&dir, &["run", name, file, "--no-keep", "--json"]);
+        let mut call = vec!["run", name, file, "--json"];
+        if keeping().contains(&name) {
+            call.push("--no-keep");
+        }
+        if name == "bfs" {
+            call.push("a");
+        }
+        let out = run(&dir, &call);
         assert_eq!(out.status.code(), Some(0), "{name}: {}", stderr(&out));
         let doc = document(&out);
         (doc["rows"].clone(), doc["summary"].clone())
@@ -559,10 +566,50 @@ fn a_copy_without_results_is_the_graph_alone() {
             }
         }
         assert!(left_out >= results, "{left_out}");
-        for name in keeping() {
+        for operation in everygraph_engine::operations() {
+            let name = operation.name;
             assert_eq!(answer(name, file), answer(name, "with.eg"), "{name} {file}");
         }
     }
+}
+
+/// `compact FILE --drop-results` that is killed while it writes leaves FILE as it was: the
+/// copy takes its place only once it is whole.
+#[test]
+#[cfg(unix)]
+fn a_stop_while_results_are_dropped_leaves_the_file_as_it_was() {
+    let dir = dir("commands", "drop-stopped");
+    let text: String = (0..100_000_u32)
+        .map(|i| format!("{i} {}\n", i.wrapping_mul(7_919) % 100_000))
+        .collect();
+    std::fs::write(dir.join("g.txt"), text).unwrap();
+    let ingest = ["ingest", "g.txt", "--undirected"];
+    assert_eq!(run(&dir, &ingest).status.code(), Some(0));
+    let kept = run(&dir, &["run", "pagerank", "g.eg"]);
+    assert_eq!(kept.status.code(), Some(0));
+    let (file, partial) = (dir.join("g.eg"), dir.join("g.eg.partial"));
+    let original = std::fs::read(&file).unwrap();
+    // The kill may come once the copy is in place: the file is then put back, and it is
+    // tried again.
+    let stopped = (0..50).any(|_| {
+        let mut compact = spawn(&dir, &["compact", "g.eg", "--drop-results"]);
+        while !partial.exists() && compact.try_wait().unwrap().is_none() {
+            std::hint::spin_loop();
+        }
+        compact.kill().unwrap();
+        compact.wait().unwrap();
+        let stopped = partial.exists();
+        if stopped {
+            assert!(std::fs::read(&file).unwrap() == original);
+        } else {
+            std::fs::write(&file, &original).unwrap();
+        }
+        stopped
+    });
+    assert!(stopped, "no kill came before the end");
+    let again = run(&dir, &["compact", "g.eg", "--drop-results"]);
+    assert_eq!(again.status.code(), Some(0), "{}", stderr(&again));
+    assert!(!partial.exists() && std::fs::read(&file).unwrap() != original);
 }
 
 /// `--no-keep` leaves the file as it is, byte for byte, and computes, whether the file holds

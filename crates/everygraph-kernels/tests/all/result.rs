@@ -59,6 +59,22 @@ fn the_top_is_largest_first_ties_in_row_order_nulls_out() {
     );
 }
 
+/// The order is `f64::total_cmp`: a NaN is above +inf, one with the sign bit below -inf, and
+/// a column of no row gives none.
+#[test]
+fn the_top_ranks_a_nan_above_infinity() {
+    let memory = Memory::unlimited();
+    let values = [1.0, f64::INFINITY, -f64::NAN, f64::NAN, f64::NEG_INFINITY];
+    let value = |i: usize| Some(values[i]);
+    let of = |n: usize| {
+        everygraph_kernels::result::top(5, n, value, &memory)
+            .unwrap()
+            .rows
+    };
+    assert_eq!(of(5), [3, 1, 0, 4, 2]);
+    assert!(of(0).is_empty());
+}
+
 #[test]
 fn the_top_agrees_with_a_full_sort() {
     let memory = Memory::unlimited();
