@@ -17,20 +17,27 @@ Exit status 0 when every cost is within its limit, 1 otherwise.
 """
 
 import sys
+from concurrent.futures import ProcessPoolExecutor
 
 from instructions import example, instructions
 
-ROWS = 2_000
-# Instructions a row: what is taken in -> the limit.
-LIMITS = {"integers": 0, "text": 0, "parquet": 0}
+# What is taken in -> rows, and the limit of the instructions a row. A row of Parquet costs so
+# little that only many of them hide what the memory allocator does.
+LIMITS = {"integers": (1_000, 2_550), "text": (1_000, 6_260), "parquet": (20_000, 182)}
 
 
 def main():
     program = example("everygraph-ingest", "ingest_cost")
     over = []
-    for table, limit in LIMITS.items():
-        one, two = (instructions([program, table, str(n * ROWS)])[0] for n in (1, 2))
-        cost = (two - one) / ROWS
+    # A process for each run: the counts of one take up to a minute.
+    with ProcessPoolExecutor() as runs:
+        counts = {
+            table: [runs.submit(instructions, [program, table, str(n * rows)]) for n in (1, 2)]
+            for table, (rows, _) in LIMITS.items()
+        }
+    for table, (rows, limit) in LIMITS.items():
+        one, two = (count.result()[0] for count in counts[table])
+        cost = (two - one) / rows
         print(f"{table}: {cost:.0f} instructions a row, at most {limit}")
         if cost > limit:
             over.append(table)

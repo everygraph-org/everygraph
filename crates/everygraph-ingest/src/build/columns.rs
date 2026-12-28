@@ -86,8 +86,10 @@ impl Item for u32 {
     }
 }
 
-/// The row of an item: its position in the input (`block << 32 | row`, which increases
-/// along the input), its weight and its time (0 for a column the graph does not have).
+/// The row of an item: its position in the input ([`EdgeTable::first_row`]), which increases
+/// along the input, its weight and its time (0 for a column the graph does not have).
+///
+/// [`EdgeTable::first_row`]: crate::table::EdgeTable::first_row
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct Row {
     pub(super) at: u64,
