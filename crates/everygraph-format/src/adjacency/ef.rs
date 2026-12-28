@@ -13,7 +13,7 @@ use super::encode::zeroed;
 const SAMPLE: usize = 64;
 
 /// The number of low bits for `len` values up to `universe` (`len ≥ 1`).
-pub(crate) fn low_bits(len: u64, universe: u64) -> u32 {
+fn low_bits(len: u64, universe: u64) -> u32 {
     let quotient = universe / len.max(1);
     if quotient < 2 {
         0
@@ -34,7 +34,7 @@ fn part_bits(len: u64, universe: u64) -> Option<(u64, u64)> {
 /// Words of the low and of the high part of a sequence, or `None` if they would not
 /// fit in memory on this target: a position in a part is a `usize`, so the bits of its
 /// whole words must count in one.
-pub(crate) fn stored_words(len: u64, universe: u64) -> Option<(usize, usize)> {
+fn stored_words(len: u64, universe: u64) -> Option<(usize, usize)> {
     let (low, high) = part_bits(len, universe)?;
     let words = |bits: u64| {
         let words = bits.div_ceil(64);
@@ -46,7 +46,7 @@ pub(crate) fn stored_words(len: u64, universe: u64) -> Option<(usize, usize)> {
 
 /// An Elias–Fano sequence in memory.
 #[derive(Clone, Debug)]
-pub(crate) struct EliasFano {
+pub(super) struct EliasFano {
     len: usize,
     l: u32,
     /// The stored low words and one zero word, so that a value may straddle two words.
@@ -58,47 +58,19 @@ pub(crate) struct EliasFano {
 }
 
 impl EliasFano {
-    /// Encodes `values`, which must be non-empty and non-decreasing; the universe is the
-    /// last value.
-    pub(crate) fn new(values: &[u64]) -> Self {
-        debug_assert!(
-            values.windows(2).all(|w| w[0] <= w[1]),
-            "values must be non-decreasing"
-        );
-        Self::with_universe(values, values.last().copied().unwrap_or(0))
-    }
-
-    /// The bits of `values` with the given universe, without checking that the values
-    /// are non-decreasing or within it (tests build damaged sequences with it). Values
-    /// whose high positions `(x >> l) + i` collide lose a one.
-    pub(crate) fn with_universe(values: &[u64], universe: u64) -> Self {
-        Self::from_values(values.len(), universe, values.iter().copied())
-            .expect("the values themselves are in memory")
-    }
-
     /// The sequence of the `len` values that `values` yields, for a universe known in
     /// advance, so that the values need not be held in memory; `None` if the parts
     /// cannot be allocated. `values` must yield at least `len` values, non-decreasing
     /// and at most `universe`; they are not checked, and those beyond the first `len`
     /// are ignored.
-    pub(crate) fn from_values(
-        len: usize,
-        universe: u64,
-        values: impl IntoIterator<Item = u64>,
-    ) -> Option<Self> {
-        let mut sequence = Self::unsampled(len, universe, values)?;
-        sequence.samples = build_samples(&sequence.high, len);
-        Some(sequence)
-    }
-
-    /// As [`from_values`](Self::from_values), without the select samples, which only
-    /// reads use: a sequence built to be written holds its stored words and two more.
+    ///
+    /// It has no select samples, which only reads use: it holds its stored words and two more,
+    /// and is only [written](Self::write).
     ///
     /// # Panics
     ///
-    /// Its reads ([`get`](Self::get), [`iter_from`](Self::iter_from)) panic: it is only
-    /// written.
-    pub(crate) fn unsampled(
+    /// Its reads ([`get_pair`](Self::get_pair), [`iter_from`](Self::iter_from)) panic.
+    pub(super) fn from_values(
         len: usize,
         universe: u64,
         values: impl IntoIterator<Item = u64>,
@@ -135,7 +107,7 @@ impl EliasFano {
     /// Bytes [`write`](Self::write) produces for `len` values up to `universe`, or
     /// `None` past `u64`. A size, the same on every target: whether this target can
     /// hold the sequence is [`stored_words`]'s answer.
-    pub(crate) fn stored_bytes(len: u64, universe: u64) -> Option<u64> {
+    pub(super) fn stored_bytes(len: u64, universe: u64) -> Option<u64> {
         let (low, high) = part_bits(len, universe)?;
         // Each part has at most 2^58 words.
         Some((low.div_ceil(64) + high.div_ceil(64)) * 8)
@@ -144,14 +116,14 @@ impl EliasFano {
     /// Reads a sequence of `len` values up to `universe` from exactly the bytes that
     /// [`write`](Self::write) produces. Checks the structure (bit counts, zero padding),
     /// not the values.
-    pub(crate) fn read(bytes: &[u8], len: u64, universe: u64) -> Result<Self, &'static str> {
+    pub(super) fn read(bytes: &[u8], len: u64, universe: u64) -> Result<Self, &'static str> {
         let (low_words, high_words) = stored_words(len, universe).ok_or("too large")?;
         if bytes.len() != (low_words + high_words) * 8 {
             return Err("Elias–Fano part has the wrong length");
         }
         let l = low_bits(len, universe);
         // With the room for the last word made first: a push past `collect`'s exact
-        // capacity would double it, and the index would hold twice its `heap_bytes`.
+        // capacity would double it.
         let words = |b: &[u8]| -> Vec<u64> {
             let mut v = Vec::with_capacity(b.len() / 8 + 1);
             v.extend(
@@ -184,7 +156,7 @@ impl EliasFano {
     }
 
     /// Appends the stored form: the low words, then the high words, little-endian.
-    pub(crate) fn write(&self, out: &mut Vec<u8>) {
+    pub(super) fn write(&self, out: &mut Vec<u8>) {
         for w in &self.low[..self.low.len() - 1] {
             out.extend_from_slice(&w.to_le_bytes());
         }
@@ -193,92 +165,20 @@ impl EliasFano {
         }
     }
 
-    /// Number of values.
-    pub(crate) fn len(&self) -> usize {
-        self.len
-    }
-
-    /// Bytes held in memory, select samples included.
-    pub(crate) fn heap_bytes(&self) -> usize {
-        (self.low.len() + self.high.len()) * 8 + self.samples.len() * size_of::<usize>()
-    }
-
-    /// Value `i`.
-    ///
-    /// # Panics
-    ///
-    /// If `i >= len`.
-    pub(crate) fn get(&self, i: usize) -> u64 {
-        assert!(
-            i < self.len,
-            "Elias–Fano index {i} out of range {}",
-            self.len
-        );
-        self.value(i, self.select(i))
-    }
-
     /// Values `i` and `i + 1`.
     ///
     /// # Panics
     ///
     /// If `i + 1 >= len`.
-    pub(crate) fn get_pair(&self, i: usize) -> (u64, u64) {
+    pub(super) fn get_pair(&self, i: usize) -> (u64, u64) {
         let mut it = self.iter_from(i);
         let a = it.next();
         let b = it.next();
         a.zip(b).expect("Elias–Fano pair out of range")
     }
 
-    /// Calls `f` with values `i`, `i + 1`, … in order, until it returns `false` or the
-    /// values run out. One tight loop, for the batch decoder's first pass (cheaper than
-    /// an iterator per value when two sequences are walked).
-    #[inline(always)]
-    pub(crate) fn scan_from(&self, i: usize, mut f: impl FnMut(u64) -> bool) {
-        if i >= self.len {
-            return;
-        }
-        let p = self.select(i);
-        let mut word = p / 64;
-        let mut bits = self.high[word] & (u64::MAX << (p % 64));
-        let l = self.l;
-        let mask = low_mask(l);
-        // The low bits as a stream: `cur` holds the next `avail` of them, and a word is
-        // read only when it runs out (one bounds check per 64 bits, not per value).
-        let bit = i * usize_of(l);
-        let mut next = bit / 64 + 1;
-        let shift = u32::try_from(bit % 64).expect("below 64");
-        let mut cur = self.low[next - 1] >> shift;
-        let mut avail = 64 - shift;
-        for j in i..self.len {
-            while bits == 0 {
-                word += 1;
-                bits = self.high[word];
-            }
-            let one_at = word * 64 + usize_of(bits.trailing_zeros());
-            bits &= bits - 1;
-            let mut x = widen(one_at - j) << l;
-            if l > 0 {
-                if avail >= l {
-                    x |= cur & mask;
-                    cur = cur.checked_shr(l).unwrap_or(0);
-                    avail -= l;
-                } else {
-                    // `avail < l < 64`: the value straddles two words.
-                    let fresh = self.low[next];
-                    next += 1;
-                    x |= (cur | (fresh << avail)) & mask;
-                    cur = fresh >> (l - avail);
-                    avail = 64 - (l - avail);
-                }
-            }
-            if !f(x) {
-                return;
-            }
-        }
-    }
-
     /// The values from `i` on.
-    pub(crate) fn iter_from(&self, i: usize) -> Iter<'_> {
+    pub(super) fn iter_from(&self, i: usize) -> Iter<'_> {
         if i >= self.len {
             return Iter {
                 ef: self,
@@ -332,7 +232,7 @@ impl EliasFano {
 
 /// Sequential access; each value costs a few instructions.
 #[derive(Clone, Debug)]
-pub(crate) struct Iter<'a> {
+pub(super) struct Iter<'a> {
     ef: &'a EliasFano,
     i: usize,
     word: usize,
@@ -429,53 +329,37 @@ mod tests {
             })
     }
 
+    /// The stored bytes of `values`, their number and the last.
+    fn written(values: &[u64]) -> (Vec<u8>, u64, u64) {
+        let universe = *values.last().unwrap();
+        let sequence = EliasFano::from_values(values.len(), universe, values.iter().copied());
+        let mut bytes = Vec::new();
+        sequence.unwrap().write(&mut bytes);
+        (bytes, values.len() as u64, universe)
+    }
+
     proptest! {
         #![proptest_config(everygraph_oracle::strategies::config(if cfg!(miri) { 4 } else { 256 }))]
 
         #[test]
         fn every_access_path_returns_the_values(values in sequence()) {
-            let ef = EliasFano::new(&values);
-            let mut bytes = Vec::new();
-            ef.write(&mut bytes);
-            let universe = *values.last().unwrap();
-            let len = values.len() as u64;
-            let back = EliasFano::read(&bytes, len, universe).unwrap();
-            for ef in [&ef, &back] {
-                prop_assert_eq!(ef.iter_from(0).collect::<Vec<_>>(), values.clone());
-                for (i, &x) in values.iter().enumerate() {
-                    prop_assert_eq!(ef.get(i), x);
-                    prop_assert_eq!(ef.iter_from(i).next(), Some(x));
-                    if i + 1 < values.len() {
-                        prop_assert_eq!(ef.get_pair(i), (x, values[i + 1]));
-                    }
-                }
-                prop_assert_eq!(ef.iter_from(values.len()).next(), None);
-                for start in [0, values.len() / 2, values.len()] {
-                    let mut all = Vec::new();
-                    ef.scan_from(start, |x| {
-                        all.push(x);
-                        true
-                    });
-                    prop_assert_eq!(&all[..], &values[start..]);
-                    let mut two = Vec::new();
-                    ef.scan_from(start, |x| {
-                        two.push(x);
-                        two.len() < 2
-                    });
-                    prop_assert_eq!(&two[..], &values[start..(start + 2).min(values.len())]);
+            let (bytes, len, universe) = written(&values);
+            let ef = EliasFano::read(&bytes, len, universe).unwrap();
+            prop_assert_eq!(ef.iter_from(0).collect::<Vec<_>>(), values.clone());
+            for (i, &x) in values.iter().enumerate() {
+                prop_assert_eq!(ef.iter_from(i).next(), Some(x));
+                if i + 1 < values.len() {
+                    prop_assert_eq!(ef.get_pair(i), (x, values[i + 1]));
                 }
             }
+            prop_assert_eq!(ef.iter_from(values.len()).next(), None);
         }
 
         #[test]
         fn read_rejects_every_single_bit_flip_or_accepts_a_valid_sequence(
             values in sequence(), flip in any::<prop::sample::Index>()
         ) {
-            let ef = EliasFano::new(&values);
-            let mut bytes = Vec::new();
-            ef.write(&mut bytes);
-            let universe = *values.last().unwrap();
-            let len = values.len() as u64;
+            let (mut bytes, len, universe) = written(&values);
             if bytes.is_empty() {
                 return Ok(());
             }
@@ -520,7 +404,7 @@ mod tests {
             {
                 assert_eq!(EliasFano::read(&[], len, universe).err(), Some("too large"));
                 let none = std::iter::empty();
-                assert!(EliasFano::unsampled(index(len), universe, none).is_none());
+                assert!(EliasFano::from_values(index(len), universe, none).is_none());
             }
         }
         let words = (1 << 26) - 1;

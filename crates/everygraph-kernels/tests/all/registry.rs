@@ -510,7 +510,7 @@ impl Encoded {
     fn new(l: &Lists) -> Self {
         let e = encode(&l.offsets, &l.targets).unwrap();
         Self {
-            index: AdjacencyIndex::parse(&e.index).unwrap(),
+            index: e.index,
             data: e.data,
         }
     }

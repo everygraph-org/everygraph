@@ -310,6 +310,7 @@ s full wasm clippy-query-wasm cargo clippy -p everygraph-query --target wasm32-u
 s full wasm wasm-toy python3 tools/check_wasm_toy.py
 s full wasm wasm-codec python3 tools/check_wasm_codec.py
 s merge readers container env CARGO_TARGET_DIR="$target/readers" python3 tools/check_container_python.py
+s merge readers adjacency-python env CARGO_TARGET_DIR="$target/readers" python3 tools/check_adjacency_python.py
 s merge readers columns-python env CARGO_TARGET_DIR="$target/readers" uv run -q --script tools/check_columns_python.py
 s merge readers egmap-readers env CARGO_TARGET_DIR="$target/readers" uv run -q --script tools/check_egmap_readers.py
 s merge readers python-package env CARGO_TARGET_DIR="$target/readers" tools/check_python_package.sh
@@ -323,6 +324,7 @@ s full i686 i686-community if:i686_libc cargo test -p everygraph-community --tar
 s full i686 i686-engine if:i686_libc cargo test -p everygraph-engine --target i686-unknown-linux-gnu --locked
 s full i686 i686-map if:i686_libc cargo test -p everygraph-map --target i686-unknown-linux-gnu --locked
 s full release release cargo build --workspace --release --locked
+s full release list-cost python3 tools/check_list_cost.py
 s full fuzz-replay fuzz-replay env CARGO_TARGET_DIR="$target/fuzz" tools/fuzz.sh replay
 s full fuzz-release fuzz-compare-format tools/fuzz.sh compare adjacency container columns hierarchy egmap
 s full fuzz-release fuzz-compare-ingest tools/fuzz.sh compare text parquet
@@ -333,8 +335,8 @@ s miri sanitizers miri-io-allocation cargo "+$nightly" miri test -p everygraph-i
 s miri sanitizers miri-io-pages-lib cargo "+$nightly" miri test -p everygraph-io --lib --locked -- pages:: heap::
 s miri sanitizers miri-io-pages cargo "+$nightly" miri test -p everygraph-io --test pages --locked
 s miri sanitizers miri-io-page-blocks cargo "+$nightly" miri test -p everygraph-io --test page_blocks --locked
-s miri sanitizers miri-codec-scalar env NEXTEST_PROFILE=$miri_profile cargo "+$nightly" miri nextest run -p everygraph-format --locked --lib --test adjacency --test adjacency_index -E 'binary(adjacency) | binary(adjacency_index) | test(/^adjacency::/)'
-s miri sanitizers miri-codec-ssse3 env NEXTEST_PROFILE=$miri_profile RUSTFLAGS="-C target-feature=+ssse3" cargo "+$nightly" miri nextest run -p everygraph-format --locked --test adjacency
+s miri sanitizers miri-codec-scalar env NEXTEST_PROFILE=$miri_profile cargo "+$nightly" miri nextest run -p everygraph-format --locked --lib --test adjacency -E 'binary(adjacency) | test(/^adjacency::/)'
+s miri sanitizers miri-codec-ssse3 env NEXTEST_PROFILE=$miri_profile RUSTFLAGS="-C target-feature=+ssse3" cargo "+$nightly" miri nextest run -p everygraph-format --locked --lib --test adjacency -E 'binary(adjacency) | test(/^adjacency::/)'
 s miri sanitizers miri-ingest-heap env NEXTEST_PROFILE=$miri_profile MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-disable-isolation -Zmiri-ignore-leaks" cargo "+$nightly" miri nextest run -p everygraph-ingest --test heap_peak --locked
 s miri sanitizers miri-fill env NEXTEST_PROFILE=$miri_profile MIRIFLAGS="$tree_borrows" cargo "+$nightly" miri nextest run -p everygraph-core --test node_array --locked
 s miri sanitizers miri-edge-map env NEXTEST_PROFILE=$miri_profile MIRIFLAGS="$tree_borrows" cargo "+$nightly" miri nextest run -p everygraph-kernels --lib --locked -E 'test(/^edge_map::/)'

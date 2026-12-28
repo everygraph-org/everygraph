@@ -23,12 +23,11 @@ use std::borrow::Cow;
 use std::num::NonZeroUsize;
 use std::ops::Range;
 
-use everygraph_core::{AccessHint, MAX_SEGMENT_BYTES, Rounding, widen};
-use everygraph_format::adjacency::{Batch, SLACK};
+use everygraph_core::{AccessHint, MAX_SEGMENT_BYTES, Rounding};
 use everygraph_format::container::result_room;
 use everygraph_kernels::edge_map::{
     Compressed, Error, FRONTIER_GRAIN, PART_ENTRIES, RUN_ENTRIES, Raw, Settings, Traversed as Done,
-    block_nodes, blocks,
+    blocks,
 };
 use everygraph_kernels::operation::{
     Access, Call, Counts, Holder, Needs, Pass, Representation, Shape, Stage, Times,
@@ -631,18 +630,11 @@ pub(super) fn streamed(
     (cost, window)
 }
 
-/// The most one decode reader of the framework holds (`compressed.rs`, `DecodeReader`) on
-/// lists of `graph` whose longest has `max_degree` entries: its usual batch and, while
-/// it grows for a long list, the new buffer beside the old, each with the ends of up to
-/// a block's lists.
+/// The most one decode reader of the framework holds on lists of `graph` whose longest has
+/// `max_degree` entries.
 fn reader_bytes(graph: &GraphFacts, max_degree: u32) -> u64 {
-    // A batch holds no more entries than the graph has. Its entries are counted here, as
-    // `Batch::bytes_for` counts them, so that a batch a 32-bit target cannot address
-    // has a size too.
-    let usual = widen(Settings::default().batch_entries).min(graph.entries) + widen(SLACK);
-    let longest = usual.max(u64::from(max_degree).min(graph.entries) + widen(SLACK));
-    let lists = (block_nodes(graph.nodes) as usize).max(FRONTIER_GRAIN);
-    2 * widen(Batch::bytes_for(0, lists)) + (usual + longest) * widen(size_of::<u32>())
+    let batch = Settings::default().batch_entries;
+    Compressed::batch_bytes(graph.nodes, graph.entries, max_degree, batch)
 }
 
 /// Whether the state a call that `needs` what it says holds on `graph` is in one

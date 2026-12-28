@@ -42,7 +42,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use everygraph_core::{Budget, Memory, NodeArray, par};
-use everygraph_format::adjacency::{Adjacency, AdjacencyIndex, encode, merge};
+use everygraph_format::adjacency::{Adjacency, encode, merge};
 use everygraph_kernels::edge_map::{
     Buckets, Compressed, EdgeMap, Raw, Settings, Source, View, set_tasks_bytes,
 };
@@ -87,10 +87,7 @@ fn derived(which: Which, p: &Projection) -> Lists {
     let lists = match which {
         Which::In => inn,
         _ => {
-            let (io, ii) = (
-                AdjacencyIndex::parse(&out.index).unwrap(),
-                AdjacencyIndex::parse(&inn.index).unwrap(),
-            );
+            let (io, ii) = (out.index, inn.index);
             let (a, b) = (
                 Adjacency::new(&io, &out.data).unwrap(),
                 Adjacency::new(&ii, &inn.data).unwrap(),

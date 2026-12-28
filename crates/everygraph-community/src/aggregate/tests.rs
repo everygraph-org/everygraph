@@ -294,7 +294,7 @@ impl Stored {
         let weights = targets.iter().map(|_| 1).collect();
         let quotient = by_definition(&(offsets, targets, weights), &map, count as usize);
         Self {
-            index: AdjacencyIndex::parse(&stored.index).unwrap(),
+            index: stored.index,
             data: stored.data,
             map,
             count,

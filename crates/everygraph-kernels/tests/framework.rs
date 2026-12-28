@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 use everygraph_core::{Budget, Memory, MemorySource, par};
-use everygraph_format::adjacency::{Adjacency, AdjacencyIndex, encode};
+use everygraph_format::adjacency::{Adjacency, encode};
 use everygraph_kernels::edge_map::{
     Compressed, EdgeMap, Error, FRONTIER_GRAIN, Node, NodeList, PREFIX, RUN_ENTRIES, Raw, Reduce,
     Settings, Source, Traversal, Traversed, all, ids,
@@ -43,7 +43,7 @@ fn graph(n: u32, seed: u64, sparse: bool) -> (Vec<u64>, Vec<u32>) {
         };
         // Four hubs in a row: their frontier group is more than one run.
         let d = if (n / 2..n / 2 + 4).contains(&v) {
-            u64::from(n.min(20_000)) * 3 / 4
+            u64::from(n.min(32_000)) * 3 / 4
         } else {
             d
         };
@@ -461,6 +461,11 @@ fn a_target_outside_the_graph_is_an_error_not_a_panic() {
         })
         .unwrap_err()
     }
+    fn part<S: Source>(source: &S) -> Error {
+        let mut reader = source.reader(&Memory::unlimited(), 64, 1).unwrap();
+        assert_eq!(source.list_part(&mut reader, 0, (0, 0), 2).unwrap(), [1, 2]);
+        source.list_part(&mut reader, 3, (0, 0), 2).unwrap_err()
+    }
     let offsets = vec![0, 2, 3, 3, 5];
     let targets = vec![1, 2, 0, 1, 9];
     let e = Raw::new(&offsets, &targets).unwrap_err();
@@ -481,6 +486,8 @@ fn a_target_outside_the_graph_is_an_error_not_a_panic() {
     for e in [
         EdgeMap::with(&heap, &memory, s0, |p| side(&p)),
         EdgeMap::with(&streamed, &memory, s0, |p| side(&p)),
+        part(&heap),
+        part(&streamed),
     ] {
         assert!(matches!(e, Error::Target { node: 3, target: 9 }), "{e}");
     }
@@ -671,7 +678,7 @@ fn an_alternating_scan_reports_the_first_corrupt_list_in_node_order() {
         offsets.push(targets.len() as u64);
     }
     let encoded = encode(&offsets, &targets).unwrap();
-    let index = AdjacencyIndex::parse(&encoded.index).unwrap();
+    let index = encoded.index;
     let heap = Compressed::new(Adjacency::new(&index, &encoded.data).unwrap());
     let settings = Settings {
         chunk_entries: 64,

@@ -71,18 +71,20 @@ rm -rf {gate}/base-src
 mkdir -p {gate}/base-src {gate}/base
 git archive "$rev" | tar -x -C {gate}/base-src
 export CARGO_TARGET_DIR={gate}/base-target
+cargo build --release --locked -p everygraph-cli --manifest-path {gate}/base-src/Cargo.toml
 for l in 1 2 3 4; do
   cargo rustc --release --locked -p everygraph-bench --bin everygraph-bench --manifest-path {gate}/base-src/Cargo.toml -- -C "link-arg=-Wl,--shuffle-sections=*=$l"
   mkdir -p {gate}/base/layout-$l
   cp {gate}/base-target/release/everygraph-bench {gate}/base/layout-$l/
 done
+cp {gate}/base-target/release/everygraph {gate}/base/
 echo "$rev" > {gate}/base/revision
 """
 
 # The downloads stay in the data root, which gate.yml caches; a download that fails there
 # marks the gate as not run. The graph files are made in the work directory in every
-# run, by the head build, with bench/matrix.toml's ingest options: a graph file of the
-# data root could be of an older format.
+# run, with bench/matrix.toml's ingest options, each side's by its own build: a build reads
+# only the format that it writes.
 [[prepare]]
 name = "downloads"
 memory_limit = "1G"
@@ -93,19 +95,21 @@ name = "graphs"
 memory_limit = "4G"
 shell = """
 set -e
-mkdir -p {gate}/graphs
+mkdir -p {gate}/graphs/base {gate}/graphs/head
 for g in {graphs}; do
   f=$({gate}/head/layout-1/everygraph-bench --data {data} path $g | head -n 1)
   case $g in web-google) o=--directed ;; roadnet-ca|synth-rmat-12) o="--duplicates collapse" ;; *) o= ;; esac
-  rm -f {gate}/graphs/$g.eg
-  {gate}/head/everygraph ingest "$f" --out {gate}/graphs/$g.eg --progress plain $o
+  for b in base head; do
+    rm -f {gate}/graphs/$b/$g.eg
+    {gate}/$b/everygraph ingest "$f" --out {gate}/graphs/$b/$g.eg --progress plain $o
+  done
 done
 """
 
 [[benchmark]]
 name = "kernel"
 group = "gate"
-dataset_path = "{work}/gate/graphs/{graph}.eg"
+dataset_path = "{work}/gate/graphs/{build}/{graph}.eg"
 matrix = { build = ["base", "head"], layout = ["1", "2", "3", "4"], graph = ["com-youtube", "web-google", "roadnet-ca", "synth-rmat-12"], op = ["pagerank", "wcc", "kcore"] }
 command = ["{gate}/{build}/layout-{layout}/everygraph-bench", "matrix", "cell", "{dataset}", "--op", "{op}", "--threads", "{threads}", "--repetitions", "3"]
 conditions = { graph = "{graph}", operation = "{op}", storage = "the planner's choice at its default budget" }

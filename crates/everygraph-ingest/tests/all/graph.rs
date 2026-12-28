@@ -287,7 +287,7 @@ fn a_stats_record_it_cannot_use_is_ignored_at_open() {
     };
     let record = section(&path, OUT_STATS);
     let mut later = record.clone();
-    later[8] = 3;
+    later[8] = 4;
     later.resize(9000, 1);
     let files = [
         replace(&|w| {
@@ -332,11 +332,10 @@ fn a_stats_record_it_cannot_use_is_ignored_at_open() {
 
 /// Each `.stats` record holds the size of its in-lists: the in-adjacency's for the
 /// out-adjacency, whether the build wrote the in-adjacency or only counted it, the
-/// out-adjacency's for the in-adjacency, its own on an undirected graph. A version-1
-/// record, as older files hold, reads as not known.
+/// out-adjacency's for the in-adjacency, its own on an undirected graph.
 #[test]
 fn the_statistics_hold_the_size_of_the_in_lists() {
-    use everygraph_format::adjacency::{AdjacencyStats, InLists};
+    use everygraph_format::adjacency::InLists;
 
     let memory = Memory::unlimited();
     let size = |index: &everygraph_format::adjacency::AdjacencyIndex| InLists {
@@ -386,28 +385,25 @@ fn the_statistics_hold_the_size_of_the_in_lists() {
         g.stats(&memory).expect("sound").in_lists,
         Some(size(g.index()))
     );
+}
 
-    // The record rewritten as version 1: the same counts, the in-lists not known.
-    let stats = g.stats(&memory).expect("sound");
-    let lists = stats.lists.expect("a record");
-    let older = AdjacencyStats::new(stats.profile.clone(), lists);
-    let mut w = Writer::update(MemorySource::new(undirected.clone())).expect("a writer");
-    let hash = |name| w.get(name).expect("a section").hash;
-    let binding = AdjacencyStats::binding(&hash(OUT_INDEX), &hash(OUT_DATA));
-    w.remove(OUT_STATS).expect("removed");
-    w.add_section(
-        OUT_STATS,
-        Kind::ADJACENCY_STATS,
-        &older.to_bytes(&binding),
-        None,
-    )
-    .expect("added");
+/// A file whose index has the earlier version of the format is refused, with what to do.
+#[test]
+fn a_graph_of_the_earlier_format_is_to_be_built_again() {
+    let bytes = built("1 2\n2 3\n", false);
+    let mut index = section(&bytes, OUT_INDEX);
+    index[8] = 1;
+    let mut w = Writer::update(MemorySource::new(bytes)).expect("a writer");
+    w.remove(OUT_INDEX).expect("removed");
+    w.add_section(OUT_INDEX, Kind::ADJACENCY_INDEX, &index, Some(PROVENANCE))
+        .expect("added");
     w.commit().expect("a commit");
-    let bytes = w.into_sink().into_inner();
-    let g = Graph::open(MemorySource::new(&bytes[..]), &memory).expect("a graph");
-    let read = g.stats(&memory).expect("sound");
-    assert_eq!((read.lists, read.in_lists), (Some(lists), None));
-    assert_eq!(read.profile, stats.profile);
+    let refused = Graph::open(w.into_sink(), &Memory::unlimited()).expect_err("refused");
+    assert_eq!(
+        refused.to_string(),
+        "adjacency.out.index: the adjacency has version 1 of the format, which is no longer \
+         read: build the graph file again"
+    );
 }
 
 #[test]

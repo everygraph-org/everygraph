@@ -158,7 +158,7 @@ with the decode tier they equal raw (lj, orkut); without it neighbour lookups ar
 slower on batch means — above the 1.5× threshold, but by 0.02–0.11 µs per call — while
 bidirectional BFS stays within 1.13–1.41× (heap) and budgeted 3-hop reaches 2.1× on
 twitter-sym, in the lab, which decoded whole lists. The product decodes list prefixes
-(`Source::list_part`, `Adjacency::decode_prefixes`): bottom-up BFS and point queries stop
+(`Source::list_part`, `Adjacency::decode_picked`): bottom-up BFS and point queries stop
 reading a list early. The criterion therefore holds only with conditions 3 and 5 of the decision.
 
 **Not measured** (FINDINGS § M1-13, "Not measured, not trusted"): point-query throughput at

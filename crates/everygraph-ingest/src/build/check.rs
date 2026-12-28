@@ -5,7 +5,7 @@
 use std::alloc::Allocator;
 
 use everygraph_core::{ByteSource, Memory, MemoryError, MemoryKind, Reservation, widen};
-use everygraph_format::adjacency::{AdjacencyEvents, AdjacencyIndex, FormatError};
+use everygraph_format::adjacency::{AdjacencyEvents, AdjacencyIndex, FormatError, IndexError};
 use everygraph_format::container::{Container, ContainerError, Entry, HASH_CHUNK, Kind};
 
 use super::{
@@ -109,11 +109,7 @@ fn check_adjacency<S: ByteSource>(
     names: Names,
     memory: &Memory,
 ) -> Result<(u32, u64, Option<u64>), BuildError> {
-    let mut held = Reservation::empty(memory, "checking", MemoryKind::Anonymous);
-    let read = |name: &str, held: &mut Reservation| {
-        read_section(file.source(), file.get(name), name, held)
-    };
-    let index = AdjacencyIndex::parse(&read(names.index, &mut held)?)?;
+    let index = open_index(file.source(), file.get(names.index), names.index, memory)?;
     let data = file
         .get(names.data)
         .ok_or_else(|| ContainerError::NoSuchSection(names.data.into()))?;
@@ -125,8 +121,9 @@ fn check_adjacency<S: ByteSource>(
         .into());
     }
     let events = match (index.has_events(), file.get(names.events)) {
-        (true, Some(_)) => {
-            let bytes = read(names.events, &mut held)?;
+        (true, entry @ Some(_)) => {
+            let mut held = Reservation::empty(memory, "checking", MemoryKind::Anonymous);
+            let bytes = read_section(file.source(), entry, names.events, &mut held)?;
             let events = AdjacencyEvents::parse(&bytes, &index)?;
             events.check()?;
             Some(events.events())
@@ -141,12 +138,29 @@ fn check_adjacency<S: ByteSource>(
     Ok((index.nodes(), index.entries(), events))
 }
 
+/// The index in section `name` of the container in `source` (`entry` its entry), held in
+/// `memory`.
+pub(crate) fn open_index<R: ByteSource>(
+    source: &R,
+    entry: Option<&Entry>,
+    name: &str,
+    memory: &Memory,
+) -> Result<AdjacencyIndex, BuildError> {
+    let entry = entry.ok_or_else(|| ContainerError::NoSuchSection(name.into()))?;
+    AdjacencyIndex::open(source, entry, memory).map_err(|e| match e {
+        IndexError::Read(e) => ContainerError::Read(e).into(),
+        IndexError::Damaged => ContainerError::Damaged { name: name.into() }.into(),
+        IndexError::Memory(e) => e.into(),
+        IndexError::Format(e) => e.into(),
+    })
+}
+
 /// Section `name` of the container in `source` (`entry` its entry) read whole into
 /// memory, for which `held` grows by three times its length: the bytes and what a parser
-/// builds beside them (an index's sequences, the copy of an `.events` sequence). The
+/// builds beside them (the copy of an `.events` sequence, a column's layout). The
 /// bytes come from the pages of `held`'s accountant, so a large section is given back to
 /// the system, or kept for reuse inside the ledger, when it is dropped.
-pub(crate) fn read_section<R: ByteSource>(
+pub(super) fn read_section<R: ByteSource>(
     source: &R,
     entry: Option<&Entry>,
     name: &str,

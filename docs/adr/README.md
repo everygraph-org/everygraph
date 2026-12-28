@@ -116,7 +116,7 @@ A measurable condition.
 | [0039](0039-how-a-default-is-chosen.md) | How a default or an option is chosen when graphs disagree | accepted | — |
 | [0040](0040-every-link-has-one-mark.md) | Every link of a map has one mark, at every zoom (amends 0018 and 0025) | accepted, partly validated | #73, #77 |
 | [0041](0041-viewer-package.md) | The viewer package and its checks: the tools, the browsers, the modules, the order of drawing, the seam for tools | accepted, partly validated | #73, #77 |
-| [0042](0042-lines.md) | Lists are found by lines of 48 nodes, and short lists have a form of their own (amends 0004) | accepted, partly validated | #1049 |
+| [0042](0042-lines.md) | Lists are found by lines of 48 nodes, and short lists have a form of their own (amends 0004) | accepted, partly validated | #438, #525 |
 | [0043](0043-what-a-tile-shows.md) | From far, a region has the names of its main members; a tile leaves nothing out; labels change at quarters of a zoom (amends 0018) | accepted, partly validated | #1047, #77 |
 
 `docs/tools/check_adrs.py` checks that this index, the ADR files and the decision table of

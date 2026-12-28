@@ -78,17 +78,17 @@ Plan for components() on g.eg
   stages
     opening                                                    18.9 MB
     components                                                 18.9 MB
-      graph indexes                                              219 B
+      graph indexes                                             4.4 kB
       kept result                                            ≤ 32.8 kB
       outside the ledger         reserve                       18.9 MB
     result, at its peak                                        18.9 MB
-      graph indexes                                              219 B
+      graph indexes                                             4.4 kB
       result                                                 ≤ 32.8 kB
       rows                                                      2.1 kB
       outside the ledger         reserve                       18.9 MB
 
   why      8 nodes × 17 bytes = 136 B of state
-           the edges (19 B) fit the memory budget
+           the edges (12 B) fit the memory budget
   reads    mapped · in place, through the graph file's memory map
   threads  1 · reads: components read-ahead asked
   measured 1 pass
@@ -131,17 +131,17 @@ Plan for pagerank() on w.eg — weighted by amount
   stages
     opening                                                    18.9 MB
     pagerank                                                   18.9 MB
-      graph indexes                                              610 B
+      graph indexes                                             4.8 kB
       kept result                                            ≤ 32.8 kB
       outside the ledger         reserve                       18.9 MB
     result, at its peak                                        18.9 MB
-      graph indexes                                              610 B
+      graph indexes                                             4.8 kB
       result                                                 ≤ 32.8 kB
       rows                                                      1.3 kB
       outside the ledger         reserve                       18.9 MB
 
   why      5 nodes × 26230 bytes = 131 kB of state
-           the edges (15 B) fit the memory budget
+           the edges (10 B) fit the memory budget
   reads    mapped · in place, through the graph file's memory map
   threads  1 · reads: pagerank read-ahead asked
   measured 49 passes

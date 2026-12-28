@@ -2,20 +2,21 @@
 
 //! Finishing buckets: each node's items in one list, sorted, its pairs merged and
 //! counted, and the list encoded (`docs/spec/eg-adjacency.md` § 1, § 3.1); then the
-//! records, the index and the events written in node order.
+//! lists, the index and the events written in node order.
 
 use std::io::{self, BufWriter, Write};
 use std::sync::{Mutex, PoisonError};
 
 use everygraph_core::{
-    ByteSink, ByteSource, Memory, MemoryKind, Reservation, SegColumns, leb128, usize_of, widen,
+    ByteSink, ByteSource, Memory, MemoryKind, Reservation, SegColumns, index as to_usize, leb128,
+    usize_of, widen,
 };
-use everygraph_format::adjacency::{IndexBuilder, ListCounts, append_record};
+use everygraph_format::adjacency::{ListCounts, ListWriter, list_bytes_bound};
 use everygraph_format::container::SectionWriter;
 
 use super::columns::{Item, Out, Stored};
 use super::fill::{Chunked, Resident};
-use super::layout::{Layout, finish_bytes};
+use super::layout::{Layout, finish_bytes, index_bytes};
 use super::{BuildError, Duplicates, GraphOptions, ONE, buffer};
 use crate::ids::{Buf, Scratch};
 
@@ -53,9 +54,9 @@ impl PairCounts {
 
 /// One finished bucket.
 pub(super) struct BucketOut {
-    records: Buf<u8>,
-    degrees: Buf<u32>,
-    record_lens: Buf<u64>,
+    /// Its lists, and the bytes they give of the data section.
+    index: ListWriter,
+    data: Buf<u8>,
     /// Stored events of each entry, under `"events"` when some entry has more than one.
     multiplicities: Option<Buf<u32>>,
     /// The values of each stored column, in entry or event order.
@@ -63,7 +64,8 @@ pub(super) struct BucketOut {
     counts: PairCounts,
     /// The counts of its lists for the `.stats` section.
     lists: ListCounts,
-    /// What the buffers above hold, given back when they are written out.
+    /// What the buffers above hold, given back when they are written out; the index holds
+    /// its own.
     _held: Reservation,
 }
 
@@ -73,10 +75,14 @@ const PURPOSE: &str = "bucket being finished";
 /// What the buckets being finished are reserved as.
 const FINISHING: &str = "buckets being finished";
 
+/// What a bucket is finished in, reserved before it is: its lists, and the reservation of its
+/// other buffers.
+type Room = (ListWriter, Reservation);
+
 /// What a round holds for each of its buckets in its lists, beside the bucket's
-/// buffers: its reservation, its offset and its result.
+/// buffers: its room, its offset and its result.
 pub(super) const ROUND_ENTRY: u64 = widen(
-    size_of::<Option<Reservation>>()
+    size_of::<Option<Room>>()
         + size_of::<u64>()
         + size_of::<Option<Result<BucketOut, BuildError>>>(),
 );
@@ -97,7 +103,7 @@ fn finish_bucket<T: Item>(
     items: &[T],
     locals: &[u16],
     how: Finish<'_>,
-    mut held: Reservation,
+    (index, mut held): Room,
 ) -> Result<BucketOut, BuildError> {
     let graph = how.graph;
     let events = graph.duplicates == Duplicates::Events;
@@ -128,9 +134,8 @@ fn finish_bucket<T: Item>(
         columns.push(buffer(memory, n, PURPOSE)?);
     }
     let mut out = BucketOut {
-        records: buffer(memory, n * 4 + n.div_ceil(4) + nodes, PURPOSE)?,
-        degrees: buffer(memory, nodes, PURPOSE)?,
-        record_lens: buffer(memory, nodes, PURPOSE)?,
+        index,
+        data: buffer(memory, to_usize(list_bytes_bound(widen(n))), PURPOSE)?,
         multiplicities: if events {
             Some(buffer(memory, n, PURPOSE)?)
         } else {
@@ -141,6 +146,17 @@ fn finish_bucket<T: Item>(
         lists: ListCounts::default(),
         _held: Reservation::empty(held.memory(), held.purpose(), held.kind()),
     };
+    debug_assert_eq!(
+        widen(
+            2 * starts.capacity() * size_of::<u32>()
+                + ordered.capacity() * size_of::<T>()
+                + out.data.capacity()
+                + out.multiplicities.as_ref().map_or(0, Vec::capacity) * size_of::<u32>()
+                + out.columns.iter().map(Vec::capacity).sum::<usize>() * size_of::<u64>()
+        ),
+        held.bytes(),
+        "a bucket makes what its plan counts"
+    );
     let mut repeated = false;
     for local in 0..nodes {
         let v = first + u32::try_from(local).expect("buckets hold 2^16 nodes");
@@ -179,11 +195,7 @@ fn finish_bucket<T: Item>(
         }
         let targets = run[..distinct].iter().map(|x| x.target());
         out.lists.add_list(v, targets.clone());
-        let before = out.records.len();
-        let degree = append_record(v, targets, &mut out.records)?;
-        out.degrees.push(degree);
-        out.record_lens
-            .push(u64::try_from(out.records.len() - before).expect("64 bits"));
+        out.index.push(targets, &mut out.data)?;
     }
     if !repeated {
         out.multiplicities = None;
@@ -193,9 +205,7 @@ fn finish_bucket<T: Item>(
     // Each buffer from the pages holds whole pages.
     let rounding = held.memory().pages().rounding();
     let block = |bytes: usize| rounding.block(widen(bytes));
-    let kept = block(out.records.capacity())
-        + block(out.degrees.capacity() * 4)
-        + block(out.record_lens.capacity() * 8)
+    let kept = block(out.data.capacity())
         + out
             .multiplicities
             .as_ref()
@@ -227,24 +237,28 @@ pub(super) fn finish_round<T: Item>(
     // lists stay until its buckets are written.
     let lists_bytes = widen(end - first) * ROUND_ENTRY;
     let lists = memory.reserve(FINISHING, MemoryKind::Anonymous, lists_bytes)?;
-    let (mut held, mut planned) = (Vec::with_capacity(end - first), 0);
+    let (mut rooms, mut planned) = (Vec::<Option<Room>>::with_capacity(end - first), 0);
     for b in first..end {
         let items = layout.offsets[b + 1] - layout.offsets[b];
-        let nodes = u64::from(layout.starts[b + 1] - layout.starts[b]);
-        let bytes = finish_bytes(items, nodes, layout.sizing.costs());
+        let nodes = layout.starts[b + 1] - layout.starts[b];
+        let mut index = ListWriter::new(memory, layout.starts[b])?;
+        index.reserve(nodes, items)?;
+        let bytes = finish_bytes(items, nodes.into(), layout.sizing.costs());
         planned += bytes;
-        held.push(Some(memory.reserve(
-            FINISHING,
-            MemoryKind::Anonymous,
-            bytes - ROUND_ENTRY,
-        )?));
+        // Its other buffers: the round's lists and the index are reserved.
+        let rest = bytes - ROUND_ENTRY - index_bytes(nodes.into(), items);
+        let held = memory.reserve(FINISHING, MemoryKind::Anonymous, rest)?;
+        rooms.push(Some((index, held)));
     }
     debug_assert_eq!(
-        lists.bytes() + held.iter().flatten().map(Reservation::bytes).sum::<u64>(),
+        lists.bytes()
+            + (rooms.iter().flatten())
+                .map(|(index, held)| index.reserved_bytes() + held.bytes())
+                .sum::<u64>(),
         planned,
         "a round reserves what its plan counts"
     );
-    let held = Mutex::new(held);
+    let rooms = Mutex::new(rooms);
     let offsets: Vec<u64> = layout.offsets[first..=end]
         .iter()
         .map(|o| o - held_from)
@@ -255,10 +269,10 @@ pub(super) fn finish_round<T: Item>(
     pair.for_each_range_mut(&offsets, ONE, |i, (items, locals)| {
         let b = first + i;
         let nodes = usize_of(layout.starts[b + 1] - layout.starts[b]);
-        let reservation = held.lock().unwrap_or_else(PoisonError::into_inner)[i]
+        let room = rooms.lock().unwrap_or_else(PoisonError::into_inner)[i]
             .take()
-            .expect("one reservation per bucket");
-        let out = finish_bucket(layout.starts[b], nodes, items, locals, how, reservation);
+            .expect("one room per bucket");
+        let out = finish_bucket(layout.starts[b], nodes, items, locals, how, room);
         outs.lock().unwrap_or_else(PoisonError::into_inner)[i] = Some(out);
     })?;
     let outs = outs
@@ -377,7 +391,7 @@ pub(super) fn multiplicities<'a, R: ByteSource>(
 /// Where finished buckets go, in node order.
 pub(super) struct Output<'w, K: ByteSink, W: Write> {
     pub(super) data: SectionWriter<'w, K>,
-    pub(super) index: IndexBuilder,
+    pub(super) index: ListWriter,
     pub(super) multiplicities: Multiplicities<W>,
     pub(super) columns: Stored<W>,
     pub(super) counts: PairCounts,
@@ -390,14 +404,12 @@ impl<K: ByteSink, W: Write> Output<'_, K, W> {
         out: BucketOut,
         scratch: &Sc,
     ) -> Result<(), BuildError> {
-        self.data.write(&out.records)?;
-        for (&degree, &len) in out.degrees.iter().zip(&out.record_lens) {
-            self.index.push(degree, len)?;
-        }
         self.multiplicities.push(&out, scratch)?;
         self.columns.push(&out.columns)?;
         self.counts.add(&out.counts);
         self.lists.add(out.lists);
-        Ok(())
+        let data = &mut self.data;
+        self.index
+            .append(out.index, &out.data, |bytes| Ok(data.write(bytes)?))
     }
 }

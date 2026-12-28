@@ -102,25 +102,10 @@ def elias_fano(data, at, count, most):
 
 
 def adjacency(graph, name):
-    """The offsets of the entries, and the neighbour of each (eg-adjacency.md § 1, § 3)."""
-    index, data = graph.bytes(f"{name}.index"), graph.bytes(f"{name}.data")
-    magic, _version, _flags, n, entries, size, blocks = struct.unpack_from("<8sIIQQQQ", index)
-    need(magic == b"EGADJIDX" and size == len(data), f"{name}: not an adjacency")
-    at = 48 + -(-(4 * (blocks + 1)) // 8) * 8 + -(-blocks // 8) * 8
-    where, at = elias_fano(index, at, n + 1, size)
-    offsets, _ = elias_fano(index, at, n + 1, entries)
-    targets = array.array("I")
-    for v in range(n):
-        degree = offsets[v + 1] - offsets[v]
-        control, at, last = where[v], where[v] + -(-degree // 4), None
-        for j in range(degree):
-            width = (data[control + (j >> 2)] >> 2 * (j & 3) & 3) + 1
-            word = int.from_bytes(data[at:at + width], "little")
-            at += width
-            last = (v + (word >> 1 ^ -(word & 1))) & 0xFFFFFFFF if last is None else last + word + 1
-            targets.append(last)
-        need(at == where[v + 1], f"{name}: the record of {v}")
-    return offsets, targets
+    """The offsets of the entries, and the neighbour of each."""
+    lists, _ = eg.adjacency(graph.bytes(f"{name}.index"), graph.bytes(f"{name}.data"))
+    offsets = [0, *itertools.accumulate(map(len, lists))]
+    return offsets, array.array("I", itertools.chain.from_iterable(lists))
 
 
 def events(graph, name, entries):

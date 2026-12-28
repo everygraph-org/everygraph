@@ -26,7 +26,7 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 TOOL = ROOT / "tools" / "wasm-codec"
 TARGET_DIR = ROOT / "target" / "wasm-codec"
-# About ten seconds in Node: 3 graphs of 20,000 nodes, one list longer than a block.
+# Seconds in Node: 3 graphs of 20,000 nodes, one list of 70,000 entries.
 RUN = ["20261125", "3", "20000"]
 MANIFEST = ["--manifest-path", str(TOOL / "Cargo.toml"), "--locked", "--release"]
 

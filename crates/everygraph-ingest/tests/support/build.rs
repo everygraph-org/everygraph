@@ -9,7 +9,8 @@ use everygraph_core::{
     Budget, ByteSink, ByteSource, Memory, MemoryKind, MemorySource, NodeId, ReadError, Reservation,
     WriteError,
 };
-use everygraph_format::adjacency::{Adjacency, AdjacencyEvents, AdjacencyIndex};
+use everygraph_format::adjacency::AdjacencyEvents;
+use everygraph_format::adjacency::{Adjacency, AdjacencyIndex, encode};
 use everygraph_format::container::Container;
 use everygraph_ingest::build::{
     Duplicates, GraphOptions, IN_DATA, IN_EVENTS, IN_INDEX, OUT_DATA, OUT_EVENTS, OUT_INDEX,
@@ -45,7 +46,8 @@ pub struct Stored {
 }
 
 /// The lists of adjacency `names`, with each entry's stored events; `None` when the
-/// file does not hold it.
+/// file does not hold it. The index and the data are those that `encode` gives of the lists,
+/// so a build gives the same bytes however it is cut.
 fn lists_of(
     file: &Container<MemorySource<&[u8]>>,
     [data, index, events]: [&str; 3],
@@ -55,6 +57,14 @@ fn lists_of(
     let index = AdjacencyIndex::parse(&section(index)).unwrap();
     let data = section(data);
     let adjacency = Adjacency::new(&index, &data).unwrap();
+    let (mut offsets, mut targets) = (
+        vec![0; usize::try_from(index.nodes()).unwrap() + 1],
+        vec![0; usize::try_from(index.entries()).unwrap()],
+    );
+    adjacency.decode_all(&mut offsets, &mut targets).unwrap();
+    let encoded = encode(&offsets, &targets).unwrap();
+    // The flag of the `.events` section comes before the counts, which start at byte 16.
+    assert!(encoded.index.as_bytes()[16..] == index.as_bytes()[16..] && encoded.data == data);
     let stored_events = index.has_events().then(|| section(events));
     assert_eq!(stored_events.is_some(), file.get(events).is_some());
     let multiplicities: Vec<u64> = match &stored_events {
