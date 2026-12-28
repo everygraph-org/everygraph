@@ -50,10 +50,14 @@ read ahead. So a pass reads
     at most    n' x 4 KiB + S     n' nodes with an entry, no two after one another in a page
     by a walk  model_quotient     over the members that refinement gave, which `--refined 1` does
 
-and more where a row is too wide for a table, which is read again. com-friendster: 65.6 M nodes,
-so at most 279 GB, 27 stores a pass. A run whose walk says more than MOST_STORES and more than
+and more for a row that is too wide for a table: every thread together reads it once to sum it
+and twice to write it. So a row of more than 2^18 entries, set aside untried, adds two walks of
+its lists, and one of 2^15 to 2^18 entries up to three (com-orkut read 1.2 times its walk, which
+is what this explains; it was added after that run). com-friendster: 65.6 M nodes, so at most
+279 GB, 27 stores for the walk of a pass; in the ADR's third amendment the wide rows hold 31 % of
+its entries. A run whose walk says more than MOST_STORES and more than
 WHOLE bytes is not run whole: one case ends after STOP stores of that step, and its bytes for each
-entry stand against the walk's.
+entry stand against the walk's of the rows that are not set aside, which are the ones it reads.
 
 The buckets of #60 read the store once in the order of the nodes and write an entry (its two
 communities, 8 bytes; 7.6 measured in FINDINGS M1-02) to a bucket, which is read back: S and, where
@@ -318,7 +322,7 @@ def table_budgets(path):
             # The step that was ended, and the entries read since its start.
             at = max(range(len(out["step_bytes"])), key=lambda i: out["step_bytes"][i])
             entries = out["entries"] - out["step_begins"][at][2]
-            quotients.append((r, out["step_bytes"][at] / entries, entries, model))
+            quotients.append((r, out["step_bytes"][at], entries, model))
             continue
         whole = "whole-" if r["what"].startswith("whole") else ""
         ref = ram.get((r["graph"], f"{whole}ram", r["round"]), {}).get("out")
@@ -329,8 +333,7 @@ def table_budgets(path):
             s = out["store_bytes"]
             b, sweeps, refinement, after = split_steps(out)
             if whole:
-                m = out["stats"][0]["entries"] * out["stats"][0].get("passes", 1)
-                quotients.append((r, after / m, m, model))
+                quotients.append((r, after, None, model))
             each = " ".join(f"{x / s:.3f}" for x in sweeps)
             total = sum(out["step_bytes"]) / s
             reads = (f"{b / s:.3f}; {each}; {refinement / s:.3f}; {after / s:.3f}; {total:.3f}"
@@ -340,15 +343,25 @@ def table_budgets(path):
               f" {r['others_share']}")
 
 
-    print("\ngraph | limit | the first quotient graph: entries read, of those of the graph |"
-          " bytes an entry | by the walk | stores a pass | by the walk | every list alone")
-    for r, each, entries, model in quotients:
+    print("\ngraph | limit | the first quotient graph, read: stores | by the model | passes |"
+          " the walk, stores | rows set aside | every list alone")
+    for r, read, entries, model in quotients:
         if model is None:
             continue
         size, m = model["store_bytes"], model["stats"][0]["entries"]
-        walk, _, alone = model["model_quotient"]
-        print(f"{r['graph']} | {r['limit']} | {entries / m:.3f} | {each:.1f} | {walk / m:.1f} |"
-              f" {each * m / size:.1f} | {walk / size:.1f} | {alone / size:.1f}")
+        walk, alone, long, long_entries, maybe = model["model_quotient"]
+        if entries:
+            each, by = read / entries, (walk - long) / (m - long_entries)
+            read, by = f"ended at {read / size:.1f}: {each:.1f} bytes an entry", f"{by:.1f}"
+        else:
+            # Of a second pass, a row that was set aside is not tried in a table again.
+            passes = r["out"]["stats"][0]["passes"]
+            low = passes * walk + (2 if passes == 1 else 3) * long
+            most = low + (3 if passes == 1 else 4) * maybe
+            read, by = f"{read / size:.2f}", f"{low / size:.2f} to {most / size:.2f}"
+        passes = r["out"]["stats"][0]["passes"] if not entries else "-"
+        print(f"{r['graph']} | {r['limit']} | {read} | {by} | {passes} | {walk / size:.2f} |"
+              f" {long / size:.2f}, {maybe / size:.2f} | {alone / size:.2f}")
 
 
 def table_quality(path):

@@ -32,9 +32,11 @@
 //! entries read at the first read of each. `model_sweep_bytes` is what a sweep of level 0 reads when it reads
 //! each block of the schedule once, in whole pages of 4 KiB. `--refined 1` stops after the
 //! refinement of level 0 and gives its communities; for a stream it then says what the build
-//! of their quotient graph reads by its model: `model_quotient`, the bytes and the reads of a
-//! walk over the lists in the order of the members, and the bytes when each list is read
-//! alone. `--stop-step BYTES` ends a run once one step has read so many, and gives its steps
+//! of their quotient graph reads by its model: `model_quotient`, a walk over the lists in the
+//! order of the members, once each. Its fields: the bytes; the bytes when each list is read
+//! alone; the bytes and the entries of the rows of more than 2^18 entries, which are set aside
+//! untried; and the bytes of the others of more than 2^15 entries, which may be too wide for a
+//! table. `--stop-step BYTES` ends a run once one step has read so many, and gives its steps
 //! and `entries`, the entries that it had read. `--advise random`
 //! gives the memory map `MADV_RANDOM` for the whole run. Every run reports `read_bytes`,
 //! the process's bytes read from storage while Leiden ran (`/proc/self/io`, Linux),
@@ -523,10 +525,10 @@ fn model_sweep_bytes(index: &AdjacencyIndex) -> u64 {
 }
 
 /// What the build of the quotient graph of the partition `of` reads in a pass, in the order of
-/// the members of its `count` communities: the bytes and the reads of one reader that keeps the
-/// pages of 4 KiB of the last list (`Compressed`'s read of one list), and the bytes when each
-/// list is read alone. A row that is too wide for a table is read again, which this leaves out.
-fn model_quotient(index: &AdjacencyIndex, of: &[u32], count: u32) -> [u64; 3] {
+/// the members of its `count` communities, by one reader that keeps the
+/// pages of 4 KiB of the last list (`Compressed`'s read of one list): the fields that the
+/// documentation of this program names.
+fn model_quotient(index: &AdjacencyIndex, of: &[u32], count: u32) -> [u64; 5] {
     let mut at = vec![0_u32; count as usize + 1];
     of.iter().for_each(|&c| at[c as usize + 1] += 1);
     for c in 0..count as usize {
@@ -537,8 +539,10 @@ fn model_quotient(index: &AdjacencyIndex, of: &[u32], count: u32) -> [u64; 3] {
         members[at[c as usize] as usize] = v;
         at[c as usize] += 1;
     }
-    let (mut held, [mut bytes, mut reads, mut alone]) = ([0..0, 0..0], [0; 3]);
-    for v in members {
+    let (mut held, [mut bytes, mut alone, mut long, mut entries, mut maybe]) =
+        ([0..0, 0..0], [0; 5]);
+    let (mut row, mut first, mut degrees) = (0, 0, 0);
+    for (i, &v) in members.iter().enumerate() {
         for (held, need) in held.iter_mut().zip(index.data_ranges(v..v + 1)) {
             if need.is_empty() {
                 continue;
@@ -554,11 +558,20 @@ fn model_quotient(index: &AdjacencyIndex, of: &[u32], count: u32) -> [u64; 3] {
                 pages.start
             };
             bytes += pages.end - from;
-            reads += 1;
             *held = pages;
         }
+        degrees += u64::from(index.degrees(v..v + 1).next().expect("a node"));
+        // Each place is now the end of its community.
+        if i + 1 == at[row] as usize {
+            match degrees {
+                0..=0x8000 => {}
+                0x8001..=0x4_0000 => maybe += bytes - first,
+                _ => (long, entries) = (long + bytes - first, entries + degrees),
+            }
+            (row, first, degrees) = (row + 1, bytes, 0);
+        }
     }
-    [bytes, reads, alone]
+    [bytes, alone, long, entries, maybe]
 }
 
 fn store_paths(store: &Path) -> (PathBuf, PathBuf) {
