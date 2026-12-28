@@ -94,16 +94,30 @@ pub struct Edges<'a> {
     pub weight: Option<&'a [f64]>,
     /// The times, when the table has them, in the unit that [`Times`] says.
     pub time: Option<&'a [i64]>,
+    /// What reading them went over.
+    pub passed: Passed,
+}
+
+/// What the read of a batch went over: more than its valid rows say, and a few bytes of a file may
+/// give any amount of it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Passed {
+    /// Rows, also those that are not valid. A text gives the valid ones alone: the bytes of a
+    /// block bound the others.
+    pub rows: usize,
+    /// Bytes of text made for them, which the input does not have as they are.
+    pub text: usize,
 }
 
 impl<'a> Edges<'a> {
-    /// Those of `rows`.
+    /// Those of `rows`, of the same read.
     pub(crate) fn of(&self, rows: Range<usize>) -> Self {
         Self {
             source: self.source.of(rows.clone()),
             target: self.target.of(rows.clone()),
             weight: self.weight.map(|weights: &'a [f64]| &weights[rows.clone()]),
             time: self.time.map(|times: &'a [i64]| &times[rows]),
+            passed: self.passed,
         }
     }
 
@@ -157,7 +171,8 @@ impl BlockSizes {
     }
 }
 
-/// The most rows of a block that a plan samples.
+/// The most rows of a block that a plan samples, and the most that it goes over: so a plan does
+/// not wait for valid ones.
 pub(crate) const SAMPLED_ROWS: usize = 1 << 20;
 
 /// What a read of a block says of its rows beside their number.
@@ -321,9 +336,9 @@ pub trait EdgeTable: Sync {
         0
     }
 
-    /// What the first `rows` rows of block `block`, of edges, are of all the edges: the part and
-    /// the whole, in a measure that the rows follow. A text gives the bytes of the whole block:
-    /// none has more than `SAMPLED_ROWS`.
+    /// What the first `rows` rows of block `block`, of edges, valid or not ([`Passed::rows`]),
+    /// are of all the edges: the part and the whole, in a measure that the rows follow. A text
+    /// gives the bytes of the whole block: none has more than `SAMPLED_ROWS`.
     fn share(&self, block: usize, rows: u64) -> (u64, u64);
 
     /// What makes it ready to be read holds, before it has blocks: what decompresses a text.
@@ -336,8 +351,9 @@ pub trait EdgeTable: Sync {
     fn buffers(&self, memory: &Memory) -> Self::Buffers;
 
     /// Reads block `block` in `buffers`, and calls `each` with the valid rows of each batch,
-    /// in their order; the tally has what `say` asks for. In a block, a column that is coded has
-    /// one dictionary. The rows with an identifier that does
+    /// in their order; the tally has what `say` asks for. A batch without a valid row is given
+    /// too where a block has any number of them, so that `each` can end the read there. In a
+    /// block, a column that is coded has one dictionary. The rows with an identifier that does
     /// not fit its kind are given too.
     ///
     /// # Errors

@@ -459,8 +459,11 @@ fn make(
     // The input is sampled once: for its summary, which a read always prints (P-3), and
     // for the plan of its build. A compressed input has no blocks to sample before its
     // plain copy is written: its plan takes the model's guess, as the command's does.
-    let (sample, exact) =
-        (opened.input.sample(&opening)).map_err(|e| error::read(&ask.read, limit, e))?;
+    let sampled = opened.input.sample(&opening, events);
+    let (sample, exact) = sampled.map_err(|e| match e {
+        BuildError::Stopped => stopped(),
+        e => error::read(&ask.read, limit, e),
+    })?;
     // Sent with the first plan, once the job says whether this read continues another.
     let text = run.summary.then(|| {
         let summary = render::Input::of(&ask.read, &opened.input, (sample.rows, exact));

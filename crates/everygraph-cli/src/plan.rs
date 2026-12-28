@@ -13,7 +13,7 @@ use everygraph_engine::planner::{self, BuildPlan, BuildSite, Origin, Request};
 use everygraph_host::build::{self, Prepared};
 use everygraph_host::message::PythonCall;
 use everygraph_host::render::{Event, Input, Surface, render};
-use everygraph_ingest::build::Sample;
+use everygraph_ingest::build::{Sample, Silent};
 use serde_json::Value;
 
 use crate::failure::{self, Failure};
@@ -88,7 +88,9 @@ impl IngestPlan {
         (output, scratch_root): (&Path, &Path),
     ) -> Result<Self, Failure> {
         let limits = (budget, machine.memory.map(|m| m.total()));
-        let sample = (input.sample(memory)).map_err(|e| failure::read(&args.asked(), limits, e))?;
+        // No one handles a signal yet: an interrupt ends the process.
+        let sample =
+            (input.sample(memory, &Silent)).map_err(|e| failure::read(&args.asked(), limits, e))?;
         let on = everygraph_host::build::with_scratch(sample.0, scratch_root);
         let build = planned(args, input, on, machine, &request)?;
         Ok(Self {

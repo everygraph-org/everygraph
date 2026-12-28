@@ -537,8 +537,10 @@ pub struct Crafted {
     pub footer_rows: fn(i64) -> Option<i64>,
     /// Row groups in the footer, each of the same column chunks.
     pub groups: usize,
-    /// Columns `a`, `b`, …, each of a chunk of the same pages.
+    /// Columns `a`, `b`, …, each of a chunk of the same pages, but for the last `null_columns` of
+    /// them: these are optional, each one page of nulls, a run of some bytes.
     pub columns: usize,
+    pub null_columns: usize,
 }
 
 impl Crafted {
@@ -566,6 +568,7 @@ impl Crafted {
             footer_rows: Some,
             groups: 1,
             columns: 2,
+            null_columns: 0,
         }
     }
 
@@ -603,14 +606,30 @@ impl Crafted {
         }
     }
 
-    /// The header of a data page of version 2 without levels, whose `values` values are in
-    /// `encoding`, `nulls` of them null.
-    fn v2_header(sizes: (i32, i32), values: i32, nulls: i32, encoding: i32) -> Vec<u8> {
+    /// The header of a data page of version 2 whose definition levels take `levels` bytes, and
+    /// whose `values` values are in `encoding`, `nulls` of them null.
+    fn v2_header(
+        sizes: (i32, i32),
+        (values, nulls): (i32, i32),
+        encoding: i32,
+        levels: i32,
+    ) -> Vec<u8> {
         let mut c = Compact::default();
         c.begin(None).i32(1, 3).i32(2, sizes.0).i32(3, sizes.1);
         c.begin(Some(8)).i32(1, values).i32(2, nulls).i32(3, values);
-        c.i32(4, encoding).i32(5, 0).i32(6, 0).end().end();
+        c.i32(4, encoding).i32(5, levels).i32(6, 0).end().end();
         c.bytes
+    }
+
+    /// A data page of nulls alone.
+    fn null_page(&self) -> Vec<u8> {
+        let mut levels = Compact::default();
+        levels.varint(u64::try_from(self.values).unwrap() << 1);
+        levels.bytes.push(0);
+        let len = i32::try_from(levels.bytes.len()).unwrap();
+        let mut page = Self::v2_header((len, len), (self.values, self.values), 0, len);
+        page.extend(levels.bytes);
+        page
     }
 
     /// A page header of type `kind` (0 data, 2 dictionary), values in `encoding`, with
@@ -643,9 +662,15 @@ impl Crafted {
 
     pub fn bytes(&self) -> Vec<u8> {
         let mut out = b"PAR1".to_vec();
-        // Each column's chunk: where it starts, its data page, its dictionary page.
+        // Each column's chunk: where it starts, its data page, its dictionary page, its bytes.
         let mut chunks = Vec::new();
-        for _ in 0..self.columns {
+        for column in 0..self.columns {
+            if column >= self.columns - self.null_columns {
+                let at = i64::try_from(out.len()).unwrap();
+                out.extend(self.null_page());
+                chunks.push((at, at, None, i64::try_from(out.len()).unwrap() - at));
+                continue;
+            }
             let dictionary_offset = self.dictionary.as_ref().map(|(page, values)| {
                 let at = i64::try_from(out.len()).unwrap();
                 let len = i32::try_from(page.len()).unwrap();
@@ -660,18 +685,20 @@ impl Crafted {
                 .unwrap_or(if self.dictionary.is_some() { 8 } else { 0 });
             let sizes = (self.declared_uncompressed, self.declared_compressed);
             let header = match self.nulls {
-                Some(nulls) => Self::v2_header(sizes, self.values, nulls, encoding),
+                Some(nulls) => Self::v2_header(sizes, (self.values, nulls), encoding, 0),
                 None => Self::page_header(0, sizes, self.values, encoding, self.header_padding),
             };
             out.extend_from_slice(&header);
             out.extend_from_slice(&self.page);
+            let start = dictionary_offset.unwrap_or(data_offset);
             chunks.push((
-                dictionary_offset.unwrap_or(data_offset),
+                start,
                 data_offset,
                 dictionary_offset,
+                i64::try_from(out.len()).unwrap() - start,
             ));
         }
-        let total = (i64::try_from(out.len()).unwrap() - 4) / i64::try_from(self.columns).unwrap();
+        let all = i64::try_from(out.len()).unwrap() - 4;
         let names: Vec<[u8; 1]> = (0..self.columns)
             .map(|i| [b'a' + u8::try_from(i).unwrap()])
             .collect();
@@ -683,12 +710,13 @@ impl Crafted {
             .binary(4, b"schema")
             .i32(5, i32::try_from(self.columns).unwrap())
             .end();
-        for name in &names {
+        for (column, name) in names.iter().enumerate() {
             c.begin(None).i32(1, self.physical);
             if let Some(n) = self.type_length {
                 c.i32(2, n);
             }
-            c.i32(3, 0).binary(4, name);
+            let optional = column >= self.columns - self.null_columns;
+            c.i32(3, optional.into()).binary(4, name);
             if let Some(t) = self.converted {
                 c.i32(6, t);
             }
@@ -704,7 +732,8 @@ impl Crafted {
         for _ in 0..self.groups {
             c.begin(None)
                 .list(1, 12, u64::try_from(self.columns).unwrap());
-            for (&(start, data_offset, dictionary_offset), name) in chunks.iter().zip(&names) {
+            for (&(start, data_offset, dictionary_offset, total), name) in chunks.iter().zip(&names)
+            {
                 c.begin(None).i64(2, start).begin(Some(3));
                 c.i32(1, self.physical).list(2, 5, 1).element_i32(0);
                 c.list(3, 8, 1).element_binary(name);
@@ -718,9 +747,7 @@ impl Crafted {
                 }
                 c.end().end();
             }
-            c.i64(2, total * i64::try_from(self.columns).unwrap())
-                .i64(3, self.rows)
-                .end();
+            c.i64(2, all).i64(3, self.rows).end();
         }
         c.end();
         let footer = c.bytes;
@@ -760,6 +787,37 @@ pub fn delta_run(first: i64, step: i32, count: u32, last: u32) -> Vec<u8> {
             c.bytes.extend(miniblock);
         }
     }
+    c.bytes
+}
+
+/// A `DELTA_BYTE_ARRAY` page of `count` values, each the same `length` bytes: the first has them,
+/// and each next one begins with all of the one before.
+pub fn repeated(length: u32, count: u32) -> Vec<u8> {
+    let mut c = Compact::default();
+    // The lengths of the beginnings, 0 and then `length`; and of the rest, the other way.
+    for (first, then) in [(0, length), (length, 0)] {
+        let zigzag = |v: i64| ((v << 1) ^ (v >> 63)).cast_unsigned();
+        let step = i64::from(then) - i64::from(first);
+        c.varint(128);
+        c.varint(4);
+        c.varint(count.into());
+        c.varint(zigzag(first.into()));
+        for block in 0..(count - 1).div_ceil(128) {
+            let least = if block == 0 { step.min(0) } else { 0 };
+            c.varint(zigzag(least));
+            if block > 0 {
+                c.bytes.extend([0; 4]);
+                continue;
+            }
+            c.bytes.extend([32; 4]);
+            for value in 0..128 {
+                let delta = if value == 0 { step } else { 0 };
+                let above = u32::try_from(delta - least).unwrap();
+                c.bytes.extend(above.to_le_bytes());
+            }
+        }
+    }
+    c.bytes.extend(vec![b'a'; length as usize]);
     c.bytes
 }
 

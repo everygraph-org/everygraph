@@ -56,12 +56,12 @@ impl Asked {
 }
 
 /// How the files after the first are asked for the column that this one, whose columns are
-/// `names`, has at `at`, where it was `asked` for: by its name, or by its position where that was
-/// what was asked, or where another column has the same name.
+/// `names`, has at `at`, where it was `asked` for: by its position where that was what was asked,
+/// else by its name, which a file with two columns of it does not settle.
 pub(super) fn again(asked: Option<&String>, at: usize, names: &[String]) -> Ask {
     let name = &names[at];
     let by_position = asked.is_some_and(|asked| !name.eq_ignore_ascii_case(asked));
-    if by_position || is_twice(names.iter().map(String::as_str), name) {
+    if by_position {
         Ask::At(at)
     } else {
         Ask::Named(name.clone())

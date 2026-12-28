@@ -115,7 +115,8 @@ fn read<F: Files>(
         let mut batches = 0;
         let read = table.read_block(block, &mut buffers, Say::All(None), |edges| {
             batches += 1;
-            assert!(!edges.is_empty() && edges.len() == edges.target.len());
+            assert!(edges.passed.rows > 0 && edges.len() <= edges.passed.rows);
+            assert_eq!(edges.len(), edges.target.len());
             assert!(edges.weight.is_none_or(|w| w.len() == edges.len()));
             for row in 0..edges.len() {
                 sum += 1 + format!("{:?}", (edges.source.key(row), edges.target.key(row))).len();
