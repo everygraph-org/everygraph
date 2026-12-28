@@ -1,25 +1,28 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! [`build`]: the discs of the regions from the sibling graph, then the places of the
-//! nodes from the pairs inside their leaves.
+//! [`build`]: the discs of the regions from the sibling graph, the turn of each from the links
+//! between its children and its siblings, then the places of the nodes from the pairs inside
+//! their leaves and the links that leave these.
 
 use std::num::NonZeroUsize;
 use std::ops::Range;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use everygraph_community::hierarchy::HierarchyError;
 use everygraph_community::map::StoredMap;
 use everygraph_core::{ByteSource, Memory, NodeArray, ScratchPool, index, par};
 use everygraph_format::adjacency::AdjacencyEvents;
-use everygraph_kernels::edge_map::{Compressed, EdgeMap, Settings, Source};
+use everygraph_kernels::edge_map::{Compressed, EdgeMap, Settings, Source, all};
 
-use super::plan::{Plan, SIBLING_BATCH, cells};
+use super::leaf::{Leaf, Links, SOLVED, add_pair, units};
+use super::plan::{BATCH_NODE, Plan, SIBLING_BATCH, leaf_words};
+use super::turn::Turn;
 use super::{Disc, invalid, place};
 use crate::array::{array, whole, whole_mut};
 
-/// The regions of one task, about, and the nodes of its leaves.
+/// The regions of one task, about, and their children or the nodes of its leaves.
 const TASK_REGIONS: usize = 1 << 10;
-const TASK_NODES: usize = 1 << 14;
+const TASK_ROWS: usize = 1 << 14;
 /// Lists of the sibling graph that a reader decodes in one call.
 const LISTS: u32 = 64;
 
@@ -54,8 +57,8 @@ impl Layout {
 
 /// Lays out `tree`, the map tree of the graph `source`, within `plan`: made for the same
 /// tree with what `memory` has left now, and run on the threads it counts at most.
-/// `settings` are the source's. The direction of a pair is ignored, as the map tree ignores
-/// it: a pair counts when one of its nodes has the other in its list, so the lists of one
+/// `settings` are the source's. With `directed` the lists may hold a pair in one of its two
+/// nodes alone: the direction is ignored, as the map tree ignores it, so the lists of one
 /// direction give the layout of both.
 ///
 /// # Errors
@@ -66,6 +69,7 @@ impl Layout {
 pub fn build<S: ByteSource + Sync, G: Source>(
     tree: &StoredMap<'_, S>,
     source: &G,
+    directed: bool,
     memory: &Memory,
     settings: Settings,
     plan: &Plan,
@@ -73,12 +77,21 @@ pub fn build<S: ByteSource + Sync, G: Source>(
     if tree.nodes() != source.nodes() {
         return Err(invalid("a map tree of another graph"));
     }
+    let graph = Graph {
+        source,
+        directed,
+        settings,
+    };
     let first = first_children(tree, memory)?;
-    let len = index(place::scratch(plan.widest as usize));
+    let len = index(place::scratch(plan.widest));
     let room = ScratchPool::try_new(memory, "layout room", plan.workers, len, 0.0)?;
-    let discs = regions(tree, memory, whole(&first), &room, plan.window)?;
+    let mut discs = regions(tree, memory, whole(&first), &room, plan.window)?;
     let leaves = Leaves::of(tree, memory, whole(&first))?;
+    if plan.turned {
+        turn(tree, &graph, memory, whole(&first), &leaves, &mut discs)?;
+    }
     drop(first);
+    let centres = centres(tree, memory, whole(&discs))?;
     let r = tree.regions() as usize;
     let mut out = Layout {
         discs,
@@ -88,12 +101,19 @@ pub fn build<S: ByteSource + Sync, G: Source>(
     };
     let mut from = 0;
     while from < r {
-        let batch = from..leaves.batch(from, plan.pairs);
-        let inside = leaves.pairs(source, memory, settings, whole(&out.position), &batch)?;
-        nodes(&leaves, &inside, &batch, &mut out, &room)?;
-        from = batch.end;
+        let regions = from..leaves.batch(from, plan.pairs);
+        let batch = Batch::read(&leaves, &graph, memory, &out, whole(&centres), &regions)?;
+        batch.place(&leaves, &mut out, &room)?;
+        from = regions.end;
     }
     Ok(out)
+}
+
+/// The lists of the graph.
+struct Graph<'g, G> {
+    source: &'g G,
+    directed: bool,
+    settings: Settings,
 }
 
 /// The first child of each region, and past the last region the end: the children of `p`
@@ -105,9 +125,9 @@ fn first_children<S: ByteSource>(
     let mut first = array(memory, "layout tree", tree.regions() as usize + 1, |_| 1)?;
     let of = whole_mut(&mut first);
     let mut empty = false;
-    tree.each_region(|x, nodes, children| {
-        empty |= x > 0 && nodes == 0;
-        of[x as usize + 1] = of[x as usize] + children;
+    tree.each_region(|x, region| {
+        empty |= x > 0 && region.nodes == 0;
+        of[x as usize + 1] = of[x as usize] + region.children;
     })?;
     if empty {
         return Err(invalid("a map tree with a region without nodes"));
@@ -115,47 +135,35 @@ fn first_children<S: ByteSource>(
     Ok(first)
 }
 
-/// The work of one task: a range of regions and its part of the outputs.
-struct Task<'a, A, B> {
+/// Cuts `regions` into tasks of about [`TASK_REGIONS`] or [`TASK_ROWS`] of what `rows` counts of
+/// each, and runs `f` on each in parallel with its part of `out`, which `split` cuts after some
+/// regions.
+fn tasks<O: Send>(
     regions: Range<usize>,
-    a: &'a mut [A],
-    b: &'a mut [B],
-    result: Result<(), HierarchyError>,
-}
-
-/// Cuts `regions` into tasks where `weight` says that one has enough, each with the parts
-/// of `a` and `b` that hold `rows(x)` for its regions, and runs `f` on each in parallel.
-fn tasks<A: Send, B: Send>(
-    regions: Range<usize>,
-    (mut a, mut b): (&mut [A], &mut [B]),
-    rows: impl Fn(usize) -> (usize, usize),
-    f: impl Fn(Range<usize>, &mut [A], &mut [B]) -> Result<(), HierarchyError> + Sync,
+    mut out: O,
+    rows: impl Fn(usize) -> usize,
+    split: impl Fn(O, Range<usize>) -> (O, O),
+    f: impl Fn(Range<usize>, O) -> Result<(), HierarchyError> + Sync,
 ) -> Result<(), HierarchyError> {
     let mut tasks = Vec::new();
-    let (mut from, mut sizes) = (regions.start, (0, 0));
+    let (mut from, mut held) = (regions.start, 0);
     for x in regions.clone() {
-        let more = rows(x);
-        sizes = (sizes.0 + more.0, sizes.1 + more.1);
-        let full = x + 1 - from == TASK_REGIONS || sizes.0 >= TASK_NODES;
-        if full || x + 1 == regions.end {
-            let (mine, rest) = std::mem::take(&mut a).split_at_mut(sizes.0);
-            let (yours, others) = std::mem::take(&mut b).split_at_mut(sizes.1);
-            (a, b) = (rest, others);
-            tasks.push(Task {
-                regions: from..x + 1,
-                a: mine,
-                b: yours,
-                result: Ok(()),
-            });
-            (from, sizes) = (x + 1, (0, 0));
+        held += rows(x);
+        if x + 1 - from == TASK_REGIONS || held >= TASK_ROWS || x + 1 == regions.end {
+            let (mine, rest) = split(out, from..x + 1);
+            out = rest;
+            tasks.push((from..x + 1, Some(mine), Ok(())));
+            (from, held) = (x + 1, 0);
         }
     }
     par::for_each_chunk_mut(&mut tasks, NonZeroUsize::MIN, |_, chunk| {
-        for t in chunk {
-            t.result = f(t.regions.clone(), t.a, t.b);
+        for (regions, out, result) in chunk {
+            if let Some(out) = out.take() {
+                *result = f(regions.clone(), out);
+            }
         }
     });
-    tasks.into_iter().try_for_each(|t| t.result)
+    tasks.into_iter().try_for_each(|(_, _, result)| result)
 }
 
 /// The disc of every region in its parent's, from the sibling graph.
@@ -170,36 +178,36 @@ fn regions<S: ByteSource + Sync>(
     let (sizes, volumes) = (whole(&table.nodes), whole(&table.volume));
     let mut discs = array(memory, "layout discs", sizes.len(), |_| [0.0, 0.0, 1.0])?;
     tree.read_siblings(memory, window, |lists, weights| {
-        let children = |p: usize| ((first[p + 1] - first[p]) as usize, 0);
-        let out = &mut whole_mut(&mut discs)[1..];
+        let children = |p: Range<usize>| (first[p.end] - first[p.start]) as usize;
         tasks(
             0..sizes.len(),
-            (out, &mut [()]),
-            children,
-            |range, out, _| {
+            &mut whole_mut(&mut discs)[1..],
+            |p| children(p..p + 1),
+            |out, regions| out.split_at_mut(children(regions)),
+            |range, out| {
                 let mut reader = lists.reader(memory, SIBLING_BATCH, LISTS as usize)?;
                 room.with(|room| {
                     let mut out = out;
                     for p in range {
-                        let children = first[p]..first[p + 1];
-                        let k = children.len();
+                        let (mine, rest) = out.split_at_mut(children(p..p + 1));
+                        out = rest;
+                        let k = mine.len();
                         if k == 0 {
                             continue;
                         }
-                        let (mine, rest) = std::mem::take(&mut out).split_at_mut(k);
-                        out = rest;
                         let used = &mut room[..index(place::scratch(k))];
+                        let children = first[p]..first[p + 1];
                         let size = |i| f64::from(sizes[children.start as usize + i]);
-                        let linked =
+                        let read =
                             links(lists, weights, &mut reader, children.clone(), volumes, used);
-                        if linked.is_ok() {
-                            let placed = place::place(k, size, used);
+                        if read.is_ok() {
+                            let placed = place::place(k, size, None, used);
                             for (i, disc) in mine.iter_mut().enumerate() {
-                                *disc = placed.disc(i);
+                                *disc = placed.wide(i).map(place::narrow);
                             }
                         }
                         used.fill(0.0);
-                        linked?;
+                        read?;
                     }
                     Ok(())
                 })?
@@ -262,6 +270,102 @@ fn links(
     broken.map_or(Ok(()), Err)
 }
 
+/// Turns the children of each region but the root toward the links between them and its
+/// siblings, and all that is in the region with them. The direction between two siblings is
+/// known before their parent turns, and turns with it: so one pass over the lists serves the
+/// regions of every depth.
+fn turn<S: ByteSource, G: Source>(
+    tree: &StoredMap<'_, S>,
+    graph: &Graph<'_, G>,
+    memory: &Memory,
+    first: &[u32],
+    leaves: &Leaves,
+    discs: &mut NodeArray<Disc>,
+) -> Result<(), HierarchyError> {
+    let r = tree.regions() as usize;
+    let parents = tree.parents(memory)?;
+    let toward = array(memory, "layout turns", r, |_| Links::default())?;
+    let (parent, leaf, at) = (whole(&parents), whole(&leaves.leaf), whole(discs));
+    EdgeMap::with(graph.source, memory, graph.settings, |plan| {
+        plan.scan((), all, |(): &mut (), (), _, row, _| {
+            let from = leaf[row.node.index()];
+            for to in row
+                .list
+                .iter()
+                .map(|w| leaf[w.index()])
+                .filter(|&to| to != from)
+            {
+                // The two siblings that hold the two nodes, and the child of each that does: a
+                // parent has a lower number than its children, so the larger of the two goes up.
+                let mut sides = [(from, None), (to, None)];
+                while parent[sides[0].0 as usize] != parent[sides[1].0 as usize] {
+                    let (region, member) = &mut sides[usize::from(sides[1].0 > sides[0].0)];
+                    *member = Some(*region);
+                    *region = parent[*region as usize];
+                }
+                let [(a, of_a), (b, of_b)] = sides;
+                if of_a.is_none() && (of_b.is_none() || !graph.directed) {
+                    continue;
+                }
+                let [a, b] = [a, b].map(|x| {
+                    let [x, y, _] = at[x as usize].map(f64::from);
+                    [x, y]
+                });
+                let there = direction(a, b);
+                if let Some(member) = of_a {
+                    toward[member as usize].add(there, 1);
+                }
+                if let (Some(member), true) = (of_b, graph.directed) {
+                    toward[member as usize].add(there.map(|x| -x), 1);
+                }
+            }
+        })
+    })?;
+    drop(parents);
+    let mut turns = array(memory, "layout turns", r, |_| Turn::NONE)?;
+    let discs = whole_mut(discs);
+    for p in 1..r {
+        let children = first[p] as usize..first[p + 1] as usize;
+        let place = |c: usize| [discs[c][0], discs[c][1]].map(f64::from);
+        let own = Turn::toward(children.clone().map(|c| (place(c), toward[c].toward())));
+        // The parent of a region comes before it, and has given it its own turn.
+        turns[p] = turns[p].after(own);
+        for c in children {
+            let [x, y] = turns[p].of([discs[c][0], discs[c][1]].map(f64::from));
+            (discs[c][0], discs[c][1]) = (place::narrow(x), place::narrow(y));
+            turns[c] = turns[p];
+        }
+    }
+    Ok(())
+}
+
+/// The direction from `a` to `b` as [`Links`] adds it, 0 when they are one point.
+fn direction([a, b]: [f64; 2], [c, d]: [f64; 2]) -> [i64; 2] {
+    let (x, y) = (c - a, d - b);
+    let len = (x * x + y * y).sqrt();
+    if len > 0.0 {
+        units([x / len, y / len])
+    } else {
+        [0; 2]
+    }
+}
+
+/// The centre of each region on the map, and its radius: the disc of the root is the unit disc.
+fn centres<S: ByteSource>(
+    tree: &StoredMap<'_, S>,
+    memory: &Memory,
+    discs: &[Disc],
+) -> Result<NodeArray<[f64; 3]>, HierarchyError> {
+    let parent = tree.parents(memory)?;
+    let mut out = array(memory, "layout centres", discs.len(), |_| [0.0, 0.0, 1.0])?;
+    for x in 1..discs.len() {
+        let [a, b, c] = out[parent[x] as usize];
+        let [x_in, y_in, r_in] = discs[x].map(f64::from);
+        out[x] = [a + c * x_in, b + c * y_in, c * r_in];
+    }
+    Ok(out)
+}
+
 /// The leaves of the tree, and their nodes in the order of the leaves.
 struct Leaves {
     /// The leaf of each node.
@@ -269,8 +373,8 @@ struct Leaves {
     /// The position of the first node of each region, a region that is no leaf having
     /// none, and past the last region the nodes.
     start: NodeArray<u32>,
-    /// The cells of the leaves before each region.
-    cells: NodeArray<u64>,
+    /// The words of the pairs of the leaves before each region.
+    words: NodeArray<u64>,
 }
 
 impl Leaves {
@@ -281,32 +385,32 @@ impl Leaves {
     ) -> Result<Self, HierarchyError> {
         let r = tree.regions() as usize;
         let mut start = array(memory, "layout leaves", r + 1, |_| 0_u32)?;
-        let mut cell = array(memory, "layout leaves", r + 1, |_| 0_u64)?;
-        let (starts, ends) = (whole_mut(&mut start), whole_mut(&mut cell));
+        let mut words = array(memory, "layout leaves", r + 1, |_| 0_u64)?;
+        let (starts, ends) = (whole_mut(&mut start), whole_mut(&mut words));
         let mut over = false;
-        tree.each_region(|x, nodes, children| {
+        tree.each_region(|x, region| {
             let x = x as usize;
-            let nodes = if children == 0 { nodes } else { 0 };
+            let nodes = if region.children == 0 {
+                region.nodes
+            } else {
+                0
+            };
             let end = starts[x].checked_add(nodes);
             over |= end.is_none();
             starts[x + 1] = end.unwrap_or(0);
-            ends[x + 1] = ends[x] + cells(nodes);
+            ends[x + 1] = ends[x].saturating_add(leaf_words(region));
         })?;
         let leaf = tree.membership(memory)?;
         let empty = |l: &u32| first[*l as usize] != first[*l as usize + 1];
         if over || starts[r] as usize != leaf.len() || leaf.iter().any(empty) {
             return Err(invalid("a map tree whose leaves do not hold its nodes"));
         }
-        Ok(Self {
-            leaf,
-            start,
-            cells: cell,
-        })
+        Ok(Self { leaf, start, words })
     }
 
     /// The nodes of region `x`: none when it is no leaf.
-    fn nodes(&self, x: usize) -> Range<usize> {
-        self.start[x] as usize..self.start[x + 1] as usize
+    fn nodes(&self, x: usize) -> usize {
+        (self.start[x + 1] - self.start[x]) as usize
     }
 
     /// The position of each node: those of a leaf are together, in the order of their ids.
@@ -328,126 +432,247 @@ impl Leaves {
         Ok(position)
     }
 
-    /// The end of the batch of regions that starts at `from`, whose cells take `bytes` at
-    /// most; at least one region.
-    fn batch(&self, from: usize, bytes: u64) -> usize {
-        let most = self.cells[from] + bytes / 8;
-        let after = whole(&self.cells)[from + 1..].partition_point(|&c| c <= most);
-        from + after.max(1)
+    /// The bytes of a batch of the regions before `x`.
+    fn bytes(&self, x: usize) -> u64 {
+        8 * self.words[x] + BATCH_NODE * u64::from(self.start[x])
     }
 
-    /// Which nodes of each leaf of `batch` are neighbours: for each node, in the order of
-    /// the leaves, a bit for each node of its leaf. One pass over the lists.
-    fn pairs<G: Source>(
-        &self,
-        source: &G,
-        memory: &Memory,
-        settings: Settings,
-        position: &[u32],
-        batch: &Range<usize>,
-    ) -> Result<NodeArray<AtomicU64>, HierarchyError> {
-        let base = self.cells[batch.start];
-        let len = index(self.cells[batch.end] - base);
-        let inside = array(memory, "layout pairs", len, |_| AtomicU64::new(0))?;
-        if len == 0 {
-            return Ok(inside);
+    /// The end of the batch of regions that starts at `from` and holds `bytes` at most; at least
+    /// one region.
+    fn batch(&self, from: usize, bytes: u64) -> usize {
+        let most = self.bytes(from) + bytes;
+        let (mut low, mut high) = (from + 1, self.start.len() - 1);
+        while low < high {
+            let middle = high - (high - low) / 2;
+            if self.bytes(middle) <= most {
+                low = middle;
+            } else {
+                high = middle - 1;
+            }
         }
-        let (bits, leaf, start) = (whole(&inside), whole(&self.leaf), whole(&self.start));
-        EdgeMap::with(source, memory, settings, |plan| {
+        low
+    }
+}
+
+/// What the lists say of the nodes of the leaves of some regions, and the room to place them.
+struct Batch {
+    regions: Range<usize>,
+    /// The pairs inside each leaf ([`words`](super::leaf::words)).
+    pairs: NodeArray<u64>,
+    links: NodeArray<Links>,
+    hash: NodeArray<u64>,
+    item: NodeArray<u32>,
+    order: NodeArray<u32>,
+}
+
+impl Batch {
+    /// One pass over the lists.
+    fn read<G: Source>(
+        leaves: &Leaves,
+        graph: &Graph<'_, G>,
+        memory: &Memory,
+        made: &Layout,
+        centres: &[[f64; 3]],
+        regions: &Range<usize>,
+    ) -> Result<Self, HierarchyError> {
+        let (leaf, start) = (whole(&leaves.leaf), whole(&leaves.start));
+        let (first, base) = (start[regions.start], leaves.words[regions.start]);
+        let nodes = (start[regions.end] - first) as usize;
+        let len = index(leaves.words[regions.end] - base);
+        let mut out = Self {
+            regions: regions.clone(),
+            pairs: array(memory, "layout pairs", len, |_| 0)?,
+            links: array(memory, "layout links", nodes, |_| Links::default())?,
+            hash: array(memory, "layout items", nodes, |_| 0)?,
+            item: array(memory, "layout items", nodes, |_| 0)?,
+            order: array(memory, "layout items", nodes, |_| 0)?,
+        };
+        if nodes == 0 {
+            return Ok(out);
+        }
+        let pairs = &*AtomicU64::from_mut_slice(whole_mut(&mut out.pairs));
+        let (links, position) = (whole(&out.links), whole(&made.position));
+        let broken = AtomicBool::new(false);
+        // A leaf of one node has nothing to place.
+        let here = |l: usize| regions.contains(&l) && start[l + 1] - start[l] > 1;
+        let of = |v: usize| &links[(position[v] - first) as usize];
+        let centre = |l: usize| [centres[l][0], centres[l][1]];
+        EdgeMap::with(graph.source, memory, graph.settings, |plan| {
             plan.scan(
                 (),
-                |v| {
-                    let l = leaf[v.index()] as usize;
-                    batch.contains(&l) && start[l + 1] - start[l] > 1
-                },
+                |v| graph.directed || here(leaf[v.index()] as usize),
                 |(): &mut (), (), _, row, _| {
                     let v = row.node.index();
                     let l = leaf[v] as usize;
-                    let words = (start[l + 1] - start[l]).div_ceil(64) as usize;
-                    let at = (position[v] - start[l]) as usize * words;
-                    let mine = &bits[index(self.cells[l] - base) + at..][..words];
-                    for w in row.list.iter().map(|w| w.index()) {
-                        if leaf[w] as usize == l {
-                            let b = position[w] - start[l];
-                            // Only the task of `v` writes these cells.
-                            mine[b as usize / 64].fetch_or(1 << (b % 64), Ordering::Relaxed);
+                    let mine = here(l);
+                    let (mut toward, mut count) = ([0; 2], 0);
+                    for w in row.list.iter().map(|w| w.index()).filter(|&w| w != v) {
+                        let m = leaf[w] as usize;
+                        let theirs = graph.directed && here(m);
+                        if !mine && !theirs {
+                            continue;
                         }
+                        count += 1;
+                        let mut there = [0; 2];
+                        if l == m {
+                            let words =
+                                index(leaves.words[l] - base)..index(leaves.words[l + 1] - base);
+                            let [a, b] = [v, w].map(|v| position[v] - start[l]);
+                            if !add_pair(&pairs[words], leaves.nodes(l), a, b) {
+                                broken.store(true, Ordering::Relaxed);
+                            }
+                        } else {
+                            there = direction(centre(l), centre(m));
+                            toward = [toward[0] + there[0], toward[1] + there[1]];
+                        }
+                        if theirs {
+                            of(w).add(there.map(|x| -x), 1);
+                        }
+                    }
+                    if mine {
+                        of(v).add(toward, count);
                     }
                 },
             )
         })?;
-        Ok(inside)
+        if broken.into_inner() {
+            return Err(invalid(
+                "a leaf of the map tree has more pairs than it says",
+            ));
+        }
+        Ok(out)
+    }
+
+    /// Places the nodes of its leaves.
+    fn place(
+        mut self,
+        leaves: &Leaves,
+        out: &mut Layout,
+        room: &ScratchPool<f64>,
+    ) -> Result<(), HierarchyError> {
+        let regions = self.regions.clone();
+        let held = leaves.start[regions.start] as usize..leaves.start[regions.end] as usize;
+        let part = Part {
+            places: &mut whole_mut(&mut out.places)[held],
+            radius: &mut whole_mut(&mut out.radius)[regions.clone()],
+            pairs: whole_mut(&mut self.pairs),
+            links: whole(&self.links),
+            hash: whole_mut(&mut self.hash),
+            item: whole_mut(&mut self.item),
+            order: whole_mut(&mut self.order),
+        };
+        tasks(
+            regions,
+            part,
+            |x| leaves.nodes(x),
+            |part, regions| part.split(leaves, &regions),
+            |range, mut part| {
+                room.with(|room| {
+                    for x in range {
+                        let mine;
+                        (mine, part) = part.split(leaves, &(x..x + 1));
+                        let k = mine.places.len();
+                        if k == 0 {
+                            continue;
+                        }
+                        let used = &mut room[..index(place::scratch(k.min(SOLVED)))];
+                        let leaf = Leaf {
+                            pairs: mine.pairs,
+                            links: mine.links,
+                            hash: mine.hash,
+                            item: mine.item,
+                            order: mine.order,
+                            room: used,
+                        };
+                        mine.radius[0] = leaf.place(|i, at| mine.places[i as usize] = at);
+                        used.fill(0.0);
+                    }
+                })
+                .map_err(HierarchyError::from)
+            },
+        )
     }
 }
 
-/// Places the nodes of the leaves of `batch` by the pairs `inside` them.
-fn nodes(
-    leaves: &Leaves,
-    inside: &NodeArray<AtomicU64>,
-    batch: &Range<usize>,
-    out: &mut Layout,
-    room: &ScratchPool<f64>,
-) -> Result<(), HierarchyError> {
-    let (inside, base) = (whole(inside), leaves.cells[batch.start]);
-    let held = leaves.start[batch.start] as usize..leaves.start[batch.end] as usize;
-    let places = &mut whole_mut(&mut out.places)[held];
-    let radius = &mut whole_mut(&mut out.radius)[batch.clone()];
-    let rows = |x: usize| (leaves.nodes(x).len(), 1);
-    tasks(
-        batch.clone(),
-        (places, radius),
-        rows,
-        |range, places, radius| {
-            room.with(|room| {
-                let mut places = places;
-                for (x, radius) in range.zip(radius) {
-                    let k = leaves.nodes(x).len();
-                    if k == 0 {
-                        continue;
-                    }
-                    let used = &mut room[..index(place::scratch(k))];
-                    let words = k.div_ceil(64);
-                    let row =
-                        |i: usize| &inside[index(leaves.cells[x] - base) + i * words..][..words];
-                    neighbours(k, row, used);
-                    let placed = place::place(k, |_| 1.0, used);
-                    let (mine, rest) = std::mem::take(&mut places).split_at_mut(k);
-                    for (i, place) in mine.iter_mut().enumerate() {
-                        let [x, y, r] = placed.disc(i);
-                        *place = [x, y];
-                        *radius = r;
-                    }
-                    places = rest;
-                    used.fill(0.0);
-                }
+/// The part of a [`Batch`] and of the layout that some regions have.
+struct Part<'a> {
+    places: &'a mut [[f32; 2]],
+    radius: &'a mut [f32],
+    pairs: &'a mut [u64],
+    links: &'a [Links],
+    hash: &'a mut [u64],
+    item: &'a mut [u32],
+    order: &'a mut [u32],
+}
+
+impl Part<'_> {
+    /// That of its first `regions`, and the rest.
+    fn split(self, leaves: &Leaves, regions: &Range<usize>) -> (Self, Self) {
+        let nodes = (leaves.start[regions.end] - leaves.start[regions.start]) as usize;
+        let words = index(leaves.words[regions.end] - leaves.words[regions.start]);
+        let places = self.places.split_at_mut(nodes);
+        let radius = self.radius.split_at_mut(regions.len());
+        let pairs = self.pairs.split_at_mut(words);
+        let links = self.links.split_at(nodes);
+        let hash = self.hash.split_at_mut(nodes);
+        let item = self.item.split_at_mut(nodes);
+        let order = self.order.split_at_mut(nodes);
+        let part = |places, radius, pairs, links, hash, item, order| Self {
+            places,
+            radius,
+            pairs,
+            links,
+            hash,
+            item,
+            order,
+        };
+        (
+            part(
+                places.0, radius.0, pairs.0, links.0, hash.0, item.0, order.0,
+            ),
+            part(
+                places.1, radius.1, pairs.1, links.1, hash.1, item.1, order.1,
+            ),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use super::*;
+
+    /// A task ends at 1,024 regions, or as soon as it has 16,384 rows, and at the end; all are
+    /// done once, and an error of any is given back.
+    #[test]
+    fn a_task_ends_at_its_regions_or_at_its_rows() {
+        let cut = |regions: Range<usize>, rows: &dyn Fn(usize) -> usize| {
+            let made = Mutex::new(Vec::new());
+            let split = |(), _| ((), ());
+            tasks(regions, (), rows, split, |range, ()| {
+                made.lock().unwrap().push((range.start, range.end));
+                Ok(())
             })
-            .map_err(HierarchyError::from)
-        },
-    )
-}
-
-/// The links of the `k` nodes of a leaf: 1 over the root of the product of their degrees
-/// inside the leaf. `row(i)` has a bit for each node in the list of node `i`; a pair in one
-/// of the two lists is a pair, and a loop is none.
-fn neighbours<'a>(k: usize, row: impl Fn(usize) -> &'a [AtomicU64], links: &mut [f64]) {
-    if k < 2 {
-        return;
-    }
-    let has = |i: usize, j: usize| row(i)[j / 64].load(Ordering::Relaxed) >> (j % 64) & 1 == 1;
-    let (links, rest) = links.split_at_mut(k * k);
-    let degree = &mut rest[..k];
-    for i in 0..k {
-        for j in 0..i {
-            if has(i, j) || has(j, i) {
-                (links[i * k + j], links[j * k + i]) = (1.0, 1.0);
-                degree[i] += 1.0;
-                degree[j] += 1.0;
-            }
-        }
-    }
-    for i in 0..k {
-        for j in 0..k {
-            links[i * k + j] /= (degree[i] * degree[j]).max(1.0).sqrt();
-        }
+            .unwrap();
+            let mut made = made.into_inner().unwrap();
+            made.sort_unstable();
+            made
+        };
+        assert_eq!(cut(5..5, &|_| 1), []);
+        assert_eq!(cut(5..6, &|_| 0), [(5, 6)]);
+        let few = [(7, 1031), (1031, 2055), (2055, 2060)];
+        assert_eq!(cut(7..2060, &|_| 1), few);
+        // The last region ends a task by itself, and what a task held is not in the next.
+        assert_eq!(cut(0..8, &|_| 1 << 13), [(0, 2), (2, 4), (4, 6), (6, 8)]);
+        assert_eq!(
+            cut(0..3, &|x| if x == 1 { 1 << 14 } else { 1 }),
+            [(0, 2), (2, 3)]
+        );
+        let one = |range: Range<usize>, ()| match range.contains(&1500) {
+            true => Err(invalid("one")),
+            false => Ok(()),
+        };
+        assert!(tasks(0..5000, (), |_| 1, |(), _| ((), ()), one).is_err());
     }
 }

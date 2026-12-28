@@ -269,7 +269,7 @@ fn a_map_holds_the_same_on_each_platform() {
             .map(|(_, m)| digest(m.map(&[1, 4], &Memory::unlimited()).0));
         digests.fold(0, |all: u64, d| all.rotate_left(1) ^ d)
     };
-    let expected = [0x4884_3E40_5B24_68F4, 0x4621_052B_66CD_BF33];
+    let expected = [0x2969_A04E_57AB_E1B6, 0xAEAC_FD9A_04D4_A629];
     assert_eq!([false, true].map(of), expected);
 }
 
@@ -374,10 +374,13 @@ fn no_two_discs_overlap_in_a_map_of_any_depth() {
 /// zoom draws them or their nodes. The disc of their parent would have both nodes in one place.
 #[test]
 fn a_region_without_room_draws_nothing() {
-    let halves = MapOptions { leaf: 1, ..small() };
+    let halves = MapOptions {
+        super_level: SuperLevel::Always,
+        ..small()
+    };
     let m = Mapped::new(
         Graph::new(2, false, &[(0, 1, 1)]),
-        Some(vec![0; 2]),
+        Some(vec![0, 1]),
         &halves,
     );
     let m = m.relaid(|laid, parents| {
@@ -577,21 +580,14 @@ fn a_build_stays_within_its_plan_and_its_budget() {
 }
 
 /// A community may be one leaf, at any size: here a star. Its build stays in the least budget,
-/// its tiles leave out no node, and its name is that of the hub. A builder that gives a thread a
+/// its tiles leave out no node and none has more bytes than a tile can have
+/// (`docs/spec/egmap.md` § 3), and its name is that of the hub. A builder that gives a thread a
 /// whole leaf, or takes a bound of the nodes of one, fails here.
 #[test]
 fn a_leaf_of_any_size_is_built_within_the_plan() {
-    let n = tier().pick(20_001, 100_001, 1_000_001);
+    let n = tier().pick(100_001, 100_001, 1_000_001);
     let star: Vec<_> = (1..n).map(|v| (0, v, 1)).collect();
-    let leaf = MapOptions {
-        leaf: n,
-        ..MapOptions::default()
-    };
-    let m = Mapped::in_spirals(
-        Graph::new(n, false, &star),
-        Some(vec![0; n as usize]),
-        &leaf,
-    );
+    let m = Mapped::new(Graph::new(n, false, &star), None, &MapOptions::default());
     let file = m.asked(&[1], |request| {
         let ledger = Arc::new(Budget::new(least(request, 4)));
         let memory = Memory::from(ledger.clone());
@@ -608,7 +604,10 @@ fn a_leaf_of_any_size_is_built_within_the_plan() {
     map.verify(&bounded()).unwrap();
     assert_eq!((map.info().nodes, map.info().regions), (n.into(), 2));
     assert_eq!(map.metadata().undrawn_nodes, 0);
-    let first = &tiles(&map)[0];
+    let all = tiles(&map);
+    let most = all.iter().map(|t| t.encode().unwrap().len()).max();
+    assert!(most.unwrap() <= 1_033_451, "a tile of {most:?} bytes");
+    let first = &all[0];
     let line = first
         .lines
         .iter()

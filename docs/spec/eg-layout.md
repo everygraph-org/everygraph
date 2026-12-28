@@ -1,4 +1,4 @@
-# The layout of a map tree: layout, version 1
+# The layout of a map tree: layout, version 2
 
 A **layout** gives a disc to every region of a map tree (`eg-communities.md` § 6) and to
 every node, one inside the other (ADR 0017). `crates/everygraph-map/src/layout/` writes and
@@ -6,7 +6,7 @@ reads it. It is a stored result of the graph file (`eg-container.md` § 6).
 
 ## 1. Names
 
-The result is `results/layout/<key>` (operation `layout`, version 1). Its key holds the
+The result is `results/layout/<key>` (operation `layout`, version 2). Its key holds the
 parameter `tree`, the name of the map tree's result (`results/map/<key>`), with the
 reserved `graph`, `version` and `deterministic`. The record's inputs name the parts of the
 tree that the layout is a function of. Sections, all referring to the result's record:
@@ -39,8 +39,14 @@ is in the file; it lists the others as unchecked.
 
 ## 4. Decided here
 
-- **A pair has no direction**, as in the map tree: a node's place depends on the pairs inside
-  its leaf, and a pair in one of the two lists is one. A loop is none.
+- **A pair has no direction**, as in the map tree, and a loop is no pair. A node's place depends
+  on the pairs inside its leaf, where a pair in one of the two lists is one. It also depends on
+  the pairs that leave the leaf, with the places of the leaves they go to: they turn the leaf and
+  draw the node toward them. There a pair that a directed graph has both ways counts twice.
+- **A region is turned with all that is in it.** The frames are never turned: the discs of the
+  children of a region hold its turn and that of every region around it. So a reader composes
+  discs as in § 2 and needs no angle.
+- **A leaf holds any number of nodes** (`eg-communities.md` § 6), with one radius.
 - **Each disc is in the frame of its parent**, not of the map: the precision does not fall
   with the depth, and one subtree is laid out, stored and checked alone.
 - **One radius for all the nodes of a leaf**: they are equal, so a copy for each node says

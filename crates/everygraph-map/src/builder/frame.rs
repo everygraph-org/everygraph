@@ -7,7 +7,7 @@
 use std::num::NonZeroUsize;
 use std::ops::Range;
 
-use everygraph_community::map::{Kind, StoredMap};
+use everygraph_community::map::{Kind, RegionCounts, StoredMap};
 use everygraph_core::{ByteSource, Memory, NodeArray, par};
 
 use super::shown::RULE;
@@ -108,7 +108,10 @@ impl Shape {
         let (mut level, mut left, mut below) = (Width::default(), 1_u64, 0_u64);
         level.regions = 1;
         let mut deep = false;
-        tree.each_region(|g, nodes, children| {
+        tree.each_region(|g, region| {
+            let RegionCounts {
+                nodes, children, ..
+            } = region;
             match radius(g) {
                 Ok(radius) => tiles = tiles.saturating_add(begins(nodes, children, radius)),
                 Err(e) => failed = Some(e),
@@ -207,9 +210,9 @@ impl Regions {
         let mut child = array(memory, "map regions", count + 1, |_| 1_u32)?;
         let mut nodes = array(memory, "map regions", count, |_| 0_u32)?;
         let (ends, sizes) = (whole_mut(&mut child), whole_mut(&mut nodes));
-        tree.each_region(|g, size, children| {
-            ends[g as usize + 1] = ends[g as usize].saturating_add(children);
-            sizes[g as usize] = size;
+        tree.each_region(|g, region| {
+            ends[g as usize + 1] = ends[g as usize].saturating_add(region.children);
+            sizes[g as usize] = region.nodes;
         })?;
         let parent = tree.parents(memory)?;
         let mut first = array(memory, "map regions", count, |_| 0_u32)?;
