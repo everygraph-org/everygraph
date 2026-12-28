@@ -28,6 +28,8 @@ import tarfile
 import zlib
 from array import array
 from bisect import bisect_left, bisect_right
+from collections import deque
+from concurrent.futures import ProcessPoolExecutor
 
 
 def open_text(path):
@@ -297,21 +299,33 @@ def metres(lat1, lon1, lat2, lon2):
     return 2 * 6371008.8 * math.asin(math.sqrt(a))
 
 
+def on_every_cpu(function, jobs):
+    """The result of FUNCTION for each of JOBS, in their order, from a process for each CPU that
+    this one may use. No more results wait than there are processes. A process that the kernel
+    ends for memory is an error here; a multiprocessing.Pool would wait for its result for ever."""
+    count = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count()
+    with ProcessPoolExecutor(count, multiprocessing.get_context("fork")) as pool:
+        waiting = deque()
+        for job in jobs:
+            if len(waiting) == count:
+                yield waiting.popleft().result()
+            waiting.append(pool.submit(function, job))
+        while waiting:
+            yield waiting.popleft().result()
+
+
 def osm_pbf(path, out):
     """One arc per pair of consecutive nodes of a road way, in each direction it may be
     driven, weighted by its length in metres. Ids are OpenStreetMap node ids."""
     global NEEDED
     jobs = [(path, offset, size) for offset, size in pbf_blobs(path)]
-    context = multiprocessing.get_context("fork")
-    with context.Pool(os.cpu_count()) as pool:
-        roads = [r for block in pool.imap(pbf_roads, jobs, chunksize=4) for r in block]
+    roads = [r for block in on_every_cpu(pbf_roads, jobs) for r in block]
     NEEDED = array("q", sorted({node for _, refs in roads for node in refs}))
     lat, lon = array("q", bytes(8 * len(NEEDED))), array("q", bytes(8 * len(NEEDED)))
     seen = bytearray(len(NEEDED))
-    with context.Pool(os.cpu_count()) as pool:
-        for block in pool.imap_unordered(pbf_coordinates, jobs, chunksize=4):
-            for i, a, b in block:
-                lat[i], lon[i], seen[i] = a, b, 1
+    for block in on_every_cpu(pbf_coordinates, jobs):
+        for i, a, b in block:
+            lat[i], lon[i], seen[i] = a, b, 1
     if seen.count(0):
         sys.exit(f"{seen.count(0)} road nodes have no coordinates in {path}")
     out.write("from\tto\tmetres\n")
@@ -329,15 +343,16 @@ def osm_pbf(path, out):
 
 
 def openalex_file(path):
-    rows = []
+    # The bytes of the rows, not a list of strings, which takes four times their size.
+    rows = bytearray()
     prefix = "https://openalex.org/W"
     with gzip.open(path, "rt", encoding="utf-8") as lines:
         for line in lines:
             work = json.loads(line)
             citing = work["id"].removeprefix(prefix)
             for cited in work.get("referenced_works") or ():
-                rows.append(f"{citing}\t{cited.removeprefix(prefix)}\n")
-    return "".join(rows)
+                rows += f"{citing}\t{cited.removeprefix(prefix)}\n".encode()
+    return bytes(rows)
 
 
 def openalex(directory, out):
@@ -345,9 +360,8 @@ def openalex(directory, out):
     referenced_works. Ids are the numbers of the OpenAlex ids (W123 -> 123)."""
     paths = [os.path.join(directory, n) for n in sorted(os.listdir(directory)) if n.endswith(".gz")]
     out.write("from\tto\n")
-    with multiprocessing.get_context("fork").Pool(os.cpu_count()) as pool:
-        for rows in pool.imap(openalex_file, paths):
-            out.write(rows)
+    for rows in on_every_cpu(openalex_file, paths):
+        out.write(rows.decode())
 
 
 def main():
