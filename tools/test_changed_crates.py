@@ -30,6 +30,7 @@ OTHERS = {
     "crates/everygraph-py/tests/conftest.py":
         ({"docs", "ux-contract.md"}, "the schemas alone: a change of one runs every test"),
     "crates/everygraph-py/tests/test_quick_start.py": ({"README.md"}, "no document of `is_document`"),
+    "crates/everygraph-cli/tests/all/parquet.rs": ({"README.md"}, "a file beside the data, which the test makes"),
     "crates/everygraph-bench/src/datasets/markdown.rs": ({"README.md"}, "datasets/README.md, which is none either"),
     "tools/changed_crates.py": (None, "the lists themselves"),
     "tools/merge.sh": ({"docs/tools/"}, "it runs the document checks"),
