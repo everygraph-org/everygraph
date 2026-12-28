@@ -101,7 +101,9 @@ fn kernels<S: Source>(source: &S, memory: &Memory, settings: Settings) -> [u64; 
 #[test]
 fn kernels_on_a_stream_hold_no_more_heap_than_they_reserve() {
     let (offsets, targets) = symmetric(20_000);
-    let encoded = encode(&offsets, &targets).unwrap();
+    // In a scope too: outside one it starts the global pool, whose late threads would count
+    // in the next.
+    let encoded = alone(|| encode(&offsets, &targets).unwrap());
     let index = encoded.index;
     let heap = Compressed::new(Adjacency::new(&index, &encoded.data).unwrap());
     let data = Faulty::new(

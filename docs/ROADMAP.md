@@ -182,7 +182,7 @@ people's files, where it can.
 **Exit:** the map of a graph of 10^9 edges, built under a budget, opens from a static
 address; a small graph looks like what it is. Close: #462.
 
-The first map that a person sees comes first (the first four rows). It is the product and
+The first map that a person sees comes first (the first three rows). It is the product and
 not a prototype: the number of its functions is limited, never their quality. Then one
 function at a time, each for any graph.
 
@@ -191,7 +191,6 @@ function at a time, each for any graph.
 | A small graph that looks like what it is | #1047 |
 | A map that says what was not computed; neighbours with two colours, and one name for each group | #1124 |
 | `map` and `open` on the command line | #722 |
-| A page that says at once what the graph is, and where one is | #1149 |
 | Selection and panel: a node, a region, buttons and keys | #72 |
 | The whole map planned as one, proved on Friendster | #1034 |
 | Layers, names, colours, sizes, the user's own groups | #1031, #1126 |
@@ -280,6 +279,23 @@ One theme at a time works on a crate, so the order on a crate is its queue.
 What a theme needs from another queue is in the `Depends on` line of its issue. The numbers
 are the issues of the themes above; `·` parts two themes.
 
+**A pull request takes a block:** the ready boxes of one mechanism, from every issue that has
+some. Its review, its gate and its runs cost the same for one issue or four. A block that is
+too large for one review is cut by mechanism, not by issue. A box that changes no result, no
+guarantee and nothing that a person meets (a test of code that is right, a constant to
+measure, a sentence) is polish: it is done at once when its file is open and it takes minutes,
+else it goes to #966, under its milestone, and all of them are done together before the close.
+The blocks before the trial of the package (#450), beside the queues below:
+
+| Block | Boxes of |
+|---|---|
+| A budget that is named always works; then the disk | #298, #874, #1022, #1027 |
+| Text and identifiers | #1142, #984 |
+| Columns and values | #839, and the bug of U+FFFD in #837 |
+| Results and options | #1024, and `Table.write` of #1025 |
+| Data in memory, in Python | #1025 |
+| The trial on three systems | #450, #852 |
+
 | Queue | Crates | Themes in order |
 |---|---|---|
 | Lists and kernels | `everygraph-format`, `everygraph-kernels` | #1141 · #438 · #670 · #585 · #435 · #448 · #434 · #472. When a file is free: #838, #834, then #1128, #52, #489, #65 |
@@ -288,7 +304,7 @@ are the issues of the themes above; `·` parts two themes.
 | Ingest | `everygraph-ingest` | #1022 · #1142 · #33 · #1025 · #984 · #839 · #439 · #752 · #1029 · #1112. When Python is free: #83, #85 |
 | Groups | `everygraph-community`; the oracle | the early end of a level (the bug of #455) · #1134 in the long queue · #302 · #1059 · #281 · #259 and #1052 · #60. Beside them, on the oracle: #61 and #455 · #456 |
 | Map | `everygraph-map` | #1047 · #1124 · #1034 · #1031 and #1126 · #70 and #459 · #75 and #196 · #1062 |
-| Viewer | `viewer/` | #1149 · #72 · #1032 · #1129 · #1145 · #1061 · #1127 · #197 and #77 · #78 |
+| Viewer | `viewer/` | #72 · #1032 · #1129 · #1145 · #1061 · #1127 · #197 and #77 · #78 |
 | Proof and release | `bench/`, the workflows, `docs/` | #450 and #852 · #1045 · #525 · #720 · #621 and #442 · #53 and #54 · #1125 · #99 · #467 · #100 · #1064 and #101 · #105 |
 
 **The longest chains to 0.1:**

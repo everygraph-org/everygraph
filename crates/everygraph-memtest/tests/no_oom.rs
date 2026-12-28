@@ -137,13 +137,41 @@ fn bytes(points: &[(f64, f64)]) -> Vec<u64> {
     points.iter().map(|p| p.1 as u64).collect()
 }
 
-#[test]
-fn untracked_heap_does_not_grow_with_the_graph() {
-    alone(|| {
-        let dir = Dir::new("slope");
-        let failures = slopes(&ops(), &FAMILIES, &SIZES, &dir.0);
-        assert!(failures.is_empty(), "{failures:#?}");
-    });
+/// Every operation on each family of graphs at [`SIZES`], a test for each family, so that
+/// they run at once: `name => family`. The last test fails when a family has none.
+macro_rules! slope_tests {
+    ($($test:ident => $family:literal),+ $(,)?) => {
+        mod untracked_heap_does_not_grow_with_the_graph {
+            use super::*;
+
+            $(#[test]
+            fn $test() {
+                alone(|| {
+                    let dir = Dir::new(concat!("slope-", stringify!($test)));
+                    let family = FAMILIES.into_iter().find(|f| f.name == $family);
+                    let family = family.expect("a family of `FAMILIES`");
+                    let failures = slopes(&ops(), &[family], &SIZES, &dir.0);
+                    assert!(failures.is_empty(), "{failures:#?}");
+                });
+            })+
+
+            #[test]
+            fn on_every_family() {
+                assert_eq!(FAMILIES.map(|f| f.name).as_slice(), [$($family),+]);
+            }
+        }
+    };
+}
+
+slope_tests! {
+    on_random_graphs => "random",
+    on_hubs => "hubs",
+    on_a_chain => "chain",
+    on_a_path => "path",
+    on_small_components => "small components",
+    on_repeated_rows => "repeated rows",
+    on_isolated_nodes => "isolated nodes",
+    on_sparse_text_ids => "sparse text ids",
 }
 
 /// The dictionary looks at the first 4,096 identifiers to choose their kind. Below that

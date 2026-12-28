@@ -11,7 +11,9 @@
 #                             depend on them (tools/changed_crates.py), built as `merge`
 #                             builds them, with the features of the whole workspace; and the
 #                             oracle's seeded half (about 200 s) when what it builds differs
-#                             (tools/changed_crates.py --oracle)
+#                             (tools/changed_crates.py --oracle). A branch of tools/start.sh has
+#                             it once: a second time needs --again, because the tests that
+#                             failed run by name, and `merge` runs what has no green mark
 #   tools/gate.sh merge [--miri] [--oracle] [--seeded] [--only NAME[,NAME...]]
 #                             `fast` and the steps that catch a broken build or a wrong
 #                             result: the tests, the doctests, the golden transcripts, the
@@ -84,13 +86,13 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-usage() { echo "usage: tools/gate.sh fast | changed | merge | full [--miri] [--oracle] [--seeded] [--only NAME[,NAME...]] | list" >&2; exit 2; }
+usage() { echo "usage: tools/gate.sh fast | changed [--again] | merge | full [--miri] [--oracle] [--seeded] [--only NAME[,NAME...]] | list" >&2; exit 2; }
 mode=${1:-}; [ $# -gt 0 ] && shift
 case $mode in fast | changed | merge | full | list) ;; *) usage ;; esac
-miri=0 oracle=0 seeded=0 only=""
+miri=0 oracle=0 seeded=0 again=0 only=""
 while [ $# -gt 0 ]; do
   case $1 in
-    --miri) miri=1 ;; --oracle) oracle=1 ;; --seeded) seeded=1 ;;
+    --miri) miri=1 ;; --oracle) oracle=1 ;; --seeded) seeded=1 ;; --again) again=1 ;;
     --only) [ $# -gt 1 ] || usage; only=$2; shift ;;
     *) usage ;;
   esac
@@ -104,6 +106,12 @@ if [ -n "$only" ] && [ "$mode" != list ]; then
   if [ -n "$unknown" ]; then
     echo "gate: --only names no step or job: ${unknown//$'\n'/, } (tools/gate.sh list)" >&2; exit 2
   fi
+fi
+# The record of tools/start.sh keeps the run of `changed` that its branch has had.
+start=$(git rev-parse --path-format=absolute --git-common-dir)/everygraph-starts/$(git branch --show-current)
+if [ "$mode" = changed ] && [ $again = 0 ] && [ -f "$start" ] && had=$(grep '^changed ' "$start"); then
+  echo "gate: this branch has had its run: ${had##*$'\n'}. Run by name the tests that failed or that you changed, and \`fast\`: \`merge\` runs the rest (--again: the whole run once more)" >&2
+  exit 3
 fi
 # shellcheck source=tools/host_lock.sh
 . tools/host_lock.sh
@@ -445,6 +453,9 @@ lane_pids=()
 list() { local IFS=,; echo "$*"; }
 verdict=green; [ ${#failed[@]} = 0 ] || verdict=red
 echo "[gate] $mode: $pass passed, ${#failed[@]} failed, ${#skipped[@]} skipped" >&2
+if [ "$mode" = changed ] && [ -f "$start" ]; then
+  echo "changed $verdict $(git rev-parse --short HEAD) $log" >>"$start"
+fi
 if [ $verdict = green ] && [ -n "$tree" ] && [ "$mode" = changed ]; then
   [ ${#packages[@]} = 0 ] || tools/green_tree.sh record "$tree" "tests=$(list "${packages[@]}")"
 elif [ $verdict = green ] && [ -n "$tree" ] && git merge-base --is-ancestor "${EVERYGRAPH_BASE:-origin/dev}" origin/dev; then
