@@ -271,12 +271,13 @@ never computes the identity; `everygraph verify --deep` computes it from the lis
 
 A file **records no identity** when its `adjacency.out.index` refers to no record or to one
 without a well-formed `graph`, or when `graph.sections` does not match. No result is served from
-such a file or stored in it, and it must be built again. Two cases of a summed graph:
+such a file or stored in it, and it must be built again. Two kinds of summed graph are such files:
 
 - It has no column `edges`: `verify --deep` finds it damaged.
 - Its `graph.sections` covers the index and the data alone, so its identity leaves the
   multiplicities out: `verify --deep` finds no damage, says that the identity was not checked
-  and that the file must be built again, and ends with status 0 (`docs/ux-contract.md` § 6.4).
+  and that the file must be built again, and ends with status 0, as for a file with no damage
+  (`docs/api-sketch.md` § 5.4).
 
 A file without `adjacency.out.index` holds no graph. Its identity is that of the graph of no node,
 undirected.
@@ -807,7 +808,7 @@ the disk under a map also ends the process, where a positional read returns the 
 - **The TOC is the last committed item**, so the committed end follows from the header alone and a
   writer never searches for free space.
 - **Hashes are checked on use, not on open.** To open a file reads its header and its TOC,
-  whatever its size; `verify` reads everything.
+  whatever its size; `verify --deep` reads everything (§ 7).
 - **Fall back to the older commit** when the newest TOC cannot be used, read errors included,
   and say so: a bad sector then costs the last commit, not the graph. Writers do not follow a
   fallback without consent (§ 8), so to read the older commit never destroys the newer one.
@@ -896,8 +897,8 @@ the current graph, never served for the new one.
 **Order and ids.**
 
 - Graph order is the base's order, then the new identifiers of each segment, in the order in
-  which its input first names them (`graph-semantics.md` § 2.3). Under `positions` and `sorted`
-  too, a new identifier goes after every node of the runs before, whatever its number.
+  which its input first names them. This holds also when the base has the order `sorted-key`: a
+  new identifier goes after every node of the runs before, whatever its value.
 - A node or edge id names the same node or edge through appends, merges and compaction. A node
   whose events were all retracted keeps its id.
 - The edge id of an event is its run's first edge id plus its position in the input order of its
@@ -909,12 +910,27 @@ the current graph, never served for the new one.
 - A pair's aggregates cover its events in every run. The newest run that touches a pair stores
   them, computed again from exact stored values, and they replace the older ones.
 - A graph read with `duplicates="sum"` and a floating-point weight cannot be appended to
-  (`Unsupported`, exit status 2): its rows are gone, and rounded sums do not add up exactly. An
-  append that would overflow a pair sum's stored type is refused too (`graph-semantics.md`
-  § 4.3).
+  (`Unsupported`, exit status 2): its rows are gone, and rounded sums do not add up exactly.
+- The stored type of a pair sum is fixed when the file is built. An append that would make a pair
+  sum overflow it is refused with `Unsupported` (2), naming the column, and the file is left
+  unchanged. The way forward is a new file built from all the batches.
 - Column statistics are recorded for each run and for the whole graph. An append updates those
-  of the whole graph exactly, from the accumulators of its run and never by reading older runs
-  again. Under `"sum"`, a replaced value that was the smallest or the largest makes `min` or
-  `max` be computed again from the per-pair column. The largest multiplicity of a pair is over
-  all runs.
+  of the whole graph exactly, from what its run adds, and scans no older run, but in the one
+  case that is named below.
+  - `count`, `null_count` and `nan_count`, and the `min` and `max` of a per-event column, are
+    combined from the values of the run.
+  - `sum`: each run records its exact accumulator, not its rounding to `float64`. The sum of the
+    whole graph is the exact sum of the accumulators, rounded once.
+  - Under `"sum"`, where a run replaces the stored value of a pair, its `count` covers only the
+    pairs that it adds, and its accumulator holds the difference from the values that it
+    replaces. So nothing is counted twice. With 5 in the base and a row of 8 appended to the
+    same pair, the run stores 13 and its accumulator holds 8: the whole graph has one value, and
+    its sum is 13.
+  - Under `"sum"`, `min` and `max` are updated from the values that the append writes. When a
+    value that it replaces was the recorded `min` or `max`, both are computed again at that
+    commit, by one pass over the per-pair columns of every run, not over the events. A merge
+    always computes them again.
+  - The largest multiplicity is the larger of the recorded one and those, over all runs, of the
+    pairs that the run touches. A pair that is in several runs can have a multiplicity that no
+    single run has.
 - Results depend on the batches of the file, never on how its runs are merged or compacted.

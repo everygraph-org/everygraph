@@ -37,8 +37,9 @@ who reads the code can hold.
 
 - **R4. A fixed order.** The tree of every float reduction is a function of the data and of
   constants in the source. It never depends on the thread count, the chunk size, the budget,
-  the regime or the storage format. In the edge-map framework, and in `par::map_ranges`, a
-  block is a left fold from +0.0, and the total is a left fold of the blocks from +0.0.
+  the regime or the storage format. The edge-map framework reduces no float through its blocks.
+  The sum of a node over its list runs in one call, starts from +0.0 and has the lanes that the
+  source fixes; a sum over many nodes is exact (R6).
 - **R5. No float whose order depends on the schedule.** A sum that several threads update as
   they arrive holds integers or fixed-point numbers. Community detection turns a weight `w`
   into `round(w · 2^s)` (`graph-semantics.md` § 5.5).

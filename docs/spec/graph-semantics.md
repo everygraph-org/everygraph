@@ -5,9 +5,8 @@ columns, the kernels, community detection, the queries and the views follow this
 `oracle/` and `crates/everygraph-oracle` check them against it, with implementations of their own.
 
 `docs/api-sketch.md` has the names and the signatures, `docs/ux-contract.md` the words on the
-screen. The questions Q1 to Q13 are the
-rows of `oracle/SEMANTICS.md`, where the reference libraries disagree. The rules S1 to S6 are
-those of § 5.
+screen, `oracle/SEMANTICS.md` the cases where the reference libraries disagree. The rules S1 to
+S6 are those of § 5.
 
 Contents: 1 Terms · 2 Ingest · 3 The analytic graph · 4 Weights · 5 Self-loops in the
 kernels · 6 What each operation does on each kind of graph · 7 Refusals · 8 What the oracle
@@ -24,8 +23,8 @@ checks · 9 Not built · 10 Decided here.
 | **pair** | On a directed graph, an ordered pair `(u, v)`; on an undirected graph, an unordered pair `{u, v}` (the rows `a,b` and `b,a` are the same pair). A **loop** is the pair of a node with itself. |
 | **multiplicity** `mult(p)` | The number of events of pair `p`. |
 | **analytic graph** | What the kernels see: one entry per pair, with its multiplicity and aggregated columns (§ 3). Every kernel runs on it; none sees events one by one except `num_edges`, `edges()`, the event counts of `c.table()` and the time filters. |
-| **undirected projection** | Of a directed graph: the pair `{u, v}` is present when `(u, v)` or `(v, u)` is, and aggregates the events of both directions (Q9). Of an undirected graph: the graph itself. |
-| **kept loop** | A loop of a graph read with `self_loops="keep"`. Repeated loop rows of one node are one pair, like any repeated pair (Q1). |
+| **undirected projection** | Of a directed graph: the pair `{u, v}` is present when `(u, v)` or `(v, u)` is, and aggregates the events of both directions. Of an undirected graph: the graph itself. |
+| **kept loop** | A loop of a graph read with `self_loops="keep"`. Repeated loop rows of one node are one pair, like any repeated pair. |
 | **N(v)** | The neighbours of `v` in the analytic graph; it contains `v` itself exactly when `v` has a kept loop. **N'(v)** = N(v) \ {v}. On a directed graph N⁺(v) and N⁻(v) are the out- and in-neighbours, N(v) the neighbours in the undirected projection. |
 
 ## 2. Ingest
@@ -97,7 +96,9 @@ set does not change with an option that is about edges, and no identifier that t
 disappears without being counted.*
 
 **Graph order** is the order of the dense node ids at the build, and of `g.nodes()`
-(`docs/api-sketch.md` § 2.2, ADR 0008).
+(`docs/api-sketch.md` § 2.2, ADR 0008). Integers are in the order of their values (`sorted-key`).
+Every other kind of identifier is in the order in which the input first names it
+(`first-appearance`).
 
 **The source and the target column** are the ones asked for, by name or by position from 1.
 
@@ -122,9 +123,16 @@ lines that start with `#` or `%` after any blanks, up to the header or the first
 it every line that is not empty is a row, also one that starts with `#`. The comments are
 counted (§ 2.8); `comments=False` / `--no-comments` reads them as rows.
 
-**The header.** When a column is asked for by its name, the first line is a header only when one
-of its fields is not a number, when its fields are exactly the names asked for, or when it looks
-like a header. Any other first line of numbers is data: else the first row would be lost.
+**The header.** The first line is a header when one of these holds:
+
+- one of its fields is `from`, `to`, `source`, `target`, `src`, `dst`, `weight` or `time`, in any
+  case;
+- a column is asked for by its name, and a field of the line is not a number, or its fields are
+  exactly the names asked for. A number is decimal, or hexadecimal after `0x`;
+- it has no digit, and each of the other lines looked at has one.
+
+Any other first line is data: else the first row would be lost. The only line of a file has a rule
+of its own, among the files refused below.
 
 **The fields of a line** are separated by the first of tab, comma, semicolon and `|` that gives
 the first line at least two fields and more than half of the first lines as many; else by runs
@@ -298,7 +306,7 @@ the operations that need weights refuse them, and only when they use them.
 ### 2.8 The ingest report
 
 The report is stored in the file's provenance and printed in the result block and the file
-document (`docs/ux-contract.md` § 4.4, § 4.7):
+document (`docs/ux-contract.md` § 4.4, rules G-11 and G-12, and § 4.7):
 
 | Count | Meaning | Where it appears |
 |---|---|---|
@@ -337,14 +345,14 @@ Let `w(p)` be the weight of pair `p` under the weight setting of the call (§ 4.
 `weight=False`, or for a kernel that is unweighted, `w(p) = 1`.
 
 **Adjacency.** One matrix convention for everything, the one under which a loop adds 2 to
-the undirected degree (Q1):
+the undirected degree:
 
 - directed graph: `A[u][v] = w((u, v))` for u ≠ v, and `A[v][v] = w((v, v))` for a kept
   loop;
 - undirected graph, and the undirected projection of a directed graph:
   `A[u][v] = A[v][u] = w({u, v})` for u ≠ v, and `A[v][v] = 2·w({v, v})` for a kept
   loop. In the projection of a directed graph, `w({u, v}) = w((u, v)) + w((v, u))` when
-  weighted (Q9) and 1 when not; `w({v, v}) = w((v, v))`. Each of the two weights is a pair's
+  weighted and 1 when not; `w({v, v}) = w((v, v))`. Each of the two weights is a pair's
   sum, rounded once (§ 4.3), and their sum is rounded once more. So with decimal fractions
   it can differ in the last bit from the weight of the same rows read as undirected, which
   is rounded once: 0.1 and 0.2 one way and 0.3 back give 0.6000000000000001, not 0.6.
@@ -381,7 +389,7 @@ The result records which: `meta["weight"]` is the column's name, `"edges"` or `N
 ### 4.2 Paths
 
 `path(weight="col")` takes a **cost**, not the weight of § 4.1: the cost of a step over a
-pair is the **smallest** non-null event cost of the pair (Q8), as NetworkX and igraph do;
+pair is the **smallest** non-null event cost of the pair, as NetworkX and igraph do;
 under `"sum"` it is the stored sum (the events are gone) and under `"collapse"` the kept
 row's value. A pair whose costs are all null cannot be used. Zero costs nothing. A kept
 loop never shortens a path and is never a step.
@@ -431,7 +439,7 @@ The reference libraries disagree on graphs with kept self-loops (`oracle/SEMANTI
 > numbers, triangles, clustering, transitivity — and of reachability — components,
 > traversals, paths — ignore it, because a loop joins a node to no one.**
 
-It agrees with Q1 (a loop adds 2 to the degree), keeps `Σ degree = 2m`, and is the
+It agrees with the degree, to which a loop adds 2, keeps `Σ degree = 2m`, and is the
 convention under which aggregating a graph into communities preserves modularity (§ 5.5).
 
 The probe graph is that of `oracle/SEMANTICS.md`: triangle 0-1-2 with a loop at 0, undirected,
@@ -445,7 +453,7 @@ loops kept. Its values are in `oracle/semantics/probe.json`.
 
 `α` is `damping`; `t` is the teleport vector, `1/n` everywhere or uniform over the
 `personalize` set; dangling mass follows `t` (NetworkX and igraph agree, checked on a
-personalized directed path with an isolate). The result is the fixed point (Q13).
+personalized directed path with an isolate). The result is the fixed point.
 
 **Rule.** A kept loop is the entry `A[v][v]`: `2w` on an undirected graph, `w` on a
 directed one. A walker at `v` stays with probability `A[v][v] / s(v)`. A node whose only
@@ -453,7 +461,7 @@ edge is a loop is not dangling.
 
 **Reason.** On a directed graph NetworkX and igraph agree (one arc `v → v`). On an undirected
 graph they do not: NetworkX puts `w` on the diagonal, igraph `2w`. With `2w`, PageRank uses the
-same matrix as the degree that the user sees (Q1) and as modularity (§ 5.5): as `α → 1` on a
+same matrix as the degree that the user sees and as modularity (§ 5.5): as `α → 1` on a
 connected undirected graph, PageRank tends to `s(v) / 2W`, the strength that `degrees()` shows.
 The literature on random walks also counts a loop twice in the degree.
 
@@ -474,7 +482,7 @@ PageRank. Probe: the triangle 0-1-2 with a loop at 0, undirected, gives
 
 **Rule.** Core numbers ignore kept loops. The k-core is the largest induced subgraph `H`
 of the undirected projection with `|N'_H(v)| ≥ k` for every `v` in `H`; `core(v)` is the
-largest `k` whose k-core contains `v`. Multiplicity and weight do not enter (Q3).
+largest `k` whose k-core contains `v`. Multiplicity and weight do not enter.
 
 **Reason.** NetworkX refuses graphs with loops (`NetworkXNotImplemented`). igraph counts the
 loop's 2 in the degree, which makes a single node with a loop a 2-core, and a pair of nodes with
@@ -491,7 +499,7 @@ Probe: `[2, 2, 2]`.
 
     k'(v) = |N'(v)|                    (distinct neighbours other than v, undirected projection)
     T(v)  = number of pairs {a, b} ⊆ N'(v), a ≠ b, with {a, b} a pair of the graph
-    c(v)  = 2·T(v) / (k'(v)·(k'(v) − 1)),   and 0 when k'(v) < 2 (Q5)
+    c(v)  = 2·T(v) / (k'(v)·(k'(v) − 1)),   and 0 when k'(v) < 2
 
 So `k'(v) = degree(v) − 2` at a node with a kept loop.
 
@@ -505,7 +513,7 @@ own neighbour in a triangle it is not part of.
 
 **Rule.**
 
-    τ = Σ_v T(v) / Σ_v k'(v)·(k'(v) − 1)/2,   and 0 when there is no connected triple (Q6)
+    τ = Σ_v T(v) / Σ_v k'(v)·(k'(v) − 1)/2,   and 0 when there is no connected triple
 
 with `T` and `k'` as in § 5.3; `Σ_v T(v)` is three times the number of triangles.
 
@@ -518,13 +526,13 @@ triangles.
 **Rule.** Modularity counts a kept loop as a pair inside its node's community, through the
 matrix of § 3:
 
-    Q = Σ_c [ L(c) / W  −  γ·( S(c) / 2W )² ],    and 0 when W = 0 (Q7)
+    Q = Σ_c [ L(c) / W  −  γ·( S(c) / 2W )² ],    and 0 when W = 0
 
 where `L(c)` = Σ of `w(p)` over the pairs with both ends in `c`, **loops included** (each
 loop once); `S(c)` = Σ_{v∈c} s(v), with the loop's `2w` in `s(v)`; `W` = Σ over all pairs
 of `w(p)`, each loop once. This is `(1/2W)·Σ_ij [A_ij − γ·s_i·s_j / 2W]·δ(c_i, c_j)`
 with `A[v][v] = 2w`. On a directed graph with `use_direction=False` it is computed on
-the undirected projection (Q9 weights). With `use_direction=True` it has the
+the undirected projection, with its weights. With `use_direction=True` it has the
 Leicht–Newman form:
 
     Q_d = (1/W)·Σ_ij [ A_ij − γ·s⁺_i·s⁻_j / W ]·δ(c_i, c_j),   A[v][v] = w
@@ -560,7 +568,7 @@ community.
 <!-- check: probe -->
 | Kernel | Everygraph, loops kept | NetworkX | igraph | Rule |
 |---|---|---|---|---|
-| degree | [4, 2, 2] | [4, 2, 2] | [4, 2, 2] | Q1 |
+| degree | [4, 2, 2] | [4, 2, 2] | [4, 2, 2] | § 3 |
 | PageRank, undirected | [0.475, 0.2625, 0.2625] | [0.416, 0.292, 0.292] | [0.475, 0.2625, 0.2625] | S1, as igraph |
 | PageRank, directed (3-cycle + loop at 0) | [0.480056, 0.254024, 0.265920] | same | same | S1 |
 | core numbers | [2, 2, 2] | refuses | [2, 2, 2] (but [2, 0] for a lone loop) | S2, as NetworkX on the loop-free graph |
@@ -589,18 +597,18 @@ the stored edges. Columns:
 <!-- check: kernel-table -->
 | Operation | Direction | Repeated pairs | Kept loop | Weights | Refusals |
 |---|---|---|---|---|---|
-| `g.degrees()` — `in_degree`, `out_degree`, `degree`, `weighted` | Directed: distinct out- and in-neighbours; `degree` = distinct neighbours in either direction (Q10). Undirected: `degree` only | Distinct neighbours, whatever the multiplicity. `weighted`: same under `events` and `sum`; `collapse` uses the kept rows | +1 to `in_degree` and `out_degree`, +2 to `degree` (Q1); `weighted` +2w | `weighted` present when the graph has a weight column; sums of § 4.3 with exact types; negative, NaN and ∞ are summed, never refused (§ 4.4) | none |
+| `g.degrees()` — `in_degree`, `out_degree`, `degree`, `weighted` | Directed: distinct out- and in-neighbours; `degree` = distinct neighbours in either direction. Undirected: `degree` only | Distinct neighbours, whatever the multiplicity. `weighted`: same under `events` and `sum`; `collapse` uses the kept rows | +1 to `in_degree` and `out_degree`, +2 to `degree`; `weighted` +2w | `weighted` present when the graph has a weight column; sums of § 4.3 with exact types; negative, NaN and ∞ are summed, never refused (§ 4.4) | none |
 | `g.pagerank()` | Directed: out-edges. Undirected: both ways | `weight=True`: summed weight, or multiplicity (`edges` under `sum`, 1 under `collapse`); `weight=False`: 1 per pair | `A[v][v]` = 2w undirected, w directed (S1) | Zero weight: the pair counts nothing; a node with zero out-strength is dangling | Negative, NaN, ∞ weight: `InvalidInput` (3); personalize set empty: `ValueError` (2) |
 | `g.components()` | Weak: the undirected projection. `strong=True`: strongly connected components | No effect | No effect | Unweighted | `strong=True` on an undirected graph: `Unsupported` (2) |
-| `g.kcore()` | The undirected projection; `meta["direction"]` is `"ignored"` (Q3) | No effect | Ignored (S2) | Unweighted | none |
-| `g.triangles()` — `triangles`, `clustering`, `transitivity`, `triangles_total` | The undirected projection (Q4). `use_direction=True`: the clustering of LDBC Graphalytics, the arcs among the neighbours in either direction over `k'(k' − 1)` | No effect | Ignored: not a triangle, not in `k'` (S3, S4) | Unweighted | `use_direction=True` on an undirected graph: `Unsupported` (2) |
-| `g.bfs()` | `direction=`, default `"out"` (Q12). Undirected: every value means all neighbours | No effect | Never followed | Unweighted (hops) | Unknown source: `UnknownNode` (6) |
+| `g.kcore()` | The undirected projection; `meta["direction"]` is `"ignored"` | No effect | Ignored (S2) | Unweighted | none |
+| `g.triangles()` — `triangles`, `clustering`, `transitivity`, `triangles_total` | The undirected projection. `use_direction=True`: the clustering of LDBC Graphalytics, the arcs among the neighbours in either direction over `k'(k' − 1)` | No effect | Ignored: not a triangle, not in `k'` (S3, S4) | Unweighted | `use_direction=True` on an undirected graph: `Unsupported` (2) |
+| `g.bfs()` | `direction=`, default `"out"`. Undirected: every value means all neighbours | No effect | Never followed | Unweighted (hops) | Unknown source: `UnknownNode` (6) |
 | `g.top()` | As the measure it ranks | As the measure | As the measure | As the measure | As the measure |
-| `g.communities()` — modularity, CPM, `c.table()`, `c.modularity` | `use_direction=False` (default): undirected projection, weights of both directions summed (Q9). `use_direction=True`: Leicht–Newman | As PageRank. `internal_edges`, `external_edges` count stored edges (events; pairs under `collapse` and `sum`) | A pair inside its node's community: in `L(c)` once, `2w` in `S(c)`; in the quotient's loop (S5, S6); its events in `internal_edges` | Zero weight allowed; a graph whose total weight is 0 has modularity 0 (Q7) | Negative, NaN, ∞ weight: `InvalidInput` (3); `use_direction=True` on an undirected graph: `Unsupported` (2) |
+| `g.communities()` — modularity, CPM, `c.table()`, `c.modularity` | `use_direction=False` (default): undirected projection, weights of both directions summed. `use_direction=True`: Leicht–Newman | As PageRank. `internal_edges`, `external_edges` count stored edges (events; pairs under `collapse` and `sum`) | A pair inside its node's community: in `L(c)` once, `2w` in `S(c)`; in the quotient's loop (S5, S6); its events in `internal_edges` | Zero weight allowed; a graph whose total weight is 0 has modularity 0 | Negative, NaN, ∞ weight: `InvalidInput` (3); `use_direction=True` on an undirected graph: `Unsupported` (2) |
 | `g.map()` | As `communities()`; the layout ignores direction | As `communities()` | As `communities()`; a loop is not drawn as a link | As `communities()` | As `communities()` |
 | `g.neighbors()` | `direction=`, default `"out"`. Undirected: all neighbours | One row per distinct neighbour: `edges` = multiplicity (`edges` column under `sum`, 1 under `collapse`), the summed weight, `first`, `last` | `v` is its own neighbour, once (`docs/api-sketch.md` § 2.13) | Reported sums (§ 4.4): never refused | Unknown node, one node asked: `UnknownNode` (6) |
 | `g.khop()` | `direction=`, default `"out"` | No effect | Never followed; `v` is at distance 0 only | Unweighted | Unknown node: `UnknownNode` (6) |
-| `g.path()` | Out-edges on a directed graph (Q12) | Hops: no effect. `weight=` cost: the smallest event cost of the pair (Q8); the stored sum under `sum`, the kept row under `collapse` (§ 4.2) | Never a step | A cost of 0 is free; null: the pair is not used | Negative, NaN, ∞ cost: `InvalidInput` (3); unknown end: `UnknownNode` (6) |
+| `g.path()` | Out-edges on a directed graph | Hops: no effect. `weight=` cost: the smallest event cost of the pair; the stored sum under `sum`, the kept row under `collapse` (§ 4.2) | Never a step | A cost of 0 is free; null: the pair is not used | Negative, NaN, ∞ cost: `InvalidInput` (3); unknown end: `UnknownNode` (6) |
 | `g.has_edge()` | Directed: an event `source → target`. Undirected: either way | True when the pair has at least one event | `has_edge(a, a)` is true exactly when `a` has a kept loop | — | Unknown node: `UnknownNode` (6) |
 | `g.common_neighbors()` | Neighbours in either direction (the undirected projection) | One row per common neighbour; `edges_a`, `edges_b` are the events joining it to `a` and to `b`, both directions | `a` and `b` themselves are never listed | — | Unknown node: `UnknownNode` (6) |
 | `g.edges_between()` | One row per pair with one end in each set; on a directed graph, per direction (`source`, `target` as stored) | `edges`, summed weight, `first`, `last` per pair | A loop at `v` is listed when `v` is in both sets | Reported sums (§ 4.4) | none |
@@ -614,7 +622,7 @@ the stored edges. Columns:
 
 Every whole-graph operation on a graph with no nodes returns its usual columns and no
 rows; on nodes without edges: PageRank `1/n`, one component and one community per node,
-core 0, triangles 0, clustering 0, transitivity 0, modularity 0 (Q5–Q7).
+core 0, triangles 0, clustering 0, transitivity 0, modularity 0.
 
 ## 7. Refusals
 

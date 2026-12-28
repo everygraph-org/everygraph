@@ -17,7 +17,7 @@ shows). The format is not frozen (§ 8).
 
 Contents: 1 Conventions · 2 The container · 3 What the map holds · 4 The tile payload ·
 5 Arrays · 6 What a view shows · 7 Summary maps · 8 Versions · 9 Hostile input ·
-10 Decided here · 11 Still open.
+10 Decided here · 11 Not settled.
 
 ```
 offset 0       PMTiles v3 header          127 bytes
@@ -51,9 +51,7 @@ The order after byte 16384 is the writer's; a reader goes by the offsets.
 - **Precision.** The deepest zoom is 16. Between 0.5 and 1 two neighbouring binary32
   values differ by 2^-24 of the map's width, which is one pixel at zoom 16; below 0.5
   they are closer. So at every zoom of a file two positions that differ by one pixel
-  have different stored values, and a WebGL 2 shader, also binary32, draws them apart. At
-  2^32 nodes, the most that the format holds, the smallest node is still about 10 pixels
-  wide at the deepest zoom, and rounding moves it by a tenth of its radius.
+  have different stored values, and a WebGL 2 shader, also binary32, draws them apart.
 - **Gzip** is RFC 1952: one member, nothing after it. It is the only compression in the
   file.
 - **The cap** is 1 MiB (1,048,576 bytes): no tile payload, directory, metadata or chunk

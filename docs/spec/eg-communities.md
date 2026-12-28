@@ -156,8 +156,7 @@ from the root; there is exactly one.
 
 1. The parents and the numbering are those above; no region has more than `fan_out`
    children and no leaf more than `leaf` nodes (from the record; a tree of version 1 may have
-  larger leaves);
-   kind 0 is the root's only.
+   larger leaves); kind 0 is the root's only.
 2. On every path from the root, a super region and a community follow no community, a
    subcommunity follows one, an aggregate follows anything; every leaf has a community
    on its path. `membership` names leaves only.
