@@ -386,7 +386,9 @@ fn read_once_with_what_is_missing(test: &str, op: Op, drawn: u32) {
     let [_, none, once] = run((room + bytes / 8 + missing).next_multiple_of(4096));
     let _ = std::fs::remove_dir_all(&dir);
     eprintln!("edges {edges} of {bytes}, missing {missing}: read {again}, then {once}");
-    assert!(0 < missing && missing < edges, "{missing} of {edges}");
+    // An eighth of the file is free, and the plan names at most 16 MiB more than is missing.
+    let most = edges + (16 << 20);
+    assert!(0 < missing && missing < most, "{missing} of {edges}");
     assert_eq!(none, 0, "with {missing} more, {none} are missing");
     assert!(again > 2 * edges, "{again} of {edges} read");
     let rest = edges / 4;

@@ -3,12 +3,11 @@
 //! Where a run finds its graph's data part, and how it reads it: the page cache beside the
 //! run (M of ADR 0031, step 2), the read mode, and what the run reads again.
 
-use everygraph_core::{
-    FileBytes, NoDirect, PROCESS_RESERVE, ReadMode, SystemMemory, reserve, widen,
-};
+use everygraph_core::{FileBytes, NoDirect, ReadMode, SystemMemory};
 use everygraph_kernels::operation::Times;
 
-use super::{GraphFacts, Machine, Plan, Regime, Stored};
+use super::admit::file_part;
+use super::{GraphFacts, Plan, Regime, Stored};
 
 /// Where an in-memory plan finds its graph's data part in memory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,7 +59,8 @@ pub struct ReadAgain {
     pub edges: u64,
     /// The bytes that the page cache could use for them beside the run (M).
     pub free: u64,
-    /// The bytes of memory that must be free besides, so that it reads them once.
+    /// The bytes of memory that must be free besides, so that it reads them once: those that are
+    /// missing, and what another reading of the memory free may be apart from this one.
     pub missing: u64,
     /// The passes that the run makes over them; `None` when the structure of the graph sets
     /// their number.
@@ -83,9 +83,7 @@ impl Plan {
     /// than once and the page cache cannot keep the edges beside it. It follows the memory
     /// free and never the budget: the pages of the file are not in the budget (ADR 0035,
     /// decision 9). A stream reads the edges at each pass by its plan. `None` too when the
-    /// system reports no memory figure, and when so little is missing that a second reading of
-    /// the memory free could find it: once the bytes that a plan named are free, the next plan
-    /// has nothing to say.
+    /// system reports no memory figure.
     #[must_use]
     pub fn read_again(&self) -> Option<ReadAgain> {
         let file = self.cost.file();
@@ -102,39 +100,31 @@ impl Plan {
         let elsewhere = self.request.elsewhere;
         let free = page_cache(self.machine.memory, elsewhere, holds)?;
         let needs = elsewhere.saturating_add(holds).saturating_add(edges);
-        let missing = needs.saturating_sub(self.machine.memory?.available());
-        (missing > readings_apart(&self.machine, &self.graph)).then_some(ReadAgain {
+        let memory = self.machine.memory?;
+        let missing = needs.saturating_sub(memory.available());
+        (missing > 0).then_some(ReadAgain {
             holds,
             edges,
             free,
-            missing,
+            missing: missing.saturating_add(margin(memory, self.graph.bytes)),
             passes,
         })
     }
 }
 
-/// The most that two readings of the memory free on `machine` differ by when no more is held,
-/// for a plan over the file of `graph`. A control group's is its limit less its usage, the file
-/// pages left out, and Linux counts both by processor:
-///
-/// - It adds to the usage a batch of 64 pages at a time (`MEMCG_CHARGE_BATCH`), which a
-///   processor then takes its pages from.
-/// - A file page is in the usage at once, and in the count of the file pages later: a processor
-///   keeps up to a batch of them to itself, and a reader leaves out what the others told until
-///   that is a batch for each processor.
-/// - The page cache's index of the file is in the usage and is no file page (the last term of
-///   [`reserve`]).
-fn readings_apart(machine: &Machine, graph: &GraphFacts) -> u64 {
-    const BATCHES: u64 = 3;
-    const PAGES: u64 = 64;
-    let of_processors = widen(machine.hardware_threads.get())
-        .saturating_mul(BATCHES * PAGES)
-        .saturating_mul(machine.pages.page);
-    let cached = FileBytes {
-        mapped: 0,
-        cached: graph.bytes,
-    };
-    of_processors.saturating_add(reserve(0, cached, 0) - PROCESS_RESERVE)
+/// What a plan names beyond the bytes that are missing beside a graph file of `file` bytes, so
+/// that the next plan, with the named bytes free, finds nothing missing: an estimate of how far
+/// below this reading of the memory free another one may be. Its counts are apart
+/// ([`SystemMemory::available_apart`]), and by then the page cache may have the file, whose
+/// index a control group counts as used and a plan counts again in the reserve.
+fn margin(memory: SystemMemory, file: u64) -> u64 {
+    match memory.available_apart() {
+        0 => 0,
+        apart => apart.saturating_add(file_part(FileBytes {
+            mapped: 0,
+            cached: file,
+        })),
+    }
 }
 
 /// How a plan that does not stream a graph file reads its edges: in place, through the

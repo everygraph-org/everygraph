@@ -11,6 +11,8 @@ use std::path::Path;
 use std::path::PathBuf;
 
 use everygraph_core::{MemoryProbe, SystemMemory};
+#[cfg(any(target_os = "linux", target_os = "android"))]
+use everygraph_core::{PROCESS_RESERVE, widen};
 
 /// Cgroup v1 reports "no limit" as a number near `i64::MAX` rounded to a page; any
 /// value from here up means unlimited.
@@ -49,13 +51,18 @@ const V1_UNLIMITED: u64 = 1 << 62;
 /// `MemAvailable` treats it on the machine; shmem and tmpfs are not), at the level that
 /// leaves the least. A cgroup file that is missing, or that the process may not read (a
 /// sandbox profile), is skipped: the figures are the tightest of those read. A value
-/// that cannot be parsed is an error, never a guess.
+/// that cannot be parsed is an error, never a guess. Two readings of what a limit leaves
+/// differ, though the group holds no more: the figures have an estimate of by how much
+/// (`SystemMemory::limit_apart`).
 #[derive(Clone, Debug)]
 pub struct SystemMemoryProbe {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     proc: PathBuf,
     #[cfg(any(target_os = "linux", target_os = "android"))]
     cgroup: PathBuf,
+    /// The processors that are online: `/sys/devices/system/cpu/online`.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    online: PathBuf,
 }
 
 impl SystemMemoryProbe {
@@ -79,6 +86,7 @@ impl SystemMemoryProbe {
         Self {
             proc: proc.into(),
             cgroup: cgroup.into(),
+            online: "/sys/devices/system/cpu/online".into(),
         }
     }
 }
@@ -109,7 +117,13 @@ impl MemoryProbe for SystemMemoryProbe {
             Some(membership) => self.limits(&membership)?,
             None => (None, None),
         };
-        Ok(SystemMemory::new(total, available, limit, limit_available))
+        let memory = SystemMemory::new(total, available, limit, limit_available);
+        if limit.is_none() {
+            return Ok(memory);
+        }
+        let online = read_optional(&self.online).ok().flatten();
+        let online = online.and_then(|text| processors(&text));
+        Ok(memory.with_limit_apart(limit_apart(online, widen(crate::pages::page_size()))))
     }
 
     #[cfg(not(any(
@@ -160,6 +174,41 @@ impl SystemMemoryProbe {
         }
         Ok((limit, free))
     }
+}
+
+/// An estimate of how far apart two readings of what a control group's limit leaves are though
+/// the group holds no more, on `online` processors with pages of `page` bytes. Linux keeps the
+/// counts of both figures by processor, the usage and the file pages that are left out of it, so
+/// each processor can hide this many pages:
+///
+/// - 64 in the usage, a batch that no page has taken yet (`MEMCG_CHARGE_BATCH`);
+/// - 63 file pages whose count it has not told, and 64 told: a reader adds the counts only once
+///   those told are more than a batch for each processor;
+/// - 31 file pages that wait for their place on a list (`PAGEVEC_SIZE`).
+///
+/// All at once are far more than is seen: 0.5 MB on 4 processors, up to 2.8 MB on 32
+/// (exploratory). So it is at most the reserve of a process, whatever the machine, and that
+/// where the processors are not known. They are those of the machine: the kernel counts by them,
+/// however few of them this process may use.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn limit_apart(online: Option<u64>, page: u64) -> u64 {
+    const PAGES: u64 = 64 + 63 + 64 + 31;
+    let hidden = online.map_or(u64::MAX, |online| {
+        online.saturating_mul(PAGES).saturating_mul(page)
+    });
+    hidden.min(PROCESS_RESERVE)
+}
+
+/// The processors in a list of Linux: `0-3,6` are five.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn processors(list: &str) -> Option<u64> {
+    let count = |range: &str| {
+        let (first, last) = range.split_once('-').unwrap_or((range, range));
+        let (first, last) = (first.parse::<u64>().ok()?, last.parse::<u64>().ok()?);
+        last.checked_sub(first)?.checked_add(1)
+    };
+    let counts = list.trim().split(',').map(count);
+    counts.sum::<Option<u64>>()
 }
 
 /// The file names of one cgroup version.
@@ -447,7 +496,46 @@ mod tests {
         }
 
         fn probe(&self) -> io::Result<SystemMemory> {
-            SystemMemoryProbe::with_roots(self.0.join("proc"), self.0.join("cgroup")).probe()
+            let probe = SystemMemoryProbe::with_roots(self.0.join("proc"), self.0.join("cgroup"));
+            let online = self.0.join("online");
+            SystemMemoryProbe { online, ..probe }.probe()
+        }
+    }
+
+    /// Two readings of what a limit leaves are apart by the processors of the machine that are
+    /// online, whatever this process may use: a list of 5 of them, and of 300, which this
+    /// machine has not. The estimate holds what was measured, and all that the causes of
+    /// the difference hide at once, up to a limit that does not grow with the processors, nor
+    /// with the page. There is none where no limit is set.
+    #[test]
+    fn two_readings_of_what_a_limit_leaves_are_apart_by_the_processors_of_the_machine() {
+        const KIB: u64 = 1 << 10;
+        // What each of 4 processors hides: charged ahead, counted by itself, told and not read,
+        // and waiting for a list.
+        let hidden = [256, 252, 256, 124].map(|kib| 4 * kib * KIB);
+        assert_eq!(limit_apart(Some(4), 4 * KIB), hidden.iter().sum());
+        assert!(limit_apart(Some(4), 4 * KIB) >= 499_712);
+        assert!(limit_apart(Some(32), 4 * KIB) >= 2_800_000);
+        for (online, page) in [
+            (Some(32), 4 * KIB),
+            (Some(256), 4 * KIB),
+            (Some(256), 64 * KIB),
+            (Some(u64::MAX), 64 * KIB),
+            (None, 4 * KIB),
+        ] {
+            assert_eq!(limit_apart(online, page), 16 << 20, "{online:?} {page}");
+        }
+
+        let root = Root::new();
+        root.write("online", "0-3,8\n");
+        assert_eq!(root.probe().unwrap().limit_apart, 0);
+        root.write("proc/self/cgroup", "0::/a\n");
+        root.write("cgroup/a/memory.max", &format!("{GIB}\n"));
+        let page = widen(crate::pages::page_size());
+        for (list, processors) in [("0-3,8\n", Some(5)), ("0-299\n", Some(300)), ("?", None)] {
+            root.write("online", list);
+            let apart = root.probe().unwrap().limit_apart;
+            assert_eq!(apart, limit_apart(processors, page), "{list}");
         }
     }
 
