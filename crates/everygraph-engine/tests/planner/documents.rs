@@ -350,7 +350,7 @@ fn the_plan_document_matches_the_contract_without_a_predicted_time() {
                 {"name":"memory outside the ledger","stage":"ranking",
                     "least_bytes":OUTSIDE_LEAST,"most_bytes":OUTSIDE_MOST,"elastic":false,"reclaimable":false,"counted":false}],
             "stages":[{"name":"ranking","bytes":PEAK,"counting_bytes":PEAK}],
-            "state":{"bytes":240,"per_node":true,"upper_bounds":false},
+            "state":{"bytes":240,"per_node":true},
             "steps":[
                 {"step":"keep per-node state","where":"memory","memory_bytes":240,"how":null},
                 {"step":"compute ranks","where":"memory","memory_bytes":BUFFERS,
@@ -442,10 +442,7 @@ fn the_plan_document_follows_the_representations_the_tier_and_the_holders() {
         document(&ranking, &s.graph(), PLENTY, raw),
     );
     let state = plain["state"]["bytes"].as_u64().unwrap();
-    assert_eq!(
-        plain["state"],
-        json(r#"{"bytes":9676,"per_node":true,"upper_bounds":false}"#)
-    );
+    assert_eq!(plain["state"], json(r#"{"bytes":9676,"per_node":true}"#));
     assert_eq!(copied["state"], plain["state"]);
     let copy = holder(&copied, "raw copy of the edges").unwrap();
     let buffers = holder(&plain, "read buffers");
@@ -557,12 +554,11 @@ fn the_plan_document_follows_the_representations_the_tier_and_the_holders() {
     assert!(streamed["regime"]["window_bytes"].as_u64().unwrap() > 0);
     assert!(holder(&streamed, "read buffers") > holder(&plain, "read buffers"));
 
-    // Holders that grow with the entries and the threads, all upper bounds: not per
-    // node, and the refusal names the two largest.
+    // Holders that grow with the entries and the threads: not per node, and the refusal
+    // names the two largest.
     let grouping = declared::GROUPING.call([]).unwrap();
     let doc = document(&grouping, &s.graph(), 100, one);
     assert_eq!(doc["state"]["per_node"], false);
-    assert_eq!(doc["state"]["upper_bounds"], true);
     let named: Vec<&str> = doc["refusal"]["cause"]["parts"]["holders"]
         .as_array()
         .unwrap()
@@ -570,14 +566,9 @@ fn the_plan_document_follows_the_representations_the_tier_and_the_holders() {
         .map(|h| h["name"].as_str().unwrap())
         .collect();
     assert_eq!(named, ["group tables", "read buffers"]);
-    // An experimental entry with an exact holder among its bounds does not say that
-    // its figures are upper bounds; it grows with the entries.
     let counting = counting::COUNTING.variants(0).remove(0);
     let doc = document(&counting, &s.graph(), PLENTY, one);
-    assert_eq!(
-        doc["state"],
-        json(r#"{"bytes":28860,"per_node":false,"upper_bounds":false}"#)
-    );
+    assert_eq!(doc["state"], json(r#"{"bytes":28860,"per_node":false}"#));
 
     // An operation that this graph cannot run: its name, and what to set instead.
     let strong = everygraph_engine::operation("components", [("strong", "true")]).unwrap();

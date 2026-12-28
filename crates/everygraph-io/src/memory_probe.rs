@@ -354,6 +354,21 @@ pub fn process_peak() -> Option<ProcessPeak> {
     peak.ok().map(|(kind, bytes)| ProcessPeak { kind, bytes })
 }
 
+/// The bytes that the process has read from the disk so far, those of the pages of a mapped
+/// file included and those that the page cache served left out: `read_bytes` of
+/// `/proc/self/io`. `None` where the system does not say.
+#[must_use]
+pub fn disk_read() -> Option<u64> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let read = fs::read_to_string("/proc/self/io").ok().and_then(|io| {
+        let bytes = io.lines().find_map(|l| l.strip_prefix("read_bytes: "));
+        bytes?.trim().parse().ok()
+    });
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    let read = None;
+    read
+}
+
 /// `statfs` types of the file systems held in memory (Linux `magic.h`: tmpfs, ramfs).
 #[cfg(target_os = "linux")]
 pub(crate) const MEMORY_FILE_SYSTEMS: [u32; 2] = [0x0102_1994, 0x8584_58f6];

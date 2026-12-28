@@ -53,22 +53,50 @@ A small graph is the first thing that a new user sees.
 
 ## The page of the map
 
-Not built (#1149; the names are #1124). [`preview/page.md`](preview/page.md) has pictures.
+Built, but for the names of the groups (#1124); [`preview/page.md`](preview/page.md) has a picture of those.
 
 A person who opens the map of a graph that they do not know asks three things: what is this, where
 am I, and what do I look at. The page answers them before any click.
 
 - **One bar at the top:** the name of the map and its counts, the way from the whole map to where
-  one is, and what changes the picture (the search, the colour, the links). Each step of the way
-  flies there and leaves the selection as it is. The view decides where one is, not the selection.
+  one is, and what changes the picture: the links (automatic, of the selection, none; also in the
+  address, `#links=selection`), then the search and the colour (#1129). Each step of the way flies
+  there and leaves the selection as it is.
+- **The view decides where one is, not the selection:** in each group that holds the middle of the
+  view and fills at least 0.4 of its shorter side. Who sees the whole map is on the whole map, even
+  when one group fills most of it. A long way keeps its first and its last two steps. A group often
+  has the main node of the one around it: then the way gives its size in place of the same name. A step whose name is not read yet is `…` and
+  goes to its group; no step of the view before stays. A summary has the way and the groups too.
+- **A group that has a number or a hash for a name is `Group of 376496`** in the way and at the top of
+  its panel: alone, the number reads as a node or as an amount. A name that people wrote stands as it
+  is: `Whole map › Brasil`. In a list of groups the heading says it, and on the map the circle.
 - **One panel, always at the same place,** open from the start on a map wider than 720 px. It has
-  one content for each thing that one looks at: the whole map, a group, a node, a link. Each starts
-  with a sentence in plain words and goes on with the numbers.
+  one content for each thing that one looks at: the whole map, a group, a node, a link (#1061). Each
+  starts with a sentence in plain words and goes on with the numbers.
+- **Who closes the panel finds it closed** until they open it again. On a map of at most 720 px it
+  lies over the map and opens by its button alone, which stands at the end of the caption's row: on
+  the map it would hide a marker of the border. Opened by a selection it comes 0.4 s later, since at
+  the first click of a double click it would move the map under the second.
 - **With nothing selected** the panel says how much of the links stays inside the groups and lists
   the largest groups. Each row flies there. A list is the way in for who cannot read circles.
+- **After a key the keyboard is at the heading of what came,** not on nothing and not on a button that
+  it did not choose.
+- **How much is inside and how much is between** are amounts that add up to the whole, and each share
+  is that of the amount beside it. The links in the circle of the small groups are apart: some of
+  them join two groups, so they are not inside one.
+- **The pairs of groups are listed by what is between them:** the number, the bar and the order are
+  one measure, and the title is that measure. The circle of the small groups is not one group, so it
+  is in no pair. Not taken: the order by coupling, what joins the two over the number expected at
+  random with the same degrees. Groups that were found have fewer links between them than that, so
+  no plain sentence such as "9 times more than by chance" is true, and beside the links the list
+  looked out of order. Counted on the maps of web-google and roadNet-CA from the arrays of the file,
+  as `links · 2 · all links / (degrees of one · degrees of the other)`: at most 0.026 and 0.071 of all
+  1,124 and 144 pairs of groups, and 0.026 and 0.060 for the first one of each list.
 - **One name for each group,** that of its first main node. While what the circle holds is not
-  drawn, the name is in the middle with the count below. When it is drawn, the two stand on the
-  outline, at the top. Three names inside the circle covered what a person wanted to see.
+  drawn, the name is in the middle with the count below: `54,831 nodes` where there is room, since
+  many names are numbers too, else `54,831`. When it is drawn, the two stand on the outline, at the
+  top. Three names inside the circle covered what a person wanted to see. The panel says once whose
+  name a group has.
 - **At rest a line between two groups has no arrowhead and no dot.** It says that they are joined,
   and how much. Which way is said of what one looks at. On a real map the ends of a hundred bands
   were the first thing that one saw, and nobody could follow them.
@@ -103,20 +131,10 @@ Not built (#72):
 
 ## The connections
 
-Which lines the map draws is ADR 0040. Around them:
+Which lines the map draws is ADR 0040. In the panel, for what is selected:
 
-- **The button "Connections" stands at the end of the caption's row, never on the map.** On the
-  map it would hide a marker of the border.
-- **The panel opens by itself 0.4 s after the first selection.** Opened at the first click of a
-  double click, it would move the map under the second. On a map of at most 720 px it lies over
-  the map and opens by the button alone.
-- It holds the choice of the links (automatic, of the selection, none), the total, each way in a
-  graph with directions, and the strongest connections: ten, then twenty more at a time. Each row
-  goes there. The choice is in the address, `#links=selection`, and in the caption.
-- **With nothing selected** it says how much is inside the top regions and between them, and the
-  ten most tightly coupled pairs. Coupling is the edges of a pair over the number expected at
-  random with the same degrees. Only the heavier half of the pairs is ranked, and the list says
-  so: by coupling alone it would be pairs of tiny regions with one or two links.
+- The total, each way in a graph with directions, and what it is joined to most: ten, then twenty
+  more at a time. Each row goes there.
 - **What no list of the file names is said and counted** (`not listed`): a sum that is short with
   nothing said would be a wrong one. A node with more than 262,144 links shows its degree and no
   line. Of a node's neighbours in one region of more than 262,145 members the 105 strongest are
@@ -129,13 +147,14 @@ Which lines the map draws is ADR 0040. Around them:
 **One line under the map, always of the same height.** A caption that grows moves the map.
 
 - Its order: "Distance is not a measurement"; what is selected and how much joins it to the rest;
-  the nodes and the edges; what is too small to draw, or merged in a summary map; the lines, and
-  how much they leave out; `loading`, or what could not be loaded.
+  what is too small to draw, or merged in a summary map; the lines, and how much they leave out;
+  `loading`, or what could not be loaded; the nodes and the links. These two are the first that are
+  cut, since the bar has them too.
 - **While the whole map is too small for any line** it says so: `0 of 120 connected pairs drawn:
-  zoom in to see them`, with what is left out and what is inside the closed regions. A phone on its
+  zoom in to see them`, with what is left out and what is inside the closed groups. A phone on its
   side would show no line, and no word about the links.
 - While the links of what is under the pointer are read, it stays as it was for up to 0.2 s, then
-  says `loading`. Without the wait it flickers at each region that the pointer crosses.
+  says `loading`. Without the wait it flickers at each group that the pointer crosses.
 - What does not fit is cut, and the whole line is in its tooltip. In place of that (#78), an (i)
   at the start and a "+N" at the end open the whole caption, and no line ends with a separator.
 - It says a weak split when one is in view: "dashed and lighter = a weak split" (#78).

@@ -8,7 +8,7 @@ use super::{PageRank, PullLists, pagerank, strength};
 use crate::edge_map::{Error, Source, one_segment};
 use crate::operation::{
     Arg, Args, Bytes, Capabilities, Category, Column, ColumnSpec, Counts, Entry, Fact, FactSpec,
-    FactType, Holder, Kernel, KernelInput, Literal, Needs, Output, Param, Pass, Range,
+    FactType, Holder, Kernel, KernelInput, Lists, Literal, Needs, Output, Param, Pass, Range,
     Representation, ResultColumnType, Returns, Schema, Shape, Times, Usage, Work, kind,
 };
 
@@ -124,7 +124,7 @@ fn work(args: &Args, c: &Counts) -> Work {
     // The strengths read the lists unless the graph is directed and has no weights (its
     // degrees come from the index), and an undirected graph with weights reads them once
     // more for its loops. An iteration reads the lists once; one may be enough
-    // when it may stop early (`pagerank::pagerank`).
+    // when it may stop early (`pagerank::pagerank`). It pulls: along the in-lists.
     let (undirected, weighted) = (u64::from(!c.directed), u64::from(c.weighted));
     let max_iter = u64::from(args.get(MAX_ITER));
     let first = if args.get(TOL) > 0.0 { 1 } else { max_iter }.min(max_iter);
@@ -133,9 +133,9 @@ fn work(args: &Args, c: &Counts) -> Work {
         holders,
         1,
         vec![
-            Pass::scan("strengths", Times::exactly(weighted | undirected)),
+            Pass::scan("strengths", Times::exactly(weighted | undirected)).over(Lists::Out),
             Pass::scan("loops", Times::exactly(weighted * undirected)),
-            Pass::scan("iterations", Times::Between(first, max_iter)),
+            Pass::scan("iterations", Times::Between(first, max_iter)).over(Lists::In),
         ],
     )
 }

@@ -654,9 +654,7 @@ class Graph(Operations):
         estimate = info.pop("estimate")
         info["run"] = json.loads(info["run"])
         if unkept is not None:
-            message, continuing = _native.unkept(where, unkept)
-            events.warning("read-only", message, unkept, continuing)
-            warnings.warn(_native.warning_text(message, unkept, continuing), RuntimeWarning, stacklevel=4)
+            events.warning(*_native.unkept(where, unkept), stacklevel=5)
         meta = self._meta(operation, parameters, took, peak, cached=cached, plan=plan.to_dict(), **info, **more)
         kept = self.file is not None and unkept is None and plan.to_dict()["output"]["kind"] == "result"
         output = {"path": str(self.file), "kind": "result", "bytes": plan.estimate["output_bytes"]["value"]} if kept \

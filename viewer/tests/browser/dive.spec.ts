@@ -3,8 +3,7 @@
 
 import { expect } from "@playwright/test";
 import { scaleOf, toScreen, type Camera, type Size } from "../../src/view/view.ts";
-import { written } from "../../src/words.ts";
-import { said, type Disc, type Said } from "./said.ts";
+import { said, saysOf, type Disc, type Said } from "./said.ts";
 import { drawn, moved } from "./map.ts";
 import { test } from "./page.ts";
 
@@ -27,9 +26,7 @@ function inView({ regions, nodes }: Said, camera: Camera, size: Size) {
     /** A subdivision answers to the pointer also without its outline. */
     picked: seenRegions.filter(({ end, kind }) => z < end || kind === 1),
     labels: [
-      ...outlined.map((region) => ({ ...region, lines: region.lines.filter(({ on }) => on <= 4 * z) }))
-        .filter(({ lines, labelEnd }) => lines.length > 0 && 4 * z < labelEnd)
-        .map(({ id, lines, nodes }) => `region ${id}: ${lines.map(({ text }) => text).join("|")} (${written(nodes)})`),
+      ...outlined.filter(({ lines, labelEnd }) => lines.length > 0 && lines[0]!.on <= 4 * z && 4 * z < labelEnd).map(({ id }) => `region ${id}`),
       ...seenNodes.filter(({ on }) => on <= 4 * z).map(({ id }) => `node ${id}`),
     ],
   };
@@ -59,8 +56,8 @@ for (const name of ["full", "directed-pairs", "directed", "grid", "folded", "gro
           return {
             regions: regions.map(place), nodes: nodes.map(place),
             boxes: labels.map(({ label: { kind, id }, left, top, width, height }) => ({ kind, id, left, top, width, height })),
-            labels: labels.map(({ label: { kind, id, lines, count }, lines: many }) =>
-              (kind === "node" ? `node ${id}` : `region ${id}: ${lines.slice(0, many).map(({ text }) => text).join("|")} (${count})`)),
+            labels: labels.map(({ label: { kind, id } }) => `${kind} ${id}`),
+            says: labels.flatMap(({ label: { kind, id }, says }) => (kind === "region" ? [[id, says] as const] : [])),
             picked: points.map((point) => window.map.at(...point)),
           };
         }, points);
@@ -71,9 +68,13 @@ for (const name of ["full", "directed-pairs", "directed", "grid", "folded", "gro
         expect(byId(is.nodes), `${at}: nodes`).toEqual(places(want.nodes));
         // A label may hang outside the view of its entity, and one of an entity outside may hang into it.
         const seen = new Set([...want.regions.map(({ id }) => `region ${id}`), ...want.nodes.map(({ id }) => `node ${id}`)]);
-        const ids = (labels: string[]): string[] => labels.filter((label) => seen.has(label.split(":")[0]!)).sort();
+        const ids = (labels: string[]): string[] => labels.filter((label) => seen.has(label)).sort();
         const boxed = new Set(is.boxes.map(({ kind, id }) => `${kind} ${id}`));
-        expect(ids(is.labels), `${at}: labels`).toEqual(ids(want.labels).filter((label) => boxed.has(label.split(":")[0]!)));
+        expect(ids(is.labels), `${at}: labels`).toEqual(ids(want.labels).filter((label) => boxed.has(label)));
+        for (const [id, says] of is.says) {
+          const { lines, nodes } = map.regions.get(id)!;
+          expect(saysOf(lines[0]!.text, nodes), `${at}: region ${id}`).toContainEqual(says);
+        }
 
         for (const [i, [px, py]] of points.entries()) {
           const [x, y] = [px! + 0.5, py! + 0.5];

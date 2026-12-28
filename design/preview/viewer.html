@@ -71,8 +71,8 @@ kbd { display: inline-block; min-width: 20px; padding: 1px 5px; text-align: cent
 .brand .fname { font-family: var(--font-mono); font-weight: var(--weight-medium); font-size: var(--text-sm); }
 .brand .gcount { color: var(--ink-2); font-size: var(--text-xs); line-height: var(--lh-xs); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .brand .gcount b { font-weight: var(--weight-medium); color: var(--ink); }
-.topsp { flex: 1 1 0; min-width: var(--space-1); }
-.search { position: relative; flex: 0 1 340px; min-width: 170px; }
+#way { flex: 1 1 380px; min-width: 0; display: flex; align-items: center; margin-left: var(--space-3); overflow: hidden; }
+.search { position: relative; flex: 0 1 220px; min-width: 150px; }
 .search input { width: 100%; height: var(--control-md); border-radius: var(--radius-sm); border: var(--border) solid var(--line-strong); background: var(--surface); padding: 0 var(--space-6); font-size: var(--text-md); }
 .search input::placeholder { color: var(--muted); }
 .search input:hover { border-color: var(--ink-2); }
@@ -122,11 +122,10 @@ kbd { display: inline-block; min-width: 20px; padding: 1px 5px; text-align: cent
 /* overlays on the map are flat cards: a hairline, no shadow */
 #crumbs { left: var(--space-3); top: var(--space-3); display: flex; align-items: center; gap: var(--space-2); max-width: calc(100% - var(--space-5)); pointer-events: none; }
 #crumbs > * { pointer-events: auto; }
-.crumbbar { display: flex; align-items: center; height: var(--control-md); padding: 0 var(--space-1); background: var(--surface); border: var(--border) solid var(--line); border-radius: var(--radius-sm); min-width: 0; overflow: hidden; }
-.crumbbar button { border: 0; background: none; height: calc(var(--control-md) - var(--space-2)); padding: 0 var(--space-2); border-radius: var(--radius-xs); color: var(--ink-2); font-size: var(--text-sm); white-space: nowrap; max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
-.crumbbar button:hover { background: var(--surface-2); color: var(--ink); }
-.crumbbar button.cur { color: var(--ink); font-weight: var(--weight-semibold); }
-.crumbbar .sep { color: var(--muted); font-size: var(--text-xs); }
+#way button { border: 0; background: none; height: calc(var(--control-md) - var(--space-2)); padding: 0 var(--space-2); border-radius: var(--radius-xs); color: var(--ink-2); font-size: var(--text-sm); white-space: nowrap; max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+#way button:hover { background: var(--surface-2); color: var(--ink); }
+#way button.cur { color: var(--ink); font-weight: var(--weight-semibold); }
+#way .sep { color: var(--muted); font-size: var(--text-xs); }
 .level { display: flex; align-items: center; gap: var(--space-2); height: var(--control-md); padding: 0 var(--space-3); background: var(--surface); border: var(--border) solid var(--line); border-radius: var(--radius-sm); color: var(--ink-2); font-size: var(--text-sm); white-space: nowrap; }
 .level b { color: var(--ink); font-weight: var(--weight-medium); }
 .level .ticks { display: flex; gap: 2px; align-items: center; }
@@ -451,13 +450,14 @@ div.row { cursor: default; }
 @media (max-width: 1180px) {
   .tb .lbl { display: none; }
   .tb.keep .lbl { display: inline; }
-  .search { flex-basis: 230px; }
   #time .tl { flex-basis: 176px; } #time .tr { flex-basis: 208px; } #time .tl .hint { display: none; }
   #app { --panel-w: calc(var(--panel) - var(--space-6)); }
   #app[data-density=compact] { --panel-w: calc(var(--panel) - var(--space-8)); }
 }
 @media (max-width: 900px) {
   .brand .gcount { display: none; }
+  #top { height: auto; flex-wrap: wrap; min-height: var(--topbar); }
+  #way { order: 1; flex: 0 0 100%; height: var(--control-md); margin-left: calc(-1 * var(--space-2)); }
   .level .lvtxt { display: none; }
   .dlg .cols { grid-template-columns: 1fr; }
   .dlg .col + .col { border-left: 0; border-top: var(--border) solid var(--line); }
@@ -777,7 +777,7 @@ function addrMeta(n) {
 const fmtDate = d => d.getUTCDate() + ' ' + MONTHS[d.getUTCMonth()] + ' ' + d.getUTCFullYear();
 function title(n) { return n.kind === 'address' ? shortAddr(n) : n.depth === 0 ? 'Whole graph' : n.kind === 'subdivision' ? n.parent.name.replace(/^community /, '') + ' · ' + n.name : n.name; }
 function shortTitle(n) { return n.kind === 'address' ? shortAddr(n) : n.named || n.kind === 'subdivision' ? n.name : n.name.replace(/^community /, ''); }
-const LEVELNOUN = ['graph', 'regions', 'sub-regions', 'communities', 'communities', 'communities', 'communities'];
+const LEVELNOUN = ['graph', 'groups', 'sub-groups', 'communities', 'communities', 'communities', 'communities'];
 function kindText(n) {
   if (n.kind === 'address') return 'Single address';
   if (n.kind === 'more') return 'Addresses not drawn individually';
@@ -1354,10 +1354,11 @@ function sync() {
 
 /* ---------- top bar ---------- */
 function renderTop() {
+  lastCrumb = '';
   $('#top').innerHTML =
     '<div class="brand">' + LOGO + '<div class="g"><div class="gname"><span class="fname">' + GRAPH.file + '</span></div><div class="gcount" id="gcount"></div></div></div>' +
-    '<div class="topsp"></div>' +
-    '<div class="search" id="search">' + ico('search') + '<input id="q" type="text" placeholder="Search address or region" autocomplete="off" spellcheck="false" aria-label="Search an address or a region"><kbd>/</kbd><div class="results pop" id="results" style="display:none"></div></div>' +
+    '<nav id="way" aria-label="Where you are"></nav>' +
+    '<div class="search" id="search">' + ico('search') + '<input id="q" type="text" placeholder="Search address or group" autocomplete="off" spellcheck="false" aria-label="Search an address or a group"><kbd>/</kbd><div class="results pop" id="results" style="display:none"></div></div>' +
     '<div class="menuwrap"><button class="tb keep" id="colorbtn" data-act="menu" aria-haspopup="true">' + ico('drop') + '<span class="lbl">Colour: <b id="colorname"></b></span>' + ico('chev', 'chev') + '</button><div class="menu pop" id="colormenu" style="display:none"></div></div>' +
     '<button class="tb" id="timebtn" data-act="time" title="Filter by time">' + ico('clock') + '<span class="lbl">Time</span></button>' +
     '<button class="tb" id="sharebtn" data-act="share" title="Share this view">' + ico('share') + '<span class="lbl">Share</span></button>' +
@@ -1374,11 +1375,11 @@ function renderTop() {
     else if (e.key === 'Escape') { q.value = ''; state.q = ''; renderResults(); writeHash(); q.blur(); e.stopPropagation(); }
   });
 }
-const COLORS = { region: ['Region', 'Shows which top-level region it is in'], label: ['Label category', 'An attribute: the most common label among members'], pagerank: ['PageRank', 'A metric: five equal-sized classes per level'] };
+const COLORS = { region: ['Group', 'Shows which top-level group it is in'], label: ['Label category', 'An attribute: the most common label among members'], pagerank: ['PageRank', 'A metric: five equal-sized classes per level'] };
 function updateTop() {
   const full = winFull();
   $('#gcount').innerHTML = '<b>' + fmt(GRAPH.n) + '</b> addresses · <b>' + fmt(WS(root.intv)) + '</b> transfers' + (full ? '' : ' in ' + winLabel());
-  $('#colorname').textContent = COLORS[state.color] ? COLORS[state.color][0] : 'Region';
+  $('#colorname').textContent = COLORS[state.color] ? COLORS[state.color][0] : 'Group';
   $('#timebtn').classList.toggle('on', on('time')); $('#aboutbtn').classList.toggle('on', on('about')); $('#colorbtn').classList.toggle('on', on('menu'));
   $('#themebtn').innerHTML = ico(state.theme === 'dark' ? 'sun' : 'moon');
   const m = $('#colormenu'); m.style.display = on('menu') ? 'block' : 'none';
@@ -1390,13 +1391,13 @@ function updateTop() {
 /* ---------- search ---------- */
 let resFlat = [], resCur = 0;
 function hi(text, q, at) { return at < 0 ? esc(text) : esc(text.slice(0, at)) + '<mark>' + esc(text.slice(at, at + q.length)) + '</mark>' + esc(text.slice(at + q.length)); }
-function ctxOf(n) { const c = chain(n).slice(1, -1).map(shortTitle); return c.length ? 'in ' + c.join(' › ') : n.kind === 'aggregate' ? 'aggregate' : 'top-level region'; }
+function ctxOf(n) { const c = chain(n).slice(1, -1).map(shortTitle); return c.length ? 'in ' + c.join(' › ') : n.kind === 'aggregate' ? 'aggregate' : 'top-level group'; }
 function renderResults() {
   const el = $('#results'); if (!el) return;
   if (!state.q || state.screen !== 'map') { el.style.display = 'none'; resFlat = []; return; }
   const res = search(state.q); resFlat = []; let h = '';
   if (res.regions.length) {
-    h += '<h4>Regions <span>' + (res.total > res.regions.length ? 'showing ' + res.regions.length + ' of ' + fmt(res.total) : fmt(res.total) + ' found') + '</span></h4>';
+    h += '<h4>Groups <span>' + (res.total > res.regions.length ? 'showing ' + res.regions.length + ' of ' + fmt(res.total) : fmt(res.total) + ' found') + '</span></h4>';
     for (const r of res.regions) { const i = resFlat.push({ n: r.n }) - 1; h += '<div class="res' + (i === resCur ? ' cur' : '') + '" data-act="pick" data-i="' + i + '"><span class="sw sq" style="background:' + baseColor(r.n) + '"></span><div><div class="nm">' + hi(r.n.name, res.q, r.at) + '</div><div class="ctx">' + esc(ctxOf(r.n)) + '</div></div><div class="ct">' + fmt(r.n.n) + '<br><span class="muted">addresses</span></div></div>'; }
   }
   if (res.addrs.length) {
@@ -1404,7 +1405,7 @@ function renderResults() {
     for (const r of res.addrs) { const i = resFlat.push({ n: r.n, alias: r.alias }) - 1; ALIAS[r.n.id] = r.alias; const a = addrOf(r.n); h += '<div class="res' + (i === resCur ? ' cur' : '') + '" data-act="pick" data-i="' + i + '"><span class="sw" style="background:' + baseColor(r.n) + '"></span><div><div class="nm mono">0x<mark>' + a.slice(0, r.alias.length) + '</mark>' + a.slice(r.alias.length, 14) + '…' + a.slice(-6) + '</div><div class="ctx">' + esc(ctxOf(r.n)) + '</div></div><div class="ct">' + (addrMeta(r.n).label || 'address') + '</div></div>'; }
     for (const r of res.addrs) delete ALIAS[r.n.id]; if (state.aka) { const i = state.aka.indexOf(':'); ALIAS[state.aka.slice(0, i)] = state.aka.slice(i + 1); }
   }
-  if (!resFlat.length) h = '<div class="none">Nothing starts with or contains “' + esc(state.q) + '”.<br><span class="muted">Search matches region names, community numbers (#301832) and address prefixes (0x3f5c…).</span></div>';
+  if (!resFlat.length) h = '<div class="none">Nothing starts with or contains “' + esc(state.q) + '”.<br><span class="muted">Search matches group names, community numbers (#301832) and address prefixes (0x3f5c…).</span></div>';
   h += '<div class="foot"><span><kbd>↑</kbd> <kbd>↓</kbd> choose</span><span><kbd>Enter</kbd> ' + (picking() ? 'use as destination' : 'select') + '</span>' + (state.select && !picking() ? '<span><kbd>Shift</kbd>+<kbd>Enter</kbd> add to the selection</span>' : '') + '<span><kbd>Esc</kbd> close</span></div>';
   el.innerHTML = h; el.style.display = 'block'; monoize(el);
 }
@@ -1418,12 +1419,12 @@ function pickResult(i, add) {
 
 /* ---------- breadcrumb, level, caption (refreshed after every frame, only when they change) ---------- */
 let lastCrumb = '', lastCap = '', lastRects = '';
-function levelName(lv) { return lv >= 7 ? 'Addresses' : lv === 1 ? 'Regions' : lv === 2 ? 'Sub-regions' : 'Communities'; }
+function levelName(lv) { return lv >= 7 ? 'Addresses' : lv === 1 ? 'Groups' : lv === 2 ? 'Sub-groups' : 'Communities'; }
 /* The caption: one line of fixed height, the warning first; the parts that do not fit are behind the (i).
    Each part has a short form for the strip and a full form for the (i) and for every exported image. */
 function captionText() {
   const lv = stat.level, l6 = Math.min(lv, 6), parts = [], sel = selNode(), P = (s, l) => parts.push({ s, l: l || s });
-  P('<b>Distance is not a measurement</b>', '<b>Distance is not a measurement.</b> ' + (lv >= 7 ? 'Inside a community, addresses that exchange more tend to sit closer.' : lv >= 3 ? 'Inside a region, sub-regions that exchange more tend to sit closer.' : 'Between top-level regions position means nothing; inside one, sub-regions that exchange more tend to sit closer.'));
+  P('<b>Distance is not a measurement</b>', '<b>Distance is not a measurement.</b> ' + (lv >= 7 ? 'Inside a community, addresses that exchange more tend to sit closer.' : lv >= 3 ? 'Inside a group, sub-groups that exchange more tend to sit closer.' : 'Between top-level groups position means nothing; inside one, sub-groups that exchange more tend to sit closer.'));
   if (!winFull()) P('numbers are for <b>' + winLabel() + '</b>');
   if (lv >= 7) P('<b>' + fmt(stat.drawn) + '</b> of ' + fmt(GRAPH.n) + ' addresses on screen');
   else P('<b>' + fmt(stat.drawn) + '</b> of ' + fmt(LT[l6]) + ' ' + LEVELNOUN[l6] + ' on screen' + (stat.small ? ', ' + fmt(stat.small) + ' too small to draw' : ''));
@@ -1432,9 +1433,9 @@ function captionText() {
   else if (sel && sel !== root && alsoNodes().length) P('links hidden: they are drawn for one selected thing');
   else if (sel && sel !== root) P('links hidden — <a data-act="links">Show connections</a>', 'links hidden: Show connections in the panel draws them');
   else P('no links drawn until you select');
-  if (stat.weak) P('dashed and lighter = a weak split', 'dashed, with a lighter fill = a weak split: its parts do not shorten the description length of the graph; a dashed line inside a region = its split is weak');
+  if (stat.weak) P('dashed and lighter = a weak split', 'dashed, with a lighter fill = a weak split: its parts do not shorten the description length of the graph; a dashed line inside a group = its split is weak');
   P(lv >= 7 ? 'dot size = activity' : 'area = addresses');
-  P(state.color === 'label' ? 'colour = most common label' : state.color === 'pagerank' ? 'colour = PageRank class' : 'colour = top-level region', state.color === 'region' ? 'colour = top-level region, lighter or darker with depth; a hue is reused only by regions that do not touch, grey for regions without a label' : null);
+  P(state.color === 'label' ? 'colour = most common label' : state.color === 'pagerank' ? 'colour = PageRank class' : 'colour = top-level group', state.color === 'region' ? 'colour = top-level group, lighter or darker with depth; a hue is reused only by groups that do not touch, grey for groups without a label' : null);
   return parts;
 }
 let capOpen = false;
@@ -1451,9 +1452,10 @@ function fitCaption() {                                  // hide the parts that 
 function afterDraw() {
   const ch = chain(stat.focus), lv = stat.level, key = ch.map(n => n.id).join('/') + '|' + lv;
   if (key !== lastCrumb) {
-    lastCrumb = key; let h = '<div class="crumbbar" role="navigation" aria-label="Where you are">';
-    ch.forEach((n, i) => { h += (i ? '<span class="sep">›</span>' : '') + '<button data-act="crumb" data-id="' + n.id + '"' + (i === ch.length - 1 ? ' class="cur"' : '') + ' title="Zoom to ' + esc(n.depth ? title(n) : 'the whole graph') + '">' + esc(n.depth ? shortTitle(n) : 'All') + '</button>'; });
-    h += '</div><div class="level" title="What the map is showing at this zoom"><span class="ticks">'; for (let i = 1; i <= 6; i++) h += '<i' + (i <= Math.min(lv, 6) ? ' class="on"' : '') + '></i>'; h += '<i class="leaf' + (lv >= 7 ? ' on' : '') + '"></i></span><span><b>' + (lv >= 7 ? 'Addresses' : 'Level ' + Math.min(lv, 6) + ' of 6') + '</b><span class="lvtxt">' + (lv >= 7 ? '' : ' · ' + levelName(lv).toLowerCase()) + '</span></span></div>';
+    lastCrumb = key; let h = '';
+    ch.forEach((n, i) => { h += (i ? '<span class="sep">›</span>' : '') + '<button data-act="crumb" data-id="' + n.id + '"' + (i === ch.length - 1 ? ' class="cur"' : '') + ' title="Zoom to ' + esc(n.depth ? title(n) : 'the whole graph') + '">' + esc(n.depth ? shortTitle(n) : 'Whole map') + '</button>'; });
+    $('#way').innerHTML = h; monoize($('#way'));
+    h = '<div class="level" title="What the map is showing at this zoom"><span class="ticks">'; for (let i = 1; i <= 6; i++) h += '<i' + (i <= Math.min(lv, 6) ? ' class="on"' : '') + '></i>'; h += '<i class="leaf' + (lv >= 7 ? ' on' : '') + '"></i></span><span><b>' + (lv >= 7 ? 'Addresses' : 'Level ' + Math.min(lv, 6) + ' of 6') + '</b><span class="lvtxt">' + (lv >= 7 ? '' : ' · ' + levelName(lv).toLowerCase()) + '</span></span></div>';
     $('#crumbs').innerHTML = h; monoize($('#crumbs'));
   }
   const cap = captionText().map(p => '<span class="c">' + p.s + '</span>').join('');
@@ -1461,7 +1463,7 @@ function afterDraw() {
     lastCap = cap; $('#caption').innerHTML = '<button class="capi" data-act="caption" aria-expanded="' + capOpen + '" aria-controls="cappop" title="The whole caption">' + ico('info') + '</button><div class="txt">' + cap + '</div><button class="capi more" data-act="caption"></button><span class="tag dashed">An idea, not the product · invented data</span><a class="back" href="README.md" title="Back to the ideas">← Ideas</a>';
     monoize($('#caption')); fitCaption(); if (capOpen) renderCapPop(); if (on('share')) fillThumb();
   }
-  const sb = stage.getBoundingClientRect(), rects = []; for (const s of ['#crumbs .crumbbar', '#crumbs .level', '#legend', '#zoomctl', '#optbtn', '#optpop', '#pickbar']) { const el = $(s); if (!el || !el.offsetParent) continue; const r = el.getBoundingClientRect(); rects.push([r.left - sb.left - 4, r.top - sb.top - 4, r.right - sb.left + 4, r.bottom - sb.top + 4]); }
+  const sb = stage.getBoundingClientRect(), rects = []; for (const s of ['#crumbs .level', '#legend', '#zoomctl', '#optbtn', '#optpop', '#pickbar']) { const el = $(s); if (!el || !el.offsetParent) continue; const r = el.getBoundingClientRect(); rects.push([r.left - sb.left - 4, r.top - sb.top - 4, r.right - sb.left + 4, r.bottom - sb.top + 4]); }
   const rk = rects.map(r => r.map(Math.round).join(',')).join(';'); if (rk !== lastRects) { lastRects = rk; uiRects = rects; invalidate(); }
   if (on('share') && thumbDirty) fillThumb();
 }
@@ -1502,9 +1504,9 @@ function selHTML(n) {
   const isA = n.kind === 'address', more = n.kind === 'more', L = linksOf(n), cut = L.reduce((s, e) => s + e.w, 0), tot = WS(root.intv), inside = isA ? 0 : WS(n.intv), wl = winFull() ? '' : ' <span class="muted">· ' + winLabel() + '</span>';
   let out = 0; for (const l of L) out += Math.round(l.w * outFrac(n, l.t));
   let h = '<div class="p-head" style="--kc:' + baseColor(n) + '"><div class="p-kind"><span class="kg ' + n.kind + '"></span><span>' + kindText(n) + '</span></div><h2' + (isA ? ' class="mono"' : '') + '>' + esc(title(n)) + '</h2><div class="p-path">' + pathLinks(n) + '</div><button class="p-x" data-act="clear" title="Close (Esc)">' + ico('x') + '</button>';
-  h += '<div class="p-clause">Selected: <b>this ' + (isA ? 'address' : 'region') + '</b>. A click elsewhere replaces it; <kbd>Shift</kbd>+click adds another.</div>';
+  h += '<div class="p-clause">Selected: <b>this ' + (isA ? 'address' : 'group') + '</b>. A click elsewhere replaces it; <kbd>Shift</kbd>+click adds another.</div>';
   const dl = n.weakSplit ? descLen(n) : weakChild(n) ? descLen(n.parent) : null, dlText = dl ? ' Description length of the graph (degree-corrected block model): <b>' + fmt(dl.with) + '</b> bits with the split, <b>' + fmt(dl.without) + '</b> without it. A split that does not make it shorter adds no supported structure.' : '';
-  if (n.weakSplit) h += '<div class="p-note"><b>Its split is weak.</b>' + dlText + ' Read its sub-regions as one community.</div>';
+  if (n.weakSplit) h += '<div class="p-note"><b>Its split is weak.</b>' + dlText + ' Read its sub-groups as one community.</div>';
   else if (weakChild(n)) h += '<div class="p-note"><b>Part of a weak split</b> of “' + esc(shortTitle(n.parent)) + '”.' + dlText + ' Read these parts as one community.</div>';
   if (n.kind === 'subdivision') h += '<div class="p-note"><b>This is not a community.</b> “' + esc(n.parent.name) + '” is too large and too evenly connected to split further, so it is cut into ' + n.parent.kids.length + ' parts of similar size only so that it can be drawn. Do not read meaning into the parts.</div>';
   if (n.rest) h += '<div class="p-note"><b>' + fmt(n.M) + ' small communities that are not drawn one by one.</b> The ' + (n.parent.kids.length - 1) + ' largest of this community are drawn next to it. The others are counted here and can be reached by search or from the member table.</div>';
@@ -1518,19 +1520,19 @@ function selHTML(n) {
   if (!isA) h += statRow('Addresses', fmt(n.n), pct(n.n, GRAPH.n) + ' of all addresses' + (n.depth > 1 ? ' · ' + pct(n.n, n.parent.n, 1) + ' of ' + esc(shortTitle(n.parent)) : ''), n.n / GRAPH.n);
   if (!isA) h += statRow('Transfers inside', fmt(inside), pct(inside, tot) + ' of all transfers' + (winFull() ? '' : ' in the window'), inside / tot);
   h += statRow(isA ? 'Transfers' : 'Transfers to or from outside', fmt(cut), fmt(out) + ' out · ' + fmt(cut - out) + ' in', null);
-  if (isA) h += statRow('Counterparts', fmt(L.length), 'addresses, communities and regions it exchanged with', null);
-  else if (!more && !n.rest) { const K = expand(n), na = K.filter(c => c.kind === 'address').length; h += na ? statRow('Addresses drawn', fmt(na) + ' of ' + fmt(n.n), na < n.n ? 'the most active ones; the rest are counted, not drawn' : 'all of them', null) : statRow(n.giant ? 'Parts' : 'Sub-regions', fmt(K.length), n.giant ? 'display subdivisions, not communities' : K.filter(c => c.kind === 'community').length + ' found communities' + (K.some(c => c.kind === 'aggregate') ? ' + ' + fmt(K.filter(c => c.kind === 'aggregate').reduce((s, c) => s + c.M, 0)) + ' small ones shown as one' : ''), null); }
+  if (isA) h += statRow('Counterparts', fmt(L.length), 'addresses, communities and groups it exchanged with', null);
+  else if (!more && !n.rest) { const K = expand(n), na = K.filter(c => c.kind === 'address').length; h += na ? statRow('Addresses drawn', fmt(na) + ' of ' + fmt(n.n), na < n.n ? 'the most active ones; the rest are counted, not drawn' : 'all of them', null) : statRow(n.giant ? 'Parts' : 'Sub-groups', fmt(K.length), n.giant ? 'display subdivisions, not communities' : K.filter(c => c.kind === 'community').length + ' found communities' + (K.some(c => c.kind === 'aggregate') ? ' + ' + fmt(K.filter(c => c.kind === 'aggregate').reduce((s, c) => s + c.M, 0)) + ' small ones shown as one' : ''), null); }
   h += '</div>';
   // connections
   const base = on('links') ? 20 : (state.density === 'compact' ? 10 : 7), shown = Math.min(L.length, base + (+state.more || 0)), max = L.length ? L[0].w : 1;
   h += '<div class="sec"><h3>Strongest connections<span>' + (winFull() ? 'transfers, both ways' : 'transfers · ' + winLabel()) + '</span></h3>';
   if (!L.length) h += '<div class="muted">No transfers to or from outside' + (winFull() ? '.' : ' in this window.') + '</div>';
-  else { h += '<div class="rows">'; for (let i = 0; i < shown; i++) { const l = L[i]; h += l.elsewhere ? row(i + 1, null, l.w, max, { cls: 'agg', color: 'transparent', name: 'Elsewhere in ' + esc(l.t.name), small: 'not drawn' }) : row(i + 1, l.t, l.w, max, { small: l.rel === 'region' ? (l.t.depth === 1 ? 'region' : l.t.top === n.top ? 'sub-region' : 'in ' + l.t.top.name) : '' }); } h += '</div><div class="shown"><span>Showing ' + shown + ' of ' + fmt(L.length) + ' · ' + pct(L.slice(0, shown).reduce((s, e) => s + e.w, 0), cut, 1) + ' of the weight</span>' + (shown < L.length ? '<a data-act="morelinks">Show ' + Math.min(20, L.length - shown) + ' more</a>' : '') + '</div>'; }
+  else { h += '<div class="rows">'; for (let i = 0; i < shown; i++) { const l = L[i]; h += l.elsewhere ? row(i + 1, null, l.w, max, { cls: 'agg', color: 'transparent', name: 'Elsewhere in ' + esc(l.t.name), small: 'not drawn' }) : row(i + 1, l.t, l.w, max, { small: l.rel === 'region' ? (l.t.depth === 1 ? 'group' : l.t.top === n.top ? 'sub-group' : 'in ' + l.t.top.name) : '' }); } h += '</div><div class="shown"><span>Showing ' + shown + ' of ' + fmt(L.length) + ' · ' + pct(L.slice(0, shown).reduce((s, e) => s + e.w, 0), cut, 1) + ' of the weight</span>' + (shown < L.length ? '<a data-act="morelinks">Show ' + Math.min(20, L.length - shown) + ' more</a>' : '') + '</div>'; }
   h += '</div>';
   // members
   if (!isA && !more && !n.rest && expand(n)) {
     const K = n.kids;
-    if (K[0].kind !== 'address') { const S = K.slice().sort((a, b) => b.n - a.n).slice(0, 5); h += '<div class="sec"><h3>' + (n.giant ? 'Largest parts' : 'Largest sub-regions') + '<span>by addresses</span></h3><div class="rows">' + S.map((c, i) => row(i + 1, c, c.n, S[0].n)).join('') + '</div><div class="shown"><span>Showing ' + S.length + ' of ' + K.length + '</span><a data-act="zoomin">Zoom in to see all</a></div></div>'; }
+    if (K[0].kind !== 'address') { const S = K.slice().sort((a, b) => b.n - a.n).slice(0, 5); h += '<div class="sec"><h3>' + (n.giant ? 'Largest parts' : 'Largest sub-groups') + '<span>by addresses</span></h3><div class="rows">' + S.map((c, i) => row(i + 1, c, c.n, S[0].n)).join('') + '</div><div class="shown"><span>Showing ' + S.length + ' of ' + K.length + '</span><a data-act="zoomin">Zoom in to see all</a></div></div>'; }
     const T = topMembers(n, 5).map(a => ({ a, w: cutOf(a) }));
     if (T.length && T[0].w > 0) h += '<div class="sec"><h3>Most active addresses<span>by transfers</span></h3><div class="rows">' + T.map((t, i) => row(i + 1, t.a, t.w, T[0].w, { small: addrMeta(t.a).label })).join('') + '</div><div class="shown"><span>Showing ' + T.length + ' of ' + fmt(n.n) + '</span><a data-act="mock" data-msg="would open the full member table">Open member table</a></div></div>';
   }
@@ -1559,7 +1561,7 @@ function unionMonthly(L) {
 }
 function multiHTML(list) {
   const L = topOf(list), nested = list.length - L.length, total = L.reduce((s, n) => s + (n.kind === 'address' ? 1 : n.n), 0), max = Math.max.apply(null, L.map(n => n.kind === 'address' ? 1 : n.n));
-  const noun = list.every(n => n.kind === 'address') ? 'addresses' : list.some(n => n.kind === 'address') ? 'things' : 'regions';
+  const noun = list.every(n => n.kind === 'address') ? 'addresses' : list.some(n => n.kind === 'address') ? 'things' : 'groups';
   const words = L.map(n => '“' + esc(clauseName(n)) + '”'), said = words.length > 1 ? words.slice(0, -1).join(', ') + ' or ' + words[words.length - 1] : words[0];
   const u = unionMonthly(L), inside = WS(u.inside), cut = WS(u.cut), tot = WS(root.intv), wl = winFull() ? '' : ' · ' + winLabel();
   let h = '<div class="p-head"><div class="p-kind"><span class="kg community"></span><span>Selection · ' + list.length + ' clauses, joined by “or”</span></div><h2>' + list.length + ' ' + noun + '</h2>' +
@@ -1580,7 +1582,7 @@ function pathHTML() {
   let h = '<div class="p-head"><div class="p-kind">' + ico('path') + 'Path between two things</div><h2>' + (pathData ? 'How A reaches B' : 'Choose the destination') + '</h2><button class="p-x" data-act="clear" title="Close (Esc)">' + ico('x') + '</button>' +
     '<div class="ends"><span class="mk">A</span>' + slot(A, '') + '<button class="ib" data-act="swap" title="Swap A and B">' + ico('swap') + '</button><span class="mk">B</span>' + slot(B, 'Click the map or use search…') + '<span></span></div>' +
     '<div class="toggle' + (on('avoid') ? ' on' : '') + '" data-act="avoid" role="switch" aria-checked="' + on('avoid') + '" tabindex="0"><span class="sw"></span><span><b>Avoid hubs (exchanges)</b><small>Skips the 1,204 addresses with more than 10,000 counterparts. Paths get longer, and say more.</small></span></div></div><div class="p-body">';
-  if (!pathData) return h + '<div class="sec muted">Pick the second end: click any region or address on the map, or type in the search field. If you pick a region, its most active address is used.</div></div>';
+  if (!pathData) return h + '<div class="sec muted">Pick the second end: click any group or address on the map, or type in the search field. If you pick a group, its most active address is used.</div></div>';
   const N = pathData.nodes, H_ = pathData.hops, eth = H_.reduce((m, x) => Math.min(m, x.eth), Infinity);
   h += '<div class="sec"><div class="pathsum"><div><b>' + H_.length + '</b><span>hops, the fewest possible' + (on('avoid') ? ' without hubs' : '') + '</span></div><div><b>' + (on('avoid') ? 0 : 1) + '</b><span>hub' + (on('avoid') ? 's' : '') + ' on the way</span></div><div><b>' + eth.toFixed(2) + '</b><span>ETH, smallest hop</span></div></div>' +
     (on('avoid') ? '' : '<div class="p-note flat">This path goes through an exchange hot wallet. Almost everything is 3 hops from everything else that way, so it says little about A and B.</div>');
@@ -1596,12 +1598,12 @@ function aboutHTML() {
   const kc = '';
   return '<div class="p-head"><div class="p-kind">' + ico('info') + 'About this map</div><h2>What you are looking at</h2><div class="p-path"><span class="mono">' + GRAPH.file + '</span> · built 24 Nov 2026</div><button class="p-x" data-act="clear" title="Close (Esc)">' + ico('x') + '</button></div><div class="p-body about">' +
     '<div class="sec"><h3>How it was made</h3><p><b>1. Communities.</b> Addresses that transfer mostly among themselves were grouped by the Leiden method (resolution 1.0, fixed seed 42, same result on every run), then communities of communities, six levels deep. Modularity at the top level: <b>0.71</b>.</p><p><b>2. Placement.</b> Each community is put close to the communities it exchanges most with, inside its parent. Circles are packed without overlap.</p><p class="last"><b>3. Names.</b> A community is named after the most common label among its addresses, when there is one.</p></div>' +
-    '<div class="sec"><h3>How to read it</h3><ul><li class="yes"><b>Nesting</b> is real: a region contains exactly the addresses of its sub-regions. Counts always add up.</li><li class="yes"><b>Circle area</b> is proportional to the number of addresses, within one parent.</li><li class="yes"><b>Neighbours</b> inside one parent tend to be related.</li><li class="no"><b>Distance is not a measurement.</b> Twice as far does not mean half as related. Between top-level regions position means nothing: almost every region is linked to every other.</li>' +
-      '<li class="yes"><b>Colour</b> shows the top-level region: every shade of one hue lies inside the same one, lighter or darker with depth. Nine hues are reused by regions that do not touch, so read the name, not the hue. Grey: an aggregate, or a region whose addresses carry no label.</li>' +
+    '<div class="sec"><h3>How to read it</h3><ul><li class="yes"><b>Nesting</b> is real: a group contains exactly the addresses of its sub-groups. Counts always add up.</li><li class="yes"><b>Circle area</b> is proportional to the number of addresses, within one parent.</li><li class="yes"><b>Neighbours</b> inside one parent tend to be related.</li><li class="no"><b>Distance is not a measurement.</b> Twice as far does not mean half as related. Between top-level groups position means nothing: almost every group is linked to every other.</li>' +
+      '<li class="yes"><b>Colour</b> shows the top-level group: every shade of one hue lies inside the same one, lighter or darker with depth. Nine hues are reused by groups that do not touch, so read the name, not the hue. Grey: an aggregate, or a group whose addresses carry no label.</li>' +
       '<li class="no"><b>No line does not mean no link.</b> Only some links are drawn; the caption always says how many.</li><li class="no"><b>Empty space</b> means nothing by itself.</li></ul></div>' +
-    '<div class="sec"><h3>Four kinds of area</h3><div class="key"><span class="kg community" ' + kc + '></span><span><b>Found community</b> — a result of the method.</span><span class="kg subdivision" ' + kc + '></span><span><b>Subdivision</b> — a huge community cut into parts only to be drawn. Not a finding.</span><span class="kg aggregate" ' + kc + '></span><span><b>Aggregate</b> — many small communities shown as one.</span><span class="kg weak" ' + kc + '></span><span><b>Part of a weak split</b> — dashed, with a lighter fill: the split does not shorten the description length of the graph. Before its parts are drawn, a dashed line inside the region says so.</span></div></div>' +
+    '<div class="sec"><h3>Four kinds of area</h3><div class="key"><span class="kg community" ' + kc + '></span><span><b>Found community</b> — a result of the method.</span><span class="kg subdivision" ' + kc + '></span><span><b>Subdivision</b> — a huge community cut into parts only to be drawn. Not a finding.</span><span class="kg aggregate" ' + kc + '></span><span><b>Aggregate</b> — many small communities shown as one.</span><span class="kg weak" ' + kc + '></span><span><b>Part of a weak split</b> — dashed, with a lighter fill: the split does not shorten the description length of the graph. Before its parts are drawn, a dashed line inside the group says so.</span></div></div>' +
     '<div class="sec"><h3>Limits of the method</h3><p>Community detection always returns communities, even in a random graph. Small real communities can be merged into bigger ones (the resolution limit), and a different resolution gives a different, equally valid map.</p><p class="last">Use the map to find where to look; use the exact numbers in the panel to conclude.</p></div>' +
-    '<div class="sec"><h3>Provenance</h3><dl class="kv"><dt>Source</dt><dd class="mono">transfers-2024.parquet</dd><dt>Addresses</dt><dd>' + fmt(GRAPH.n) + '</dd><dt>Transfers</dt><dd>' + fmt(GRAPH.tx) + '</dd><dt>Regions per level</dt><dd>' + LT.slice(1).map(fmt).join(' · ') + '</dd><dt>Method</dt><dd>Leiden, modularity, γ = 1.0</dd><dt>Seed</dt><dd>42</dd><dt>Engine</dt><dd>Everygraph</dd><dt>File checksum</dt><dd class="mono">b3:9c41…e07a</dd></dl><p class="more"><a class="lnk" data-act="mock" data-msg="would open the documentation page “How to read an Everygraph map”">How to read an Everygraph map →</a></p></div></div>';
+    '<div class="sec"><h3>Provenance</h3><dl class="kv"><dt>Source</dt><dd class="mono">transfers-2024.parquet</dd><dt>Addresses</dt><dd>' + fmt(GRAPH.n) + '</dd><dt>Transfers</dt><dd>' + fmt(GRAPH.tx) + '</dd><dt>Groups per level</dt><dd>' + LT.slice(1).map(fmt).join(' · ') + '</dd><dt>Method</dt><dd>Leiden, modularity, γ = 1.0</dd><dt>Seed</dt><dd>42</dd><dt>Engine</dt><dd>Everygraph</dd><dt>File checksum</dt><dd class="mono">b3:9c41…e07a</dd></dl><p class="more"><a class="lnk" data-act="mock" data-msg="would open the documentation page “How to read an Everygraph map”">How to read an Everygraph map →</a></p></div></div>';
 }
 function renderPanel() {
   const el = $('#panel'); if (!panelOpen()) { el.innerHTML = ''; renderPanel.key = ''; return; }
@@ -1622,7 +1624,7 @@ function renderTime() {
   const el = $('#time'); if (!on('time') || state.screen !== 'map') { el.innerHTML = ''; return; }
   const sel = selNode(), list = sel && sel !== root ? [sel].concat(alsoNodes()) : [], n = sel || root;      // scoped to the whole selection
   const v = list.length > 1 ? unionMonthly(topOf(list)).all : n === root ? root.intv : monthlyOf(n), max = Math.max.apply(null, v) || 1, pk = v.indexOf(max), sum = v.reduce((a, b) => a + b, 0), inw = WS(v);
-  const scope = list.length > 1 ? list.length + ' ' + (list.every(x => x.kind === 'address') ? 'addresses' : list.some(x => x.kind === 'address') ? 'things' : 'regions') : n === root ? '' : esc(shortTitle(n));
+  const scope = list.length > 1 ? list.length + ' ' + (list.every(x => x.kind === 'address') ? 'addresses' : list.some(x => x.kind === 'address') ? 'things' : 'groups') : n === root ? '' : esc(shortTitle(n));
   el.innerHTML = '<div class="tl"><div><div class="t">Transfers per month</div><div class="d">' + (scope ? '<b>' + scope + '</b> · ' : '') + 'busiest: ' + MONTHS[pk] + ', ' + fmt(max) + '</div></div><div class="d hint">Drag the window or its edges.<br>The map does not move; the numbers do.</div></div>' +
     '<div class="hist" id="hist"><div class="bars">' + v.map((x, m) => '<i class="' + (m >= WIN[0] && m <= WIN[1] ? 'in' : '') + '" style="height:' + Math.max(2, 100 * x / max).toFixed(1) + '%" title="' + MONTHS[m] + ' 2024: ' + fmt(x) + ' transfers"></i>').join('') + '</div><div class="win" style="left:' + (WIN[0] / 12 * 100) + '%;width:' + ((WIN[1] - WIN[0] + 1) / 12 * 100) + '%"><span class="h l"></span><span class="h r"></span></div><div class="axis">' + MONTHS.map((m, i) => '<span class="' + (i >= WIN[0] && i <= WIN[1] ? 'in' : '') + '">' + m + '</span>').join('') + '</div></div>' +
     '<div class="tr"><div><div class="big">' + (winFull() ? 'Whole year 2024' : winLabel()) + '</div><div class="d"><b>' + fmt(inw) + '</b> transfers · ' + pct(inw, sum) + ' of the year</div></div><button class="btn" data-act="winreset"' + (winFull() ? ' disabled' : '') + '>Whole year</button></div>'; monoize(el);
@@ -1716,7 +1718,7 @@ function renderIntro() {
       '<div class="need"><div class="k">Memory now</div><div class="v">' + now.toFixed(1) + '\u2009GB <small>peak so far ' + peak.toFixed(1) + '\u2009GB</small></div><div class="gauge"><i style="width:' + (now / 61 * 100).toFixed(1) + '%"></i><u style="left:' + (48 / 61 * 100).toFixed(1) + '%"></u></div><div class="s">Limit 48\u2009GB (the mark): the default, the smaller of a share of the 61\u2009GB this process may use and the memory free now, less a reserve.</div></div>' +
       '<div class="need"><div class="k">Disk written</div><div class="v">' + (done ? '27.3' : (p * 58.3).toFixed(1)) + '\u2009GB <small>of 412\u2009GB free</small></div><div class="gauge"><i style="width:' + ((done ? 27.3 : p * 58.3) / 412 * 100).toFixed(1) + '%"></i></div><div class="s">' + (done ? 'Working files deleted.' : 'Includes working files that are deleted at the end.') + '</div></div>' +
       '<div class="need"><div class="k">Processor</div><div class="v">' + (done ? '—' : '32 of 32 <small>threads busy</small>') + '</div><div class="s">' + (done ? '' : 'Other programs stay usable; lower the thread count in settings.') + '</div></div></div>' +
-      (done ? '' : '<div class="logline">' + ['pass 1 of 2 · row group ' + fmt(Math.round(frac * 1831)) + ' of 1,831', 'pass 2 of 2 · sorted block ' + (1 + Math.floor(frac * 24)) + ' of 24', 'level ' + Math.min(6, 1 + Math.floor(frac * 6)) + ' · modularity 0.71 · moved 0.3% of addresses in the last sweep', 'packing children of 3,912 regions', 'zoom ' + Math.floor(frac * 11) + ' of 10'][cur] + '</div>') + '</div>' +
+      (done ? '' : '<div class="logline">' + ['pass 1 of 2 · row group ' + fmt(Math.round(frac * 1831)) + ' of 1,831', 'pass 2 of 2 · sorted block ' + (1 + Math.floor(frac * 24)) + ' of 24', 'level ' + Math.min(6, 1 + Math.floor(frac * 6)) + ' · modularity 0.71 · moved 0.3% of addresses in the last sweep', 'packing children of 3,912 groups', 'zoom ' + Math.floor(frac * 11) + ' of 10'][cur] + '</div>') + '</div>' +
       '<div class="cf">' + (done ? '<span class="sp"></span><button class="btn lg pri" data-act="screen" data-s="map">Open the map</button>' : '<button class="btn lg" data-act="mock" data-msg="would pause after the current step">Pause</button><button class="btn lg" data-act="screen" data-s="preflight">Stop</button><span class="sp"></span><span class="muted">You can close this window; the work continues.</span>') + '</div></div>';
   }
   el.innerHTML = h + '</div>'; monoize(el);

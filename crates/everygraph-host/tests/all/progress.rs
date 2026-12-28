@@ -3,7 +3,7 @@
 //! The line of a running phase (`docs/ux-contract.md` § 4.2 – § 4.4), and what it may
 //! claim (G-5 – G-8).
 
-use everygraph_host::progress::{PASSES, Reached};
+use everygraph_host::progress::{FromDisk, PASSES, Reached};
 use everygraph_host::render::{Event, Surface, render};
 use everygraph_host::text::{Style, WIDTH};
 
@@ -14,6 +14,7 @@ fn reached(unit: &str, done: f64, total: Option<f64>, items: f64, seconds: f64) 
         total,
         items,
         seconds,
+        from_disk: None,
     }
 }
 
@@ -50,6 +51,44 @@ fn a_running_line_is_that_of_the_contract() {
     let dim = line.replace("░░░░░░░", "\u{1b}[2m░░░░░░░\u{1b}[0m");
     assert_eq!(drawn("identifiers", identifiers, colour), on(&dim));
     assert_eq!(drawn("identifiers", identifiers, piped), "");
+}
+
+/// The line of a run that reads its graph file again has the bytes read from the disk in the
+/// place of its bar, and how often they are the edges once that is twice or more: the figures
+/// are those of the issue, k-core on forest-26. It is as wide as every other line.
+#[test]
+fn the_line_of_a_run_that_reads_its_file_again_says_the_bytes() {
+    let again = |read, done, total| Reached {
+        from_disk: Some(FromDisk {
+            read,
+            edges: 644_245_094,
+        }),
+        ..reached(PASSES, done, total, 1e9, 371.0)
+    };
+    let line = |r| {
+        let drawn = drawn("kcore", r, Style::PLAIN);
+        let line = drawn.strip_prefix("\r\u{1b}[K\u{1b}[?7l").unwrap();
+        line.strip_suffix("\u{1b}[?7h").unwrap().to_owned()
+    };
+    let many = line(again(38_100_000_000, 11.3, None));
+    assert_eq!(
+        many,
+        "  kcore        pass 12 · 38 GB read, 59 times the edges             6 min 11 s"
+    );
+    assert_eq!(many.chars().count(), 78);
+    // Below twice the edges, their bytes alone; and with a known number of passes, the pass.
+    let detail = |r: Reached<'_>| r.detail(Style::PLAIN);
+    assert_eq!(
+        detail(again(1_288_490_187, 0.2, None)),
+        "pass 1 · 1.3 GB read"
+    );
+    assert_eq!(
+        detail(again(1_288_490_188, 1.9, Some(12.0))),
+        "pass 2 of 12 · 1.3 GB read, 2 times the edges"
+    );
+    // What does not fit in the 50 columns is left out from the end.
+    let long = again(u64::MAX, 1e14, None);
+    assert_eq!(detail(long), "pass 100000000000001 · 18446744 TB read");
 }
 
 /// What the detail claims, for each kind of phase.

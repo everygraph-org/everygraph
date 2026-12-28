@@ -15,8 +15,9 @@
 //! the kept result by the same lookup, or builds the representations the plan names
 //! (`crate::represent`) and runs the kernel, with a [`Session`] that keeps what was
 //! built from one call to the next. A kernel that counts first says what it counted at
-//! its checkpoint, where the run is planned again and continues on a claim lowered to
-//! that plan, or is refused and gives back what it built (`docs/ux-contract.md` P-22).
+//! its checkpoint, where the run is planned again (`docs/ux-contract.md` P-22): it goes on,
+//! on a claim lowered to that plan; or it begins again on the threads that fit; or it is
+//! refused, and gives back what it built.
 //!
 //! An undirected graph's out-lists are its lists. A directed graph's kernels read what
 //! their entry's needs say (`docs/spec/graph-semantics.md` § 3): the in-lists, the
@@ -28,7 +29,7 @@ mod timed;
 
 use std::any::Any;
 use std::fmt;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use everygraph_core::par::{self, Stopped, ThreadsError, Watch};
 use everygraph_core::{
@@ -43,7 +44,7 @@ use everygraph_ingest::graph::{OpenError, out_record};
 use everygraph_kernels::edge_map::{Compressed, EdgeMap, Error, Raw};
 pub use everygraph_kernels::operation::Unsupported;
 use everygraph_kernels::operation::{
-    Args, BuiltValue, Checkpoint, Counted, KernelRunner, KernelSource as Source, Needs, Own,
+    Args, BuiltValue, Checkpoint, Holds, KernelRunner, KernelSource as Source, Needs, Own,
     Representation, Shape,
 };
 pub use everygraph_kernels::operation::{Call, KernelInput};
@@ -377,9 +378,12 @@ impl Session {
 /// stream, never per list. Its budget's peak is the caller's to add.
 ///
 /// A kernel whose entry declares a checkpoint says there what it counted: the run is
-/// planned again with it ([`planner::Plan::counted`]). When that plan fits, the run
-/// continues with that plan's figure as the estimate, and the claim of `memory` on the
-/// process's ledger is lowered to its peak. When it does not, the run is refused there.
+/// planned again with it ([`planner::Plan::counted`]). When that plan fits as the run runs,
+/// the run goes on with that plan's figure as the estimate, and the claim of `memory` on the
+/// process's ledger is lowered to its peak, once nothing is left to count. When it fits on
+/// fewer threads alone, the run begins again on them ([`planner::Plan::begins_again`]): its
+/// phases are not told again, its times count both runs, and the passes and the bytes that it
+/// says are those of the last. When it does not fit, the run is refused there.
 ///
 /// A plan made for another session reads what that session keeps, which this one may
 /// not: its run then fails ([`Error::Invalid`]), with `no raw copy` on the raw tier.
@@ -387,9 +391,8 @@ impl Session {
 /// A run that fails, at its checkpoint or at any reservation that is refused, or that
 /// panics, leaves no trace: the session drops what the run built, so the ledger holds
 /// what it held before the call once the caller drops its grant, and what the run left held
-/// of the graph file. A run refused at its
-/// checkpoint also drops what the session kept beside it, which the budget its refusal
-/// names does not count.
+/// of the graph file. A run refused at its checkpoint also drops what the session kept beside
+/// it, which the budget its refusal names does not count.
 ///
 /// # Errors
 ///
@@ -408,6 +411,7 @@ pub fn execute<S: ByteSource + Sync>(
 ) -> Result<Table, RunError> {
     let follow = Follow {
         begin: &|phase, _| begin(phase),
+        counted: &|_, _| {},
         clock,
         watch: &Arc::default(),
     };
@@ -420,6 +424,10 @@ pub struct Follow<'a> {
     /// Called with each phase as it starts, and with the entries that one pass of it reads,
     /// the unit of its [`Phase::passes`](planner::Phase::passes).
     pub begin: &'a (dyn Fn(&planner::Phase, u64) + Sync),
+    /// Called at each count of the run, unless it is refused there: with the plan that it
+    /// followed, and with the one that it goes on with, or on which it begins again. A run that
+    /// began again counts again what it counted.
+    pub counted: &'a (dyn Fn(&planner::Plan, &planner::Plan) + Sync),
     /// The clock of [`execute`].
     pub clock: Option<&'a dyn Clock>,
     /// Counts the entries the run reads, and stops it.
@@ -443,8 +451,6 @@ pub fn execute_then<S: ByteSource + Sync, T>(
     follow: &Follow<'_>,
     finish: impl FnOnce(Table) -> Result<T, RunError>,
 ) -> Result<T, RunError> {
-    let call = plan.call();
-    let clock = follow.clock;
     if let Some(refusal) = plan.refusal() {
         return Err(RunError::Refused(Box::new(refusal.clone())));
     }
@@ -457,87 +463,164 @@ pub fn execute_then<S: ByteSource + Sync, T>(
         session,
         completed: false,
     };
-    let gate = Gate {
-        plan,
-        memory,
-        kept: built.session.held_bytes(),
-        counted: OnceLock::new(),
-    };
-    let work = |session: &mut Session| {
-        if plan.kept() {
-            let nodes = lists.index.nodes();
-            return stored(lists.file, call, lists.directed, nodes, memory)?
-                .ok_or_else(|| RunError::Refused(Box::new(planner::Refusal::not_kept(call))));
-        }
-        // The processor time of the call's own pool, so that other work in the process
-        // is not counted: `with_threads` makes a pool for the call.
-        let read = |c: &dyn Clock| (c.now_ns(), par::sum_over_threads(|| c.thread_cpu_ns()));
-        let mut first = None;
-        let mut began = |p: &planner::Phase, pass| {
-            if first.is_none() {
-                first = clock.map(read);
-            }
-            (follow.begin)(p, pass);
+    let mut told = Told::new(follow);
+    let mut again = None;
+    let table = loop {
+        let plan = again.as_ref().unwrap_or(plan);
+        let gate = Gate {
+            plan,
+            memory,
+            kept: built.session.held_bytes(),
+            told: follow.counted,
+            next: Mutex::new(None),
         };
-        // A run that did not fit with what it counted is refused at its checkpoint, and
-        // its session drops what it kept beside the run: the budget the refusal names
-        // counts none of it.
-        // Whatever its end, the run leaves what it holds of the file through the system.
-        session.left = session.left.at_least(plan.files());
-        let ran = match compute(plan, lists, memory, session, &mut began, clock, &gate) {
-            Ok(ran) => ran,
-            Err(e) => {
-                let Some(refusal) = gate.refusal() else {
-                    return Err(match e {
-                        RunError::Kernel(Error::Spread) => {
-                            RunError::Refused(Box::new(planner::Refusal::spread(plan)))
-                        }
-                        e => e,
-                    });
+        let session = &mut *built.session;
+        let work = || {
+            if plan.kept() {
+                let (call, nodes) = (plan.call(), lists.index.nodes());
+                let kept = stored(lists.file, call, lists.directed, nodes, memory)?;
+                let lost = || RunError::Refused(Box::new(planner::Refusal::not_kept(call)));
+                return kept.ok_or_else(lost);
+            }
+            let made = attempt(&gate, lists, session, &mut told);
+            let times = told.end();
+            made.map(|mut table| {
+                table.run = RunFacts {
+                    fixed_ns: times.fixed_ns,
+                    wall_ns: times.wall_ns,
+                    cpu_ns: times.cpu_ns,
+                    ..table.run
                 };
-                session.drop_beside(plan);
-                return Err(RunError::Refused(refusal));
-            }
+                table
+            })
         };
-        // The estimate counts what the peak of the run's budget measures (P-9).
-        let estimate = gate.counted.get().unwrap_or(plan).run_bytes();
-        let shape = Shape {
-            directed: lists.directed,
-            in_lists: plan.reads(Representation::InLists),
+        let ran = par::with_threads_until(plan.threads(), follow.watch, work)
+            .map_err(RunError::Threads)?
+            .map_err(|Stopped| RunError::Stopped)?;
+        let e = match ran {
+            Ok(table) => break table,
+            Err(e) => e,
         };
-        let mut table = Table::new(call.result(shape), ran.output, lists.index.nodes())?;
-        // The digests are those of the file that the run read: the one at its path when the
-        // result is stored may be another.
-        if let Some(column) = weights::input(lists.file, call, lists.directed)? {
-            let digest = lists.file.column_digest(&column)?;
-            table.inputs.push((column, digest));
+        let Some(next) = gate.next().take().filter(|next| !next.goes_on()) else {
+            return Err(e);
+        };
+        // The run ended at a count, and what comes next, a run or a refusal, reads nothing
+        // that it built or that its session kept beside it.
+        built.session.drop_beside(&next);
+        if let Some(refusal) = next.refusal() {
+            return Err(RunError::Refused(Box::new(refusal.clone())));
         }
-        let end = clock.map(read);
-        let cpu = match (first, end) {
-            (Some((_, Some(a))), Some((_, Some(b)))) => Some(b.saturating_sub(a)),
-            _ => None,
-        };
-        table.run = RunFacts {
-            regime: Some(plan.regime()),
-            read_mode: Some(ran.reads.mode),
-            bytes_read: ran.reads.bytes,
-            read_ns: ran.reads.ns,
-            passes: Some(ran.passes),
-            fixed_ns: first.map(|(wall, _)| wall),
-            wall_ns: end.map(|(wall, _)| wall),
-            cpu_ns: cpu,
-            threads: u32::try_from(plan.threads().get()).ok(),
-            estimate: Some(estimate),
-            ..RunFacts::default()
-        };
-        Ok(table)
+        next.claim_again(memory, built.session.held_bytes());
+        again = Some(next);
     };
-    let table = par::with_threads_until(plan.threads(), follow.watch, || work(&mut *built.session))
-        .map_err(RunError::Threads)?
-        .map_err(|Stopped| RunError::Stopped)??;
     let out = finish(table)?;
     built.completed = true;
     Ok(out)
+}
+
+/// What a caller was told of a run, and its times, over the times that it began.
+struct Told<'a> {
+    follow: &'a Follow<'a>,
+    /// The phases that began.
+    phases: Vec<&'static str>,
+    /// The wall time when the first did.
+    fixed_ns: Option<u64>,
+    /// The processor time of the threads of this pool when its first phase began.
+    from_ns: Option<u64>,
+    /// The processor time of each pool from there on, together; `None` where the clock has
+    /// none.
+    cpu_ns: Option<u64>,
+}
+
+impl<'a> Told<'a> {
+    fn new(follow: &'a Follow<'a>) -> Self {
+        Self {
+            follow,
+            phases: Vec::new(),
+            fixed_ns: None,
+            from_ns: None,
+            cpu_ns: Some(0),
+        }
+    }
+
+    /// The processor time of the threads of this pool: other work in the process is not
+    /// counted, for a run has a pool of its own.
+    fn pool_ns(&self) -> Option<u64> {
+        let clock = self.follow.clock?;
+        par::sum_over_threads(|| clock.thread_cpu_ns())
+    }
+
+    /// Phase `p` begins, a pass of which reads `pass` entries.
+    fn begin(&mut self, p: &planner::Phase, pass: u64) {
+        if self.from_ns.is_none() {
+            self.from_ns = self.pool_ns();
+        }
+        if self.fixed_ns.is_none() {
+            self.fixed_ns = self.follow.clock.map(Clock::now_ns);
+        }
+        if !self.phases.contains(&p.name) {
+            self.phases.push(p.name);
+            (self.follow.begin)(p, pass);
+        }
+    }
+
+    /// The work of this pool ends: the times of the run until here.
+    fn end(&mut self) -> RunFacts {
+        let spent = self.from_ns.take().zip(self.pool_ns());
+        self.cpu_ns = (self.cpu_ns.zip(spent)).map(|(sum, (a, b))| sum + b.saturating_sub(a));
+        RunFacts {
+            fixed_ns: self.fixed_ns,
+            wall_ns: self.follow.clock.map(Clock::now_ns),
+            cpu_ns: self.cpu_ns,
+            ..RunFacts::default()
+        }
+    }
+}
+
+/// Runs the kernel of the plan of `gate` on the threads of the current pool, on the lists of
+/// the file that it names and of `session`.
+fn attempt<S: ByteSource + Sync>(
+    gate: &Gate<'_>,
+    lists: &FileAdjacency<'_, S>,
+    session: &mut Session,
+    told: &mut Told<'_>,
+) -> Result<Table, RunError> {
+    let (plan, clock) = (gate.plan, told.follow.clock);
+    // Whatever its end, the run leaves what it holds of the file through the system.
+    session.left = session.left.at_least(plan.files());
+    let mut begin = |p: &planner::Phase, pass| told.begin(p, pass);
+    let ran = compute(plan, lists, gate.memory, session, &mut begin, clock, gate);
+    let ran = ran.map_err(|e| match e {
+        RunError::Kernel(Error::Spread) => {
+            RunError::Refused(Box::new(planner::Refusal::spread(plan)))
+        }
+        e => e,
+    })?;
+    // The estimate counts what the peak of the run's budget measures (P-9).
+    let estimate = gate.next().as_ref().unwrap_or(plan).run_bytes();
+    let call = plan.call();
+    let shape = Shape {
+        directed: lists.directed,
+        in_lists: plan.reads(Representation::InLists),
+    };
+    let mut table = Table::new(call.result(shape), ran.output, lists.index.nodes())?;
+    // The digests are those of the file that the run read: the one at its path when the
+    // result is stored may be another.
+    if let Some(column) = weights::input(lists.file, call, lists.directed)? {
+        let digest = lists.file.column_digest(&column)?;
+        table.inputs.push((column, digest));
+    }
+    table.run = RunFacts {
+        regime: Some(plan.regime()),
+        read_mode: Some(ran.reads.mode),
+        bytes_read: ran.reads.bytes,
+        read_ns: ran.reads.ns,
+        passes: Some(ran.passes),
+        threads: u32::try_from(plan.threads().get()).ok(),
+        estimate: Some(estimate),
+        ..RunFacts::default()
+    };
+    Ok(table)
 }
 
 /// What a run builds for its session: dropped again unless the run completed, also
@@ -558,67 +641,58 @@ impl Drop for Built<'_> {
 }
 
 /// The checkpoint of the run of `plan` in `memory`, whose session kept `kept` bytes when
-/// the run began: the plan of the same run with what its kernel counted, once it has.
-#[derive(Debug)]
+/// the run began: the plan of the same run with what its kernel counted last, `told` to who
+/// follows it.
 struct Gate<'a> {
     plan: &'a planner::Plan,
     memory: &'a Memory,
     kept: u64,
-    counted: OnceLock<planner::Plan>,
+    told: &'a (dyn Fn(&planner::Plan, &planner::Plan) + Sync),
+    next: Mutex<Option<planner::Plan>>,
+}
+
+impl fmt::Debug for Gate<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Gate")
+            .field("next", &self.next)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Gate<'_> {
-    /// The refusal at the checkpoint, when the run did not fit with what it counted.
-    fn refusal(&self) -> Option<Box<planner::Refusal>> {
-        let refusal = self.counted.get()?.refusal()?;
-        Some(Box::new(refusal.clone()))
+    fn next(&self) -> MutexGuard<'_, Option<planner::Plan>> {
+        self.next.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
 impl Checkpoint for Gate<'_> {
-    /// When the plan of the run with what it counted fits, lowers the run's claim to
-    /// it. When it does not, the error says by how much: the engine reports the plan's
-    /// refusal in its place.
-    ///
-    /// The run is planned beside all that its session keeps: a run under way drops
-    /// nothing, and the budget of its own ledger was set when it was admitted. A run
-    /// that does not fit there is refused, and its session then drops what it kept
-    /// beside the run. So the refusal is that of the run alone, with the exact smallest
-    /// budget. Where the run alone fits the budget, only a count above the entry's bound
-    /// brought it here (statistics that lie): the refusal is that of the run beside what
-    /// was kept, a budget that works, and names no smallest budget.
-    fn reached(&self, counted: Counted<'_>) -> Result<(), InsufficientBudget> {
-        let mut first = false;
-        let exact = self.counted.get_or_init(|| {
-            first = true;
-            let beside = self.plan.counted(counted);
-            if beside.fits() {
-                return beside;
-            }
-            let alone = self.plan.counted_alone(counted);
-            if alone.fits() {
-                beside.works_not_smallest()
-            } else {
-                alone
-            }
-        });
-        debug_assert!(
-            first || exact.counts() == Some(counted),
-            "a run reaches its checkpoint once"
-        );
-        if exact.fits() {
-            if first {
-                exact.trim(self.memory, self.kept);
-            }
-            return Ok(());
+    /// Plans the run again with what it counted. When it goes on, lowers its claim to that
+    /// plan. When it does not, the error says by how much: the engine reports the plan's
+    /// refusal in its place, or begins the run again on that plan.
+    fn reached(&self, counted: &[(&'static str, Holds)]) -> Result<bool, InsufficientBudget> {
+        let before = self.next().take();
+        let was = before.as_ref().unwrap_or(self.plan);
+        let next = self.plan.counted(counted);
+        if next.fits() {
+            (self.told)(was, &next);
         }
-        let available = self.memory.available();
-        let short = exact.peak_bytes().saturating_sub(exact.budget());
-        Err(InsufficientBudget::new(
-            exact.call().name(),
-            available.saturating_add(short),
-            available,
-        ))
+        let goes_on = if next.goes_on() {
+            let open = next.band() == planner::Band::Checkpoint;
+            if !open {
+                next.trim(self.memory, self.kept);
+            }
+            Ok(open)
+        } else {
+            let available = self.memory.available();
+            let short = next.counting_bytes().saturating_sub(next.budget());
+            Err(InsufficientBudget::new(
+                next.call().name(),
+                available.saturating_add(short),
+                available,
+            ))
+        };
+        *self.next() = Some(next);
+        goes_on
     }
 }
 

@@ -440,10 +440,10 @@ machine shapes × operations.
 
 **What a cell checks and records:**
 
-- *Guarantees, in every cell:* no kill for memory; a refusal names a smallest budget, and
-  that budget then works; the same bits for a deterministic operation on every machine,
-  budget and thread count; estimates of memory that never grow with the budget; a view never
-  needs more than its parent.
+- *Guarantees, in every cell:* no kill for memory; a refusal names a budget that is
+  enough, the smallest where its plan knows it, and that budget then works; the same bits for
+  a deterministic operation on every machine, budget and thread count; estimates of memory
+  that never grow with the budget; a view never needs more than its parent.
 - *Comparisons, in the timed cells:* the time of the chosen plan over the best alternative
   (the regret), the steps between neighbouring budgets, and the gap to the best known
   implementation. There is no numeric target. A large regret, a step or a gap is a finding
@@ -508,7 +508,7 @@ Windows. For each graph, operation, thread cap and machine shape of the subset:
    plan at each is the one it names and that one byte below it is another. A thread count
    that falls as the budget grows is a finding.
 3. **A subset of kind `thresholds`** runs one process per cell, each once: one byte below
-   each smallest budget, where a refusal must name it; at each threshold, where the run must
+   each smallest budget that a plan knows, where a refusal must name it; at each threshold, where the run must
    complete; each other thread count once at the largest threshold of the first; and one
    cell at the default budget. PageRank runs 2 iterations, since its memory does not depend
    on their number. Nothing is timed. A cell above `--limit` is a `skipped` row, which the

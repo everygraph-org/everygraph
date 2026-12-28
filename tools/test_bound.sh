@@ -9,7 +9,7 @@
 #
 #   tools/test_bound.sh
 set -euo pipefail
-unset RUSTC_WRAPPER
+unset CI RUSTC_WRAPPER "${!EVERYGRAPH_@}"  # what the gate, CI or a person sets is not the test's
 bound=$(cd "$(dirname "$0")" && pwd)/bound.sh
 export EVERYGRAPH_SLICE=everygraphtest$$.slice EVERYGRAPH_CAP=300M
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/test-bound.XXXXXX")
@@ -21,7 +21,6 @@ cleanup() {
 }
 trap cleanup EXIT
 fails=0
-unset EVERYGRAPH_CPU_WEIGHT  # that of the merge gate, which runs this test
 expect() {  # expect NAME WANTED ACTUAL
   if [ "$2" = "$3" ]; then echo "ok: $1"; else echo "FAIL: $1: wanted [$2], got [$3]"; fails=$((fails + 1)); fi
 }

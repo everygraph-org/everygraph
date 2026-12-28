@@ -54,6 +54,8 @@
 //! scratch counts as memory. [`Monitor`]: on Linux, the process's anonymous memory
 //! against its root ledger every 100 ms, and the kept blocks given back on a drift;
 //! [`process_peak`]: the process's peak as its system counts it, for a run's record.
+//! [`disk_read`]: what the process read from the disk, for the line of a run that reads its
+//! file again.
 //!
 //! **The rest of the machine:** [`physical_cores`], and [`storage`]: whether a directory
 //! is memory-backed and the bytes free there, as the planner reads them. [`CallClock`]:
@@ -114,7 +116,9 @@ pub use file::FileSource;
 pub use file_range::FileRange;
 pub use heap::Heap;
 pub use machine::{physical_cores, same_disk, same_file, storage};
-pub use memory_probe::{PeakKind, ProcessPeak, SystemMemoryProbe, memory_backed, process_peak};
+pub use memory_probe::{
+    PeakKind, ProcessPeak, SystemMemoryProbe, disk_read, memory_backed, process_peak,
+};
 pub use mmap::MmapSource;
 pub use monitor::{Monitor, Reading, Seen, own_anon, own_group};
 pub use pages::{KEPT_BLOCKS, LARGE_BLOCK, PAGES, kept_blocks};

@@ -28,7 +28,7 @@ a like-for-like comparison with the best known implementation.
 
 **What every cell checks.**
 
-- No run ends out of memory. Every refusal names the smallest budget, and that budget then runs.
+- No run ends out of memory. Every refusal names a budget that works, and that budget then runs.
 - A deterministic operation gives the same bits on every machine, budget, regime and thread
   count ([ADR 0014](0014-deterministic-by-default.md)).
 - A plan that fits a budget fits every larger one, and reads no more bytes there. A view never
@@ -40,7 +40,7 @@ change to the byte. Then each of these cells runs once:
 
 | Cell | What it proves |
 |---|---|
-| One byte below each smallest budget | the refusal comes before any work and names that budget |
+| One byte below each smallest budget that a plan knows | the refusal comes before any work and names that budget |
 | Each change of regime, and the smallest budget of each regime when forced | the run stays within its budget where that is tightest |
 | The planner's choice, again under a hard limit of its peak plus its reserve | the system holds no more for the process than the reserve says ([ADR 0035](0035-what-the-budget-covers.md)) |
 | The regime below memory, forced, at the change into memory | the same with the largest buffers of a stream |

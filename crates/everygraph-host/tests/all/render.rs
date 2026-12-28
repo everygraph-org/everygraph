@@ -499,7 +499,6 @@ fn every_rendering_keeps_its_rules() {
         read_again: Some("everygraph ingest transfers.csv --undirected".to_owned()),
     };
     let documents: Vec<_> = messages().iter().map(message::Message::document).collect();
-    let ways = [Way::phrase("restore a copy of the file to get it back", "")];
     let mut events = vec![
         Event::Input(&input),
         Event::Plan {
@@ -519,13 +518,6 @@ fn every_rendering_keeps_its_rules() {
         Event::Stopped {
             stopped: &stopped,
             written: "nothing: there is no transfers.eg yet",
-        },
-        Event::Warning {
-            message: "The newest commit, generation 4, could not be read.",
-            why: "The file reads as generation 3, which is whole. Generation 4 is damaged, \
-                  or its commit was cut short.",
-            ways: &ways,
-            continuing: "Nothing was changed.",
         },
         Event::Made(&made),
     ];

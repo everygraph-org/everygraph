@@ -10,6 +10,7 @@ import os
 import random
 import re
 import sys
+import warnings
 
 import networkx as nx
 import pyarrow as pa
@@ -477,7 +478,6 @@ def test_a_result_is_returned_at_once_when_another_writer_holds_the_file(tmp_pat
     § 2.9): the result is returned with a warning, and kept by a later call."""
     import fcntl
     import threading
-    import warnings
 
     path = write_edges(tmp_path / "e.csv", [(0, 1), (1, 2), (2, 0), (2, 3)])
     g = eg.read(path, out=tmp_path / "g.eg", progress=False)
@@ -534,6 +534,57 @@ def test_a_file_that_cannot_keep_a_result_is_said_before_the_work(tmp_path, vali
     # A plan says it and warns of nothing; a result served from the file has none to keep.
     assert g.explain("pagerank").to_dict()["output"]["unkept"]["code"] == "read_only"
     assert g.kcore(progress=False).meta["cached"] is True
+
+
+def test_communities_say_at_each_count_what_they_need(tmp_path, validate):
+    """P-22: a refusal with a count ahead has both figures, what is enough first, and no
+    smallest budget; a run that may still need more warns at the caller's line. The budgets are
+    those that each refusal names."""
+    rng = random.Random(1)
+    edges = {(rng.randrange(4000), rng.randrange(4000)) for _ in range(160_000)}
+    g = eg.read(write_edges(tmp_path / "g.csv", edges), directed=False, out=tmp_path / "g.eg", progress=False)
+
+    def at(memory):
+        events = []
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            try:
+                got = g.communities(memory=memory, threads=1, progress=events.append)
+            except eg.InsufficientBudget as refused:
+                got = refused.to_dict()
+        for event in events:
+            validate(event, "urn:everygraph:schema:event:1")
+        assert {w.filename for w in caught} <= {__file__}, "a warning names the caller's line"
+        said = [e for e in events if e["event"] == "warning"]
+        assert all(str(w.message).startswith(f"{e['message']} {e['why']} ") for w, e in zip(caught, said, strict=True))
+        return got, said, [str(w.message) for w in caught]
+
+    before, _, _ = at(16 * 2**20 + 100_000)
+    enough, least = (w["needs_bytes"] for w in before["ways_forward"])
+    assert [w["note"] for w in before["ways_forward"]] == \
+        ["enough for sure", "at least this; it may be refused again once it has counted"]
+    assert before["smallest_budget_bytes"] is None and "when" not in before
+    assert "Once it is counted, it needs at most" in before["why"]
+
+    first, _, _ = at(least)
+    assert (first["when"], first["cause"]["named"], first["smallest_budget_bytes"]) == ("checkpoint", "first_count", None)
+    assert [w["note"] for w in first["ways_forward"]] == \
+        ["enough, whatever the size of the second", "at least this; it may be refused again at the second"]
+    safe, goes_on = (w["needs_bytes"] for w in first["ways_forward"])
+    assert least < goes_on < safe <= enough
+
+    second, [event], [text] = at(goes_on)
+    assert event["code"] == "memory-open"
+    assert event["message"] == "communities may need more than its budget, late in the run."
+    assert [w["note"] for w in event["ways_forward"]] == ["enough, whatever the size of the second"]
+    assert f"To be sure: {event['ways_forward'][0]['python']}" in text
+    assert second["when"] == "checkpoint" and "now counted exactly" in second["message"]
+    smallest = second["smallest_budget_bytes"]
+    assert goes_on < smallest <= safe
+    want, codes, _ = at(safe)
+    assert codes == []
+    ends, [event], _ = at(smallest)
+    assert event["code"] == "memory-open" and pa.table(ends).equals(pa.table(want))
 
 
 def test_an_output_that_cannot_be_created_is_refused_before_the_work(tmp_path):

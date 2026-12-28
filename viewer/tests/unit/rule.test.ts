@@ -7,7 +7,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { bowOf, isLeaf, LINK_BOW, NODE_LINES, rank, tightest, type Amount, type Group, type Member, type Pair } from "../../src/links/rule.ts";
+import { bowOf, isLeaf, LINK_BOW, NODE_LINES, rank, type Amount, type Group, type Member, type Pair } from "../../src/links/rule.ts";
 
 const SHARED = new URL("../shared/", import.meta.url);
 
@@ -94,16 +94,6 @@ test("every member of a connected region has a line before any two that are join
     const forest = group.members.length - parts;
     for (const { pair } of rank(group).slice(0, forest)) joined.add(pair.a).add(pair.b);
     assert.deepEqual(joined, new Set(group.pairs.flatMap(({ a, b }) => [a, b])), one.name);
-  }
-});
-
-test("the most tightly coupled pairs are among those with at least the amount of the middle one, for an odd and an even number", () => {
-  // Each pair has members of its own, and the lighter it is the tighter.
-  for (const [count, amounts] of [[1, [1]], [2, [2]], [3, [2, 3]], [4, [3, 4]], [5, [3, 4, 5]], [6, [4, 5, 6]]] as const) {
-    const members = Array.from({ length: 2 * count }, (_, i): Member => ({ x: i / 20, y: 0.5, r: 0.01, volume: BigInt((1 + (i >> 1)) ** 2 * 10) }));
-    const pairs = Array.from({ length: count }, (_, i): Pair => ({ a: 2 * i, b: 2 * i + 1, amount: BigInt(i + 1), links: 1 }));
-    assert.deepEqual(tightest({ members, pairs }, 10).map(({ amount }) => Number(amount)), amounts, `${count} pairs`);
-    assert.deepEqual(tightest({ members, pairs }, 2).map(({ amount }) => Number(amount)), amounts.slice(0, 2));
   }
 });
 

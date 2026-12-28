@@ -24,7 +24,9 @@ use everygraph_core::{
     Budget, ByteSource, Memory, MemoryAccountant, MemoryKind, NodeArray, ReadMode, ReadModes,
     SystemMemory,
 };
-use everygraph_engine::planner::{self, Force, GraphFacts, Machine, Origin, Plan, Regime, Request};
+use everygraph_engine::planner::{
+    self, Force, GraphFacts, Machine, Origin, Plan, Refusal, Regime, Request, WayNote,
+};
 use everygraph_engine::run::{self, Call, Column, FileAdjacency, RunError, Session, Table};
 use everygraph_host::message::{self, PythonCall, refused_document};
 use everygraph_host::{FileError, GraphFile, MapError};
@@ -674,29 +676,37 @@ impl Planner<'_> {
         })
     }
 
-    /// The smallest budget that the refusal at a budget of 1 byte names (P-14), or that
-    /// refusal when it names none.
+    /// The smallest budget that works, by the refusal at a budget of 1 byte (P-14); of an
+    /// operation that counts what it needs on the way, the one that is enough whatever it
+    /// counts. Or that refusal, when it names none.
     fn smallest(&self, facts: &GraphFacts, regime: Option<Forced>) -> Result<u64, Value> {
         let asked = request(Some(1), self.threads, regime, None);
         match planner::plan(self.op, facts, &self.g.machine, &asked) {
             Err(r) => Err(refusal_json(&r, self.op)),
             Ok(p) => {
                 let refusal = p.refusal();
+                let enough = |r: &Refusal| {
+                    let mut ways = r.ways_forward.iter();
+                    let way = ways.find(|w| matches!(w.note, WayNote::Enough(_)));
+                    way?.needs_bytes
+                };
                 refusal
-                    .and_then(|r| r.shortfall.as_ref()?.smallest_budget_bytes)
+                    .and_then(|r| {
+                        let smallest = r.shortfall.as_ref()?.smallest_budget_bytes;
+                        smallest.or_else(|| enough(r))
+                    })
                     .ok_or_else(|| refusal.map_or(Value::Null, |r| refusal_json(r, self.op)))
             }
         }
     }
 
-    /// Whether the smallest budget that a refusal names is exact. An operation that is
-    /// decided at a checkpoint names, before it, the most that it can need: in less it
-    /// runs when it counts less there.
+    /// Whether [`smallest`](Self::smallest) is exact: an operation that is decided at a
+    /// checkpoint runs in less when it counts less there.
     fn exact(&self) -> bool {
         self.op.entry().checkpoint.is_none()
     }
 
-    /// What is wrong with `smallest` as the smallest budget of the plan: it does not
+    /// What is wrong with `smallest` as that budget of the plan: it does not
     /// fit, or it is [`exact`](Self::exact) and one byte less fits.
     fn inexact(&self, smallest: u64, regime: Option<Forced>) -> Option<&'static str> {
         if !self.fits(&self.g.facts, smallest, regime) {

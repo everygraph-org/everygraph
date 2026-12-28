@@ -7,7 +7,6 @@
   iteration, and block order against id order on more families
 - **Open:** #61, our quality against the reference tools on six families of graphs
 - **Open:** #259, where the time goes
-- **Open:** #1021, a second quotient graph planned from its own count
 
 ## Context
 
@@ -70,9 +69,11 @@ applies each move at once. Its result changes from run to run.
    them, encoded, while there is room; when there is none it drops them, and the rows are built
    again. So the kept rows never refuse a budget that holds two passes.
 5. **Its weights take 4 bytes** when those of the graph add up to less than 2^32, else 8.
-6. **Every holder but the quotient graphs is exact** and is reserved before the work. The first
-   quotient graph is counted at a checkpoint (ADR 0031) before a byte of it is reserved. The
-   second is planned as large as the first.
+6. **Every holder but the quotient graphs is exact** and is reserved before the work. Each of the
+   first two quotient graphs is counted at a checkpoint of its own (ADR 0031) before a byte of it
+   is reserved. Until its count the second is planned from none to as large as the first: it has no
+   more nodes and no more entries. The later ones are no larger than the two that a level holds, so
+   they need no count.
 
 **A change of the schedule changes every deterministic result.** It is made on purpose: the
 recorded hashes change in the same commit, this record states the new rule, and the results kept
@@ -118,12 +119,23 @@ three, for the same partition:** level after level, no node moves and refinement
 The rule stays, because to end too early gives a wrong picture of the groups with nothing said,
 and the other error is only time. #455 looks for a rule that sees both cases.
 
-**The memory.** Friendster on 16 threads holds 17.2 GB in the ledger. Its plan says 66.7 GB at the
-start and 30.3 GB once the first quotient graph is counted. com-livejournal runs in 1 GB on one
-thread. The time against tables that grow with the widest row is 0.61 to 0.99 on nine graphs. The
-sizes are counts that hold on every machine: tables of 2^16 and 2^17 keys gain nothing that can be
-measured, and tables of 2^14 and 2^13 take 1.43 and 1.94 times as long on a graph with few
-communities.
+**The memory.** com-friendster on 16 threads holds 18.0 GB in the ledger. What its plan says:
+
+| When | Needs at least | Enough for sure |
+|---|--:|--:|
+| before the work | 5.8 GB | 66.9 GB |
+| once the first quotient graph is counted | 20.2 GB | 31.7 GB |
+| once the second is | 20.2 GB | 20.2 GB |
+
+It ends on all 16 threads, with the same communities, in the default budget of a machine with 64 GB
+(51.2 GB) and in that of one with 32 GB (25.6 GB), each under a hard limit of that budget with no
+swap. In the first it reads 31 GB from the disk, in the second 163 GB, 15.7 times the edges, for 5.4
+GB are left to them (`bench/results/no-oom/exploratory/20261228T170017Z-ea2c4dde0d77.jsonl`).
+
+com-livejournal runs in 1 GB on one thread. The time against tables that grow with the widest row is
+0.61 to 0.99 on nine graphs. The sizes are counts that hold on every machine: tables of 2^16 and
+2^17 keys gain nothing that can be measured, and tables of 2^14 and 2^13 take 1.43 and 1.94 times as
+long on a graph with few communities.
 
 **Tried and lost:**
 
@@ -146,8 +158,10 @@ communities.
   community, and nearly every list costs a page of its own. It reads 24 to 541 times the file,
   where all of level 0 reads 7 to 35 times. #60 builds it in one pass, in the order of the nodes.
 - Coarser levels are in memory only (#60).
-- A run whose budget is between the plan at the start and the plan at the count can be refused
-  after the first level: work is lost, and the refusal names the smallest budget.
+- A run whose budget is less than its plan at the start can be refused at a count: at the first
+  after about half of its time, at the second late. Work is lost. The first refusal names what is
+  enough for sure, the second the smallest budget, and a run that the second may still refuse
+  says so at the first.
 - Each thread above 16 adds a table of 1.3 MB. A graph of a few thousand nodes reserves the 16
   tables too.
 - On a graph with hardly any communities the quotient graph is almost as large as the graph, and

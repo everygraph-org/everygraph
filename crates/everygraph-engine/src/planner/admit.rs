@@ -30,9 +30,9 @@ use everygraph_core::{
     Budget, Claim, FileBytes, InsufficientBudget, Memory, MemoryAccountant, MemoryKind,
     PROCESS_RESERVE, Pages, ledger_within, reserve,
 };
-use everygraph_kernels::operation::Counted;
+use everygraph_kernels::operation::Holds;
 
-use super::{Force, Held, Plan, Refusal, Request, Shortfall, Way, WayNote, plan};
+use super::{Force, Held, Plan, Request, RunCounts, enough_for_any, plan};
 use crate::run::Session;
 
 /// How a plan is admitted (ADR 0031, step 1).
@@ -40,10 +40,10 @@ use crate::run::Session;
 pub enum Band {
     /// Its peak is within the budget: it runs.
     Run,
-    /// What it holds until its checkpoint is within the budget, and its peak is not or
-    /// it has a holder of no bound: it runs to its checkpoint, and is decided there.
+    /// What it holds until its next count is within the budget, and its peak is not or it
+    /// has a holder of no bound: it runs to that count, and is decided there.
     Checkpoint,
-    /// It is refused before any work.
+    /// It is refused.
     Refused,
 }
 
@@ -206,16 +206,16 @@ impl Plan {
     /// What the run of this plan claims of the process's ledger while its session keeps
     /// `kept` bytes: all that the plan counts and the ledger does not hold yet for the
     /// open graph, the session, the graph file and the process's part of the reserve. The plan's peak,
-    /// or its whole budget when it is decided at its checkpoint, and the reserve of the
-    /// most that the run can take: its [high](Self::high_bytes), within its budget.
+    /// and the reserve of the most that the run can take: its [high](Self::high_bytes), within
+    /// its budget. Its whole budget when it is decided at a count.
     fn claim(&self, kept: u64) -> Claim {
-        let granted = match self.band() {
-            Band::Checkpoint => self.budget,
-            Band::Run | Band::Refused => self.peak_bytes(),
+        let decided = self.band() == Band::Checkpoint || self.counts_anew();
+        let [granted, most] = if decided {
+            [self.budget; 2]
+        } else {
+            let high = self.high_bytes().unwrap_or(self.budget);
+            [self.peak_bytes(), high.min(self.budget)]
         };
-        let most = self
-            .high_bytes()
-            .map_or(self.budget, |high| high.min(self.budget));
         let beside = self.graph.held.saturating_add(kept);
         let claim = claim([granted, most], beside, self.threads, self.files);
         Claim {
@@ -227,12 +227,23 @@ impl Plan {
     /// Lowers the claim of the run in `memory` to this plan, the plan of the run with
     /// what it counted at its checkpoint, while its session keeps `kept` bytes beside
     /// what the run built: the ledger gets the rest of the claim back at once, for other
-    /// calls. A plan with a holder of no bound left does not bound the run: its claim
-    /// stays whole.
+    /// calls. The claim of a run that is decided again at its next count stays whole; so
+    /// does that of a plan with a holder of no bound left, which does not bound the run.
     pub(crate) fn trim(&self, memory: &Memory, kept: u64) {
         if self.bounded() {
             memory.accountant().trim_claim(self.claim(kept));
         }
+    }
+
+    /// Makes the claim of the run in `memory`, which holds nothing now, that of this plan, on
+    /// which it begins again while its session keeps `kept` bytes: what the reserve of its
+    /// threads was is its ledger's.
+    pub(crate) fn claim_again(&self, memory: &Memory, kept: u64) {
+        self.trim(memory, kept);
+        let beside = self.graph.held.saturating_add(kept);
+        memory
+            .accountant()
+            .raise_to(self.ledger().saturating_sub(beside));
     }
 
     /// What the session keeps once it has dropped what this plan drops.
@@ -258,98 +269,110 @@ impl Plan {
         self.again(&request)
     }
 
-    /// The same run at its checkpoint, where its kernel `counted` that each holder named
-    /// there holds exactly these bytes: the same function plans it again, on the
-    /// threads and with the regime, the tier, the read mode and the read window it runs
-    /// with, and beside all that its session keeps since it was admitted: a run under
-    /// way drops nothing. A count below a holder's least counts as its least. The plan
-    /// fits, or is the refusal at the checkpoint, with the exact smallest budget.
+    /// The run of this plan at a count, where its kernel `counted` what each holder named
+    /// there holds from there on: the same function plans it again. First as it runs: on the
+    /// threads and with the regime, the tier, the read mode and the read window it runs with,
+    /// and beside all that its session keeps since it was admitted, for a run under way drops
+    /// nothing. When that does not fit, afresh: on any threads the call may take, and alone,
+    /// without what its session keeps and the run does not read. That plan fits, and the run
+    /// [begins again](Self::begins_again) on it; or it is the refusal at the checkpoint. A
+    /// least below a holder's own counts as its own.
     #[must_use]
-    pub fn counted(&self, counted: Counted<'_>) -> Self {
-        self.counted_beside(counted, self.held())
-    }
-
-    /// [`counted`](Self::counted), for the session of a run that is refused there: it
-    /// has dropped what it kept beside the run, and keeps what the run reads. The
-    /// refusal of this plan names the smallest budget of the same call, which the
-    /// session then runs in.
-    #[must_use]
-    pub(crate) fn counted_alone(&self, counted: Counted<'_>) -> Self {
-        let mut held = self.held();
-        held.retain(|h| self.reads_kept(h.rep));
-        self.counted_beside(counted, held)
-    }
-
-    /// The same refused plan, whose budget is one that works and not the smallest: its
-    /// refusal names no smallest budget, and its ways say so. The refusal at a
-    /// checkpoint of a run that would fit without what its session kept beside it.
-    #[must_use]
-    pub(crate) fn works_not_smallest(mut self) -> Self {
-        if let Some(r) = self.refusal.take() {
-            let threads = self.threads.get();
-            let shortfall = r.shortfall.map(|s| Shortfall {
-                smallest_budget_bytes: None,
-                ..s
-            });
-            let ways = r.ways_forward.into_iter().map(|way| match way.note {
-                WayNote::Smallest { threads: on, .. } => Way {
-                    note: WayNote::Works(on.unwrap_or(threads)),
-                    ..way
-                },
-                _ => way,
-            });
-            let (machine, ways) = (r.machine_memory_bytes, ways.collect());
-            self.refusal = Some(Refusal::new(
-                r.error,
-                r.operation,
-                r.cause,
-                shortfall,
-                machine,
-                ways,
-                r.when,
-            ));
-        }
-        self
-    }
-
-    /// The plan of the run at its checkpoint with what it `counted`, beside what its
-    /// session keeps, `held`.
     #[expect(
         clippy::iter_cloned_collect,
         reason = "a name and a count for each holder the kernel counted: a handful"
     )]
-    fn counted_beside(&self, counted: Counted<'_>, held: Vec<Held>) -> Self {
+    pub fn counted(&self, counted: &[(&'static str, Holds)]) -> Self {
+        let counts = RunCounts {
+            holders: counted.iter().copied().collect(),
+            window: Some(self.window),
+            own_alone: self.own_alone,
+            forced: self.request.force.threads,
+        };
+        let goes_on = self.counted_as(counts.clone(), self.held(), Some(self.threads));
+        if goes_on.fits() {
+            return goes_on;
+        }
+        self.counted_afresh(&counts, counts.forced)
+    }
+
+    /// Whether the run that counted what this plan was made with goes on with it, as it runs.
+    #[must_use]
+    pub fn goes_on(&self) -> bool {
+        let counted = self.request.counted.as_ref();
+        self.fits() && counted.is_some_and(|c| c.window.is_some())
+    }
+
+    /// Whether it begins again on it.
+    #[must_use]
+    pub fn begins_again(&self) -> bool {
+        self.fits() && self.request.counted.is_some() && !self.goes_on()
+    }
+
+    /// Whether it begins again on it, and counts anew: what a call that is not deterministic
+    /// counts changes from run to run.
+    fn counts_anew(&self) -> bool {
+        self.begins_again() && !self.call.deterministic()
+    }
+
+    /// The bytes that are enough for the run of this plan, whatever it counts from here on, on
+    /// the fewest threads that it may begin again on. For a call that is not deterministic,
+    /// those that are enough for any of its runs.
+    #[must_use]
+    pub fn enough_bytes(&self) -> u64 {
+        let (request, counts) = (&self.request, self.request.counted.as_ref());
+        let forced = counts.map_or(request.force.threads, |c| c.forced);
+        let fewest = forced.unwrap_or(NonZeroUsize::MIN);
+        match counts.filter(|_| self.call.deterministic()) {
+            Some(counts) => self.counted_afresh(counts, Some(fewest)).peak_bytes(),
+            None => enough_for_any(&self.call, &self.graph, &self.machine, request, fewest),
+        }
+    }
+
+    /// Whether a count may still refuse the run that goes on with this plan, or begins again on
+    /// it: whether its budget holds less than [what is enough](Self::enough_bytes).
+    #[must_use]
+    pub fn may_be_refused(&self) -> bool {
+        let decided = self.band() == Band::Checkpoint || self.counts_anew();
+        decided && self.enough_bytes() > self.budget
+    }
+
+    /// The plan of a run that begins again with its `counts`, on these threads or on any,
+    /// without what its session keeps and the run does not read.
+    fn counted_afresh(&self, counts: &RunCounts, threads: Option<NonZeroUsize>) -> Self {
+        let mut held = self.held();
+        held.retain(|h| self.reads_kept(h.rep));
+        let counts = RunCounts {
+            window: None,
+            ..counts.clone()
+        };
+        self.counted_as(counts, held, threads)
+    }
+
+    /// The plan of the run at its checkpoint with its `counts`, beside what its session keeps,
+    /// `held`, on these `threads` or on any. It reads the file as before: what it read through
+    /// the page cache left an index there, which a direct read would not lose.
+    fn counted_as(
+        &self,
+        counts: RunCounts,
+        held: Vec<Held>,
+        threads: Option<NonZeroUsize>,
+    ) -> Self {
         let request = Request {
             memory: Some((self.budget, self.budget_from)),
             room: None,
             held,
-            counted: Some(super::RunCounts {
-                holders: counted.holders.iter().copied().collect(),
-                lists: counted.lists,
-                window: self.window,
-                all: super::first_threads(&self.graph, &self.machine, &self.request),
-                own_alone: self.own_alone,
-            }),
+            counted: Some(counts),
             force: Force {
                 regime: Some(self.regime),
                 tier: Some(self.tier),
-                threads: Some(self.threads),
+                threads,
                 read_mode: Some(self.read_mode),
                 ..self.request.force
             },
             ..self.request.clone()
         };
         self.again(&request)
-    }
-
-    /// What the run counted at its checkpoint, when this is the plan of it
-    /// ([`Plan::counted`]).
-    pub(crate) fn counts(&self) -> Option<Counted<'_>> {
-        let counted = self.request.counted.as_ref()?;
-        Some(Counted {
-            holders: &counted.holders,
-            lists: counted.lists,
-        })
     }
 
     /// The plan of the same call on the same graph and machine, as `request` asks.

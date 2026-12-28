@@ -2,6 +2,7 @@
 // Moves the view by a mouse, a trackpad and fingers, and says what is under the pointer.
 
 import type { MapHandle, Tool } from "../core/map.ts";
+import { capital, said } from "../words.ts";
 import { panned, zoomed, type Camera, type Entity } from "../view/view.ts";
 
 /** Pixels of a wheel for one zoom. A pinch on a trackpad comes as small steps with `ctrlKey`. */
@@ -49,7 +50,7 @@ export const gestures: Tool = (map: MapHandle, place) => {
       const found = point && map.at(...point);
       // The marker has the short name alone.
       const marker = point && markerAt(...point);
-      place.title = marker ? marker.called.path : "";
+      place.title = marker ? capital(said(marker.called)) : "";
       map.set({ pointer: found && ("ends" in found ? { kind: "line", ends: [nameOf(found.ends[0]), nameOf(found.ends[1])] } : nameOf(found)) }, "move");
     });
   };

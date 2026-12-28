@@ -14,7 +14,7 @@ use everygraph_ingest::text::{Comments, IdType, Layout, TimeUnit, Times};
 use serde_json::Value;
 
 use crate::build::{Asked, Prepared};
-use crate::message::{LastLine, Way};
+use crate::message::{LastLine, Warning, Way};
 use crate::progress::Reached;
 use crate::text::{
     Style, command, converted, count, counted, cut, duration, printable, rough_count, rough_size,
@@ -206,9 +206,13 @@ pub const B_PLAN: u64 = 1_000_000_000;
 /// counted work is the bytes of text a build reads (a compressed input counted as the
 /// model's plain size; none when its graph file serves the read, every phase kept), or
 /// for an operation on a graph the bytes of edges its phases read, a phase with no bound
-/// on its passes counting one pass.
+/// on its passes counting one pass. One that reads its file again (P-23) is long whatever it
+/// counts, for the disk gives it far more.
 #[must_use]
 pub fn long(plan: &Value) -> bool {
+    if plan["regime"].get("read_again").is_some() {
+        return true;
+    }
     let bytes = |v: &Value| v.as_u64().unwrap_or(0);
     let input = &plan["input"];
     let phases = plan["phases"].as_array();
@@ -281,18 +285,8 @@ pub enum Event<'a> {
         /// The last line.
         left: &'a LastLine,
     },
-    /// A warning (§ 6.2): what, its consequence, the ways to avoid it, and what happens
-    /// now.
-    Warning {
-        /// What happened.
-        message: &'a str,
-        /// Its consequence, or why.
-        why: &'a str,
-        /// The ways to avoid it.
-        ways: &'a [Way],
-        /// What happens now; empty where the message says it.
-        continuing: &'a str,
-    },
+    /// A warning (§ 6.2).
+    Warning(&'a Warning),
     /// What an operation made (G-11): `✓`, the name, its facts and its time, then what
     /// was dropped or merged, and what comes next.
     Made(&'a MadeReport),
@@ -448,20 +442,7 @@ pub fn render(events: &[Event<'_>], surface: Surface, style: Style, width: usize
             Event::Error { document, left } => {
                 error_text(&mut out, document, left, surface, style, width);
             }
-            Event::Warning {
-                message,
-                why,
-                ways,
-                continuing,
-            } => {
-                let text = Warning {
-                    message,
-                    why,
-                    ways,
-                    continuing,
-                };
-                warning_text(&mut out, &text, surface, style, width);
-            }
+            Event::Warning(warning) => warning_text(&mut out, warning, surface, style, width),
             Event::Made(made) => made_text(&mut out, made, surface, style, width),
         }
     }
@@ -844,7 +825,7 @@ fn error_text(
             }
         }
     }
-    text.push_str(&ways_text(&ways, surface, style, width));
+    text.push_str(&ways_text(WAYS_FORWARD, &ways, surface, style, width));
     let left = match (left, surface) {
         (LastLine::Written, _) => "Nothing was written.",
         (LastLine::Changed, _) => "Nothing was changed.",
@@ -855,16 +836,25 @@ fn error_text(
     out.push_str(&style.symbols(&text));
 }
 
-/// `Ways forward:` and the ways (M-2): on the command line the note starts at column
+/// What stands over the ways of an error, and of a warning that does not say it.
+const WAYS_FORWARD: &str = "Ways forward";
+
+/// The `heading` and the ways (M-2): on the command line the note starts at column
 /// 29; in Python, after a call of up to 32 columns (M-3). A note too long for its line
 /// is broken at a clause and goes on under itself; after a long call it may start the
 /// next line ([`way_note`]).
-fn ways_text(ways: &[(&str, &str)], surface: Surface, style: Style, width: usize) -> String {
+fn ways_text(
+    heading: &str,
+    ways: &[(&str, &str)],
+    surface: Surface,
+    style: Style,
+    width: usize,
+) -> String {
     let mut text = String::new();
     if ways.is_empty() {
         return text;
     }
-    text.push_str("\n  Ways forward:\n");
+    let _ = writeln!(text, "\n  {heading}:");
     for &(way, note) in ways {
         if note.is_empty() {
             let _ = writeln!(text, "    {}", style.bold(way));
@@ -883,30 +873,27 @@ fn ways_text(ways: &[(&str, &str)], surface: Surface, style: Style, width: usize
     text
 }
 
-/// A warning's parts.
-struct Warning<'a> {
-    message: &'a str,
-    why: &'a str,
-    ways: &'a [Way],
-    continuing: &'a str,
-}
-
 /// A warning (M-8): on the command line, `!` and what in bold, its consequence, the
-/// ways to avoid it, and what happens now; in Python, the text of the warning, on one
-/// line.
-fn warning_text(out: &mut String, w: &Warning<'_>, surface: Surface, style: Style, width: usize) {
+/// ways to avoid it, and what happens now; in Python, the text of the warning, all of it on
+/// one line.
+fn warning_text(out: &mut String, w: &Warning, surface: Surface, style: Style, width: usize) {
+    let heading = Some(w.heading).filter(|h| !h.is_empty());
+    let heading = heading.unwrap_or(WAYS_FORWARD);
     match surface {
         Surface::Command => {
-            let mut text = format!("{} {}\n", style.warning(), style.bold(w.message));
+            let mark = if style.unicode { "! " } else { "warning: " };
+            let message = wrap(mark, 2, &w.message, width);
+            let message = style.bold(&message[mark.len()..]);
+            let mut text = format!("{} {message}\n", style.warning());
             if !w.why.is_empty() {
-                let _ = write!(text, "\n{}\n", wrap("  ", 2, w.why, width));
+                let _ = write!(text, "\n{}\n", wrap("  ", 2, &w.why, width));
             }
             let ways: Vec<(&str, &str)> = w
                 .ways
                 .iter()
                 .map(|w| (w.command.as_str(), w.note.as_str()))
                 .collect();
-            text.push_str(&ways_text(&ways, surface, style, width));
+            text.push_str(&ways_text(heading, &ways, surface, style, width));
             // A warning whose consequence fits its first sentence is that one line.
             if !w.continuing.is_empty() {
                 let _ = write!(text, "\n  {}\n", w.continuing);
@@ -914,8 +901,20 @@ fn warning_text(out: &mut String, w: &Warning<'_>, surface: Surface, style: Styl
             out.push_str(&style.symbols(&text));
         }
         Surface::Python => {
-            let text = format!("{} {}", w.message, w.continuing);
-            let _ = writeln!(out, "{}", text.trim_end());
+            let way = |w: &Way| match w.note.as_str() {
+                "" => w.python.clone(),
+                note => format!("{} ({note})", w.python),
+            };
+            let ways: Vec<String> = w.ways.iter().map(way).collect();
+            let ways = match ways.as_slice() {
+                [] => String::new(),
+                ways => format!("{heading}: {}.", ways.join("; ")),
+            };
+            let parts = [&w.message, &w.why, &ways, &w.continuing];
+            let said: Vec<&str> = (parts.into_iter().map(String::as_str))
+                .filter(|part| !part.is_empty())
+                .collect();
+            let _ = writeln!(out, "{}", said.join(" "));
         }
     }
 }

@@ -32,11 +32,11 @@ them and the order of the drawing are decided here.
 ### 2. The tools
 
 Development packages only, at exact versions with a lock file: `typescript` (types only),
-`esbuild` (the two files), `@playwright/test` (the tests in a browser) and `@types/node`. Node
+`esbuild` (the two files), `@playwright/test` (the tests in a browser), `axe-core` (the rules of
+accessibility, in those tests) and `@types/node`. Node
 runs the scripts and the unit tests as they are; the least version is in `package.json`. There
 is no framework, linter, formatter or second test runner. Another package needs a change of
-this record. #72 will ask for one, `axe-core`, for the rules of accessibility: its licence is
-MPL-2.0, which `deny.toml` allows by name only.
+this record. The licence of `axe-core` is MPL-2.0: no file of it is changed or shipped.
 
 ### 3. Browsers and renderers
 
