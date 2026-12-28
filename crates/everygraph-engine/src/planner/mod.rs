@@ -11,7 +11,8 @@
 //!
 //! - **Whether the operation fits** (P-5): the kernel's per-node state, the result
 //!   columns and the readers' buffers must fit the budget. If they do not, the plan is
-//!   a refusal with the exact smallest budget that fits (P-13, P-14, M-5), and with the
+//!   a refusal with the exact smallest budget that fits, or while a count is ahead with one
+//!   that is enough and the least to try (P-13, P-14, P-22, M-5), and with the
 //!   ways forward that exist (P-15): a larger budget, and a parameter's lighter value
 //!   that the entry declares (`PageRank`'s f32 state). A lighter value is offered,
 //!   never chosen.
@@ -48,21 +49,22 @@
 //!   operation that reads the in-lists cannot be forced onto it. A copy the session
 //!   holds counts in every later plan; a plan it does not fit beside drops it first.
 //! - **Threads** (ADR 0013): the physical cores for a memory-bound kernel, fewer for a
-//!   small graph, at most what was asked, and fewer again only when the plan does not fit
-//!   the budget on more. A scan whose stream does not fit on them reads the map on them
-//!   rather than streaming on fewer (ADR 0031, step 2, gives the measurement it rests
-//!   on).
+//!   small graph, at most what was asked, and fewer again only when what the plan holds
+//!   until its checkpoint, or its peak when it has none, does not fit the budget on more.
+//!   A scan whose stream does not fit on them reads the map on them rather than streaming on
+//!   fewer (ADR 0031, step 2, gives the measurement it rests on), but for a run that goes to
+//!   its checkpoint: it reads as the plan that needs least, on the fewest threads.
 //! - **The form of a view** ([`view_form`]): a mask, or materialized when the work reads
 //!   its lists more than once and the copy fits (ADR 0010). Either gives the same bits.
 //! - **A kept result** (`run::kept`): served from the file in place of the kernel, by
 //!   the lookup `run::execute` serves it with.
 //! - **The read mode** (ux-contract § 3.2, `regime.read_mode`): a streamed plan reads the
 //!   graph file's data part around the page cache (`direct`) when M is less than its
-//!   bytes and the page cache does not hold them, or when no plan fits on the fewest
-//!   threads and the budget does not hold the stream that reads through the cache, whose
-//!   reserve counts the index of that part: the smallest budget of a stream does not
-//!   follow the memory free (ADR 0035, decision 7). Above that budget, threads fall
-//!   before a stream reads direct. It reads through the cache (`buffered`) otherwise,
+//!   bytes and the page cache does not hold them, or when the budget does not hold the
+//!   peak on the threads that the plan fell to, nor the stream that reads through the
+//!   cache, whose reserve counts the index of that part: the smallest budget of a stream
+//!   does not follow the memory free (ADR 0035, decision 7). Above that budget, threads
+//!   fall before a stream reads direct. It reads through the cache (`buffered`) otherwise,
 //!   and where the platform or the file system cannot read direct (`ReadModes::direct`).
 //!   The other regimes, and a graph in memory, read in place (`mapped`).
 //! - **Access advice per phase** (ADR 0011): `MADV_RANDOM` only for a random-access phase
@@ -89,22 +91,35 @@
 //! **Admission** (ADR 0031, step 1; `docs/ux-contract.md` P-22) is in three bands
 //! ([`Band`]). A plan whose peak is within the budget runs. One that cannot reach a
 //! checkpoint within the budget is refused before any work. In between, the run goes to
-//! its checkpoint: there its kernel has counted what its holders will hold, the same
-//! function plans the run again with them ([`Request::counted`]), and the run continues,
-//! or is refused with the exact smallest budget. What a run holds until its checkpoint
-//! ([`Plan::counting_bytes`]) is every holder at what the plan counts for it, but the
-//! holders of its entry that are not exact, at their least: its kernel reserves none of
-//! them before the checkpoint (`everygraph_kernels::operation::Checkpoint`). So it
+//! its checkpoint: there its kernel has counted what its holders will hold, and the same
+//! function plans the run again with them ([`Request::counted`]). What a run holds until
+//! its checkpoint ([`Plan::counting_bytes`]) is every holder at what the plan counts for
+//! it, but the holders of its entry that are not exact, at their least: its kernel
+//! reserves none of them before (`everygraph_kernels::operation::Checkpoint`). So it
 //! reaches the checkpoint as surely as an admitted plan runs. A plan with a checkpoint
 //! ahead and a holder of no bound goes to its checkpoint too, whatever its peak: what it
-//! needs is not known before. A run that goes to its checkpoint keeps nothing beside it:
-//! its session drops what the run does not read. A run whose plan fits keeps what fits
-//! beside it; when it then counts more than its entry bounds (statistics that lie) and
-//! is refused at its checkpoint, its session drops what it kept beside the run, and the
-//! refusal names the smallest budget of the run alone. A call whose entry declares no
-//! checkpoint has no band in between: it is refused before any work. [`Plan::admit`]
-//! takes what an admitted plan may hold from the process's ledger, in one reservation,
-//! and the checkpoint lowers it to the plan of what the run counted.
+//! needs is not known before.
+//!
+//! A kernel may count in steps: the first count then says what a holder holds from there
+//! on, and the most that is still open. The plan of that count has the same three bands,
+//! and is decided again at the next one. The budgets that a refusal names while a count is
+//! ahead are two: the least, which gets the run to its next count, and the peak, which is
+//! enough for sure. Neither is called the smallest that works, which only a plan with
+//! nothing left to count knows. What a call that is not deterministic counts changes from run to
+//! run: there no plan knows it, and what is enough is the peak before any count
+//! ([`Plan::enough_bytes`]).
+//!
+//! At a count the run goes on as it runs, on its threads, when that plan fits. When it does
+//! not, and one on fewer threads fits, or one without what the session keeps beside the
+//! run, the run begins again on that plan ([`Plan::begins_again`]): so it is refused only
+//! for a budget in which it would not end on any threads, and a run at the budget that the
+//! refusal names ends. A run that goes to its checkpoint keeps nothing beside it: its
+//! session drops what the run does not read.
+//!
+//! A call whose entry declares no checkpoint has no band in between: it is refused before
+//! any work. [`Plan::admit`] takes what an admitted plan may hold from the process's
+//! ledger, in one reservation, and the checkpoint lowers it to the plan of what the run
+//! counted.
 //!
 //! Every choice can be forced ([`Force`]). None changes a result: every source gives
 //! the same bits, for any thread count (ADR 0014, the edge-map framework's rules), and
@@ -141,6 +156,7 @@ pub use choose::Supply;
 use choose::{Supplies, choose, out_lists_alone, reads_kept};
 pub use cost::advice;
 pub use document::{rounded, rounded_down};
+pub use read_mode::{Passes, ReadAgain};
 use read_mode::{ReadWhy, Resident};
 use refusal::NamedBudget;
 pub use refusal::{
@@ -207,14 +223,12 @@ pub enum Unkept {
     NoRoom(u64),
 }
 
-/// Decides how `call` runs on `graph` (module documentation). When the plan does not fit
-/// on the threads it would choose, it takes fewer: each holds a reader, and the thread
-/// count never changes a result (ADR 0014). A plan that still does not fit is admitted to
-/// its checkpoint when its entry declares one and what it holds until there fits
-/// ([`Band`]); else it is refused. So is a plan with a checkpoint ahead and a holder of
-/// no bound. A refused plan is the plan on the threads it would choose: its refusal names
-/// what that plan needs, and the smallest budget over every thread count, which is the
-/// one of a single thread.
+/// Decides how `call` runs on `graph` (module documentation). When what the plan holds until
+/// its next count, or its peak when it has none ahead, does not fit on the threads it would
+/// choose, it takes fewer: each holds a reader, and the thread count never changes a result
+/// (ADR 0014). A plan that still does not fit is refused. A refused plan is the plan on the
+/// threads it would choose: its refusal names what that plan needs, and budgets over every
+/// thread count, which are those of a single thread.
 ///
 /// # Errors
 ///
@@ -261,42 +275,69 @@ pub fn plan(
         ..choose(call, graph, machine, request, budget, threads, short)
     };
     // Threads fall only when the plan does not fit on more: the regime never changes
-    // them, so they do not drop where the data part comes to fit the page cache.
-    let mut plan = at(first, false);
-    let full = plan.clone();
-    if request.force.threads.is_none() {
-        let mut t = first.get();
-        while plan.peak_bytes() > budget && t > 1 {
-            t -= 1;
-            plan = at(NonZeroUsize::new(t).unwrap_or(NonZeroUsize::MIN), false);
-        }
-    }
-    // Where no plan fits on the fewest threads, a stream that the budget does not hold
-    // through the page cache reads direct: its reserve counts no index of the data part,
-    // so the smallest budget does not follow the memory free (ADR 0035, decision 7). It
-    // stays on the fewest threads, also where it fits on more: a larger budget, whose
-    // plan is the stream through the page cache on the fewest, would lose them.
+    // them, so they do not drop where the data part comes to fit the page cache. With a
+    // count ahead, what the run holds until there decides: how far below its bound the run
+    // stays is not known, and the count plans it again.
+    let fewest = request.force.threads.unwrap_or(NonZeroUsize::MIN);
+    let fall = |from: NonZeroUsize, at: &dyn Fn(NonZeroUsize) -> Plan| {
+        let mut on = (fewest.get()..=from.get())
+            .rev()
+            .filter_map(NonZeroUsize::new);
+        let plan = on.find_map(|t| Some(at(t)).filter(|p| p.counting_bytes() <= budget));
+        plan.unwrap_or_else(|| at(fewest))
+    };
+    let mut plan = fall(first, &|threads| at(threads, false));
+    // Where the budget does not hold the peak on these threads, a stream that it does not
+    // hold through the page cache reads direct: its reserve counts no index of the data
+    // part, so the smallest budget does not follow the memory free (ADR 0035, decision 7).
+    // It stays on them, also where it fits on more: a larger budget, whose plan is the
+    // stream through the page cache on as many, would lose them.
     let short = plan.peak_bytes() > budget;
     if short {
         plan = at(plan.threads, true);
     }
+    // A run that goes to its checkpoint reads the edges as the plan that no budget fits, which
+    // is the one that needs least: it may begin again on the fewest threads, and every budget
+    // that a refusal names, before and there, is of that plan.
+    let decided_there = plan.band() == Band::Checkpoint && plan.counting_bytes() <= budget;
+    if decided_there && request.counted.is_none() {
+        let least = choose(call, graph, machine, request, 0, fewest, true);
+        let force = Force {
+            regime: Some(least.regime),
+            tier: Some(least.tier),
+            read_mode: Some(least.read_mode),
+            ..request.force
+        };
+        let so = Request {
+            force,
+            ..request.clone()
+        };
+        plan = fall(plan.threads, &|threads| Plan {
+            budget_from,
+            threads_from,
+            request: request.clone(),
+            read_why: least.read_why,
+            ..choose(call, graph, machine, &so, budget, threads, true)
+        });
+    }
     if plan.counting_bytes() > budget {
         // The refused plan is the one on the threads the call would take, whatever
         // refuses it, so that its figures do not depend on why it cannot run. A refusal
-        // for its budget names what that needs, and the smallest budget, on the fewest
-        // threads. At its checkpoint a run keeps its threads: the refused plan is the one
-        // it runs, and the budget for all the threads the call takes is the other way
+        // for its budget names what that needs, and the budgets on the fewest threads.
+        // A run that counted is refused on the fewest: the other threads are the other way
         // forward.
         let on = |c: &Call| choose(c, graph, machine, request, budget, plan.threads, short);
-        let full = match &request.counted {
-            Some(c) => at(c.all, short),
-            None if plan.threads == first => plan.clone(),
-            None => full,
-        };
         let counted = request.counted.is_some();
+        let full = if plan.threads == first && !counted {
+            plan.clone()
+        } else {
+            at(first, short && counted)
+        };
+        let any = (counted && !call.deterministic())
+            .then(|| enough_for_any(call, graph, machine, request, fewest));
         let refusal = match cannot_run(call, graph, if counted { &plan } else { &full }) {
             Some(cannot) => document::unsupported(call, graph, cannot),
-            None => document::refusal(&full, &plan, &on),
+            None => document::refusal(&full, &plan, any, &on),
         };
         let shown = if counted { plan } else { full };
         plan = Plan {
@@ -307,6 +348,22 @@ pub fn plan(
         plan.refusal = Some(document::unsupported(call, graph, cannot));
     }
     Ok(plan)
+}
+
+/// The bytes that are enough for any run of `call` as `request` asks, whatever it counts:
+/// the peak of its plan before any count, on the `fewest` threads.
+fn enough_for_any(
+    call: &Call,
+    graph: &GraphFacts,
+    machine: &Machine,
+    request: &Request,
+    fewest: NonZeroUsize,
+) -> u64 {
+    let request = Request {
+        counted: None,
+        ..request.clone()
+    };
+    choose(call, graph, machine, &request, 0, fewest, true).peak_bytes()
 }
 
 /// Why `call` cannot run on `graph` on the tier and in the regime of `plan`, whatever its
@@ -362,7 +419,7 @@ impl Plan {
         self.refusal.is_none()
     }
 
-    /// How it is admitted.
+    /// How it is admitted; for the plan of a run that counted, how the run goes on.
     #[must_use]
     pub fn band(&self) -> Band {
         // The peak of a plan without a bound counts its holder of no bound at its
@@ -584,14 +641,21 @@ impl Plan {
         self.run
     }
 
-    /// The bytes the run holds until its checkpoint, where its kernel has counted what
+    /// The bytes the run holds until its next count, where its kernel has counted what
     /// its holders will hold: its largest stage by [`Stage::counting`]. The smallest
     /// budget at which it is admitted, and no more than the peak of the plan of what
     /// the run counts ([`Plan::counted`]). The [peak](Self::peak_bytes), for a run
-    /// without a checkpoint ahead.
+    /// without a count ahead.
     #[must_use]
     pub fn counting_bytes(&self) -> u64 {
         self.stages.iter().map(|s| s.counting).max().unwrap_or(0)
+    }
+
+    /// Whether a count is ahead that decides what the run needs: until there it holds less
+    /// than its peak.
+    #[must_use]
+    pub fn open(&self) -> bool {
+        self.counting_bytes() < self.peak_bytes()
     }
 
     /// The bytes the run needs at the least: its largest stage by [`Stage::least`].

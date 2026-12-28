@@ -57,9 +57,9 @@ class Progress:
     """The receiver of the engine's events for one operation: `(kind, phase, value, t,
     peak)`, on the calling thread. A `plan` event carries the plan document in place of
     the phase, and a read's `input` event the headline and summary of its input, printed
-    with `progress=True` and sent to no progress function. An `unkept` event carries the
-    line that says, before the work, that the graph's file will not keep the result.
-    Without `lines`, the caller prints the phase lines itself."""
+    with `progress=True` and sent to no progress function. A `warning` event carries the
+    keys of its event in place of the phase, and its text in place of the value. Without
+    `lines`, the caller prints the phase lines itself."""
 
     def __init__(
         self,
@@ -86,6 +86,9 @@ class Progress:
         # What a phase's rate counts: the entries read, where its unit is passes.
         self.items: dict[str, int] = {}
         self.sent: dict[str, tuple[float, float]] = {}
+        # For a run that reads its file again: the bytes that the process had read from the
+        # disk when it said so, where the system says.
+        self.disk: int | None = None
         self.finished: list[str] = []
         self.current: str | None = None
         self.plan: dict[str, Any] | None = None
@@ -110,8 +113,15 @@ class Progress:
         """How far a phase is: its `fraction`, its pass, its `rate`, its `eta_seconds` and
         its line."""
         done = self.done.get(phase, 0)
+        read = self._from_disk()
         return _native.running(phase, _UNITS.get(phase, self.unit), done, self.totals.get(phase),
-                               self.items.get(phase, done), self._elapsed(phase))
+                               self.items.get(phase, done), self._elapsed(phase),
+                               None if read is None else (read, self.plan["regime"]["working_bytes"]))
+
+    def _from_disk(self) -> int | None:
+        """The bytes that the process has read from the disk since its run said that it reads
+        its file again; `None` for another run."""
+        return None if self.disk is None else (_native.disk_read() or self.disk) - self.disk
 
     def _elapsed(self, phase: str) -> float:
         return max(self.t - self.started.get(phase, self.t), 0.0)
@@ -120,6 +130,7 @@ class Progress:
         total = self.totals.get(phase)
         fraction, within, rate, left = (1.0, None, None, None) if state in ("done", "kept") \
             else self._reached(phase)[:4]
+        read = self._from_disk()
         return {
             **self._head("phase"),
             "name": phase,
@@ -136,6 +147,7 @@ class Progress:
             "elapsed_seconds": self._elapsed(phase),
             "detail": detail,
             "peak_memory_bytes": self.peak,
+            **({} if read is None else {"bytes_read": read}),
         }
 
     def _detail(self, phase: str, made: int) -> str:
@@ -159,11 +171,10 @@ class Progress:
                     text = _native.plan_text(phase, True)
                     # A read printed its headline and summary, and the empty line after them.
                     say(text.lstrip("\n") + "\n")
-        elif kind == "unkept":
-            self.warning("read-only", phase, None, None)
+        elif kind == "warning":
             # Attributed to the user's line, past the operation's method, `_operation`, `_call`
             # and its function that starts the engine.
-            warnings.warn(phase, RuntimeWarning, stacklevel=6)
+            self.warning(phase, value, stacklevel=7)
         elif kind == "begin":
             if phase in self.started:
                 return
@@ -248,10 +259,16 @@ class Progress:
             self.current = None
         self._send({**self._head("error"), "error": document}, quiet=True)
 
-    def warning(self, code: str, message: str, why: str | None, continuing: str | None) -> None:
-        """A `warning` event of a stable `code`."""
-        self._send({**self._head("warning"), "code": code, "message": message, "why": why,
-                    "ways_forward": [], "continuing": continuing})
+    def warning(self, document: str, text: str, stacklevel: int) -> None:
+        """A `warning` event with the keys of `document`, and the warning of Python that says
+        `text`."""
+        keys = json.loads(document)
+        if keys["code"] == "read-again":
+            self.disk = _native.disk_read()
+        self._send({**self._head("warning"), **keys})
+        # What it writes takes the place of the running line.
+        self.clear()
+        warnings.warn(text, RuntimeWarning, stacklevel=stacklevel)
 
     def left(self, kept: list[str], scratch: str | None, scratch_bytes: int, partial: str | None) -> None:
         """What a stopped job keeps for the same call: its finished phases, its scratch

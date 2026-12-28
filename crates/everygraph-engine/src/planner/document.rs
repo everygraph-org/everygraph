@@ -12,7 +12,7 @@ use everygraph_core::{AccessHint, NoDirect, SystemMemory};
 use serde_json::{Map, Value, json};
 
 use everygraph_kernels::operation::{
-    Call, Literal, Param, Representation, Stability, Times, Type, Value as Arg,
+    Call, Counting, Literal, Param, Representation, Times, Type, Value as Arg,
 };
 use everygraph_kernels::result::regime_name;
 
@@ -216,21 +216,21 @@ pub(super) fn unsupported(call: &Call, graph: &GraphFacts, cannot: CannotRun) ->
 }
 
 /// The holders P-13 names of `stage`: its two largest, with `outside` the memory outside
-/// the ledger.
+/// the ledger, each at what it holds until the next count.
 pub(super) fn largest(stage: &Stage, outside: bool) -> Vec<Part> {
     let (reserve, ledger) = stage
         .holders
         .split_last()
         .map_or((None, &[][..]), |(r, l)| (Some(r), l));
     let mut largest: Vec<&PlanHolder> = ledger.iter().collect();
-    largest.sort_by_key(|h| std::cmp::Reverse(h.planned()));
+    largest.sort_by_key(|h| std::cmp::Reverse(h.counting()));
     largest.truncate(2);
     largest.extend(reserve.filter(|_| outside));
     largest
         .into_iter()
         .map(|h| Part {
             name: h.name,
-            bytes: h.planned(),
+            bytes: h.counting(),
             each: h.each,
         })
         .collect()
@@ -238,44 +238,72 @@ pub(super) fn largest(stage: &Stage, outside: bool) -> Vec<Part> {
 
 /// P-13: the plan `full`, on the threads the call would take, does not fit its budget,
 /// nor does `least`, the same call on the fewest threads; or at its checkpoint, `least`,
-/// the plan of what the run counted on its threads, does not fit, and `full` is that
-/// plan on the threads the call would take. `on` plans another call as `least` was
-/// planned: a lighter value of a parameter is offered when its plan fits.
-pub(super) fn refusal(full: &Plan, least: &Plan, on: &dyn Fn(&Call) -> Plan) -> Refusal {
+/// the plan of what the run counted, does not fit on the fewest, and `full` is that plan
+/// on the threads the call would take. With a count ahead, what a plan holds until there
+/// is what does not fit. `any`, for a run whose counts change from run to run, is what is
+/// enough for any run of its call: what `least` needs is then of this run alone. `on` plans
+/// another call as `least` was planned: a lighter value of a parameter is offered when its plan
+/// fits.
+pub(super) fn refusal(
+    full: &Plan,
+    least: &Plan,
+    any: Option<u64>,
+    on: &dyn Fn(&Call) -> Plan,
+) -> Refusal {
     let cost = &full.cost;
     let call = &full.call;
     let machine = full.machine.memory.map(|m| m.total());
-    let all = full.peak_bytes();
-    let smallest = least.peak_bytes();
     let fits_machine = |bytes| machine.is_none_or(|m| bytes <= m);
-    // Without a bound, the peak is the least the run needs, not a budget that works.
-    // With one, it is the smallest budget that works, whether this machine has it or not.
-    let known = least.bounded();
     let checkpoint = full.request.counted.is_some();
-    // At its checkpoint the run needs what it counted, on the threads it runs on.
-    let needs = if checkpoint { smallest } else { all };
+    let counting = (call.counting()).filter(|_| least.open() && least.bounded());
+    // What is enough, where no budget is known to be the smallest.
+    let enough = any.or_else(|| counting.map(|_| least.peak_bytes()));
+    // At its checkpoint the run needs what it counted, on the fewest threads.
+    let refused = if checkpoint { least } else { full };
     let mut ways = Vec::new();
-    if !known {
+    let mut smallest = None;
+    let least_bytes = if !least.bounded() {
+        // Without a bound, the peak is the least the run needs, not a budget that works.
         let unbounded = StillNeeds::Unbounded(cost.unknown.map(|(name, _)| name));
-        ways.push(Way::budget(smallest, WayNote::Least(None)).then(unbounded));
-    } else if !fits_machine(smallest) {
-        ways.push(Way::machine(smallest));
-    } else if rounded(smallest) == rounded(all) {
-        let note = WayNote::Smallest {
-            counted: checkpoint,
-            threads: None,
+        let peak = least.peak_bytes();
+        ways.push(Way::budget(peak, WayNote::Least(None)).then(unbounded));
+        peak
+    } else if let Some(enough) = enough {
+        // The most is enough for sure, and the least gets the run to its next count, or got this
+        // run to its end: the smallest that works is between the two. The sure one comes first.
+        let left = (counting.and_then(|c| c.then)).filter(|_| checkpoint && any.is_none());
+        let at_least = least.counting_bytes();
+        let way = if fits_machine(at_least) {
+            Way::budget
+        } else {
+            Way::machine
         };
-        ways.push(Way::budget(smallest, note));
-    } else {
-        let note = WayNote::Smallest {
-            counted: checkpoint,
-            threads: Some(least.threads.get()),
-        };
-        ways.push(Way::budget(smallest, note));
-        if fits_machine(all) {
-            ways.push(Way::budget(all, WayNote::ForAll(full.threads.get())));
+        if fits_machine(enough) || !fits_machine(at_least) {
+            ways.push(way(enough, WayNote::Enough(left)));
         }
-    }
+        if ways.is_empty() || rounded(at_least) != rounded(enough) {
+            ways.push(way(at_least, WayNote::AtLeast(left)));
+        }
+        at_least
+    } else {
+        // The smallest budget that works, whether this machine has it or not.
+        let (fewest, all) = (least.peak_bytes(), full.peak_bytes());
+        smallest = Some(fewest);
+        let on = (rounded(fewest) != rounded(all)).then_some(least.threads.get());
+        let note = WayNote::Smallest {
+            counted: checkpoint,
+            threads: on,
+        };
+        if !fits_machine(fewest) {
+            ways.push(Way::machine(fewest, WayNote::None));
+        } else {
+            ways.push(Way::budget(fewest, note));
+            if on.is_some() && fits_machine(all) {
+                ways.push(Way::budget(all, WayNote::ForAll(full.threads.get())));
+            }
+        }
+        fewest
+    };
     for p in call.entry().params {
         let Some((value, note)) = p.lighter else {
             continue;
@@ -297,23 +325,23 @@ pub(super) fn refusal(full: &Plan, least: &Plan, on: &dyn Fn(&Call) -> Plan) -> 
         }
     }
     let shortfall = Shortfall {
-        needs_bytes: needs,
+        needs_bytes: refused.counting_bytes(),
+        at_most_bytes: any.or_else(|| counting.map(|_| refused.peak_bytes())),
         threads: full.threads.get(),
         parts: (!checkpoint).then(|| full.parts()),
-        named: None,
-        lists: full
-            .request
-            .counted
-            .as_ref()
-            .zip(call.entry().checkpoint)
-            .map(|(c, words)| (words, c.lists)),
+        named: match (checkpoint, any, counting) {
+            (true, Some(_), _) => Some(NamedBudget::ThisRun),
+            (true, None, Some(_)) => Some(NamedBudget::FirstCount),
+            _ => None,
+        },
+        counting,
         on_disk: !cost.held.iter().any(|h| {
             h.holder.planned() > 0
                 && represent::derived(h.rep).is_some_and(|d| matches!(d.read, Read::Lists(_)))
         }),
         budget_bytes: full.budget,
-        smallest_budget_bytes: known.then_some(smallest),
-        beyond_machine: !fits_machine(smallest),
+        smallest_budget_bytes: smallest,
+        beyond_machine: !fits_machine(least_bytes),
         nodes: cost.nodes,
         bytes_each: full.held_state() / cost.nodes.max(1),
     };
@@ -399,7 +427,8 @@ impl Way {
                 keys.extend(threads.map(|t| ("threads", json!(t))));
                 kind("smallest", &keys)
             }
-            WayNote::Works(t) => kind("works", &[("threads", json!(t))]),
+            WayNote::Enough(left) => kind("enough", &[("then", json!(left))]),
+            WayNote::AtLeast(left) => kind("at_least", &[("then", json!(left))]),
             WayNote::ForAll(t) => kind("for_all", &[("threads", json!(t))]),
             WayNote::Gives(words) => kind("gives", &[("words", json!(words))]),
         };
@@ -419,6 +448,16 @@ impl Way {
         }
         way
     }
+}
+
+/// What a kernel counts at its checkpoint, in its words: the `checkpoint` of a plan and of
+/// a refusal's `cause`.
+fn counting_json(counting: &Counting) -> Value {
+    let mut words = json!({"counts": counting.first});
+    if let Some(then) = counting.then {
+        words["then"] = json!(then);
+    }
+    words
 }
 
 /// What a plan needs, in a document's `cause` (§ 6.1).
@@ -510,14 +549,15 @@ impl Refusal {
                             NamedBudget::Exact => "exact",
                             NamedBudget::OutAdjacency => "out_adjacency",
                             NamedBudget::Identifiers => "identifiers",
+                            NamedBudget::FirstCount => "first_count",
+                            NamedBudget::ThisRun => "this_run",
                         });
                     }
-                    if let Some((words, lists)) = s.lists {
-                        cause["counted"] = json!({
-                            "lists": words,
-                            "nodes": lists.nodes,
-                            "entries": lists.entries,
-                        });
+                    if let Some(at_most) = s.at_most_bytes {
+                        cause["at_most_bytes"] = json!(at_most);
+                    }
+                    if let Some(counting) = &s.counting {
+                        cause["checkpoint"] = counting_json(counting);
                     }
                     cause["on_disk"] = json!(s.on_disk);
                     cause["beyond_machine"] = json!(s.beyond_machine);
@@ -630,13 +670,13 @@ impl Plan {
         stage.bytes() - stage.held_bytes()
     }
 
-    /// The state of P-13's arithmetic: with the representations the run holds, or the
-    /// kept result it reads.
+    /// The state of P-13's arithmetic, until the next count: with the representations the
+    /// run holds, or the kept result it reads.
     fn held_state(&self) -> u64 {
         if self.graph.kept {
             self.peak_bytes()
         } else {
-            self.cost.largest().bytes()
+            self.cost.counting_bytes()
         }
     }
 
@@ -657,36 +697,22 @@ impl Plan {
     }
 
     /// Whether the kernel's holders that grow with the entries or the threads hold at
-    /// most half of its state.
+    /// most half of its state until the next count.
     fn mostly_per_node(&self) -> bool {
-        let planned = |per_node: bool| -> u64 {
+        let held = |per_node: bool| -> u64 {
             let holders = self.state().filter(|h| h.per_node == per_node);
-            holders.map(PlanHolder::planned).sum()
+            holders.map(PlanHolder::counting).sum()
         };
-        self.graph.kept || planned(false) <= planned(true)
-    }
-
-    /// Whether the figures of an experimental operation are upper bounds: each holder its
-    /// entry declares has a bound and no known least, so a run holds less, often far
-    /// less.
-    fn upper_bounds(&self) -> bool {
-        let mut state = self.cost.stages.iter().flat_map(|s| &s.state);
-        self.call.entry().sheet.stability == Stability::Experimental
-            && state.all(|h| h.least == 0 && h.most.is_some())
-    }
-
-    /// The stage of the peak: the largest, the first of those.
-    fn peak_stage(&self) -> Option<usize> {
-        let peak = self.peak_bytes();
-        self.stages.iter().position(|s| s.bytes == peak)
+        self.graph.kept || held(false) <= held(true)
     }
 
     /// What the plan needs, in the terms of P-13: the per-node state with its arithmetic,
     /// and the rest; or where the state grows mostly with the entries or the threads, or
     /// the peak is after the run, where the state is free, the two largest holders of the
-    /// peak with their counts, and the rest.
+    /// peak with their counts, and the rest. With a count ahead, all of it until there.
     pub(super) fn parts(&self) -> Breakdown {
-        let stage = self.peak_stage().map(|i| &self.stages[i]);
+        let peak = self.counting_bytes();
+        let stage = self.stages.iter().find(|s| s.counting == peak);
         if self.mostly_per_node() && stage.is_none_or(|s| s.name != super::RESULT) {
             // The last form of the lists it holds: what those before it were built for.
             let mut held = (self.cost.held.iter().rev()).filter(|h| h.holder.planned() > 0);
@@ -886,8 +912,9 @@ impl Plan {
     }
 
     /// The plan document (ux-contract § 3.6, `urn:everygraph:schema:plan:1`) without the
-    /// keys `everygraph-host` writes: `regime.reason`, `regime.read_mode_reason`, each
-    /// step's `work`, and the words of the refusal ([`Refusal::to_json`]).
+    /// keys `everygraph-host` writes: `regime.reason`, `regime.read_mode_reason`,
+    /// `regime.read_again.reason`, each step's `work`, and the words of the refusal
+    /// ([`Refusal::to_json`]).
     #[must_use]
     pub fn to_json(&self) -> String {
         let m = &self.machine;
@@ -990,7 +1017,6 @@ impl Plan {
             "state": {
                 "bytes": self.state_bytes(),
                 "per_node": self.per_node(),
-                "upper_bounds": self.upper_bounds(),
             },
             "steps": steps,
             "phases": phases,
@@ -1016,10 +1042,21 @@ impl Plan {
         if let Some(free) = free_disk {
             doc["scratch"]["free_bytes"] = json!(free);
         }
+        if let Some(again) = self.read_again() {
+            doc["regime"]["read_again"] = json!({
+                "holds_bytes": again.holds,
+                "edges_bytes": again.edges,
+                "free_bytes": again.free,
+                "missing_bytes": again.missing,
+            });
+            if let Some(p) = again.passes {
+                let passes = json!({"low": p.low, "high": p.high, "bytes": p.bytes});
+                doc["regime"]["read_again"]["passes"] = passes;
+            }
+        }
         // What a run admitted to its checkpoint counts there.
-        let counts = self.call.entry().checkpoint;
-        if let (Band::Checkpoint, Some(counts)) = (self.band(), counts) {
-            doc["checkpoint"] = json!({"counts": counts});
+        if let (Band::Checkpoint, Some(counting)) = (self.band(), self.call.counting()) {
+            doc["checkpoint"] = counting_json(&counting);
         }
         doc.to_string()
     }

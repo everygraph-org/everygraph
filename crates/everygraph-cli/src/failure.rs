@@ -13,7 +13,9 @@ use everygraph_core::{InsufficientBudget, MemoryError};
 use everygraph_engine::planner::{Plan, Refusal};
 use everygraph_format::container::Container;
 use everygraph_host::build::Asked;
-use everygraph_host::message::{self, Call, LastLine, Message, PythonCall, Shortfall, Way};
+use everygraph_host::message::{
+    self, Call, LastLine, Message, PythonCall, Shortfall, Warning, Way,
+};
 use everygraph_host::render::{Event, Surface, render};
 use everygraph_host::text::Style;
 use everygraph_ingest::build::BuildError;
@@ -193,17 +195,9 @@ impl Failure {
     }
 }
 
-/// A warning in the shape of M-8, on standard error: what, its consequence, the ways to
-/// avoid it, and what happens now.
-pub(crate) fn warning(message: &str, why: &str, ways: &[Way], continuing: &str) {
-    let event = Event::Warning {
-        message,
-        why,
-        ways,
-        continuing,
-    };
-    let text = render(&[event], Surface::Command, crate::render::stderr(), WIDTH);
-    let _ = io::stderr().write_all(text.as_bytes());
+/// Prints `warning` on standard error (M-8), in the place of the running line.
+pub(crate) fn warning(warning: &Warning) {
+    crate::progress::print(crate::render::stderr(), Event::Warning(warning));
 }
 
 /// A usage error, with the help of `command` as the way forward.

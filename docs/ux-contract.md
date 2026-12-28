@@ -29,7 +29,7 @@ cite them. "Must" is a requirement on the implementation.
 | operation | One command or one call, from its start to its final message. |
 | phase | A named, ordered part of an operation, with its own progress line. |
 | plan | What the engine decided before it started: what it detected, how it will run, what that costs. It is a value (`Plan` in Python, JSON on the command line), not only text. |
-| long operation | One whose counted work reads at least `B_PLAN` = 1 GB (*placeholder*): the bytes of the input for a build, edge bytes × passes for an operation on a graph. It is counted from the file and the operation's registry entry, never predicted in seconds. |
+| long operation | One whose counted work reads at least `B_PLAN` = 1 GB (*placeholder*): the bytes of the input for a build, edge bytes × passes for an operation on a graph. It is counted from the file and the operation's registry entry, never predicted in seconds. An operation that reads its graph file again (P-23) is long whatever it counts. |
 | memory budget | The limit on the memory that the engine may own, set by `memory=` or `--memory`. "Budget" never means anything else. |
 | scratch | Temporary files of a running operation, in the job's scratch directory `.everygraph-ID` (§ 5.3). |
 | scratch root | The directory that holds the scratch directory: `--temp-dir`, `temp_dir=` or `EVERYGRAPH_TEMP_DIR` when one is given. Else the directory of the output file; for an operation that writes no file, the directory of the graph file; for a graph held in memory, a private directory of the user (§ 5.3). For an operation on a file it is never the system's temporary directory, which is memory on many systems, and is another file system than the one where the final rename must be atomic. |
@@ -316,6 +316,22 @@ why in the words that the `reads` line prints, and `regime.read_mode_because` by
 | `the graph file cannot be opened for direct reads` | `unopened` | buffered in place of direct: the file could not be opened again (on Linux through `/proc/self/fd`) |
 | `forced` | `forced` | an expert override |
 
+- **P-23** A run in the regime `mapped` whose edges are more than M reads its file again and
+  again: the system drops the pages that it read, and the run asks for them once more. It is
+  right and slow, so the plan says it before the work: in the `note` line (§ 3.4), in
+  `regime.read_again` (§ 3.6) and in a warning (§ 6.2). While it runs, its line says how much
+  was read (G-24).
+  - *It says* what the run holds, the bytes of the edges that it reads, the bytes that are free
+    for them, and how much more free memory holds them all. With that memory the run reads
+    them once.
+  - *It names no budget.* The pages of the file are not in the budget: they take what the
+    machine or a limit leaves beside the run. A small budget with much free memory says
+    nothing.
+  - *The bytes in all* are there when the operation counts its passes over the lists of the
+    file: the passes times the bytes of the edges, `at most` for a bound.
+  - *It is not said* by a stream, whose plan says that it reads in passes; by a run that reads
+    the edges once; on a system that reports no memory figure.
+
 The facts of a run (`meta.run`, `docs/api-sketch.md` § 5.3) say how it read
 (`read_mode`) and how many bytes its stream read (`bytes_read`).
 
@@ -517,8 +533,8 @@ a `,` or a `;` and goes on under its value.
 
   **What holds, and where it is verified** (ADR 0035). The promise is two statements.
   - *Everywhere:* the engine's own memory stays within the budget less the reserve, and a
-    refusal names the smallest budget. Tests of the counting allocator check it on every
-    platform.
+    refusal names a budget that works, the smallest one where it is known. Tests of the
+    counting allocator check it on every platform.
   - *On the systems of this table:* the process, as the system counts it, stays within the
     budget.
 
@@ -619,9 +635,12 @@ Plan for components() on transfers.eg
   `(eg.read)`. A refused plan says `no — needs 238 MB, the budget is 100 MB` and has no
   `plan` line; the ways forward follow. A plan without a bound says `peak at least 41.1 MB
   of 6.9 GB budget (default): no bound`.
-- `plan` gives the regime and its reason (P-6), or `forced` when the caller forced it. An
-  experimental operation adds `note     experimental: these figures are upper bounds; a run
-  holds far less`.
+- `plan` gives the regime and its reason (P-6), or `forced` when the caller forced it.
+- `note` follows for what the run will not do as its user may expect, one for each: the file
+  is read again (P-23), the result is not kept (P-5). They are the warnings of the run, in one
+  sentence each: `g.eg does not fit in memory beside this run: it is read many times;
+  with 515 MB more free, once`. Where the passes are known, `…: it is read 12 times, 7.7 GB;
+  with …`, or for a bound `…: it is read up to 52 times, 33 GB at most; with …`.
 - `known` follows when a result that the file keeps gives a count of the graph:
   `largest component 1,957,027 nodes (99.58%), from components()`.
 - The step table's columns are as wide as their longest entry, two spaces apart. A row past
@@ -641,7 +660,8 @@ Plan for components() on transfers.eg
   room` for a holder that takes the room there is without scratch.
 
 A plan that is decided after counting (P-22) says what counting holds and what it counts,
-then the most after; the holder counted first says so:
+then the most after; the holder counted first says so. One with a second count ends with
+`…: decided once it is counted, and again at the second`:
 
 ```text
   fits     2.1 GB of 7.0 GB budget (memory=) to count the forward lists,
@@ -680,25 +700,68 @@ A refusal is a plan with `fits = false`. Its last line says that nothing happene
 user's files.
 
 - **P-22** A refusal for memory comes at one of two points: **before any work**, when what
-  the plan holds until its checkpoint does not fit the budget (P-5), or **at a checkpoint**,
-  when that fits but the plan's upper bound does not, or the plan has none. A checkpoint is
-  a point of the run where the planner computes the plan again from counts measured so far:
-  the end of a counting pass, ingest's cut (where it has counted the input), a boundary
-  between passes. It is not a point of resumption (§ 5.1). It exists because some sizes are
-  known only after reading, and a refusal on the upper bound would refuse runs that fit
-  (ADR 0031).
+  the plan holds until its first checkpoint does not fit the budget (P-5), or **at a
+  checkpoint**, when that fits but what it counted there does not. A checkpoint is a point of
+  the run where the planner computes the plan again from counts measured so far: the end of a
+  counting pass, ingest's cut (where it has counted the input), a boundary between passes. It
+  is not a point of resumption (§ 5.1). It exists because some sizes are known only after
+  reading, and a refusal on the upper bound would refuse runs that fit (ADR 0031).
 
-  Until its checkpoint a run holds every holder at its upper bound, except those of the
-  operation that are not exact, at their least. From there on it holds the plan of what it
-  counted, and the rest of its budget is free for other calls. An operation without a
-  checkpoint holds its upper bound from the start, so its plan refuses it only before any
-  work. A refusal at a checkpoint:
+  Until its next checkpoint a run holds every holder at its upper bound, except those that a
+  count ahead decides, at their least. An operation without a checkpoint holds its upper bound
+  from the start, so its plan refuses it only before any work. An operation may count more than
+  once: `communities` counts its first quotient graph (the graph whose nodes are the
+  communities), and later its second, which is at most as large as the first. At each count
+  the run has two figures, **what it needs at least**, until the next count, and **what is
+  enough**, whatever that count finds. At the last count they are one, and exact. The budget
+  decides:
+
+  | At a count, the budget holds | The run |
+  |---|---|
+  | what is enough | goes on, and holds the plan of what it counted; the rest of its budget is free for other calls |
+  | what it needs at least, not what is enough | goes on, and says so at once: the warning `memory-open` (§ 6.2) |
+  | neither as it runs, but either on fewer threads or without what its session keeps beside it | begins again in that, and says so: the warning `begins-again` (§ 6.2). Its phase is not told twice, and its time counts both |
+  | neither | is refused |
+
+  A budget that holds what is enough only on fewer threads is enough: the run goes on and says
+  nothing, and the next count may begin it again on them. A run that begins again counts again,
+  and says `memory-open` and `read-again` once in all. It begins again on the same threads only
+  where the statistics of the graph file say less than its lists hold: a run that goes to its
+  first count keeps nothing beside it by its plan.
+
+  A refusal of a run that has a count ahead:
+  - says **both figures**, and never calls the second the smallest budget that works, for a
+    smaller one may do: `communities needs at least 31 GB, now its first quotient graph is
+    counted. The size of the second is known only late in the run. The budget is 24 GB.`
+    Before any work it is `communities needs at least 369 MB on 16 threads to count its first
+    quotient graph: … Once it is counted, it needs at most 4.3 GB.`;
+  - offers first the way that is enough, for who copies it comes to the end: `enough for
+    sure`, or at a count `enough, whatever the size of the second`. Then the least: `at least
+    this; it may be refused again once it has counted`, or `… at the second`. When what is
+    enough is more than the machine has, the other way stands alone;
+  - has `smallest_budget_bytes` null: no run knows it yet. `needs_bytes` is the least and
+    `cause.at_most_bytes` what is enough; at a count, `cause.named` is `first_count`.
+
+  **A call that is not deterministic** (`communities --fast`) counts otherwise at every run, so
+  what one run counted binds no other. A refusal of it at any count:
+  - says what this run needed, and what is enough for any, which is what its plan said before
+    the first count: `communities needs 605 MB in this run. What it counts changes from run to
+    run, and 1.9 GB is enough for any. The budget is 600 MB.`, or while a count is ahead
+    `communities needs at least 440 MB in this run, now its first quotient graph is counted. …`;
+  - has the ways `enough for sure` and `at least this; it may be refused again once it has
+    counted`, never the smallest budget: `smallest_budget_bytes` is null and `cause.named` is
+    `this_run`.
+
+  When such a run begins again it counts anew, so it holds its whole budget until it has, and
+  says `memory-open` where that is less than what is enough for any.
+
+  A refusal at a checkpoint:
   - is the same error document as a refusal before any work (`InsufficientBudget`, § 6.1),
     with `when` set to `checkpoint` and `step` naming the step that would have gone past
     the budget;
-  - names the **exact** smallest budget, computed from the measured counts, for a plan that
-    has a bound (an ingest, below, counts in two steps; a run that counts twice is
-    `planned #1021`);
+  - names, at the last count of a deterministic call, the **exact** smallest budget, computed
+    from the measured counts, for a plan that has a bound (an ingest, below, counts in two
+    steps);
   - leaves the graph file unchanged, writes no output file (`changed` is `false`), and gives
     back every reservation that it made, also what it built to keep for later calls;
   - has the text form of the refusals below, after the progress lines already printed: the
@@ -765,8 +828,9 @@ and 9.5 MB for the rest; the budget is 28.0 MB.
 - **P-13** A refusal for memory states: the step; what it needs in all, on the threads that
   it would take; its parts, either the state with its arithmetic (count × bytes each) or,
   where the state grows with the entries or the threads, its two largest holders; the
-  budget; what stays on disk regardless; the smallest budget that would work; and every
-  other way forward that the engine knows.
+  budget; what stays on disk regardless; the smallest budget that would work, or where that
+  is not known yet, one that is enough and the least to try (P-22); and every other way
+  forward that the engine knows.
 - **P-14** The smallest budget is what the plan needs on one thread, rounded **up** to a
   value that can be typed: two significant digits at every size (`2.9MB`, `110MB`, `84GB`),
   so it is at most a tenth above the need. The exact figure is in the machine-readable form.
@@ -803,12 +867,15 @@ and 9.5 MB for the rest; the budget is 28.0 MB.
 $ everygraph run communities com-orkut.eg --memory 300MB
 ✗ Not enough memory for this step.
 
-  communities needs 4.3 GB on 16 threads: 3.9 GB for the quotient graphs, 178 MB
-  for the level state and 199 MB for the rest. The budget is 300 MB. The edges
-  stay on disk either way.
+  communities needs at least 369 MB on 16 threads to count its first quotient
+  graph: 296 MB for per-node state (3,072,441 nodes × 96 bytes), and 72.7 MB for
+  buffers and the graph's indexes. Once it is counted, it needs at most 4.3 GB.
+  The budget is 300 MB. The edges stay on disk either way.
 
   Ways forward:
-    --memory 4.3GB          the smallest budget that works
+    --memory 4.3GB          enough for sure
+    --memory 340MB          at least this;
+                            it may be refused again once it has counted
 
 Nothing was changed.
 ```
@@ -948,18 +1015,20 @@ this contract (plan, error, event, stop, file) and for the result document of
     "state": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["bytes", "per_node", "upper_bounds"],
+      "required": ["bytes", "per_node"],
       "properties": {
         "bytes": {"$ref": "#/$defs/count"},
-        "per_node": {"type": "boolean"},
-        "upper_bounds": {"type": "boolean"}
+        "per_node": {"type": "boolean"}
       }
     },
     "checkpoint": {
       "type": "object",
       "additionalProperties": false,
       "required": ["counts"],
-      "properties": {"counts": {"type": "string"}}
+      "properties": {
+        "counts": {"type": "string"},
+        "then": {"type": "string"}
+      }
     },
     "measured": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/measured"}]},
     "steps": {"type": "array", "items": {"$ref": "#/$defs/step"}},
@@ -1246,7 +1315,32 @@ this contract (plan, error, event, stop, file) and for the result document of
         },
         "resident_share": {"type": "number", "minimum": 0, "maximum": 1},
         "resident": {"enum": ["budget", "page_cache"]},
-        "window_bytes": {"$ref": "#/$defs/count"}
+        "window_bytes": {"$ref": "#/$defs/count"},
+        "read_again": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "reason", "holds_bytes", "edges_bytes", "free_bytes",
+            "missing_bytes"
+          ],
+          "properties": {
+            "reason": {"type": "string"},
+            "holds_bytes": {"$ref": "#/$defs/count"},
+            "edges_bytes": {"$ref": "#/$defs/count"},
+            "free_bytes": {"$ref": "#/$defs/count"},
+            "missing_bytes": {"$ref": "#/$defs/count"},
+            "passes": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["low", "high", "bytes"],
+              "properties": {
+                "low": {"$ref": "#/$defs/count"},
+                "high": {"$ref": "#/$defs/count"},
+                "bytes": {"$ref": "#/$defs/count"}
+              }
+            }
+          }
+        }
       }
     },
     "holder": {
@@ -1384,12 +1478,12 @@ What the keys say, where the name is not enough:
   `most_bytes`, or its `least_bytes` when it is elastic or has no bound. `high` is the
   largest sum of `most_bytes`, but at most the budget when that is more than `value`: the
   ledger refuses a reservation past it (P-7).
-- `stages` gives each stage's figure (`bytes`) and what it holds until the run's checkpoint
-  (`counting_bytes`, the same without a checkpoint ahead). `checkpoint` is there only for a
-  plan admitted to its checkpoint: `counts` says what is counted there.
+- `stages` gives each stage's figure (`bytes`) and what it holds until the run's next
+  checkpoint (`counting_bytes`, the same without a checkpoint ahead). `checkpoint` is there
+  only for a plan admitted to its checkpoint: `counts` says what is counted there, and `then`,
+  in a run that counts twice, what is still open after it.
 - `state` is the operation's own state over the graph's `nodes`; `per_node` is true when it
-  grows with the nodes alone. `upper_bounds` is true when the figures of an experimental
-  operation are bounds that a run stays far below.
+  grows with the nodes alone.
 - `regime.ratio` is not rounded. `regime.resident` says what holds the edges of a plan in
   memory: the budget, or the page cache beside it. `regime.window_bytes` is the read window
   of a streamed plan, 0 in the other regimes. `regime.read_mode` is null for a build that
@@ -1400,6 +1494,11 @@ What the keys say, where the name is not enough:
   1 what the state, or the rest of a build, leaves of the budget.
   `regime.read_mode_because` does the same for the read mode (§ 3.2), and a step's `how`
   for its work.
+- `regime.read_again` is there when the run reads its file again (P-23): what the run holds
+  (`holds_bytes`), the edges that it reads there (`edges_bytes`), what is free for them
+  (`free_bytes`) and what is missing (`missing_bytes`); `passes`, from `low` to `high`, and the
+  `bytes` that the most of them read, only when they are known. PageRank on a directed graph
+  reads its in-lists alone, and a pass over lists that were built in memory reads no file.
 - `output.unkept` is there when a run has a result that its graph file cannot take (P-5):
   `kind` is then `none`, `needs_bytes` the most that the file would grow by, and with
   `no_room`, `available_bytes` what its disk has for it, less an `--out` on the same disk.
@@ -1408,7 +1507,7 @@ What the keys say, where the name is not enough:
   `tmpfs` without a limit): nothing is refused or left out for it.
 
 The engine writes no words. `everygraph-host` writes `regime.reason`,
-`regime.read_mode_reason`, each step's `work` and `output.unkept.reason` from these codes,
+`regime.read_mode_reason`, `regime.read_again.reason`, each step's `work` and `output.unkept.reason` from these codes,
 and draws the text of § 3.4 from the document alone (H-0).
 
 The plan of the ingest above, as that document (shortened: `call`, five of the seven
@@ -1525,19 +1624,49 @@ The `refusal` of § 3.5, inside a plan whose `fits` is `false`. It is the docume
   "schema": 1,
   "error": "InsufficientBudget",
   "message": "Not enough memory for this step.",
-  "why": "communities needs 4.3 GB on 16 threads: 3.9 GB for the quotient …",
+  "why": "communities needs at least 369 MB on 16 threads to count its first …",
   "step": "communities",
-  "needs_bytes": 4274731463,
+  "needs_bytes": 368840023,
   "budget_bytes": 300000000,
-  "smallest_budget_bytes": 4236805669,
-  "arithmetic": {"count": 3072441, "unit": "nodes", "bytes_each": 1363},
+  "smallest_budget_bytes": null,
+  "arithmetic": {"count": 3072441, "unit": "nodes", "bytes_each": 96},
   "machine_memory_bytes": 61000000000,
+  "cause": {
+    "code": "budget",
+    "threads": 16,
+    "parts": {"state_bytes": 296155246, "with": null},
+    "at_most_bytes": 4273866868,
+    "checkpoint": {
+      "counts": "the first quotient graph",
+      "then": "the second"
+    },
+    "on_disk": true,
+    "beyond_machine": false,
+    "ways": [
+      {
+        "change": {"kind": "budget", "memory_bytes": 4237540078},
+        "note": {"kind": "enough", "then": null},
+        "needs_bytes": 4237540078
+      },
+      {
+        "change": {"kind": "budget", "memory_bytes": 332513232},
+        "note": {"kind": "at_least", "then": null},
+        "needs_bytes": 332513232
+      }
+    ]
+  },
   "ways_forward": [
     {
       "command": "--memory 4.3GB",
       "python": "g.communities(memory=\"4.3GB\")",
-      "note": "the smallest budget that works",
-      "needs_bytes": 4236805669
+      "note": "enough for sure",
+      "needs_bytes": 4237540078
+    },
+    {
+      "command": "--memory 340MB",
+      "python": "g.communities(memory=\"340MB\")",
+      "note": "at least this; it may be refused again once it has counted",
+      "needs_bytes": 332513232
     }
   ],
   "changed": false
@@ -1632,6 +1761,12 @@ If the three do not fit 32 columns the second part is dropped, then the third.
 - **G-8** For a phase that runs until it converges, the total number of passes is not
   known: the detail is `pass 7 · 5.6 M/s`. The rate of a phase of passes counts the entries
   of the lists that it reads, not passes.
+- **G-24** A run that reads its graph file again (P-23) says so while it runs, for its rate
+  explains nothing: the bytes that the process has read from the disk since the run said it,
+  and from twice the edges on how many times the edges that is. Its line has no bar, for the
+  detail is up to 50 columns: `kcore        pass 12 · 38 GB read, 59 times the edges`. The
+  bytes are those that Linux counts for the process (`/proc/self/io`), also by other work in
+  it; on another system the line is the ordinary one. A run whose edges fit never shows it.
 - **G-9** When the phase finishes, the detail is replaced by exact figures, never rounded.
 - **G-10** On a terminal the running line is redrawn in place at most 4 times a second and
   at least once a second, and the lines above it never move. Nothing else is redrawn.
@@ -1835,7 +1970,8 @@ and, by kind:
 | | `elapsed_seconds` | number | time in this phase |
 | | `detail` | string or null | the finished detail of § 4.1, for final states |
 | | `peak_memory_bytes` | integer | peak so far in this phase |
-| `warning` | `code` | string | a stable identifier: `slow-gzip`, `read-only`, `old-scratch` (§ 6.2) |
+| | `bytes_read` | integer | only in a run that reads its graph file again (P-23), on Linux: the bytes that the process has read from the disk since the run said so |
+| `warning` | `code` | string | a stable identifier: `slow-gzip`, `read-only`, `old-scratch`, `read-again`, `memory-open`, `begins-again` (§ 6.2) |
 | | `message` | string | the headline sentence |
 | | `why` | string or null | the consequence, with its numbers |
 | | `ways_forward` | array | ways, as in § 6.1 |
@@ -1922,7 +2058,8 @@ The same, as a schema. The stop object is defined here and used by the stop docu
         "eta_seconds": {"$ref": "#/$defs/rate"},
         "elapsed_seconds": {"type": "number", "minimum": 0},
         "detail": {"type": ["string", "null"]},
-        "peak_memory_bytes": {"$ref": "#/$defs/count"}
+        "peak_memory_bytes": {"$ref": "#/$defs/count"},
+        "bytes_read": {"$ref": "#/$defs/count"}
       },
       "required": [
         "name", "index", "count", "state", "unit", "done", "total",
@@ -1933,7 +2070,12 @@ The same, as a schema. The stop object is defined here and used by the stop docu
     "warning_event": {
       "properties": {
         "event": {"const": "warning"},
-        "code": {"enum": ["slow-gzip", "read-only", "old-scratch"]},
+        "code": {
+          "enum": [
+            "slow-gzip", "read-only", "old-scratch",
+            "read-again", "memory-open", "begins-again"
+          ]
+        },
         "message": {"type": "string"},
         "why": {"type": ["string", "null"]},
         "ways_forward": {
@@ -2511,13 +2653,15 @@ Three patterns, and no others.
   log or a traceback carries everything:
 
 ```text
-InsufficientBudget: communities() needs 4.3 GB on 16 threads: 3.9 GB for the
-quotient graphs, 178 MB for the level state and 199 MB for the rest; the budget
-is 300 MB.
-The edges stay on disk either way.
+InsufficientBudget: communities() needs at least 368 MB on 16 threads to count
+its first quotient graph: 296 MB for per-node state (3,072,441 nodes × 96
+bytes), and 72.3 MB for buffers and the graph's indexes; the budget is 300 MB.
+Once it is counted, it needs at most 4.3 GB. The edges stay on disk either way.
 
   Ways forward:
-    g.communities(memory="4.3GB")     the smallest budget that works
+    g.communities(memory="4.3GB")     enough for sure
+    g.communities(memory="340MB")     at least this; it may be refused again
+                                      once it has counted
 
 Nothing was changed.
 ```
@@ -2545,7 +2689,7 @@ Nothing was changed.
 
   | `cause.code` | What it carries |
   |---|---|
-  | `budget` | The `threads` that need `needs_bytes`; what that is made of as `parts`; what a build's budget promises as `named` (P-22); `on_disk`; `beyond_machine`; `copy`, what the plain copy showed (P-22); `scratch_in_memory` (P-18). |
+  | `budget` | The `threads` that need `needs_bytes`; what that is made of as `parts`; what a budget named at a count promises as `named`, for a run with a count ahead what it counts there as `checkpoint` and what is enough as `at_most_bytes` (P-22); `on_disk`; `beyond_machine`; `copy`, what the plain copy showed (P-22); `scratch_in_memory` (P-18). |
   | `above_machine` | P-16: `asked_bytes`, `free_bytes`, `default_bytes`. |
   | `cannot` | For `Unsupported`, the entry's own `reason` (`declared`) or the engine's reason by name; with `no_property`, the graph's `columns` that the call could read instead, the nearest name first. For `InvalidInput`, what the weight column holds that no weight may be (`docs/spec/graph-semantics.md` § 2.7). |
   | `not_kept` | The kept result that the plan was made for is not in the file. |
@@ -2727,16 +2871,24 @@ Nothing was changed.
             }
           ]
         },
-        "named": {"enum": ["exact", "out_adjacency", "identifiers"]},
-        "counted": {
+        "at_most_bytes": {"$ref": "#/$defs/count"},
+        "checkpoint": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["lists", "nodes", "entries"],
+          "required": ["counts"],
           "properties": {
-            "lists": {"type": "string"},
-            "nodes": {"$ref": "#/$defs/count"},
-            "entries": {"$ref": "#/$defs/count"}
+            "counts": {"type": "string"},
+            "then": {"type": "string"}
           }
+        },
+        "named": {
+          "enum": [
+            "exact",
+            "out_adjacency",
+            "identifiers",
+            "first_count",
+            "this_run"
+          ]
         },
         "on_disk": {"type": "boolean"},
         "beyond_machine": {"type": "boolean"},
@@ -2796,12 +2948,13 @@ Nothing was changed.
             "kind": {
               "enum": [
                 "none", "free", "default", "least", "least_for_all",
-                "smallest", "works", "for_all", "gives"
+                "smallest", "enough", "at_least", "for_all", "gives"
               ]
             },
             "bytes": {"$ref": "#/$defs/count"},
             "threads": {"type": "integer", "minimum": 1},
             "counted": {"type": "boolean"},
+            "then": {"type": ["string", "null"]},
             "words": {"type": "string"}
           }
         },
@@ -2980,15 +3133,21 @@ Nothing was written.
   with numbers; an empty line; what would avoid it, as commands; an empty line; and what
   happens now. One whose consequence fits its first sentence is that one line. It never stops
   the work and never asks.
-- **M-9** A warning is printed before the plan that it affects, and its numbers agree with
-  the plan's.
+  What stands over the ways says what they give: `Ways forward:`, or `Faster:`, `To be sure:`.
+  In Python it is a `RuntimeWarning` at the caller's line with the same sentences, without the
+  symbol and the empty lines, and a `warning` event for `progress=f`.
+- **M-9** A warning about a plan is printed before the plan, and its numbers agree with the
+  plan's. One that a run learns at a count is printed there, in place of the running line,
+  which goes on under it.
 
 | Code in the `warning` event | When | Where |
 |---|---|---|
 | `read-only` | A result cannot be kept in the graph file, for its disk or because it cannot be written: said before the work when the plan knows it (P-5), else after it. The result is returned, and computed again next time. In Python it is a `RuntimeWarning`. | both |
 | `old-scratch` | Another stopped run left scratch in the same place (R-10). | the command line's `ingest` |
 | `slow-gzip`: `planned #1112` | A gzip input is read on one core of several. | — |
-| `planned #1021` | The edges do not fit in the memory that is free beside the run, so it reads the file again and again: how much is missing. It names no budget, for the pages of the file are not in it. | — |
+| `read-again` | The edges do not fit in the memory that is free beside a run on the memory map, so it reads the file again and again (P-23). Said before the work, or at a count that makes it so. | both |
+| `memory-open` | At a count, a run with another ahead: its budget holds what it needs at least and not what is enough (P-22). | both |
+| `begins-again` | At a count, what was counted fits the budget only on fewer threads, or without what the session keeps beside the run, which begins again so (P-22). | both |
 
 A direction that was guessed is not a warning: the `edges` line of the summary states it
 (§ 3.4).
@@ -2998,6 +3157,45 @@ A direction that was guessed is not a warning: the `edges` line of the summary s
 ```console
 ! The result will not be kept in web.eg: the file cannot be written.
 ```
+
+**A file that does not fit beside its run.** It names no budget (P-23). Where the passes are
+known, the second line ends with them: `…, and 130 MB are free for them: 12 passes read
+7.7 GB.`, or for a bound `…: up to 52 passes read 33 GB.` Where the run leaves no memory,
+`…, and nothing is free for them.`
+
+```console
+! g.eg does not fit in memory beside this run: it is read many times.
+
+  The run holds 943 MB, the edges take 644 MB, and 130 MB are free for them.
+
+  Faster:
+    with 515 MB more free on the machine, or in the container's limit
+
+  The run goes on. Ctrl-C stops it safely.
+```
+
+**A run that may still need more than its budget.** When what is enough is more than the
+machine has, there is no way, and the second line ends with `The budget is 40 GB, and 51 GB
+are more than this machine has.`
+
+```console
+! communities may need more than its budget, late in the run.
+
+  It needs at least 31 GB, now its first quotient graph is counted, and at most
+  51 GB, by the size of the second. The budget is 40 GB.
+
+  To be sure:
+    --memory 51GB           enough, whatever the size of the second
+
+  The run goes on. Ctrl-C stops it safely.
+```
+
+For a call that is not deterministic (P-22) the second line is `What it counts changes from run
+to run, and 1.9 GB is enough for any. The budget is 620 MB.`, and the way is `enough for sure`.
+
+**A run that begins again** says it in one line: `communities begins again on 4 threads: what
+it counted does not fit its budget on 16.`, or where the threads stay, `communities begins again
+in less memory: what it counted does not fit its budget.`
 
 **Scratch left by another run:**
 
@@ -3219,7 +3417,8 @@ stand for `everygraph-cli` and so on.
 | P-11 | With stated figures of a system, and with none, the default budget follows the rule. The Linux probe runs on fake cgroup trees; on macOS and Windows the figures are compared with the system's own. Two graphs of one process share the budget. | `core/tests/all/system_memory.rs`, `io/tests/all/memory_query.rs`, `io/tests/commit_limit.rs`, `io/tests/job_memory_limit.rs`, `engine/tests/planner/` |
 | P-19, P-20 | The plan's schema has no key in seconds outside `measured`. A run with a fake clock and fake read counters fills `measured` with the rates that the counters give. | `engine/tests/planner/documents.rs`, `engine/tests/measured.rs` |
 | P-21 | The no-OOM suite runs each operation in a control group whose hard limit is its budget. The heap beyond the ledger stays within `16 MiB + t × 2 MiB`; kept blocks and bytes not yet on the drive leave room for the whole reserve. The validation matrix runs each cold cell of the planner's choice again under its tight limit. | `memtest/tests/cgroup.rs`, `io/tests/`, `engine/tests/planner/admission.rs`, `tools/matrix.py` |
-| P-22 | At budgets between what is held until the checkpoint and the upper bound, a run goes to its checkpoint, then continues or is refused with the exact smallest budget; a run at that budget succeeds, and one byte less is refused. With each reservation refused in turn, and with statistics that lie, a run ends with its result or with the refusal, the ledger back at its start and the graph file unchanged. An ingest is refused at most once at each of its two checkpoints. | `engine/tests/planner/checkpoints.rs`, `engine/tests/planner/faults.rs`, `engine/tests/planner/builds.rs`, `cli/tests/all/ingest.rs`, `py/tests/test_kernels.py`; the fuzz target `stats` |
+| P-22 | At budgets between what is held until the checkpoint and the upper bound, a run goes to its checkpoint, then continues or is refused with the exact smallest budget; a run at that budget succeeds, and one byte less is refused. An operation that counts twice, at budgets on each side of its first count, of its exact need and of what is enough: the refusal with both figures, the warning, the run that begins again. The communities of graphs on each side of each figure, and their fast mode many times at what its refusals call enough. With each reservation refused in turn, and with statistics that lie, a run ends with its result or with the refusal, the ledger back at its start and the graph file unchanged. An ingest is refused at most once at each of its two checkpoints. | `engine/tests/planner/checkpoints.rs`, `engine/tests/planner/faults.rs`, `engine/tests/planner/builds.rs`, `host/tests/all/counts.rs`, `cli/tests/all/commands.rs`, `cli/tests/all/ingest.rs`, `py/tests/test_kernels.py`; the fuzz target `stats` |
+| P-23, G-24 | A graph under a limit below and above what holds its edges beside the run, and a small budget with much free memory: the plan says it, or says nothing. Under a hard limit, a run with the memory that was named reads the edges from the disk once, and with less it reads them again. The recorded events of each. | `host/tests/all/counts.rs`, `host/tests/all/progress.rs`, `memtest/tests/cgroup.rs`, `py/tests/test_progress.py` |
 | M-5, G-15 – G-17, G-19 | Every document that a test produces is validated against the schemas of this document and of `docs/api-sketch.md` § 5.3, read from the documents themselves. On recorded streams: `plan` first, exactly one final event, one final `phase` event per phase, one `job` in all. | `py/tests/conftest.py`, `py/tests/test_progress.py`, `everygraph-fixtures/src/schema.rs` |
 | G-1, G-2, G-21 | Every phase name of the registry matches `^[a-z]{1,11}$`, and the phases of a run are those of its plan. In every phase `done` never goes down and reaches the total before the final event. | `py/tests/test_progress.py`, `py/tests/test_kernels.py` |
 | G-5 – G-10 | The detail of a running line on stated counts. The same properties on every recorded stream, and the redraws under a fake clock, are `planned #1028`. | `host/tests/all/progress.rs` |

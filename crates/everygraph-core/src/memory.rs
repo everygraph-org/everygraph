@@ -296,6 +296,12 @@ pub trait MemoryAccountant: Send + Sync {
     fn trim_claim(&self, claim: Claim) {
         let _ = claim;
     }
+
+    /// Raises the limit to `bytes` if it is lower ([`Budget::raise_to`]). An accountant
+    /// without a limit does nothing.
+    fn raise_to(&self, bytes: u64) {
+        let _ = bytes;
+    }
 }
 
 /// A reservation was refused because it does not fit in what is left of the budget.

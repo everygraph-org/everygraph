@@ -33,6 +33,11 @@ The change, in `crates/everygraph-community/src/leiden.rs`:
 +        || stats.communities == n
 ```
 
+**A `.jsonl` of `no-oom`** has one run of the command line in each row, under a hard limit
+with no swap and with no page of the file in memory: the plan of `explain` under that limit,
+the warnings of the run, the bytes that it read from the disk and the peak of its group. A
+`status` of 137 is a run that was stopped after `seconds`.
+
 **The rows of `small-graphs`** come from `examples/map_bench.rs` of `everygraph-map`: `encode` and
 `tree`, then `layout --places` (large graphs) or `--store` (small ones). "Before" is commit
 `3ed4a5515`, and the other is the pull request of #1047.

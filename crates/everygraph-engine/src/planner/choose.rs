@@ -176,8 +176,9 @@ struct Stream {
 /// keeps what the entry declares of its own while the run that holds it to its end fits,
 /// in a regime as fast as that of the run that frees it; else the run builds it for the
 /// call alone, and what the session kept of it is dropped first. A run under way goes on as
-/// it was planned. `short` says that no plan fits on the fewest threads the call takes: a
-/// stream then reads direct when the budget does not hold it through the page cache.
+/// it was planned. `short` says that the budget does not hold the peak on these threads, the
+/// most that the call takes in it: a stream then reads direct when the budget does not hold
+/// it through the page cache.
 pub(super) fn choose(
     call: &Call,
     graph: &GraphFacts,
@@ -293,7 +294,7 @@ struct Choice<'a> {
     machine: &'a Machine,
     request: &'a Request,
     threads: NonZeroUsize,
-    /// Whether no plan fits on the fewest threads ([`choose`]).
+    /// Whether the budget does not hold the peak on these threads ([`choose`]).
     short: bool,
     /// Whether the run builds what the entry declares of its own for the call alone.
     own_alone: bool,
@@ -527,8 +528,8 @@ impl<'a> Choice<'a> {
                 return (self.stream_reading(tier, cost, mode), why);
             };
             // The stream that reads through the page cache: what the page cache could
-            // use beside it, and what the budget lacks of it where no plan fits on the
-            // fewest threads, decide. A direct stream needs less only where it counts
+            // use beside it, and what the budget lacks of it when it is short, decide. A
+            // direct stream needs less only where it counts
             // less of the index: not where the session's earlier runs left it charged.
             let through_cache = self.stream_reading(tier, cost, ReadMode::Buffered);
             let peak = self.peak(&through_cache.stages, through_cache.files);
@@ -556,7 +557,7 @@ impl<'a> Choice<'a> {
     fn stream_reading(&self, tier: Tier, cost: &cost::Cost, mode: ReadMode) -> Stream {
         let files = holds(self.call, self.graph, self.request, mode);
         let budget = everygraph_core::ledger_within(self.whole, self.threads.get(), files);
-        let reads = self.counted().map(|c| c.window);
+        let reads = self.counted().and_then(|c| c.window);
         let (cost, window) = cost::streamed(cost.clone(), self.graph, budget, reads);
         let (stages, drops) = self.stages(tier, &cost, budget);
         Stream {

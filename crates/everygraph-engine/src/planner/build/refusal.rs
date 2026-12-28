@@ -30,7 +30,10 @@ pub(super) fn refusal(
     let exact = named == Some(NamedBudget::Exact);
     let then = match named {
         None => StillNeeds::PerNode,
-        Some(NamedBudget::Exact) => StillNeeds::Nothing,
+        // The last two are of an operation.
+        Some(NamedBudget::Exact | NamedBudget::FirstCount | NamedBudget::ThisRun) => {
+            StillNeeds::Nothing
+        }
         Some(NamedBudget::OutAdjacency) => StillNeeds::InAdjacency,
         Some(NamedBudget::Identifiers) => StillNeeds::LargestLists,
     };
@@ -43,7 +46,7 @@ pub(super) fn refusal(
     };
     let mut ways = Vec::new();
     if !fits_machine(least) {
-        ways.push(Way::machine(least));
+        ways.push(Way::machine(least, WayNote::None));
     } else if rounded(least) == rounded(most) {
         let (bytes, note) = if exact {
             let note = WayNote::Smallest {
@@ -78,7 +81,8 @@ pub(super) fn refusal(
         threads: if before { threads } else { one.threads.get() },
         parts,
         named,
-        lists: None,
+        at_most_bytes: None,
+        counting: None,
         on_disk: false,
         budget_bytes: plan.budget,
         smallest_budget_bytes: exact.then_some(least),

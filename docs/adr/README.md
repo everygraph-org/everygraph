@@ -49,8 +49,8 @@ would change it. This index is the only list of the decisions.
 | ADR | Decision | Status | Open |
 |---|---|---|---|
 | [0044](0044-two-guarantees.md) | **Two guarantees, and no promise of a speed:** a run stays within its memory, and the same question has the same answer | accepted | #439 |
-| [0035](0035-what-the-budget-covers.md) | **What the budget covers.** Every byte of the engine is counted; what the system holds for the process is in a reserve of two terms and a margin, checked by runs under a hard limit | accepted | #298, #525, #852, #1021, #1028 |
-| [0031](0031-planner-v2.md) | **The planner** counts memory exactly from what each stage declares, takes the obvious choice, names the smallest budget when it refuses, and predicts no time | accepted | #1021, #448, #435, #434, #447, #464, #525 |
+| [0035](0035-what-the-budget-covers.md) | **What the budget covers.** Every byte of the engine is counted; what the system holds for the process is in a reserve of two terms and a margin, checked by runs under a hard limit | accepted | #298, #525, #852, #1028 |
+| [0031](0031-planner-v2.md) | **The planner** counts memory exactly from what each stage declares, takes the obvious choice, names a budget that works when it refuses, and predicts no time | accepted | #448, #435, #434, #447, #464, #525 |
 | [0014](0014-deterministic-by-default.md) | **The same bits by default,** on any machine, thread count, budget and way to read the graph; a fast mode only when the caller asks | accepted | #54, #60, #93 |
 | [0030](0030-validation-matrix.md) | **A default enters only after the validation matrix** of graph families, sizes, budgets and machines; there are no numeric targets | accepted | #525, #434, #451, #114 |
 
@@ -77,7 +77,7 @@ would change it. This index is the only list of the decisions.
 | [0002](0002-portable-core.md) | **The core is portable by construction:** no file, thread or map of its own; builders count, then fill; every large allocation can fail | accepted | #613 |
 | [0012](0012-edge-map-framework.md) | **A kernel is written once,** over one framework that reads lists from memory, a map, a stream or a view | accepted | #434 |
 | [0034](0034-per-node-array.md) | **One type for every array of one value for each node,** reserved before it is allocated, with its placement | accepted | #114, #309, #613 |
-| [0011](0011-execution-regimes.md) | **Three ways to run a graph:** in memory, streamed, mapped; the choice follows from bytes and never changes a result | accepted | #448, #434, #60, #1021, #585, #525 |
+| [0011](0011-execution-regimes.md) | **Three ways to run a graph:** in memory, streamed, mapped; the choice follows from bytes and never changes a result | accepted | #448, #434, #60, #585, #525 |
 | [0013](0013-threads-per-kernel.md) | **A run takes the physical cores that the process may use,** and fewer on a small graph or a small budget | accepted | #1054, #22, #259 |
 | [0010](0010-views-mask-or-materialize.md) | **A view is a mask or a graph of its own.** The planner chooses, and both give the same bits | accepted | #1037, #93 |
 
@@ -87,7 +87,7 @@ would change it. This index is the only list of the decisions.
 |---|---|---|---|
 | [0032](0032-operation-registry.md) | **An operation is one declaration beside its kernel.** The planner, Python, the command line and the checks are derived from it | accepted | #641 |
 | [0033](0033-result-model.md) | **A result is named, typed columns over one of five domains,** known before the run, with a version for each operation | accepted | #1059, #114 |
-| [0015](0015-leiden-visiting-order.md) | **How Leiden runs:** blocks of nodes in a drawn order, one iteration by default, never a community in two parts | accepted | #1134, #60, #455, #61, #259, #1021 |
+| [0015](0015-leiden-visiting-order.md) | **How Leiden runs:** blocks of nodes in a drawn order, one iteration by default, never a community in two parts | accepted | #1134, #60, #455, #61, #259 |
 | [0021](0021-queries-traversal-api.md) | **Questions on nodes are a traversal API with limits.** There is no query language of our own | accepted | #840, #1043, #91, #110 |
 
 ### The map

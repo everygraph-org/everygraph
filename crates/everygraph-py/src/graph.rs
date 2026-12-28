@@ -509,8 +509,9 @@ impl Shared {
             }
         };
         let doc = note(grant.plan())?;
-        if let Some(reason) = doc["output"]["unkept"]["reason"].as_str() {
-            clock.leave_out(|| on_event.call1(("unkept", reason, None::<u64>, 0.0, 0)))?;
+        for warning in everygraph_host::message::of_plan(&doc) {
+            let (document, text) = crate::text::warning(&warning);
+            clock.leave_out(|| on_event.call1(("warning", document, text, 0.0, 0)))?;
         }
         let plan = grant.plan();
         let budget = grant.budget();

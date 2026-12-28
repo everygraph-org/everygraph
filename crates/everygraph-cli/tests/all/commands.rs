@@ -1420,10 +1420,10 @@ fn run_bytes(plan: &Value) -> u64 {
 
 /// Every call of the registry, as the JSON usage lists it, on an undirected and a
 /// directed graph: below the smallest budget its plan names it is refused before any
-/// work, or its plan says that it is decided at its checkpoint, where a graph this small
-/// passes; and at that budget it runs, its run within what the plan gives it beside the
-/// open graph. A call the graph cannot take is `Unsupported`; a plan without a bound
-/// names no smallest budget.
+/// work, and at that budget it runs, its run within what the plan gives it beside the
+/// open graph. One that counts what it needs on the way names the budget that is enough in its
+/// place, and ends at it. A call the graph cannot take is `Unsupported`; a plan without a
+/// bound names no smallest budget.
 #[test]
 fn every_call_runs_at_the_smallest_budget_its_plan_names() {
     let dir = graph("commands", "smallest");
@@ -1461,30 +1461,34 @@ fn every_call_runs_at_the_smallest_budget_its_plan_names() {
                     continue;
                 }
                 assert_eq!(out.status.code(), Some(4), "{args:?}: {}", stderr(&out));
-                // A plan without a bound names a lower bound of what it needs, and no
-                // budget.
-                let Some(smallest) = doc["smallest_budget_bytes"].as_u64() else {
-                    assert!(doc["needs_bytes"].as_u64().is_some(), "{args:?}: {doc}");
-                    unbounded += 1;
-                    continue;
+                let status = |fits| Some(if fits { 0 } else { 4 });
+                let ways = doc["ways_forward"].as_array().unwrap().iter();
+                let ways: Vec<u64> = ways.filter_map(|w| w["needs_bytes"].as_u64()).collect();
+                let smallest = match (doc["smallest_budget_bytes"].as_u64(), ways.as_slice()) {
+                    (Some(smallest), _) => smallest,
+                    // Decided once it has counted: the budget that is enough for sure.
+                    (None, &[enough, ..]) if doc["cause"]["at_most_bytes"].is_u64() => {
+                        let there = at(&format!("{enough}"), &["--json"]);
+                        assert_eq!(there.status.code(), Some(0), "{args:?}: {}", stderr(&there));
+                        counted += 1;
+                        continue;
+                    }
+                    // A plan without a bound names a lower bound of what it needs, and no
+                    // budget.
+                    (None, _) => {
+                        assert!(doc["needs_bytes"].as_u64().is_some(), "{args:?}: {doc}");
+                        unbounded += 1;
+                        continue;
+                    }
                 };
                 let below = format!("{}", smallest - 1);
-                let plan = document(&at(&below, &["--dry-run", "--json"]));
-                let counts = plan.get("checkpoint").is_some();
-                counted += u32::from(counts);
-                let status = |fits| Some(if fits { 0 } else { 4 });
                 let out = at(&below, &[]);
-                assert_eq!(
-                    out.status.code(),
-                    status(counts),
-                    "{args:?}: {}",
-                    stderr(&out)
-                );
+                assert_eq!(out.status.code(), Some(4), "{args:?}: {}", stderr(&out));
                 // A dry run of a plan that does not fit says how to run it only once it
                 // fits: the refusal follows it instead.
                 let mut explain = args.clone();
                 explain[0] = "explain";
-                for (budget, fits) in [(below.as_str(), counts), (&format!("{smallest}"), true)] {
+                for (budget, fits) in [(below.as_str(), false), (&format!("{smallest}"), true)] {
                     let explained = run(&dir, &[&explain[..], &["--memory", budget]].concat());
                     for out in [at(budget, &["--dry-run"]), explained] {
                         let text = stdout(&out);
@@ -1511,9 +1515,117 @@ fn every_call_runs_at_the_smallest_budget_its_plan_names() {
     // With pages of 16 KiB (macOS) the peak of communities on the undirected graph is the
     // result, rounded to pages: no count at a checkpoint lowers it.
     assert!(
-        ran >= 2 * 7 && unsupported >= 2 && counted >= 1,
+        ran >= 2 * 6 && unsupported >= 2 && counted >= 1,
         "{ran} ran, {unsupported} unsupported, {unbounded} without a bound, {counted} counted"
     );
+}
+
+/// Communities count what they need in two steps, and the command says at each what it knows:
+/// before the work, the least that gets the run to its first count and what is enough for
+/// sure; at the first count, a refusal with both ways, or in more memory a warning that it may
+/// still need more; at the second, the exact smallest budget. The run begins at each least and
+/// not one byte below it, and ends at each budget that is called enough, or the smallest.
+#[test]
+fn communities_say_at_each_count_what_they_need() {
+    let dir = dir("commands", "counts");
+    // 6,000 nodes of no structure: the first quotient graph keeps most of their pairs.
+    let mut state = 1_u64;
+    let mut next = || {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        state >> 33
+    };
+    let edges: String = (0..240_000)
+        .map(|_| format!("{} {}\n", next() % 6_000, next() % 6_000))
+        .collect();
+    std::fs::write(dir.join("g.txt"), edges).unwrap();
+    let ingest = [
+        "ingest",
+        "g.txt",
+        "--undirected",
+        "--duplicates",
+        "collapse",
+    ];
+    assert!(run(&dir, &ingest).status.success());
+    let at = |budget: u64| {
+        // Each run computes: the file keeps no result.
+        let _ = std::fs::remove_file(dir.join("h.eg"));
+        std::fs::copy(dir.join("g.eg"), dir.join("h.eg")).unwrap();
+        let budget = format!("{budget}");
+        let args = [
+            "run",
+            "communities",
+            "h.eg",
+            "--threads",
+            "1",
+            "--json",
+            "--memory",
+            &budget,
+        ];
+        let out = run(&dir, &args);
+        let said = stderr(&out)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        (out.status.code(), document(&out), said)
+    };
+    let ways = |doc: &Value| -> Vec<u64> {
+        let ways = doc["ways_forward"].as_array().unwrap().iter();
+        ways.map(|w| w["needs_bytes"].as_u64().unwrap()).collect()
+    };
+    let (status, before, _) = at(everygraph_core::PROCESS_RESERVE + 100_000);
+    assert_eq!(status, Some(4));
+    assert_eq!(before["smallest_budget_bytes"], Value::Null);
+    let &[enough, at_least] = ways(&before).as_slice() else {
+        panic!("{before}")
+    };
+    let (status, below, _) = at(at_least - 1);
+    assert_eq!((status, &below["when"]), (Some(4), &Value::Null), "{below}");
+
+    let (status, first, _) = at(at_least);
+    assert_eq!(
+        (status, &first["when"]),
+        (Some(4), &"checkpoint".into()),
+        "{first}"
+    );
+    assert_eq!(first["cause"]["named"], "first_count");
+    assert_eq!(first["smallest_budget_bytes"], Value::Null);
+    let &[safe, goes_on] = ways(&first).as_slice() else {
+        panic!("{first}")
+    };
+    assert!(
+        at_least < goes_on && goes_on < safe && safe <= enough,
+        "{first}"
+    );
+    assert_eq!(at(goes_on - 1).1["cause"]["named"], "first_count");
+
+    let warns = "warning: communities may need more than its budget, late in the run.";
+    let (status, second, said) = at(goes_on);
+    assert!(said.starts_with(warns), "{said}");
+    assert_eq!(
+        (status, &second["when"]),
+        (Some(4), &"checkpoint".into()),
+        "{second}"
+    );
+    assert!(second["cause"]["named"].is_null(), "{second}");
+    let smallest = second["smallest_budget_bytes"].as_u64().unwrap();
+    assert!(goes_on < smallest && smallest <= safe, "{second}");
+    let (status, below, said) = at(smallest - 1);
+    assert_eq!(
+        (status, &below["smallest_budget_bytes"]),
+        (Some(4), &smallest.into())
+    );
+    assert!(said.starts_with(warns), "{said}");
+    for (budget, open) in [(smallest, true), (safe, false), (enough, false)] {
+        let (status, done, said) = at(budget);
+        assert_eq!(
+            (status, done["cached"].as_bool()),
+            (Some(0), Some(false)),
+            "{done}"
+        );
+        assert_eq!(said.starts_with(warns), open, "at {budget}: {said}");
+    }
 }
 
 /// What a call holds beside its run, at the smallest budget its plan names, on a graph

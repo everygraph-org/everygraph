@@ -551,6 +551,10 @@ impl MemoryAccountant for Budget {
         self.pages
     }
 
+    fn raise_to(&self, bytes: u64) {
+        Self::raise_to(self, bytes);
+    }
+
     fn trim_claim(&self, claim: Claim) {
         if let Some(link) = &self.root {
             let ended = {

@@ -18,7 +18,8 @@ the product is for is in [DESIGN.md](DESIGN.md).
 ## How work is accepted
 
 - **No numeric targets.** A milestone is accepted on guarantees and recorded comparisons:
-  - no OOM: every refusal names a smallest budget, and that budget then runs;
+  - no OOM: every refusal names a budget that works, the smallest where it is known before
+    the work, and that budget then runs;
   - the same bits for deterministic operations on every machine, budget and thread count;
   - memory estimates monotone in the budget; a view never needs more than its parent;
   - recorded in every cell of the validation matrix: regret against the best measured
@@ -116,7 +117,6 @@ Close: #1132.
 
 | What a user gets | Issues |
 |---|---|
-| What a run reads and counts, said before and while it runs | #1021 |
 | What is planned is what is taken | #298, #835 |
 | Plans and refusals in clear words | #1027 |
 | A run that stops says why, stops soon, and stops before the system kills it; nobody waits in silence | #1028 |
@@ -282,7 +282,7 @@ are the issues of the themes above; `·` parts two themes.
 | Queue | Crates | Themes in order |
 |---|---|---|
 | Lists and kernels | `everygraph-format`, `everygraph-kernels` | #1141 · #438 · #670 · #585 · #435 · #448 · #434 · #472. When a file is free: #838, #834, then #1128, #52, #489, #65 |
-| Engine and entry points | `everygraph-engine`, `everygraph-host`, `everygraph-cli`, `everygraph-py`, `everygraph-query` | #837 and #1024 · #1021 · #874 · #298 and #835 · #1027 · #440, #641 and #613 · #840 · #1037 · #1043 · #1028 · #183 · #464 · #247 · #723 and #1146 · #1148. On the planner, after #298: #1054 |
+| Engine and entry points | `everygraph-engine`, `everygraph-host`, `everygraph-cli`, `everygraph-py`, `everygraph-query` | #837 and #1024 · #874 · #298 and #835 · #1027 · #440, #641 and #613 · #840 · #1037 · #1043 · #1028 · #183 · #464 · #247 · #723 and #1146 · #1148. On the planner, after #298: #1054 |
 | Entry points of the map | the same crates, between two themes of the queue above | #722 · #1033 · #1039 · #76 |
 | Ingest | `everygraph-ingest` | #1022 · #1142 · #33 · #1025 · #984 · #839 · #439 · #752 · #1029 · #1112. When Python is free: #83, #85 |
 | Groups | `everygraph-community`; the oracle | the early end of a level (the bug of #455) · #1134 in the long queue · #302 · #1059 · #281 · #259 and #1052 · #60. Beside them, on the oracle: #61 and #455 · #456 |
@@ -295,7 +295,7 @@ are the issues of the themes above; `·` parts two themes.
 - the map: #1124 and #302 ─► #722 ─► #1033, with #1031 ─► #75, with #1032 and
   #196 ─► #462;
 - a person's own data: #33 ─► #1025 ─► #450 ─► #1131;
-- groups larger than the memory: #1021 ─► #434, with #1134 ─► #60 ─► #457;
+- groups larger than the memory: #434, with #1134 ─► #60 ─► #457;
 - the release: #75 and #60 ─► #467; #451, #457 and #472 ─► #100; both, with the six
   closes ─► #468 ─► #105.
 
