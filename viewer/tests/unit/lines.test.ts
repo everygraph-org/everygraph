@@ -240,6 +240,9 @@ test("an arrow has its head where more goes in, and two when the smaller amount 
   for (const [i, [there, back, marks]] of cases.entries()) {
     const line = lines.find(({ ends }) => ends[1].id === i + 1)!;
     assert.deepEqual([line.marks, line.amount], [marks, (there ?? 0n) + (back ?? 0n)], `${there} and ${back}`);
+    // Lit from its other end, it is the same arrow.
+    const { lit } = await litAt(graphSource(graph).source, [graphTile(graph)], 6, { kind: "node", id: i + 1 });
+    assert.deepEqual(lit!.lines.map(({ ends, marks, bow }) => [ends.map(({ id }) => id), marks, bow]), [[[i + 1, 0], marks.toReversed(), -line.bow]]);
   }
 });
 

@@ -340,17 +340,26 @@ void main() {
 #endif
 }`;
 
+/** A loop: how far its middle is from that of its node, in each direction, and its radius, parts of the node's. */
+const LOOP = { away: 0.9, r: 0.85 } as const;
+
 /** A ring over the discs. */
 export const RING_VERTEX = `${HEAD}${VIEW}
 layout(location = 0) in vec3 a_disc;
-layout(location = 1) in vec4 a_form;    // whether it is drawn as a node, whether it is dashed, the first zoom, how far outside for the selection
+layout(location = 1) in vec4 a_form;    // whether it is drawn as a node, whether it is dashed, the first zoom, how far outside for the selection, −1 for a loop
 flat out vec3 v_disc;
+flat out vec3 v_node;                   // of a loop the node, which lies over it
 flat out vec3 v_form;                   // whether it is dashed, how much of it is there, half its width
 out vec2 v_at;
 void main() {
   float r = a_disc.z * u_scale;
   v_form = vec3(a_form.y, fade(a_form.z), a_form.w > 0.0 ? 1.0 : 0.5);
   v_disc = vec3(toView(a_disc.xy), a_form.x > 0.0 ? min(r, ${NODE_PX}.0) + (a_form.w > 0.0 ? 0.0 : 2.0) : r) + vec3(0, 0, a_form.w);
+  v_node = vec3(0);
+  if (a_form.w < 0.0) {
+    v_node = vec3(toView(a_disc.xy), min(r, ${NODE_PX}.0));
+    v_disc = vec3(v_node.xy + ${LOOP.away} * v_node.z * vec2(1, -1), ${LOOP.r} * v_node.z);
+  }
   vec2 corner = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2.0 - 1.0;
   v_at = clamp(v_disc.xy + corner * (v_disc.z + 2.0), -u_half - 1.0, u_half + 1.0);
   put(v_at);
@@ -359,10 +368,12 @@ void main() {
 export const RING_FRAGMENT = `${HEAD}${COVER}${DASHES}${OUTSIDE}
 uniform vec3 u_ink;
 flat in vec3 v_disc;
+flat in vec3 v_node;
 flat in vec3 v_form;
 in vec2 v_at;
 layout(location = 0) out vec4 o_colour;
 void main() {
+  if (distance(v_at, v_node.xy) < v_node.z) discard;
   float ring = cover(v_form.z - abs(outside(v_at, v_disc))) * (v_form.x > 0.0 ? dashes(v_at - v_disc.xy, v_disc.z, 1.0) : 1.0);
   o_colour = vec4(u_ink, 1) * (v_form.z > 0.5 ? 1.0 : 0.55) * ring * v_form.y;
 }`;

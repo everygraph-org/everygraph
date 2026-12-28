@@ -133,7 +133,7 @@ export async function showMap(place: HTMLElement, source: Source, options: MapOp
   }
 }
 
-const NO_LINES: Drawn = { lines: [], bandsEnd: new Map() };
+const NO_LINES: Drawn = { lines: [], bandsEnd: new Map(), loops: [] };
 
 const isSame = (a: Camera, b: Camera): boolean => a.x === b.x && a.y === b.y && a.zoom === b.zoom;
 

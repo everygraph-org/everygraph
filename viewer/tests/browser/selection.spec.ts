@@ -527,3 +527,30 @@ test("lines, markers and bars that say something have a contrast of 3 to 1, and 
     }
   }
 });
+
+test("the caption does not flicker while a pointer goes over regions, of which each asks for its own links", async ({ viewer, server }) => {
+  const map = await graphFile(WHEEL);
+  serves(server, map);
+  await drawn(viewer, server, "meeting", { hasOwnLines: true, width: 1300 });
+  const before = await text(viewer, ".caption");
+  /** What the caption says while the pointer goes over these regions. */
+  const saidOver = async (regions: readonly number[], ms: number): Promise<string[]> => {
+    server.answer = (request, response) => void setTimeout(() => answerRange(request, response, map), ms);
+    return viewer.evaluate(async ([regions, ms]) => {
+      const caption = document.querySelector("div")!.shadowRoot!.querySelector(".caption")!;
+      const said: string[] = [];
+      const watch = new MutationObserver(() => said.push(caption.textContent!));
+      watch.observe(caption, { childList: true });
+      for (const id of regions) {
+        window.map.set({ pointer: { kind: "region", id } }, "move");
+        await new Promise((resolve) => setTimeout(resolve, 4 * ms));
+      }
+      window.map.set({ pointer: null }, "move");
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      watch.disconnect();
+      return said;
+    }, [regions, ms] as const);
+  };
+  expect(await saidOver([2, 10, 20, 30, 40], 20)).toEqual([]);
+  expect(await text(viewer, ".caption")).toBe(before);
+});

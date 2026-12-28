@@ -4,7 +4,7 @@
 
 import { expect } from "@playwright/test";
 import { counted } from "../unit/expected.ts";
-import { captionIs, drawn, moved, strips } from "./map.ts";
+import { captionIs, colours, drawn, moved, strips } from "./map.ts";
 import { test } from "./page.ts";
 
 test("the caption says how much the lines show, how much they do not, and how much is in what is closed", async ({ viewer, server }) => {
@@ -39,4 +39,39 @@ test("the three amounts of a view are those of a recount of the file", async ({ 
       expect(sums, `${map} at ${JSON.stringify({ x, y, zoom })}`).toEqual(said);
     }
   }
+});
+
+test("a node that is linked to itself has a small ring beside it, and no other node has", async ({ viewer, server }) => {
+  let seen = 0;
+  for (const [name, isLooped] of [["full", true], ["grouped", true], ["uneven", false]] as const) {
+    await drawn(viewer, server, name, { hasOwnLines: true });
+    const { zoom, nodes, loops } = await viewer.evaluate(async () => {
+      const { source, limits } = window.map;
+      const count = source.about.arrays.get("adjacency.loops")?.count ?? 0;
+      const [ids, places] = [await source.values("order.map", 0, source.about.nodes), await source.values("positions", 0, 2 * source.about.nodes)];
+      return {
+        zoom: limits.most, loops: count === 0 ? [] : Array.from(await source.values("adjacency.loops", 0, count), Number),
+        nodes: Array.from<number | bigint, { id: number; x: number; y: number }>(ids as ArrayLike<number>, (id, i) => ({ id: Number(id), x: Number(places[2 * i]), y: Number(places[2 * i + 1]) })),
+      };
+    });
+    expect(loops.length > 0).toBe(isLooped);
+    for (const position of [...loops.slice(0, 3), ...nodes.keys()].slice(0, loops.length + 6)) {
+      const { id, x, y } = nodes[position]!;
+      await moved(viewer, { x, y, zoom });
+      const [middle, r] = await viewer.evaluate((id) => {
+        const { shown: { nodes }, size } = window.map;
+        return [[size.width / 2, size.height / 2] as const, nodes.find((node) => node.id === id)?.r ?? 0] as const;
+      }, id);
+      if (r < 6) continue;
+      // The points of the ring at its right and at its top.
+      const [away, own] = [0.9 * r, 0.85 * r];
+      const around = [0, Math.PI / 2].flatMap((t) => [-1, 0, 1].map((by): [number, number] =>
+        [middle[0] + away + (own + by) * Math.cos(t), middle[1] - away - (own + by) * Math.sin(t)]));
+      const [ground, ...all] = await colours(viewer, [[middle[0] + away, middle[1] - away - 1], ...around]);
+      const isRing = [0, 3].every((i) => all.slice(i, i + 3).some((colour) => colour[0]! - ground![0]! > 60));
+      expect(isRing, `${name}: node ${id}`).toBe(loops.includes(position));
+      seen++;
+    }
+  }
+  expect(seen).toBeGreaterThan(10);
 });

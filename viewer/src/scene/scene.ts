@@ -49,12 +49,12 @@ export interface Lines {
   readonly look: Uint8Array<ArrayBuffer>;
 }
 
-/** Rings over the discs: around what is under the pointer, two around what is selected, and where a line lit with it ends at a region without an outline. */
+/** Rings over the discs: beside a node with a kept loop, around what is under the pointer, two around what is selected, and where a line lit with it ends at a region without an outline. */
 export interface Rings {
   readonly count: number;
   /** `x`, `y`, `r`. */
   readonly place: Float32Array<ArrayBuffer>;
-  /** Whether it is drawn as a node, whether it is dashed, from which zoom it is there, and for one of the two around the selection how many pixels it is outside; 0 for the others. */
+  /** Whether it is drawn as a node, whether it is dashed, from which zoom it is there, and for one of the two around the selection how many pixels it is outside; 0 for the others, and −1 for a loop. */
   readonly form: Float32Array<ArrayBuffer>;
 }
 
@@ -90,6 +90,8 @@ export interface Scene {
   /** The most important first: by zoom, degree and id. */
   readonly nodes: Discs;
   readonly lines: Lines;
+  /** Beside their nodes, from their zooms on. */
+  readonly loops: Drawn["loops"];
   readonly layers: readonly Layer[];
   readonly labels: readonly Label[];
 }
@@ -119,7 +121,7 @@ interface Contents {
 }
 
 export function sceneOf(
-  tiles: readonly Tile[], map: MapFigures, parentOf: ParentOf, { lines, bandsEnd }: Drawn, inkOf?: InkOf,
+  tiles: readonly Tile[], map: MapFigures, parentOf: ParentOf, { lines, bandsEnd, loops }: Drawn, inkOf?: InkOf,
 ): Scene {
   // An entity has one record in every tile that holds it.
   const byZoom = tiles.toSorted((a, b) => a.z - b.z);
@@ -176,7 +178,7 @@ export function sceneOf(
       });
     }
   }
-  return { regions: discs, nodes: dots, lines: linesFor(lines, inkOf), layers: layersOf(discs, lines), labels };
+  return { regions: discs, nodes: dots, lines: linesFor(lines, inkOf), loops, layers: layersOf(discs, lines), labels };
 }
 
 /**
@@ -290,8 +292,12 @@ export function linesFor(list: readonly Line[], inkOf: InkOf = (ink) => ink): Li
 /** From the edge of what is selected to the middle of each ring. */
 const SELECTED_PX = [3, 7] as const;
 
-export function ringsFor({ regions, nodes }: Scene, pointer: Pointed | null, lit: readonly Line[], selected: End | null): Rings {
+export function ringsFor({ regions, nodes, loops }: Scene, pointer: Pointed | null, lit: readonly Line[], selected: End | null): Rings {
   const [place, form]: [number[], number[]] = [[], []];
+  for (const { node: { x, y, r }, first } of loops) {
+    place.push(x, y, r);
+    form.push(1, 0, first, -1);
+  }
   const ring = ({ place: places, look }: Discs, i: number, from: number): void => {
     place.push(...places.subarray(3 * i, 3 * i + 3));
     form.push(Number(places === nodes.place), look[4 * i + 1]! & DASHED, from, 0);

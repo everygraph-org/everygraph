@@ -34,6 +34,8 @@ export interface Contents {
   readonly rows: readonly Rows[];
   /** Whether a node has one link in the whole graph, by its place after the regions. */
   readonly areSingle: readonly boolean[];
+  /** The nodes with a kept loop, by their places after the regions. */
+  readonly loops: readonly number[];
 }
 
 /** The most entries that are read for the pairs of one region, or for the links of one node. */
@@ -70,12 +72,13 @@ export async function contentsOf(
   const points = places.flatMap((run) => Array.from({ length: run.length / 2 }, (_, i) => ({ x: Number(run[2 * i]), y: Number(run[2 * i + 1]) })));
   const without = (): Contents => ({
     members: [...regions.map((region) => ({ ...region, volume: 0 })), ...points.map((point) => ({ ...point, r: null, volume: 0 }))],
-    inside, nodes, ids, pairs: null, rows: [], areSingle: [],
+    inside, nodes, ids, pairs: null, rows: [], areSingle: [], loops: [],
   });
   if (entries > MOST_ENTRIES) return without();
 
   const far = regions.map((region, i) => ({ ...region, i })).filter(({ parent }) => parent !== inside.region.id);
-  const [blocks, outer] = await Promise.all([
+  const [loops, blocks, outer] = await Promise.all([
+    loopsIn(source, tree, nodes),
     Promise.all(holders.map(({ id }) => spanOf(source, tree, MATRIX, id, id + 1))),
     Promise.all(far.map(({ id }) => spanOf(source, tree, OUTER, id, id + 1))),
   ]);
@@ -142,9 +145,28 @@ export async function contentsOf(
       ...regions.map((region) => ({ ...region, volume: sizes.get(region.id)! })),
       ...points.map((point, i) => ({ ...point, r: null, volume: volumes[i]! })),
     ],
-    inside, nodes, ids, pairs, rows,
+    inside, nodes, ids, pairs, rows, loops,
     areSingle: rows.flatMap(({ starts }) => starts.slice(1).map((end, i) => end - starts[i]! === 1)),
   };
+}
+
+const LOOPS = "adjacency.loops";
+/** Which of these nodes, map positions that increase, have a kept loop. */
+async function loopsIn(source: Source, tree: Tree, nodes: readonly number[]): Promise<number[]> {
+  const count = source.about.arrays.get(LOOPS)?.count ?? 0;
+  if (count === 0 || nodes.length === 0) return [];
+  const firstFrom = async (position: number): Promise<number> => {
+    let [low, high] = [0, count];
+    while (low < high) {
+      const middle = (low + high) >>> 1;
+      if ((await tree.values(LOOPS, middle, middle + 1))[0]! < position) low = middle + 1;
+      else high = middle;
+    }
+    return low;
+  };
+  const [from, to] = [await firstFrom(nodes[0]!), await firstFrom(nodes.at(-1)! + 1)];
+  const there = new Set((await tree.values(LOOPS, from, to)).map(Number));
+  return nodes.flatMap((position, i) => (there.has(position) ? [i] : []));
 }
 
 /** How many entries say the pairs of a region; more than can be when the file has not all of them. */

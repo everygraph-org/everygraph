@@ -117,12 +117,20 @@ export interface Tiles {
 /** From the top left to the bottom right, on the map. */
 export type Area = readonly [left: number, top: number, right: number, bottom: number];
 
+/** A node of a graph that kept its loops, with a link from it to itself. */
+export interface Loop {
+  readonly node: End;
+  readonly first: number;
+}
+
 /** What the lines of a view are, as far as it is known now. */
 export interface Drawn {
   /** Those of one depth together, from the weak to the strong. */
   readonly lines: readonly Line[];
   /** Of each region with a band here, the zoom at which its last one is gone: up to it there is something to see where they end. */
   readonly bandsEnd: ReadonlyMap<number, number>;
+  /** The nodes that are linked to themselves, each from this zoom on. */
+  readonly loops: readonly Loop[];
 }
 
 /** The lines of one map. A tile has none, so what they come from is read from the map's arrays, and is there later. */

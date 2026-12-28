@@ -11,7 +11,7 @@ import { openMap } from "../../src/source/static.ts";
 import { short, written } from "../../src/words.ts";
 import { expected, mapFile } from "./expected.ts";
 
-const NO_LINES: Drawn = { lines: [], bandsEnd: new Map() };
+const NO_LINES: Drawn = { lines: [], bandsEnd: new Map(), loops: [] };
 
 type Row = [id: bigint, ...bigint[]];
 interface SaidTile {
@@ -274,7 +274,7 @@ test("the lines of a depth come after its discs and before those of the next one
     bow: 0.1, width: 2, ink: 0.5, depth, first: 0, last: NEVER, marks: ["dot", "head"], isDash: depth === 1, amount: 1n,
   });
   const lines = [line(0), line(1), line(1), line(ABOVE)];
-  const { regions, layers, lines: listed } = sceneOf(tiles, map.about, await parentsOf(map), { lines, bandsEnd: new Map() });
+  const { regions, layers, lines: listed } = sceneOf(tiles, map.about, await parentsOf(map), { lines, bandsEnd: new Map(), loops: [] });
   const depth = (disc: number): number => regions.look[4 * disc + 2]!;
   const drawn = layers.flatMap(({ discs, lines }) => [
     ...Array.from({ length: discs[1] - discs[0] }, (_, i) => `disc ${discs[0] + i}`),

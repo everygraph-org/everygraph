@@ -10,7 +10,7 @@ import { writtenAmount } from "../words.ts";
 import { add, Amounts, less, turned, type Joint, type Ways } from "./amounts.ts";
 import { allOpen, contentsOf, linksOf, outerOf, readAhead, type AllOpen, type Contents, type Joined, type Outer, type Own } from "./contents.ts";
 import { Known } from "./known.ts";
-import { ABOVE, INK, LIT_INK, type Area, type Drawn, type End, type Line, type LineLayer, type LineRule, type Lit, type Mark, type Name, type Overview, type Tiles } from "./line.ts";
+import { ABOVE, INK, LIT_INK, type Area, type Drawn, type End, type Line, type LineLayer, type LineRule, type Lit, type Loop, type Mark, type Name, type Overview, type Tiles } from "./line.ts";
 import { calledNode, calledRegion, type Called } from "./names.ts";
 import { discOf, ofNode, ofRegion, type Reached, type Seen } from "./reach.ts";
 import { bowOf, LINK_BOW, NODE_LINES, rank, tightest, type Amount } from "./rule.ts";
@@ -101,7 +101,7 @@ function headsOf([there, back]: Ways): readonly [Mark, Mark] {
 export const everyLine: LineRule = (source, changed) => {
   const amounts = Amounts.of(source);
   return amounts === null
-    ? { of: () => ({ lines: [], bandsEnd: new Map() }), isSettled: true, isMissing: false, failure: undefined, lit: () => null, sums: () => null, called: () => undefined, overview: undefined, retry() {}, stop() {} }
+    ? { of: () => ({ lines: [], bandsEnd: new Map(), loops: [] }), isSettled: true, isMissing: false, failure: undefined, lit: () => null, sums: () => null, called: () => undefined, overview: undefined, retry() {}, stop() {} }
     : new Layer(source, amounts, changed);
 };
 
@@ -160,7 +160,7 @@ class Layer implements LineLayer {
     this.#limit = limit;
     const here = presentIn(tiles, area);
     const insides = this.#open(here, limit);
-    const lines: Line[] = [];
+    const [lines, loops]: [Line[], Loop[]] = [[], []];
     const [nodes, untilOf, bandsEnd] = [new Map<number, Placed>(), new Map<string, number>(), new Map<number, number>()];
     const groups: Group[] = [];
     for (const inside of insides.values()) {
@@ -177,6 +177,10 @@ class Layer implements LineLayer {
       for (const [i, position] of group.nodes.entries()) {
         const at = ends[regions.length + i];
         if (at !== undefined) nodes.set(position, { at, home: inside });
+      }
+      for (const i of group.loops) {
+        const at = ends[regions.length + i];
+        if (at !== undefined) loops.push({ node: at.end, first: zoomAt(Math.max(open, at.from)) });
       }
       const depth = id === 0 ? 0 : here.regions.get(id)?.depth ?? Math.min(...ends.map((end) => end?.depth ?? ABOVE)) - 1;
       for (const { pair, room, linksRoom, bow, ink } of group.order) {
@@ -209,7 +213,7 @@ class Layer implements LineLayer {
     for (const known of [this.#insides, this.#groups, this.#allOpen, ...Object.values(this.#called)]) known.sweep();
     lines.sort((a, b) => a.depth - b.depth || a.ink - b.ink || a.width - b.width);
     this.#view = { here, insides, nodes, lines, untilOf, scale: scaleAt(zoom) };
-    return { lines, bandsEnd };
+    return { lines, bandsEnd, loops };
   }
 
   lit(what: Name | readonly [Name, Name] | null, box: Area, zoom: number): Lit | null {
