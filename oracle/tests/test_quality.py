@@ -13,7 +13,7 @@ import polars as pl
 import pytest
 from sklearn import metrics
 
-from everygraph_oracle_ref.quality import csr, measure, tools
+from everygraph_oracle_ref.quality import csr, graphs as sources, measure, tools
 from everygraph_oracle_ref.quality.csr import Csr
 
 
@@ -180,3 +180,11 @@ def test_the_graph_of_the_rows_is_igraphs():
             assert g.targets[a:b].tolist() == sorted(set(h.neighbors(v))), name
             if w is not None:
                 assert g.weights[a:b].tolist() == [h.es[h.get_eid(v, t)]["weight"] for t in g.targets[a:b].tolist()], name
+
+
+def test_an_edge_list_is_read_by_place_with_its_quotes(tmp_path):
+    (tmp_path / "edges.tsv").write_text('author\tpaper\tweight\nb\t"a ""c"""\t0.5\nb\tb\t9\n"a ""c"""\tb\t2\nz\tz\t1\n')
+    sources._read(tmp_path / "edges.tsv", True, tmp_path)
+    g = Csr.load(tmp_path)
+    assert pl.read_parquet(tmp_path / "names.parquet")["node"].to_list() == ['a "c"', "b", "z"]
+    assert (g.offsets.tolist(), g.targets.tolist(), g.weights.tolist()) == ([0, 1, 2, 2], [1, 0], [2.5, 2.5])

@@ -284,7 +284,7 @@ def prepare(name: str, data: Path | None, work: Path, everygraph: Path) -> Path:
 
 def _read(edges: Path, weighted: bool, d: Path) -> None:
     """`edges.tsv` as names.parquet and the CSR."""
-    rows = pl.read_csv(edges, separator="\t", quote_char=None, infer_schema_length=None, new_columns=["source", "target", "weight"][: 2 + weighted])
+    rows = pl.read_csv(edges, separator="\t", infer_schema_length=None, new_columns=["source", "target", "weight"][: 2 + weighted])
     names = pl.concat([rows["source"], rows["target"]]).unique().sort().rename("node").to_frame().with_row_index("place")
     ends = [rows.select(pl.col(end)).join(names, left_on=end, right_on="node", how="left", maintain_order="left")["place"].to_numpy() for end in ("source", "target")]
     w = rows["weight"].to_numpy() if weighted else None
