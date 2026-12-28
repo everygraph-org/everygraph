@@ -847,6 +847,20 @@ fn python_call(asked: &ParsedCall, integers: Option<bool>) -> String {
     format!("g.{}({})", asked.name, given.join(", "))
 }
 
+/// The command that writes every row of the result of `asked` on `graph`: a row for each
+/// node, where what is printed is the first ones.
+fn whole_command(asked: &ParsedCall, graph: &Path) -> String {
+    let mut words = vec![
+        "run".to_owned(),
+        asked.name.to_owned(),
+        graph.display().to_string(),
+    ];
+    words.extend(asked.nodes.iter().map(|(_, text)| text.clone()));
+    words.extend(operations::options(asked));
+    words.extend(["--out".to_owned(), format!("{}.parquet", asked.name)]);
+    stop::command(&words)
+}
+
 /// The call `asked` names on the graph of `file`, at `path`, with its nodes resolved by
 /// `nodes` and the weight of § 2.4 by the column the graph declares.
 fn call<S: ByteSource>(
@@ -1067,7 +1081,7 @@ fn footer(graph: &Path, op: &Call, shown: &Shown<'_>, cached: bool, stored: bool
         Domain::Nodes => format!("export with --out {}.parquet", op.name()),
         // The rows are groups, and the file has a row for each node.
         _ => format!(
-            "the {} of each node: --out {}.parquet",
+            "each node's {}: --out {}.parquet",
             schema.columns[0].name,
             op.name()
         ),
@@ -1185,6 +1199,10 @@ impl Done<'_> {
             "rows_returned": self.shown.rows.len(),
             "rows_total": self.shown.table.rows(),
             "stored_in": self.stored_in,
+            "whole": args.common.out.is_none().then(|| json!({
+                "rows": self.output.rows(),
+                "command": whole_command(self.asked, &args.graph),
+            })),
             "cached": self.cached,
             "truncated": null,
             "meta": meta,
@@ -1207,9 +1225,11 @@ impl Done<'_> {
 mod tests {
     use std::ffi::OsString;
     use std::num::NonZeroUsize;
+    use std::path::Path;
 
     use everygraph_core::{FileBytes, PROCESS_RESERVE, SystemMemory, reserve};
     use everygraph_engine::planner::Machine;
+    use everygraph_host::text::shell_word;
     use serde_json::Value;
 
     use crate::args::{self, Command};
@@ -1258,6 +1278,14 @@ mod tests {
             super::python_call(&asked(&line), None),
             "g.pagerank(damping=0.5, weight=False)"
         );
+        // The command that a result document names has every option, spelled as typed.
+        assert_eq!(
+            super::whole_command(&asked(&line), Path::new("my g.eg")),
+            format!(
+                "everygraph run pagerank {} --damping=0.5 --no-weight --out pagerank.parquet",
+                shell_word("my g.eg")
+            )
+        );
         let line = ["explain", "components", "g.eg", "--strong"];
         assert_eq!(
             super::python_call(&asked(&line), None),
@@ -1267,6 +1295,10 @@ mod tests {
         assert_eq!(
             super::python_call(&asked(&line), None),
             r#"g.communities(method="leiden", deterministic=False)"#
+        );
+        assert_eq!(
+            super::whole_command(&asked(&line), Path::new("g.eg")),
+            "everygraph run communities g.eg --method=leiden --fast --out communities.parquet"
         );
     }
 

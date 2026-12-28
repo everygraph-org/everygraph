@@ -895,7 +895,7 @@ file most results are kept in the file (§ 2.8).
 | `reach(sources)` (planned #440) | `node`, `reached_by`, `distance_sum` | How many of the `sources` reach each node, and the sum of its hops from them; `direction` and `max_hops` as in `bfs`. On the command line `--sources FILE`. |
 | `eigenvector()` (planned #440) | `node`, `eigenvector` | `tol` is compared with an estimate of the error, not with the last change, which can be much smaller. The summary prints `estimated error X`, or that the values are not settled. |
 | `communities()` | `node`, `community` | By Leiden, the only `method`. A larger `resolution` gives more and smaller communities. `objective`: `"modularity"`, or `"cpm"`, the Constant Potts Model. `meta` has `communities`, `modularity`, `iterations` and `levels`. Direction is ignored, and the result says so; `use_direction=True` uses it (planned #1036). It returns a `Communities` (planned #281, § 3.5). |
-| `top(by, n)` | the columns of the measure, `rank` | The `n` nodes with the highest `by`, as `g.pagerank().top(n)` gives them. It computes the measure with its defaults when it is not kept. `"triangles"`, `"clustering"`: planned #1024. |
+| `top(by, n)` | the columns of the measure, `rank` | The `n` nodes with the highest `by`, as `g.pagerank().top(n)` gives them. It computes the measure with its defaults when it is not kept. |
 | `explain(operation, …)` | a `Plan` (§ 3.9) | `g.explain("communities", memory="4GB")` is `g.communities(memory="4GB", dry_run=True)`. It never raises a refusal: the plan says that it does not fit. |
 | `map()` (planned #1033) | a `Map` (§ 3.8) | Does what is missing (communities, hierarchy, layout, tiles) after printing the plan, and writes `NAME.egmap` beside the graph. `communities=`: draw these. `layers=`: the results or columns to colour by. `label=`: the column whose values name the groups. |
 
@@ -1703,12 +1703,11 @@ standard error says what was written.
 table: `2 components · the largest has 3 nodes`. The summary of `run communities` is that of
 § 3.5 (planned #281).
 
-**The first rows.** `--top N` ranks by the last column of the table, or by `degree` for
-`degrees`, the largest first. That each operation shows the rows that it is about is planned
-#1024: `communities` and `components` one row for each group, the largest first; `bfs` the
-nearest nodes; `triangles` the most triangles. Today `communities` shows the nodes with the
-highest community number, and `bfs` the farthest nodes. `--node-type film`, the first rows of
-one type, is planned #984.
+**The first rows.** Each operation declares the rows that its result is about, and `--top N`
+shows the first `N` of them, with a column `rank`: `docs/ux-contract.md` § 6.4. `components`
+and `communities` print a row for each group, the largest first, with and without `--top`:
+the group of each node leaves through `--out`. `--node-type film`, the first rows of one
+type, is planned #984.
 
 **The result document** holds the summary and the first rows, never the whole table. Its
 schema is closed, under the rules of compatibility of `docs/ux-contract.md` § 3.6. The
@@ -1732,6 +1731,10 @@ open places are `summary` and `meta`, whose keys depend on the operation, and th
   "rows_returned": 5,
   "rows_total": 212418907,
   "stored_in": "transfers.eg",
+  "whole": {
+    "rows": 212418907,
+    "command": "everygraph run pagerank transfers.eg --out pagerank.parquet"
+  },
   "cached": true,
   "truncated": null,
   "meta": {
@@ -1787,6 +1790,20 @@ open places are `summary` and `meta`, whose keys depend on the operation, and th
     "rows_returned": {"type": "integer", "minimum": 0},
     "rows_total": {"type": "integer", "minimum": 0},
     "stored_in": {"type": ["string", "null"]},
+    "whole": {
+      "oneOf": [
+        {"type": "null"},
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["rows", "command"],
+          "properties": {
+            "rows": {"type": "integer", "minimum": 0},
+            "command": {"type": "string"}
+          }
+        }
+      ]
+    },
     "cached": {"type": "boolean"},
     "truncated": {
       "oneOf": [
@@ -1816,8 +1833,9 @@ open places are `summary` and `meta`, whose keys depend on the operation, and th
 | `result`, `graph`, `view` | The operation, the graph file, and the definition of the view or `null`. |
 | `summary` | The facts printed above the table, or `null`: `components` and `largest`; `largest_core`; `reached` and `hops`; `triangles_total`; `communities` and `modularity`. |
 | `columns`, `rows` | The first `--top N` rows (10 without it), in the order of § 2.12. |
-| `rows_returned`, `rows_total` | How many rows are in `rows`, and how many the whole result has. |
+| `rows_returned`, `rows_total` | How many rows are in `rows`, and how many there are of them in all: a row for each node, or for each group. |
 | `stored_in` | Where the whole result is: the graph file, the `--out` file, or `null` when it is kept nowhere. |
+| `whole` | How many rows the result has, one for each node, and the `command` that writes them all; `null` when `--out` wrote them. |
 | `cached`, `truncated` | § 2.8 and § 2.5. |
 | `meta` | The `meta` of the table (§ 3.4), without its plan. |
 
@@ -2137,7 +2155,7 @@ stubs of § 3 and against `everygraph --json-usage`.
 | `distances()`, `reach()`, `eigenvector()` of a graph | planned #440 | — |
 | `g.triangles()` | yes | 10 |
 | `g.degrees()` | yes | — |
-| `g.top()` | yes; `"triangles"` and `"clustering"`, planned #1024 | 3 |
+| `g.top()` | yes | 3 |
 | `g.communities()` | yes, as a table; `Communities`, planned #281 | 1, 4, 6, 7, 8 |
 | `g.explain()` | yes | 8 |
 | `g.map()` | planned #1033 | 5 |

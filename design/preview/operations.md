@@ -119,41 +119,13 @@ $ everygraph run eigenvector path.eg --top 3
 
 ## O4. Which rows `--top N` shows
 
-`--top N` and Python's `.top(N)` rank by the last column of numbers, the largest first. For some
-operations that is not what the result is about: `components` shows the nodes of the smallest
-group, `bfs` the farthest nodes, and `triangles` ranks by `clustering`, where any node with two
-neighbours in one triangle has the highest value. Issue #1024.
-
-Each operation declares the column and the end that its result is about, and `--top` follows it.
-The declaration has no default: a test over the registry fails for an operation without one.
-`by=` in Python takes any column, the largest first.
+Built for the operations there are: `docs/ux-contract.md` § 6.6 has the rule. The others follow it:
 
 | Operation | First rows |
 |---|---|
-| `pagerank`, `eigenvector` | the highest score |
-| `kcore` | the highest core |
-| `degrees` | the highest `degree`, also with a weight column |
-| `triangles` | the most `triangles`; with `use_direction`, the highest `clustering` |
-| `components`, `communities` | a row for each group, the largest first |
-| `bfs`, `distances` | the nearest to the source, the source first |
+| `eigenvector` | the highest score |
+| `distances` | the nearest to the source, the source first |
 | `reach` | the highest `reached_by`; among equals, the smallest `distance_sum` |
-
-**Components print components.** The first nodes of the largest component all say 0, which
-answers nothing: a person asks how many there are and how large. The component of each node
-leaves through `--out`, and in Python it is `g.components()`.
-
-```text
-$ everygraph run components cm.eg --top 3
-4 components · the largest holds 1,893 of 1,899 nodes
-
-component  nodes  rank
-0          1893   1
-1             2   2
-2             2   3
-```
-
-- Not a new option `--by COLUMN` over today's rule: the default stays wrong, and each user has to
-  find the option.
 
 ## O5. A holder that takes the room there is
 
@@ -213,24 +185,53 @@ error, only when the budget is the reason. Issue #837.
 When another cause lowers the threads, the plan says both numbers and the cause: `1 of 16 · the
 input is small`. The run says nothing.
 
-## A result that is not kept, and a copy without results
+## A result that is not kept, one computed again, and a copy without results
 
 A calculation keeps its result in the graph's file, and the next call reads it from there. That
-stays the default. Two options leave the file alone: a file under a checksum or shared by many
-must not change because somebody asked a question, and who gives a graph away may not want to
-give their results with it. Issue #1024.
+stays the default. Three options change it. A file under a checksum or shared by many must not
+change because somebody asked a question; who doubts a result, or measures how long it takes,
+wants it computed again; and who gives a graph away may not want to give their results with it.
+Issue #1024.
 
 ```console
 $ everygraph run pagerank transfers.eg --out pagerank.parquet --no-keep
 ✓ pagerank.parquet · 6.1 GB · 212,418,907 rows · 2 min 11 s
 ```
 
-- With `--no-keep`, in Python `keep=False`, the result is neither read from the file nor written
+```console
+$ everygraph run pagerank transfers.eg --recompute
+…
+10 of 212,418,907 rows shown
+full result: transfers.eg · export with --out pagerank.parquet
+```
+
+- `--no-keep`, in Python `keep=False`: the result is neither read from the file nor written
   there. The file stays the same byte for byte, and the last line does not say `also kept in`.
-- `run --help` says before the options: `The result is kept in GRAPH, and the same call reads it
-  from there.`
+  Under a table the line is `not kept in transfers.eg, as asked`.
+- `--recompute`, in Python `recompute=True`: the result is computed although the file has it,
+  and takes the place of the one that is there. Not `--force`, which says nothing of what it
+  forces; not `--no-cache`, because the result is kept in the graph and is no cache.
+- The two together are refused: `--no-keep` computes it anyway.
+- Only an operation that keeps a result has them, and `run --help` lists them for those. It
+  says of each operation whether its result is kept, and when it is not.
 
 ```console
 $ everygraph compact transfers.eg --drop-results --out to-share.eg
 ✓ to-share.eg · 7.6 GB · the graph alone: 3 results left out · 38 s
 ```
+
+- Without `--out` the file itself is replaced, once the copy is whole.
+- What the graph was built with stays: the degrees and the lists of incoming edges are of the
+  graph and not of a question.
+
+## A result that leaves by its first rows only
+
+`run communities web.eg --json` gives 10 rows, and nothing keeps the others. The document says
+so where a program reads it, in the key `whole`: the rows of the whole result, one for each
+node, and the command that writes them.
+
+```json
+"whole": {"rows": 875713, "command": "everygraph run communities web.eg --out communities.parquet"}
+```
+
+With `--out` it is `null`: the file has them.

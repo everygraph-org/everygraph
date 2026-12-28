@@ -280,15 +280,80 @@ pub(crate) fn asked(listing: &[Listed], name: &str, matches: &ArgMatches) -> Opt
     Some(asked)
 }
 
+/// The options of `asked` as words of a command, each value after `=`, so that one that
+/// starts with `-` is no option.
+pub(crate) fn options(asked: &ParsedCall) -> Vec<String> {
+    let mut words = Vec::new();
+    for (name, value) in &asked.given {
+        let off = OFF.iter().find(|(flag, _)| flag == name);
+        words.push(match value {
+            Value::Bool(true) => format!("--{}", dashed(name)),
+            Value::Bool(false) => off.map_or_else(
+                || format!("--no-{}", dashed(name)),
+                |(_, word)| format!("--{word}"),
+            ),
+            Value::Count(x) => format!("--{}={x}", dashed(name)),
+            Value::Int(x) => format!("--{}={x}", dashed(name)),
+            Value::Real(x) => format!("--{}={x:?}", dashed(name)),
+            Value::Choice(x) => format!("--{}={x}", dashed(name)),
+            Value::Text(x) => format!("--{}={x}", dashed(name)),
+            // Nodes are typed as text, never as a value.
+            Value::Unset | Value::Node(_) | Value::Nodes(_) => continue,
+        });
+    }
+    match &asked.weight {
+        Some((_, Weight::Column(column))) => words.push(format!("--weight={column}")),
+        Some((_, Weight::Pairs)) => words.push("--no-weight".to_owned()),
+        Some((_, Weight::Default)) | None => {}
+    }
+    words
+}
+
+/// Which results of `listing` a graph file keeps, in words.
+fn keeping(listing: &[Listed]) -> String {
+    let of = |kept: [bool; 2]| {
+        let names: Vec<&str> = (listing.iter())
+            .filter(|l| l.kept == kept)
+            .map(|l| l.entry.name)
+            .collect();
+        match names.split_last() {
+            None => None,
+            Some((last, [])) => Some((*last).to_owned()),
+            Some((last, rest)) => Some(format!("{} and {last}", rest.join(", "))),
+        }
+    };
+    let mut text = Vec::new();
+    if let Some(names) = of([true, true]) {
+        text.push(format!(
+            "The result of {names} is kept in GRAPH, and the same call reads it from there."
+        ));
+    }
+    for (kept, graph) in [
+        ([true, false], "an undirected"),
+        ([false, true], "a directed"),
+    ] {
+        if let Some(names) = of(kept) {
+            text.push(format!("That of {names} is kept of {graph} graph only."));
+        }
+    }
+    if let Some(names) = of([false, false]) {
+        text.push(format!(
+            "That of {names} is not kept: --out FILE writes it."
+        ));
+    }
+    text.join(" ")
+}
+
 /// The help of `verb`, in the layout of the other commands'.
 pub(crate) fn help(listing: &[Listed], verb: Verb) -> String {
     let node = listing
         .iter()
         .any(|l| params(l).iter().any(|p| spelling(p) == Spelling::Node));
     let mut text = match verb {
-        Verb::Run => "Run a whole-graph algorithm.\n\
-                      The result is kept in GRAPH, and the same call reads it from there.\n"
-            .to_owned(),
+        Verb::Run => {
+            let text = format!("Run a whole-graph algorithm. {}", keeping(listing));
+            format!("{}\n", wrap("", 0, &text, WIDTH))
+        }
         Verb::Explain => {
             "Show how a whole-graph algorithm would run, and run nothing.\n".to_owned()
         }
@@ -313,14 +378,14 @@ pub(crate) fn help(listing: &[Listed], verb: Verb) -> String {
         common.extend([
             (
                 "--top N",
-                "the N rows of the largest values in the column that the operation ranks \
-                 by, else the last that is not of nodes, ranked (default: the first 10 \
-                 rows on a terminal)",
+                "the first N rows, ranked: the highest scores, the nearest nodes, or the \
+                 largest communities or components (default: 10 rows on a terminal)",
             ),
             ("--dry-run", "print the plan, and run and write nothing"),
             (
                 "--out FILE",
-                "write the whole result to FILE: .parquet, .arrow, .csv or .json",
+                "write the whole result, a row for each node, to FILE: .parquet, .arrow, \
+                 .csv or .json",
             ),
             ("--overwrite", "replace FILE if it is in the way"),
         ]);

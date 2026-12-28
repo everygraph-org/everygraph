@@ -16,7 +16,7 @@ use std::path::Path;
 use std::process::Command;
 
 use serde_json::Value;
-use support::{dir, document, run, run_with, schema, stderr, stdout};
+use support::{dir, document, quoted, run, run_with, schema, stderr, stdout};
 
 /// An undirected graph: the triangle a b c with i hanging from c, the path d e f, and
 /// h, whose only row is a loop (dropped, so h has no edge).
@@ -49,6 +49,25 @@ fn rows(dir: &Path, args: &[&str]) -> BTreeMap<String, Vec<Value>> {
         .map(|r| {
             let r = r.as_array().unwrap();
             (r[0].as_str().unwrap().to_owned(), r[1..].to_vec())
+        })
+        .collect()
+}
+
+/// The component of each node of `graph`, as `--out` writes them: what is printed is a row
+/// for each component.
+fn components(dir: &Path, graph: &str) -> BTreeMap<String, Value> {
+    let out = run(
+        dir,
+        &["run", "components", graph, "--out", "c.csv", "--overwrite"],
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let text = std::fs::read_to_string(dir.join("c.csv")).unwrap();
+    let mut lines = text.lines();
+    assert_eq!(lines.next(), Some("node,component"));
+    lines
+        .map(|line| {
+            let (node, component) = line.split_once(',').unwrap();
+            (node.to_owned(), component.parse::<u64>().unwrap().into())
         })
         .collect()
 }
@@ -88,7 +107,7 @@ fn pagerank(edges: &[(&str, &str)], nodes: &[&str]) -> BTreeMap<String, f64> {
 #[test]
 fn whole_graph_results_equal_an_independent_computation() {
     let dir = graph("commands", "oracle");
-    let component = first(rows(&dir, &["components", "g.eg"]));
+    let component = components(&dir, "g.eg");
     // Numbered by decreasing size: {a b c i}, {d e f}, {h}.
     for (v, c) in [
         ("a", 0),
@@ -102,6 +121,10 @@ fn whole_graph_results_equal_an_independent_computation() {
     ] {
         assert_eq!(component[v], c, "{v}");
     }
+    let out = document(&run(&dir, &["run", "components", "g.eg", "--json"]));
+    assert_eq!(out["columns"], serde_json::json!(["component", "nodes"]));
+    assert_eq!(out["rows"], serde_json::json!([[0, 4], [1, 3], [2, 1]]));
+    assert_eq!(out["rows_total"], 3);
     let core = first(rows(&dir, &["kcore", "g.eg"]));
     for (v, k) in [
         ("a", 2),
@@ -262,7 +285,12 @@ fn results_do_not_depend_on_the_order_or_the_names_of_the_input() {
     std::fs::write(dir.join("r.txt"), RELABELLED).unwrap();
     let out = run(&dir, &["ingest", "r.txt", "--undirected"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    for name in ["pagerank", "components", "kcore", "degrees"] {
+    // Component numbers are by size; sizes are distinct here.
+    let renamed = components(&dir, "r.eg");
+    for (v, component) in components(&dir, "g.eg") {
+        assert_eq!(component, renamed[&format!("x{v}")], "{v}");
+    }
+    for name in ["pagerank", "kcore", "degrees"] {
         let a = rows(&dir, &[name, "g.eg"]);
         let b = rows(&dir, &[name, "r.eg"]);
         for (v, values) in &a {
@@ -273,9 +301,53 @@ fn results_do_not_depend_on_the_order_or_the_names_of_the_input() {
                     let (p, q) = (values[0].as_f64().unwrap(), x[0].as_f64().unwrap());
                     assert!((p - q).abs() < 1e-12, "{name} {v}: {p} {q}");
                 }
-                // Component numbers are by size; sizes are distinct here.
                 _ => assert_eq!(values[0], x[0], "{name} {v}"),
             }
+        }
+    }
+}
+
+/// The help of `run` says of each operation whether its result is kept, and what a call does
+/// is that: on an undirected and on a directed graph, its document says where the result is,
+/// and the same call again is served from there or not. A result that nothing keeps leaves
+/// whole by the command that its document names.
+#[test]
+fn the_help_says_which_results_are_kept() {
+    let dir = graph("commands", "help-kept");
+    let read = run(&dir, &["ingest", "g.txt", "--directed", "--out", "d.eg"]);
+    assert_eq!(read.status.code(), Some(0), "{}", stderr(&read));
+    let help = stdout(&run(&dir, &["run", "--help"]));
+    let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
+    let sentences: Vec<&str> = help.split(". ").collect();
+    for listed in everygraph_engine::listing() {
+        let name = listed.entry.name;
+        let of = |s: &&&str| s.contains(" of ") && s.split([' ', ',']).any(|word| word == name);
+        let said = sentences.iter().find(of);
+        let said = *said.unwrap_or_else(|| panic!("the help says nothing of {name}: {help}"));
+        for (graph, directed) in [("g.eg", false), ("d.eg", true)] {
+            let kept = if said.contains("is kept of an undirected") {
+                !directed
+            } else {
+                said.contains("is kept in GRAPH")
+            };
+            let node = listed.entry.params.iter().any(|p| p.default.is_none());
+            let call: Vec<&str> = ["run", name, graph]
+                .into_iter()
+                .chain(node.then_some("a"))
+                .chain(["--json"])
+                .collect();
+            let first = document(&run(&dir, &call));
+            schema::check("result", &first).unwrap_or_else(|e| panic!("{e}: {first}"));
+            let stored = if kept { graph.into() } else { Value::Null };
+            assert_eq!(first["stored_in"], stored, "{call:?}: {said}");
+            let again = document(&run(&dir, &call));
+            assert_eq!(again["cached"], kept, "{call:?}: {said}");
+            assert_eq!(first["whole"]["rows"], 8, "{first}");
+            let whole = first["whole"]["command"].as_str().unwrap();
+            let words: Vec<&str> = whole.split(' ').skip(1).chain(["--overwrite"]).collect();
+            let out = run(&dir, &words);
+            assert_eq!(out.status.code(), Some(0), "{whole}: {}", stderr(&out));
+            assert!(dir.join(format!("{name}.parquet")).is_file(), "{whole}");
         }
     }
 }
@@ -980,16 +1052,26 @@ fn a_file_that_is_not_a_graph_is_named_with_the_way_that_fits() {
             "my edges.txt",
             5,
             "my edges.txt is not a graph file.",
-            "everygraph ingest 'my edges.txt'",
+            format!("everygraph ingest {}", quoted("my edges.txt")),
         ),
         (
             "my notes.eg",
             5,
             "my notes.eg is not a graph file.",
-            "read the input again",
+            "read the input again".to_owned(),
         ),
-        ("my empty.eg", 5, "", "everygraph verify 'my empty.eg'"),
-        ("my cut.eg", 5, "", "everygraph verify 'my cut.eg'"),
+        (
+            "my empty.eg",
+            5,
+            "",
+            format!("everygraph verify {}", quoted("my empty.eg")),
+        ),
+        (
+            "my cut.eg",
+            5,
+            "",
+            format!("everygraph verify {}", quoted("my cut.eg")),
+        ),
     ];
     for (file, status, message, way) in cases {
         for command in [
@@ -1676,18 +1758,24 @@ fn the_smallest_budget_holds_the_open_graph_and_the_printed_rows() {
     let buffer = everygraph_io::table::Format::Csv.bound(&[], 0, 0, 0);
     let all = n.to_string();
     let mut after_the_run = 0;
-    for call in [
-        &["degrees"][..],
-        &["pagerank", "--no-weight"],
-        &["components"],
+    // What is printed of `components` is a row for each group, whose table is a holder: 8
+    // bytes for each number a group can have. The graph has this many.
+    let groups = 260;
+    for (call, table, printable) in [
+        (&["degrees"][..], 0, n),
+        (&["pagerank", "--no-weight"], 0, n),
+        (&["components"], 8 * n, groups),
     ] {
         // The rows ranked, the 10 rows of a document, and every row written to a file:
         // a batch holds the rows the call shows, not every row of the result. A Parquet
         // file runs at the smallest budget its plan names.
         for (rows, printed) in [
             (&["--top", &all][..], Some(batch + 8 * n)),
-            (&[], Some(10 * 256)),
-            (&["--out", "rows.csv", "--overwrite"], Some(batch + buffer)),
+            (&[], Some(10 * 256 + table)),
+            (
+                &["--out", "rows.csv", "--overwrite"],
+                Some(batch + buffer + table),
+            ),
             (&["--out", "rows.parquet", "--overwrite"], None),
         ] {
             let what = format!("{call:?} {rows:?}");
@@ -1766,7 +1854,7 @@ fn the_smallest_budget_holds_the_open_graph_and_the_printed_rows() {
                     let lines = if rows.first() == Some(&"--out") {
                         0
                     } else {
-                        n + 1
+                        printable + 1
                     };
                     assert_eq!(stdout(&out).lines().count() as u64, lines, "{what}");
                     continue;
@@ -1775,7 +1863,7 @@ fn the_smallest_budget_holds_the_open_graph_and_the_printed_rows() {
                 assert_eq!(done["cached"], false, "{what}");
                 // A document holds the rows asked for with `--top`, else the first 10.
                 let returned = if rows.first() == Some(&"--top") {
-                    n
+                    printable
                 } else {
                     10
                 };
@@ -2703,6 +2791,8 @@ fn golden_transcripts() {
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let sessions: &[&[&str]] = &[
         &["run", "components", "g.eg"],
+        &["run", "components", "g.eg", "--top", "2"],
+        &["run", "triangles", "g.eg", "--top", "4"],
         &["run", "pagerank", "g.eg", "--top", "3"],
         &["run", "pagerank", "g.eg", "--top", "3"],
         &["run", "kcore", "g.eg", "--out", "core.csv"],
@@ -2713,6 +2803,7 @@ fn golden_transcripts() {
         &["compact", "g.eg"],
         &["run", "pagerank", "g.eg", "--max-hops", "3"],
         &["explain", "components", "g.eg", "--memory", "1GB"],
+        &["explain", "communities", "g.eg", "--memory", "1GB"],
         // The bare name is the default call, also beside no other result.
         &["run", "pagerank", "w.eg", "--top", "3", "--no-weight"],
         &["info", "w.eg"],
@@ -2733,6 +2824,8 @@ fn golden_transcripts() {
     // On a terminal, with TERM=dumb: no colour, Unicode, aligned tables (§ 5.3).
     let terminal: &[&[&str]] = &[
         &["run", "pagerank", "g.eg", "--top", "3"],
+        &["run", "components", "g.eg", "--top", "2"],
+        &["run", "bfs", "g.eg", "a", "--top", "4"],
         &["run", "bfs", "g.eg", "a"],
         // A result that is never kept, weighed by a column.
         &["run", "communities", "w.eg", "--top", "3"],
@@ -3019,7 +3112,7 @@ fn a_run_stops_at_each_stage_with_its_block() {
 
     // Printing the rows into a pipe nobody reads: they are cut short, with no block. The
     // pipe stays full, so the call is still printing when its watch sees the signal.
-    let mut child = spawn(&dir, &["run", "components", "p.eg"]);
+    let mut child = spawn(&dir, &["run", "kcore", "p.eg"]);
     let mut first = [0_u8; 1];
     child
         .stdout

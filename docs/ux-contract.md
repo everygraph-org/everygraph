@@ -2647,7 +2647,8 @@ Three patterns, and no others.
   part fits, else between words, and goes on under itself. A command, here and in every other
   text, can be pasted: a name is one word of the shell, quoted where it needs it; a path that
   starts with `-` is `./-…`, a value that does is `--weight=-w`; and a name with a control
-  character is `$'…'`, which bash, zsh and ksh read.
+  character is `$'…'`, which bash, zsh and ksh read. On Windows the quotes are double, which
+  PowerShell and `cmd.exe` both read, and a control character is left out.
 - **M-3** In Python the same error is an exception. The class name stands where the headline
   stands, the ways forward are calls, and `str()` of the exception is the whole text, so a
   log or a traceback carries everything:
@@ -3364,6 +3365,27 @@ typing error. With `--json`, every outcome also puts exactly one document on sta
 - **T-8** One word, one meaning: "budget" is memory; "limit" is a count of nodes or rows that
   a query returns, never memory or time; "timeout" is seconds; "scratch" is temporary disk;
   "kept" is finished work that will not be repeated; "cut short" is a partial answer.
+
+### 6.6 The first rows
+
+A person who asks for the first rows of a result asks what it is about. So each operation
+declares them, with no default, and `--top N` and Python's `.top(N)` follow:
+
+| Operation | First rows |
+|---|---|
+| `pagerank` | the highest score |
+| `kcore` | the highest core |
+| `degrees` | the highest `degree`, also with a weight column; the highest `out_degree` where the file has no lists of incoming edges |
+| `triangles` | the most `triangles`; with `use_direction`, the highest `clustering` |
+| `components`, `communities` | a row for each group, with its number and its `nodes`, the largest first |
+| `bfs` | the nearest to the source, the source first |
+
+- A tie keeps the order of the graph, and of groups the order of their numbers. A row without a
+  value is not among them.
+- `components` and `communities` print their groups without `--top` too. The first nodes of the
+  largest one all say 0, which answers nothing. The group of each node leaves through `--out`,
+  and in Python the table has it.
+- `by=` in Python takes any column, the largest first.
 
 ---
 

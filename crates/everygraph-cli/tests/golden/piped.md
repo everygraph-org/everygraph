@@ -8,15 +8,31 @@ Piped: standard output, then standard error.
 
 ```console
 $ everygraph run components g.eg
-node	component
-a	0
-b	0
-c	0
-i	0
-d	1
-e	1
-f	1
-h	2
+component	nodes
+0	4
+1	3
+2	1
+$ echo $?
+0
+```
+
+```console
+$ everygraph run components g.eg --top 2
+component	nodes	rank
+0	4	1
+1	3	2
+  components   3 components                             kept
+$ echo $?
+0
+```
+
+```console
+$ everygraph run triangles g.eg --top 4
+node	triangles	clustering	rank
+a	1	1	1
+b	1	1	2
+c	1	0.3333333333333333	3
+i	0	0	4
 $ echo $?
 0
 ```
@@ -52,10 +68,10 @@ $ echo $?
 ```console
 $ everygraph run bfs g.eg a --top 4
 node	distance	parent	rank
-i	2	c	1
+a	0		1
 b	1	a	2
 c	1	a	3
-a	0		4
+i	2	c	4
 $ echo $?
 0
 ```
@@ -74,19 +90,20 @@ $ echo $?
 
 ```console
 $ everygraph info g.eg
-g.eg | 131 kB | created <date> from g.txt
+g.eg | 172 kB | created <date> from g.txt
 
   nodes     8
   edges     6 | undirected | duplicates kept as events | self-loops dropped
   ids       text
   dropped   1 self-loop
-  file      generation 4 | 23 sections | 12.3 kB reclaimable
+  file      generation 5 | 30 sections | 16.4 kB reclaimable
   format    0.1: a later version may not open this file; keep your data
 
   computed so far
     components  <kept> | 3 components | <time> | <date> | <age>
     kcore       <kept> | largest core 2 | <time> | <date> | <age>
     pagerank    <kept> | 76 iterations | <time> | <date> | <age>
+    triangles   <kept> | 1 triangle | <time> | <date> | <age>
 $ echo $?
 0
 ```
@@ -103,7 +120,7 @@ $ echo $?
 
 ```console
 $ everygraph compact g.eg
-ok g.eg | 119 kB | 12.3 kB reclaimed | <time>
+ok g.eg | 156 kB | 16.4 kB reclaimed | <time>
 $ echo $?
 0
 ```
@@ -138,7 +155,7 @@ Plan for components() on g.eg
     result, at its peak                                        18.9 MB
       graph indexes                                             4.4 kB
       result                                                <= 32.8 kB
-      rows                                                      2.1 kB
+      rows                                                      2.2 kB
       outside the ledger         reserve                       18.9 MB
 
   why      8 nodes x 29 bytes = 232 B of state
@@ -147,6 +164,44 @@ Plan for components() on g.eg
   threads  1 | reads: components read-ahead asked
   measured 1 pass
   elapsed  <time>
+Dry run: nothing was written.
+  to run it: the same command with run in place of explain
+$ echo $?
+0
+```
+
+```console
+$ everygraph explain communities g.eg --memory 1GB
+Plan for communities() on g.eg
+  fits     peak 18.9 MB of 1.0 GB budget (--memory)
+  plan     in memory - the graph fits the memory budget
+  known    largest component 4 nodes (50.00%), from components()
+
+  1  keep per-node state  memory   2.1 kB
+  2  find communities     memory  14.6 kB  at most 25 passes
+
+  stages
+    opening                                                    18.9 MB
+    communities                                    18.9 MB ... 18.9 MB
+      graph indexes                                             4.4 kB
+      strengths                  8 x 8 bytes                      64 B
+      communities                8 x 4 bytes                      32 B
+      level state                                                696 B
+      community tables                                           320 B
+      quotient graphs                                         <= 592 B
+      partial values                                          <= 360 B
+      read buffers               2 x 7.3 kB                 <= 14.6 kB
+      outside the ledger         reserve                       18.9 MB
+    result, at its peak                                        18.9 MB
+      graph indexes                                             4.4 kB
+      result                                                <= 32.8 kB
+      rows                                                      2.2 kB
+      outside the ledger         reserve                       18.9 MB
+
+  why      2.1 kB of state, counted per holder above
+           the edges (12 B) fit the memory budget
+  reads    mapped | in place, through the graph file's memory map
+  threads  1 | reads: communities read-ahead asked
 Dry run: nothing was written.
   to run it: the same command with run in place of explain
 $ echo $?

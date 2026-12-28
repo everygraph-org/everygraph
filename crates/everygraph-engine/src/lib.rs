@@ -156,6 +156,9 @@ pub struct Listed {
     pub domain: Domain,
     /// What a person sees first of its result.
     pub first: First,
+    /// Whether a graph file keeps its result: that of an undirected graph, and that of a
+    /// directed one (`docs/api-sketch.md` § 2.8).
+    pub kept: [bool; 2],
     /// The facts its run measures.
     pub facts: &'static [FactSpec],
 }
@@ -167,7 +170,8 @@ impl Listed {
     /// the edges too), `required`, `default`, `doc`, `range` (its two
     /// ends, `null` for an end at infinity, or `null`) and `range_text`; `rows`, the
     /// parameter that selects the rows of its result, or `null`; `first`, `[end, column]` of what
-    /// a person sees first ([`First`]), an end `highest`, `lowest` or `groups`; `flags`, each
+    /// a person sees first ([`First`]), an end `highest`, `lowest` or `groups`; `kept`,
+    /// whether a file keeps the result of an undirected graph, and of a directed one; `flags`, each
     /// `[flag, the entry it selects, listed the same way]`; `columns` and
     /// `directed_columns`, each `[name, doc]`; and `facts`, each `[name, doc]`.
     #[must_use]
@@ -222,6 +226,7 @@ impl Listed {
             "params": params,
             "rows": entry.rows,
             "first": [self.first.name(), self.first.column()],
+            "kept": self.kept,
             "flags": self
                 .flags
                 .iter()
@@ -294,6 +299,7 @@ fn listed(entry: &'static Entry, flags: Vec<(&'static str, Listed)>) -> Listed {
         directed: schema(true).columns,
         domain: undirected.domain,
         first: undirected.first,
+        kept: [false, true].map(|directed| schema(directed).stored),
         facts: undirected.facts,
     }
 }
