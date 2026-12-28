@@ -2,11 +2,12 @@
 """The graphs of the quality protocol, each prepared once for every tool.
 
 `prepare` makes the directory WORK/NAME. A source writes `edges.tsv`, one row an edge,
-with a header: its two ends, then its weight if it has one. Everygraph ingests that file (`graph.eg`), and it is read here, by other
-code, into the graph that the references and the measures take (`csr.py`): self-loops
-dropped, a repeated pair once with its summed weight, direction ignored. `names.parquet`
-holds the identifier of each node, in the graph's order. The program's own modularity
-against the measured one (`table.py`) shows that both read the same graph.
+with a header: its two ends, then its weight if it has one. Everygraph ingests that file
+(`graph.eg`), and it is read here, by other code, into the graph that the references and
+the measures take (`csr.py`): self-loops dropped, a repeated pair once with its summed
+weight, direction ignored. `names.parquet` holds the identifier of each node, in the
+graph's order. The program's own modularity against the measured one (`table.py`) shows
+that both read the same graph.
 """
 
 from __future__ import annotations

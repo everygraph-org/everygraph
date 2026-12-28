@@ -9,6 +9,7 @@ renumbered graph against the graph it renumbers).
 from __future__ import annotations
 
 import datetime
+import itertools
 import json
 import lzma
 import os
@@ -21,7 +22,7 @@ import numpy as np
 
 from .csr import Csr
 from .graphs import REPO, known_groups, prepare, source
-from .measure import agreement, measure, similarity, spread
+from .measure import agreement, chance, measure, similarity, spread
 from .tools import Job, partitions
 
 FORMAT = "everygraph-quality"
@@ -137,8 +138,11 @@ def report(files: list[Path]) -> str:
         head = rows[0]
         lines += [f"{head['cpu']}, {head['cpus']} CPUs, {head['memory_gib']} GiB, load {head['load']}; revision {head['revision']}, {head['started']}. "
                   f"{head['seeds']} seeds, resolution {head['resolution']}.", ""]
+        values = {}
+        for r in (r for r in rows if r["row"] == "partition"):
+            values.setdefault(r["graph"], {}).setdefault(r["tool"], []).append(r["modularity"])
         for graph in (r for r in rows if r["row"] == "graph"):
-            lines += _table(graph, [r for r in rows if r.get("graph") == graph["name"]])
+            lines += _table(graph, [r for r in rows if r.get("graph") == graph["name"]]) + _differences(graph["name"], values)
     return "\n".join(lines)
 
 
@@ -171,8 +175,28 @@ def _table(graph: dict, rows: list[dict]) -> list[str]:
         lines.append("| " + " | ".join(cells) + " |")
     for r in (r for r in rows if r["row"] == "order"):
         lines += ["", f"{r['tool']} against {r['order_of']} at the same seed: element-centric {r['element_centric']:.3f}, "
-                      f"pairs kept {r['pairs_kept']:.3f}, communities kept {r['communities_kept']:.3f}."]
+                      f"pairs kept {_number(r.get('pairs_kept'), 3) or 'none'}, communities kept {_number(r.get('communities_kept'), 3) or 'none'}."]
     return lines + [""]
+
+
+def _differences(name: str, values: dict) -> list[str]:
+    """The differences of mean modularity that a document quotes, each with its `chance`:
+    Everygraph against the best reference, fast against the default, and a stored order
+    against the orders before it in the file."""
+    here = values.get(name, {})
+    ours = [tool for tool in here if tool.startswith("everygraph")]
+    references = [tool for tool in here if tool not in ours and tool != "igraph-optimal"]
+    against = []
+    if references:
+        best = max(references, key=lambda tool: round(statistics.fmean(here[tool]), 9))
+        against += [(tool, f"{best}, the best reference", here[best]) for tool in ours]
+    if {"everygraph", "everygraph-fast"} <= here.keys():
+        against.append(("everygraph-fast", "everygraph", here["everygraph"]))
+    for other in itertools.takewhile(lambda other: other != name, values):
+        if other.partition("@")[0] == name.partition("@")[0]:
+            against += [(tool, other, values[other][tool]) for tool in ours if tool in values[other]]
+    lines = [f"- {tool} against {what}: modularity {statistics.fmean(here[tool]) - statistics.fmean(b):+.5f}, p {chance(here[tool], b):.4f}" for tool, what, b in against]
+    return lines + [""] * bool(lines)
 
 
 def main(a) -> int:

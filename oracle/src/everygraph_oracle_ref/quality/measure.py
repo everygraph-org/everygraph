@@ -16,6 +16,7 @@ import math
 
 import igraph as ig
 import numpy as np
+from scipy import stats
 
 from .csr import Csr
 
@@ -194,6 +195,14 @@ def spread(partitions: list) -> dict:
 def _mean(values: list) -> float | None:
     values = [x for x in values if x is not None]
     return math.fsum(values) / len(values) if values else None
+
+
+def chance(a: list, b: list) -> float:
+    """The p of the difference between the means of two tools' values over their seeds: a
+    two-sided permutation test, exact for 7 seeds each (its smallest p is then 0.0006). The
+    last digits, which the order of a sum changes, are left out."""
+    a, b = np.round(a, 9), np.round(b, 9)
+    return float(stats.permutation_test((a, b), lambda x, y: x.mean() - y.mean(), n_resamples=10_000, rng=0).pvalue)
 
 
 def agreement(labels, groups: list[np.ndarray]) -> dict:

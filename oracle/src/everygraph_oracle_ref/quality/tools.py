@@ -206,6 +206,11 @@ def _package(name: str):
     return version
 
 
+def _built(job: Job) -> str:
+    """The commit that gve/build.sh built, which it leaves beside the program."""
+    return f"puzzlef/leiden-communities-openmp {job.gve.with_name('COMMIT').read_text().strip()[:7]}"
+
+
 def _program(job: Job) -> str:
     said = subprocess.run([job.everygraph, "--version"], check=True, capture_output=True, text=True).stdout
     return said.strip().removeprefix("everygraph ")
@@ -223,7 +228,7 @@ TOOLS = {
                               "Graph.community_multilevel (Louvain)", _package("igraph"), None, parallel=False),
     "leidenalg": Tool(_leidenalg, "find_partition, RBConfigurationVertexPartition", _package("leidenalg"), 2, parallel=False),
     "igraph-optimal": Tool(_optimal, "Graph.community_optimal_modularity (exact, by GLPK)", _package("igraph"), None, parallel=False),
-    "gve-leiden": Tool(_gve, "leidenStaticOmp, f32 weights, unseeded", lambda _: "puzzlef/leiden-communities-openmp f741a40", None),
+    "gve-leiden": Tool(_gve, "leidenStaticOmp, f32 weights, unseeded", _built, None),
 }
 
 

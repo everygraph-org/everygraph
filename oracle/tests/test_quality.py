@@ -2,8 +2,12 @@
 """The quality routine against scikit-learn, igraph, NetworkX and leidenalg, on the
 partitions of small graphs of several families."""
 
+import itertools
+import json
 import math
 import random
+import statistics
+import sys
 
 import igraph as ig
 import leidenalg
@@ -13,7 +17,7 @@ import polars as pl
 import pytest
 from sklearn import metrics
 
-from everygraph_oracle_ref.quality import csr, graphs as sources, measure, tools
+from everygraph_oracle_ref.quality import csr, graphs as sources, measure, table, tools
 from everygraph_oracle_ref.quality.csr import Csr
 
 
@@ -60,6 +64,13 @@ def case(n, u, v, w, i):
     return Csr.from_rows(n, u, v, w), h, list(partitions(n, h))[i]
 
 
+def quantile(ascending, q):
+    """The value at q of the way from the least to the greatest, between two of them."""
+    at = q * (len(ascending) - 1)
+    low = ascending[math.floor(at)]
+    return low + (at - math.floor(at)) * (ascending[math.ceil(at)] - low)
+
+
 @pytest.mark.parametrize("name,n,u,v,w,i", CASES, ids=[f"{c[0]}-{c[-1]}" for c in CASES])
 @pytest.mark.parametrize("block", [1, 1 << 26])
 def test_a_partition_measures_as_igraph_networkx_and_leidenalg_say(monkeypatch, name, n, u, v, w, i, block):
@@ -79,7 +90,10 @@ def test_a_partition_measures_as_igraph_networkx_and_leidenalg_say(monkeypatch, 
     assert got["communities"] == len(sets)
     assert got["singletons"] == sum(len(s) == 1 for s in sets)
     assert got["under_10"] == sum(len(s) < 10 for s in sets)
-    assert got["size_largest"] == max(map(len, sets))
+    sizes = sorted(map(len, sets))
+    assert got["size_largest"] == sizes[-1]
+    assert got["size_median"] == statistics.median(sizes)
+    assert got["size_p90"] == pytest.approx(quantile(sizes, 0.9))
     parts = [h.induced_subgraph(s).simplify() for s in sets]
     assert got["disconnected"] == sum(not p.is_connected() for p in parts)
 
@@ -105,6 +119,17 @@ def test_a_community_at_the_bound_is_poorly_connected():
     for edges, n, poor in [([(i, i + 1) for i in range(9)], 10, 1), ([(i, i + 1) for i in range(8)], 9, 0), (joined, 10, 1)]:
         g = Csr.from_rows(n, *np.array(edges).T)
         assert measure.measure(g, np.zeros(n))["poorly_connected"] == poor
+
+
+def test_a_sample_of_the_cuts_is_drawn_from_all_the_communities():
+    """The first 20 communities are two nodes without an edge, the last 20 a triangle."""
+    labels = np.append(np.repeat(np.arange(20), 2), np.repeat(np.arange(20, 40), 3))
+    first = 40 + 3 * np.arange(20)
+    g = Csr.from_rows(100, np.concatenate([first, first, first + 1]), np.concatenate([first + 1, first + 2, first + 2]))
+    whole, sample = measure.measure(g, labels), measure.measure(g, labels, cuts=10)
+    assert (whole["cuts"], whole["poorly_connected"]) == (40, 0.5)
+    assert sample["cuts"] == 10
+    assert 0 < sample["poorly_connected"] < 1
 
 
 def element_centric(a, b):
@@ -137,6 +162,7 @@ def test_two_partitions_compare_as_scikit_learn_and_the_definition_say():
     frustration = 1 - np.mean([element_centric(several[i], several[j]) for i, j in pairs], axis=0)
     assert alike["element_centric"] == pytest.approx(1 - frustration.mean())
     assert alike["frustration_median"] == pytest.approx(np.median(frustration))
+    assert alike["frustration_p90"] == pytest.approx(quantile(sorted(frustration), 0.9))
     assert alike["frustrated_nodes"] == pytest.approx((frustration > 0.5).mean())
 
 
@@ -146,6 +172,18 @@ def test_known_groups_take_the_community_that_fits_them_best():
     # (2/6), community 7 its one node (2/5).
     got = measure.agreement(labels, [np.array([0, 1, 4, 10]), np.array([6, 7, 8, 9])])
     assert got == {"groups": 2, "precision": pytest.approx((2 / 4 + 1) / 2), "recall": pytest.approx((2 / 4 + 1) / 2)}
+
+    # Three of the four are in a community of 100 (F1 6/104), one is alone (2/5).
+    got = measure.agreement(np.append(np.zeros(100, int), 1), [np.array([0, 1, 2, 100])])
+    assert got == {"groups": 1, "precision": 1, "recall": 1 / 4}
+
+
+def test_chance_is_the_share_of_the_splits_that_part_the_means_as_far():
+    a, b = [0.1, 0.4, 0.2, 0.5], [0.3, 0.9, 0.8, 0.6]
+    splits = [abs(2 * sum(x) - sum(a + b)) for x in itertools.combinations(a + b, 4)]
+    assert measure.chance(a, b) == pytest.approx(np.mean([d >= abs(sum(a) - sum(b)) - 1e-9 for d in splits]))
+    assert measure.chance([0.5] * 7, [0.5 + 1e-15] * 7) == 1
+    assert measure.chance([1] * 7, [2] * 7) == pytest.approx(2 / math.comb(14, 7))
 
 
 def test_the_numbers_do_not_depend_on_the_form_of_the_labels(tmp_path):
@@ -194,3 +232,89 @@ def test_a_quote_inside_a_name_is_text_in_a_file_of_many_lines(tmp_path):
     (tmp_path / "edges.tsv").write_text("author\tpaper\n" + "".join(f'{i} 5" disk\tp{i}\n' for i in range(2000)))
     sources._read(tmp_path / "edges.tsv", False, tmp_path)
     assert set(pl.read_parquet(tmp_path / "names.parquet")["node"]) == {f'{i} 5" disk' for i in range(2000)} | {f"p{i}" for i in range(2000)}
+
+
+# In the place of the program: `ingest` makes an empty graph file, and `run communities`
+# writes what `answers.json`, beside the graph file, holds for the seed.
+STUB = """#!{python}
+import json, sys
+from pathlib import Path
+import polars as pl
+words = sys.argv[1:]
+after = lambda option: words[words.index(option) + 1]
+if words[0] == "--version":
+    print("everygraph stub")
+elif words[0] == "ingest":
+    Path(after("--out")).touch()
+else:
+    d = Path(words[2]).parent
+    answer = json.loads((d / "answers.json").read_text())[int(after("--seed"))]
+    pl.read_parquet(d / "names.parquet").with_columns(community=pl.Series(answer["labels"])).write_parquet(after("--out"))
+    print(json.dumps({{"meta": {{"run": {{"wall_ns": 1}}, "modularity": answer["modularity"]}}}}))
+"""
+
+
+@pytest.fixture
+def run(tmp_path, monkeypatch):
+    """`run` on two cliques joined by one edge, with the answers of each graph for each
+    seed: labels, and the modularity said when it is not the true one."""
+    stub = tmp_path / "everygraph"
+    stub.write_text(STUB.format(python=sys.executable))
+    stub.chmod(0o755)
+    edges = [(a, b) for c in (0, 5) for a in range(c, c + 5) for b in range(c, a)] + [(4, 5)]
+    planted = [0] * 10
+
+    def write(files):
+        return sources._planted(files, 10, *np.array(edges).T, {"sides": np.array(planted)}, {})
+
+    monkeypatch.setitem(sources.SOURCES, "two", sources.Source("planted", write))
+
+    def call(answers, truth=planted):
+        planted[:] = truth
+        work = tmp_path / f"work-{len(list(tmp_path.iterdir()))}"
+        for name, by_seed in answers.items():
+            d = sources.prepare(name, None, work, stub)
+            place = np.load(d / "place.npy") if "@" in name else np.arange(10)
+            given = []
+            for labels, said in by_seed:
+                labels = np.array(labels)[np.argsort(place)]
+                true = measure.measure(Csr.load(d), labels)["modularity"]
+                given.append({"labels": labels.tolist(), "modularity": true if said is None else said})
+            (d / "answers.json").write_text(json.dumps(given))
+        out = work / "rows.jsonl"
+        seeds = len(next(iter(answers.values())))
+        status = table.run(list(answers), ["everygraph"], seeds, 1, 1.0, None, None, work, stub, stub, out)
+        return status, [json.loads(line) for line in out.read_text().splitlines()], work
+
+    return call
+
+
+SIDES, MIXED, APART = [0] * 5 + [1] * 5, [0] * 3 + [1] * 7, [0] * 4 + [1] * 5 + [0]
+
+
+def test_a_run_writes_the_rows_of_each_seed_and_their_spread(run):
+    status, rows, work = run({"two": [(SIDES, None), (MIXED, None), (SIDES, None)], "two@random": [(SIDES, None), (MIXED, None), (MIXED, None)]})
+    assert status == 0
+    said = [r["modularity"] for r in rows if r["row"] == "partition" and r["graph"] == "two"]
+    tool = next(r for r in rows if r["row"] == "tool")
+    assert said[0] == said[2] > said[1]
+    assert (tool["modularity_min"], tool["modularity_mean"], tool["modularity_max"]) == (said[1], pytest.approx(sum(said) / 3), said[0])
+    # The renumbered graph has the same edges, and the same partition at two seeds of three.
+    g, h, place = Csr.load(work / "two"), Csr.load(work / "two@random"), np.load(work / "two@random" / "place.npy")
+    edges = [{frozenset(e) for e in zip(*(end.tolist() for end in ends))} for ends in ((place[g.all_pairs()[0]], place[g.all_pairs()[1]]), h.all_pairs()[:2])]
+    assert sorted(place) == list(range(10)) != place.tolist()
+    assert edges[0] == edges[1]
+    order = next(r for r in rows if r["row"] == "order")
+    assert order["element_centric"] == pytest.approx((2 + measure.similarity(SIDES, MIXED)["element_centric"]) / 3)
+    assert f"- everygraph against two: modularity {(said[1] - said[0]) / 3:+.5f}, p 1.0000" in table.report([work / "rows.jsonl"])
+
+
+@pytest.mark.parametrize("answer", [(APART, None), (SIDES, 0.5)], ids=["disconnected", "modularity"])
+def test_a_run_fails_on_a_wrong_answer_of_the_program(run, answer, capsys):
+    assert run({"two": [(SIDES, None), answer]})[0] == 1
+    assert "FAILED two, everygraph, seed 1" in capsys.readouterr().out
+
+
+def test_a_run_refuses_planted_communities_that_are_not_connected(run):
+    with pytest.raises(SystemExit, match="not connected"):
+        run({"two": [(SIDES, None)]}, truth=APART)

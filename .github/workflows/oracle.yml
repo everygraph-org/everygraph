@@ -3,12 +3,12 @@
 # The nightly runs of oracle/, also by hand. The oracle's CI part runs in ci.yml's job
 # `gate (oracle)`.
 #
-# - `nightly`, the oracle suite (oracle/run-nightly.sh): the nightly corpus through the Python and in-process references, 2,000
-#   cases per property, the golden files of every tier-1 dataset of the registry and of
-#   the extra SNAP graphs, and the LDBC Graphalytics graphs against their reference
-#   outputs (oracle/README.md, "What runs where"). The downloads are kept in a cache
-#   keyed by the dataset registry and the expected LDBC outputs, so a night downloads
-#   them only when either changes.
+# - `nightly`, the oracle suite (oracle/run-nightly.sh): the nightly corpus through the
+#   Python and in-process references, 2,000 cases per property, the golden files of every
+#   tier-1 dataset of the registry and of the extra SNAP graphs, and the LDBC Graphalytics
+#   graphs against their reference outputs (oracle/README.md, "What runs where"). The
+#   downloads are kept in a cache keyed by the dataset registry and the expected LDBC
+#   outputs, so a night downloads them only when either changes.
 # - `quality`: the communities of Everygraph and of the reference tools on small graphs of
 #   six families and on planted ones, measured by one routine: oracle/run-quality.sh. The
 #   table is in the run's summary, its rows in the artifact `quality`.
