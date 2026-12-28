@@ -222,7 +222,7 @@ fn check_records<S: ByteSource>(file: &Container<S>, report: &mut Report) -> Res
         match file.read_provenance(&e.name) {
             Ok(_) => {}
             Err(ContainerError::Read(r @ ReadError::Backend(_))) => return Err(r),
-            Err(ContainerError::Damaged { .. }) => {}
+            Err(ContainerError::Read(ReadError::Damaged { .. })) => {}
             Err(why) => report.problem(Some(&e.name), why.to_string()),
         }
     }

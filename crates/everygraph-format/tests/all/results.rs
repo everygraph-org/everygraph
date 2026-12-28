@@ -11,7 +11,7 @@
 #![forbid(unsafe_code)]
 #![cfg(not(miri))]
 
-use everygraph_core::MemorySource;
+use everygraph_core::{MemorySource, ReadError};
 use everygraph_format::container::{
     ColumnDigest, Container, ContainerError, GraphIdentity, Input, Kind, Provenance, ResultKey,
     SECTION_INPUT, Value, ValueType, Writer,
@@ -684,7 +684,7 @@ fn a_damaged_result_gives_no_value_of_a_damaged_block() {
     // In the block of its header: it is not found.
     assert!(matches!(
         damaged(100).find_result(&key),
-        Err(ContainerError::Damaged { .. })
+        Err(ContainerError::Read(ReadError::Damaged { .. }))
     ));
     // In another, which the look-up does not read: refused when that block is read.
     let file = damaged(9000);
@@ -694,7 +694,7 @@ fn a_damaged_result_gives_no_value_of_a_damaged_block() {
     assert_eq!(values, [1; 1000]);
     assert!(matches!(
         stored.read(2000, &mut values),
-        Err(ContainerError::Damaged { .. })
+        Err(ContainerError::Read(ReadError::Damaged { .. }))
     ));
 }
 

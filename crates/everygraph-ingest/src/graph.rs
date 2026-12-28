@@ -82,9 +82,6 @@ impl From<ContainerError> for OpenError {
     fn from(e: ContainerError) -> Self {
         match e {
             ContainerError::Read(e) => e.into(),
-            ContainerError::Damaged { name } => Self::Read(ReadError::Damaged {
-                section: name.into(),
-            }),
             ContainerError::Memory(e) => e.into(),
             other => Self::Corrupt {
                 section: None,
@@ -272,7 +269,7 @@ impl<S: ByteSource + Sync> Graph<S> {
         }
         let file = Container::open(source)?.within(memory)?;
         let provenance = file.graph_record().map_err(|e| match e {
-            e @ (ContainerError::Read(_) | ContainerError::Damaged { .. }) => e.into(),
+            e @ ContainerError::Read(_) => e.into(),
             other => corrupt(OUT_INDEX, other),
         })?;
         let parameter = |key: &str| {

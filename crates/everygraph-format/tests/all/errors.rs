@@ -81,7 +81,10 @@ fn an_error_message_names_what_it_carries_and_no_two_read_alike() {
         ),
         (ContainerError::Corrupt("rule 7").to_string(), &["rule 7"]),
         (
-            ContainerError::Damaged { name: named() }.to_string(),
+            ContainerError::Read(ReadError::Damaged {
+                section: named().into(),
+            })
+            .to_string(),
             &["sec7", "not those that were written"],
         ),
         (

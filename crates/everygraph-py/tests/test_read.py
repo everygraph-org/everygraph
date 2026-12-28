@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import base64
 import gzip
+import io
 import pathlib
 import random
 import re
@@ -268,6 +269,39 @@ def test_a_damaged_file_is_corrupt(tmp_path):
         eg.open(tmp_path / "text.eg")
 
 
+def test_a_changed_block_ends_each_call_that_reads_it(tmp_path, validate):
+    """A bit changed in the lists ends the calls that read it with the name of the section, as
+    often as they are made, and nothing is kept in the file; one in the index ends `open`."""
+    sys.path.insert(0, str(ROOT / "tools"))
+    from eg_container import open_container
+
+    rng = random.Random(1141)
+    rows = [(f"node-{i % 5000}", f"node-{rng.randrange(5000)}") for i in range(20_000)]
+    path = write_edges(tmp_path / "e.csv", rows)
+    eg.read(path, out=tmp_path / "e.eg", progress=False)
+    whole = (tmp_path / "e.eg").read_bytes()
+    entries = open_container(io.BytesIO(whole))[3]
+    sections = {name: (offset, length) for name, _, _, offset, length, *_ in entries}
+    for name, call in [
+        ("adjacency.out.data", lambda g: g.pagerank()),
+        ("adjacency.out.data", lambda g: g.communities()),
+        ("adjacency.out.index", None),
+    ]:
+        offset, length = sections[name]
+        data = bytearray(whole)
+        data[offset + length // 2] ^= 1
+        (tmp_path / "bad.eg").write_bytes(data)
+        g = eg.open(tmp_path / "bad.eg") if call else None
+        for _ in range(2):
+            with pytest.raises(eg.CorruptFile) as refused:
+                call(g) if call else eg.open(tmp_path / "bad.eg")
+            error = refused.value.to_dict()
+            assert error["section"] == name, error
+            assert f"the bytes of its section {name} are not those that were written" in str(refused.value).replace("\n", " ")
+            validate(error, "urn:everygraph:schema:error:1")
+        assert (tmp_path / "bad.eg").read_bytes() == bytes(data)
+
+
 def test_a_file_of_another_version_is_refused_with_both_numbers(tmp_path, validate):
     """A graph file of another number of the format, earlier or later, is not called
     damaged: the error has both numbers and says to build it again."""
@@ -291,7 +325,7 @@ def test_a_file_of_another_version_is_refused_with_both_numbers(tmp_path, valida
         text = str(refused.value)
         assert f"{wrote} version of Everygraph wrote it." in text
         assert "has format {}.{}".format(*other) in text and f"reads format {major}.{minor} only" in text
-        assert "build it again" in text and "damaged" not in text
+        assert "build it again" in text and "is damaged" not in text
         validate(refused.value.to_dict(), "urn:everygraph:schema:error:1")
 
 

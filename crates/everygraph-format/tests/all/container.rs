@@ -717,15 +717,15 @@ fn damage_is_detected_and_never_copied() {
     let c = Container::open(Mem::new(damaged)).unwrap();
     assert!(matches!(
         c.verify("adjacency.out.data"),
-        Err(ContainerError::Damaged { .. })
+        Err(ContainerError::Read(ReadError::Damaged { .. }))
     ));
     assert!(matches!(
         c.verify_all(),
-        Err(ContainerError::Damaged { .. })
+        Err(ContainerError::Read(ReadError::Damaged { .. }))
     ));
     assert!(matches!(
         compact(&c, Mem::default()),
-        Err(ContainerError::Damaged { .. })
+        Err(ContainerError::Read(ReadError::Damaged { .. }))
     ));
 
     // Non-zero padding is damage too.
@@ -734,7 +734,7 @@ fn damage_is_detected_and_never_copied() {
     let c = Container::open(Mem::new(damaged)).unwrap();
     assert!(matches!(
         c.verify("adjacency.out.data"),
-        Err(ContainerError::Damaged { .. })
+        Err(ContainerError::Read(ReadError::Damaged { .. }))
     ));
 
     // A damaged provenance record is refused, not misread.
@@ -744,7 +744,7 @@ fn damage_is_detected_and_never_copied() {
     let c = Container::open(Mem::new(damaged)).unwrap();
     assert!(matches!(
         c.provenance("adjacency.out.data"),
-        Err(ContainerError::Damaged { .. })
+        Err(ContainerError::Read(ReadError::Damaged { .. }))
     ));
 }
 

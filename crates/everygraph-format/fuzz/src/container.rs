@@ -129,7 +129,7 @@ fn pieces<S: ByteSource>(
         let section = match file.section(name) {
             Ok(section) => section,
             Err(e) => {
-                assert!(matches!(e, ContainerError::Damaged { .. }), "{name}: {e}");
+                assert!(matches!(e, ContainerError::Read(ReadError::Damaged { .. })), "{name}: {e}");
                 continue;
             }
         };

@@ -318,7 +318,7 @@ impl<'a, S: ByteSource> ResultColumn<'a, S> {
     /// # Errors
     ///
     /// [`ContainerError::InvalidResult`] for framing that breaks the layout;
-    /// [`ContainerError::Damaged`]; [`ContainerError::Read`].
+    /// [`ReadError::Damaged`]; [`ContainerError::Read`].
     pub fn open(&self) -> Result<ColumnReader<'_, Section<'a, S>>, ContainerError> {
         let section = self.file.section(&self.name)?;
         ColumnReader::open(&self.layout, section).map_err(column_error)

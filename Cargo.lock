@@ -597,6 +597,7 @@ dependencies = [
  "everygraph-ingest",
  "everygraph-io",
  "everygraph-kernels",
+ "everygraph-oracle",
  "serde_json",
 ]
 

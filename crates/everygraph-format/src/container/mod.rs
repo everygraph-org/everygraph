@@ -290,7 +290,8 @@ impl Entry {
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum ContainerError {
-    /// The source failed.
+    /// The source failed, or a section's bytes, or what follows them, are not those that were
+    /// written ([`ReadError::Damaged`]).
     Read(ReadError),
     /// The sink failed. A [`Writer`] that saw this refuses to go on
     /// ([`ContainerError::Poisoned`]); the file still reads as its last commit.
@@ -318,11 +319,6 @@ pub enum ContainerError {
     },
     /// The header or the table of contents breaks a rule of the specification.
     Corrupt(&'static str),
-    /// A section's bytes are not those that were written, nor what follows them.
-    Damaged {
-        /// The section.
-        name: String,
-    },
     /// A section's codec is not one this reader can decode.
     UnsupportedCodec {
         /// The section.
@@ -376,6 +372,7 @@ pub enum ContainerError {
 impl fmt::Display for ContainerError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Read(e @ ReadError::Damaged { .. }) => e.fmt(f),
             Self::Read(e) => write!(f, "cannot read the graph file: {e}"),
             Self::Write(e) => write!(f, "cannot write the graph file: {e}"),
             Self::NotAContainer => write!(f, "not an Everygraph graph file (no .eg header)"),
@@ -408,10 +405,6 @@ impl fmt::Display for ContainerError {
                 "the graph file needs features this Everygraph does not have (bits {required:#x})"
             ),
             Self::Corrupt(what) => write!(f, "the graph file is damaged: {what}"),
-            Self::Damaged { name } => {
-                let section = name.as_str().into();
-                ReadError::Damaged { section }.fmt(f)
-            }
             Self::UnsupportedCodec { name, codec } => write!(
                 f,
                 "section {name:?} is encoded with codec {}, which this Everygraph cannot read",
@@ -474,12 +467,7 @@ impl Error for ContainerError {
 
 impl From<ReadError> for ContainerError {
     fn from(e: ReadError) -> Self {
-        match e {
-            ReadError::Damaged { section } => Self::Damaged {
-                name: section.to_string(),
-            },
-            e => Self::Read(e),
-        }
+        Self::Read(e)
     }
 }
 

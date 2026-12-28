@@ -3,6 +3,7 @@
 //! The integration tests of `everygraph-format`, one module a file, in one binary
 //! (CONTRIBUTING.md, "Tests").
 
+mod blocks;
 mod columns;
 mod container;
 mod damage;

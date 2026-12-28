@@ -468,11 +468,10 @@ impl AdjacencyIndex {
         entry: &Entry,
         memory: &Memory,
     ) -> Result<Self, IndexError> {
-        let index = Self::load(entry.len, memory, |bytes| {
-            source.read_at(entry.offset, bytes)
-        })?;
-        entry.check(index.as_bytes())?;
-        Ok(index)
+        Self::load(entry.len, memory, |bytes| {
+            source.read_at(entry.offset, bytes)?;
+            entry.check(bytes)
+        })
     }
 
     /// Reads and checks the bytes of an index, without a budget.
@@ -482,8 +481,8 @@ impl AdjacencyIndex {
     /// A [`FormatError`] naming the first problem found.
     pub fn parse(bytes: &[u8]) -> Result<Self, FormatError> {
         let copy = |out: &mut [u8]| {
-            out.copy_from_slice(&bytes[..out.len()]);
-            Ok::<_, IndexError>(())
+            out.copy_from_slice(bytes);
+            Ok(())
         };
         Self::load(widen(bytes.len()), &Memory::unlimited(), copy).map_err(|e| match e {
             IndexError::Format(e) => e,
@@ -491,27 +490,19 @@ impl AdjacencyIndex {
         })
     }
 
-    /// The index of `len` bytes that `read` gives, from the first on: the header alone, then all
-    /// of it into the memory that the header says it takes.
-    fn load<E>(
+    /// The index of `len` bytes that `read` gives.
+    fn load(
         len: u64,
         memory: &Memory,
-        read: impl Fn(&mut [u8]) -> Result<(), E>,
-    ) -> Result<Self, IndexError>
-    where
-        IndexError: From<E>,
-    {
-        if len < widen(BYTES) {
-            return Err(FormatError::Truncated.into());
-        }
-        let mut head = [0; BYTES];
-        read(&mut head)?;
-        let header = Header::read(&head, len)?;
+        read: impl FnOnce(&mut [u8]) -> Result<(), ReadError>,
+    ) -> Result<Self, IndexError> {
         let (mut bytes, held) = buffer(len, memory)?;
         read(bytes.as_mut_slice())?;
-        if bytes.as_slice()[..BYTES] != head {
-            return Err(FormatError::Invalid("its header changed while it was read").into());
-        }
+        let head = bytes
+            .as_slice()
+            .first_chunk()
+            .ok_or(FormatError::Truncated)?;
+        let header = Header::read(head, len)?;
         let index = Self {
             header,
             bytes: Held::new(bytes, held),

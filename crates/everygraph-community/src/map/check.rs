@@ -115,7 +115,7 @@ pub(crate) fn check<S: ByteSource>(
         let row = adjacency
             .neighbors(everygraph_core::NodeId::new(a), &mut buf, &mut held)
             .map_err(|e| match e {
-                ListError::Decode(e) => Error::Decode(e),
+                ListError::Decode(e) => e.into(),
                 ListError::Budget(e) => Error::Memory(MemoryError::Budget(e)),
                 ListError::OutOfMemory { bytes } => Error::Memory(MemoryError::AllocationFailed {
                     purpose: "map check",

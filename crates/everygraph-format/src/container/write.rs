@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use everygraph_core::{ByteSink, ByteSource, Memory, WriteError};
+use everygraph_core::{ByteSink, ByteSource, Memory, ReadError, WriteError};
 
 use super::blocks::BlockValues;
 use super::layout::{self, HEADER_BLOCK, Header, pad_end, section_end, small, values_start};
@@ -293,7 +293,7 @@ impl<S: ByteSink> Writer<S> {
     ///
     /// # Errors
     ///
-    /// [`ContainerError::Damaged`] when the bytes read are not those that were written;
+    /// [`ReadError::Damaged`] when the bytes read are not those that were written;
     /// [`ContainerError::Read`]; otherwise as [`begin_section`](Self::begin_section).
     pub fn copy_section<R: ByteSource>(
         &mut self,
@@ -315,9 +315,10 @@ impl<S: ByteSink> Writer<S> {
             self.put(entry.offset + at, bytes)
         })?;
         if wrong.is_some() {
-            return Err(ContainerError::Damaged {
-                name: name.to_owned(),
-            });
+            return Err(ReadError::Damaged {
+                section: Arc::clone(&source.name),
+            }
+            .into());
         }
         Ok(self.add(entry, end))
     }
@@ -595,7 +596,7 @@ impl<'w, S: ByteSink> SectionWriter<'w, S> {
 ///
 /// # Errors
 ///
-/// [`ContainerError::Damaged`] for a section whose bytes do not match its hash (the
+/// [`ReadError::Damaged`] for a section whose bytes do not match its hash (the
 /// new container is then not committed); otherwise as [`Writer::copy_section`] and
 /// [`Writer::commit`].
 pub fn compact<R: ByteSource, S: ByteSink>(

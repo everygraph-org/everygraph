@@ -3,7 +3,7 @@
 //! Opening a container and reading its sections (`docs/spec/eg-container.md` § 7).
 
 use std::ops::Range;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use everygraph_core::{
     AccessHint, ByteSource, Memory, MemoryError, MemoryKind, ReadError, Reservation,
@@ -272,7 +272,7 @@ impl<S: ByteSource> Container<S> {
     /// # Errors
     ///
     /// [`ContainerError::NoSuchSection`], or [`ContainerError::UnsupportedCodec`] when
-    /// its codec is not [`Codec::NONE`]; [`ContainerError::Damaged`] when the values of its
+    /// its codec is not [`Codec::NONE`]; [`ReadError::Damaged`] when the values of its
     /// blocks are not those that were written; [`ContainerError::Read`].
     pub fn section(&self, name: &str) -> Result<Section<'_, S>, ContainerError> {
         let (at, entry) = self.readable(name)?;
@@ -334,7 +334,7 @@ impl<S: ByteSource> Container<S> {
     ///
     /// # Errors
     ///
-    /// [`ContainerError::Damaged`] when one does not; [`ContainerError::NoSuchSection`];
+    /// [`ReadError::Damaged`] when one does not; [`ContainerError::NoSuchSection`]; the other
     /// [`ContainerError::Read`] when the source fails or is too short.
     pub fn verify(&self, name: &str) -> Result<(), ContainerError> {
         let entry = self.entry(name)?;
@@ -342,9 +342,10 @@ impl<S: ByteSource> Container<S> {
             Ok::<_, ReadError>(())
         })? {
             None => Ok(()),
-            Some(_) => Err(ContainerError::Damaged {
-                name: entry.name.to_string(),
-            }),
+            Some(_) => Err(ReadError::Damaged {
+                section: Arc::clone(&entry.name),
+            }
+            .into()),
         }
     }
 

@@ -556,3 +556,55 @@ impl Checks<'_> {
             })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::Ordering::Relaxed;
+
+    use everygraph_core::{ByteSource, MemorySource};
+
+    use super::{BLOCK, BYTES, Blocks};
+    use crate::container::{Container, Kind, Writer};
+
+    /// Fails if a block that two threads check at once is taken from the count twice: the
+    /// section would never be known as checked, or be so before it is.
+    #[test]
+    fn a_section_is_done_once_threads_have_read_all_its_blocks() {
+        const BLOCKS: usize = 40;
+        const LEN: usize = BLOCKS * BYTES - 100;
+        let body: Vec<u8> = (0..LEN).map(|i| i.to_le_bytes()[0]).collect();
+        for _ in 0..if cfg!(miri) { 1 } else { 50 } {
+            let mut w = Writer::create(MemorySource::new(Vec::new())).unwrap();
+            w.add_section("s", Kind::PRIVATE, &body, None).unwrap();
+            w.commit().unwrap();
+            let file = Container::open(w.into_sink()).unwrap();
+            let entry = file.get("s").unwrap();
+            let blocks = &Blocks::load(file.source(), entry).unwrap();
+            let source = file.source();
+            let given = source
+                .slice(entry.offset..entry.offset + entry.len)
+                .unwrap();
+            let start = std::sync::Barrier::new(3);
+            std::thread::scope(|s| {
+                for thread in 0..3 {
+                    let (body, start) = (&body, &start);
+                    s.spawn(move || {
+                        start.wait();
+                        for i in 0..BLOCKS - 1 {
+                            let block = (i + thread) % (BLOCKS - 1);
+                            let range = block * BYTES..(block + 1) * BYTES;
+                            let wanted = range.start as u64..range.end as u64;
+                            blocks.check(source, 0, given, &wanted).unwrap();
+                            assert_eq!(given[range.clone()], body[range]);
+                        }
+                    });
+                }
+            });
+            assert!(!blocks.is_done());
+            assert_eq!(blocks.left.load(Relaxed), 1);
+            let last = (LEN as u64) / BLOCK * BLOCK;
+            blocks.check(source, 0, given, &(last..last + 1)).unwrap();
+            assert!(blocks.is_done());
+        }
+    }
+}

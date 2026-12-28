@@ -158,7 +158,7 @@ impl<S: ByteSource> StoredResult<'_, S> {
     /// # Errors
     ///
     /// [`ContainerError::InvalidResult`] when `T` is not the type of the values or
-    /// `out` reaches past the last one; [`ContainerError::Damaged`] when one of them is not what
+    /// `out` reaches past the last one; [`ReadError::Damaged`] when one of them is not what
     /// was written; [`ContainerError::Read`] when the source fails.
     pub fn read<T: Value>(&self, first: u64, out: &mut [T]) -> Result<(), ContainerError> {
         if T::TYPE != self.value_type {
@@ -236,7 +236,7 @@ impl<S: ByteSource> Container<S> {
     /// # Errors
     ///
     /// [`ContainerError::InvalidResult`] for a result section that breaks its layout;
-    /// [`ContainerError::Damaged`], [`ContainerError::Read`] and the errors of
+    /// [`ReadError::Damaged`], [`ContainerError::Read`] and the errors of
     /// [`provenance`](Self::provenance) and
     /// [`graph_identity`](Self::graph_identity).
     pub fn find_result(

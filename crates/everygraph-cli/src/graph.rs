@@ -92,6 +92,10 @@ pub(crate) fn open_error(path: &Path, e: OpenError, limits: Limits) -> Failure {
     match e {
         OpenError::Read(e) => read_error(path, &e),
         OpenError::Budget(e) => failure::memory("Opening the graph", limits, &e).on_existing_file(),
+        OpenError::Corrupt {
+            section: Some(ref section),
+            ..
+        } => failure::corrupt(path, &e).key("section", &**section),
         other => failure::corrupt(path, &other),
     }
 }
@@ -124,10 +128,6 @@ pub(crate) fn container_error(path: &Path, e: &ContainerError) -> Failure {
     }
     match e {
         ContainerError::Read(e) => read_error(path, e),
-        ContainerError::Damaged { name } => {
-            let section = name.as_str().into();
-            read_error(path, &ReadError::Damaged { section })
-        }
         ContainerError::NoSuchSection(_) => Failure::new(
             "CorruptFile",
             format!("{file} holds no graph."),

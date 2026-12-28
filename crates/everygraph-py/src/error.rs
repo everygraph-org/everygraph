@@ -281,7 +281,7 @@ pub(crate) fn dictionary(path: Option<&Path>, e: DictionaryError, budget_bytes: 
 /// What the graph of the file at `path`, if it is in one, keeps of a result, that fails.
 pub(crate) fn stored(path: Option<&Path>, e: ContainerError) -> Failure {
     match e {
-        ContainerError::Damaged { name } => damaged(path, name.into()),
+        ContainerError::Read(ReadError::Damaged { section }) => damaged(path, section),
         e => corrupt(path, e).text("section", "results"),
     }
 }
