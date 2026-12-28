@@ -36,7 +36,7 @@ fn edges(rows: u64) -> String {
 
 /// The sections that make the graph, by name, with their kind and hash: everything
 /// but the provenance, which holds times.
-fn graph_sections(path: &Path) -> Vec<(String, u32, [u8; 32])> {
+pub(crate) fn graph_sections(path: &Path) -> Vec<(String, u32, [u8; 32])> {
     let file = Container::open(MmapSource::open(path).unwrap()).unwrap();
     file.verify_all().unwrap();
     file.entries()
@@ -863,37 +863,6 @@ fn usage_errors_exit_with_two() {
         let out = run(&dir, args);
         assert_eq!(out.status.code(), Some(2), "{args:?}: {}", stderr(&out));
     }
-}
-
-/// A Parquet file, known by its magic bytes or by its name, is not read as text: its
-/// bytes are not lines. It is refused as an input the build does not read yet, and
-/// nothing is written.
-#[test]
-fn a_parquet_file_is_not_read_as_text() {
-    let dir = dir("ingest", "parquet");
-    let mut bytes = b"PAR1".to_vec();
-    bytes.extend_from_slice(&[0, 1, 2, 0xff, b'\n', 7, 8]);
-    bytes.extend_from_slice(b"\n1 2\nPAR1");
-    std::fs::write(dir.join("edges.bin"), &bytes).unwrap();
-    std::fs::write(dir.join("edges.parquet"), edges(10)).unwrap();
-    for file in ["edges.bin", "edges.parquet"] {
-        let out = run(&dir, &["ingest", file, "--json"]);
-        assert_eq!(out.status.code(), Some(2), "{file}: {}", stderr(&out));
-        let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-        schema::check("error", &doc).unwrap_or_else(|e| panic!("{e}: {doc}"));
-        assert_eq!(doc["error"], "Unsupported");
-        assert_eq!(doc["message"], format!("ingest cannot be done on {file}."));
-        let why = doc["why"].as_str().unwrap();
-        assert!(
-            why.starts_with("It is a Parquet file, and Parquet is not read yet"),
-            "{why}"
-        );
-    }
-    only(&dir, &["edges.bin", "edges.parquet"]);
-    // A text whose first identifier starts with the magic is text.
-    std::fs::write(dir.join("par.txt"), "PAR1 b\nb c\n").unwrap();
-    let out = run(&dir, &["ingest", "par.txt"]);
-    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
 }
 
 #[test]

@@ -528,8 +528,8 @@ fn every_rendering_keeps_its_rules() {
         for style in STYLES {
             let text = render(&events, surface, style, 80);
             for line in text.lines() {
-                // A call is copied whole: it is not broken.
-                let call = line.contains("eg.read(");
+                // A call, and a command of another program, are copied whole: they are not broken.
+                let call = line.contains("eg.read(") || line.contains("duckdb -c ");
                 assert!(call || visible(line) <= 80, "{surface:?} {style:?}: {line}");
             }
             if !style.colour {

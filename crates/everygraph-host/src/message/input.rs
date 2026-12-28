@@ -476,9 +476,9 @@ impl<'a> Read<'a> {
                 }
                 ParquetError::WrongType { column, role, .. } => {
                     let types = match *role {
-                        "a weight" => "a weight is a column of numbers",
-                        "a time" => "a time is a column of timestamps, dates or whole numbers",
-                        _ => "an identifier is a column of integers or of text",
+                        "a weight" => "a weight has numbers",
+                        "a time" => "a time has timestamps, dates or whole numbers",
+                        _ => "identifiers are integers or text",
                     };
                     return (self.cannot(e).key("column", column.as_str())).ways(vec![
                         Way::phrase(&format!("name another column: {types}"), ""),
@@ -1090,38 +1090,39 @@ pub fn unknown_node(node: &str, graph: &str, of: Option<(u64, u64)>) -> Message 
 /// The folder or the pattern `path` has no Parquet file.
 #[must_use]
 pub fn no_files(path: &Path) -> Message {
-    let (message, way) = if path.is_dir() {
+    let name = path.display().to_string();
+    let shown = printable(&name);
+    let (message, reason, way) = if path.is_dir() {
         (
-            format!(
-                "Cannot read {}: it has no Parquet file.",
-                printable(&path.display().to_string())
-            ),
-            "a folder is read when it has files that end in .parquet; a text is read by its own name",
+            format!("Cannot read {shown}: it has no Parquet file."),
+            "it has no Parquet file",
+            "give a folder of .parquet files, or the path of one file",
         )
     } else {
         (
-            format!(
-                "No file matches {}.",
-                printable(&path.display().to_string())
-            ),
+            format!("No file matches {shown}."),
+            "no file matches the pattern",
             "check the pattern: * and ? are of one name, and ** is folders at any depth",
         )
     };
     Message::new("InvalidInput", message)
-        .key("path", path.display().to_string())
+        .key("path", name)
+        .key("reason", reason)
         .ways(vec![Way::phrase(way, "")])
 }
 
-/// A table of nodes at `nodes` that is a text, or that is read with edges in a text.
+/// A table of nodes, `nodes`, of which itself or the edges are a text.
 #[must_use]
 pub fn nodes_of_text(nodes: &Path) -> Message {
     let nodes = nodes.display().to_string();
     let headline = format!("Cannot read {} as a table of nodes.", printable(&nodes));
+    let reason = "a table of nodes and its edges are both read from Parquet";
     Message::new("InvalidInput", headline)
         .why(vec![
             "A table of nodes and its edges are both read from Parquet.".to_owned(),
         ])
         .key("path", nodes)
+        .key("reason", reason)
         .ways(vec![Way::phrase(
             "write the two as Parquet, with DuckDB or pandas",
             "",

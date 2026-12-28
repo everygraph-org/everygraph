@@ -350,22 +350,50 @@ def test_a_missing_column_is_invalid_input(tmp_path, validate):
     validate(e.value.to_dict(), "urn:everygraph:schema:error:1")
 
 
-def test_a_parquet_file_is_not_read_as_text(tmp_path, validate):
-    # Known by its magic bytes or by its name, as the command knows it.
+def test_a_folder_in_parquet_and_its_nodes_become_a_graph(tmp_path, capsys):
+    # Written by the library that pandas writes with, in the style of Hive.
     import pyarrow as pa
     import pyarrow.parquet as pq
 
-    pq.write_table(pa.table({"a": [1, 2], "b": [2, 3]}), tmp_path / "edges.bin")
-    (tmp_path / "edges.parquet").write_text("1 2\n2 3\n")
-    for name in ("edges.bin", "edges.parquet"):
-        with pytest.raises(eg.Unsupported) as e:
-            eg.read(tmp_path / name, progress=False)
-        text = " ".join(str(e.value).split())
-        assert f"eg.read() cannot be done on {tmp_path / name}." in text, text
-        assert "It is a Parquet file, and Parquet is not read yet" in text, text
-        assert "valid row" not in text, text
-        validate(e.value.to_dict(), "urn:everygraph:schema:error:1")
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["edges.bin", "edges.parquet"]
+    rows = [("a", "b", 1.5, "2026-03-01"), ("b", "c", 2.0, "2026-03-01"), ("c", "a", 4.0, "2026-03-02")]
+    source, target, value, day = (list(column) for column in zip(*rows))
+    table = pa.table({"from": source, "to": target, "value": value, "day": day})
+    pq.write_to_dataset(table, tmp_path / "moves", partition_cols=["day"])
+    pq.write_table(pa.table({"kind": ["x", "y"], "id": ["lone", "b"]}), tmp_path / "people.parquet")
+    text = tmp_path / "moves.csv"
+    text.write_text("from,to,value,day\n" + "".join(",".join(map(str, row)) + "\n" for row in rows))
+
+    columns = {"weight": "value", "time": "day", "progress": False}
+    g = eg.read(tmp_path / "moves", **columns)
+    want = eg.read(text, **columns)
+    assert g.num_edges == want.num_edges == 3
+    assert g.pagerank(progress=False).to_arrow().equals(want.pagerank(progress=False).to_arrow())
+
+    capsys.readouterr()
+    g = eg.read(tmp_path / "moves", nodes=tmp_path / "people.parquet", node_id="id", progress=False)
+    assert (g.num_nodes, g.num_edges) == (4, 3)
+    said = " ".join(capsys.readouterr().err.split())
+    assert "2 Parquet files" in said and "2 rows of" in said, said
+    degrees = g.degrees(progress=False).to_arrow().to_pydict()
+    assert degrees["node"][0] == "lone" and degrees["degree"][0] == 0, degrees
+    assert eg.read(f"{tmp_path}/moves/day=*-01/*.parquet", progress=False).num_edges == 2
+    with pytest.raises(ValueError, match="give the table with nodes="):
+        eg.read(tmp_path / "moves", node_id="id")
+
+
+@pytest.mark.parametrize(("codec", "name"), [("lz4", "LZ4"), ("brotli", "Brotli")])
+def test_a_codec_that_is_not_read_has_the_way_to_write_it_again(tmp_path, validate, codec, name):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    path = tmp_path / "edges.parquet"
+    pq.write_table(pa.table({"a": [1, 2], "b": [2, 3]}), path, compression=codec)
+    with pytest.raises(eg.InvalidInput) as e:
+        eg.read(path, progress=False)
+    text = " ".join(str(e.value).split())
+    assert f"its pages are compressed with {name}, which is not read" in text, text
+    assert "(CODEC zstd)" in text, text
+    validate(e.value.to_dict(), "urn:everygraph:schema:error:1")
 
 
 def test_a_file_with_no_header_has_no_named_column(tmp_path, validate):
