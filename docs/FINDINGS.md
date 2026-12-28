@@ -45,6 +45,7 @@ stable. Extrapolations are marked as such. Code and raw results are in `lab/<exp
 | § F2-22 | SSSP's relaxation waited on a row copy (#553) | shared; counts and interleaved A/B |
 | § F2-25 | `Buckets` at 16 threads: one key read per move (#564) | shared; counts and interleaved A/B |
 | § K | Constants of the kernels and queries, measured in their pull requests | shared; exploratory |
+| § Quality of the communities | Leiden beside six reference tools on six graph families, on planted graphs and under three node orders (#61) | shared; modularity load-independent |
 | § Memory and native I/O | What set the allocator, page backend, reserve, maps and direct reads of `everygraph-core` and `everygraph-io` | shared; exploratory |
 
 A new experiment adds a section at the end and a row here. Lab experiments without a
@@ -1944,7 +1945,8 @@ exploratory, as in § M1-09.
 
 **Not done.** The out-of-core arm at 16, 8 and 4 GiB, the issue's motivating case, was never
 run; it moved to #60 (out-of-core Leiden). "Leiden's quality does not need relabelling"
-rests on lj only. The web and road families and three seeds were not run.
+rests here on lj only; the web, road and weighted families are in "Quality of the
+communities" below.
 
 ---
 
@@ -2748,3 +2750,128 @@ cites this section where a choice rests on one of them.
   smallest build: the ledger counts a block when it is reserved, the kernel a page when
   it is first written. Hence the test reads the excess after the build, and allows it to
   grow by 8 MiB.
+
+---
+
+## Quality of the communities, beside the reference tools (#61; 2026-12-28, shared machines)
+
+**Exploratory.** Modularity and the other measures of a partition do not depend on the
+load; no time is quoted. Everygraph's Leiden and the references on the same graph: loops
+dropped, direction ignored, a pair counted once, or by the sum of its weights on a
+weighted graph. γ = 1, 7 seeds. The tools, their versions and iterations, and what each
+measure means: `oracle/README.md`, "The quality of the communities". The program's own
+modularity equals the one measured on every partition, within 1e-15. Rows, in
+`bench/results/quality/exploratory/`; `oracle-ref quality report FILE` prints every tool
+and every measure:
+
+- the small graphs and the planted ones, on a GitHub-hosted runner (EPYC 9V74, 4 CPUs, 15.6
+  GiB, 4 threads; run 52199830634 of `oracle.yml`): `20261228T011225Z-3b532fd3d314.jsonl.xz`
+  (the revision is the test merge of 34c9b4107);
+- the middle graphs, on the workstation, 8 threads, under `tools/bound.sh 14G`:
+  `20261228T010159Z-a263260cd824.jsonl.xz` (cit-patents),
+  `20261228T021331Z-72abfc2402b9.jsonl.xz` (com-livejournal),
+  `20261228T012414Z-72abfc2402b9.jsonl.xz` (dblp-author-paper). Without leidenalg, whose
+  one seed took over 10 minutes on the first two.
+
+**The six families.** Mean modularity (minimum–maximum over the seeds). "Best reference" is
+the one of the highest mean among NetworKit's ParallelLeiden (3 iterations) and PLM,
+igraph's Leiden (2 iterations) and multilevel, leidenalg (2 iterations) and GVE-Leiden:
+
+| Graph | Family | Pairs | Default, 1 iteration | 3 iterations | Fast mode | Best reference | Default − best | 3 iterations − best |
+|---|---|--:|---|---|---|---|--:|--:|
+| karate | social | 78 | 0.4185 (0.4151–0.4198) | 0.4198 (0.4198–0.4198) | 0.4188 (0.4188–0.4188) | NetworKit Leiden 0.4198 (0.4198–0.4198) | −0.0013 | +0.0000 |
+| ego-facebook | social | 88,234 | 0.8351 (0.8347–0.8355) | 0.8357 (0.8355–0.8358) | 0.8351 (0.8347–0.8355) | NetworKit Leiden 0.8357 (0.8355–0.8358) | −0.0006 | −0.0000 |
+| com-youtube | social | 2,987,624 | 0.7221 (0.7203–0.7252) | 0.7297 (0.7270–0.7322) | 0.7227 (0.7199–0.7250) | NetworKit Leiden 0.7313 (0.7292–0.7322) | −0.0091 | −0.0016 |
+| com-livejournal | social | 34,681,189 | 0.7526 (0.7464–0.7563) | 0.7696 (0.7657–0.7710) | 0.7532 (0.7477–0.7582) | NetworKit Leiden 0.7671 (0.7642–0.7692) | −0.0145 | +0.0026 |
+| web-google | web | 4,322,051 | 0.97755 (0.97746–0.97758) | 0.97811 (0.97809–0.97812) | 0.97750 (0.97748–0.97753) | NetworKit Leiden 0.97818 (0.97816–0.97819) | −0.0006 | −0.0001 |
+| roadnet-ca | road | 2,766,607 | 0.99213 (0.99209–0.99222) | 0.99316 (0.99314–0.99318) | 0.99231 (0.99227–0.99235) | NetworKit Leiden 0.99315 (0.99312–0.99317) | −0.0010 | +0.0000 |
+| synth-bipartite-300x200 | bipartite | 3,000 | 0.2526 (0.2475–0.2609) | 0.2667 (0.2620–0.2726) | 0.2342 (0.2295–0.2381) | leidenalg 0.2648 (0.2564–0.2688) | −0.0122 | +0.0019 |
+| dblp-author-paper | bipartite | 30,397,851 | 0.7893 (0.7883–0.7900) | 0.8208 (0.8202–0.8212) | 0.7880 (0.7857–0.7893) | NetworKit Leiden 0.8177 (0.8172–0.8183) | −0.0284 | +0.0031 |
+| w-karate | weighted | 78 | 0.4264 (0.4191–0.4362) | 0.4288 (0.4228–0.4362) | 0.4312 (0.4312–0.4312) | GVE-Leiden 0.4312 (0.4312–0.4312) | −0.0048 | −0.0024 |
+| wiki-clickstream | weighted | 820,555 | 0.8449 (0.8442–0.8456) | 0.8531 (0.8526–0.8535) | 0.8442 (0.8435–0.8452) | NetworKit Leiden 0.8523 (0.8520–0.8527) | −0.0074 | +0.0007 |
+| soc-epinions1 | directed | 405,740 | 0.4477 (0.4412–0.4521) | 0.4544 (0.4524–0.4564) | 0.4456 (0.4344–0.4524) | NetworKit Leiden 0.4515 (0.4490–0.4538) | −0.0039 | +0.0029 |
+| cit-patents | directed | 16,518,947 | 0.8107 (0.8102–0.8118) | 0.8352 (0.8345–0.8357) | 0.8100 (0.8091–0.8112) | igraph Leiden 0.8332 (0.8323–0.8335) | −0.0225 | +0.0020 |
+
+- **The default is below the best reference on every graph, by 0.0006 to 0.028;** outside
+  the spread from seed to seed on seven, inside it on the two karates, ego-facebook, the
+  synthetic bipartite graph and soc-epinions1. The references run 2 or 3
+  iterations. With 3, Everygraph is above the best one or level with it on every graph but
+  three: com-youtube and w-karate, inside the spread, and web-google, 0.0001 below and
+  outside it. The number of iterations, the stopping rule and the refinement are #455's to
+  decide.
+- **w-karate** (34 nodes): the exact optimum is 0.4362. The default finds it with 1 seed of
+  7, 3 iterations with 3 of 7, NetworKit's Leiden with 1 of 7; the others end in one of a
+  few local optima. The gap is the choice of the seed on a graph this small. On karate the
+  optimum, 0.4198, is what 3 iterations always give and the default most often.
+- **Connected communities:** no partition of Everygraph, of NetworKit's, igraph's or
+  leidenalg's Leiden or of GVE-Leiden has a disconnected community. The two Louvain
+  implementations, PLM and igraph's multilevel, leave some in 56 of their 154 partitions
+  each, up to 127 (the median over the seeds, dblp-author-paper).
+- **Poorly connected communities** (a minimum cut of at most log10 of the nodes) are as
+  common as in the references: 0.35 of the communities on com-livejournal (NetworKit's
+  Leiden 0.39, igraph's 0.36), 0.24 on com-youtube (0.26, 0.21), 0.23 on web-google (0.25,
+  0.25), 0.02 on cit-patents (0.03, 0.03).
+- **From seed to seed the partitions differ far more than their modularity.** The
+  element-centric similarity of two seeds of the default is 0.94 on web-google, 0.52 on
+  com-livejournal, 0.51 on roadnet-ca, 0.45 on cit-patents and 0.39 on dblp-author-paper; the
+  references are between 0.38 and 0.98 on those graphs. Three iterations raise it by 0.02 to
+  0.14.
+- **SNAP's 5,000 best groups:** the community that fits a group best holds 0.97 of its
+  nodes on com-livejournal and 0.86 on com-youtube, but is far larger (precision 0.11 and
+  0.01). No tool passes 0.17 and 0.02 at γ = 1.
+
+**Deterministic against fast.** The means differ by at most 0.0021 either way, inside
+the spread, on nine of the twelve graphs. The fast mode is above on roadnet-ca by 0.0002,
+outside the spread, as in § F3-02, and on w-karate by 0.005, inside it; it is below on the
+synthetic bipartite graph by 0.018, outside it.
+
+**Planted communities.** Each planted community is connected (a run refuses the graph
+otherwise). "Recovered" is the median element-centric similarity with the planted
+partition:
+
+| Graph | Default | 3 iterations | Fast mode | Best reference | Recovered: default, best reference |
+|---|---|---|---|---|---|
+| lfr-0.2 | 0.7781 (0.7774–0.7782) | 0.7781 (0.7774–0.7782) | 0.7783 (0.7783–0.7783) | 4 of 6 tools 0.7783 (0.7783–0.7783) | 0.70, 0.72 |
+| lfr-0.4 | 0.5806 (0.5804–0.5808) | 0.5806 (0.5804–0.5808) | 0.5808 (0.5806–0.5809) | igraph Leiden 0.5809 (0.5808–0.5809) | 0.54, 0.57 |
+| lfr-0.6 | 0.3805 (0.3801–0.3807) | 0.3809 (0.3807–0.3811) | 0.3805 (0.3800–0.3809) | igraph Leiden 0.3811 (0.3810–0.3812) | 0.33, 0.34 |
+| lfr-0.7 | 0.2782 (0.2750–0.2812) | 0.2837 (0.2826–0.2852) | 0.2789 (0.2748–0.2814) | igraph Leiden 0.2831 (0.2801–0.2854) | 0.20, 0.19 |
+| nested-sbm-0.2 | 0.8070 (0.7898–0.8501) | 0.8070 (0.7898–0.8501) | 0.8351 (0.7944–0.8501) | 6 of 6 tools 0.8501 (0.8501–0.8501) | 0.10, 1.00 |
+| nested-sbm-0.4 | 0.7157 (0.5969–0.8005) | 0.7157 (0.5969–0.8005) | 0.8005 (0.8005–0.8005) | 5 of 6 tools 0.8005 (0.8005–0.8005) | 1.00, 1.00 |
+| nested-sbm-0.6 | 0.7514 (0.7514–0.7514) | 0.7514 (0.7514–0.7514) | 0.7514 (0.7514–0.7514) | 6 of 6 tools 0.7514 (0.7514–0.7514) | 1.00, 1.00 |
+| nested-sbm-0.7 | 0.7248 (0.7248–0.7248) | 0.7248 (0.7248–0.7248) | 0.7225 (0.7090–0.7248) | 6 of 6 tools 0.7248 (0.7248–0.7248) | 1.00, 1.00 |
+
+- On LFR the default is within 0.0006 of the best up to a mixing of 0.6. No tool recovers
+  the planted communities whole at γ = 1.
+- **A defect, on the nested block model.** With 0.4 of mixing the default ends at 0.597 to
+  0.614 on 3 seeds of 7 and with 0.2 at the 100 inner blocks (0.7898) on 5 of 7, where every
+  reference finds the 10 groups; more iterations change nothing. Cause: a level on which
+  local moving makes no move ends the iteration (`level`, `crates/everygraph-community/src/leiden.rs`),
+  also when a community still has several refined nodes. On seed 2 at 0.4, level 1 has 1,834
+  nodes in 82 communities: none of them gains by moving alone, so the iteration ends, and
+  the 82 communities are never nodes that could join. Leiden ends when every community is
+  one node (Traag et al. 2019). With that rule in a trial copy the default gives 0.8005 on
+  all 7 seeds at 0.4 and 0.8499 (0.8489–0.8501) at 0.2, at 3 iterations 0.8501, and
+  the same modularity to 4 digits on com-youtube, web-google, roadnet-ca and cit-patents.
+  The rule is part of the stopping rule of #455.
+
+**The order of the stored nodes** (#146 measured it on lj and orkut only). The same graph
+with its ids as published, renumbered at random, and in the recursive bisection order (BP)
+of § M1-09; 7 seeds, 8 threads, `20261228T092648Z-5a15fdaec8ee.jsonl.xz`:
+
+| Graph | Iterations | As published | Random | BP |
+|---|--:|---|---|---|
+| web-google | 1 | 0.97755 (0.97746–0.97758) | 0.97756 (0.97754–0.97759) | 0.97757 (0.97752–0.97760) |
+| web-google | 3 | 0.97811 (0.97809–0.97812) | 0.97812 (0.97811–0.97813) | 0.97812 (0.97811–0.97815) |
+| roadnet-ca | 1 | 0.99213 (0.99209–0.99222) | 0.99213 (0.99210–0.99216) | 0.99218 (0.99213–0.99223) |
+| roadnet-ca | 3 | 0.99316 (0.99314–0.99318) | 0.99315 (0.99311–0.99317) | 0.99316 (0.99311–0.99319) |
+| wiki-clickstream | 1 | 0.84491 (0.84417–0.84565) | 0.84477 (0.84388–0.84537) | 0.84449 (0.84379–0.84511) |
+| wiki-clickstream | 3 | 0.85305 (0.85257–0.85349) | 0.85270 (0.85249–0.85287) | 0.85273 (0.85235–0.85339) |
+
+No order is outside the spread of another. So "no relabelling at ingest" (§ M1-14) holds for
+the quality on the web, road and weighted families too. A renumbered graph keeps of a
+partition what another seed keeps: on roadnet-ca the similarity at the same seed is 0.52
+against 0.51 from seed to seed, on web-google 0.94 and 0.94, on wiki-clickstream 0.67 and
+0.66, on soc-epinions1 0.47 and 0.45.
+
+**Not done.** com-orkut, europe-osm, twitter-2010 and com-friendster. A larger web graph:
+uk-2005 and sk-2005 need a reader of the WebGraph format (#42).
