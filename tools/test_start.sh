@@ -12,7 +12,7 @@
 #
 #   tools/test_start.sh
 set -euo pipefail
-unset EVERYGRAPH_MERGE_LOCKED
+unset CI RUSTC_WRAPPER "${!EVERYGRAPH_@}"  # what the gate, CI or a person sets is not the test's
 src=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/test-start.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
