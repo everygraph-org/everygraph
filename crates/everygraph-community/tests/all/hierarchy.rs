@@ -49,6 +49,8 @@ use everygraph_oracle::projection::Projection;
 use everygraph_oracle::reference;
 use std::sync::Arc;
 
+use crate::support::of_version;
+
 /// The entries of a quotient graph, `(a, b, weight)` with `a <= b`.
 type Edges = Vec<(u32, u32, u64)>;
 
@@ -679,6 +681,44 @@ fn a_quotient_too_heavy_to_sum_is_refused() {
         "{:?}",
         report.problems
     );
+}
+
+/// A hierarchy of an older version is not served: the communities that a run finds now take
+/// its place.
+#[test]
+fn a_hierarchy_of_an_older_version_is_made_again() {
+    let (n, pairs) = planted(60, 5);
+    let lists = Lists::from_pairs(n, &pairs);
+    let (o, memory) = (Options::default(), Memory::unlimited());
+    let run = |o: &Options| leiden(&lists.csr(), &memory, Settings::default(), o).unwrap();
+    let new = run(&o);
+    let old = run(&Options {
+        resolution: 0.01,
+        ..o
+    });
+    let mut w = file::undirected(&lists.offsets, &lists.targets);
+    let key = hierarchy::key(w.graph_identity().unwrap(), &o).unwrap();
+    let mut keep = |key: &ResultKey, c: &Communities| {
+        let s = Settings::default();
+        store(&mut w, key, &about(), &lists.csr(), &memory, s, c).unwrap();
+        w.commit().unwrap();
+        w.sink().as_slice().unwrap().to_vec()
+    };
+    let communities = |bytes: &[u8], key: &ResultKey| -> Option<Vec<u32>> {
+        let file = Container::open(MemorySource::new(bytes)).unwrap();
+        let found = Hierarchy::find(&file, key).unwrap()?;
+        let m = found.membership(1, &memory).unwrap();
+        Some(m.iter().copied().collect())
+    };
+    let of = |c: &Communities| Some(c.membership.iter().copied().collect::<Vec<_>>());
+    assert_ne!(of(&new), of(&old));
+    let before = of_version(&key, hierarchy::OPERATION, 1);
+    let bytes = keep(&before, &old);
+    assert!(communities(&bytes, &before).is_some());
+    assert_eq!(communities(&bytes, &key), None);
+    let bytes = keep(&key, &new);
+    let served = communities(&bytes, &key).unwrap();
+    assert_eq!(by_smallest(&served), by_smallest(&of(&new).unwrap()));
 }
 
 #[test]

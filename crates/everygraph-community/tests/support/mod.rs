@@ -12,12 +12,24 @@
 
 use everygraph_community::hierarchy;
 use everygraph_core::{Memory, MemorySource};
-use everygraph_format::container::{Container, Provenance};
+use everygraph_format::container::{Container, Provenance, ResultKey};
 use everygraph_format::verify::{Depth, Report, verify};
 use everygraph_kernels::edge_map::Raw;
 
 /// A graph as its node count and its pairs.
 pub type Pairs = (u32, Vec<(u32, u32)>);
+
+/// `key`, of a result of `operation`, as the version `version` of the operation made it.
+pub fn of_version(key: &ResultKey, operation: &str, version: u32) -> ResultKey {
+    let parameters = key.parameters();
+    let deterministic = parameters["deterministic"] == "true";
+    let old = ResultKey::new(key.graph(), operation, version, deterministic).unwrap();
+    let reserved = ["deterministic", "graph", "version"];
+    parameters
+        .iter()
+        .filter(|(name, _)| !reserved.contains(&name.as_str()))
+        .fold(old, |k, (name, value)| k.with(name, value).unwrap())
+}
 
 /// The generator of `tests/references.py`.
 pub use everygraph_oracle::rng::SplitMix64;

@@ -485,9 +485,10 @@ fn the_same_bytes_at_any_thread_count_budget_and_source_within_the_plan() {
     }
 }
 
-/// The bits of the layouts of version 1. The version is in the key, so a layout stored
-/// under it must be the one that this build would make: a change of these hashes is a new
-/// [`layout::VERSION`].
+/// The bits of the layouts of version 1, on the trees that Leiden gives these graphs. The
+/// version is in the key, so a layout stored under it must be the one that this build would
+/// make of its tree. A change of the layout's code that changes these hashes is a new
+/// [`layout::VERSION`]. A change of the trees, with the code as it was, is new values alone.
 #[test]
 fn the_bits_of_a_version_do_not_change() {
     let hash = |m: &Mapped| {
@@ -501,11 +502,11 @@ fn the_bits_of_a_version_do_not_change() {
     let expected = [
         ("one node", 0x8AD6_A120_87EE_EF8D),
         ("no edge", 0x8B35_8872_2768_1E36),
-        ("path", 0x056B_377D_79E5_BE9C),
+        ("path", 0x763C_547E_2B1B_E2F9),
         ("star", 0x26D0_3FF2_92F4_528A),
-        ("grid", 0xD804_C34F_7610_6A61),
-        ("uneven", 0xFE54_DF5F_1345_40BE),
-        ("nested", 0xA8D7_74E2_9788_04E6),
+        ("grid", 0x4E24_A128_6375_C2A3),
+        ("uneven", 0x838F_6060_7910_7BD1),
+        ("nested", 0x08AC_95ED_2708_C198),
         ("nested, default", 0x08FB_A5ED_D894_ADD8),
     ];
     let expected: Vec<(String, u64)> = expected.map(|(n, h)| (n.to_owned(), h)).to_vec();

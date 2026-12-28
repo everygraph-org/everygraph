@@ -37,7 +37,7 @@ use std::sync::Arc;
 
 #[cfg(feature = "arms")]
 use everygraph_community::{Arms, Refinement, SplitAt};
-use everygraph_community::{Communities, Mode, Options, leiden, modularity};
+use everygraph_community::{Communities, LevelStats, Mode, Options, leiden, modularity};
 use everygraph_core::{Budget, Memory, NodeArray, par};
 use everygraph_format::adjacency::{Adjacency, encode};
 use everygraph_kernels::edge_map::{Compressed, Error, Raw, Settings, Source, View};
@@ -323,7 +323,7 @@ fn reference_graphs() -> Vec<(&'static str, Pairs)> {
 /// (two thirds of each node's edges leave its block): there the stopping rule (local
 /// moving stops when a sweep gains at most 0.01 on level 0) stops local moving after too
 /// few sweeps (#455). The deterministic modes are pinned with a small margin: default
-/// 0.2588, quality 0.2792, against 0.2909. The fast mode is not deterministic (ADR 0014)
+/// 0.2603, quality 0.2802, against 0.2909. The fast mode is not deterministic (ADR 0014)
 /// and on this graph moves with the schedule, so its gate there asks only for two thirds
 /// of the best.
 #[test]
@@ -381,6 +381,33 @@ fn hash(c: &Communities) -> u64 {
         .fold(0xCBF2_9CE4_8422_2325, |h, &x| {
             (h ^ u64::from(x)).wrapping_mul(0x0000_0100_0000_01B3)
         })
+}
+
+/// Blocks in groups: on the level where the nodes are parts of a block, no node moves for
+/// some seeds, and refinement merges the parts. The next level finds the groups.
+#[test]
+fn a_level_where_nothing_moved_does_not_end_the_iteration() {
+    let (size, blocks) = (40, 10);
+    let (n, pairs) = support::nested(&[size, blocks, 5], &[14, 3, 1], 1);
+    let groups: Vec<u32> = (0..n).map(|v| v / (size * blocks)).collect();
+    let mut still = 0;
+    let lists = Lists::from_pairs(n, &pairs);
+    let variants = variants().into_iter().filter(|(_, o)| o.resolution == 1.0);
+    for (name, o) in variants.chain([("default", Options::default())]) {
+        for seed in 0..8 {
+            let c = here(&lists, 1 << 16, &Options { seed, ..o });
+            let found = c.membership.as_slice().unwrap();
+            assert_eq!(
+                found, groups,
+                "{name}, seed {seed}: {} communities",
+                c.count
+            );
+            // The last level of an iteration has no next graph, and so no pass.
+            let goes_on = |s: &&LevelStats| s.level > 0 && s.moves == 0 && s.passes > 0;
+            still += c.stats.iter().filter(goes_on).count();
+        }
+    }
+    assert!(still > 0);
 }
 
 #[test]

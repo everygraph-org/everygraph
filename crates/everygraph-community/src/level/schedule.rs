@@ -10,7 +10,8 @@ use everygraph_core::{Held, Memory, MemoryKind, NodeArray, index, par, widen};
 use everygraph_kernels::edge_map::{EdgeMap, Error, Node, Reduce, Row, Source, Worker};
 
 use super::{
-    BLOCKS_PER_ROUND, Ctx, LevelGraph, MAX_BLOCK_SHIFT, ORDER_BLOCK, ROUND_GRAIN, Ranks, SERIAL,
+    BLOCKS_PER_ROUND, Ctx, LevelGraph, MAX_BLOCK_SHIFT, ORDER_BLOCK, RANK_BLOCK, ROUND_GRAIN,
+    Ranks, SERIAL,
 };
 use crate::array::{GRAIN, Whole, array};
 use crate::shared::{On, Shared, Wide, visit};
@@ -26,6 +27,15 @@ pub(crate) enum Schedule {
     },
     /// Fast mode: every node, blocks of [`ORDER_BLOCK`] ids in a drawn order.
     Order { ids: NodeArray<u32> },
+    /// Refinement in the deterministic mode: the blocks of sub-round `r` are
+    /// `blocks[starts[r]..starts[r + 1]]`, increasing.
+    Blocks {
+        /// The first node with an entry of each block, then the node count: a block holds
+        /// the nodes with an entry from its first to the first of the next.
+        firsts: Held<Vec<u32>>,
+        blocks: NodeArray<u32>,
+        starts: Vec<usize>,
+    },
 }
 
 impl Schedule {
@@ -41,80 +51,59 @@ impl Schedule {
         if !ctx.det() {
             return Self::order(ranks, memory, ctx);
         }
-        let entries = |b: usize| {
-            let mut sum = 0;
-            ranks.each(b, |v, _| sum += g.entries(v));
-            sum
-        };
-        let sums = par::map_ranges(ranks.blocks(), NonZeroUsize::MIN, |r| {
-            r.map(entries).sum::<u64>()
-        });
-        let starts: Vec<u64> = sums
-            .iter()
-            .scan(0, |at, &s| {
-                let start = *at;
-                *at += s;
-                Some(start)
-            })
-            .collect();
-        let total: u64 = sums.iter().sum();
-        if total >= 1 << 46 {
-            return Err(Error::Invalid("Leiden: a level of 2^46 entries or more"));
-        }
-        let shift = block_shift(total, sub_rounds(ranks));
-        Self::drawn(ranks, memory, ctx, Purpose::LEIDEN_ROUND, |b| {
-            let mut at = starts[b];
-            move |v, _| {
-                // Below 2^32: below 64R when `shift` < 14 (`block_shift`), below
-                // 2^46 / 2^14 otherwise.
-                let block = u32::try_from(at >> shift).expect("below 2^32");
-                at += g.entries(v);
-                block
-            }
-        })
-    }
-
-    /// The schedule of refinement in the deterministic mode: a sub-round drawn for each
-    /// node with an entry. (The fast mode refines in local moving's order.)
-    pub(crate) fn refining(
-        ranks: &Ranks<'_>,
-        memory: &Memory,
-        ctx: &Ctx<'_>,
-    ) -> Result<Self, Error> {
-        Self::drawn(ranks, memory, ctx, Purpose::LEIDEN_REFINE_ROUND, |_| {
-            |_, r| r
-        })
-    }
-
-    /// Sub-rounds drawn by `purpose` for the counter `entity(b)(v, r)` of each node `v`
-    /// with an entry, of number `r`, called in order over each block `b` of `ranks`.
-    fn drawn<F: FnMut(u32, u32) -> u32>(
-        ranks: &Ranks<'_>,
-        memory: &Memory,
-        ctx: &Ctx<'_>,
-        purpose: Purpose,
-        entity: impl Fn(usize) -> F + Sync,
-    ) -> Result<Self, Error> {
-        let mut ids = array(memory, "schedule", ranks.count() as usize, |_| 0_u32)?;
-        let rounds = sub_rounds(ranks);
-        let bits = 64 - rounds.trailing_zeros();
-        let buckets = NonZeroUsize::new(rounds as usize).expect("non-zero");
-        let starts = par::scatter(
-            memory,
-            "sub-rounds",
-            ranks.blocks(),
-            buckets,
-            |b, sink| {
-                let mut entity = entity(b);
-                ranks.each(b, |v, r| {
-                    let x = draw(ctx.options.seed, purpose, ctx.counter(entity(v, r))) >> bits;
-                    sink.push(index(x), v);
-                });
-                Ok::<(), Error>(())
-            },
-            [ids.whole_mut()],
-        )?;
+        let cuts = Cuts::new(g, ranks)?;
+        let round = rounds(ranks, ctx, Purpose::LEIDEN_ROUND);
+        let (ids, starts) = drawn(ranks, memory, ranks.count(), ranks.blocks(), |b, sink| {
+            cuts.each(g, ranks, b, |v, block| sink.push(round(block), v));
+        })?;
         Ok(Self::Rounds { ids, starts })
+    }
+
+    /// The schedule of refinement in the deterministic mode: the blocks of local moving,
+    /// a sub-round drawn for each. (The fast mode refines in local moving's order.)
+    pub(crate) fn refining<S: Source>(
+        g: LevelGraph<'_, '_, '_, S>,
+        ranks: &Ranks<'_>,
+        memory: &Memory,
+        ctx: &Ctx<'_>,
+    ) -> Result<Self, Error> {
+        let cuts = Cuts::new(g, ranks)?;
+        // A block's number and first node (8 bytes) in the vectors of the parts and its first
+        // node in the last one, each up to twice as long as it needs, beside the half that it
+        // grew from.
+        let most = cuts.most_blocks().min(ranks.count().into()) + 1;
+        let mut held = memory.reserve("schedule", MemoryKind::Anonymous, 36 * most)?;
+        let parts = par::map_ranges(ranks.blocks(), NonZeroUsize::MIN, |r| {
+            let mut firsts: Vec<(u32, u32)> = Vec::new();
+            for b in r {
+                cuts.each(g, ranks, b, |v, block| {
+                    if firsts.last().is_none_or(|last| last.0 != block) {
+                        firsts.push((block, v));
+                    }
+                });
+            }
+            firsts
+        });
+        // A block that goes on in the next part is there again.
+        let mut last = None;
+        let blocks = parts.into_iter().flatten();
+        let firsts = blocks.filter(|&(block, _)| last.replace(block) != Some(block));
+        let n = u32::try_from(ranks.k.len()).expect("a node count");
+        let mut firsts: Vec<u32> = firsts.map(|(_, v)| v).chain([n]).collect();
+        firsts.shrink_to_fit();
+        held.shrink(held.bytes() - widen(firsts.capacity() * size_of::<u32>()));
+        let count = u32::try_from(firsts.len() - 1).expect("no more than the nodes");
+        let round = rounds(ranks, ctx, Purpose::LEIDEN_REFINE_ROUND);
+        let tasks = index(count.into()).div_ceil(RANK_BLOCK.get());
+        let (blocks, starts) = drawn(ranks, memory, count, tasks, |t, sink| {
+            let task = (0..count).skip(t * RANK_BLOCK.get()).take(RANK_BLOCK.get());
+            task.for_each(|b| sink.push(round(b), b));
+        })?;
+        Ok(Self::Blocks {
+            firsts: Held::new(firsts, held),
+            blocks,
+            starts,
+        })
     }
 
     /// The fast mode's order: every node, blocks of [`ORDER_BLOCK`] ids in a drawn order.
@@ -140,6 +129,89 @@ impl Schedule {
         });
         Ok(Self::Order { ids })
     }
+}
+
+/// Where the blocks of a level are cut (module documentation).
+struct Cuts {
+    /// The entries of positive weight before each block of [`Ranks`], then all of them.
+    before: Vec<u64>,
+    /// `log2 E`.
+    shift: u32,
+}
+
+impl Cuts {
+    fn new<S: Source>(g: LevelGraph<'_, '_, '_, S>, ranks: &Ranks<'_>) -> Result<Self, Error> {
+        let sums = par::map_ranges(ranks.blocks(), NonZeroUsize::MIN, |r| {
+            let mut sum = 0;
+            r.for_each(|b| ranks.each(b, |v, _| sum += g.entries(v)));
+            sum
+        });
+        let mut total = 0;
+        let mut before: Vec<u64> = (0..1).collect();
+        before.extend(sums.iter().map(|sum| {
+            total += sum;
+            total
+        }));
+        if total >= 1 << 46 {
+            return Err(Error::Invalid("Leiden: a level of 2^46 entries or more"));
+        }
+        let shift = block_shift(total, sub_rounds(ranks));
+        Ok(Self { before, shift })
+    }
+
+    /// No level has more blocks.
+    fn most_blocks(&self) -> u64 {
+        (self.before[self.before.len() - 1] >> self.shift) + 1
+    }
+
+    /// Calls `f(v, block)` for each node `v` with an entry in block `b` of [`Ranks`], in
+    /// order, with the number of its block of entries.
+    fn each<S: Source>(
+        &self,
+        g: LevelGraph<'_, '_, '_, S>,
+        ranks: &Ranks<'_>,
+        b: usize,
+        mut f: impl FnMut(u32, u32),
+    ) {
+        let mut at = self.before[b];
+        ranks.each(b, |v, _| {
+            // Below 2^32: below 64R when `shift` < 14 (`block_shift`), below 2^46 / 2^14
+            // otherwise.
+            f(v, u32::try_from(at >> self.shift).expect("below 2^32"));
+            at += g.entries(v);
+        });
+    }
+}
+
+/// The sub-round that `purpose` draws for each number.
+fn rounds(ranks: &Ranks<'_>, ctx: &Ctx<'_>, purpose: Purpose) -> impl Fn(u32) -> usize + Sync {
+    let bits = 64 - sub_rounds(ranks).trailing_zeros();
+    move |x| index(draw(ctx.options.seed, purpose, ctx.counter(x)) >> bits)
+}
+
+/// The `len` ids that the tasks `emit` send to their sub-rounds, sub-round by sub-round, and
+/// where each sub-round starts.
+fn drawn(
+    ranks: &Ranks<'_>,
+    memory: &Memory,
+    len: u32,
+    tasks: usize,
+    emit: impl Fn(usize, &mut par::Sink<'_, &mut [u32]>) + Send + Sync,
+) -> Result<(NodeArray<u32>, Vec<usize>), Error> {
+    let mut ids = array(memory, "schedule", index(len.into()), |_| 0_u32)?;
+    let buckets = NonZeroUsize::new(index(sub_rounds(ranks).into())).expect("non-zero");
+    let starts = par::scatter(
+        memory,
+        "sub-rounds",
+        tasks,
+        buckets,
+        |t, sink| {
+            emit(t, sink);
+            Ok::<(), Error>(())
+        },
+        [ids.whole_mut()],
+    )?;
+    Ok((ids, starts))
 }
 
 /// The number of sub-rounds of a level of the deterministic mode, from its nodes with an
@@ -209,17 +281,6 @@ pub(super) fn drive<'g, 't, S: Source, A: Reduce>(
         plan.frontier_serial_with(frontier, || tables.lend(), &body)
     } else {
         plan.frontier_with(frontier, || tables.lend(), &body)
-    }
-}
-
-/// Calls `f` on each node of `frontier`, in parallel unless it is small.
-pub(super) fn each<'g>(frontier: &[Node<'g>], f: impl Fn(Node<'g>) + Send + Sync) {
-    if frontier.len() < SERIAL {
-        frontier.iter().copied().for_each(f);
-    } else {
-        par::for_each_range(frontier.len(), ROUND_GRAIN, |r| {
-            frontier[r].iter().copied().for_each(&f);
-        });
     }
 }
 

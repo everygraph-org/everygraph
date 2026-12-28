@@ -307,10 +307,11 @@ machine shapes come from the runners of GitHub.
 
 ## The risks that decide the plan
 
-1. **Groups of a graph larger than the memory, with the same bits.** Most of what Leiden reads
-   from the disk comes from its refinement; the trial of #1134 decides the rule that
-   reads less. If it fails, a working copy with the nodes in another order is the way
-   out: slower, and known to work.
+1. **Groups of a graph larger than the memory, with the same bits.** Local moving and refinement
+   read the file about once each time. Most of what Leiden reads from the disk is now the build
+   of its first smaller graph, and #60 builds it in one pass. If com-friendster does not follow
+   the model (#1134), a working copy with the nodes in another order is the way out: slower, and
+   known to work.
 2. **The planner without a time model.** The planner decides by declared memory and the
    obvious choice, and the budget that is left over holds a part of the graph. If the matrix
    shows regret, the research tracks #447 (a rule by measured rates) and #476 (a cost model)

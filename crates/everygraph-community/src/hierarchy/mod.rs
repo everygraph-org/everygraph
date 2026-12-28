@@ -37,7 +37,7 @@ use crate::leiden::{Mode, Options, Refinement, SplitAt};
 /// The operation of the result (`results/communities/<key>`).
 pub const OPERATION: &str = "communities";
 /// The version of the layout and of the algorithm that fills it, in the key.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 /// The parts of a level `level` (`<level>/nodes` and so on), and of the result.
 fn part(level: u32, name: &str) -> String {
@@ -51,7 +51,8 @@ const PARENT: &str = "parent";
 const QUOTIENT: &str = "quotient";
 
 /// The key of the hierarchy of a Leiden run with `options` on the graph `graph`: every
-/// option that can change the result, none that cannot.
+/// option that can change the result, none that cannot. (But for `Arms::refined`: such a run
+/// ends before it has communities, so it is measured and never stored.)
 ///
 /// # Errors
 ///
