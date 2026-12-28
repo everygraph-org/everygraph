@@ -321,6 +321,7 @@ test("the choice of links is in the address of the page", async ({ page, server 
 
 test("a click selects what is there, and beside everything it clears the selection; a drag and a double click leave it", async ({ viewer, server }) => {
   serves(server, await graphFile(WHEEL));
+  await viewer.clock.install();
   await drawn(viewer, server, "meeting", { hasOwnLines: true, width: 1300 });
   const selection = (): Promise<Entity | null> => viewer.evaluate(() => window.map.state.selection);
   const top = (await viewer.locator(".gestures").boundingBox())!.y;
@@ -333,12 +334,18 @@ test("a click selects what is there, and beside everything it clears the selecti
   const zoom = await viewer.evaluate(() => window.map.state.camera.zoom);
   const width = await viewer.evaluate(() => window.map.size.width);
   const middle = await at(0.5, 0.5);
-  // Slowly, and the map stays where it is until the second click.
+  // Slowly, and the map stays where it is until the second click. The page's clock stands still between
+  // the two, and until the panel would have come, so that a busy machine does not make them slower.
+  await viewer.clock.pauseAt(await viewer.evaluate(() => Date.now() + 1000));
   await viewer.mouse.click(...middle);
-  await viewer.waitForTimeout(250);
+  expect(await selection()).not.toBeNull();
+  await viewer.clock.runFor(250);
   await expect(viewer.locator(PANEL_OF)).toBeHidden();
   await viewer.mouse.down({ clickCount: 2 });
   await viewer.mouse.up({ clickCount: 2 });
+  await viewer.clock.runFor(500);
+  await expect(viewer.locator(PANEL_OF)).toBeHidden();
+  await viewer.clock.resume();
   await atRest(viewer);
   expect(await selection()).toBeNull();
   expect(await viewer.evaluate(() => window.map.state.camera.zoom)).toBeCloseTo(zoom + 1, 5);
