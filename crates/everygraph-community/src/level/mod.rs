@@ -38,8 +38,10 @@
 //! commutative integer updates. A sub-round of fewer than 1,024 nodes runs on the calling
 //! thread.
 //!
-//! Refinement draws a sub-round for each of the same blocks, once more, and so reads each
-//! list at most once. One worker visits a block, in id order: each of its nodes that is
+//! Refinement draws a sub-round for each of the same blocks, once more, and so reads a list
+//! at most once, or twice where it is tried in a table and finds more refined communities
+//! than the table holds. Randomized refinement reads every list once before that, for the
+//! cuts. One worker visits a block, in id order: each of its nodes that is
 //! still alone decides on the state frozen at the start of the sub-round and on the joins
 //! of the block before it, which no other block sees. At the end every join is made, but
 //! one into the community of a node that itself joined another in the sub-round: that is

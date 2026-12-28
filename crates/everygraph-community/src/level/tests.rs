@@ -5,11 +5,13 @@
 // Small generated graphs and draws: casts cannot truncate, and counts are exact floats.
 #![allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
 
-use everygraph_core::rng::{Purpose, draw};
+use everygraph_core::math;
+use everygraph_core::rng::{Purpose, draw, unit_f64};
 use everygraph_kernels::edge_map::{Raw, Settings};
 
 use super::moving::{Gain, Move, commit, heavy};
 use super::*;
+use crate::leiden::Refinement;
 use crate::table::Tables;
 
 /// The heavy nodes of a star with `leaves` leaves, and of a cycle of `n` nodes.
@@ -158,28 +160,64 @@ fn reference_rounds(
     round
 }
 
-/// Greedy refinement with every node in one community of local moving, against a
-/// sequential reference written from the module documentation: in a sub-round each block
-/// visits its nodes on a copy of the state at the sub-round's start, where every node still
-/// alone joins the refined community of best positive gain; then the joins of all blocks are
-/// made, but for those into a node that also joined another. With `skews`, for directed
-/// modularity. Returns the joins, the joins undone, and the nodes that stayed alone with a
-/// neighbour.
+/// The refined communities of the reference: the one of each node, and of each its mass, its
+/// skew and its cut, the weight between it and the rest of its community.
+#[derive(Clone)]
+struct Refined {
+    of: Vec<u32>,
+    sums: Vec<(u64, i64, i64)>,
+}
+
+impl Refined {
+    /// `u`, of this mass and skew, joins `d`, whose cut changes by `change`.
+    fn join(&mut self, u: u32, (d, change): (u32, i64), (mass, skew): (u64, i64)) {
+        self.of[u as usize] = d;
+        let to = &mut self.sums[d as usize];
+        *to = (to.0 + mass, to.1 + skew, to.2 + change);
+        let left = &mut self.sums[u as usize];
+        (left.0, left.1) = (left.0 - mass, left.1 - skew);
+    }
+
+    fn alone(&self, u: u32, mass: u64) -> bool {
+        self.of[u as usize] == u && self.sums[u as usize].0 == mass
+    }
+}
+
+/// What the reference of refinement met: a test asks that its graphs hold the case it is for.
+#[derive(Debug, Default)]
+struct Met {
+    joins: usize,
+    /// The joins into a node that another block moved in the same sub-round.
+    undone: usize,
+    /// The nodes that have a neighbour and stayed alone.
+    alone: usize,
+    /// The nodes too wide for a table that joined another, and those that another had joined
+    /// since they were set aside.
+    wide: usize,
+    joined_since: usize,
+}
+
+/// Refinement with every node in one community of local moving, against a sequential
+/// reference written from the module documentation: in a sub-round each block visits its
+/// nodes on a copy of the state at the sub-round's start, where every node still alone joins
+/// the refined community that it picks; then the joins of all blocks are made, but for those
+/// into a node that also joined another; then the nodes that found more refined communities
+/// than a table holds pick one after another. Greedy, a node picks the best positive gain;
+/// randomized, it draws (`Refinement::Randomized`). With `use_direction` for directed
+/// modularity, on a graph whose pairs are arcs from their smaller node, a fifth of them both
+/// ways.
 fn refinement_against_a_reference(
-    n: u32,
-    seed: u64,
-    resolution: f64,
-    skews: bool,
-) -> (usize, usize, usize) {
-    let (offsets, targets) = random_lists(n, seed);
-    let csr = Raw::new(&offsets, &targets).unwrap();
+    (offsets, targets): &(Vec<u64>, Vec<u32>),
+    options: &Options,
+) -> Met {
+    let n = offsets.len() as u32 - 1;
+    let csr = Raw::new(offsets, targets).unwrap();
     let memory = Memory::unlimited();
-    let options = Options {
-        resolution,
-        use_direction: skews,
-        ..Options::default()
+    let skews = options.use_direction;
+    let theta = match options.arms().refinement {
+        Refinement::Greedy => None,
+        Refinement::Randomized { theta } => Some(theta),
     };
-    // Each pair is an arc from its smaller node, or both ways.
     let list = |u: u32| &targets[offsets[u as usize] as usize..offsets[u as usize + 1] as usize];
     let arc = |u: u32, v: u32| u < v || (u + v) % 5 == 0;
     let side = |out: bool| -> Vec<f64> {
@@ -206,9 +244,9 @@ fn refinement_against_a_reference(
         }
     };
     EdgeMap::with(&csr, &memory, Settings::default(), |plan| {
-        let k = strengths(&plan, &memory, w, &options).unwrap();
+        let k = strengths(&plan, &memory, w, options).unwrap();
         let ctx = Ctx {
-            options: &options,
+            options,
             total: k.total,
             coefficient: 1.0 / k.total as f64,
             weight_scale: None,
@@ -230,89 +268,204 @@ fn refinement_against_a_reference(
             .collect();
 
         let degree: Vec<u64> = (0..n).map(|u| list(u).len() as u64).collect();
-        let rounds = reference_rounds(&degree, 0, Purpose::LEIDEN_REFINE_ROUND, true);
-        let gamma = resolution * (1.0 / k.total as f64);
-        let skew = |u: u32| k.skew.as_ref().map_or(0, |s| s[u as usize]);
-        // Per community its mass and its skew.
-        let mut state: (Vec<u32>, Vec<(u64, i64)>) =
-            (0..n).map(|u| (u, (k.of[u as usize], skew(u)))).unzip();
-        let mut undone = 0;
-        let join = |(rcomm, of): &mut (Vec<u32>, Vec<(u64, i64)>), u: u32, d: u32| {
-            rcomm[u as usize] = d;
-            of[d as usize].0 += k.of[u as usize];
-            of[d as usize].1 += skew(u);
-            of[u as usize].0 -= k.of[u as usize];
-            of[u as usize].1 -= skew(u);
+        let rounds = reference_rounds(&degree, options.seed, Purpose::LEIDEN_REFINE_ROUND, true);
+        let gamma = options.resolution * (1.0 / k.total as f64);
+        let own = |u: u32| {
+            let skew = k.skew.as_ref().map_or(0, |s| s[u as usize]);
+            (k.of[u as usize], skew)
         };
+        // The penalty between a set of this mass and skew and the rest of the community, which
+        // is the whole graph: as many arcs leave its nodes as enter them, so its skew is 0.
+        let penalty = |(mass, skew): (u64, i64)| {
+            let (mass, skew) = (mass as f64, skew as f64);
+            gamma * mass * (k.total as f64 - mass) + gamma * skew * skew
+        };
+        // What `u` picks, with the change of the cut, and how many communities it found.
+        let pick = |state: &Refined, u: u32| -> (Option<(u32, i64)>, usize) {
+            let mut sums = std::collections::BTreeMap::new();
+            for &v in list(u) {
+                *sums.entry(state.of[v as usize]).or_insert(0_u64) += weight(u, v);
+            }
+            let inside: u64 = sums.values().sum();
+            if theta.is_some() && (inside as f64) < penalty(own(u)) {
+                return (None, sums.len());
+            }
+            let (mass, skew) = own(u);
+            let (f, h) = (gamma * mass as f64, gamma * skew as f64);
+            let salt = st.salt.whole();
+            let drawn = |value: f64, d: u32| {
+                let of = [salt[u as usize], salt[d as usize], 0, 0];
+                let x = unit_f64(draw(options.seed, Purpose::LEIDEN_REFINE, of));
+                theta.map_or(value, |theta| value / theta - math::ln(-math::ln(x)))
+            };
+            let mut best = theta.map(|_| (drawn(0.0, u), u, 0));
+            for (&d, &kud) in &sums {
+                let (mass, skew, cut) = state.sums[d as usize];
+                let mut value = kud as f64 - f * mass as f64;
+                if skews {
+                    value += h * skew as f64;
+                }
+                let may = if theta.is_some() {
+                    value >= 0.0 && cut as f64 >= penalty((mass, skew))
+                } else {
+                    value > 0.0
+                };
+                let value = drawn(value, d);
+                let better = best.is_none_or(|(b, bd, _)| {
+                    value > b || (value == b && before(salt, salt[u as usize], d, bd))
+                });
+                if may && better {
+                    best = Some((value, d, kud));
+                }
+            }
+            let joined = best.filter(|b| b.1 != u);
+            let change = |kud: u64| inside.cast_signed() - 2 * kud.cast_signed();
+            (joined.map(|(_, d, kud)| (d, change(kud))), sums.len())
+        };
+        let mut state = Refined {
+            of: (0..n).collect(),
+            sums: (0..n)
+                .map(|u| {
+                    let cut: u64 = list(u).iter().map(|&v| weight(u, v)).sum();
+                    (own(u).0, own(u).1, cut.cast_signed())
+                })
+                .collect(),
+        };
+        let mut met = Met::default();
         for round in &rounds {
             let mut picks = std::collections::BTreeMap::new();
+            let mut aside = std::collections::BTreeSet::new();
             for block in round {
-                let mut own = state.clone();
+                let mut seen = state.clone();
                 for &u in block {
-                    let ku = k.of[u as usize];
-                    if own.0[u as usize] != u || own.1[u as usize].0 != ku {
+                    if !seen.alone(u, own(u).0) {
                         continue;
                     }
-                    let mut sums = std::collections::BTreeMap::new();
-                    for &v in list(u) {
-                        *sums.entry(own.0[v as usize]).or_insert(0_u64) += weight(u, v);
-                    }
-                    let f = gamma * ku as f64;
-                    let h = gamma * skew(u) as f64;
-                    let mut best = None::<(f64, u32)>;
-                    for (&d, &kud) in &sums {
-                        let (mass, other) = own.1[d as usize];
-                        let mut value = kud as f64 - f * mass as f64;
-                        if skews {
-                            value += h * other as f64;
+                    match pick(&seen, u) {
+                        (_, found) if found > 1 << 15 => {
+                            aside.insert(u);
                         }
-                        let better = best.is_none_or(|(b, bd)| {
-                            value > b
-                                || (value == b
-                                    && before(st.salt.whole(), st.salt[u as usize], d, bd))
-                        });
-                        if value > 0.0 && d != u && better {
-                            best = Some((value, d));
+                        (Some(picked), _) => {
+                            picks.insert(u, picked);
+                            seen.join(u, picked, own(u));
                         }
-                    }
-                    if let Some((_, d)) = best {
-                        picks.insert(u, d);
-                        join(&mut own, u, d);
+                        (None, _) => {}
                     }
                 }
             }
-            for (&u, d) in &picks {
-                if picks.contains_key(d) {
-                    undone += 1;
+            for (&u, &picked) in &picks {
+                if picks.contains_key(&picked.0) {
+                    met.undone += 1;
                 } else {
-                    join(&mut state, u, *d);
+                    state.join(u, picked, own(u));
+                }
+            }
+            for u in aside {
+                if !state.alone(u, own(u).0) {
+                    met.joined_since += 1;
+                } else if let (Some(picked), _) = pick(&state, u) {
+                    state.join(u, picked, own(u));
+                    met.wide += 1;
                 }
             }
         }
-        let rcomm = state.0;
-        assert_eq!(
-            got, rcomm,
-            "{n} nodes, seed {seed}, resolution {resolution}, skews {skews}"
-        );
-        let joins = (0..n).filter(|&v| rcomm[v as usize] != v).count();
-        let alone = (0..n)
-            .filter(|&v| rcomm[v as usize] == v && !list(v).is_empty())
-            .count();
-        (joins, undone, alone)
+        assert_eq!(got, state.of, "{n} nodes, {options:?}");
+        met.joins = (0..n).filter(|&v| got[v as usize] != v).count();
+        let stayed = |v: u32| got[v as usize] == v && !list(v).is_empty();
+        met.alone = (0..n).filter(|&v| stayed(v)).count();
+        met
     })
 }
 
+/// The options of a refinement on these draws, for modularity or for directed modularity.
+fn refined_by(seed: u64, resolution: f64, use_direction: bool) -> Options {
+    Options {
+        seed,
+        resolution,
+        use_direction,
+        ..Options::default()
+    }
+}
+
+/// Kills a block that does not count what its own joins added to a refined community: the
+/// skews matter only where the gains are close, so many small graphs are asked.
 #[test]
 fn greedy_refinement_follows_its_sequential_reference() {
     for (n, seed, resolution) in [(300, 1, 1.0), (300, 2, 4.0), (2000, 3, 1.0), (2000, 4, 8.0)] {
         for skews in [false, true] {
-            let found = refinement_against_a_reference(n, seed, resolution, skews);
-            let (joins, undone, alone) = found;
+            let options = refined_by(seed, resolution, skews);
+            let met = refinement_against_a_reference(&random_lists(n, seed), &options);
             assert!(
-                joins > 0 && undone > 0 && alone > 0,
-                "{n}, {seed}, {skews}: {joins} joins, {undone} undone, {alone} alone"
+                met.joins > 0 && met.undone > 0 && met.alone > 0,
+                "{n}, {seed}, {skews}: {met:?}"
             );
         }
+    }
+    for seed in 5..120 {
+        for n in [300, 900] {
+            let options = refined_by(seed, 1.0, true);
+            refinement_against_a_reference(&random_lists(n, seed), &options);
+        }
+    }
+}
+
+/// `options` with a randomized refinement.
+#[cfg(feature = "arms")]
+fn randomized(mut options: Options, theta: f64) -> Options {
+    options.arms.refinement = Refinement::Randomized { theta };
+    options
+}
+
+/// Kills a cut that does not follow the joins, in a block and after the sub-round: a refined
+/// community that is not well connected takes no node.
+#[cfg(feature = "arms")]
+#[test]
+fn randomized_refinement_follows_its_sequential_reference() {
+    for (n, seed, resolution, theta) in [
+        (300, 1, 1.0, 0.01),
+        (300, 2, 0.5, 1.0),
+        (2000, 3, 0.2, 0.3),
+        (2000, 4, 1.0, 5.0),
+    ] {
+        for skews in [false, true] {
+            let options = randomized(refined_by(seed, resolution, skews), theta);
+            let met = refinement_against_a_reference(&random_lists(n, seed), &options);
+            assert!(
+                met.joins > 0 && met.undone > 0 && met.alone > 0,
+                "{n}, {seed}, {skews}: {met:?}"
+            );
+        }
+    }
+    for seed in 5..65 {
+        for resolution in [0.7, 1.0] {
+            let options = randomized(refined_by(seed, resolution, false), 0.3);
+            refinement_against_a_reference(&random_lists(2000, seed), &options);
+        }
+    }
+}
+
+/// Eight hubs, each joined to one node of each of 33,000 triangles and to a leaf: with every
+/// node in one community, a hub finds more refined communities than a table holds. A leaf can
+/// only join its hub, and the leaves have the last ids. Kills a hub that never joins another,
+/// and one that leaves a leaf that joined it in the sub-round.
+#[test]
+fn refinement_of_rows_too_wide_for_a_table_follows_its_sequential_reference() {
+    let (hubs, triangles) = (8, 33_000);
+    let corner = |t: u32, i: u32| hubs + 3 * t + i;
+    let mut pairs = Vec::new();
+    for t in 0..triangles {
+        pairs.extend([(0, 1), (0, 2), (1, 2)].map(|(a, b)| (corner(t, a), corner(t, b), 1)));
+        pairs.extend((0..hubs).map(|h| (h, corner(t, h % 3), 1)));
+    }
+    pairs.extend((0..hubs).map(|h| (h, corner(triangles, h), 1)));
+    let (offsets, targets, _) = weighted_lists(2 * hubs + 3 * triangles, &pairs);
+    let lists = (offsets, targets);
+    let mut cases = vec![refined_by(3, 1.0, false), refined_by(3, 1.0, true)];
+    #[cfg(feature = "arms")]
+    cases.push(randomized(refined_by(3, 0.5, false), 0.01));
+    for options in &cases {
+        let met = refinement_against_a_reference(&lists, options);
+        assert!(met.wide > 0 && met.joined_since > 0, "{options:?}: {met:?}");
     }
 }
 
@@ -593,6 +746,68 @@ fn moving_rounds(offsets: &[u64], targets: &[u32], weights: &[u64]) -> Vec<(usiz
             .flat_map(|(r, w)| ids.whole()[w[0]..w[1]].iter().map(move |&v| (r, v)))
             .collect()
     })
+}
+
+/// The memory that a vector takes to grow item by item to `len`: at the end, and at most,
+/// when it moves to a larger place.
+fn grown<T: Copy + Default>(len: usize) -> (usize, usize) {
+    let (mut v, mut most) = (Vec::new(), 0);
+    for _ in 0..len {
+        let before = v.capacity();
+        v.push(T::default());
+        if v.capacity() > before {
+            most = before + v.capacity();
+        }
+    }
+    (v.capacity() * size_of::<T>(), most * size_of::<T>())
+}
+
+/// The schedule of refinement reserves what its lists of the first nodes of the blocks take
+/// while they grow: one for each part of the graph, all at once, and then one of all blocks
+/// beside them. On cycles that a block more than a power of two makes the lists grow for.
+#[test]
+fn the_schedule_of_refinement_holds_the_lists_that_it_is_made_from() {
+    for (n, count) in [(16_385_u32, 129), (150_016, 147)] {
+        let pairs: Vec<_> = (0..n).map(|v| (v, (v + 1) % n, 1)).collect();
+        let (offsets, targets, _) = weighted_lists(n, &pairs);
+        let csr = Raw::new(&offsets, &targets).unwrap();
+        let budget = std::sync::Arc::new(everygraph_core::Budget::unlimited());
+        let memory = Memory::from(std::sync::Arc::clone(&budget));
+        let options = Options::default();
+        let firsts = EdgeMap::with(&csr, &Memory::unlimited(), Settings::default(), |plan| {
+            let k = strengths(&plan, &Memory::unlimited(), Weights::Unit, &options).unwrap();
+            let ctx = Ctx {
+                options: &options,
+                total: k.total,
+                coefficient: 1.0 / k.total as f64,
+                weight_scale: None,
+                level: 0,
+                iteration: 0,
+                stage: 0,
+                coarsening: crate::leiden::Coarsening::USUAL,
+            };
+            let ranks = Ranks::new(k.of.whole());
+            let g = LevelGraph::new(&plan, Weights::Unit, &k);
+            match Schedule::refining(g, &ranks, &memory, &ctx).unwrap() {
+                Schedule::Blocks { firsts, .. } => firsts.iter().copied().collect::<Vec<u32>>(),
+                _ => unreachable!("the schedule of refinement"),
+            }
+        });
+        assert_eq!(firsts.len(), count + 1, "the blocks, and the end");
+        let parts = firsts[..count].chunk_by(|a, b| a / (1 << 16) == b / (1 << 16));
+        let (held, growing) = parts
+            .map(|part| grown::<(u32, u32)>(part.len()))
+            .fold((0, 0), |sum, part| (sum.0 + part.0, sum.1 + part.1));
+        let need = growing.max(held + grown::<u32>(count + 1).1);
+        let purposes = budget.report().purposes;
+        let room = purposes.iter().find(|p| p.purpose == "schedule").unwrap();
+        let need = need as u64;
+        assert!(
+            need <= room.peak && room.peak < 2 * need,
+            "{n} nodes: {need} B in a room of {} B",
+            room.peak
+        );
+    }
 }
 
 /// Entries of weight 0 are no edges: added between random pairs of a graph, and on

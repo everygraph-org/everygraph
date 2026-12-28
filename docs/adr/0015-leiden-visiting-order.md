@@ -114,9 +114,9 @@ graph whose groups hold blocks, and more iterations change nothing. The present 
 groups with every seed. It lowers the modularity in none of 224 pairs of runs. It costs nothing
 on the real graphs measured, and up to 1.22 times the instructions with three iterations on
 graphs with planted groups. **On a forest it costs 1.10 times with one iteration and 1.57 with
-three, and gives nothing:** level after level, no node moves and refinement still joins some. The
-rule stays, because to end too early gives a wrong picture of the groups with nothing said, and
-the other error is only time. #455 looks for a rule that sees both cases.
+three, for the same partition:** level after level, no node moves and refinement still joins some.
+The rule stays, because to end too early gives a wrong picture of the groups with nothing said,
+and the other error is only time. #455 looks for a rule that sees both cases.
 
 **The memory.** Friendster on 16 threads holds 17.2 GB in the ledger. Its plan says 66.7 GB at the
 start and 30.3 GB once the first quotient graph is counted. com-livejournal runs in 1 GB on one

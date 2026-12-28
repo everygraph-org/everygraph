@@ -422,6 +422,8 @@ fn leiden_in<S: Source>(
 
 #[cfg(test)]
 mod tests {
+    use std::num::NonZeroUsize;
+
     use everygraph_core::{Budget, widen};
     use everygraph_kernels::edge_map::{EdgeMap, Raw, Settings};
     use everygraph_kernels::operation::Call;
@@ -445,10 +447,13 @@ mod tests {
                 let run = |limit| {
                     let budget = Arc::new(Budget::new(limit));
                     let memory = Memory::from(budget);
-                    let found = EdgeMap::with(&csr, &free, Settings::default(), |plan| {
-                        leiden_in(call.args(), &KernelInput::out(&plan, false), &memory)
+                    // As `counts` says, whatever the cores of the host.
+                    let found = par::with_threads(NonZeroUsize::MIN, || {
+                        EdgeMap::with(&csr, &free, Settings::default(), |plan| {
+                            leiden_in(call.args(), &KernelInput::out(&plan, false), &memory)
+                        })
                     });
-                    let found = found.unwrap();
+                    let found = found.unwrap().unwrap();
                     found.stats[0].passes
                 };
                 let counts = Counts {

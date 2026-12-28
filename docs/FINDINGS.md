@@ -281,7 +281,8 @@ gains. On roadnet-ca it is above, by 0.0001 to 0.0002. The weakest case is soc-e
 1, 4 and 16 threads. (`bench/results/refinement-ooc/exploratory/`, `20261228-quality`,
 `-ending-order` and `-hash`; raw lists in memory, a limit of 8 GiB, seeds 11 to 17.)
 
-Two families show a difference that the seeds confirm. Median Q, with the least and the largest:
+Two families show a difference that the seeds confirm (`20261228-ending-order-paths`, seeds from 21).
+Median Q, with the least and the largest:
 
 | Graph | Iterations | A draw for each node | A draw for each block | Lower on |
 |---|--:|---|---|--:|
@@ -293,7 +294,7 @@ Two families show a difference that the seeds confirm. Median Q, with the least 
 **An iteration ends when refinement joins nothing,** not when no node moves. With the second rule,
 these runs ended on a level where a community still held several refined nodes. Median Q over
 seeds 11 to 17, and instructions as a ratio (`20261228-ending-rule`, `-counter`,
-`-instructions`):
+`-instructions`; forest-20: `-ending-forest`, seeds 21 to 25):
 
 | Graph | Iterations | Iterations cut short | When no node moves | When refinement joins nothing | Instructions |
 |---|--:|--:|--:|--:|--:|
@@ -308,14 +309,14 @@ seeds 11 to 17, and instructions as a ratio (`20261228-ending-rule`, `-counter`,
 | web-google | 3 | 2 of 21 | 0.97812 | 0.97812 | 1.00 |
 | com-orkut | 1 | 1 of 7 | 0.67523 | 0.67523 | 1.00 |
 | com-orkut | 3 | 11 of 21 | 0.69269 | 0.69279 | 1.00 |
-| forest-20 | 1 | not counted | equal | equal | 1.10 |
-| forest-20 | 3 | not counted | equal | equal | 1.57 |
+| forest-20 | 1 | 5 of 5 | 0.99971 | 0.99971 | 1.10 |
+| forest-20 | 3 | 15 of 15 | 0.99971 | 0.99971 | 1.57 |
 
 - On nested-sbm-0.4 the seeds 1 to 7 show the gain: 3 of them ended at 0.596 to 0.598, and all 7
   now reach 0.80052 (`20261228-ending-seeds-1-7`).
-- **On a forest the rule costs and gives nothing.** With three iterations a run on forest-20 (seeds
-  21 to 25) builds 30 levels in place of 11. In the second and the third iteration no node moves on
-  any level, and Q is the same to five decimals. Two planted graphs of 300,000 nodes take 1.16 and
+- **On a forest the rule costs and gives nothing.** A run on forest-20 builds 10 levels in place of
+  7 or 8, and with three iterations 30 in place of 11 or 12. The partition is the same, bit for
+  bit, with each seed. Two planted graphs of 300,000 nodes take 1.16 and
   1.22 times the instructions with three iterations, for a small gain of Q (#455).
 - Q falls in none of 224 pairs of runs, those with the random gain included. One iteration of the
   LFR graphs and of web-google, and all of roadnet-ca and com-livejournal, give the same partition.
