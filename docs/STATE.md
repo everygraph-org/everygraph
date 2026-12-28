@@ -8,8 +8,7 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
 - **Repository** `everygraph-org/everygraph` (public). `dev` is the fast default branch;
   `main` is the verified branch (`CLAUDE.md` § 2).
 - **The plan** is in the issues, by milestones that say what a person gets, one issue for one
-  theme and one pull request, in the order of `docs/ROADMAP.md`. The text of #1134 is written when
-  its pull request is in `dev` (`apply.py` in the monitor's folder).
+  theme and one pull request, in the order of `docs/ROADMAP.md`.
 - **The memory model is closed** (ADR 0035).
 - **This host's work area** is `~/everygraph-work/` (`data/`, `scratch/`, `merge-wt/`,
   `library/`), named in `.env.local` and the user settings.
@@ -27,23 +26,25 @@ comparisons once, at the end (#100).
 
 ## In flight
 
-- **#1023** (`everygraph-format`): a file tells no folder, and one of another version is refused.
-  It merges first: #839, #984, #1141 and #752 wait for it. After it #1047, then #1124.
+- **#1023** (`everygraph-format`), PR #1154: a file tells no folder, and one of another version is
+  refused. Reviewed, 3 must-fixes; one round of fixes. It merges first, when its hosted run is
+  green: #839, #984, #1141 and #752 wait for it. After it the graph files of `data/` are built
+  again (`tools/matrix.py rebuild`), and #1047 starts, then #1124.
 - **#33** (`everygraph-ingest`): Parquet, whole. After it #1025, #984, #439.
 - **#1021** (`everygraph-engine`): what a run reads and counts is said. After it #298, then #434.
 - **#838** (`everygraph-kernels`): components, strong components, triangles. After it #670, #438.
-- **#1150** (`everygraph-community`): the order of the refinement (#1134) and the ending bug of
-  #455. Reviewed; one round of fixes. It does not wait for com-friendster and twitter-sym
-  (`scratch/lane1134/friendster2/run.sh`, on the long lock), nor for the table of quality: they
-  close boxes later. The merged texts are on the monitor's branch `leiden-on-clean`. After it #455,
-  then #259.
+- **#1134** (its rule is in `dev`): com-friendster at three budgets, then twitter-2010, run on the
+  long lock (`scratch/lane1134/friendster2/run.sh`, programs of 81a318f52); they close its two
+  boxes. The table of quality comes in a pull request of documents from the monitor.
+- **#455**, then #259 (`everygraph-community`): start when a lane that compiles ends.
 - **The tools, one pull request** (#866), with an independent review: the brief is
   `scratch/window/clean-28/tools-brief.md`. `start.sh` also learns to open a branch from a branch in
   review.
 - **#1149**, the page of the map: the viewer alone, when the host is quiet.
 - **The long queue** (`tools/longrun.sh`, the unit `everygraph-queue`; `scratch/longrun/queue` and
-  `results.txt`): `matrix validation` on the new files of `data/`, the mutants, `sizes`. The mutants
-  of the map are done: 433 missed of 5,806, in a comment of #1047.
+  `results.txt`): the mutants, then `sizes`. `matrix validation` of 28 December is green on the new
+  files of `data/` (875 cells, 5 skipped). The mutants of the map are done: 433 missed of 5,806,
+  in a comment of #1047.
 - **Red:** nothing on `dev`. The nightly run of 28 December is green, the comparison of speed
   too (#1096 is closed).
 - **macOS:** the hosted runs of 28 December found no machine; the next push tries again.
