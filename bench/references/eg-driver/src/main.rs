@@ -10,7 +10,7 @@
 //! ```
 //!
 //! - `pr64`: PageRank in f64, damping 0.85, 20 iterations, tol 0 (strength included);
-//! - `cc`: components with hybrid sampling;
+//! - `cc`: components;
 //! - `kcore`: core numbers (Liu et al. SIGMOD 2025);
 //! - `tc`: triangles per node, clustering and transitivity; the result is the per-node
 //!   counts, and `triangles` in the line their total, as GAP and GBBS print it;
@@ -39,7 +39,7 @@ use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::time::Instant;
 
 use everygraph_core::{Memory, par};
-use everygraph_kernels::components::{WccOptions, wcc};
+use everygraph_kernels::components::wcc;
 use everygraph_kernels::edge_map::{EdgeMap, Raw, Settings, Source};
 use everygraph_kernels::kcore::kcore;
 use everygraph_kernels::pagerank::{PageRank, PullLists, pagerank, strength};
@@ -134,13 +134,7 @@ fn whole<S: Source>(plan: &EdgeMap<'_, '_, S>, kernel: &str, memory: &Memory) ->
             let words = r.values.iter().map(|x| x.to_bits()).collect();
             Output { words, width: 8 }
         }
-        "cc" => {
-            let options = WccOptions {
-                sample: true,
-                ..WccOptions::default()
-            };
-            Output::u32s(wcc(plan, memory, options).expect("wcc").iter().map(load))
-        }
+        "cc" => Output::u32s(wcc(plan, memory, true).expect("wcc").iter().map(load)),
         "kcore" => Output::u32s(kcore(plan, true, memory).expect("kcore").iter().copied()),
         "tc" => {
             let t = triangles(plan, memory, Settings::default()).expect("triangles");

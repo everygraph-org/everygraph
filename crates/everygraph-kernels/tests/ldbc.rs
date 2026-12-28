@@ -4,7 +4,7 @@
 //! the specification's match rules: BFS (direction-optimizing, bottom-up along the
 //! in-lists of a directed graph, from the in-adjacency `everygraph-ingest` derives), `PageRank` (f64, the data set's fixed iteration count:
 //! `tol = 0`, directed and undirected), SSSP on weighted data sets, and WCC,
-//! sampled and in one pass, on the merged lists of a directed graph, and LCC, on a
+//! on the merged lists of a directed graph, and LCC, on a
 //! directed graph from the out- and in-lists. Each runs on raw
 //! arrays and on the compressed format streamed from a file, at 1 and 8 threads; the
 //! results must be identical bit for bit as well.
@@ -26,7 +26,7 @@ use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use everygraph_core::{Memory, NodeArray, par};
 use everygraph_format::adjacency::{AdjacencyIndex, encode};
 use everygraph_io::FileSource;
-use everygraph_kernels::components::{WccOptions, wcc};
+use everygraph_kernels::components::wcc;
 use everygraph_kernels::edge_map::{Compressed, EdgeMap, Raw, Settings, Source};
 use everygraph_kernels::pagerank::{PageRank, PullLists, pagerank, strength};
 use everygraph_kernels::sssp::{Sssp, sssp};
@@ -40,11 +40,10 @@ use everygraph_oracle::ldbc::{Algorithm, Dataset, LdbcGraph, UNREACHABLE, Values
 mod support;
 
 /// One algorithm on one pair of sources: `out` (out-lists, or symmetric lists) and `inn`
-/// (in-lists; the same lists on an undirected graph). `sample` is WCC's.
+/// (in-lists; the same lists on an undirected graph).
 fn run_on<S: Source>(
     (out, inn): (&S, &S),
     weights: Option<&[f64]>,
-    sample: bool,
     threads: usize,
     ds: &Dataset,
     g: &LdbcGraph,
@@ -83,13 +82,7 @@ fn run_on<S: Source>(
                         .collect(),
                 ))
             }
-            Algorithm::Wcc => {
-                let options = WccOptions {
-                    symmetric: true,
-                    sample,
-                };
-                wcc(&po, &memory, options).map(ids).map_err(e)
-            }
+            Algorithm::Wcc => wcc(&po, &memory, true).map(ids).map_err(e),
             Algorithm::Pr => {
                 let s = strength(&po, None, directed, &memory).map_err(e)?;
                 let graph = PullLists {
@@ -187,20 +180,13 @@ fn check_dataset(dir: &Path, tmp: &Path) -> Vec<Row> {
             Compressed::streamed(&fi.0, &fi.1, 0).expect("stream"),
         );
         let mut first: Option<Values> = None;
-        let samples: &[bool] = if a == Algorithm::Wcc {
-            &[true, false]
-        } else {
-            &[true]
-        };
-        let configs = samples.iter().flat_map(|&sample| {
-            [("raw", 1), ("raw", 8), ("stream", 1), ("stream", 8)].map(|(n, t)| (sample, n, t))
-        });
-        for (sample, name, threads) in configs {
+        let configs = [("raw", 1), ("raw", 8), ("stream", 1), ("stream", 8)];
+        for (name, threads) in configs {
             let w = out.weights;
             let got = if name == "raw" {
-                run_on((&raw.0, &raw.1), w, sample, threads, &ds, &g, a)
+                run_on((&raw.0, &raw.1), w, threads, &ds, &g, a)
             } else {
-                run_on((&streamed.0, &streamed.1), w, sample, threads, &ds, &g, a)
+                run_on((&streamed.0, &streamed.1), w, threads, &ds, &g, a)
             };
             if let Ok(v) = &got {
                 let same = first.get_or_insert_with(|| v.clone()) == v;
@@ -215,10 +201,7 @@ fn check_dataset(dir: &Path, tmp: &Path) -> Vec<Row> {
                 &ds,
                 &g.ids,
                 a,
-                &format!(
-                    "kernels/{name}/{threads}{}",
-                    if sample { "" } else { "/one-pass" }
-                ),
+                &format!("kernels/{name}/{threads}"),
                 got,
                 0.0,
             ));

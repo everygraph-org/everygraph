@@ -315,7 +315,7 @@ dataset_path = "export/{graph}"
 matrix = { graph = ["lj", "orkut", "roadnet-ca", "web-google", "forest-20", "rmat-20-a570", "twitter-sym", "uk-2005", "europe-osm"] }
 exclude = [{ graph = "twitter-sym", threads = 1 }, { graph = "uk-2005", threads = 1 }, { graph = "europe-osm", threads = 1 }]
 command = ["{pin}", "{eg}", "--graph", "{dataset}", "--kernel", "cc", "--threads", "{threads}", "--reps", "5"]
-record = { tool = "Everygraph", version = "this revision", algorithm = "everygraph_kernels::components::wcc, hybrid sampling", options = "raw CSR in the heap; median of 5" }
+record = { tool = "Everygraph", version = "this revision", algorithm = "everygraph_kernels::components::wcc", options = "raw CSR in the heap; median of 5" }
 record_json = { hash = "/hash" }
 conditions = { graph = "{graph}", tool = "Everygraph", kernel = "components", storage = "heap", placement = "{unbound}" }
 metric = [
