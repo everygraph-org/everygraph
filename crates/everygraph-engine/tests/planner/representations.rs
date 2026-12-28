@@ -11,14 +11,12 @@ fn the_in_lists_a_file_lacks_are_planned_from_its_statistics() {
         let inn = s.inn.take().unwrap();
         assert_eq!(s.in_size, Some(size(&inn)));
         let counted = s.graph();
+        let bound = in_lists_bound(counted.nodes, counted.entries);
         let unknown = GraphFacts {
-            in_size: None,
+            in_size: bound,
             ..s.graph()
         };
-        let (got, bound) = (
-            everygraph_engine::represent::in_lists_bound(&counted),
-            everygraph_engine::represent::in_lists_bound(&unknown),
-        );
+        let got = counted.in_size;
         assert_eq!(got, size(&inn));
         assert!(got.data_bytes < bound.data_bytes && got.max_degree <= bound.max_degree);
         for op in [pagerank("full"), kcore()] {
@@ -76,11 +74,8 @@ fn at_smallest(
 fn in_lists_build_stays_within_its_plan(n: u32, smallest: Option<u64>) {
     let s = band(n);
     let g = s.graph();
-    let bound = everygraph_engine::represent::in_lists_bound(&GraphFacts {
-        in_size: None,
-        ..g.clone()
-    });
-    assert!(g.in_size.unwrap().data_bytes + (1 << 20) < bound.data_bytes);
+    let bound = in_lists_bound(g.nodes, g.entries);
+    assert!(g.in_size.data_bytes + (1 << 20) < bound.data_bytes);
     in_lists_built_within_their_plan(&s, &format!("band {n}"), smallest);
 }
 
@@ -158,10 +153,10 @@ fn statistics_that_lie_low_give_a_typed_refusal_or_a_run_within_the_ledger() {
     let lying = GraphFacts {
         // 5 lies in the bucket of 4 to 7.
         max_degree: truth.max_degree.min(4),
-        in_size: Some(InLists {
+        in_size: InLists {
             data_bytes: entries + entries.div_ceil(4),
             max_degree: u32::try_from(entries.div_ceil(u64::from(truth.nodes))).unwrap(),
-        }),
+        },
         ..truth.clone()
     };
     let mut refused = 0;
@@ -229,8 +224,8 @@ fn a_file_without_statistics_plans_the_same() {
         if directed {
             assert_eq!(a.inn.map(|i| i.max_degree), in_adjacency.then_some(299));
         }
-        assert_eq!(b.in_size, None);
-        let in_size = a.in_size.expect("version 2");
+        assert_eq!(b.in_size, in_lists_bound(b.nodes, b.entries));
+        let in_size = a.in_size;
         let in_built = directed && !in_adjacency;
         let mut building = 0;
         for op in operations(a.nodes) {
@@ -356,7 +351,6 @@ fn a_directed_graph_plans_its_merge_and_its_strong_components() {
         max_degree: g.max_degree + inn.max_degree,
         directed: false,
         inn: None,
-        in_size: None,
         ..g.clone()
     };
     let kernel = |graph: &GraphFacts| {

@@ -45,8 +45,8 @@ Options
   -h, --help            this text
   --                    what follows is the file, even if it starts with -
 
-Exit status: 0 intact, 5 damaged, 1 the file cannot be read, 2 a usage
-error, 4 not enough memory.
+Exit status: 0 intact, 5 damaged or of another version, 1 the file cannot be
+read, 2 a usage error, 4 not enough memory.
 ";
 
 /// What the command was asked.
@@ -99,7 +99,7 @@ fn run(path: &Path, options: &Args) -> u8 {
         Err(MapError::Io(e)) => {
             return (failure::io("read", path, &e).on_existing_file()).report(options.json);
         }
-        Err(MapError::Container(e)) => message::not_a_graph(&shown, &e),
+        Err(MapError::Container(e)) => message::not_opened(&shown, &e),
         Ok(_) => None,
     };
     let checked = par::with_threads(NonZeroUsize::MIN, || check(path, options, &memory));

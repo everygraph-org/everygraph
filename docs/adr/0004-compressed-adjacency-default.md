@@ -7,7 +7,6 @@
   copy pays
 - **Open:** #1141, the damage that a read misses
 - **Open:** #840, whether point queries need a flat index
-- **Open:** #1023, a file of another version is refused in clear words
 
 ## Context
 

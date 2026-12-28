@@ -15,6 +15,7 @@ mod build_columns;
 mod corpus;
 mod crash;
 mod faults;
+mod golden;
 mod graph;
 mod native;
 mod parquet;
