@@ -458,7 +458,7 @@ impl Leaves {
 struct Batch {
     regions: Range<usize>,
     /// The pairs inside each leaf ([`words`](super::leaf::words)).
-    pairs: NodeArray<u64>,
+    pairs: NodeArray<AtomicU64>,
     links: NodeArray<Links>,
     hash: NodeArray<u64>,
     item: NodeArray<u32>,
@@ -479,9 +479,9 @@ impl Batch {
         let (first, base) = (start[regions.start], leaves.words[regions.start]);
         let nodes = (start[regions.end] - first) as usize;
         let len = index(leaves.words[regions.end] - base);
-        let mut out = Self {
+        let out = Self {
             regions: regions.clone(),
-            pairs: array(memory, "layout pairs", len, |_| 0)?,
+            pairs: array(memory, "layout pairs", len, |_| AtomicU64::new(0))?,
             links: array(memory, "layout links", nodes, |_| Links::default())?,
             hash: array(memory, "layout items", nodes, |_| 0)?,
             item: array(memory, "layout items", nodes, |_| 0)?,
@@ -490,8 +490,8 @@ impl Batch {
         if nodes == 0 {
             return Ok(out);
         }
-        let pairs = &*AtomicU64::from_mut_slice(whole_mut(&mut out.pairs));
-        let (links, position) = (whole(&out.links), whole(&made.position));
+        let (pairs, links) = (whole(&out.pairs), whole(&out.links));
+        let position = whole(&made.position);
         let broken = AtomicBool::new(false);
         // A leaf of one node has nothing to place.
         let here = |l: usize| regions.contains(&l) && start[l + 1] - start[l] > 1;
@@ -555,7 +555,7 @@ impl Batch {
         let part = Part {
             places: &mut whole_mut(&mut out.places)[held],
             radius: &mut whole_mut(&mut out.radius)[regions.clone()],
-            pairs: whole_mut(&mut self.pairs),
+            pairs: AtomicU64::get_mut_slice(whole_mut(&mut self.pairs)),
             links: whole(&self.links),
             hash: whole_mut(&mut self.hash),
             item: whole_mut(&mut self.item),
