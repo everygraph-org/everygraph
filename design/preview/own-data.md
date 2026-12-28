@@ -50,7 +50,7 @@ file of edges.
 
 - `eg.from_networkx(G)` keeps the nodes without an edge, and names the attributes that it
   leaves out.
-- `table.write("ranks.csv")` and `g.save("x.eg")` print nothing and return the path.
+- `g.save("x.eg")` prints nothing and returns the path, as `table.write("ranks.csv")` does.
 - Five names of NetworkX get "use …": `connected_components`, `core_number`,
   `louvain_communities`, `single_source_shortest_path_length`, `degree`.
 - Once `eg.from_networkx` exists, the refusal of a GraphML, GML or GEXF file has one way more:

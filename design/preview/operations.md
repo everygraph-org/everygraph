@@ -75,7 +75,7 @@ Nothing was changed. Exit status 6.
 - In Python it is an `UnknownNode`, as for a call about one node.
 - **The rule for every call that takes many identifiers:** a set that is the input of a
   calculation (`reach`, `personalize=`) stops the call. A set that is only looked up gives a row
-  of nulls for each unknown one, and counts them. Issue #1024 builds it for `personalize=`.
+  of nulls for each unknown one, and counts them. `personalize=` has it.
 - A source counts for itself, at distance 0. A source given twice is one source.
 - `meta["levels"]` has the nodes at each distance, for each source.
 - Not `bfs` with a set of nodes: the columns would change with the type of an argument.
@@ -184,54 +184,3 @@ error, only when the budget is the reason. Issue #837.
 
 When another cause lowers the threads, the plan says both numbers and the cause: `1 of 16 · the
 input is small`. The run says nothing.
-
-## A result that is not kept, one computed again, and a copy without results
-
-A calculation keeps its result in the graph's file, and the next call reads it from there. That
-stays the default. Three options change it. A file under a checksum or shared by many must not
-change because somebody asked a question; who doubts a result, or measures how long it takes,
-wants it computed again; and who gives a graph away may not want to give their results with it.
-Issue #1024.
-
-```console
-$ everygraph run pagerank transfers.eg --out pagerank.parquet --no-keep
-✓ pagerank.parquet · 6.1 GB · 212,418,907 rows · 2 min 11 s
-```
-
-```console
-$ everygraph run pagerank transfers.eg --recompute
-…
-10 of 212,418,907 rows shown
-full result: transfers.eg · export with --out pagerank.parquet
-```
-
-- `--no-keep`, in Python `keep=False`: the result is neither read from the file nor written
-  there. The file stays the same byte for byte, and the last line does not say `also kept in`.
-  Under a table the line is `not kept in transfers.eg, as asked`.
-- `--recompute`, in Python `recompute=True`: the result is computed although the file has it,
-  and takes the place of the one that is there. Not `--force`, which says nothing of what it
-  forces; not `--no-cache`, because the result is kept in the graph and is no cache.
-- The two together are refused: `--no-keep` computes it anyway.
-- Only an operation that keeps a result has them, and `run --help` lists them for those. It
-  says of each operation whether its result is kept, and when it is not.
-
-```console
-$ everygraph compact transfers.eg --drop-results --out to-share.eg
-✓ to-share.eg · 7.6 GB · the graph alone: 3 results left out · 38 s
-```
-
-- Without `--out` the file itself is replaced, once the copy is whole.
-- What the graph was built with stays: the degrees and the lists of incoming edges are of the
-  graph and not of a question.
-
-## A result that leaves by its first rows only
-
-`run communities web.eg --json` gives 10 rows, and nothing keeps the others. The document says
-so where a program reads it, in the key `whole`: the rows of the whole result, one for each
-node, and the command that writes them.
-
-```json
-"whole": {"rows": 875713, "command": "everygraph run communities web.eg --out communities.parquet"}
-```
-
-With `--out` it is `null`: the file has them.

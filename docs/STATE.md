@@ -42,7 +42,7 @@ comparisons once, at the end (#100).
   and is stopped after 22 runs. Both are `time` jobs of the queue (`scratch/lane1134/again/`), which
   start by themselves when nobody works.
 - **The next free places:** #298 (`everygraph-engine`, xhigh) as soon as #1162 is in, then #434;
-  #1024; then the issues of Data after #33. #455, then #259 (`everygraph-community`), only when a
+  then the issues of Data after #33. #455, then #259 (`everygraph-community`), only when a
   place is left.
 - **The graph files of `data/`** are in the format of #1154, but twitter-2010 and sk-2005, which
   `scratch/window/again-big.sh` and `again-sk.sh` build now. The old ones are in
