@@ -2,10 +2,10 @@
 // Draws the lists of a scene with WebGL 2, and says what is at a point. Nothing is only here:
 // a renderer can be thrown away and made again from the scene.
 
-import { DASHED, type Discs, type Lines, type Scene } from "../scene/scene.ts";
-import { scaleOf, zoomIn, type Camera, type Entity, type Size } from "../view/view.ts";
+import type { Discs, Lines, Rings, Scene } from "../scene/scene.ts";
+import { scaleOf, zoomIn, type Camera, type Size } from "../view/view.ts";
 import {
-  LINE_FRAGMENT, LINE_POINTS, LINE_VERTEX, NODE_FRAGMENT, NODE_VERTEX, REGION_FRAGMENT, REGION_VERTEX, RING_FRAGMENT,
+  LINE_FRAGMENT, LINE_POINTS, LINE_VERTEX, MARK_FRAGMENT, MARK_POINTS, MARK_VERTEX, NODE_FRAGMENT, NODE_VERTEX, REGION_FRAGMENT, REGION_VERTEX, RING_FRAGMENT,
   RING_VERTEX, SCREEN_FRAGMENT, SCREEN_VERTEX,
 } from "./shaders.ts";
 
@@ -27,7 +27,11 @@ export interface Frame {
   /** Pixels of the screen in one of CSS. */
   readonly ratio: number;
   readonly colours: Colours;
-  readonly pointer: Entity | null;
+  readonly rings: Rings;
+  /** The lines that are lit with it, above every disc; null for none. */
+  readonly lit: Lines | null;
+  /** No line has less ink. */
+  readonly leastInk: number;
   /** The discs of regions and the lines at half the size, and the first nodes alone. */
   readonly isCoarse: boolean;
 }
@@ -38,6 +42,8 @@ const KINDS = [null, "region", "line", "node"] as const;
 
 /** Renderers that compute the pictures without a graphics card. */
 const SOFTWARE = /swiftshader|llvmpipe|softpipe|microsoft basic render/i;
+/** What the other lines keep of their ink while some are lit. */
+const DIM = 0.3;
 /** How many nodes a coarse picture has at most. */
 const COARSE_NODES = 2400;
 
@@ -58,11 +64,14 @@ export class Renderer {
   readonly #gl: WebGL2RenderingContext;
   readonly #seen;
   readonly #pick;
+  readonly #mark: Program;
   readonly #ring: Program;
   readonly #screen: Program;
   readonly #vertices: WebGLVertexArrayObject;
   readonly #channels = new Map<string, Channel>();
   #scene: Scene | undefined;
+  #lit: Lines | undefined;
+  #rings: Rings | undefined;
   readonly #buffers: { readonly target: WebGLFramebuffer; readonly ground: WebGLTexture; readonly ink: WebGLTexture };
   #bufferSize = "";
   readonly #pickTarget: WebGLFramebuffer;
@@ -86,6 +95,7 @@ export class Renderer {
     ];
     this.#seen = { region: region[0], line: line[0], node: node[0] };
     this.#pick = { region: region[1], line: line[1], node: node[1] };
+    this.#mark = this.#program(MARK_VERTEX, MARK_FRAGMENT);
     this.#ring = this.#program(RING_VERTEX, RING_FRAGMENT);
     this.#screen = this.#program(SCREEN_VERTEX, SCREEN_FRAGMENT);
     this.#vertices = gl.createVertexArray();
@@ -102,7 +112,7 @@ export class Renderer {
 
   draw(scene: Scene, frame: Frame): void {
     const gl = this.#gl;
-    const { size, colours, isCoarse, pointer } = frame;
+    const { size, colours, isCoarse, rings, lit } = frame;
     // The buffers of a view larger than a texture have less than its pixels, and the page stretches them.
     const most = gl.getParameter(gl.MAX_TEXTURE_SIZE) as number;
     const ratio = Math.min(frame.ratio, most / Math.max(size.width, size.height));
@@ -121,6 +131,12 @@ export class Renderer {
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     this.#layers(scene, this.#seen, frame, ratio * part);
+    this.#lines("lines", this.#mark, frame, ratio * part, 0, scene.lines.list.length, MARK_POINTS);
+    if (lit !== null) {
+      this.#loadLit(lit);
+      this.#lines("lit", this.#seen.line, frame, ratio * part, 0, lit.list.length);
+      this.#lines("lit", this.#mark, frame, ratio * part, 0, lit.list.length, MARK_POINTS);
+    }
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, width, height);
@@ -137,7 +153,7 @@ export class Renderer {
     gl.enable(gl.BLEND);
     const { count } = scene.nodes;
     this.#discs("nodes", this.#seen.node, frame, ratio, 0, isCoarse ? Math.min(count, COARSE_NODES) : count);
-    if (pointer !== null) this.#ringAround(scene, pointer, frame, ratio);
+    this.#ringsOf(rings, frame, ratio);
   }
 
   /** Gives the context back: a browser has a small number of them, and ends the oldest for one more. */
@@ -171,7 +187,7 @@ export class Renderer {
   #layers(scene: Scene, programs: { region: Program; line: Program }, frame: Frame, ratio: number): void {
     for (const { discs, lines } of scene.layers) {
       this.#discs("regions", programs.region, frame, ratio, ...discs);
-      this.#lines(programs.line, frame, ratio, ...lines);
+      this.#lines("lines", programs.line, frame, ratio, ...lines);
     }
   }
 
@@ -186,31 +202,39 @@ export class Renderer {
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, to - from);
   }
 
-  #lines(program: Program, frame: Frame, ratio: number, from: number, to: number): void {
+  /** Draws the lines themselves, or with `MARK_POINTS` what is at their ends. */
+  #lines(
+    name: "lines" | "lit", program: Program, frame: Frame, ratio: number, from: number, to: number, points = LINE_POINTS,
+  ): void {
     if (from === to) return;
     const gl = this.#gl;
     this.#use(program, frame, ratio);
     gl.uniform1i(program.at("u_first"), from);
-    this.#channel(0, "lines ends", 2 * from, { stride: 2 });
-    this.#channel(1, "lines ends", 2 * from + 1, { stride: 2 });
-    this.#channel(2, "lines form", from);
-    this.#channel(3, "lines zooms", from);
-    this.#channel(4, "lines isNode", from);
-    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, LINE_POINTS, to - from);
+    gl.uniform1f(program.at("u_dim"), name === "lines" && frame.lit !== null ? DIM : 1);
+    gl.uniform1f(program.at("u_least"), frame.leastInk);
+    this.#channel(0, `${name} ends`, 2 * from, { stride: 2 });
+    this.#channel(1, `${name} ends`, 2 * from + 1, { stride: 2 });
+    this.#channel(2, `${name} form`, from);
+    this.#channel(3, `${name} zooms`, from);
+    this.#channel(4, `${name} look`, from);
+    gl.drawArraysInstanced(points === MARK_POINTS ? gl.TRIANGLES : gl.TRIANGLE_STRIP, 0, points, to - from);
     for (const at of [3, 4]) gl.disableVertexAttribArray(at);
   }
 
-  #ringAround({ regions, nodes }: Scene, { kind, id }: Entity, frame: Frame, ratio: number): void {
+  #ringsOf(rings: Rings, frame: Frame, ratio: number): void {
+    if (rings.count === 0) return;
     const gl = this.#gl;
-    const discs = kind === "node" ? nodes : regions;
-    const at = discs.id.indexOf(id);
-    if (at < 0) return;
+    if (rings !== this.#rings) {
+      this.#rings = rings;
+      this.#send("rings place", rings.place, 3);
+      this.#send("rings form", rings.form, 4);
+    }
     this.#use(this.#ring, frame, ratio);
-    gl.uniform3fv(this.#ring.at("u_disc"), discs.place.subarray(3 * at, 3 * at + 3));
-    gl.uniform1i(this.#ring.at("u_isNode"), Number(kind === "node"));
-    gl.uniform1i(this.#ring.at("u_isDashed"), discs.look[4 * at + 1]! & DASHED);
     gl.uniform3fv(this.#ring.at("u_ink"), frame.colours.ink);
-    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    this.#channel(0, "rings place", 0);
+    this.#channel(1, "rings form", 0);
+    gl.disableVertexAttribArray(2);
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, rings.count);
   }
 
   /** Makes a program the current one, with the view and the colours, of which it takes what it has. */
@@ -252,11 +276,20 @@ export class Renderer {
     };
     discs("regions", scene.regions);
     discs("nodes", scene.nodes);
-    const { ends, form, zooms, isNode }: Lines = scene.lines;
-    this.#send("lines ends", ends, 3);
-    this.#send("lines form", form, 3);
-    this.#send("lines zooms", zooms, 2);
-    this.#send("lines isNode", isNode, 2);
+    this.#sendLines("lines", scene.lines);
+  }
+
+  #loadLit(lit: Lines): void {
+    if (lit === this.#lit) return;
+    this.#lit = lit;
+    this.#sendLines("lit", lit);
+  }
+
+  #sendLines(name: "lines" | "lit", { ends, form, zooms, look }: Lines): void {
+    this.#send(`${name} ends`, ends, 3);
+    this.#send(`${name} form`, form, 3);
+    this.#send(`${name} zooms`, zooms, 2);
+    this.#send(`${name} look`, look, 4);
   }
 
   #send(name: string, values: Float32Array<ArrayBuffer> | Uint8Array<ArrayBuffer>, parts: number): void {
