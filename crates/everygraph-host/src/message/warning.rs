@@ -95,9 +95,12 @@ fn begins_again(was: &Plan, now: &Plan) -> Warning {
     }
 }
 
-/// The run of the plan `now`, of the document `doc`, may still need more than its budget: it
-/// has a count ahead, and the most that this leaves open does not fit.
+/// The run of the plan `now`, of the document `doc`, may still be refused: it has a count
+/// ahead, and the most that this leaves open does not fit its budget on any threads.
 fn open(now: &Plan, doc: &Value) -> Option<Warning> {
+    if !now.may_be_refused() {
+        return None;
+    }
     let checkpoint = doc.get("checkpoint")?;
     let left = checkpoint["then"].as_str()?;
     let (least, most, budget) = (now.counting_bytes(), now.peak_bytes(), now.budget());

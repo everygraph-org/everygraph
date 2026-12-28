@@ -276,6 +276,21 @@ fn at_the_first_count_a_run_goes_on_or_says_why_not() {
     let (now, said) = counted(&was, KEPT, Holds::exactly(700 * MB));
     assert!(now.goes_on() && !now.open());
     assert_eq!(said, []);
+
+    // A refusal calls enough what is so on the fewest threads. A run in it is told nothing,
+    // though its own threads may not get it: the second count then begins it again on fewer.
+    let low = plan_of(&op, &graph, None, Some(700 * MB));
+    let (refused, _) = counted(&low, KEPT, holds(700 * MB, 1_000 * MB));
+    assert!(!refused.fits());
+    let enough = refused.peak_bytes();
+    for (budget, sure) in [(enough, true), (enough - 1, false)] {
+        let was = plan_of(&op, &graph, None, Some(budget));
+        let (now, said) = counted(&was, KEPT, holds(700 * MB, 1_000 * MB));
+        assert!(now.goes_on() && now.peak_bytes() > budget, "{budget}");
+        let codes: Vec<_> = said.iter().map(|w| w.code).collect();
+        let warned: &[&str] = if sure { &[] } else { &["memory-open"] };
+        assert_eq!(codes, warned, "{budget} beside {enough}");
+    }
 }
 
 fn given(memory: u64) -> Request {

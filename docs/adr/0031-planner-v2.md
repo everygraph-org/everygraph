@@ -66,8 +66,8 @@ something must decide how the graph is read, on how many threads, and if the run
   its session keeps. When only a plan on fewer threads fits, or one with nothing kept beside it,
   the run begins again on that plan: a kernel has no way to give back half of its threads'
   buffers in the middle of a pass. When none fits, it is refused, and the budgets that it names
-  are of the fewest threads. When the count is not the last and only the first figure fits, the
-  run goes on and warns that it may still need more.
+  are of the fewest threads. When the count is not the last and the second figure does not fit on
+  the fewest threads either, the run goes on and warns that it may still need more.
 - *An operation without a checkpoint has no band in between.* It is refused before any work,
   because a refusal at any other point could not name an exact budget.
 - *A run that goes to its checkpoint keeps nothing beside it:* its session first drops the

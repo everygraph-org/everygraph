@@ -292,6 +292,9 @@ pub struct RunCounts {
     pub(super) window: Option<usize>,
     /// Whether the run builds what its entry declares of its own for the call alone.
     pub(super) own_alone: bool,
+    /// The threads that the call was forced to: the plan of a run as it runs is forced to
+    /// those of the run.
+    pub(super) forced: Option<NonZeroUsize>,
 }
 
 /// A representation that a session holds, and so counts in every plan

@@ -723,6 +723,9 @@ user's files.
   | neither as it runs, but either on fewer threads or without what its session keeps beside it | begins again in that, and says so: the warning `begins-again` (§ 6.2). Its phase is not told twice, and its time counts both |
   | neither | is refused |
 
+  A budget that holds what is enough only on fewer threads is enough: the run goes on and says
+  nothing, and the next count may begin it again on them.
+
   A refusal of a run that has a count ahead:
   - says **both figures**, and never calls the second the smallest budget that works, for a
     smaller one may do: `communities needs at least 31 GB, now its first quotient graph is

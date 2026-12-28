@@ -32,7 +32,7 @@ use everygraph_core::{
 };
 use everygraph_kernels::operation::Counted;
 
-use super::{Force, Held, Plan, Request, plan};
+use super::{Force, Held, Plan, Request, RunCounts, plan};
 use crate::run::Session;
 
 /// How a plan is admitted (ADR 0031, step 1).
@@ -278,14 +278,23 @@ impl Plan {
     /// [begins again](Self::begins_again) on it; or it is the refusal at the checkpoint. A
     /// least below a holder's own counts as its own.
     #[must_use]
+    #[expect(
+        clippy::iter_cloned_collect,
+        reason = "a name and a count for each holder the kernel counted: a handful"
+    )]
     pub fn counted(&self, counted: Counted<'_>) -> Self {
-        let goes_on = self.counted_as(counted, self.held(), Some(self.window));
+        let counts = RunCounts {
+            holders: counted.holders.iter().copied().collect(),
+            lists: counted.lists,
+            window: Some(self.window),
+            own_alone: self.own_alone,
+            forced: self.request.force.threads,
+        };
+        let goes_on = self.counted_as(counts.clone(), self.held(), Some(self.threads));
         if goes_on.fits() {
             return goes_on;
         }
-        let mut held = self.held();
-        held.retain(|h| self.reads_kept(h.rep));
-        self.counted_as(counted, held, None)
+        self.counted_afresh(&counts, counts.forced)
     }
 
     /// Whether this is the plan of a run that `counted` the same.
@@ -307,32 +316,53 @@ impl Plan {
         self.fits() && self.request.counted.is_some() && !self.goes_on()
     }
 
-    /// The plan of the run at its checkpoint with what it `counted`, beside what its session
-    /// keeps, `held`: with the read `window` that it has, as it runs; without, afresh. It
-    /// reads the file as before either way: what it read through the page cache left an
-    /// index there, which a direct read would not lose.
-    #[expect(
-        clippy::iter_cloned_collect,
-        reason = "a name and a count for each holder the kernel counted: a handful"
-    )]
-    fn counted_as(&self, counted: Counted<'_>, held: Vec<Held>, window: Option<usize>) -> Self {
-        let force = self.request.force;
+    /// Whether the next count may still refuse the run that goes on with this plan, or begins
+    /// again on it: whether what is enough whatever is counted there does not fit its budget on
+    /// the fewest threads either.
+    #[must_use]
+    pub fn may_be_refused(&self) -> bool {
+        let counts = self.request.counted.as_ref();
+        counts
+            .filter(|_| self.band() == Band::Checkpoint)
+            .is_some_and(|counts| {
+                let fewest = counts.forced.unwrap_or(NonZeroUsize::MIN);
+                let least = self.counted_afresh(counts, Some(fewest));
+                least.peak_bytes() > self.budget
+            })
+    }
+
+    /// The plan of a run that begins again with its `counts`, on these threads or on any,
+    /// without what its session keeps and the run does not read.
+    fn counted_afresh(&self, counts: &RunCounts, threads: Option<NonZeroUsize>) -> Self {
+        let mut held = self.held();
+        held.retain(|h| self.reads_kept(h.rep));
+        let counts = RunCounts {
+            window: None,
+            ..counts.clone()
+        };
+        self.counted_as(counts, held, threads)
+    }
+
+    /// The plan of the run at its checkpoint with its `counts`, beside what its session keeps,
+    /// `held`, on these `threads` or on any. It reads the file as before: what it read through
+    /// the page cache left an index there, which a direct read would not lose.
+    fn counted_as(
+        &self,
+        counts: RunCounts,
+        held: Vec<Held>,
+        threads: Option<NonZeroUsize>,
+    ) -> Self {
         let request = Request {
             memory: Some((self.budget, self.budget_from)),
             room: None,
             held,
-            counted: Some(super::RunCounts {
-                holders: counted.holders.iter().copied().collect(),
-                lists: counted.lists,
-                window,
-                own_alone: self.own_alone,
-            }),
+            counted: Some(counts),
             force: Force {
                 regime: Some(self.regime),
                 tier: Some(self.tier),
-                threads: window.map_or(force.threads, |_| Some(self.threads)),
+                threads,
                 read_mode: Some(self.read_mode),
-                ..force
+                ..self.request.force
             },
             ..self.request.clone()
         };
