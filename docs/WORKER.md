@@ -64,18 +64,24 @@ there is one, and opens one pull request, on a branch `sweep-DATE` that starts f
   `--first`.
 - Compile through the shared cache (`sccache` as `RUSTC_WRAPPER`) with
   `CARGO_BUILD_JOBS=6`: other agents compile too.
+- **By hand, run tests that you choose by name.** A whole suite, of one crate or more, slows
+  every gate and test of the host down: it takes its turn with `tools/bound.sh 16G
+  tools/suite.sh -p CRATE`.
 - **The host has a public IP.** A server binds to `127.0.0.1` only.
 - No `sudo`.
-- **Remove by a literal path,** never through a variable (`rm -rf "$D"/…`), in a command of
-  its own and not from inside the directory: the session refuses the rest, with all that the
-  command holds, and only a person can approve it. Until then the lane stands still. Each
-  trial takes a new directory or file name, so that nothing is removed between two.
+- **Remove by a literal path,** with no `*` and no `cd` before it, never through a variable
+  (`rm -rf "$D"/…`), in a command of its own and not from inside the directory: the session
+  refuses the rest, with all that the command holds, and only a person can approve it. Until
+  then the lane stands still. Each trial takes a new directory or file name, so that nothing is
+  removed between two.
 - **Never kill by name or pattern** (`pkill`, `kill $(pgrep …)`): it kills other
   experiments and your own shell. Kill the PIDs you recorded. `llama`, `mongod`, `docker`
   and `tailscaled` are not ours.
-- **A command of more than 10 minutes** is cut in the foreground: run it in the background
-  with a log that ends with a `done` line. A wait has a bound, and waits on a recorded PID
-  or that line, never on `$!` of `setsid` or on a pattern that matches itself.
+- **A command of more than 10 minutes** is cut in the foreground: run it in the background,
+  as one command that ends when the work ends, and go on with other work. Never wait with a
+  loop of `sleep` in the foreground. For work that you did not start, the background command
+  is the wait: it has a bound, and ends on a recorded PID or on the last line of a log, never
+  on `$!` of `setsid` or on a pattern that matches itself.
 - A script that takes a lock is not run inside the same lock: a nested `flock` deadlocks.
 - Under `pipefail`, `cmd | grep -q` can be false on a large output (SIGPIPE): read it all.
 - In the shared repository, never `git fetch --depth` and never a bare `git stash`: every
@@ -157,7 +163,9 @@ there is one, and opens one pull request, on a branch `sweep-DATE` that starts f
   - After the fix round, `fast` only, and `only=ready` again if it was red. A red merge
     gate comes back to you with its log.
 - **No agent waits for a run of more than 10 minutes,** or for a hosted one. It goes to
-  the long-run queue (`docs/checks.md`); name the job and hand back.
+  the long-run queue (`docs/checks.md`); name the job and hand back. The exception is
+  `tools/gate.sh changed`: it runs in the background, from your worktree (§ 4), because a run
+  in the queue has other time limits and leaves no mark for the merge.
 - **Hand over when the work leaves its scope:** it needs another crate or lock, the
   issue's design does not hold, or a box is a lane of its own. Push, and report what is
   done and what is left.

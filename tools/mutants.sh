@@ -17,6 +17,14 @@
 # Each run tests only the mutated crate's own tests, on a copy of the checkout, and builds
 # in target/mutants/build, whatever CARGO_TARGET_DIR says. Exit status of `pr` and `crate`:
 # that of cargo-mutants (2: missed mutants, 3: timeouts).
+#
+# A run gives way to every other work of the host: it has the CPU weight `idle`, under a hard
+# memory limit of $EVERYGRAPH_MUTANTS_MEMORY (default 12G; in the long-run queue the job's).
+# A busy host makes it slow, and more mutants time out; the caught and the missed stay so, but
+# for a test that measures time. No test is killed for its time (the nextest profile `mutants`),
+# and the limit of a mutant is long (.cargo/mutants.toml). The first build and tests, without a
+# mutant, have $EVERYGRAPH_MUTANTS_FIRST_S seconds (default 14400).
+# A mutant that times out is listed apart from the missed: test it again on a quiet host.
 
 set -euo pipefail
 
@@ -38,18 +46,16 @@ scope=(
     crates/everygraph-query/src/
 )
 
-# A run holds the host lock's class `long` (tools/host_lock.sh) and runs on that
-# class's half of the cores: mutant runs take turns, and a gate on the other half goes on
-# beside them.
+# A run holds the host lock's class `long` (tools/host_lock.sh): mutant runs take turns,
+# and a gate goes on beside them.
 mutants() {
     mkdir -p "$work"
     if command -v flock >/dev/null; then
         # shellcheck source=tools/host_lock.sh
         . "$root/tools/host_lock.sh"
-        host_pin long
         take_host_lock long "[mutants] $mode" "tools/mutants.sh $mode" || exit 75
     fi
-    # Each mutant's tests get a share of the half: else N mutants at once each run tests
+    # Each mutant's tests get a share of the cores: else N mutants at once each run tests
     # on every core.
     if [ -z "${RUST_TEST_THREADS:-}" ]; then
         local jobs=1 prev=""
@@ -64,7 +70,33 @@ mutants() {
     # A run leaves its last mutant's build behind. In a shared build directory cargo takes
     # it as fresh, because the true source is older, and later tests run on the mutant.
     rm -rf "$work/build"
-    (cd "$root" && CARGO_TARGET_DIR="$work/build" cargo mutants --output "$work" "$@") 8>&-
+    # The build of a mutant is of no use to anyone else: it does without the shared cache.
+    local run=(env -u RUSTC_WRAPPER)
+    [ "${EVERYGRAPH_LOCK_HELD:-}" = long ] ||
+        run=("$root/tools/bound.sh" --weight idle "${EVERYGRAPH_MUTANTS_MEMORY:-12G}" "${run[@]}")
+    local pid first=${EVERYGRAPH_MUTANTS_FIRST_S:-14400}
+    touch "$work/started"
+    (
+        cd "$root"
+        pid=$BASHPID  # that of cargo-mutants after the `exec`
+        first_run "$pid" "$first" >/dev/null &
+        CARGO_TARGET_DIR="$work/build" NEXTEST_PROFILE=mutants exec "${run[@]}" cargo mutants --output "$work" "$@"
+    ) 8>&-
+}
+
+# first_run PID SECONDS: stops the run PID when its build and tests without a mutant have not
+# ended after SECONDS. cargo-mutants has no limit for them, and writes outcomes.json at their
+# end.
+first_run() {
+    local pid=$1 end=$((SECONDS + $2)) step=10
+    [ "$2" -ge 60 ] || step=1
+    while kill -0 "$pid" 2>/dev/null && ! [ "$out/outcomes.json" -nt "$work/started" ]; do
+        if [ "$SECONDS" -ge "$end" ]; then
+            echo "[mutants] the code without a mutant has not passed its tests after $2 s: stopped" >&2
+            kill "$pid"; return
+        fi
+        sleep "$step"
+    done
 }
 
 count() {
@@ -117,7 +149,7 @@ case "$mode" in
         fi
         if [ "$(n timeout)" -gt 0 ]; then
             echo
-            echo "Timed out: the mutant may make a loop endless; check that no test hangs."
+            echo "Timed out: neither caught nor missed. The mutant makes a loop endless, or a busy host left it too little time: test it again on a quiet one (\`tools/mutants.sh file\`)."
             echo
             echo '```'
             cat "$out/timeout.txt"

@@ -13,16 +13,19 @@
 # In order: tools/promote.sh; fetch, and record the tip of origin/dev; only open pull requests
 # of this repository's branches by the account the coordinator works as (`gh api user`: the
 # gate runs their code on this host) that close no issue with a box they do not tick
-# (tools/record.py --check, one pull request at a time); in the worktree, reset to the tip,
-# then `git merge --squash` and one commit per pull request (one that does not apply is left
-# out: merge dev into its branch); the gate on the result, unless tools/green_tree.sh has that tree green with the flags
-# it needs. Green and origin/dev still at the tip: `gh pr merge --squash --match-head-commit`
-# in the same order (the commit is the title and the number, its body only the pull request's
-# own closing keywords), tools/start.sh --release of each branch, and the record in the issues
-# (tools/record.py: the ticked boxes, the new ones, the closed and the reopened issues), then
-# the tree of origin/dev must be the tested tree, or the script stops and runs the gate on
-# origin/dev. Last, the document checks that read GitHub, whose findings are printed. Red: a
-# batch is tested again as halves, so that only the failing pull requests stay out.
+# (tools/record.py --check, one pull request at a time); one that was started on another
+# (tools/start.sh --on) only when that one is merged, its final head is in this one, and what
+# dev changed after it cannot come back with this one (`lacks_first`); in the
+# worktree, reset to the tip, then `git merge --squash` and one commit per pull request (one
+# that does not apply is left out: merge dev into its branch); the gate on the result, unless
+# tools/green_tree.sh has that tree green with the flags it needs. Green and origin/dev still
+# at the tip: `gh pr merge --squash --match-head-commit` in the same order (the commit is the
+# title and the number, its body only the pull request's own closing keywords), tools/start.sh
+# --release of each branch, and the record in the issues (tools/record.py: the ticked boxes,
+# the new ones, the closed and the reopened issues), then the tree of origin/dev must be the
+# tested tree, or the script stops and runs the gate on origin/dev. Last, the document checks
+# that read GitHub, whose findings are printed. Red: a batch is tested again as halves, so that
+# only the failing pull requests stay out.
 #
 # EVERYGRAPH_MERGE_WT      the kept worktree (default merge-wt beside $EVERYGRAPH_DATA)
 # EVERYGRAPH_MERGE_GATE    the gate command, run in the worktree (default tools/gate.sh merge,
@@ -116,6 +119,36 @@ declare -A sha title body branch
 labels=() refused=() conflicts=() reds=() accepted=() applied=()
 declare -A redlog
 owner="" me=""
+# lacks_first BRANCH HEAD: when BRANCH was started on another pull request, the first
+# (tools/start.sh --on), and HEAD may not enter dev yet, why. The first must be merged, and its
+# final head be in HEAD: dev has it as a squash, which does not say that HEAD holds its older
+# commits, so what its review took out would come back with HEAD, and no conflict would say so.
+# In the same way what a later commit of dev took out of the first would come back. It does not
+# when HEAD has merged that squash itself, before the rest of dev: git then sees the later
+# commit as the change that it is. Without that merge, no later commit may touch a file of the
+# first.
+lacks_first() {
+  local on n state="" final="" squash="" merges files=() later
+  on=$(sed -n 's/^on //p' "$common/everygraph-starts/$1" 2>/dev/null) || true
+  [ -n "$on" ] || return 0
+  n=${on%% *}
+  read -r state final squash < <(gh pr view "$n" --json state,headRefOid,mergeCommit \
+    -q '"\(.state) \(.headRefOid) \(.mergeCommit.oid)"') || true
+  if [ "$state" != MERGED ]; then
+    echo "it is on #$on, which is ${state:-not readable}: merge that first, then its final head into $1, and dev after it"
+  elif ! git -C "$wt" merge-base --is-ancestor "$final" "$2" 2>/dev/null; then
+    echo "it lacks the final head of #$on: merge $final (refs/pull/$n/head) into $1, then its squash $squash, and dev after it"
+  elif ! git -C "$wt" merge-base --is-ancestor "$squash" "$tip" 2>/dev/null; then
+    echo "it is on #$on, whose squash in dev is not known (GitHub says ${squash:-nothing})"
+  else
+    merges=$(git -C "$wt" rev-list --merges --parents "$tip..$2")
+    [[ " ${merges//$'\n'/ } " != *" $squash "* ]] || return 0
+    mapfile -d "" -t files < <(git -C "$wt" diff -z --name-only --no-renames "$squash^" "$squash")
+    later=$(git -C "$wt" log --format=%h "$squash..$tip" -- "${files[@]}" | paste -sd' ')
+    [ -z "$later" ] ||
+      echo "$later changed files of #$on after it entered dev, and what they took out would come back: merge $squash into $1 before any later commit of dev. When $1 has one already: from its commit before that, merge $squash, then dev, and merge the result into $1"
+  fi
+}
 for it in "${items[@]}"; do
   if [ $heads = 1 ]; then
     sha[$it]=$(git rev-parse --verify "$it^{commit}")
@@ -134,11 +167,13 @@ for it in "${items[@]}"; do
     elif .baseRefName != "dev" then "base \(.baseRefName)"
     else "" end' <<<"$json")
   if [ -n "$why" ]; then say "refused #$it: $why"; refused+=("$it"); continue; fi
+  branch[$it]=$(jq -r .headRefName <<<"$json")
   git -C "$wt" fetch -q origin "refs/pull/$it/head"
   sha[$it]=$(git -C "$wt" rev-parse FETCH_HEAD)
+  why=$(lacks_first "${branch[$it]}" "${sha[$it]}")
+  if [ -n "$why" ]; then say "refused #$it: $why"; refused+=("$it"); continue; fi
   say "#$it head ${sha[$it]}"
   title[$it]="$(jq -r .title <<<"$json") (#$it)"
-  branch[$it]=$(jq -r .headRefName <<<"$json")
   body[$it]=$(jq -r .body <<<"$json" | python3 tools/record.py --keywords)
   if ! python3 tools/record.py --check "$it" >&2; then
     say "refused #$it: tick each met box in its body with its evidence, move the others to an open issue (BOX #N: ...), or write Part of; a BOX line names an issue"
@@ -187,7 +222,8 @@ run_gate() {
     fi
   done
   # A tree that already passed the gate with these flags (tools/green_tree.sh): most often
-  # a fixer's branch merged with this same tip.
+  # a fixer's branch merged with this same tip. On one that only `changed` passed, the gate
+  # itself leaves out the tests that ran.
   tree=$(git -C "$wt" rev-parse "HEAD^{tree}")
   if (cd "$wt" && "$root/tools/green_tree.sh" has "$tree" "$need"); then
     say "gate: reused green of tree $tree ($need) on ${applied[*]:-the tip}"

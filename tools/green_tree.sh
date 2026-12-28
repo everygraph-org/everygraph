@@ -7,11 +7,19 @@
 # `merge+full+miri+oracle`, in <common git dir>/everygraph-green-trees; the file keeps the
 # last 300 lines.
 #
+# A green `tools/gate.sh changed` leaves another mark, `TREE tests=PACKAGE,PACKAGE` (or
+# `tests=--workspace`): the packages whose tests it ran, at tier `pr`. It is no FLAGS, so no
+# merge takes it for a green gate: `merge` leaves out the tests of those packages alone.
+#
+# A mark says nothing of the files that git ignores (/data/, /target/): a test that reads one
+# may pass where it is and fail where it is not.
+#
 #   tools/green_tree.sh tree               the tree of HEAD, when the work tree has no
 #                                          change git sees (modified or untracked); else
 #                                          nothing
 #   tools/green_tree.sh record TREE FLAGS  record TREE when it is still the clean tree
 #   tools/green_tree.sh has TREE FLAGS     status 0 when TREE passed with every one of FLAGS
+#   tools/green_tree.sh tested TREE        the packages of its marks `tests=`, one per line
 set -euo pipefail
 file=$(git rev-parse --path-format=absolute --git-common-dir)/everygraph-green-trees
 
@@ -37,5 +45,8 @@ case ${1:-} in
     done <"$file"
     exit 1
     ;;
-  *) echo "usage: tools/green_tree.sh tree | record TREE FLAGS | has TREE FLAGS" >&2; exit 2 ;;
+  tested)
+    [ $# = 2 ] || exit 2
+    [ ! -f "$file" ] || sed -n "s/^$2 tests=//p" "$file" | tr , '\n' | sort -u ;;
+  *) echo "usage: tools/green_tree.sh tree | record TREE FLAGS | has TREE FLAGS | tested TREE" >&2; exit 2 ;;
 esac

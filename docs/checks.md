@@ -8,6 +8,8 @@ header of each script says exactly what it proves.
 
 - A check runs in the cheapest phase that still finds its defects soon, and first on the
   maintainer's machine ("Host" in the table).
+- A change of documents alone (`tools/changed_crates.py --documents`) runs the document
+  checks and the tests that read a document that differs, in `changed` and in `merge`.
 - A gate is red only for its diff. What reads GitHub's issues runs after a merge.
 - GitHub runs what that machine lacks (macOS, Windows, Linux aarch64, a clean runner) and the
   scheduled runs. No merge waits for it.
@@ -17,9 +19,9 @@ header of each script says exactly what it proves.
 | Every push | `gate.sh fast` (the `pre-push` hook); the document checks on a commit that changes `docs/` (`pre-commit`) | Worktree |
 | The pull request leaves draft | `gate.sh changed`, once: the tests of the changed packages and of what depends on them, and the oracle's seeded half when the change reaches it | Worktree |
 | The same moment, when the change reaches `crates/` or `Cargo.lock` | `ci.yml` on the branch with `only=ready`: the three platforms and the 32-bit tests | GitHub |
-| A merge, of one or more pull requests | `gate.sh merge` in `tools/merge.sh`, with each half of the oracle that the batch reaches (`tools/changed_crates.py --oracle`), the canary (`tools/check_portability_canary.py`) when the compiler or `tools/lints.toml` changes, and the viewer's checks when what they read changes | Host |
+| A merge, of one or more pull requests | `gate.sh merge` in `tools/merge.sh`, with each half of the oracle that the batch reaches (`tools/changed_crates.py --oracle`), the canary (`tools/check_portability_canary.py`) when the compiler or `tools/lints.toml` changes, and the viewer's checks when what they read changes. On a tree that `changed` passed, the packages whose tests it ran are not tested again (`tools/green_tree.sh`) | Host |
 | After each merge | The document checks that read the issues: `docs/tools/check_adrs.py`, `check_drift.py` and `check_api_sketch.py`, each with `--github` | Host |
-| Daily | The oracle's seeded half; `sizes` after a merge of memory accounting, the planner or ingest | Host, queue |
+| Daily | The oracle's seeded half; the planner's builds whole, at `tier nightly`; `sizes` after a merge of memory accounting, the planner or ingest | Host, queue |
 | Each push to `dev` | `ci.yml`: lint, the Linux lanes, the three platforms; Miri and TSan when the push reaches `unsafe` code. `docs.yml`. `viewer.yml` when the push reaches the viewer, also on such a pull request | GitHub |
 | Nightly | `fuzz.yml`, an hour a target; `determinism.yml`, the full grid; `oracle.yml`, the nightly suite and the quality of the communities; in `ci.yml`, the no-OOM sizes and the performance gate (`gate.yml`, `dev` against the last commit it passed) | GitHub |
 | Weekly | `matrix validation` on the shape `host`; `tier release` | Host, queue |
@@ -33,17 +35,21 @@ A branch goes to GitHub only for what no gate of this host runs before the merge
 
 ## The long-run queue and the host lock
 
-`tools/longrun.sh` runs the checks too slow for a gate, one at a time: `add [@REF] JOB…`,
-`start`, `list`. Its header has the jobs, their limits and the line that each writes to
-`results.txt`. A job that found nothing to run counts as not run. `tools/status.py` shows
-which job is due.
+`tools/longrun.sh` runs the checks too slow for a gate and the measurements of time, one at a
+time: `add [--now] [@REF] JOB…`, `start`, `list`. Its header has the jobs, their limits and
+the line that each writes to `results.txt`. A job that found nothing to run counts as not
+run. `tools/status.py` shows which job is due.
 
+- **A measurement of time** (`time COMMAND…`, or a timed `matrix` subset) goes first, and
+  starts by itself when nobody works on the machine. By day nothing stops for it, unless a
+  decision waits for it: `add --now`.
 - **When nobody works on the machine:** the weekly jobs `matrix validation --shapes host --limit
   32G --jobs 8` and `tier release`, which need its memory.
-- **At any time:** `gate merge --only oracle-seeded`; `sizes`; and, after a merge that
-  changes the planner, memory accounting or a kernel, `matrix validation --shapes host
-  --limit 32G --ops OP…` on the operations that it reaches. One queued job covers every
-  merge before it starts.
+- **At any time:** `gate merge --only oracle-seeded`; the planner's builds, which the tier
+  `pr` runs on fewer cases, `tier nightly -E package(=everygraph-engine)&test(/^builds::/)`;
+  `sizes`; and, after a merge that changes the planner, memory accounting or a kernel,
+  `matrix validation --shapes host --limit 32G --ops OP…` on the operations that it reaches.
+  One queued job covers every merge before it starts.
 - **Mutants** run at the end of a milestone, and else when no other job waits. They cost
   hours and find little that the seeded bugs of a review do not. No pull request waits for
   them.
@@ -56,10 +62,14 @@ and every tight-limit run completes. `--limit` is the memory of the cells that r
 once, and `--jobs N` the graphs at once. A timed subset takes `--jobs 1`
 (`bench/README.md`, "The validation matrix"; ADR 0035).
 
-**The host lock** (`tools/host_lock.sh`) has two classes, each on its half of the cores:
-`gate`, the test steps of the gates of every worktree, a merge gate first; and `long`, the
-queue and `tools/mutants.sh`. Runs of one class take turns; the two go at once. `fast`
-takes no lock.
+**The host lock** (`tools/host_lock.sh`) has two classes: `gate`, the test steps of the
+gates of every worktree, a merge gate first, and a suite run by hand (`tools/suite.sh`);
+and `long`, the queue and `tools/mutants.sh`.
+Runs of one class take turns; the two go at once. `fast` takes no lock.
+
+**The cores.** A gate uses every core. A long run that measures no time has the CPU weight
+`idle`: it gets what the others leave. While a measurement of time runs, it has half of the
+cores, and the gates the other half.
 
 ## The local gate
 
@@ -121,7 +131,7 @@ operation of any source or sink; a test runs the work for every k
 
 cargo-mutants, version 27.1.0 (`cargo install cargo-mutants --version 27.1.0 --locked`),
 changes the code one small step at a time: a mutant that no test fails on is a test gap.
-Run it under a hard memory limit.
+A run gives way to all other work, under a memory limit of its own.
 
 ```sh
 tools/mutants.sh diff origin/dev         # the product diff of your branch, and its mutant count
@@ -131,6 +141,10 @@ tools/mutants.sh file everygraph-io crates/everygraph-io/src/clock.rs  # those o
 tools/mutants.sh report                  # the last run as Markdown
 ```
 
+- **A TIMEOUT is neither caught nor missed,** and the lists give it apart: an endless loop, or
+  a host that left the run too little time. No test of these runs has a time limit of its own,
+  so a busy host gives more TIMEOUTs, and makes no missed mutant a caught one, unless a test
+  measures time.
 - Each mutant runs only the tests of its own crate, and no doc test: one that only a doc
   test or another crate would catch is reported as missed.
 - The kernels, community and query crates get no whole-crate run: their faults are mostly

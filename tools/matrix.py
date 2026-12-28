@@ -380,6 +380,8 @@ def run_scoped(argv: list[str], limit: int, timeout: float, work: Path, cpu_quot
     # In the slice that holds every run of the host under one cap (tools/bound.sh).
     wrapper = ["systemd-run", "--user", "--scope", "--quiet", "--collect", "--slice=everygraph.slice",
                "-p", f"MemoryMax={limit + HELPER_RESERVE}", "-p", "MemorySwapMax=0", "-p", "OOMPolicy=continue", "-p", "Delegate=yes"]
+    if weight := os.environ.get("EVERYGRAPH_CPU_WEIGHT"):  # of the job that runs this (tools/bound.sh)
+        wrapper += ["-p", f"CPUWeight={weight}"]
     if cpu_quota:
         wrapper += ["-p", f"CPUQuota={cpu_quota}"]
     wrapper += ["--", str(BENCH), "measure", "--memory-max-bytes", str(limit), "--report", str(report),
