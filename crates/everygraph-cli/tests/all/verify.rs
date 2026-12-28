@@ -15,7 +15,7 @@ use everygraph_format::adjacency::encode;
 use everygraph_format::container::{Container, Kind, Provenance, Writer};
 use everygraph_format::identity;
 use everygraph_ingest::ids::{
-    Batches, BuildOptions, DictionaryError, IdColumnType, Key, KeySource, MemoryScratch,
+    Batches, BuildOptions, DictionaryError, IdColumnType, KeySource, Keys, MemoryScratch,
     build_dictionary,
 };
 use everygraph_kernels::edge_map::{Raw, Settings};
