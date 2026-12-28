@@ -2,7 +2,7 @@
 """The graphs of the quality protocol, each prepared once for every tool.
 
 `prepare` makes the directory WORK/NAME. A source writes `edges.tsv`, one row an edge,
-with a header. Everygraph ingests that file (`graph.eg`), and it is read here, by other
+with a header: its two ends, then its weight if it has one. Everygraph ingests that file (`graph.eg`), and it is read here, by other
 code, into the graph that the references and the measures take (`csr.py`): self-loops
 dropped, a repeated pair once with its summed weight, direction ignored. `names.parquet`
 holds the identifier of each node, in the graph's order. The program's own modularity
@@ -271,7 +271,7 @@ def prepare(name: str, data: Path | None, work: Path, everygraph: Path) -> Path:
     meta = of.write(files) or {}
     edges = d / "edges.tsv"
     if edges.exists():
-        _program(files, "ingest", edges, "--out", d / "graph.eg", "--source", "source", "--target", "target",
+        _program(files, "ingest", edges, "--out", d / "graph.eg", "--source", "1", "--target", "2",
                  "--directed" if of.directed else "--undirected", *(["--weight", "weight"] if of.weighted else []))
         _read(edges, of.weighted, d)
         edges.unlink()
@@ -284,7 +284,7 @@ def prepare(name: str, data: Path | None, work: Path, everygraph: Path) -> Path:
 
 def _read(edges: Path, weighted: bool, d: Path) -> None:
     """`edges.tsv` as names.parquet and the CSR."""
-    rows = pl.read_csv(edges, separator="\t", quote_char=None, infer_schema_length=None)
+    rows = pl.read_csv(edges, separator="\t", quote_char=None, infer_schema_length=None, new_columns=["source", "target", "weight"][: 2 + weighted])
     names = pl.concat([rows["source"], rows["target"]]).unique().sort().rename("node").to_frame().with_row_index("place")
     ends = [rows.select(pl.col(end)).join(names, left_on=end, right_on="node", how="left", maintain_order="left")["place"].to_numpy() for end in ("source", "target")]
     w = rows["weight"].to_numpy() if weighted else None
