@@ -15,7 +15,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use everygraph_core::par::Watch;
-use everygraph_host::progress::{PASSES, Reached};
+use everygraph_host::progress::{FromDisk, PASSES, Reached};
 use everygraph_host::render::{B_PLAN, Event, MadeReport, Surface, render};
 use everygraph_ingest::build::{BuildPhase, Progress};
 
@@ -150,6 +150,7 @@ impl Phase {
             total: self.total,
             items,
             seconds,
+            from_disk: None,
         }
     }
 }
@@ -159,6 +160,9 @@ impl Phase {
 pub(crate) struct Now {
     since: Option<Instant>,
     phase: Option<Phase>,
+    /// For a run that reads its file again: the bytes of its edges, and what the process had
+    /// read from the disk when that was known.
+    again: Option<(u64, u64)>,
 }
 
 impl Now {
@@ -166,7 +170,18 @@ impl Now {
     fn reached(&self) -> Option<(&'static str, Reached<'static>)> {
         let phase = self.phase.as_ref()?;
         let seconds = self.since.map_or(0.0, |s| s.elapsed().as_secs_f64());
-        Some((phase.name, phase.reached(seconds)))
+        let from_disk = self.again.and_then(|(edges, from)| {
+            let read = everygraph_io::disk_read()?.saturating_sub(from);
+            Some(FromDisk { read, edges })
+        });
+        let reached = phase.reached(seconds);
+        Some((
+            phase.name,
+            Reached {
+                from_disk,
+                ..reached
+            },
+        ))
     }
 }
 
@@ -272,6 +287,12 @@ impl Lines {
         let mut now = lock(&self.now);
         now.since.get_or_insert_with(Instant::now);
         now.phase = Some(phase);
+    }
+
+    /// The operation reads the `edges` bytes of its graph file again and again: its line says
+    /// what the process has read from the disk since, where the system does.
+    pub(crate) fn reads_again(&self, edges: u64) {
+        lock(&self.now).again = everygraph_io::disk_read().map(|from| (edges, from));
     }
 
     /// `done` more of the unit of the running phase.

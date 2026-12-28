@@ -337,8 +337,8 @@ fn every_refusal_beside_what_a_session_keeps_names_a_budget_that_runs() {
                     matches!(out, Err(RunError::Refused(_))),
                     "{what} at {budget}"
                 );
-                let shortfall = plan.refusal().and_then(|r| r.shortfall.clone());
-                (plan, shortfall.and_then(|s| s.smallest_budget_bytes))
+                let enough = plan.refusal().and_then(enough);
+                (plan, enough)
             };
             let (refused, smallest) = named(&mut session, 1);
             let bounded = refused.bounded();

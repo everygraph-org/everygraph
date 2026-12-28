@@ -4,7 +4,6 @@
 - **Open:** #448, streams that read only the lists of the active nodes, for frontier kernels
 - **Open:** #434, a resident share of a streamed file, and the rule that sizes it
 - **Open:** #60, Leiden out of core
-- **Open:** #1021, a plan that says when a run will read its file again
 - **Open:** #585, advice to the operating system that does what it says
 - **Open:** #525, a slow drive, and files that are not on a local block device
 
@@ -59,8 +58,8 @@ set larger than the memory it has, a map gets `MADV_RANDOM`; before a scan it ge
 advice again. A working set that fits never gets `MADV_RANDOM`.
 
 **The regime, the read mode and the advice never change a result** (ADR 0014). The regime never
-changes the number of threads either. A run does not change its regime while it goes. A run that reads its file
-again is not refused for it, and will say so (#1021; ADR 0035, decision 9).
+changes the number of threads either. A run does not change its regime while it goes. A run on the
+map that reads its file again is not refused for it, and says so (ADR 0035, decision 9).
 
 ## Why
 

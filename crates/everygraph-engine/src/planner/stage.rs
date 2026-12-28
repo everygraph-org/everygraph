@@ -3,7 +3,7 @@
 //! The stages of a run, the holders of each, and its phases.
 
 use everygraph_core::{AccessHint, FileBytes};
-use everygraph_kernels::operation::{Bytes, Counts};
+use everygraph_kernels::operation::{Bytes, Counts, Holds};
 
 #[cfg(doc)]
 use super::Request;
@@ -70,9 +70,10 @@ pub struct PlanHolder {
     /// representation the session keeps beside the run, which a plan it does not fit
     /// beside drops.
     pub reclaimable: bool,
-    /// Whether the run holds only its least until its checkpoint: a holder of an entry
-    /// with a checkpoint ahead that is not exact. The kernel reserves none of it before
-    /// the checkpoint, whether it says there what it counted for it or not.
+    /// Whether the run holds only its least until its next count: a holder of an entry with
+    /// a checkpoint ahead that is not exact, of which the kernel reserves nothing before,
+    /// whether it says there what it counted for it or not; or one that the last count left
+    /// open.
     pub(super) counted: bool,
     /// Whether the ledger holds it before the run begins: the open graph's indexes, a
     /// representation the session keeps. The run's own budget does not count it.
@@ -134,6 +135,18 @@ impl PlanHolder {
         }
     }
 
+    /// The holder `name` of a run that counted that it `holds` this from there on, and no
+    /// less than `least`.
+    pub(super) fn counted(name: &'static str, holds: Holds, least: u64) -> Self {
+        let (least, most) = (holds.least.max(least), holds.most.max(least));
+        Self {
+            least,
+            most: Some(most),
+            counted: least < most,
+            ..Self::exact(name, 0)
+        }
+    }
+
     /// The same, as `count` items of `each` bytes when that is its figure.
     pub(super) fn times(self, count: u64, each: u64) -> Self {
         Self {
@@ -152,8 +165,8 @@ impl PlanHolder {
         }
     }
 
-    /// The bytes it holds until the run's checkpoint: its least when the kernel reserves
-    /// it only after, else what the plan counts for it.
+    /// The bytes it holds until the run's next count: its least when the kernel reserves
+    /// the rest only after, else what the plan counts for it.
     pub(super) fn counting(&self) -> u64 {
         if self.counted {
             self.least
@@ -176,9 +189,8 @@ pub struct Stage {
     /// The bytes the plan counts for it: what it counts for each holder in the ledger
     /// ([`PlanHolder::planned`]), and the memory outside the ledger beside those.
     pub bytes: u64,
-    /// The bytes it holds until the run's checkpoint: as `bytes`, with each holder of
-    /// the entry that is not exact at its least. `bytes`, in a run without a checkpoint
-    /// ahead.
+    /// The bytes it holds until the run's next count: as `bytes`, with each holder of the
+    /// entry that is not exact at its least. `bytes`, in a run without a count ahead.
     pub counting: u64,
 }
 

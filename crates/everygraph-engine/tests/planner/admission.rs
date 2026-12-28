@@ -288,13 +288,15 @@ proptest! {
     /// The plan of a run with what it counted at its checkpoint, on synthetic counts,
     /// for the two operations made here, at budgets from below what the run holds until
     /// its checkpoint to above its peak, with a representation the session may keep, and
-    /// whatever the kernel says it counted. It is the plan of the run as it runs. It is
-    /// no less than what the run holds until its checkpoint, so no run is refused before
-    /// any work that would have fitted. It counts nothing that the session dropped when
+    /// whatever the kernel says it counted. It is the plan of the run as it runs, when that
+    /// fits; else the run begins again on fewer threads or without what the session keeps,
+    /// or is refused. It is no less than what the run holds until its checkpoint on its
+    /// threads, so no run is refused before any work that would have fitted. It counts nothing that the session dropped when
     /// the run was admitted, and drops nothing more. A plan goes to its checkpoint
     /// exactly when it is admitted with its peak above the budget or without a bound, and
     /// one without a bound keeps nothing beside the run. With counts within the entry's
-    /// bounds, the plan of what the run counted is within the plan.
+    /// bounds, the plan of what the run counted is within the plan; and the budget that a
+    /// refusal there names is the smallest at which a run that counts the same ends.
     #[test]
     fn the_plan_of_what_a_run_counted_is_between_what_it_held_and_its_plan(
         g in counts(),
@@ -322,24 +324,41 @@ proptest! {
         prop_assert_eq!(p.bounded(), bound);
         prop_assert!(bound || beside(&p).is_empty(), "{:?}", p);
 
-        let said: Vec<(&str, u64)> = [(KEPT, kept), ("spare", spare)]
+        let said: Vec<(&str, Holds)> = [(KEPT, kept), ("spare", spare)]
             .into_iter()
-            .filter_map(|(name, bytes)| Some((name, bytes?)))
+            .filter_map(|(name, bytes)| Some((name, Holds::exactly(bytes?))))
             .collect();
-        let c = p.counted(counting::said(&said));
-        prop_assert_eq!(
-            (c.threads(), c.regime(), c.tier(), c.window()),
-            (p.threads(), p.regime(), p.tier(), p.window())
-        );
+        let c = p.counted(&said);
+        // Whether the counts are within the bounds the entry declares.
+        let (n, m) = (u64::from(g.nodes), g.entries);
+        let within = kept.is_none_or(|k| k <= 8 * (n + m)) && spare.is_none_or(|s| s <= 64 * n);
+        prop_assert_eq!((c.regime(), c.tier()), (p.regime(), p.tier()));
         prop_assert_eq!(c.counting_bytes(), c.peak_bytes());
         prop_assert_eq!(c.bounded(), bound || kept.is_some());
+        prop_assert_eq!(c.fits(), c.goes_on() || c.begins_again());
+        if !c.goes_on() {
+            // The run ends there: it begins again in strictly less, or what the refusal
+            // names is more than the budget.
+            let less = (c.threads(), c.window(), beside(&c).len());
+            let was = (p.threads(), p.window(), beside(&p).len());
+            prop_assert!(!c.fits() || (less != was && less.0 <= was.0), "{:?}\n{:?}", p, c);
+            let named = c.refusal().and_then(|r| r.shortfall.as_ref());
+            prop_assert!(named.is_none_or(|s| s.needs_bytes > budget), "{:?}", c);
+            let named = named.and_then(|s| s.smallest_budget_bytes);
+            if let Some(smallest) = named.filter(|_| within || !bound) {
+                let ends = |budget| {
+                    let p = planner::plan(op, &g, &machine(), &ask(budget)).unwrap();
+                    p.fits() && p.counted(&said).fits()
+                };
+                prop_assert_eq!((ends(smallest - 1), ends(smallest)), (false, true), "{:?}", c);
+            }
+            return Ok(());
+        }
+        prop_assert_eq!((c.threads(), c.window()), (p.threads(), p.window()));
         // A run under way drops nothing, and holds what it held when it was admitted.
         prop_assert_eq!(beside(&c), beside(&p), "{:?}\n{:?}", p, c);
         prop_assert!(Representation::ALL.iter().all(|&rep| !c.drops(rep)), "{:?}", c);
         prop_assert!(c.peak_bytes() >= p.counting_bytes(), "{:?}\n{:?}", p, c);
-        // Within the bounds the entry declares.
-        let (n, m) = (u64::from(g.nodes), g.entries);
-        let within = kept.is_none_or(|k| k <= 8 * (n + m)) && spare.is_none_or(|s| s <= 64 * n);
         if bound && within {
             prop_assert!(c.peak_bytes() <= p.peak_bytes(), "{:?}\n{:?}", p, c);
         }

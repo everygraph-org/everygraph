@@ -196,6 +196,49 @@ def test_a_phase_of_several_passes_has_no_time_left(validate):
         validate(event, "urn:everygraph:schema:event:1")
 
 
+@pytest.mark.parametrize("system", ["linux", "another"])
+def test_a_run_that_reads_its_file_again_says_how_much(tmp_path, monkeypatch, validate, capsys, system):
+    """P-23, G-24: from its warning on, each phase event has the bytes that the process read
+    from the disk since, and the line says them. The stream of a run whose file fits has
+    neither, and neither has one where the system does not say the bytes."""
+    path = write_edges(tmp_path / "e.csv", nx.barbell_graph(5, 2).edges())
+    g = eg.read(path, out=tmp_path / "g.eg", progress=False)
+    stream = []
+    g.kcore(progress=stream.append)
+    assert [e for e in stream if e["event"] == "warning" or "bytes_read" in e] == []
+
+    plan = stream[0]["plan"]
+    plan["regime"]["working_bytes"] = 644_000_000
+    read = iter(range(10**9, 10**12, 2 * 10**9))
+    monkeypatch.setattr(_native, "disk_read", lambda: next(read) if system == "linux" else None)
+    monkeypatch.setattr(_native, "long", lambda _: True)
+    monkeypatch.setattr("everygraph._progress._terminal", lambda: True)
+    warning = {"code": "read-again", "message": "g.eg does not fit in memory beside this run: it is read many times.",
+               "why": "The run holds 943 MB, the edges take 644 MB, and 130 MB are free for them.",
+               "ways_forward": [], "continuing": "The run goes on. Ctrl-C stops it safely."}
+    events, lines = [], []
+    p = Progress("kcore", ["kcore"], "0" * 16, events.append)
+    p.printing = True
+    monkeypatch.setattr("everygraph._progress.say", lines.append)
+    p("plan", json.dumps(plan), None, 0.0, 0)
+    with pytest.warns(RuntimeWarning, match="it is read many times"):
+        p("warning", json.dumps(warning), "g.eg …: it is read many times.", 0.0, 0)
+    p("begin", "kcore", None, 0.0, 0)
+    for t in range(1, 4):
+        p("read", "kcore", (float(t), 1000 * t), 10.0 * t, 0)
+    p("done", "kcore", None, 40.0, 0)
+    for event in events:
+        validate(event, "urn:everygraph:schema:event:1")
+    phases = [e for e in events if e["event"] == "phase"]
+    running = [line for line in lines if "pass 3" in line]
+    if system == "linux":
+        read = [e["bytes_read"] for e in phases]
+        assert read[0] > 0 and read == sorted(set(read))
+        assert " read, " in running[-1] and running[-1].count(" times the edges") == 1
+    else:
+        assert all("bytes_read" not in e for e in phases) and not any("the edges" in line for line in lines)
+
+
 class Writer:
     """The least that Python takes as standard error."""
 

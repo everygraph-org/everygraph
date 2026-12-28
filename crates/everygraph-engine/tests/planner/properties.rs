@@ -206,13 +206,16 @@ fn result_bytes(op: &Call, g: &GraphFacts) -> u64 {
 ///   for them; and the largest stage is the plan's peak, in each of the three;
 /// - a plan that runs has its peak within the budget, and one admitted to its checkpoint
 ///   what it holds until there;
-/// - the plan is monotone: refused, then admitted to its checkpoint, then run, never
-///   back, and the threads of an admitted plan never fall as the budget rises;
+/// - the plan is monotone: once admitted it is never refused at more, and its threads never
+///   fall as the budget rises. A plan that runs may go to its checkpoint at more, on more
+///   threads;
 /// - a plan is refused only when what it holds until its checkpoint is above the budget;
 /// - what a graph cannot run, neither the budget nor what the session keeps changes;
-/// - every refusal of a plan with a bound names the same smallest budget S, and S is
-///   the smallest budget at which the plan runs: it runs at S and not at S − 1;
-/// - a refusal of a plan without a bound names none;
+/// - every refusal of a plan with nothing to count names the same smallest budget S, and S
+///   is the smallest budget at which the plan runs: it runs at S and not at S − 1;
+/// - a refusal of a plan without a bound names none, and so does one with a count ahead. It
+///   offers two: X, the smallest that is admitted; and Y, the smallest at which the run ends
+///   whatever it counts;
 /// - every budget a refusal offers admits the plan, on the threads it says.
 ///
 /// Returns S, when a refusal named it.
@@ -247,15 +250,31 @@ fn sweep(
         .refusal()
         .and_then(|r| r.shortfall.as_ref())
         .and_then(|s| s.smallest_budget_bytes);
-    budgets.extend(named.into_iter().flat_map(|s| [s - 1, s, s + 1]));
+    let offered = |b: u64, kind: WayNote| {
+        let ways = plan(b).refusal().map(|r| r.ways_forward.clone());
+        let mut ways = ways.unwrap_or_default().into_iter();
+        ways.find(|w| w.note == kind).and_then(|w| w.needs_bytes)
+    };
+    // X is not offered where it is Y but for what its figure rounds away.
+    let (x, y) = (
+        offered(1, WayNote::AtLeast(None)),
+        offered(1, WayNote::Enough(None)),
+    );
+    prop_assert!(x.is_none() || y.is_some() || x > Some(most));
+    let figures = named.into_iter().chain(x).chain(y);
+    budgets.extend(figures.flat_map(|s| [s - 1, s, s + 1]));
     budgets.retain(|b| (1..=most).contains(b));
     budgets.sort_unstable();
     budgets.dedup();
     let what = |b: u64| format!("{} {:?} at {b} of {budgets:?}", op.name(), op.parameters());
-    let order = |band| match band {
-        Band::Refused => 0,
-        Band::Checkpoint => 1,
-        Band::Run => 2,
+    // Whether the run of `p` ends when it counts the most that its entry says.
+    let ends = |p: &Plan| {
+        let holders = p.stages().iter().flat_map(|s| &s.holders);
+        let counted = holders.filter(|h| [counting::KEPT, "quotient graphs"].contains(&h.name));
+        let most: Vec<(&'static str, Holds)> = counted
+            .filter_map(|h| Some((h.name, Holds::exactly(h.most?))))
+            .collect();
+        p.fits() && p.counted(&most).fits()
     };
     let (mut band, mut on, mut cannot, mut runs) = (Band::Refused, 1, None, None);
     for &b in &budgets {
@@ -316,12 +335,7 @@ fn sweep(
             ReadMode::Direct => rest,
         };
         prop_assert_eq!(p.files(), files, "{}", what(b));
-        prop_assert!(
-            order(p.band()) >= order(band),
-            "{}: {band:?}, then {:?}",
-            what(b),
-            p.band()
-        );
+        prop_assert!(p.fits() || band == Band::Refused, "{}: refused", what(b));
         band = p.band();
         match band {
             Band::Run => {
@@ -335,11 +349,12 @@ fn sweep(
                 let s = r.shortfall.as_ref().unwrap();
                 prop_assert_eq!(
                     s.smallest_budget_bytes.is_some(),
-                    p.bounded(),
+                    p.bounded() && s.at_most_bytes.is_none(),
                     "{}",
                     what(b)
                 );
                 prop_assert_eq!(s.smallest_budget_bytes, named, "{}", what(b));
+                prop_assert_eq!(s.at_most_bytes.is_some(), y.or(x).is_some(), "{}", what(b));
                 for way in &r.ways_forward {
                     let Change::Budget {
                         memory: Some(offered),
@@ -355,6 +370,19 @@ fn sweep(
                     }
                 }
             }
+        }
+        if let Some(x) = x {
+            prop_assert_eq!(p.fits(), b >= x, "{}: admitted from {}", what(b), x);
+        }
+        if let Some(y) = y {
+            // The buffers that read a file's weights are given back before what a run counts
+            // is held, which the plan of what it counted knows and Y does not.
+            let looser = b < y && op.weight().is_some();
+            prop_assert!(
+                ends(&p) == (b >= y) || looser,
+                "{}: enough from {y}",
+                what(b)
+            );
         }
         if p.fits() {
             prop_assert!(
@@ -388,6 +416,7 @@ fn swept(nodes: u32) -> Vec<Call> {
         &declared::GROUPING,
         &counting::COUNTING,
         &counting::TALLYING,
+        &counting::SPLITTING,
         &counting::GATHERING,
         &rating::RATING,
     ];

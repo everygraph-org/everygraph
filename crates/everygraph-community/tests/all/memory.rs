@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex};
 use everygraph_community::map::{self, MapOptions};
 use everygraph_community::{Communities, Mode, Options, leiden, operations};
 use everygraph_core::{Budget, InsufficientBudget, Memory, NodeArray, par};
-use everygraph_kernels::edge_map::{EdgeMap, Settings};
-use everygraph_kernels::operation::{Checkpoint, Counted, Counts, Holder, KernelInput, Value};
+use everygraph_kernels::edge_map::{EdgeMap, Error, Settings};
+use everygraph_kernels::operation::{Checkpoint, Counts, Holder, Holds, KernelInput, Value};
 
 use crate::support::{Pairs, Plain, sparse_planted};
 
@@ -133,32 +133,40 @@ fn peak_of(budget: &Budget, purpose: &str) -> u64 {
 
 const QUOTIENTS: &str = "quotient graphs";
 
-/// The checkpoint of a run in a budget.
+/// The checkpoint of a run in a budget that has room for this many bytes of quotient graphs.
 #[derive(Debug)]
 struct Watched {
     budget: Arc<Budget>,
-    /// The bytes of the quotient graphs that the run counted there, and those it had held
-    /// of them until then.
-    said: Mutex<Vec<(u64, u64)>>,
+    room: u64,
+    /// The bytes of the quotient graphs that the run said at each count, and the most that it
+    /// had held of them until then.
+    said: Mutex<Vec<(Holds, u64)>>,
 }
 
 impl Checkpoint for Watched {
-    fn reached(&self, counted: Counted<'_>) -> Result<(), InsufficientBudget> {
-        let [(QUOTIENTS, bytes)] = *counted.holders else {
+    fn reached(&self, counted: &[(&'static str, Holds)]) -> Result<bool, InsufficientBudget> {
+        let [(QUOTIENTS, holds)] = *counted else {
             panic!("{counted:?}")
         };
         let before = peak_of(&self.budget, QUOTIENTS);
-        self.said.lock().unwrap().push((bytes, before));
-        Ok(())
+        self.said.lock().unwrap().push((holds, before));
+        if holds.least > self.room {
+            return Err(InsufficientBudget::new(QUOTIENTS, holds.least, self.room));
+        }
+        Ok(holds.most > self.room)
     }
 }
 
 /// A run of every variant of the entry holds what its plan says and no more: each exact
-/// holder to the byte, and as quotient graphs at most what it counted at its checkpoint. In
-/// a budget of just that it comes to its end too, and until its checkpoint it holds only
-/// the exact holders (P-22). On rows too wide for a table; on a community whose lists are
-/// cut into pieces; on a planted graph; and on a dense graph without communities, whose
-/// second quotient graph has most of the entries of the first.
+/// holder to the byte, and as quotient graphs at most what it counted at its checkpoints. A
+/// budget that holds the most of its first count is not asked again. In one of just what it
+/// counted last it comes to its end too: until its first checkpoint it holds only the exact
+/// holders, and until each later one no more than the least of the count before (P-22). One
+/// byte less is refused at the last count, not before. On rows too wide for a table; on a
+/// community whose lists are cut into pieces; on a planted graph; and on a dense graph
+/// without communities, whose second quotient graph has most of the entries of the first.
+/// Kills a second count that leaves out the first graph, a bound of an iteration that is
+/// not of the graph's while another follows, and a run that takes the most at once.
 #[test]
 fn a_run_holds_what_its_entry_declares() {
     /// For the edge map's buffers, which are the planner's to count.
@@ -177,6 +185,7 @@ fn a_run_holds_what_its_entry_declares() {
         [1, 2].map(iterations)
     });
     let calls: Vec<_> = calls.collect();
+    let (mut late, mut early) = (0, 0);
     for (name, (n, pairs)) in graphs {
         let lists = Plain::from_pairs(n, &pairs);
         let csr = lists.csr();
@@ -188,11 +197,12 @@ fn a_run_holds_what_its_entry_declares() {
             let weighted = call.weight().is_some();
             // The fast mode gives one result again on one thread only.
             let threads = if call.deterministic() { 4 } else { 1 };
-            let run = |limit| {
+            let run = |limit, room| {
                 let budget = Arc::new(Budget::new(limit));
                 let memory = Memory::from(Arc::clone(&budget));
                 let checkpoint = Watched {
                     budget: Arc::clone(&budget),
+                    room,
                     said: Mutex::default(),
                 };
                 let run = || {
@@ -202,15 +212,17 @@ fn a_run_holds_what_its_entry_declares() {
                             ..KernelInput::out(&plan, false)
                                 .weighted([weighted.then_some(&weights), None])
                         };
-                        call.run(&lanes, &memory)
+                        call.run(&lanes, &memory).map(drop)
                     })
                 };
-                on(threads, run).unwrap_or_else(|e| panic!("{what}, in {limit} bytes: {e}"));
-                let said = checkpoint.said.into_inner().unwrap();
-                assert_eq!(said.len(), 1, "{what}: one checkpoint");
-                (budget, said[0])
+                let ran = on(threads, run);
+                (ran, budget, checkpoint.said.into_inner().unwrap())
             };
-            let (budget, (quotients, before)) = run(u64::MAX);
+            let (ran, budget, said) = run(u64::MAX, u64::MAX);
+            ran.unwrap_or_else(|e| panic!("{what}: {e}"));
+            let [(first, before)] = said[..] else {
+                panic!("{what}: {said:?}, in a budget that holds the most")
+            };
             let counts = Counts {
                 nodes: n,
                 entries: entries as u64,
@@ -228,24 +240,56 @@ fn a_run_holds_what_its_entry_declares() {
                     let held = peak_of(&budget, QUOTIENTS);
                     // Where nothing binds, the rows of the first are kept while they are
                     // counted, in the bound of the plan.
-                    assert!(held <= quotients.max(before), "{what}: {held}");
-                    assert!(before <= most && quotients <= most, "{what}: {before}");
+                    assert!(held <= first.most.max(before), "{what}: {held}");
+                    assert!(before <= most && first.most <= most, "{what}: {before}");
                 } else {
                     let held: u64 = h.purposes.iter().map(|p| peak_of(&budget, p)).sum();
                     assert_eq!(held, h.least(&counts), "{what}: {}", h.name);
                     exact += held;
                 }
             }
-            let (_, (again, before)) = run(exact + quotients + BUFFERS);
-            assert_eq!(again, quotients, "{what}");
-            // Where the budget holds the most that its plan says, it may hold it at once.
-            assert!(
-                before == 0 || quotients + BUFFERS >= most,
-                "{what}: {before}"
-            );
-            assert_eq!(*iterations > 1, quotients == most, "{what}");
+            assert_eq!(*iterations > 1, first.most == most, "{what}");
+            // All that it counts, in the budget of each count but the last.
+            let mut said = vec![(first, 0)];
+            let needs = loop {
+                let room = said.last().unwrap().0.least;
+                let (ran, _, now) = run(exact + room + BUFFERS, room);
+                let same = |(a, b): (&(Holds, u64), &(Holds, u64))| a.0 == b.0;
+                assert!(said.iter().zip(&now).all(same), "{what}: {said:?}, {now:?}");
+                assert!(now.len() >= said.len(), "{what}: {now:?}");
+                for two in now.windows(2) {
+                    let [(was, _), (is, held)] = two else {
+                        unreachable!()
+                    };
+                    assert!(*held <= was.least, "{what}: {now:?}");
+                    assert!(
+                        was.least <= is.least && is.most <= was.most,
+                        "{what}: {now:?}"
+                    );
+                }
+                said = now;
+                match ran {
+                    Ok(()) => break room,
+                    Err(Error::Memory(_)) => {}
+                    Err(e) => panic!("{what}, with room for {room} bytes: {e}"),
+                }
+            };
+            assert_eq!(said[0].1, 0, "{what}: {said:?}");
+            assert!(said.len() <= 2 * *iterations as usize, "{what}: {said:?}");
+            if needs > 0 {
+                let (ran, _, below) = run(exact + needs + BUFFERS, needs - 1);
+                assert!(
+                    ran.is_err(),
+                    "{what}, with room for less than {needs} bytes"
+                );
+                assert_eq!(below.last().unwrap().0.least, needs, "{what}");
+            }
+            late += u32::from(needs > first.least);
+            early += u32::from(needs < first.most);
         }
     }
+    // The second count says more than the first is sure of, and less than its bound.
+    assert!(late > 0 && early > 0, "{late} {early}");
 }
 
 /// The bytes that the entry declares, holder by holder, are the same on 1 thread and on

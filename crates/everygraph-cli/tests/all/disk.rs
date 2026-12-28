@@ -207,6 +207,12 @@ fn a_result_that_a_read_only_file_cannot_keep_is_said_before_the_work() {
     assert_eq!(json(&dir, &["run", "bfs", "g.eg", "a"], "result").2, "");
 }
 
+/// `text` on one line.
+#[cfg(target_os = "linux")]
+fn flat(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// The disk of the graph file, or of the output, is short.
 #[cfg(target_os = "linux")]
 #[test]
@@ -240,10 +246,10 @@ fn a_small_disk_is_told_before_the_work() {
     assert_eq!((status, &doc["stored_in"]), (Some(0), &Value::Null));
     let line = "warning: The result will not be kept in g.eg: it needs ";
     assert!(
-        said.starts_with(line) && said.ends_with(", and 4.1 kB are free.\n"),
+        said.starts_with(line) && flat(&said).ends_with(", and 4.1 kB are free."),
         "{said}"
     );
-    assert_eq!(said.lines().count(), 1, "{said}");
+    assert!(said.lines().all(|l| l.len() <= 80), "{said}");
     // An output on another disk is written all the same.
     let elsewhere = home.join("rows.csv");
     let to = ["run", "components", g, "--out", elsewhere.to_str().unwrap()];
@@ -297,8 +303,8 @@ fn a_small_disk_is_told_before_the_work() {
         assert_eq!(unkept.is_null(), kept, "{plan}");
         let (status, _, said) = json(disk, &call, "result");
         assert_eq!(status, Some(0), "{said}");
-        let line = unkept.as_str().map(|line| format!("warning: {line}\n"));
-        assert_eq!(said, line.unwrap_or_default());
+        let line = unkept.as_str().map(|line| format!("warning: {line}"));
+        assert_eq!(flat(&said), line.unwrap_or_default());
         assert_eq!(fs::read(&small).unwrap() == before, !kept);
         assert_eq!(fs::read(out).unwrap(), fs::read(&elsewhere).unwrap());
         fs::remove_file(out).unwrap();
