@@ -125,9 +125,9 @@ like. A gap is a finding with an issue, not a failed bar.
 ## Numbers
 
 - **Every number is official or exploratory, and says which.** *Official*: an idle machine, the
-  benchmark harness, a result file. The documentation, a paper and a release use no
-  other as the speed of the product. *Exploratory*: taken beside other work; only a ratio of interleaved runs, a count that the
-  load does not change, or a quality that is always the same.
+  benchmark harness, a result file. The documentation, a paper and a release use no other as the
+  speed of the product. *Exploratory*: taken beside other work; only a ratio of interleaved
+  runs, a count that the load does not change, or a quality that is always the same.
 - **Every number names its source,** or says that it is an estimate.
 - **A measured number stands beside its result file,** in `docs/FINDINGS.md` or `docs/DESIGN.md`.
   The README quotes none: a number on a front page goes stale.

@@ -117,12 +117,13 @@ figure of the system recorded beside the budget), **watched** (the same reserve,
 **the engine only**. A system enters an enforced or a measured row only by a green run of the
 validation matrix on it, named in the row. A run records the system it ran on.
 
-**9. A slow run is said, never refused.** A run is refused when it does not fit the budget or the
-disk. It is not refused or stopped because it reads its file again and again: the result is right,
-and only the user knows whether it is worth the wait. The plan will say before the run that the
-file does not stay in memory, what is read again, and how much more free memory would hold it,
-and the progress will say it while the run goes. Neither is built (#1021). A run does not change its regime while it goes. **The
-plan counts no room for the pages of the file:** they get what the run leaves unused.
+**9. A slow run is said, never refused.** A run is refused when it does not fit the budget or
+the disk. It is not refused or stopped because it reads its file again and again: the result is
+right, and only the user knows whether it is worth the wait. The plan will say before the run
+that the file does not stay in memory, what is read again, and how much more free memory would
+hold it, and the progress will say it while the run goes. Neither is built (#1021). A run does
+not change its regime while it goes. **The plan counts no room for the pages of the file:** they
+get what the run leaves unused.
 
 **10. Not covered, and said so:**
 

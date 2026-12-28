@@ -128,8 +128,8 @@ counted (§ 2.8); `comments=False` / `--no-comments` reads them as rows.
 - one of its fields is `from`, `to`, `source`, `target`, `src`, `dst`, `weight` or `time`, in any
   case;
 - a column is asked for by its name, and a field of the line is not a number, or its fields are
-  exactly the names asked for. A number is decimal, with an exponent too (`1e5`), or `nan` or `inf`, or
-  hexadecimal after `0x`;
+  exactly the names asked for. A number is decimal, with an exponent too (`1e5`), or `nan` or
+  `inf`, or hexadecimal after `0x`;
 - it has no digit, and each of the other lines looked at has one.
 
 Any other first line is data: else the first row would be lost. The only line of a file has a rule
