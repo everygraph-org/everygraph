@@ -259,6 +259,7 @@ fn untracked_heap(build: &Build, text: &str) -> (Vec<(&'static str, u64)>, Vec<S
                 .unwrap(),
             &options,
             u64::MAX,
+            Pages::HEAP.rounding(),
         );
         // The least of the plan: its largest stage, each holder at its least.
         let least = needs

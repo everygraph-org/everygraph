@@ -9,8 +9,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use everygraph_core::{
-    ByteSource, InsufficientBudget, MemoryAccountant, MemoryKind, MemorySource, NodeId, Rounding,
-    widen,
+    ByteSource, InsufficientBudget, MemoryAccountant, MemoryKind, MemorySource, NodeId, Pages,
+    Rounding, widen,
 };
 use everygraph_io::faults::{FaultPlan, Faults, Faulty};
 use proptest::prelude::*;
@@ -2464,6 +2464,16 @@ fn a_build_whose_sample_does_not_fit_is_told_the_keys_read() {
     assert_eq!(source.told(), [(20_000, true), (20_000, false)]);
 }
 
+/// Blocks of their sizes, or of whole pages of 64 KiB from 128 KiB on, the largest of a system
+/// that Everygraph runs on.
+fn pages() -> impl Strategy<Value = Pages> {
+    let large = Pages::HEAP.with_rounding(|| Rounding {
+        from: 128 << 10,
+        page: 64 << 10,
+    });
+    prop_oneof![Just(Pages::HEAP), Just(large)]
+}
+
 proptest! {
     // The same cases in every run, after those of `proptest-regressions`.
     #![proptest_config(ProptestConfig {
@@ -2476,6 +2486,7 @@ proptest! {
     /// and integers `step` apart collected in a bitmap, which the dense rule keeps, or
     /// gives up for the hashed form, or which ends at a key of 2^32 or more; the source
     /// holds no block in the budget. Its files hold no more than was set aside for them.
+    /// The blocks of the passes are of whole pages, or not.
     #[test]
     fn a_dictionary_builds_in_the_least_its_model_names(
         n in 1_u64..200_000,
@@ -2483,9 +2494,11 @@ proptest! {
         width in 1_usize..16,
         long in 0_u64..2_000,
         step in prop_oneof![Just(1_u64), 2_u64..200, 1_000_u64..100_000],
+        pages in pages(),
     ) {
+        let rounding = pages.rounding();
         let hashed_least = |lengths: &KeyLengths| {
-            build::hashed_least(lengths, build::Sampled::Unknown, false, Rounding::NONE)
+            build::hashed_least(lengths, build::Sampled::Unknown, false, rounding)
         };
         let spread = |i: u64| i.wrapping_mul(2_654_435_761) % n;
         let name = |i: u64| {
@@ -2512,11 +2525,11 @@ proptest! {
                 let held: Vec<u64> = (0..n).map(|i| i * step).filter(|&k| k < 1 << 32).collect();
                 let largest = Some((n - 1) * step).filter(|&k| k < 1 << 32);
                 let tried = dict::bitmap_tried(&held);
-                dict::working_for(&KeyLengths::uniform(n, 8), largest, tried, true, Rounding::NONE)
+                dict::working_for(&KeyLengths::uniform(n, 8), largest, tried, true, rounding)
             }
         };
         let source = Listed { column, keys, chunk: 4096 };
-        let budget = Budget::new(least.collecting.max(least.building));
+        let budget = Budget::new(least.collecting.max(least.building)).with_pages(pages);
         let options = BuildOptions {
             max_keys: (form < 2).then_some(2 * n),
             dense: form >= 2,
@@ -2538,6 +2551,7 @@ proptest! {
         width in 1_usize..16,
         (long, pad, first) in (0_u64..2_000, 1_usize..3_000, any::<bool>()),
         above in 0_u64..(64 << 20),
+        pages in pages(),
     ) {
         let spread = |i: u64| i.wrapping_mul(2_654_435_761) % n;
         let name = |i: u64| {
@@ -2549,10 +2563,10 @@ proptest! {
         let source = Told::new((0..2 * n).map(name).collect(), |_| false);
         build_dictionary(&source, &options, &Budget::unlimited(), &MemoryScratch).unwrap();
         let collected = source.first();
-        let least = collected.needs(Rounding::NONE).1.building.max(hashed_least(&KeyLengths::default()).collecting);
+        let least = collected.needs(pages.rounding()).1.building.max(hashed_least(&KeyLengths::default()).collecting);
         for room in [least, least + above] {
             source.told.lock().unwrap().clear();
-            let budget = Budget::new(room);
+            let budget = Budget::new(room).with_pages(pages);
             let scratch = CountingScratch::default();
             let built = build_dictionary(&source, &options, &budget, &scratch);
             prop_assert!(built.is_ok(), "{} keys in {}: {:?}", n, room, built.err());
@@ -2577,6 +2591,7 @@ proptest! {
         n in prop_oneof![1_u64..700, 700_u64..30_000],
         (long, most, even, first) in (0_u64..1_200, 1_usize..=MAX_KEY_BYTES, any::<bool>(), any::<bool>()),
         above in 0_u64..(64 << 20),
+        pages in pages(),
     ) {
         let spread = |i: u64| i.wrapping_mul(2_654_435_761) % n;
         let name = |i: u64| {
@@ -2590,16 +2605,16 @@ proptest! {
         };
         let options = BuildOptions::default().with_kind(KeyKind::Bytes);
         let source = Told::new((0..n + n / 2).map(name).collect(), |_| false);
-        let before = build::hashed_least(&lengths_of(&source.keys.keys), build::Sampled::Unknown, false, Rounding::NONE);
+        let before = build::hashed_least(&lengths_of(&source.keys.keys), build::Sampled::Unknown, false, pages.rounding());
         let mut rooms = vec![before.collecting.max(before.building)];
         for i in 0..4 {
             if i == 1 {
                 let collecting = before.collecting;
-                rooms.push(source.first().needs(Rounding::NONE).1.building.max(collecting));
+                rooms.push(source.first().needs(pages.rounding()).1.building.max(collecting));
             }
             let room = rooms[i / 2] + (i as u64 % 2) * above;
             source.told.lock().unwrap().clear();
-            let budget = Budget::new(room);
+            let budget = Budget::new(room).with_pages(pages);
             let built = build_dictionary(&source, &options, &budget, &MemoryScratch);
             prop_assert!(built.is_ok(), "{} keys in {} ({:?}): {:?}", n, room, rooms, built.err());
             prop_assert_eq!(source.told().len(), 1);

@@ -643,8 +643,10 @@ pub(crate) fn for_each_record_chunk(
     let per_read = index(total.min(widen((most / record).max(1))));
     let held = source.as_slice();
     let buffer = if held.is_some() { 0 } else { per_read * record };
-    let _buffer = Reservation::new(accountant, "id dictionary read buffer", widen(buffer))?;
-    let mut buf = filled(accountant.pages(), buffer, 0_u8)?;
+    let pages = accountant.pages();
+    let reserved = pages.rounding().block(widen(buffer));
+    let _buffer = Reservation::new(accountant, "id dictionary read buffer", reserved)?;
+    let mut buf = filled(pages, buffer, 0_u8)?;
     let mut i = 0_u64;
     while i < total {
         let count = index((total - i).min(widen(per_read)));

@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 
 use everygraph_core::widen;
-use everygraph_core::{Budget, ByteSource};
+use everygraph_core::{Budget, ByteSource, Pages, Rounding};
 use everygraph_ingest::ids::{
     Batches, BuildOptions, Dictionary, DictionaryError, IdColumnType, IdOrder, KeySource, Keys,
     MAX_KEY_BYTES, build_dictionary,
@@ -198,8 +198,17 @@ impl KeySource for Long {
     }
 }
 
-/// Builds the dictionary of `source` under a counting ledger of `budget` bytes (the kind
-/// detected), searches it by prefix, looks every key of the input up and checks it as
+/// The largest pages of a system that Everygraph runs on: a block of 128 KiB or more holds
+/// whole ones.
+fn large_pages() -> Rounding {
+    Rounding {
+        from: 128 << 10,
+        page: 64 << 10,
+    }
+}
+
+/// Builds the dictionary of `source` under a counting ledger of `budget` bytes in
+/// [`large_pages`] (the kind detected), searches it by prefix, looks every key of the input up and checks it as
 /// `verify --deep` does; then renumbers it, each id to the one after it, and checks the
 /// result: returns the heap held beyond the ledger, by phase.
 fn untracked_in_dictionary(source: &dyn KeySource, budget: u64) -> Vec<(&'static str, u64)> {
@@ -207,7 +216,7 @@ fn untracked_in_dictionary(source: &dyn KeySource, budget: u64) -> Vec<(&'static
         std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
             .join(format!("heap-{}-dictionary", std::process::id())),
     );
-    let ledger = ledger::Ledger::new(Some(budget), everygraph_core::Pages::HEAP, None);
+    let ledger = ledger::Ledger::new(Some(budget), Pages::HEAP.with_rounding(large_pages), None);
     let options = BuildOptions::default();
     counting::start();
     let built = build_dictionary(source, &options, &ledger, &scratch).unwrap();
@@ -239,8 +248,8 @@ fn untracked_in_dictionary(source: &dyn KeySource, budget: u64) -> Vec<(&'static
     phases
 }
 
-/// Every reservation of a dictionary build covers its heap: the heap held beyond the
-/// ledger stays within a few KiB at every allocation, in every phase, on short keys
+/// Every reservation of a dictionary build covers its heap, its blocks as whole pages: the
+/// heap held beyond the ledger stays within a few KiB at every allocation, in every phase, on short keys
 /// (more than 2^20 of them, spilled, and 2^17 of them, renumbered in one range), on keys up to one byte above the longest allowed
 /// and on fixed-width keys; on integers the bitmap holds, as bitmaps (from 0, kept),
 /// as tables (1,000 apart) and as one table and one group a key (2^25 apart), both
@@ -300,8 +309,10 @@ fn every_reservation_of_a_dictionary_covers_its_heap() {
     ];
     let mut failures = Vec::new();
     for (name, source, budget) in cases {
-        let phases = counting::scope(NonZeroUsize::new(4).unwrap(), || {
-            untracked_in_dictionary(source.as_ref(), budget)
+        let phases = counting::in_pages(large_pages(), || {
+            counting::scope(NonZeroUsize::new(4).unwrap(), || {
+                untracked_in_dictionary(source.as_ref(), budget)
+            })
         });
         #[expect(clippy::print_stderr, reason = "the bytes are the test's report")]
         {
@@ -325,7 +336,7 @@ fn every_reservation_of_a_dictionary_covers_its_heap() {
 #[test]
 fn opening_a_dictionary_holds_its_part_table_inside_its_ledger() {
     let _alone = alone();
-    use everygraph_core::{Memory, MemorySource, Pages};
+    use everygraph_core::{Memory, MemorySource};
 
     if cfg!(miri) {
         return;

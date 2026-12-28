@@ -401,7 +401,7 @@ pub(crate) fn bitmap_tried(sorted: &[u64]) -> SetBytes {
 /// a set first, which holds `tried` with the keys counted: the dense form, where the
 /// dense rule keeps it; else the hashed form, built while the set is still held. When a
 /// key the set cannot hold ends it, it is given back before the hashed form is
-/// collected. The blocks of phase D are rounded as `rounding` says.
+/// collected. The blocks of the passes are rounded as `rounding` says.
 pub(crate) fn working_for(
     lengths: &KeyLengths,
     largest: Option<u64>,
@@ -745,7 +745,26 @@ impl<'a, S: ByteSource> Dictionary<'a, S> {
         self.header.order
     }
 
-    /// Bytes reserved for what it holds in memory.
+    /// The dictionary with the page tables of its mapped sections reserved as a part of what
+    /// it holds: a build looks its identifiers up all over them. A graph file's are its map's
+    /// (`everygraph_core::reserve`).
+    ///
+    /// # Errors
+    ///
+    /// [`DictionaryError::Budget`] when the accountant does not have them.
+    #[cfg(feature = "native")]
+    pub(crate) fn mapped(mut self) -> Result<Self, DictionaryError>
+    where
+        S: ByteSource,
+    {
+        let mapped = self.sections().filter(|(_, s)| s.as_slice().is_some());
+        let bytes = mapped.map(|(_, s)| s.len()).sum();
+        self.resident.grow(everygraph_core::page_tables(bytes))?;
+        Ok(self)
+    }
+
+    /// Bytes reserved for what it holds: in memory, and in the page tables of what it maps
+    /// ([`mapped`](Self::mapped)).
     pub(crate) fn reserved_bytes(&self) -> u64 {
         self.resident.bytes()
     }
@@ -866,7 +885,7 @@ impl<'a, S: ByteSource> Dictionary<'a, S> {
     /// What building this dictionary needed at the least ([`bitmap_least`],
     /// [`hashed_least`]). Integer keys in sorted order were collected in a bitmap first,
     /// held while a hash function was built: at the most that their count and the
-    /// largest give it, the largest of all where it cannot be read. The blocks of phase D
+    /// largest give it, the largest of all where it cannot be read. The blocks of the passes
     /// are rounded as `rounding` says.
     ///
     /// # Errors
@@ -1139,8 +1158,13 @@ impl<'a, S: ByteSource> Dictionary<'a, S> {
         if widen(permutation.len()) != n {
             return Err(DictionaryError::InvalidPermutation);
         }
+        // A buffer of `bytes` bytes, as its pages hold it.
+        let held = |bytes: usize| {
+            let bytes = accountant.pages().rounding().block(widen(bytes));
+            Reservation::new(accountant, RENUMBERING, bytes)
+        };
         {
-            let _seen_memory = Reservation::new(accountant, RENUMBERING, n.div_ceil(8))?;
+            let _seen_memory = held(8 * index(n.div_ceil(64)))?;
             let mut seen = filled(accountant.pages(), index(n.div_ceil(64)), 0_u64)?;
             for &p in permutation {
                 let p = index(u64::from(p));
@@ -1155,7 +1179,6 @@ impl<'a, S: ByteSource> Dictionary<'a, S> {
         // reserves itself, and each scatter its write buffers.
         let _sections = Reservation::new(accountant, RENUMBERING, widen(2 * WRITE_BUFFER))?;
         let longest = self.header.kind.width().unwrap_or(MAX_KEY_BYTES);
-        let held = |bytes: usize| Reservation::new(accountant, RENUMBERING, widen(bytes));
         let task_bytes = (accountant.available() / 8).clamp(1 << 20, 1 << 30);
         let mut sections: [Option<Sc::Source>; 11] = Default::default();
         let copy = |src: &S| -> Result<Sc::Source, DictionaryError> {

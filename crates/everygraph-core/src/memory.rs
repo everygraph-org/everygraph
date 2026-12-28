@@ -111,6 +111,14 @@ impl Rounding {
     pub const fn most(self, blocks: u64) -> u64 {
         blocks.saturating_mul(self.page - 1)
     }
+
+    /// The most that `blocks` blocks of `bytes` bytes in all hold beyond their sizes: only so
+    /// many of them can have the bytes from which one is rounded.
+    #[must_use]
+    pub const fn most_of(self, blocks: u64, bytes: u64) -> u64 {
+        let rounded = bytes / if self.from == 0 { 1 } else { self.from };
+        self.most(if blocks < rounded { blocks } else { rounded })
+    }
 }
 
 /// The allocator that buffers held through an accountant come from, with a name for

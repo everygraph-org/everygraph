@@ -842,6 +842,7 @@ impl<F: Store> Job<F> {
                 .flatten()
         };
         let dictionary = Dictionary::open(memory.accountant(), section)
+            .and_then(Dictionary::mapped)
             .map_err(|e| WriteError::Build(e.into()))?;
         let blocks_path = self.dir.join(BLOCKS);
         let blocks = kept(BLOCKS)

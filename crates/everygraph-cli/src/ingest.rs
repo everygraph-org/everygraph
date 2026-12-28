@@ -246,7 +246,7 @@ fn run(args: &Args, machine: &planner::Machine) -> Result<u8, Failure> {
     }
     // The build takes its budget from the process's ledger in one reservation (ADR 0031,
     // "The guarantee of memory").
-    let ledger = planner::process_ledger(plan.budget(), everygraph_io::PAGES)
+    let ledger = planner::process_ledger(limits.0, everygraph_io::PAGES)
         .map_err(|e| failure::overrun("ingest", limits, &e, None, false))?;
     let long = plan.long(args, &prepared);
     let text = plan.text(args, &prepared, err, long);
@@ -528,7 +528,7 @@ impl Run<'_> {
         let mut copied = self.copied.lock().unwrap_or_else(PoisonError::into_inner);
         copied.push(report);
         drop(admitted);
-        let sample = sample.map_err(|e| self.end(e))?;
+        let sample = sample.map_err(|e| self.end(e, self.plan.budget()))?;
         let again = self.plan.again(self.args, prepared, sample)?;
         (prepared.admit(&again, ledger))
             .map_err(|refused| self.refused(prepared, refused.refusal, Some(guessed)))
@@ -543,9 +543,9 @@ impl Run<'_> {
         self.failed(failure::refusal(&refusal, &document, input), true)
     }
 
-    /// Ends the job after `e`: a stop keeps the finished phases and prints the stop
-    /// block (§ 5.4).
-    fn end(&self, e: WriteError) -> Failure {
+    /// Ends the job after `e`, in a budget of `budget` bytes: a stop keeps the finished phases
+    /// and prints the stop block (§ 5.4).
+    fn end(&self, e: WriteError, budget: u64) -> Failure {
         let keep = native::recoverable(&e);
         let failure = match e {
             WriteError::Build(BuildError::Stopped) | WriteError::Withdrawn => {
@@ -563,7 +563,7 @@ impl Run<'_> {
                 return Failure::stopped(reason.status());
             }
             WriteError::Build(e) => {
-                let limits = (self.plan.budget(), self.plan.machine_memory());
+                let limits = (budget, self.plan.machine_memory());
                 failure::build(&self.args.asked(), limits, self.job.in_memory(), e)
             }
             WriteError::Io { path, error } => failure::io("write", &path, &error),
@@ -627,7 +627,7 @@ impl Run<'_> {
         });
         let (written, report) = written.map_err(|e| match checkpoint.refusal() {
             Some(refusal) => self.refused(prepared, refusal.clone(), None),
-            None => self.end(e),
+            None => self.end(e, checkpoint.last().budget()),
         })?;
         let bytes = match written {
             native::Written::File(_, bytes) => bytes,
@@ -763,10 +763,9 @@ fn file_document(
 mod tests {
     use super::*;
 
-    /// Where the system reports no memory figure and no budget is given, an ingest
-    /// completes on an input whose per-node state is above what its sample shows: its
-    /// first lines repeat one edge, the rest name a new node each. The least before the
-    /// cut, planned on that sample, is refused at the cut.
+    /// Where the system reports no memory figure and no budget is given, an ingest takes what
+    /// it is found to need: it completes on an input whose per-node state is above what its
+    /// sample shows. Its first lines repeat one edge, the rest name a new node each.
     #[test]
     fn with_no_memory_figure_an_ingest_completes_past_its_sample() {
         use std::ffi::OsString;

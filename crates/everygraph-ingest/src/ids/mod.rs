@@ -197,7 +197,7 @@ pub use dict::{Dictionary, SECTION_NAMES};
 pub(crate) use kind::{Detector, check_stored};
 pub use kind::{IdColumnType, Key, KeyKind, Keys, MAX_KEY_BYTES, OwnedKey, SAMPLE_SIZE};
 pub(crate) use lengths::KeyLengths;
-pub(crate) use scratch::{Buf, PLACING_BLOCKS, buf};
+pub(crate) use scratch::{Buf, buf};
 pub use scratch::{MemoryScratch, Scratch};
 
 /// How dense ids — and so graph order — are assigned when a dictionary is built.
