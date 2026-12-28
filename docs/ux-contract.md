@@ -2629,7 +2629,17 @@ Three patterns, and no others.
   log or a traceback carries everything:
 
 ```text
-PYTHON-EXAMPLE
+InsufficientBudget: communities() needs at least 368 MB on 16 threads to count
+its first quotient graph: 296 MB for per-node state (3,072,441 nodes × 96
+bytes), and 72.3 MB for buffers and the graph's indexes; the budget is 300 MB.
+Once it is counted, it needs at most 4.3 GB. The edges stay on disk either way.
+
+  Ways forward:
+    g.communities(memory="4.3GB")     enough for sure
+    g.communities(memory="340MB")     at least this; it may be refused again
+                                      once it has counted
+
+Nothing was changed.
 ```
 
 - **M-4** In a notebook the error prints in its text form. A card, with the explanation
