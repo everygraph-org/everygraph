@@ -1,9 +1,9 @@
 # Everygraph
 
-Graph analysis on one computer, for a graph of any size, inside a memory budget that it
-never exceeds. A file of edges becomes a graph; the engine plans each calculation before it
-starts, and refuses one that does not fit, with the smallest budget that would work. The
-results are the same on every run and with any number of threads.
+Everygraph analyses graphs of any size on the computer that you have. A file of links becomes a
+graph. You ask a question and say how much memory it may take; it never takes more, and tells you
+at once when that is too little and how much would do. The same question has the same answer, on
+every run and with any number of threads.
 
 This package has the Python module and the `everygraph` command. It needs Python 3.10 or
 newer and no other package.
