@@ -220,10 +220,10 @@ jobs:
         include:
           # nextest and the doc tests. sccache serves the workspace crates that the change
           # did not reach, which rust-cache never keeps.
-          # The time depends on the runner's processor: 24 to 37 minutes on ten pushes in a row, then a cut at 40 (#1099).
+          # The time depends on the runner's processor: 18 to 50 minutes.
           - lane: tests
             only: nextest,doctests
-            timeout: 60
+            timeout: 75
             tools: cargo-nextest@0.9.152
             sccache: true
           - lane: wasm
@@ -257,7 +257,7 @@ jobs:
           # checks. The longer runs are in fuzz.yml.
           - lane: fuzz
             only: fuzz-replay,fuzz-release
-            timeout: 20
+            timeout: 30
             fuzz: true
     env:
       ORACLE_JOBS: "2"
@@ -338,7 +338,7 @@ jobs:
     needs: [plan, lint]
     if: needs.plan.outputs.i686 == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 65
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -519,8 +519,8 @@ jobs:
             || inputs.platform == 'linux-arm' && '["ubuntu-24.04-arm"]'
             || '["macos-15", "windows-2025", "ubuntu-24.04-arm"]') }}
     runs-on: ${{ matrix.os }}
-    # Windows, the slowest: 21 to 40 min on the workspace (five pushes to main, 2026-11-27).
-    timeout-minutes: 65
+    # Windows is the slowest: up to 52 minutes, about half of them the build of the workspace.
+    timeout-minutes: 80
     defaults:
       run:
         shell: bash

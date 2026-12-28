@@ -2,11 +2,10 @@
 #
 # Steps of tools/gate.sh on a clean runner: `tools/gate.sh full --only ONLY`, after the
 # checkout and the tools that these steps need. ci.yml calls it from each Linux job, so
-# the gate is the one list of the Linux checks. The job fails when a name of ONLY is no
-# step or job of the gate (it would select nothing and pass) or when a step is skipped
-# (a missing tool, such as the 32-bit C runtime). On a failure the whole log of the gate
-# follows its messages; when the job's time limit cuts a run, the end of what the cut
-# steps wrote. A run that passes shows its slow tests, to compare the next cut with.
+# the gate is the one list of the Linux checks. The job fails also when a step is
+# skipped (a missing tool, such as the 32-bit C runtime). On a failure the whole log of
+# the gate follows its messages; when the job's time limit cuts a run, the end of what the
+# cut steps wrote. A run that passes shows its slow tests, to compare the next cut with.
 
 name: Steps of the gate
 description: Runs tools/gate.sh full --only ONLY and fails on a skipped step.
@@ -23,11 +22,6 @@ runs:
         EVERYGRAPH_GATE_LOG: ${{ runner.temp }}/gate.log
       run: |
         set -euo pipefail
-        tools/gate.sh list > "$RUNNER_TEMP/gate-steps.txt"
-        for name in ${ONLY//,/ }; do
-          awk -v n="$name" '$3 == n || index("," $2 ",", "," n ",") { found = 1 } END { exit !found }' \
-            "$RUNNER_TEMP/gate-steps.txt" || { echo "::error::$name is no step or job of tools/gate.sh"; exit 1; }
-        done
         status=0
         tools/gate.sh full --only "$ONLY" | tee "$RUNNER_TEMP/gate.out" || status=$?
         if [ "$status" != 0 ]; then

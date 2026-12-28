@@ -182,6 +182,13 @@ PATH=$tmp/lanes:$PATH gate i full --only miri-io-allocation >/dev/null
 expect "--only runs a step of --miri without the flag" "miri-io-allocation ok" "$(messages i)"
 PATH=$tmp/lanes:$PATH gate j full --only nested,deny >/dev/null
 expect "--only takes a job's name for its steps" "deny ok,nested-crates ok" "$(messages j)"
+: >"$tmp/steps"
+for names in no-such-step deny,no-such-step; do
+  rc=0; PATH=$tmp/lanes:$PATH gate k merge --only "$names" >"$tmp/out-k" || rc=$?
+  expect "--only $names is refused before anything runs" \
+    '2 gate: --only names no step or job: "no-such-step" (tools/gate.sh list), 0 steps' \
+    "$rc $(cat "$tmp/err-k" "$tmp/out-k"), $(grep -c . "$tmp/steps" || true) steps"
+done
 
 # `changed`, in a scratch repository: package b depends on a, d names a file of a
 # (#[path]), c depends on nothing. The fake cargo gives that metadata and records the

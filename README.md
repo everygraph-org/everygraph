@@ -43,32 +43,92 @@ g.map().show()                            # not built yet (milestone F4)
 
 [docs/DESIGN.md § 2](docs/DESIGN.md#2-the-product) says how each promise is measured.
 
-## Try it
+## Install from the source
 
-You need Rust 1.101 or newer. This builds the command line, ingests a small public graph
-(SNAP's ego-Facebook) and runs PageRank:
+You need Rust 1.101 or newer, and Python 3.10 or newer for the module:
 
 ```sh
 git clone https://github.com/everygraph-org/everygraph
 cd everygraph
-cargo build --release -p everygraph-cli
-curl -LO https://snap.stanford.edu/data/facebook_combined.txt.gz
-target/release/everygraph ingest facebook_combined.txt.gz
-target/release/everygraph run pagerank facebook_combined.eg --top 5
-target/release/everygraph info facebook_combined.eg
+cargo install --locked --path crates/everygraph-cli
+pip install ./crates/everygraph-py
 ```
 
-`ingest` writes `facebook_combined.eg` beside the input.
-`run pagerank facebook_combined.eg --out pagerank.parquet` writes the whole result.
-`ingest` suggests `everygraph info` as the next step. `everygraph map` is not built yet.
+## Quick start
 
-Python 3.10 or newer, from the same checkout (with [uv](https://docs.astral.sh/uv/)):
+Save these lines as `messages.csv`. Each one says who wrote to whom:
+
+```csv
+from,to
+Ada,Bo
+Ada,Cleo
+Bo,Cleo
+Bo,Dan
+Cleo,Dan
+Dan,Eva
+Eva,Finn
+Eva,Gus
+Finn,Gus
+Finn,Hana
+Gus,Hana
+```
+
+On the command line:
 
 ```sh
-uv venv && uv pip install maturin
-uv run maturin develop --release -m crates/everygraph-py/Cargo.toml
-uv run python -c 'import everygraph as eg; print(eg.read("facebook_combined.txt.gz").pagerank().top(5))'
+everygraph ingest messages.csv
+everygraph run pagerank messages.eg --top 3
+everygraph run communities messages.eg --out communities.csv
+everygraph info messages.eg
 ```
+
+`ingest` writes the graph file `messages.eg` beside the input and says how it read each
+column. `run` prints a table, or writes the whole result to the file that `--out` names:
+Parquet, Arrow, CSV or JSON. The result stays in the graph file too, and the same call
+reads it from there. `info` lists what the file holds.
+
+In Python:
+
+```python
+import everygraph as eg
+
+g = eg.read("messages.csv")
+print(g.pagerank().top(3))
+print(g.communities())
+```
+
+```text
+┌──────┬──────────┬──────┐
+│ node │ pagerank │ rank │
+├──────┼──────────┼──────┤
+│ Hana │   0.2276 │    1 │
+│ Eva  │   0.1645 │    2 │
+│ Gus  │   0.1608 │    3 │
+└──────┴──────────┴──────┘
+top 3 of 8 rows by pagerank
+┌──────┬───────────┐
+│ node │ community │
+├──────┼───────────┤
+│ Ada  │         0 │
+│ Bo   │         0 │
+│ Cleo │         0 │
+│ Dan  │         0 │
+│ Eva  │         1 │
+│ Finn │         1 │
+│ Gus  │         1 │
+│ Hana │         1 │
+└──────┴───────────┘
+8 rows · in graph order
+```
+
+`.to_pandas()` and `.to_arrow()` give a result to other tools. `eg.open("messages.eg")`
+opens the graph file that the command line wrote.
+
+Your own file goes in the place of `messages.csv`: text with a row for each edge (CSV, TSV
+or separated by spaces), plain or as `.gz` or `.zst`. `everygraph run --help` lists the
+calculations, and `everygraph explain pagerank messages.eg` shows how much memory one
+takes before it runs. The budget is `--memory 8GB` on the command line and `memory="8GB"`
+in Python; without one the engine takes a default from the memory that the process may use.
 
 ## What works today
 

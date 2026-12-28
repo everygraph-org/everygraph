@@ -1,0 +1,100 @@
+# Everygraph
+
+Graph analysis on one computer, for a graph of any size, inside a memory budget that it
+never exceeds. A file of edges becomes a graph; the engine plans each calculation before it
+starts, and refuses one that does not fit, with the smallest budget that would work. The
+results are the same on every run and with any number of threads.
+
+This package has the Python module and the `everygraph` command. It needs Python 3.10 or
+newer and no other package.
+
+> **Pre-release: formats and names are not frozen.** A later version may not open the graph
+> files that this one writes; build them again from your data.
+
+```sh
+pip install --pre everygraph
+```
+
+## Quick start
+
+Save these lines as `messages.csv`. Each one says who wrote to whom:
+
+```csv
+from,to
+Ada,Bo
+Ada,Cleo
+Bo,Cleo
+Bo,Dan
+Cleo,Dan
+Dan,Eva
+Eva,Finn
+Eva,Gus
+Finn,Gus
+Finn,Hana
+Gus,Hana
+```
+
+On the command line:
+
+```sh
+everygraph ingest messages.csv
+everygraph run pagerank messages.eg --top 3
+everygraph run communities messages.eg --out communities.csv
+everygraph info messages.eg
+```
+
+`ingest` writes the graph file `messages.eg` beside the input and says how it read each
+column. `run` prints a table, or writes the whole result to the file that `--out` names:
+Parquet, Arrow, CSV or JSON. The result stays in the graph file too, and the same call
+reads it from there. `info` lists what the file holds.
+
+In Python:
+
+```python
+import everygraph as eg
+
+g = eg.read("messages.csv")
+print(g.pagerank().top(3))
+print(g.communities())
+```
+
+```text
+┌──────┬──────────┬──────┐
+│ node │ pagerank │ rank │
+├──────┼──────────┼──────┤
+│ Hana │   0.2276 │    1 │
+│ Eva  │   0.1645 │    2 │
+│ Gus  │   0.1608 │    3 │
+└──────┴──────────┴──────┘
+top 3 of 8 rows by pagerank
+┌──────┬───────────┐
+│ node │ community │
+├──────┼───────────┤
+│ Ada  │         0 │
+│ Bo   │         0 │
+│ Cleo │         0 │
+│ Dan  │         0 │
+│ Eva  │         1 │
+│ Finn │         1 │
+│ Gus  │         1 │
+│ Hana │         1 │
+└──────┴───────────┘
+8 rows · in graph order
+```
+
+`.to_pandas()` and `.to_arrow()` give a result to other tools. `eg.open("messages.eg")`
+opens the graph file that the command line wrote.
+
+Your own file goes in the place of `messages.csv`: text with a row for each edge (CSV, TSV
+or separated by spaces), plain or as `.gz` or `.zst`. `everygraph run --help` lists the
+calculations, and `everygraph explain pagerank messages.eg` shows how much memory one
+takes before it runs. The budget is `--memory 8GB` on the command line and `memory="8GB"`
+in Python; without one the engine takes a default from the memory that the process may use.
+
+## More
+
+- [The source, the design and the plan](https://github.com/everygraph-org/everygraph)
+- [Report a problem](https://github.com/everygraph-org/everygraph/issues)
+
+The code is licensed under Apache-2.0 or MIT, at your option. Everygraph sends nothing
+anywhere unless you ask it to.

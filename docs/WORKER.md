@@ -166,7 +166,8 @@ there is one, and opens one pull request, on a branch `sweep-DATE` that starts f
     `gh workflow run ci.yml --ref BRANCH -f only=ready`. Who reviews or merges reads the
     result (`gh run list -w ci.yml -b BRANCH`): a failed test is a must-fix; a job that got
     no machine says nothing.
-  - After the fix round, `fast` only, and `only=ready` again if it was red. A red merge gate comes back to you with its log.
+  - After the fix round, `fast` only, and `only=ready` again if it was red. A red merge
+    gate comes back to you with its log.
 - **No agent waits for a run of more than 10 minutes,** or for a hosted one. It goes to
   the long-run queue (`docs/checks.md`); name the job and hand back.
 - **Hand over when the work leaves its scope:** it needs another crate or lock, the
