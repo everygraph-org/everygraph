@@ -6,7 +6,7 @@
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
-use everygraph_core::{Budget, Memory, Rounding, par};
+use everygraph_core::{Budget, Memory, MemoryError, Rounding, par};
 use everygraph_format::adjacency::{
     Adjacency, Batch, DegreeProfile, EncodeError, Encoded, ListWriter, Output, encode,
     encoder_bytes, index_bytes_bound, list_bytes, list_bytes_bound, merge, merge_bytes_bound,
@@ -336,6 +336,20 @@ fn the_bounds_of_the_largest_graphs_are_whole_on_every_target() {
     let batch = Batch::bytes_for(longest, 1);
     assert_eq!(batch - Batch::bytes_for(0, 1), 4 * longest);
     assert_eq!(Batch::held_for(longest, 1, Rounding::NONE), batch);
+}
+
+/// The table of 2^30 long lists in wide lines has 2^32 units, one more than a 32-bit `usize`
+/// counts: a writer that makes room for them is refused by its budget, on every target.
+#[test]
+fn a_table_past_what_the_target_addresses_is_refused_by_the_budget() {
+    let memory = Memory::new(Arc::new(Budget::new(1 << 20)));
+    let mut writer = ListWriter::new(&memory, 0).unwrap();
+    let refused = writer.reserve(1 << 30, 1 << 40);
+    let most = 4 * u64::from(u32::MAX);
+    assert!(
+        matches!(&refused, Err(MemoryError::Budget(e)) if e.needed >= most),
+        "{refused:?}"
+    );
 }
 
 /// The merge of the first lists of `a` and `b`, as many as the shorter has, against the encoder

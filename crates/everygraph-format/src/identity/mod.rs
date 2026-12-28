@@ -461,7 +461,9 @@ pub(crate) fn graph_identity(
 
 #[cfg(test)]
 mod tests {
-    use everygraph_core::MemorySource;
+    use std::sync::Arc;
+
+    use everygraph_core::{Budget, MemorySource};
 
     use super::scan::group_starts;
     use super::*;
@@ -615,5 +617,81 @@ mod tests {
         );
         let refused = read_whole(&Zeros(MAX_READ + 1), &events(MAX_READ + 1));
         assert!(matches!(refused, Err(DigestError::TooLarge(b)) if b == MAX_READ + 1));
+    }
+
+    /// The longest record there is, 5 GiB, is more than a 32-bit target addresses, and no test
+    /// holds it. A short list of its line is read with it, from a place of its own. The two are
+    /// refused before a byte of them is read: by the budget, or as more than the target allocates.
+    #[test]
+    fn a_record_past_4_gib_is_refused() {
+        /// A file whose data part nothing reads.
+        struct Unread {
+            index: Vec<u8>,
+            data: u64,
+        }
+
+        impl ByteSource for Unread {
+            fn len(&self) -> u64 {
+                4096 + self.data
+            }
+
+            fn read_at(&self, at: u64, buf: &mut [u8]) -> Result<(), ReadError> {
+                assert!(at < 4096, "the data is not to be read");
+                buf.copy_from_slice(&self.index[small(at)..][..buf.len()]);
+                Ok(())
+            }
+        }
+
+        // Three nodes (`docs/spec/eg-adjacency.md` § 3): a list of one entry in one byte, the
+        // longest list, and one of 16 entries, whose record of 20 bytes lies between the two.
+        let (longest, record) = (u64::from(u32::MAX), (5_u64 << 30) - 1);
+        let (place, entries) = (record + 20, 1 + longest + 16);
+        let data = place + 1;
+        let codes = u64::from_le_bytes([4, 0x80, 0x80, 0, 0, 0, 0, 0]);
+        let index: Vec<u8> = [
+            // The header, the line of the nodes, the last line, the items of the long lists.
+            [u64::from_le_bytes(*b"EGADJIDX"), 2, 3, entries],
+            [data, 8, 0, 0],
+            [place, 1 << 47, codes, 0],
+            [0; 4],
+            [data | 8 << 48, entries, 0, 0],
+            [0; 4],
+            [longest, place, longest + 16, 20],
+        ]
+        .as_flattened()
+        .iter()
+        .flat_map(|word| word.to_le_bytes())
+        .collect();
+        let parsed = AdjacencyIndex::parse(&index).unwrap();
+        assert_eq!(parsed.data_ranges(0..2), [0..record, place..data]);
+        let entry = |name: &str, kind, offset, len, hash| Entry {
+            name: name.into(),
+            kind,
+            codec: crate::container::Codec::NONE,
+            offset,
+            len,
+            hash,
+            provenance: None,
+        };
+        let (len, hash) = (index.len() as u64, *blake3::hash(&index).as_bytes());
+        let sections = [
+            entry("adjacency.out.index", Kind::ADJACENCY_INDEX, 0, len, hash),
+            entry(
+                "adjacency.out.data",
+                Kind::ADJACENCY_DATA,
+                4096,
+                data,
+                [0; 32],
+            ),
+        ];
+        let memory = Memory::from(Arc::new(Budget::new(1 << 30)));
+        let file = Unread { index, data };
+        let refused = compute(&file, &sections, (true, false), &memory).unwrap_err();
+        let bytes = match &refused {
+            DigestError::Budget(e) if cfg!(target_pointer_width = "64") => e.needed,
+            DigestError::TooLarge(bytes) if cfg!(target_pointer_width = "32") => *bytes,
+            _ => 0,
+        };
+        assert_eq!(bytes, 5 << 30, "{refused}");
     }
 }

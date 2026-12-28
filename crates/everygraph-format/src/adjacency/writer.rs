@@ -231,10 +231,10 @@ impl ListWriter {
     ///
     /// The budget or the allocator has no room for them.
     pub fn reserve(&mut self, nodes: u32, entries: u64) -> Result<(), MemoryError> {
-        self.lines.try_reserve(line_count(nodes))?;
         // More units than the target addresses are refused as more than its memory.
         let units = usize::try_from(units_bound(nodes.into(), entries)).unwrap_or(usize::MAX);
-        self.table.try_reserve(units)
+        self.table.try_reserve(units)?;
+        self.lines.try_reserve(line_count(nodes))
     }
 
     /// Makes room for the lines and the table of all `parts`, which come after its lists in order.

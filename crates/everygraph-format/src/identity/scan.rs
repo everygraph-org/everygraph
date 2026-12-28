@@ -123,9 +123,9 @@ impl<'f, S: ByteSource> Bytes<'f, S> {
                 .each_ref()
                 .map(|r| &all[small(r.start)..small(r.end)]));
         }
-        let [first, second] = ranges.each_ref().map(|r| small(r.end - r.start));
+        let [first, second] = ranges.each_ref().map(|r| r.end - r.start);
         lengthen(buf, first + second, held)?;
-        let (a, b) = buf.split_at_mut(first);
+        let (a, b) = buf.split_at_mut(small(first));
         for (range, out) in ranges.iter().zip([&mut *a, &mut *b]) {
             self.source
                 .read_at(self.offset + range.start, out)
@@ -155,14 +155,15 @@ pub(crate) fn whole<'f, S: ByteSource>(
 /// pages. A buffer that grows gets exactly `len`, in a new block made after the old one
 /// is freed: every caller overwrites the whole buffer, so nothing is copied, and the two
 /// blocks are never held together. A doubled capacity would be memory no reservation
-/// holds, as large as the longest list (a hub's).
+/// holds, as large as the longest list (a hub's). A length above [`MAX_READ`], which the target
+/// may not address, is refused.
 fn lengthen<T: Copy + Default, A: Allocator>(
     buf: &mut Vec<T, A>,
-    len: usize,
+    len: u64,
     held: &mut Reservation,
 ) -> Result<(), Stop> {
-    if len > buf.capacity() {
-        let new = len as u64 * size_of::<T>() as u64;
+    if len > buf.capacity() as u64 {
+        let new = len * size_of::<T>() as u64;
         if new > MAX_READ {
             return Err(Stop::TooLarge(new));
         }
@@ -171,9 +172,9 @@ fn lengthen<T: Copy + Default, A: Allocator>(
             .map_err(Stop::Budget)?;
         buf.clear();
         buf.shrink_to_fit();
-        buf.reserve_exact(len);
+        buf.reserve_exact(small(len));
     }
-    buf.resize(len, T::default());
+    buf.resize(small(len), T::default());
     Ok(())
 }
 
