@@ -11,6 +11,9 @@
 # `tests=--workspace`): the packages whose tests it ran, at tier `pr`. It is no FLAGS, so no
 # merge takes it for a green gate: `merge` leaves out the tests of those packages alone.
 #
+# A mark says nothing of the files that git ignores (/data/, /target/): a test that reads one
+# may pass where it is and fail where it is not.
+#
 #   tools/green_tree.sh tree               the tree of HEAD, when the work tree has no
 #                                          change git sees (modified or untracked); else
 #                                          nothing

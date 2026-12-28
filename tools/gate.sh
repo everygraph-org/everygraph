@@ -44,8 +44,10 @@
 #
 # A green `merge` or `full` run of every step on a work tree with no change against HEAD
 # records its tree with tools/green_tree.sh (flags `merge` or `merge+full`, then `+miri`,
-# `+oracle`, `+seeded`), unless $EVERYGRAPH_BASE is no commit of origin/dev: a merge need not run the gate on that tree again. A green `changed`
-# records the packages whose tests it ran.
+# `+oracle`, `+seeded`): a merge need not run the gate on that tree again. A green `changed`
+# records the packages whose tests it ran. Nothing is recorded when $EVERYGRAPH_BASE is no
+# commit of origin/dev, or when a variable gives the tests another compiler, other flags or
+# other time limits (`other_ways`): a job of the queue, with its long limits, leaves no mark.
 #
 # A gate uses every core, and half of them while a measurement of time runs
 # (tools/host_lock.sh). A long run (a mutant run, the nightly sizes) gets what it leaves. The
@@ -114,6 +116,11 @@ fi
 # The clean tree of this run, for tools/green_tree.sh; nothing when only some steps run.
 tree=""
 [ "$mode" = fast ] || [ "$mode" = list ] || [ -n "$only" ] || tree=$(tools/green_tree.sh tree)
+other_ways=$(compgen -e | grep -E '^(NEXTEST_PROFILE|RUSTUP_TOOLCHAIN|RUSTC|CARGO_PROFILE_.+|(CARGO_(ENCODED|BUILD|TARGET_.+)_)?RUSTFLAGS)$' | paste -sd, || true)
+if [ -n "$tree" ] && [ -n "$other_ways" ]; then
+  echo "[gate] neither records its tree nor reads its marks: set are $other_ways" >&2
+  tree=""
+fi
 # packages_of NAME...: the nextest filter of these packages.
 packages_of() { local out; out=$(printf ' | package(=%s)' "$@"); echo "${out# | }"; }
 # Whether only documents differ, and the filter of the tests that read them.

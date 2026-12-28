@@ -308,6 +308,10 @@ commit_all c
 touch "$tmp/tests-fail"
 expect "a red one neither" "gate: red changed failed=changed-build,changed no" "$(changed s2) $([ -s "$marks" ] && echo yes || echo no)"
 rm "$tmp/tests-fail"
+for v in NEXTEST_PROFILE=queue RUSTUP_TOOLCHAIN=nightly RUSTFLAGS=-Cdebug-assertions=off CARGO_PROFILE_DEV_OPT_LEVEL=3; do
+  expect "nor one with ${v%%=*} set: its tests ran in another way" "gate: green changed no" \
+    "$(export "${v?}"; changed s2 | tail -n 1) $([ -s "$marks" ] && echo yes || echo no)"
+done
 expect "no mark: every test" "$all" "$(merged s3)"
 changed s4 >/dev/null
 expect "the mark names the packages that ran" "$(git -C "$repo" rev-parse 'HEAD^{tree}') tests=c" "$(cat "$marks")"
@@ -316,6 +320,7 @@ expect "on its tree, \`merge\` builds every test and leaves out those that ran" 
 expect "and says so" 1 "$(grep -c 'nextest leaves out what .* passed on this tree: c$' "$tmp/err-s5")"
 expect "and leaves out no other step" "$(grep -oE '^\[gate\] [a-z0-9-]+ (ok|FAILED)' "$tmp/err-s3")" \
   "$(grep -oE '^\[gate\] [a-z0-9-]+ (ok|FAILED)' "$tmp/err-s5")"
+expect "with other time limits: all run" "$all" "$(merged s6 NEXTEST_PROFILE=queue)"
 expect "at another tier the tests are others: all run" "${all//none/nightly}" "$(merged s6 EVERYGRAPH_TIER=nightly)"
 echo more >>"$repo/crates/c/new.rs"
 expect "with a change that is not in the tree: all run" "$all" "$(merged s7)"
