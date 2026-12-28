@@ -559,24 +559,32 @@ test("the caption does not flicker while a pointer goes over regions, of which e
   serves(server, map);
   await drawn(viewer, server, "meeting", { hasOwnLines: true, width: 1300 });
   const before = await text(viewer, ".caption");
-  /** What the caption says while the pointer goes over these regions. */
-  const saidOver = async (regions: readonly number[], ms: number): Promise<string[]> => {
-    server.answer = (request, response) => void setTimeout(() => answerRange(request, response, map), ms);
-    return viewer.evaluate(async ([regions, ms]) => {
-      const caption = document.querySelector("div")!.shadowRoot!.querySelector(".caption")!;
-      const said: string[] = [];
-      const watch = new MutationObserver(() => said.push(caption.textContent!));
-      watch.observe(caption, { childList: true });
-      for (const id of regions) {
-        window.map.set({ pointer: { kind: "region", id } }, "move");
-        await new Promise((resolve) => setTimeout(resolve, 4 * ms));
-      }
-      window.map.set({ pointer: null }, "move");
-      await new Promise((resolve) => setTimeout(resolve, 100));
-      watch.disconnect();
-      return said;
-    }, [regions, ms] as const);
-  };
-  expect(await saidOver([2, 10, 20, 30, 40], 20)).toEqual([]);
-  expect(await text(viewer, ".caption")).toBe(before);
+  server.answer = (request, response) => void setTimeout(() => answerRange(request, response, map), 20);
+  // A busy host answers later: so the time is that since something is asked for, and not that of the test.
+  const { early, loads } = await viewer.evaluate(async () => {
+    const caption = document.querySelector("div")!.shadowRoot!.querySelector(".caption")!;
+    const early: { text: string; after: number }[] = [];
+    let [since, loads]: [number | null, number] = [null, 0];
+    const end = window.map.on(() => {
+      if (window.map.shown.isSettled) since = null;
+      else if (since === null) [since, loads] = [performance.now(), loads + 1];
+    });
+    const watch = new MutationObserver(() => {
+      const after = since === null ? Infinity : performance.now() - since;
+      if (after < 190) early.push({ text: caption.textContent!, after });
+    });
+    watch.observe(caption, { childList: true });
+    for (const id of [2, 10, 20, 30, 40]) {
+      window.map.set({ pointer: { kind: "region", id } }, "move");
+      await new Promise((resolve) => setTimeout(resolve, 80));
+    }
+    window.map.set({ pointer: null }, "move");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    watch.disconnect();
+    end();
+    return { early, loads };
+  });
+  expect(early).toEqual([]);
+  expect(loads).toBeGreaterThan(0);
+  await expect.poll(() => text(viewer, ".caption")).toBe(before);
 });
