@@ -166,8 +166,8 @@ const ENDS: u64 = 128;
 ///   (20), in the fast mode the frontier as it is cut (8). A round is at most every node;
 /// - refinement: of local moving a community and a tie draw (8), a refined community and its
 ///   mass (12). In the deterministic mode the blocks of the schedule, no more than the nodes
-///   (8), and what each node decided (4); and for the nodes of the blocks that run at once
-///   their list (4) and the communities that gained (12). In the fast mode the schedule (4)
+///   (8), and what each node decided (4); and for the nodes of a sub-round their list (4) and
+///   the communities that gained (12). In the fast mode the schedule (4)
 ///   and a frontier as it is cut (8);
 /// - the quotient graph's build: the communities of local moving and of refinement (8),
 ///   the members (4), and for each refined community where its members start, the entries
