@@ -23,10 +23,10 @@ test("the three amounts of a view are those of a recount of the file", async ({ 
   const maps = await counted();
   for (const name of ["full", "directed-pairs", "grouped", "lone"]) {
     await drawn(viewer, server, name, { hasOwnLines: true });
-    const views = maps.get(`${name}.egmap`)!.filter(({ view }) => view.width === 900).slice(0, 12);
+    const views = maps.get(`${name}.egmap`)!.views.filter(({ view }) => view.width === 900).slice(0, 12);
     // The map itself is as large as the view that was counted.
     await drawn(viewer, server, name, { hasOwnLines: true, height: 700 + await strips(viewer) });
-    for (const { view: { x, y, zoom, width, height }, map, ...said } of views) {
+    for (const { view: { x, y, zoom, width, height }, map, marks: _, things: __, ...said } of views) {
       const { size, limits, home } = await viewer.evaluate(() => ({ size: window.map.size, limits: window.map.limits, home: window.map.home }));
       expect(size).toEqual({ width, height });
       if (zoom < limits.least || zoom > limits.most) continue;

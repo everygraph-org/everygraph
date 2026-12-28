@@ -50,6 +50,10 @@ export interface Shown {
   readonly regions: readonly Place[];
   readonly nodes: readonly Place[];
   readonly labels: readonly LabelPlace[];
+  /** What is written over them: the markers, then the amounts of the strongest lines that are lit. */
+  readonly plates: readonly Plate[];
+  /** Those with both ends in the view, but for the dashes; without those that are lit. */
+  readonly lines: readonly Line[];
   /** The degree of a node under the pointer that has more links than are lit; null for any other thing. */
   readonly degree: bigint | null;
   /** How much of the graph the lines show; null while the view moves or loads, where a part of it failed, and for a map without links. */
@@ -515,10 +519,17 @@ class DrawnMap implements MapHandle {
   }
 
   #see(): Shown {
-    const { regions, nodes } = this.#theScene();
+    const { regions, nodes, lines } = this.#theScene();
     const { camera } = this.#state;
     const [k, zoom] = [scaleOf(camera.zoom), zoomIn(camera)];
     const { width, height } = this.#size;
+    /** Whether a disc is in the view, in pixels. */
+    const isIn = (x: number, y: number, r: number): boolean => {
+      const [dx, dy] = [Math.max(-x, x - width, 0), Math.max(-y, y - height, 0)];
+      return dx * dx + dy * dy <= r * r;
+    };
+    // Of a node a line needs the point.
+    const isEndIn = ({ x, y, r, isNode }: Line["ends"][number]): boolean => isIn(...toScreen(camera, this.#size, x, y), isNode ? 0 : r * k);
     const seen = (discs: Discs, kind: Entity["kind"]): Place[] => {
       const places: Place[] = [];
       for (let i = 0; i < discs.count; i++) {
@@ -527,8 +538,7 @@ class DrawnMap implements MapHandle {
         const { x: mx, y: my, r: mr } = discAt(discs, i);
         const [x, y] = toScreen(camera, this.#size, mx, my);
         const r = kind === "node" ? Math.min(mr * k, NODE_PX) : mr * k;
-        const [dx, dy] = [Math.max(-x, x - width, 0), Math.max(-y, y - height, 0)];
-        if (dx * dx + dy * dy < r * r) places.push({ kind, id: discs.id[i]!, x, y, r });
+        if (isIn(x, y, r)) places.push({ kind, id: discs.id[i]!, x, y, r });
       }
       return places;
     };
@@ -539,7 +549,8 @@ class DrawnMap implements MapHandle {
     const isSettled = this.#asking === 0 && parts.every(({ isSettled }) => isSettled);
     const failure = parts.find(({ failure }) => failure !== undefined)?.failure;
     return {
-      regions: seen(regions, "region"), nodes: seen(nodes, "node"), labels: this.#placed,
+      regions: seen(regions, "region"), nodes: seen(nodes, "node"), labels: this.#placed, plates: this.#labels.plates,
+      lines: lines.list.filter(({ first, last, isDash, ends }) => first <= zoom && zoom < last && !isDash && ends.every(isEndIn)),
       degree: this.#theLit()?.degree ?? null, selected, isSettled, failure,
       sums: isSettled && failure === undefined && this.#flight === null ? sums : null,
     };

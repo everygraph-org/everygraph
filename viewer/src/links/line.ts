@@ -34,7 +34,7 @@ export interface Line {
   readonly isDash: boolean;
   /** What it stands for, in the main measure. */
   readonly amount: Amount;
-  /** How far the control point of its curve is from the middle, a part of its length; to the right of the way. */
+  /** How far its curve goes from the straight way, a part of that; to the right of it. The control point is twice as far. */
   readonly bow: number;
   /** In pixels. */
   readonly width: number;
@@ -82,13 +82,18 @@ export interface Lit {
   readonly ends: readonly Far[];
   /** All its links together, and each way in a graph with directions. */
   readonly total: { readonly amount: Amount; readonly ways: readonly [out: Amount, back: Amount] | null } | null;
+  /** What `ends` do not have: of a region, its links to single nodes outside the regions around it, and what no row says. */
+  readonly unlisted: Amount;
+  /** The main one, and whether some of it may be negative: then a part of it is one of the pairs. */
   readonly measure: Measure;
+  readonly isSigned: boolean;
 }
 
 /** The regions of a map, and what joins them, in the main measure. */
 export interface Overview {
-  /** How many things are drawn at the top, how many pairs of them are joined; null for the pairs when the file does not say them all. */
+  /** How many regions there are at the top, how many nodes beside them, and how many pairs of all these are joined: null when the file does not say it. */
   readonly regions: number;
+  readonly nodes: number;
   readonly pairs: number | null;
   readonly inside: Amount;
   readonly between: Amount;

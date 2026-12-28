@@ -64,7 +64,7 @@ function goTo(map: MapHandle, entity: Entity, at: Disc): void {
   map.set({ selection: entity, goal: entity.kind === "region" && at.r > 0 ? near : { ...goal, x: at.x, y: at.y } }, "step");
 }
 
-function ofSelection(map: MapHandle, { entity, called, ends, total, degree, measure }: Selected, most: number): View {
+function ofSelection(map: MapHandle, { entity, called, ends, total, unlisted, degree, measure, isSigned }: Selected, most: number): View {
   const amountOf = (amount: Amount): string => writtenAmount(amount, measure.scale);
   const unit = unitOf(measure);
   const nameOf = (entity: Entity): { name: string; path: string } => {
@@ -74,6 +74,13 @@ function ofSelection(map: MapHandle, { entity, called, ends, total, degree, meas
   const strongest = Math.max(...ends.map(({ part }) => part), 0);
   const listed = ends.slice(0, most);
   const part = listed.reduce((sum, end) => sum + end.part, 0);
+  const isWhole = Number(unlisted) === 0;
+  const shown = [
+    ...(ends.length > 0
+      ? [PANEL.shown(listed.length, ends.length, percent(part, listed.length === ends.length && isWhole ? 0 : Math.max(1 - part, Number.MIN_VALUE)), isSigned ? "links" : unit)]
+      : isWhole ? [PANEL.nothing] : []),
+    ...(isWhole ? [] : [PANEL.unlisted(amountOf(unlisted))]),
+  ];
   const isNode = entity.kind === "node" || called?.nodes === 1;
   const { name, path } = nameOf(entity);
   return {
@@ -92,7 +99,7 @@ function ofSelection(map: MapHandle, { entity, called, ends, total, degree, meas
           const { name: text, path } = nameOf(name);
           return { name: text, small: path, amount: amountOf(amount), bar: part / strongest, go: () => goTo(map, name, at) };
         }),
-        shown: ends.length === 0 ? PANEL.nothing : PANEL.shown(listed.length, ends.length, percent(part, listed.length === ends.length ? 0 : Math.max(1 - part, Number.MIN_VALUE))),
+        shown: shown.join(". "),
         more: Math.min(ends.length - listed.length, ROWS.more),
       }]),
     ],
@@ -102,7 +109,7 @@ function ofSelection(map: MapHandle, { entity, called, ends, total, degree, meas
 function ofAll(map: MapHandle): View | null {
   const { overview } = map;
   if (overview === undefined) return null;
-  const { regions, pairs, inside, between, coupled, measure, isSigned } = overview;
+  const { regions, nodes, pairs, inside, between, coupled, measure, isSigned } = overview;
   const amountOf = (amount: Amount): string => writtenAmount(amount, measure.scale);
   const partOf = (amount: Amount, rest: Amount): { small: string; part: number } | object => {
     const whole = Number(amount) + Number(rest);
@@ -114,12 +121,12 @@ function ofAll(map: MapHandle): View | null {
     return is === undefined ? "…" : is.name ?? (is.key || nameless(entity));
   };
   return {
-    kind: PANEL.overview, title: PANEL.regions(regions), path: map.source.about.metadata.name,
+    kind: PANEL.overview, title: PANEL.top(regions, nodes), path: map.source.about.metadata.name,
     sections: [
       {
-        title: PANEL.holding, unit: unitOf(measure),
+        title: regions > 0 ? PANEL.holding : PANEL.linked, unit: unitOf(measure),
         stats: [
-          { name: PANEL.inside, amount: amountOf(inside), ...partOf(inside, between) },
+          ...(regions > 0 ? [{ name: PANEL.inside, amount: amountOf(inside), ...partOf(inside, between) }] : []),
           { name: PANEL.between, amount: amountOf(between), ...partOf(between, inside) },
         ],
       },

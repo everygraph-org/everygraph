@@ -4,17 +4,19 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { everyLine } from "../../src/links/layer.ts";
-import type { Sums } from "../../src/links/sums.ts";
+import { isInBox } from "../../src/links/sums.ts";
 import { Loader } from "../../src/load/loader.ts";
 import type { Source } from "../../src/source/source.ts";
 import { openMap } from "../../src/source/static.ts";
 import { toMap, zoomIn, type Camera, type Size } from "../../src/view/view.ts";
-import type { Area } from "../../src/links/line.ts";
-import { counted, mapFile } from "./expected.ts";
+import type { Area, Line, LineLayer } from "../../src/links/line.ts";
+import { counted, isAmount, mapFile, nameOf } from "./expected.ts";
 import { graphSource, graphTile, type Graph } from "./graph.ts";
 
-/** Of a reader who goes from view to view on one map. */
-async function* sumsOf(source: Source, views: readonly (Camera & Size)[]): AsyncGenerator<Sums | null> {
+/** What a reader who goes from view to view on one map finds in each. */
+async function* seenIn<V extends Camera & Size, T>(
+  source: Source, views: readonly V[], ask: (layer: LineLayer, box: Area, zoom: number, view: V, lines: readonly Line[]) => T,
+): AsyncGenerator<T> {
   let told = Promise.withResolvers<void>();
   const changed = (): void => told.resolve();
   const loader = new Loader(source, (await source.tile(0, 0, 0))!, 1 << 24, changed);
@@ -22,11 +24,11 @@ async function* sumsOf(source: Source, views: readonly (Camera & Size)[]): Async
   for (const view of views) {
     loader.want(view, view);
     for (;;) {
-      layer.of(loader.held);
+      const { lines } = layer.of(loader.held);
       const box = [...toMap(view, view, 0, 0), ...toMap(view, view, view.width, view.height)] as const;
-      const sums = layer.sums(box, zoomIn(view));
+      const found = ask(layer, box, zoomIn(view), view, lines);
       if (layer.isSettled && loader.held.isSettled) {
-        yield sums;
+        yield found;
         break;
       }
       await told.promise;
@@ -41,21 +43,20 @@ test("the three amounts of a view are those of a recount from the links", async 
   const maps = await counted();
   assert.ok(maps.size > 20, `${maps.size} maps`);
   let whole = 0;
-  for (const [name, all] of maps) {
+  for (const [name, { views: all }] of maps) {
     const source = await openMap(await mapFile(name), 1 << 26);
     const { arrays, metadata: { measures: [main] } } = source.about;
     const [total] = await source.values(`measures.${main!.name}.internal`, 0, 1);
     let at = 0;
-    for await (const sums of sumsOf(source, all.map(({ view }) => view))) {
-      const { map, view, ...said } = all[at++]!;
+    for await (const sums of seenIn(source, all.map(({ view }) => view), (layer, box, zoom) => layer.sums(box, zoom))) {
+      const { map, view, marks: _m, things: _t, ...said } = all[at++]!;
       const what = `${map} at ${JSON.stringify(view)}`;
       assert.notEqual(sums, null, what);
       const { drawn, leftOut, inside, measure: _, isSigned: __, ...counts } = sums!;
       const { drawn: d, leftOut: l, inside: i, ...counted } = said;
       assert.deepEqual(counts, counted, what);
       for (const [is, told] of [[drawn, d], [leftOut, l], [inside, i]] as const) {
-        if (typeof told === "string") assert.equal(is, BigInt(told), what);
-        else assert.ok(typeof is === "number" && Math.abs(is - told) <= 1e-9 * Math.max(1, Math.abs(told)), `${what}: ${is} is not ${told}`);
+        assert.ok(isAmount(is, told), `${what}: ${is} is not ${told}`);
       }
       // Of the whole map, with no loop that only an open region has.
       if (view.zoom > 0 || view.width !== 256 || arrays.has("adjacency.loops")) continue;
@@ -65,6 +66,76 @@ test("the three amounts of a view are those of a recount from the links", async 
     }
   }
   assert.ok(whole > 10, `${whole} whole maps`);
+});
+
+test("in every view the pairs with a line are those of the recount", async () => {
+  let seen = 0;
+  for (const [name, { views }] of await counted()) {
+    const [source, all] = [await openMap(await mapFile(name), 1 << 26), views.filter(({ marks }) => marks !== undefined)];
+    let at = 0;
+    for await (const marks of seenIn(source, all.map(({ view }) => view), (_, box, zoom, __, lines) => {
+      const isIn = isInBox(box);
+      return lines.filter(({ first, last, isDash, ends }) => first <= zoom && zoom < last && !isDash && ends.every((end) => isIn(end.isNode ? { ...end, r: 0 } : end)))
+        .map(({ ends }) => ends.map(nameOf).sort().join(" - "));
+    })) {
+      const { view, marks: told } = all[at++]!;
+      assert.deepEqual(marks.sort(), told!.map((pair) => pair.toSorted().join(" - ")).sort(), `${name} at ${JSON.stringify(view)}`);
+      seen += marks.length;
+    }
+  }
+  assert.ok(seen > 1000, `${seen} lines`);
+});
+
+test("what the links of a region or a node lead to is that of the recount, and all of it adds up to what crosses its edge", async () => {
+  const wheres = { here: 0, away: 0, hidden: 0 };
+  for (const [name, { views }] of await counted()) {
+    const source = await openMap(await mapFile(name), 1 << 26);
+    const all = views.flatMap(({ view, things = [] }) => things.map((thing) => ({ ...view, thing })));
+    let at = 0;
+    for await (const lit of seenIn(source, all, (layer, box, zoom, { thing: { thing } }) => {
+      const [kind, id] = thing.split(" ") as ["region" | "node", string];
+      return layer.lit({ kind, id: Number(id) }, box, zoom);
+    })) {
+      const { thing: said, ...view } = all[at++]!;
+      const what = `${name}, ${said.thing} at ${JSON.stringify(view)}`;
+      const { me, isHere, total, unlisted, ends, lines, dashes, isSigned } = lit!;
+      assert.deepEqual([nameOf(me!), isHere], [said.thing, said.isHere], what);
+      assert.ok(isAmount(total!.amount, said.total), `${what}: ${total!.amount} is not ${said.total}`);
+      assert.ok(isAmount(unlisted, said.unlisted), `${what}: ${unlisted} is not ${said.unlisted}`);
+      if (!isSigned) for (const [i, way] of (said.ways ?? []).entries()) assert.ok(isAmount(total!.ways![i]!, way), `${what}: way ${i}`);
+      const order = (a: readonly [string, ...unknown[]], b: readonly [string, ...unknown[]]): number => (a[0] < b[0] ? -1 : 1);
+      const [is, told] = [ends.map(({ name, where, amount }) => [nameOf(name), where, amount] as const).sort(order), said.ends.toSorted(order)];
+      assert.deepEqual(is.map(([name, where]) => [name, where]), told.map(([name, where]) => [name, where]), what);
+      for (const [i, [end, , amount]] of is.entries()) assert.ok(isAmount(amount, told[i]![2]), `${what}: ${end} has ${amount}, not ${told[i]![2]}`);
+      // The strongest first, and a line to each that is here.
+      if (!isSigned) assert.ok(ends.every(({ amount }, i) => i === 0 || ends[i - 1]!.amount >= amount), what);
+      const here = ends.filter(({ where }) => where === "here");
+      assert.equal(lines.length, here.length, what);
+      assert.equal(dashes, lines.filter(({ isDash }) => isDash).length, what);
+      for (const { where } of ends) wheres[where]++;
+    }
+  }
+  assert.ok(Object.values(wheres).every((count) => count > 10), JSON.stringify(wheres));
+});
+
+test("what is in the regions at the top, between them, and the most tightly coupled pairs are those of the recount", async () => {
+  let seen = 0;
+  for (const [name, { overview: said }] of await counted()) {
+    const source = await openMap(await mapFile(name), 1 << 26);
+    const view = { x: 0.5, y: 0.5, zoom: 0, width: 256, height: 256 };
+    for await (const overview of seenIn(source, [view], (layer) => layer.overview)) {
+      const { regions, nodes, pairs, inside, between, coupled } = overview!;
+      // A map with pairs that no list says has no number of them.
+      assert.deepEqual([regions, nodes, pairs ?? said.pairs], [said.regions, said.nodes, said.pairs], name);
+      assert.ok(isAmount(inside, said.inside) && isAmount(between, said.between), `${name}: ${inside} and ${between}`);
+      assert.deepEqual(coupled.map(({ ends }) => ends.map(nameOf)), said.coupled.map(([a, b]) => [a, b]), name);
+      for (const [i, { amount, times }] of coupled.entries()) {
+        assert.ok(isAmount(amount, said.coupled[i]![2]) && Math.abs(times / said.coupled[i]![3] - 1) < 1e-9, `${name}: pair ${i}`);
+      }
+      seen += coupled.length;
+    }
+  }
+  assert.ok(seen > 30, `${seen} pairs`);
 });
 
 /** Those of a made graph in a part of the map, as numbers. */

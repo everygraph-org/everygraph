@@ -62,10 +62,10 @@
 .panel h3 { display: flex; justify-content: space-between; margin-bottom: var(--space-2); }
 .panel legend { float: left; width: 100%; padding: 0; margin-bottom: var(--space-2); }
 .choices { display: flex; flex-wrap: wrap; }
-.choices label { flex: 1; cursor: pointer; }
+.choices label { flex: 1 1 auto; cursor: pointer; }
 .choices input { position: absolute; opacity: 0; }
 .choices label span {
-  display: block; padding: 0 var(--space-1); text-align: center; white-space: nowrap; font-size: var(--text-sm); line-height: var(--control-sm);
+  display: block; padding: 0 var(--space-2); text-align: center; white-space: nowrap; font-size: var(--text-sm); line-height: var(--control-sm);
   border: var(--border) solid var(--line-strong); border-radius: var(--radius-xs); color: var(--ink-2);
 }
 .choices input:checked + span { border-color: var(--accent); color: var(--accent-ink); font-weight: var(--weight-medium); }

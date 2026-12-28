@@ -26,7 +26,7 @@ const add = (a: Amount, b: Amount): Amount => (typeof a === "bigint" ? a + (b as
 const less = (a: Amount, b: Amount): Amount => (typeof a === "bigint" ? a - (b as bigint) : a - (b as number));
 
 /** What joins the selection to the rest, and where one reads it: by a line, at the border, or in the panel. */
-export function saidOfSelected({ entity: { kind }, isHere, total, dashes, ends, markers, measure }: Selected, hasLines: boolean): string[] {
+export function saidOfSelected({ entity: { kind }, isHere, total, unlisted, dashes, ends, markers, measure }: Selected, hasLines: boolean): string[] {
   if (!isHere) return [CAPTION.outside(kind)];
   if (total === null) return [];
   const nothing = typeof total.amount === "bigint" ? 0n : 0;
@@ -36,12 +36,13 @@ export function saidOfSelected({ entity: { kind }, isHere, total, dashes, ends, 
   if (!hasLines) return said;
   const here = ends.filter(({ where }) => where === "here");
   const [drawn, marked] = [here, (markers ?? []).flatMap(({ end }) => end ?? [])].map((all) => all.reduce((sum, { amount }) => add(sum, amount), nothing)) as [Amount, Amount];
-  const rest = less(less(total.amount, drawn), marked);
+  const rest = less(less(less(total.amount, drawn), marked), unlisted);
   if (here.length > 0) said.push(CAPTION[total.ways === null ? "here" : "hereBoth"](written(drawn), isOne(drawn, measure), here.length));
   if (dashes > 0) said.push(CAPTION.dashes(dashes));
   // Of a sum that is rounded, what is left may be the rounding.
   if (markers !== undefined && markers.length > 0) said.push(CAPTION.markers(markers.length, written(marked)));
   if (markers !== undefined && (typeof rest === "bigint" ? rest !== 0n : Math.abs(rest) > 1e-9 * Math.abs(Number(total.amount)))) said.push(CAPTION.listed(written(rest)));
+  if (Number(unlisted) !== 0) said.push(CAPTION.unlisted(written(unlisted)));
   return said;
 }
 

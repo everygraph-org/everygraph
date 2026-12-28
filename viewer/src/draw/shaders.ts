@@ -176,7 +176,7 @@ float curve() {
   p0 = toView(a_from.xy);
   p2 = toView(a_to.xy);
   vec2 way = p2 - p0;
-  p1 = 0.5 * (p0 + p2) + a_form.x * vec2(-way.y, way.x);
+  p1 = 0.5 * (p0 + p2) + 2.0 * a_form.x * vec2(-way.y, way.x);
   float far = max(length(way), 1e-3);
   float r0 = radius(a_from.z, a_ends.x);
   float r1 = radius(a_to.z, a_ends.y);

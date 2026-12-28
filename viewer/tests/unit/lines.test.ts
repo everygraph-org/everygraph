@@ -271,6 +271,18 @@ test("under the pointer a region has a line to all that pairs join it to, inside
   assert.deepEqual(await lit(1, 1), [["region 1 - region 2", "4"]]);
 });
 
+test("what no list says of a region is said to be so: a link to a node beside the region around it", async () => {
+  const graph: Graph = { ...nested, nodes: 41, links: [...nested.links, [0, 40]] };
+  const { source } = graphSource(graph);
+  for (const [id, unlisted] of [[3, 1n], [4, 0n], [1, 0n]] as const) {
+    const { lit } = await litAt(source, [graphTile(graph)], 1, { kind: "region", id });
+    assert.equal(lit!.unlisted, unlisted, `region ${id}`);
+    assert.equal(lit!.ends.reduce((sum, { amount }) => sum + (amount as bigint), lit!.unlisted as bigint), lit!.total!.amount);
+    // The part of an end is one of all links, those that are not listed too.
+    assert.equal(lit!.ends[0]!.part, Number(lit!.ends[0]!.amount) / Number(lit!.total!.amount));
+  }
+});
+
 test("under the pointer a node has all its links: to each node of an open region, and to a closed region together", async () => {
   const lit = async (zoom: number): Promise<string[]> => {
     const { lit } = await litAt(graphSource(nested).source, [graphTile(nested)], zoom, { kind: "node", id: 0 });

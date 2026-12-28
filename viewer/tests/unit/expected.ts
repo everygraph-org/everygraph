@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { createReadStream, openAsBlob } from "node:fs";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import type { Where } from "../../src/links/reach.ts";
 import type { ArrayEntry, Values } from "../../src/format/arrays.ts";
 import { FORMAT } from "../../src/format/bytes.ts";
 import type { Extent, Metadata, Unknown } from "../../src/format/metadata.ts";
@@ -62,17 +63,43 @@ export interface Counted {
   readonly drawn: string | number;
   readonly leftOut: string | number;
   readonly inside: string | number;
+  /** Of the first views alone: the pairs with a line, and what some regions and nodes are joined to. */
+  readonly marks?: readonly (readonly [string, string])[];
+  readonly things?: readonly CountedThing[];
+}
+/** What the links of a region or a node lead to; each thing is written as `region 3`. */
+export interface CountedThing {
+  readonly thing: string;
+  readonly isHere: boolean;
+  readonly total: string | number;
+  readonly ways: readonly (string | number)[] | null;
+  readonly unlisted: string | number;
+  readonly ends: readonly (readonly [name: string, where: Where, amount: string | number])[];
+}
+export interface CountedTop {
+  readonly regions: number;
+  readonly nodes: number;
+  readonly pairs: number;
+  readonly inside: string | number;
+  readonly between: string | number;
+  readonly coupled: readonly (readonly [a: string, b: string, amount: string | number, times: number])[];
 }
 
 /** All that it counted, by map. */
-export async function counted(): Promise<Map<string, Counted[]>> {
-  const maps = new Map<string, Counted[]>();
+export async function counted(): Promise<Map<string, { readonly overview: CountedTop; readonly views: Counted[] }>> {
+  const maps = new Map<string, { overview: CountedTop; views: Counted[] }>();
   for await (const line of linesOf("sums.jsonl")) {
-    const one = JSON.parse(line) as Counted;
-    maps.set(one.map, [...maps.get(one.map) ?? [], one]);
+    const one = JSON.parse(line) as Counted | { map: string; overview: CountedTop };
+    if ("overview" in one) maps.set(one.map, { overview: one.overview, views: [] });
+    else maps.get(one.map)!.views.push(one);
   }
   return maps;
 }
+/** Whether an amount is the one that was counted: of binary64 values a sum depends on the order. */
+export const isAmount = (is: number | bigint, told: string | number): boolean =>
+  (typeof told === "string" ? is === BigInt(told) : typeof is === "number" && Math.abs(is - told) <= 1e-9 * Math.max(1, Math.abs(told)));
+/** As `Counted` names a thing. */
+export const nameOf = ({ kind, id }: { readonly kind: string; readonly id: number }): string => `${kind} ${id}`;
 
 export const errorOf = (said: Said | undefined): string | undefined =>
   said !== null && typeof said === "object" && "error" in said ? (said.error as string) : undefined;

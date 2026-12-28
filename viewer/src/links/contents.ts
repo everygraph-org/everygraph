@@ -211,21 +211,23 @@ export interface Outer {
   /** In the main measure, of the whole region: both ways together, and in a graph with directions each. */
   readonly total: Amount;
   readonly ways: Ways | null;
+  /** The total in the measure that counts. */
+  readonly counted: Amount;
 }
 
 export async function outerOf(source: Source, tree: Tree, amounts: Amounts, id: number, signal: AbortSignal): Promise<Outer> {
   const [from, to] = await spanOf(source, tree, OUTER, id, id + 1);
-  const [ids, joint, crossing] = await Promise.all([
+  const [ids, joint, ways, counted] = await Promise.all([
     source.values(OUTER.values, from, to, signal), amounts.of("outer", from, to, signal),
-    Promise.all(amounts.crossingOf(amounts.main).map((array) => tree.values(array, id, id + 1))),
+    ...[amounts.main, amounts.counted].map((measure) =>
+      Promise.all(amounts.crossingOf(measure).map(async (array) => (await tree.values(array, id, id + 1))[0]!))) as [Promise<Amount[]>, Promise<Amount[]>],
   ]);
   const regions = await Promise.all(listOf(ids).map((id) => {
     need(Number(id) < source.about.regions, `array ${OUTER.values}: there is no region ${id}`);
     return tree.region(Number(id));
   }));
-  const ways = crossing.map(([amount]) => amount!);
   return {
-    row: regions.map((region, i) => ({ region, joint: joint(i) })), total: ways.reduce(add),
+    row: regions.map((region, i) => ({ region, joint: joint(i) })), total: ways.reduce(add), counted: counted.reduce(add),
     ways: amounts.isDirected ? ways as unknown as Ways : null,
   };
 }

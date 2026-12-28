@@ -104,6 +104,8 @@ export class Labels {
   #last = 0;
   /** Whether a form comes or goes, so that another picture must follow. */
   isMoving = false;
+  /** The markers and the amounts of the last picture. */
+  plates: readonly Plate[] = [];
 
   constructor(on: CanvasRenderingContext2D) {
     this.#on = on;
@@ -128,7 +130,7 @@ export class Labels {
 
     const [k, zoom] = [scaleOf(camera.zoom), zoomIn(camera)];
     this.#change(labels, quarterOf(zoom), now, ms);
-    const plates = [...markers, ...this.#amounts(said, markers, style, camera, size)];
+    const plates = this.plates = [...markers, ...this.#amounts(said, markers, style, camera, size)];
     const drawn: LabelPlace[] = [];
     for (const { label, lines, isAtEdge, part } of this.#forms.values()) {
       if (part === 0) continue;

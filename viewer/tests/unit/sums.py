@@ -8,6 +8,10 @@ One line of JSON for each view of each map of the fixtures with links: `map`, `v
 and `inside`, each a string where it is exact; `pairs` and `lines`, how many pairs of things in the view
 are joined and drawn; and `dashes`. It is written from the specification alone, and takes what joins two
 things from the links one by one: the viewer takes it from the matrix and the outer rows.
+
+The first views of a map have two more: `marks`, the pairs of things with a line, and `things`, what the
+links of some regions and nodes lead to (§ 3.8, "The links of one thing"). And each map has a line with
+`overview`: how much is in the regions at the top and between them, and their most tightly coupled pairs.
 """
 
 import importlib.util
@@ -183,10 +187,11 @@ class Map:
                 pairs.append((at[a], at[b], total(c), len(links)))
                 main[at[a], at[b]] = total(self.main)
             pairs.sort()
-            found = rule.lines(r, [(*p, v) for p, v in zip(places, [*size, *(volume[u] for u in nodes)])],
+            volumes = [*size, *(volume[u] for u in nodes)]
+            found = rule.lines(r, [(*p, v) for p, v in zip(places, volumes)],
                                [(a, b, w, n) for a, b, w, n in pairs])
             self.regions[d] = {"keys": keys, "own": own, "lines": found, "main": main, "degree": degree, "lost": lost,
-                               "pairs": len(pairs)}
+                               "pairs": pairs, "volumes": volumes}
 
     def open(self, d):
         own = self.regions[d]["own"]
@@ -216,6 +221,7 @@ class Map:
         def is_open(d):
             return d == 0 and self.open(0) <= scale or d != 0 and drawn_from(("r", d)) <= scale and self.open(d) <= scale
 
+        marks = []
         pairs = lines = dashes = 0
         drawn = left = inside = 0
         for d, group in self.regions.items():
@@ -242,6 +248,7 @@ class Map:
                             pairs += 1
                             amount = self.said(self.main, self.amount(self.main, e))
                             if max(drawn_from(("n", u)), drawn_from(("n", w))) <= scale:
+                                marks.append([("n", u), ("n", w)])
                                 lines, drawn = lines + 1, drawn + amount
                             else:
                                 left += amount
@@ -250,13 +257,109 @@ class Map:
                     continue
                 pairs += 1
                 if room is not None and max(first, room) <= scale:
+                    marks.append([keys[a], keys[b]])
                     lines, drawn = lines + 1, drawn + group["main"][a, b]
                 else:
                     left += group["main"][a, b]
                 if room is None and first <= scale and 1 in (group["degree"][keys[a][1]], group["degree"][keys[b][1]]):
                     dashes += 1
+        self.seen = is_in, drawn_from, is_open, scale
+        self.marks = [[self.named(a), self.named(b)] for a, b in marks]
         return {"pairs": pairs, "lines": lines, "dashes": dashes,
                 **{name: self.plain(v) for name, v in (("drawn", drawn), ("leftOut", left), ("inside", inside))}}
+
+    def named(self, key):
+        """As the viewer names it: a node by its id in the graph."""
+        kind, i = key
+        return f"node {self.id[i]}" if kind == "n" else f"region {i}"
+
+    def holds(self, i, u):
+        return self.span[i][0] <= u < self.span[i][1]
+
+    def end_of_region(self, i, w):
+        """What a link from region `i` to node `w` outside it leads to; None where no list says it."""
+        d = self.around[i]
+        far = next((c for c in self.members[d][0] if self.holds(c, w)), None)
+        if far is not None and self.has_row(("r", i), ("r", far)):
+            return "r", far
+        if self.home[w] == d:
+            return "n", w
+        # A sibling of a region around it.
+        up = self.parent[i]
+        while up:
+            for c in self.children[self.parent[up]]:
+                if c != up and self.holds(c, w):
+                    return "r", c
+            up = self.parent[up]
+        return None
+
+    def end_of_node(self, u, w):
+        """The node, or the outermost region with it and without `u` that is closed or outside the view."""
+        is_in, _, is_open, _ = self.seen
+        for key in reversed(self.way_up(w)[:-1]):
+            if key[0] == "n" or not self.holds(key[1], u) and not (is_open(key[1]) and is_in(key)):
+                return key
+
+    def thing(self, key):
+        """All that the links of one region or node lead to, of the last view."""
+        is_in, drawn_from, _, scale = self.seen
+        kind, i = key
+        ends, total, ways, rest = defaultdict(int), 0, [0, 0], 0
+        for u, w, e in self.links:
+            if u != i if kind == "n" else not self.holds(i, u) or self.holds(i, w):
+                continue
+            both = self.amount(self.main, e)
+            amount = self.said(self.main, both)
+            total += amount
+            ways = [a + b for a, b in zip(ways, both)] if self.directed else ways
+            end = self.end_of_node(u, w) if kind == "n" else self.end_of_region(i, w)
+            if end is None:
+                rest += amount
+            else:
+                ends[end] += amount
+
+        def where(end):
+            return "away" if not is_in(end) else "here" if drawn_from(end) <= scale else "hidden"
+
+        here = is_in(key)
+        return {"thing": self.named(key), "isHere": here, "total": self.plain(total), "unlisted": self.plain(rest),
+                "ways": [self.plain(w) for w in ways] if self.directed else None,
+                "ends": sorted([self.named(end), where(end) if here else "hidden", self.plain(v)] for end, v in ends.items())}
+
+    def things(self, rng):
+        is_in, _, _, _ = self.seen
+        regions = [key for i in sorted(self.around) if is_in(key := ("r", i))]
+        nodes = [key for i in range(len(self.place)) if is_in(key := ("n", i))]
+        return [self.thing(key) for group in (regions, nodes) for key in rng.sample(group, min(3, len(group)))]
+
+    def overview(self):
+        top = 0
+        while len(self.members[top][0]) == 1 and not self.members[top][1]:
+            top = self.members[top][0][0]
+        group = self.regions[top]
+        keys, pairs, volume = group["keys"], group["pairs"], group["volumes"]
+        inside = sum(self.of_region(self.main, "internal", i) for kind, i in keys if kind == "r")
+        regions, nodes = self.members[top]
+        spans = [self.span[i] for i in regions] + [(u, u + 1) for u in nodes]
+        member = {u: n for n, (a, b) in enumerate(spans) for u in range(a, b)}
+        between = sum(self.said(self.main, self.amount(self.main, e)) for u, w, e in self.links if u < w and u in member and member[u] != member[w])
+        places = [self.disc[i] if kind == "r" else self.place[i] for kind, i in keys]
+
+        def coupling(p):
+            a, b, w, _ = p
+            return Fraction(w) / (max(volume[a], Fraction(w)) * max(volume[b], Fraction(w))) if w else 0
+
+        def way(p):
+            (ax, ay, *_), (bx, by, *_) = places[p[0]], places[p[1]]
+            return (ax - bx) * (ax - bx) + (ay - by) * (ay - by)
+
+        heavy = sorted((Fraction(p[2]) for p in pairs), reverse=True)
+        tight = sorted((p for p in pairs if Fraction(p[2]) >= heavy[(len(heavy) + 1) // 2 - 1]),
+                       key=lambda p: (-coupling(p), way(p), p[0], p[1]))[:10]
+        twice = 2 * Fraction(self.of_region(self.counted, "internal", top))
+        return {"regions": len(regions), "nodes": len(nodes), "pairs": len(pairs), "inside": self.plain(inside), "between": self.plain(between),
+                "coupled": [[self.named(keys[p[0]]), self.named(keys[p[1]]), self.plain(group["main"][p[0], p[1]]), float(coupling(p) * twice)]
+                            for p in tight]}
 
     def is_part(self, d):
         """Two regions of one parent in it are never drawn, so some pairs may have no row."""
@@ -295,6 +398,11 @@ for path in sorted(pathlib.Path(sys.argv[3]).glob("*.egmap")):
         continue
     counted = Map(path)
     counted.prepare()
-    for x, y, zoom, width, height in views(random.Random(path.name), counted):
+    print(json.dumps({"map": path.name, "overview": counted.overview()}, separators=(",", ":")))
+    some = random.Random(path.name)
+    for n, (x, y, zoom, width, height) in enumerate(views(random.Random(path.name), counted)):
+        said = counted.sums(x, y, zoom, width, height)
+        if n < 12:
+            said = {**said, "marks": counted.marks, "things": counted.things(some)}
         print(json.dumps({"map": path.name, "view": {"x": x, "y": y, "zoom": zoom, "width": width, "height": height},
-                          **counted.sums(x, y, zoom, width, height)}, separators=(",", ":")))
+                          **said}, separators=(",", ":")))

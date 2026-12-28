@@ -60,6 +60,7 @@ export const CAPTION = {
   hereBoth: (amount: string, isOne: boolean, things: number): string => `${amount} ${isOne ? "joins" : "join"} it to ${COUNT(things, "thing", "things")} on the screen`,
   markers: (n: number, amount: string): string => `${COUNT(n, "marker", "markers")} on the border ${n === 1 ? "holds" : "hold"} ${amount} more`,
   listed: (amount: string): string => `the panel lists the other ${amount}`,
+  unlisted: (amount: string): string => `${amount} not listed`,
   failed: "a part of the map could not be loaded",
 };
 
@@ -73,10 +74,12 @@ export const PANEL = {
   choices: { automatic: "Automatic", selection: "Of the selection", none: "None" },
   loading: "Loading…",
   overview: "Overview · nothing selected",
-  regions: (n: number): string => (n === 1 ? "One region" : `All ${written(n)} regions`),
+  top: (regions: number, nodes: number): string =>
+    [...(regions > 0 ? [COUNT(regions, "region", "regions")] : []), ...(nodes > 0 ? [COUNT(nodes, "node", "nodes")] : [])].join(" and "),
   holding: "Inside or between",
   inside: "Inside the regions",
   between: "Between them",
+  linked: "Links",
   coupled: "Most tightly coupled",
   both: (a: string, b: string): string => `${a} and ${b}`,
   expected: (times: number): string => `${times < 0.01 ? "under 0.01" : times.toPrecision(2)}× expected`,
@@ -90,8 +93,10 @@ export const PANEL = {
   in: "In",
   degree: "Degree",
   strongest: "Strongest connections",
-  nothing: "Nothing is joined to it.",
-  shown: (n: number, all: number, part: string): string => `Showing ${written(n)} of ${written(all)} · ${part} of the amount`,
+  nothing: "Nothing is joined to it",
+  /** The unit is that of the main measure, or where a part of that says nothing, the links. */
+  shown: (n: number, all: number, part: string, unit: string): string => `Showing ${written(n)} of ${written(all)} · ${part} of the ${unit}`,
+  unlisted: (amount: string): string => `${amount} more are not listed: they lead to single nodes, or are too many to read here`,
   more: (n: number): string => `Show ${n} more`,
   clear: "Clear the selection",
 };

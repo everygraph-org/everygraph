@@ -54,7 +54,7 @@ export interface Counted {
 }
 
 /** Whether what joins some members of a region has no row: these are in two regions of one parent that are never drawn. */
-const isPartial = ({ holders }: Inside): boolean =>
+export const isPartial = ({ holders }: Inside): boolean =>
   holders.some(({ from, to }) => holders.filter(({ id }) => from <= id && id < to).length > 1);
 
 /** Whether a part of the map has something of a disc, or a point. */

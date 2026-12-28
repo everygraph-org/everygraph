@@ -20,7 +20,7 @@ const line = (a: End, b: End, more: Partial<Line> = {}): Line =>
   ({ ends: [a, b], bow: 0, width: 6, ink: 0.8, depth: 0, first: 0, last: 255, marks: ["none", "none"], isDash: false, amount: 1n, ...more });
 /** What is lit, with nothing in it. */
 const LIT: Lit = {
-  degree: null, me: null, isHere: true, lines: [], dashes: 0, amounts: [], ends: [], total: null,
+  degree: null, me: null, isHere: true, lines: [], dashes: 0, amounts: [], ends: [], total: null, unlisted: 0n, isSigned: false,
   measure: { name: "pairs", kind: "pairs", type: "uint64", between_regions: null, between_nodes: null },
 };
 
@@ -77,12 +77,11 @@ test("a disc over a line lets a quarter of its ink through, and two a sixteenth;
 
 test("a line comes from its first zoom, goes at its last, is a curve, stops at its ends and is picked", async ({ viewer, server }) => {
   const [a, b] = [end("region", 0.55, 0.15, 0.01, 41), end("node", 0.75, 0.15, 0.01, 42)];
-  await drawn(viewer, server, "full", { lines: [line(a, b, { bow: 0.2, first: 3, last: 4 })] });
+  await drawn(viewer, server, "full", { lines: [line(a, b, { bow: 0.1, first: 3, last: 4 })] });
   const size = { ...SIZE, height: SIZE.height - await strips(viewer) };
   for (const [zoom, there] of [[2.5, 0], [2.75, 0.4], [3, 0.8], [3.25, 0.8], [3.75, 0.4], [4, 0]] as const) {
     const camera = await moved(viewer, { x: 0.65, y: 0.17, zoom });
-    // The middle of the curve is half as far from the straight line as its control point.
-    const middle = toScreen(camera, size, 0.65, 0.15 + 0.2 * 0.2 / 2);
+    const middle = toScreen(camera, size, 0.65, 0.15 + 0.1 * 0.2);
     const [ink] = await colours(viewer, [middle]);
     expect(Math.abs(inkOf(ink!, CANVAS) - there), `zoom ${zoom}`).toBeLessThan(0.02);
     const at = await viewer.evaluate((point) => window.map.at(...point), [middle[0], middle[1] + 3.5] as const);
@@ -111,7 +110,7 @@ test("a line that is ten thousand times the view is where it should be", async (
     const [x, y] = [on(a.x, control[0], b.x), on(a.y, control[1], b.y)];
     // Two discs that come near to the point from both sides, so that both are in the view.
     const ends = [a, b].map((at) => end("region", at.x, at.y, Math.hypot(at.x - x, at.y - y) - 60 / scaleOf(8))) as [End, End];
-    await drawn(viewer, server, "placed", { lines: [line(...ends, { bow: 0.1, depth: ABOVE })] });
+    await drawn(viewer, server, "placed", { lines: [line(...ends, { bow: 0.05, depth: ABOVE })] });
     const size = { ...SIZE, height: SIZE.height - await strips(viewer) };
     const camera = await moved(viewer, { x, y, zoom: 8 });
     const [ink] = await colours(viewer, [toScreen(camera, size, x, y)]);
