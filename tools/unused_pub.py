@@ -39,7 +39,7 @@ KEPT = {
     "graph_position": "#179",
     # The communities inside a community, for the levels in Python.
     "descendants": "#281",
-    # What F2's close deletes, makes private or gives a caller.
+    # What the close of Speed deletes, makes private or gives a caller.
     "zip_pieces": "#451", "BlockWriter": "#451", "NUMERICS": "#451",
     "LIBM_VERSION": "#451", "read_block": "#451",
     # The point queries and the views, which no command and no Python call reaches yet.

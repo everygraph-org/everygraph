@@ -41,7 +41,7 @@ From the backend prototype (FINDINGS § F2; shared machine; lj; 3 Rayon threads;
 - A NetworkX backend that lacks a function hands the graph back to NetworkX, which
   converts it (`networkx/utils/backends.py`; r12 T1, code read). So the backend is a
   lazy `nx.Graph` subclass: it holds the Everygraph graph and builds NetworkX's
-  dictionaries only when a call needs them, with a warning. #176 measures a script with
+  dictionaries only when a call needs them, with a warning. #86 measures a script with
   one unimplemented call and prototypes the subclass. The functions the backend
   implements are chosen by recorded use in real scripts (r12 T2), not by the size of
   NetworkX's catalog.
