@@ -42,10 +42,11 @@ would change it. This index is the only list of the decisions.
 
 ## The decisions
 
-### The promises: the budget and the same answer
+### The guarantees: the budget and the same answer
 
 | ADR | Decision | Status | Open |
 |---|---|---|---|
+| [0044](0044-two-guarantees.md) | **Two guarantees, and no promise of a speed:** a run stays within its memory, and the same question has the same answer | accepted | #439 |
 | [0035](0035-what-the-budget-covers.md) | **What the budget covers.** Every byte of the engine is counted; what the system holds for the process is in a reserve of two terms and a margin, checked by runs under a hard limit | accepted | #298, #525, #852, #1021, #1028 |
 | [0031](0031-planner-v2.md) | **The planner** counts memory exactly from what each stage declares, takes the obvious choice, names the smallest budget when it refuses, and predicts no time | accepted | #1021, #448, #435, #434, #447, #464, #525 |
 | [0014](0014-deterministic-by-default.md) | **The same bits by default,** on any machine, thread count, budget and way to read the graph; a fast mode only when the caller asks | accepted | #54, #60, #93 |

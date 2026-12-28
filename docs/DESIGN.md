@@ -33,7 +33,8 @@ put another aside.
 | **It shows the graph** | A map from the whole graph down to one node, where every link has a mark and every number is exact; pictures for a page; a viewer that other pages can embed | [ADR 0040](adr/0040-every-link-has-one-mark.md), [ADR 0041](adr/0041-viewer-package.md) |
 | **It has three ways in** | A Python module, Rust crates and a command line, over the same engine, with the same names, plans, messages and results | [api-sketch.md](api-sketch.md), [ux-contract.md](ux-contract.md) |
 
-Two of them are **guarantees**, because the others lean on them. Every part keeps both:
+Two of them are **guarantees**, because the others lean on them
+([ADR 0044](adr/0044-two-guarantees.md)). Every part keeps both:
 
 1. **It stays within the memory you give it.** The engine plans before it starts. When no plan
    fits, it refuses before any work and names the smallest budget that works. A run is never
