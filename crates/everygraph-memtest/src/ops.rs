@@ -290,13 +290,7 @@ fn ingest_into<S: ByteSource + Sync>(
     };
     // The build reserves what the reader holds.
     reader.release();
-    let sample = match Sample::within(&reader, memory) {
-        Ok(sample) => sample,
-        Err(BuildError::Text(TextError::Budget(e))) => {
-            return Err(Failure::Budget(format!("{e:?}")));
-        }
-        Err(e) => return Err(other(e)),
-    };
+    let sample = Sample::within(&reader, memory).map_err(|e| Failure::of(build_refused(&e), e))?;
     let ledger = ledger.filter(|ledger| ledger.limit() < u64::MAX);
     let planned = sample.zip(ledger).and_then(|(sample, ledger)| {
         let limit = ledger.limit();

@@ -1601,4 +1601,37 @@ mod tests {
             assert!(held >= identity + 8 * blocks, "{held} of {identity}");
         }
     }
+
+    /// Identifiers are planned alike wherever they are read: with scratch held in memory, a
+    /// build of a table of nodes and a few rows has the room for the runs of its identifiers
+    /// that it has when rows alone name as many.
+    #[test]
+    fn identifiers_of_a_table_of_nodes_are_planned_as_those_of_rows() {
+        let text = MemorySource::new(&b"a\tb\n"[..]);
+        let reader =
+            TextReader::open_within(text, &TextOptions::default(), &Memory::unlimited()).unwrap();
+        let nodes = 100_000;
+        let planned = |threads, rows, node_rows| {
+            let mut sample = Sample::new(&reader, rows, 4);
+            sample.reader.scratch = Some(0);
+            let sample = Sample {
+                node_rows,
+                nodes,
+                lengths: KeyLengths::uniform(nodes, 12),
+                ..sample
+            };
+            let mut options = BuildOptions::new(GraphOptions::default(), threads);
+            options.ids.kind = Some(KeyKind::Bytes);
+            let plan = staged_in(&sample, &options, 1 << 40, false, None);
+            let mut needs = plan.stages[0].needs.iter();
+            let scratch = needs.find(|need| need.name == SCRATCH_IN_MEMORY);
+            scratch.unwrap().least
+        };
+        for threads in [1, 8, 64] {
+            let threads = NonZeroUsize::new(threads).unwrap();
+            let of_rows = planned(threads, 10 + nodes / 2, 0);
+            let of_nodes = planned(threads, 10, nodes);
+            assert_eq!(of_nodes, of_rows, "on {threads} threads");
+        }
+    }
 }
