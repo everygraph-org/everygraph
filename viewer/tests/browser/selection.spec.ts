@@ -314,7 +314,12 @@ test("a click selects what is there, and beside everything it clears the selecti
   const zoom = await viewer.evaluate(() => window.map.state.camera.zoom);
   const width = await viewer.evaluate(() => window.map.size.width);
   const middle = await at(0.5, 0.5);
-  await viewer.mouse.dblclick(...middle);
+  // Slowly, and the map stays where it is until the second click.
+  await viewer.mouse.click(...middle);
+  await viewer.waitForTimeout(250);
+  await expect(viewer.locator(PANEL_OF)).toBeHidden();
+  await viewer.mouse.down({ clickCount: 2 });
+  await viewer.mouse.up({ clickCount: 2 });
   await atRest(viewer);
   expect(await selection()).toBeNull();
   expect(await viewer.evaluate(() => window.map.state.camera.zoom)).toBeCloseTo(zoom + 1, 5);
