@@ -35,6 +35,7 @@ fn the_tallies_hold_no_more_heap_than_they_count() {
     let _alone = alone();
     use everygraph_core::{MemorySource, Pages};
     use everygraph_ingest::hooks::open_with_chunk;
+    use everygraph_ingest::table::EdgeTable as _;
     use everygraph_ingest::text::{Header, IdType, OnInvalid, TextOptions};
 
     if cfg!(miri) {
@@ -62,7 +63,7 @@ fn the_tallies_hold_no_more_heap_than_they_count() {
         let blocks = reader.blocks().unwrap().expect("plain text");
         assert!(blocks > 8, "{blocks} blocks");
         let mut buffers = reader.block_buffers(Pages::HEAP);
-        let (tally, problems) = (reader.tally_bytes(), reader.problems_bytes());
+        let (tally, problems) = (reader.block_sizes().tally, reader.problems_bytes());
         // And the fields of a line that each piece read lists: 8 of 24 bytes.
         let counts = widen(blocks) * tally + 8 * 24;
         let start = counting::start();

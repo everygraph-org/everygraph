@@ -363,6 +363,10 @@ impl<S: ByteSource + Sync> TextReader<S> {
         // however many they are.
         let mut start = widen(sample.len() - text.len());
         drop_first(&mut sample, index(start));
+        if start > 0 && !complete {
+            // As much of the text as without the mark.
+            complete = more(&mut reader, &mut sample, start, want)?;
+        }
         let mut head = Head::new(options.comments, options.delimiter, compression);
         // Past `SAMPLE` until it holds a header and a row whole, up to two of the longest
         // lines.
@@ -725,12 +729,6 @@ impl<S: ByteSource + Sync> TextReader<S> {
         }
     }
 
-    /// The bytes [`Tallies`] holds for each block: its counts.
-    #[must_use]
-    pub const fn tally_bytes(&self) -> u64 {
-        widen(size_of::<Option<Tally>>())
-    }
-
     /// The most bytes the problems of a block hold ([`Pieces::tally`]): at most one for
     /// each line that is not blank, and [`TextOptions::max_problems`].
     #[must_use]
@@ -739,20 +737,8 @@ impl<S: ByteSource + Sync> TextReader<S> {
         self.plan.problems_bytes(widen(self.text_bytes()) / 2 + 1)
     }
 
-    /// The tallies of the `blocks` blocks of this input, none recorded yet.
-    #[must_use]
-    pub fn tallies(&self, blocks: usize) -> Tallies<Tally> {
-        Tallies::new(blocks, self.max_problems)
-    }
-
-    /// Most rows of a piece of a block ([`Pieces`]).
-    #[must_use]
-    pub const fn piece_rows(&self) -> usize {
-        self.tuning.piece_rows
-    }
-
     /// The most pieces of a block ([`Pieces`]) beyond one for each
-    /// [`piece_rows`](Self::piece_rows) of its rows: its last one, and those that end
+    /// [`BlockSizes::batch_rows`] of its rows: its last one, and those that end
     /// where a column of strings has no room for the next line. Such a piece and the
     /// one after it hold more text than the longest line, and a block holds at most
     /// the text of [`block_memory`](Self::block_memory).
@@ -1103,7 +1089,7 @@ impl Pieces<'_, '_> {
     pub fn tally(mut self) -> Tally {
         while self.next().is_some() {}
         let mut counts = std::mem::take(&mut self.buffers.part.counts);
-        // No room beyond its problems: what `TextReader::tally_bytes` counts.
+        // No room beyond its problems: what [`BlockSizes::tally`] counts.
         counts.problems.shrink_to_fit();
         Tally(PartOutput {
             value: None,
@@ -1159,9 +1145,9 @@ impl<S: ByteSource + Sync> EdgeTable for TextReader<S> {
         BlockSizes {
             memory: self.block_memory(),
             pages: widen(self.text_bytes()),
-            batch_rows: widen(self.piece_rows()),
+            batch_rows: widen(self.tuning.piece_rows),
             batches: widen(self.block_pieces()),
-            tally: self.tally_bytes(),
+            tally: widen(size_of::<Option<Tally>>()),
             problems: self.problems_bytes(),
         }
     }
@@ -1177,7 +1163,7 @@ impl<S: ByteSource + Sync> EdgeTable for TextReader<S> {
     }
 
     fn tallies(&self, blocks: usize) -> Tallies<Tally> {
-        Self::tallies(self, blocks)
+        Tallies::new(blocks, self.max_problems)
     }
 
     fn buffers(&self, memory: &Memory) -> BlockBuffers {

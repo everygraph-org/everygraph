@@ -172,7 +172,7 @@ impl FastRow {
             return None;
         }
         let delimiter = match layout.delimiter {
-            Delimiter::Byte(d) if d.is_ascii_alphanumeric() || b"-\"\r\n".contains(&d) => {
+            Delimiter::Byte(d) if d.is_ascii_digit() || b"-\"\r\n".contains(&d) => {
                 return None;
             }
             Delimiter::Byte(d) => Some(d),

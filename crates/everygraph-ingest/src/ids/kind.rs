@@ -154,6 +154,7 @@ impl<'a> Keys<'a> {
         other: Self,
         mut f: impl FnMut(usize, Key<'a>, Key<'a>) -> Result<(), E>,
     ) -> Result<(), E> {
+        assert_eq!(self.len(), other.len(), "two columns of the same rows");
         match (self, other) {
             (Self::Int(a), Self::Int(b)) => (a.iter().zip(b).enumerate())
                 .try_for_each(|(row, (&a, &b))| f(row, Key::Int(a), Key::Int(b))),

@@ -413,10 +413,6 @@ fn check_sizes(codec: Codec, h: &Header) -> Result<(), ParquetError> {
     Ok(())
 }
 
-fn changed() -> ParquetError {
-    invalid("a page header changed while the file was read")
-}
-
 /// A position among the pages of a column chunk whose headers [`walk`] checked.
 struct Cursor<S> {
     source: Arc<S>,
@@ -453,7 +449,7 @@ impl<S: ByteSource> Cursor<S> {
                 return Ok(None);
             }
             if self.at >= self.end {
-                return Err(changed());
+                return Err(ParquetError::Changed);
             }
             let cap = self.header.capacity();
             let h = read_header(
@@ -461,7 +457,13 @@ impl<S: ByteSource> Cursor<S> {
                 self.at,
                 self.end,
                 &mut self.header,
-                &mut |n| if n > cap { Err(changed()) } else { Ok(()) },
+                &mut |n| {
+                    if n > cap {
+                        Err(ParquetError::Changed)
+                    } else {
+                        Ok(())
+                    }
+                },
             )?;
             let p = &self.plan;
             let walked = match h.kind {
@@ -479,7 +481,7 @@ impl<S: ByteSource> Cursor<S> {
                 || (self.codec != Codec::Uncompressed && h.compressed > p.compressed)
                 || widen(h.len + h.compressed) > self.end - self.at
             {
-                return Err(changed());
+                return Err(ParquetError::Changed);
             }
             check_sizes(self.codec, &h)?;
             if h.kind != Kind::Other {

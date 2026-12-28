@@ -863,9 +863,14 @@ impl<S: ByteSource + Send + Sync + 'static> EdgeTable for ParquetReader<S> {
 
     fn block_sizes(&self) -> BlockSizes {
         let groups = 0..self.layout.row_groups;
-        // A batch ends where a page of any column does.
-        let pages = |group| {
-            (0..self.footer.read.len()).map(move |slot| self.chunk_plan(group, slot).data_pages)
+        // A batch ends where a page of any column does, and at a step, however few of its rows
+        // are valid.
+        let batches = |group: usize| {
+            let pages = |slot| self.chunk_plan(group, slot).data_pages;
+            let steps = self.footer.row_groups[group]
+                .rows
+                .div_ceil(widen(self.step));
+            total((0..self.footer.read.len()).map(pages)).saturating_add(steps)
         };
         let name = self.layout.columns.iter().map(String::len).max();
         let most = widen(self.max_problems);
@@ -884,7 +889,7 @@ impl<S: ByteSource + Send + Sync + 'static> EdgeTable for ParquetReader<S> {
             .unwrap_or(0),
             pages: 0,
             batch_rows: widen(self.step),
-            batches: groups.map(|group| total(pages(group))).max().unwrap_or(0),
+            batches: groups.map(batches).max().unwrap_or(0),
             tally: widen(size_of::<Option<Tally>>()),
             problems: problems
                 .saturating_mul(widen(name.unwrap_or(0)))

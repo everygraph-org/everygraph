@@ -7,7 +7,7 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use everygraph_core::{Budget, Memory, MemorySource};
+use everygraph_core::{Budget, Memory, MemorySource, widen};
 use everygraph_format::container::{Container, Provenance};
 use everygraph_ingest::build::{
     BuildError, BuildOptions, BuildPhase, GraphOptions, PROVENANCE, Progress, Report, Silent,
@@ -15,7 +15,7 @@ use everygraph_ingest::build::{
 use everygraph_ingest::hooks::{self, BUILD_TUNING, BuildTuning, build_tuned, open_with_chunk};
 use everygraph_ingest::ids::{KeyKind, MemoryScratch};
 use everygraph_ingest::parquet::{ParquetError, ParquetOptions, ParquetReader};
-use everygraph_ingest::table::EdgeTable;
+use everygraph_ingest::table::{EdgeTable, Edges, Tally as _};
 use everygraph_ingest::text::{OnInvalid, TextError};
 use proptest::prelude::*;
 
@@ -23,7 +23,7 @@ use crate::parquet::{Key, csv, expected, options_for, table, text_options, writi
 use crate::support::Changing;
 use crate::support::arrays::{Arrays, Ids};
 use crate::support::build::{SMALL, SPILLING, all_options, section_of};
-use crate::support::parquet::{Ids as TableIds, Table, Writing};
+use crate::support::parquet::{Ids as TableIds, Table, Values, Writing, columns};
 
 /// The graph file of `table`, and its report.
 fn built(
@@ -182,6 +182,118 @@ fn a_parquet_file_that_changes_while_it_is_read_is_refused() {
             "{result:?}"
         );
     }
+}
+
+/// A page with more rows than when the file was opened is a file that changed.
+#[test]
+fn a_page_header_that_changes_is_a_change_of_the_file() {
+    let written = |rows_per_page| {
+        let how = Writing {
+            rows_per_page,
+            ..Writing::default()
+        };
+        ring(100, 0, 1, &how)
+    };
+    let source = Changing::new(written(10), written(100));
+    let flag = FlagAt(BuildPhase::Reading, Arc::clone(&source.switched));
+    let memory = Memory::unlimited();
+    let reader = ParquetReader::open(source, &ParquetOptions::default(), &memory).unwrap();
+    let options = BuildOptions::new(GraphOptions::default(), NonZeroUsize::MIN);
+    let result = built(&reader, &options, (&BUILD_TUNING, 1 << 30), &flag);
+    assert!(
+        matches!(result, Err(BuildError::InputChanged)),
+        "{result:?}"
+    );
+}
+
+/// What a Parquet table says of its blocks holds for each of them, in pages of a few rows and
+/// in one page a row group: the memory of its largest row group, the batches that its pages
+/// end, and the problems of a group of invalid rows. Every row has two identifiers of its own.
+#[test]
+fn a_parquet_table_says_the_most_that_a_block_holds() {
+    let ids = |end: i64| {
+        let id = move |row| (end > 0 || row % 3 != 0).then_some(2 * row + end);
+        (0..2_300_i64).map(id).collect()
+    };
+    let table = Table {
+        ids: TableIds::Int64(ids(0), ids(1)),
+        weight: None,
+        time: None,
+        kind: None,
+        optional: true,
+    };
+    let options = ParquetOptions {
+        max_problems: 600,
+        ..options_for(&table)
+    };
+    let memory = Memory::unlimited();
+    for (page, short) in [(7, true), (1_000, false)] {
+        let source = MemorySource::new(table.write(&Writing {
+            rows_per_page: page,
+            rows_per_group: 1_000,
+            ..Writing::default()
+        }));
+        let reader = ParquetReader::open(source, &options, &memory).unwrap();
+        let reader = hooks::parquet_with_step(reader, 5);
+        let sizes = reader.block_sizes();
+        assert_eq!(reader.ids_at_most(), 4_600);
+        let groups = 0..reader.blocks().unwrap();
+        let of_groups: Vec<u64> = groups.clone().map(|g| reader.row_group_memory(g)).collect();
+        assert_eq!(Some(&sizes.memory), of_groups.iter().max());
+        assert!(short || of_groups[2] < of_groups[0], "{of_groups:?}");
+        for block in groups {
+            let mut batches = 0;
+            let each = |_: Edges<'_>| {
+                batches += 1;
+                Ok::<_, BuildError>(())
+            };
+            let mut buffers = reader.buffers(&memory);
+            let mut tally = reader.read_block(block, &mut buffers, None, each).unwrap();
+            let problems = tally.problems();
+            assert!(problems.len() >= 100, "{} problems", problems.len());
+            let names: usize = problems.iter().map(|p| p.column.capacity()).sum();
+            let held = widen(problems.capacity() * size_of_val(&problems[0]) + names);
+            assert!(held <= sizes.problems, "{held} bytes of problems");
+            let full = tally.rows().div_ceil(sizes.batch_rows);
+            assert!(!short || batches > full, "{batches} batches, {full} full");
+            assert!(batches <= full + sizes.batches, "{batches} batches");
+        }
+    }
+}
+
+/// Nothing is remarked of a row whose identifier does not fit the kind, in columns without a
+/// null too, which are copied whole.
+#[test]
+fn nothing_is_remarked_of_a_row_left_out_of_whole_columns() {
+    let id = |row: usize| match row % 300 {
+        7 => b"zz".to_vec(),
+        _ => row.to_string().into_bytes(),
+    };
+    let schema = "message t {
+        required binary src (STRING); required binary dst (STRING); required int64 w;
+    }";
+    // No float holds this weight.
+    let weight = (1 << 53) + 1;
+    let bytes = columns(
+        schema,
+        &[
+            Values::Bytes((0..1_000).map(id).collect()),
+            Values::Bytes((1..1_001).map(id).collect()),
+            Values::Int64(vec![weight; 1_000]),
+        ],
+    );
+    let asked = ParquetOptions {
+        weight: Some("w".to_owned()),
+        on_invalid: OnInvalid::Skip,
+        ..ParquetOptions::default()
+    };
+    let source = MemorySource::new(bytes);
+    let reader = ParquetReader::open(source, &asked, &Memory::unlimited()).unwrap();
+    let mut options = BuildOptions::new(GraphOptions::default(), NonZeroUsize::MIN);
+    options.ids = options.ids.with_kind(KeyKind::Integers);
+    let (_, report) = built(&reader, &options, (&BUILD_TUNING, 1 << 30), &Silent).unwrap();
+    // Four are sources, and four targets.
+    assert_eq!((report.rejected, report.remarks.rounded_weights), (8, 992));
 }
 
 /// A build refuses a Parquet file with an invalid row, and says how many it has; it leaves

@@ -318,8 +318,11 @@ impl From<ColumnError> for BuildError {
 
 impl BuildError {
     /// This error of the read of a block: [`InputChanged`](Self::InputChanged) where the source
-    /// is shorter than when it was opened.
+    /// is another than when it was opened.
     pub(crate) fn of_block(self) -> Self {
+        if let Self::Parquet(ParquetError::Changed) = self {
+            return Self::InputChanged;
+        }
         let (Self::Text(TextError::Read(read)) | Self::Parquet(ParquetError::Read(read))) = &self
         else {
             return self;

@@ -118,6 +118,8 @@ pub struct ParquetOutput<T> {
 pub enum ParquetError {
     /// The byte source failed.
     Read(ReadError),
+    /// The file changed after it was opened.
+    Changed,
     /// The file is not valid Parquet, or declares sizes its bytes do not justify.
     InvalidInput(String),
     /// The file uses a feature this reader does not read.
@@ -159,6 +161,7 @@ impl fmt::Display for ParquetError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Read(cause) => write!(f, "{cause}"),
+            Self::Changed => f.write_str("it changed while it was read"),
             Self::InvalidInput(reason) => write!(f, "it is not a valid Parquet file ({reason})"),
             Self::Unsupported(what) => write!(f, "{what} is not supported"),
             Self::UnknownColumn { name, .. } => write!(f, "it has no column named {name}"),

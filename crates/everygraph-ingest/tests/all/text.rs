@@ -10,6 +10,7 @@ use everygraph_core::{Memory, MemorySource, Pages, widen};
 use everygraph_ingest::hooks::{
     TEXT_TUNING, TextTuning, block_buffer_bytes, open_tuned, without_fast_rows,
 };
+use everygraph_ingest::table::EdgeTable as _;
 use everygraph_ingest::text::*;
 use ruzstd::encoding::{CompressionLevel, compress_to_vec};
 use support::gzip;
@@ -1322,7 +1323,7 @@ proptest::proptest! {
     fn rows_read_8_bytes_at_a_time_are_those_of_the_general_parser(
         rows in proptest::collection::vec(
             (proptest::collection::vec(field(), 4), 0..12_usize, 0..12_usize), 1..12),
-        separator in proptest::sample::select(vec![" ", "\t", ",", ", ", ";", "  "]),
+        separator in proptest::sample::select(vec![" ", "\t", ",", ", ", ";", "  ", "x", "T"]),
         ids in proptest::sample::select(vec![
             IdType::Auto, IdType::Integer, IdType::Signed, IdType::Hex, IdType::String,
         ]),
@@ -1338,6 +1339,11 @@ proptest::proptest! {
         }
         let options = skip_all(TextOptions {
             header: Header::Absent,
+            // A letter is a delimiter only where it is asked for.
+            delimiter: match separator.as_bytes() {
+                [letter] if letter.is_ascii_alphabetic() => Delimiter::Byte(*letter),
+                _ => Delimiter::Auto,
+            },
             ids,
             weight: columns.then(|| "3".to_owned()),
             time: columns.then(|| "4".to_owned()),
@@ -1348,6 +1354,57 @@ proptest::proptest! {
         let whole = read_with(text.as_bytes(), &options, TEXT_TUNING);
         let _ = read_with(text.as_bytes(), &options, tuning);
         proptest::prop_assert_eq!(read_blocks(text.as_bytes(), &options, TEXT_TUNING), whole);
+    }
+}
+
+/// A byte order mark changes nothing of a text, whatever its length: also of one that ends
+/// where the sample of its layout does, or goes on after it, and whose first row is longer.
+/// It fails when the sample is taken to hold as much after the mark as without it.
+#[test]
+fn a_byte_order_mark_changes_nothing_of_a_long_text() {
+    const SAMPLE: usize = 64 << 10;
+    let long = format!("1,2,{}\n3,4,b\n", "a".repeat(SAMPLE)).repeat(2);
+    let lengths = (SAMPLE - 8..=SAMPLE + 8).chain([5 * SAMPLE]);
+    // The last row fills the length, with no end of its own.
+    let texts =
+        lengths.map(|n| format!("{}3,{}", "1,2\n".repeat(n / 4 - 3), "4".repeat(10 + n % 4)));
+    for text in texts.chain([long]) {
+        let options = skip_all(TextOptions::default());
+        let marked = format!("\u{feff}{text}");
+        let (layout, rows, summary) = read(text.as_bytes(), &options);
+        for bytes in [marked.clone().into_bytes(), gzip(marked.as_bytes())] {
+            let found = read(&bytes, &options);
+            assert!(
+                found == (layout.clone(), rows.clone(), summary.clone()),
+                "{} bytes",
+                text.len()
+            );
+        }
+        let blocks = read_blocks(marked.as_bytes(), &options, TEXT_TUNING).unwrap();
+        assert!(blocks == (layout, rows, summary), "{} bytes", text.len());
+    }
+}
+
+/// A row is as long as a line may be, or it is refused, whichever parser reads it.
+#[test]
+fn a_row_longer_than_the_longest_line_is_refused_by_both_parsers() {
+    let tuning = TextTuning {
+        max_line: 300,
+        ..TEXT_TUNING
+    };
+    let options = skip_all(TextOptions {
+        ids: IdType::String,
+        ..TextOptions::default()
+    });
+    for (length, invalid) in [(299, 0), (300, 0), (301, 1), (302, 1)] {
+        let row = format!("{},b\n", "a".repeat(length - 2));
+        let text = format!("{}{row}{}", "a,b\n".repeat(20), "a,b\n".repeat(20));
+        let (_, rows, summary) = read_with(text.as_bytes(), &options, tuning).unwrap();
+        assert_eq!(
+            (rows.len(), summary.invalid_rows),
+            (41 - usize::try_from(invalid).unwrap(), invalid),
+            "{length} bytes"
+        );
     }
 }
 

@@ -110,7 +110,8 @@ pub struct BlockSizes {
     pub pages: u64,
     /// Rows of a batch.
     pub batch_rows: u64,
-    /// Batches of a block beyond one for each [`batch_rows`](Self::batch_rows) of its rows.
+    /// Batches of a block beyond one for each [`batch_rows`](Self::batch_rows) of its valid
+    /// rows.
     pub batches: u64,
     /// The bytes of the counts of its tally.
     pub tally: u64,
@@ -119,7 +120,7 @@ pub struct BlockSizes {
 }
 
 impl BlockSizes {
-    /// The most batches that `rows` rows in `blocks` blocks are read in.
+    /// The most batches that `rows` valid rows in `blocks` blocks are read in.
     pub(crate) fn most_batches(&self, rows: u64, blocks: u64) -> u64 {
         rows.div_ceil(self.batch_rows.max(1)) + blocks.saturating_mul(self.batches)
     }

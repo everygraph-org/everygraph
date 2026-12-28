@@ -20,7 +20,8 @@ use everygraph_format::container::{
 use everygraph_format::verify::{Depth, verify};
 use everygraph_ingest::build::*;
 use everygraph_ingest::hooks::{
-    BUILD_TUNING, BuildTuning, add_tuned, build_tuned, open_with_chunk, transpose_blocks,
+    BUILD_TUNING, BuildTuning, TEXT_TUNING, add_tuned, build_tuned, key_hash, open_tuned,
+    open_with_chunk, transpose_blocks,
 };
 use everygraph_ingest::ids::{IdColumnType, KeyKind, MemoryScratch};
 use everygraph_ingest::text::{Delimiter, IdType, Remarks, TextError, TextOptions, TextReader};
@@ -28,6 +29,7 @@ use everygraph_oracle::corpus::{Tier, specs};
 use everygraph_oracle::generators::generate;
 use everygraph_oracle::graph::{self as oracle_graph, Graph};
 use everygraph_oracle::projection::Projection;
+use everygraph_oracle::tier::tier;
 use support::build::{
     FailingSink, SMALL, SPILLING, all_options, read_back, section_of, transposed,
 };
@@ -43,6 +45,8 @@ struct Run<'t> {
     tuning: &'t BuildTuning,
     threads: usize,
     in_adjacency: bool,
+    /// Whether the text is read in the blocks and batches of the product, whatever `chunk`.
+    product: bool,
 }
 
 impl Run<'static> {
@@ -55,6 +59,7 @@ impl Run<'static> {
             tuning: &BUILD_TUNING,
             threads: 8,
             in_adjacency: true,
+            product: false,
         }
     }
 }
@@ -75,7 +80,12 @@ impl Run<'_> {
         sink: K,
         progress: &dyn Progress,
     ) -> Result<(K, Report), BuildError> {
-        let reader = open_with_chunk(source, &self.text_options(), self.chunk).unwrap();
+        let reader = if self.product {
+            open_tuned(source, &self.text_options(), TEXT_TUNING)
+        } else {
+            open_with_chunk(source, &self.text_options(), self.chunk)
+        }
+        .unwrap();
         let memory = Memory::from(Arc::new(Budget::new(self.budget)));
         let mut options = BuildOptions::new(self.graph, NonZeroUsize::new(self.threads).unwrap());
         options.in_adjacency = self.in_adjacency;
@@ -305,6 +315,43 @@ fn the_ci_corpus_is_stored_as_the_oracle_projects_it() {
         let g = generate(&spec);
         for graph in all_options(g.directed) {
             compare_with_oracle(&g, &Run::new(graph));
+        }
+    }
+}
+
+proptest::proptest! {
+    #![proptest_config(everygraph_oracle::strategies::config(tier().pick(2, 16, 16)))]
+
+    /// Rows in no order, as many as a batch of the product holds, one more and one fewer, and
+    /// the same around 1,024, are stored as the oracle projects them. It fails when a row of a
+    /// batch of that size takes an identifier of another.
+    #[test]
+    fn batches_of_every_size_are_stored_as_the_oracle_projects_them(
+        seed in proptest::num::u64::ANY,
+        n in 2..3_000_u32,
+        directed in proptest::bool::ANY,
+        ids in proptest::sample::select(vec![IdType::Integer, IdType::String]),
+    ) {
+        let batch = TEXT_TUNING.piece_rows;
+        for rows in [1, 1_023, 1_024, 1_025, batch - 1, batch, batch + 1, 2 * batch + 1] {
+            let node = |i: usize| {
+                let (hash, _) = key_hash(&i.to_le_bytes(), seed);
+                u32::try_from(hash % u64::from(n)).unwrap()
+            };
+            let g = Graph {
+                name: format!("{rows} rows"),
+                n,
+                directed,
+                src: (0..rows).map(|row| node(2 * row)).collect(),
+                dst: (0..rows).map(|row| node(2 * row + 1)).collect(),
+                weight: None,
+                time: None,
+                partition: None,
+                semantics: oracle_graph::Semantics::default(),
+                provenance: serde_json::Value::Null,
+            };
+            let graph = GraphOptions { directed, ..GraphOptions::default() };
+            compare_with_oracle(&g, &Run { ids, product: true, ..Run::new(graph) });
         }
     }
 }
