@@ -1,9 +1,10 @@
 # ADR 0015: how Leiden runs: the order of its visits, its result and its memory
 
 - **Status:** accepted
-- **Open:** #1134, refinement drawn for each block of the file, and its reads at three budgets
+- **Open:** #1134, what refinement reads on com-friendster at three budgets
 - **Open:** #60, Leiden out of core
-- **Open:** #455, the number of iterations, the rule that stops, and block order against id order on more families
+- **Open:** #455, the number of iterations, the rule that stops a sweep and the one that ends an
+  iteration, and block order against id order on more families
 - **Open:** #61, our quality against the reference tools on six families of graphs
 - **Open:** #259, where the time goes
 - **Open:** #1021, a second quotient graph planned from its own count
@@ -25,8 +26,10 @@ found, then a quotient graph for the next level.
 
 - **No community is disconnected.** The communities of the last level are split into their
   connected parts, in every mode.
-- **One iteration is the default,** and three are the quality mode. An iteration ends when nothing
-  moves, after ten levels, or when refinement leaves more than 80 % of the nodes alone.
+- **One iteration is the default,** and three are the quality mode. An iteration ends when
+  refinement joins no two nodes, when it leaves more than 80 % of them alone, or after ten levels.
+  A level where no node moves does not end it: a community can still hold several refined ones,
+  which move as wholes on the next level.
 - **The deterministic mode is the default** (ADR 0014).
 
 **The order, in the deterministic mode.** A sweep visits the nodes in sub-rounds. All the nodes
@@ -41,11 +44,12 @@ of a sub-round decide on the state at its start, and then their moves are applie
 - **Swap prevention.** When some nodes go from community C to D while others go from D to C, only
   the direction with the larger total gain is applied. On a tie it is the moves to the smaller
   label.
-- **Refinement draws a sub-round for each block too,** the same blocks as local moving. One worker
-  visits a block in the order of the ids and applies each join at once, inside the block. Other
-  blocks see the state at the start of the sub-round. At its end every join is applied but one
-  into a node that itself joined another community. **This is not built** (#1134): today
-  refinement draws a sub-round for each node.
+- **Refinement draws a sub-round for each block too,** the same blocks as local moving, whether it
+  takes the best gain or a random one, with or without directions. One worker visits a block in the
+  order of the ids. A node that is still alone decides on the state at the start of the sub-round
+  and on the joins of its own block, which no other block sees. At the end every join is applied
+  but one into the community of a node that itself joined another: that is a node of another block.
+  The nodes whose row is too wide for a table decide after that, one after another.
 - The schedule is a function of the graph, the seed, the level, the iteration and the stage.
   It is the same in memory and out of core.
 
@@ -71,7 +75,8 @@ applies each move at once. Its result changes from run to run.
    second is planned as large as the first.
 
 **A change of the schedule changes every deterministic result.** It is made on purpose: the
-recorded hashes change in the same commit, and this record states the new rule.
+recorded hashes change in the same commit, this record states the new rule, and the results kept
+in graph files take a new version, so that an older one is not served.
 
 ## Why
 
@@ -95,10 +100,23 @@ modularity below the best of six tools, which run two or three. With three it is
 graphs, below on one by 0.0001, and the seeds do not tell them apart on the other eight
 ([FINDINGS](../FINDINGS.md#quality-of-the-communities)).
 
-**Refinement in blocks.** It reads the file 1.01 to 1.22 times in a pass, in place of 21 to 60.
-Level 0 of Friendster in 8 GiB then reads 84 GB in place of 296, in 0.37 to 0.41 of the time. The
-quality is in or above the spread between seeds on the graphs measured, and the time in memory is
-0.89 to 1.04 times. It was measured for greedy refinement on undirected graphs only.
+**Refinement in blocks.** It reads the file 1.1 to 1.7 times on six graphs, in place of 15 to 54
+with a draw for each node. The quality is in or above the spread between seeds of that draw in
+all of 18 cases: the best gain and the random one, one iteration and three, with and without
+directions. Long chains lose a little: a path of 300,000 nodes goes from 0.99575 to 0.99516,
+lower with every seed, and europe-osm with three iterations from 0.99892 to 0.99891. With one
+iteration europe-osm gains 0.0001. No rule for these graphs alone is worth a second order. In a
+prototype, level 0 of Friendster in 8 GiB read 84 GB in place of 296, in 0.37 to 0.41 of the time
+([FINDINGS](../FINDINGS.md#communities-below-the-memory-of-the-graph)).
+
+**Where an iteration ends.** An iteration that ends where no node moves stops at the blocks of a
+graph whose groups hold blocks, and more iterations change nothing. The present rule finds the
+groups with every seed. It lowers the modularity in none of 224 pairs of runs. It costs nothing
+on the real graphs measured, and up to 1.22 times the instructions with three iterations on
+graphs with planted groups. **On a forest it costs 1.10 times with one iteration and 1.57 with
+three, for the same partition:** level after level, no node moves and refinement still joins some.
+The rule stays, because to end too early gives a wrong picture of the groups with nothing said,
+and the other error is only time. #455 looks for a rule that sees both cases.
 
 **The memory.** Friendster on 16 threads holds 17.2 GB in the ledger. Its plan says 66.7 GB at the
 start and 30.3 GB once the first quotient graph is counted. com-livejournal runs in 1 GB on one
@@ -123,8 +141,11 @@ communities.
 
 ## Consequences
 
-- Out of core, local moving reads the file about once in a sweep, but refinement still reads it
-  many times (#1134). Coarser levels are in memory only (#60).
+- Out of core, a sweep of local moving and the refinement read the file about once each. What
+  reads it most is the build of the first quotient graph: it takes the lists of the members of each
+  community, and nearly every list costs a page of its own. It reads 24 to 541 times the file,
+  where all of level 0 reads 7 to 35 times. #60 builds it in one pass, in the order of the nodes.
+- Coarser levels are in memory only (#60).
 - A run whose budget is between the plan at the start and the plan at the count can be refused
   after the first level: work is lost, and the refusal names the smallest budget.
 - Each thread above 16 adds a table of 1.3 MB. A graph of a few thousand nodes reserves the 16
@@ -139,6 +160,6 @@ communities.
   spread between seeds, or costs more time than its quality is worth (#455).
 - Three iterations fall below the best reference tool by more than that spread. They do on
   web-google, by 0.0001, and on two LFR graphs, by 0.0003 ([FINDINGS](../FINDINGS.md#quality-of-the-communities), #455).
-- Refinement in blocks loses quality on directed graphs or with random refinement, or its reads do
-  not follow the model (#1134).
+- The reads of refinement do not follow the model on com-friendster (#1134).
+- A rule that costs less on forests also finds the nested groups with every seed (#455).
 - A graph where the wide rows take more time than all the others.

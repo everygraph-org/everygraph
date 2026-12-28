@@ -9,7 +9,28 @@ are in [bench/README.md](../README.md); the rules for a number are in
 | `<spec>/` | Official runs of one spec: an idle machine, the harness, one file per run |
 | `<spec>/exploratory/`, `matrix/`, `no-oom/` | Runs beside other work, kept because a document or an issue cites their peaks, hashes or refusals. Their times are not results |
 | `quality/exploratory/` | What `oracle-ref quality run` writes: the communities beside the reference tools ([oracle/README.md](../../oracle/README.md#the-quality-of-the-communities)). It has no spec |
+| `refinement-ooc/exploratory/` | How Leiden refines, where its iterations end and what it reads from the file, for ADR 0015. It has no spec: `examples/leiden_bench.rs` of `everygraph-community` made the rows |
 | `close/` | The baseline of the last closed milestone, which `tools/baseline.sh` writes ([docs/close.md](../../docs/close.md)) |
+
+**The programs of `refinement-ooc`** are builds of `leiden_bench` (`cargo build --release --locked
+-p everygraph-community --features arms --example leiden_bench`) from commits of the pull request
+[#1150](https://github.com/everygraph-org/everygraph/pull/1150). The files of `20261228-` have the
+results of these:
+
+| Sub-round of refinement | An iteration ends when | Commit | Rows |
+|---|---|---|---|
+| for each node | no node moves | `dc639483b` | "before" of `quality` and `ending-counter`; `reads-before` |
+| for each node | refinement joins nothing | `dc639483b` with the change below | "before" of `ending-order` and `ending-order-paths` |
+| for each block | no node moves | `7d8807ba9` | "after" of `quality` and `ending-counter`; "before" of `ending-rule`, `ending-seeds-1-7` and `ending-forest`; "today" of `ending-instructions`; `reads-after` |
+| for each block | refinement joins nothing | `81a318f52` | "after" of the other `ending-` files; "trial" of `ending-instructions` |
+
+The change, in `crates/everygraph-community/src/leiden.rs`:
+
+```diff
+-    let first_of_later = ctx.iteration > 0 && ctx.level == 0;
+-        || (stats.moves == 0 && !first_of_later)
++        || stats.communities == n
+```
 
 **The name of a file** is `<timestamp>-<revision>.jsonl`: the start of the run in UTC and
 the first 12 digits of the commit it measured. A file of the matrix has the subset and the

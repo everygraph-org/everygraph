@@ -20,7 +20,7 @@ use crate::leiden::{
 use crate::level::{MAX_SWEEPS, Weights};
 use crate::room::Room;
 use crate::weights::{EdgeWeights, power_of_two};
-use crate::{aggregate, table};
+use crate::{aggregate, hierarchy, table};
 
 static PARAMS: [Param; 7] = [
     Param::choice(
@@ -92,31 +92,35 @@ static FACTS: [FactSpec; 6] = [
 
 /// Communities, by Leiden. Direction is ignored: a directed graph's communities are
 /// those of its projection.
-pub(crate) static ENTRY: Entry = Entry::new(
-    "communities",
-    Category::Community,
-    "the community of each node, by Leiden",
-    // The communities of a graph file are kept as its hierarchy
-    // (`docs/spec/eg-communities.md`), not as a column.
-    Returns::Fixed(
-        Schema::nodes(&[ColumnSpec::new(
-            "community",
-            ResultColumnType::U32,
-            "the number of the node's community, from 0 in the order of each community's \
-             smallest node",
-        )])
-        .facts(&FACTS)
-        .unstored(),
-    ),
-    work,
-    &Communities,
-)
-.params(&PARAMS)
-.checkpoint("the lists of the first merged graph")
-.needs(|args, _| {
-    let needs = Needs::OUT.with(Representation::Projection, Usage::Needs);
-    Ok(args.get(WEIGHT).needs(needs))
-});
+pub(crate) static ENTRY: Entry = Entry {
+    // The version of the communities a graph file keeps: one rule makes both.
+    version: hierarchy::VERSION,
+    ..Entry::new(
+        "communities",
+        Category::Community,
+        "the community of each node, by Leiden",
+        // The communities of a graph file are kept as its hierarchy
+        // (`docs/spec/eg-communities.md`), not as a column.
+        Returns::Fixed(
+            Schema::nodes(&[ColumnSpec::new(
+                "community",
+                ResultColumnType::U32,
+                "the number of the node's community, from 0 in the order of each community's \
+                 smallest node",
+            )])
+            .facts(&FACTS)
+            .unstored(),
+        ),
+        work,
+        &Communities,
+    )
+    .params(&PARAMS)
+    .checkpoint("the lists of the first merged graph")
+    .needs(|args, _| {
+        let needs = Needs::OUT.with(Representation::Projection, Usage::Needs);
+        Ok(args.get(WEIGHT).needs(needs))
+    })
+};
 
 fn cpm(args: &Args) -> bool {
     args.get(OBJECTIVE) == "cpm"
@@ -164,8 +168,10 @@ const ENDS: u64 = 128;
 /// - local moving: the schedule (4), a community, a tie draw, a volume and an active flag
 ///   (17); in the deterministic mode a size (4), the frontier of a round (4) and its moves
 ///   (20), in the fast mode the frontier as it is cut (8). A round is at most every node;
-/// - refinement: of local moving a community, a tie draw and a volume (16); the schedule
-///   (4), a refined community and its mass (12), in the deterministic mode a proposal (8),
+/// - refinement: of local moving a community and a tie draw (8), a refined community and its
+///   mass (12). In the deterministic mode the blocks of the schedule, no more than the nodes
+///   (8), and what each node decided (4); and for the nodes of a sub-round their list (4) and
+///   the communities that gained (12). In the fast mode the schedule (4)
 ///   and a frontier as it is cut (8);
 /// - the quotient graph's build: the communities of local moving and of refinement (8),
 ///   the members (4), and for each refined community where its members start, the entries
@@ -183,7 +189,7 @@ fn level_state(deterministic: bool, before: bool, c: &Counts) -> Bytes {
         table::wide(c.nodes.into(), c.entries) > 0,
     );
     let shared = if wide { 8 } else { 0 };
-    let (moving, refining) = if deterministic { (49, 48) } else { (29, 40) };
+    let (moving, refining) = if deterministic { (49, 48) } else { (29, 32) };
     let merging = 32 + 2 * shared;
     let per_node = (moving + shared)
         .max(refining + shared)
@@ -416,6 +422,8 @@ fn leiden_in<S: Source>(
 
 #[cfg(test)]
 mod tests {
+    use std::num::NonZeroUsize;
+
     use everygraph_core::{Budget, widen};
     use everygraph_kernels::edge_map::{EdgeMap, Raw, Settings};
     use everygraph_kernels::operation::Call;
@@ -439,10 +447,13 @@ mod tests {
                 let run = |limit| {
                     let budget = Arc::new(Budget::new(limit));
                     let memory = Memory::from(budget);
-                    let found = EdgeMap::with(&csr, &free, Settings::default(), |plan| {
-                        leiden_in(call.args(), &KernelInput::out(&plan, false), &memory)
+                    // As `counts` says, whatever the cores of the host.
+                    let found = par::with_threads(NonZeroUsize::MIN, || {
+                        EdgeMap::with(&csr, &free, Settings::default(), |plan| {
+                            leiden_in(call.args(), &KernelInput::out(&plan, false), &memory)
+                        })
                     });
-                    let found = found.unwrap();
+                    let found = found.unwrap().unwrap();
                     found.stats[0].passes
                 };
                 let counts = Counts {

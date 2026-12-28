@@ -33,13 +33,24 @@
 //! drawn from the seed for each block of nodes: a run of consecutive nodes that holds
 //! about `E` entries of positive weight, cut at the multiples of `E` of the prefix sums
 //! of those entries ([`block_shift`] gives `E`). So a sub-round reads whole runs of
-//! lists, and a sweep reads each list once, whatever the source. In refinement a
-//! sub-round is drawn for each node. In a sub-round every node decides against the state
-//! frozen at its start; the moves are then committed with commutative integer updates. A
-//! sub-round of fewer than 1,024 nodes runs on the calling thread.
+//! lists, and a sweep reads each list once, whatever the source. In a sub-round every
+//! node decides against the state frozen at its start; the moves are then committed with
+//! commutative integer updates. A sub-round of fewer than 1,024 nodes runs on the calling
+//! thread.
 //!
-//! Neighbours in one block decide together, and pairs of their moves can undo each
-//! other: one node goes from `C` to `D` while another goes from `D` to `C`. Swap
+//! Refinement draws a sub-round for each of the same blocks, once more, and so reads a list
+//! at most once, or twice where it is tried in a table and finds more refined communities
+//! than the table holds. Randomized refinement reads every list once before that, for the
+//! cuts. One worker visits a block, in id order: each of its nodes that is
+//! still alone decides on the state frozen at the start of the sub-round and on the joins
+//! of the block before it, which no other block sees. At the end every join is made, but
+//! one into the community of a node that itself joined another in the sub-round: that is
+//! a node of another block, as in its own block it was no longer alone. The nodes whose
+//! row is too wide for a table decide after that, one after another in id order, each on
+//! the state that the one before left.
+//!
+//! In local moving, neighbours in one block decide together, and pairs of their moves can
+//! undo each other: one node goes from `C` to `D` while another goes from `D` to `C`. Swap
 //! prevention (after Krause et al. 2025, § 6) keeps, in such a sub-round, only the
 //! direction whose moves gain more in total (on a tie, the moves to the smaller label)
 //! and cancels the others: such a node stays, stays active, and its gain does not

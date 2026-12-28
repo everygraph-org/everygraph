@@ -271,8 +271,91 @@ and F3-05.
 - **A low resolution stops early on a road graph** with the usual three iterations. The map uses
   the deep setting there.
 
-**Below the memory of the graph (#60).** The prototype of the asynchronous mode on
-com-friendster, official (`3ee50142d:bench/results/ooc-leiden/`), against 74.8 s in memory:
+**Refinement in the blocks of local moving** has the quality of a sub-round drawn for each node on
+most graphs, and loses a little on long chains. In none of 18 cases is its median Q, over 7 seeds,
+below the range of the other rule: web-google,
+roadnet-ca, com-livejournal and com-orkut with the best gain at one and three iterations and with
+the random gain at one, and web-google, soc-epinions1 and cit-patents with directions, both
+gains. On roadnet-ca it is above, by 0.0001 to 0.0002. The weakest case is soc-epinions1: lower on
+5 and 6 seeds of 7, by a mean of 0.0004 and 0.0005, where the seeds spread over 0.016. One hash at
+1, 4 and 16 threads. (`bench/results/refinement-ooc/exploratory/`, `20261228-quality`,
+`-ending-order` and `-hash`; raw lists in memory, a limit of 8 GiB, seeds 11 to 17.)
+
+Two families show a difference that the seeds confirm (`20261228-ending-order-paths`, seeds from 21).
+Median Q, with the least and the largest:
+
+| Graph | Iterations | A draw for each node | A draw for each block | Lower on |
+|---|--:|---|---|--:|
+| Path of 300,000 nodes, ids in order, best gain | 1 | 0.99575 [0.99569, 0.99583] | 0.99516 [0.99509, 0.99520] | 7 of 7 |
+| The same, random gain | 1 | 0.99568 [0.99564, 0.99574] | 0.99502 [0.99490, 0.99506] | 7 of 7 |
+| europe-osm, best gain | 3 | 0.99892 [0.99892, 0.99893] | 0.99891 [0.99890, 0.99891] | 5 of 5 |
+| europe-osm, best gain | 1 | 0.99838 [0.99837, 0.99839] | 0.99850 [0.99848, 0.99852] | 0 of 5 |
+
+**An iteration ends when refinement joins nothing,** not when no node moves. With the second rule,
+these runs ended on a level where a community still held several refined nodes. Median Q over
+seeds 11 to 17, and instructions as a ratio (`20261228-ending-rule`, `-counter`,
+`-instructions`; forest-20: `-ending-forest`, seeds 21 to 25):
+
+| Graph | Iterations | Iterations cut short | When no node moves | When refinement joins nothing | Instructions |
+|---|--:|--:|--:|--:|--:|
+| nested-sbm-0.2 | 1 | 5 of 7 | 0.78997 | 0.85012 | 1.03 to 1.04 |
+| nested-sbm-0.2 | 3 | 19 of 21 | 0.78997 | 0.85012 | 1.07 to 1.09 |
+| nested-sbm-0.4 | 1 | 6 of 7 | 0.80052 | 0.80052 | 0.99 to 1.00 |
+| nested-sbm-0.4 | 3 | 20 of 21 | 0.80052 | 0.80052 | 1.02 |
+| lfr-0.2 | 3 | 14 of 21 | 0.77819 | 0.77830 | 1.12 to 1.14 |
+| lfr-0.4 | 3 | 14 of 21 | 0.58064 | 0.58080 | 1.14 to 1.15 |
+| lfr-0.6 | 3 | 12 of 21 | 0.38101 | 0.38107 | 1.03 to 1.09 |
+| lfr-0.7 | 3 | 12 of 21 | 0.28341 | 0.28341 | 1.00 to 1.04 |
+| web-google | 3 | 2 of 21 | 0.97812 | 0.97812 | 1.00 |
+| com-orkut | 1 | 1 of 7 | 0.67523 | 0.67523 | 1.00 |
+| com-orkut | 3 | 11 of 21 | 0.69269 | 0.69279 | 1.00 |
+| forest-20 | 1 | 5 of 5 | 0.99971 | 0.99971 | 1.10 |
+| forest-20 | 3 | 15 of 15 | 0.99971 | 0.99971 | 1.57 |
+
+- On nested-sbm-0.4 the seeds 1 to 7 show the gain: 3 of them ended at 0.596 to 0.598, and all 7
+  now reach 0.80052 (`20261228-ending-seeds-1-7`).
+- **On a forest the rule costs and gives nothing.** A run on forest-20 builds 10 levels in place of
+  7 or 8, and with three iterations 30 in place of 11 or 12. The partition is the same, bit for
+  bit, with each seed. Two planted graphs of 300,000 nodes take 1.16 and
+  1.22 times the instructions with three iterations, for a small gain of Q (#455).
+- Q falls in none of 224 pairs of runs, those with the random gain included. One iteration of the
+  LFR graphs and of web-google, and all of roadnet-ca and com-livejournal, give the same partition.
+
+### Communities below the memory of the graph
+
+**The reads of level 0, and of the first quotient graph** (#1134). In stores, the bytes read over
+the size of the data: direct reads of windows of 256 KiB, 16 threads, cold, a limit of 2 GiB, one
+iteration, seed 11. "Before" draws a sub-round of refinement for each node. The model of a sweep
+reads each block of the schedule once, in whole pages of 4 KiB. (`20261228-reads-after` and
+`-reads-before`.)
+
+| Graph | A sweep, by the model | Sweeps, least to most | Refinement: before → now | Level 0: before → now | First quotient graph | By its model |
+|---|--:|--:|--:|--:|--:|--:|
+| web-google | 1.18 | 1.19 to 1.23 | 16.18 → 1.11 | 23.0 → 8.0 | 154.3 | 154.3 |
+| roadnet-ca | 1.64 | 1.94 to 2.27 | 33.11 → 1.67 | 65.5 → 34.5 | 202.1 | 201.9 |
+| com-livejournal | 1.20 | 1.17 to 1.25 | 53.92 → 1.15 | 63.2 → 10.5 | 76.2 | 76.3 to 77.8 |
+| com-orkut | 1.20 | 1.19 to 1.25 | 33.35 → 1.18 | 42.7 → 10.5 | 24.2 | 23.5 to 28.0 |
+| rmat-20-a570 | 1.24 | 1.27 to 1.30 | 15.43 → 1.17 | 21.3 → 7.0 | 42.3 | 42.0 to 42.3 |
+| forest-20 | 1.33 | 1.61 to 1.74 | 16.67 → 1.34 | 25.2 → 10.1 | 541.4 | 541.4 |
+
+- **The bytes do not follow the budget:** refinement reads the same within 0.04 stores at 1 GiB
+  and 512 MiB, and each run that ends has the hash of the run in memory. These budgets are above
+  what level 0 holds on these graphs (0.05 to 0.18 GB). A tight one is not tried: com-friendster
+  at 16, 8 and 4 GiB has not run, nor twitter-2010 (#1134).
+- **The first quotient graph is the largest read of a run.** It is built from the lists of the
+  members of each community, so nearly every list costs a page of its own. Its model walks the
+  members and counts those pages. For com-friendster it says at most 27 stores for one walk.
+- **In one pass, in the order of the nodes,** the same build reads one store by the model. What
+  leaves the memory is written once and read once: at most 58 GB each way on com-friendster, with
+  records of 16 bytes. Not built (#60).
+- **The model holds on one thread.** A worker takes a reader for each 256 nodes, and one that gets
+  the reader of another worker reads the page at the cut again. The first sweep of roadnet-ca
+  reads 1.63 stores on 1 thread, 1.9 on 4 and 2.6 to 2.7 on 16, and that of europe-osm 2.22 and
+  3.57 on 1 and 16. It shows where the lists are short and the blocks small
+  (`20261228-readers`).
+
+**The time.** The prototype of the asynchronous mode on com-friendster, official
+(`3ee50142d:bench/results/ooc-leiden/`), against 74.8 s in memory:
 
 | 16 GiB | 8 GiB | 5 GiB | 4 GiB |
 |--:|--:|--:|--:|
@@ -280,11 +363,10 @@ com-friendster, official (`3ee50142d:bench/results/ooc-leiden/`), against 74.8 s
 
 - **The entries go into buckets in one pass** to build the next level, and each next level is a
   mapped file. That part follows the budget.
-- **Local moving pays,** because it reads lists in a random order: 6.0 to 12.8 times the store in
-  a sweep. In the order of the present schedule it reads 1.04 times the store.
-- **Refinement in the same blocks reads 1.01 to 1.22 times the store in a pass** (#60). Level 0
-  of com-friendster at 8 GiB then reads 83.7 GB in place of 296. Without refinement it reads
-  63.2.
+- **Local moving pays there,** because the prototype reads lists in a random order: 6.0 to 12.8
+  times the store in a sweep. In the order of the present schedule it reads 1.04 times the store.
+- **With refinement in the same blocks,** in a prototype, level 0 of com-friendster at 8 GiB reads
+  83.7 GB in place of 296, in 0.37 to 0.41 of the time. Without refinement it reads 63.2.
 - **A copy of the graph in the new order** gave 1.28 and 1.43 at 8 and 4 GiB. It stays the way
   out when the blocks are not enough.
 - **The refinement of pLeidenR,** where each node draws one neighbour, loses quality on most
@@ -346,12 +428,6 @@ permutation test on the two sets of seeds gives p < 0.01.
 | nested-sbm-0.4 | 0.7157 | 0.7157 | 0.8005 | 5 of 6 tools 0.8005 | −0.0848 | 1.00, 1.00 |
 | nested-sbm-0.6 | 0.7514 | 0.7514 | 0.7514 | 6 of 6 tools 0.7514 | +0.0000 | 1.00, 1.00 |
 | nested-sbm-0.7 | 0.7248 | 0.7248 | 0.7225 | 6 of 6 tools 0.7248 | +0.0000 | 1.00, 1.00 |
-
-**A level where nothing moves ends the iteration, also when groups could still join** (a bug,
-#455). On `nested-sbm-0.4` the default stops at Q 0.597 to 0.614 with 3 seeds of 7, and more
-iterations change nothing. Leiden ends when each community is one node. With that rule, in a
-trial, `nested-sbm-0.2` goes from 0.8070 to 0.8499 and `nested-sbm-0.4` from 0.7157 to 0.8005,
-and seven real graphs move by less than 0.0001.
 
 **The order in which the file holds the nodes changes nothing.** On web-google, roadnet-ca and
 wiki-clickstream the seeds tell no two of these apart: the ids as published, ids at random, and

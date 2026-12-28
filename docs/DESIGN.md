@@ -165,8 +165,8 @@ What the design does not reach yet. Each has the issue that changes it.
   program can use, and extend, is not public yet (#723).
 - **The map is not in the command line or in Python** (#722, #1033). The places, the tiles and the
   viewer exist and are tested.
-- **Communities need the graph in memory.** From the disk they cost far more reads than they
-  should (#1134, #60).
+- **Communities need the graph in memory.** From the disk, the first of the smaller graphs that
+  they build reads the file tens to hundreds of times (#60).
 - **BFS, shortest paths and k-core from the disk** read more than the part that they need (#448).
 - **The ingest is the slowest part** next to the best loaders (#439).
 - **Questions on nodes and on parts of a graph** are written and not reachable yet (#840, #1037).
