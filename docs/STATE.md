@@ -26,28 +26,29 @@ comparisons once, at the end (#100).
 
 ## In flight
 
-- **#1023** (`everygraph-format`), PR #1154: a file tells no folder, and one of another version is
-  refused. Reviewed, 3 must-fixes; one round of fixes. It merges first, when its hosted run is
-  green: #839, #984, #1141 and #752 wait for it. After it the graph files of `data/` are built
-  again (`tools/matrix.py rebuild`), and #1047 starts, then #1124.
-- **#33** (`everygraph-ingest`): Parquet, whole. After it #1025, #984, #439.
-- **#1021** (`everygraph-engine`): what a run reads and counts is said. After it #298, then #434.
+- **#1047** (`everygraph-map`): small graphs look like what they are. After it #1124.
+- **#33** (`everygraph-ingest`), PR #1155: Parquet, whole; goes to review when its gate is green.
+  After it #1025, #984, #439.
+- **#1021** (`everygraph-engine`), PR #1160: what a run reads and counts is said; in review. After
+  it #298, then #434.
 - **#838** (`everygraph-kernels`): components, strong components, triangles. After it #670, #438.
-- **#1134** (its rule is in `dev`): com-friendster at three budgets, then twitter-2010, run on the
-  long lock (`scratch/lane1134/friendster2/run.sh`, programs of 81a318f52); they close its two
-  boxes. The table of quality comes in a pull request of documents from the monitor.
-- **#455**, then #259 (`everygraph-community`): start when a lane that compiles ends.
-- **The tools, one pull request** (#866), with an independent review: the brief is
-  `scratch/window/clean-28/tools-brief.md`. `start.sh` also learns to open a branch from a branch in
-  review.
-- **#1149**, the page of the map: the viewer alone, when the host is quiet.
+- **#1149** (the viewer), PR #1163: the page of the map; in review.
+- **#866**, PR #1157: the tools. Reviewed, 4 must-fixes, all answered; the check of the fixes is by
+  the reviewer that found them. After it, by hand: what its text says under "By hand, at the merge",
+  and a box of #866: `gate.sh fast` lints `everygraph-community` alone too (#1158 came from there).
+- **#1134** (its rule is in `dev`): com-friendster at three budgets is measured
+  (`scratch/lane1134/friendster2`; the reads follow the model, the hash is that of the run in
+  memory). The times are not: the host was busy, so they run again alone. twitter-2010 runs now.
+- **#455**, then #259 (`everygraph-community`): start when #1160 is in `dev`.
+- **The graph files of `data/`** are built again in the format of #1154 (`tools/matrix.py rebuild`,
+  log in `scratch/window/rebuild.log`). The old ones are in `scratch/lane1134/data-old`, for the
+  branches made before it.
 - **The long queue** (`tools/longrun.sh`, the unit `everygraph-queue`; `scratch/longrun/queue` and
   `results.txt`): the mutants, then `sizes`. `matrix validation` of 28 December is green on the new
   files of `data/` (875 cells, 5 skipped). The mutants of the map are done: 433 missed of 5,806,
   in a comment of #1047.
-- **Red:** nothing on `dev`. The nightly run of 28 December is green, the comparison of speed
-  too (#1096 is closed).
-- **macOS:** the hosted runs of 28 December found no machine; the next push tries again.
+- **Red:** `gate (wasm)` on `dev` (#1158), corrected by #1161; it closes with the next run. #1159 is
+  macOS with no machine; it closes when a run finds one.
 
 ## What a session must know
 
@@ -55,8 +56,8 @@ comparisons once, at the end (#100).
   `arms` takes 4.7 GB for one compile, and nextest makes two at once. All that runs is under one
   cap (`tools/bound.sh`); on Linux 7.0 the kernel often ends two processes for one (the header of
   the script): look there before this host changes its kernel.
-- **The graph files of `data/` are read-only** (`docs/WORKER.md` § 4): a trial works on a copy. All
-  58 were made again on 28 December in the format of #1078, and the five small ones with weights or
+- **The graph files of `data/` are read-only** (`docs/WORKER.md` § 4): a trial works on a copy. Those
+  of the validation matrix are built by `tools/matrix.py rebuild`; the five small ones with weights or
   dates from their first files, by `scratch/window/renewed/again.py`.
 - **`main`** follows a CI run on `dev` with a green `ci-ok` at the next merge (`tools/promote.sh`).
   A macOS job that finds no machine is cancelled and leaves `ci-ok` green: never run it again by
