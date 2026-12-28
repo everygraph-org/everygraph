@@ -712,8 +712,7 @@ fn a_file_rewritten_while_it_is_read_is_refused() {
     let result = reader
         .read(&Memory::unlimited(), Batch::len)
         .map(|o| o.summary);
-    let shown = format!("{result:?}");
-    assert!(is_invalid(result), "{shown}");
+    assert!(matches!(result, Err(ParquetError::Changed)), "{result:?}");
 }
 
 /// A row group refuses to read in a budget smaller than it reserves, names a budget,
