@@ -82,6 +82,8 @@ pub const NAMED: &[Named] = &[
     named("forest-20", "forest-20", Lists::Out),
     named("rmat-20-a570", "rmat-20-a570", Lists::Out),
     named("europe-osm", "europe-osm", Lists::Out),
+    named("web-google-out", "web-google", Lists::Out),
+    named("sx-stackoverflow-out", "sx-stackoverflow", Lists::Out),
     named("twitter-sym", "twitter-2010", Lists::Both),
     named("twitter-dir", "twitter-2010", Lists::Out),
     named("twitter-dir-in", "twitter-2010", Lists::In),
