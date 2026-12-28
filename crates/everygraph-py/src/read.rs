@@ -782,7 +782,7 @@ impl Build<'_> {
             python: &self.ask.call.python,
             command: &self.ask.call.command,
             input: &self.ask.read.path,
-            input_bytes: input.identity.bytes,
+            input_bytes: input.edge_bytes(),
             parquet_files: input.reader.parquet_files(),
             nodes: self.ask.read.nodes.as_deref(),
             layout: input.reader.layout(),

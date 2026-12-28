@@ -65,6 +65,8 @@ pub struct Summary {
     pub node_rows: u64,
     /// Invalid rows, those of nodes too.
     pub invalid_rows: u64,
+    /// Of these, those of nodes.
+    pub invalid_nodes: u64,
     /// Weights of the valid rows that are integers a 64-bit float does not hold, given as
     /// the nearest one.
     pub rounded_weights: u64,
@@ -149,12 +151,21 @@ pub enum ParquetError {
         /// The names at the top of the schema.
         columns: Vec<String>,
     },
+    /// A column was asked for by a name that more than one of them has.
+    NameTwice {
+        /// The name asked for.
+        name: String,
+        /// The first positions of these columns, from 1.
+        positions: Vec<usize>,
+    },
     /// A column was asked for by a position the schema does not have.
     BeyondColumns {
         /// The position asked for, from 1.
         position: usize,
         /// Columns at the top of the schema.
         columns: usize,
+        /// Whether it is a table of nodes.
+        of_nodes: bool,
     },
     /// Fewer than two of so many columns are left for the source and the target: the others
     /// were asked for in another role.
@@ -225,9 +236,12 @@ impl fmt::Display for ParquetError {
                 )
             }
             Self::UnknownColumn { name, .. } => write!(f, "it has no column named {name}"),
-            Self::BeyondColumns { position, columns } => {
-                f.write_str(&beyond_columns(*position, *columns))
+            Self::NameTwice { name, .. } => {
+                write!(f, "it has more than one column named {name}")
             }
+            Self::BeyondColumns {
+                position, columns, ..
+            } => f.write_str(&beyond_columns(*position, *columns)),
             Self::NoColumnLeft(columns) => f.write_str(&no_column_left(*columns)),
             Self::SameColumn(name) => f.write_str(&same_column(name)),
             Self::FractionOfTime(column) => {
@@ -272,8 +286,7 @@ impl ParquetError {
     /// says something of the file alone.
     pub(super) fn in_file(self, files: &impl Files, file: usize) -> Self {
         match self {
-            Self::Changed | Self::Budget(_) | Self::Memory(_) | Self::InvalidRows(_) => self,
-            Self::InFile { .. } => self,
+            Self::Budget(_) | Self::Memory(_) | Self::InvalidRows(_) | Self::InFile { .. } => self,
             cause if files.count() > 1 => Self::InFile {
                 file: files.name(file),
                 cause: Box::new(cause),

@@ -247,9 +247,19 @@ fn refused_parquet() -> Vec<BuildError> {
                 name: column.clone(),
                 columns: (0..100).map(|i| format!("column\u{7}{i}")).collect(),
             },
+            ParquetError::NameTwice {
+                name: column.clone(),
+                positions: vec![2, 5],
+            },
             ParquetError::BeyondColumns {
                 position: 7,
                 columns: 3,
+                of_nodes: false,
+            },
+            ParquetError::BeyondColumns {
+                position: 5,
+                columns: 1,
+                of_nodes: true,
             },
             ParquetError::NoColumnLeft(2),
             ParquetError::SameColumn(column.clone()),

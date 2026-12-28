@@ -41,6 +41,8 @@ pub struct Sample {
     pub blocks: u64,
     /// Whether the rows sampled are the whole input.
     whole: bool,
+    /// Whether nothing was read of the input, and its counts are a guess.
+    guess: bool,
     /// What reading a block holds.
     pub block: BlockSizes,
     /// The bytes of the names of the weight and the time column that are read.
@@ -87,6 +89,7 @@ impl Sample {
             node_rows: 0,
             blocks,
             whole: false,
+            guess: true,
             block: table.block_sizes(),
             names: (name(columns.weight), name(columns.time)),
             loops: 0,
@@ -119,6 +122,33 @@ impl Sample {
         self
     }
 
+    /// What a build of `table`, whose headers declare `rows` rows of edges, is planned on without
+    /// a read of any: the identifiers `named` in the part of the table that names the most, their
+    /// number and their bytes, are taken for all of them. It may have more: then the build finds
+    /// at its first checkpoint what it needs (`docs/ux-contract.md` P-22).
+    #[must_use]
+    pub(crate) fn declared<E: EdgeTable>(table: &E, rows: u64, named: (u64, u64)) -> Self {
+        let blocks = table.blocks().map_or(0, widen);
+        let node_rows = table.node_rows();
+        // A graph has no more.
+        let nodes = named.0.max(node_rows).min(1 << 32);
+        Self {
+            node_rows,
+            nodes,
+            guess: false,
+            lengths: KeyLengths::uniform(nodes, named.1.div_ceil(named.0.max(1))),
+            ..Self::new(table, rows, blocks)
+        }
+    }
+
+    /// The most bytes that [`within`](Self::within) takes of `memory`, with what `table` holds
+    /// there, when its first block of edges has `rows` rows.
+    pub(crate) fn bytes_within<E: EdgeTable>(table: &E, rows: u64, memory: &Memory) -> u64 {
+        sampled_block(&table.block_sizes(), memory)
+            .saturating_add(16 * rows.min(widen(SAMPLED_ROWS)))
+            .saturating_add(table.holds().header)
+    }
+
     /// The sample of `table`: its first block of edges, as the build reads it, and as many rows
     /// in each part of it; and of its middle block, how often the identifiers most often seen in
     /// the first come back (`Hubs`). Of a table of nodes, its rows count: each names a node.
@@ -140,13 +170,13 @@ impl Sample {
         let input = Self {
             node_rows: table.node_rows(),
             nodes: table.node_rows(),
+            guess: false,
             ..Self::new(table, 0, widen(blocks))
         };
         if blocks == first {
             return Ok(Some(input));
         }
-        // Whole pages for what a block is read in.
-        let block = input.block.memory + memory.pages().rounding().most(2);
+        let block = sampled_block(&input.block, memory);
         let mut held = memory.reserve(SAMPLED, MemoryKind::Anonymous, block)?;
         let mut buffers = table.buffers(memory);
         // Calls `f` with the edges of each batch of a block, up to the most rows sampled, and
@@ -263,6 +293,11 @@ impl Sample {
             ..input
         }))
     }
+}
+
+/// What a block of `sizes` is read in for a sample, in whole pages of `memory`.
+fn sampled_block(sizes: &BlockSizes, memory: &Memory) -> u64 {
+    (sizes.memory).saturating_add(memory.pages().rounding().most(2))
 }
 
 /// The length of a text identifier in the low bits of its hash ([`each_row`]).
@@ -411,7 +446,7 @@ fn often(sorted: &[u64]) -> (Vec<u64>, u64) {
 }
 
 /// What [`Sample::within`] reserves: the buffers of a block and the identifiers of the first.
-const SAMPLED: &str = "plan's sample";
+const SAMPLED: &str = "first rows, read for the plan";
 
 /// The holder of what writes the plain copy of a compressed input.
 const COPYING: &str = "decompression";
@@ -1012,9 +1047,8 @@ fn staged_in(
     }
     counting.needs.push(per_node(COUNTS, counts));
     counting.arrays += 2;
-    // Before the read, an input that was not sampled, only guessed at, has no items to
-    // count on.
-    let sampled = if found.is_some() || sample.distinct > 0 {
+    // Before the read, an input that was only guessed at has no items to count on.
+    let sampled = if found.is_some() || !sample.guess {
         shape.items(graph.directed, sample.loops, graph.self_loops)
     } else {
         0

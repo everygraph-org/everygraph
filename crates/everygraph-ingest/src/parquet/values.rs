@@ -34,7 +34,7 @@ pub(super) struct Hybrid {
     width: u8,
     /// Values left in the current run.
     left: u64,
-    /// The value of a run of one value; none in one that is bit-packed.
+    /// The value of a run of one value; none in one whose values have bits of their own.
     value: Option<u32>,
     /// The bit where the next value of a bit-packed run starts.
     bit: u64,
@@ -97,6 +97,25 @@ impl Hybrid {
         Ok(())
     }
 
+    /// Goes past the next `n` values, run by run.
+    ///
+    /// # Errors
+    ///
+    /// There are fewer.
+    pub(super) fn pass(&mut self, page: &[u8], mut n: u64) -> Result<(), ParquetError> {
+        while n > 0 {
+            if self.left == 0 {
+                self.run(page)?;
+                continue;
+            }
+            let run = self.left.min(n);
+            self.bit += run * u64::from(self.width);
+            self.left -= run;
+            n -= run;
+        }
+        Ok(())
+    }
+
     /// Starts the next run, which lies inside the page.
     fn run(&mut self, page: &[u8]) -> Result<(), ParquetError> {
         let header = leb128::read(&page[..self.end], &mut self.at).map_err(|_| bad_levels())?;
@@ -114,7 +133,8 @@ impl Hybrid {
             .ok_or_else(bad_levels)?;
         if packed {
             self.left = count.checked_mul(8).ok_or_else(bad_levels)?;
-            self.value = None;
+            // Without a bit each is 0, however many the run says that there are.
+            self.value = (self.width == 0).then_some(0);
             self.bit = widen(start) * 8;
         } else {
             self.left = count;
@@ -394,6 +414,28 @@ mod tests {
             assert_eq!(taken(hybrid, &page, steps).unwrap(), want);
         }
         assert!(taken(hybrid, &page, &[12]).is_err());
+        for passed in 0..=11 {
+            let mut hybrid = hybrid;
+            hybrid.pass(&page, passed).unwrap();
+            let rest = index(passed)..;
+            assert_eq!(
+                taken(hybrid, &page, &[11 - rest.start]).unwrap(),
+                want[rest]
+            );
+        }
+        assert!({ hybrid }.pass(&page, 12).is_err());
+        // 2^40 values without a bit, in one packed run.
+        let mut none = vec![0];
+        varint(&mut none, (1 << 38) | 1);
+        let mut hybrid = Hybrid::indices(&none, 0..none.len()).unwrap();
+        hybrid.pass(&none, (1 << 40) - 3).unwrap();
+        let mut runs = Vec::new();
+        let each = |value, run| {
+            runs.push((value, run));
+            Ok(())
+        };
+        hybrid.take(&none, 3, each).unwrap();
+        assert_eq!(runs, [(0, 3)]);
         assert!(taken(Hybrid::indices(&page, 0..5).unwrap(), &page, &[11]).is_err());
         assert!(Hybrid::indices(&[33], 0..1).is_err());
         // A run of one value of more than a byte, and one that no page can hold.

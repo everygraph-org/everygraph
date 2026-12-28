@@ -401,7 +401,7 @@ fn a_graph_file_holds_the_name_of_its_input_and_no_folder() {
     ] {
         let (memory, out) = (Memory::unlimited(), dir.path().join("g.eg"));
         let (files, _held) = Dataset::find(asked, None, &memory).unwrap();
-        let identity = files.identity(asked, &memory).unwrap();
+        let identity = files.identity(asked, &[], &memory).unwrap();
         let table = ParquetTable::open(files, &options, &memory).unwrap();
         let job = Job::open(dir.path(), &spec(name), &Silent).unwrap();
         let file = built(&table, &job, identity, &out);

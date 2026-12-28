@@ -470,8 +470,12 @@ pub(super) fn footer<S: ByteSource, T>(
     let mut row_groups = Vec::new();
     let mut chunks = Vec::new();
     let mut rows = 0_u64;
-    let mut seen = false;
+    let (mut seen, mut declared) = (false, None);
     Input::new(&bytes).fields(|input, id, t| {
+        if id == 3 {
+            declared = Some(input.i64(t)?);
+            return Ok(());
+        }
         if id != 4 || seen {
             return input.skip(t).map_err(ParquetError::from);
         }
@@ -500,6 +504,19 @@ pub(super) fn footer<S: ByteSource, T>(
             Ok(push(&mut held, &mut row_groups, RowGroup { rows })?)
         })
     })?;
+    if !seen {
+        return Err(invalid("the footer has no list of row groups"));
+    }
+    match declared.map(u64::try_from) {
+        None => return Err(invalid("the footer has no number of rows")),
+        Some(Err(_)) => return Err(invalid("the footer has a negative number of rows")),
+        Some(Ok(declared)) if declared != rows => {
+            return Err(ParquetError::InvalidInput(format!(
+                "the footer declares {declared} rows and its row groups have {rows}"
+            )));
+        }
+        Some(Ok(_)) => {}
+    }
     held.shrink(widen(found.capacity() * size_of::<Option<Chunk>>()));
     drop(found);
     disjoint(&chunks, memory)?;

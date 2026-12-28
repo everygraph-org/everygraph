@@ -28,13 +28,13 @@
 //!   pass the checks of the walk. Its values are then decoded a step at a time (modules
 //!   `column` and `values`).
 //!
-//! **Work.** The column chunks read may not overlap. A data page declares at most 32,768
-//! values per byte it stores (its header and its compressed bytes), and its
-//! `DELTA_BYTE_ARRAY` values have at most 32,768 bytes per byte it stores: the most a zstd
-//! block makes of a byte, the ratio the text reader accepts. So the work of a read is at most
-//! linear in the bytes of the file, with that factor; a run-length encoding still makes many
-//! rows of a few bytes, and a caller that bounds its work tighter looks at
-//! [`ParquetTable::edge_rows`] first.
+//! **Work.** The column chunks read may not overlap, so a read is linear in the rows of the
+//! table and in the bytes of its values. Neither has a bound from the bytes of the file: a
+//! column of one value has a page of some 50 bytes for its 2^31 rows, and is a valid file. The
+//! rows are known once the table is open, before any of them is read: the plan of a build counts
+//! them ([`ParquetTable::sample`]), and the build asks at each batch whether to stop. What a
+//! block that starts inside a page does again is a small part of its work: the values before it
+//! are passed run by run, or counted in the size of the block.
 //!
 //! # Columns
 //!
@@ -74,7 +74,7 @@ mod values;
 
 use everygraph_core::{ByteSource, Memory, Reservation, widen};
 
-use crate::build::BuildError;
+use crate::build::{BuildError, Sample};
 use crate::table::{self, BlockSizes, Counts, EdgeTable, Edges, SAMPLED_ROWS, Say, Tallies};
 use crate::text::{IdType, Layout, OnInvalid, ReaderBytes, Remarks, TimeUnit, Times, grow_within};
 use cells::{time, weight};
@@ -85,7 +85,7 @@ use meta::{Leaf, MAGIC, Unit};
 pub use options::ParquetOptions;
 pub use output::{ParquetError, Problem, ProblemKind, Summary, Tally};
 use output::{invalid, unsupported};
-use pages::{Room, Start};
+use pages::{Named, Room, Start};
 
 /// The sizes that tests shrink to reach every boundary with small files (`crate::hooks`).
 #[derive(Clone, Copy, Debug)]
@@ -97,14 +97,16 @@ pub struct Tuning {
     pub block: u64,
 }
 
-/// The sizes of a product build: with two identifiers of 8 bytes, a step takes 512 KiB.
+/// The sizes of a product build: with two identifiers of 8 bytes, a step takes 512 KiB. A block
+/// is as long as one of a text: longer ones save no work, and leave the threads less to share.
 pub(crate) const TUNING: Tuning = Tuning {
     step: 1 << 15,
     block: 4 << 20,
 };
 
-/// A block has this many times the bytes that its neighbours read of it again: a page of each
-/// column, and its dictionary.
+/// A block has this many times the work that its neighbour does again: a page of each column, and
+/// its dictionary. So a quarter of a read at most is done twice, however large the pages are, and
+/// a row group is shared by as many threads as that allows.
 const AGAIN: u64 = 4;
 
 /// The files of a table, which are opened as they are read: a table may have more of them than
@@ -309,6 +311,8 @@ pub struct ParquetTable<F> {
     batches: u64,
     /// The most rows of a block.
     most_rows: u64,
+    /// What the row group that names the most identifiers does.
+    named: Named,
     /// The ledger's count of what is kept, until [`release`](Self::release).
     held: Reservation,
     on_invalid: OnInvalid,
@@ -325,16 +329,53 @@ impl<F: Files> ParquetTable<F> {
         &self.layout
     }
 
-    /// Rows of the files of edges, as they declare them.
-    #[must_use]
-    pub const fn edge_rows(&self) -> u64 {
-        self.rows
-    }
-
     /// The files.
     #[must_use]
     pub const fn files(&self) -> &F {
         &self.files
+    }
+
+    /// What a build of the table is planned on: a sample of its rows, read within `memory`
+    /// ([`Sample::within`]); or, where that takes more than `most` bytes for a large page or a
+    /// large dictionary, what the headers of its pages say. `most` is what `memory` has for a
+    /// sample in any budget: so the plan is the same in every one, and the budget that it names in
+    /// one is right in the others.
+    ///
+    /// # Errors
+    ///
+    /// As [`Sample::within`].
+    ///
+    /// # Panics
+    ///
+    /// Never: Parquet has its blocks from the start.
+    pub fn sample(&self, most: u64, memory: &Memory) -> Result<Sample, BuildError> {
+        let first = self.blocks.get(self.node_blocks);
+        if first.is_some_and(|first| Sample::bytes_within(self, first.rows, memory) > most) {
+            // Of integers the plan counts 8 bytes, whatever their column takes.
+            let bytes = match self.layout.ids {
+                IdType::String => self.named.bytes,
+                _ => self.named.values.saturating_mul(8),
+            };
+            return Ok(Sample::declared(
+                self,
+                self.rows,
+                (self.named.values, bytes),
+            ));
+        }
+        let sample = Sample::within(self, memory)?;
+        let mut sample = sample.expect("no Parquet file has to be decompressed first");
+        // The files declare them.
+        sample.rows = self.rows;
+        Ok(sample)
+    }
+
+    /// Of the weight and the time, the columns that the names of the folders give.
+    pub fn read_of_folders(&self) -> impl Iterator<Item = String> {
+        let Plan { weight, time, .. } = self.edges.plan;
+        let weight = matches!(weight, Some(Value::Folder(()))).then_some(self.layout.weight);
+        let time = matches!(time, Some(Value::Folder(_))).then_some(self.layout.time);
+        let columns = [weight, time].into_iter().flatten().flatten();
+        columns.map(|at| self.layout.column_name(at))
     }
 
     /// Gives back to the budget that the table was opened in what is held there: the build
@@ -376,6 +417,7 @@ impl<F: Files> ParquetTable<F> {
         for (block, tally) in tallies.into_iter().enumerate() {
             if block < self.node_blocks {
                 summary.node_rows += tally.rows;
+                summary.invalid_nodes += tally.invalid;
             } else {
                 summary.rows += tally.rows;
             }
@@ -419,8 +461,13 @@ impl<F: Files> ParquetTable<F> {
         } = self.blocks[block];
         let kept = &self.kept[file];
         let failed = |e: ParquetError| {
+            let of_file = |e: ParquetError| e.in_file(&self.files, file);
             E::from(match BuildError::from(e).of_block() {
-                BuildError::Parquet(e) => e.in_file(&self.files, file).into(),
+                BuildError::Parquet(e) => of_file(e).into(),
+                BuildError::InputChanged => match of_file(ParquetError::Changed) {
+                    ParquetError::Changed => BuildError::InputChanged,
+                    e => e.into(),
+                },
                 e => e,
             })
         };
@@ -754,6 +801,7 @@ impl<F: Files> EdgeTable for ParquetTable<F> {
             rows: summary.rows,
             node_rows: summary.node_rows,
             invalid_rows: summary.invalid_rows,
+            invalid_nodes: summary.invalid_nodes,
             remarks: Remarks {
                 rounded_weights: summary.rounded_weights,
                 truncated_times: summary.truncated_times,

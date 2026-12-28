@@ -8,8 +8,14 @@ use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use everygraph_core::Memory;
-use everygraph_ingest::parquet::{Dataset, Files, FindError, ParquetError};
+use everygraph_ingest::parquet::{
+    Dataset, Files, FindError, ParquetError, ParquetOptions, ParquetTable,
+};
+use everygraph_ingest::text::TimeUnit;
 use everygraph_oracle::scratch::Dir;
+
+use crate::parquet::rows_of_blocks;
+use crate::support::parquet::{Values, columns};
 
 /// A folder of this name, removed on drop.
 fn folder(name: &str) -> Dir {
@@ -80,6 +86,126 @@ fn the_files_of_a_folder_and_of_a_pattern_are_in_the_order_of_their_paths() {
             names(dir, "in"),
             [&whole[..], &["in/other/e.parquet"]].concat()
         );
+        // A folder that is passed over by its own name is read by that of a link to it.
+        symlink("_temporary", dir.join("in/today")).unwrap();
+        symlink("b.parquet", dir.join("in/twice.parquet")).unwrap();
+        let more = [
+            "in/other/e.parquet",
+            "in/today/c.parquet",
+            "in/twice.parquet",
+        ];
+        assert_eq!(names(dir, "in"), [&whole[..], &more].concat());
+    }
+}
+
+/// The table of the files at `edges`, with the weight `w` and the time `day` where `asked`, in
+/// `unit`.
+fn table(
+    edges: &Path,
+    asked: bool,
+    unit: Option<TimeUnit>,
+) -> Result<ParquetTable<Dataset>, ParquetError> {
+    let (found, _held) = Dataset::find(edges, None, &Memory::unlimited()).unwrap();
+    let options = ParquetOptions {
+        weight: asked.then(|| "w".into()),
+        time: asked.then(|| "day".into()),
+        time_unit: unit,
+        ..ParquetOptions::default()
+    };
+    ParquetTable::open(found, &options, &Memory::unlimited())
+}
+
+/// The names of the folders on the path of a file are columns of its rows, each file with its
+/// own values, as they were before they were written as names: also those of the path that is
+/// given, of a folder, a pattern or the file itself. The values that this path gives are of
+/// what tells one input from another, where they are read.
+#[test]
+fn the_folders_of_a_file_are_columns_of_it_wherever_the_path_starts() {
+    let held = folder("hive");
+    let dir = held.path();
+    let of = |source| Values::Int64(vec![source]);
+    let schema = "message t { required int64 a; required int64 b; }";
+    let file = |source| columns(schema, &[of(source), of(0)]);
+    let (first, second) = (
+        "in/day=2026-03-01/w=1.5/a.parquet",
+        "in/day=2026-03-02%2000%3A00%3A01/w=2/b.parquet",
+    );
+    write(&dir.join(first), &file(1));
+    write(&dir.join(second), &file(2));
+    let day = 1_772_323_200_000_000;
+    let both = [(1.5, day), (2.0, day + 86_401_000_000)];
+    for (edges, want) in [
+        ("in", &both[..]),
+        ("in/day=2026-03-01", &both[..1]),
+        ("in/day=2026-03-01/w=1.5", &both[..1]),
+        ("in/day=2026-03-01/*/*.parquet", &both[..1]),
+        (first, &both[..1]),
+        ("in/day=*/w=?/*", &both[1..]),
+    ] {
+        let table = table(&dir.join(edges), true, None).unwrap();
+        assert_eq!(table.read_of_folders().collect::<Vec<_>>(), ["w", "day"]);
+        let (rows, _) = rows_of_blocks(&table).unwrap();
+        let read = rows.iter().map(|row| {
+            let weight = f64::from_bits(row.weight.unwrap());
+            (weight, row.time.unwrap())
+        });
+        assert_eq!(read.collect::<Vec<_>>(), want, "{edges}");
+    }
+
+    write(&dir.join("in/day=2026-03-04/w=1.5/a.parquet"), &file(1));
+    let identity = |day: &str, read: &[String]| {
+        let edges = dir.join("in").join(day).join("w=1.5");
+        let table = table(&edges, false, None).unwrap();
+        let identity = table.files().identity(&edges, read, &Memory::unlimited());
+        identity.unwrap().digest
+    };
+    let days = ["day=2026-03-01", "day=2026-03-04"];
+    let same = |read: &[String]| identity(days[0], read) == identity(days[1], read);
+    assert!(same(&[]) && same(&["w".into()]));
+    assert!(!same(&["w".into(), "day".into()]));
+}
+
+/// A weight or a time that is of one type in a file and of another in the next is refused, with
+/// the file, the column and both types.
+#[test]
+fn a_column_of_another_type_in_a_later_file_is_named_with_both_types() {
+    let held = folder("types");
+    let dir = held.path();
+    let ends = "required int64 a; required int64 b;";
+    let one = || Values::Int64(vec![1]);
+    let of_unit = |unit: &str| {
+        let schema = format!(
+            "message t {{ {ends} required int64 day (TIMESTAMP({unit},true)); required int64 w; }}"
+        );
+        columns(&schema, &[one(), one(), one(), one()])
+    };
+    write(&dir.join("units/a.parquet"), &of_unit("MILLIS"));
+    write(&dir.join("units/b.parquet"), &of_unit("MICROS"));
+    let plain = columns(
+        &format!("message t {{ {ends} required int64 w; }}"),
+        &[one(), one(), one()],
+    );
+    write(&dir.join("folders/day=5/a.parquet"), &plain);
+    write(&dir.join("folders/day=2024-03-01/a.parquet"), &plain);
+    for (edges, last, said) in [
+        (
+            "units",
+            "b.parquet",
+            "day is INT64 (timestamp in us), and INT64 (timestamp in ms) in the first file",
+        ),
+        (
+            "folders",
+            "a.parquet",
+            "day is a number in the name of a folder, and a date in the name of a folder in the \
+             first file",
+        ),
+    ] {
+        let error = table(&dir.join(edges), true, None).unwrap_err();
+        let ParquetError::InFile { file, cause } = &error else {
+            panic!("{error:?}")
+        };
+        assert!(file.ends_with(last), "{file}");
+        assert_eq!(cause.to_string(), said);
     }
 }
 
@@ -96,14 +222,14 @@ fn a_dataset_is_told_from_another_by_its_files() {
     let nodes = dir.join("in/a.parquet");
     let identity = |nodes: Option<&Path>| {
         let (found, _held) = Dataset::find(&edges, nodes, &memory).unwrap();
-        found.identity(&edges, &memory).unwrap()
+        found.identity(&edges, &[], &memory).unwrap()
     };
     let first = identity(None);
     assert_eq!(first, identity(None));
     assert_eq!(first.bytes, 6);
     // The same two files, the first of nodes.
     let (found, _held) = Dataset::find(&dir.join("in/b.parquet"), Some(&nodes), &memory).unwrap();
-    let apart = found.identity(&edges, &memory).unwrap();
+    let apart = found.identity(&edges, &[], &memory).unwrap();
     let mut digests = vec![first.digest, identity(Some(&nodes)).digest, apart.digest];
     // The same bytes at the same time, in other places; then under another name.
     write(&dir.join("in/a.parquet"), b"two");

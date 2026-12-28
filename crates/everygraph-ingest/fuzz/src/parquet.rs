@@ -37,10 +37,9 @@ const BUDGET: Linear = Linear {
 };
 
 /// Rows read per input byte at most: a run-length encoding makes many rows of a few
-/// bytes, and the reader's work is linear in the rows the file declares. The reader
-/// bounds them at 32,768 per byte of a page (module docs of `everygraph_ingest::parquet`);
-/// the target bounds them tighter, so that an input runs in milliseconds: a file that
-/// declares more is opened, not read.
+/// bytes, and the reader's work is linear in the rows the file declares, which a valid file
+/// bounds by nothing (module docs of `everygraph_ingest::parquet`). The target bounds them, so
+/// that an input runs in milliseconds: a file that declares more is opened, not read.
 const ROWS_PER_BYTE: u64 = 1 << 10;
 
 pub const TARGET: Target = Target {

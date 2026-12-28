@@ -9,10 +9,11 @@ use std::process::Output;
 use std::sync::Arc;
 
 use arrow_array::{
-    ArrayRef, BinaryArray, Float64Array, Int64Array, RecordBatch, StringArray, UInt64Array,
+    ArrayRef, BinaryArray, Float64Array, Int64Array, RecordBatch, StringArray,
+    TimestampMicrosecondArray, TimestampMillisecondArray, UInt64Array,
 };
 use parquet::arrow::ArrowWriter;
-use parquet::file::properties::WriterProperties;
+use parquet::file::properties::{WriterProperties, WriterPropertiesBuilder};
 use serde_json::{Value, json};
 
 use crate::ingest::graph_sections;
@@ -20,9 +21,14 @@ use crate::support::{dir, document, run, schema, stderr};
 
 /// A Parquet file of `columns`, in groups of `group` rows, at `path` and its folders.
 fn table(path: &Path, group: usize, columns: Vec<(&str, ArrayRef)>) {
+    let properties = WriterProperties::builder().set_max_row_group_row_count(Some(group));
+    written(path, properties, columns);
+}
+
+/// A Parquet file of `columns`, written as `properties` say, at `path` and its folders.
+fn written(path: &Path, properties: WriterPropertiesBuilder, columns: Vec<(&str, ArrayRef)>) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let batch = RecordBatch::try_from_iter(columns).unwrap();
-    let properties = WriterProperties::builder().set_max_row_group_row_count(Some(group));
     let file = std::fs::File::create(path).unwrap();
     let mut writer = ArrowWriter::try_new(file, batch.schema(), Some(properties.build())).unwrap();
     writer.write(&batch).unwrap();
@@ -97,7 +103,8 @@ fn dataset(dir: &Path) {
 
 /// The graph of a table does not depend on the form it is in: as text, as one file of one row
 /// group or of many, as a folder, as a pattern; nor on the threads and the budget. Each of the
-/// budgets that a refusal names completes.
+/// budgets that a refusal names completes. Integers that are signed, as pandas, Polars and
+/// `DuckDB` write them, give the same graph too, and the file says that they are.
 #[test]
 fn a_table_in_parquet_is_the_graph_of_its_rows_as_text() {
     let dir = dir("parquet", "forms");
@@ -108,7 +115,24 @@ fn a_table_in_parquet_is_the_graph_of_its_rows_as_text() {
             n.to_string()
         }
     };
-    for of_text in [true, false] {
+    type Ends = fn(Vec<u64>) -> ArrayRef;
+    let unsigned: Ends = |ends| Arc::new(UInt64Array::from(ends));
+    let signed: Ends = |ends| {
+        let ends = ends.into_iter().map(|end| i64::try_from(end).unwrap());
+        Arc::new(Int64Array::from_iter_values(ends))
+    };
+    let kinds: [(bool, bool, Ends); 3] = [
+        (true, false, text_ends),
+        (false, false, unsigned),
+        (false, true, signed),
+    ];
+    for (of_text, signed, ends) in kinds {
+        // The type of the identifiers is in the header of their section, and nowhere else.
+        let sections = |path: &str| {
+            let mut sections = graph_sections(&dir.join(path));
+            sections.retain(|(name, ..)| !signed || name != "ids.header");
+            sections
+        };
         let mut text = String::from("from,to,value,day\n");
         for i in 0..ROWS {
             let (source, target, weight) = row(i);
@@ -117,17 +141,13 @@ fn a_table_in_parquet_is_the_graph_of_its_rows_as_text() {
             text.push_str(&format!("{source},{target},{weight},{day}\n"));
         }
         std::fs::write(dir.join("t.csv"), text).unwrap();
-        let ends = |ends: Vec<u64>| match of_text {
-            true => text_ends(ends),
-            false => Arc::new(UInt64Array::from(ends)) as ArrayRef,
-        };
         for (name, group) in [("one.parquet", usize::MAX), ("many.parquet", 1_024)] {
             let mut columns = columns(0..ROWS, ends);
             columns.push(("day", strings((0..ROWS).map(|i| DAYS[day(i)].to_owned()))));
             table(&dir.join(name), group, columns);
         }
         done(&dir, &["ingest", "t.csv", "--weight", "value"]);
-        let want = graph_sections(&dir.join("t.eg"));
+        let want = sections("t.eg");
         for file in ["one.parquet", "many.parquet"] {
             let args = ["ingest", file, "--weight", "value", "--out", "p.eg"];
             for threads in ["1", "8"] {
@@ -136,8 +156,7 @@ fn a_table_in_parquet_is_the_graph_of_its_rows_as_text() {
                     let made =
                         completed(&dir, &[&args[..], &["--threads", threads]].concat(), memory);
                     assert_eq!(made["counts"]["rows"], ROWS, "{made}");
-                    let got = graph_sections(&dir.join("p.eg"));
-                    assert!(got == want, "{file} on {threads} at {memory}");
+                    assert!(sections("p.eg") == want, "{file} on {threads} at {memory}");
                     std::fs::remove_file(dir.join("p.eg")).unwrap();
                 }
             }
@@ -164,24 +183,43 @@ fn a_table_in_parquet_is_the_graph_of_its_rows_as_text() {
 }
 
 /// The plan of a build counts what the pages declare before it reads them: a dictionary of long
-/// identifiers, that short codes repeat, is refused before any work and not as it is read.
+/// identifiers, that short codes repeat, is refused before any work and not as it is read. The
+/// first budget named is right, also for a dictionary too large to be read for the plan.
 #[test]
 fn a_dictionary_of_long_identifiers_is_in_the_plan() {
-    let dir = dir("parquet", "long");
-    let long = |ends: Vec<u64>| strings(ends.into_iter().map(|n| format!("{:012000}", n % 90)));
-    table(&dir.join("t.parquet"), usize::MAX, columns(0..ROWS, long));
+    for (name, distinct) in [("long", 90), ("longer", 3_600)] {
+        let dir = dir("parquet", name);
+        dictionary_in_the_plan(&dir, distinct);
+    }
+}
+
+/// Builds the table of `distinct` identifiers of 12,000 bytes in each of the budgets named.
+fn dictionary_in_the_plan(dir: &Path, distinct: u64) {
+    let long = |ends: Vec<u64>| {
+        let mut row = 0;
+        strings(ends.into_iter().map(move |_| {
+            row += 7;
+            format!("{:012000}", row % distinct)
+        }))
+    };
+    let properties = WriterProperties::builder().set_dictionary_page_size_limit(1 << 30);
+    written(&dir.join("t.parquet"), properties, columns(0..12_000, long));
     let args = ["ingest", "t.parquet", "--threads", "4", "--out", "t.eg"];
-    let budgets = named(&dir, &args);
-    assert_eq!(budgets.len(), 2, "{budgets:?}");
-    let refused = stderr(&run(&dir, &[&args[..], &["--memory", "1MB"]].concat()));
+    let budgets = named(dir, &args);
+    assert!(!budgets.is_empty(), "{budgets:?}");
+    let refused = stderr(&run(dir, &[&args[..], &["--memory", "1MB"]].concat()));
     let words = refused.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
         words.contains(" for the Parquet pages in flight, "),
         "{refused}"
     );
+    let plan = done(dir, &[&args[..], &["--dry-run"]].concat());
+    schema::check("plan", &plan).unwrap_or_else(|e| panic!("{e}: {plan}"));
+    let planned = &plan["detected"]["ids"]["distinct"];
+    assert!(planned["value"].as_f64() >= Some(distinct as f64), "{plan}");
     for memory in budgets {
-        let made = completed(&dir, &args, &memory);
-        assert_eq!(made["counts"]["nodes"], 90, "{made}");
+        let made = completed(dir, &args, &memory);
+        assert_eq!(made["counts"]["nodes"], distinct, "{made}");
         std::fs::remove_file(dir.join("t.eg")).unwrap();
     }
 }
@@ -356,6 +394,8 @@ fn a_table_of_nodes_gives_the_nodes_without_an_edge_too() {
     let input = &plan["input"];
     assert_eq!(input["format"], "parquet", "{plan}");
     assert_eq!(input["files"], 1, "{plan}");
+    let bytes = std::fs::metadata(dir.join("moves.parquet")).unwrap().len();
+    assert_eq!(input["bytes"], bytes, "without those of the nodes: {plan}");
     let people = json!({"path": "people", "rows": 4_006, "column": "address"});
     assert_eq!(input["nodes"], people, "{plan}");
     assert_eq!(input["rows"]["basis"], "exact", "{plan}");
@@ -388,7 +428,43 @@ fn a_dataset_with_other_files_is_another_input() {
     refused(&[], "without the nodes");
     table(&people, 100, vec![("id", text_ends(vec![1, 2, 4]))]);
     refused(&nodes, "a node of another name");
+    // Two columns of one name are told apart by their positions.
+    let twice = dir.join("twice.parquet");
+    let ids = |first: u64| ("id", text_ends(vec![first, first + 1]));
+    table(&twice, 100, vec![ids(20_000), ids(30_000)]);
+    let of = |column| {
+        [
+            "--nodes",
+            "twice.parquet",
+            "--node-id",
+            column,
+            "--out",
+            "k.eg",
+        ]
+    };
+    assert_eq!(ingest(&of("1")).status.code(), Some(0));
+    assert_eq!(ingest(&of("1")).status.code(), Some(0));
+    refused(&of("2"), "the other column of nodes");
     table(&people, 100, vec![("id", text_ends(vec![1, 2, 3]))]);
+    // The same file in a folder of another day, which only a time that is read tells apart.
+    let part = "part-0.parquet";
+    let days = ["moves/day=2026-03-01", "apart/day=2026-03-05"].map(|day| dir.join(day));
+    std::fs::create_dir_all(&days[1]).unwrap();
+    std::fs::copy(days[0].join(part), days[1].join(part)).unwrap();
+    let modified = std::fs::metadata(days[0].join(part)).unwrap().modified();
+    let copy = std::fs::File::options()
+        .write(true)
+        .open(days[1].join(part));
+    copy.unwrap().set_modified(modified.unwrap()).unwrap();
+    for (time, status) in [(&[][..], 0), (&["--time", "day"], 1)] {
+        let of = |day: &Path| {
+            let out = format!("time{}.eg", time.len());
+            let args = ["ingest", day.to_str().unwrap(), "--out", &out];
+            run(&dir, &[&args[..], time].concat()).status.code()
+        };
+        let made = [&days[0], &days[0], &days[1]].map(|day| of(&day.join(part)));
+        assert_eq!(made, [Some(0), Some(0), Some(status)], "{time:?}");
+    }
     let more = dir.join("moves/day=2026-03-11/part-0.parquet");
     table(&more, 100, columns(0..10, text_ends));
     refused(&nodes, "a file more");
@@ -424,6 +500,21 @@ fn what_is_no_table_of_edges_in_parquet_is_refused_with_its_way() {
         vec![("from", some()), ("to", some())],
     );
     file("names.parquet", vec![("name", of_text())]);
+    file(
+        "twice.parquet",
+        vec![("a", some()), ("x", some()), ("x", some())],
+    );
+    let times: [ArrayRef; 2] = [
+        Arc::new(TimestampMillisecondArray::from(vec![1, 2, 3])),
+        Arc::new(TimestampMicrosecondArray::from(vec![1, 2, 3])),
+    ];
+    for (name, times) in ["times/a.parquet", "times/b.parquet"].iter().zip(times) {
+        file(name, vec![("from", some()), ("to", some()), ("at", times)]);
+    }
+    file(
+        "none.parquet",
+        vec![("id", ints(vec![Some(1), None, None]))],
+    );
     std::fs::create_dir(dir.join("empty")).unwrap();
     std::fs::write(dir.join("text.csv"), "from,to\n1,2\n").unwrap();
     std::fs::write(dir.join("cut.parquet"), "PAR1 no footer").unwrap();
@@ -464,7 +555,27 @@ fn what_is_no_table_of_edges_in_parquet_is_refused_with_its_way() {
         (
             &["many"],
             "Cannot read many/b.parquet: ",
-            "one type for that column",
+            "give that column one type in all the files",
+        ),
+        (
+            &["times", "--time", "at"],
+            "at is INT64 (timestamp in us), and INT64 (timestamp in ms) in the first file",
+            "give that column one type in all the files",
+        ),
+        (
+            &["twice.parquet", "--source", "x"],
+            "it has more than one column named x",
+            "Columns 2 and 3 have that name. Ways forward: give the position of the one to read, from 1",
+        ),
+        (
+            &["ints.parquet", "--nodes", "names.parquet", "--node-id", "5"],
+            "Cannot read names.parquet: it has 1 column, so there is no column 5",
+            "leave out --node-id 5",
+        ),
+        (
+            &["ints.parquet", "--nodes", "none.parquet"],
+            "Cannot read none.parquet: 2 rows are not valid",
+            "--skip-invalid",
         ),
         (
             &["day=*/*", "--time", "day"],
@@ -537,6 +648,11 @@ fn what_is_no_table_of_edges_in_parquet_is_refused_with_its_way() {
         &dir,
         &["ingest", "null.parquet", "--skip-invalid", "--out", "n.eg"],
     );
+    assert_eq!(skipped["dropped"]["rejected"], 2, "{skipped}");
+    // The rows are those of edges, whatever is left out of the nodes.
+    let nodes = ["--nodes", "none.parquet", "--skip-invalid", "--out", "m.eg"];
+    let skipped = done(&dir, &[&["ingest", "ints.parquet"], &nodes[..]].concat());
+    assert_eq!(skipped["counts"]["rows"], 3, "{skipped}");
     assert_eq!(skipped["dropped"]["rejected"], 2, "{skipped}");
 
     // The first bytes say what a file is, whatever its name.

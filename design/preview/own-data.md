@@ -79,7 +79,7 @@ transfers · 366 Parquet files · 41 GB · 1,204,113,920 rows
   in the order of their paths. A name that starts with `_` or `.` is passed over, as the
   programs that write such folders do for their own notes.
 - **A folder `day=2024-03-01`** gives the column `day` to the files in it. It can be the time or
-  the weight, by its name, as any column.
+  the weight, by its name, as any column. It does so on the path that is given too.
 - **A pattern** has `*`, `?` and `[a-z]` in a name, and `**` for folders at any depth:
   `"transfers/day=2024-03-*/*.parquet"`.
 - **The graph goes beside the folder,** as `transfers.eg`; for a pattern, the folder is the last
@@ -108,7 +108,7 @@ error: Cannot read transfers/day=2024-03-02/part-0.parquet: value is DOUBLE, and
   INT64 in the first file.
 
   Ways forward:
-    write the files again with one type for that column
+    give that column one type in all the files
 ```
 
 The memory that the pages are read in is `Parquet pages in flight`, where a text has

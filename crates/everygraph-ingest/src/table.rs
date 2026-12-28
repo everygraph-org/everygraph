@@ -268,6 +268,8 @@ pub struct Counts {
     pub node_rows: u64,
     /// Invalid rows of both, which are left out.
     pub invalid_rows: u64,
+    /// Of these, those of the table of nodes.
+    pub invalid_nodes: u64,
     /// What there is to say of the valid rows.
     pub remarks: Remarks,
 }

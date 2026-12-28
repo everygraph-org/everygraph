@@ -451,7 +451,20 @@ impl<'a> Read<'a> {
     fn parquet(&self, e: &ParquetError) -> Message {
         // What a text says too.
         let same = match e {
-            ParquetError::BeyondColumns { position, columns } => TextError::BeyondColumns {
+            ParquetError::BeyondColumns {
+                position,
+                columns: 1,
+                of_nodes: true,
+            } => {
+                let asked = self.asked.node_id.as_ref();
+                let left = asked.map(|column| column_option("node_id", column));
+                let way = left.map(|(python, command)| leave_out(&command, &python));
+                return (self.cannot(e).key("column", format!("column {position}")))
+                    .ways(way.into_iter().collect());
+            }
+            ParquetError::BeyondColumns {
+                position, columns, ..
+            } => TextError::BeyondColumns {
                 position: *position,
                 columns: *columns,
             },
@@ -473,6 +486,15 @@ impl<'a> Read<'a> {
         let again = Way::phrase("write it again, with DuckDB, pandas or Polars", "");
         let ways =
             match e {
+                ParquetError::NameTwice { name, positions } => {
+                    let [first, next] = [positions[0], positions[1]];
+                    return (self.cannot(e).key("column", name.as_str()))
+                        .why(vec![format!("Columns {first} and {next} have that name.")])
+                        .ways(vec![Way::phrase(
+                            "give the position of the one to read, from 1",
+                            "",
+                        )]);
+                }
                 ParquetError::InvalidRows(rows) => return self.invalid_parquet_rows(rows),
                 ParquetError::Changed => return self.changed(),
                 ParquetError::InFile { file, cause } => {
@@ -522,7 +544,7 @@ impl<'a> Read<'a> {
                 )],
                 ParquetError::OtherType { column, .. } => {
                     return (self.cannot(e).key("column", column.as_str())).ways(vec![
-                        Way::phrase("write the files again with one type for that column", ""),
+                        Way::phrase("give that column one type in all the files", ""),
                     ]);
                 }
                 ParquetError::Folder { .. } => vec![Way::phrase(
@@ -577,7 +599,13 @@ impl<'a> Read<'a> {
                        "column": p.column})
             })
             .collect();
-        self.cannot(what)
+        let of_nodes = (self.asked.nodes.as_ref()).filter(|_| summary.invalid_nodes == invalid);
+        let read = of_nodes.map_or_else(
+            || self.file.clone(),
+            |nodes| printable(&nodes.display().to_string()),
+        );
+        let headline = format!("Cannot read {read}: {what}.");
+        Message::new("InvalidInput", headline)
             .why(why)
             .key("problems", problems)
             .key("invalid_rows", invalid)

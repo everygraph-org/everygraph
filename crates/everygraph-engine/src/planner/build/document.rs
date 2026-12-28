@@ -65,8 +65,9 @@ fn rows(sample: &Sample, declared: bool) -> Value {
 }
 
 /// The distinct identifiers of the input (P-7): at least those of the sample, at most two
-/// a row and those of the table of nodes, and as many in each block as in the sample; of an
-/// input not read, one a row of the model's figure, with no range.
+/// a row and those of the table of nodes, and as many in each block as in the sample, or what
+/// the headers of its files name where no row was read; of an input not read, one a row of the
+/// model's figure, with no range.
 fn distinct(sample: &Sample, declared: bool) -> Value {
     if !declared && !read(sample) {
         let value = to_f64(sample.rows);
@@ -75,8 +76,12 @@ fn distinct(sample: &Sample, declared: bool) -> Value {
     let low = to_f64(sample.distinct);
     let most = sample.rows.saturating_mul(2);
     let high = to_f64(most.saturating_add(sample.node_rows)).max(low);
-    let value = (low * to_f64(sample.blocks)).clamp(low, high);
-    json!({"value": value, "low": low, "high": high, "basis": "sampled"})
+    let (value, basis) = if read(sample) {
+        (low * to_f64(sample.blocks), "sampled")
+    } else {
+        (to_f64(sample.nodes), "model")
+    };
+    json!({"value": value.clamp(low, high), "low": low, "high": high, "basis": basis})
 }
 
 impl BuildPlan {

@@ -203,6 +203,13 @@ impl Table {
         } else {
             WriterVersion::PARQUET_1_0
         };
+        // The writer looks at the size of a page after each batch: after each value, two columns
+        // of small pages end theirs at different rows.
+        let batch = if w.page_bytes < 1 << 20 {
+            1
+        } else {
+            w.rows_per_page.min(1024)
+        };
         let mut props = WriterProperties::builder()
             .set_compression(w.compression)
             .set_writer_version(version)
@@ -210,7 +217,7 @@ impl Table {
             .set_data_page_row_count_limit(w.rows_per_page)
             .set_data_page_size_limit(w.page_bytes)
             .set_dictionary_page_size_limit(w.dictionary_bytes)
-            .set_write_batch_size(w.rows_per_page.min(1024))
+            .set_write_batch_size(batch)
             .set_max_row_group_row_count(Some(w.rows_per_group));
         let path = |name: &str| ColumnPath::new(vec![name.to_owned()]);
         if w.delta {
@@ -516,12 +523,18 @@ pub struct Crafted {
     pub declared_uncompressed: i32,
     pub declared_compressed: i32,
     pub values: i32,
+    /// The nulls that a data page of version 2 declares; `None` for a page of version 1.
+    pub nulls: Option<i32>,
     /// A dictionary page before the data page: its stored bytes and its count.
     pub dictionary: Option<(Vec<u8>, i32)>,
     /// The footer's length as the file states it, if not its real length.
     pub footer_len: Option<u32>,
     /// The number of row groups the footer's list declares, if not `groups`.
     pub declared_groups: Option<u64>,
+    /// Whether the footer has a list of row groups.
+    pub group_list: bool,
+    /// The rows that the footer declares, for those of its row groups.
+    pub footer_rows: fn(i64) -> Option<i64>,
     /// Row groups in the footer, each of the same column chunks.
     pub groups: usize,
     /// Columns `a`, `b`, …, each of a chunk of the same pages.
@@ -545,9 +558,12 @@ impl Crafted {
             declared_uncompressed: len,
             declared_compressed: len,
             values: i32::try_from(values.len()).unwrap(),
+            nulls: None,
             dictionary: None,
             footer_len: None,
             declared_groups: None,
+            group_list: true,
+            footer_rows: Some,
             groups: 1,
             columns: 2,
         }
@@ -567,6 +583,34 @@ impl Crafted {
             values: i32::try_from(values).unwrap(),
             ..Self::of(&[])
         }
+    }
+
+    /// A file of `rows` rows whose columns have the one value `value`: a dictionary of it, and
+    /// a run of its position in some bytes.
+    pub fn constant(value: i64, rows: i32) -> Self {
+        let mut run = Compact::default();
+        run.bytes.push(0);
+        run.varint(u64::try_from(rows).unwrap() << 1);
+        let len = i32::try_from(run.bytes.len()).unwrap();
+        Self {
+            rows: rows.into(),
+            values: rows,
+            page: run.bytes,
+            declared_uncompressed: len,
+            declared_compressed: len,
+            dictionary: Some((value.to_le_bytes().to_vec(), 1)),
+            ..Self::of(&[])
+        }
+    }
+
+    /// The header of a data page of version 2 without levels, whose `values` values are in
+    /// `encoding`, `nulls` of them null.
+    fn v2_header(sizes: (i32, i32), values: i32, nulls: i32, encoding: i32) -> Vec<u8> {
+        let mut c = Compact::default();
+        c.begin(None).i32(1, 3).i32(2, sizes.0).i32(3, sizes.1);
+        c.begin(Some(8)).i32(1, values).i32(2, nulls).i32(3, values);
+        c.i32(4, encoding).i32(5, 0).i32(6, 0).end().end();
+        c.bytes
     }
 
     /// A page header of type `kind` (0 data, 2 dictionary), values in `encoding`, with
@@ -615,7 +659,10 @@ impl Crafted {
                 .encoding
                 .unwrap_or(if self.dictionary.is_some() { 8 } else { 0 });
             let sizes = (self.declared_uncompressed, self.declared_compressed);
-            let header = Self::page_header(0, sizes, self.values, encoding, self.header_padding);
+            let header = match self.nulls {
+                Some(nulls) => Self::v2_header(sizes, self.values, nulls, encoding),
+                None => Self::page_header(0, sizes, self.values, encoding, self.header_padding),
+            };
             out.extend_from_slice(&header);
             out.extend_from_slice(&self.page);
             chunks.push((
@@ -648,8 +695,12 @@ impl Crafted {
             c.end();
         }
         let groups = u64::try_from(self.groups).unwrap();
-        c.i64(3, self.rows * i64::try_from(groups).unwrap());
-        c.list(4, 12, self.declared_groups.unwrap_or(groups));
+        if let Some(rows) = (self.footer_rows)(self.rows * i64::try_from(groups).unwrap()) {
+            c.i64(3, rows);
+        }
+        if self.group_list {
+            c.list(4, 12, self.declared_groups.unwrap_or(groups));
+        }
         for _ in 0..self.groups {
             c.begin(None)
                 .list(1, 12, u64::try_from(self.columns).unwrap());

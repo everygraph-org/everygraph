@@ -164,7 +164,7 @@ impl IngestPlan {
             python: &call.python,
             command: &call.command,
             input: &args.input,
-            input_bytes: input.identity.bytes,
+            input_bytes: input.edge_bytes(),
             parquet_files: input.reader.parquet_files(),
             nodes: args.nodes.as_deref(),
             layout: input.reader.layout(),

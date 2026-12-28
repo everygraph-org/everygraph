@@ -4,7 +4,7 @@
 //! of a table of nodes has their identifiers.
 
 use super::meta::{Field, Leaf, Logical, Physical, Unit};
-use super::{ParquetError, ParquetOptions, Plan, Role, Time, Value};
+use super::{ParquetError, ParquetOptions, Part, Plan, Role, Time, Value};
 use crate::text::{IdType, TimeUnit, Times, column_at, source_and_target};
 
 /// What was picked in the columns of a file: how they are read, and where each one is among
@@ -20,15 +20,79 @@ pub(super) struct Picked {
     pub(super) ids: IdType,
 }
 
+/// How a column is asked for.
+#[derive(Clone, Debug)]
+pub(super) enum Ask {
+    /// As a user does: by its name in any case, or by its position from 1.
+    Given(String),
+    /// By the very name that it has in the first file.
+    Named(String),
+    /// By its position, from 0.
+    At(usize),
+}
+
+/// What the columns that are read are asked for by; `None` for one that no one asked for.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Asked {
+    pub(super) source: Option<Ask>,
+    pub(super) target: Option<Ask>,
+    pub(super) weight: Option<Ask>,
+    pub(super) time: Option<Ask>,
+    pub(super) node: Option<Ask>,
+}
+
+impl Asked {
+    /// What `options` ask for.
+    pub(super) fn of(options: &ParquetOptions) -> Self {
+        let given = |asked: &Option<String>| asked.clone().map(Ask::Given);
+        Self {
+            source: given(&options.source),
+            target: given(&options.target),
+            weight: given(&options.weight),
+            time: given(&options.time),
+            node: given(&options.node_id),
+        }
+    }
+}
+
+/// How the files after the first are asked for the column that this one, whose columns are
+/// `names`, has at `at`, where it was `asked` for: by its name, or by its position where that was
+/// what was asked, or where another column has the same name.
+pub(super) fn again(asked: Option<&String>, at: usize, names: &[String]) -> Ask {
+    let name = &names[at];
+    let by_position = asked.is_some_and(|asked| !name.eq_ignore_ascii_case(asked));
+    if by_position || is_twice(names.iter().map(String::as_str), name) {
+        Ask::At(at)
+    } else {
+        Ask::Named(name.clone())
+    }
+}
+
+/// Whether two of `names` are `name`.
+fn is_twice<'n>(names: impl Iterator<Item = &'n str>, name: &str) -> bool {
+    names.filter(|&other| other == name).nth(1).is_some()
+}
+
+/// What a message calls the column at `at` of `names`: its name, with its position where another
+/// has the same one, or its position alone where it has no name.
+pub(super) fn called<'n>(names: impl Iterator<Item = &'n str> + Clone, at: usize) -> String {
+    let name = names.clone().nth(at).unwrap_or_default();
+    if name.trim().is_empty() {
+        format!("column {}", at + 1)
+    } else if is_twice(names, name) {
+        format!("{name} (column {})", at + 1)
+    } else {
+        name.to_owned()
+    }
+}
+
 /// The columns of a file: those at the top of its schema, then those that the names of its
 /// folders give (`day=2024-03-01`).
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Table<'a> {
     pub(super) fields: &'a [Field],
     pub(super) folders: &'a [(String, String)],
-    /// Whether a column is asked for by the very name that it has, as in the files after the
-    /// first.
-    pub(super) exact: bool,
+    pub(super) of_nodes: bool,
 }
 
 impl<'a> Table<'a> {
@@ -37,25 +101,55 @@ impl<'a> Table<'a> {
         fields.chain(self.folders.iter().map(|(name, _)| name.as_str()))
     }
 
-    /// The name of the column `at`.
+    /// What a message calls the column `at`.
     fn name(self, at: usize) -> String {
-        self.names().nth(at).unwrap_or_default().to_owned()
+        called(self.names(), at)
     }
 
-    fn find(self, asked: &str) -> Result<usize, ParquetError> {
+    /// The refusal of a column at `position`, from 1, that is past the last.
+    fn beyond(self, position: usize) -> ParquetError {
+        ParquetError::BeyondColumns {
+            position,
+            columns: self.fields.len() + self.folders.len(),
+            of_nodes: self.of_nodes,
+        }
+    }
+
+    fn find(self, asked: &Ask) -> Result<usize, ParquetError> {
         let columns = self.fields.len() + self.folders.len();
-        let found = if self.exact {
-            self.names().position(|name| name == asked).ok_or(None)
-        } else {
-            column_at(asked, self.names(), columns)
+        let (name, found) = match asked {
+            Ask::Given(name) => (name, column_at(name, self.names(), columns)),
+            Ask::Named(name) => {
+                let found = self.names().position(|other| other == name);
+                (name, found.ok_or(None))
+            }
+            &Ask::At(at) if at < columns => return Ok(at),
+            &Ask::At(at) => {
+                return Err(self.beyond(at + 1));
+            }
         };
-        found.map_err(|position| match position {
-            Some(position) => ParquetError::BeyondColumns { position, columns },
+        let at = found.map_err(|position| match position {
+            Some(position) => self.beyond(position),
             None => ParquetError::UnknownColumn {
-                name: asked.to_owned(),
+                name: name.clone(),
                 columns: self.names().map(str::to_owned).collect(),
             },
-        })
+        })?;
+        // The columns that the name may mean: none, where it is a position.
+        let exact = self.names().any(|other| other == name);
+        let is_named = |other: &str| match exact {
+            true => other == name,
+            false => other.eq_ignore_ascii_case(name),
+        };
+        let named = (1..).zip(self.names()).filter(|(_, other)| is_named(other));
+        let positions: Vec<usize> = named.map(|(position, _)| position).take(3).collect();
+        if positions.len() > 1 {
+            return Err(ParquetError::NameTwice {
+                name: name.clone(),
+                positions,
+            });
+        }
+        Ok(at)
     }
 
     fn leaf(self, at: usize, role: &'static str) -> Result<Leaf, ParquetError> {
@@ -152,16 +246,17 @@ fn integer(leaf: Leaf) -> bool {
         && matches!(leaf.logical, Logical::Plain | Logical::Unsigned)
 }
 
-/// The columns that `options` ask for in `table`, of edges, and the fields to read (each a
-/// leaf, once).
+/// The columns that are `asked` for in `table`, of edges, read as `options` say, and the fields to
+/// read (each a leaf, once).
 pub(super) fn edges(
     table: Table<'_>,
+    asked: &Asked,
     options: &ParquetOptions,
 ) -> Result<(Picked, Vec<usize>), ParquetError> {
-    let find = |asked: &Option<String>| asked.as_ref().map(|name| table.find(name)).transpose();
-    let asked = [find(&options.source)?, find(&options.target)?];
-    let weight = find(&options.weight)?;
-    let time = find(&options.time)?;
+    let find = |asked: &Option<Ask>| asked.as_ref().map(|asked| table.find(asked)).transpose();
+    let weight = find(&asked.weight)?;
+    let time = find(&asked.time)?;
+    let asked = [find(&asked.source)?, find(&asked.target)?];
     let of_fields = table.fields.len();
     let has_other_role = |at| [weight, time].contains(&Some(at));
     let [source, target] = source_and_target(asked, has_other_role, table.names().take(of_fields));
@@ -173,6 +268,7 @@ pub(super) fn edges(
             0 | 1 => ParquetError::BeyondColumns {
                 position: at + 1,
                 columns: of_fields,
+                of_nodes: false,
             },
             columns => ParquetError::NoColumnLeft(columns),
         });
@@ -257,7 +353,7 @@ const IDENTIFIERS: [&str; 2] = ["id", "node"];
 /// one named for them, else the first.
 pub(super) fn nodes(
     table: Table<'_>,
-    asked: Option<&String>,
+    asked: Option<&Ask>,
 ) -> Result<(Picked, Vec<usize>), ParquetError> {
     let named = |name: &&str| table.names().position(|n| n.eq_ignore_ascii_case(name));
     let at = match asked {
@@ -283,13 +379,32 @@ pub(super) fn nodes(
     Ok((picked, vec![at]))
 }
 
+/// What the weight of a part and its time are, in messages: the type of each column, or how the
+/// name of the folder is read; `None` for what is not there.
+pub(super) fn described(part: &Part) -> [Option<String>; 2] {
+    let typed = |slot: usize| describe(part.slots[slot].leaf);
+    [
+        part.plan.weight.map(|weight| match weight {
+            Value::Column(slot, ()) => typed(slot),
+            Value::Folder(()) => "a number in the name of a folder".to_owned(),
+        }),
+        part.plan.time.map(|time| match time {
+            Value::Column(slot, _) => typed(slot),
+            Value::Folder(Times::Dates) => "a date in the name of a folder".to_owned(),
+            Value::Folder(_) => "a number in the name of a folder".to_owned(),
+        }),
+    ]
+}
+
 /// A column's type in messages: its physical type and what its logical type says.
 pub(super) fn describe(leaf: Leaf) -> String {
     let logical = match leaf.logical {
         Logical::Plain => "",
         Logical::Unsigned => " (unsigned)",
         Logical::String => " (string)",
-        Logical::Timestamp(_) => " (timestamp)",
+        Logical::Timestamp(Unit::Millis) => " (timestamp in ms)",
+        Logical::Timestamp(Unit::Micros) => " (timestamp in us)",
+        Logical::Timestamp(Unit::Nanos) => " (timestamp in ns)",
         Logical::Date => " (date)",
         Logical::Bytes | Logical::Other => " (with a logical type)",
     };

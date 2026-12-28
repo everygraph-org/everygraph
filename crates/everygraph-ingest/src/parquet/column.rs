@@ -17,7 +17,7 @@ use everygraph_core::{ByteSource, MemoryError, widen};
 use super::meta::{Leaf, Logical, Physical};
 use super::pages::{
     BYTE_STREAM_SPLIT, Cursor, DELTA_BINARY_PACKED, DELTA_BYTE_ARRAY, DELTA_LENGTH_BYTE_ARRAY,
-    MOST_PER_BYTE, PLAIN, PageOf, Room, Start, indexed,
+    PLAIN, PageOf, Room, Start, indexed,
 };
 use super::values::{Hybrid, Run, bad_run};
 use super::{ParquetError, invalid};
@@ -26,12 +26,12 @@ use crate::ids::{Key, Keys};
 /// The bytes of a step of text in `DELTA_BYTE_ARRAY`, or one value of more.
 pub(super) const EXPANDED: usize = 1 << 20;
 
-/// The steps that a page of `stored` bytes in `encoding` may end for its bytes: any two that
-/// follow each other have more than [`EXPANDED`], and it has at most [`MOST_PER_BYTE`] for each
-/// that it stores.
-pub(super) fn pieces(encoding: i32, stored: u64) -> u64 {
+/// The steps that a page of `values` values and `bytes` bytes in `encoding` may end for its
+/// bytes: each has a value, any two that follow each other have more than [`EXPANDED`] bytes, and
+/// no value is longer than the page.
+pub(super) fn pieces(encoding: i32, values: u64, bytes: u64) -> u64 {
     if encoding == DELTA_BYTE_ARRAY {
-        2 * (stored.saturating_mul(MOST_PER_BYTE) / widen(EXPANDED))
+        values.min(2 * (values.saturating_mul(bytes) / widen(EXPANDED)))
     } else {
         0
     }
@@ -262,10 +262,8 @@ enum Encoded {
         prefixes: Run,
         suffixes: Run,
         at: usize,
-        /// The two lengths of the next value, once they are read.
-        next: Option<(usize, usize)>,
-        /// The bytes that the values may still have ([`MOST_PER_BYTE`]).
-        most: u64,
+        /// Whether the last value read is the first of the next step: this one had no room.
+        kept: bool,
     },
     /// Positions in the dictionary.
     Indices(Hybrid),
@@ -297,7 +295,7 @@ pub(super) struct Column {
     values: Values,
     codes: Vec<u32>,
     coded: bool,
-    /// The bytes of text that no page holds, and the last value of the step before.
+    /// The bytes of text that no page holds, and its last value.
     expanded: Vec<u8>,
     previous: Vec<u8>,
     /// Which rows are null, of an optional column: those of the step, then more of the page.
@@ -386,12 +384,41 @@ impl Column {
         (self.page_rows, self.rows, self.given) = (0, 0, 0);
         self.has_entries = false;
         self.cursor.go_to(start)?;
-        let mut skip = start.skip();
-        while skip > 0 {
-            let most = usize::try_from(skip).map_or(self.step, |skip| skip.min(self.step));
-            self.fill(source, most)?;
-            skip -= widen(self.rows);
-            self.given = self.rows;
+        if start.skip() > 0 {
+            self.skip(source, start.skip())?;
+        }
+        Ok(())
+    }
+
+    /// Goes past the first `rows` rows of the next page, and not past its last.
+    fn skip<S: ByteSource>(&mut self, source: &S, rows: u64) -> Result<(), ParquetError> {
+        let page = self.cursor.next(source, &mut self.page)?;
+        self.open(source, page)?;
+        let left = usize::try_from(rows).ok();
+        self.page_rows = (left.and_then(|rows| self.page_rows.checked_sub(rows)))
+            .filter(|&left| left > 0)
+            .ok_or(ParquetError::Changed)?;
+        let mut values = rows;
+        if self.leaf.optional {
+            values = 0;
+            let rows = usize::try_from(rows).map_err(|_| ParquetError::Changed)?;
+            self.levels.take(&self.page, rows, |level, run| {
+                values += u64::from(level) * widen(run);
+                Ok(())
+            })?;
+        }
+        match &mut self.encoded {
+            Encoded::Indices(indices) => return indices.pass(&self.page, values),
+            Encoded::Prefixed { .. } => {
+                return (0..values).try_for_each(|_| self.next_prefixed());
+            }
+            _ => {}
+        }
+        while values > 0 {
+            let n = usize::try_from(values).map_or(self.step, |left| left.min(self.step));
+            self.values.clear();
+            self.decode(n)?;
+            values -= widen(n);
         }
         Ok(())
     }
@@ -514,8 +541,7 @@ impl Column {
                     prefixes,
                     suffixes,
                     at,
-                    next: None,
-                    most: page.stored.saturating_mul(MOST_PER_BYTE),
+                    kept: false,
                 }
             }
             _ => unreachable!("an encoding that the cursor checked"),
@@ -639,62 +665,53 @@ impl Column {
 
     /// [`decode`](Self::decode) of `DELTA_BYTE_ARRAY`.
     fn decode_prefixed(&mut self, n: usize) -> Result<usize, ParquetError> {
-        let (
-            Encoded::Prefixed {
-                prefixes,
-                suffixes,
-                at,
-                next,
-                most,
-            },
-            Values::Bytes(_, ends),
-        ) = (&mut self.encoded, &mut self.values)
+        self.expanded.clear();
+        for read in 0..n {
+            self.next_prefixed()?;
+            let (Encoded::Prefixed { kept, .. }, Values::Bytes(_, ends)) =
+                (&mut self.encoded, &mut self.values)
+            else {
+                unreachable!("called for these values")
+            };
+            let bytes = self.expanded.len() + self.previous.len();
+            if read > 0 && bytes > self.room.page.max(EXPANDED) {
+                *kept = true;
+                return Ok(read);
+            }
+            self.expanded.extend_from_slice(&self.previous);
+            ends.push(bytes);
+        }
+        Ok(n)
+    }
+
+    /// Makes `previous` the next value of a page of `DELTA_BYTE_ARRAY`: the bytes that it begins
+    /// with are there.
+    fn next_prefixed(&mut self) -> Result<(), ParquetError> {
+        let Encoded::Prefixed {
+            prefixes,
+            suffixes,
+            at,
+            kept,
+        } = &mut self.encoded
         else {
             unreachable!("called for these values")
         };
-        let (page, out) = (&self.page, &mut self.expanded);
-        out.clear();
-        let mut read = 0;
-        while read < n {
-            let (prefix, suffix) = match next.take() {
-                Some(lengths) => lengths,
-                None => (prefixes.length(page)?, suffixes.length(page)?),
-            };
-            // The value before is the last of the step, or of the step before.
-            let last = match read {
-                0 => 0..self.previous.len(),
-                _ => (ends.len().checked_sub(2)).map_or(0, |at| ends[at])..out.len(),
-            };
-            if prefix > last.len() || suffix > page.len() - *at {
-                return Err(bad_run());
-            }
-            // No more than the suffixes read, which are in the page.
-            let len = prefix + suffix;
-            if matches!(self.leaf.physical, Physical::Fixed(width) if width != len) {
-                return Err(invalid("a value has not the length of its column"));
-            }
-            if read > 0 && out.len() + len > self.room.page.max(EXPANDED) {
-                *next = Some((prefix, suffix));
-                break;
-            }
-            *most = (most.checked_sub(widen(len)))
-                .ok_or_else(|| invalid("a page copies more bytes than its bytes allow"))?;
-            if read == 0 {
-                out.extend_from_slice(&self.previous[..prefix]);
-            } else {
-                out.extend_from_within(last.start..last.start + prefix);
-            }
-            out.extend_from_slice(&page[*at..*at + suffix]);
-            *at += suffix;
-            ends.push(out.len());
-            read += 1;
+        if std::mem::take(kept) {
+            return Ok(());
         }
-        if read > 0 {
-            let start = ends.len().checked_sub(2).map_or(0, |at| ends[at]);
-            self.previous.clear();
-            self.previous.extend_from_slice(&out[start..]);
+        let page = &self.page;
+        let (prefix, suffix) = (prefixes.length(page)?, suffixes.length(page)?);
+        if prefix > self.previous.len() || suffix > page.len() - *at {
+            return Err(bad_run());
         }
-        Ok(read)
+        // No more than the suffixes read, which are in the page.
+        self.previous.truncate(prefix);
+        self.previous.extend_from_slice(&page[*at..*at + suffix]);
+        *at += suffix;
+        if matches!(self.leaf.physical, Physical::Fixed(width) if width != self.previous.len()) {
+            return Err(invalid("a value has not the length of its column"));
+        }
+        Ok(())
     }
 
     /// Gives each of the `rows` rows of the step that is null some value.

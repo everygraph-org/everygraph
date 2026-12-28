@@ -1763,7 +1763,7 @@ fn a_changed_input_starts_again_and_says_so() {
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let text = stderr(&out);
     assert_eq!(
-        text.matches("The file has changed since the run stopped")
+        text.matches("The input has changed since the run stopped")
             .count(),
         1,
         "{text}"

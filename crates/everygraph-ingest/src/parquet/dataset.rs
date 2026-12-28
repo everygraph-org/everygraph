@@ -4,6 +4,7 @@
 //! or those of a pattern.
 
 use std::io;
+use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -188,7 +189,7 @@ impl Dataset {
     /// in it at any depth whose name ends in `.parquet`, or a pattern ([`Place::of`]). They are
     /// in the order of their paths. A name that starts with `_` or `.` is passed over, unless
     /// the pattern says it. A link to a folder is followed, unless it leads to a folder that it is
-    /// in, or into the one that is read.
+    /// in, or to one that is read without it. A link to a file is a file of its own.
     ///
     /// The list is reserved in `memory` until the reservation is dropped: then it is of what
     /// the table that is opened on it holds.
@@ -227,15 +228,27 @@ impl Dataset {
         self.found.iter().map(|file| file.bytes).sum()
     }
 
+    /// The bytes of the files of edges.
+    #[must_use]
+    pub fn edge_bytes(&self) -> u64 {
+        self.found[self.nodes..].iter().map(|file| file.bytes).sum()
+    }
+
     /// What identifies the input `edges` that these files are of, with those of its nodes:
     /// their number, their names in the dataset, their sizes, their times, and the last 64 KiB
-    /// of each, where a Parquet file says where everything is and how large
+    /// of each, where a Parquet file says where everything is and how large; and the values of
+    /// the columns `read` that the path of `edges` itself gives
     /// (`docs/spec/eg-container.md`, `inputs`).
     ///
     /// # Errors
     ///
     /// [`ParquetError`] of a file that cannot be read, or that has changed.
-    pub fn identity(&self, edges: &Path, memory: &Memory) -> Result<Input, ParquetError> {
+    pub fn identity(
+        &self,
+        edges: &Path,
+        read: &[String],
+        memory: &Memory,
+    ) -> Result<Input, ParquetError> {
         let mut ends: Vec<Result<u128, ParquetError>> = Vec::new();
         let bytes = widen(self.found.len()) * widen(size_of::<Result<u128, ParquetError>>());
         let _held = memory.reserve(LIST, MemoryKind::Anonymous, bytes)?;
@@ -253,6 +266,18 @@ impl Dataset {
             all.update(&file.bytes.to_le_bytes());
             all.update(&file.modified.unwrap_or(i64::MIN).to_le_bytes());
             all.update(&end.to_le_bytes());
+        }
+        // Those in the dataset are in the names of its files.
+        let given = (self.found[self.nodes..].first()).map(|file| file.columns(0..file.root));
+        for (name, value) in given
+            .into_iter()
+            .flatten()
+            .filter(|(name, _)| read.contains(name))
+        {
+            for text in [name, value] {
+                all.update(&widen(text.len()).to_le_bytes());
+                all.update(text.as_bytes());
+            }
         }
         // The last part alone: the graph file is shared, and says nothing of the folders of who
         // built it.
@@ -296,6 +321,21 @@ impl Found {
     fn name(&self) -> String {
         self.parts().collect::<Vec<_>>().join("/")
     }
+
+    /// The columns that the folders at `parts` of its path give, those before the file.
+    fn columns(&self, parts: Range<usize>) -> Vec<(String, String)> {
+        let folders = self.path.parent().into_iter().flat_map(Path::components);
+        (folders.skip(parts.start).take(parts.len()))
+            .filter_map(|part| match part {
+                Component::Normal(part) => Some(part.to_string_lossy()),
+                _ => None,
+            })
+            .filter_map(|part| {
+                let (name, value) = part.split_once('=')?;
+                (!name.is_empty()).then(|| (decoded(name), decoded(value)))
+            })
+            .collect()
+    }
 }
 
 impl Files for Dataset {
@@ -321,13 +361,7 @@ impl Files for Dataset {
     }
 
     fn folders(&self, file: usize) -> Vec<(String, String)> {
-        let mut parts: Vec<_> = self.found[file].parts().collect();
-        parts.pop();
-        (parts.iter())
-            .filter_map(|part| part.split_once('='))
-            .filter(|(name, _)| !name.is_empty())
-            .map(|(name, value)| (decoded(name), decoded(value)))
-            .collect()
+        self.found[file].columns(0..usize::MAX)
     }
 
     fn holds(&self) -> u64 {
@@ -453,9 +487,17 @@ fn find(path: &Path, found: &mut Vec<Found>, held: &mut Reservation) -> Result<(
                 if is_link {
                     let to = canonical(&path);
                     let above = |at: &PathBuf| at.starts_with(&to);
-                    // What it leads to in the folder that is read is met there.
-                    let met = !place.given && to.starts_with(&whole);
-                    if met || above(&canonical(here)) || links.iter().any(above) {
+                    // What it leads to in the folder that is read is met there, unless it is in
+                    // a folder that is passed over.
+                    let within = (!place.given)
+                        .then(|| to.strip_prefix(&whole).ok())
+                        .flatten();
+                    let is_met =
+                        |to: &Path| !to.iter().any(|name| is_hidden(&name.to_string_lossy()));
+                    if within.is_some_and(is_met)
+                        || above(&canonical(here))
+                        || links.iter().any(above)
+                    {
                         continue;
                     }
                     links.push(to);

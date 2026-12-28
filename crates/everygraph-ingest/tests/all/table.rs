@@ -5,7 +5,7 @@
 
 use std::num::NonZeroUsize;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use everygraph_core::{Budget, Memory, MemorySource, widen};
 use everygraph_format::container::{Container, Provenance};
@@ -21,11 +21,15 @@ use everygraph_ingest::table::{EdgeTable, Edges, Say, Tally as _};
 use everygraph_ingest::text::{OnInvalid, TextError};
 use proptest::prelude::*;
 
-use crate::parquet::{Key, Row, csv, expected, options_for, table, text_options, writing};
+use crate::parquet::{
+    Key, Row, csv, expected, options_for, rows_of_blocks, table, text_options, writing,
+};
 use crate::support::Changing;
 use crate::support::arrays::{Arrays, Ids};
 use crate::support::build::{SMALL, SPILLING, all_options, section_of};
-use crate::support::parquet::{Ids as TableIds, Table, Values, Writing, columns};
+use crate::support::parquet::{
+    Crafted, Ids as TableIds, Table, TimeType, Values, Writing, columns,
+};
 
 /// The graph file of `table`, and its report.
 fn built(
@@ -197,7 +201,114 @@ proptest! {
         let arrays = arrays(&table, nodes, &parquet, (block, batch));
         let (of_arrays, valid) = built(&arrays, &options, how, &Silent).unwrap();
         prop_assert_eq!(sections(&of_parquet), sections(&of_arrays));
-        prop_assert_eq!(report.rows - report.rejected, valid.rows);
+        // Rows are of edges, those left out are of nodes too.
+        prop_assert_eq!(report.rows, widen(rows - nodes));
+        let valid_nodes = arrays.nodes.as_ref().map_or(0, Ids::len);
+        prop_assert_eq!(widen(rows) - report.rejected, valid.rows + widen(valid_nodes));
+    }
+}
+
+/// A block of a large row group starts at a page of one column and inside a page of another,
+/// before which it goes past the rows of its neighbour: in each encoding, with nulls and without.
+#[test]
+fn blocks_that_start_inside_a_page_give_the_rows_from_there_on() {
+    let rows = 6_000_i64;
+    let id = move |row: i64, end: i64| Some((row * 7_919 + end) % 97);
+    let text = move |row: i64, end: i64| id(row, end).map(|id| format!("user_{id}").into_bytes());
+    let all = |of: &dyn Fn(i64) -> Option<i64>| (0..rows).map(of).collect::<Vec<_>>();
+    for (nulls, dictionary, delta) in (0..8).map(|n| (n & 1 > 0, n & 2 > 0, n & 4 > 0)) {
+        let there = move |row: i64| !nulls || row % 11 > 0;
+        let integers = TableIds::Int64(
+            all(&|row| id(row, 0).filter(|_| there(row))),
+            all(&|row| id(row, 1).filter(|_| there(row + 3))),
+        );
+        let names =
+            |end: i64| (0..rows).map(move |row| text(row, end).filter(|_| there(row + end)));
+        for ids in [
+            integers,
+            TableIds::Strings(names(0).collect(), names(1).collect()),
+        ] {
+            let table = Table {
+                ids,
+                weight: Some((0..rows).map(|row| Some((row % 89) as f64)).collect()),
+                time: Some((TimeType::Date, all(&|row| Some(row / 100)))),
+                kind: None,
+                optional: nulls,
+            };
+            let file = table.write(&Writing {
+                dictionary,
+                delta,
+                page_bytes: 777,
+                rows_per_page: 500,
+                ..Writing::default()
+            });
+            let tuning = ParquetTuning {
+                step: 64,
+                block: 1 << 13,
+            };
+            let source = vec![MemorySource::new(file)];
+            let memory = Memory::unlimited();
+            let reader = open_parquet_tuned(source, &options_for(&table), tuning, &memory).unwrap();
+            assert!(reader.blocks().unwrap() > 2, "{:?}", reader.blocks());
+            let (read, summary) = rows_of_blocks(&reader).unwrap();
+            let (want, invalid) = expected(&table);
+            let how = (nulls, dictionary, delta);
+            assert!(read == want, "{how:?}");
+            assert_eq!(summary.invalid_rows, invalid, "{how:?}");
+        }
+    }
+}
+
+/// Counts the questions of a build whether to stop, those of its reading and those after it,
+/// and says so from question `last` on.
+struct StopAtQuestion {
+    last: usize,
+    asked: [AtomicUsize; 2],
+    building: AtomicBool,
+}
+
+impl Progress for StopAtQuestion {
+    fn begin(&self, phase: BuildPhase, _: Option<u64>) {
+        let building = phase == BuildPhase::Building;
+        self.building.store(building, Ordering::Relaxed);
+    }
+
+    fn stopped(&self) -> bool {
+        let building = usize::from(self.building.load(Ordering::Relaxed));
+        self.asked[building].fetch_add(1, Ordering::Relaxed);
+        let [reading, building] = self.asked.each_ref().map(|n| n.load(Ordering::Relaxed));
+        reading + building >= self.last
+    }
+}
+
+/// A build asks at each batch whether to stop, each time that it goes over the rows: a block of
+/// some bytes may have as many rows as a file can declare, and an interrupt does not wait for
+/// its end.
+#[test]
+fn a_build_stops_inside_a_block_of_many_rows() {
+    let source = MemorySource::new(Crafted::constant(7, 1 << 21).bytes());
+    let memory = Memory::unlimited();
+    let table = ParquetTable::open(vec![source], &ParquetOptions::default(), &memory).unwrap();
+    assert_eq!(table.blocks().unwrap(), 1);
+    let options = BuildOptions::new(GraphOptions::default(), NonZeroUsize::MIN);
+    let build = |last| {
+        let stop = StopAtQuestion {
+            last,
+            asked: Default::default(),
+            building: AtomicBool::new(false),
+        };
+        let result = built(&table, &options, (&BUILD_TUNING, 1 << 30), &stop);
+        (result, stop.asked.map(AtomicUsize::into_inner))
+    };
+    // It has 64 batches: they are read for the identifiers, then for the edges, whose rows are
+    // kept and gone over twice more.
+    let (whole, [reading, building]) = build(usize::MAX);
+    assert_eq!(whole.unwrap().1.rows, 1 << 21);
+    assert!(reading >= 64 && building >= 3 * 64, "{reading}, {building}");
+    for last in [10, reading + 10] {
+        let (result, asked) = build(last);
+        assert!(matches!(result, Err(BuildError::Stopped)), "{result:?}");
+        assert_eq!(asked.iter().sum::<usize>(), last);
     }
 }
 

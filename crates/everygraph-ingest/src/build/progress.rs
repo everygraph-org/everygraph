@@ -67,8 +67,8 @@ pub trait Progress: Sync {
         let _ = (phase, made);
     }
 
-    /// Whether the caller asked the build to stop. Asked once per block of input and
-    /// once per round of lists; the build then ends with [`BuildError::Stopped`].
+    /// Whether the caller asked the build to stop. Asked once per block of input, once per
+    /// batch of a block and once per round of lists; the build then ends with [`BuildError::Stopped`].
     fn stopped(&self) -> bool {
         false
     }

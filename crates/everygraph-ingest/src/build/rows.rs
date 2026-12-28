@@ -181,6 +181,7 @@ impl<E: EdgeTable> KeySource for TableKeys<'_, E> {
         let mut loops = 0;
         let column = self.column();
         let mut tally = (self.table).read_block(chunk, buffers, Say::All(kind), |edges| {
+            super::go_on(self.progress)?;
             loops += digest.add(&edges);
             let columns = [edges.source, edges.target];
             let columns = &columns[..if of_nodes { 1 } else { 2 }];
@@ -877,6 +878,7 @@ impl<E: EdgeTable, D: ByteSource + Sync, T: FromRow> Items<T> for Rows<'_, '_, E
         let cached = self.cache.as_ref().map(|(blocks, _)| &blocks[block]);
         if let Some(pieces) = cached.and_then(OnceLock::get) {
             for rows in pieces {
+                super::go_on(self.progress)?;
                 self.send(rows, &mut counts, &mut f);
             }
             return Ok(counts);
@@ -887,6 +889,7 @@ impl<E: EdgeTable, D: ByteSource + Sync, T: FromRow> Items<T> for Rows<'_, '_, E
         let mut kept = Vec::new();
         let mut at = self.table.first_row(block);
         (self.table).read_block(block, buffers, Say::Nothing, |edges| {
+            super::go_on(self.progress)?;
             digest.add(&edges);
             let rows = self.map(&edges, at, looked_up)?;
             let read = widen(edges.len());

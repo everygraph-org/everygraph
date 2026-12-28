@@ -9,8 +9,8 @@ use everygraph_core::{ByteSource, Memory, MemoryKind, Reservation, par, widen};
 
 use super::column::held_alike;
 use super::meta::{self, Footer};
-use super::pages::{Start, Walk};
-use super::select::{self, Picked, Table};
+use super::pages::{Named, Start, Walk};
+use super::select::{self, Asked, Picked, Table};
 use super::{
     AGAIN, Block, File, Files, ParquetError, ParquetOptions, ParquetTable, Part, Room, Slot,
     TUNING, Tuning, Value, invalid, unsupported,
@@ -38,7 +38,8 @@ impl<F: Files> ParquetTable<F> {
     /// is not valid Parquet or declares sizes its bytes do not justify;
     /// [`ParquetError::Unsupported`] for what this reader does not read;
     /// [`ParquetError::UnknownColumn`] or [`ParquetError::BeyondColumns`] for a column
-    /// asked for that does not exist; [`ParquetError::SameColumn`] for one asked for as both
+    /// asked for that does not exist; [`ParquetError::NameTwice`] for one asked for by a name that
+    /// two have; [`ParquetError::SameColumn`] for one asked for as both
     /// ends, and [`ParquetError::NoColumnLeft`] if other roles leave fewer than two;
     /// [`ParquetError::Budget`] if what it keeps does not fit. Where there are several files,
     /// each but the last is the cause of an [`ParquetError::InFile`].
@@ -56,14 +57,15 @@ impl<F: Files> ParquetTable<F> {
         if of_nodes >= count {
             return Err(invalid("there is no file of edges"));
         }
-        let open = |files: &F, file: usize, options: &ParquetOptions, exact: bool| {
-            Opened::of(files, file, options, exact, (tuning, memory))
+        let open = |files: &F, file: usize, asked: &Asked| {
+            Opened::of(files, file, asked, options, (tuning, memory))
                 .map_err(|e| e.in_file(files, file))
         };
-        // The first file of each part settles the columns, and the others have them by name.
-        let edges = open(&files, of_nodes, options, false)?;
+        // The first file of each part settles the columns that the others have.
+        let first = Asked::of(options);
+        let edges = open(&files, of_nodes, &first)?;
         let nodes = (of_nodes > 0)
-            .then(|| open(&files, 0, options, false))
+            .then(|| open(&files, 0, &first))
             .transpose()?;
         let mut layout = layout(&edges, options);
         layout.nodes = nodes.as_ref().map(|nodes| NodesLayout {
@@ -71,7 +73,7 @@ impl<F: Files> ParquetTable<F> {
             id: nodes.picked.source,
             rows: 0,
         });
-        let named = asked_again(options, &layout);
+        let settled = asked_again(options, &layout);
         let parts = [nodes.as_ref(), Some(&edges)].map(|part| part.map(|part| part.part.clone()));
         let mut firsts = [(of_nodes, Some(edges)), (0, nodes)];
         let [nodes, edges] = parts;
@@ -86,6 +88,7 @@ impl<F: Files> ParquetTable<F> {
             starts: Vec::new(),
             batches: 0,
             most_rows: 0,
+            named: Named::default(),
             held: Reservation::empty(memory, "parquet table", MemoryKind::Anonymous),
             on_invalid: options.on_invalid,
             max_problems: options.max_problems,
@@ -116,7 +119,7 @@ impl<F: Files> ParquetTable<F> {
             }
             par::for_each_chunk_mut(&mut opened, ONE, |at, slot| {
                 if slot[0].is_none() {
-                    slot[0] = Some(open(&table.files, start + at, &named, true));
+                    slot[0] = Some(open(&table.files, start + at, &settled));
                 }
             });
             // In their order, so that the error is that of the first file that has one.
@@ -126,7 +129,7 @@ impl<F: Files> ParquetTable<F> {
                     // It may fit alone, and so each of the next ones.
                     Some(Err(ParquetError::Budget(_))) | None => {
                         opened[at..].fill_with(|| None);
-                        open(&table.files, file, &named, true)
+                        open(&table.files, file, &settled)
                     }
                     Some(one) => one,
                 }?;
@@ -148,19 +151,37 @@ impl<F: Files> ParquetTable<F> {
             Some(part) if nodes => part,
             _ => &mut self.edges,
         };
+        let other_type = |column: &str, of, first| ParquetError::OtherType {
+            column: column.to_owned(),
+            of,
+            first,
+        };
+        if part.plan != opened.part.plan {
+            let layout = &self.layout;
+            let columns =
+                [layout.weight, layout.time].map(|at| at.map(|at| layout.column_name(at)));
+            let types = [&opened.part, part].map(select::described);
+            let [of, first] = types;
+            for ((column, of), first) in columns.into_iter().zip(of).zip(first) {
+                if let (Some(column), Some(of), Some(first)) = (column, of, first)
+                    && of != first
+                {
+                    return Err(other_type(&column, of, first));
+                }
+            }
+        }
         for (slot, other) in part.slots.iter_mut().zip(&opened.part.slots) {
             if !held_alike(slot.leaf, other.leaf) {
-                return Err(ParquetError::OtherType {
-                    column: slot.name.clone(),
-                    of: select::describe(other.leaf),
-                    first: select::describe(slot.leaf),
-                });
+                let types = [other.leaf, slot.leaf].map(select::describe);
+                let [of, first] = types;
+                return Err(other_type(&slot.name, of, first));
             }
             slot.room = slot.room.both(other.room);
         }
         if part.plan != opened.part.plan {
+            // One column has two roles, by its name and by its position.
             return Err(unsupported(
-                "a column of another type than in the first file",
+                "another order of the columns than in the first file",
             ));
         }
         let first_row = self.all_rows();
@@ -200,6 +221,7 @@ impl<F: Files> ParquetTable<F> {
         self.batches = self.batches.max(opened.batches);
         let most = opened.blocks.iter().map(|block| block.rows).max();
         self.most_rows = self.most_rows.max(most.unwrap_or(0));
+        self.named = most_named(self.named, opened.named);
         Ok(())
     }
 
@@ -283,17 +305,23 @@ fn layout(edges: &Opened, options: &ParquetOptions) -> Layout {
     layout
 }
 
-/// The `options` that ask for the columns of `layout` and `nodes` by their names.
-fn asked_again(options: &ParquetOptions, layout: &Layout) -> ParquetOptions {
-    let name = |at: usize| layout.header.as_ref().map(|names| names[at].clone());
-    ParquetOptions {
-        source: name(layout.source),
-        target: name(layout.target),
-        weight: layout.weight.and_then(name),
-        time: layout.time.and_then(name),
-        node_id: (layout.nodes.as_ref()).map(|nodes| nodes.columns[nodes.id].clone()),
-        ..options.clone()
+/// What the files after the first are asked for, whose columns are `layout`.
+fn asked_again(options: &ParquetOptions, layout: &Layout) -> Asked {
+    let names = layout.header.as_deref().unwrap_or_default();
+    let again = |asked: &Option<String>, at| select::again(asked.as_ref(), at, names);
+    let nodes = layout.nodes.as_ref();
+    Asked {
+        source: Some(again(&options.source, layout.source)),
+        target: Some(again(&options.target, layout.target)),
+        weight: layout.weight.map(|at| again(&options.weight, at)),
+        time: layout.time.map(|at| again(&options.time, at)),
+        node: nodes.map(|nodes| select::again(options.node_id.as_ref(), nodes.id, &nodes.columns)),
     }
+}
+
+/// Of what two row groups name, the one with the most values.
+fn most_named(a: Named, b: Named) -> Named {
+    std::cmp::max_by_key(a, b, |named| named.values)
 }
 
 /// A file that was opened, whose rows are counted from 0.
@@ -307,32 +335,35 @@ struct Opened {
     starts: Vec<Start>,
     /// The most batches of a block.
     batches: u64,
+    /// What the row group that names the most identifiers does.
+    named: Named,
     /// The ledger's count of the lists.
     _held: Reservation,
 }
 
 impl Opened {
-    /// Opens file `file` of `files`, and picks its columns as `options` ask, by `exact` names
-    /// or as a user gives them.
+    /// Opens file `file` of `files`, and picks the columns that are `asked` for, read as
+    /// `options` say.
     fn of<F: Files>(
         files: &F,
         file: usize,
+        asked: &Asked,
         options: &ParquetOptions,
-        exact: bool,
         (tuning, memory): (Tuning, &Memory),
     ) -> Result<Self, ParquetError> {
         let folders = files.folders(file);
         let source = files.open(file)?;
+        let of_nodes = file < options.node_files;
         let (footer, (picked, names)) = meta::footer(&source, memory, |fields| {
             let table = Table {
                 fields,
                 folders: &folders,
-                exact,
+                of_nodes,
             };
-            let (picked, read) = if file < options.node_files {
-                select::nodes(table, options.node_id.as_ref())
+            let (picked, read) = if of_nodes {
+                select::nodes(table, asked.node.as_ref())
             } else {
-                select::edges(table, options)
+                select::edges(table, asked, options)
             }?;
             let names: Vec<String> = table.names().map(str::to_owned).collect();
             Ok(((picked, names), read))
@@ -371,7 +402,7 @@ impl Opened {
             Walked::of(&source, &footer, range.start, tuning, memory)
         });
         let slots = footer.read.iter().enumerate().map(|(slot, &field)| Slot {
-            name: names[field].clone(),
+            name: select::called(names.iter().map(String::as_str), field),
             leaf: footer.leaf(slot),
             room: Room::default(),
         });
@@ -387,8 +418,12 @@ impl Opened {
             blocks: Vec::new(),
             starts: Vec::new(),
             batches: 0,
+            named: Named::default(),
             _held: Reservation::empty(memory, "parquet table", MemoryKind::Anonymous),
         };
+        // The slots of the identifiers, of which nodes have one.
+        let ends = [opened.part.plan.source, opened.part.plan.target];
+        let ends = &ends[usize::from(ends[0] == ends[1])..];
         let mut first_row = 0;
         for (group, walked) in walked.into_iter().enumerate() {
             let walked = walked?;
@@ -406,6 +441,9 @@ impl Opened {
                 }));
             opened.starts.extend_from_slice(&walked.starts);
             opened.batches = opened.batches.max(walked.batches);
+            let named = ends.iter().map(|&slot| walked.named[slot]);
+            let named = named.fold(Named::default(), |sum, of| sum.and(of.values, of.bytes));
+            opened.named = most_named(opened.named, named);
             for (slot, room) in opened.part.slots.iter_mut().zip(walked.rooms) {
                 slot.room = slot.room.both(room);
             }
@@ -421,6 +459,8 @@ struct Walked {
     blocks: Vec<Block>,
     starts: Vec<Start>,
     rooms: Vec<Room>,
+    /// What each column names.
+    named: Vec<Named>,
     batches: u64,
     /// The ledger's count of the lists.
     _held: Reservation,
@@ -481,7 +521,7 @@ impl Walked {
         let mut headers = Reservation::empty(memory, "parquet page headers", MemoryKind::Anonymous);
         let mut held = Reservation::empty(memory, "parquet table", MemoryKind::Anonymous);
         headers.try_grow(widen(slots * size_of::<At>()))?;
-        held.try_grow(widen(slots * size_of::<Room>()))?;
+        held.try_grow(widen(slots * (size_of::<Room>() + size_of::<Named>())))?;
         let mut columns: Vec<At> = (0..slots)
             .map(|slot| {
                 let walk = Walk::new(footer.chunk(group, slot), footer.leaf(slot));
@@ -498,6 +538,7 @@ impl Walked {
             blocks: Vec::new(),
             starts: Vec::new(),
             rooms: Vec::new(),
+            named: Vec::new(),
             batches: 0,
             _held: Reservation::empty(memory, "parquet table", MemoryKind::Anonymous),
         };
@@ -513,12 +554,9 @@ impl Walked {
                 break;
             };
             let row = behind.next;
-            let again = |column: &At| {
-                let room = column.walk.room();
-                widen(room.page) + widen(room.dictionary)
-            };
-            let again = columns.iter().map(again).sum::<u64>();
-            if row > first && work >= tuning.block.max(AGAIN * again) {
+            let again = columns.iter().map(|column| column.walk.again());
+            let again = again.fold(0, u64::saturating_add);
+            if row > first && work >= tuning.block.max(again.saturating_mul(AGAIN)) {
                 walked.end(first, row, pieces, tuning.step);
                 first = row;
                 work = 0;
@@ -544,6 +582,7 @@ impl Walked {
         }
         let rooms = columns.iter().map(|column| column.walk.room());
         walked.rooms = rooms.collect();
+        walked.named = columns.iter().map(|column| column.walk.named()).collect();
         walked._held = held;
         Ok(walked)
     }

@@ -165,7 +165,7 @@ impl Input {
             && (0..layout.columns).any(free);
         Self {
             name,
-            bytes: input.identity.bytes,
+            bytes: input.edge_bytes(),
             files: input.reader.parquet_files().filter(|_| place.is_some()),
             rows,
             ids,

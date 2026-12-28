@@ -81,11 +81,6 @@ struct Header {
 }
 
 impl Header {
-    /// The bytes that the page takes in the file.
-    fn stored(&self) -> u64 {
-        widen(self.len) + widen(self.compressed)
-    }
-
     /// The header at the start of `bytes`, or `None` if `bytes` end inside it.
     fn parse(bytes: &[u8]) -> Result<Option<Self>, ParquetError> {
         let mut input = Input::new(bytes);
@@ -188,9 +183,8 @@ fn count(v: i32) -> Result<u32, Malformed> {
 }
 
 /// The most bytes a zstd block makes per byte it stores: a block of 4 bytes (an RLE
-/// block) holds at most 128 KiB (RFC 8878 § 3.1.1.2). It is also the most work a page
-/// may ask per byte it stores: values, and bytes copied for `DELTA_BYTE_ARRAY`.
-pub(super) const MOST_PER_BYTE: u64 = 32 << 10;
+/// block) holds at most 128 KiB (RFC 8878 § 3.1.1.2).
+const MOST_PER_BYTE: u64 = 32 << 10;
 
 /// The longest page header read, as Arrow C++ bounds it (`kDefaultMaxPageHeaderSize`).
 const MAX_HEADER: u64 = 16 << 20;
@@ -328,8 +322,8 @@ fn encoding_fits(encoding: i32, physical: Physical) -> bool {
 /// Checks the page of `h`, whose bytes start at `body`, in `chunk` of `leaf`, before anything is
 /// decoded or allocated from it: it lies inside the chunk; its declared sizes are ones that its
 /// codec can produce from its bytes; a dictionary holds no more values than its bytes; a data
-/// page holds at most the `left` values of the chunk, and [`MOST_PER_BYTE`] per byte it stores,
-/// in an encoding that the column's type allows, or with a dictionary, where the chunk `has` one.
+/// page holds at most the `left` values of the chunk, in an encoding that the column's type
+/// allows, or with a dictionary, where the chunk `has` one.
 fn check(
     h: &Header,
     body: u64,
@@ -361,11 +355,6 @@ fn check(
             if values > left {
                 return Err(invalid(
                     "data pages hold more values than their column chunk",
-                ));
-            }
-            if values > MOST_PER_BYTE * h.stored() {
-                return Err(invalid(
-                    "a data page declares more values than its bytes allow",
                 ));
             }
             if h.kind == Kind::DataV2 && (h.nulls > h.values || h.rows != h.values) {
@@ -403,6 +392,24 @@ pub(super) struct Walked {
     pub(super) pieces: u64,
 }
 
+/// The values that a column chunk writes out, and their bytes: each value of its dictionary, and
+/// those of the pages that do without it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Named {
+    pub(super) values: u64,
+    pub(super) bytes: u64,
+}
+
+impl Named {
+    /// These and `values` more, of `bytes` bytes.
+    pub(super) const fn and(self, values: u64, bytes: u64) -> Self {
+        Self {
+            values: self.values.saturating_add(values),
+            bytes: self.bytes.saturating_add(bytes),
+        }
+    }
+}
+
 /// A walk over the headers of the pages of a column chunk, which checks each of them.
 #[derive(Debug)]
 pub(super) struct Walk {
@@ -417,6 +424,10 @@ pub(super) struct Walk {
     data: bool,
     header: Vec<u8>,
     room: Room,
+    /// The most that a data page met costs a block that starts inside it.
+    page: u64,
+    /// The values of the dictionary and of the pages that do without, and their bytes.
+    named: Named,
 }
 
 impl Walk {
@@ -430,12 +441,25 @@ impl Walk {
             data: false,
             header: Vec::new(),
             room: Room::default(),
+            page: 0,
+            named: Named::default(),
         }
     }
 
     /// The room of the pages met.
     pub(super) const fn room(&self) -> Room {
         self.room
+    }
+
+    /// The most that a block which starts inside a page does again: it decompresses the
+    /// dictionary and the page, and goes past the values before it.
+    pub(super) fn again(&self) -> u64 {
+        widen(self.room.dictionary) + self.page
+    }
+
+    /// What the pages met name.
+    pub(super) const fn named(&self) -> Named {
+        self.named
     }
 
     /// The next page as the start of a block, `skip` of whose rows are before the block.
@@ -488,18 +512,27 @@ impl Walk {
                 self.dictionary = Some(page);
                 self.room.dictionary = h.uncompressed;
                 self.room.entries = h.values as usize;
+                self.named = self.named.and(h.values.into(), widen(h.uncompressed));
                 continue;
             }
             self.data = true;
             self.room.encodings |= 1 << h.encoding;
             self.room.page = self.room.page.max(h.uncompressed);
-            let rows = u64::from(h.values);
+            let (rows, bytes) = (u64::from(h.values), widen(h.uncompressed));
             self.left -= rows;
+            // The positions in a dictionary are passed run by run, other values one by one.
+            let passed = if indexed(h.encoding) {
+                0
+            } else {
+                self.named = self.named.and(rows, bytes);
+                rows
+            };
+            self.page = self.page.max(bytes + passed);
             if rows > 0 {
                 return Ok(Some(Walked {
                     rows,
-                    bytes: widen(h.uncompressed),
-                    pieces: 1 + super::column::pieces(h.encoding, h.stored()),
+                    bytes,
+                    pieces: 1 + super::column::pieces(h.encoding, rows, bytes),
                 }));
             }
         }
@@ -556,8 +589,6 @@ pub(super) struct PageOf {
     pub(super) levels: (usize, usize),
     pub(super) values: usize,
     pub(super) encoding: i32,
-    /// The bytes it takes in the file.
-    pub(super) stored: u64,
 }
 
 impl Cursor {
@@ -704,7 +735,6 @@ impl Cursor {
                 levels,
                 values,
                 encoding: h.encoding,
-                stored: h.stored(),
             });
         }
     }

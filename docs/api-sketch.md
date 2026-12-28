@@ -774,7 +774,7 @@ understood, and the plan and the progress when the read is long.
 | `self_loops` | `"drop"` leaves out the edges from a node to itself and counts them. `"keep"` keeps them. |
 | `duplicates` | What to do with several edges between one pair (on an undirected graph `a,b` and `b,a` are one pair). `"events"` keeps each one, and the algorithms read the pair once with its weight. `"collapse"` keeps the first in input order, with its columns, and counts the others as dropped. `"sum"` keeps one edge with the sum of the weights, the number of edges (`edges`) and the first and last time. |
 | `ids` | How identifiers are read. `"auto"` chooses from the first rows (§ 2.2); a value that does not fit is an invalid row, reported with its line. `"uint64"` and `"int64"` read decimal integers, and count those that lose a zero at the start. `"string"` keeps each one as it is written. |
-| `comments` | `True` passes over the lines at the head that start with `#` or `%`, and says so. `False` reads them as rows. |
+| `comments` | `True` passes over the lines at the head that start with `#` or `%`, and says so. `False` reads them as rows. Parquet has no such lines, so it changes nothing there. |
 | `skip_invalid` | `False` refuses a file with an invalid row and shows the rows. `True` leaves them out and counts them. |
 | `out` | Where the `.eg` goes. Left out: beside the input when it has 100 MB or more, else the graph stays in memory (§ 2.8). An existing file: § 2.7. |
 
@@ -790,12 +790,15 @@ g = eg.read("transfers/day=2024-03-*/*.parquet")
 
 - **A folder** is read with the folders in it: each file whose name ends in `.parquet`, in the
   order of the paths. A name that starts with `_` or `.` is passed over. The graph goes beside
-  the folder, as `transfers.eg`.
+  the folder, as `transfers.eg`. A link to a folder is followed, unless it leads to files that are
+  read without it. A link to a file is one more file: its rows are read again.
 - **A folder `day=2024-03-01`** gives the column `day` to its files, as programs in the style
-  of Hive write it. It can be the time or the weight.
+  of Hive write it, also when it is on the path that is given. It can be the time or the weight.
 - **A pattern** has `*`, `?` and `[a-z]` in a name, and `**` for folders at any depth. The
   graph goes beside the last folder before the first of them. In a shell it is in quotes.
-- The columns are found by their names in each file. A column that is read has one type in all.
+- The columns are found by their names in each file, and a column that was given by its position is
+  at that position in each. A name that two columns have is refused: give the position. A column that
+  is read has one type in all.
 - The types say what the identifiers are, so `ids` of another type is refused.
 - A table of nodes and its edges are both in Parquet, with identifiers of one type.
 

@@ -426,9 +426,10 @@ pub fn prepare(asked: &Asked, memory: &Memory) -> Result<Prepared, PrepareError>
         }
         file => {
             let table = dataset(asked, memory)?;
+            let of_folders: Vec<String> = table.read_of_folders().collect();
             let identity = match file {
-                Some((_, identity)) if asked.nodes.is_none() => identity,
-                _ => table.files().identity(&asked.path, memory)?,
+                Some((_, identity)) if asked.nodes.is_none() && of_folders.is_empty() => identity,
+                _ => (table.files()).identity(&asked.path, &of_folders, memory)?,
             };
             (Reader::Parquet(Box::new(table)), identity)
         }
@@ -479,6 +480,15 @@ impl Prepared {
         }
     }
 
+    /// The bytes of the input as it is on disk, without those of its table of nodes.
+    #[must_use]
+    pub fn edge_bytes(&self) -> u64 {
+        match &self.reader {
+            Reader::Text(_) => self.identity.bytes,
+            Reader::Parquet(table) => table.files().edge_bytes(),
+        }
+    }
+
     /// The options of its build on `threads` threads: the graph, and the kind of the
     /// identifiers its user gave.
     #[must_use]
@@ -492,26 +502,18 @@ impl Prepared {
 
     /// What the start of the input says about its rows: the build's sample, taken within
     /// `memory`, and whether its count of rows is exact (`docs/ux-contract.md` N-1). A
-    /// compressed input, which has no blocks to sample, gets the model's guess.
+    /// compressed input, which has no blocks to sample, gets the model's guess, and one in Parquet
+    /// whose pages are too large to be sampled in every budget what their headers say.
     ///
     /// # Errors
     ///
     /// The start of the input cannot be read, or `memory` does not hold the sample
     /// ([`BuildError::Budget`]).
-    ///
-    /// # Panics
-    ///
-    /// Never: Parquet has its blocks from the start.
     pub fn sample(&self, memory: &Memory) -> Result<(Sample, bool), BuildError> {
         let text = match &self.reader {
             Reader::Text(text) => text,
-            Reader::Parquet(table) => {
-                let sample = Sample::within(&**table, memory)?;
-                let mut sample = sample.expect("no Parquet file has to be decompressed first");
-                // The files declare them.
-                sample.rows = table.edge_rows();
-                return Ok((sample, true));
-            }
+            // Every budget that it is opened in holds the least.
+            Reader::Parquet(table) => return Ok((table.sample(OPENING_LEAST, memory)?, true)),
         };
         Ok(if let Some(sample) = Sample::within(&**text, memory)? {
             let exact = sample.blocks <= 1;
@@ -850,7 +852,7 @@ pub fn resumed(summary: &str, found: &ResumePoint, width: usize) -> String {
     if found.kept.is_empty() {
         return summary.to_owned();
     }
-    let line = format!("Continuing the run stopped {ago}: the file has not changed since.");
+    let line = format!("Continuing the run stopped {ago}: the input has not changed since.");
     format!("{headline}\n{}\n", wrapped(&line))
 }
 
@@ -866,7 +868,7 @@ pub fn seconds_since(ns: i64) -> u64 {
 fn restart_line(restart: Restart, ago: &str) -> String {
     match restart {
         Restart::InputChanged => {
-            format!("The file has changed since the run stopped {ago}: starting again.")
+            format!("The input has changed since the run stopped {ago}: starting again.")
         }
         Restart::Version(p) => format!(
             "Everygraph has changed since the run stopped {ago}: starting again from {}.",

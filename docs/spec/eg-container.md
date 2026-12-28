@@ -242,7 +242,9 @@ and the last MiB of the file, or of the whole file up to 2 MiB, least significan
 Of a folder, a pattern or a table of nodes in Parquet it writes one input: the bytes of all the
 files, the latest time, and the algorithm `xxh3-128-parquet-files`. This is XXH3-128 of the number
 of files of nodes and then, for each file in order, of its name in the dataset (its length first),
-its bytes, its time and XXH3-128 of its last 64 KiB, which hold the footer.
+its bytes, its time and XXH3-128 of its last 64 KiB, which hold the footer. When the weight or the
+time is read from a folder `day=2024-03-01` of the path that was given, it is then also of that name
+and that value (their lengths first), because the names in the dataset do not have them.
 
 **A record holds no path.** The name of an input that is a file or a folder is the last part of its
 path, once links are followed; that of a pattern is its last part, as it was given. A graph file is

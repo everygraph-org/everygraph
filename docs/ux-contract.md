@@ -2463,7 +2463,7 @@ not printed again. The time on the result line is this run's.
 $ everygraph ingest transfers.csv --source from --target to \
       --weight value --time block_time --memory 8GB
 transfers.csv · 240 GB · ~1.83 B rows
-  Continuing the run stopped 6 min ago: the file has not changed since.
+  Continuing the run stopped 6 min ago: the input has not changed since.
 
   reading      ████████████████  1,830,402,118 rows                       kept
   identifiers  ████████████████  212,418,907 identifiers                  kept
@@ -2480,7 +2480,7 @@ R-7, wrapped at 80 columns), and a full run follows with its summary and plan; p
 could be kept still show `kept`:
 
 ```console
-  The file has changed since the run stopped 6 min ago: starting again.
+  The input has changed since the run stopped 6 min ago: starting again.
   Everygraph has changed since the run stopped 3 days ago: starting again
   from identifiers.
   The kept reading was laid out for a larger memory budget: starting again
@@ -2910,7 +2910,7 @@ The headline of each kind of error, and its exception (the classes are in
 |---|---|
 | `InsufficientBudget` | `Not enough memory for this step.`, or at a checkpoint `Not enough memory to go on.` |
 | `InsufficientDisk` | `Not enough disk space for this step.` |
-| `InvalidInput` | `Cannot read FILE: N lines are not valid rows.`, or the one thing that is wrong: `it is a zip archive`, `it is empty: there is no header and no row to read`, `it does not look like a table of edges: 97 of its first 100 lines are not valid rows`, `it has 3 columns, so there is no column 7`, `when has numbers with a fraction, and no unit`. For Parquet also `its pages are compressed with LZ4, which is not read`, `from is DOUBLE, which cannot be a source`; the FILE is then the one of the folder that is wrong. For a weight column: `Cannot use COLUMN as a weight: it has negative values.` (or `NaN values`, `infinite values`, `a total too large to sum`, `a total too small to sum`, `values too far apart`) |
+| `InvalidInput` | `Cannot read FILE: N lines are not valid rows.`, or the one thing that is wrong: `it is a zip archive`, `it is empty: there is no header and no row to read`, `it does not look like a table of edges: 97 of its first 100 lines are not valid rows`, `it has 3 columns, so there is no column 7`, `when has numbers with a fraction, and no unit`. For Parquet also `its pages are compressed with LZ4, which is not read`, `from is DOUBLE, which cannot be a source`, `it has more than one column named x`; the FILE is then the one of the folder that is wrong. For a weight column: `Cannot use COLUMN as a weight: it has negative values.` (or `NaN values`, `infinite values`, `a total too large to sum`, `a total too small to sum`, `values too far apart`) |
 | `InvalidExpression`: `planned #1037` | `Cannot understand the filter.` |
 | `UnknownNode` | `ID is not in FILE.` |
 | `Unsupported` | `OPERATION cannot be done on FILE.` |
@@ -3147,7 +3147,7 @@ Plain sentences with no symbol, each fixed:
 | When | Text |
 |---|---|
 | Clean stop | `Stopped at your request, during PHASE.` and its block (§ 5.4) |
-| Continuing | `Continuing the run stopped AGE ago: the file has not changed since.` |
+| Continuing | `Continuing the run stopped AGE ago: the input has not changed since.` |
 | Kept work cannot be used | the four lines at the end of § 5.4 |
 | Dry run | `Dry run: nothing was written.` |
 | A file was up to date | `transfers.eg is up to date with transfers.csv: opened, not rebuilt.` |

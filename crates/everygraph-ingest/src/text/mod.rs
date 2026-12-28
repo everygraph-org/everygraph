@@ -1223,6 +1223,7 @@ impl<S: ByteSource + Sync> EdgeTable for TextReader<S> {
         Ok(TableCounts {
             rows: summary.rows,
             node_rows: 0,
+            invalid_nodes: 0,
             invalid_rows: summary.invalid_rows,
             remarks: summary.remarks,
         })

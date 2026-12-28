@@ -20,7 +20,7 @@ pub enum Ids {
 }
 
 impl Ids {
-    fn len(&self) -> usize {
+    pub fn len(&self) -> usize {
         match self {
             Self::Int(keys) => keys.len(),
             Self::UInt(keys) => keys.len(),
@@ -169,6 +169,7 @@ impl EdgeTable for Arrays {
             rows: edges.iter().sum(),
             node_rows: nodes.iter().sum(),
             invalid_rows: 0,
+            invalid_nodes: 0,
             remarks: Remarks::default(),
         })
     }
