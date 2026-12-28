@@ -16,8 +16,9 @@ run again, by hand too: what is there already is not written twice. For pull req
   `Part of #M` at the start of a line, and what GitHub says that N closes). A line may cut
   the end of a long box, after SAME characters or more. The longest fit over all these
   issues wins, and a line that fits two boxes equally ticks none;
-- each line `BOX #M: <text>` of its body and of the owner's `Review:` comments adds that
-  open box to issue #M, before its "**Depends on**" line, and opens a closed #M again;
+- each line `BOX #M: <text>` of its body and of the owner's `Review:` comments, also as an
+  item of a list, adds that open box to issue #M, before its "**Depends on**" line, and opens a
+  closed #M again. A line in another form (in bold, with a box of its own) is refused;
 - each issue that it closes is closed when it has no open box, else it is open: reopened
   when GitHub closed it.
 What finds no place is printed. An issue is read again just before its write, which is
@@ -45,7 +46,8 @@ from issues import BOX, DEPENDS, Failed, open_boxes, run
 KEYWORD = re.compile(r"^\s*(?:[-*]\s+)?(?:\*\*)?((close[sd]?|fix(?:e[sd])?|resolve[sd]?|part of) #(\d+))\b",
                      re.I | re.M)
 TICKED = re.compile(r"^\s*- \[[xX]\] (.+)$", re.M)
-NEW_BOX = re.compile(r"^\s*BOX #(\d+): (.+?)\s*$", re.M)
+NEW_BOX = re.compile(r"^\s*(?:[-*]\s+)?BOX #(\d+): (.+?)\s*$", re.M)
+LIKE_A_BOX = re.compile(r"^\W*BOX #\d.*$", re.M)
 SAME = 60
 REOPENED = 3
 # GitHub closes the issues of a merged pull request a moment after the merge.
@@ -199,6 +201,11 @@ def handle(pr: int, owner: str, check: bool) -> int:
             say(f"{why}: {words(line)[:100]}")
     bodies.update(ticks)
     status, keep_open = 0, set()
+    for source, text in texts:
+        for line in LIKE_A_BOX.findall(text):
+            if not NEW_BOX.match(line):
+                say(f"a BOX line of {source} is not in the form `BOX #N: text`: {words(line)[:80]}")
+                status = 1
     for n, box in boxes:
         if n not in plan:
             say(f"BOX names #{n}, no issue of the plan: {box[:80]}")
