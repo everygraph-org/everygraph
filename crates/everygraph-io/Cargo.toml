@@ -36,10 +36,11 @@ tables = ["dep:arrow-array", "dep:arrow-ipc", "dep:arrow-schema", "dep:parquet"]
 libc = "0.2"
 
 # What Windows can commit: the commit charge, a job object's limits and the process's
-# own commit (`src/sys/` only).
+# own commit. The number of a file on its volume (`src/sys/` only).
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_Storage_FileSystem",
     "Win32_System_JobObjects",
     "Win32_System_ProcessStatus",
     "Win32_System_SystemInformation",
