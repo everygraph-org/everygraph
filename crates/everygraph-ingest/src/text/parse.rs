@@ -11,7 +11,7 @@ use super::{
     Batch, Delimiter, IdType, Layout, LeadingZeros, Problem, ProblemKind, Remarks, TextOptions,
     Times, find, time,
 };
-use crate::ids::{Key, KeyKind};
+use crate::ids::{KeyKind, Keys};
 
 /// Bytes of a line kept as the excerpt of a problem.
 pub(super) const EXCERPT: usize = 160;
@@ -44,12 +44,16 @@ impl Ids {
         self.len() == 0
     }
 
-    /// The identifier of row `row`, as a key of the dictionary.
-    pub(crate) fn key(&self, row: usize) -> Key<'_> {
+    /// The identifiers, as keys of the dictionary.
+    pub(crate) fn keys(&self) -> Keys<'_> {
         match self {
-            Self::Integer(ids) => Key::UInt(ids[row]),
-            Self::Signed(ids) => Key::Int(ids[row]),
-            Self::String(ids) => Key::Bytes(ids.get(row).unwrap_or_default()),
+            Self::Integer(ids) => Keys::UInt(ids),
+            Self::Signed(ids) => Keys::Int(ids),
+            Self::String(ids) => Keys::Bytes {
+                bytes: &ids.bytes,
+                first: 0,
+                ends: &ids.ends,
+            },
         }
     }
 
@@ -670,10 +674,12 @@ impl CompiledLayout {
         // A row per line that holds a byte at most, and no column of strings longer than
         // the text: no buffer grows. Blank lines hold no row, so text of line ends alone
         // (a few bytes of a compressed input) reserves none.
-        let lines = text
-            .split(|&b| b == b'\n')
-            .filter(|line| !matches!(line, [] | [b'\r']))
-            .count();
+        let (mut lines, mut rest) = (0, text);
+        while !rest.is_empty() {
+            let end = find(b'\n', rest).unwrap_or(rest.len());
+            lines += usize::from(!matches!(&rest[..end], [] | [b'\r']));
+            rest = rest.get(end + 1..).unwrap_or_default();
+        }
         let room = lines.clamp(1, most.max(1));
         let mut at = 0;
         loop {
@@ -753,18 +759,10 @@ impl CompiledLayout {
     fn fast_rows(&self, text: &[u8], part: &mut Partial) -> usize {
         let Some(fast) = &self.fast else { return 0 };
         let first = part.batch.len();
-        let (mut at, mut rows) = (0, first);
-        while rows < part.room {
-            let next = fast.row(text, at, &mut part.batch);
-            // The line, without its end.
-            let Some(next) = next.filter(|next| next - at - 1 <= self.max_line) else {
-                truncate(&mut part.batch, rows);
-                break;
-            };
-            at = next;
-            rows += 1;
-        }
-        part.counts.lines += widen(rows - first);
+        let within = (part.room - first, self.max_line);
+        let (rows, at) = fast.rows(text, within, &mut part.batch);
+        truncate(&mut part.batch, first + rows);
+        part.counts.lines += widen(rows);
         at
     }
 
@@ -826,7 +824,7 @@ impl CompiledLayout {
         } = part;
         if let Some(kind) = kind {
             let row = batch.len() - 1;
-            let fits = |ids: &Ids| kind.accepts(self.ids.column(), ids.key(row));
+            let fits = |ids: &Ids| kind.accepts(self.ids.column(), ids.keys().key(row));
             if !fits(&batch.source) || !fits(&batch.target) {
                 return;
             }

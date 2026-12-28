@@ -23,7 +23,9 @@ use everygraph_ingest::build::{
     BuildError, BuildOptions, GraphOptions, OUT_DATA, OUT_INDEX, Progress, Sample, Silent,
 };
 use everygraph_ingest::graph::{Graph, OpenError, Stats};
-use everygraph_ingest::ids::{DictionaryError, IdColumnType, Key, KeySource, build_dictionary};
+use everygraph_ingest::ids::{
+    Batches, DictionaryError, IdColumnType, KeySource, Keys, build_dictionary,
+};
 use everygraph_ingest::native::{Job, JobScratch, Output, Spec, WriteError, write};
 use everygraph_ingest::text::{Delimiter, Header, TextError, TextOptions, TextReader};
 use everygraph_io::{FileRange, FileSink, MmapSource};
@@ -413,11 +415,11 @@ fn kernel(e: Error) -> Failure {
 }
 
 /// The identifiers of the edge list, both ends of each row, as the dictionary reads them.
-struct Keys<'a> {
+struct Ends<'a> {
     input: &'a Input,
 }
 
-impl KeySource for Keys<'_> {
+impl KeySource for Ends<'_> {
     fn column(&self) -> IdColumnType {
         IdColumnType::Utf8
     }
@@ -426,11 +428,7 @@ impl KeySource for Keys<'_> {
         self.input.lines.len() - 1
     }
 
-    fn read_chunk(
-        &self,
-        chunk: usize,
-        f: &mut dyn FnMut(u64, Key<'_>) -> Result<(), DictionaryError>,
-    ) -> Result<(), DictionaryError> {
+    fn read_chunk(&self, chunk: usize, f: &mut Batches<'_>) -> Result<(), DictionaryError> {
         let text = self.input.text.as_slice().unwrap_or_default();
         let lines = &text[self.input.lines[chunk]..self.input.lines[chunk + 1]];
         let first = (chunk * KEY_CHUNK * 2) as u64;
@@ -439,7 +437,12 @@ impl KeySource for Keys<'_> {
             .flat_map(|line| line.split(|&b| b == b'\t'))
             .filter(|key| !key.is_empty());
         for (i, key) in keys.enumerate() {
-            f(first + i as u64, Key::Bytes(key))?;
+            let key = Keys::Bytes {
+                bytes: key,
+                first: 0,
+                ends: &[key.len()],
+            };
+            f(first + i as u64, &[key])?;
         }
         Ok(())
     }
@@ -813,7 +816,7 @@ impl Op {
             Self::Dictionary => {
                 let options = everygraph_ingest::ids::BuildOptions::default();
                 let job = JobScratch::create(scratch, "dictionary").map_err(other)?;
-                match build_dictionary(&Keys { input }, &options, memory.accountant(), &job) {
+                match build_dictionary(&Ends { input }, &options, memory.accountant(), &job) {
                     Ok(built) if !built.dictionary.is_empty() => Ok(()),
                     Ok(built) => Err(other(format!("no keys, {} invalid", built.invalid.count))),
                     Err(e) => Err(Failure::of(matches!(e, DictionaryError::Budget(_)), e)),

@@ -23,17 +23,20 @@ const fn all(byte: u8) -> u64 {
 const HIGH: u64 = all(0x80);
 
 /// The 8 bytes of `text` from `at`, the first in the lowest place.
+#[inline]
 fn word(text: &[u8], at: usize) -> Option<u64> {
     Some(u64::from_le_bytes(*text.get(at..)?.first_chunk()?))
 }
 
 /// The place of the lowest marked byte of `marks`, whose bytes are 0 or have their high bit
 /// set; 8 when there is none.
+#[inline]
 fn first(marks: u64) -> usize {
     (marks.trailing_zeros() / 8) as usize
 }
 
 /// Where the first of `bytes` is in `text`.
+#[inline]
 pub(super) fn find_any<const N: usize>(bytes: [u8; N], text: &[u8]) -> Option<usize> {
     let (words, rest) = text.as_chunks::<8>();
     for (k, word) in words.iter().enumerate() {
@@ -53,6 +56,7 @@ pub(super) fn find_any<const N: usize>(bytes: [u8; N], text: &[u8]) -> Option<us
 }
 
 /// The number of digits at the start of `word`.
+#[inline]
 fn digits(word: u64) -> usize {
     // A digit is 0 to 9 here, and 0x76 and more stays below 0x80; a carry out of a byte that
     // is no digit reaches only those after it.
@@ -62,6 +66,7 @@ fn digits(word: u64) -> usize {
 
 /// The value of the `n` digits, 1 to 8, at the start of `word`: pairs of digits, then pairs of
 /// those, then the two halves.
+#[inline]
 fn value(word: u64, n: usize) -> u64 {
     let x = (word & all(0x0F)) << (64 - 8 * n);
     let x = x.wrapping_mul(10 << 8 | 1) >> 8;
@@ -83,38 +88,49 @@ const POWERS: [u64; 9] = [
 
 /// The decimal integer below 2^64 at `at` that starts with no zero, unless it is 0, and where
 /// it ends. `None` too when fewer than 8 bytes follow its last whole word.
+#[inline(always)]
 fn integer(text: &[u8], at: usize) -> Option<(u64, usize)> {
     let start = word(text, at)?;
-    let mut n = digits(start);
+    let n = digits(start);
     if n == 0 || (n > 1 && text[at] == b'0') {
         return None;
     }
-    let mut whole = value(start, n);
-    let mut end = at + n;
-    while n == 8 {
-        let next = word(text, end)?;
-        n = digits(next);
+    let (id, end) = (value(start, n), at + n);
+    if n < 8 {
+        Some((id, end))
+    } else {
+        more_digits(text, id, end)
+    }
+}
+
+/// The integer whose first 8 digits are `whole`, and the others from `at`: as [`integer`].
+#[inline(never)]
+fn more_digits(text: &[u8], mut whole: u64, mut at: usize) -> Option<(u64, usize)> {
+    loop {
+        let next = word(text, at)?;
+        let n = digits(next);
         if n == 0 {
-            break;
+            return Some((whole, at));
         }
         whole = whole.checked_mul(POWERS[n])?.checked_add(value(next, n))?;
-        end += n;
+        at += n;
+        if n < 8 {
+            return Some((whole, at));
+        }
     }
-    Some((whole, end))
 }
 
 /// As [`integer`], one that fits in an `i64`, after a `-` when it is negative.
+#[inline(always)]
 fn signed(text: &[u8], at: usize) -> Option<(i64, usize)> {
     let negative = text.get(at) == Some(&b'-');
     let (magnitude, end) = integer(text, at + usize::from(negative))?;
     Some((signed_of(negative, magnitude)?, end))
 }
 
-/// What a column that is read becomes.
+/// What a column that is read, and holds no identifier, becomes.
 #[derive(Clone, Copy, Debug)]
 enum Role {
-    Source,
-    Target,
     Weight,
     Time,
     Kind,
@@ -122,12 +138,12 @@ enum Role {
     Extra(usize),
 }
 
-/// What follows a field.
-enum Next {
-    /// The field that starts here, or the blanks before it.
-    Field(usize),
-    /// The line that starts here.
-    Line(usize),
+/// The columns of a [`Batch`] that hold no identifier.
+struct Values<'b> {
+    weight: &'b mut Option<Vec<f64>>,
+    time: &'b mut Option<Vec<i64>>,
+    kind: &'b mut Option<Strings>,
+    extra: &'b mut [Strings],
 }
 
 /// The rows of a [`Layout`] that are read 8 bytes at a time.
@@ -135,144 +151,217 @@ enum Next {
 pub(super) struct FastRow {
     /// The byte between fields; runs of blanks when `None`.
     delimiter: Option<u8>,
-    /// What ends a field: the bytes between fields, and the end of the line.
-    ends: [u8; 3],
-    /// The fields of a row.
-    fields: usize,
-    ids: IdType,
+    /// The columns of the identifiers in their order, and whether the target comes first.
+    ids: [usize; 2],
+    target_first: bool,
+    id: IdType,
     times: Times,
-    /// The columns read, in their order.
-    read: Vec<(usize, Role)>,
+    /// What each column becomes; `None` for one that is not read, and for an identifier.
+    roles: Vec<Option<Role>>,
 }
 
 impl FastRow {
     /// The rows of `layout`; `None` where the general parser reads every row: a column has two
     /// roles, the two kinds of node are told apart, or the delimiter may be in a number.
     pub(super) fn new(layout: &Layout) -> Option<Self> {
-        let (delimiter, ends) = match layout.delimiter {
+        let delimiter = match layout.delimiter {
             Delimiter::Byte(d) if d.is_ascii_alphanumeric() || b"-\"\r\n".contains(&d) => {
                 return None;
             }
-            Delimiter::Byte(d) => (Some(d), [d, b'\n', b'\n']),
-            Delimiter::Auto | Delimiter::Whitespace => (None, [b' ', b'\t', b'\n']),
+            Delimiter::Byte(d) => Some(d),
+            Delimiter::Auto | Delimiter::Whitespace => None,
         };
-        let mut read = vec![(layout.source, Role::Source), (layout.target, Role::Target)];
-        read.extend(layout.weight.map(|c| (c, Role::Weight)));
-        read.extend(layout.time.map(|c| (c, Role::Time)));
-        read.extend(layout.kind.map(|c| (c, Role::Kind)));
+        let (source, target) = (layout.source, layout.target);
+        let mut roles = vec![None; layout.columns];
         let extra = layout.extra.iter().enumerate();
-        read.extend(extra.map(|(k, &c)| (c, Role::Extra(k))));
-        read.sort_by_key(|&(column, _)| column);
-        let one_role = read.windows(2).all(|pair| pair[0].0 < pair[1].0);
-        (one_role && layout.digits.is_none()).then_some(Self {
+        let read = (layout.weight.map(|c| (c, Role::Weight)).into_iter())
+            .chain(layout.time.map(|c| (c, Role::Time)))
+            .chain(layout.kind.map(|c| (c, Role::Kind)))
+            .chain(extra.map(|(k, &c)| (c, Role::Extra(k))));
+        for (column, role) in read {
+            if column == source || column == target || roles[column].replace(role).is_some() {
+                return None;
+            }
+        }
+        (source != target && layout.digits.is_none()).then_some(Self {
             delimiter,
-            ends,
-            fields: layout.columns,
-            ids: layout.ids,
+            ids: [source.min(target), source.max(target)],
+            target_first: target < source,
+            id: layout.ids,
             times: layout.times.unwrap_or(Times::Numbers),
-            read,
+            roles,
         })
     }
 
-    /// Appends the row of the line at `at` to `batch`, where no column grows, and returns where
-    /// the next line starts. `None` when the general parser is to read the line: a part of the
-    /// row may then be in `batch`.
-    pub(super) fn row(&self, text: &[u8], mut at: usize, batch: &mut Batch) -> Option<usize> {
-        let mut read = self.read.iter();
-        let mut role = read.next();
-        for column in 0..self.fields {
-            while is_blank(*text.get(at)?) && Some(text[at]) != self.delimiter {
-                at += 1;
+    /// Appends to `batch` the rows of the lines at the start of `text`, `most` at the most and
+    /// of `longest` bytes each, up to the first line that the general parser is to read: a part
+    /// of that row may then be in `batch`, where no column of strings grows. Returns the rows,
+    /// and the bytes of their lines.
+    pub(super) fn rows(
+        &self,
+        text: &[u8],
+        (most, longest): (usize, usize),
+        batch: &mut Batch,
+    ) -> (usize, usize) {
+        let Batch {
+            source,
+            target,
+            weight,
+            time,
+            kind,
+            extra,
+        } = batch;
+        let mut values = Values {
+            weight,
+            time,
+            kind,
+            extra,
+        };
+        let ids = if self.target_first {
+            (target, source)
+        } else {
+            (source, target)
+        };
+        let within = (text, most, longest);
+        // A loop for each type of identifier, chosen once.
+        match ids {
+            (Ids::Integer(a), Ids::Integer(b)) if self.id == IdType::Hex => {
+                self.lines(within, (a, b), &mut values, Self::hex_id)
             }
-            let end = match role {
-                Some(&(c, r)) if c == column => {
-                    role = read.next();
-                    self.column(r, text, at, batch)?
-                }
-                _ => self.field(text, at)?.end,
-            };
-            match self.after(text, end)? {
-                Next::Field(next) if column + 1 < self.fields => at = next,
-                Next::Line(next) if column + 1 == self.fields => return Some(next),
-                _ => return None,
+            (Ids::Integer(a), Ids::Integer(b)) => {
+                self.lines(within, (a, b), &mut values, Self::integer_id)
             }
+            (Ids::Signed(a), Ids::Signed(b)) => {
+                self.lines(within, (a, b), &mut values, Self::signed_id)
+            }
+            (Ids::String(a), Ids::String(b)) => {
+                self.lines(within, (a, b), &mut values, Self::string_id)
+            }
+            _ => (0, 0),
         }
-        None
     }
 
-    /// Appends the field at `at` to the column of `role`, and returns where it ends.
-    fn column(&self, role: Role, text: &[u8], at: usize, batch: &mut Batch) -> Option<usize> {
-        let strings = match role {
-            Role::Source => return self.id(text, at, &mut batch.source),
-            Role::Target => return self.id(text, at, &mut batch.target),
-            Role::Weight => {
-                let field = self.field(text, at)?;
-                let digits = &text[field.clone()];
-                let weight = float(digits).ok().filter(|&w| !rounds(digits, w))?;
-                batch.weight.as_mut()?.push(weight);
-                return Some(field.end);
-            }
-            Role::Time => {
-                let (time, end) = match self.times {
-                    Times::Numbers => signed(text, at)?,
-                    times => {
-                        let field = self.field(text, at)?;
-                        let written = &text[field.clone()];
-                        let time = time::parse(written, times).ok()?;
-                        if time::is_truncated(written, times) {
-                            return None;
-                        }
-                        (time, field.end)
-                    }
-                };
-                batch.time.as_mut()?.push(time);
-                return Some(end);
-            }
-            Role::Kind => batch.kind.as_mut()?,
-            Role::Extra(k) => &mut batch.extra[k],
-        };
+    #[inline(always)]
+    fn integer_id(&self, text: &[u8], at: usize, ids: &mut Vec<u64>) -> Option<usize> {
+        let (id, end) = integer(text, at)?;
+        ids.push(id);
+        Some(end)
+    }
+
+    #[inline(always)]
+    fn signed_id(&self, text: &[u8], at: usize, ids: &mut Vec<i64>) -> Option<usize> {
+        let (id, end) = signed(text, at)?;
+        ids.push(id);
+        Some(end)
+    }
+
+    fn hex_id(&self, text: &[u8], at: usize, ids: &mut Vec<u64>) -> Option<usize> {
         let field = self.field(text, at)?;
-        push(strings, &text[field.clone()])?;
+        ids.push(hex(&text[field.clone()]).ok()?);
         Some(field.end)
     }
 
-    /// Appends the identifier at `at` to `ids`, and returns where it ends.
-    fn id(&self, text: &[u8], at: usize, ids: &mut Ids) -> Option<usize> {
-        match ids {
-            Ids::Integer(ids) if self.ids == IdType::Hex => {
-                let field = self.field(text, at)?;
-                ids.push(hex(&text[field.clone()]).ok()?);
-                Some(field.end)
+    #[inline(always)]
+    fn string_id(&self, text: &[u8], at: usize, ids: &mut Strings) -> Option<usize> {
+        let field = self.field(text, at)?;
+        let id = &text[field.clone()];
+        if id.is_empty() || !(id.is_ascii() || std::str::from_utf8(id).is_ok()) {
+            return None;
+        }
+        push(ids, id)?;
+        Some(field.end)
+    }
+
+    /// [`rows`](Self::rows), whose identifiers `id` appends to the first or the second of
+    /// `ids`: it is given where the field starts, and returns where it ends.
+    #[inline]
+    fn lines<I>(
+        &self,
+        (text, most, longest): (&[u8], usize, usize),
+        (first, second): (&mut I, &mut I),
+        values: &mut Values<'_>,
+        id: impl Fn(&Self, &[u8], usize, &mut I) -> Option<usize>,
+    ) -> (usize, usize) {
+        let [a, b] = self.ids;
+        let (before, between, after) = (
+            &self.roles[..a],
+            &self.roles[a + 1..b],
+            &self.roles[b + 1..],
+        );
+        let mut row = |mut at: usize| {
+            at = self.blanks(text, at)?;
+            for &role in before {
+                at = self.next(text, self.value(role, text, at, values)?)?;
             }
-            Ids::Integer(ids) => {
-                let (id, end) = integer(text, at)?;
-                ids.push(id);
-                Some(end)
+            at = self.next(text, id(self, text, at, first)?)?;
+            for &role in between {
+                at = self.next(text, self.value(role, text, at, values)?)?;
             }
-            Ids::Signed(ids) => {
-                let (id, end) = signed(text, at)?;
-                ids.push(id);
-                Some(end)
+            at = id(self, text, at, second)?;
+            for &role in after {
+                at = self.value(role, text, self.next(text, at)?, values)?;
             }
-            Ids::String(ids) => {
-                let field = self.field(text, at)?;
-                let id = std::str::from_utf8(&text[field.clone()]).ok()?;
-                if id.is_empty() {
+            self.end(text, at)
+        };
+        let (mut rows, mut at) = (0, 0);
+        while rows < most
+            && let Some(next) = row(at)
+            // The line, without its end.
+            && next - at - 1 <= longest
+        {
+            at = next;
+            rows += 1;
+        }
+        (rows, at)
+    }
+
+    /// Appends the field at `at` to the column of `role`, if it has one, and returns where it
+    /// ends.
+    fn value(
+        &self,
+        role: Option<Role>,
+        text: &[u8],
+        at: usize,
+        values: &mut Values<'_>,
+    ) -> Option<usize> {
+        if let (Some(Role::Time), Times::Numbers) = (role, self.times) {
+            let (time, end) = signed(text, at)?;
+            values.time.as_mut()?.push(time);
+            return Some(end);
+        }
+        let field = self.field(text, at)?;
+        let written = &text[field.clone()];
+        match role {
+            None => {}
+            Some(Role::Weight) => {
+                let weight = float(written).ok().filter(|&w| !rounds(written, w))?;
+                values.weight.as_mut()?.push(weight);
+            }
+            Some(Role::Time) => {
+                let time = time::parse(written, self.times).ok()?;
+                if time::is_truncated(written, self.times) {
                     return None;
                 }
-                push(ids, id.as_bytes())?;
-                Some(field.end)
+                values.time.as_mut()?.push(time);
             }
+            Some(Role::Kind) => push(values.kind.as_mut()?, written)?,
+            Some(Role::Extra(k)) => push(&mut values.extra[k], written)?,
         }
+        Some(field.end)
     }
 
     /// The field at `at`, without the blanks after it, when no quote starts it.
+    #[inline(always)]
     fn field(&self, text: &[u8], at: usize) -> Option<Range<usize>> {
         let rest = &text[at..];
         if rest.first() == Some(&b'"') {
             return None;
         }
-        let mut field = &rest[..find_any(self.ends, rest)?];
+        let end = match self.delimiter {
+            Some(delimiter) => find_any([delimiter, b'\n'], rest),
+            None => find_any(*b" \t\n", rest),
+        };
+        let mut field = &rest[..end?];
         if rest[field.len()] == b'\n' {
             field = field.strip_suffix(b"\r").unwrap_or(field);
         }
@@ -284,24 +373,44 @@ impl FastRow {
         Some(at..at + field.len())
     }
 
-    /// What follows the field that ends at `at`: the next one, after the byte or the blanks
-    /// between them, or the next line. `None` for anything else.
-    fn after(&self, text: &[u8], mut at: usize) -> Option<Next> {
-        let end = at;
+    /// Where the blanks from `at` end; a tab between fields is none.
+    #[inline(always)]
+    fn blanks(&self, text: &[u8], mut at: usize) -> Option<usize> {
         loop {
             match *text.get(at)? {
-                b if Some(b) == self.delimiter => return Some(Next::Field(at + 1)),
-                b'\n' => return Some(Next::Line(at + 1)),
-                b'\r' if text.get(at + 1) == Some(&b'\n') => return Some(Next::Line(at + 2)),
-                b if is_blank(b) => at += 1,
-                _ if self.delimiter.is_none() && at > end => return Some(Next::Field(at)),
-                _ => return None,
+                b if is_blank(b) && Some(b) != self.delimiter => at += 1,
+                _ => return Some(at),
             }
+        }
+    }
+
+    /// Where the field after the one that ends at `at` starts; `None` when that one is the last
+    /// of its line, or not only blanks are between the two.
+    #[inline(always)]
+    fn next(&self, text: &[u8], at: usize) -> Option<usize> {
+        let next = self.blanks(text, at)?;
+        match self.delimiter {
+            Some(delimiter) if text[next] == delimiter => self.blanks(text, next + 1),
+            None if next > at && !matches!(text[next], b'\r' | b'\n') => Some(next),
+            _ => None,
+        }
+    }
+
+    /// Where the line after the one whose last field ends at `at` starts; `None` when more than
+    /// blanks follow the field.
+    #[inline(always)]
+    fn end(&self, text: &[u8], at: usize) -> Option<usize> {
+        let at = self.blanks(text, at)?;
+        match text[at..] {
+            [b'\n', ..] => Some(at + 1),
+            [b'\r', b'\n', ..] => Some(at + 2),
+            _ => None,
         }
     }
 }
 
 /// Appends `value` to `strings` when it has room.
+#[inline]
 fn push(strings: &mut Strings, value: &[u8]) -> Option<()> {
     strings
         .has_room(value.len())
@@ -370,7 +479,7 @@ mod tests {
                 0..40,
             )
         ) {
-            let wanted = [b'\t', b'\n', b' '];
+            let wanted = *b"\t\n ";
             let first = text.iter().position(|b| wanted.contains(b));
             prop_assert_eq!(find_any(wanted, &text), first);
         }
@@ -385,7 +494,7 @@ mod tests {
         let take = |line: &&str| {
             let mut batch = reader.plan.empty_batch(1, 100);
             let text = format!("{line}\n1 2\n       ");
-            fast.row(text.as_bytes(), 0, &mut batch) == Some(line.len() + 1)
+            fast.rows(text.as_bytes(), (1, 100), &mut batch) == (1, line.len() + 1)
         };
         Some(rest.iter().map(take).collect())
     }

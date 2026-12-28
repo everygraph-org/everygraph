@@ -2091,7 +2091,7 @@ fn the_cut_counts_what_the_ledger_held_before_it() {
 #[test]
 fn widths_the_header_cannot_store_are_refused_before_a_key_is_read() {
     use everygraph_ingest::ids::{
-        self, Collector, DictionaryError, Key, KeySource, build_dictionary,
+        self, Batches, Collector, DictionaryError, KeySource, build_dictionary,
     };
     struct Unread(IdColumnType);
     impl KeySource for Unread {
@@ -2101,11 +2101,7 @@ fn widths_the_header_cannot_store_are_refused_before_a_key_is_read() {
         fn chunks(&self) -> usize {
             1
         }
-        fn read_chunk(
-            &self,
-            _: usize,
-            _: &mut dyn FnMut(u64, Key<'_>) -> Result<(), DictionaryError>,
-        ) -> Result<(), DictionaryError> {
+        fn read_chunk(&self, _: usize, _: &mut Batches<'_>) -> Result<(), DictionaryError> {
             panic!("a key was read before the refusal")
         }
     }

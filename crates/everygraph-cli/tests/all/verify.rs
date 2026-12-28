@@ -15,7 +15,8 @@ use everygraph_format::adjacency::encode;
 use everygraph_format::container::{Container, Kind, Provenance, Writer};
 use everygraph_format::identity;
 use everygraph_ingest::ids::{
-    BuildOptions, DictionaryError, IdColumnType, Key, KeySource, MemoryScratch, build_dictionary,
+    Batches, BuildOptions, DictionaryError, IdColumnType, Key, KeySource, MemoryScratch,
+    build_dictionary,
 };
 use everygraph_kernels::edge_map::{Raw, Settings};
 use everygraph_map::layout;
@@ -39,13 +40,15 @@ impl KeySource for Names {
         1
     }
 
-    fn read_chunk(
-        &self,
-        _: usize,
-        f: &mut dyn FnMut(u64, Key<'_>) -> Result<(), DictionaryError>,
-    ) -> Result<(), DictionaryError> {
+    fn read_chunk(&self, _: usize, f: &mut Batches<'_>) -> Result<(), DictionaryError> {
         for i in 0..self.0 {
-            f(i as u64, Key::from(format!("k{i}").as_str()))?;
+            let key = format!("k{i}");
+            let key = Keys::Bytes {
+                bytes: key.as_bytes(),
+                first: 0,
+                ends: &[key.len()],
+            };
+            f(i as u64, &[key])?;
         }
         Ok(())
     }

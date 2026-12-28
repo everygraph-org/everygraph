@@ -188,15 +188,15 @@ use everygraph_core::par::ThreadsError;
 use everygraph_core::{InsufficientBudget, NodeId, ReadError};
 
 pub use build::{
-    Added, BuildOptions, Built, Collected, Collector, Distinct, InvalidKey, InvalidKeys, KeySource,
-    Worker, build_dictionary,
+    Added, Batches, BuildOptions, Built, Collected, Collector, Distinct, InvalidKey, InvalidKeys,
+    KeySource, Worker, build_dictionary,
 };
 pub(crate) use build::{Stored, Working, bitmap_limit};
 pub(crate) use dense::SetBytes;
 pub use dict::{Dictionary, SECTION_NAMES};
 pub(crate) use dict::{bitmap_tried, resident_least, working_for};
 pub(crate) use kind::{Detector, check_stored};
-pub use kind::{IdColumnType, Key, KeyKind, MAX_KEY_BYTES, OwnedKey, SAMPLE_SIZE};
+pub use kind::{IdColumnType, Key, KeyKind, Keys, MAX_KEY_BYTES, OwnedKey, SAMPLE_SIZE};
 pub(crate) use lengths::KeyLengths;
 pub(crate) use scratch::{Buf, PLACING_BLOCKS, buf};
 pub use scratch::{MemoryScratch, Scratch};

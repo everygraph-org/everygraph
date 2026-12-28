@@ -3,7 +3,9 @@
 //! The input, block by block: its keys for the identifier dictionary, then its rows as
 //! pairs of node ids, then the items each row sends to the lists of its ends.
 
+use std::convert::Infallible;
 use std::num::NonZeroUsize;
+use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 
@@ -18,10 +20,10 @@ use super::layout::{self, Lengths};
 use super::needs::{Identifiers, Known, MappedRows, TALLIES, tallies_bytes};
 use super::{BuildError, BuildPhase, GraphOptions, ONE, Progress, SelfLoops, buffer};
 use crate::ids::{
-    Buf, Collected, Dictionary, DictionaryError, IdColumnType, Key, KeyKind, KeySource,
+    Batches, Buf, Collected, Dictionary, DictionaryError, IdColumnType, Key, KeyKind, KeySource,
 };
 use crate::text::{
-    Batch, BlockBuffers, HEADER, Ids, OnInvalid, ReaderBytes, SCRATCH_IN_MEMORY, Summary, Tallies,
+    Batch, BlockBuffers, HEADER, OnInvalid, ReaderBytes, SCRATCH_IN_MEMORY, Summary, Tallies,
     TextError, TextReader,
 };
 
@@ -164,11 +166,7 @@ impl<S: ByteSource + Sync> KeySource for TextKeys<'_, S> {
         Ok(())
     }
 
-    fn read_chunk(
-        &self,
-        chunk: usize,
-        f: &mut dyn FnMut(u64, Key<'_>) -> Result<(), DictionaryError>,
-    ) -> Result<(), DictionaryError> {
+    fn read_chunk(&self, chunk: usize, f: &mut Batches<'_>) -> Result<(), DictionaryError> {
         if self.progress.stopped() {
             return Err(DictionaryError::Input(Box::new(Stop)));
         }
@@ -190,18 +188,25 @@ impl<S: ByteSource + Sync> KeySource for TextKeys<'_, S> {
         let mut at = widen(chunk) << 32;
         let mut loops = 0;
         let column = self.column();
-        let fits = |key: Key<'_>| kind.is_none_or(|kind| kind.accepts(column, key));
         while let Some(batch) = pieces.next() {
-            digest.add(batch);
-            for row in 0..batch.len() {
-                let (source, target) = (batch.source.key(row), batch.target.key(row));
-                loops += u64::from(source == target);
-                if fits(source) && fits(target) {
-                    f(at, source)?;
-                    f(at | 1, target)?;
+            loops += digest.add(batch);
+            let columns = [batch.source.keys(), batch.target.keys()];
+            // The rows that fit, in runs: all of them, but for a kind that some do not.
+            let misfit = |kind: KeyKind, rows: Range<usize>| {
+                let fits = |row| (columns.iter()).all(|keys| kind.accepts(column, keys.key(row)));
+                rows.into_iter().find(|&row| !fits(row))
+            };
+            let mut first = 0;
+            while first < batch.len() {
+                let end = kind.and_then(|kind| misfit(kind, first..batch.len()));
+                let end = end.unwrap_or(batch.len());
+                if first < end {
+                    let position = at + 2 * widen(first);
+                    f(position, &columns.map(|keys| keys.of(first..end)))?;
                 }
-                at += 2;
+                first = end + 1;
             }
+            at += 2 * widen(batch.len());
         }
         let tally = pieces.tally();
         if !self.fingerprints.check(chunk, digest) {
@@ -364,17 +369,22 @@ struct Digest {
 impl Digest {
     const K: u64 = 0x9E37_79B9_7F4A_7C15;
 
-    fn add(&mut self, batch: &Batch) {
-        let id = |ids: &Ids, row: usize| match ids {
-            Ids::Integer(values) => values[row],
-            Ids::Signed(values) => u64::from_ne_bytes(values[row].to_ne_bytes()),
-            Ids::String(values) => xxh3_64(values.get(row).unwrap_or_default()),
+    /// Adds the rows of `batch`, and returns those from an identifier to itself.
+    fn add(&mut self, batch: &Batch) -> u64 {
+        let id = |key: Key<'_>| match key {
+            Key::UInt(id) => id,
+            Key::Int(id) => u64::from_ne_bytes(id.to_ne_bytes()),
+            Key::Bytes(id) => xxh3_64(id),
         };
-        for row in 0..batch.len() {
-            self.mix(id(&batch.source, row));
-            self.mix(id(&batch.target, row));
-        }
+        let mut loops = 0;
+        let Ok(()) = (batch.source.keys()).rows(batch.target.keys(), |_, source, target| {
+            self.mix(id(source));
+            self.mix(id(target));
+            loops += u64::from(source == target);
+            Ok::<_, Infallible>(())
+        });
         self.rows += widen(batch.len());
+        loops
     }
 
     fn mix(&mut self, x: u64) {
@@ -731,14 +741,20 @@ impl<'a, 'd, S: ByteSource + Sync, D: ByteSource + Sync, T: FromRow> Rows<'a, 'd
     fn map(&self, batch: &Batch, at: u64) -> Result<Mapped<T>, BuildError> {
         // Reserved with the piece (`piece_bytes`), or as the mapped rows when kept.
         let mut rows = buffer(&self.in_flight.memory, batch.len(), IN_FLIGHT)?;
-        for row in 0..batch.len() {
-            let source = self.dictionary.id_of_member(batch.source.key(row))?;
-            let target = self.dictionary.id_of_member(batch.target.key(row))?;
-            if let (Some(u), Some(v)) = (source, target) {
+        // The source before, and its id: in rows sorted by source, that of the next one too.
+        let mut last = None;
+        (batch.source.keys()).rows(batch.target.keys(), |row, source, target| {
+            let u = match last {
+                Some((key, id)) if key == source => id,
+                _ => self.dictionary.id_of_member(source)?,
+            };
+            last = Some((source, u));
+            if let (Some(u), Some(v)) = (u, self.dictionary.id_of_member(target)?) {
                 let pair = u64::from(u.get()) << 32 | u64::from(v.get());
                 rows.push((pair, T::payload(batch, row, at + widen(row))));
             }
-        }
+            Ok::<_, DictionaryError>(())
+        })?;
         Ok(rows)
     }
 }

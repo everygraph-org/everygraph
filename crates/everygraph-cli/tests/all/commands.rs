@@ -2100,24 +2100,33 @@ fn keyed_graph(
     use everygraph_format::container::{Kind, Provenance, Writer};
     use everygraph_format::identity;
     use everygraph_ingest::ids::{
-        BuildOptions, DictionaryError, IdColumnType, Key, KeySource, MemoryScratch,
+        Batches, BuildOptions, DictionaryError, IdColumnType, Key, KeySource, Keys, MemoryScratch,
         build_dictionary,
     };
-    struct Keys(IdColumnType, [Key<'static>; 3]);
-    impl KeySource for Keys {
+    struct Three(IdColumnType, [Key<'static>; 3]);
+    impl KeySource for Three {
         fn column(&self) -> IdColumnType {
             self.0
         }
         fn chunks(&self) -> usize {
             1
         }
-        fn read_chunk(
-            &self,
-            _: usize,
-            f: &mut dyn FnMut(u64, Key<'_>) -> Result<(), DictionaryError>,
-        ) -> Result<(), DictionaryError> {
+        fn read_chunk(&self, _: usize, f: &mut Batches<'_>) -> Result<(), DictionaryError> {
             for (i, k) in self.1.iter().enumerate() {
-                f(i as u64, *k)?;
+                let end;
+                let key = match k {
+                    Key::Int(v) => Keys::Int(std::slice::from_ref(v)),
+                    Key::UInt(v) => Keys::UInt(std::slice::from_ref(v)),
+                    Key::Bytes(bytes) => {
+                        end = [bytes.len()];
+                        Keys::Bytes {
+                            bytes,
+                            first: 0,
+                            ends: &end,
+                        }
+                    }
+                };
+                f(i as u64, &[key])?;
             }
             Ok(())
         }
@@ -2152,7 +2161,7 @@ fn keyed_graph(
     }
     let budget = Budget::unlimited();
     let built = build_dictionary(
-        &Keys(column, keys),
+        &Three(column, keys),
         &BuildOptions::default(),
         &budget,
         &MemoryScratch,

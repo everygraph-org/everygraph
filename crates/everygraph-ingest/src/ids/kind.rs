@@ -4,6 +4,7 @@
 //! the normalized bytes each key is stored, hashed and compared as.
 
 use std::fmt;
+use std::ops::Range;
 
 use super::DictionaryError;
 
@@ -73,6 +74,93 @@ pub enum Key<'a> {
     UInt(u64),
     /// Text (UTF-8) or binary bytes.
     Bytes(&'a [u8]),
+}
+
+/// The identifiers of consecutive rows, a column of an input.
+#[derive(Clone, Copy, Debug)]
+pub enum Keys<'a> {
+    /// Signed integers.
+    Int(&'a [i64]),
+    /// Unsigned integers.
+    UInt(&'a [u64]),
+    /// Text (UTF-8) or binary bytes, end to end.
+    Bytes {
+        /// The bytes of the keys.
+        bytes: &'a [u8],
+        /// Where the first key starts in `bytes`.
+        first: usize,
+        /// Where each key ends in `bytes`, and the next one starts.
+        ends: &'a [usize],
+    },
+}
+
+impl<'a> Keys<'a> {
+    /// Number of keys.
+    #[must_use]
+    pub fn len(self) -> usize {
+        match self {
+            Self::Int(keys) => keys.len(),
+            Self::UInt(keys) => keys.len(),
+            Self::Bytes { ends, .. } => ends.len(),
+        }
+    }
+
+    /// Whether there are no keys.
+    #[must_use]
+    pub fn is_empty(self) -> bool {
+        self.len() == 0
+    }
+
+    /// The key of row `row`.
+    ///
+    /// # Panics
+    ///
+    /// There are no more than `row` rows.
+    #[must_use]
+    pub fn key(self, row: usize) -> Key<'a> {
+        match self {
+            Self::Int(keys) => Key::Int(keys[row]),
+            Self::UInt(keys) => Key::UInt(keys[row]),
+            Self::Bytes { bytes, first, ends } => {
+                let start = if row == 0 { first } else { ends[row - 1] };
+                Key::Bytes(&bytes[start..ends[row]])
+            }
+        }
+    }
+
+    /// The keys of `rows`.
+    pub(crate) fn of(self, rows: Range<usize>) -> Self {
+        match self {
+            Self::Int(keys) => Self::Int(&keys[rows]),
+            Self::UInt(keys) => Self::UInt(&keys[rows]),
+            Self::Bytes { bytes, first, ends } => Self::Bytes {
+                bytes,
+                first: if rows.start == 0 {
+                    first
+                } else {
+                    ends[rows.start - 1]
+                },
+                ends: &ends[rows],
+            },
+        }
+    }
+
+    /// Calls `f` with the number and the two keys of each row of two columns of one type. It
+    /// is one loop for each type, so that what `f` does of a key is chosen once.
+    #[inline]
+    pub(crate) fn rows<E>(
+        self,
+        other: Self,
+        mut f: impl FnMut(usize, Key<'a>, Key<'a>) -> Result<(), E>,
+    ) -> Result<(), E> {
+        match (self, other) {
+            (Self::Int(a), Self::Int(b)) => (a.iter().zip(b).enumerate())
+                .try_for_each(|(row, (&a, &b))| f(row, Key::Int(a), Key::Int(b))),
+            (Self::UInt(a), Self::UInt(b)) => (a.iter().zip(b).enumerate())
+                .try_for_each(|(row, (&a, &b))| f(row, Key::UInt(a), Key::UInt(b))),
+            (a, b) => (0..a.len()).try_for_each(|row| f(row, a.key(row), b.key(row))),
+        }
+    }
 }
 
 impl<'a> From<&'a str> for Key<'a> {
@@ -476,14 +564,14 @@ pub(crate) const fn dense_base(column: IdColumnType) -> u64 {
     }
 }
 
-/// The bit of an integer key in a rank bitmap, if it lies in `0..2^32`.
-pub(crate) fn dense_index(column: IdColumnType, normalized: &[u8]) -> Option<u32> {
-    let code = u64::from_be_bytes(normalized.try_into().ok()?);
+/// The bit of an integer key in a rank bitmap, if it lies in `0..2^32`: of `code`, its
+/// [`int_code`].
+pub(crate) fn dense_index(column: IdColumnType, code: u64) -> Option<u32> {
     u32::try_from(code.checked_sub(dense_base(column))?).ok()
 }
 
 /// The order-preserving 64-bit code of an integer key in `column`'s domain.
-fn int_code(column: IdColumnType, key: Key<'_>) -> Option<u64> {
+pub(crate) fn int_code(column: IdColumnType, key: Key<'_>) -> Option<u64> {
     let signed = matches!(column, IdColumnType::Int { .. });
     match key {
         Key::Int(v) if signed => Some(u64::from_ne_bytes(v.to_ne_bytes()) ^ SIGN),
@@ -843,8 +931,8 @@ mod tests {
         assert!(!kind.accepts(IdColumnType::Utf8, Key::from("18446744073709551616")));
         assert!(!kind.accepts(IdColumnType::Utf8, Key::from("-1")));
         assert!(!kind.accepts(i64c, Key::from("-0")));
-        assert_eq!(dense_index(i64c, &(SIGN + 5).to_be_bytes()), Some(5));
-        assert_eq!(dense_index(i64c, &(SIGN - 1).to_be_bytes()), None);
+        assert_eq!(dense_index(i64c, SIGN + 5), Some(5));
+        assert_eq!(dense_index(i64c, SIGN - 1), None);
     }
 
     #[test]

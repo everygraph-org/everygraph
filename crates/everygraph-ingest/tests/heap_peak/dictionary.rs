@@ -8,13 +8,13 @@ use std::num::NonZeroUsize;
 use everygraph_core::widen;
 use everygraph_core::{Budget, ByteSource};
 use everygraph_ingest::ids::{
-    BuildOptions, Dictionary, DictionaryError, IdColumnType, IdOrder, Key, KeySource,
+    Batches, BuildOptions, Dictionary, DictionaryError, IdColumnType, IdOrder, KeySource, Keys,
     MAX_KEY_BYTES, build_dictionary,
 };
 
 use crate::counting::peak_of;
 use crate::support::dictionary::{
-    Files, Sealed, Synthetic, binary20, hex, short, sparse_int, splitmix, url,
+    Files, Sealed, Synthetic, binary20, hex, one, short, sparse_int, splitmix, url,
 };
 use crate::{alone, counting, ledger, scope};
 
@@ -181,11 +181,7 @@ impl KeySource for Long {
     fn chunks(&self) -> usize {
         usize::try_from(self.n.div_ceil(64)).unwrap()
     }
-    fn read_chunk(
-        &self,
-        chunk: usize,
-        f: &mut dyn FnMut(u64, Key<'_>) -> Result<(), DictionaryError>,
-    ) -> Result<(), DictionaryError> {
+    fn read_chunk(&self, chunk: usize, f: &mut Batches<'_>) -> Result<(), DictionaryError> {
         let start = widen(chunk) * 64;
         let longest = widen(MAX_KEY_BYTES + 1);
         for j in start..(start + 64).min(self.n + self.n / 2) {
@@ -196,7 +192,7 @@ impl KeySource for Long {
                 0 => MAX_KEY_BYTES,
                 _ => usize::try_from(1 + splitmix(2 * i + 1) % longest).unwrap(),
             };
-            f(j, Key::Bytes(&self.text[at..at + len]))?;
+            f(j, &[one(&self.text[at..at + len], &len)])?;
         }
         Ok(())
     }
@@ -223,8 +219,8 @@ fn untracked_in_dictionary(source: &dyn KeySource, budget: u64) -> Vec<(&'static
     }
     for chunk in 0..source.chunks() {
         source
-            .read_chunk(chunk, &mut |_, key| {
-                dict.lookup(key)?;
+            .read_chunk(chunk, &mut |_, columns| {
+                dict.lookup(columns[0].key(0))?;
                 Ok(())
             })
             .unwrap();
@@ -427,7 +423,9 @@ fn the_distinct_key_pass_holds_the_same_heap_however_many_runs_it_spills() {
             Collector::new(column, KeyKind::Bytes, &options, &ledger, &scratch).unwrap();
         for chunk in 0..source.chunks() {
             let mut worker = collector.worker().unwrap();
-            let mut add = |position, key: Key<'_>| worker.add(position, key).map(|_| ());
+            let mut add = |position, columns: &[Keys<'_>]| {
+                worker.add(position, columns[0].key(0)).map(|_| ())
+            };
             source.read_chunk(chunk, &mut add).unwrap();
         }
         let distinct = collector.finish().unwrap();
