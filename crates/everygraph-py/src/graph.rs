@@ -262,10 +262,9 @@ impl Shared {
 
     /// The dense ids of `keys`, `None` for each unknown one.
     fn lookup(&self, keys: &[Bound<'_, PyAny>]) -> PyResult<Vec<Option<u32>>> {
-        let dictionary = self
-            .file()
-            .dictionary(&self.memory)
-            .map_err(|e| error::dictionary(self.path(), e, self.budget.limit()).into_err(keys[0].py()))?;
+        let dictionary = self.file().dictionary(&self.memory).map_err(|e| {
+            error::dictionary(self.path(), e, self.budget.limit()).into_err(keys[0].py())
+        })?;
         keys.iter()
             .map(|key| {
                 let int = if let Ok(v) = key.extract::<u64>() {
@@ -287,9 +286,9 @@ impl Shared {
                     let bytes = key.extract::<&[u8]>().map_err(|_| no_node(key))?;
                     dictionary.lookup(Key::Bytes(bytes))
                 };
-                found
-                    .map(|id| id.map(NodeId::get))
-                    .map_err(|e| error::dictionary(self.path(), e, self.budget.limit()).into_err(key.py()))
+                found.map(|id| id.map(NodeId::get)).map_err(|e| {
+                    error::dictionary(self.path(), e, self.budget.limit()).into_err(key.py())
+                })
             })
             .collect()
     }

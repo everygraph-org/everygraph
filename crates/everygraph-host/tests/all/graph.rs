@@ -255,27 +255,35 @@ fn a_result_is_not_kept_without_its_graph_file() {
     keep(&file, &op, &output, None, &Memory::unlimited()).unwrap();
 }
 
-/// The memory of a keep refused once its first section is written, that of the record: the
-/// file has its bytes of before. On Windows, which does not shorten a file that is mapped,
-/// as the open graph does, more may follow them, and the next keep writes over it.
+/// The memory of a keep refused at each place that asks for some, once the first section is
+/// written, that of the record, too: the file has its bytes of before. On Windows, which does
+/// not shorten a file that is mapped, as the open graph does, more may follow them, and the next
+/// keep writes over it.
 #[test]
 fn a_keep_that_memory_refuses_between_two_sections_leaves_the_file_as_it_was() {
-    let path = ring_file("refused", 50);
+    // The bitmap of a nullable column holds more than the values of the blocks before it.
+    let path = ring_file("refused", 20_000);
     let file = open(&path);
     let op = everygraph_engine::call("bfs", [("source", ArgValue::Node(0))]).unwrap();
     let output = computed(&file, &op);
     let before = std::fs::read(&path).unwrap();
-    // The bitmap of a nullable column does not fit.
-    let none = Memory::from(std::sync::Arc::new(Budget::new(0)));
-    let refused = keep(&file, &op, &output, None, &none).unwrap_err();
-    assert!(refused.contains("a validity bitmap"), "{refused}");
-    let after = std::fs::read(&path).unwrap();
-    assert!(after.starts_with(&before), "the file changed");
-    assert!(
-        cfg!(windows) || after.len() == before.len(),
-        "the file is longer"
-    );
-    keep(&file, &op, &output, None, &Memory::unlimited()).unwrap();
+    let mut refused = String::new();
+    for bytes in (0..).step_by(50) {
+        let little = Memory::from(std::sync::Arc::new(Budget::new(bytes)));
+        match keep(&file, &op, &output, None, &little) {
+            Ok(_) => break,
+            Err(e) => refused += &e,
+        }
+        let after = std::fs::read(&path).unwrap();
+        assert!(after.starts_with(&before), "the file changed");
+        assert!(
+            cfg!(windows) || after.len() == before.len(),
+            "the file is longer"
+        );
+    }
+    for held in ["the values of the blocks", "a validity bitmap"] {
+        assert!(refused.contains(held), "{refused}");
+    }
 }
 
 /// The plan's figure for the room of a kept result is no less than what the file grows

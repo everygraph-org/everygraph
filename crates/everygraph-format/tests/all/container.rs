@@ -951,7 +951,10 @@ fn opening_costs_one_header_read_and_one_table_read() {
     assert_eq!(file.entries().len(), 55);
     // 4,224 bytes of header, and the table: 32 + 55 × 80 bytes plus the names.
     let names: u64 = file.entries().iter().map(|e| e.name.len() as u64).sum();
-    assert_eq!(source.counts(), (2, 4096 + 128 + 32 + 55 * ENTRY as u64 + names));
+    assert_eq!(
+        source.counts(),
+        (2, 4096 + 128 + 32 + 55 * ENTRY as u64 + names)
+    );
 }
 
 /// A file of `len` bytes that holds `pieces` and zeros elsewhere, without the zeros in

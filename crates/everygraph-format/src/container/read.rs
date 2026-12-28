@@ -338,7 +338,9 @@ impl<S: ByteSource> Container<S> {
     /// [`ContainerError::Read`] when the source fails or is too short.
     pub fn verify(&self, name: &str) -> Result<(), ContainerError> {
         let entry = self.entry(name)?;
-        match check_section(&self.source, entry, HASH_CHUNK, |_, _| Ok::<_, ReadError>(()))? {
+        match check_section(&self.source, entry, HASH_CHUNK, |_, _| {
+            Ok::<_, ReadError>(())
+        })? {
             None => Ok(()),
             Some(_) => Err(ContainerError::Damaged {
                 name: entry.name.to_string(),

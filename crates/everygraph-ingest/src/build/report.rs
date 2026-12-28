@@ -313,7 +313,7 @@ impl From<FormatError> for BuildError {
 impl From<ColumnError> for BuildError {
     fn from(e: ColumnError) -> Self {
         match e {
-            ColumnError::Container(e) => Self::Container(e),
+            ColumnError::Container(e) => e.into(),
             other => Self::Column(other),
         }
     }
@@ -363,7 +363,7 @@ impl BuildError {
 impl From<DigestError> for BuildError {
     fn from(e: DigestError) -> Self {
         match e {
-            DigestError::Container(e) => Self::Container(e),
+            DigestError::Container(e) => e.into(),
             DigestError::Budget(refused) => Self::Budget(refused),
             DigestError::TooLarge(bytes) => Self::Memory(MemoryError::AllocationFailed {
                 purpose: "graph digest",

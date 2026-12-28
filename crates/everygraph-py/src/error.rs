@@ -10,8 +10,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use everygraph_core::{InsufficientBudget, MemoryError, ReadError};
-use everygraph_host::build::Asked;
 use everygraph_format::container::ContainerError;
+use everygraph_host::build::Asked;
 use everygraph_host::message::{self, Message};
 use everygraph_ingest::build::BuildError;
 use everygraph_ingest::graph::OpenError;
@@ -246,7 +246,10 @@ pub(crate) fn corrupt(path: Option<&Path>, why: impl ToString) -> Failure {
 /// [`corrupt`] in `section`, whose bytes are not those that were written.
 fn damaged(path: Option<&Path>, section: Arc<str>) -> Failure {
     let f = |e: ReadError| corrupt(path, e);
-    f(ReadError::Damaged { section: Arc::clone(&section) }).text("section", section)
+    f(ReadError::Damaged {
+        section: Arc::clone(&section),
+    })
+    .text("section", section)
 }
 
 /// A graph file that cannot be opened.

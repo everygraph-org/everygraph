@@ -18,13 +18,14 @@
 //!   duplicates summed or not, results in their stored form, of three domains with facts
 //!   and nulls, some that read a column), the second half damages it. `verify --deep`
 //!   agrees with the identity and digests the writer recorded and finds nothing in its
-//!   results; a deep `verify` that calls the damaged file intact must read every section
-//!   as it was written; and the damaged file goes through mode 2, which reaches
-//!   `verify_all` and `compact` on real files.
+//!   results; whatever part of a section the damaged file gives, from memory or by copies,
+//!   is what was written; a `verify` that calls the file intact must read every section;
+//!   and the damaged file goes through mode 2, which reaches `verify_all` and `compact` on
+//!   real files.
 
 use std::collections::BTreeMap;
 
-use everygraph_core::{ByteSource, Memory, MemorySource};
+use everygraph_core::{ByteSource, Memory, MemorySource, ReadError};
 use everygraph_format::adjacency::{
     AdjacencyIndex, AdjacencyStats, DegreeProfile, InListsCounter, ListCounts, encode,
 };
@@ -41,15 +42,15 @@ pub const TARGET: Target = Target {
     name: "container",
     run,
     // Work: sections and section bytes read back. A pass reads each section once, and
-    // a target reads a file at most five times. A file is the input (mode 2), or has at
+    // a target reads a file at most seven times. A file is the input (mode 2), or has at
     // most ten sections of at most 255 × 37 bytes (mode 3) and the column of 25 counts of
     // a summed graph, in 4 batches, together under 128 KiB, and what its
     // results append: each operation of 4 bytes appends at most three columns with a
     // record, under 64 KiB with their 4 KiB pages, so 16 KiB per input byte. Heap: about
     // four copies of that file, and the maps of its sections.
     work: Linear {
-        per_byte: 5 * (16 << 10),
-        fixed: 8 << 17,
+        per_byte: 7 * (16 << 10),
+        fixed: 11 << 17,
     },
     heap: Linear {
         per_byte: 4 * (16 << 10),
@@ -100,6 +101,48 @@ fn contents<S: ByteSource>(file: &Container<S>, seen: &mut Outcome) -> BTreeMap<
         seen.work(1 + body.len());
     }
     read
+}
+
+/// A source that is not in memory: a reader copies what it reads.
+struct Copied<'a>(MemorySource<&'a [u8]>);
+
+impl ByteSource for Copied<'_> {
+    fn len(&self) -> u64 {
+        self.0.len()
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), ReadError> {
+        self.0.read_at(offset, buf)
+    }
+}
+
+/// Reads the sections of `file` `piece` bytes at a time: what a piece gives is what was
+/// `written`, whatever happened to the file since.
+fn pieces<S: ByteSource>(
+    file: &Container<S>,
+    written: &BTreeMap<String, Vec<u8>>,
+    piece: usize,
+    seen: &mut Outcome,
+) {
+    for (name, body) in written {
+        seen.work(1 + body.len());
+        let section = match file.section(name) {
+            Ok(section) => section,
+            Err(e) => {
+                assert!(matches!(e, ContainerError::Damaged { .. }), "{name}: {e}");
+                continue;
+            }
+        };
+        for (i, want) in body.chunks(piece).enumerate() {
+            let mut got = vec![0; want.len()];
+            let read = section.read_at((i * piece) as u64, &mut got);
+            seen.see(&read.is_ok());
+            match read {
+                Ok(()) => assert_eq!(got, want, "{name}: other bytes with no word"),
+                Err(e) => assert!(matches!(e, ReadError::Damaged { .. }), "{name}: {e}"),
+            }
+        }
+    }
 }
 
 fn file(bytes: &[u8], seen: &mut Outcome) {
@@ -476,6 +519,13 @@ fn damaged(bytes: &[u8], seen: &mut Outcome) {
     file(&damaged, seen);
     let source = MemorySource::new(damaged.as_slice());
     let report = verify(&source, Depth::Deep, &Memory::unlimited()).unwrap();
+    if let Ok(file) = Container::open(&source)
+        && file.generation() == generation
+    {
+        pieces(&file, &written, 1000, seen);
+        let copied = Copied(MemorySource::new(&damaged[..]));
+        pieces(&Container::open(copied).unwrap(), &written, 5000, seen);
+    }
     if report.is_intact() {
         let file = Container::open(&source).unwrap();
         if file.generation() == generation {

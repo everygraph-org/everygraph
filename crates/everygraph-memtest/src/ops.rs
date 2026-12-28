@@ -927,8 +927,8 @@ impl Op {
     }
 }
 
-/// A graph file opened under a budget, as the command line opens it: its indexes and
-/// their statistics held in the budget, and what the planner reads of it.
+/// A graph file opened under a budget, as the command line opens it: its indexes, their
+/// statistics and what checks its blocks held in the budget, and what the planner reads of it.
 struct Opened<'a> {
     graph: Graph<&'a MmapSource>,
     facts: planner::GraphFacts,
@@ -955,6 +955,7 @@ impl<'a> Opened<'a> {
         if let (Some(inn), Some(s)) = (graph.in_index(), &in_stats) {
             facts = facts.with_in(inn, &s.profile);
         }
+        facts.held += graph.container().held_bytes();
         Ok(Self {
             graph,
             facts,

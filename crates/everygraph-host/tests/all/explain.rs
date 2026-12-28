@@ -1035,7 +1035,7 @@ fn a_result_that_its_file_cannot_take_is_said_in_the_plan() {
     assert!(!block.contains("free on disk"), "{block}");
 
     let room = "it needs 25 MB, and 800 kB are free";
-    let exact = "it needs 24.61230 MB, and 24.61229 MB are free";
+    let exact = "it needs 24.664552 MB, and 24.664551 MB are free";
     let write = "the file cannot be written";
     for (graph, free, code, why) in [
         (&graph, 800_000, "no_room", room),
@@ -1242,6 +1242,7 @@ Plan for ranking() on test.eg
       ranks                      7 × 24 bytes                    168 B
       partial values                                            ≤ 16 B
       read buffers               1 × 7.3 kB                   ≤ 7.3 kB
+      write buffers                                            ≤ 888 B
       outside the ledger         reserve                       18.9 MB
 
   why      7 nodes × 34 bytes = 240 B of state
@@ -1265,6 +1266,7 @@ Plan for joining() on test.eg
       labels and roots                                           108 B
       partial values                                            ≤ 16 B
       read buffers               1 × 7.3 kB                   ≤ 7.3 kB
+      write buffers                                            ≤ 888 B
       outside the ledger         reserve                       18.9 MB
 
   why      7 nodes × 17 bytes = 124 B of state

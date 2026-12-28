@@ -51,8 +51,8 @@ Options
   -h, --help            this text
   --                    what follows is the file, even if it starts with -
 
-Exit status: 0 intact, 5 damaged or of another version, 1 the file cannot be
-read, 2 a usage error, 4 not enough memory.
+Exit status: 0 no damage was found, 5 damaged or of another version, 1 the file
+cannot be read, 2 a usage error, 4 not enough memory.
 ";
 
 /// What the command was asked.
@@ -245,8 +245,26 @@ fn line(p: &Problem) -> String {
 fn right(path: &str, depth: Depth, report: &Report, style: Style) -> String {
     let label = |name: &str| style.dim(&format!("{name:<10}"));
     let (n, read) = (report.sections as u64, report.sections_read as u64);
+    let path_shown = printable(path);
     let mut facts = Vec::new();
-    let headline = if depth == Depth::Quick {
+    let headline = if report.is_intact() {
+        let every = format!("every byte of its {}", counted(n, "section", "sections"));
+        let agree = match depth {
+            Depth::Deep => ", and that they agree",
+            _ => "; --deep also checks that they agree",
+        };
+        facts.push(("checked", every + agree));
+        facts.push(("read", size(report.bytes_read)));
+        if report.reclaimable_bytes > 0 {
+            let left = format!(
+                "{} that no section holds, and nothing reads; {} reclaims them",
+                size(report.reclaimable_bytes),
+                command("compact", path, &[])
+            );
+            facts.push(("not read", left));
+        }
+        format!("{path_shown} is intact.")
+    } else {
         let rest = format!(
             "{} in {} of its {}; {} reads them",
             size(report.bytes_unread),
@@ -255,31 +273,16 @@ fn right(path: &str, depth: Depth, report: &Report, style: Style) -> String {
             command("verify", path, &[])
         );
         facts.push(("not read", rest));
-        "The header and the table of contents of {} are right. Its data was not read."
-    } else {
-        let every = format!("every byte of its {}", counted(n, "section", "sections"));
-        let agree = match depth {
-            Depth::Deep => ", and that they agree",
-            _ => "; --deep also checks that they agree",
-        };
-        facts.push(("checked", every + agree));
-        facts.push(("read", size(report.bytes_read)));
-        "{} is intact."
-    };
-    if depth != Depth::Quick && report.reclaimable_bytes > 0 {
-        let left = format!(
-            "{} that no section holds, and nothing reads; {} reclaims them",
-            size(report.reclaimable_bytes),
-            command("compact", path, &[])
+        let right = format!(
+            "The header and the table of contents of {path_shown} are right. Its data was not read."
         );
-        facts.push(("not read", left));
-    }
+        wrap("", 2, &right, WIDTH - 2)
+    };
     if let Some(generation) = report.generation {
         facts.push(("commit", format!("generation {}", count(generation))));
     }
     facts.extend(report.unchecked.iter().map(|w| ("unchecked", printable(w))));
     facts.extend(report.notes.iter().map(|note| ("note", line(note))));
-    let headline = wrap("", 2, &headline.replace("{}", &printable(path)), WIDTH - 2);
     let mut t = format!("{} {}\n\n", style.ok(), style.bold(&headline));
     for (name, what) in facts {
         let line = wrap(&format!("  {}", label(name)), 12, &what, WIDTH);

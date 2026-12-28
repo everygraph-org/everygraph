@@ -59,7 +59,8 @@ g.eg · 119 kB · created <date> from g.txt
   ids       text
   dropped   1 self-loop
   file      generation 1 · 23 sections
-  format    0.1: a later version may not open this file; keep your data
+  format    0.2: a later version may not open this file; keep your data
+  checked   each block of 4.1 kB, when a run first reads it
 
   computed so far
     components  <kept> · 3 components · <time> · <date> · <age>
@@ -79,11 +80,11 @@ Plan for components() on g.eg
   stages
     opening                                                    18.9 MB
     components                                                 18.9 MB
-      graph indexes                                             4.4 kB
+      graph indexes                                             5.0 kB
       kept result                                            ≤ 32.8 kB
       outside the ledger         reserve                       18.9 MB
     result, at its peak                                        18.9 MB
-      graph indexes                                             4.4 kB
+      graph indexes                                             5.0 kB
       result                                                 ≤ 32.8 kB
       rows                                                      2.1 kB
       outside the ledger         reserve                       18.9 MB
@@ -132,11 +133,11 @@ Plan for pagerank() on w.eg — weighted by amount
   stages
     opening                                                    18.9 MB
     pagerank                                                   18.9 MB
-      graph indexes                                             4.8 kB
+      graph indexes                                             5.6 kB
       kept result                                            ≤ 32.8 kB
       outside the ledger         reserve                       18.9 MB
     result, at its peak                                        18.9 MB
-      graph indexes                                             4.8 kB
+      graph indexes                                             5.6 kB
       result                                                 ≤ 32.8 kB
       rows                                                      1.3 kB
       outside the ledger         reserve                       18.9 MB

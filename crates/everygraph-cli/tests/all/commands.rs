@@ -1657,8 +1657,9 @@ fn the_smallest_budget_holds_the_open_graph_and_the_printed_rows() {
     std::fs::write(dir.join("g.txt"), text).unwrap();
     let out = run(&dir, &["ingest", "g.txt", "--undirected"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    // What the open graph holds of its budget, opened as the command opens it.
-    let (indexes, held) = {
+    // What the open graph holds of its budget, opened as the command opens it: before its
+    // identifiers, and with them. A result that the file keeps adds what checks its blocks.
+    let holds = || {
         let path = dir.join("g.eg");
         let budget = Arc::new(Budget::new(u64::MAX));
         let memory = Memory::from(Arc::clone(&budget));
@@ -1706,6 +1707,7 @@ fn the_smallest_budget_holds_the_open_graph_and_the_printed_rows() {
             // serves, its table as text: each at the smallest budget of its own plan.
             for computed in [true, false] {
                 let what = format!("{what}, computed: {computed}");
+                let (indexes, held) = holds();
                 let mut refused = document(&given("17MB", &["--json"]));
                 // A budget that cannot open the identifiers names a lower bound of the
                 // budget that can.

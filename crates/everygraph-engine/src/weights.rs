@@ -728,9 +728,9 @@ impl<S: ByteSource + Sync> EntryValues for Values<'_, S> {
         read.map_err(|e| match e {
             RunError::Kernel(e) => e,
             RunError::Stored(ContainerError::Read(e)) => Error::Read(e),
-            RunError::Stored(ContainerError::Damaged { name }) => {
-                Error::Read(ReadError::Damaged { section: name.into() })
-            }
+            RunError::Stored(ContainerError::Damaged { name }) => Error::Read(ReadError::Damaged {
+                section: name.into(),
+            }),
             _ => Error::Invalid("the values of the entries do not read"),
         })
     }

@@ -1,4 +1,4 @@
-# The `.eg` container: byte layout, format 0.1
+# The `.eg` container: byte layout, format 0.2
 
 A graph file holds named, content-hashed **sections**: the parts of the graph (adjacency,
 identifier dictionary, columns) and what is derived from it (in-adjacency, results, hierarchy,
@@ -14,7 +14,7 @@ ADR 0007 (the container), ADR 0027 (one file, in every state) and ADR 0033 (resu
 
 ## Status
 
-The format is not frozen, and no release freezes it (#273). It has a **number**, `0.1` in this
+The format is not frozen, and no release freezes it (#273). It has a **number**, `0.2` in this
 text, which goes up with each change after which a build would not write the same file (§ 10). The
 code writes and reads that number only: a file of another number is refused with both, and is
 built again from its data.
@@ -27,9 +27,11 @@ Contents: 1 Conventions · 2 Header blocks · 3 Sections · 4 Table of contents 
 ```
 offset 0      header block 0   (4096 bytes; 128 used)
        4096   header block 1   (4096 bytes; 128 used)
-       8192   section          at a multiple of 4096, then ≥ 16 zero bytes to a multiple of 4096
+       8192   section          at a multiple of 4096, then the values that check it (§ 3.1),
+                               and zero bytes to a multiple of 4096
               section …
-              table of contents (aligned and padded the same way): the last committed item
+              table of contents (at a multiple of 4096, then ≥ 16 zero bytes to the next one):
+              the last committed item
               … bytes left by a write that was never committed (none in a clean file)
 ```
 
@@ -47,9 +49,12 @@ offset 0      header block 0   (4096 bytes; 128 used)
 - **BLAKE3** is the BLAKE3 hash function (O'Connor, Aumasson, Neves, Wilcox-O'Hearn,
   2020) in its default mode (not keyed, not derive-key), with the standard 32-byte
   output.
-- An **item** is a section or a table of contents. The **padded end** of an item of
-  length `len` at `offset` is `ceil((offset + len + 16) / 4096) × 4096`: the first
-  multiple of 4096 at least 16 bytes after its last byte.
+- **XXH3-64** is the 64-bit XXH3 hash function (Collet, version 0.8 of the xxHash
+  specification) with the seed 0 and the default secret, stored as a little-endian `u64`.
+- An **item** is a section, with the values that check it (§ 3.1), or a table of contents. The
+  **padded end** of a table of contents of length `len` at `offset` is
+  `ceil((offset + len + 16) / 4096) × 4096`: the first multiple of 4096 at least 16 bytes after
+  its last byte. That of a section is in § 3.1.
 - "Reserved" fields are written as zero and **ignored** by readers.
 
 ## 2. Header blocks
@@ -64,7 +69,7 @@ offset  size  field
 0       8     magic              89 45 47 52 41 50 48 0A  ("\x89EGRAPH\n")
 8       4     byte order         0x0A0B0C0D (bytes 0D 0C 0B 0A)
 12      2     major version      0 until the format is frozen
-14      2     minor version      1: until then, the number of the format (§ 10)
+14      2     minor version      2: until then, the number of the format (§ 10)
 16      4     block              0 or 1: which block this is; must match its position
 20      4     reserved
 24      8     generation         1 … 2^64 − 1: the number of the commit this block records
@@ -101,10 +106,10 @@ its last is a line feed, to catch a conversion of line ends.
 ## 3. Sections
 
 A section is a run of `length` bytes at `offset`, where `offset` is a multiple of 4096
-and at least 8192, followed by zero bytes up to its padded end (§ 1). Sections may have
-length 0. No item starts before the padded end of another: sections and their padding
-never overlap, and every section ends, padding included, at or before the offset of the
-table of contents that lists it.
+and at least 8192, followed by the values that check it, up to its padded end (§ 3.1). Sections
+may have length 0. No item starts before the padded end of another: sections, their values and
+their padding never overlap, and every section ends, all of these included, at or before the
+offset of the table of contents that lists it.
 
 Two things follow. A SIMD decoder may read up to 16 bytes past the end of any section
 and see zeros, inside the file. And every section starts on a 4 KiB boundary, so that
@@ -114,19 +119,48 @@ The container never needs a whole section in memory: hashes are computed in piec
 sections are read by position. The format of a section says what a reader of it must hold; no
 single allocation is above 2 GiB, for wasm32 (ADR 0002).
 
+### 3.1 Blocks
+
+The bytes of a section are checked in **blocks** of 4096 bytes, the last one as long as what is
+left. Each has a **value**, XXH3-64 of its bytes. The values are read in **pages** of 4096 bytes
+too, 512 values each, the last one as long as what is left, and each page has a value of its own.
+After a section of `length` bytes at `offset`:
+
+```
+at                                    size  what
+v = ceil((offset + length + 16) / 8) × 8
+          from the section's end to v       zero bytes, at least 16
+v                                     8 n   the values of the n = ceil(length / 4096) blocks
+v + 8 n                               8 m   the values of the m = ceil(8 n / 4096) pages
+padded end                                  zero bytes to here:
+                                            ceil((v + 8 n + 8 m) / 4096) × 4096
+```
+
+The entry of the section in the table of contents (§ 4) holds the **hash of its values**: XXH3-64
+of the 8 m bytes of the values of the pages, so of no byte when the section is empty. So each
+byte that a reader uses is checked through a chain, from the header block: the block hash, the TOC
+hash, the hash of the values, the value of a page, the value of a block.
+
+A reader that checks blocks holds the values of the pages, and a bit for each block that it has
+checked: 1/32,768 of the section, 0.4 MB for 12 GB. It reads a page of values, 1/512 of the
+section, only when it first checks one of the 512 blocks of it. A writer makes the values while
+it writes the section, in the same pass, and holds 8 bytes for each block until it has written
+them.
+
 ## 4. Table of contents
 
 The table of contents (TOC) lists the sections of one commit. It is stored at a multiple
-of 4096 and padded like a section; its length is exactly `32 + n × 72 + names length`.
+of 4096, and zero bytes follow it to its padded end (§ 1); its length is exactly
+`32 + n × 80 + names length`.
 
 ```
 offset  size  field
 0       8     magic          "EGTOC\0\0\0"
 8       4     entries        n
-12      4     entry size     72
+12      4     entry size     80
 16      8     names length   bytes of the name area
 24      8     reserved
-32            n entries of 72 bytes each, sorted by name
+32            n entries of 80 bytes each, sorted by name
               the name area: names-length bytes
 ```
 
@@ -139,13 +173,14 @@ offset  size  field
 6       2     reserved
 8       8     offset       a multiple of 4096, at least 8192
 16      8     length
-24      32    hash         BLAKE3 of the section's length bytes (padding not included)
+24      32    hash         BLAKE3 of the section's length bytes (nothing that follows them)
 56      4     name offset  into the name area: the sum of the name lengths of the
                            entries before this one
 60      4     name length  1 to 1024
 64      4     provenance   the index (0-based, in this TOC) of the entry holding the
                            provenance record of this section, or 0xFFFFFFFF for none
 68      4     reserved
+72      8     values       the hash of the values of its blocks (§ 3.1)
 ```
 
 - A **name** is 1 to 1024 bytes of UTF-8, unique in the TOC. Entries are sorted by name,
@@ -197,7 +232,7 @@ kinds, and one that uses no column may leave them unread.
 | 0x80000000 … 0xFFFFFFFF | private and experimental use; never assigned | — |
 
 The **codec** says how the stored bytes encode the content. Only 0 is defined: the
-stored bytes are the content. The hash covers the stored bytes, so a section with a
+stored bytes are the content. The hash and the values of the blocks cover the stored bytes, so a section with a
 codec the reader does not know can still be listed, verified and copied, but not read.
 
 **A codec is a pure function of the input of its section.** No random sample, no clock and no
@@ -592,7 +627,8 @@ with `seg/`. The TOC offset must be a multiple of 4096, at least 8192, and its l
 least 32 and at most 16 MiB.
 
 **Length and padding.** A valid file is at least as long as its committed end (the TOC's
-padded end, § 8), and every padding byte, after sections and after the TOC, is zero.
+padded end, § 8), and every padding byte, after sections, after their values and after the TOC,
+is zero.
 Opening checks neither (it reads only the header and the TOC); verification checks
 both. Verification also checks bytes 128 to 4095 of both header blocks. The other
 block — not the one the file reads from — holds a valid header or is empty, unless a
@@ -603,20 +639,42 @@ newest header block is not valid while the table it points to is whole and lies 
 committed end (§ 8) of the older one — verification names the lost generation, the one
 after that of the older commit; that too is not damage of what the file reads as.
 
-A section is checked against its hash when it is used for something that must be right
-(`everygraph verify --deep`, compaction, a provenance record) — not when the file is opened,
-which would read the whole file. **Present limit** (#1141): a run checks the index of the lists and
-not their data, so a changed bit there can give other numbers with no word. `everygraph verify
---deep` finds it.
+**A block is checked at its first read.** The first time that a process reads bytes of a section,
+it checks each block that holds one of them against its value, and the page of that value against
+the value of the page, before it uses a byte. What does not match is **damage**: the reader ends
+what it does with an error that names the section (`CorruptFile`), and gives no number that came
+from the file. A block that was checked is not checked again. This holds for every reader of the
+format, of every kind of section, whether the file is mapped or read by position. A reader that
+reads less than a block still reads and checks the whole of it. The bytes past the end of a list,
+that a SIMD decoder loads and does not use (§ 3), are not checked.
 
-**No amplification.** No field of a header block or of the TOC may make a reader
+What this finds: any change of the bytes that a reader uses, by a disk, a network, a copy or a
+program, since they were written. A change of a block is missed with probability 2^-64: the value
+is a checksum, and not a signature, so it does not stop a person who changes the file on purpose.
+Neither does the BLAKE3 hash of a section, which whoever changes the file can write again; what
+such a file can do is bounded below. What this does not find: a change after the check, in
+memory or in a file that another program writes under a map (§ 11), and a change made before the
+writer had the bytes.
+
+**What `everygraph verify` reads.** Usually, every byte of the committed state: each section
+against its BLAKE3 hash and against the values of its blocks, these against the hash of the
+table, and the padding. With `--deep`, the rules of each section and those between them too. With
+`--quick`, what opening the file reads, and nothing of the data. The bytes of the file that no
+section of the commit holds (§ 9) are part of nothing, and no reader reads them.
+
+A section read whole for something that must be right, a provenance record or a copy by
+compaction, is checked against its BLAKE3 hash.
+
+**No amplification.** The table's hash and the values say that the bytes are those that were
+written, not that who wrote them followed this text. No field of a header block or of the TOC may make a reader
 allocate or read more than a bound linear in the bytes the field refers to, and every
 bound is checked before the allocation or the read: the header read is fixed (4,224
 bytes); the TOC is read only once a valid header points to it and is at most 16 MiB;
 entries and names are counted against the TOC's own length (§ 4), so what a reader
 holds after opening is linear in the TOC; a provenance record is at most 16 MiB and at
 most its section; sections are hashed and copied in bounded pieces, never read whole
-for the container's sake; and no pointer is followed from a section to another section,
+for the container's sake; the values of its blocks are held only for a section that lies inside
+the file, 1/32,768 of it (§ 3.1); and no pointer is followed from a section to another section,
 so nothing is read twice or recursively.
 
 ## 8. Updating
@@ -628,8 +686,8 @@ machine (in Rust, `everygraph_core::ByteSink`; on a native file, `fsync`).
 
 **Appending.** The **committed end** of a file is the padded end of the TOC of its
 newest valid commit. Sections are written from the committed end on, one after
-another, each followed by explicit zero padding (the bytes there may be left over from
-an earlier write that was never committed, so they are written, not assumed). Nothing
+another, each followed by its values (§ 3.1) and explicit zero padding (the bytes there may be
+left over from an earlier write that was never committed, so they are written, not assumed). Nothing
 before the committed end is written, except the header block of step 3 below.
 
 **Committing** makes the new set of sections the file's state. With `g` the generation
@@ -658,8 +716,8 @@ may mark the dirty pages that it could not write as clean, report success on the
 keep serving from the page cache bytes that never reached the disk (Rebello et al., *Can
 Applications Recover from fsync Failures?*, USENIX ATC 2020). So to open the file again is not
 to read what is on the disk. The protocol is safe anyway: a commit writes again, whole, every
-byte after the committed end that it relies on (sections, padding, TOC and its padding, header
-block), and relies on bytes before the committed end only through syncs that succeeded. What the
+byte after the committed end that it relies on (sections, their values, padding, TOC and its
+padding, header block), and relies on bytes before the committed end only through syncs that succeeded. What the
 page cache holds of a failed commit is past the committed end of the commit that the file reads
 as, and the next writer writes over it.
 
@@ -710,7 +768,8 @@ process while it writes, which tests the death of a process only: the page cache
 
 **A lost write.** A disk that acknowledges a sync and still loses a write before it is outside
 this model. The reader detects most such losses: a lost table of contents fails its hash and the
-reader falls back (§ 7), and a lost section fails its hash in a deep verification. One loss is
+reader falls back (§ 7), and a lost part of a section fails the check of its blocks at the first
+read. One loss is
 not detected. If the header block of the newest commit is lost after step 4 returned, the other
 block still holds the previous commit, whole, and the file reads as that commit with no sign
 that a newer one was acknowledged. To detect it, a record of the newest generation outside the
@@ -722,8 +781,8 @@ run in turn.
 Compaction writes a new file holding exactly the sections of the newest commit (same
 names, kinds, codecs, hashes and provenance references; provenance records first, then
 in the order of the original offsets), as one commit of generation 1. Every section is
-checked against its hash while it is copied: a damaged section stops the compaction,
-which never makes damage look whole. The new file is written under a temporary name and
+checked against its hash, and its values against theirs, while they are copied, in one pass: a
+damaged section stops the compaction, which never makes damage look whole. The new file is written under a temporary name and
 persisted over the original (§ 8); the original is not modified, so a crash during
 compaction leaves it as it was.
 
@@ -735,7 +794,7 @@ from the TOC alone (`Container::reclaimable_bytes`).
 ## 10. Versions
 
 - **The number of the format.** Until the freeze (#273) the major version is 0 and the minor
-  version is the number of the format, written `0.1`. It goes up by one with each change after
+  version is the number of the format, written `0.2`. It goes up by one with each change after
   which a writer would not write the same file for the same input: another layout, codec, name,
   parameter, or value of a hash. The change of a file that a person can still read is one too,
   because nothing says which of the two states wrote it.
@@ -811,8 +870,13 @@ the disk under a map also ends the process, where a positional read returns the 
   intact. ZFS chooses its uberblock, and btrfs its superblock copy, by the same rule.
 - **The TOC is the last committed item**, so the committed end follows from the header alone and a
   writer never searches for free space.
-- **Hashes are checked on use, not on open.** To open a file reads its header and its TOC,
-  whatever its size; `verify --deep` reads everything (§ 7).
+- **Bytes are checked at their first read, not on open.** To open a file reads its header and its
+  TOC, whatever its size, and a run pays for the blocks that it reads and no others (§ 7).
+- **Blocks of 4 KiB with XXH3-64 values, in two levels** (ADR 0004). A reader that wants one list
+  reads the page of the drive that it is in and no more. The values of the blocks are 1/512 of
+  the file, too much to hold for a reader within a small budget, so it holds the values of their
+  pages. BLAKE3 stays the hash of a whole section: other programs have it, and the identity of a
+  column and the parts of a result are named by it.
 - **Fall back to the older commit** when the newest TOC cannot be used, read errors included,
   and say so: a bad sector then costs the last commit, not the graph. Writers do not follow a
   fallback without consent (§ 8), so to read the older commit never destroys the newer one.
@@ -826,7 +890,7 @@ the disk under a map also ends the process, where a positional read returns the 
 - **Provenance in a fixed binary layout**, not JSON: a reader in any language parses it with
   length-prefixed reads, and the format crate needs no JSON library.
 - **BLAKE3 from the `blake3` crate with its `pure` feature**: no C or assembly to build on any
-  target. Hashing is on the path of writing sections and of `verify`, not of reading.
+  target. It is on the path of writing sections and of `verify`, not of reading.
 - **Results are found by name, then checked against their record.** The name holds a hash of the
   key, so a look-up is one binary search in the TOC and one record read, however many results
   the file holds.

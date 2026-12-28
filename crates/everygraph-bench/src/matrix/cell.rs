@@ -21,8 +21,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 use everygraph_core::{
-    Budget, Memory, MemoryAccountant, MemoryKind, NodeArray, ReadMode, ReadModes,
-    SystemMemory,
+    Budget, Memory, MemoryAccountant, MemoryKind, NodeArray, ReadMode, ReadModes, SystemMemory,
 };
 use everygraph_engine::planner::{
     self, Force, GraphFacts, Machine, Origin, Plan, Refusal, Regime, Request, WayNote,

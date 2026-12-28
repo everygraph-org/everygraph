@@ -275,7 +275,10 @@ impl Cost {
             graph.nodes.into(),
             output.bytes(graph.nodes),
         );
-        if let Some(last) = stages.last_mut().filter(|_| output.stored && graph.path.is_some()) {
+        if let Some(last) = stages
+            .last_mut()
+            .filter(|_| output.stored && graph.path.is_some())
+        {
             last.writer = writing_bytes(room);
         }
         let open = |h: &&Holder| counted(h.name).is_none();

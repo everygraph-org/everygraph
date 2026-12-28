@@ -3066,7 +3066,7 @@ cannot name the input, because only the first bytes of a file keep their place i
 ```text
 error: Cannot read t.eg: a later version of Everygraph wrote it.
 
-  The file has format 0.2, and this version reads format 0.1 only.
+  The file has format 0.3, and this version reads format 0.2 only.
 
   Ways forward:
     update                  Everygraph, to the version that wrote the file
@@ -3076,8 +3076,66 @@ Nothing was changed.
 ```
 
 For a file of an earlier version the only way is to build it again. `info` and the text of a graph
-that was opened from a file say it before anybody relies on the file: `format    0.1: a later
+that was opened from a file say it before anybody relies on the file: `format    0.2: a later
 version may not open this file; keep your data`.
+
+**A damaged graph file.** Each block of a file is checked at its first read
+(`docs/spec/eg-container.md` § 7). A block that is not what was written ends the run that reads
+it: nothing is printed as a result, and nothing is kept in the file. `info` says it before
+(`checked   each block of 4.1 kB, when a run first reads it`).
+
+```text
+✗ transfers.eg is damaged: the bytes of its section adjacency.out.data are not
+  those that were written.
+
+  Ways forward:
+    everygraph verify transfers.eg    what is damaged
+    restore a copy                    of the file, or build it again from your
+                                      data, with everygraph ingest
+
+Nothing was changed.
+```
+
+The section has the name that `verify` and `info --json` give it. Nothing is repaired: a hash says
+that a block is wrong, and not what was in it.
+
+**What `verify` says.** "Intact" is said only of a file whose every byte was read, the usual
+check and `--deep`:
+
+```text
+✓ transfers.eg is intact.
+
+  checked   every byte of its 14 sections; --deep also checks that they agree
+  read      496 MB
+  commit    generation 3
+```
+
+After `--deep`, `checked` is `every byte of its 14 sections, and that they agree`. The bytes of
+the file that no section holds have a line of their own: `not read  8.2 kB that no section holds,
+and nothing reads; everygraph compact transfers.eg reclaims them`. `--quick` reads what each
+command reads when it opens a file, and says so:
+
+```text
+✓ The header and the table of contents of transfers.eg are right. Its data was
+  not read.
+
+  not read  496 MB in 13 of its 14 sections; everygraph verify transfers.eg reads
+            them
+  commit    generation 3
+```
+
+A damaged file has the same words at each depth, one line for each problem:
+
+```text
+✗ transfers.eg is damaged: 1 problem.
+
+  adjacency.out.data: its bytes are not those that were written
+
+  Ways forward:
+    restore a copy of the file, or build it again from its input
+
+Nothing was changed.
+```
 
 **Worked example: invalid input rows.** Each problem is located as `file:line`, the line
 number without separators so it can be pasted into an editor. Lines count from 1 and

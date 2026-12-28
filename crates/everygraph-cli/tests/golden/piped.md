@@ -81,7 +81,8 @@ g.eg | 131 kB | created <date> from g.txt
   ids       text
   dropped   1 self-loop
   file      generation 4 | 23 sections | 12.3 kB reclaimable
-  format    0.1: a later version may not open this file; keep your data
+  format    0.2: a later version may not open this file; keep your data
+  checked   each block of 4.1 kB, when a run first reads it
 
   computed so far
     components  <kept> | 3 components | <time> | <date> | <age>
@@ -132,11 +133,11 @@ Plan for components() on g.eg
   stages
     opening                                                    18.9 MB
     components                                                 18.9 MB
-      graph indexes                                             4.4 kB
+      graph indexes                                             5.0 kB
       kept result                                           <= 32.8 kB
       outside the ledger         reserve                       18.9 MB
     result, at its peak                                        18.9 MB
-      graph indexes                                             4.4 kB
+      graph indexes                                             5.0 kB
       result                                                <= 32.8 kB
       rows                                                      2.1 kB
       outside the ledger         reserve                       18.9 MB
@@ -172,7 +173,8 @@ w.eg | 115 kB | created <date> from w.csv
   ids       text
   columns   amount (weight)
   file      generation 2 | 21 sections | 4.1 kB reclaimable
-  format    0.1: a later version may not open this file; keep your data
+  format    0.2: a later version may not open this file; keep your data
+  checked   each block of 4.1 kB, when a run first reads it
 
   computed so far
     pagerank (weight pairs)  <kept> | 38 iterations | <time> | <date> | <age>
@@ -199,7 +201,8 @@ w.eg | 139 kB | created <date> from w.csv
   ids       text
   columns   amount (weight)
   file      generation 3 | 25 sections | 8.2 kB reclaimable
-  format    0.1: a later version may not open this file; keep your data
+  format    0.2: a later version may not open this file; keep your data
+  checked   each block of 4.1 kB, when a run first reads it
 
   computed so far
     pagerank                 <kept> | 47 iterations | <time> | <date> | <age>

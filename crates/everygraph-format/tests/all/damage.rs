@@ -158,10 +158,9 @@ fn sections(file: &[u8]) -> Vec<(String, Kind, Range<usize>)> {
 
 /// Whether `report` says that the bytes of section `name` are not those that were hashed.
 fn names(report: &Report, name: &str) -> bool {
-    report
-        .problems
-        .iter()
-        .any(|p| p.section.as_deref() == Some(name) && p.what == "its bytes are not those that were written")
+    report.problems.iter().any(|p| {
+        p.section.as_deref() == Some(name) && p.what == "its bytes are not those that were written"
+    })
 }
 
 /// Several flips in a section of any kind, and in any two sections, are damage of those

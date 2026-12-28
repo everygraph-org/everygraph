@@ -49,9 +49,9 @@ use super::lists::{
 use super::needs::{BuildNeed, BuildNeeds, BuildStage, DIRECTORY, FINISHING, spilled};
 use super::rows::{BlockCounts, Ends, ItemCounts, Items};
 use super::{
-    BuildError, BuildPhase, Duplicates, GraphOptions, IN_DATA, IN_EVENTS,
-    IN_INDEX, IN_STATS, ITEMS, ONE, OUT_DATA, OUT_EVENTS, OUT_INDEX, Progress, Resources,
-    SelfLoops, TUNING, Tuning, buffer, open_index, read_section, widen,
+    BuildError, BuildPhase, Duplicates, GraphOptions, IN_DATA, IN_EVENTS, IN_INDEX, IN_STATS,
+    ITEMS, ONE, OUT_DATA, OUT_EVENTS, OUT_INDEX, Progress, Resources, SelfLoops, TUNING, Tuning,
+    buffer, open_index, read_section, widen,
 };
 use crate::ids::{Buf, Scratch};
 

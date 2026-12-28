@@ -270,6 +270,7 @@ impl<S: ByteSource + Sync> GraphFile<S> {
             facts = facts.with_in(inn, &in_stats.profile);
         }
         facts = facts.with_pairs(&pairs);
+        facts.held += graph.container().held_bytes();
         let (path, disk) = match disk {
             Some((path, file)) => {
                 let data = graph.data().map_err(OpenError::from)?;

@@ -505,7 +505,13 @@ where
                 + dictionary.reserved_bytes(),
         },
         progress,
-        copy: copy_bytes(dictionary.sections().map(|(_, s)| s.len()).max().unwrap_or(0)),
+        copy: copy_bytes(
+            dictionary
+                .sections()
+                .map(|(_, s)| s.len())
+                .max()
+                .unwrap_or(0),
+        ),
     };
     let input = Input {
         table,

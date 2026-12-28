@@ -944,13 +944,11 @@ fn compute<S: ByteSource + Sync>(
         file: lists,
         out: match plan.tier() {
             Tier::Raw => None,
-            Tier::Compressed if streams => {
-                Some(Compressed::streamed(
-                    lists.index,
-                    lists.data.through(data),
-                    plan.window(),
-                )?)
-            }
+            Tier::Compressed if streams => Some(Compressed::streamed(
+                lists.index,
+                lists.data.through(data),
+                plan.window(),
+            )?),
             Tier::Compressed => Some(Compressed::mapped(lists.index, lists.data)?),
         },
         memory,
@@ -1028,10 +1026,7 @@ fn compute<S: ByteSource + Sync>(
 }
 
 /// The adjacency of `index` over `data`, held in memory.
-fn adjacency<'a>(
-    index: &'a AdjacencyIndex,
-    data: DataPart<'a>,
-) -> Result<Adjacency<'a>, Error> {
+fn adjacency<'a>(index: &'a AdjacencyIndex, data: DataPart<'a>) -> Result<Adjacency<'a>, Error> {
     if !data.in_memory() {
         return Err(Error::Invalid("the data part is not in memory"));
     }

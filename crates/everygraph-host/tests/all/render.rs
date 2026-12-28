@@ -640,7 +640,7 @@ fn a_suggested_command_is_read_by_a_shell_as_it_was_meant() {
         };
         for (line, before, after) in [
             (
-                one(&message::corrupt(file, "x", None).ways),
+                message::corrupt(file, "x", None).ways[0].command.clone(),
                 "verify",
                 vec![],
             ),
