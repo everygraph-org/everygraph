@@ -18,6 +18,7 @@ use everygraph_core::{Budget, Memory, MemoryReport, par, untracked};
 use everygraph_engine::planner::{self, Origin, Refusal};
 use everygraph_engine::run::run_json;
 use everygraph_format::container::Provenance;
+use everygraph_host::Opens;
 use everygraph_host::build::{self, Admitted, Asked, AskedRun, PrepareError, Prepared, shown};
 use everygraph_host::message::{self, PythonCall};
 use everygraph_host::render::{Event, MadeReport, Surface, changes, render};
@@ -34,7 +35,7 @@ use clap::builder::{PossibleValuesParser, TypedValueParser};
 
 use crate::args::Common;
 use crate::failure::{self, Failure};
-use crate::machine::{self, Machine, RanOn};
+use crate::machine::{Machine, RanOn};
 use crate::output;
 use crate::plan::{IngestPlan, request};
 use crate::progress::{self, Lines};
@@ -245,10 +246,8 @@ fn run(args: &Args, machine: &planner::Machine) -> Result<u8, Failure> {
     }
     // The build takes its budget from the process's ledger in one reservation (ADR 0031,
     // "The guarantee of memory").
-    let ledger =
-        planner::process_ledger(plan.budget(), everygraph_io::PAGES).map_err(|refused| {
-            failure::process(plan.budget(), plan.machine_memory(), &refused, None)
-        })?;
+    let ledger = planner::process_ledger(plan.budget(), everygraph_io::PAGES)
+        .map_err(|e| failure::overrun("ingest", limits, &e, None, false))?;
     let long = plan.long(args, &prepared);
     let text = plan.text(args, &prepared, err, long);
     let admitted =
@@ -322,9 +321,11 @@ fn up_to_date(
     prepared: &Prepared,
     started: Instant,
 ) -> Result<u8, Failure> {
-    let machine = Machine::probe();
-    let (budget, memory) = machine.accountant(&args.common, NonZeroUsize::MIN, output)?;
-    let graph = crate::graph::open(output, &memory, (budget, machine.total()))?;
+    let asked = Machine::probe().budget(args.common.memory.as_ref());
+    let asked = asked.map_err(Failure::on_existing_file)?;
+    let (graph, _budget) = crate::graph::open(output, &asked, |file| {
+        Opens::default().planned(file, ("ingest", false), false)
+    })?;
     let name = |p: &Path| {
         p.file_name()
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
@@ -351,7 +352,7 @@ fn up_to_date(
             "made": {
                 "path": output.display().to_string(),
                 "kind": "graph",
-                "bytes": machine::file_bytes(output),
+                "bytes": std::fs::metadata(output).map_or(0, |file| file.len()),
             },
             "counts": {"nodes": graph.nodes(), "edges": graph.edges()},
             "dropped": {},

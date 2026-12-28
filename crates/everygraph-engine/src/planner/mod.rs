@@ -134,6 +134,7 @@ mod build;
 mod choose;
 mod cost;
 mod document;
+mod fixed;
 mod measured;
 mod read_mode;
 mod refusal;
@@ -156,7 +157,8 @@ pub use choose::Supply;
 use choose::{Supplies, choose, out_lists_alone, reads_kept};
 pub use cost::advice;
 pub use document::{rounded, rounded_down};
-pub use read_mode::{Passes, ReadAgain};
+pub use fixed::Fixed;
+pub use read_mode::{Passes, ReadAgain, opened_files};
 use read_mode::{ReadWhy, Resident};
 use refusal::NamedBudget;
 pub use refusal::{

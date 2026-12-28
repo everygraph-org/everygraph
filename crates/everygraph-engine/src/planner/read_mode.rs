@@ -167,7 +167,8 @@ pub(super) fn read_mode(
 /// committed since it was opened serves through the page cache. A graph that was never
 /// written is memory of the process, not a file: it has page tables and no index.
 pub(super) fn files(graph: &GraphFacts, mode: ReadMode, result: u64) -> FileBytes {
-    let rest = graph.bytes.saturating_sub(graph.data_bytes);
+    let opened = opened_files(graph.bytes, graph.data_bytes, graph.in_memory);
+    let rest = opened.mapped;
     if graph.in_memory {
         return FileBytes {
             mapped: graph.bytes,
@@ -186,8 +187,19 @@ pub(super) fn files(graph: &GraphFacts, mode: ReadMode, result: u64) -> FileByte
             mapped: rest,
             cached: graph.bytes,
         },
-        ReadMode::Direct => FileBytes::mapped(rest),
+        ReadMode::Direct => opened,
     }
+}
+
+/// The bytes of a graph file of `bytes` bytes that its opening holds through the system: all
+/// but its data part of `data` bytes, which no opening reads. No plan of a run on the graph
+/// holds less ([`files`]), so a budget that holds the run holds its opening. Of a graph that
+/// is held `in_memory`, page tables alone.
+#[must_use]
+pub fn opened_files(bytes: u64, data: u64, in_memory: bool) -> FileBytes {
+    let mapped = bytes.saturating_sub(data);
+    let cached = if in_memory { 0 } else { mapped };
+    FileBytes { mapped, cached }
 }
 
 /// M of ADR 0031, step 2: the memory the operating system could give the page cache

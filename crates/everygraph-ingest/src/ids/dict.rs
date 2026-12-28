@@ -55,6 +55,8 @@ const HEADER_BYTES: usize = 64;
 /// least one beside its resident part, so that the build has it free there.
 const LENGTHS_PIECE: usize = WRITE_BUFFER;
 const RENUMBERING: &str = "id dictionary renumbering";
+/// What the key buffers of [`Dictionary::verify`] are held as.
+pub(crate) const CHECK: &str = "id dictionary check";
 // The header codes of the order, the layout and the representation (module
 // documentation, "Sections"). Decoding searches the values for the code, so each code
 // is written once. The order of a built dictionary is never `Natural`.
@@ -94,6 +96,14 @@ impl Header {
         h[40..44].copy_from_slice(&self.part_bits.to_le_bytes());
         h[44..48].copy_from_slice(&self.parts.to_le_bytes());
         h
+    }
+
+    /// That of the dictionary of these sections; `None` where it has none that is valid.
+    fn of<S: ByteSource>(section: impl Fn(&str) -> Option<S>) -> Option<Self> {
+        let source = section(SECTION_NAMES[Sec::Header as usize])?;
+        let bytes = widen(HEADER_BYTES);
+        let header = (source.len() == bytes).then(|| read_range(&source, 0, bytes).ok())??;
+        Self::decode(&header).ok()
     }
 
     fn decode(h: &[u8]) -> Result<Self, DictionaryError> {
@@ -454,6 +464,42 @@ impl<'a, S: ByteSource> Dictionary<'a, S> {
         mut section: impl FnMut(&str) -> Option<S>,
     ) -> Result<Self, DictionaryError> {
         Self::open_sections(accountant, &mut section)
+    }
+
+    /// What the identifiers of the dictionary of these sections are, from its header alone.
+    pub fn kind_of(section: impl Fn(&str) -> Option<S>) -> Option<KeyKind> {
+        Some(Header::of(section)?.kind)
+    }
+
+    /// The most bytes that opening the dictionary of these sections takes, and what it then
+    /// holds, from its header and the sizes of its sections alone; `None` where it has none
+    /// that opens.
+    pub fn opening(section: impl Fn(&str) -> Option<S>) -> Option<(u64, u64)> {
+        let len_of = |sec: Sec| section(SECTION_NAMES[sec as usize]).map_or(0, |s| s.len());
+        let header = Header::of(&section)?;
+        Some(match header.repr {
+            Repr::Hashed => {
+                let held = u64::from(header.parts) * (widen(size_of::<Part>()) + 4);
+                let held = held + len_of(Sec::Pilots) + len_of(Sec::Remap);
+                (held + len_of(Sec::Parts), held)
+            }
+            Repr::Dense => {
+                let source = section(SECTION_NAMES[Sec::Dense as usize])?;
+                let held = RankBitmap::bytes(index((source.len() / 8).min(1 << 26)));
+                let read = match source.as_slice() {
+                    Some(_) => 0,
+                    None => source.len().min(widen(READ_PIECE)),
+                };
+                (held + read, held)
+            }
+        })
+    }
+
+    /// The bytes that [`verify`](Self::verify) takes on one thread for a dictionary of these
+    /// sections: a buffer of its longest key.
+    pub fn checking(section: impl Fn(&str) -> Option<S>) -> Option<u64> {
+        let width = Self::kind_of(section)?.width();
+        Some(widen(width.unwrap_or(MAX_KEY_BYTES)))
     }
 
     fn open_sections(
@@ -978,7 +1024,7 @@ impl<'a, S: ByteSource> Dictionary<'a, S> {
         let threads = everygraph_core::par::sum_over_threads(|| Some(1)).unwrap_or(1);
         let _held = Reservation::new(
             self.accountant,
-            "id dictionary check",
+            CHECK,
             widen(longest) * threads.min(widen(ranges)),
         )?;
         // The first id of the first range that failed, and its error: a range past it

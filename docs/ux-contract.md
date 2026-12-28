@@ -2898,6 +2898,7 @@ Nothing was changed.
         "named": {
           "enum": [
             "exact",
+            "opening",
             "out_adjacency",
             "identifiers",
             "first_count",
@@ -2962,7 +2963,7 @@ Nothing was changed.
             "kind": {
               "enum": [
                 "none", "free", "default", "least", "least_for_all",
-                "smallest", "enough", "at_least", "for_all", "gives"
+                "smallest", "opens", "enough", "at_least", "for_all", "gives"
               ]
             },
             "bytes": {"$ref": "#/$defs/count"},

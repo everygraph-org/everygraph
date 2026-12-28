@@ -1025,7 +1025,7 @@ pub(crate) mod tests {
         let opened = Memory::unlimited();
         for (name, n, id) in graphs {
             let path = cycle(&dir, name, (n as usize, false), id);
-            let graph = crate::graph::open(&path, &opened, (u64::MAX, None)).unwrap();
+            let graph = crate::graph::tests::opened(&path);
             let nodes = Nodes::new(graph.dictionary(&opened).unwrap());
             let calls = [
                 everygraph_engine::call("pagerank", []).unwrap(),

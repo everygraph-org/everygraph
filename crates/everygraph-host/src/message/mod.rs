@@ -75,6 +75,17 @@ impl Way {
         }
     }
 
+    /// The way that `document`, one of [`Self::document`], is.
+    fn of(document: &Value) -> Self {
+        let text = |key: &str| document[key].as_str().unwrap_or_default().to_owned();
+        Self {
+            command: text("command"),
+            python: text("python"),
+            note: text("note"),
+            needs_bytes: document["needs_bytes"].as_u64(),
+        }
+    }
+
     fn document(&self) -> Value {
         let mut way = json!({"command": self.command, "python": self.python, "note": self.note});
         if let Some(bytes) = self.needs_bytes {
@@ -157,8 +168,7 @@ impl Message {
         self
     }
 
-    /// The error document (M-5). A key given as `ways_forward` (an engine's refusal
-    /// brings its own) stands for the ways.
+    /// The error document (M-5).
     #[must_use]
     pub fn document(&self) -> Value {
         let mut map = Map::new();
@@ -170,7 +180,7 @@ impl Message {
         }
         map.extend(self.keys.clone());
         let ways: Vec<Value> = self.ways.iter().map(Way::document).collect();
-        map.entry("ways_forward").or_insert(ways.into());
+        map.insert("ways_forward".into(), ways.into());
         map.entry("changed").or_insert(false.into());
         Value::Object(map)
     }

@@ -7,11 +7,11 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
 use everygraph_core::ByteSource;
 use everygraph_format::container::{FACTS, FORMAT, Form, Kind, ListedResult, Provenance};
+use everygraph_host::Opens;
 use everygraph_host::explain::shown_parameter;
 use everygraph_host::render::dropped;
 use everygraph_host::text::{FORMAT_NOTE, command, format_of_file, phrases};
@@ -22,7 +22,6 @@ use everygraph_kernels::operation::Shape;
 use everygraph_kernels::result::{Fact, FactSpec, RunFacts};
 use serde_json::{Map, Value, json};
 
-use crate::args::Common;
 use crate::facts::fact_json;
 use crate::failure::Failure;
 use crate::graph;
@@ -59,16 +58,14 @@ pub(crate) fn main(args: &Args) -> u8 {
 }
 
 fn run(path: &Path, json: bool) -> Result<u8, Failure> {
-    let common = Common {
-        memory: crate::args::environment()?,
-        ..Common::default()
-    };
-    let machine = Machine::probe();
-    let (budget, memory) = machine
-        .accountant(&common, NonZeroUsize::MIN, path)
-        .map_err(Failure::by_variable)?;
-    let graph =
-        graph::open(path, &memory, (budget, machine.total())).map_err(Failure::by_variable)?;
+    let given = crate::args::environment()?;
+    let asked = Machine::probe().budget(given.as_ref());
+    let opened = asked.and_then(|asked| {
+        graph::open(path, &asked, |file| {
+            Opens::default().planned(file, ("info", false), false)
+        })
+    });
+    let (graph, _budget) = opened.map_err(Failure::by_variable)?;
     let record = graph
         .container()
         .graph_record()
@@ -77,7 +74,7 @@ fn run(path: &Path, json: bool) -> Result<u8, Failure> {
         .container()
         .results()
         .map_err(|e| graph::container_error(path, &e))?;
-    let ids = graph.dictionary(&memory).ok().map(|d| d.kind());
+    let ids = graph.identifiers();
     let info = Info {
         path,
         graph: &graph,

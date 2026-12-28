@@ -248,7 +248,14 @@ fn words(d: &Value) -> (String, String) {
                      budget on it is enough.",
                     rough_size(m)
                 )),
-                _ => why.push_str(&format!(" The budget is {budget}.")),
+                _ => why.push_str(&match cause["free_bytes"].as_u64() {
+                    Some(free) => format!(
+                        " The default budget is {budget}: the {} free now is less than the \
+                         process's reserve.",
+                        rough_size(free)
+                    ),
+                    None => format!(" The budget is {budget}."),
+                }),
             }
             if cause["on_disk"] == true && !counted {
                 why.push_str(" The edges stay on disk either way.");
@@ -419,6 +426,10 @@ fn needs(d: &Value) -> (String, String) {
     };
     let (needs, budget) = apart(bytes, budget);
     let words = match named {
+        "opening" => format!(
+            "needs at least {needs} to open the graph: {}",
+            parts_words(&cause["parts"], d)
+        ),
         "out_adjacency" => {
             format!("needs at least {needs} for its out-adjacency, now counted exactly")
         }
@@ -744,6 +755,7 @@ fn note(n: &Value) -> String {
             }
             text
         }
+        "opens" => "opens the graph; the run may need more".to_owned(),
         "enough" => match n["then"].as_str() {
             Some(left) => format!("enough, whatever the size of {left}"),
             None => "enough for sure".to_owned(),
@@ -798,12 +810,14 @@ pub struct Refused<'a> {
 pub fn refused(surface: Surface, r: &Refused<'_>) -> Message {
     let d = r.document;
     let text = |key: &str| d[key].as_str().unwrap_or_default().to_owned();
-    let mut message = Message::new(class(&text("error")), text("message")).why(vec![text("why")]);
+    let mut message = Message::new(class(&text("error")), text("message"))
+        .why(vec![text("why")])
+        .ways(array(&d["ways_forward"]).iter().map(Way::of).collect());
     if let Value::Object(keys) = d {
         for (key, value) in keys {
             if !matches!(
                 key.as_str(),
-                "schema" | "error" | "message" | "why" | "changed"
+                "schema" | "error" | "message" | "why" | "ways_forward" | "changed"
             ) {
                 message = message.key(key, value.clone());
             }
@@ -813,7 +827,8 @@ pub fn refused(surface: Surface, r: &Refused<'_>) -> Message {
         ("Unsupported", _) => {
             let reason = d["reason"].as_str().unwrap_or(&text("why")).to_owned();
             let keys = std::mem::take(&mut message.keys);
-            let mut out = unsupported(surface, r.operation, r.graph, &reason, Vec::new());
+            let ways = std::mem::take(&mut message.ways);
+            let mut out = unsupported(surface, r.operation, r.graph, &reason, ways);
             for (key, value) in keys {
                 out.keys.entry(key).or_insert(value);
             }

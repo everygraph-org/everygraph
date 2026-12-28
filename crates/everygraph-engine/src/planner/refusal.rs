@@ -93,6 +93,8 @@ pub enum WayNote {
         /// The threads.
         threads: Option<usize>,
     },
+    /// The smallest budget that opens the graph, for a run that is planned once it is open.
+    Opens,
     /// Enough whatever is still to be counted: `None` before the run counts anything, else
     /// what is left to count, in the words of its entry (`the second`).
     Enough(Option<&'static str>),
@@ -268,8 +270,8 @@ pub struct Shortfall {
     /// What it needs, before any work; `None` at a checkpoint, where it is what the run
     /// counted.
     pub parts: Option<Breakdown>,
-    /// At a checkpoint, what the budgets it names are; `None` for the exact smallest of an
-    /// operation.
+    /// At the opening of a graph and at a checkpoint, what the budgets it names are; `None` for
+    /// the exact smallest of an operation or a command.
     pub(crate) named: Option<NamedBudget>,
     /// With a count ahead, what the kernel counts, in words.
     pub counting: Option<Counting>,
@@ -277,6 +279,8 @@ pub struct Shortfall {
     pub on_disk: bool,
     /// The budget.
     pub budget_bytes: u64,
+    /// The memory free now, when the budget is the default and that leaves it nothing (P-11).
+    pub free_bytes: Option<u64>,
     /// The exact smallest budget that fits, on one thread (P-14), also when the machine
     /// has less; `None` when no plan knows it: a count is ahead, what the call counts changes
     /// from run to run, or a holder has no bound.
@@ -318,9 +322,12 @@ pub struct Part {
     pub each: Option<(u64, u64)>,
 }
 
-/// What the budgets of a refusal at a checkpoint are.
+/// What the budgets of a refusal are, where it does not know all that the run needs, or the run
+/// has counted it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum NamedBudget {
+    /// The exact smallest that opens the graph for a run that is planned once it is open.
+    Opening,
     /// The exact smallest that works: every stage of the build is counted.
     Exact,
     /// The least the out-adjacency needs, at the first cut of a build whose

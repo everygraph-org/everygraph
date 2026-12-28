@@ -74,7 +74,7 @@ pub mod untracked;
 
 pub use budget::{Budget, Claim, MemoryReport, PurposeUsage};
 pub use reserve::{
-    FileBytes, PROCESS_ITSELF, PROCESS_RESERVE, ledger_within, page_tables, reserve,
+    FileBytes, PROCESS_ITSELF, PROCESS_RESERVE, budget_for, ledger_within, page_tables, reserve,
 };
 pub use system::{MemoryProbe, SystemMemory};
 

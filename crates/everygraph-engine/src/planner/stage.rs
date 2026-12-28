@@ -217,8 +217,8 @@ impl Stage {
         Self {
             name,
             holders: ledger,
-            bytes: planned.saturating_add(reserve(planned)),
-            counting: counting.saturating_add(reserve(counting)),
+            bytes: everygraph_core::budget_for(planned, threads, files),
+            counting: everygraph_core::budget_for(counting, threads, files),
         }
     }
 

@@ -136,17 +136,6 @@ impl Failure {
         self
     }
 
-    /// The same failure, with the ways forward of `refusal`, a plan's refusal, and the
-    /// smallest budget it names: a default budget that cannot hold the process, with
-    /// the ways of the plan of its call.
-    pub(crate) fn ways_of(mut self, refusal: &Self) -> Self {
-        for key in ["ways_forward", "smallest_budget_bytes"] {
-            let value = refusal.0.message.keys.get(key).cloned();
-            self = self.key(key, value);
-        }
-        self
-    }
-
     /// The operation was on an existing file: the last line is `Nothing was changed.`
     pub(crate) fn on_existing_file(mut self) -> Self {
         if self.0.left == LastLine::Written {
@@ -366,18 +355,6 @@ pub(crate) fn overrun(
         &Call::default(),
     );
     Failure::of(message, NO_MEMORY)
-}
-
-/// The process's own reserve that `budget` cannot hold (P-21); `default` says why the
-/// budget, the default, is 0 (P-11).
-pub(crate) fn process(
-    budget: u64,
-    machine: Option<u64>,
-    refused: &InsufficientBudget,
-    default: Option<&str>,
-) -> Failure {
-    let shortfall = shortfall("Everygraph", budget, machine, refused, default);
-    Failure::of(message::process(Surface::Command, &shortfall), NO_MEMORY)
 }
 
 fn shortfall<'a>(

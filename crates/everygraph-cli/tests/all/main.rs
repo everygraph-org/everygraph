@@ -3,6 +3,7 @@
 //! The integration tests of `everygraph-cli`, one module a file, in one binary
 //! (CONTRIBUTING.md, "Tests").
 
+mod budgets;
 mod commands;
 mod disk;
 mod export;

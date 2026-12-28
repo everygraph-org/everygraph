@@ -14,23 +14,156 @@ use std::fmt;
 
 use everygraph_core::par::{self, ThreadsError};
 use everygraph_core::{
-    ByteSource, InsufficientBudget, Memory, MemoryKind, ReadError, Reservation, widen,
+    ByteSource, InsufficientBudget, Memory, MemoryKind, ReadError, Reservation, SEGMENT_ALIGN,
+    widen,
 };
 use everygraph_format::adjacency::{
     AdjacencyEvents, AdjacencyIndex, AdjacencyStats, DegreeProfile, InLists, ListCounts,
     MAX_SECTION_BYTES, STATS_HEAP_BYTES,
 };
-use everygraph_format::container::{Container, ContainerError, Kind, Section};
+use everygraph_format::container::{Container, ContainerError, Entry, Kind, Section};
 use everygraph_format::verify::{Depth, verify};
 
 use crate::build::{
     BuildError, IN_DATA, IN_EVENTS, IN_INDEX, IN_STATS, OUT_DATA, OUT_EVENTS, OUT_INDEX, OUT_STATS,
     open_index,
 };
-use crate::ids::{Dictionary, DictionaryError};
+use crate::ids::{Dictionary, DictionaryError, KeyKind};
 
 /// The sections of the out-adjacency, in the order of [`Lists::names`].
 const OUT: [&str; 4] = [OUT_INDEX, OUT_DATA, OUT_EVENTS, OUT_STATS];
+/// Those of the in-adjacency.
+const IN: [&str; 4] = [IN_INDEX, IN_DATA, IN_EVENTS, IN_STATS];
+
+/// What the statistics of an adjacency are held as.
+const STATISTICS: &str = "adjacency statistics";
+/// What the events of an adjacency are held as.
+const EVENTS: &str = "adjacency events";
+
+/// What opening a graph file takes in the ledger, piece by piece in the order that they are
+/// opened: counted from the table of contents, the record of the graph and the heads of its
+/// sections, before any of it is taken. So a budget that does not hold it is refused once,
+/// with all of it, and no piece of an opening that fits is refused after another.
+///
+/// A piece of a damaged file may not be counted: its opening then says what is wrong.
+#[derive(Clone, Debug, Default)]
+pub struct Opening {
+    /// What the pieces before keep.
+    kept: Vec<(&'static str, u64)>,
+    /// What is held where the most is.
+    most: Vec<(&'static str, u64)>,
+}
+
+/// The bytes together.
+fn sum(pieces: &[(&'static str, u64)]) -> u64 {
+    pieces.iter().fold(0, |sum, (_, b)| sum.saturating_add(*b))
+}
+
+impl Opening {
+    /// The opening with a piece that takes `most` bytes while it is opened and keeps `kept`.
+    #[must_use]
+    pub fn with(mut self, name: &'static str, most: u64, kept: u64) -> Self {
+        let mut now = self.kept.clone();
+        now.push((name, most));
+        if sum(&now) > sum(&self.most) {
+            self.most = now;
+        }
+        if kept > 0 {
+            self.kept.push((name, kept));
+        }
+        self
+    }
+
+    /// What is held together where the opening holds the most.
+    #[must_use]
+    pub fn most(&self) -> &[(&'static str, u64)] {
+        &self.most
+    }
+
+    /// The bytes of [`most`](Self::most).
+    #[must_use]
+    pub fn peak(&self) -> u64 {
+        sum(&self.most)
+    }
+
+    /// With the index of each adjacency of `file`: what [`Graph::open`] takes.
+    #[must_use]
+    pub fn graph<S: ByteSource>(self, file: &Container<S>) -> Self {
+        adjacencies(file).fold(self, |opening, [index, ..]| {
+            let len = file.get(index).map_or(0, |entry| entry.len);
+            // The index starts at a multiple of the pages (`AdjacencyIndex::heap_bytes`).
+            let held = len + widen(SEGMENT_ALIGN) - 1;
+            opening.with("adjacency index", held, held)
+        })
+    }
+
+    /// With the statistics of each adjacency of `file`: what [`Graph::stats`] and
+    /// [`Graph::in_stats`] take.
+    #[must_use]
+    pub fn stats<S: ByteSource>(self, file: &Container<S>) -> Self {
+        let nodes = file.graph_record().ok();
+        let nodes = nodes.and_then(|r| r.parameters.get("counts.nodes")?.parse().ok());
+        // Of any number of nodes, the counts per range are few.
+        let kept = widen(DegreeProfile::heap_bytes_for(nodes.unwrap_or(u32::MAX)));
+        adjacencies(file).fold(self, |opening, [.., stats]| {
+            // A record of counts that this reader cannot use is counted again.
+            let counts = stats_entry(file, stats).is_none();
+            let most = if counts {
+                widen(STATS_HEAP_BYTES)
+            } else {
+                kept
+            };
+            opening.with(STATISTICS, most.max(kept), kept)
+        })
+    }
+
+    /// With the events of each adjacency of `file` that has some: what [`Graph::events`] and
+    /// [`Graph::in_events`] take.
+    #[must_use]
+    pub fn events<S: ByteSource>(self, file: &Container<S>) -> Self {
+        adjacencies(file).fold(self, |opening, [_, _, events, _]| {
+            let held = file.get(events).map_or(0, |entry| events_bytes(entry.len));
+            opening.with(EVENTS, held, held)
+        })
+    }
+
+    /// With the check of the identifiers of `file` on one thread ([`Dictionary::verify`]),
+    /// which are open for it alone.
+    #[must_use]
+    pub fn checked_identifiers<S: ByteSource>(self, file: &Container<S>) -> Self {
+        let buffer = Dictionary::checking(|name| file.section(name).ok());
+        (self.identifiers(file)).with(crate::ids::CHECK, buffer.unwrap_or(0), 0)
+    }
+
+    /// With the identifiers of `file`: what [`Graph::dictionary`] takes.
+    #[must_use]
+    pub fn identifiers<S: ByteSource>(self, file: &Container<S>) -> Self {
+        match Dictionary::opening(|name| file.section(name).ok()) {
+            Some((most, kept)) => self.with("identifiers", most, kept),
+            None => self,
+        }
+    }
+}
+
+/// The sections of each adjacency that `file` holds, the out-adjacency first.
+fn adjacencies<S: ByteSource>(file: &Container<S>) -> impl Iterator<Item = [&'static str; 4]> {
+    [OUT, IN]
+        .into_iter()
+        .filter(|[index, ..]| file.get(index).is_some())
+}
+
+/// The entry `stats` of `file`, when it is a record of counts that this reader can hold.
+fn stats_entry<'f, S: ByteSource>(file: &'f Container<S>, stats: &str) -> Option<&'f Entry> {
+    file.get(stats).filter(|entry| {
+        entry.kind == Kind::ADJACENCY_STATS && entry.len <= widen(MAX_SECTION_BYTES)
+    })
+}
+
+/// What the events of a section of `len` bytes hold once they are decoded: their words and
+/// their select samples.
+fn events_bytes(len: u64) -> u64 {
+    len.saturating_mul(2)
+}
 
 /// Why a graph file cannot be opened.
 #[derive(Debug)]
@@ -128,7 +261,7 @@ impl Lists {
         file: &Container<S>,
         memory: &Memory,
     ) -> Result<Stats, OpenError> {
-        let mut held = Reservation::empty(memory, "adjacency statistics", MemoryKind::Anonymous);
+        let mut held = Reservation::empty(memory, STATISTICS, MemoryKind::Anonymous);
         let index = &self.index;
         let (profile, lists, in_lists) = match record(file, index, self.names, &mut held)? {
             Some(read) => {
@@ -175,9 +308,7 @@ fn record<S: ByteSource>(
     [index_name, data, _, stats]: [&'static str; 4],
     held: &mut Reservation,
 ) -> Result<Option<AdjacencyStats>, OpenError> {
-    let Some(entry) = file.get(stats).filter(|entry| {
-        entry.kind == Kind::ADJACENCY_STATS && entry.len <= widen(MAX_SECTION_BYTES)
-    }) else {
+    let Some(entry) = stats_entry(file, stats) else {
         return Ok(None);
     };
     // Read on the stack: the heap a record read takes is the entries per range the profile
@@ -269,11 +400,7 @@ impl<S: ByteSource + Sync> Graph<S> {
         let (out, inn) = par::in_call(|| {
             let out = Lists::open(&file, OUT, memory)?;
             let inn = match file.get(IN_INDEX) {
-                Some(_) => Some(Lists::open(
-                    &file,
-                    [IN_INDEX, IN_DATA, IN_EVENTS, IN_STATS],
-                    memory,
-                )?),
+                Some(_) => Some(Lists::open(&file, IN, memory)?),
                 None => None,
             };
             Ok::<_, OpenError>((out, inn))
@@ -433,14 +560,17 @@ impl<S: ByteSource + Sync> Graph<S> {
             .slice(entry.offset..entry.offset + entry.len)
             .ok_or_else(|| corrupt(name, "not held in memory"))?;
         let held = memory
-            .reserve(
-                "adjacency events",
-                MemoryKind::Anonymous,
-                entry.len.saturating_mul(2),
-            )
+            .reserve(EVENTS, MemoryKind::Anonymous, events_bytes(entry.len))
             .map_err(OpenError::Budget)?;
         let events = AdjacencyEvents::parse(bytes, &lists.index).map_err(|e| corrupt(name, e))?;
         Ok(Some((events, held)))
+    }
+
+    /// What the identifiers are, from the header of their dictionary: none of it is held.
+    /// `None` where there is none that opens.
+    #[must_use]
+    pub fn identifiers(&self) -> Option<KeyKind> {
+        Dictionary::kind_of(|name| self.file.section(name).ok())
     }
 
     /// The identifier dictionary, whose resident part is held under `memory`.

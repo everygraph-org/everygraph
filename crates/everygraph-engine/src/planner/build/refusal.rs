@@ -3,7 +3,7 @@
 //! The refusal of a build: before any work, and at a checkpoint (P-13, P-14, P-22).
 
 use super::{BuildPlan, INGEST};
-use crate::planner::document::{largest, rounded};
+use crate::planner::document::{free_for_none, largest, rounded};
 use crate::planner::{
     Breakdown, Cause, NamedBudget, Refusal, RefusedAt, Shortfall, StillNeeds, Way, WayNote,
 };
@@ -30,10 +30,13 @@ pub(super) fn refusal(
     let exact = named == Some(NamedBudget::Exact);
     let then = match named {
         None => StillNeeds::PerNode,
-        // The last two are of an operation.
-        Some(NamedBudget::Exact | NamedBudget::FirstCount | NamedBudget::ThisRun) => {
-            StillNeeds::Nothing
-        }
+        // The others are of a graph that is open.
+        Some(
+            NamedBudget::Exact
+            | NamedBudget::Opening
+            | NamedBudget::FirstCount
+            | NamedBudget::ThisRun,
+        ) => StillNeeds::Nothing,
         Some(NamedBudget::OutAdjacency) => StillNeeds::InAdjacency,
         Some(NamedBudget::Identifiers) => StillNeeds::LargestLists,
     };
@@ -85,6 +88,7 @@ pub(super) fn refusal(
         counting: None,
         on_disk: false,
         budget_bytes: plan.budget,
+        free_bytes: free_for_none(plan.machine.memory, plan.budget, plan.budget_from),
         smallest_budget_bytes: exact.then_some(least),
         beyond_machine: !fits_machine(least),
         nodes: 0,

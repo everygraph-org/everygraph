@@ -14,17 +14,18 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
 use everygraph_community::hierarchy;
-use everygraph_core::{InsufficientBudget, Memory, ReadError, par};
+use everygraph_core::{FileBytes, InsufficientBudget, Memory, ReadError, par};
+use everygraph_engine::planner::Fixed;
 use everygraph_format::container::Container;
 use everygraph_format::verify::{Depth, Problem, Report, verify};
 use everygraph_host::MapError;
 use everygraph_host::message::{self, Warning, Way};
+use everygraph_ingest::graph::Opening;
 use everygraph_ingest::ids::{Dictionary, DictionaryError};
 use everygraph_io::MmapSource;
 use everygraph_map::layout;
 use serde_json::{Value, json};
 
-use crate::args::Common;
 use crate::failure::{self, Failure};
 use crate::machine::Machine;
 use crate::output;
@@ -76,32 +77,29 @@ pub(crate) fn main(args: &Args) -> u8 {
 
 fn run(path: &Path, options: &Args) -> u8 {
     let shown = path.display().to_string();
-    // The structural check and the dictionary share the budget of the process, on one
-    // thread: `EVERYGRAPH_MEMORY`, else the default (P-11); one above the machine is a
-    // usage error (P-16), as for the other commands.
-    let common = Common {
-        threads: Some(NonZeroUsize::MIN),
-        json: options.json,
-        ..Common::default()
+    // What the other commands say of a file that they cannot open.
+    let (map, unopened) = match everygraph_host::map(path) {
+        Err(MapError::Io(e)) => {
+            return (failure::io("read", path, &e).on_existing_file()).report(options.json);
+        }
+        Err(MapError::Container(e)) => (None, message::not_opened(&shown, &e)),
+        Ok((_, map)) => (Some(map), None),
     };
-    let machine = Machine::probe();
-    let (free, memory) = match crate::args::environment().and_then(|memory| {
-        let common = Common { memory, ..common };
-        machine.accountant(&common, NonZeroUsize::MIN, path)
-    }) {
+    let file = map.as_ref().and_then(|map| Container::open(map).ok());
+    // The budget of the process, on one thread: `EVERYGRAPH_MEMORY`, else the default (P-11);
+    // one above the machine is a usage error (P-16), as for the other commands.
+    let given = crate::args::environment();
+    let asked = given.and_then(|given| Machine::probe().budget(given.as_ref()));
+    let budgeted = asked.and_then(|asked| {
+        let ledger = asked.admit(&needs(path, file.as_ref(), options.deep), path)?;
+        Ok((asked.limits(), Memory::from(ledger)))
+    });
+    let (limits, memory) = match budgeted {
         Ok(budgeted) => budgeted,
         Err(failure) => return failure.by_variable().report(options.json),
     };
     // The checks run on the one thread the budget counts, not on the global pool, whose
     // threads would each take a buffer the budget does not hold.
-    // What the other commands say of a file that they cannot open.
-    let unopened = match everygraph_host::map(path) {
-        Err(MapError::Io(e)) => {
-            return (failure::io("read", path, &e).on_existing_file()).report(options.json);
-        }
-        Err(MapError::Container(e)) => message::not_opened(&shown, &e),
-        Ok(_) => None,
-    };
     let checked = par::with_threads(NonZeroUsize::MIN, || check(path, options, &memory));
     let report = match checked {
         Err(e) => return failure::threads(&e).report(options.json),
@@ -110,8 +108,7 @@ fn run(path: &Path, options: &Args) -> u8 {
             return (failure::io("read", path, &e).on_existing_file()).report(options.json);
         }
         Ok(Err(Stop::Memory(e))) => {
-            return failure::memory("The check", (free, machine.total()), &e)
-                .by_variable()
+            return failure::overrun("verify", limits, &e, None, false)
                 .on_existing_file()
                 .report(options.json);
         }
@@ -147,6 +144,21 @@ fn run(path: &Path, options: &Args) -> u8 {
         0
     } else {
         failure::DAMAGED
+    }
+}
+
+/// What the check of the file at `path` takes: that of the identifiers of `file`, its graph,
+/// when it is `deep`. The other checks take what the budget leaves them, and the report names
+/// the ones that it does not hold.
+fn needs(path: &Path, file: Option<&Container<&MmapSource>>, deep: bool) -> Fixed {
+    let checked = file
+        .filter(|_| deep)
+        .map(|file| Opening::default().checked_identifiers(file));
+    Fixed {
+        operation: "verify",
+        holds: checked.map_or(Vec::new(), |checked| checked.most().to_vec()),
+        files: FileBytes::mapped(path.metadata().map_or(0, |file| file.len())),
+        opens: false,
     }
 }
 

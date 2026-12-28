@@ -495,8 +495,7 @@ impl<'a> Choice<'a> {
     /// The plan's peak, as `Stage::new` counts it, for the stages `stages` of a run that
     /// holds `files`.
     fn peak(&self, stages: &Stages, files: FileBytes) -> u64 {
-        let ledger = ledger(stages);
-        ledger.saturating_add(everygraph_core::reserve(self.threads.get(), files, ledger))
+        everygraph_core::budget_for(ledger(stages), self.threads.get(), files)
     }
 
     /// What the budget leaves beside the plan of `stages`.
