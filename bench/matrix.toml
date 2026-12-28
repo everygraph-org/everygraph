@@ -6,8 +6,8 @@
 #
 # The calibration and validation subsets are fixed here before their first run. A
 # constant, a rule or a model is fitted on `calibration` only and judged on
-# `validation` (r11 E3: shapes fitted on three graphs failed out of sample). The F1 exit
-# uses `validation`, for the guarantees; `timing` holds the comparisons, which need a
+# `validation` (r11 E3: shapes fitted on three graphs failed out of sample). Each
+# milestone's close uses `validation`, for the guarantees; `timing` holds the comparisons, which need a
 # quiet machine (ADR 0030). A graph moves between them only with a reason in the commit.
 #
 # Subset fields:
@@ -78,7 +78,7 @@ shapes = ["host", "laptop", "slow-drive"]
 
 [[subset]]
 name = "validation"
-purpose = "The guarantees at the planner's thresholds, judging what calibration fitted; the F1 exit: every other graph of tiers 2 and 3"
+purpose = "The guarantees at the planner's thresholds, judging what calibration fitted; for a milestone's close: every other graph of tiers 2 and 3"
 kind = "thresholds"
 graphs = [
   "com-orkut", "twitter-2010", "com-friendster", "sk-2005", "europe-osm",
@@ -159,10 +159,10 @@ read_rate = 150_000_000
 #   unbuilt   why the run cannot build the graph from its registry files
 
 [graphs.twitter-2010]
-unbuilt = "BVGraph files: no reader in the product (#42)"
+unbuilt = "BVGraph files: no reader in the product (#720)"
 
 [graphs.sk-2005]
-unbuilt = "BVGraph files: no reader in the product (#42)"
+unbuilt = "BVGraph files: no reader in the product (#720)"
 
 [graphs.europe-osm]
 convert = "mtx"

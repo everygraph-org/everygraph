@@ -30,10 +30,15 @@ def pr(number, author, title, comments=(), commits=()):
             "commits": [{"committedDate": t} for t in commits]}
 
 
+# The numbers follow the plan, not the alphabet; Project is older than the plan.
+NUMBERS = {"Speed · Near the limit": 27, "Groups · Communities": 29, "Project": 23}
+
+
 def issue(number, title="t", body="- [ ] a box\n", labels="type:feature area:engine P1 risk:low size:S",
-          milestone="F2 · Engine", state="OPEN", author=OWNER):
+          milestone="Speed · Near the limit", state="OPEN", author=OWNER):
     return {"number": number, "title": title, "body": body, "state": state, "author": {"login": author},
-            "labels": [{"name": x} for x in labels.split()], "milestone": milestone and {"title": milestone},
+            "labels": [{"name": x} for x in labels.split()],
+            "milestone": milestone and {"title": milestone, "number": NUMBERS[milestone]},
             "createdAt": "2026-12-09T00:00:00Z", "updatedAt": "2026-12-10T00:00:00Z"}
 
 
@@ -233,12 +238,14 @@ class Plan(unittest.TestCase):
         p = plan(issue(1, "one", labels=base + "P1"), issue(2, "two", labels=base + "P0"),
                  issue(3, "three", labels=base + "P2 correctness"),
                  issue(4, "four", "- [ ] x (after #2)\n**Depends on** #9, #1 (its box), PR #2", base + "P0"),
-                 issue(5, "five", "**Depends on** #9", base + "P2", "F3 · Communities"),
+                 issue(5, "five", "**Depends on** #9", base + "P2", "Groups · Communities"),
+                 issue(8, "eight", labels=base + "P2", milestone="Project"),
                  issue(6, "an epic", labels="type:epic P0"), issue(7, "frozen", labels=base + "P0 later"),
                  issue(9, "nine", state="CLOSED"))
         self.assertEqual(status.ready(p, {9}, 2), [
-            "  F2 · Engine — 3 ready, 1 blocked", "    P2 #3    three  (correctness)", "    P0 #2    two",
-            "  F3 · Communities — 1 ready, 0 blocked", "    P2 #5    five"])
+            "  Speed · Near the limit — 3 ready, 1 blocked", "    P2 #3    three  (correctness)", "    P0 #2    two",
+            "  Groups · Communities — 1 ready, 0 blocked", "    P2 #5    five",
+            "  Project — 1 ready, 0 blocked", "    P2 #8    eight"])
         every = status.ready(p, {9}, None, later=True)
         self.assertIn("    blocked P0 #4    four  <- #1", every)
         self.assertIn("    P0 #7    frozen", every)
@@ -247,8 +254,8 @@ class Plan(unittest.TestCase):
         labels = "type:feature area:engine risk:low size:S "
         right = [issue(1, labels=labels + "P1"), issue(2, body="- [x] met", state="CLOSED"),
                  issue(3, body="**Depends on** #1, #2", labels=labels + "P1"),
-                 issue(4, "F2 epic: all", "No box. **Depends on** #1", "type:epic area:engine P0"),
-                 issue(5, "F2 close: the report", "- [ ] a\n**Depends on** #1", labels + "P0")]
+                 issue(4, "An epic: all", "No box. **Depends on** #1", "type:epic area:engine P0"),
+                 issue(5, "Speed close: the report", "- [ ] a\n**Depends on** #1", labels + "P0")]
         self.assertEqual(status.plan_errors(plan(*right), {1, 2, 3, 4, 5}), ["  nothing wrong"])
         wrong = right + [
             issue(10, state="CLOSED"), issue(11, body="- [x] met"), issue(12, milestone=None),

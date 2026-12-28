@@ -112,19 +112,26 @@ def is_close(issue: dict) -> bool:
     return re.match(r"\S+ close: ", issue["title"]) is not None
 
 
+def place(milestone: dict | None) -> tuple[bool, int, str]:
+    """A milestone's place in the list: by its number on GitHub, which is the order of the plan.
+    A title without a short name ("Project", "Research") has no place in it, and comes last."""
+    title = (milestone or {}).get("title", "no milestone")
+    return " · " not in title, (milestone or {}).get("number", 0), title
+
+
 def ready(plan: dict[int, dict], closed: set[int], show: int | None = 4, later: bool = False) -> list[str]:
-    """Each milestone's open issues, `correctness` first, then P0 to P2, then by number: the
+    """The open issues of each milestone, by `place`: `correctness` first, then P0 to P2, then by number: the
     first SHOW ready ones, or every one with what the blocked ones wait for (None). Epics,
     and issues labelled `later` without LATER, are left out."""
-    by_milestone: dict[str, list] = {}
+    by_milestone: dict[tuple, list] = {}
     for n, i in sorted(plan.items()):
         names = issues.labels(i)
         if i["state"] == "OPEN" and "type:epic" not in names and (later or LATER not in names):
             waits = [d for d in issues.waits_on(i["body"]) if d not in closed]
-            by_milestone.setdefault((i["milestone"] or {}).get("title", "no milestone"), []).append(
+            by_milestone.setdefault(place(i["milestone"]), []).append(
                 ("correctness" not in names, issues.priority(i), n, i["title"], waits))
     out = []
-    for milestone, rows in sorted(by_milestone.items()):
+    for (*_, milestone), rows in sorted(by_milestone.items()):
         free = [r for r in sorted(rows) if not r[4]]
         blocked = [r for r in sorted(rows) if r[4]]
         out.append(f"  {milestone} — {len(free)} ready, {len(blocked)} blocked")

@@ -36,7 +36,7 @@ PageRank iteration with an f32 weight; `9f0476a5d069:lab/f1-query/results/props_
 
 - #37 specifies the column sections and #246 writes them in the build. The measurement
   this ADR lacks for the duplicated path is weighted PageRank on a per-pair weight column
-  against the unweighted kernel, on the weighted graphs of the validation matrix (#713,
+  against the unweighted kernel, on the weighted graphs of the validation matrix (#834,
   ADR 0030).
 - Which columns are "hot" is decided at ingest (`weight=` and time columns), not guessed.
 
@@ -63,4 +63,4 @@ event offset, one value per event), and since a graph can have 2^32 events or mo
 ## Closed by
 
 Weighted PageRank on a per-pair column against the unweighted kernel, on the weighted
-graphs of the validation matrix (#713).
+graphs of the validation matrix (#834).

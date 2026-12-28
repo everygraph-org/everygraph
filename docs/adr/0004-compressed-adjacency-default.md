@@ -13,7 +13,7 @@
   copy is measured again by #447)
 - **Validated:** four social graphs in RAM (lj, orkut, twitter-sym, Friendster; idle
   machine); point queries at the query level on orkut and twitter-sym (exploratory, r5 E1).
-  Not validated: web graphs, weighted or directed kernels (#713, ADR 0030); the read modes
+  Not validated: web graphs, weighted or directed kernels (#834, ADR 0030); the read modes
   of the streamed source on the format (#434).
 
 ## Context
@@ -177,7 +177,7 @@ Friendster WCC slowdown of 1.36–1.57× (not explained).
 - The planner (#45) gets the decode tier with the rule above.
 - Point queries (#90) read lists in parts (`Source::list_part`,
   `crates/everygraph-query/src/graph.rs`). Their throughput at 16 threads on the default
-  storage, the flat-index tier and a leaner single-list decode are #337's.
+  storage, the flat-index tier and a leaner single-list decode are #840's.
 - The streamed source reads the compressed format through `ByteSource` (built by #46). Its
   read modes, buffered and direct, are ADR 0011's and #434's.
 - Ingest (#35) writes the format with a streaming encoder under the memory budget (tests);
@@ -234,9 +234,9 @@ r11 G1 (exploratory, warm, in RAM; the same binary and command on the sk-2005 we
 So the default holds for point queries at the query level, with the flat-index tier on
 graphs with many entries per node whose index leaves the cache. On low-degree graphs
 neither index closes the gap at the query level; whether the raw tier should serve their
-point queries is a question for the matrix comparison of #337. For kernels that make many random single-list reads,
+point queries is a question for the matrix comparison of #840. For kernels that make many random single-list reads,
 the remaining gap is the per-list decode path; a leaner single-list decode is the next
-lever (#337).
+lever (#840).
 
 ## What would change our mind
 
@@ -258,7 +258,7 @@ for point queries at the query level on orkut and twitter-sym.
 
 ## Closed by
 
-#713 (compressed against raw on the web, weighted and directed graphs of the validation matrix; the datasets are in `datasets/`); #337
+#834 (compressed against raw on the web, weighted and directed graphs of the validation matrix; the datasets are in `datasets/`); #840
 (point queries: the flat-index tier, a leaner single-list decode, the official run). The
 read modes of the streamed source are #434 (read mode residency); the speed of ingest
 writing the format is #439 (ingest product).

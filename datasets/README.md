@@ -80,7 +80,7 @@ other formats of the registry into one, on standard output: `dimacs-gr` (the DIM
 graphs, with their weights), `mtx` (`europe-osm`, a SuiteSparse Matrix Market archive),
 `dblp` (the author-paper graph), `osm-pbf` (an OpenStreetMap extract: its roads, with
 their lengths) and `openalex` (a directory of OpenAlex works: their citations).
-Run it with `python3 -I`; it uses the standard library only. The LAW graphs (BVGraph) need a WebGraph reader (issue #42).
+Run it with `python3 -I`; it uses the standard library only. The LAW graphs (BVGraph) need a WebGraph reader (issue #720).
 
 ## Adding a dataset
 
@@ -166,7 +166,7 @@ with `--directed --weight metres` from the output of `to_edge_list.py osm-pbf`,
 
 Not ingested:
 
-- `uk-2005` is fetched and verified, but the product has no BVGraph reader (#42). The
+- `uk-2005` is fetched and verified, but the product has no BVGraph reader (#720). The
   rows of `sk-2005` and `twitter-2010` above were read from an arc list that a lab
   conversion of their BVGraph files wrote, not from the registered files.
 - `ldbc-com-friendster` is the same graph as `com-friendster` (SNAP), ingested above.
@@ -535,12 +535,12 @@ Friendster friendship network with ground-truth communities (SNAP com-Friendster
 Twitter follower graph, 2010 crawl (LAW twitter-2010)
 
 - **Format:** WebGraph BVGraph (.graph + .properties); the .offsets file is not published and is rebuilt by WebGraph
-- **To an edge list:** Needs a WebGraph reader: the optional webgraph feature of issue #42 (webgraph-rs), or the Java WebGraph tools (for example ArcListASCIIGraph) to write an arc list.
+- **To an edge list:** Needs a WebGraph reader: the optional webgraph feature of issue #720 (webgraph-rs), or the Java WebGraph tools (for example ArcListASCIIGraph) to write an arc list.
 - **Counts:** nodes and arcs from twitter-2010.properties.
 - **Licence / terms:** No licence stated by LAW. LAW asks to acknowledge WebGraph and LLP when publishing results; the crawl is by Kwak et al.
 - **Use:** local only
 - **Cite:** H. Kwak, C. Lee, H. Park, S. Moon. What is Twitter, a social network or a news media? WWW 2010. Plus WebGraph (Boldi, Vigna, WWW 2004) and LLP (Boldi, Rosa, Santini, Vigna, WWW 2011).
-- **Notes:** Reading it needs the optional webgraph feature (issue #42). SHA-256 computed from the lab's copy ($EVERYGRAPH_DATA/raw); its MD5 equals the one LAW publishes in twitter-2010.md5sums, for both files. The direction of an arc (follower to followed or the reverse) is as described by LAW; not checked here.
+- **Notes:** Reading it needs the optional webgraph feature (issue #720). SHA-256 computed from the lab's copy ($EVERYGRAPH_DATA/raw); its MD5 equals the one LAW publishes in twitter-2010.md5sums, for both files. The direction of an arc (follower to followed or the reverse) is as described by LAW; not checked here.
 - **Not verified:** licence
 - **File:** [`twitter-2010.graph`](http://data.law.di.unimi.it/webdata/twitter-2010/twitter-2010.graph), 2591013817 bytes, SHA-256 `e29ef53ba00f9dd441e142454745f4bb1c4274d19815b2983b5d7e640f9e58bb`
 - **File:** [`twitter-2010.properties`](http://data.law.di.unimi.it/webdata/twitter-2010/twitter-2010.properties), 1272 bytes, SHA-256 `79fa8752cc95cc1e9ae7aec455c0076d490d5e9f9b883262fa7d357e0076543c`
@@ -550,12 +550,12 @@ Twitter follower graph, 2010 crawl (LAW twitter-2010)
 Web crawl of the .uk domain, 2005 (LAW uk-2005)
 
 - **Format:** WebGraph BVGraph (.graph + .properties); the .offsets file is not published and is rebuilt by WebGraph
-- **To an edge list:** Needs a WebGraph reader: the optional webgraph feature of issue #42 (webgraph-rs), or the Java WebGraph tools to write an arc list.
+- **To an edge list:** Needs a WebGraph reader: the optional webgraph feature of issue #720 (webgraph-rs), or the Java WebGraph tools to write an arc list.
 - **Counts:** nodes and arcs from uk-2005.properties.
 - **Licence / terms:** No licence stated by LAW. LAW asks to acknowledge WebGraph, LLP and UbiCrawler when publishing results.
 - **Use:** local only
 - **Cite:** WebGraph (Boldi, Vigna, WWW 2004), LLP (Boldi, Rosa, Santini, Vigna, WWW 2011), UbiCrawler (Boldi, Codenotti, Santini, Vigna, 2004).
-- **Notes:** Reading it needs the optional webgraph feature (issue #42). Downloaded fresh; MD5 equals the one LAW publishes in uk-2005.md5sums, for both files.
+- **Notes:** Reading it needs the optional webgraph feature (issue #720). Downloaded fresh; MD5 equals the one LAW publishes in uk-2005.md5sums, for both files.
 - **Not verified:** licence
 - **File:** [`uk-2005.graph`](http://data.law.di.unimi.it/webdata/uk-2005/uk-2005.graph), 209998792 bytes, SHA-256 `a73fff765e2bc1c34def5162a28831781a2c7bba7beb4472d54bd15a923b5fad`
 - **File:** [`uk-2005.properties`](http://data.law.di.unimi.it/webdata/uk-2005/uk-2005.properties), 1211 bytes, SHA-256 `ff495767649fe1c00caeebca55eef506c7d6e94b4aa7aada7d7e400979c1a900`
@@ -632,7 +632,7 @@ Authors and their publications in the dblp computer science bibliography, releas
 Web crawl of the .sk domain, 2005 (LAW sk-2005)
 
 - **Format:** WebGraph BVGraph (.graph + .properties), nodes in crawl order; the .offsets file is not published and is rebuilt by WebGraph
-- **To an edge list:** Needs a WebGraph reader: the optional webgraph feature of issue #42 (webgraph-rs), or the Java WebGraph tools (for example ArcListASCIIGraph) to write an arc list.
+- **To an edge list:** Needs a WebGraph reader: the optional webgraph feature of issue #720 (webgraph-rs), or the Java WebGraph tools (for example ArcListASCIIGraph) to write an arc list.
 - **Counts:** nodes and arcs from sk-2005.properties.
 - **Licence / terms:** No licence stated by LAW. LAW asks to acknowledge WebGraph, LLP and UbiCrawler when publishing results.
 - **Use:** local only
@@ -855,7 +855,7 @@ LDBC Graphalytics com-friendster: SNAP com-Friendster, as packaged by LDBC with 
 General host-level-sampled web crawl, 2015 (LAW gsh-2015)
 
 - **Format:** WebGraph BVGraph (.graph + .properties); the .offsets file is not published and is rebuilt by WebGraph
-- **To an edge list:** Needs a WebGraph reader: the optional webgraph feature of issue #42 (webgraph-rs). An arc list would be hundreds of GB: process it in BVGraph form.
+- **To an edge list:** Needs a WebGraph reader: the optional webgraph feature of issue #720 (webgraph-rs). An arc list would be hundreds of GB: process it in BVGraph form.
 - **Counts:** nodes and arcs from gsh-2015.properties: about 34 billion arcs.
 - **Licence / terms:** No licence stated by LAW. LAW asks to acknowledge WebGraph, LLP and BUbiNG when publishing results.
 - **Use:** local only

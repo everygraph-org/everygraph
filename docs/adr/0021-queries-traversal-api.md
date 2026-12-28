@@ -50,14 +50,14 @@ review, `docs/research/sota-review-2026-11.md` S13).
   shared-machine figures above are 1.5–2.8× pessimistic. Point-query throughput at
   16 threads on the default is measured only exploratory: the review of 2026-12 measured
   neighbour throughput on compressed lists at 1.06× of raw on orkut and 0.98× on
-  twitter-sym (FINDINGS, row N1; ADR 0004). The idle-machine run is #337's.
+  twitter-sym (FINDINGS, row N1; ADR 0004). The idle-machine run is #840's.
 
 ## Consequences
 
 - #90 (point queries), #1043 (one shortest path) and #91 (the other questions on paths)
   build the API; `limit` is the word for traversal budgets, "budget" is kept for memory
   (`design/DECISIONS.md`).
-- No query-language parsing before v0.1; #110 is in 0.x · Interfaces.
+- No query-language parsing before v0.1; #110 comes after it.
 - #83 lends the structure as Arrow `indptr`/`indices` arrays; #110 runs two short spikes
   (LadybugDB on Arrow CSR, Grafeo over `.eg`) and chooses one. Results through an external
   engine are outside D14, and the docs say so.
@@ -69,7 +69,7 @@ review, `docs/research/sota-review-2026-11.md` S13).
 ## What would change our mind
 
 - Point queries on the default format stay slower than raw at the query level after
-  the flat-index tier and a leaner single-list decode (ADR 0004, #337), so that
+  the flat-index tier and a leaner single-list decode (ADR 0004, #840), so that
   traversal queries need a resident raw copy.
 - Feedback collected after release shows that most target users cannot express
   their questions with the traversal API.

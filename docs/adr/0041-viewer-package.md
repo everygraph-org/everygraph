@@ -82,7 +82,7 @@ they need, nine packages and 67 MB, all MIT or Apache-2.0.
 - **A software renderer is known by its name** (SwiftShader, llvmpipe, softpipe, Microsoft
   Basic Render). `failIfMajorPerformanceCaveat` does not tell: both browsers gave a context.
 - The RTX 4090 (`--use-angle=gl-egl --ignore-gpu-blocklist`) and frame times are #77's;
-  WebKit is #77's or #726's.
+  WebKit is #77's too.
 
 ### 4. The checks, and where their results go
 
@@ -344,7 +344,7 @@ element to fill and this handle, and nothing else:
 - `map.at(x, y)`: the entity there, or none.
 
 A tool never gets the renderer. When it needs something new on the map (a path, a mark), that
-is a new field of the state that the scene reads. So #486, #504 and #312 are each one file in
+is a new field of the state that the scene reads. So #1127, #504 and #312 are each one file in
 `tools`, with a canvas or elements of their own. Export (#1129) is another reader of the scene's
 lists.
 

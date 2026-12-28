@@ -83,7 +83,7 @@ neither charges a process for the page cache's index.
 
 **The monitor reads the kernel's figures and uses one.** Every 100 ms it reads the
 control group's memory, and acts only on anonymous memory beyond the ledger
-(#566). A run that the kernel is about to kill gets no message.
+(#1028). A run that the kernel is about to kill gets no message.
 
 ## Decision
 
@@ -246,7 +246,7 @@ goes, and verified on named systems.**
    on (the kernel, the file systems of the data and of the scratch, the page size, the
    limit), so that a report from another system carries its evidence.
 9. **A slow run is said, never refused.** A run is refused when it does not fit the
-   budget or the disk, and stopped when the system is about to kill it (#296). It is
+   budget or the disk, and stopped when the system is about to kill it (#1028). It is
    not refused or stopped because it reads its file again and again: the pages of the
    file are the system's to drop, the result is right, and only the user knows whether
    the wait is worth it. The plan says before the run that the file does not stay in
@@ -415,7 +415,7 @@ Not measured:
   com-friendster held at most 3.75 MB of reclaimable slab at 86.8 MB while it wrote and
   read the plain copy of its input (PR 915: one run, and 3.74 MB at the kill in the
   long-run queue's run of 2026-12-09). A build does not yet count the page tables of
-  the dictionary it maps (#851).
+  the dictionary it maps (#298).
 - A tight-limit run where the two terms pass the margin: a cell of the planner's choice
   maps its file, or reads it through the page cache, from a budget above the bytes of
   its edges, so the terms pass the margin only in cells above about 8 GB (the
@@ -424,8 +424,8 @@ Not measured:
   of `everygraph-io` to read it by positional reads, and under a bounded room that
   writes back what the file still holds and waits (ADR 0031, "Written pages"); a map
   kept the count and did not wait. The pairs of the Evidence are on one NVMe drive. A
-  positional source that keeps its count without the wait is a box of
-  #617 (written pages leftovers).
+  positional source that keeps its count without the wait is a
+  box of #1022.
 - The runs file of the dictionary's pass, read by spans from its last run back, at a
   smallest budget that makes many runs.
 - A scan on the map where the device's read-ahead is above 128 KiB, or on more than 16
@@ -447,7 +447,7 @@ Not measured:
   with its tight-limit run, and cells that build. It and the no-OOM suite record the
   kernel's figures and compare none with a term
   (#851).
-- The monitor gains the run facts (#566) and the stop rule (#296). A run looks at a stop
+- The monitor gains the run facts and the stop rule (#1028). A run looks at a stop
   between its chunks (`par.rs`); the cause of a stop is #1028's. The refusal's words need a
   preview (`CLAUDE.md` § 8).
 - Not built: a term for a kind of the kernel's memory that killed no run; a check of
@@ -490,8 +490,8 @@ Not measured:
 
 ## Closed by
 
-#851 (`m` for a run and a build, the
-measurement of decision 9, and the tight-limit run on the validation subset); #879 (the build cells of every validation
-graph); #525 (the hard limit in the matrix's cells); #566 (the run facts); #1028 (the
-cause of a stop); #1021 (a run that reads its file again says so); #296 (the stop rule). The
-footprint on macOS is a line of the polish list.
+#298 (`m` for a run and a build, the measurement of decision 9, and the tight-limit run on
+the validation subset); #525 (the build cells of every validation graph, and the hard limit
+in the matrix's cells); #1028 (the run facts, the cause of a stop and the stop rule); #1021
+(a run that reads its file again says so). The footprint on macOS is a line of the polish
+list.
