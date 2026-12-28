@@ -49,17 +49,14 @@ const SLOPE_LIMIT: f64 = 1.0;
 /// largest (up to about 370 KB on `sparse text ids` at 2^12 nodes).
 const UNTRACKED_LIMIT: u64 = 512 << 10;
 
-/// Most heap a refusal below the declared minimum may allocate: a refusal before any
-/// work allocates nothing that grows with the input.
-const REFUSAL_LIMIT: u64 = 64 << 10;
+/// Most heap a refusal below the declared minimum may allocate beside what tells the
+/// operation what it needs ([`Op::opened`]): before any work, nothing grows with the input.
+/// The most is that of a refused count of triangles, whose ways forward are many (about 36 KB).
+const REFUSAL_LIMIT: u64 = 48 << 10;
 
 /// Most heap a finished run may leave above its start, beside that of its pools
 /// ([`Op::pools`]).
 const LEFT_LIMIT: u64 = 64 << 10;
-
-/// What an ingest reads before it can be planned, and so before it can be refused: the
-/// text's first 64 KiB and one byte, which tell its layout (`TextReader::open_within`).
-const LAYOUT_SAMPLE: u64 = (64 << 10) + 1;
 
 /// A directory of its own, removed on drop, on the build directory's disk: `/tmp` may be
 /// held in memory (tmpfs), where scratch files are memory too.
@@ -302,14 +299,9 @@ fn budgets_across_the_boundary(op: Op, input: &Input, scratch: &Path, graph: &st
         let below = measure(Some(declared / 2), None, scratch, |memory, scratch| {
             op.run(input, memory, scratch)
         });
-        let opened = if matches!(op, Op::Ingest { .. }) {
-            LAYOUT_SAMPLE
-        } else {
-            0
-        };
         assert!(
             matches!(below.outcome, Outcome::Refused(_))
-                && below.heap_peak <= REFUSAL_LIMIT + opened,
+                && below.heap_peak <= REFUSAL_LIMIT + op.opened(input),
             "below the declared minimum: {below:?}"
         );
     }

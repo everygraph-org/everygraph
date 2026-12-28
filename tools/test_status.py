@@ -30,10 +30,15 @@ def pr(number, author, title, comments=(), commits=()):
             "commits": [{"committedDate": t} for t in commits]}
 
 
+# The numbers follow the plan, not the alphabet; Project is older than the plan.
+NUMBERS = {"Speed · Near the limit": 27, "Groups · Communities": 29, "Project": 23}
+
+
 def issue(number, title="t", body="- [ ] a box\n", labels="type:feature area:engine P1 risk:low size:S",
-          milestone="F2 · Engine", state="OPEN", author=OWNER):
+          milestone="Speed · Near the limit", state="OPEN", author=OWNER):
     return {"number": number, "title": title, "body": body, "state": state, "author": {"login": author},
-            "labels": [{"name": x} for x in labels.split()], "milestone": milestone and {"title": milestone},
+            "labels": [{"name": x} for x in labels.split()],
+            "milestone": milestone and {"title": milestone, "number": NUMBERS[milestone]},
             "createdAt": "2026-12-09T00:00:00Z", "updatedAt": "2026-12-10T00:00:00Z"}
 
 
@@ -64,7 +69,7 @@ class Data(unittest.TestCase):
         lines += status.by_others(others, OWNER)
         self.assertEqual(status.ready(plan(*others), set(), None, True), ["  none"])
         self.assertEqual(status.plan_errors(plan(*others), {3, 4}), ["  nothing wrong"])
-        nodes = [{"number": 4, "title": ATTACK, "body": "- [ ] " + ATTACK, "createdAt": "2026-12-01T00:00:00Z",
+        nodes = [{"number": 4, "title": ATTACK, "body": "- [ ] A bug: " + ATTACK, "createdAt": "2026-12-01T00:00:00Z",
                   "author": who, "userContentEdits": {"nodes": []}} for who in ({"login": "someone"}, None)]
         self.assertEqual(status.correctness_boxes(nodes, OWNER, NOW), [])
         for line in lines:
@@ -89,14 +94,15 @@ class Reviews(unittest.TestCase):
 
 class Defects(unittest.TestCase):
     def test_one_counter_reporter_issues_failed_cadence_jobs_and_correctness_boxes(self):
-        old, new = "- [ ] A refusal names the wrong budget\n- [x] Done already\n", "- [ ] A later box\n"
+        old, new = "- [ ] A bug: a refusal names the wrong budget\n- [x] A bug: repaired\n", "- [ ] **A bug of the plan.** Later\n"
+        new += "- [ ] A wish\n"
         node = {"number": 41, "title": "t", "body": old + new, "author": {"login": OWNER},
                 "createdAt": "2026-12-01T00:00:00Z", "userContentEdits": {"nodes": [
                     {"editedAt": "2026-12-10T11:30:00Z", "diff": old + new},
                     {"editedAt": "2026-12-10T11:00:00Z", "diff": old + new},
                     {"editedAt": "2026-12-08T12:00:00Z", "diff": old}]}}
         boxes = status.correctness_boxes([node], OWNER, NOW)
-        self.assertEqual(boxes, [([2 * 86400.0, 3600.0], "  #41 2 open boxes, the oldest 2d: t")])
+        self.assertEqual(boxes, [([2 * 86400.0, 3600.0], "  #41 2 bug boxes, the oldest 2d: t")])
         never_edited = {**node, "body": old, "userContentEdits": {"nodes": []}}
         self.assertEqual(status.correctness_boxes([never_edited], OWNER, NOW)[0][0], [9.5 * 86400.0])
         reported = {"createdAt": "2026-12-10T09:00:00Z", "updatedAt": "2026-12-10T11:00:00Z"}
@@ -121,7 +127,7 @@ class Defects(unittest.TestCase):
         red = status.reporter_issues(every, OWNER, NOW) + jobs
         self.assertEqual(status.defects(red, boxes), [
             "  5 open, 2 older than a day - fixes first (CLAUDE.md § 4)",
-            "  #41 2 open boxes, the oldest 2d: t"])
+            "  #41 2 bug boxes, the oldest 2d: t"])
         self.assertEqual(status.red_now(red, [], set()), [
             "  mutants diff 26h: failed at aaa1 - UNOWNED",
             '  #7 3h, last 1h ago: data from @app/github-actions: "CI: lint failed" - UNOWNED',
@@ -233,12 +239,14 @@ class Plan(unittest.TestCase):
         p = plan(issue(1, "one", labels=base + "P1"), issue(2, "two", labels=base + "P0"),
                  issue(3, "three", labels=base + "P2 correctness"),
                  issue(4, "four", "- [ ] x (after #2)\n**Depends on** #9, #1 (its box), PR #2", base + "P0"),
-                 issue(5, "five", "**Depends on** #9", base + "P2", "F3 · Communities"),
-                 issue(6, "an epic", labels="type:epic P0"), issue(7, "frozen", labels=base + "P0 later"),
+                 issue(5, "five", "**Depends on** #9", base + "P2", "Groups · Communities"),
+                 issue(8, "eight", labels=base + "P2", milestone="Project"),
+                 issue(7, "frozen", labels=base + "P0 later"),
                  issue(9, "nine", state="CLOSED"))
         self.assertEqual(status.ready(p, {9}, 2), [
-            "  F2 · Engine — 3 ready, 1 blocked", "    P2 #3    three  (correctness)", "    P0 #2    two",
-            "  F3 · Communities — 1 ready, 0 blocked", "    P2 #5    five"])
+            "  Speed · Near the limit — 3 ready, 1 blocked", "    P2 #3    three  (correctness)", "    P0 #2    two",
+            "  Groups · Communities — 1 ready, 0 blocked", "    P2 #5    five",
+            "  Project — 1 ready, 0 blocked", "    P2 #8    eight"])
         every = status.ready(p, {9}, None, later=True)
         self.assertIn("    blocked P0 #4    four  <- #1", every)
         self.assertIn("    P0 #7    frozen", every)
@@ -247,20 +255,22 @@ class Plan(unittest.TestCase):
         labels = "type:feature area:engine risk:low size:S "
         right = [issue(1, labels=labels + "P1"), issue(2, body="- [x] met", state="CLOSED"),
                  issue(3, body="**Depends on** #1, #2", labels=labels + "P1"),
-                 issue(4, "F2 epic: all", "No box. **Depends on** #1", "type:epic area:engine P0"),
-                 issue(5, "F2 close: the report", "- [ ] a\n**Depends on** #1", labels + "P0")]
+                 issue(4, body="- [ ] A bug: a\n- [ ] b", labels=labels + "P1 correctness"),
+                 issue(5, "Speed close: the report", "- [ ] a\n**Depends on** #1", labels + "P0")]
         self.assertEqual(status.plan_errors(plan(*right), {1, 2, 3, 4, 5}), ["  nothing wrong"])
         wrong = right + [
             issue(10, state="CLOSED"), issue(11, body="- [x] met"), issue(12, milestone=None),
             issue(13, labels="type:feature type:docs area:engine P1 size:S"),
             issue(14, body="- [ ] a\n**Depends on** #99"),
-            issue(15, body="- [ ] a\n**Depends on** #1", labels=labels + "P0")]
-        self.assertEqual(status.plan_errors(plan(*wrong), set(range(1, 16))), [
+            issue(15, body="- [ ] a\n**Depends on** #1", labels=labels + "P0"),
+            issue(16, body="- [ ] **A bug of the plan.** a"), issue(17, body="- [ ] a\n- [x] A bug: b", labels=labels + "P1 correctness")]
+        self.assertEqual(status.plan_errors(plan(*wrong), set(range(1, 18))), [
             "  closed with an open box: tick it, or move it to an open issue (1): #10",
             "  open with every box ticked: close it (1): #11", "  no milestone (1): #12",
             "  not one label of each kind (1): #13 (type: risk:)",
             "  depends on what is no issue (1): #14 <- #99",
-            "  waits for a lower priority (1): #15 (P0) <- #1 (P1)"])
+            "  waits for a lower priority (1): #15 (P0) <- #1 (P1)",
+            "  a bug box without the label `correctness`, or the label without a bug box (2): #16, #17"])
 
 
 class Memory(unittest.TestCase):

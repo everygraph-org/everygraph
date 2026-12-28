@@ -717,7 +717,7 @@ proptest! {
 fn a_build_its_cut_would_refuse_is_refused_before_any_work() {
     // One block, whose index and spill buffers after the cut pass what the counting
     // holds before it.
-    let (_, input) = build_input(100_000, 300_000, 4 << 20, false);
+    let (_, input) = build_input(1_000, 300_000, 4 << 20, false);
     let least = admitted_least(&input, 1);
     let m = Machine {
         cores: threads(1),
@@ -2139,7 +2139,7 @@ fn a_build_whose_dictionary_binds_once_its_identifiers_are_read_completes_at_the
 ///   checkpoint, refuses it with an exact smallest budget S, also one byte below S, and S
 ///   completes.
 ///
-/// A graph of out-lists far longer than its in-lists (800,000 rows from 8 nodes, on 8
+/// A graph of out-lists far longer than its in-lists (1,600,000 rows from 8 nodes, on 8
 /// threads) is decided at its first cut too. Each has the bytes of a
 /// build with no limit on one thread and on all, and there the claim is lowered to the plan of what the
 /// transposition counted, which holds the graph identity's pass over the out-adjacency, as
@@ -2160,7 +2160,7 @@ fn a_build_with_its_in_adjacency_is_decided_at_its_cuts() {
     };
     let (random, _) = build_keys(300_000, 1_000, block, true, false);
     let in_hub = with_late_hubs(random, 1, 1_000_000, false);
-    let out_hubs: Vec<u8> = (0..800_000_u64)
+    let out_hubs: Vec<u8> = (0..1_600_000_u64)
         .flat_map(|i| format!("{} {}\n", i % 8, 8 + i / 8).into_bytes())
         .collect();
     // The refusals from the least admitted, each at the budget the one before names, and

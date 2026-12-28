@@ -2,7 +2,7 @@
 
 //! [`Hierarchy`]: a stored hierarchy, read part by part.
 
-use everygraph_core::{ByteSource, Memory, MemoryKind, NodeArray, par, widen};
+use everygraph_core::{ByteSource, Memory, MemoryKind, NodeArray, SEGMENT_ALIGN, par, widen};
 use everygraph_format::adjacency::{Adjacency, AdjacencyEvents, AdjacencyIndex};
 use everygraph_format::container::{Container, Entry, Kind, ResultKey, StoredResult, Value};
 use everygraph_kernels::edge_map::{Compressed, Error};
@@ -409,10 +409,16 @@ fn sections<'f, S: ByteSource>(
     ))
 }
 
-/// The index in `bytes` of an adjacency over `count` nodes, whose file has a section of
-/// events when `events`.
-fn parsed(bytes: &[u8], count: u32, events: bool) -> Result<AdjacencyIndex, HierarchyError> {
-    let index = AdjacencyIndex::parse(bytes)?;
+/// The index in the section `entry` of `file`, held in `memory`: of an adjacency over `count`
+/// nodes, whose file has a section of events when `events`.
+fn index_of<S: ByteSource>(
+    file: &Container<S>,
+    entry: &Entry,
+    count: u32,
+    events: bool,
+    memory: &Memory,
+) -> Result<AdjacencyIndex, HierarchyError> {
+    let index = AdjacencyIndex::open(file.source(), entry, memory)?;
     if index.has_events() && !events {
         return Err(invalid("an adjacency part is missing"));
     }
@@ -433,7 +439,7 @@ pub(crate) fn adjacency<'f, S: ByteSource>(
     let (index, data, events) = sections(file, root, name)?;
     let bytes =
         |e: &Entry| in_memory(file, &e.name).ok_or_else(|| invalid("the file is not in memory"));
-    let index = parsed(bytes(index)?, count, events.is_some())?;
+    let index = index_of(file, index, count, events.is_some(), &Memory::unlimited())?;
     let data = bytes(data)?;
     let events = match events {
         Some(e) => Some(AdjacencyEvents::parse(bytes(e)?, &index)?),
@@ -478,8 +484,8 @@ impl<'f> Bytes<'f> {
     }
 }
 
-/// The most a parsed index, or parsed events, hold: their section again, and 8 bytes for
-/// each 64 values, of which each has a bit of its own in the section.
+/// The most that parsed events hold: their section again, and 8 bytes for each 64 values, of which
+/// each has a bit of its own in the section.
 fn parsed_bytes(section: &Entry) -> u64 {
     section.len.saturating_mul(2)
 }
@@ -492,14 +498,16 @@ pub(crate) fn adjacency_bytes<S: ByteSource>(
     name: &str,
 ) -> Result<(u64, u64), HierarchyError> {
     let (index, data, events) = sections(file, root, name)?;
-    let held = [Some(index), events].into_iter().flatten().map(|e| {
+    let events = events.map_or(0, |e| {
         let copy = match in_memory(file, &e.name) {
             Some(_) => 0,
             None => e.len,
         };
         parsed_bytes(e).saturating_add(copy)
     });
-    Ok((held.sum(), data.len))
+    // The index is read into a buffer of its own, which starts at a page.
+    let index = index.len.saturating_add(widen(SEGMENT_ALIGN));
+    Ok((index.saturating_add(events), data.len))
 }
 
 /// Calls `f` with the lists of the adjacency stored as the part `name` of the result
@@ -515,24 +523,15 @@ pub(crate) fn with_adjacency<S: ByteSource + Sync, R>(
     f: impl FnOnce(&Compressed<'_>, Option<&AdjacencyEvents<'_>>) -> Result<R, HierarchyError>,
 ) -> Result<R, HierarchyError> {
     let (index, data, events) = sections(file, root, name)?;
-    let hold = |e: &Entry| {
-        memory
-            .reserve("parsed adjacency", MemoryKind::Anonymous, parsed_bytes(e))
-            .map_err(Error::from)
-    };
-    let mut held = hold(index)?;
-    let index = {
-        let bytes = Bytes::of(file, index, memory)?;
-        parsed(bytes.get(), count, events.is_some())?
-    };
-    held.try_resize(widen(index.heap_bytes()))
-        .map_err(Error::from)?;
+    let index = index_of(file, index, count, events.is_some(), memory)?;
     let data = file.section(&data.name)?;
     let lists = Compressed::streamed(&index, &data, window)?;
     let Some(events) = events else {
         return f(&lists, None);
     };
-    let _held = hold(events)?;
+    let _held = memory
+        .reserve("parsed events", MemoryKind::Anonymous, parsed_bytes(events))
+        .map_err(Error::from)?;
     let bytes = Bytes::of(file, events, memory)?;
     let events = AdjacencyEvents::parse(bytes.get(), &index)?;
     events.check()?;

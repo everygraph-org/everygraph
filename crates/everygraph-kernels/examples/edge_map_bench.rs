@@ -58,7 +58,7 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::time::Instant;
 
 use everygraph_core::{ByteSource, Memory, MemorySource, par};
-use everygraph_format::adjacency::{Adjacency, AdjacencyIndex, IndexBuilder, append_record};
+use everygraph_format::adjacency::{Adjacency, AdjacencyIndex, ListWriter};
 use everygraph_io::{FileSource, MmapSource};
 use everygraph_kernels::components::{WccOptions, wcc};
 use everygraph_kernels::edge_map::{Compressed, EdgeMap, Raw, Settings, Source};
@@ -642,7 +642,7 @@ fn print_run(
 }
 
 /// Encodes a CSR directory list by list from its memory maps, so that a graph larger
-/// than memory encodes in the index's 12 bytes per node.
+/// than memory encodes in what the index takes.
 fn encode_store(a: &Args) {
     use std::io::Write;
     let graph = PathBuf::from(&a["graph"]);
@@ -658,22 +658,21 @@ fn encode_store(a: &Args) {
     let (index, data) = store_paths(&out);
     let mut file = std::io::BufWriter::new(std::fs::File::create(data).expect("data"));
     let memory = Memory::unlimited();
-    let mut builder =
-        IndexBuilder::new(&memory, u32::try_from(n).expect("u32 nodes")).expect("an index builder");
-    let mut record = Vec::new();
+    let mut writer = ListWriter::new(&memory, 0).expect("a writer of lists");
+    let mut written = Vec::new();
     for v in 0..n {
         let list = targets[4 * at(v)..4 * at(v + 1)]
             .chunks_exact(4)
             .map(|c| u32::from_le_bytes(c.try_into().expect("4 bytes")));
-        record.clear();
-        let degree = append_record(v as u32, list, &mut record).expect("a sorted list");
-        builder.push(degree, record.len() as u64).expect("a record");
-        file.write_all(&record).expect("write data");
+        writer.push(list, &mut written).expect("a sorted list");
+        file.write_all(&written).expect("write data");
+        written.clear();
     }
+    let built = writer.finish(false, &mut written).expect("the index");
+    file.write_all(&written).expect("write data");
     file.flush().expect("write data");
-    let (entries, data_bytes) = (builder.entries(), builder.data_bytes());
-    let bytes = builder.finish(false).expect("the index");
-    std::fs::write(index, &*bytes).expect("write index");
+    let (entries, data_bytes) = (built.entries(), built.data_bytes());
+    std::fs::write(index, built.as_bytes()).expect("write index");
     println!("{{\"entries\": {entries}, \"data_bytes\": {data_bytes}}}");
 }
 

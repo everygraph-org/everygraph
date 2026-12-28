@@ -7,7 +7,7 @@ use std::ops::ControlFlow;
 use std::sync::Arc;
 
 use everygraph_core::{Budget, ByteSource, MemorySource, par};
-use everygraph_format::adjacency::{Adjacency, AdjacencyIndex, encode};
+use everygraph_format::adjacency::{Adjacency, encode};
 use everygraph_io::faults::{self, Faulty};
 
 use super::*;
@@ -215,7 +215,7 @@ fn drivers_over_every_source_in_memory() {
     let n = u32::try_from(PART_ENTRIES + 76).unwrap();
     let (offsets, targets) = with_hub(n);
     let encoded = encode(&offsets, &targets).unwrap();
-    let index = AdjacencyIndex::parse(&encoded.index).unwrap();
+    let index = encoded.index;
     let data = MemorySource::new(encoded.data.clone());
     let unmapped = unmapped(&encoded.data);
     let csr = drive(&Raw::new(&offsets, &targets).unwrap(), &offsets).unwrap();
@@ -296,7 +296,7 @@ fn views_hand_out_the_lists_they_define() {
     let n = 70;
     let (offsets, targets) = lists(n, None);
     let encoded = encode(&offsets, &targets).unwrap();
-    let index = AdjacencyIndex::parse(&encoded.index).unwrap();
+    let index = encoded.index;
     let csr = Raw::new(&offsets, &targets).unwrap();
     let heap = Compressed::new(Adjacency::new(&index, &encoded.data).unwrap());
     let some = |v: u32| v % 7 != 3;
@@ -398,7 +398,7 @@ fn a_frontier_in_any_order_is_read_in_that_order() {
     }
     let (offsets, targets) = lists(70, None);
     let encoded = encode(&offsets, &targets).unwrap();
-    let index = AdjacencyIndex::parse(&encoded.index).unwrap();
+    let index = encoded.index;
     let data = unmapped(&encoded.data);
     let (raw, heap) = (
         Raw::new(&offsets, &targets).unwrap(),
@@ -523,7 +523,8 @@ fn drive_view<S: Source>(mut view: View<'_, S>, o: &[u64], t: &[u32]) -> [u64; 5
 }
 
 /// A fresh reader of `source` reserves no more than `list_bytes` beyond what it holds
-/// when made, to hand out each list whole by `list` and from entry 0 by `list_part`.
+/// when made, to hand out each list whole by `list`, and its first entry and the whole of it by
+/// `list_part`.
 fn within_list_bytes<S: Source>(source: &S) {
     const BATCH: usize = 16;
     for v in 0..source.nodes() {
@@ -532,12 +533,13 @@ fn within_list_bytes<S: Source>(source: &S) {
         let memory = Memory::new(budget.clone());
         let mut reader = source.reader(&memory, BATCH, 4).unwrap();
         let held = budget.used();
-        assert_eq!(source.list(&mut reader, v).unwrap().1.len(), ix(d.into()));
-        if d > 0 {
-            let part = source
-                .list_part(&mut reader, v, (0, 0), ix(d.into()))
-                .unwrap();
-            assert_eq!(part.len(), ix(d.into()));
+        let list = Vec::from(source.list(&mut reader, v).unwrap().1);
+        assert_eq!(list.len(), ix(d.into()));
+        for to in [1, ix(d.into())] {
+            if to <= list.len() {
+                let part = source.list_part(&mut reader, v, (0, 0), to).unwrap();
+                assert_eq!(part, &list[..to], "node {v} to {to}");
+            }
         }
         let bound = source.list_bytes(d.into(), d.into(), BATCH);
         assert!(
@@ -556,7 +558,7 @@ fn a_corrupt_list_is_refused_and_the_reader_stays_usable() {
     let (n, bad) = (70, 40);
     let (offsets, targets) = lists(n, Some(bad));
     let encoded = encode(&offsets, &targets).unwrap();
-    let index = AdjacencyIndex::parse(&encoded.index).unwrap();
+    let index = encoded.index;
     let heap = Compressed::new(Adjacency::new(&index, &encoded.data).unwrap());
     let data = unmapped(&encoded.data);
     let streamed = Compressed::streamed(&index, &data, 0).unwrap();
@@ -714,7 +716,7 @@ fn frontier_adds_runs_in_order() {
     // Lists of 20,000 entries side by side: their group is cut into several runs.
     let (offsets, targets) = with_hubs(n, &[3, 4, 5, 6, 8, 30_000], 20_000);
     let encoded = encode(&offsets, &targets).unwrap();
-    let index = AdjacencyIndex::parse(&encoded.index).unwrap();
+    let index = encoded.index;
     let list = |v: usize| &targets[ix(offsets[v])..ix(offsets[v + 1])];
     let csr = Raw::new(&offsets, &targets).unwrap();
     let heap = Compressed::new(Adjacency::new(&index, &encoded.data).unwrap());
@@ -781,7 +783,7 @@ fn push_set_adds_parts_in_order() {
     let hubs: Vec<u32> = (0..41).map(|i| 99 * i + 3).collect();
     let (offsets, targets) = with_hubs(n, &hubs, 2500);
     let encoded = encode(&offsets, &targets).unwrap();
-    let index = AdjacencyIndex::parse(&encoded.index).unwrap();
+    let index = encoded.index;
     let list = |v: usize| &targets[ix(offsets[v])..ix(offsets[v + 1])];
     let frontier: Vec<u32> = (0..n).filter(|v| v % 3 != 1).collect();
     let long = |v: &u32| list(ix((*v).into())).len() > PART_ENTRIES;
@@ -829,7 +831,7 @@ fn push_set_holds_a_reader_slot_per_worker() {
     let hubs: Vec<u32> = (0..64).map(|i| i * 600 + 3).collect();
     let (offsets, targets) = with_hubs(n, &hubs, degree);
     let encoded = encode(&offsets, &targets).unwrap();
-    let index = AdjacencyIndex::parse(&encoded.index).unwrap();
+    let index = encoded.index;
     let heap = Compressed::new(Adjacency::new(&index, &encoded.data).unwrap());
     let frontier: Vec<u32> = (0..n).filter(|v| v % 2 == 1 || hubs.contains(v)).collect();
     for threads in [1, 8] {
@@ -857,7 +859,8 @@ fn push_set_holds_a_reader_slot_per_worker() {
         .unwrap();
         let lists = FRONTIER_GRAIN.max(ix(block_nodes(n).into()));
         let longest = ix(degree.into()) + 3;
-        let reader = Batch::bytes_for(8192 + 3, lists) + Batch::bytes_for(longest, lists);
+        let batch = |entries| ix(Batch::bytes_for(entries, lists));
+        let reader = batch(8192 + 3) + batch(longest as u64);
         let copies = longest.max(WAVE) * size_of::<Node<'_>>();
         // At most a run per node of the frontier, and a part per 1,024 entries of a hub.
         let runs = frontier.len();

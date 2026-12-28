@@ -83,7 +83,8 @@ fn work(_: &Args, c: &Counts) -> Work {
                 Bytes::fixed(set_tasks_bytes::<u64>(c.nodes, 5).max(traversal_tasks(c.nodes))),
             ),
         ],
-        1,
+        // A bottom-up step of the first round's search has a second reader (`Plan::scan_until`).
+        2,
         vec![Pass::mixed("rounds", Times::Open("rounds that double"))],
     )
 }

@@ -15,8 +15,8 @@ now, the open defects (CLAUDE.md § 4), each with its age, and the memory of thi
 tools/bound.sh has in use, and each process of ours above 2 GiB that has no limit. Red now: the reporter
 issues and the cadence jobs whose last result on dev failed (open until an `ok` run), each
 with its owner, the holder of a crate that its text names (the reporter issue's body, the
-failing lines of the job's log), or UNOWNED. The open defects: the red items and the open
-boxes of the issues labelled `correctness` (aged by the issue's edits). A part that cannot
+failing lines of the job's log), or UNOWNED. The open defects: the red items and the
+bug boxes of the issues labelled `correctness` (aged by the issue's edits). A part that cannot
 be read says so; the others still print.
 
 The plan is the issues that the owner's account wrote (tools/issues.py). An issue is ready
@@ -112,19 +112,26 @@ def is_close(issue: dict) -> bool:
     return re.match(r"\S+ close: ", issue["title"]) is not None
 
 
+def place(milestone: dict | None) -> tuple[bool, int, str]:
+    """A milestone's place in the list: by its number on GitHub, which is the order of the plan.
+    A title without a short name ("Project", "Research") has no place in it, and comes last."""
+    title = (milestone or {}).get("title", "no milestone")
+    return " · " not in title, (milestone or {}).get("number", 0), title
+
+
 def ready(plan: dict[int, dict], closed: set[int], show: int | None = 4, later: bool = False) -> list[str]:
-    """Each milestone's open issues, `correctness` first, then P0 to P2, then by number: the
-    first SHOW ready ones, or every one with what the blocked ones wait for (None). Epics,
-    and issues labelled `later` without LATER, are left out."""
-    by_milestone: dict[str, list] = {}
+    """The open issues of each milestone, by `place`: `correctness` first, then P0 to P2, then by
+    number: the first SHOW ready ones, or every one with what the blocked ones wait for
+    (None). Issues labelled `later` are left out unless LATER."""
+    by_milestone: dict[tuple, list] = {}
     for n, i in sorted(plan.items()):
         names = issues.labels(i)
-        if i["state"] == "OPEN" and "type:epic" not in names and (later or LATER not in names):
+        if i["state"] == "OPEN" and (later or LATER not in names):
             waits = [d for d in issues.waits_on(i["body"]) if d not in closed]
-            by_milestone.setdefault((i["milestone"] or {}).get("title", "no milestone"), []).append(
+            by_milestone.setdefault(place(i["milestone"]), []).append(
                 ("correctness" not in names, issues.priority(i), n, i["title"], waits))
     out = []
-    for milestone, rows in sorted(by_milestone.items()):
+    for (*_, milestone), rows in sorted(by_milestone.items()):
         free = [r for r in sorted(rows) if not r[4]]
         blocked = [r for r in sorted(rows) if r[4]]
         out.append(f"  {milestone} — {len(free)} ready, {len(blocked)} blocked")
@@ -141,7 +148,6 @@ def plan_errors(plan: dict[int, dict], known: set[int]) -> list[str]:
     found: dict[str, list[str]] = {}
     for n, i in sorted(plan.items()):
         names, boxes = issues.labels(i), issues.open_boxes(i["body"])
-        epic = "type:epic" in names
 
         def wrong(kind: str, detail: str = "", n: int = n) -> None:
             found.setdefault(kind, []).append(f"#{n}{detail}")
@@ -153,14 +159,15 @@ def plan_errors(plan: dict[int, dict], known: set[int]) -> list[str]:
             wrong("open with every box ticked: close it")
         if not i["milestone"]:
             wrong("no milestone")
-        kinds = {"type:": 1, "area:": 1, "P": 1} | ({} if epic else {"risk:": 1, "size:": 1})
-        missing = [k for k in kinds if sum(re.match(rf"{k}(?:[a-z]|\d$|[SMLX])", x) is not None for x in names) != 1]
+        if bool(issues.bug_boxes(i["body"])) != ("correctness" in names):
+            wrong("a bug box without the label `correctness`, or the label without a bug box")
+        missing = [k for k in ("type:", "area:", "P", "risk:", "size:") if sum(re.match(rf"{k}(?:[a-z]|\d$|[SMLX])", x) is not None for x in names) != 1]
         if missing:
             wrong("not one label of each kind", f" ({' '.join(missing)})")
         for d in issues.waits_on(i["body"]):
             if d not in known:
                 wrong("depends on what is no issue", f" <- #{d}")
-            elif (d in plan and plan[d]["state"] == "OPEN" and not epic and not is_close(i)
+            elif (d in plan and plan[d]["state"] == "OPEN" and not is_close(i)
                   and issues.priority(plan[d]) > issues.priority(i)):
                 wrong("waits for a lower priority", f" ({issues.priority(i)}) <- #{d} ({issues.priority(plan[d])})")
     return [f"  {kind} ({len(rows)}): {', '.join(rows[:6])}{' ...' if len(rows) > 6 else ''}"
@@ -413,21 +420,21 @@ CORRECTNESS = """query($owner: String!, $name: String!) { repository(owner: $own
 
 
 def correctness_boxes(nodes: list[dict], owner: str, now: dt.datetime) -> list[tuple[list[float], str]]:
-    """The open boxes of each issue labelled `correctness`, one line per issue, with the age
+    """The bug boxes of each issue labelled `correctness`, one line per issue, with the age
     of each box: since the first edit of the issue whose text holds it (GitHub gives the
     whole body of each edit, the newest first), or since the issue was opened."""
     out = []
     for i in nodes:
         if (i["author"] or {}).get("login") != owner:
             continue
-        edits = [(e["editedAt"], set(issues.open_boxes(e["diff"] or "")))
-                 for e in i["userContentEdits"]["nodes"]] or [(i["createdAt"], set(issues.open_boxes(i["body"])))]
+        edits = [(e["editedAt"], set(issues.bug_boxes(e["diff"] or "")))
+                 for e in i["userContentEdits"]["nodes"]] or [(i["createdAt"], set(issues.bug_boxes(i["body"])))]
         ages = []
-        for box in issues.open_boxes(i["body"]):
+        for box in issues.bug_boxes(i["body"]):
             since = min((t for t, boxes in edits if box in boxes), default=edits[0][0])
             ages.append((now - when(since)).total_seconds())
         if ages:
-            out.append((ages, f"  #{i['number']} {len(ages)} open boxes, the oldest {age(max(ages))}: {i['title']}"))
+            out.append((ages, f"  #{i['number']} {len(ages)} bug boxes, the oldest {age(max(ages))}: {i['title']}"))
     return out
 
 

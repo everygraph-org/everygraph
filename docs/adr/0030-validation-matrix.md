@@ -356,6 +356,7 @@ through the product. Above 2^27 nodes the `scale` subset has run once (explorato
 
 ## Closed by
 
-The F1 close (`docs/reports/F1.md`: the guarantees in every cell of the validation subset, 0 broken) met its first part; the rest: #566 (cgroup monitor: the monitor
-and the peaks of macOS and Windows); #447
-(the resident share's three ways); #451 (the official runs of the paired-round gate and the references).
+The guarantees held in every cell of the validation subset (`docs/reports/F1.md`). The
+rest: #1028 (the monitor and the peaks of macOS and Windows); #447 (the resident share's
+three ways); #451 (the paired-round gate in a quiet window); #100 (the official runs and
+the references).

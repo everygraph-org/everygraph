@@ -968,7 +968,7 @@ mod tests {
         offsets.extend([offsets[15]; 1000 - 15]);
         let targets: Vec<u32> = degrees.iter().flat_map(|&d| nodes - d..nodes).collect();
         let encoded = encode(&offsets, &targets).unwrap();
-        let index = AdjacencyIndex::parse(&encoded.index).unwrap();
+        let index = encoded.index;
         let lists = Adjacency::new(&index, &encoded.data).unwrap();
 
         let ledger = Arc::new(Counting {

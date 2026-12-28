@@ -5,9 +5,29 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use everygraph_core::{ByteSource, ReadMode, ReadModes};
-use everygraph_format::adjacency::{Adjacency, AdjacencyIndex, encode};
+use everygraph_core::{ByteSource, Memory, ReadMode, ReadModes};
+use everygraph_format::adjacency::{Adjacency, AdjacencyIndex, Encoded, ListWriter, encode};
 use everygraph_io::{FileRange, MmapSource};
+
+/// `lists` encoded, one for each node, with the flag of an adjacency that has a `.events` section
+/// when `events`: [`encode`] gives it none.
+///
+/// # Panics
+///
+/// If a list does not strictly increase.
+#[must_use]
+pub fn encoded<L>(lists: impl IntoIterator<Item = L>, events: bool) -> Encoded
+where
+    L: IntoIterator<Item = u32, IntoIter: ExactSizeIterator>,
+{
+    let mut writer = ListWriter::new(&Memory::unlimited(), 0).unwrap();
+    let mut data = Vec::new();
+    for list in lists {
+        writer.push(list, &mut data).unwrap();
+    }
+    let index = writer.finish(events, &mut data).unwrap();
+    Encoded { index, data }
+}
 
 /// One adjacency in every storage the sources read: the codec's bytes in the heap and in a
 /// file, mapped and streamed in each read mode. The file is removed on drop.
@@ -43,7 +63,7 @@ impl Stored {
         std::fs::write(&path, &encoded.data).unwrap();
         let len = encoded.data.len() as u64;
         Self {
-            index: AdjacencyIndex::parse(&encoded.index).unwrap(),
+            index: encoded.index,
             data: encoded.data,
             map: MmapSource::open(&path).unwrap(),
             part: FileRange::new(&std::fs::File::open(&path).unwrap(), 0..len).unwrap(),

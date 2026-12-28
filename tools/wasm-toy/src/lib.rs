@@ -28,7 +28,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 use everygraph_community::map::{self, MapOptions, StoredMap};
 use everygraph_community::{Options, leiden};
 use everygraph_core::{ByteSource, Memory, MemorySource, NodeArray, NodeId, par};
-use everygraph_format::adjacency::{Adjacency, AdjacencyIndex, encode};
+use everygraph_format::adjacency::{Adjacency, encode};
 use everygraph_format::container::{Container, Provenance, Writer};
 use everygraph_kernels::edge_map::{Compressed, EdgeMap, Raw, Settings, Source};
 use everygraph_kernels::{pagerank, proof, traversal};
@@ -198,8 +198,7 @@ pub fn kernels_hash(nodes: u32, edges: u32, seed: u64) -> u64 {
     let targets: Vec<u32> = pairs.iter().map(|p| p.1).collect();
     let raw = kernels_on(&Raw::new(&offsets, &targets).expect("a CSR"));
     let encoded = encode(&offsets, &targets).expect("encode");
-    let index = AdjacencyIndex::parse(&encoded.index).expect("an index");
-    let adjacency = Adjacency::new(&index, &encoded.data).expect("the data part");
+    let adjacency = Adjacency::new(&encoded.index, &encoded.data).expect("the data part");
     let compressed = kernels_on(&Compressed::new(adjacency));
     if raw == compressed { raw } else { 0 }
 }

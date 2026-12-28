@@ -11,14 +11,12 @@ use std::fmt;
 use std::ops::ControlFlow;
 
 use everygraph_core::{ByteSink, ByteSource, Memory, NodeArray, index, par, widen};
-use everygraph_format::adjacency::{Adjacency, AdjacencyEvents, AdjacencyIndex, Batch};
+use everygraph_format::adjacency::{Adjacency, AdjacencyEvents, AdjacencyIndex};
 use everygraph_format::columns::SectionNames;
 use everygraph_format::container::{
     Container, ContainerError, GraphIdentity, Input, Provenance, ResultKey, StoredResult, Writer,
 };
-use everygraph_kernels::edge_map::{
-    Compressed, EdgeMap, Error, FRONTIER_GRAIN, Settings, Source, all, block_nodes, blocks,
-};
+use everygraph_kernels::edge_map::{Compressed, EdgeMap, Error, Settings, Source, all, blocks};
 
 use super::amount::{AmountType, Cells, Numbers, Value};
 use super::read::{Regions, StoredMap, column_input, declared, same};
@@ -239,19 +237,13 @@ impl<'f> Amounts<'f> {
 }
 
 /// The most bytes that a pass over all the lists of `lists` reserves: the start of each
-/// block, and for each reader its batch, which starts with room for the ends of
-/// `FRONTIER_GRAIN` lists or a block's, and grows to the lists of a block, whole and of
-/// about `batch_entries` entries. A task but the last has `chunk_entries` entries or more.
+/// block, and what each reader of the lists holds. A task but the last has `chunk_entries`
+/// entries or more.
 fn pass(lists: &AdjacencyIndex, settings: Settings) -> u64 {
-    let n = lists.nodes();
-    let longest = lists.degrees(0..n).max().unwrap_or(0) as usize;
-    let batch = longest
-        .max(settings.batch_entries)
-        .min(index(lists.entries()));
-    let block = block_nodes(n) as usize;
-    let first = Batch::bytes_for(0, FRONTIER_GRAIN);
-    let reader = widen(first.max(Batch::bytes_for(Batch::entries_for(batch), block)));
-    let tasks = lists.entries() / settings.chunk_entries.max(1) + 1;
+    let (n, entries) = (lists.nodes(), lists.entries());
+    let longest = lists.degrees(0..n).max().unwrap_or(0);
+    let reader = Compressed::batch_bytes(n, entries, longest, settings.batch_entries);
+    let tasks = entries / settings.chunk_entries.max(1) + 1;
     let threads = par::sum_over_threads(|| Some(1)).unwrap_or(1);
     4 * (u64::from(blocks(n)) + 1) + tasks.min(threads) * reader
 }

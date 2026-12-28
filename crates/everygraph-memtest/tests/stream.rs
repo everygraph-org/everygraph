@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 use everygraph_core::{Budget, Memory, MemorySource, NodeArray};
-use everygraph_format::adjacency::{Adjacency, AdjacencyIndex, encode};
+use everygraph_format::adjacency::{Adjacency, encode};
 use everygraph_io::faults::{self, Faulty};
 use everygraph_kernels::edge_map::{Compressed, EdgeMap, Settings, Source};
 use everygraph_memtest::counting::{self, Counting};
@@ -102,7 +102,7 @@ fn kernels<S: Source>(source: &S, memory: &Memory, settings: Settings) -> [u64; 
 fn kernels_on_a_stream_hold_no_more_heap_than_they_reserve() {
     let (offsets, targets) = symmetric(20_000);
     let encoded = encode(&offsets, &targets).unwrap();
-    let index = AdjacencyIndex::parse(&encoded.index).unwrap();
+    let index = encoded.index;
     let heap = Compressed::new(Adjacency::new(&index, &encoded.data).unwrap());
     let data = Faulty::new(
         MemorySource::new(&encoded.data[..]),

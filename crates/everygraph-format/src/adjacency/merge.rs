@@ -11,14 +11,14 @@ use everygraph_core::{
     InsufficientBudget, Memory, MemoryKind, NodeId, Reservation, index as to_usize, par, widen,
 };
 
-use super::ef::EliasFano;
-use super::encode::{Encoded, block_starts, zeroed};
-use super::index::AdjacencyIndex;
+use super::encode::{Encoded, encode_lists};
 use super::reader::Adjacency;
-use super::stream::index_room;
-use super::{EncodeError, ListError, svb};
+use super::short::{SHORT, fewest};
+use super::stats::DegreeProfile;
+use super::writer::list_bytes_bound;
+use super::{EncodeError, ListError};
 
-/// Nodes per task.
+/// Nodes per task of [`union_degrees`].
 const GRAIN: usize = 1 << 12;
 /// Entries read before a task tells of them: the lists of its nodes can be of any length.
 const TOLD: u64 = 1 << 16;
@@ -38,16 +38,14 @@ fn failed(e: ListError) -> EncodeError {
 }
 
 /// The adjacency whose list of `v` is the union of the lists of `v` in `a` and in `b`,
-/// encoded in memory, with the reservation that holds it. Two passes in parallel over
-/// chunks of nodes, each decoding both lists of every node: the degrees and record
-/// lengths, written into the offsets and summed in place; then the records, written in
-/// place. Everything it holds is reserved against `memory`: the offsets, the data, the
-/// index while it is built, and each task's three lists.
+/// encoded in memory, with the reservation that holds its data. Two passes in parallel, each
+/// decoding both lists of every node: the index, then the data in its place. Everything it holds
+/// is reserved against `memory`: the index, the data, and each task's three lists.
 ///
 /// # Errors
 ///
 /// [`EncodeError::Offsets`] when the two do not have the same nodes;
-/// [`EncodeError::Decode`] for records that do not decode; [`EncodeError::NotIncreasing`]
+/// [`EncodeError::Decode`] for lists that do not decode; [`EncodeError::NotIncreasing`]
 /// for a list that does not increase; [`EncodeError::Budget`] when something does not fit
 /// the budget of `memory`, [`EncodeError::OutOfMemory`] when it cannot be allocated.
 ///
@@ -59,77 +57,54 @@ pub fn merge(
     b: &Adjacency<'_>,
     memory: &Memory,
 ) -> Result<(Encoded, Reservation), EncodeError> {
-    let n = same_nodes(a, b)?;
-    let mut held = memory
-        .reserve(PURPOSE, MemoryKind::Anonymous, 16 * (widen(n) + 1))
-        .map_err(refused)?;
-    // Entry and byte offsets: per node its degree and record length, then their sums.
-    let mut offsets = zeroed::<[u64; 2]>(n + 1)?;
-    each_chunk(&mut offsets[1..], |first, chunk| {
-        unions(a, b, first, memory, |i, v, list| {
-            let len =
-                svb::record_len(v, list).map_err(|_| EncodeError::NotIncreasing { node: v })?;
-            chunk[i] = [widen(list.len()), widen(len)];
-            Ok(())
-        })
-    })?;
-    for v in par::watched(0..n) {
-        let [entries, bytes] = offsets[v];
-        offsets[v + 1][0] += entries;
-        offsets[v + 1][1] += bytes;
-    }
-    let [entries, data_bytes] = offsets[n];
-    let too_long = EncodeError::OutOfMemory { bytes: data_bytes };
-    let data_len = usize::try_from(data_bytes).map_err(|_| too_long)?;
-    let index_bytes = index_room(widen(n), entries, data_bytes)?;
-    held.try_grow(data_bytes.saturating_add(index_bytes))
-        .map_err(refused)?;
-    let mut data = zeroed::<u8>(data_len)?;
+    let nodes = same_nodes(a, b)?;
+    encode_lists(nodes, memory, &|nodes, push| {
+        unions(a, b, nodes, memory, |_, _, list| push(list))
+    })
+}
 
-    let at = |v: usize| to_usize(offsets[v][1]);
-    let mut pieces = Vec::with_capacity(n.div_ceil(GRAIN));
-    let mut rest = data.as_mut_slice();
-    for start in (0..n).step_by(GRAIN) {
-        let end = (start + GRAIN).min(n);
-        let (piece, tail) = rest.split_at_mut(at(end) - at(start));
-        pieces.push((start, piece));
-        rest = tail;
-    }
-    let mut results: Vec<Result<(), EncodeError>> = pieces.iter().map(|_| Ok(())).collect();
-    let mut jobs: Vec<_> = pieces.into_iter().zip(results.iter_mut()).collect();
-    par::for_each_chunk_mut(&mut jobs, NonZeroUsize::MIN, |_, job| {
-        let ((start, out), result) = &mut job[0];
-        let (start, base) = (*start, at(*start));
-        let count = (start + GRAIN).min(n) - start;
-        **result = unions(a, b, start..start + count, memory, |_, v, list| {
-            let v_at = to_usize(u64::from(v));
-            svb::write_record(v, list, &mut out[at(v_at) - base..at(v_at + 1) - base]);
-            Ok(())
-        });
-    });
-    drop(jobs);
-    results.into_iter().collect::<Result<(), _>>()?;
+/// The most bytes that the lists of [`merge`] can take beyond those of the two adjacencies, `one`
+/// being the degrees of either and every entry a node of the graph.
+///
+/// Say that the difference of two nodes takes at most `w` bytes, that a list has `x` entries in
+/// `one` and `y` in the other, none of them 0, and that it is narrow where its entries take fewer
+/// bytes than those of the other.
+///
+/// - **The union is long.** The gap before an entry is not longer than the one before it in its own
+///   list, which takes no more bytes than the entry does in a short list. But the first entry of the
+///   list that starts later becomes a gap from an entry of the other list, and can take `w` bytes
+///   and not one. A long list has a control byte for each four entries that it starts, which a
+///   short one of the two did not have: at most 4, or 8 if both are short.
+/// - **The union is short,** with the bytes an entry of the wider list. Only the entries of the
+///   narrow list grow, each by at most `w - 1`: `x` of them, or at most `15 - x`.
+///
+/// So a union grows by at most `w + 3` where `x` is above 15; else, as `max(x, 15 - x)` is 8 or more
+/// and `w + 7` within `max(w, 2) - 1` times 8 and one, by `max(w, 2) - 1` times `max(x, 15 - x)` and
+/// one. Lists of 8 to 15 entries and shorter ones are apart in the counts of the degrees.
+#[must_use]
+pub fn union_growth(one: &DegreeProfile) -> u64 {
+    let width = width_among(one.nodes());
+    let (lists, entries) = (one.bucket_lists(), one.bucket_entries());
+    let (short, long) = lists[1..].split_at(4);
+    let other: u64 = (1..4).map(|k| widen(SHORT) * lists[k] - entries[k]).sum();
+    (width.max(2) - 1) * (other + entries[4])
+        + short.iter().sum::<u64>()
+        + (width + 3) * long.iter().sum::<u64>()
+}
 
-    let nodes = u32::try_from(n).expect("the node count of an index");
-    let blocks = block_starts(n, || offsets.windows(2).map(|w| w[1][0] - w[0][0]));
-    let parsed = AdjacencyIndex::from_parts(
-        false,
-        nodes,
-        entries,
-        data_bytes,
-        blocks,
-        EliasFano::from_values(n + 1, data_bytes, offsets.iter().map(|o| o[1]))
-            .ok_or(EncodeError::OutOfMemory { bytes: index_bytes })?,
-        EliasFano::from_values(n + 1, entries, offsets.iter().map(|o| o[0]))
-            .ok_or(EncodeError::OutOfMemory { bytes: index_bytes })?,
-    );
-    drop(offsets);
-    // What is not kept is freed before the reservation shrinks.
-    let index = parsed.write();
-    drop(parsed);
-    let kept = data_bytes + widen(index.len());
-    held.shrink(held.bytes().saturating_sub(kept));
-    Ok((Encoded { index, data }, held))
+/// The most bytes of data that [`merge`] makes of two adjacencies of `nodes` nodes, with `entries`
+/// entries and `data_bytes` bytes of data in both together; `growth` is their [`union_growth`].
+/// Every entry is a node of the graph.
+#[must_use]
+pub fn merge_bytes_bound(nodes: u32, entries: u64, data_bytes: u64, growth: u64) -> u64 {
+    let narrow = (4 - width_among(nodes)).saturating_mul(entries);
+    let by_entries = list_bytes_bound(entries).saturating_sub(narrow);
+    data_bytes.saturating_add(growth).min(by_entries)
+}
+
+/// The most bytes that the difference of two of `nodes` nodes takes, with its sign.
+fn width_among(nodes: u32) -> u64 {
+    widen(fewest(0, 0, nodes.saturating_sub(1)))
 }
 
 /// The degree of each node in the union of `a` and `b`, a node's own entry counted

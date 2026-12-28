@@ -29,7 +29,7 @@ import everygraph as eg
 g = eg.read("facebook_combined.txt.gz")   # runs today
 g.pagerank().top(10)                      # runs today
 g.communities()                           # runs today
-g.map().show()                            # not built yet (milestone F4)
+g.map().show()                            # not built yet
 ```
 
 ## Three promises
@@ -155,10 +155,10 @@ result file under [bench/results/](bench/results/README.md).
 
 ## Not built yet
 
-Not built yet: the map (milestone F4), communities on graphs larger than memory (F3),
-installable packages and a Rust API (F5). Graphs past 2^32 nodes and ingests of 10^11
-edges come after 0.1 (milestone 0.x · Scale). [docs/ROADMAP.md](docs/ROADMAP.md) has the
-order; [docs/STATE.md](docs/STATE.md) has the current work.
+Not built yet: the map in the product, communities on graphs larger than memory,
+installable packages and a Rust API. Graphs past 2^32 nodes and ingests of 10^11 edges
+come after version 0.1. [docs/ROADMAP.md](docs/ROADMAP.md) has the order;
+[docs/STATE.md](docs/STATE.md) has the current work.
 
 ![A map of com-Orkut, drawn by the lab prototype](docs/img/map-overview-orkut.png)
 
@@ -187,7 +187,7 @@ decides and who answers for the work. Conduct follows the
   each with its evidence and its record under [docs/adr/](docs/adr/README.md).
 - [docs/api-sketch.md](docs/api-sketch.md): the Python, Rust and command-line surface.
 - [docs/spec/](docs/spec/): the file formats and the graph semantics.
-- [docs/ROADMAP.md](docs/ROADMAP.md): the milestones, their order and the critical path.
+- [docs/ROADMAP.md](docs/ROADMAP.md): the milestones, their order and the queues.
 - [docs/STATE.md](docs/STATE.md): where the work is now.
 
 ## Licence

@@ -146,14 +146,6 @@ fn an_error_message_names_what_it_carries_and_no_two_read_alike() {
         ),
         (FormatError::UnsupportedFlags(0x709).to_string(), &["0x709"]),
         (
-            FormatError::UnsupportedBlockCodec {
-                block: 7_010,
-                codec: 71,
-            }
-            .to_string(),
-            &["block 7010", "codec 71"],
-        ),
-        (
             FormatError::Length {
                 expected: 7_011,
                 actual: 7_012,

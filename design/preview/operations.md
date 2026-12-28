@@ -54,7 +54,7 @@ Nothing was changed. Exit status 2.
   contract (§ 6.1): `Cannot use length as a weight: it has negative values.`
 - A node that the source does not reach has no distance: `null` in Python and in JSON, an
   empty cell in the table, as in `bfs`.
-- The parents come with 0.2's shortest paths; the column is added then, after `distance`.
+- The parents come with all the shortest paths (#91); the column is added then, after `distance`.
 
 ## O2. The parameters of `reach`
 
