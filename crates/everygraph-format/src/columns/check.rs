@@ -17,7 +17,9 @@ use super::{
     SectionNames,
 };
 use crate::container::layout::small;
-use crate::container::{ColumnDigest, Container, Kind, RESULTS};
+use crate::container::{
+    ColumnDigest, Container, ContainerError, GRAPH_ADJACENCY, IN_ADJACENCY, Kind, RESULTS,
+};
 use crate::identity::{ColumnHasher, digested_column, is_summed};
 use crate::verify::{AdjacencyFacts, Report};
 
@@ -243,6 +245,62 @@ fn check_value(
              past its precision",
         ))
     }
+}
+
+/// The columns that the build of a graph with the record `parameters` stores for each
+/// adjacency (`docs/spec/eg-columns.md` § 6): what their rows are, and their names.
+fn declared(parameters: &BTreeMap<String, String>) -> Vec<(&'static str, &str)> {
+    let given = |key: &str| parameters.get(key).map(String::as_str);
+    let (weight, time) = (given("weight"), given("time"));
+    let columns: &[(&'static str, Option<&str>)] = match given("duplicates") {
+        Some("sum") => &[
+            ("pair", weight),
+            ("pair", Some("edges")),
+            ("pair", time.and(Some("first"))),
+            ("pair", time.and(Some("last"))),
+        ],
+        Some("collapse") => &[("pair", weight), ("pair", time)],
+        _ => &[("event", weight), ("pair", weight), ("event", time)],
+    };
+    let named = columns
+        .iter()
+        .filter_map(|&(rows, name)| Some((rows, name?)));
+    named.collect()
+}
+
+/// The columns that the record of the graph names against the sections of `file`: one that
+/// is not there is a problem of the graph, which `info` and a run would take from the record.
+/// Reads the record alone.
+pub(crate) fn check_declared<S: ByteSource>(
+    file: &Container<S>,
+    report: &mut Report,
+) -> Result<(), ReadError> {
+    let index = format!("{GRAPH_ADJACENCY}.index");
+    let parameters = match file.get(&index).map(|_| file.provenance(&index)) {
+        Some(Ok(Some(record))) => record.parameters,
+        Some(Err(ContainerError::Read(e @ ReadError::Backend(_)))) => return Err(e),
+        // No graph, no record, or one that cannot be read, which other checks report.
+        _ => return Ok(()),
+    };
+    for adjacency in [GRAPH_ADJACENCY, IN_ADJACENCY.trim_end_matches('.')] {
+        let index = format!("{adjacency}.index");
+        if file.get(&index).is_none() {
+            continue;
+        }
+        for (rows, column) in declared(&parameters) {
+            let names = SectionNames::new(&format!("{adjacency}.{rows}"), column);
+            let missing = [names.column, names.layout, names.stats]
+                .into_iter()
+                .find(|name| file.get(name).is_none());
+            if let Some(name) = missing {
+                report.problem(
+                    Some(&index),
+                    format!("its record names the column {column:?}, and {name} is missing"),
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The column sections of `file`, for `verify` (`docs/spec/eg-columns.md` § 6, § 7):

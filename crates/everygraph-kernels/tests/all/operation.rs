@@ -12,8 +12,8 @@ use everygraph_core::{InsufficientBudget, Memory};
 use everygraph_kernels::edge_map::{EdgeMap, Error, Raw, Settings, Source};
 use everygraph_kernels::operation::{
     Access, ArgError, Args, Building, BuiltValue, Bytes, Checkpoint, Counted, Counts, Derived,
-    Entry, Holder, Kernel, KernelInput, Key, ListCounts, Needs, Param, Range, Representation,
-    Times, Type, Usage, Value,
+    Entry, Holder, Kernel, KernelInput, ListCounts, Needs, Param, Range, Representation, Times,
+    Type, Usage, Value,
 };
 use proptest::prelude::*;
 
@@ -204,9 +204,7 @@ fn a_call_takes_only_the_values_of_its_parameters() {
                 assert_eq!(names.next(), Some(flag), "{}", entry.name);
             }
             for (p, v) in call.args().iter() {
-                let left_out = *v == Value::Unset
-                    || entry.rows == Some(p.name)
-                    || matches!(p.key, Key::Unless(at) if Value::from(at) == *v);
+                let left_out = *v == Value::Unset || entry.rows == Some(p.name);
                 assert_eq!(
                     keys.iter().any(|k| k.0 == p.name),
                     !left_out,

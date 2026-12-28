@@ -53,6 +53,7 @@ use everygraph_engine::planner::{
     self, Band, BuildInput, Cause, Change, Force, GraphFacts, InLists, Machine, Origin, Plan,
     Refusal, RefusedAt, Regime, Request, Stage, Tier, WayNote, advice,
 };
+use everygraph_engine::represent::in_lists_bound;
 use everygraph_engine::run::{
     self, Call, Column, FileAdjacency, Output, RunError, Session, Table, execute, execute_then,
 };
@@ -407,7 +408,6 @@ impl Stored {
         let bytes = self.out.index.data_bytes();
         let graph = GraphFacts {
             directed: self.directed,
-            in_size: self.in_size,
             ..GraphFacts::of(
                 &self.out.index,
                 &DegreeProfile::of(&self.out.index),
@@ -415,7 +415,8 @@ impl Stored {
                 bytes,
                 self.out.index.entries(),
             )
-        };
+        }
+        .with_in_size(self.in_size);
         let mut graph = match &self.inn {
             Some(inn) => graph.with_in(&inn.index, &DegreeProfile::of(&inn.index)),
             None => graph,
@@ -1292,7 +1293,6 @@ fn view<S: ByteSource + Sync>(file: &everygraph_ingest::graph::Graph<S>, bytes: 
     let stats = file.stats(&memory).unwrap();
     let mut graph = GraphFacts {
         directed: file.directed(),
-        in_size: stats.in_lists,
         ..GraphFacts::of(
             file.index(),
             &stats.profile,
@@ -1300,7 +1300,8 @@ fn view<S: ByteSource + Sync>(file: &everygraph_ingest::graph::Graph<S>, bytes: 
             bytes,
             file.edges(),
         )
-    };
+    }
+    .with_in_size(stats.in_lists);
     if let (Some(index), Some(inn)) = (file.in_index(), file.in_stats(&memory).unwrap()) {
         graph = graph.with_in(index, &inn.profile);
     }
@@ -1446,7 +1447,7 @@ fn counted_graph(
         held: n * (1 + u64::from(in_lists.is_some())),
         opened: 0,
         inn: in_lists,
-        in_size: None,
+        in_size: in_lists_bound(nodes, entries),
         // Not known: the bound of the entries holds.
         union_growth: u64::MAX,
         hints: everygraph_engine::hints::Hints::default(),

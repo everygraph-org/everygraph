@@ -8,8 +8,8 @@ use std::sync::Arc;
 use everygraph_core::le::{array, u16_at, u32_at, u64_at};
 
 use super::{
-    BLOCK, Codec, ContainerError, Entry, HEADER_BYTES, Kind, MAX_NAME_BYTES, MAX_TOC_BYTES,
-    MIN_PADDING,
+    BLOCK, Codec, ContainerError, Entry, FORMAT, FormatVersion, HEADER_BYTES, Kind, MAX_NAME_BYTES,
+    MAX_TOC_BYTES, MIN_PADDING,
 };
 
 /// The file's magic: a non-ASCII byte (catches 7-bit transfers), "EGRAPH", and a line
@@ -17,10 +17,6 @@ use super::{
 pub(crate) const MAGIC: [u8; 8] = *b"\x89EGRAPH\n";
 /// `0x0A0B0C0D` as written by a little-endian writer.
 pub(crate) const BYTE_ORDER: u32 = 0x0A0B_0C0D;
-/// The major version this crate reads and writes.
-pub const MAJOR: u16 = 1;
-/// The minor version this crate writes; it reads every minor of [`MAJOR`].
-pub const MINOR: u16 = 0;
 /// Required feature bits this crate understands: none. Bit 0,
 /// [`REQUIRED_SEGMENTS`](super::REQUIRED_SEGMENTS), is reserved and refused like any
 /// other until segments are built.
@@ -33,9 +29,8 @@ const HEADER_HASHED: usize = 96;
 
 pub(crate) const TOC_MAGIC: [u8; 8] = *b"EGTOC\0\0\0";
 pub(crate) const TOC_HEADER: usize = 32;
-/// Size of a table-of-contents entry in 1.0. Later minors may write larger entries;
-/// readers read these fields and skip the rest.
-pub(crate) const ENTRY_V1: usize = 72;
+/// Size of a table-of-contents entry.
+pub(crate) const ENTRY: usize = 72;
 pub(crate) const NO_PROVENANCE: u32 = u32::MAX;
 
 /// The end of the zero padding that follows an item of `len` bytes at `offset`: the
@@ -65,7 +60,6 @@ const _: () = assert!(BLOCK_USIZE as u64 == BLOCK);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Header {
     pub(crate) block: u32,
-    pub(crate) minor: u16,
     pub(crate) generation: u64,
     pub(crate) required: u64,
     pub(crate) optional: u64,
@@ -82,8 +76,8 @@ pub(crate) enum Block {
     /// The magic, but not a valid block: its hash does not match (torn or damaged), or
     /// it matches over fields no writer writes.
     Torn,
-    /// A block whose hash matches, of a byte order or major version this crate does
-    /// not read.
+    /// A block whose hash matches, of another byte order or another number of the format
+    /// than the reader's.
     Foreign(ContainerError),
     /// A usable block.
     Valid(Header),
@@ -92,29 +86,32 @@ pub(crate) enum Block {
 /// `0x0A0B0C0D` as a big-endian writer would have written it.
 const BYTE_ORDER_SWAPPED: u32 = 0x0D0C_0B0A;
 
-/// Decodes the first [`HEADER_USED`] bytes of header block `index`.
+/// Decodes the first [`HEADER_USED`] bytes of header block `index` for a reader of the
+/// format `reads`: [`FORMAT`], or another in a test.
 ///
 /// A block counts only when its own hash matches, and the version is read only from
 /// such a block: a commit torn anywhere in the block leaves the new magic over whatever
 /// the block held before, garbage included, and must read as torn, not as a file of
 /// another version (spec § 2). Bytes 0..16 and the hash keep their place in every
 /// version, so that a foreign block can still be told from a torn one.
-pub(crate) fn decode_header(b: &[u8], index: u32) -> Block {
+pub(crate) fn decode_header(b: &[u8], index: u32, reads: FormatVersion) -> Block {
     if b.len() < HEADER_USED || b[..8] != MAGIC {
         return Block::Absent;
     }
     if *blake3::hash(&b[..HEADER_HASHED]).as_bytes() != array(b, HEADER_HASHED) {
         return Block::Torn;
     }
-    let (order, major, minor) = (u32_at(b, 8), u16_at(b, 12), u16_at(b, 14));
-    if order == BYTE_ORDER_SWAPPED {
-        return Block::Foreign(ContainerError::UnsupportedByteOrder);
+    match u32_at(b, 8) {
+        BYTE_ORDER => {}
+        BYTE_ORDER_SWAPPED => return Block::Foreign(ContainerError::UnsupportedByteOrder),
+        _ => return Block::Torn,
     }
-    if order == BYTE_ORDER && major > MAJOR {
-        return Block::Foreign(ContainerError::UnsupportedVersion { major, minor });
-    }
-    if order != BYTE_ORDER || major != MAJOR {
-        return Block::Torn;
+    let file = FormatVersion {
+        major: u16_at(b, 12),
+        minor: u16_at(b, 14),
+    };
+    if file != reads {
+        return Block::Foreign(ContainerError::UnsupportedVersion { file, reads });
     }
     let generation = u64_at(b, 24);
     // Generation 0 is never written, and a block must say where it is.
@@ -123,7 +120,6 @@ pub(crate) fn decode_header(b: &[u8], index: u32) -> Block {
     }
     Block::Valid(Header {
         block: index,
-        minor,
         generation,
         required: u64_at(b, 32),
         optional: u64_at(b, 40),
@@ -138,8 +134,8 @@ pub(crate) fn encode_header(h: &Header) -> [u8; HEADER_USED] {
     let mut b = [0u8; HEADER_USED];
     b[..8].copy_from_slice(&MAGIC);
     b[8..12].copy_from_slice(&BYTE_ORDER.to_le_bytes());
-    b[12..14].copy_from_slice(&MAJOR.to_le_bytes());
-    b[14..16].copy_from_slice(&h.minor.to_le_bytes());
+    b[12..14].copy_from_slice(&FORMAT.major.to_le_bytes());
+    b[14..16].copy_from_slice(&FORMAT.minor.to_le_bytes());
     b[16..20].copy_from_slice(&h.block.to_le_bytes());
     // 20..24 reserved.
     b[24..32].copy_from_slice(&h.generation.to_le_bytes());
@@ -186,13 +182,12 @@ pub(crate) fn decode_toc(b: &[u8], toc_offset: u64) -> Result<Vec<Entry>, Contai
         return Err(corrupt("the table of contents has no magic"));
     }
     let n = usize::try_from(u32_at(b, 8)).map_err(|_| corrupt("too many entries"))?;
-    let entry_size = usize::try_from(u32_at(b, 12)).map_err(|_| corrupt("entry size"))?;
-    if entry_size < ENTRY_V1 || !entry_size.is_multiple_of(8) {
+    if usize::try_from(u32_at(b, 12)) != Ok(ENTRY) {
         return Err(corrupt("table-of-contents entries have an invalid size"));
     }
     let names_len = usize::try_from(u64_at(b, 16)).map_err(|_| corrupt("names length"))?;
     let names_at = n
-        .checked_mul(entry_size)
+        .checked_mul(ENTRY)
         .and_then(|e| e.checked_add(TOC_HEADER))
         .ok_or(corrupt("table-of-contents length"))?;
     if names_at.checked_add(names_len) != Some(b.len()) {
@@ -206,7 +201,7 @@ pub(crate) fn decode_toc(b: &[u8], toc_offset: u64) -> Result<Vec<Entry>, Contai
     let mut names_seen = 0usize;
     let mut raw: Vec<(Entry, u32)> = Vec::with_capacity(n);
     for i in 0..n {
-        let e = &b[TOC_HEADER + i * entry_size..][..ENTRY_V1];
+        let e = &b[TOC_HEADER + i * ENTRY..][..ENTRY];
         let kind = Kind::new(u32_at(e, 0)).ok_or(corrupt("an entry has kind 0"))?;
         let codec = Codec::new(u16_at(e, 4));
         let offset = u64_at(e, 8);
@@ -323,14 +318,14 @@ pub(crate) fn encode_toc<'a>(
             .and_then(|p| u32::try_from(p).ok())
     };
     let names_len: usize = entries.clone().map(|e| e.name.len()).sum();
-    let total = TOC_HEADER + n * ENTRY_V1 + names_len;
+    let total = TOC_HEADER + n * ENTRY + names_len;
     if total as u64 > MAX_TOC_BYTES {
         return Err(too_large());
     }
     let mut b = Vec::with_capacity(total);
     b.extend_from_slice(&TOC_MAGIC);
     b.extend_from_slice(&u32::try_from(n).map_err(|_| too_large())?.to_le_bytes());
-    b.extend_from_slice(&u32::try_from(ENTRY_V1).expect("72").to_le_bytes());
+    b.extend_from_slice(&u32::try_from(ENTRY).expect("72").to_le_bytes());
     b.extend_from_slice(&(names_len as u64).to_le_bytes());
     b.extend_from_slice(&[0; 8]);
     let mut name_at = 0u32;

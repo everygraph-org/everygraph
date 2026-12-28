@@ -358,7 +358,7 @@ fn summed_pairs_have_an_edge_and_a_first_time_not_after_the_last() {
     assert!(
         found
             .iter()
-            .any(|p| p.contains("the column edges of its pairs is missing")),
+            .any(|p| p.contains("adjacency.out.pair/arrow/edges is missing")),
         "{found:?}"
     );
 }

@@ -108,7 +108,6 @@ fn base_file() -> Vec<u8> {
 fn a_written_file_reads_back_with_its_provenance() {
     let file = Container::open(Mem::new(base_file())).unwrap();
     assert_eq!(file.generation(), 1);
-    assert_eq!(file.version(), (1, 0));
     assert_eq!(file.recovered_from(), None);
     let names: Vec<&str> = file.entries().iter().map(|e| &*e.name).collect();
     assert_eq!(
@@ -528,19 +527,6 @@ fn a_failed_read_of_the_padding_is_a_read_error() {
     ));
 }
 
-#[test]
-fn a_later_minor_version_is_read_but_not_updated() {
-    let mut file = base_file();
-    patch_header(&mut file, 0, |b| b[14] = 7);
-    let opened = Container::open(Mem::new(file.clone())).unwrap();
-    assert_eq!(opened.version(), (1, 7));
-    opened.verify_all().unwrap();
-    assert!(matches!(
-        Writer::update(Mem::new(file)),
-        Err(ContainerError::NewerMinor { minor: 7 })
-    ));
-}
-
 /// Each file a reader must not read is refused at open for its own reason, and a writer
 /// refuses it the same way: what is not a container or was never committed; required
 /// feature bits it does not know (bit 0, `segments`, is reserved: a file built by appends
@@ -572,7 +558,7 @@ fn a_file_a_reader_must_not_read_is_refused_for_its_reason() {
         .unwrap()
         .into_sink()
         .into_inner();
-    let cases: [(&str, Vec<u8>, Matches, &str); 11] = [
+    let cases: [(&str, Vec<u8>, Matches, &str); 13] = [
         (
             "empty",
             Vec::new(),
@@ -623,16 +609,30 @@ fn a_file_a_reader_must_not_read_is_refused_for_its_reason() {
             "damaged",
         ),
         (
-            "major version 2",
-            header(base_file(), 0, &|b| b[12] = 2),
-            |e| matches!(e, ContainerError::UnsupportedVersion { major: 2, minor: 0 }),
-            "format version 2.0",
+            "a later number",
+            header(base_file(), 0, &|b| b[14] += 1),
+            |e| matches!(e, ContainerError::UnsupportedVersion { .. }),
+            "a later version of Everygraph wrote the graph file",
         ),
         (
-            "major version 2 beside a valid block",
-            header(two_commits(), 1, &|b| b[12] = 2),
-            |e| matches!(e, ContainerError::UnsupportedVersion { major: 2, .. }),
-            "format version 2.",
+            "an earlier number",
+            header(base_file(), 0, &|b| b[14] -= 1),
+            |e| matches!(e, ContainerError::UnsupportedVersion { .. }),
+            "an earlier version of Everygraph wrote the graph file",
+        ),
+        (
+            "the number of the files from before the first number",
+            header(base_file(), 0, &|b| {
+                b[12..16].copy_from_slice(&[1, 0, 0, 0]);
+            }),
+            |e| matches!(e, ContainerError::UnsupportedVersion { .. }),
+            "an earlier version of Everygraph wrote the graph file: it has format 1.0",
+        ),
+        (
+            "a later number beside a valid block",
+            header(two_commits(), 1, &|b| b[14] += 1),
+            |e| matches!(e, ContainerError::UnsupportedVersion { .. }),
+            "a later version",
         ),
         (
             "big-endian",

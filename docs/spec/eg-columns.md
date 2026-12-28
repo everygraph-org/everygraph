@@ -345,6 +345,9 @@ count of a column of scope `nodes` or `edges`. It also checks what a reader leav
 - It computes the statistics from the values and compares them byte for byte with the stored ones.
 - It computes the column's digest (`eg-container.md` § 6) and compares it with the one of its
   record.
+- A column that the record of the graph names (the weight, the time, and what § 6 stores with
+  them) and that lacks one of its three sections is an error. A reader finds this when it opens
+  the graph, and refuses the file.
 - A column of scope `<adj>.pair` or `<adj>.event` whose adjacency is not in the file is an
   error. A column of an in-adjacency must have the statistics of the same column of its
   out-adjacency, whose values it holds in its own order.
@@ -358,8 +361,10 @@ count of a column of scope `nodes` or `edges`. It also checks what a reader leav
 Each of the three sections has its version: the column section has the one of its layout. A
 reader refuses a version, a flag or a type code that it does not know: a new type, a new flag or
 a different framing is a new version of the layout. A change of the bytes written for the same
-values, a different default `R` included, needs a new version too: the tests hold the bytes of
-golden files (`crates/everygraph-format/tests/all/columns.rs`).
+values, a different default `R` included, needs a new number of the graph file
+(`eg-container.md` § 10): the tests hold the bytes of golden sections
+(`crates/everygraph-format/tests/all/columns.rs`) and of golden files
+(`crates/everygraph-ingest/tests/all/golden.rs`).
 
 No column enters the graph identity, but `edges` of a graph that sums its duplicates
 (`eg-container.md` § 6, "The multiplicity"). Each column has a digest of its values

@@ -12,6 +12,7 @@ use everygraph_core::{ByteSource, Memory, MemorySource, NodeId, ReadError};
 use everygraph_format::adjacency::{DegreeProfile, MAX_SECTION_BYTES};
 use everygraph_format::container::{Container, Kind, Provenance, Writer};
 
+use everygraph_format::verify::{Depth, verify};
 use everygraph_ingest::build::{
     self, BuildOptions, GraphOptions, IN_DATA, IN_INDEX, IN_STATS, OUT_DATA, OUT_EVENTS, OUT_INDEX,
     OUT_STATS, PROVENANCE, Silent,
@@ -19,6 +20,8 @@ use everygraph_ingest::build::{
 use everygraph_ingest::graph::*;
 use everygraph_ingest::ids::{DictionaryError, MemoryScratch, OwnedKey};
 use everygraph_ingest::text::{TextOptions, TextReader};
+
+use crate::support::build::all_options;
 
 /// The bytes of the graph of the edge list `text`.
 fn built(text: &str, directed: bool) -> Vec<u8> {
@@ -387,31 +390,35 @@ fn the_statistics_hold_the_size_of_the_in_lists() {
     );
 }
 
-/// A file whose index has the earlier version of the format is refused, with what to do.
-#[test]
-fn a_graph_of_the_earlier_format_is_to_be_built_again() {
-    let bytes = built("1 2\n2 3\n", false);
-    let mut index = section(&bytes, OUT_INDEX);
-    index[8] = 1;
-    let mut w = Writer::update(MemorySource::new(bytes)).expect("a writer");
-    w.remove(OUT_INDEX).expect("removed");
-    w.add_section(OUT_INDEX, Kind::ADJACENCY_INDEX, &index, Some(PROVENANCE))
-        .expect("added");
-    w.commit().expect("a commit");
-    let refused = Graph::open(w.into_sink(), &Memory::unlimited()).expect_err("refused");
-    assert_eq!(
-        refused.to_string(),
-        "adjacency.out.index: the adjacency has version 1 of the format, which is no longer \
-         read: build the graph file again"
-    );
-}
-
 #[test]
 fn the_index_is_held_under_the_budget() {
     let bytes = built("1 2\n2 3\n", false);
     let tiny = Memory::from(std::sync::Arc::new(everygraph_core::Budget::new(16)));
     let refused = Graph::open(MemorySource::new(&bytes[..]), &tiny);
     assert!(matches!(refused, Err(OpenError::Budget(_))), "{refused:?}");
+}
+
+/// The bytes of a graph of rows with a weight and a time, read with the columns `weight` and
+/// `time` of its header `from to w at`.
+fn with_columns(weight: Option<&str>, time: Option<&str>, graph: GraphOptions) -> Vec<u8> {
+    let options = TextOptions {
+        weight: weight.map(Into::into),
+        time: time.map(Into::into),
+        ..TextOptions::default()
+    };
+    let text = "from\tto\tw\tat\n1\t2\t0.5\t9\n1\t2\t2\t7\n2\t3\t1\t8\n";
+    let memory = Memory::unlimited();
+    let reader =
+        TextReader::open_within(MemorySource::new(text.as_bytes()), &options, &memory).unwrap();
+    let provenance = Provenance {
+        parameters: build::parameters(&graph, reader.layout()),
+        ..Provenance::default()
+    };
+    let options = BuildOptions::new(graph, NonZeroUsize::MIN);
+    let sink = MemorySource::new(Vec::new());
+    let unfinished =
+        build::build(&reader, &options, &memory, &MemoryScratch, sink, &Silent).unwrap();
+    unfinished.commit(provenance).unwrap().0.into_inner()
 }
 
 /// A graph gives back the weight and time columns its provenance records: each once,
@@ -421,21 +428,61 @@ fn a_graph_gives_back_the_edge_columns_it_was_read_with() {
     for (weight, time, columns) in [
         (None, None, &[][..]),
         (Some("w"), None, &["w"]),
-        (None, Some("t"), &["t"]),
+        (None, Some("at"), &["at"]),
         (Some("w"), Some("at"), &["at", "w"]),
-        (Some("x"), Some("x"), &["x"]),
     ] {
-        let mut provenance = Provenance::default();
-        for (key, value) in [("weight", weight), ("time", time)] {
-            if let Some(v) = value {
-                provenance.parameters.insert(key.into(), v.into());
-            }
-        }
-        let bytes = built_with("1 2\n2 3\n", false, true, provenance);
+        let bytes = with_columns(weight, time, GraphOptions::default());
         let graph = Graph::open(MemorySource::new(&bytes[..]), &Memory::unlimited()).unwrap();
         assert_eq!(graph.weight(), weight);
         assert_eq!(graph.edge_columns(), columns, "{weight:?} {time:?}");
     }
+}
+
+/// A file that lacks a section of a column that its record names (the weight, the time, or
+/// what the build derives from them) is damaged: `verify` finds it at both depths, under the
+/// index of the adjacency and with the name of the column, and the graph does not open. So
+/// for every column of both adjacencies, whichever of its sections is gone.
+#[test]
+fn a_file_without_a_column_that_its_record_names_is_refused() {
+    let memory = Memory::unlimited();
+    let mut columns = 0;
+    for directed in [false, true] {
+        for graph in all_options(directed) {
+            let bytes = with_columns(Some("w"), Some("at"), graph);
+            let source = MemorySource::new(&bytes[..]);
+            assert!(verify(&source, Depth::Deep, &memory).unwrap().is_intact());
+            let file = Container::open(source).unwrap();
+            for e in file.entries() {
+                let Some((scope, column)) = e.name.split_once("/arrow/") else {
+                    continue;
+                };
+                columns += 1;
+                let adjacency = scope.rsplit_once('.').unwrap().0;
+                let index = format!("{adjacency}.index");
+                let of = |part: &str| format!("{scope}/{part}/{column}");
+                let parts = [of("arrow"), of("layout"), of("stats")];
+                for gone in [&parts[..], &parts[..1], &parts[1..2], &parts[2..]] {
+                    let kept = |name: &str, b| (!gone.iter().any(|g| g == name)).then_some(b);
+                    let without = rewritten(&bytes, &|_| {}, &kept);
+                    let source = MemorySource::new(&without[..]);
+                    for depth in [Depth::Fast, Depth::Deep] {
+                        let found = verify(&source, depth, &memory).unwrap().problems;
+                        let named = found.iter().any(|p| {
+                            p.section.as_deref() == Some(&index)
+                                && p.what.contains(&format!("the column {column:?}"))
+                                && p.what.contains(&gone[0])
+                        });
+                        assert!(named, "{graph:?} {gone:?}: {found:?}");
+                    }
+                    let refused = Graph::open(source, &memory).unwrap_err();
+                    assert!(matches!(refused, OpenError::Corrupt { .. }), "{refused:?}");
+                }
+            }
+        }
+    }
+    // Twice, for loops dropped and kept: of an undirected and a directed graph, whose rows
+    // are in one adjacency and in two, the columns of the events, collapsed and summed.
+    assert_eq!(columns, 2 * (1 + 2) * (3 + 2 + 4));
 }
 
 /// Multiplicities of every size come back, those of one byte and of several (LEB128).

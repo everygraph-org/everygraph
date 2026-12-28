@@ -67,7 +67,6 @@ use std::sync::Arc;
 
 use everygraph_core::{ReadError, WriteError};
 
-pub use layout::{MAJOR, MINOR};
 pub use provenance::{Input, Provenance};
 pub use read::{Container, HASH_CHUNK, Section};
 pub use result::{
@@ -77,6 +76,38 @@ pub use result::{
 pub(crate) use stored::verify_results;
 pub use stored::{Descriptor, Domain, FACTS, ResultColumn, ResultColumns, Role, result_room};
 pub use write::{SectionWriter, Writer, compact};
+
+/// The number of the format, as the header of a file holds it: `0.1`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct FormatVersion {
+    /// 0 until the format is frozen.
+    pub major: u16,
+    /// Until then, the number of the format.
+    pub minor: u16,
+}
+
+impl FormatVersion {
+    /// What every file said before the format had a number, whatever its state was.
+    const UNNUMBERED: Self = Self { major: 1, minor: 0 };
+
+    /// Whether files of this number were written before those of the number `reads`.
+    #[must_use]
+    pub fn is_before(self, reads: Self) -> bool {
+        self == Self::UNNUMBERED || self < reads
+    }
+}
+
+impl fmt::Display for FormatVersion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{}", self.major, self.minor)
+    }
+}
+
+/// The format that this crate writes, and the only one that it reads (spec § 10). The
+/// number goes up by one with each change after which a build would not write the same file:
+/// a section, a field, a meaning. `crates/everygraph-ingest/tests/all/golden.rs` then records
+/// the new bytes, and `tools/matrix.py rebuild` makes the graph files of the matrix again.
+pub const FORMAT: FormatVersion = FormatVersion { major: 0, minor: 1 };
 
 /// Sections, the TOC and the header blocks start at multiples of this. A constant of the
 /// format, not the system's page size (16 KiB on macOS arm64): a file is the same on
@@ -114,7 +145,7 @@ pub(crate) const IN_ADJACENCY: &str = "adjacency.in.";
 pub const RESULTS: &str = "results/";
 
 /// What a section holds (spec § 5). A reader skips sections whose kind it does not
-/// know, so a new kind of artifact needs no new format version.
+/// know.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Kind(u32);
 
@@ -132,7 +163,7 @@ impl Kind {
     /// adjacency format.
     pub const ADJACENCY_EVENTS: Self = Self(5);
     /// The segment manifest of a segmented file (`segments`, spec § 13). Reserved:
-    /// version 1.0 neither writes nor reads segments.
+    /// this version neither writes nor reads segments.
     pub const SEGMENTS: Self = Self(6);
     /// A property column: a complete Arrow IPC file (`docs/spec/eg-columns.md` § 3).
     pub const COLUMN: Self = Self(7);
@@ -178,7 +209,7 @@ impl Kind {
     }
 }
 
-/// How a section's stored bytes are encoded (spec § 5). Version 1.0 defines only
+/// How a section's stored bytes are encoded (spec § 5). This version defines only
 /// [`Codec::NONE`]; a section with another codec can be listed, copied and verified,
 /// but not read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -246,23 +277,18 @@ pub enum ContainerError {
     NotCommitted,
     /// Written by a big-endian writer, which this version does not define.
     UnsupportedByteOrder,
-    /// A major version this reader does not know.
+    /// An earlier or a later version of Everygraph wrote the file: its format has another
+    /// number than the one that is read.
     UnsupportedVersion {
-        /// Major version of the file.
-        major: u16,
-        /// Minor version of the file.
-        minor: u16,
+        /// The format of the file.
+        file: FormatVersion,
+        /// The format that is read: [`FORMAT`].
+        reads: FormatVersion,
     },
     /// Required feature bits this reader does not know.
     UnsupportedFeatures {
         /// The unknown bits.
         required: u64,
-    },
-    /// A [`Writer`] does not update a file of a newer minor version than its own: it
-    /// could not keep what that minor added.
-    NewerMinor {
-        /// Minor version of the file.
-        minor: u16,
     },
     /// The header or the table of contents breaks a rule of the specification.
     Corrupt(&'static str),
@@ -332,9 +358,15 @@ impl fmt::Display for ContainerError {
             Self::UnsupportedByteOrder => {
                 write!(f, "the graph file is big-endian, which is not supported")
             }
-            Self::UnsupportedVersion { major, minor } => write!(
+            Self::UnsupportedVersion { file, reads } => write!(
                 f,
-                "the graph file has format version {major}.{minor}; this Everygraph reads {MAJOR}.x"
+                "{} version of Everygraph wrote the graph file: it has format {file}, and this \
+                 version reads format {reads} only; build it again from its data",
+                if file.is_before(*reads) {
+                    "an earlier"
+                } else {
+                    "a later"
+                }
             ),
             Self::UnsupportedFeatures { required } if required & REQUIRED_SEGMENTS != 0 => {
                 write!(
@@ -346,11 +378,6 @@ impl fmt::Display for ContainerError {
             Self::UnsupportedFeatures { required } => write!(
                 f,
                 "the graph file needs features this Everygraph does not have (bits {required:#x})"
-            ),
-            Self::NewerMinor { minor } => write!(
-                f,
-                "the graph file has format version {MAJOR}.{minor}, newer than {MAJOR}.{MINOR}: \
-                 this Everygraph can read it but not add to it"
             ),
             Self::Corrupt(what) => write!(f, "the graph file is damaged: {what}"),
             Self::Damaged { name } => write!(

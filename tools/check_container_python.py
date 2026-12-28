@@ -16,10 +16,10 @@ same results with their form, descriptor and facts (§ 6):
 - the newest table damaged (its hash fails): both fall back to commit 1;
 - both header blocks at the same generation: block 0 wins;
 - an unknown required feature bit on the *older* block only: commit 2 opens;
-- the reserved `segments` bit (0) on the newest block, and a newest block of a later
-  major version: both refuse the file;
-- a newest block torn over garbage (right magic and byte order, a later major version,
-  a hash that fails): both open commit 1;
+- the reserved `segments` bit (0) on the newest block, and a newest block of another
+  number of the format: both refuse the file, the second with that number and their own;
+- a newest block torn over garbage (right magic and byte order, another number, a hash
+  that fails): both open commit 1;
 - a `seg/` name in the newest table without the segments bit: both fall back;
 - the newest table re-hashed after breaking a rule (kind 0), and after giving a name
   bytes that are not UTF-8: both fall back to commit 1;
@@ -146,21 +146,23 @@ def main():
         raise SystemExit("FAILED: a file with the segments bit was not refused by both readers")
     print("ok: required bit 0 (segments) on the newest block — both readers refuse the file")
 
-    # A foreign newest block (major version 2) refuses the file in both readers (§ 7).
-    path = fixture(sample, "foreign.eg", lambda d: patch_header(d, 1, lambda b: b.__setitem__(slice(12, 14), struct.pack("<H", 2))))
+    # A foreign newest block (another number of the format) refuses the file (§ 7).
+    major, minor = eg.FORMAT
+    path = fixture(sample, "foreign.eg", lambda d: patch_header(d, 1, lambda b: b.__setitem__(slice(12, 16), struct.pack("<HH", major, minor + 1))))
     rust = json.loads(run([*SAMPLE, "list", path]).stdout)
     python = python_reader("list", path, "--json", ok=(1,))
-    if "version 2" not in rust.get("error", "") or "version 2" not in python.stderr:
-        print(rust, python.stdout + python.stderr)
-        raise SystemExit("FAILED: a foreign newest block was not refused by both readers")
-    print("ok: a newest block of major version 2 — both readers refuse the file")
+    for said in (rust.get("error", ""), python.stderr):
+        if f"has format {major}.{minor + 1}" not in said or f"reads format {major}.{minor} only" not in said:
+            print(rust, python.stdout + python.stderr)
+            raise SystemExit("FAILED: a foreign newest block was not refused by both readers with both numbers")
+    print("ok: a newest block of another number of the format — both readers refuse the file")
 
     # A commit torn after byte 12 over a block of garbage: the magic and byte order
-    # are right, the major version is not 1, the hash fails. The block is torn, not
+    # are right, the number of the format is not ours, the hash fails. The block is torn, not
     # foreign, and both readers open commit 1 (§ 2).
     def torn_over_garbage(d):
         d[4096 + 12:4096 + 128] = bytes((i * 151 + 7) % 256 for i in range(116))
-        assert struct.unpack_from("<H", d, 4096 + 12)[0] > 1
+        assert struct.unpack_from("<HH", d, 4096 + 12) != eg.FORMAT
     path = fixture(sample, "torn-over-garbage.eg", torn_over_garbage)
     compare(path, 1, False, "the newest block torn over garbage: commit 1")
 
