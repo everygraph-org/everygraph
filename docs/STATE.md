@@ -26,33 +26,38 @@ comparisons once, at the end (#100).
 
 ## In flight
 
-- **#1047** (`everygraph-map`): small graphs look like what they are. After it #1124.
-- **#33** (`everygraph-ingest`), PR #1155: Parquet, whole; one round of fixes
-  (7 must-fixes: valid files refused, a budget named that did not work, rows lost with no word).
-  After it #1025, #984, #439.
-- **#1021** (`everygraph-engine`), PR #1160: what a run reads and counts is said; one round of fixes
-  (1 must-fix: a budget named to `--fast` did not work). After it #298, then #434.
-- **#838** (`everygraph-kernels`), PR #1162: components, strong components, triangles; in review.
-  After it #670, #438.
-- **#1149** (the viewer), PR #1163: the page of the map; one round of fixes (10 must-fixes).
+- **The blocks before the trial of the package** (`docs/ROADMAP.md`, "The queues"): a pull request
+  takes one mechanism from every issue that has some. At least two of the four themes are of these.
+  - *A budget that is named always works* (#298, #874, #1022, #1027; `everygraph-engine`), on the
+    branch of #1155; its second pull request is the disk.
+  - *Results and options* (#1024, `Table.write` of #1025; `everygraph-kernels`, then the surfaces).
+  - Next: *text and identifiers* (#1142, #984; `everygraph-ingest`) when #1155 is in; *columns and
+    values* (#839, U+FFFD of #837) when #1141 is in; then #1025 and #450 with #852.
+- **#33** (`everygraph-ingest`), PR #1155: Parquet, whole; the last two must-fixes (a file of some
+  hundred bytes that runs for hours, two columns of one name).
+- **#1141** (`everygraph-format`): a damaged file never gives a number. Each block of 4 KiB has its
+  XXH3-64, checked before it is used; the format goes to 0.2, so the files of `data/` are built
+  again after the merge (`tools/matrix.py rebuild`; twitter-2010 and sk-2005 by
+  `scratch/window/again3.py`: the text of sk-2005 with its 14 lone nodes is in `window/again3`).
+- **#1047** (`everygraph-map`), PR #1168: small graphs look like what they are; one round of fixes
+  (1 must-fix: a place that depended on the sign of a NaN). After it #1124.
+- **#838** is open for one time only (strong components), a `time` job of the queue.
+- **#866:** the tests of the tools run only when the tools change, and a red gate repeats only its red
+  steps; then the slow tests, which set the length of every gate.
 - **#1134** (its rule is in `dev`): com-friendster at three budgets is measured
   (`scratch/lane1134/friendster2`; the reads follow the model, the hash is that of the run in
   memory). The times are not: the host was busy, so they run again alone. twitter-2010 holds 29 GB
   and is stopped after 22 runs. Both are `time` jobs of the queue (`scratch/lane1134/again/`), which
   start by themselves when nobody works.
-- **The next free place** goes to #1141 (`everygraph-format`), then to #1024 when #1160 is in
-  `dev`, then to the issues of Data after #33. #455, then #259 (`everygraph-community`), only when a
-  place is left.
-- **The graph files of `data/`** are built again in the format of #1154 (`tools/matrix.py rebuild`,
-  log in `scratch/window/rebuild2.log`). The old ones are in `scratch/lane1134/data-old`, for the
-  branches made before it.
+- **Kernels, map and groups** (#670, #438, #1124, #455) start only when those blocks cannot use the
+  place, but for a bug.
+- **The graph files of `data/`** are all in the format of #1154. The old ones are in
+  `scratch/lane1134/data-old`, for the two `time` jobs of #1134.
 - **The long queue** (`tools/longrun.sh`, the unit `everygraph-queue`; `scratch/longrun/queue` and
-  `results.txt`): the planner's builds, `sizes`, the mutants. `matrix validation` of 28 December is
-  green (875 cells, 5 skipped). The mutants of the map are done: 433 missed of 5,806, in a comment
-  of #1047.
-- **#866** (the slow tests) is the next work of the tools, when #1160 and #1155 have freed the
-  engine and the ingest. A suite run by hand takes its turn now (`tools/suite.sh`).
-- **Red:** nothing on `dev`. #1159 is macOS with no machine: close it by hand when a run finds one.
+  `results.txt`): the planner's builds, `sizes`, the mutants, two `time` jobs. On 28 December `matrix
+  validation` (875 cells), `sizes` and the planner's builds were green. The mutants of the map are
+  done: 433 missed of 5,806, in a comment of #1047.
+- **Red:** nothing known. #1167 corrected `gate (builds)`; the first green run on `dev` moves `main`.
 
 ## What a session must know
 

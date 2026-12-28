@@ -4,7 +4,7 @@
 //! data part about once, and a scan whose filter passes few nodes reads only their
 //! records, at 1 and 4 threads and at the smallest and a larger window. The kernels on
 //! it give the in-memory bits (`tests/oracle.rs`, `tests/all/kernels.rs`); here the
-//! components of a graph with many of them do too, while the finish reads few records.
+//! components do too, in one read, on lists of each kind.
 //! Every operation reads what its entry counts: its passes times the data bytes.
 
 #![forbid(unsafe_code)]
@@ -13,7 +13,7 @@
 
 use std::num::NonZeroUsize;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use everygraph_core::{
     Budget, ByteSource, Memory, MemoryError, MemorySource, NodeArray, ReadError, ReadMode,
@@ -21,7 +21,7 @@ use everygraph_core::{
 };
 use everygraph_format::adjacency::{Adjacency, AdjacencyIndex, Encoded, encode};
 use everygraph_io::FileRange;
-use everygraph_kernels::components::{WccOptions, wcc};
+use everygraph_kernels::components::wcc;
 use everygraph_kernels::edge_map::{
     Compressed, EdgeMap, Error, FRONTIER_GRAIN, Node, Settings, Source,
 };
@@ -38,14 +38,14 @@ use crate::support::{Lists, with_loops};
 
 /// A data part in memory that counts the bytes read from it. It is read as a file is:
 /// a stream reads it in windows, unless it is made [`in_memory`](Self::in_memory).
-struct Counted {
+pub(crate) struct Counted {
     bytes: MemorySource<Vec<u8>>,
     read: AtomicU64,
     in_memory: bool,
 }
 
 impl Counted {
-    fn new(data: &[u8]) -> Self {
+    pub(crate) fn new(data: &[u8]) -> Self {
         Self {
             bytes: MemorySource::new(data.to_vec()),
             read: AtomicU64::new(0),
@@ -193,43 +193,94 @@ fn a_sparse_filter_reads_only_the_records_of_the_nodes_that_pass() {
     }
 }
 
-/// Components with sampling: the finish skips the giant component, so it reads only the
-/// small ones' records. The labels are those of the compressed format in memory; the
-/// bytes read are those of one pass and at most 0.15 times more.
+/// Components of a stream read the data once, and give the labels of the lists in memory
+/// and of a search: on the lists of one direction, on symmetric lists with a giant component,
+/// which end in it, and on symmetric lists of a forest, which has none. Kills a pass that
+/// ends the lists of one direction, and a second read.
 #[test]
-fn components_read_one_pass_and_the_small_components() {
-    let (records, index) = encoded(20_000);
+fn components_read_each_list_once() {
+    let n = 20_000;
+    let giant = components(n);
+    let keep = |(offsets, targets): &(Vec<u64>, Vec<u32>), kept: fn(u32, u32) -> bool| {
+        let mut out = (vec![0_u64], Vec::new());
+        for (v, w) in (0..n).zip(offsets.windows(2)) {
+            let list = &targets[w[0] as usize..w[1] as usize];
+            out.1.extend(list.iter().copied().filter(|&u| kept(v, u)));
+            out.0.push(out.1.len() as u64);
+        }
+        out
+    };
+    // A star of 16 nodes on each multiple of 16.
+    let forest = |v: u32, u: u32| v / 16 == u / 16 && (v % 16 == 0 || u % 16 == 0);
+    let stars = |v: u32| (v / 16 * 16..(v / 16 * 16 + 16).min(n)).filter(move |&u| u != v);
+    let near: Vec<Vec<u32>> = (0..n).map(|v| stars(v).collect()).collect();
+    let all = (
+        std::iter::once(0)
+            .chain(near.iter().scan(0, |at, l| {
+                *at += l.len() as u64;
+                Some(*at)
+            }))
+            .collect(),
+        near.concat(),
+    );
+    let graphs = [
+        ("one direction", keep(&giant, |v, u| v > u), false),
+        ("a giant component", giant, true),
+        ("a forest", keep(&all, forest), true),
+    ];
     let memory = Memory::unlimited();
-    let load = |cells: NodeArray<AtomicU32>| -> Vec<u32> {
-        cells.iter().map(|a| a.load(Relaxed)).collect()
+    let run = |source: &Compressed<'_>, settings, threads, symmetric| -> Vec<u32> {
+        EdgeMap::with(source, &memory, settings, |plan| {
+            let labels = par::with_threads(NonZeroUsize::new(threads).unwrap(), || {
+                wcc(&plan, &memory, symmetric).unwrap()
+            });
+            labels.unwrap().iter().map(|a| a.load(Relaxed)).collect()
+        })
     };
-    let options = WccOptions {
-        symmetric: true,
-        sample: true,
-    };
-    let heap = Compressed::new(Adjacency::new(&index, &records).unwrap());
-    let expected = EdgeMap::with(&heap, &memory, Settings::default(), |plan| {
-        load(wcc(&plan, &memory, options).unwrap())
-    });
-    assert!(expected.iter().zip(0..).filter(|&(&l, v)| l == v).count() > 100);
-    let data = Counted::new(&records);
-    let stream = Compressed::streamed(&index, &data, 0).unwrap();
-    let size = records.len() as f64;
-    for threads in [1, 4] {
-        data.take();
-        let labels = EdgeMap::with(&stream, &memory, stream.settings(), |plan| {
-            par::with_threads(NonZeroUsize::new(threads).unwrap(), || {
-                load(wcc(&plan, &memory, options).unwrap())
-            })
-            .unwrap()
+    for (name, (offsets, targets), symmetric) in graphs {
+        let arcs = (0..n).zip(offsets.windows(2)).flat_map(|(v, w)| {
+            let list = &targets[w[0] as usize..w[1] as usize];
+            list.iter().map(move |&u| (v, u))
         });
-        let read = data.take() as f64;
-        assert_eq!(labels, expected, "{threads} threads");
-        assert!(
-            read >= size && read <= 1.15 * size,
-            "{threads} threads: {read} B for {size} B"
-        );
+        let expected = smallest_of_each(n, arcs);
+        let Encoded { index, data } = encode(&offsets, &targets).unwrap();
+        let heap = Compressed::new(Adjacency::new(&index, &data).unwrap());
+        let counted = Counted::new(&data);
+        let stream = Compressed::streamed(&index, &counted, 0).unwrap();
+        for threads in [1, 4] {
+            let got = run(&heap, Settings::default(), threads, symmetric);
+            assert_eq!(got, expected, "{name}, {threads} threads");
+            counted.take();
+            let got = run(&stream, stream.settings(), threads, symmetric);
+            assert_eq!(got, expected, "{name}, {threads} threads, streamed");
+            let (read, size) = (counted.take() as f64, data.len() as f64);
+            assert!(
+                read >= size && read <= 1.02 * size + 4096.0,
+                "{name}, {threads} threads: {read} B for {size} B"
+            );
+        }
     }
+}
+
+/// The smallest node of the component of each of `n` nodes, by a search along `arcs` both
+/// ways.
+fn smallest_of_each(n: u32, arcs: impl Iterator<Item = (u32, u32)>) -> Vec<u32> {
+    let mut near = vec![Vec::new(); n as usize];
+    for (v, u) in arcs {
+        near[v as usize].push(u);
+        near[u as usize].push(v);
+    }
+    let mut label = vec![u32::MAX; n as usize];
+    for root in 0..n {
+        let mut open = vec![root];
+        while let Some(v) = open.pop() {
+            if label[v as usize] == u32::MAX {
+                label[v as usize] = root;
+                open.extend(&near[v as usize]);
+            }
+        }
+    }
+    label
 }
 
 /// The bytes of each pass of a scan are counted by the stream, and are the same in each
@@ -285,13 +336,9 @@ fn each_pass_reads_the_same_bytes_in_every_read_mode() {
 fn a_stream_of_bytes_in_memory_reads_nothing() {
     let (records, index) = encoded(20_000);
     let memory = Memory::unlimited();
-    let options = WccOptions {
-        symmetric: true,
-        sample: true,
-    };
     let components = |source: &Compressed<'_>, settings| {
         EdgeMap::with(source, &memory, settings, |plan| {
-            let labels = wcc(&plan, &memory, options).unwrap();
+            let labels = wcc(&plan, &memory, true).unwrap();
             labels.iter().map(|l| l.load(Relaxed)).collect::<Vec<u32>>()
         })
     };

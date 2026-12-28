@@ -18,7 +18,7 @@
 //! | [`cgroup`] | runs in a child process under `systemd-run … -p MemoryMax=…`, read from the control group |
 //!
 //! The tests are in `tests/`: `no_oom.rs` checks every operation in process (the PR
-//! set, about two minutes; `--ignored` for the nightly sizes), `cgroup.rs` the process's
+//! set, a minute or two; `--ignored` for the nightly sizes), `cgroup.rs` the process's
 //! real anonymous memory.
 //!
 //! Why two measures: the counting allocator sees every byte asked for, by any code, so

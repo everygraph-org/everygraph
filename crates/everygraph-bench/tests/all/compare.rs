@@ -3,7 +3,7 @@
 //! The regression gate's statistics on simulated interleaved runs: false alarms
 //! on unchanged code, and the power to see a change of a given size.
 //!
-//! A simulated suite has 12 pairs and 20 rounds, as `bench/specs/gate.toml` runs. In
+//! A simulated suite has 15 pairs and 20 rounds, as `bench/specs/gate.toml` runs. In
 //! each round both sides of a pair share a drift factor (lognormal, σ = 0.15: another
 //! process, the drive, the clock), and each measurement has its own noise (lognormal,
 //! σ = 0.02) and, 3 times in 100, an outlier 1.3 times slower. Laaber et al. (EMSE 2019)
@@ -13,7 +13,7 @@
 use everygraph_bench::harness::compare::{Verdict, judge, simultaneous_level};
 use everygraph_bench::harness::stats::Rng;
 
-const PAIRS: usize = 12;
+const PAIRS: usize = 15;
 const ROUNDS: usize = 20;
 const SUITES: usize = 400;
 const DELTA: f64 = 0.01;

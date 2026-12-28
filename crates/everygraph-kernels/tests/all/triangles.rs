@@ -15,6 +15,8 @@
 //!   `b`: one triangle to each of them, `c` to `a`, to `b` and to the total.
 //! - **Skewed lists.** A graph whose triangle is found by galloping, at the last entry of
 //!   the long list.
+//! - **The way of counting.** Short lists in memory are counted where they are, long ones and
+//!   those of a stream by a copy, with the same bits.
 
 #![forbid(unsafe_code)]
 #![allow(clippy::disallowed_methods, clippy::cast_possible_truncation)]
@@ -27,13 +29,14 @@ use std::sync::Arc;
 use everygraph_core::{Budget, Memory, par};
 use everygraph_format::adjacency::{Adjacency, Encoded, encode};
 use everygraph_kernels::edge_map::{Compressed, EdgeMap, Raw, Settings, Source};
-use everygraph_kernels::triangles::{directed_clustering, triangles};
+use everygraph_kernels::triangles::{Triangles, directed_clustering, triangles};
 use everygraph_oracle::projection::Projection;
 use everygraph_oracle::reference;
 use everygraph_oracle::rng::SplitMix64;
 use everygraph_oracle::strategies::{arb_graph, arb_undirected_graph};
 use proptest::prelude::*;
 
+use crate::stream::Counted;
 use crate::support;
 
 /// Sorted lists, a kept loop as the node's own entry.
@@ -114,6 +117,17 @@ struct Got {
     transitivity: u64,
 }
 
+impl Got {
+    fn of(t: &Triangles) -> Self {
+        Self {
+            triangles: t.triangles.iter().copied().collect(),
+            clustering: t.clustering.iter().map(|x| x.to_bits()).collect(),
+            total: t.total,
+            transitivity: t.transitivity.to_bits(),
+        }
+    }
+}
+
 fn run<S: Source>(source: &S, threads: usize, chunk: u64) -> Got {
     let memory = Memory::unlimited();
     let settings = Settings {
@@ -127,12 +141,7 @@ fn run<S: Source>(source: &S, threads: usize, chunk: u64) -> Got {
     })
     .unwrap()
     .unwrap();
-    Got {
-        triangles: t.triangles.iter().copied().collect(),
-        clustering: t.clustering.iter().map(|x| x.to_bits()).collect(),
-        total: t.total,
-        transitivity: t.transitivity.to_bits(),
-    }
+    Got::of(&t)
 }
 
 /// The runs each kernel is checked at, both with the same bits: (compressed, threads,
@@ -262,6 +271,64 @@ fn the_partial_sums_are_reserved_chunk_by_chunk() {
         .into_iter()
         .find(|p| p.purpose == "triangle sums");
     assert_eq!(sums.map(|p| p.peak), Some(3 * 16));
+}
+
+/// Triangles are counted on the lists themselves where they are short and in memory: no rank
+/// is made. A few long lists, or lists that are read from a stream, are oriented, also where
+/// the one long list has a thousandth of the entries: a count by id decodes it again for each
+/// of its nodes. Each way gives the bits of the others and of the certificate. Kills a count by
+/// id of a stream, one of long lists, one that never runs, and a mean degree that takes a hub
+/// for less than it is.
+#[test]
+fn short_lists_in_memory_are_counted_where_they_are() {
+    // Each of `n` nodes with the 2 on each side, and in the middle a hub of every `step`-th.
+    let ring = |n: u32, step: u32| {
+        let hub = n / 2;
+        let joined = move |v: u32| step > 0 && v.is_multiple_of(step) && v != hub;
+        Lists::from_lists((0..n).map(|v| {
+            let near = (1..3).flat_map(|d| [(v + d) % n, (v + n - d) % n]);
+            let all = if v == hub { n } else { 0 };
+            let far = (0..all).filter(|&u| joined(u));
+            near.chain(far).chain(joined(v).then_some(hub)).collect()
+        }))
+    };
+    let short = ring(20_000, 0);
+    let long = ring(20_000, 1);
+    let hub = ring(1_120_000, 260);
+    let counted = |source: &Compressed<'_>, threads: usize| {
+        let budget = Arc::new(Budget::unlimited());
+        let memory = Memory::from(Arc::clone(&budget));
+        let settings = source.settings();
+        let t = par::with_threads(NonZeroUsize::new(threads).unwrap(), || {
+            EdgeMap::with(source, &memory, settings, |p| {
+                triangles(&p, &memory, settings)
+            })
+        });
+        let got = Got::of(&t.unwrap().unwrap());
+        let ranked = budget
+            .report()
+            .purposes
+            .iter()
+            .any(|p| p.purpose == "triangle ranks");
+        (got, ranked)
+    };
+    for (l, name, by_rank) in [
+        (&short, "short", false),
+        (&long, "long", true),
+        (&hub, "one long", true),
+    ] {
+        let e = encoded(l);
+        let data = Counted::new(&e.data);
+        let stream = Compressed::streamed(&e.index, &data, 0).unwrap();
+        let first = with(&e, |c| counted(c, 1));
+        certify(l, &first.0);
+        assert_eq!(first.1, by_rank, "{name}");
+        assert_eq!(with(&e, |c| counted(c, 4)), first, "{name}, 4 threads");
+        for threads in [1, 4] {
+            let got = counted(&stream, threads);
+            assert_eq!(got, (first.0.clone(), true), "{name}, a stream");
+        }
+    }
 }
 
 proptest! {

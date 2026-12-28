@@ -57,6 +57,10 @@ pub enum Op {
     Wcc,
     /// Core numbers.
     Kcore,
+    /// Triangles and clustering coefficients.
+    Triangles,
+    /// Strong components, of a directed graph.
+    Strong,
     /// Degrees.
     Degrees,
     /// Communities, with their defaults: one iteration.
@@ -86,6 +90,8 @@ impl Op {
             }
             Self::Wcc => ("components", Vec::new()),
             Self::Kcore => ("kcore", Vec::new()),
+            Self::Triangles => ("triangles", Vec::new()),
+            Self::Strong => ("components", vec![("strong", Arg::Bool(true))]),
             Self::Degrees => ("degrees", Vec::new()),
             Self::Communities => ("communities", Vec::new()),
         };

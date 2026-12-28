@@ -5,12 +5,12 @@
 //! from a list of sources and the result written out.
 //!
 //! ```text
-//! eg-driver --graph DIR --kernel pr64|cc|kcore|tc|bfs|sssp --threads T
+//! eg-driver --graph DIR --kernel pr64|cc|kcore|tc|bfs|sssp|strong|tarjan --threads T
 //!     [--reps R] [--sources FILE] [--dump FILE]
 //! ```
 //!
 //! - `pr64`: PageRank in f64, damping 0.85, 20 iterations, tol 0 (strength included);
-//! - `cc`: components with hybrid sampling;
+//! - `cc`: components;
 //! - `kcore`: core numbers (Liu et al. SIGMOD 2025);
 //! - `tc`: triangles per node, clustering and transitivity; the result is the per-node
 //!   counts, and `triangles` in the line their total, as GAP and GBBS print it;
@@ -19,7 +19,8 @@
 //! - `sssp`: Δ-stepping from each source, the bucket width of the data rule (computed
 //!   once, before the timed searches), on the costs of the undirected pairs: an integer
 //!   from 1 to 255 drawn from {min(u, v), max(u, v)}, as `run.py pair_costs` gives every
-//!   other tool.
+//!   other tool;
+//! - `strong`, `tarjan`: the strong components of a directed graph (`strong.rs`).
 //!
 //! Prints one JSON line: `load_seconds` (reading the arrays into the heap),
 //! `seconds_all`, and `seconds`: the median of `--reps` runs for the whole-graph
@@ -39,7 +40,7 @@ use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::time::Instant;
 
 use everygraph_core::{Memory, par};
-use everygraph_kernels::components::{WccOptions, wcc};
+use everygraph_kernels::components::wcc;
 use everygraph_kernels::edge_map::{EdgeMap, Raw, Settings, Source};
 use everygraph_kernels::kcore::kcore;
 use everygraph_kernels::pagerank::{PageRank, PullLists, pagerank, strength};
@@ -47,6 +48,8 @@ use everygraph_kernels::sssp::{Sssp, delta, sssp};
 use everygraph_kernels::traversal::{Bfs, bfs};
 use everygraph_kernels::triangles::triangles;
 use everygraph_kernels::weights::Weights;
+
+mod strong;
 
 /// Reads little-endian words in blocks, so the peak is the array and one block.
 fn read_words<const W: usize, T>(path: &Path, from: fn([u8; W]) -> T) -> Vec<T> {
@@ -104,14 +107,18 @@ impl Output {
     }
 }
 
-/// The cost of the pair {u, v}: `pair_costs` of `bench/runners/run.py`.
-fn cost(u: u32, v: u32) -> f64 {
+/// The bits drawn for the pair {u, v}.
+fn mix(u: u32, v: u32) -> u64 {
     let key = (u64::from(u.min(v)) << 32) | u64::from(u.max(v));
     let mut z = key.wrapping_add(0x9E37_79B9_7F4A_7C15);
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^= z >> 31;
-    (1 + z % 255) as f64
+    z ^ (z >> 31)
+}
+
+/// The cost of the pair {u, v}: `pair_costs` of `bench/runners/run.py`.
+fn cost(u: u32, v: u32) -> f64 {
+    (1 + mix(u, v) % 255) as f64
 }
 
 /// One run of a whole-graph kernel.
@@ -134,13 +141,7 @@ fn whole<S: Source>(plan: &EdgeMap<'_, '_, S>, kernel: &str, memory: &Memory) ->
             let words = r.values.iter().map(|x| x.to_bits()).collect();
             Output { words, width: 8 }
         }
-        "cc" => {
-            let options = WccOptions {
-                sample: true,
-                ..WccOptions::default()
-            };
-            Output::u32s(wcc(plan, memory, options).expect("wcc").iter().map(load))
-        }
+        "cc" => Output::u32s(wcc(plan, memory, true).expect("wcc").iter().map(load)),
         "kcore" => Output::u32s(kcore(plan, true, memory).expect("kcore").iter().copied()),
         "tc" => {
             let t = triangles(plan, memory, Settings::default()).expect("triangles");
@@ -149,6 +150,70 @@ fn whole<S: Source>(plan: &EdgeMap<'_, '_, S>, kernel: &str, memory: &Memory) ->
         }
         other => panic!("unknown --kernel {other}"),
     }
+}
+
+/// `reps` runs of a kernel of the symmetric lists, or one from each source: the seconds of
+/// each, and the last result or that of the first source.
+fn undirected(
+    offsets: &[u64],
+    targets: &[u32],
+    kernel: &str,
+    threads: NonZeroUsize,
+    reps: usize,
+    sources: &[u32],
+) -> (Vec<f64>, Option<Output>) {
+    let search = matches!(kernel, "bfs" | "sssp");
+    let csr = Raw::new(offsets, targets).expect("a CSR");
+    let costs: Vec<f64> = if kernel == "sssp" {
+        let rows = offsets.windows(2).zip(0_u32..);
+        rows.flat_map(|(w, u)| {
+            let list = &targets[usize::try_from(w[0]).expect("an offset")
+                ..usize::try_from(w[1]).expect("an offset")];
+            list.iter().map(move |&v| cost(u, v))
+        })
+        .collect()
+    } else {
+        Vec::new()
+    };
+
+    let memory = Memory::unlimited();
+    par::with_threads(threads, || {
+        EdgeMap::with(&csr, &memory, Settings::default(), |plan| {
+            let mut secs = Vec::new();
+            let mut out = None;
+            if !search {
+                for _ in 0..reps {
+                    let t = Instant::now();
+                    let o = whole(&plan, kernel, &memory);
+                    secs.push(t.elapsed().as_secs_f64());
+                    out = Some(o);
+                }
+                return (secs, out);
+            }
+            let width = (kernel == "sssp").then(|| delta(&plan, &costs));
+            let checked = Weights::check(&costs).expect("costs");
+            for &s in sources {
+                let t = Instant::now();
+                let o = if kernel == "bfs" {
+                    let p = Bfs {
+                        parents: true,
+                        ..Bfs::default()
+                    };
+                    let hops = bfs(&plan, Some(&plan), s, &p, &memory).expect("bfs");
+                    secs.push(t.elapsed().as_secs_f64());
+                    Output::u32s(hops.distance.iter().copied())
+                } else {
+                    let d = sssp(&plan, checked, s, &Sssp { delta: width }, &memory).expect("sssp");
+                    secs.push(t.elapsed().as_secs_f64());
+                    let words = d.bits.iter().map(|b| b.load(Relaxed)).collect();
+                    Output { words, width: 8 }
+                };
+                out.get_or_insert(o);
+            }
+            (secs, out)
+        })
+    })
+    .expect("a thread pool")
 }
 
 fn main() {
@@ -182,58 +247,12 @@ fn main() {
     let t = Instant::now();
     let offsets = read_words(&graph.join("offsets.u64"), u64::from_le_bytes);
     let targets = read_words(&graph.join("targets.u32"), u32::from_le_bytes);
-    let csr = Raw::new(&offsets, &targets).expect("a CSR");
     let load = t.elapsed().as_secs_f64();
-    let costs: Vec<f64> = if kernel == "sssp" {
-        let rows = offsets.windows(2).zip(0_u32..);
-        rows.flat_map(|(w, u)| {
-            let list = &targets[usize::try_from(w[0]).expect("an offset")
-                ..usize::try_from(w[1]).expect("an offset")];
-            list.iter().map(move |&v| cost(u, v))
-        })
-        .collect()
+    let (secs, out) = if matches!(kernel, "strong" | "tarjan") {
+        strong::run((offsets, targets), kernel, threads, reps, &a)
     } else {
-        Vec::new()
+        undirected(&offsets, &targets, kernel, threads, reps, &sources)
     };
-
-    let memory = Memory::unlimited();
-    let (secs, out) = par::with_threads(threads, || {
-        EdgeMap::with(&csr, &memory, Settings::default(), |plan| {
-            let mut secs = Vec::new();
-            let mut out = None;
-            if !search {
-                for _ in 0..reps {
-                    let t = Instant::now();
-                    let o = whole(&plan, kernel, &memory);
-                    secs.push(t.elapsed().as_secs_f64());
-                    out = Some(o);
-                }
-                return (secs, out);
-            }
-            let width = (kernel == "sssp").then(|| delta(&plan, &costs));
-            let checked = Weights::check(&costs).expect("costs");
-            for &s in &sources {
-                let t = Instant::now();
-                let o = if kernel == "bfs" {
-                    let p = Bfs {
-                        parents: true,
-                        ..Bfs::default()
-                    };
-                    let hops = bfs(&plan, Some(&plan), s, &p, &memory).expect("bfs");
-                    secs.push(t.elapsed().as_secs_f64());
-                    Output::u32s(hops.distance.iter().copied())
-                } else {
-                    let d = sssp(&plan, checked, s, &Sssp { delta: width }, &memory).expect("sssp");
-                    secs.push(t.elapsed().as_secs_f64());
-                    let words = d.bits.iter().map(|b| b.load(Relaxed)).collect();
-                    Output { words, width: 8 }
-                };
-                out.get_or_insert(o);
-            }
-            (secs, out)
-        })
-    })
-    .expect("a thread pool");
     let out = out.expect("at least one run");
     if let Some(path) = a.get("dump") {
         out.dump(path);

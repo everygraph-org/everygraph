@@ -99,7 +99,9 @@ runs the table again.
 | Core numbers | 0.572 | 0.455 (Parallel-KCore) | 1.26 |
 
 **Exploratory,** quiet host, time over that of GAP. The row of PageRank is older than the lines of
-48 nodes: on six graphs an iteration then took 0.62 to 1.01 of the time before.
+48 nodes: on six graphs an iteration then took 0.62 to 1.01 of the time before. The row of the
+triangles is older than the count by identifier, which takes 0.40 of the time before on
+roadNet-CA.
 
 | Kernel | com-orkut | com-livejournal | rmat-20-a570 | web-google | roadNet-CA | Issue |
 |---|--:|--:|--:|--:|--:|---|
@@ -516,8 +518,8 @@ time on a loaded host in runs taken in turn. Record: `3ee50142d:docs/FINDINGS.md
 ### Kernels
 
 - **PageRank keeps one exact sum for each worker.** One for each block costs 4 % on com-orkut.
-- **Triangles use the rank of a node, not its identifier:** 19 % fewer instructions and 15 %
-  fewer cycles on com-orkut.
+- **Triangles use the rank of a node, not its identifier,** where degrees differ: 19 % fewer
+  instructions and 15 % fewer cycles on com-orkut. Where they are flat, the next section.
 - **`BLOCKS`, 16** (`triangles.rs`). Two long lists are compared in blocks of 4 nodes. Wrong
   guesses of the processor fall from 5,002 to 1,458 M on com-orkut and from 1,518 to 410 M on
   rmat-20-a570. Time on 16 threads, quiet host: com-orkut 0.74, rmat-20-a570 0.69,
@@ -531,8 +533,117 @@ time on a loaded host in runs taken in turn. Record: `3ee50142d:docs/FINDINGS.md
   Without the pass: 0.86 to 0.92 of the time on 16 threads, on eight graphs, quiet host.
 - **`REST` of the strong components,** a quarter. One thread finishes the rest when it is at most
   a quarter of the graph: 0.70, 0.64 and 0.76 of the time on 16 threads (web-google, roadNet-CA
-  with one-way streets, sx-stackoverflow, quiet host). A half is as fast and its copy may be
-  twice as large. An eighth is 12 % slower on web-google.
+  with one-way streets, sx-stackoverflow, quiet host, before the two searches of a source ran at
+  once). A half is as fast and its copy may be twice as large. An eighth is 12 % slower on
+  web-google.
+
+### Components, strong components and triangles
+
+A loaded host. A ratio is the median over runs in turn, with the least and the most in brackets
+where the runs spread. "Arrays" and "file" are plain arrays and the encoded lists in memory.
+Every form gave the same hash on every graph.
+
+- **`FLAT`, 8** (`triangles.rs`). Triangles are counted on the graph's own lists, by identifier,
+  when the mean degree of the node of an entry is at most 8. Cycles by identifier over cycles by
+  rank, one thread, arrays / file, with that mean:
+
+  | Graph | Mean | Arrays | File |
+  |---|--:|--:|--:|
+  | path-1m | 2 | 0.38 | 0.45 |
+  | forest-20 | 3 | 0.32 | 0.52 |
+  | roadNet-CA | 3.2 | 0.33 | 0.40 |
+  | cit-patents | 21 | 0.74 | 0.72 |
+  | rmat-20-a250 | 33 | | 0.95 |
+  | an R-MAT of 2^17 nodes | 37 | 1.00 | 1.23 |
+  | dblp-author-paper | 51 | 0.56 | 1.39 |
+  | web-google, com-livejournal, com-youtube | above | 1.14, 0.75, 0.86 | 1.70, 1.12, 1.97 |
+
+  Between 8 and 32 the mean does not say which form is faster on the file, where a count by
+  identifier decodes a list again for each pair. Made graphs of 500,000 or 1,000,000 nodes, file,
+  one thread, median of 5 or 7 runs in turn, instructions / cycles by identifier over by rank.
+  "Near" is each node with the nearest on each side, "window" pairs near each other, "uniform"
+  random pairs:
+
+  | Mean, about | Near | Window | Uniform |
+  |--:|--:|--:|--:|
+  | 8 | 1.09 / 0.93 | 1.11 / 0.84 | 1.14 / 0.73 |
+  | 12 | 1.32 / 1.40 | 1.32 / 0.99 | 1.38 / 0.79 |
+  | 20 | 2.02 / 2.30 | 1.86 / 1.65 | 2.00 / 0.83 |
+  | 30 | 2.23 / 2.48 | 2.04 / 0.90 | 2.09 / 0.94 |
+
+  So 8 is the highest of these at which no family loses cycles. Its gain on the file is in cycles
+  only: at 4 the near graph takes 0.76 of the instructions. On arrays all three gain up to 20 (0.48
+  to 0.80 of the cycles). The price of 8 is the gain on cit-patents. The sum has no bound on the
+  degree of one node: with one of 4,096, a graph of 1.28 M nodes of mean degree 4 and a hub of
+  31,248 passed as flat and took 3.9 times the instructions on the file. On arrays that graph loses
+  by it: 0.87 of the instructions of before by rank, 0.53 by identifier.
+  On 16 threads the time is 0.40 and 0.67 of that before on arrays, 0.37 and 0.52 on the file
+  (roadNet-CA, forest-20). roadNet-CA takes 514 M instructions in place of 1,338 on arrays.
+  On one thread it is 2.1 times the time of GAP, forest-20 1.8: GAP counts the triangles of the
+  graph, and not those of each node.
+- **Triangles on web-google and com-livejournal: the loss over GAP is not from the threads.**
+  Median cycles over those of GAP, arrays, on one thread / 8 threads on one L3 cache / 8 on two /
+  16 on both: web-google 1.15 / 1.04 / 1.01 / 1.09, com-livejournal 1.53 / 1.39 / 1.41 / 1.57.
+  - The other L3 cache costs both programs the same: 1.10 and 1.14 of the cycles on web-google,
+    1.06 and 1.05 on com-livejournal.
+  - Without the additions to the shared counters of the nodes, web-google takes 0.88 of the
+    cycles on one thread and 0.73 to 0.81 on more. com-livejournal shows no difference that is
+    larger than the noise. GAP has no such counters: it counts the triangles of the graph.
+  - The ranks and the copy are 10 % of the time on one thread on both. On 16 threads they are 25 %
+    on web-google, 3 and 12 ms of 60, and 10 to 16 % on com-livejournal.
+  - The busiest of 16 workers reads 1.3 to 1.7 times the mean on web-google, and 1.7 to 1.8 on
+    com-livejournal. The host was loaded, so a worker on a busy core reads less. The first worker
+    without a task waits for the last fifth of the count on web-google, for 3 % on
+    com-livejournal.
+- **Components read each list once, and leave it in the giant component** (`components.rs`). Time
+  over a pass that reads every list whole, 16 threads, file: com-livejournal 0.54, com-orkut
+  0.61, rmat-20-a570 0.57, com-youtube 0.65, sx-stackoverflow 0.67, dblp-author-paper 0.89,
+  web-google 0.91, forest-20 0.93, cit-patents 0.93, rmat-20-a250 0.95, roadNet-CA 1.06.
+  A pass that samples a few neighbours first, on the same graphs: 1.09, 0.66, 0.75, 1.29, 0.84,
+  1.29, 1.38, 0.81, 1.53, 1.14, 0.97. With the first two neighbours, as GAP does: 0.74, 0.76,
+  0.76, 1.18, 0.67, 1.21, 1.06, 1.47, 1.20, 0.77, 1.66.
+- **Why a sample loses in crawl order.** The first neighbours of a node are in its own cluster:
+  after the first neighbour of each node of web-google no component is a giant, and the second
+  pass still reads all the entries. The first two leave it 3.5 %, but were read in a pass of
+  their own.
+- **`DRAWN`, 1,024** (`components.rs`). The hub is the node of highest degree among them. The number
+  was not varied: beside the constant stands why no value can harm. FastCC pushes from the hub
+  before the pass: with that step the times are level, so it is not there.
+  Time over the full pass / over the pass that samples / over GAP, arrays, median of 3 rounds
+  where the table says no other number:
+
+  | Graph | 1 thread | 16 threads |
+  |---|--:|--:|
+  | com-orkut | 0.16 / 0.23 / 0.45 | 0.32 / 0.48 / 0.74 |
+  | twitter-2010, both directions | 0.09 / 0.33 / 0.22 | 0.29 / 0.67 / 0.70 (2 rounds) |
+  | com-friendster | 0.18 / 0.58 / 0.93 (1 round) | 0.07 / 0.63 / 0.62 (2 rounds) |
+  | sk-2005, both directions | | 0.44 / 0.84 / 0.66 |
+
+  GAP waits for work asleep here (`OMP_WAIT_POLICY=passive`), or it loses 5 times on a loaded
+  host.
+- **The table of the sizes is gone from the numbers of components** (`by_key.rs`, `KEYS`, 512).
+  The roots are sorted by size in parallel, and no loop has a step for each possible size. The
+  number of keys was not varied: beside the constant stands what bounds its cost.
+  Time over the table, arrays, on 1 / 4 / 16 threads: roadNet-CA 0.96 / 0.95 / 0.92, com-youtube
+  1.07 / 1.09 / 0.88, forest-20 (many components) 1.17 / 0.95 / 0.90. The runs spread by
+  a fifth, so only the instructions are sure: 0.89, 0.99 and 1.03.
+- **The two searches of one source run at once** (`scc.rs`), from the hub by the product of the
+  two degrees. Time over Tarjan's algorithm on one thread and arrays:
+
+  | 16 threads, median of 5 | Arrays | File | PASGAL | GBBS |
+  |---|--:|--:|--:|--:|
+  | web-google | 0.35 [0.26, 0.38] | 0.42 [0.36, 0.44] | 0.27 [0.21, 0.52] | 1.09 [0.82, 1.30] |
+  | roadNet-CA, one-way streets | 0.69 [0.40, 0.83] | 0.75 [0.69, 0.99] | 0.58 [0.50, 0.68] | 2.69 [1.81, 2.91] |
+  | sx-stackoverflow | 0.055 [0.050, 0.075] | 0.071 [0.070, 0.097] | 0.053 [0.050, 0.071] | 0.075 [0.059, 0.078] |
+
+  On one thread and arrays: web-google 0.87, the road graph 1.53, sx-stackoverflow 0.21. The form
+  before, with one search after the other from a random source: 1.57 to 1.8, 2.07 to 2.33 and
+  0.29 to 0.33. The road graph is roadNet-CA with a quarter of its streets in one direction.
+- **Local search in strong components was dropped.** A push went on from the nodes that it
+  claimed for about 512 entries, as in PASGAL. On the road graph with one-way streets it took
+  0.70 of the time on 16 threads and 1.3 on one, and web-google gained nothing that the noise
+  shows. The entries that it reads depend on the threads, so a count of the work would no longer
+  be equal from run to run.
 
 ### Shortest paths
 
