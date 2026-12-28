@@ -159,7 +159,8 @@ communities.
 - On the families of the validation matrix, block order does not beat id order by more than the
   spread between seeds, or costs more time than its quality is worth (#455).
 - Three iterations fall below the best reference tool by more than that spread. They do on
-  web-google, by 0.0001, and on two LFR graphs, by 0.0003 ([FINDINGS](../FINDINGS.md#quality-of-the-communities), #455).
+  web-google and on two LFR graphs, by 0.0001 at most
+  ([FINDINGS](../FINDINGS.md#quality-of-the-communities), #455).
 - The reads of refinement do not follow the model on com-friendster (#1134).
 - A rule that costs less on forests also finds the nested groups with every seed (#455).
 - A graph where the wide rows take more time than all the others.

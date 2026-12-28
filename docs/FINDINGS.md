@@ -379,9 +379,10 @@ GVE-Leiden. Exploratory; no measure here depends on the load. Every tool runs wi
 defaults on the same graph: no loops, no directions, a pair counted once or by the sum of its
 weights. The resolution is 1, with 7 seeds. [oracle/README.md](../oracle/README.md#the-quality-of-the-communities)
 has the tools, the measures and the commands; the rows are in `bench/results/quality/exploratory/`.
-Those of Everygraph are in the three files that end with `9ec9131c3be3`, which is the code of
-`4473b28db`. In the other files only the rows of the references count: those of Everygraph come from
-an earlier rule. leidenalg did not run on com-livejournal, cit-patents and dblp-author-paper.
+Those of Everygraph are in the three files that end with `9ec9131c3be3`, the revision of the
+harness; the program is that of `4e7a842e5`, and its code of Leiden is that of `4473b28db`. In the
+other files only the rows of the references count: those of Everygraph come from an earlier rule.
+leidenalg did not run on com-livejournal, cit-patents and dblp-author-paper.
 
 The numbers are the mean Q. A difference in **bold** is one that the seeds show: an exact
 permutation test on the two sets of seeds gives p < 0.01.
@@ -405,8 +406,10 @@ permutation test on the two sets of seeds gives p < 0.01.
   seeds show it. The references run two or three.
 - **With three iterations** it is above the best reference on four graphs, below on one by
   0.0001, and on the other seven the seeds do not tell them apart.
-- **`--fast` has the quality of the default:** the seeds tell them apart on web-google, where it
-  is 0.0001 below, and on the synthetic bipartite graph, where it is 0.018 below.
+- **`--fast` has the quality of the default:** of these twelve graphs, the seeds tell them apart
+  on web-google, where it is 0.0001 below, and on the synthetic bipartite graph, where it is 0.018
+  below. Of the planted graphs below, they do on planted-20x100-80-8, where it is 0.014 below, and
+  on lfr-0.2 and lfr-0.4, where it is 0.0002 and 0.0001 above.
 - **No community of ours is disconnected.** The two Louvain programs, `PLM` and igraph's
   multilevel, leave some in 56 of their 154 partitions each.
 - **Two seeds give partitions that differ far more than their Q.** The element-centric likeness
@@ -414,15 +417,16 @@ permutation test on the two sets of seeds gives p < 0.01.
   0.45 on cit-patents and 0.40 on dblp-author-paper. The references have 0.38 to 0.98 on those
   graphs. Three iterations add 0.02 to 0.15.
 - **The groups that SNAP knows** are inside our communities, which are far larger: the community
-  that fits one best holds 0.97 of it on com-livejournal and 0.86 on com-youtube, with a
+  that fits one best holds 0.97 of it on com-livejournal and 0.86 on com-youtube, with a mean
   precision of 0.11 and 0.01. No tool is above 0.17 and 0.021.
 
-**Graphs with planted groups:**
+**Graphs with planted groups.** The likeness is a mean too; `oracle-ref quality report` prints
+medians.
 
 | Graph | Default | 3 iterations | `--fast` | Best reference | Default − best | Likeness to the planted groups: default, best |
 |---|--:|--:|--:|---|--:|---|
 | planted-20x100-80-8 | 0.2660 | 0.2851 | 0.2517 | igraph Leiden 0.2840 | **−0.0180** | not kept |
-| lfr-0.2 | 0.7782 | 0.7783 | 0.7783 | 4 of 6 tools 0.7783 | **−0.00018** | 0.70, 0.72 |
+| lfr-0.2 | 0.7782 | 0.7783 | 0.7783 | igraph Leiden 0.7783 | **−0.00018** | 0.70, 0.72 |
 | lfr-0.4 | 0.5807 | 0.5808 | 0.5808 | igraph Leiden 0.5809 | **−0.00023** | 0.55, 0.56 |
 | lfr-0.6 | 0.3805 | 0.3810 | 0.3803 | igraph Leiden 0.3811 | **−0.00060** | 0.33, 0.34 |
 | lfr-0.7 | 0.2782 | 0.2837 | 0.2783 | igraph Leiden 0.2831 | **−0.00486** | 0.20, 0.20 |
@@ -431,7 +435,7 @@ permutation test on the two sets of seeds gives p < 0.01.
 | nested-sbm-0.6 | 0.7514 | 0.7514 | 0.7514 | 6 of 6 tools 0.7514 | +0.0000 | 1.00, 1.00 |
 | nested-sbm-0.7 | 0.7248 | 0.7248 | 0.7248 | 6 of 6 tools 0.7248 | +0.0000 | 1.00, 1.00 |
 
-**No other order of the nodes gives better communities than the published one.** On web-google,
+**Neither of two other orders of the nodes gives a higher Q than the published one.** On web-google,
 roadnet-ca and wiki-clickstream, with one iteration and with three, the seeds never show ids at
 random, or an order by recursive bisection, above the ids as published. They show them below in
 three cases, all with one iteration: roadnet-ca at random by 0.0002 and by bisection by 0.0001, and
