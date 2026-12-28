@@ -47,13 +47,13 @@
 # `+oracle`, `+seeded`), unless $EVERYGRAPH_BASE is no commit of origin/dev: a merge need not run the gate on that tree again. A green `changed`
 # records the packages whose tests it ran.
 #
-# `merge`, `full` and `changed` run on the half of the cores of the host lock's class `gate`
-# (tools/host_lock.sh), so a long run (a mutant run, the nightly sizes) on the other half
-# never holds them up. Their test steps that use the whole half (nextest, the doctests)
-# take the class's lock, which every gate of this user takes, from any worktree: gates at
+# A gate uses every core, and half of them while a measurement of time runs
+# (tools/host_lock.sh). A long run (a mutant run, the nightly sizes) gets what it leaves. The
+# test steps of `merge`, `full` and `changed` that use every core (nextest, the doctests)
+# take the lock of the class `gate`, which every gate of this user takes, from any worktree: gates at
 # once take turns. The nextest steps (`changed`, `nextest`) come after a step that builds
 # their tests without the lock (`--no-run`, the same profile, features and target
-# directory), so the lock holds only the run. `fast` takes no lock and keeps every core. The
+# directory), so the lock holds only the run. `fast` does not take it. The
 # oracle and the Python package do not take it: they use a few cores at a time, and other
 # steps fill the rest. Inside a long run (EVERYGRAPH_HOST_CLASS=long) the gate takes the
 # class `long` instead.
@@ -105,7 +105,7 @@ fi
 # shellcheck source=tools/host_lock.sh
 . tools/host_lock.sh
 class=${EVERYGRAPH_HOST_CLASS:-gate}
-[ "$mode" = fast ] || [ "$mode" = list ] || host_pin "$class"
+[ "$mode" = list ] || [ "$class" != gate ] || gate_cores
 if [ "$mode" = merge ] && [ "$class" = gate ]; then
   echo $$ >"$host_first"
   export EVERYGRAPH_GATE_FIRST=$$
@@ -221,7 +221,7 @@ run_step() {
     [ "$taken" = 0 ] || env+=(EVERYGRAPH_LOCK_HELD="$class")
   fi
   t0=$SECONDS
-  "${env[@]}" "$@" 7>&- 8>&- </dev/null >"$dir/$name.out" 2>&1 || status=$?
+  "${env[@]}" "$@" 6>&- 7>&- 8>&- </dev/null >"$dir/$name.out" 2>&1 || status=$?
   [ "$taken" = 0 ] || exec 8>&-
   if [ $status = 0 ]; then
     echo "[gate] $name ok ($((SECONDS - t0)) s)"
@@ -284,10 +284,10 @@ s() {
 
 nightly=$(cat tools/nightly-toolchain)
 tree_borrows="-Zmiri-tree-borrows -Zmiri-ignore-leaks"
-# A test under Miri fails after 8 minutes here, after 20 on a CI runner, which is slower
-# (.config/nextest.toml).
-miri_profile=miri-local
-[ "${CI:-}" != true ] || miri_profile=default-miri
+# A test under Miri fails after 8 minutes here, after 20 on a CI runner and in the long-run
+# queue, which are slower (.config/nextest.toml).
+miri_profile="miri-local"
+if [ "${CI:-}" = true ] || [ "$class" != gate ]; then miri_profile="default-miri"; fi
 target=${CARGO_TARGET_DIR:-$PWD/target}
 steps() {
 s fast lint fmt tools/check_fmt.sh

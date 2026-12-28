@@ -5,7 +5,8 @@
 # host lock's class `gate`: two gates at once run their nextest step one after the other,
 # the second says that it waits and for how long; `fast` takes no lock. The class `long`:
 # a mutant run waits only for another long run, and a gate's test step and a mutant run
-# go at once, each on its half of the cores. The lanes: steps of two lanes run at once,
+# go at once, each on every core. While a measurement of time has the cores, a gate stays on
+# its half, and no measurement starts while a gate runs. The lanes: steps of two lanes run at once,
 # and the messages, the log, the failed and the skipped lists keep the order of the list,
 # also when two steps fail at once. `changed`: the tests of the changed packages and of
 # their dependents, built first without the lock, and the oracle's seeded half only when a
@@ -104,7 +105,7 @@ touch "$tmp/release-e"
 expect "a gate's test step runs while a long run holds the class long" "gate: green full" \
   "$(EVERYGRAPH_LOCK_WAIT_S=1 gate e full --only nextest)"
 exec 7>&-
-# ... and a mutant run and a gate's test step run at once, each on its half of the cores.
+# ... and a mutant run and a gate's test step run at once, each on every core.
 : >"$tmp/steps"
 (FAKE=m "$src/tools/mutants.sh" crate x >/dev/null 2>"$tmp/err-m") & pids+=($!)
 await "$tmp/steps" "start m"
@@ -115,14 +116,43 @@ touch "$tmp/release-m" "$tmp/release-f"
 wait "${pids[@]}"; pids=()
 expect "both end, the gate green" "end f,end m gate: green full" \
   "$(grep end "$tmp/steps" | sort | paste -sd,) $(cat "$tmp/out-f")"
+. "$src/tools/host_lock.sh"
+expect "both on every core" "$(taskset -pc $$ | sed 's/.*: //') $(taskset -pc $$ | sed 's/.*: //')" \
+  "$(cat "$tmp/cpus-f") $(cat "$tmp/cpus-m")"
+timing() { (time_cores && echo free || echo taken); }  # whether a measurement could start
 if [ "$(lscpu -p=CORE | grep -v '^#' | sort -u | wc -l)" -gt 1 ]; then
-  . "$src/tools/host_lock.sh"
   cpus() { taskset -c "$1" sh -c 'taskset -pc $$' | sed 's/.*: //'; }
   expect "the halves are disjoint and hold every CPU" "$(lscpu -p=CPU | grep -v '^#' | sort -n | paste -sd,)" \
     "$(printf '%s,%s' "$(host_half gate)" "$(host_half long)" | tr , '\n' | sort -n | paste -sd,)"
-  expect "the gate runs on the class gate's half, the mutants on the class long's" \
-    "$(cpus "$(host_half gate)") $(cpus "$(host_half long)")" "$(cat "$tmp/cpus-f") $(cat "$tmp/cpus-m")"
+  half=$(cpus "$(host_half gate)")
+  touch "$tmp/release-t"
+  expect "no gate: a measurement of time may start" free "$(timing)"
+  time_cores
+  for mode in "full --only nextest" "fast --only fmt"; do
+    # shellcheck disable=SC2086  # words of a command
+    gate t $mode >/dev/null
+    expect "while a measurement has the cores, \`$mode\` runs on the half of the gates" "$half" "$(cat "$tmp/cpus-t")"
+  done
+  exec 6>&-
+  echo $$ >"$tmp/everygraph-time.first"
+  gate t full --only nextest >/dev/null
+  expect "and while one waits as first" "$half" "$(cat "$tmp/cpus-t")"
+  echo 999999999 >"$tmp/everygraph-time.first"
+  gate t full --only nextest >/dev/null
+  expect "not for one that is gone" "$(taskset -pc $$ | sed 's/.*: //')" "$(cat "$tmp/cpus-t")"
+  rm "$tmp/everygraph-time.first"
 fi
+: >"$tmp/steps"
+gate u fast --only fmt >/dev/null & pids+=($!)
+await "$tmp/steps" "start u"
+expect "while a gate runs, also without the lock, no measurement starts" taken "$(timing)"
+touch "$tmp/release-u"; wait "${pids[@]}"; pids=()
+expect "once it has ended, one may" free "$(timing)"
+for class in gate long; do
+  exec 7>>"$tmp/everygraph-$class.lock"; flock -n 7
+  expect "nor while the class $class is held by what knows no cores lock" taken "$(timing)"
+  exec 7>&-
+done
 
 # A gate started from a shell that ignores SIGINT (a background job) runs its steps with
 # SIGINT at its default: the Python package's Ctrl-C tests need it.

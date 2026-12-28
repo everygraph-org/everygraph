@@ -58,10 +58,13 @@ and every tight-limit run completes. `--limit` is the memory of the cells that r
 once, and `--jobs N` the graphs at once. A timed subset takes `--jobs 1`
 (`bench/README.md`, "The validation matrix"; ADR 0035).
 
-**The host lock** (`tools/host_lock.sh`) has two classes, each on its half of the cores:
-`gate`, the test steps of the gates of every worktree, a merge gate first; and `long`, the
-queue and `tools/mutants.sh`. Runs of one class take turns; the two go at once. `fast`
-takes no lock.
+**The host lock** (`tools/host_lock.sh`) has two classes: `gate`, the test steps of the
+gates of every worktree, a merge gate first; and `long`, the queue and `tools/mutants.sh`.
+Runs of one class take turns; the two go at once. `fast` takes no lock.
+
+**The cores.** A gate uses every core. A long run that measures no time has the CPU weight
+`idle`: it gets what the others leave. While a measurement of time runs, it has half of the
+cores, and the gates the other half.
 
 ## The local gate
 
@@ -123,7 +126,7 @@ operation of any source or sink; a test runs the work for every k
 
 cargo-mutants, version 27.1.0 (`cargo install cargo-mutants --version 27.1.0 --locked`),
 changes the code one small step at a time: a mutant that no test fails on is a test gap.
-Run it under a hard memory limit.
+A run gives way to all other work, under a memory limit of its own.
 
 ```sh
 tools/mutants.sh diff origin/dev         # the product diff of your branch, and its mutant count
@@ -133,6 +136,8 @@ tools/mutants.sh file everygraph-io crates/everygraph-io/src/clock.rs  # those o
 tools/mutants.sh report                  # the last run as Markdown
 ```
 
+- **A TIMEOUT is neither caught nor missed,** and the lists give it apart: an endless loop, or
+  a host that left the run too little time. The caught and the missed do not depend on the load.
 - Each mutant runs only the tests of its own crate, and no doc test: one that only a doc
   test or another crate would catch is reported as missed.
 - The kernels, community and query crates get no whole-crate run: their faults are mostly

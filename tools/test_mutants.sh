@@ -3,7 +3,8 @@
 #
 # Test of tools/mutants.sh with a stub `cargo`: a run builds in a directory of its own, and
 # an empty one. A mutated crate left in a build directory that others use is fresh to cargo,
-# because the true source is older: the next build there takes it as it is.
+# because the true source is older: the next build there takes it as it is. And a run gives
+# way: it has the CPU weight `idle`, the time limits of the profile `queue`, every core.
 #
 #   tools/test_mutants.sh
 set -euo pipefail
@@ -16,9 +17,12 @@ expect() {  # expect NAME WANTED ACTUAL
 }
 
 mkdir -p "$tmp/repo/tools" "$tmp/bin" "$tmp/shared"
-cp "$src/tools/mutants.sh" "$src/tools/host_lock.sh" "$tmp/repo/tools/"
+cp "$src/tools/mutants.sh" "$src/tools/host_lock.sh" "$src/tools/bound.sh" "$tmp/repo/tools/"
 cat >"$tmp/bin/cargo" <<'EOF'
 #!/usr/bin/env bash
+echo "${EVERYGRAPH_CPU_WEIGHT:-none} $NEXTEST_PROFILE ${RUSTC_WRAPPER:-none} $(nproc)" >"$STUB.how"
+group=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)/cpu.idle
+cat "$group" >"$STUB.idle" 2>/dev/null || true
 echo "$CARGO_TARGET_DIR: $(ls -A "$CARGO_TARGET_DIR" 2>/dev/null | wc -l)" >>"$STUB"
 mkdir -p "$CARGO_TARGET_DIR"; touch "$CARGO_TARGET_DIR/mutated"
 EOF
@@ -30,5 +34,12 @@ run() { : >"$STUB"; "$tmp/repo/tools/mutants.sh" "$@" >/dev/null; cat "$STUB"; }
 expect "a caller's build directory is not used" "$own: 0" "$(CARGO_TARGET_DIR=$tmp/shared run crate a)"
 expect "nothing is left in it" "" "$(ls -A "$tmp/shared")"
 expect "a run starts from an empty directory" "$own: 0" "$(unset CARGO_TARGET_DIR; run file a b.rs)"
+
+expect "a run gives way, and has every core" "idle queue none $(nproc)" "$(cat "$STUB.how")"
+if [ -s "$STUB.idle" ]; then
+  expect "its control group is idle" 1 "$(cat "$STUB.idle")"
+fi
+expect "in a job of the queue it stays in the group of the job" "none queue none $(nproc)" \
+  "$(EVERYGRAPH_LOCK_HELD=long run crate a >/dev/null; cat "$STUB.how")"
 
 [ "$fails" = 0 ] || { echo "$fails failed"; exit 1; }
