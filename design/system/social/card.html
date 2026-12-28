@@ -1,8 +1,7 @@
 <!doctype html>
 <!-- SPDX-License-Identifier: Apache-2.0 OR MIT -->
-<!-- The repository's social preview, 1280 × 640 (GitHub's size). The social card of
-     design/preview/style/web.html, with the repository in place of the install command
-     and a map without labels; render.mjs draws the map and writes the PNG. -->
+<!-- The card that a link to the repository shows, 1280 × 640, the size that GitHub asks for.
+     Opened from the disk it draws itself; render.mjs writes it as everygraph-social.png. -->
 <html lang="en" data-theme="light">
 <head>
 <meta charset="utf-8">
@@ -33,5 +32,7 @@ p { font-size: var(--text-2xl); line-height: var(--lh-2xl); color: var(--ink-2);
   </div>
   <div class="map" data-theme="dark"><svg data-map='{"w":631,"h":542,"aspect":2,"zoom":2.1,"focus":0,"dx":0.55,"dy":0.1,"fs":14,"labels":"none"}' width="631" height="542"></svg></div>
 </div>
+<script src="../pages/assets/map.js"></script>
+<script>document.querySelectorAll('svg[data-map]').forEach(function (svg) { egMap(svg, JSON.parse(svg.dataset.map)); });</script>
 </body>
 </html>

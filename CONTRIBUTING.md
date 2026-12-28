@@ -13,10 +13,9 @@ What the project asks of every change:
 - **Few strong tests,** on small graphs of several families.
 - **Only the present.** Git history is the archive.
 
-This page has the rules of the product and its code. How each check works is in
-[docs/checks.md](docs/checks.md); how work is reviewed and merged, in
-[CLAUDE.md](CLAUDE.md) and [docs/WORKER.md](docs/WORKER.md); why the engine has this
-shape, in [docs/DESIGN.md](docs/DESIGN.md).
+This page has the rules of the product, its code and its numbers. How each check works is in
+[docs/checks.md](docs/checks.md); why the engine has this shape, in
+[docs/DESIGN.md](docs/DESIGN.md); who decides, in [GOVERNANCE.md](GOVERNANCE.md).
 
 ## Checks
 
@@ -31,7 +30,8 @@ tools/gate.sh list      # each step, its CI job and its command; --only NAME run
 ```
 
 `git config core.hooksPath tools/hooks` makes `git push` run `fast`. Run a gate under a
-hard memory limit (`docs/WORKER.md` § 4). When each check runs: `docs/checks.md`.
+hard memory limit: `tools/bound.sh 16G tools/gate.sh changed`. When each check runs:
+`docs/checks.md`.
 
 ### Tests
 
@@ -75,14 +75,16 @@ its reason beside it.
 
 **Nothing unused, nothing duplicated.** No unused dependency (`cargo machete`), no public
 item whose only caller is a test (`tools/unused_pub.py`), no second copy of a helper, no
-old implementation beside its replacement. Each crate says what it owns in its crate docs. A `lab/`
-directory stays, frozen, only while a benchmark spec or a tool builds or runs its code;
-then it is deleted, and its evidence is cited as `COMMIT:path`, the last commit that
-holds it. The repository names no host path (`tools/check_host_paths.py`). There is no
-line limit.
+old implementation beside its replacement. Each crate says what it owns in its crate docs. The
+code of an experiment does not enter `dev`: its result goes to the record or the issue that
+needed it, and its evidence is cited as `COMMIT:path`, a commit that holds it. The repository
+names no host path (`tools/check_host_paths.py`). There is no line limit.
 
-**Tests.** A test earns its place by the faults it would catch (`docs/WORKER.md` § 5).
+**Tests.** A test earns its place by the faults it would catch.
 
+- It names the property that it checks, and a source of truth that is not the code under test.
+  A new one names a mutant or a planted bug that it kills. Extend a test before you add one.
+- No sleep, and no assertion on the time of the clock.
 - Prefer a property, an oracle comparison or a metamorphic relation, on a path, a star, a
   grid, a random and a skewed graph, with duplicates, self-loops and isolated nodes.
 - A test that no mutant can make fail is rewritten or removed.
@@ -116,8 +118,25 @@ chooses, by such a count and never by a family's name; else the smaller harm in 
 case. An option is added only when it changes what a result means or promises, or when the
 user knows what the engine cannot; one that serves only to go faster is a defect.
 
-**No numeric bars.** No criterion says "within N×" or "under N seconds"
-(`docs/WORKER.md` § 1).
+**No numeric bars.** No criterion says "within N×" or "under N seconds". A change is accepted on
+the two guarantees and on a recorded comparison with the best known implementation, like for
+like. A gap is a finding with an issue, not a failed bar.
+
+## Numbers
+
+- **Every number is official or exploratory, and says which.** *Official*: an idle machine, the
+  benchmark harness, a result file. The README, the documentation, a paper and a release use no
+  other. *Exploratory*: taken beside other work; only a ratio of interleaved runs, a count that the
+  load does not change, or a quality that is always the same.
+- **Every number names its source,** or says that it is an estimate.
+- **A measured number stands beside its result file,** in `docs/FINDINGS.md` or `docs/DESIGN.md`.
+  The README quotes none: a number on a front page goes stale.
+- **Compare like with like,** and say it beside the number: algorithm, precision, threads, kernel
+  or whole call, durability, form of the file. Check what a reference tool really ran.
+- **Never speak in general from one kernel, one graph or one machine.** Name the case.
+- **Say what failed and what was not done** as plainly as what worked.
+- A trial of an operation that starts from a node uses at least 16 sources, drawn from a seed
+  that is written down before the measurement.
 
 ## Crates
 
@@ -137,7 +156,7 @@ Python and the command line pick it up. It lands `experimental`.
 ## The portability rule
 
 `everygraph-core` does not open files, map memory, start threads, read the clock or the
-environment, or call the operating system (DESIGN D2). Code above it reaches bytes
+environment, or call the operating system (ADR 0002). Code above it reaches bytes
 through `ByteSource` and threads through `everygraph_core::par`; `everygraph-io` is the
 one crate for the system's I/O. The checks and their gaps: `docs/checks.md`, "The
 portability rule".
@@ -156,7 +175,7 @@ portability rule".
 ## The allocation rule
 
 Every large buffer is reserved against the user's memory budget before it is allocated
-(DESIGN D11). Code that allocates takes a `Memory` handle and holds memory through the
+(ADR 0035). Code that allocates takes a `Memory` handle and holds memory through the
 core's types that own the buffer and its reservation: `NodeArray` (fixed length), `SegVec`
 (grows), `ScratchPool` (per thread), and as the last resort a `Reservation` beside
 anything else. A refusal is a typed error (`MemoryError::Budget`), never an abort. A plan
@@ -165,8 +184,8 @@ allocates. What the lints miss: `docs/checks.md`, "The allocation rule".
 
 ## The numerics rule
 
-A result has the same bits on every supported platform (DESIGN D14), by the rules R1–R15
-of `docs/research/sota-numerics.md` § 4; the docs of `everygraph_core::math` and
+A result has the same bits on every supported platform (ADR 0014), by the rules R1–R15
+of `docs/spec/numerics.md`; the docs of `everygraph_core::math` and
 `everygraph_core::rng` say how. No lint sees these: `Iterator::sum` on floats (use
 `math::sum`), `f64::max` where signed zeros or NaN can tie (use `total_cmp`), and a float
 sum whose order depends on the schedule (use `ExactSum`, or integers).
@@ -174,7 +193,7 @@ sum whose order depends on the schedule (use `ExactSum`, or integers).
 ## Integers
 
 Node ids are `u32`, edge offsets `u64`, and `usize` is only an index into memory
-(DESIGN D3). Use `NodeId` and `EdgeOffset`, whose narrowing returns an error; clippy
+(ADR 0003). Use `NodeId` and `EdgeOffset`, whose narrowing returns an error; clippy
 refuses an `as` that can lose a value. Sizes of data (file lengths, byte offsets, budgets)
 are `u64` on every target.
 
@@ -184,7 +203,7 @@ are `u64` on every target.
 Every other crate root forbids it; the root of a crate that holds one denies it, and so
 does a heap test, which includes the counting allocator of `everygraph-memtest`.
 
-To add a module, in one pull request with an independent review (`CLAUDE.md` § 4):
+To add a module, in one pull request with an independent review:
 
 1. Take `#![forbid(unsafe_code)]` from the crate's root; the workspace still denies it.
 2. Put the code in one module with a safe public interface, `#![allow(unsafe_code)]`, and
@@ -202,12 +221,13 @@ To add a module, in one pull request with an independent review (`CLAUDE.md` § 
 
 - **Simple Technical English** everywhere: short sentences, one idea each, common words,
   active voice.
-- A document describes the project as it is: no history, and no plan but the issues,
-  `docs/ROADMAP.md` and `docs/STATE.md`.
+- A document describes the project as it is: no history, and no plan but the issues and
+  `docs/ROADMAP.md`.
 - A comment says only what the code cannot: why, an invariant, a reference. It names no
-  pull request, closed issue or `lab/` path, and keeps no measurement: that goes to
+  pull request, closed issue or experiment, and keeps no measurement: that goes to
   `docs/FINDINGS.md` or an ADR.
 - Each rule is written once; other files link to it.
+- A docstring or a help text cites no section of a document: its reader cannot open it.
 - An issue is cited as `#N`, with a few words when the number alone does not tell.
 
 ## Rust version
@@ -223,15 +243,14 @@ nightly (`tools/nightly-toolchain`). The code needs 1.100 or newer: `SegVec` use
 Benchmark numbers come from the release profile (fat LTO, one codegen unit). Nothing sets
 `target-cpu=native`: code that wants AVX2 or NEON detects it at run time. Run tests
 without `--release`: the `dev` profile has `opt-level = 1` and no debug info; for the
-lines of a backtrace, set `CARGO_PROFILE_DEV_DEBUG=line-tables-only`. `lab/` is outside
-the workspace.
+lines of a backtrace, set `CARGO_PROFILE_DEV_DEBUG=line-tables-only`.
 
 ## Dependencies and licences
 
 Every source file starts with `// SPDX-License-Identifier: Apache-2.0 OR MIT`. `deny.toml`
 lists the licences a dependency may carry; adding one is a licensing decision, not a build
 fix. `Cargo.lock` is committed, and `cargo update` is a pull request of its own. The core
-takes no C or C++ dependency (DESIGN D1). A new build script or procedural macro, or one
+takes no C or C++ dependency (ADR 0001). A new build script or procedural macro, or one
 that changes, updates its row in [docs/dependencies.md](docs/dependencies.md).
 
 ## Licensing and review
@@ -248,29 +267,36 @@ agreement.
   licence from each contributor for their contribution (its section 3); MIT is shorter
   and compatible with GPL-2.0. Section 5 of Apache-2.0 says the same about inbound terms.
 - Documentation and format specifications (`docs/`, `design/`, and Markdown outside
-  `crates/` and `lab/`) are CC BY 4.0. [LICENSE-DOCS](LICENSE-DOCS) says exactly which
+  `crates/`) are CC BY 4.0. [LICENSE-DOCS](LICENSE-DOCS) says exactly which
   paths it covers; code inside those files stays `Apache-2.0 OR MIT`.
 - Code written by someone else is accepted only under a licence that `deny.toml` allows,
   with its copyright notice kept and an entry in
   [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). Say in the pull request where it
   came from. Copyleft code is not accepted.
 
-### AI-assisted contributions
+### Who submits a change answers for it
 
-Welcome, on the same terms as any other. The person who submits the pull request is its
-author: they have read and understood the change, they answer for it in review, and they
-confirm that it does not reproduce code under a licence the project cannot accept. The
-project itself is developed by AI agents; [GOVERNANCE.md](GOVERNANCE.md) says who is
-responsible for that work.
+Whatever tools helped to write it, the person who submits a pull request is its author: they
+have read and understood the change, they answer for it in review, and they confirm that it
+does not reproduce code under a licence the project cannot accept.
 
 ### Review
 
 Every change reaches `dev` through a pull request that follows
-`.github/pull_request_template.md`, is reviewed ([CLAUDE.md § 4](CLAUDE.md)) and is merged
-by squash. A rework holds no optimization; one of a kernel shows its A/B per list on a
-low-degree graph (a road graph) before the review. Behaviour follows the
-[code of conduct](CODE_OF_CONDUCT.md); security problems are reported privately, as
-[SECURITY.md](SECURITY.md) says.
+`.github/pull_request_template.md`, is reviewed and is merged by squash. Kernels, file formats,
+readers of data from outside, `unsafe`, the planner and the accounting of memory need an
+independent review.
+
+- The pull request says what changed, each box of its issue with its evidence, and what is left.
+- A box that you cannot meet is not made easier: leave it open, with the measured value.
+- A decision merges with its code: its record, its row in `docs/adr/README.md` and, when a user
+  sees it, the document that owns the subject (`design/DECISIONS.md` has the list). What a user
+  sees or types is designed before it is built.
+- A rework holds no optimization. One of a kernel shows its A/B per list on a graph of low degree
+  (a road graph) before the review.
+
+Behaviour follows the [code of conduct](CODE_OF_CONDUCT.md); security problems are reported
+privately, as [SECURITY.md](SECURITY.md) says.
 
 ### What the project commits to
 

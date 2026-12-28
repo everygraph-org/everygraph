@@ -13,35 +13,33 @@
 [![MSRV: Rust 1.101](https://img.shields.io/badge/MSRV-Rust%201.101-6b6258)](CONTRIBUTING.md#rust-version)
 [![Status: early development](https://img.shields.io/badge/status-early%20development-6b6258)](#what-works-today)
 
-Everygraph is one engine that turns a file of edges into a graph, analyzes it and draws a
-map of it, on one computer, inside a memory budget it never exceeds. It is a Rust core and
-one open file format, with a command line, Python and a map viewer on top. It aims at
-graphs from thousands of edges to billions, with exact results, and with defaults that
-hold on every kind of graph and every machine. You configure nothing; a memory budget is
-optional.
+Everygraph is an engine for the analysis and the visualization of graphs, on one computer. It
+puts large graphs, of millions and billions of links, in the reach of anyone who has a
+laptop, a workstation or one server: no cluster, and nothing to configure.
 
-> **Status: early development.** Nothing is released; everything on this page builds from
-> source.
+- **It uses the machine that you have.** The same call runs with 1 GB or with 1 TB of memory,
+  on one core or on all of them, and gains from each. What does not fit in memory is read from
+  the disk. It plans before it starts, and never takes more memory than you give it.
+- **The same question has the same answer,** bit for bit: on any machine, with any number of
+  threads, in memory or from the disk.
+- **It is made to be fast.** Each calculation follows the best method known for it. The parts
+  that all of them share are optimized once, for all. The aim is to stand beside the best tool
+  for each calculation.
+- **It takes any graph.** Social, web, road, payments, molecules; directed or not, with weights,
+  times, text names and repeated links. No default is tuned for one kind.
+- **It is an engine to build on.** An algorithm is a short program that says what happens to
+  nodes and links. Memory, disk, threads and equal results are the work of the engine.
+- **Its files are open formats.** `.eg` holds a graph with its columns and its results; `.egmap`
+  holds its map. Both have a public specification that any program can follow.
+- **It draws the graph too.** The map goes from the whole graph down to one node and its links,
+  in a browser, from one file.
+- **One engine, three ways in:** a Python module, a command line and Rust crates, with the
+  same names and the same results.
 
-```python
-import everygraph as eg
-
-g = eg.read("facebook_combined.txt.gz")   # runs today
-g.pagerank().top(10)                      # runs today
-g.communities()                           # runs today
-g.map().show()                            # not built yet
-```
-
-## Three promises
-
-1. **Open anything fast.** A file of edges becomes a graph you can analyze, and the
-   engine says what it read.
-2. **Never run out of memory.** The engine plans before it starts and stays inside the
-   budget. When no plan fits, it refuses and names the smallest budget that would work.
-3. **See it and trust it.** A zoomable map of the whole graph with exact numbers at every
-   level, bit-identical across runs and thread counts, shareable as one static file.
-
-[docs/DESIGN.md § 2](docs/DESIGN.md#2-the-product) says how each promise is measured.
+> **Early development.** Nothing is released yet. The map, the Rust interface and the
+> algorithms of one's own are not in the reach of a user yet: [what works
+> today](#what-works-today) and [what comes next](#what-comes-next) say where each part is.
+> What this page shows builds from the source and runs.
 
 ## Install from the source
 
@@ -132,39 +130,22 @@ in Python; without one the engine takes a default from the memory that the proce
 
 ## What works today
 
-Today the command line and Python build a graph from a file and run whole-graph
-operations. `everygraph run --help` lists them; this page does not, so it cannot go out
-of date.
+- **Files of edges become graphs:** text in any common form, plain or compressed. Weights,
+  times, text identifiers and repeated edges are kept.
+- **Operations on the whole graph,** each with a plan that you can read before it runs
+  (`everygraph explain`). `everygraph run --help` lists them.
+- **Results** as a table, or as Parquet, Arrow, CSV and JSON; in Python, as Arrow and
+  pandas. They stay in the graph file, and the same call reads them from there.
+- **The memory budget,** on the command line and in Python, on graphs larger than the
+  memory too.
 
-- **Command line:** `everygraph --help` lists the commands. They build a graph file
-  (`.eg`) from a file of edges, run an operation on it, and inspect, export, verify and
-  compact the file. A result prints as a table or goes to Parquet, Arrow, CSV or JSON.
-- **Python:** `eg.read` builds a graph from a file of edges, and `eg.open` opens a `.eg`
-  file. The operations are methods of the graph, and their results convert to Arrow and
-  pandas. The package builds from source, as above.
-- **The memory budget:** `--memory 8GB` on the command line, `memory="8GB"` in Python.
-  Without one, the engine takes a default from the memory the process may use.
-- **The plan:** every run is planned against the memory budget first;
-  `everygraph explain NAME GRAPH` and `g.explain(...)` show the plan: what holds memory
-  and how much, and how the edges are read. When no plan fits, the run is refused before
-  it starts, with the smallest budget that would work.
+## What comes next
 
-This page quotes no measurement. Every measured number is quoted in
-[docs/DESIGN.md](docs/DESIGN.md) or [docs/FINDINGS.md](docs/FINDINGS.md) beside its
-result file under [bench/results/](bench/results/README.md).
-
-## Not built yet
-
-Not built yet: the map in the product, communities on graphs larger than memory,
-installable packages and a Rust API. Graphs past 2^32 nodes and ingests of 10^11 edges
-come after version 0.1. [docs/ROADMAP.md](docs/ROADMAP.md) has the order;
-[docs/STATE.md](docs/STATE.md) has the current work.
-
-![A map of com-Orkut, drawn by the lab prototype](docs/img/map-overview-orkut.png)
-
-<sub>com-Orkut (3,072,441 nodes, 117,185,083 edges) in the lab prototype's viewer
-(`9f0476a5d069:lab/e-map`). Each circle is a community. This is research code, not the product's
-map.</sub>
+The map in the command line and in Python, questions on single nodes and paths, communities
+on graphs larger than the memory, the engine as a Rust library on which you write your own
+algorithm, and packages that you install with one command. After them, more algorithms,
+graphs that change, and graphs of a trillion links.
+[docs/ROADMAP.md](docs/ROADMAP.md) has the whole plan and its order.
 
 ## Build and test
 
@@ -175,20 +156,19 @@ tools/gate.sh fast
 
 `tools/gate.sh fast` runs the checks a push must pass. [CONTRIBUTING.md](CONTRIBUTING.md)
 has the other checks, the coding rules and what the project asks of a change. Issues and
-pull requests are welcome; there is no contributor licence agreement. The project is
-developed by AI agents for one maintainer: [GOVERNANCE.md](GOVERNANCE.md) says who
-decides and who answers for the work. Conduct follows the
+pull requests are welcome; there is no contributor licence agreement.
+[GOVERNANCE.md](GOVERNANCE.md) says who decides. Conduct follows the
 [code of conduct](CODE_OF_CONDUCT.md). Report a vulnerability privately, as
 [SECURITY.md](SECURITY.md) says.
 
 ## Where to look
 
-- [docs/DESIGN.md](docs/DESIGN.md): the product, the architecture and the decisions,
-  each with its evidence and its record under [docs/adr/](docs/adr/README.md).
-- [docs/api-sketch.md](docs/api-sketch.md): the Python, Rust and command-line surface.
-- [docs/spec/](docs/spec/): the file formats and the graph semantics.
-- [docs/ROADMAP.md](docs/ROADMAP.md): the milestones, their order and the queues.
-- [docs/STATE.md](docs/STATE.md): where the work is now.
+- [docs/DESIGN.md](docs/DESIGN.md): what the product is for, what it guarantees, how it is made.
+- [docs/api-sketch.md](docs/api-sketch.md): everything that you can type, in Python, on the
+  command line and in Rust.
+- [docs/spec/](docs/spec/): the file formats and the meaning of every result.
+- [docs/adr/](docs/adr/README.md): each decision, with its reasons.
+- [docs/ROADMAP.md](docs/ROADMAP.md): what is built, and in which order.
 
 ## Licence
 

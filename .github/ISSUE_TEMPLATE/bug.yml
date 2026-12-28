@@ -1,0 +1,41 @@
+name: Something is wrong
+description: A wrong result, a crash, a refusal that makes no sense, a run that is too slow.
+labels: []
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What you did, and what happened
+      description: The command or the lines of Python, and the whole text that Everygraph printed. What did you expect?
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: graph
+    attributes:
+      label: The graph
+      description: >
+        The first lines of the file, or its size, its format, and whether it is directed or has weights. A small file that
+        shows the fault is the best help. Send no private data; `everygraph info FILE.eg --json` has the counts alone.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The output of `everygraph --version`, or the commit that you built.
+    validations:
+      required: true
+  - type: input
+    id: machine
+    attributes:
+      label: Machine
+      description: The system, the processor and the memory. A container or a virtual machine, if it is one.
+    validations:
+      required: true
+  - type: textarea
+    id: plan
+    attributes:
+      label: The plan, for a refusal or a run that is too slow
+      description: The output of `everygraph explain OPERATION FILE.eg --json`, with the options of your command.
+      render: json

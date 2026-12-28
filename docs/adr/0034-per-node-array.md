@@ -1,89 +1,67 @@
-# ADR 0034 — One per-node array type, with placement
+# ADR 0034: one per-node array type, with its placement
 
-- **Status:** accepted, partly validated
-- **Decision:** D2 in [DESIGN.md](../DESIGN.md#4-decisions) (the array type that applies ADR 0002's segment rule)
-- **Date:** 2026-11-30
+- **Status:** accepted
+- **Open:** #114, u64 ids inside
+- **Open:** #309, interleaved and replicated placement, and huge pages
+- **Open:** #613, one allocation on every target
 
 ## Context
 
-At 8c2e8cdd per-node state lives in five container types: `SegVec`, `Vec<Atomic…>` with
-its own ledger reservation (four copies), `NodeCells`, SCC's `Pieces`, and the community
-crate's `Column` (`docs/research/review-2026-12/r11-architecture/synthesis.md` § 3.1, A4;
-code read). Each repeats the reservation, the error capture and the indexing. `SegVec`
-caps a segment at 1 GiB, so every operation is refused above 2^27 nodes (audit C1), and
-pair weights, sibling and raw copies hit the same cap (C2, C21, C22). Audit D-01: the
-default weighted `pagerank()` failed on a graph of 8.4 M nodes after a plan that said it
-fits.
-
-Production engines keep one array abstraction for this (GBBS's sequences, Ligra's
-arrays), with allocation policy in one place. Placement on NUMA machines and the index
-width are hard to add after many kernels use five types (r8 L1–L3, L10).
+Almost every operation holds state for each node. If each kernel brings its own container, each
+one repeats the reservation of memory, the capture of errors and the index, and each one gets a
+limit of its own. Placement on machines with several memory nodes and the width of the index
+are hard to add once many kernels depend on many types.
 
 ## Decision
 
-**One per-node array type, plain and atomic, reserved in the memory ledger, replaces the
-five.** It has, from its first version:
+**`NodeArray` is the one type for an array of fixed length, with one element per node or per
+entry, plain or atomic.** It has:
 
-- **the segment rule of ADR 0002:** one segment as large as needed on 64-bit native
-  targets; segments of at most 1 GiB on wasm32;
-- **placement:** first touch, which is right on one memory node. A place for a
-  placement setting exists in the type; interleaved or replicated read-only placement
-  and huge pages are added by #309 (server cartography) on many-core and NUMA
-  machines, where they can be measured (r8 § 4, from papers; not
-  testable on this host). The ledger counts the rounding to the page size of whatever
-  pages the array gets;
-- **a u64-capable index**, while node ids stay u32 inside kernels until #114 (ADR 0003);
-- **fallible allocation**, sized once from the registry's counted work (ADR 0032), so a
-  per-node array never grows by doubling.
+- **the segment rule of ADR 0002;**
+- **a length that is set once,** from the work that the operation declares (ADR 0032), so it
+  never grows by doubling;
+- **a reservation in the memory ledger** before the allocation, which can fail;
+- **a u64-capable index,** while node ids inside kernels stay u32 (ADR 0003);
+- **a placement.** Today there is one, first touch: a page belongs to the memory node of the
+  thread that writes it first.
 
-Kernels index it directly on 64-bit targets; no hot loop goes through a segment table
-there.
+On a 64-bit target a kernel indexes it directly. An element owns no memory of its own.
 
-## Evidence
+`SegVec` is only for an array that grows. A branded view such as `NodeCells` adds unchecked
+indexing by the nodes of one plan; it owns no other container.
 
-- r8 E1 (ADR 0002; exploratory; `docs/research/review-2026-12/r8-scale/experiments/e1.md`):
-  1 GiB segments cost 1.00× for the PageRank pull and 1.47–1.56× for union–find at 2^29
-  nodes; one large segment runs WCC and PageRank at 2^29 nodes in the product with peaks
-  within 0.3% of the plan for PageRank, and removes D-01.
-- Code read (r11 § 3.1): the five types and their four copies of the reservation code.
-- `coherence.md` § 3.10: the flat index (16 B per node; ADR 0004 condition 6) is one
-  per-node array; under the 1 GiB rule it would stop at 67 M nodes. With this type it
-  does not.
+**Pages.** One rule, `Pages::rounding`, says from which size a block holds whole pages. The
+ledger counts each block so rounded. The planner adds the most that the rule can add to the
+arrays it counts, a page less one byte for each. So a plan that fits at its smallest budget is
+not refused during its run because of rounding.
 
-Not measured: huge pages and their rounding on graphs of this size; interleaved or
-replicated placement (one socket here; rented machines need the owner, REPORT § 10);
-wasm32 with the new type. Eager commit on Windows is tested pass/fail (ADR 0002).
+On Windows the stated rule is no rounding. The process heap commits a large block in whole
+pages beside a header of its own, and neither its threshold nor its header is documented. The
+gap is less than one page for each array, and the reserve (ADR 0035) carries it.
+
+Placement is chosen from what the operating system states (memory nodes, page sizes), never
+from a measured speed (ADR 0031).
+
+## Why
+
+- **One type removes a class of failures.** With five containers, a weighted PageRank failed on
+  a graph of 8.4 million nodes after a plan that said it fits: one container had a limit that
+  the plan did not know.
+- **One large segment is right on 64-bit targets.** ADR 0002 has the measurement. PageRank on
+  2^29 nodes stays within 0.3 % of the plan's estimate (exploratory).
+- Production engines keep one array type with the allocation policy in one place (the
+  sequences of GBBS, the arrays of Ligra).
 
 ## Consequences
 
-- `NodeArray` is the type, with first-touch placement; every fixed-length per-node and
-  per-entry array is one, and `SegVec` is only a vector that grows. `NodeCells` stays as
-  a branded view over a `NodeArray<AtomicU32>`: it owns no other container, and it adds
-  only the unchecked indexing by a node of its plan (`edge_map/node.rs`), as the other
-  branded views do. #309 adds interleaved and replicated
-  placement and huge pages.
-- Page rounding has one rule, `Rounding` (`Pages::rounding`): a block of `from` bytes or
-  more holds whole pages. The ledger counts each array's blocks so rounded. The planner
-  adds the most the rule can add to the arrays it counts: a page less one byte per
-  array, the arrays of a holder bounded by its bytes (`Bytes::blocks`). So a plan that
-  fits at its smallest budget is not refused during its run by the rounding.
-- On Windows the arrays come from the process heap, which commits a large block in
-  whole pages beside a header of its own. The rule there is no rounding: the heap's
-  threshold and header are not a documented interface, so a stated rule could be
-  wrong in either direction. The gap is less than one page per array, and the reserve
-  inside the budget carries it.
-- Placement is chosen from what the operating system states (memory nodes, page sizes),
-  never from a probe of rates (ADR 0031).
+- A new operation asks for a `NodeArray` and gets its limit, its accounting and its placement
+  with it.
+- Huge pages and other placements are not used, and their gain is not known: it needs a
+  machine with several memory nodes.
 
-## What would change our mind
+## What would change it
 
-- A 64-bit platform of the validation matrix refuses one large allocation while the
-  budget allows it: that platform uses 1 GiB segments, and its kernels pay the segment
-  lookup, by an amendment of ADR 0002.
-- Huge pages cost more in rounding than they save on the matrix's graphs: they are not
-  asked for by default.
-
-## Closed by
-
-#114 (u64 ids inside); #309 (placement and huge pages, on rented machines when the owner
-pays); #22 (memory bandwidth).
+- A 64-bit platform refuses one large allocation that the budget allows: ADR 0002 says what
+  happens then.
+- Huge pages that save more time than their rounding costs, on the graphs of the validation
+  matrix. They would then be asked for by default.

@@ -1,9 +1,9 @@
 # Everygraph: the coordinator's rules
 
 Everygraph is a single-machine graph engine: a Rust core, with Python, a command line and
-a map viewer. The owner delegated its development to Claude. Sessions end and context is
-lost, so **the repository and its GitHub issues are the memory**. Follow these rules even
-when a shortcut looks safe.
+a map viewer. These are the rules for who coordinates the work in this repository. Sessions
+end and context is lost, so **the repository and its GitHub issues are the memory**. Follow
+these rules even when a shortcut looks safe.
 
 **What the owner wants**
 

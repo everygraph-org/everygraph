@@ -1,97 +1,65 @@
-# ADR 0012 — One edge-map framework
+# ADR 0012: one edge-map framework, and each kernel written once
 
 - **Status:** accepted
-- **Decision:** D12 in [DESIGN.md](../DESIGN.md#4-decisions)
-- **Date:** 2026-11-25
-- **Amended:** 2026-11-30, by the review of 2026-12 (`docs/research/review-2026-12/REPORT.md`
-  § 6.3–6.6, § 6.13): a sealed `Source` with three implementations, shared primitives,
-  and operations wired through the registry of ADR 0032.
+- **Open:** #434, the resident share as a part of the compressed source
 
 ## Context
 
-Each kernel must run over in-memory slices, mmap, sequential streams (ADR 0011),
-compressed blocks (ADR 0004) and in WebAssembly (ADR 0002). Writing each kernel once per
-source multiplies code and the chance that results differ between regimes (ADR 0014).
+A kernel must run over lists in memory, in a memory map, in a stream and in a view, compressed or
+raw, on many threads and in WebAssembly. To write it once for each of these multiplies the code
+and the chance that two forms give two results (ADR 0014).
 
 ## Decision
 
-One edge-map framework: each kernel body is written once and runs over every source,
-called as many short calls so WebAssembly engines optimize it.
+**A kernel is one body, over one node and its list.** The framework
+(`crates/everygraph-kernels/src/edge_map/`) calls it over every source, in many short calls.
 
-**The `Source` trait is sealed**, and every method beyond the core ones has a default.
-A source outside the framework cannot implement it, so a new method does not touch every
-implementation (adding one touched six). There are three sources: the **compressed**
-source, with a read mode (mapped, streamed buffered, streamed direct) and a resident
-share (ADR 0011); the **raw** source, a decode cache built under the budget (ADR 0004);
-and the **view** (ADR 0010). The flat index, the raw tier, the in-lists, the undirected
-projection and the oriented lists are derived representations, each built by a registry
-entry with counted work, under the budget (ADR 0032).
+- **The drivers** are a scan of every node that passes a filter, a scan that may stop early in a
+  list, a pass over the nodes without their lists, and a frontier in lists taken here and there.
+- **The layers above them** hold the loops that kernels share: `Frontier` (the nodes of a round
+  and of the next), `Traversal` (push or pull, for a kernel whose answer is the same either
+  way), `Buckets` (nodes ordered by an integer that goes down) and `NodeCells::unite`
+  (union–find).
+- **A shared primitive is added when its second user needs it,** not before.
 
-**Kernels are written on shared primitives**, each added when its second user needs it,
-in this order (r2):
-1. one per-node array type (ADR 0034);
-2. a frontier layer, with a direction switch only for kernels with a unique answer
-   (ADR 0014's kernel classes); out of core it reads the lists of active nodes, sparse
-   or dense per level by bytes (ADR 0011);
-3. bucketing: nodes kept in buckets by an integer priority, the lowest bucket processed
-   next (GBBS's Julienne), whose two users are k-core's peeling and SSSP's buckets;
-4. edge-balanced splitting of hub lists, public to every kernel;
-5. a deterministic group-by;
-6. sorted-list intersection;
-7. kernel bodies that return a result instead of writing through captured state.
+**A source is sealed.** The trait `Source` cannot be implemented outside the framework, and every
+method beyond the core ones has a default. There are three sources:
 
-**Operations are wired once**, by a registry entry beside the kernel (ADR 0032). No
-operation adds an arm to a central `match`.
+1. **compressed:** the lists of a file, from memory, a map or a stream (ADR 0011);
+2. **raw:** a decoded copy (ADR 0004);
+3. **view:** a mask over one of the others (ADR 0010).
 
-## Evidence
+In-lists that are built, the undirected projection and any other representation is data that one
+of these sources reads, built under the budget with counted work (ADR 0032).
 
-- **Same body, two sources — but copied, not shared**: in the prototype the per-vertex
-  loop of in-RAM PageRank (`79446ebc88b2:lab/b1-core/crates/glab-core/src/kernels.rs`, `pagerank`) and
-  of semi-external PageRank (`79446ebc88b2:lab/b1-core/crates/glab-core/src/extmem.rs`,
-  `pagerank_semiext`) is the same code, the second receiving each chunk's targets from a
-  stream. No framework was built. Components used two different algorithms (Afforest in
-  RAM, streaming union-find out of core), so for them "one body" was not shown.
-- **WebAssembly tiering** (FINDINGS § G; shared; lj, PageRank 20 iterations, 1 thread,
-  one long call; `9f0476a5d069:lab/g-wasm/results/chromium.jsonl`): 25.3 s with Chromium's defaults
-  against 5.5 s with the optimizing tier forced (`--no-liftoff`) — 4.6×. 25.3 s against
-  native single-threaded 2.81 s
-  (`9f0476a5d069:lab/g-wasm/results/native.jsonl`) is 9.0×, but that mixes tiering with wasm-vs-native.
-- Not measured: the overhead of a generic framework over hand-written kernels; compressed
-  blocks as a source.
+**An operation is wired once,** by its registry entry beside the kernel (ADR 0032). No operation
+adds an arm to a central `match`.
 
-- **Before the review of 2026-12** (`docs/research/review-2026-12/r11-architecture/synthesis.md`
-  § 3.1, code read at 8c2e8cdd): six `Source` implementations; the trait public and
-  `unsafe`; the frontier loop written four times; `push_with` private to its crate;
-  union–find's `unite` copied; one operation spread over 8 files. GBBS's BFS is about 40
-  lines because its `edgeMap` owns these idioms; a registry shortens the wiring, and only
-  primitives shorten the kernels (r2, r11 T6).
+A kernel that needs another algorithm in another regime declares both. The planner may choose
+between them only when they give the identical result.
+
+## Why
+
+- **The framework costs little.** Against kernels written by hand on orkut, raw lists, 16
+  threads, PageRank takes 1.09 to 1.10 times, components 1.05 and BFS 0.93 (official,
+  `3ee50142d:bench/results/edge-map/20261127T062155Z-3b3befb5cf63.jsonl`).
+- **Short calls matter in a browser.** One long call stays in the quick compiler of Chromium:
+  PageRank on com-livejournal took 4.6 times as long as with the optimising one forced (1 thread,
+  exploratory).
+- **Shared loops make a kernel short.** GBBS writes BFS in about 40 lines because its `edgeMap`
+  holds these loops. A registry shortens the wiring; only primitives shorten the kernels.
+- **Tried and lost:** an open trait with a source for each case. One new method changed six
+  implementations.
 
 ## Consequences
 
-- The framework (#44) runs PageRank, WCC and BFS written once, byte-identical over every
-  source, compiled to wasm32 with native-identical output. Its cost against the
-  `79446ebc88b2:lab/b1-core` kernels is in "Measured" below. A kernel is compared with the best known
-  implementation, not with our lab (`CONTRIBUTING.md`, "A kernel or a format is done only
-  with").
-- The F0 rework (`docs/research/review-2026-12/REPORT.md` § 6.13) seals the trait,
-  reduces the sources to three, and replaces the four frontier loops with the frontier
-  primitive.
-- Kernels that need a different algorithm per regime (components) declare their variants
-  to the planner, which may switch only between variants that give the identical result
-  (ADR 0014).
+- A new kernel runs in memory, mapped, streamed and on views on the day it is written.
+- Every list is checked to be in range when it is read, so the state for each node is then used
+  without a check at each access.
+- A gap to the best known implementation is looked for in the kernel first.
 
-## What would change our mind
+## What would change it
 
-- A kernel written on the framework stays slower than a hand-written kernel of the best
-  known implementation, like for like, and the cause is the framework: then that kernel
-  gets a body of its own, behind the same registry entry.
-- More than half of the core kernels need regime-specific algorithms, so that the
-  framework saves little.
-
-## Measured
-
-The framework's cost against the lab on orkut, raw source, 16 threads: PageRank `pr32`
-1.10× and `pr64` 1.09×; WCC 1.05×; BFS 0.93× (official, medians of 3,
-`bench/results/edge-map/20261127T062155Z-3b3befb5cf63.jsonl`). Against GAP on the same
-host the gaps are per kernel, and their causes are per kernel (REPORT § 4.2): BFS with
-parents 5.4× is a third pass, not the framework (r2 T5).
+- A kernel stays slower than the best known one, like for like, and the framework is the cause.
+  That kernel then gets a body of its own behind the same registry entry.
+- More than half of the core kernels need one algorithm for each regime.

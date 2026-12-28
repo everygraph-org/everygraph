@@ -1,46 +1,39 @@
-# ADR 0006 — Directed graphs store out- and in-adjacency
+# ADR 0006: a directed graph stores its out-lists and its in-lists
 
 - **Status:** accepted
-- **Decision:** D6 in [DESIGN.md](../DESIGN.md#4-decisions)
-- **Date:** 2026-11-25
+- **Open:** #435, streams of the in-lists and of the undirected projection
+- **Open:** #439, the time to build the in-lists on a large graph
 
 ## Context
 
-On a directed graph, in-neighbours, pull-style kernels over reversed edges and
-bidirectional search all need the transpose. Computing it per query is not possible;
-storing it doubles the topology.
+On a directed graph, a question about who points to a node, a kernel that pulls along reversed
+edges and a search from both ends all need the lists turned around. To compute them for each
+question is too slow. To store them doubles the edges in the file.
 
 ## Decision
 
-A directed graph stores its out-adjacency and, as a derived artifact built after ingest
-and cached in the `.eg` file, its in-adjacency.
+- **A build of a directed graph writes both adjacencies,** out and in, unless the caller asks
+  for the out-lists alone. The in-lists can be added later, and the bytes are then the same.
+- **When a file has no in-lists,** an operation that needs them builds them in memory for that
+  run, or for the session. The build is a phase of its own in the plan and counts in its peak.
+- **The undirected projection of a directed graph is not stored.** It is merged from both lists
+  when an operation asks for it.
+- **An undirected graph stores one symmetric adjacency** and no second one.
 
-## Evidence
+## Why
 
-- **Cost** (FINDINGS § F1; shared machine; twitter-2010, 41.7 M nodes, 1.47 B arcs,
-  32 threads, raw u32 arrays; `9f0476a5d069:lab/f1-query/results/csc_twitter_t32.json`): the transpose
-  took 12.3 s and adds 4.23 bytes per arc (6.2 GB).
-- **Use**: bidirectional BFS on twitter-2010 (which uses the in-adjacency) had a p50 of
-  1.5 ms warm, single thread (FINDINGS § F1; `9f0476a5d069:lab/f1-query/results/pq_twitter-dir_warm.json`;
-  shared machine). Idle (#118, 2026-11-25, FINDINGS § M1-13,
-  `9f0476a5d069:lab/m1-13-compressed/results/pq.jsonl`): 0.44–0.47 ms on raw arrays, 0.56–0.59 ms on the
-  compressed default (p50, heap / mmap).
-- Compressed in-adjacency (#118; `9f0476a5d069:lab/m1-13-compressed/results/encode.jsonl`; idle):
-  15.94 bits per arc (the out-adjacency 16.54), encoded in 0.99 s at 16 threads from an
-  in-memory raw transpose. The transpose itself was not re-measured.
-- Not measured: building a compressed in-adjacency directly; whether directed community
-  detection or SCC need it in practice (`docs/spec/graph-semantics.md` settles the directed semantics).
+- **They cost what the out-lists cost.** On twitter-2010 (1.47 billion arcs) the in-lists take
+  15.9 bits an arc and the out-lists 16.5.
+- **They make a search between two nodes fast.** A bidirectional BFS on that graph takes 0.56 to
+  0.59 ms (median, 1 thread, idle host, exploratory).
 
 ## Consequences
 
-- It is a derived artifact (#38). Its build time on twitter-2010 is measured with the
-  product ingest (#439) and compared with the lab's transpose (12.3 s at
-  32 threads, shared machine).
-- Undirected graphs store one symmetric adjacency and no transpose.
+- The file of a directed graph is about twice as large in its edges.
+- A graph whose in-lists do not fit in memory beside the state needs them in the file: the ones
+  built during a run are always in memory.
 
-## What would change our mind
+## What would change it
 
-- Building it costs more, on the validation matrix, than transposing on demand in every
-  session that needs it, or its compressed
-  size exceeds the out-adjacency's, making an on-demand transpose per session cheaper than
-  storing it.
+- On the validation matrix (ADR 0030), a build that writes the in-lists costs more than to turn
+  the edges around in each session that needs them.

@@ -1,4 +1,0 @@
-killed 973523 (europe-osm bfs-parents streamed direct, round 1) at 2026-11-30T19:45:45Z after ~150 s; read_bytes above
-read_bytes at kill: 141117349888 (708 data parts of 199194615 B) in 121 s
-2026-11-30T19:57:37Z killed 999736 after 121s, --store $EVERYGRAPH_SCRATCH/g1/stores/europe-osm --kernel bfs-parents  read_bytes: 140731215872
-2026-11-30T20:15:51Z killed 1036276 after 120s, --store $EVERYGRAPH_SCRATCH/g1/stores/europe-osm --kernel bfs-parents  read_bytes: 140626481152

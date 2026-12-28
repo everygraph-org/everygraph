@@ -3,8 +3,8 @@
 // the last slot a neutral ("other"). Simulated annealing on the worst-pair ΔE, normal and
 // colour-blind (color.mjs), against the surfaces and accent of tokens.json.
 //   node search-palette.mjs [seed] [iterations] [colours] [light L max] [dark C max]
-// The current d1–d10 is the output of seed 12 with the defaults, reordered farthest-first so
-// that d1–d5, the region set, is the best-separated five. Re-measure with measure.mjs.
+// d1–d10 of tokens.css is the output of seed 12 with the defaults, in the order that keeps the
+// first ones the farthest apart. Measure a new palette with measure.mjs.
 import fs from 'node:fs';
 import { lch2hex, lin, simLin, oklabFromLin, contrast, oklch, deltaE, separation } from './color.mjs';
 const J = JSON.parse(fs.readFileSync(new URL('../tokens.json', import.meta.url), 'utf8'));
