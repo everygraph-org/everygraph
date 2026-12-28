@@ -28,7 +28,7 @@ pub fn in_adjacency(out: &Encoded) -> Encoded {
         ..Provenance::default()
     };
     w.add_provenance(PROVENANCE, &record).unwrap();
-    w.add_section(OUT_INDEX, Kind::ADJACENCY_INDEX, &out.index, None)
+    w.add_section(OUT_INDEX, Kind::ADJACENCY_INDEX, out.index.as_bytes(), None)
         .unwrap();
     w.add_section(OUT_DATA, Kind::ADJACENCY_DATA, &out.data, None)
         .unwrap();
@@ -44,18 +44,18 @@ pub fn in_adjacency(out: &Encoded) -> Encoded {
     let file = Container::open(sink).unwrap();
     let section = |name| file.section(name).unwrap().as_slice().unwrap().to_vec();
     Encoded {
-        index: section(IN_INDEX),
+        index: AdjacencyIndex::parse(&section(IN_INDEX)).unwrap(),
         data: section(IN_DATA),
     }
 }
 
 /// The lists of `e` as a raw CSR.
 pub fn decoded(e: &Encoded) -> (Vec<u64>, Vec<u32>) {
-    let index = AdjacencyIndex::parse(&e.index).unwrap();
+    let index = &e.index;
     let nodes = usize::try_from(index.nodes()).unwrap();
     let mut offsets = vec![0; nodes + 1];
     let mut targets = vec![0; usize::try_from(index.entries()).unwrap()];
-    let adjacency = Adjacency::new(&index, &e.data).unwrap();
+    let adjacency = Adjacency::new(index, &e.data).unwrap();
     adjacency.decode_all(&mut offsets, &mut targets).unwrap();
     (offsets, targets)
 }

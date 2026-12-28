@@ -22,7 +22,7 @@ use std::sync::atomic::Ordering::Relaxed;
 
 use everygraph_core::rng::{Purpose, below, draw};
 use everygraph_core::{Budget, Memory, MemorySource, par};
-use everygraph_format::adjacency::{AdjacencyIndex, encode};
+use everygraph_format::adjacency::encode;
 use everygraph_io::faults::{self, Faulty};
 use everygraph_kernels::edge_map::{Compressed, EdgeMap, Error, Raw, Settings, Source, Traversed};
 use everygraph_kernels::scc::scc;
@@ -150,10 +150,7 @@ fn everywhere(g: &Digraph) -> Vec<u32> {
     let (oo, ot) = g.lists(false);
     let (io, it) = g.lists(true);
     let (eo, ei) = (encode(&oo, &ot).unwrap(), encode(&io, &it).unwrap());
-    let (xo, xi) = (
-        AdjacencyIndex::parse(&eo.index).unwrap(),
-        AdjacencyIndex::parse(&ei.index).unwrap(),
-    );
+    let (xo, xi) = (eo.index, ei.index);
     let unmapped = |d: &[u8]| Faulty::new(MemorySource::new(d.to_vec()), faults::FaultPlan::NONE);
     let (bo, bi) = (unmapped(&eo.data), unmapped(&ei.data));
     let want = labels(

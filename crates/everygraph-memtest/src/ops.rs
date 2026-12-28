@@ -11,16 +11,17 @@ use std::sync::Arc;
 
 use everygraph_core::{
     Budget, ByteSource, Claim, FileBytes, Memory, MemoryAccountant, MemoryError, PROCESS_RESERVE,
-    ReadMode, ReadModes, widen,
+    ReadMode, ReadModes, Reservation, widen,
 };
 use everygraph_engine::planner;
 use everygraph_engine::run::{self, Call, FileAdjacency, RunError, Session};
+use everygraph_format::adjacency::AdjacencyEvents;
 use everygraph_format::container::{
     Container, Entry as ContainerEntry, Kind, Provenance, Writer, compact,
 };
 use everygraph_format::verify::{Depth, verify};
 use everygraph_ingest::build::{
-    BuildError, BuildOptions, GraphOptions, OUT_DATA, OUT_INDEX, Progress, Sample, Silent,
+    BuildError, BuildOptions, GraphOptions, OUT_DATA, Progress, Sample, Silent,
 };
 use everygraph_ingest::graph::{Graph, OpenError, Stats};
 use everygraph_ingest::ids::{DictionaryError, IdColumnType, Key, KeySource, build_dictionary};
@@ -772,16 +773,30 @@ impl Op {
             Self::Call(c, Regime::Mapped) => {
                 let file = input.graph_of(self);
                 let memory = Memory::unlimited();
-                let g = Opened::open(file, &memory).expect("the graph file");
-                // The opening of the graph file: its index read whole and parsed.
-                let index = g.graph.container().get(OUT_INDEX)?.len;
-                let mut facts = g.facts.clone();
-                facts.opened = facts.held.max(index.saturating_mul(3));
-                let plan = plan(c, Regime::Mapped, &facts, u64::MAX >> 2).ok()?;
+                let mut g = Opened::open(file, &memory).expect("the graph file");
+                events(c, &g.graph, &mut g.facts, &memory).ok()?;
+                let plan = plan(c, Regime::Mapped, &g.facts, u64::MAX >> 2).ok()?;
                 Some(plan.peak_bytes() - plan.reserve())
             }
             _ => None,
         }
+    }
+
+    /// What the operation holds in the ledger before it knows what it needs, and so before it
+    /// can be refused: an ingest, the text's first 64 KiB and one byte, which tell its layout
+    /// (`TextReader::open_within`); a call, the indexes of its graph and their statistics.
+    ///
+    /// # Panics
+    ///
+    /// If the graph file cannot be read.
+    #[must_use]
+    pub fn opened(self, input: &Input) -> u64 {
+        if matches!(self, Self::Ingest { .. }) {
+            return (64 << 10) + 1;
+        }
+        let memory = Memory::unlimited();
+        let g = Opened::open(input.graph_of(self), &memory).expect("the graph file");
+        g.facts.held
     }
 
     /// Whether the operation takes a budget. One that does not is still checked: all
@@ -900,6 +915,26 @@ impl<'a> Opened<'a> {
     }
 }
 
+/// The events of the entries of `graph` that `called` counts, held for the whole call, which
+/// `facts` then says, as the host does (`everygraph-host`, `DataParts`).
+fn events<'g>(
+    called: Called,
+    graph: &'g Graph<&MmapSource>,
+    facts: &mut planner::GraphFacts,
+    memory: &Memory,
+) -> Result<[Option<(AdjacencyEvents<'g>, Reservation)>; 2], Failure> {
+    let needs = called.call().needs(graph.directed());
+    if !needs.is_ok_and(|n| n.reads(Representation::Events)) {
+        return Ok([None, None]);
+    }
+    let open =
+        |e: Result<_, OpenError>| e.map_err(|e| Failure::of(matches!(e, OpenError::Budget(_)), e));
+    let events = [open(graph.events(memory))?, open(graph.in_events(memory))?];
+    let held: u64 = events.iter().flatten().map(|(_, held)| held.bytes()).sum();
+    facts.held += held;
+    Ok(events)
+}
+
 /// The plan of `called` in `regime` on the graph of `facts` within `budget`, on
 /// [`THREADS`] threads, read by buffered reads when it streams.
 fn plan(
@@ -935,9 +970,10 @@ fn plan(
 fn run_call(called: Called, regime: Regime, input: &Input, memory: &Memory) -> Result<(), Failure> {
     let op = Op::Call(called, regime);
     let file = input.graph_of(op);
-    let g = Opened::open(file, memory)
+    let mut g = Opened::open(file, memory)
         .map_err(|e| Failure::of(matches!(e, OpenError::Budget(_)), e))?;
     let graph = &g.graph;
+    let events = events(called, graph, &mut g.facts, memory)?;
     // The ledger is what is left and what the open file holds.
     let budget = input.budget_for(memory.available().saturating_add(g.facts.held), op);
     let plan = plan(called, regime, &g.facts, budget)?;
@@ -949,15 +985,6 @@ fn run_call(called: Called, regime: Regime, input: &Input, memory: &Memory) -> R
     let inn = match graph.in_index() {
         Some(_) => Some(graph.in_data().map_err(other)?),
         None => None,
-    };
-    let counted = plan.needs().reads(Representation::Events);
-    let events = if counted {
-        let open = |e: Result<_, OpenError>| {
-            e.map_err(|e| Failure::of(matches!(e, OpenError::Budget(_)), e))
-        };
-        [open(graph.events(memory))?, open(graph.in_events(memory))?]
-    } else {
-        [None, None]
     };
     let lists = FileAdjacency {
         file: graph.container(),

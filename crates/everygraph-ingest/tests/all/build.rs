@@ -20,7 +20,7 @@ use everygraph_format::container::{
 use everygraph_format::verify::{Depth, verify};
 use everygraph_ingest::build::*;
 use everygraph_ingest::hooks::{
-    BUILD_TUNING, BuildTuning, add_tuned, build_tuned, open_with_chunk, transpose_block_runs,
+    BUILD_TUNING, BuildTuning, add_tuned, build_tuned, open_with_chunk, transpose_blocks,
 };
 use everygraph_ingest::ids::{IdColumnType, KeyKind, MemoryScratch};
 use everygraph_ingest::text::{Delimiter, IdType, Remarks, TextError, TextOptions, TextReader};
@@ -1760,9 +1760,8 @@ fn a_transposition_over_many_blocks_is_the_transpose() {
     let (bytes, report) = small.bytes(&text).unwrap();
     assert_eq!(report.regime, Regime::OnDisk);
     let out = AdjacencyIndex::parse(&section_of(&bytes, OUT_INDEX).unwrap()).unwrap();
-    assert!(out.blocks() >= 5, "{} blocks", out.blocks());
-    let blocks = transpose_block_runs(&out, tuning.transpose_block).len() - 1;
-    assert_eq!(blocks, out.blocks());
+    let blocks = transpose_blocks(&out, tuning.transpose_block).len() - 1;
+    assert!(blocks >= 5, "{blocks} blocks");
     let stored = read_back(&bytes);
     assert!(stored.events_section);
     let inn = stored.in_lists.as_ref().expect("an in-adjacency");

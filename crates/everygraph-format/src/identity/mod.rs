@@ -26,12 +26,12 @@ use std::num::NonZeroUsize;
 pub(crate) use everygraph_core::hex;
 use everygraph_core::{
     ByteSink, ByteSource, InsufficientBudget, MAX_SEGMENT_BYTES, Memory, MemoryKind, ReadError,
-    Reservation, Rounding, widen,
+    Reservation, Rounding, usize_of, widen,
 };
 
+use crate::adjacency::{AdjacencyEvents, FormatError, events_section_bytes};
 use crate::adjacency::{
-    AdjacencyEvents, AdjacencyIndex, FormatError, SLACK, events_section_bytes, index_bytes_bound,
-    record_bound,
+    AdjacencyIndex, Batch, IndexError, SLACK, index_bytes_bound, window_bytes_bound,
 };
 use crate::columns::{ColumnError, ColumnLayout, ColumnReader, MAX_LAYOUT_BYTES};
 use crate::container::layout::small;
@@ -67,6 +67,14 @@ pub(crate) const HASH_BUFFER: usize = 1 << 14;
 /// are those of the tasks that run, so few tasks of several groups each keep a pass
 /// over a small graph within a small budget, as the blocks of the encoding did.
 const GROUPS_PER_TASK: NonZeroUsize = NonZeroUsize::new(8).expect("8 > 0");
+
+/// The entries and the lists that a task decodes at a time, but for a longer list.
+const DECODED: usize = 1 << 12;
+const LISTS: u32 = 1 << 10;
+
+/// The buffers of a task that can be a block of whole pages: the bytes of a group, and the
+/// entries that it decodes at a time. What it holds of the lists themselves is below 32 KiB.
+pub const TASK_ARRAYS: u64 = 2;
 
 /// A summed graph keeps no event: its pairs are counted in the column `edges`.
 pub(crate) const SUMMED_EVENTS: FormatError =
@@ -216,34 +224,23 @@ pub fn compute<'a, S: ByteSource + Sync>(
     (directed, summed): (bool, bool),
     memory: &Memory,
 ) -> Result<Digests, DigestError> {
-    compute_within(source, entries, (directed, summed), memory, MAX_READ)
-}
-
-/// [`compute`] with `limit` bytes for each buffer read from a source that is not mapped:
-/// each part of the index (its header, block directory, block codecs, and each
-/// Elias–Fano sequence) and the whole `.events` section are read into one buffer, and
-/// one larger than `limit` stops the pass with [`DigestError::TooLarge`].
-fn compute_within<'a, S: ByteSource + Sync>(
-    source: &'a S,
-    entries: impl IntoIterator<Item = &'a Entry>,
-    (directed, summed): (bool, bool),
-    memory: &Memory,
-    limit: u64,
-) -> Result<Digests, DigestError> {
     let entries: BTreeMap<&str, &Entry> = entries.into_iter().map(|e| (&*e.name, e)).collect();
     let section = |suffix: &str| entries.get(&*format!("{GRAPH_ADJACENCY}{suffix}")).copied();
     let missing = |suffix: &str| DigestError::Missing(format!("{GRAPH_ADJACENCY}{suffix}"));
     let index_entry = section(".index").ok_or_else(|| missing(".index"))?;
     let data_entry = section(".data").ok_or_else(|| missing(".data"))?;
-    // The index is read a part at a time: the bytes of one part and the sequences
-    // already read, at most twice the section. Each reservation is released after what
-    // it covers is freed: at the end of the block, in reverse order.
+    // The reservation of the events is released after what it covers is freed: at the end of
+    // the block, in reverse order.
     let graph = {
         let mut held = Reservation::empty(memory, PURPOSE, MemoryKind::Anonymous);
-        held.try_grow(index_entry.len.saturating_mul(2))
-            .map_err(DigestError::Budget)?;
-        let index = AdjacencyIndex::parse_parts(index_entry.len, |at, len| {
-            read_part(source, index_entry, at, len, limit)
+        let index = AdjacencyIndex::open(source, index_entry, memory).map_err(|e| match e {
+            IndexError::Read(e) => e.into(),
+            IndexError::Format(e) => e.into(),
+            IndexError::Damaged => ContainerError::Damaged {
+                name: index_entry.name.to_string(),
+            }
+            .into(),
+            IndexError::Memory(e) => DigestError::from(Stop::from(e)),
         })?;
         // Before the multiplicities are read by the entries that the index gives: a data
         // part of its length has a byte or more for each.
@@ -266,7 +263,7 @@ fn compute_within<'a, S: ByteSource + Sync>(
             Some(entry) => {
                 held.try_grow(entry.len.saturating_mul(3))
                     .map_err(DigestError::Budget)?;
-                Some(read_part(source, entry, 0, small(entry.len), limit)?)
+                Some(read_whole(source, entry)?)
             }
             None => None,
         };
@@ -309,7 +306,7 @@ fn compute_within<'a, S: ByteSource + Sync>(
         let mut held = Reservation::empty(memory, PURPOSE, MemoryKind::Anonymous);
         held.try_grow(ColumnLayout::read_bytes(layout_entry.len))
             .map_err(DigestError::Budget)?;
-        let bytes = read_part(source, layout_entry, 0, small(layout_entry.len), limit)?;
+        let bytes = read_whole(source, layout_entry)?;
         let layout = ColumnLayout::parse(&bytes)?;
         let column = ColumnReader::open(&layout, Section::of(source, entry))?;
         held.try_grow(column.check_bytes())
@@ -330,40 +327,32 @@ fn compute_within<'a, S: ByteSource + Sync>(
     })
 }
 
-/// Bytes `at .. at + len` of section `entry` of `source`: borrowed when it is in memory or
-/// mapped, read into a buffer of at most `limit` bytes otherwise.
-fn read_part<'f, S: ByteSource>(
+/// The bytes of section `entry` of `source`: borrowed when it is in memory or mapped, read into
+/// a buffer of at most [`MAX_READ`] bytes otherwise.
+fn read_whole<'f, S: ByteSource>(
     source: &'f S,
     entry: &Entry,
-    at: u64,
-    len: usize,
-    limit: u64,
 ) -> Result<Cow<'f, [u8]>, DigestError> {
-    let start = entry.offset + at;
-    let end = start.saturating_add(len as u64);
-    if end > entry.offset.saturating_add(entry.len) {
-        return Err(FormatError::Truncated.into());
-    }
-    if let Some(bytes) = source.slice(start..end) {
+    if let Some(bytes) = source.slice(entry.offset..entry.offset.saturating_add(entry.len)) {
         return Ok(Cow::Borrowed(bytes));
     }
-    if len as u64 > limit {
-        return Err(DigestError::TooLarge(len as u64));
+    if entry.len > MAX_READ {
+        return Err(DigestError::TooLarge(entry.len));
     }
-    let mut buf = vec![0; len];
-    source.read_at(start, &mut buf)?;
+    let mut buf = vec![0; small(entry.len)];
+    source.read_at(entry.offset, &mut buf)?;
     Ok(Cow::Owned(buf))
 }
 
 /// The most memory [`compute`] reserves for the lists of a graph of `nodes` nodes and
-/// `entries` entries, whose records take `data_bytes`, with `events` stored events when
-/// it has a `.events` section, on as many threads as `longest` has lengths: the index
-/// read a part at a time (twice its bound), the `.events` section and its parse, the
-/// group starts and leaves, and per task that runs one group's records and one list.
-/// `longest` bounds the longest lists, one per thread, in any order; a list is also at
-/// most `nodes` long. A task's two buffers hold whole pages as `rounding` says. A build
-/// checks it before any work, with its other steps. The column digests come after the
-/// lists and are not counted here ([`compute`]).
+/// `entries` entries, whose lists take `data_bytes`, with `events` stored events when it
+/// has a `.events` section, on as many threads as `longest` has lengths: the index, the
+/// `.events` section and its parse, the group starts and leaves, and for each task that
+/// runs the bytes of a group and the lists that it decodes at a time. `longest` bounds the
+/// longest lists, one per thread, in any order; a list is also at most `nodes` long. A
+/// task's buffers hold whole pages as `rounding` says: a plan made before the pages are known
+/// adds a page for each of [`TASK_ARRAYS`]. A build checks it before any work, with its other
+/// steps. The column digests come after the lists and are not counted here ([`compute`]).
 #[must_use]
 pub fn pass_bytes(
     nodes: u64,
@@ -373,21 +362,22 @@ pub fn pass_bytes(
     longest: &[u64],
     rounding: Rounding,
 ) -> u64 {
-    let index = index_bytes_bound(nodes, entries, data_bytes).unwrap_or(u64::MAX);
+    let index = index_bytes_bound(nodes, entries);
     let events = events.map_or(0, |e| {
         events_section_bytes(entries, e).map_or(u64::MAX, |b| b.saturating_mul(3))
     });
     let groups = nodes / u64::from(GROUP) + entries / u64::from(GROUP) + 2;
-    // A task's buffers grow to its largest group and its longest list. A group's records
-    // are at most a run of GROUP entries and one long list, and no more than the data.
-    // The tasks that run at once hold different lists, so the longest lists bound them.
+    // A task's buffers grow to its largest group and its longest list. A group's lists are
+    // at most a run of GROUP entries and one long list, and no more than the data. The
+    // tasks that run at once hold different lists, so the longest lists bound them.
     let per_task = |list: u64| {
         let list = list.min(nodes);
         let group = (u64::from(GROUP) + list).min(entries);
-        (record_bound(group) + u64::from(GROUP))
-            .min(data_bytes)
-            .saturating_add(4 * (list + widen(SLACK)))
-            .saturating_add(rounding.most(2))
+        let decoded = list.max(widen(DECODED)).min(entries) + widen(SLACK);
+        let lists = usize_of(u32::try_from(nodes).unwrap_or(LISTS).min(LISTS));
+        rounding
+            .block(window_bytes_bound(group).min(data_bytes))
+            .saturating_add(Batch::held_for(decoded, lists, rounding))
     };
     let mut longest = longest.to_vec();
     longest.sort_unstable_by(|a, b| b.cmp(a));
@@ -398,7 +388,6 @@ pub fn pass_bytes(
         .take(tasks)
         .fold(0, |sum: u64, list| sum.saturating_add(per_task(list)));
     index
-        .saturating_mul(2)
         .saturating_add(events)
         .saturating_add(groups * 36)
         .saturating_add(lists)
@@ -473,7 +462,6 @@ pub(crate) fn graph_identity(
 #[cfg(test)]
 mod tests {
     use everygraph_core::MemorySource;
-    use everygraph_io::faults::{FaultPlan, Faulty};
 
     use super::scan::group_starts;
     use super::*;
@@ -496,31 +484,12 @@ mod tests {
         }
         let e = encode(&offsets, &targets).unwrap();
         let mut w = Writer::create(MemorySource::new(Vec::new())).unwrap();
-        w.add_section("adjacency.out.index", Kind::ADJACENCY_INDEX, &e.index, None)
+        let index = e.index.as_bytes();
+        w.add_section("adjacency.out.index", Kind::ADJACENCY_INDEX, index, None)
             .unwrap();
         w.add_section("adjacency.out.data", Kind::ADJACENCY_DATA, &e.data, None)
             .unwrap();
         (w, e)
-    }
-
-    /// An index larger than the limit on one buffer is read a part at a time: the
-    /// identity of a graph whose index passes the limit is still computed.
-    #[test]
-    fn an_index_above_the_buffer_limit_is_read_by_parts() {
-        let (w, e) = graph(20_000);
-        let entries: Vec<Entry> = w.entries().cloned().collect();
-        let mapped = compute(w.sink(), &entries, (true, false), &Memory::unlimited()).unwrap();
-        // Never mapped, as a file written through a sink.
-        let source = Faulty::new(w.into_sink(), FaultPlan::NONE);
-        let limit = e.index.len() as u64 - 1;
-        let memory = Memory::unlimited();
-        let by_parts = compute_within(&source, &entries, (true, false), &memory, limit).unwrap();
-        assert_eq!(by_parts, mapped);
-        // Read whole, the index would not fit.
-        let whole = read_part(&source, &entries[1], 0, e.index.len(), limit);
-        assert!(matches!(whole, Err(DigestError::TooLarge(_))));
-        // A buffer of exactly the limit is read.
-        assert!(read_part(&source, &entries[1], 0, e.index.len(), limit + 1).is_ok());
     }
 
     /// A scan reserves its group starts and leaves before it makes them: 4 and 32 bytes
@@ -545,13 +514,13 @@ mod tests {
             graph((1 << 18) + 5),
         ] {
             let entries: Vec<Entry> = w.entries().cloned().collect();
-            let index = AdjacencyIndex::parse(&e.index).unwrap();
+            let index = &e.index;
             let data = Bytes::of(w.sink(), &entries[0]);
-            let Ok((found, held)) = scan(&index, &data, &Counts::One, &Memory::unlimited(), pass)
+            let Ok((found, held)) = scan(index, &data, &Counts::One, &Memory::unlimited(), pass)
             else {
                 panic!("the scan failed");
             };
-            let starts = group_starts(&index).len() as u64;
+            let starts = group_starts(index).len() as u64;
             let need = 4 * starts + 32 * found.leaves.len() as u64;
             assert!(held.bytes() >= need, "{} B held for {need} B", held.bytes());
         }
@@ -564,17 +533,17 @@ mod tests {
         // 2^18 + 5 nodes and about twice as many entries: groups for two tasks.
         let (w, e) = graph((1 << 18) + 5);
         let entries: Vec<Entry> = w.entries().cloned().collect();
-        let index = AdjacencyIndex::parse(&e.index).unwrap();
+        let index = &e.index;
         let data = Bytes::of(w.sink(), &entries[0]);
         let pass = Pass {
             digest: true,
             sums: false,
         };
-        let Ok((found, _held)) = scan(&index, &data, &Counts::One, &Memory::unlimited(), pass)
+        let Ok((found, _held)) = scan(index, &data, &Counts::One, &Memory::unlimited(), pass)
         else {
             panic!("the scan failed");
         };
-        assert_eq!(found.leaves.len(), group_starts(&index).len() - 1);
+        assert_eq!(found.leaves.len(), group_starts(index).len() - 1);
         assert!(found.leaves.len() > GROUPS_PER_TASK.get());
         assert_eq!(found.leaves.capacity(), found.leaves.len());
     }
@@ -609,13 +578,13 @@ mod tests {
         }
     }
 
-    /// On 64-bit targets a part of an unmapped source above 1 GiB (the index of about
-    /// 1.7·10^9 nodes, a large `.events` section) is read into one buffer: the build's
-    /// file sink is not mapped.
+    /// On 64-bit targets a section of an unmapped source above 1 GiB (a large `.events`
+    /// section) is read into one buffer: the build's file sink is not mapped. One above the
+    /// limit is refused before its buffer is made.
     #[test]
     #[cfg(target_pointer_width = "64")]
     #[cfg_attr(miri, ignore = "a buffer of 1 GiB")]
-    fn a_part_above_one_gib_of_an_unmapped_source_is_read() {
+    fn a_section_above_one_gib_of_an_unmapped_source_is_read() {
         /// A source of zeros that is never mapped.
         struct Zeros(u64);
 
@@ -630,8 +599,7 @@ mod tests {
             }
         }
 
-        let len = (1 << 30) + 1;
-        let entry = Entry {
+        let events = |len| Entry {
             name: "adjacency.out.events".into(),
             kind: Kind::ADJACENCY_EVENTS,
             codec: crate::container::Codec::NONE,
@@ -640,8 +608,12 @@ mod tests {
             hash: [0; 32],
             provenance: None,
         };
-        let source = Zeros(len);
-        let part = read_part(&source, &entry, 0, small(len), MAX_READ).unwrap();
-        assert_eq!(part.len() as u64, len);
+        let len = (1 << 30) + 1;
+        assert_eq!(
+            read_whole(&Zeros(len), &events(len)).unwrap().len() as u64,
+            len
+        );
+        let refused = read_whole(&Zeros(MAX_READ + 1), &events(MAX_READ + 1));
+        assert!(matches!(refused, Err(DigestError::TooLarge(b)) if b == MAX_READ + 1));
     }
 }

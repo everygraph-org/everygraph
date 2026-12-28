@@ -31,7 +31,8 @@ fn saying(file: &File, loops: Option<u64>) -> File {
         let hash = |name| container.get(name).unwrap().hash;
         let sections = ["adjacency.out.index", "adjacency.out.data"].map(hash);
         let binding = AdjacencyStats::binding(&sections[0], &sections[1]);
-        let stats = AdjacencyStats::new(stats.profile, counts).to_bytes(&binding);
+        let stats = AdjacencyStats::new(stats.profile, counts, stats.in_lists.unwrap());
+        let stats = stats.to_bytes(&binding);
         writer
             .add_section(STATS, Kind::ADJACENCY_STATS, &stats, None)
             .unwrap();

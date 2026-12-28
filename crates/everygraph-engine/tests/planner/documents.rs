@@ -267,16 +267,15 @@ fn a_refusal_states_its_arithmetic() {
 /// The plan document, whole, of a plan that fits and of one refused, as data: the words
 /// and the text of `explain` are `everygraph-host`'s (its `tests/explain.rs`). It
 /// predicts no time (P-19), names no storage kind, and is valid against the closed plan
-/// schema. Its figures are the same on a 32-bit target, but for the holders made of
-/// `usize` words: the index's two select samples, and the ends of the 256 lists of each
-/// of a reader's two batches, three words a list.
+/// schema. Its figures are the same on a 32-bit target.
 #[test]
 fn the_plan_document_matches_the_contract_without_a_predicted_time() {
-    let word = size_of::<usize>() as u64;
-    let (indexes, buffers) = (120 + 2 * word, 136 + 2 * 256 * 3 * word);
+    // The index, which starts at a multiple of 4 KiB; the entries of a reader's batch, and where
+    // each of 256 lists starts, ends and is.
+    let (indexes, buffers) = (4095 + 248, 4 * (15 + 19) + 256 * 28);
     let least = indexes + 56 + 168;
     let most = least + 16 + buffers;
-    let outside = |ledger| reserve(1, FileBytes::mapped(20), ledger);
+    let outside = |ledger| reserve(1, FileBytes::mapped(14), ledger);
     let figures = [
         ("INDEXES", indexes),
         ("BUFFERS", buffers),
@@ -285,10 +284,9 @@ fn the_plan_document_matches_the_contract_without_a_predicted_time() {
         ("PEAK_LEAST", least + outside(least)),
         ("PEAK", most + outside(most)),
     ];
-    #[cfg(target_pointer_width = "64")]
     assert_eq!(
         figures.map(|(_, bytes)| bytes),
-        [136, 12_424, 18_874_370, 18_874_395, 18_874_730, 18_887_195]
+        [4_343, 7_304, 18_874_378, 18_874_393, 18_878_945, 18_886_280]
     );
     let golden = |text: &str| {
         let filled = figures.iter().fold(text.to_owned(), |text, (name, bytes)| {
@@ -321,7 +319,7 @@ fn the_plan_document_matches_the_contract_without_a_predicted_time() {
             "parameters":{"damping":0.85,"max_iter":100},
             "given":[],"forced":["threads"],
             "input":null,
-            "graph":{"path":"graphs/test.eg","bytes":20,"nodes":7,"edges":14,"directed":false,
+            "graph":{"path":"graphs/test.eg","bytes":14,"nodes":7,"edges":14,"directed":false,
                 "hints":{"largest_component":null,"levels":null}},
             "detected":null,
             "machine":{"cores":16,"hardware_threads":32,"memory_bytes":32000000000,
@@ -329,7 +327,7 @@ fn the_plan_document_matches_the_contract_without_a_predicted_time() {
             "budget":{"memory_bytes":1073741824,"memory_from":"argument","above_free":false,
                 "threads":1,"threads_from":"default"},
             "regime":{"name":"in_memory","because":{"code":"fits"},
-                "working_bytes":20,"ratio":1.862645149230957e-8,"read_mode":"mapped",
+                "working_bytes":14,"ratio":1.30385160446167e-8,"read_mode":"mapped",
                 "read_mode_because":{"code":"map"},
                 "resident_share":0,"resident":"budget","window_bytes":0},
             "holders":[
@@ -355,7 +353,7 @@ fn the_plan_document_matches_the_contract_without_a_predicted_time() {
                     "how":{"code":"passes","low":1,"high":101}},
                 {"step":"write the result","where":"disk","memory_bytes":null,"how":null}],
             "phases":[{"name":"ranking","kept":false,"regime":"in_memory","advice":"will_need",
-                "bytes_read":{"value":2020,"low":20,"high":2020,"basis":"model"}}],
+                "bytes_read":{"value":1414,"low":14,"high":1414,"basis":"model"}}],
             "estimate":{
                 "peak_memory_bytes":{"value":PEAK,"low":PEAK_LEAST,"high":PEAK,"basis":"model"},
                 "scratch_bytes":{"value":0,"low":0,"high":0,"basis":"exact"},

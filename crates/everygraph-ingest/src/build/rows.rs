@@ -14,7 +14,7 @@ use everygraph_core::{
 use xxhash_rust::xxh3::xxh3_64;
 
 use super::columns::FromRow;
-use super::layout::{self, Lengths};
+use super::layout::Lengths;
 use super::needs::{Identifiers, Known, MappedRows, TALLIES, tallies_bytes};
 use super::{BuildError, BuildPhase, GraphOptions, ONE, Progress, SelfLoops, buffer};
 use crate::ids::{
@@ -963,9 +963,9 @@ impl ItemCounts {
         isolates
     }
 
-    /// The counts in node order. They are wrong once [`checked`](Self::checked) fails.
-    pub(super) fn values(&self) -> impl Iterator<Item = u32> + '_ {
-        layout::values(&self.counts)
+    /// The items of each node alone: what is kept of the nodes they end at is given back.
+    pub(super) fn into_items(self) -> NodeArray<AtomicU32> {
+        self.counts
     }
 
     /// # Errors

@@ -105,6 +105,7 @@ fn file(
         opened: 23 * n,
         inn: None,
         in_size: None,
+        union_growth: 0,
         hints: Hints::default(),
         in_memory: false,
         read_only: false,
@@ -605,19 +606,19 @@ fn a_plan_that_builds_the_in_lists_lists_both_stages() {
         masked(&text(&p, Surface::Python)),
         "\
 Plan for ranking() on twitter-2010.eg
-  fits     peak 13.4 GB of 39.9 GB budget (default)
+  fits     peak 13.1 GB of 39.9 GB budget (default)
   plan     in memory — the graph fits the memory budget
 
   1  keep per-node state              memory  1.3 GB
-  2  transpose the edges into memory  memory  6.8 GB  once, kept for later calls
+  2  transpose the edges into memory  memory  6.6 GB  once, kept for later calls
   3  compute ranks                    memory       #  at most 101 passes
   4  write the result                 disk         —
 
   stages
     opening                                                     1.0 GB
-    transposing, at its peak                                   13.4 GB
+    transposing, at its peak                                   13.1 GB
       graph indexes                                             250 MB
-      edges turned around                                    ≤ 13.0 GB
+      edges turned around                                    ≤ 12.8 GB
       outside the ledger         reserve                        103 MB
     ranking                                                          #
       graph indexes                                             250 MB
@@ -625,7 +626,7 @@ Plan for ranking() on twitter-2010.eg
       ranks                      41,652,230 × 24 bytes          1.0 GB
       partial values                                               ≤ #
       read buffers               16 × #                            ≤ #
-      edges turned around                                     ≤ 6.8 GB
+      edges turned around                                     ≤ 6.6 GB
       page rounding                                           ≤ 131 kB
       outside the ledger         reserve                             #
 
@@ -640,19 +641,19 @@ Plan for ranking() on twitter-2010.eg
         shape(
             "\
 Plan for pagerank() on twitter-2010.eg
-  fits     peak 13.4 GB of 39.9 GB budget (default)
+  fits     peak 13.1 GB of 39.9 GB budget (default)
   plan     in memory — the graph fits the memory budget
 
   1  keep per-node state              memory             1.3 GB
-  2  transpose the edges into memory  memory             6.8 GB   once, kept for later calls
+  2  transpose the edges into memory  memory             6.6 GB   once, kept for later calls
   3  compute ranks                    memory             2.9 GB   at most 100 passes
   4  write the result                 disk                    —
 
   stages
     opening                                                     1.0 GB
-    transposing, at its peak                                   13.4 GB
+    transposing, at its peak                                   13.1 GB
       graph indexes                                             250 MB
-      edges turned around                                    ≤ 13.0 GB
+      edges turned around                                    ≤ 12.8 GB
       outside the ledger         reserve                        103 MB
     pagerank                                                   11.4 GB
       graph indexes                                             250 MB
@@ -660,7 +661,7 @@ Plan for pagerank() on twitter-2010.eg
       ranks                      41,652,230 × 24 bytes          1.0 GB
       partial values                                          ≤ 203 kB
       read buffers               16 × 179 MB                  ≤ 2.9 GB
-      edges turned around                                     ≤ 6.8 GB
+      edges turned around                                     ≤ 6.6 GB
       page rounding                                           ≤ 131 kB
       outside the ledger         reserve                       84.7 MB
 
@@ -1228,6 +1229,7 @@ fn the_text_of_a_plan_and_of_a_refusal_whole() {
         opened: 0,
         inn: None,
         in_size: None,
+        union_growth: 0,
         hints: Hints::default(),
         in_memory: false,
         read_only: false,
@@ -1258,9 +1260,9 @@ Plan for ranking() on test.eg
   fits     peak 18.9 MB of 1.1 GB budget (--memory)
   plan     in memory — the graph fits the memory budget
 
-  1  keep per-node state  memory    240 B
-  2  compute ranks        memory  12.4 kB  at most 101 passes
-  3  write the result     disk          —
+  1  keep per-node state  memory   240 B
+  2  compute ranks        memory  7.3 kB  at most 101 passes
+  3  write the result     disk         —
 
   stages
     ranking, at its peak                                       18.9 MB
@@ -1268,7 +1270,7 @@ Plan for ranking() on test.eg
       strengths                  7 × 8 bytes                      56 B
       ranks                      7 × 24 bytes                    168 B
       partial values                                            ≤ 16 B
-      read buffers               1 × 12.4 kB                 ≤ 12.4 kB
+      read buffers               1 × 7.3 kB                   ≤ 7.3 kB
       outside the ledger         reserve                       18.9 MB
 
   why      7 nodes × 34 bytes = 240 B of state
@@ -1282,16 +1284,16 @@ Plan for ranking() on test.eg
 Plan for joining() on test.eg
   fits     no — needs 18.9 MB, the budget is 100 B
 
-  1  keep per-node state  memory             124 B
-  2  join labels          edges from disk  12.4 kB  1 pass
-  3  write the result     disk                   —
+  1  keep per-node state  memory            124 B
+  2  join labels          edges from disk  7.3 kB  1 pass
+  3  write the result     disk                  —
 
   stages
     joining, at its peak                                       18.9 MB
       graph indexes                                              136 B
       labels and roots                                           108 B
       partial values                                            ≤ 16 B
-      read buffers               1 × 12.4 kB                 ≤ 12.4 kB
+      read buffers               1 × 7.3 kB                   ≤ 7.3 kB
       outside the ledger         reserve                       18.9 MB
 
   why      7 nodes × 17 bytes = 124 B of state
@@ -1325,6 +1327,7 @@ fn a_plan_decided_after_counting_says_what_it_counts() {
         opened: 0,
         inn: None,
         in_size: None,
+        union_growth: 0,
         hints: Hints::default(),
         in_memory: true,
         read_only: false,

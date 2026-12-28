@@ -11,7 +11,7 @@ use everygraph_core::{
     ByteSink, ByteSource, MAX_ALLOCATION_BYTES, Memory, MemoryKind, Reservation, par,
 };
 use everygraph_format::adjacency::{
-    AdjacencyStats, DegreeProfile, InLists, IndexBuilder, ListCounts, STATS_HEAP_BYTES,
+    AdjacencyStats, DegreeProfile, InLists, ListCounts, ListWriter, STATS_HEAP_BYTES,
     encode_events, events_section_bytes,
 };
 use everygraph_format::container::{Kind, Writer};
@@ -19,7 +19,9 @@ use everygraph_format::container::{Kind, Writer};
 use super::columns::{self, FromRow, Item, Layouts, Out, Stored};
 use super::fill::{self, Resident};
 use super::finish::{Finish, Multiplicities, Output, PairCounts, finish_round, multiplicities};
-use super::layout::{Costs, CutMemory, Layout, Sizing, Uncut};
+use super::layout::{
+    Costs, CutMemory, FILLING_ARRAYS, Layout, Sizing, Uncut, index_bytes, index_room, values,
+};
 use super::needs::{Cut, Held, MappedRows, Shape, Sizes};
 use super::rows::{BlockCounts, Ends, ItemCounts, Items, Rows, each_block};
 use super::{BuildError, BuildPhase, Duplicates, GraphOptions, Progress, Resources, Tuning, widen};
@@ -50,7 +52,7 @@ pub(super) struct Filled<T: Copy, R> {
     layout: Layout,
     resident: Resident<T>,
     spills: Vec<R>,
-    index: IndexBuilder,
+    index: ListWriter,
     /// What the counting pass counted.
     pub(super) pass: BlockCounts,
     /// Nodes that no item starts at or, with `ends`, ends at.
@@ -82,7 +84,8 @@ pub(super) struct Written {
 /// § 3.3).
 pub(super) struct PendingStats {
     name: &'static str,
-    stats: AdjacencyStats,
+    degrees: DegreeProfile,
+    lists: ListCounts,
     binding: [u8; 32],
     /// The size of these lists: the in-lists of their transpose.
     pub(super) size: InLists,
@@ -96,7 +99,8 @@ impl PendingStats {
         writer: &mut Writer<K>,
         in_lists: InLists,
     ) -> Result<(), BuildError> {
-        let bytes = self.stats.with_in_lists(in_lists).to_bytes(&self.binding);
+        let stats = AdjacencyStats::new(self.degrees, self.lists, in_lists);
+        let bytes = stats.to_bytes(&self.binding);
         writer.add_section(self.name, Kind::ADJACENCY_STATS, &bytes, None)?;
         Ok(())
     }
@@ -107,9 +111,6 @@ impl PendingStats {
 pub(super) fn stats_bytes(nodes: u32) -> u64 {
     widen(DegreeProfile::heap_bytes_for(nodes) + AdjacencyStats::section_bytes(nodes))
 }
-
-/// Bytes per node of an index being built (`IndexBuilder`): a degree and a record end.
-pub(super) const INDEX_BYTES: u64 = 4 + 8;
 
 /// Each of `threads` threads' batch of spilled items `T`, held while the items are read
 /// when a round spills.
@@ -200,8 +201,6 @@ where
     })??;
     let isolates = counts.isolates();
 
-    // The index is made once the counts are given back, after the cut.
-    let index_bytes = INDEX_BYTES * u64::from(nodes);
     let events = graph.duplicates == Duplicates::Events;
     let costs = Costs::of::<T>(events, columns.columns());
     let uncut = Uncut {
@@ -214,11 +213,11 @@ where
     // The cut on `threads` threads in `room`, the ledger's room beside the digests, the
     // dictionary and what the reads hold.
     let cut_in = |items: &Rows<'_, '_, S, D, T>, room: u64, threads: usize| {
-        let reading = room.saturating_sub(index_bytes);
+        let index = index_bytes(nodes.into(), uncut.most);
         let work = CutMemory {
-            reading,
+            reading: room.saturating_sub(index_room(nodes, uncut.most)),
             // What the reads hold is given back before the lists are finished.
-            after: reading.saturating_add(items.held()),
+            after: room.saturating_sub(index).saturating_add(items.held()),
             batches: batch_bytes::<T>(threads, tuning),
             lists: list_buffers(columns.columns()),
             identity: Some(columns.digest()),
@@ -271,39 +270,52 @@ where
     cut.check_transposition(threads, ledger)?;
     let cx = &Context { resources, ..*cx };
     par::with_threads(resources.threads, || {
-        let layout = laid_out(&counts, sizing, memory)?;
-        drop(counts);
-        fill_cut(items, layout, nodes, (pass, isolates), cx)
+        let layout = laid_out(counts, sizing, memory)?;
+        fill_cut(items, layout, (pass, isolates), cx)
     })?
 }
 
-/// The buckets of the cut `sizing` that was made of `counts`. The directory is made while
-/// the counts are held, in the room of the index, which is larger than they are.
+/// The buckets of the cut `sizing` that was made of `counts`, which are given back. The
+/// directory is made while the counts of the items are held, in the room kept for the index
+/// ([`index_room`]).
 ///
 /// # Errors
 ///
 /// [`BuildError::Budget`] for a step the cut found too large for its memory.
 pub(super) fn laid_out(
-    counts: &ItemCounts,
+    counts: ItemCounts,
     sizing: Sizing,
     memory: &Memory,
 ) -> Result<Layout, BuildError> {
     let sizing = sizing.checked()?;
-    Layout::new(counts.values(), sizing, memory)
+    let counts = counts.into_items();
+    let (nodes, most) = sizing.lists();
+    debug_assert!(
+        counts.reserved_bytes()
+            <= index_room(nodes, most) + memory.pages().rounding().most(FILLING_ARRAYS),
+        "the counts are in the room of the index"
+    );
+    Layout::new(values(&counts), sizing, memory)
 }
 
 /// Pass 3: the items sent to the buckets of `layout`, in memory or to spill files, once
-/// their counts are given back, beside the index of `nodes` nodes being made. `pass` and
-/// `isolates` are what the counting pass found.
+/// their counts are given back, beside the index being made. `pass` and `isolates` are what
+/// the counting pass found.
 pub(super) fn fill_cut<T: Item, I: Items<T>, Sc: Scratch>(
     items: &I,
     layout: Layout,
-    nodes: u32,
     (pass, isolates): (BlockCounts, u64),
     cx: &Context<'_, Sc>,
 ) -> Result<Filled<T, Sc::Source>, BuildError> {
     let tuning = &tuned::<T>(cx.tuning);
-    let index = IndexBuilder::new(cx.memory, nodes)?;
+    let (nodes, most) = layout.sizing.lists();
+    let mut index = ListWriter::new(cx.memory, 0)?;
+    index.reserve(nodes, most)?;
+    debug_assert_eq!(
+        index.reserved_bytes(),
+        index_bytes(nodes.into(), most),
+        "the index holds what its plan counts"
+    );
     let (resident, spills, spilled_bytes) =
         fill::fill(items, &layout, cx.memory, cx.scratch, tuning)?;
     Ok(Filled {
@@ -318,10 +330,10 @@ pub(super) fn fill_cut<T: Item, I: Items<T>, Sc: Scratch>(
     })
 }
 
-/// Pass 4: the buckets finished in node order, their records written to the data
+/// Pass 4: the buckets finished in node order, their lists written to the data
 /// section, then the index, when some pair repeats the `.events` section, and the
 /// columns of `columns` under the scopes of `names`. The statistics (bound to the index
-/// and the data) are counted on the way; the caller writes them.
+/// and the data) are counted on the way and from the index; the caller writes them.
 pub(super) fn write_lists<T: Item, K: ByteSink, Sc: Scratch>(
     filled: Filled<T, Sc::Source>,
     writer: &mut Writer<K>,
@@ -338,8 +350,8 @@ pub(super) fn write_lists<T: Item, K: ByteSink, Sc: Scratch>(
     } = filled;
     let (memory, scratch) = (cx.memory, cx.scratch);
     let tuning = &tuned::<T>(cx.tuning);
-    // The statistics are counted on the way: their memory is held from the start, so
-    // that a budget without room fails before any work.
+    // The memory of the statistics is held from the start, so that a budget without room
+    // fails before any work.
     let mut stats_held = memory.reserve(
         "adjacency statistics",
         MemoryKind::Anonymous,
@@ -388,33 +400,35 @@ pub(super) fn write_lists<T: Item, K: ByteSink, Sc: Scratch>(
     drop(spills);
 
     let Output {
-        data,
+        mut data,
         index,
         multiplicities: stored,
         columns: values,
         counts: pairs,
         lists,
     } = output;
-    data.finish()?;
     let stored = stored.finish(scratch)?;
-    let stats = AdjacencyStats::new(index.profile(), lists);
+    // The short lists of the last line come last.
+    let mut last = Vec::new();
+    let index = index.finish(stored.is_some(), &mut last)?;
+    data.write(&last)?;
+    data.finish()?;
+    writer.add_section(names.index, Kind::ADJACENCY_INDEX, index.as_bytes(), None)?;
+    let degrees = DegreeProfile::of(&index);
     let size = InLists {
         data_bytes: index.data_bytes(),
-        max_degree: stats.degrees().max_degree(),
+        max_degree: degrees.max_degree(),
     };
-    let index = index.finish(stored.is_some())?;
-    writer.add_section(names.index, Kind::ADJACENCY_INDEX, &index, None)?;
     drop(index);
     let hash = |name| writer.get(name).map_or([0; 32], |e| e.hash);
     let binding = AdjacencyStats::binding(&hash(names.index), &hash(names.data));
     // What the record keeps until it is written: its profile, then its bytes.
-    let nodes = stats.degrees().nodes();
-    stats_held.try_resize(widen(
-        stats.degrees().heap_bytes() + AdjacencyStats::section_bytes(nodes),
-    ))?;
+    let section = AdjacencyStats::section_bytes(degrees.nodes());
+    stats_held.try_resize(widen(degrees.heap_bytes() + section))?;
     let stats = PendingStats {
         name: names.stats,
-        stats,
+        degrees,
+        lists,
         binding,
         size,
         _held: stats_held,

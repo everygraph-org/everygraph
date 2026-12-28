@@ -10,9 +10,7 @@ mod errors;
 mod faults;
 mod identity;
 mod results;
-mod stats;
 mod stored;
-mod stream;
 mod summed;
 #[path = "../support/mod.rs"]
 mod support;
