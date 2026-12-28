@@ -126,6 +126,22 @@ impl Hook for Watch {
     }
 }
 
+/// A clock whose wall stands still. The processor time of each thread moves on by 1 at each
+/// reading of any of them: the time of a pool of n threads, read when its work begins and when
+/// it ends, is n for each of its threads.
+#[derive(Default)]
+struct Readings(AtomicU64);
+
+impl Clock for Readings {
+    fn now_ns(&self) -> u64 {
+        0
+    }
+
+    fn thread_cpu_ns(&self) -> Option<u64> {
+        Some(self.0.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
 /// What a call left: the result's bits or the error of its run, the estimate and the threads
 /// that its run recorded, the phases that began, the plans that it was told of at its
 /// counts, each with the one that it followed, what the process's ledger held for it when it
@@ -147,7 +163,8 @@ struct Admitted {
 /// its grant; the refusal of a plan that is not admitted. As its first phase begins,
 /// another call takes all that the ledger has left, and a later call does so again each time
 /// the run gives some back ([`Watch`]): an admitted call has its claim, and needs no more.
-/// When the call is over, the ledger holds for it what its session keeps.
+/// When the call is over, the ledger holds for it what its session keeps, and its processor
+/// time is that of every pool that it began on.
 fn admitted(
     s: &Stored,
     op: &Call,
@@ -189,13 +206,19 @@ fn admitted(
             assert_eq!(of(was), of(before), "{}", op.name());
             told.push(p.clone());
         },
-        clock: None,
+        clock: Some(&Readings::default()),
         watch: &Arc::default(),
     };
     let out = execute_then(grant.plan(), &lists, &memory, &mut session, &follow, Ok);
     let run = out.as_ref().ok().map(|o| o.run.clone());
     let out = out.map(|o| bits(&o));
     let (began, told) = (began.into_inner().unwrap(), told.into_inner().unwrap());
+    if let Some(run) = &run {
+        let pools = told.iter().filter(|p| p.begins_again());
+        let squared = |p: &Plan| (p.threads().get() as u64).pow(2);
+        let spent = squared(grant.plan()) + pools.map(squared).sum::<u64>();
+        assert_eq!(run.cpu_ns, Some(spent), "{}", op.name());
+    }
     assert!(grant.peak() <= grant.plan().budget(), "{}", op.name());
     // The peak of the grant is the peak of the run's budget and the open graph beside it.
     let beside = s.graph().held;

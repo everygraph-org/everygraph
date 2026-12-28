@@ -45,7 +45,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use everygraph_core::{
-    AccessHint, Budget, ByteSource, Claim, FileBytes, InsufficientBudget, Kept, Memory,
+    AccessHint, Budget, ByteSource, Claim, Clock, FileBytes, InsufficientBudget, Kept, Memory,
     MemoryAccountant, MemoryKind, MemorySource, NoDirect, PROCESS_RESERVE, Pages, ReadError,
     ReadMode, Rounding, Storage, SystemMemory, par, reserve,
 };
