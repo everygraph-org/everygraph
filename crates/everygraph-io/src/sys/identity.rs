@@ -17,9 +17,9 @@ pub(super) struct Identity {
 
 impl Identity {
     /// Whether `self` and `other` are one file: their numbers decide where both are usable
-    /// (not all zeros or all ones) and of one volume. Else (a network drive, a disk beside
-    /// a share of it) their creation times and lengths do: one file has the same by every
-    /// path, and two files that agree by chance are only refused as an output.
+    /// (not all zeros or all ones) and of one volume. Else (FAT and exFAT give none, and a
+    /// network drive may not) their creation times and lengths do: one file has the same by
+    /// every path, and two files that agree by chance are only refused as an output.
     pub(super) fn same_file(&self, other: &Self) -> bool {
         let usable = |i: &Self| i.id.filter(|(_, n)| *n != [0; 16] && *n != [0xff; 16]);
         match (usable(self), usable(other)) {
