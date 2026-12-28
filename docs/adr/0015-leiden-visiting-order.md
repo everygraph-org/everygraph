@@ -236,6 +236,28 @@ and directed, the median Q is in or above the seed range of the rule before. On 
 refinement reads 1.1 to 1.7 stores, where it read 15 to 54. com-friendster and twitter-2010
 have not run yet (#1134).
 
+*The rule that the product keeps.* Option B is the only rule of refinement, in RAM and out of
+core. What reads the file most is then the build of the first quotient graph: it takes the lists
+of each community's members, one member after the other, and nearly every list costs its own page.
+In stores, on 16 threads, cold, with direct reads (FINDINGS § F3-06):
+
+| Graph | Level 0, all of it | The first quotient graph | By its model |
+|---|--:|--:|--:|
+| com-orkut | 10.5 | 24.2 | 23.5 to 28.0 |
+| rmat-20-a570 | 7.0 | 42.3 | 42.0 to 42.3 |
+| com-livejournal | 10.5 | 76.2 | 76.3 to 77.8 |
+| web-google | 8.0 | 154.3 | 154.3 |
+| roadnet-ca | 34.5 | 202.1 | 201.9 |
+| forest-20 | 10.1 | 541.4 | 541.4 |
+
+So #60 starts from another build of that graph: one pass in the order of the nodes writes the
+entries into ranges of communities, and each range is then sorted and added up. By the same model
+it reads one store, and what leaves the memory is written once and read once.
+
+*The version of a stored result.* The communities and the map tree of a graph file carry the
+version of the rule in their key (`docs/spec/eg-communities.md` § 4), and this rule is a new one:
+2 for the communities, 3 for the map tree. A result of the rule before is not served.
+
 **Consequences.**
 
 - Level 0 of deterministic Leiden reads about one store per sweep and per refinement pass
