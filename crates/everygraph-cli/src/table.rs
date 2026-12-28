@@ -432,10 +432,10 @@ fn printing_bytes(rows: usize, text: usize, aligned: bool) -> u64 {
 /// Bytes the rows of the result of `call` on a graph of `rows` nodes, `directed` or not,
 /// hold while `shown` of them are printed, `aligned` for a terminal or not, or written to
 /// `out`: a batch of those, with its identifiers' text ([`printing_bytes`]); for `out`, a
-/// bound of its file's writer (`write_rows`), as the call declares its columns; the
-/// table of the groups, which has at most a group for each node ([`Table::groups`]); and
-/// with `ranked` the order of every row that `Table::first` sorts, where each is a node. A
-/// name of no format is refused before the plan.
+/// bound of its file's writer (`write_rows`), as the call declares its columns; and where
+/// rows are `printed`, the table of the groups, which has at most a group for each node
+/// ([`Table::groups`]), or with `ranked` the order of every row that `Table::first` sorts,
+/// where each is a node. A name of no format is refused before the plan.
 ///
 /// # Errors
 ///
@@ -444,7 +444,7 @@ pub(crate) fn rows_bytes<S: ByteSource>(
     nodes: &Nodes<'_, S>,
     call: &Call,
     (rows, directed): (usize, bool),
-    (shown, ranked, aligned): (usize, bool, bool),
+    (shown, printed, ranked, aligned): (usize, bool, bool, bool),
     out: Option<&Path>,
 ) -> Result<u64, DictionaryError> {
     let longest = nodes.longest()?;
@@ -464,6 +464,7 @@ pub(crate) fn rows_bytes<S: ByteSource>(
                 format.bound(&columns, rows as u64, BATCH, longest)
             });
             let order = match schema.first {
+                _ if !printed => 0,
                 First::Groups(columns) => columns.iter().map(|c| c.ty.bytes()).sum(),
                 _ if ranked => size_of::<u64>() as u64,
                 _ => 0,
@@ -767,6 +768,17 @@ pub(crate) mod tests {
             let path = cycle(&dir, name, (n as usize, false), id);
             let graph = crate::graph::open(&path, &opened, (u64::MAX, None)).unwrap();
             let nodes = Nodes::new(graph.dictionary(&opened).unwrap());
+            // The groups are made where rows are printed: a file alone takes the same for
+            // `components` as for the one column of `kcore`.
+            let bytes = |operation, printed| {
+                let call = everygraph_engine::call(operation, []).unwrap();
+                let shown = (n as usize, printed, false, false);
+                let out = Some(Path::new("c.csv"));
+                rows_bytes(&nodes, &call, (n as usize, false), shown, out).unwrap()
+            };
+            assert_eq!(bytes("components", false), bytes("kcore", false));
+            let groups = 2 * u64::from(n) * 4;
+            assert_eq!(bytes("components", true), bytes("kcore", true) + groups);
             let calls = [
                 everygraph_engine::call("pagerank", []).unwrap(),
                 everygraph_engine::call("bfs", [("source", Arg::Node(0))]).unwrap(),
@@ -812,7 +824,7 @@ pub(crate) mod tests {
                             &nodes,
                             call,
                             (n as usize, false),
-                            (n as usize, ranked, aligned),
+                            (n as usize, true, ranked, aligned),
                             None,
                         )
                         .unwrap();

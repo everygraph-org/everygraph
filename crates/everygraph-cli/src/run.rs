@@ -134,6 +134,12 @@ impl Args {
     pub(crate) fn common_mut(&mut self) -> &mut Common {
         &mut self.common
     }
+
+    /// Whether rows are printed, on a terminal, in a pipe or in a document: with `--out`
+    /// alone they all go to the file.
+    fn prints(&self) -> bool {
+        self.common.json || self.common.out.is_none()
+    }
 }
 
 /// Runs the command; returns the exit status.
@@ -334,7 +340,7 @@ fn planned<T>(
         &nodes,
         &op,
         (rows, file.graph().directed()),
-        (batch, args.top.is_some(), aligned),
+        (batch, args.prints(), args.top.is_some(), aligned),
         args.common.out.as_deref(),
     )
     .map_err(|e| failure::corrupt(&args.graph, &e))?;
@@ -506,10 +512,15 @@ fn carry_out(
     // the stage after the run.
     drop(grant);
     // What a person sees of a result of groups is a row for each group.
-    let groups = output
-        .groups(memory)
-        .map_err(|e| kernel_failure(e.into(), op, &args.graph, limits, None))?;
-    let shown = shown(groups.as_ref().unwrap_or(&output), args, (memory, limits))?;
+    let groups = match args.prints() {
+        true => output
+            .groups(memory)
+            .map_err(|e| kernel_failure(e.into(), op, &args.graph, limits, None))?,
+        false => None,
+    };
+    let shown = (args.prints())
+        .then(|| shown(groups.as_ref().unwrap_or(&output), args, (memory, limits)))
+        .transpose()?;
     if let Some(out) = &common.out {
         let nodes_written = u64::from(file.graph().nodes());
         lines.start(Phase::told("writing", "rows", Some(nodes_written)));
@@ -547,12 +558,12 @@ fn carry_out(
         None if kept => failure.kept_in(&args.graph, !cached),
         None => failure,
     };
-    if common.json {
+    if let (Some(shown), true) = (&shown, common.json) {
         let done = Done {
             op,
             asked: &args.asked,
             output: &output,
-            shown: &shown,
+            shown,
             stored_in,
             cached,
             directed: file.graph().directed(),
@@ -561,7 +572,7 @@ fn carry_out(
         let mut out = io::BufWriter::new(io::stdout().lock());
         done.write(args, nodes, memory, &mut out, &corrupt)
             .map_err(unprinted)?;
-    } else if common.out.is_none() {
+    } else if let Some(shown) = &shown {
         if stdout.terminal {
             let facts = facts_text(&output, stdout);
             let head = if facts.is_empty() {
@@ -573,7 +584,7 @@ fn carry_out(
             shown
                 .aligned(nodes, memory, (stdout, &head), &mut out, &corrupt)
                 .map_err(unprinted)?;
-            footer(args, op, &shown, cached, stored_in.is_some());
+            footer(args, op, shown, cached, stored_in.is_some());
         } else {
             let mut out = io::BufWriter::new(io::stdout().lock());
             shown
