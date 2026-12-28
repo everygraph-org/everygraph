@@ -22,13 +22,6 @@ ruzstd = { version = "0.9.1", default-features = false, features = ["std", "hash
 # with implementations in every common language, so the dictionary's on-disk form can
 # be read without this crate. Pure Rust, no dependencies, builds for wasm32.
 xxhash-rust = { version = "0.8.21", default-features = false, features = ["xxh3"] }
-# Module `parquet`: the value decoders of arrow-rs (levels, plain, dictionary and delta
-# encodings) behind a reader of our own, which parses the footer and the page headers
-# and decompresses pages itself (the module docs say why). No feature: no codec, no
-# Arrow, no C.
-parquet = { version = "58.4", default-features = false }
-# The page buffers handed to `parquet`'s decoders.
-bytes = { version = "1.12", default-features = false }
 # Snappy, the codec most Parquet writers use by default. Pure Rust, no dependencies.
 snap = "1.1"
 # Files, maps and the atomic rename, for module `native` only: the crate itself builds

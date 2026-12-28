@@ -12,7 +12,7 @@ use super::parse::EXCERPT;
 use super::{Comments, Compression, Format, Ids, Layout, Strings, digits};
 #[cfg(doc)]
 use super::{IdType, OnInvalid, TextOptions, TextReader};
-use crate::table::Edges;
+use crate::table::{Edges, Passed};
 
 /// Rows parsed from one part of the input, column by column; all columns have the
 /// same length.
@@ -53,6 +53,10 @@ impl Batch {
             target: self.target.keys(),
             weight: self.weight.as_deref(),
             time: self.time.as_deref(),
+            passed: Passed {
+                rows: self.len(),
+                text: 0,
+            },
         }
     }
 }

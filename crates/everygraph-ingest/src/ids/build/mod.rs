@@ -244,7 +244,9 @@ pub trait KeySource: Sync {
 
     /// Calls `f` with the identifiers of chunk `chunk`, batch after batch in input order: the
     /// columns of consecutive rows, of one length, and the position of the first key. The keys
-    /// of a row have the next positions, then those of the next row.
+    /// of a row have the next positions, then those of the next row. Of columns that are coded
+    /// ([`Keys::Coded`]), each has one dictionary in a chunk, and the source holds in its memory
+    /// a bit for each value of these, for what `f` keeps of them.
     ///
     /// It must not use [`everygraph_core::par`] itself: the chunk is already one task
     /// of a parallel loop that holds a [`Worker`] while it runs, and a nested parallel

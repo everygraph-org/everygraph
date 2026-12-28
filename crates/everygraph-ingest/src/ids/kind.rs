@@ -6,6 +6,8 @@
 use std::fmt;
 use std::ops::Range;
 
+use everygraph_core::usize_of;
+
 use super::DictionaryError;
 
 /// Longest normalized key of a fixed-width kind, in bytes.
@@ -92,6 +94,14 @@ pub enum Keys<'a> {
         /// Where each key ends in `bytes`, and the next one starts.
         ends: &'a [usize],
     },
+    /// Keys that are values of a dictionary: what is found of one holds for each row that has
+    /// it.
+    Coded {
+        /// The values, themselves not coded.
+        values: &'a Keys<'a>,
+        /// The position in `values` of the key of each row.
+        codes: &'a [u32],
+    },
 }
 
 impl<'a> Keys<'a> {
@@ -102,6 +112,7 @@ impl<'a> Keys<'a> {
             Self::Int(keys) => keys.len(),
             Self::UInt(keys) => keys.len(),
             Self::Bytes { ends, .. } => ends.len(),
+            Self::Coded { codes, .. } => codes.len(),
         }
     }
 
@@ -125,6 +136,7 @@ impl<'a> Keys<'a> {
                 let start = if row == 0 { first } else { ends[row - 1] };
                 Key::Bytes(&bytes[start..ends[row]])
             }
+            Self::Coded { values, codes } => values.key(usize_of(codes[row])),
         }
     }
 
@@ -142,6 +154,18 @@ impl<'a> Keys<'a> {
                 },
                 ends: &ends[rows],
             },
+            Self::Coded { values, codes } => Self::Coded {
+                values,
+                codes: &codes[rows],
+            },
+        }
+    }
+
+    /// The values and the codes of keys that are [`Coded`](Self::Coded).
+    pub(crate) fn coded(self) -> Option<(Self, &'a [u32])> {
+        match self {
+            Self::Coded { values, codes } => Some((*values, codes)),
+            _ => None,
         }
     }
 

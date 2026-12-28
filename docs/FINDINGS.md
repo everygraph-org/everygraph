@@ -170,8 +170,8 @@ planner. The absolute times belong to that format.
 - **A row of com-livejournal costs 1,750 instructions from text to the graph file,** 4,011 when
   the identifiers are text (`user_N`) and 3,473 when they are integers spread below 2^64
   (undirected, 8 threads, 8 GB; the peak is 1,344 MB). It took 3,530 before the build took its
-  input in batches of columns. The reader of Parquet alone takes 177 instructions a row with
-  Snappy and 599 with Zstandard, most of them for the decompression. A nightly check holds a
+  input in batches of columns. The same rows cost as much from Parquet with Snappy, and 850
+  more with Zstandard, which is what its decompression takes. A nightly check holds a
   limit on these counts (`tools/check_ingest_cost.py`).
 - **Direct reads help a large input that is read once,** front to back. They hurt small writes
   at the end of a temporary file.

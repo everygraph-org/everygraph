@@ -34,9 +34,10 @@ pub enum Regime {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Report {
-    /// Rows read.
+    /// Rows of edges read.
     pub rows: u64,
-    /// Rows that could not be read, or whose identifier does not fit the column's kind.
+    /// Rows that could not be read, or whose identifier does not fit the column's kind: those of
+    /// a table of nodes too.
     pub rejected: u64,
     /// Loop rows dropped.
     pub dropped_self_loops: u64,
