@@ -14,7 +14,7 @@ import { Known } from "./known.ts";
 import { ABOVE, INK, LIT_INK, type Area, type Drawn, type End, type Line, type LineLayer, type LineRule, type Lit, type Loop, type Mark, type Name, type Overview, type Part, type Placed, type Sized, type Tiles } from "./line.ts";
 import { calledNode, calledRegion, kindOf, mainsOf, mergedIn, type Main } from "./names.ts";
 import { discOf, ofNode, ofRegion, type Reached, type Seen } from "./reach.ts";
-import { bowOf, LINK_BOW, NODE_LINES, rank, tightest, type Amount } from "./rule.ts";
+import { bowOf, LINK_BOW, NODE_LINES, rank, type Amount } from "./rule.ts";
 import { isInBox, isPartial, sumsOf, type Sizes, type Sums } from "./sums.ts";
 import { SUBCOMMUNITY, Tree, type Inside, type Region } from "./tree.ts";
 import { bandOf, keyOf, linksUnder } from "./under.ts";
@@ -379,7 +379,7 @@ class Layer implements LineLayer {
         return { at, isNode: at.isNode, text: writtenAmount(far.joint.main, this.#amounts.main.scale) };
       }),
       ends: reached.map((far) => ({
-        name: far.name, at: endOf(far.name, far), isNode: far.r === null, where: far.where, amount: far.joint.main, part: whole > 0 ? Number(far.joint.amount) / whole : 0,
+        name: far.name, at: endOf(far.name, far), isNode: far.r === null, where: far.where, amount: far.joint.main, counted: far.joint.amount, part: whole > 0 ? Number(far.joint.amount) / whole : 0,
       })),
     };
   }
@@ -436,8 +436,8 @@ async function sizesOf(tree: Tree, measure: Measure, id: number): Promise<Sizes>
   return { own, of: regions.map((region) => all.get(region.id)!) };
 }
 
-/** How many of the most tightly coupled pairs are said. */
-const MOST_COUPLED = 10;
+/** How many of the pairs at the top are said. */
+const MOST_PAIRS = 10;
 
 const placed = ({ id, x, y, r }: Region): Placed => ({ name: { kind: "region", id }, at: { x, y, r } });
 /** By how many nodes it has, the largest first. */
@@ -475,7 +475,8 @@ async function overviewOf(source: Source, tree: Tree, amounts: Amounts, stop: Ab
     inside: inThe("group"), small: merged.length === 0 ? null : { ...inThe("small"), groups: merged.reduce((sum, n) => sum + n, 0) },
     ungrouped: kinds.includes("ungrouped") ? inThe("ungrouped") : null, between: { amount: sum(main, "main"), counted: sum(counted, "amount") },
     pairs: isWhole ? pairs.length : null, measure: amounts.main, isSigned: amounts.isSigned,
-    coupled: tightest({ members, pairs: pairs ?? [] }, MOST_COUPLED).map(({ a, b, main }) => ({ ends: [nameOf(a), nameOf(b)], amount: main })),
+    strongest: (pairs ?? []).toSorted((p, q) => (p.amount > q.amount ? -1 : p.amount < q.amount ? 1 : p.a - q.a || p.b - q.b)).slice(0, MOST_PAIRS)
+      .map(({ a, b, amount }) => ({ ends: [nameOf(a), nameOf(b)], amount })),
   };
 }
 

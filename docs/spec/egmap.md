@@ -976,10 +976,6 @@ A link belongs to one of the three, or an end of it is outside the view. When th
 the view they add up to the `internal` of the root, less the loops of the nodes that no closed
 region holds, but for those of a region of which the rest is left out.
 
-**The most tightly coupled pairs** of a region are its pairs by coupling, as in step 2 of its
-order, but only those with at least the amount of the middle one: of `p` pairs by amount, the
-largest first, that is number `⌈p / 2⌉`. The coupling of a light pair says little.
-
 ## 4. The tile payload
 
 A tile is stored gzip. Its payload — what the gzip decodes to — is at most the cap.

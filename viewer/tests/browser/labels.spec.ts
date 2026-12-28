@@ -133,7 +133,13 @@ for (const [name, rows] of Object.entries(ROOMS)) {
       // A view on an entity whose label is on, another one at each quarter.
       const [, kind, id] = here[q % here.length]!;
       const { x, y } = (kind === "node" ? map.nodes : map.regions).get(id)!;
-      const camera = await moved(viewer, { x, y, zoom: q / 4 });
+      await moved(viewer, { x, y, zoom: q / 4 });
+      // The file has the room of what a label says last; for more than that the viewer finds the room itself.
+      await viewer.evaluate(() => {
+        for (const { label: { forms } } of window.map.shown.labels) (forms as unknown[]).splice(0, forms.length - 1);
+      });
+      const camera = await moved(viewer, { x, y, zoom: q / 4 + 1e-9 });
+      expect(await viewer.evaluate(() => window.map.shown.labels.every(({ label: { forms } }) => forms.length === 1)), `quarter ${q}`).toBe(true);
       const labels = await viewer.evaluate(() => window.map.shown.labels.map(({ label, isOnBox, left, top, width, height }) =>
         ({ kind: label.kind, id: label.id, isOnBox, place: [left - 2, top - 2, left + width + 2, top + height + 2] as const })));
       expect(labels.length, `quarter ${q}`).toBeGreaterThan(0);

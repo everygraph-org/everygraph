@@ -13,8 +13,8 @@ test("the caption says how much the lines show, how much they do not, and how mu
   const first = "Distance is not a measurement · ";
   for (const [name, said] of [
     // The main measure of the first is a sum with amounts below 0, so no part of it is a share.
-    ["full", "47 nodes · 130 links · 14 of 16 connected pairs drawn: 46,788,071,981,706,464,933,243,385,227,157.306520422823493632 value · " +
-      "587,987,074,413,580,187,656,902,900,595.109266041440567296 value left out · 6,011,606,879,705,158,310,628,658,696,595.031995677732241408 value inside closed groups"],
+    ["full", "14 of 16 connected pairs drawn: 46,788,071,981,706,464,933,243,385,227,157.306520422823493632 value · " +
+      "587,987,074,413,580,187,656,902,900,595.109266041440567296 value left out · 6,011,606,879,705,158,310,628,658,696,595.031995677732241408 value inside closed groups · 47 nodes · 130 links"],
   ] as const) {
     await drawn(viewer, server, name, { hasOwnLines: true });
     await captionIs(viewer, first + said);
@@ -30,11 +30,11 @@ test("a map that is too small for any line says how many pairs there are, and to
     place: (node) => [0.05 + 0.1 * (Math.floor(node / 4) % 10) + 0.01 * (node % 2), 0.05 + 0.18 * Math.floor(node / 40) + 0.01 * ((node >> 1) % 2)],
   });
   server.answer = (request, response) => answerRange(request, response, map);
-  const first = "Distance is not a measurement · 240 nodes · 480 links · ";
+  const first = "Distance is not a measurement · ";
   // As a phone on its side has it.
   await drawn(viewer, server, "meeting", { hasOwnLines: true, width: 740, height: 360 });
   expect(await viewer.evaluate(() => window.map.shown.lines.length)).toBe(0);
-  await captionIs(viewer, `${first}0 of 120 connected pairs drawn: zoom in to see them · 240 links left out · 240 links are inside closed groups`);
+  await captionIs(viewer, `${first}0 of 120 connected pairs drawn: zoom in to see them · 240 links left out · 240 links are inside closed groups · 240 nodes · 480 links`);
   await drawn(viewer, server, "meeting", { hasOwnLines: true });
   expect(await viewer.evaluate(() => window.map.shown.lines.length)).toBeGreaterThan(0);
   expect(await viewer.evaluate(() => {

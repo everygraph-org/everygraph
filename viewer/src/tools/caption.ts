@@ -67,13 +67,14 @@ export const caption: Tool = (map, place) => {
       CAPTION.first,
       // A narrow map has room for the first parts alone, and the selection is what one looks at.
       ...(selection === null || selected === null ? [] : saidOfSelected(selected, links !== "none")),
-      CAPTION.nodes(nodes), CAPTION.links(edges),
       // A summary map has no node to draw, and says why.
       ...(summary > 0 ? [CAPTION.merged(summary)] : undrawn_nodes > 0 ? [CAPTION.tooSmall(undrawn_nodes)] : []),
       ...(!hasLinks ? [] : links === "none" ? [CAPTION.hidden] : links === "selection" && selection === null ? [CAPTION.untilSelected] : []),
       ...(selection !== null || sums === null ? [] : saidOf(sums)),
       ...(degree === null ? [] : [CAPTION.tooMany(degree)]),
       ...(failure !== undefined ? [CAPTION.failed] : isSettled ? [] : [CAPTION.loading]),
+      // The bar has these too, so they are the first that are cut.
+      CAPTION.nodes(nodes), CAPTION.links(edges),
     ];
     const text = parts.join(" · ");
     if (place.textContent === text) return;

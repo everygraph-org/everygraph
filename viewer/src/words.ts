@@ -139,6 +139,7 @@ export const PANEL = {
   groups: (n: number): string => (n === 0 ? "No groups" : COUNT(n, "group", "groups")),
   largest: "Largest groups",
   nodes: "nodes",
+  named: "A group has the name of its main node.",
   /** Also how many the one circle has that no row is for. */
   listed: (n: number, all: number, small: number): string =>
     `Showing ${written(n)} of ${written(all)}${small === 0 ? "" : `, and ${COUNT(small, "small one", "small ones")} drawn together`}. Click one to go there.`,
@@ -147,13 +148,12 @@ export const PANEL = {
   small: "In the circle of small groups",
   ungrouped: "Among the nodes in no group",
   between: (isAll: boolean): string => (isAll ? "Between them" : "Between what is drawn"),
-  coupled: "Closest pairs for their size",
+  pairs: (isSum: boolean): string => `Most ${isSum ? "" : "links "}between two groups`,
   both: (a: Called | undefined, b: Called | undefined): string => {
     if (a?.kind === "group" && b?.kind === "group" && a.name === null && b.name === null) return `Groups of ${written(a.nodes)} and ${NODES(b.nodes)}`;
     return [a, b].map((one) => (one === undefined ? "…" : nameOf(one))).join(" and ");
   },
-  ranked: (n: number, pairs: number): string =>
-    `Showing ${written(n)} of ${COUNT(pairs, "joined pair", "joined pairs")}, the closest first: how much joins the two beside all that joins each of them, among the half of the pairs with the most.`,
+  joined: (n: number, pairs: number): string => `Showing ${written(n)} of ${COUNT(pairs, "joined pair", "joined pairs")}.`,
 
   /** What is above the name of what is selected. */
   kind: ({ kind, name, isGiven }: Called): string =>

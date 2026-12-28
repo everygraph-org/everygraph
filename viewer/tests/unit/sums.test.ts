@@ -138,14 +138,14 @@ test("what the links of a region or a node lead to is that of the recount, and a
   assert.ok(Object.values(wheres).every((count) => count > 10), JSON.stringify(wheres));
 });
 
-test("the groups at the top, what is in them, in the circle of the small ones and between, and the closest pairs are those of the recount", async () => {
+test("the groups at the top, what is in them, in the circle of the small ones and between, and the pairs with the most between them are those of the recount", async () => {
   let [seen, small] = [0, 0];
   for (const [name, { overview: said }] of await counted()) {
     const source = await openMap(await mapFile(name), 1 << 26);
     const { arrays, metadata: { measures: [main] } } = source.about;
     const view = { x: 0.5, y: 0.5, zoom: 0, width: 256, height: 256 };
     for await (const overview of seenIn(source, [view], (layer) => layer.overview)) {
-      const { groups, inside, small: many, ungrouped, pairs, between, coupled } = overview!;
+      const { groups, inside, small: many, ungrouped, pairs, between, strongest } = overview!;
       assert.deepEqual(groups.map(({ name, nodes }) => [nameOf(name), nodes]), said.groups, name);
       assert.equal(many?.groups, said.small?.groups, name);
       // A map with pairs that no list says has no number of them.
@@ -158,9 +158,9 @@ test("the groups at the top, what is in them, in the circle of the small ones an
       if (typeof whole === "bigint" && !arrays.has("adjacency.loops")) {
         assert.equal([inside, many, ungrouped, between].reduce((sum, part) => sum + BigInt(part?.amount ?? 0), 0n), whole, name);
       }
-      assert.deepEqual(coupled.map(({ ends }) => ends.map(({ name }) => nameOf(name))), said.coupled.map(([a, b]) => [a, b]), name);
-      for (const [i, { amount }] of coupled.entries()) assert.ok(isAmount(amount, said.coupled[i]![2]), `${name}: pair ${i}`);
-      seen += coupled.length;
+      assert.deepEqual(strongest.map(({ ends }) => ends.map(({ name }) => nameOf(name))), said.most.map(([a, b]) => [a, b]), name);
+      for (const [i, { amount }] of strongest.entries()) assert.ok(isAmount(Number(amount), said.most[i]![2]), `${name}: pair ${i}`);
+      seen += strongest.length;
       small += many?.groups ?? 0;
     }
   }

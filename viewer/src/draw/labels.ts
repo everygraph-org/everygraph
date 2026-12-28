@@ -132,16 +132,15 @@ export class Labels {
     this.#change(labels, quarterOf(zoom), now, ms);
     const plates = this.plates = [...markers, ...this.#amounts(said, markers, style, camera, size)];
     const drawn: LabelPlace[] = [];
-    // Those with a choice take what the others leave.
-    const shapes = [...this.#shapes.values()].filter(({ part }) => part > 0).sort((a, b) => Math.min(a.label.forms.length, 2) - Math.min(b.label.forms.length, 2));
-    for (const { label, isAtEdge, part } of shapes) {
+    /** Each that can be in the view, with what it may say and where: the last place is the one of the file. */
+    const placed = [...this.#shapes.values()].flatMap(({ label, isAtEdge, part }) => {
       const { kind, forms } = label;
       const [x, y] = toScreen(camera, size, label.x, label.y);
       const r = label.r * k;
-      if (y + Math.max(r, NODE_PX) + 2 * LINE_PX < 0 || y - r - 2 * LINE_PX > size.height) continue;
+      if (part === 0 || y + Math.max(r, NODE_PX) + 2 * LINE_PX < 0 || y - r - 2 * LINE_PX > size.height) return [];
       const isNode = kind === "node";
       const [font, colour] = isNode ? [style.node, style.soft] : [style.name, style.ink];
-      const said = forms.map(({ name, count }) => {
+      const all = forms.map(({ name, count }) => {
         const rows = [
           ...(name === null ? [] : [{ text: name, font: isFigure(name) ? style.figure : font, colour }]),
           ...(count === null ? [] : [{ text: count, font: style.figure, colour: style.soft }]),
@@ -151,13 +150,19 @@ export class Labels {
         const wides = rows.map(({ font, text }) => widthOf(on, font, text));
         const wide = Math.max(...wides);
         return { rows, wides, place: { left: x - wide / 2, top, width: wide, height: tall } };
-      }).find(({ place }, i) => {
+      });
+      return [{ label, isAtEdge, part, x, r, isNode, all }];
+    });
+    for (const [at, { label, isAtEdge, part, x, r, isNode, all }] of placed.entries()) {
+      const said = all.find(({ place }, i) => {
         // The names come from the file, which knows of no amount and no marker.
         if (plates.some((plate) => overlap(place, plate))) return false;
-        const isLast = i === forms.length - 1;
+        const isLast = i === all.length - 1;
         // The places of the file have room from zoom 0 on, and a small element has its whole map before it.
-        if ((!isLast || camera.zoom < 0) && drawn.some((other) => overlap(place, other))) return false;
-        return isLast || (isAtEdge ? place.width <= 1.25 * r : Math.hypot(place.width / 2 + MARGIN_PX, place.height / 2 + MARGIN_PX) <= r);
+        if ((!isLast || camera.zoom < 0) && drawn.some((other) => other.label !== label && overlap(place, other))) return false;
+        // A wider one takes no place of a label that comes after it.
+        return isLast || (!placed.slice(at + 1).some((other) => other.label !== label && overlap(place, other.all.at(-1)!.place))
+          && (isAtEdge ? place.width <= 1.25 * r : Math.hypot(place.width / 2 + MARGIN_PX, place.height / 2 + MARGIN_PX) <= r));
       });
       if (said === undefined) continue;
       const { rows, wides, place } = said;

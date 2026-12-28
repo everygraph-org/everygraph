@@ -20,8 +20,8 @@ test("the smallest maps are drawn whole, and each says what it has", async ({ vi
   const first = "Distance is not a measurement · ";
   for (const [name, caption, nodes] of [
     ["empty", "0 nodes · 0 links", 0], ["one-node", "1 node · 0 links", 1], ["two-nodes", "2 nodes · 1 link", 2],
-    ["no-edge", "3 nodes · 0 links", 3], ["many", "9 nodes · 0 links · 9 nodes too small to draw", 0],
-    ["summary", "47 nodes · 130 links · groups of fewer than 5 nodes are merged", 0],
+    ["no-edge", "3 nodes · 0 links", 3], ["many", "9 nodes too small to draw · 9 nodes · 0 links", 0],
+    ["summary", "groups of fewer than 5 nodes are merged · 47 nodes · 130 links", 0],
   ] as const) {
     await drawn(viewer, server, name);
     await captionIs(viewer, first + caption);
@@ -121,15 +121,15 @@ test("while a tile is not there the caption says so, and says it when one fails"
   server.answer = (...args) => void held.push(args);
   await viewer.evaluate(() => window.map.set({ camera: { x: 0.8, y: 0.56, zoom: 4 } }, "move"));
   await expect.poll(() => held.length).toBeGreaterThan(0);
-  const said = "Distance is not a measurement · 47 nodes · 130 links";
-  await captionIs(viewer, `${said} · loading`);
+  const said = (more: string): string => `Distance is not a measurement${more} · 47 nodes · 130 links`;
+  await captionIs(viewer, said(" · loading"));
   server.answer = (_, response) => void response.writeHead(503).end();
   for (const [, response] of held) response.writeHead(503).end();
-  await captionIs(viewer, `${said} · a part of the map could not be loaded`);
+  await captionIs(viewer, said(" · a part of the map could not be loaded"));
   // The next view asks again.
   server.answer = answerRange;
   await viewer.evaluate(() => window.map.set({ camera: { x: 0.801, y: 0.56, zoom: 4 } }, "move"));
-  await captionIs(viewer, said);
+  await captionIs(viewer, said(""));
 });
 
 /** Nodes in rows, more than a moving view has without a graphics card. */
@@ -179,7 +179,7 @@ test("at rest a software renderer draws the nodes and the names that a graphics 
   expect(software.on.flatMap((colour, id) => (String(colour) === String(software.beside[0]) ? [id] : [])), "nodes without a disc").toEqual([]);
   expect(software.labels.map(({ id }) => id).sort((a, b) => a - b)).toEqual(NAMED);
   // What the metadata of this file says; of this view nothing is counted.
-  expect(software.caption).toBe("Distance is not a measurement · 65,537 nodes · 2 links · 65,537 nodes too small to draw");
+  expect(software.caption).toBe("Distance is not a measurement · 65,537 nodes too small to draw · 65,537 nodes · 2 links");
 
   await withGraphicsCard(viewer);
   // Without the line of the notice, a map of the same size.
@@ -479,11 +479,11 @@ test("after a file that is no map another one can be chosen, and the name of a f
   await expect(page.locator("img, b")).toHaveCount(0);
   await expect(page.getByRole("button")).toHaveText(words.CHOOSE);
   await page.locator("input").setInputFiles(fileURLToPath(new URL("../out/maps/full.egmap", DIST)));
-  await expect(page.locator(".caption")).toContainText("Distance is not a measurement · 47 nodes · 130 links · 14 of 16 connected pairs drawn");
+  await expect(page.locator(".caption")).toContainText("Distance is not a measurement · 14 of 16 connected pairs drawn");
 });
 
 test("viewer.html shows a map from its address, and opened from a disk one that the user chooses", async ({ page, server }) => {
-  const caption = "Distance is not a measurement · 47 nodes · 130 links · 14 of 16 connected pairs drawn";
+  const caption = "Distance is not a measurement · 14 of 16 connected pairs drawn";
   await page.goto(`${server.url}/viewer.html?map=maps/full.egmap`);
   await expect(page.locator(".caption")).toContainText(caption);
   const asked: string[] = [];

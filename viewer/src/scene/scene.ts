@@ -279,15 +279,16 @@ function linesOf(tiles: readonly Tile[]): Map<number, Said> {
 /** A key as the file writes it (docs/spec/egmap.md § 3.4), a rank or how many regions are merged. No reader can use it. */
 const KEY = /^([#+])(\d+)$/;
 function formsOf(text: string, { id, kind, depth, nodes }: Region): Form[] {
-  const count = written(nodes);
+  // The number alone could be a name: it says what it counts where there is room.
+  const counts = [NODES(nodes), written(nodes)];
   const [, sign, digits] = KEY.exec(text) ?? [];
   const n = Number(digits);
   if (sign === "+" && (kind === AGGREGATE || kind === OTHER)) {
-    return [...SMALL_FORMS(n).map((name) => ({ name, count })), { name: null, count }];
+    return [...SMALL_FORMS(n), null].flatMap((name) => counts.map((count) => ({ name, count })));
   }
   // A node can have such a name too: the rank of a region is at most its id, and at the top it is that.
-  if (sign === "#" && (depth === 1 ? n === id : n <= id)) return [{ name: NODES(nodes), count: null }, { name: null, count }];
-  return [{ name: text, count }];
+  if (sign === "#" && (depth === 1 ? n === id : n <= id)) return [{ name: NODES(nodes), count: null }, { name: null, count: written(nodes) }];
+  return counts.map((count) => ({ name: text, count }));
 }
 
 /** The ink that a line has here, by the one that it says. */

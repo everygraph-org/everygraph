@@ -55,10 +55,13 @@ const shortOf = (name: string): string => {
 };
 
 /** What the label of a region says for a line of the file and the number of its nodes; no node of the fixtures has a key as its name. */
-const formsOf = (line: string, nodes: string): string =>
-  (/^#\d+$/.test(line) ? `${nodes} node${nodes === "1" ? "" : "s"}/null,null/${nodes}`
-    : /^\+\d+$/.test(line) ? `${line.slice(1)} small group${line === "+1" ? "" : "s"}/${nodes},${line.slice(1)} group${line === "+1" ? "" : "s"}/${nodes},null/${nodes}`
-      : `${line}/${nodes}`);
+const formsOf = (line: string, nodes: string): string => {
+  const many = (n: string, one: string): string => `${n} ${one}${n === "1" ? "" : "s"}`;
+  const counts = [many(nodes, "node"), nodes];
+  if (/^#\d+$/.test(line)) return `${counts[0]}/null,null/${nodes}`;
+  const names = /^\+\d+$/.test(line) ? [many(line.slice(1), "small group"), many(line.slice(1), "group"), null] : [line];
+  return names.flatMap((name) => counts.map((count) => `${name}/${count}`)).join();
+};
 
 test("at each zoom the lists have the regions, the nodes and the labels of its tiles, each once", async () => {
   let compared = 0;

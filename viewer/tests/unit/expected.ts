@@ -90,7 +90,8 @@ export interface CountedTop {
   readonly held: readonly [inside: number, all: number];
   /** For each group, how much joins it to the one that it is joined to most, and to all, and how many are joined to it so much. */
   readonly strongest: readonly (readonly [most: number, all: number, ends: number])[];
-  readonly coupled: readonly (readonly [a: string, b: string, amount: string | number])[];
+  /** The pairs with the most between them, by the same measure. */
+  readonly most: readonly (readonly [a: string, b: string, amount: number])[];
 }
 
 /** All that it counted, by map. */

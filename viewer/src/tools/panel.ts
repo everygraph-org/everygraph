@@ -104,13 +104,14 @@ function ofSelection(map: MapHandle, selected: Selected, more: number): View {
         ],
       },
       ...(shown.length === 0 ? [] : [{
-        title: PANEL.strongest, unit,
-        rows: listed.map(({ name, at, amount, part }): Row => {
+        // The number is the one that the order and the bar go by.
+        title: PANEL.strongest, unit: isSigned ? "links" : unit,
+        rows: listed.map(({ name, at, amount, counted, part }): Row => {
           const called = map.called(name);
           // A node and the group of it have one name.
           return {
             name: rowName(called), small: called?.kind === "node" || (isNode && called?.kind === "group") ? PANEL.tag(called.kind === "node") : "",
-            amount: amountOf(amount), bar: part / strongest, go: () => goTo(map, name, at),
+            amount: isSigned ? writtenAmount(counted) : amountOf(amount), bar: part / strongest, go: () => goTo(map, name, at),
           };
         }),
         shown: shown.join(". "),
@@ -126,7 +127,7 @@ function ofAll(map: MapHandle, more: number): View | null {
   if (overview === null) {
     return { kind: PANEL.overview, title: NODES(nodes), said: ofWhole({ nodes, groups: 0, small: 0, isOne: false, links: null, column: null }), sections: [] };
   }
-  const { groups, inside, small, ungrouped, between, pairs, coupled, measure, isSigned } = overview;
+  const { groups, inside, small, ungrouped, between, pairs, strongest, measure, isSigned } = overview;
   const amountOf = (amount: Amount): string => writtenAmount(amount, measure.scale);
   const parts = [
     { name: PANEL.inside(small === null), ...inside },
@@ -138,7 +139,13 @@ function ofAll(map: MapHandle, more: number): View | null {
   const restOf = (one: object): number => parts.reduce((sum, part) => sum + (part === one ? 0 : Number(part.counted)), 0);
   const all = groups.length + (small?.groups ?? 0);
   const listed = groups.slice(0, ROWS.groups + more);
-  const strongest = Math.max(...coupled.map(({ amount }) => Number(amount)), 0);
+  const most = Number(strongest[0]?.amount ?? 0);
+  const isSum = measure.kind === "sum" && !isSigned;
+  /** Whether a group in the list is called as its main node. */
+  const isNamed = listed.some(({ name }) => {
+    const called = map.called(name);
+    return called?.kind === "group" && called.name !== null && !called.isGiven;
+  });
   return {
     kind: PANEL.overview, title: PANEL.groups(all),
     said: ofWhole({
@@ -151,7 +158,7 @@ function ofAll(map: MapHandle, more: number): View | null {
         rows: listed.map(({ name, at, nodes }): Row => ({
           name: rowName(map.called(name)), small: "", amount: written(nodes), bar: nodes / groups[0]!.nodes, go: () => goTo(map, name, at),
         })),
-        shown: PANEL.listed(listed.length, groups.length, small?.groups ?? 0), more: Math.min(groups.length - listed.length, ROWS.more),
+        shown: `${isNamed ? `${PANEL.named} ` : ""}${PANEL.listed(listed.length, groups.length, small?.groups ?? 0)}`, more: Math.min(groups.length - listed.length, ROWS.more),
       }]),
       ...(whole === 0 ? [] : [{
         title: PANEL.holding, unit: unitOf(measure),
@@ -159,14 +166,14 @@ function ofAll(map: MapHandle, more: number): View | null {
           name: part.name, amount: amountOf(part.amount), small: percent(part.counted, restOf(part)), part: Number(part.counted) / whole,
         })),
       }]),
-      ...(pairs === null || coupled.length === 0 ? [] : [{
-        title: PANEL.coupled, unit: unitOf(measure),
-        rows: coupled.map(({ ends: [a, b], amount }): Row => ({
-          name: PANEL.both(map.called(a.name), map.called(b.name)), small: "", amount: amountOf(amount),
-          bar: strongest > 0 ? Math.max(Number(amount), 0) / strongest : 0,
+      ...(pairs === null || strongest.length === 0 ? [] : [{
+        title: PANEL.pairs(isSum), unit: isSum ? unitOf(measure) : "",
+        rows: strongest.map(({ ends: [a, b], amount }): Row => ({
+          name: PANEL.both(map.called(a.name), map.called(b.name)), small: "", amount: isSum ? amountOf(amount) : writtenAmount(amount),
+          bar: most > 0 ? Number(amount) / most : 0,
           go: () => map.set({ selection: a.name, goal: viewOf(map, [a.at, b.at]) }, "step"),
         })),
-        shown: PANEL.ranked(coupled.length, pairs),
+        shown: PANEL.joined(strongest.length, pairs),
       }]),
     ],
   };

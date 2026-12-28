@@ -13,7 +13,7 @@ The first views of a map have two more: `marks`, the pairs of things with a line
 (null above all), its width, its ink and what it has at its two ends, and `things`, what the
 links of some regions and nodes lead to (§ 3.8, "The links of one thing"). And each map has a line with
 `overview`: the groups at the top, how much is in them, in the region that stands for the small ones and
-between what is drawn there, the most tightly coupled pairs, and what a sentence says a part of: how
+between what is drawn there, the pairs with the most between them, and what a sentence says a part of: how
 much is in the groups and in all, and for each group what it is joined to most.
 """
 
@@ -373,24 +373,12 @@ class Map:
                 break
             top = only
         group = self.regions[top]
-        keys, pairs, volume = group["keys"], group["pairs"], group["volumes"]
+        keys, pairs = group["keys"], group["pairs"]
         regions, nodes = self.members[top]
         spans = [self.span[i] for i in regions] + [(u, u + 1) for u in nodes]
         member = {u: n for n, (a, b) in enumerate(spans) for u in range(a, b)}
         between = sum(self.said(self.main, self.amount(self.main, e)) for u, w, e in self.links if u < w and u in member and member[u] != member[w])
-        places = [self.disc[i] if kind == "r" else self.place[i] for kind, i in keys]
-
-        def coupling(p):
-            a, b, w, _ = p
-            return Fraction(w) / (max(volume[a], Fraction(w)) * max(volume[b], Fraction(w))) if w else 0
-
-        def way(p):
-            (ax, ay, *_), (bx, by, *_) = places[p[0]], places[p[1]]
-            return (ax - bx) * (ax - bx) + (ay - by) * (ay - by)
-
-        heavy = sorted((Fraction(p[2]) for p in pairs), reverse=True)
-        tight = sorted((p for p in pairs if Fraction(p[2]) >= heavy[(len(heavy) + 1) // 2 - 1]),
-                       key=lambda p: (-coupling(p), way(p), p[0], p[1]))[:10]
+        most = sorted(pairs, key=lambda p: (-Fraction(p[2]), p[0], p[1]))[:10]
 
         def inside(regions):
             return self.plain(sum(self.of_region(self.main, "internal", i) for i in regions))
@@ -401,8 +389,7 @@ class Map:
                 "small": {"groups": sum(self.merged(i) for i in small), "amount": inside(small)} if small else None,
                 "pairs": len(pairs), "between": self.plain(between),
                 "held": self.held(groups, regions, member), "strongest": [self.strongest(i, member) for i in groups],
-                "coupled": [[self.named(keys[p[0]]), self.named(keys[p[1]]), self.plain(group["main"][p[0], p[1]])]
-                            for p in tight]}
+                "most": [[self.named(keys[p[0]]), self.named(keys[p[1]]), float(p[2])] for p in most]}
 
     def held(self, groups, regions, member):
         """The part of the links inside the groups, by the measure that no amount below 0 is in."""

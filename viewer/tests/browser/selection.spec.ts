@@ -247,16 +247,16 @@ test("what the panel, the lines and the markers say of fixtures is what a recoun
     await viewer.locator(".toggle").click();
     await atRest(viewer);
     const top = await viewer.evaluate(() => {
-      const { groups, inside, between, coupled } = window.map.overview!;
-      const nameOf = ({ name: { kind, id } }: (typeof groups)[number] | (typeof coupled)[number]["ends"][number]): string => `${kind} ${id}`;
+      const { groups, inside, between, strongest } = window.map.overview!;
+      const nameOf = ({ name: { kind, id } }: (typeof groups)[number] | (typeof strongest)[number]["ends"][number]): string => `${kind} ${id}`;
       return {
         groups: groups.map((group) => [nameOf(group), group.nodes]), inside: String(inside.amount), between: String(between.amount),
-        coupled: coupled.map(({ ends: [a, b] }) => [nameOf(a), nameOf(b)]),
+        most: strongest.map(({ ends: [a, b] }) => [nameOf(a), nameOf(b)]),
       };
     });
-    const { groups, inside, between, coupled } = overview;
-    expect(top, name).toEqual({ groups, inside, between, coupled: coupled.map(([a, b]) => [a, b]) });
-    await expect(viewer.locator(`${PANEL_OF} .row`)).toHaveCount(Math.min(groups.length, 6) + coupled.length);
+    const { groups, inside, between, most } = overview;
+    expect(top, name).toEqual({ groups, inside, between, most: most.map(([a, b]) => [a, b]) });
+    await expect(viewer.locator(`${PANEL_OF} .row`)).toHaveCount(Math.min(groups.length, 6) + most.length);
     for (const { view: { x, y, zoom }, things } of views.filter(({ view, things }) => things !== undefined && view.width === 900).slice(0, 3)) {
       for (const { thing, total, unlisted, ends } of things!) {
         const [kind, id] = thing.split(" ") as ["region" | "node", string];
@@ -292,14 +292,14 @@ test("links are drawn always, for the selection only, or not at all, and the cap
   const region = { kind: "region", id: 1 } as const;
   const none = await drawnFor("none", null);
   expect([none.lines, none.plates]).toEqual([0, 0]);
-  expect(none.caption).toMatch(new RegExp(`links · ${CAPTION.hidden}$`));
+  expect(none.caption).toMatch(new RegExp(` · ${CAPTION.hidden} · [\\d,]+ nodes · [\\d,]+ links$`));
   const hidden = await drawnFor("none", region);
   expect([hidden.lines, hidden.plates]).toEqual([0, 0]);
   expect(hidden.caption).toContain("One group selected: ");
-  expect(hidden.caption).toMatch(new RegExp(`links · ${CAPTION.hidden}$`));
+  expect(hidden.caption).toMatch(new RegExp(` · ${CAPTION.hidden} · [\\d,]+ nodes · [\\d,]+ links$`));
   const waiting = await drawnFor("selection", null);
   expect(waiting.lines).toBe(0);
-  expect(waiting.caption).toMatch(new RegExp(`links · ${CAPTION.untilSelected}$`));
+  expect(waiting.caption).toMatch(new RegExp(` · ${CAPTION.untilSelected} · [\\d,]+ nodes · [\\d,]+ links$`));
   const own = await drawnFor("selection", region);
   expect(own.lines).toBe(0);
   expect(own.plates).toBeGreaterThan(0);

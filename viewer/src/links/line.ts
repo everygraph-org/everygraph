@@ -64,6 +64,8 @@ export interface Far {
   readonly where: Where;
   /** In the main measure, all of them together. */
   readonly amount: Amount;
+  /** The same in the measure that the lines go by. */
+  readonly counted: Amount;
   /** Its part of all links of the other one, in the measure that the lines go by. */
   readonly part: number;
 }
@@ -121,8 +123,8 @@ export interface Overview {
   readonly between: Part;
   /** How many pairs of the regions, and of the nodes beside them, are joined: null when the file does not say it. */
   readonly pairs: number | null;
-  /** The most tightly coupled ones, the tightest first. */
-  readonly coupled: readonly { readonly ends: readonly [Placed, Placed]; readonly amount: Amount }[];
+  /** Those with the most between them, in the measure that counts, the most first. */
+  readonly strongest: readonly { readonly ends: readonly [Placed, Placed]; readonly amount: Amount }[];
   readonly measure: Measure;
   readonly isSigned: boolean;
 }

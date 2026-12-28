@@ -80,13 +80,17 @@ am I, and what do I look at. The page answers them before any click.
   the largest groups. Each row flies there. A list is the way in for who cannot read circles.
 - **How much is inside and how much is between** are amounts that add up to the whole. The links in
   the circle of the small groups are apart: some of them join two groups, so they are not inside one.
-- **The closest pairs** are ranked by their coupling: what joins the two over the number expected at
-  random with the same degrees. The page gives what joins them and says how they are ranked, not the
-  multiple of chance. Only the heavier half of the pairs is ranked, and the list says so: by coupling
-  alone it would be pairs of tiny groups with one or two links.
+- **The pairs of groups are listed by the links between them:** the number, the bar and the order are
+  one measure, and the title is that measure. Not taken: the order by coupling, what joins the two
+  over the number expected at random with the same degrees. Groups that were found have fewer links
+  between them than that (0.035 times as many for the first pair of web-google), so no plain
+  sentence such as "9 times more than by chance" is true, and beside the links the list looked out
+  of order.
 - **One name for each group,** that of its first main node. While what the circle holds is not
-  drawn, the name is in the middle with the count below. When it is drawn, the two stand on the
-  outline, at the top. Three names inside the circle covered what a person wanted to see.
+  drawn, the name is in the middle with the count below: `54,831 nodes` where there is room, since
+  many names are numbers too, else `54,831`. When it is drawn, the two stand on the outline, at the
+  top. Three names inside the circle covered what a person wanted to see. The panel says once whose
+  name a group has.
 - **At rest a line between two groups has no arrowhead and no dot.** It says that they are joined,
   and how much. Which way is said of what one looks at. On a real map the ends of a hundred bands
   were the first thing that one saw, and nobody could follow them.
@@ -137,8 +141,9 @@ Which lines the map draws is ADR 0040. In the panel, for what is selected:
 **One line under the map, always of the same height.** A caption that grows moves the map.
 
 - Its order: "Distance is not a measurement"; what is selected and how much joins it to the rest;
-  the nodes and the links; what is too small to draw, or merged in a summary map; the lines, and
-  how much they leave out; `loading`, or what could not be loaded.
+  what is too small to draw, or merged in a summary map; the lines, and how much they leave out;
+  `loading`, or what could not be loaded; the nodes and the links. These two are the first that are
+  cut, since the bar has them too.
 - **While the whole map is too small for any line** it says so: `0 of 120 connected pairs drawn:
   zoom in to see them`, with what is left out and what is inside the closed groups. A phone on its
   side would show no line, and no word about the links.

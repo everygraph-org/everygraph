@@ -76,7 +76,7 @@ test("before any click the panel says how many groups there are, those in the ci
     const sizes = groups.map((id) => Number(arrays["regions.nodes"]![id])).sort((a, b) => b - a);
     await expect(list.locator(".amount"), name).toHaveText(sizes.slice(0, 6).map(written));
     await expect(list.locator(".shown")).toHaveText(
-      `Showing ${Math.min(groups.length, 6)} of ${groups.length}${merged === 0 ? "" : `, and ${merged} small ones drawn together`}. Click one to go there.`);
+      `${name === "grid" ? "" : `${PANEL.named} `}Showing ${Math.min(groups.length, 6)} of ${groups.length}${merged === 0 ? "" : `, and ${merged} small ones drawn together`}. Click one to go there.`);
   }
   expect(small).toBeGreaterThan(1);
 });
@@ -99,9 +99,9 @@ test("what is inside the groups, in the circle of the small ones and between add
 test("each row of the first view goes to its group or its two groups, and each list says how much of it is there", async ({ viewer, server }) => {
   await serves(server, TOWN);
   await drawn(viewer, server, "meeting", open);
-  const [groups, pairs] = [section(viewer, PANEL.largest), section(viewer, PANEL.coupled)];
+  const [groups, pairs] = [section(viewer, PANEL.largest), section(viewer, PANEL.pairs(false))];
   await expect(groups.locator(".shown")).toContainText("Showing 6 of 12, and 5 small ones");
-  await expect(pairs.locator(".shown")).toContainText("Showing 8 of 13 joined pairs");
+  await expect(pairs.locator(".shown")).toContainText("Showing 10 of 13 joined pairs.");
   const overview = await viewer.evaluate(() => window.map.overview!);
   for (const [i, { name, at }] of overview.groups.slice(0, 6).entries()) {
     await groups.locator(".row").nth(i).click();
@@ -111,7 +111,12 @@ test("each row of the first view goes to its group or its two groups, and each l
     await viewer.locator(".panel .clear").click();
     await atRest(viewer);
   }
-  for (const [i, { ends: [a, b] }] of overview.coupled.entries()) {
+  // The number and the bar are those of the order.
+  const amounts = (await pairs.locator(".amount").allInnerTexts()).map(Number);
+  expect(amounts).toEqual(amounts.toSorted((a, b) => b - a));
+  const bars = await pairs.locator(".bar i").evaluateAll((all) => all.map((bar) => parseFloat((bar as HTMLElement).style.width)));
+  for (const [i, bar] of bars.entries()) expect(bar).toBeCloseTo(100 * amounts[i]! / amounts[0]!, 0);
+  for (const [i, { ends: [a, b] }] of overview.strongest.entries()) {
     await pairs.locator(".row").nth(i).click();
     await atRest(viewer);
     expect(await selection(viewer)).toEqual(a.name);
