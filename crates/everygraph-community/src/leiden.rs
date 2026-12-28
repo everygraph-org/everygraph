@@ -6,12 +6,13 @@
 //! One iteration: on each level, local moving, then refinement inside the communities
 //! found, then aggregation of the refined communities into the next level, whose nodes
 //! start in the community they were refined from. A level stops the iteration when
-//! nothing moved, when it is the tenth, or when refinement left more than 80% of its
-//! nodes alone (nodes without a neighbour other than themselves are left out of that
-//! count). The last level's communities are split into their connected components, so
-//! no community of the result is disconnected; with weights, connected through entries
-//! of positive weight. A further iteration starts again from
-//! level 0, in the communities of the previous result.
+//! refinement merged none of its nodes, when it is the tenth, or when refinement left
+//! more than 80% of its nodes alone (nodes without a neighbour other than themselves are
+//! left out of that count). A level where no node moved does not stop it: its communities
+//! can still hold several refined ones, which move as wholes on the next level. The last
+//! level's communities are split into their connected components, so no community of the
+//! result is disconnected; with weights, connected through entries of positive weight. A
+//! further iteration starts again from level 0, in the communities of the previous result.
 
 use std::num::NonZeroU32;
 use std::sync::atomic::AtomicU32;
@@ -42,7 +43,7 @@ const TOLERANCE: [f64; 12] = [
     1e-2, 1e-3, 1e-4, 1e-5, 1e-6, 1e-7, 1e-8, 1e-9, 1e-10, 1e-11, 1e-12, 1e-13,
 ];
 
-/// When a level ends an iteration, besides a level where nothing moved: at the level
+/// When a level ends an iteration, besides one where refinement merged nothing: at the level
 /// `levels`, or when refinement leaves more communities than `keep.0 / keep.1` of its
 /// nodes (nodes without a neighbour other than themselves are left out of both
 /// counts).
@@ -400,11 +401,12 @@ fn level<S: Source>(
     drop(rcomm);
     stats.communities = d.count;
     let alone = k.alone;
-    let first_of_later = ctx.iteration > 0 && ctx.level == 0;
     let (levels, (kept, of)) = (ctx.coarsening.levels, ctx.coarsening.keep);
     let refined = ctx.options.arms().refined;
+    // The nodes of the next level are these communities, so each level that goes on is
+    // followed by a smaller one, and the iteration ends.
     let last = refined
-        || (stats.moves == 0 && !first_of_later)
+        || stats.communities == n
         || ctx.level + 1 >= levels
         || u64::from(stats.communities - alone) * of > u64::from(n - alone) * kept;
     if last {

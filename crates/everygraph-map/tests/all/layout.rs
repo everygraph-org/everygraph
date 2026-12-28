@@ -504,10 +504,10 @@ fn the_bits_of_a_version_do_not_change() {
         ("no edge", 0x8B35_8872_2768_1E36),
         ("path", 0x763C_547E_2B1B_E2F9),
         ("star", 0x26D0_3FF2_92F4_528A),
-        ("grid", 0x86C0_DEB8_4C2E_864F),
+        ("grid", 0x4E24_A128_6375_C2A3),
         ("uneven", 0x838F_6060_7910_7BD1),
-        ("nested", 0xA156_5439_F7F4_F66E),
-        ("nested, default", 0x06ED_409B_2550_9856),
+        ("nested", 0x08AC_95ED_2708_C198),
+        ("nested, default", 0x08FB_A5ED_D894_ADD8),
     ];
     let expected: Vec<(String, u64)> = expected.map(|(n, h)| (n.to_owned(), h)).to_vec();
     assert_eq!((layout::VERSION, found), (1, expected));
