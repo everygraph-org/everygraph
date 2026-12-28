@@ -267,7 +267,7 @@ def job_key(job: str) -> str:
     """The cadence job that a queued command counts as."""
     return ("mutants diff" if job.startswith("mutants diff") else
             "oracle seeded" if job == "gate merge --only oracle-seeded" else
-            " ".join(job.split()[:2]) if job.startswith("tier ") else
+            job if job.startswith("tier ") else  # whole: a run of other tests says nothing of these
             "matrix validation (whole)" if re.fullmatch(r"matrix validation(?: --(?:shapes host|limit \S+|jobs \d+))*", job) else
             "matrix" if job.startswith("matrix ") else job.split()[0])
 
@@ -345,7 +345,8 @@ SIZES_PATHS = ("crates/everygraph-core/src/memory", "crates/everygraph-core/src/
 
 # Each job of the cadence and how often it is due (None: never by time; the sizes after a
 # merge that reaches SIZES_PATHS, the mutants at the milestone close).
-CADENCE = {"mutants diff": None, "oracle seeded": DAY, "tier nightly": DAY, "tier release": 7 * DAY,
+PLANNER_BUILDS = "tier nightly -E package(=everygraph-engine)&test(/^builds::/)"
+CADENCE = {"mutants diff": None, "oracle seeded": DAY, PLANNER_BUILDS: DAY, "tier release": 7 * DAY,
            "matrix validation (whole)": 7 * DAY, "matrix": None, "sizes": None}
 # The jobs queued only at the end of a session (docs/checks.md, "The long-run queue").
 SESSION_END = ("tier release", "matrix validation (whole)")

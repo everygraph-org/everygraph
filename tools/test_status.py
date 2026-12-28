@@ -185,6 +185,20 @@ class Cadence(unittest.TestCase):
         self.assertEqual(status.job_key("matrix validation --shapes host --limit 32G --only com-friendster"),
                          "matrix")
 
+    def test_another_run_of_a_tier_hides_no_failure_of_the_daily_one(self):
+        results = [f"2026-12-09T10:00:00 aaa1 {status.PLANNER_BUILDS}: failed tests=33 exit=100 wall=9s log=x",
+                   "2026-12-09T11:00:00 bbb2 tier nightly -E package(=everygraph-io): ok tests=9 exit=0 wall=9s log=x",
+                   "2026-12-09T12:00:00 ccc3 tier release -E package(=everygraph-io): ok tests=9 exit=0 wall=9s log=x"]
+        now = dt.datetime(2026, 12, 10, 12, 0)
+        self.assertEqual([x for _, x, _ in status.failed_jobs(results, now)],
+                         [f"  {status.PLANNER_BUILDS} 26h: failed at aaa1"])
+        self.assertEqual(status.cadence(status.last_runs(results), now, lambda c, paths: True)[2:4],
+                         [f"  {status.PLANNER_BUILDS}: 26h ago at aaa1, failed - due",
+                          "  tier release: never on dev - due at the session's end"])
+
+    def test_the_document_of_the_checks_has_the_daily_command(self):
+        self.assertIn(f"`{status.PLANNER_BUILDS}`", (pathlib.Path(status.__file__).parent.parent / "docs/checks.md").read_text())
+
     def test_the_last_run_on_dev_of_each_job_and_when_it_is_due(self):
         last = status.last_runs(self.RESULTS)
         self.assertEqual(last["mutants diff"][1], "aaa1")
@@ -194,7 +208,7 @@ class Cadence(unittest.TestCase):
         self.assertEqual(status.cadence(last, now, lambda c, paths: True), [
             "  mutants diff: 26h ago at aaa1, ok",
             "  oracle seeded: 25h ago at eee5, ok - due",
-            "  tier nightly: never on dev - due",
+            f"  {status.PLANNER_BUILDS}: never on dev - due",
             "  tier release: 2d ago at iii9, ok",
             "  matrix validation (whole): 9d ago at ccc3, ok - due at the session's end",
             "  matrix: 24h ago at ddd4, ok",
@@ -204,7 +218,7 @@ class Cadence(unittest.TestCase):
         self.assertEqual(status.cadence(last, now, lambda c, paths: False), [
             "  mutants diff: 26h ago at aaa1, ok",
             "  oracle seeded: 25h ago at eee5, ok",
-            "  tier nightly: never on dev - due",
+            f"  {status.PLANNER_BUILDS}: never on dev - due",
             "  tier release: 2d ago at iii9, ok",
             "  matrix validation (whole): 9d ago at ccc3, ok - due at the session's end",
             "  matrix: 24h ago at ddd4, ok",

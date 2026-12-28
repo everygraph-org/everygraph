@@ -84,8 +84,8 @@ server_cores() {
 }
 
 # A measurement that a decision waits for (tools/longrun.sh add --now) writes its pid into
-# everygraph-time.first: the gates that start before it stay on their half too, so it waits
-# only for those that run already.
+# everygraph-time.first once no long run holds its class: the gates that start before it stay
+# on their half too, so it waits only for those that run already.
 host_time_first=$host_lock_dir/everygraph-time.first
 # gate_cores: the cores of a gate, on descriptor 6 of the calling shell for as long as it
 # lives: every core, or half of them while a time measurement runs or waits as first.
@@ -99,13 +99,14 @@ gate_cores() {
     host_pin gate
   fi
 }
+# class_free CLASS: status 0 when nobody holds the class's lock.
+class_free() { (flock -n 7) 7>>"$host_lock_dir/everygraph-$1.lock"; }
 # time_cores: takes every core from the gates on descriptor 6; status 1 when a gate or a long
 # run runs. It does not wait.
 time_cores() {
   exec 6>>"$host_lock_dir/everygraph-cores.lock"
   # A gate of a branch from before the cores lock has that of its class alone.
-  if flock -x -n 6 && (flock -n 7) 7>>"$host_lock_dir/everygraph-gate.lock" &&
-    (flock -n 7) 7>>"$host_lock_dir/everygraph-long.lock"; then return 0; fi
+  if flock -x -n 6 && class_free gate && class_free long; then return 0; fi
   exec 6>&-
   return 1
 }

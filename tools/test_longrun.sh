@@ -98,6 +98,7 @@ echo "test result: ok. 1 passed; 0 failed"
 EOF
 cat >"$tmp/bin/measure" <<EOF
 #!/bin/sh
+if [ "\$1" = hang ]; then echo \$\$ >"$tmp/hangs"; exec sleep 600; fi
 cpus() { taskset -pc \$1 | sed 's/.*: //'; }
 echo "\$1 \${EVERYGRAPH_CPU_WEIGHT:-full} \$(cpus \$\$) \$(cpus \$(cat "$tmp/server"))" >>"$tmp/ran"
 flock -s -n "$tmp/everygraph-cores.lock" true && echo "a gate could take every core" >>"$tmp/ran"
@@ -111,6 +112,8 @@ results() { sed -E 's/^[^ ]+ [^ ]+ //; s/ wall=[0-9]+s log=.*//' "$tmp/lr/result
 
 expect "a job that is not in the list is refused" 2 "$($lr add bogus >/dev/null 2>&1; echo $?)"
 expect "fuzz takes a number of seconds" 2 "$($lr add fuzz text soon >/dev/null 2>&1; echo $?)"
+expect "a word that the queue would split is refused" 2 "$($lr add time sh -c 'echo first; exit 3' >/dev/null 2>&1; echo $?)"
+expect "and an empty one" 2 "$($lr add time measure '' >/dev/null 2>&1; echo $?)"
 $lr add tier nightly >/dev/null
 $lr add sizes >/dev/null
 $lr add fuzz text 5 >/dev/null
@@ -287,6 +290,36 @@ exec 7>&-
 wait "$runner" || true
 expect "and not for who works in a worktree" "time measure three|tier pr" "$(order)"
 expect "the mark that it waits is gone" no "$([ -e "$tmp/everygraph-time.first" ] && echo yes || echo no)"
+
+# While a mutant run started by hand holds the class `long`, --now takes no core from the gates.
+: >"$tmp/lr/results.txt"
+exec 7>>"$tmp/everygraph-long.lock"; flock -n 7
+$lr add --now time measure four >/dev/null
+$lr run >/dev/null 2>&1 7>&- & runner=$!; pids+=("$runner")
+await "$tmp/lr/running" "what holds the cores"
+sleep 0.5
+expect "--now waits for a long run too, and leaves the gates every core until then" \
+  "running: nothing: --now time measure four waits for what holds the cores, no" \
+  "$($lr list | head -n 1), $([ -e "$tmp/everygraph-time.first" ] && echo yes || echo no)"
+exec 7>&-
+wait "$runner" || true
+expect "it runs after it" "time measure four" "$(order)"
+
+# A backslash does not keep a job in the queue.
+: >"$tmp/lr/results.txt"
+$lr add --now time printf 'a\tb\n' >/dev/null
+timeout 20 $lr run >/dev/null 2>&1 || true
+expect "a job with a backslash runs once and leaves the queue" "time printf a\\tb\\n; 0" "$(order | paste -sd';'); $(wc -l <"$tmp/lr/queue")"
+: >"$tmp/lr/queue"
+
+# A runner that is stopped stops its job, and the job stays in the queue.
+: >"$tmp/lr/results.txt"
+$lr add --now time measure hang >/dev/null
+$lr run >/dev/null 2>&1 & runner=$!; pids+=("$runner")
+await "$tmp/hangs" "[0-9]"; pids+=("$(cat "$tmp/hangs")")
+kill "$runner"; wait "$runner" || true
+expect "a runner that is stopped stops its measurement, which stays in the queue" "ended|--now time measure hang||free" \
+  "$([ -e "/proc/$(cat "$tmp/hangs")" ] && echo runs || echo ended)|$(cat "$tmp/lr/queue")|$(results)|$(flock -s -n "$tmp/everygraph-cores.lock" true && echo free)"
 
 echo "test_longrun: $fails failed"
 [ $fails = 0 ]

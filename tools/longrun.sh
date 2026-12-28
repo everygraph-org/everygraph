@@ -40,8 +40,14 @@
 # (tools/host_lock.sh). It starts by itself when nobody works: no gate runs, and at ten looks
 # $EVERYGRAPH_LONGRUN_POLL seconds apart (default 60) no command but a shell has its directory
 # in a worktree beside the main checkout. Until then the other jobs run, and with none of them
-# the runner looks again. With --now it waits only for the gates that run already: those that
-# start later stay on the other half.
+# the runner looks again. With --now it waits only for what holds the cores: a mutant run
+# started by hand, then the gates that run already. Those that start later stay on the other
+# half.
+#
+# The queue keeps the words of a job, not their quotes: a word with a space in it, or an empty
+# one, is refused. Put such a command in a script.
+#
+# A runner that is stopped (SIGTERM, SIGINT) stops its job, which stays in the queue.
 #
 # Each job holds the class `long` (scripts inside it do not take it again) and runs under
 # tools/bound.sh with a limit of $EVERYGRAPH_LONGRUN_MEMORY (default 24G), and at most
@@ -149,9 +155,13 @@ next() {
     [[ ${words[0]:-} != @* ]] || words=("${words[@]:1}")
     if ! check "${words[@]}" || ! timed "${words[@]}"; then work=${work:-$l}; continue; fi
     if [[ $l == "--now "* ]]; then
-      # shellcheck disable=SC2154  # from tools/host_lock.sh
-      echo $$ >"$host_time_first"
-      until time_cores; do sleep "$poll" 9>&-; done
+      echo "$$ nothing: $l waits for what holds the cores" >"$dir/running"
+      until time_cores; do
+        # The gates leave it a half only once no long run is in its way.
+        # shellcheck disable=SC2154  # from tools/host_lock.sh
+        if class_free long; then echo $$ >"$host_time_first"; else rm -f "$host_time_first"; fi
+        sleep "$poll" 9>&-
+      done
       rm -f "$host_time_first"
     else
       if [ "$busy" = 1 ] || ! quiet || ! time_cores; then busy=1; continue; fi
@@ -168,7 +178,8 @@ result() {
   echo "$2" >>"$results"
   (
     flock 5
-    awk -v job="$1" '!done && $0 == job { done = 1; next } { print }' "$queue" >"$queue.new"
+    # Not `-v`, which changes a backslash.
+    job="$1" awk '!done && $0 == ENVIRON["job"] { done = 1; next } { print }' "$queue" >"$queue.new"
     mv "$queue.new" "$queue"
   ) 5>>"$dir/queue.lock"
 }
@@ -262,6 +273,10 @@ case ${1:-} in
     [ "$1" != --now ] || words=("${words[@]:1}")
     [[ ${words[0]:-} != @* ]] || words=("${words[@]:1}")
     check "${words[@]}" || usage
+    for w in "$@"; do
+      [[ -n $w && $w != *[[:space:]]* ]] ||
+        { echo "longrun: the queue does not keep the word \"$w\" whole: put the command in a script" >&2; exit 2; }
+    done
     if [ "$1" = --now ] && ! timed "${words[@]}"; then
       echo "longrun: --now is for a measurement of time; $* measures none" >&2; exit 2
     fi
@@ -296,6 +311,11 @@ case ${1:-} in
     wt=$dir/wt
     [ -d "$wt" ] || git worktree add -q --detach "$wt" origin/dev
     trap 'rm -f "$dir/running"; [ "$(cat "$host_time_first" 2>/dev/null)" != $$ ] || rm -f "$host_time_first"' EXIT
+    # stop: ends the running job, whose `timeout` passes the signal on to all that it started. Set
+    # only while a job runs: bash runs a trap after the command in the foreground, and a wait
+    # for the lock may take a day.
+    # shellcheck disable=SC2317  # called by the trap
+    stop() { kill "$running" 2>/dev/null; wait "$running"; [ "$kind" = work ] || server_cores all; exit 143; }
     while next; do
       if [ -z "$line" ]; then
         echo "$$ nothing: what is left waits until nobody works" >"$dir/running"
@@ -332,9 +352,12 @@ case ${1:-} in
           # A REF from before the profile has the time limits of its own.
           ! grep -qxF '[profile.queue]' "$wt/.config/nextest.toml" 2>/dev/null || export NEXTEST_PROFILE=queue
         fi
-        EVERYGRAPH_LOCK_HELD=long "${bound[@]}" "${EVERYGRAPH_LONGRUN_MEMORY:-24G}" \
+        EVERYGRAPH_LOCK_HELD=long exec "${bound[@]}" "${EVERYGRAPH_LONGRUN_MEMORY:-24G}" \
         env --default-signal=INT -u RUSTC_WRAPPER timeout -k 60 "${EVERYGRAPH_LONGRUN_TIMEOUT:-43200}" "$root/tools/longrun.sh" job "$wt" "${words[@]}"
-      ) 6>&- 8>&- 9>&- </dev/null >"$log" 2>&1 || status=$?
+      ) 6>&- 8>&- 9>&- </dev/null >"$log" 2>&1 & running=$!
+      trap stop TERM INT
+      wait "$running" || status=$?
+      trap - TERM INT
       [ "$kind" = work ] || server_cores all
       exec 6>&-
       [ "$host_lock_taken" = 0 ] || exec 8>&-
