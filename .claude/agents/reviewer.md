@@ -18,8 +18,9 @@ branch too (`gh run list -w ci.yml -b BRANCH`).
 **Seeded bugs,** in a scratch copy, only for the part of a change that is memory accounting,
 an on-disk format, `unsafe` or a reader of files: there a test that misses a seeded wrong
 result is a finding. For all other code they are made once a milestone, on the merged code
-(`docs/close.md`, step 8). There, read whether each new test can fail, and compare the
-results of the product with a computation of your own.
+(`docs/close.md`, step 8). There, read whether each new test can fail (its author names the
+fault that it catches, `docs/WORKER.md` § 5), and compare the results of the product with a
+computation of your own.
 
 Look for, in this order:
 1. Wrong results: off-by-one at block or chunk boundaries; integer overflow (32-bit

@@ -98,6 +98,7 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+[ $again = 0 ] || [ "$mode" = changed ] || usage
 # A name of --only that is no step and no job would select nothing, and the gate be green.
 if [ -n "$only" ] && [ "$mode" != list ]; then
   unknown=$(tools/gate.sh list | awk -v only="$only" '
@@ -109,7 +110,7 @@ if [ -n "$only" ] && [ "$mode" != list ]; then
 fi
 # The record of tools/start.sh keeps the run of `changed` that its branch has had.
 start=$(git rev-parse --path-format=absolute --git-common-dir)/everygraph-starts/$(git branch --show-current)
-if [ "$mode" = changed ] && [ $again = 0 ] && [ -f "$start" ] && had=$(grep '^changed ' "$start"); then
+if [ "$mode" = changed ] && [ -z "$only" ] && [ $again = 0 ] && [ -f "$start" ] && had=$(grep '^changed ' "$start"); then
   echo "gate: this branch has had its run: ${had##*$'\n'}. Run by name the tests that failed or that you changed, and \`fast\`: \`merge\` runs the rest (--again: the whole run once more)" >&2
   exit 3
 fi
@@ -453,7 +454,9 @@ lane_pids=()
 list() { local IFS=,; echo "$*"; }
 verdict=green; [ ${#failed[@]} = 0 ] || verdict=red
 echo "[gate] $mode: $pass passed, ${#failed[@]} failed, ${#skipped[@]} skipped" >&2
-if [ "$mode" = changed ] && [ -f "$start" ]; then
+# A run of a few steps, of documents alone, or whose tests were not built, is not that run.
+if [ "$mode" = changed ] && [ -z "$only" ] && [ $documents = 0 ] && [ -f "$start" ] &&
+  [[ " ${skipped[*]} " != *" changed "* && " ${failed[*]} " != *" changed-build "* ]]; then
   echo "changed $verdict $(git rev-parse --short HEAD) $log" >>"$start"
 fi
 if [ $verdict = green ] && [ -n "$tree" ] && [ "$mode" = changed ]; then

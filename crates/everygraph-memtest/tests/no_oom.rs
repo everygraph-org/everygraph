@@ -8,7 +8,7 @@
 //!   within its budget or ends in a typed refusal that gives everything back;
 //! - with the k-th reservation refused, for every k, the same.
 //!
-//! The sizes here keep the pull-request run to about two minutes; `--ignored` runs the
+//! The sizes here keep the pull-request run to a minute or two; `--ignored` runs the
 //! nightly sizes and a longer search.
 
 #![forbid(unsafe_code)]
