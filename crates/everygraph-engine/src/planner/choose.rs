@@ -507,7 +507,7 @@ impl<'a> Choice<'a> {
     /// budget leaves beside it and what the ledger holds elsewhere.
     fn page_cache_room(&self, stages: &Stages) -> u64 {
         let peak = self.peak(stages, self.files);
-        page_cache(self.machine.memory, self.request.elsewhere, peak).unwrap_or_else(|| {
+        page_cache(self.machine.memory, self.request, self.graph, peak).unwrap_or_else(|| {
             self.whole
                 .saturating_sub(self.request.elsewhere.saturating_add(peak))
         })
@@ -537,7 +537,7 @@ impl<'a> Choice<'a> {
                 stored,
                 self.graph.data_bytes,
                 self.request.force.read_mode,
-                page_cache(self.machine.memory, self.request.elsewhere, peak),
+                page_cache(self.machine.memory, self.request, self.graph, peak),
                 if self.short && direct.cached < through_cache.files.cached {
                     peak.saturating_sub(self.whole)
                 } else {

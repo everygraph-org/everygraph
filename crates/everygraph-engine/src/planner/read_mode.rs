@@ -3,10 +3,10 @@
 //! Where a run finds its graph's data part, and how it reads it: the page cache beside the
 //! run (M of ADR 0031, step 2), the read mode, and what the run reads again.
 
-use everygraph_core::{FileBytes, NoDirect, ReadMode, SystemMemory};
+use everygraph_core::{FileBytes, NoDirect, PROCESS_RESERVE, ReadMode, SystemMemory};
 use everygraph_kernels::operation::Times;
 
-use super::{GraphFacts, Plan, Regime, Stored};
+use super::{GraphFacts, Plan, Regime, Request, Stored};
 
 /// Where an in-memory plan finds its graph's data part in memory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,10 +95,12 @@ impl Plan {
             return None;
         }
         let holds = self.counting_bytes();
-        let elsewhere = self.request.elsewhere;
-        let free = page_cache(self.machine.memory, elsewhere, holds)?;
-        let needs = elsewhere.saturating_add(holds).saturating_add(edges);
-        let missing = needs.saturating_sub(self.machine.memory?.available());
+        let memory = self.machine.memory?;
+        let more = to_come(memory, &self.request, &self.graph, holds);
+        let free = memory.available().saturating_sub(more);
+        let missing = more
+            .saturating_add(edges)
+            .saturating_sub(memory.available());
         (missing > 0).then_some(ReadAgain {
             holds,
             edges,
@@ -203,8 +205,8 @@ pub fn opened_files(bytes: u64, data: u64, in_memory: bool) -> FileBytes {
 }
 
 /// M of ADR 0031, step 2: the memory the operating system could give the page cache
-/// beside a run whose plan's peak is `peak`, while the process's ledger holds `elsewhere`
-/// for other calls; `None` when the system reports no memory figure. It is the memory
+/// beside a run whose plan's peak is `peak`; `None` when the system reports no memory
+/// figure. It is what the run and the process's other calls leave ([`to_come`]) of the memory
 /// available now ([`SystemMemory::available`]): the smaller of the machine's (Linux
 /// `MemAvailable`, Windows' available physical memory) and what a limit leaves. Each
 /// counts the page cache that the system can reclaim, the bytes of the data part it holds
@@ -213,10 +215,27 @@ pub fn opened_files(bytes: u64, data: u64, in_memory: bool) -> FileBytes {
 /// commit charge holds none. Pages charged to another control group are not counted,
 /// which can only choose a stream where the map would have fitted. Under a limit equal to
 /// the budget, M is what the budget leaves beside the plan.
-pub(super) fn page_cache(memory: Option<SystemMemory>, elsewhere: u64, peak: u64) -> Option<u64> {
-    Some(
-        memory?
-            .available()
-            .saturating_sub(elsewhere.saturating_add(peak)),
-    )
+pub(super) fn page_cache(
+    memory: Option<SystemMemory>,
+    request: &Request,
+    graph: &GraphFacts,
+    peak: u64,
+) -> Option<u64> {
+    let memory = memory?;
+    let more = to_come(memory, request, graph, peak);
+    Some(memory.available().saturating_sub(more))
+}
+
+/// The bytes that the process has yet to take of the memory available: the `peak` of the run
+/// and what its ledger holds for other calls, less what it holds already in physical pages.
+/// That is its anonymous memory, up to what the ledger holds now: what the process holds
+/// besides, no call gives back.
+fn to_come(memory: SystemMemory, request: &Request, graph: &GraphFacts, peak: u64) -> u64 {
+    let kept = request.held.iter().map(|h| h.bytes);
+    let ledger = kept.fold(PROCESS_RESERVE, u64::saturating_add);
+    let ledger = ledger
+        .saturating_add(graph.held)
+        .saturating_add(request.elsewhere);
+    let most = request.elsewhere.saturating_add(peak);
+    most.saturating_sub(memory.resident.min(ledger))
 }
