@@ -436,6 +436,7 @@ echo "end \$*" >>"$tmp/ran"
 EOF
 cat >"$tmp/stub/cargo" <<EOF
 #!/bin/sh
+case \$1 in build | nextest) mkdir -p "\${CARGO_TARGET_DIR:-target}"; cat crates/c/lib.rs >"\${CARGO_TARGET_DIR:-target}/built" ;; esac
 [ "\$1" != metadata ] || { echo '{"packages": [{"name": "c", "manifest_path": "$again/crates/c/Cargo.toml", "dependencies": []}]}'; exit; }
 exec ran cargo "\$@"
 EOF
@@ -451,6 +452,7 @@ for t in $("$src/tools/gate.sh" list | awk '$1 == "fast" || $1 == "merge" || $1 
 done
 chmod +x "$tmp"/stub/*
 in_again() { git -C "$again" -c user.name=test -c user.email=test@example.org "$@"; }
+echo target/ >"$again/.gitignore"
 in_again init -q -b dev; in_again add -A; in_again commit -q -m base; in_again update-ref refs/remotes/origin/dev HEAD
 echo new >"$again/crates/c/lib.rs"; echo new >"$again/tools/x"; in_again add -A; in_again commit -q -m change
 again_gate() { (cd "$again" && PATH=$tmp/stub:$PATH EVERYGRAPH_GATE_LOG=$tmp/log-again exec tools/gate.sh merge "$@" 2>"$tmp/err-again"); }
@@ -508,6 +510,35 @@ kill "$stopped"; wait "$stopped" || true; pids=()
 rm "$tmp/hangs"
 expect "after a gate that was stopped, the steps that did not end" "gate: green merge $((lint - 1))" "$(repeat)"
 expect "the one that hung is one of them" 1 "$(grep -c '^end cargo clippy --workspace --all-targets --locked' "$tmp/ran")"
+
+# Tree A with nextest and the viewer red, then B, which builds in the same directories, then A: the
+# green steps are left out, and the two read what A builds.
+cat >"$again/viewer/check.sh" <<EOF
+#!/bin/sh
+[ "\$1" != xvfb ] || exit 1
+cargo build --example egmap_sample
+echo "viewer reads \$(cat "\$CARGO_TARGET_DIR/built")" >>"$tmp/ran"
+[ ! -e "$tmp/fails" ]
+EOF
+cat >"$tmp/stub/cargo-nextest" <<EOF
+#!/bin/sh
+ran cargo "\$@"
+case "\$*" in *--no-run*) exit ;; esac
+echo "nextest reads \$(cat target/built)" >>"$tmp/ran"
+[ ! -e "$tmp/fails" ]
+EOF
+chmod +x "$tmp/stub/cargo-nextest"
+# shellcheck disable=SC2016  # expands in the stub
+sed -i 's/^exec ran/[ "$1" != nextest ] || exec cargo-nextest "$@"\n&/' "$tmp/stub/cargo"
+echo A >"$again/crates/c/lib.rs"; in_again add -A; in_again commit -q -m A; a=$(in_again rev-parse HEAD)
+echo nothing >"$tmp/fails"
+expect "tree A" "gate: red merge failed=nextest,viewer skipped=viewer-firefox" "$(repeat | sed 's/ [0-9]*$//')"
+echo B >"$again/crates/c/lib.rs"; in_again commit -q -am B; rm "$tmp/fails"
+expect "tree B" "gate: green merge skipped=viewer-firefox" "$(repeat | sed 's/ [0-9]*$//')"
+in_again checkout -q "$a"
+expect "both directories hold what B built" "B B" "$(cat "$again/target/built" "$again/target/readers/built" | paste -sd' ')"
+expect "tree A again: the tests with their build, and the viewer" "gate: green merge skipped=viewer-firefox 3" "$(repeat)"
+expect "they read what A builds" "nextest reads A,viewer reads A" "$(grep ' reads ' "$tmp/ran" | sort | paste -sd,)"
 
 # shellcheck disable=SC2016  # the line itself
 expect "each test of a tool drops the variables of who runs it" "" \

@@ -24,7 +24,8 @@
 #                             when the change reaches what that half builds. On a tree that
 #                             `changed` passed, `nextest` leaves out the packages whose tests
 #                             that run ran (tools/green_tree.sh tested). Run again on the same
-#                             tree, it repeats only the steps that failed or did not end;
+#                             tree, it repeats only the steps that failed or did not end
+#                             (nextest with its build);
 #                             --again repeats all.
 #                             When only documents differ from origin/dev ($EVERYGRAPH_BASE),
 #                             `merge` and `changed` run the document checks and the tests that
@@ -322,6 +323,8 @@ tree_borrows="-Zmiri-tree-borrows -Zmiri-ignore-leaks"
 miri_profile="miri-local"
 if [ "${CI:-}" = true ] || [ "$class" != gate ]; then miri_profile="default-miri"; fi
 target=${CARGO_TARGET_DIR:-$PWD/target}
+# A step builds what it reads, or takes it from a build that it asks cargo for: the step before
+# it may be left out, and another tree may have built in the same directory since.
 steps() {
 s fast lint fmt tools/check_fmt.sh
 s fast lint clippy cargo clippy --workspace --all-targets --locked -- -D warnings
@@ -443,7 +446,7 @@ s seeded oracle oracle-seeded if:seeded_changed env CARGO_TARGET_DIR="$target/or
 
 phase=$mode
 [ "$mode" != list ] || { steps; exit 0; }
-order=() plan="" steps_key="" before=0
+order=() plan="" steps_key="" before=0 green=()
 declare -A chosen=() lane_of=() lane_pid=()
 phase=plan; steps
 # In `merge`, a step with a green mark on this tree is left out (tools/green_tree.sh). The key
@@ -455,11 +458,14 @@ if [ "$mode" = merge ] && [ -n "$tree" ] && git merge-base --is-ancestor "$base"
   # Not PATH, which a session may change: where it finds the compilers and the interpreters.
   programs=$(type -P cargo rustc cc gcc clang python3 uv node npm || true)
   steps_key=$(printf '%s\n' "$fork" "$variables" "$programs" "$plan" | sha256sum | cut -c1-16)
-  while [ $again = 0 ] && read -r name; do
+  [ $again = 1 ] || mapfile -t green < <(tools/green_tree.sh steps "$tree" "$steps_key")
+  for name in "${green[@]}"; do
     [ -n "${chosen[$name]:-}" ] || continue
+    # The step nextest builds its tests too, but holds the lock while it does.
+    [ "$name" != nextest-build ] || [[ " ${green[*]} " == *" nextest "* ]] || continue
     unset "chosen[$name]"; before=$((before + 1))
     echo "[gate] $name ok (before, on this tree)" >"$dir/$name.msg"; echo 0 >"$dir/$name.status"
-  done < <(tools/green_tree.sh steps "$tree" "$steps_key")
+  done
 fi
 set -m  # each lane in a process group of its own, which stop() ends
 for lane in "${lanes[@]}"; do
