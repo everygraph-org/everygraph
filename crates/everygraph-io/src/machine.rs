@@ -40,7 +40,7 @@ fn affine_cores() -> Option<NonZeroUsize> {
 /// symbolic and hard links: its device and its number there are the same. On Windows a file
 /// system may give no number: two files that it does not tell apart are then one. On a
 /// platform with neither, their canonical paths are the same. False where either is
-/// missing.
+/// missing, or where the system does not describe it.
 #[must_use]
 pub fn same_file(a: &Path, b: &Path) -> bool {
     #[cfg(windows)]

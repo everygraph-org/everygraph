@@ -51,9 +51,9 @@ fn printing_to(dir: &Path, args: &[&str], to: impl Into<Stdio>) -> (Option<i32>,
 mod no_command_writes_over_the_file_that_it_reads {
     use super::*;
 
-    /// The names of the input `FILE.EXT` as an output: other spellings, a link, a name
-    /// whose temporary name is a hard link, and a hard link.
-    const NAMES: [&str; 6] = ["FILE", "./FILE", "sub/../FILE", "link", "first", "hard"];
+    /// The names of the input `FILE.EXT` as an output: other spellings, a link, a hard
+    /// link, and a name whose temporary name is a hard link.
+    const NAMES: [&str; 6] = ["FILE", "./FILE", "sub/../FILE", "link", "hard", "first"];
 
     /// Runs `command` on `input`, whose links end in `extension`, with each of `names` as
     /// `--out`.
@@ -142,7 +142,7 @@ mod no_command_writes_over_the_file_that_it_reads {
     #[test]
     fn compact() {
         let command = ["compact", "g.csv"];
-        refused("compact", &command, "g.csv", "csv", &["first", "hard"]);
+        refused("compact", &command, "g.csv", "csv", &["hard", "first"]);
         let dir = directory("in-place");
         ok(&dir, &["compact", "g.eg", "--out", "./g.eg"]);
         ok(&dir, &["verify", "g.eg", "--deep"]);

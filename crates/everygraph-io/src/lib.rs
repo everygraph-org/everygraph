@@ -100,7 +100,6 @@ mod monitor;
 mod pages;
 mod sys;
 mod system;
-// Used by the Unix tests only.
 #[cfg(test)]
 mod test_dir;
 mod written;

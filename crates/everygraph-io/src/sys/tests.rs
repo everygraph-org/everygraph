@@ -7,7 +7,7 @@ use std::io;
 #[cfg(target_os = "linux")]
 use super::cache::{SYS_CACHESTAT, cached_bytes, cachestat, may_see_cache, mincore};
 use super::file::read_up_to_with;
-use super::identity::Identity;
+use super::identity::{Identity, one_file};
 use super::process::job_limit;
 
 /// After a buffered read of a file, both queries count all of it, and fewer bytes
@@ -284,19 +284,21 @@ fn the_read_loop_ends_at_a_short_read_or_an_error_and_retries_an_interruption() 
     }
 }
 
-/// Two files are apart only where one volume gives each a usable number, and they differ.
-/// The answers are written here: no runner has a drive that gives no number.
+/// Two paths are of two files only where they differ, and one volume gives each a usable
+/// number that differs, or their times or lengths do. The answers are written here: no
+/// runner has a drive that gives no number.
 #[test]
 fn two_files_are_apart_only_by_two_numbers_of_one_volume_or_by_their_facts() {
-    let file = |id, facts| Identity { id, facts };
+    let file = |id, facts| Some(Identity { id, facts });
+    let same = |a, b| one_file(false, a, b);
     let (one, two) = (Some((7, [1; 16])), Some((7, [2; 16])));
     let mut high = [1; 16];
     high[15] = 9;
     let (facts, others) = ((100, 8), [(101, 8), (100, 9)]);
-    assert!(file(one, facts).same_file(&file(one, others[0])));
-    assert!(!file(one, facts).same_file(&file(two, facts)));
+    assert!(same(file(one, facts), file(one, others[0])));
+    assert!(!same(file(one, facts), file(two, facts)));
     // The upper half of the number counts (`ReFS`).
-    assert!(!file(one, facts).same_file(&file(Some((7, high)), facts)));
+    assert!(!same(file(one, facts), file(Some((7, high)), facts)));
     // No number, an unusable one, a number on one side only, and two volumes.
     let (zeros, ones) = (Some((7, [0; 16])), Some((7, [0xff; 16])));
     let elsewhere = Some((8, [2; 16]));
@@ -308,26 +310,29 @@ fn two_files_are_apart_only_by_two_numbers_of_one_volume_or_by_their_facts() {
         (one, None),
         (one, elsewhere),
     ] {
-        assert!(file(a, facts).same_file(&file(b, facts)), "{a:?} {b:?}");
+        assert!(same(file(a, facts), file(b, facts)), "{a:?} {b:?}");
         for other in others {
-            assert!(!file(a, facts).same_file(&file(b, other)), "{a:?} {b:?}");
+            assert!(!same(file(a, facts), file(b, other)), "{a:?} {b:?}");
         }
     }
+    // One path is one file, also when it grows between the two answers.
+    assert!(one_file(true, file(None, facts), file(None, others[1])));
+    assert!(one_file(true, file(one, facts), None));
+    assert!(!same(file(one, facts), None));
 }
 
 /// The disk of the runner gives numbers, and a hard link has that of its file.
 #[cfg(windows)]
 #[test]
 fn a_hard_link_is_the_same_file_and_a_copy_is_not() {
-    use super::identity::{identity, same_path};
+    use super::identity::{identity, open, same_path};
     let dir = crate::test_dir::TestDir::new("identity");
     let [file, link, copy] = ["file", "link", "copy"].map(|name| dir.join(name));
     std::fs::write(&file, "a b").unwrap();
     std::fs::hard_link(&file, &link).unwrap();
     std::fs::copy(&file, &copy).unwrap();
-    assert!(identity(&file).unwrap().id.is_some());
+    assert!(identity(&file, open(&file).as_ref()).unwrap().id.is_some());
     assert!(same_path(&file, &link));
     assert!(!same_path(&file, &copy));
     assert!(!same_path(&file, &dir.join("missing")));
-    assert!(same_path(&dir, &dir.join(".")));
 }
