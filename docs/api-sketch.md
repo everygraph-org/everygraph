@@ -2076,7 +2076,7 @@ After `run pagerank`, with the sections of the dictionary left out:
   "bytes": 236478464,
   "generation": 2,
   "format": {
-    "number": "0.1",
+    "number": "0.2",
     "note": "a later version may not open this file; keep your data"
   },
   "graph": {
@@ -2093,6 +2093,7 @@ After `run pagerank`, with the sections of the dictionary left out:
     "dropped": {"self_loops": 0}
   },
   "reclaimable_bytes": 4096,
+  "block_bytes": 4096,
   "sections": [
     {"name": "adjacency.out.data", "kind": "adjacency data",
      "bytes": 138724756},
