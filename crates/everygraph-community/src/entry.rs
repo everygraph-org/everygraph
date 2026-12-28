@@ -20,7 +20,7 @@ use crate::leiden::{
 use crate::level::{MAX_SWEEPS, Weights};
 use crate::room::Room;
 use crate::weights::{EdgeWeights, power_of_two};
-use crate::{aggregate, table};
+use crate::{aggregate, hierarchy, table};
 
 static PARAMS: [Param; 7] = [
     Param::choice(
@@ -92,31 +92,35 @@ static FACTS: [FactSpec; 6] = [
 
 /// Communities, by Leiden. Direction is ignored: a directed graph's communities are
 /// those of its projection.
-pub(crate) static ENTRY: Entry = Entry::new(
-    "communities",
-    Category::Community,
-    "the community of each node, by Leiden",
-    // The communities of a graph file are kept as its hierarchy
-    // (`docs/spec/eg-communities.md`), not as a column.
-    Returns::Fixed(
-        Schema::nodes(&[ColumnSpec::new(
-            "community",
-            ResultColumnType::U32,
-            "the number of the node's community, from 0 in the order of each community's \
-             smallest node",
-        )])
-        .facts(&FACTS)
-        .unstored(),
-    ),
-    work,
-    &Communities,
-)
-.params(&PARAMS)
-.checkpoint("the lists of the first merged graph")
-.needs(|args, _| {
-    let needs = Needs::OUT.with(Representation::Projection, Usage::Needs);
-    Ok(args.get(WEIGHT).needs(needs))
-});
+pub(crate) static ENTRY: Entry = Entry {
+    // The version of the communities a graph file keeps: one rule makes both.
+    version: hierarchy::VERSION,
+    ..Entry::new(
+        "communities",
+        Category::Community,
+        "the community of each node, by Leiden",
+        // The communities of a graph file are kept as its hierarchy
+        // (`docs/spec/eg-communities.md`), not as a column.
+        Returns::Fixed(
+            Schema::nodes(&[ColumnSpec::new(
+                "community",
+                ResultColumnType::U32,
+                "the number of the node's community, from 0 in the order of each community's \
+                 smallest node",
+            )])
+            .facts(&FACTS)
+            .unstored(),
+        ),
+        work,
+        &Communities,
+    )
+    .params(&PARAMS)
+    .checkpoint("the lists of the first merged graph")
+    .needs(|args, _| {
+        let needs = Needs::OUT.with(Representation::Projection, Usage::Needs);
+        Ok(args.get(WEIGHT).needs(needs))
+    })
+};
 
 fn cpm(args: &Args) -> bool {
     args.get(OBJECTIVE) == "cpm"

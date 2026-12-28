@@ -1,4 +1,4 @@
-# The community hierarchy: layout, version 1
+# The community hierarchy: layout, version 2
 
 Status: specification for 0.1, written by #62 (hierarchy artifact).
 Implemented by `crates/everygraph-community/src/hierarchy/`, and §§ 6 to 8 by `src/map/`
@@ -18,7 +18,7 @@ Contents: 1 Names · 2 Numbering · 3 What a writer and a checker guarantee · 4
 
 ## 1. Names
 
-The result is `results/communities/<key>` (operation `communities`, version 1). Its key
+The result is `results/communities/<key>` (operation `communities`, version 2). Its key
 holds every option of the run that can change the partition: `method` (`leiden`),
 `objective`, `use_direction`, `iterations`, `resolution`, `seed`, `refinement`, `prolong` and `split`, with the
 reserved `graph`, `version` and `deterministic`. Its sections, all referring to the
@@ -86,7 +86,7 @@ stored hierarchy of the file's graph again:
 
 ## 4. Versions
 
-The layout is version 1 of the operation `communities`; a change of layout or of what
+The layout is version 2 of the operation `communities`; a change of layout or of what
 fills it is a new version, and so a new key (`eg-container.md` § 6).
 
 ## 5. Decided here
@@ -106,7 +106,7 @@ fills it is a new version, and so a new key (`eg-container.md` § 6).
 
 The **map tree** of a partition (DESIGN D16, ADR 0016) is a tree of regions: the root is
 the graph, and the regions without children, the leaves, partition its nodes. It is
-the result `results/map/<key>` (operation `map`, version 2). Its key holds the options
+the result `results/map/<key>` (operation `map`, version 3). Its key holds the options
 of the Leiden run that found the partition (as in § 1), and `fan_out` (the most children
 of a region), `leaf` (the most nodes of a leaf), `region_objective`
 (`modularity` or `cpm`: what Leiden maximizes when it splits a region) and `super`
