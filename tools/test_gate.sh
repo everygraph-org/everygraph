@@ -308,7 +308,7 @@ commit_all c
 touch "$tmp/tests-fail"
 expect "a red one neither" "gate: red changed failed=changed-build,changed no" "$(changed s2) $([ -s "$marks" ] && echo yes || echo no)"
 rm "$tmp/tests-fail"
-for v in NEXTEST_PROFILE=queue RUSTUP_TOOLCHAIN=nightly RUSTFLAGS=-Cdebug-assertions=off CARGO_PROFILE_DEV_OPT_LEVEL=3; do
+for v in NEXTEST_PROFILE=queue NEXTEST_RETRIES=2 NEXTEST_NO_TESTS=pass RUSTUP_TOOLCHAIN=nightly RUSTFLAGS=-Cdebug-assertions=off CARGO_PROFILE_DEV_OPT_LEVEL=3; do
   expect "nor one with ${v%%=*} set: its tests ran in another way" "gate: green changed no" \
     "$(export "${v?}"; changed s2 | tail -n 1) $([ -s "$marks" ] && echo yes || echo no)"
 done
@@ -401,5 +401,36 @@ expect "a step waits for a live merge gate" "yes" "$([ "$waited" -ge 2 ] && echo
 waited=$( (EVERYGRAPH_LOCK_DIR=$first_dir EVERYGRAPH_GATE_FIRST="$merge_pid" EVERYGRAPH_LOCK_HELD="" bash -c '
   . tools/host_lock.sh; t0=$SECONDS; take_host_lock gate "[t]" "a step" 2>/dev/null; echo $((SECONDS - t0))') )
 expect "the merge gate's own steps do not wait" "yes" "$([ "$waited" -le 1 ] && echo yes || echo "no ($waited s)")"
+
+# A suite run by hand is built at once, and runs in its turn with the gates.
+mkdir "$tmp/suite"
+cat >"$tmp/suite/cargo" <<EOF
+#!/usr/bin/env bash
+flock -n "$first_dir/everygraph-gate.lock" true && free=free || free=taken
+echo "\$free \${EVERYGRAPH_LOCK_HELD:-none} \$*" >>"$tmp/suite/ran"
+case "\$*" in
+  *--no-run*) ;;
+  *hang*) trap 'sleep 1; echo ended >>"$tmp/suite/ran"; exit 143' TERM; echo \$\$ >"$tmp/suite/pid"; while :; do sleep 0.2; done ;;
+  *) exit 3 ;;
+esac
+EOF
+chmod +x "$tmp/suite/cargo"
+suite() { env -u EVERYGRAPH_HOST_CLASS -u EVERYGRAPH_LOCK_HELD -u EVERYGRAPH_GATE_FIRST PATH="$tmp/suite:$PATH" \
+  EVERYGRAPH_LOCK_DIR="$first_dir" "$@" tools/suite.sh -p a --no-fail-fast -- b 2>/dev/null || echo "status $?"; }
+wait "$merge_pid" 2>/dev/null || true
+expect "a suite takes the lock of the gates for its run, not for its build, and gives its status" \
+  "status 3 free none nextest run --no-run -p a -- b|taken gate nextest run -p a --no-fail-fast -- b" "$(suite) $(paste -sd'|' "$tmp/suite/ran")"
+rm "$tmp/suite/ran"
+exec 5>>"$first_dir/everygraph-gate.lock"; flock 5
+expect "it does not run while a gate has the lock" "status 75 taken none nextest run --no-run -p a -- b" \
+  "$(suite EVERYGRAPH_LOCK_WAIT_S=1) $(paste -sd'|' "$tmp/suite/ran")"
+exec 5>&-
+rm "$tmp/suite/ran"
+(exec env -u EVERYGRAPH_HOST_CLASS -u EVERYGRAPH_LOCK_HELD -u EVERYGRAPH_GATE_FIRST PATH="$tmp/suite:$PATH" \
+  EVERYGRAPH_LOCK_DIR="$first_dir" tools/suite.sh -p hang >/dev/null 2>&1) & stopped=$!
+for _ in $(seq 100); do [ -s "$tmp/suite/pid" ] && break; sleep 0.1; done
+kill "$stopped"; flock -w 20 "$first_dir/everygraph-gate.lock" echo free >>"$tmp/suite/ran"; wait "$stopped" || true
+expect "a suite that is stopped ends its tests, and then gives the lock back" "ended|free" \
+  "$(sed 1,2d "$tmp/suite/ran" | paste -sd'|')"
 
 if [ $fails = 0 ]; then echo "test_gate: all passed"; else echo "test_gate: $fails failed"; exit 1; fi

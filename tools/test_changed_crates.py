@@ -21,20 +21,27 @@ import changed_crates as cc
 # A string that ends in the path of a document or of a directory of them, or in a file name of
 # one, in the quotes of Rust, Python, the shell or TypeScript.
 NAMES = r'''["'}/](docs|design)(/[^"'` ]*)?["'`]|["'}/][A-Za-z0-9_-]+\.md["']|["'}/](docs|design)/'''
-# What the lists of changed_crates.py need not hold, with the reason.
+# What such a line names, one by one.
+NAMED = r"\b(?:docs|design)\b(?:/[\w./-]*)?|[\w-]+\.md\b"
+# What the lists of changed_crates.py need not hold: the documents that a file may name, with the
+# reason. None is any: the file makes up its names.
 OTHERS = {
-    "crates/everygraph-py/pyproject.toml": "its own README.md, a file of the package",
-    "crates/everygraph-py/tests/conftest.py": "the schemas alone: a change of one runs every test",
-    "crates/everygraph-py/tests/test_quick_start.py": "README.md, which is no document of `is_document`",
-    "crates/everygraph-bench/src/datasets/markdown.rs": "datasets/README.md, which is none either",
-    "tools/changed_crates.py": "the lists themselves",
-    "tools/merge.sh": "it runs the document checks",
-    "tools/check_columns_python.py": "the specification that a function follows, in its docstring",
+    "crates/everygraph-py/pyproject.toml": ({"README.md"}, "its own, a file of the package"),
+    "crates/everygraph-py/tests/conftest.py":
+        ({"docs", "ux-contract.md"}, "the schemas alone: a change of one runs every test"),
+    "crates/everygraph-py/tests/test_quick_start.py": ({"README.md"}, "no document of `is_document`"),
+    "crates/everygraph-bench/src/datasets/markdown.rs": ({"README.md"}, "datasets/README.md, which is none either"),
+    "tools/changed_crates.py": (None, "the lists themselves"),
+    "tools/merge.sh": ({"docs/tools/"}, "it runs the document checks"),
+    "tools/check_columns_python.py":
+        ({"docs/spec/eg-columns.md"}, "the specification that a function follows, in its docstring"),
     **dict.fromkeys(("tools/test_changed_crates.py", "tools/test_gate.sh", "tools/test_merge.sh"),
-                    "names of documents that the test makes up or makes"),
-    "tools/test_status.py": "a step of the job `docs`, which a change of documents runs",
-    **dict.fromkeys(("viewer/scripts/build.ts", "viewer/tests/browser/colours.spec.ts", "viewer/tests/fonts.conf"),
-                    "design/system: a change of it runs the steps of the viewer"),
+                    (None, "names of documents that the test makes up or makes")),
+    "tools/test_status.py":
+        ({"docs/checks.md", "docs/a.md"}, "a step of the job `docs`, which a change of documents runs; one made up"),
+    "viewer/scripts/build.ts": ({"design/system"}, "a change of it runs the steps of the viewer"),
+    "viewer/tests/browser/colours.spec.ts": ({"design/system/tokens.css"}, "the same"),
+    "viewer/tests/fonts.conf": ({"design/system/fonts"}, "the same"),
 }
 
 
@@ -42,10 +49,16 @@ class Lists(unittest.TestCase):
     def test_every_file_that_names_a_document_is_known(self):
         found = subprocess.run(["git", "grep", "-nE", NAMES, "--", "crates", "tools", "viewer", ":!*.md"], cwd=cc.ROOT,
                                capture_output=True, text=True, check=True).stdout.splitlines()
-        files = {line.split(":", 1)[0] for line in found
-                 if not re.match(r"\s*(//|#[^!\[])", line.split(":", 2)[2])}
-        self.assertEqual(files, {*cc.READERS, cc.SCHEMA_READER, *OTHERS},
+        files = {}
+        for name, _, line in (line.split(":", 2) for line in found):
+            if not re.match(r"\s*(//|#[^!\[])", line):
+                files.setdefault(name, set()).update(re.findall(NAMED, line))
+        self.assertEqual({*files}, {*cc.READERS, cc.SCHEMA_READER, *OTHERS},
                          "a file reads a document, or no longer: correct READERS of tools/changed_crates.py")
+        for name, (documents, _) in OTHERS.items():
+            with self.subTest(name):
+                self.assertEqual(files[name], files[name] if documents is None else documents,
+                                 "it names another document: is it a reader?")
 
     def test_the_ways_to_name_a_document(self):
         for line in ('"docs"', '"docs/STATE.md"', 'concat!(ROOT, "/../../docs/adr")', 'format!("{root}/docs/STATE.md")',

@@ -63,7 +63,8 @@ once, and `--jobs N` the graphs at once. A timed subset takes `--jobs 1`
 (`bench/README.md`, "The validation matrix"; ADR 0035).
 
 **The host lock** (`tools/host_lock.sh`) has two classes: `gate`, the test steps of the
-gates of every worktree, a merge gate first; and `long`, the queue and `tools/mutants.sh`.
+gates of every worktree, a merge gate first, and a suite run by hand (`tools/suite.sh`);
+and `long`, the queue and `tools/mutants.sh`.
 Runs of one class take turns; the two go at once. `fast` takes no lock.
 
 **The cores.** A gate uses every core. A long run that measures no time has the CPU weight

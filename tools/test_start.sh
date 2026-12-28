@@ -46,8 +46,8 @@ mkdir -p "$STUB" "$tmp/bin"
 : >"$STUB/prs"
 cat >"$tmp/bin/gh" <<'EOF'
 #!/bin/sh
-case "$*" in "pr view "*" --json state,headRefOid "*)
-  [ ! -e "$STUB/down" ] && echo "$(cat "$STUB/state-$3") $(git -C "$ORIGIN" rev-parse -q --verify "refs/pull/$3/head")"; exit ;;
+case "$*" in "pr view "*" --json state,headRefOid,mergeCommit "*)
+  [ ! -e "$STUB/down" ] && echo "$(cat "$STUB/state-$3") $(git -C "$ORIGIN" rev-parse -q --verify "refs/pull/$3/head") $(cat "$STUB/squash-$3" 2>/dev/null)"; exit ;;
 esac
 case "$1 $2" in
   "pr list") [ ! -e "$STUB/down" ] || exit 1
@@ -179,6 +179,7 @@ expect "a second is no first while its own is open" "start: refused: 104-i-104 i
 cat >"$tmp/bin/see" <<EOF
 #!/bin/sh
 [ -e crates/b/faulty.rs ] && echo faulty >"$tmp/seen" || echo clean >"$tmp/seen"
+[ ! -e Cargo.lock ] || echo with a lock file >>"$tmp/seen"
 EOF
 chmod +x "$tmp/bin/see"
 export EVERYGRAPH_MERGE_WT=$tmp/mwt EVERYGRAPH_MERGE_GATE=see
@@ -198,13 +199,38 @@ git switch -q --detach "$(git -C "$ORIGIN" rev-parse refs/pull/7/head)"
 git rm -q crates/b/faulty.rs; git commit -q -m "fix round"; git push -q origin HEAD:refs/pull/7/head
 final=$(git rev-parse HEAD)
 git switch -q --detach origin/dev; git merge -q --squash "$final" >/dev/null; git commit -q -m "first"; git push -q origin HEAD:dev
+squash=$(git rev-parse HEAD); echo "$squash" >"$STUB/squash-7"
 git switch -q dev; echo MERGED >"$STUB/state-7"
-lacks="refused #10: it lacks the final head of #$pr other: merge $final (refs/pull/7/head) into 104-i-104, and dev after it|merge: refused 10"
+lacks="refused #10: it lacks the final head of #$pr other: merge $final (refs/pull/7/head) into 104-i-104, then its squash $squash, and dev after it|merge: refused 10"
 expect "a merged first whose fix round is not in the second: refused, with what to do" "$lacks" "$(merges)"
 git -C "$tmp/w104" fetch -q origin dev; git -C "$tmp/w104" merge -q -m dev origin/dev >/dev/null; git -C "$tmp/w104" push -q origin HEAD:refs/pull/10/head
 expect "dev alone does not bring it" "$lacks" "$(merges)"
 git -C "$tmp/w104" merge -q -m final "$final" >/dev/null; git -C "$tmp/w104" push -q origin HEAD:refs/pull/10/head
-expect "with it the second goes in, without what the review took out" "merge: tested 10 clean" "$(merges) $(cat "$tmp/seen")"
+expect "with it the second goes in, without what the review took out" "merge: tested 10 clean with a lock file" \
+  "$(merges) $(paste -sd' ' "$tmp/seen")"
+# A third takes a file of the first out of dev.
+right=$(git -C "$tmp/w104" rev-parse HEAD)
+git switch -q --detach origin/dev; git rm -q Cargo.lock; git commit -q -m "third"; git push -q origin HEAD:dev
+third=$(git rev-parse --short HEAD); git switch -q dev
+expect "what a third took out of the first stays out" "merge: tested 10 clean" "$(merges) $(paste -sd' ' "$tmp/seen")"
+git -C "$tmp/w104" fetch -q origin dev; git -C "$tmp/w104" reset -q --hard "$final"
+echo own >"$tmp/w104/crates/b/own.rs"; git -C "$tmp/w104" add -A; git -C "$tmp/w104" commit -q -m own
+back="refused #10: $third changed files of #$pr other after it entered dev, and what they took out would come back: merge $squash into 104-i-104 before any later commit of dev. When 104-i-104 has one already: from its commit before that, merge $squash, then dev, and merge the result into 104-i-104|merge: refused 10"
+git -C "$tmp/w104" push -q -f origin HEAD:refs/pull/10/head
+expect "it would come back with a second that has not the squash of the first" "$back" "$(merges)"
+git -C "$tmp/w104" merge -q -m dev origin/dev >/dev/null; git -C "$tmp/w104" push -q -f origin HEAD:refs/pull/10/head
+expect "or that has it only with the rest of dev" "$back" "$(merges)"
+late=$(git -C "$tmp/w104" rev-parse HEAD); git -C "$tmp/w104" reset -q --hard HEAD^1
+git -C "$tmp/w104" merge -q -m squash "$squash" >/dev/null; git -C "$tmp/w104" merge -q -m dev origin/dev >/dev/null
+again=$(git -C "$tmp/w104" rev-parse HEAD); git -C "$tmp/w104" reset -q --hard "$late"
+git -C "$tmp/w104" merge -q -m again "$again" >/dev/null; git -C "$tmp/w104" push -q origin HEAD:refs/pull/10/head
+expect "the way that the refusal names lets it in, without a forced push" "merge: tested 10 clean" \
+  "$(merges) $(paste -sd' ' "$tmp/seen")"
+echo null >"$STUB/squash-7"
+expect "a squash that GitHub does not name is refused" \
+  "refused #10: it is on #$pr other, whose squash in dev is not known (GitHub says null)|merge: refused 10" "$(merges)"
+echo "$squash" >"$STUB/squash-7"
+git -C "$tmp/w104" reset -q --hard "$right"; git -C "$tmp/w104" push -q -f origin HEAD:refs/pull/10/head
 echo "10 104-i-104 false" >"$STUB/prs"
 expect "and may be a first" "start: 105-i-105 at $tmp/w105" "$(on 105 104-i-104)"
 for n in 104 105; do

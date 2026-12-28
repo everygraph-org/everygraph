@@ -13,6 +13,7 @@ src=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/test-mutants.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 fails=0
+unset EVERYGRAPH_CPU_WEIGHT  # that of the merge gate, which runs this test
 expect() {  # expect NAME WANTED ACTUAL
   if [ "$2" = "$3" ]; then echo "ok: $1"; else echo "FAIL: $1: wanted [$2], got [$3]"; fails=$((fails + 1)); fi
 }
@@ -26,6 +27,8 @@ group=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)/cpu.idle
 cat "$group" >"$STUB.idle" 2>/dev/null || true
 echo "$CARGO_TARGET_DIR: $(ls -A "$CARGO_TARGET_DIR" 2>/dev/null | wc -l)" >>"$STUB"
 mkdir -p "$CARGO_TARGET_DIR"; touch "$CARGO_TARGET_DIR/mutated"
+out=$(dirname "$CARGO_TARGET_DIR")/mutants.out
+case ${FIRST:-} in hangs) exec sleep 60 ;; ends) mkdir -p "$out"; touch "$out/outcomes.json"; sleep 3 ;; esac
 EOF
 chmod +x "$tmp/bin/cargo"
 export PATH="$tmp/bin:$PATH" STUB="$tmp/builds" EVERYGRAPH_LOCK_DIR="$tmp"
@@ -47,5 +50,15 @@ import sys, tomllib
 for o in tomllib.load(open(sys.argv[1], "rb"))["profile"]["mutants"]["overrides"]: print(o["filter"], list(o["slow-timeout"]))' "$src/.config/nextest.toml")"
 expect "in a job of the queue it stays in the group of the job" "none mutants none $(nproc)" \
   "$(EVERYGRAPH_LOCK_HELD=long run crate a >/dev/null; cat "$STUB.how")"
+
+# The run without a mutant has a limit of its own: cargo-mutants gives it none.
+first() { status=0; out=$(FIRST=$1 EVERYGRAPH_MUTANTS_FIRST_S=1 "$tmp/repo/tools/mutants.sh" crate a 2>&1) || status=$?; }
+first ends
+expect "a run whose first tests end goes on past their limit" "0 " "$status $out"
+# The outcomes of the run before are still there.
+t0=$SECONDS; first hangs
+expect "one whose first tests do not end is stopped, and says so" \
+  "yes yes [mutants] the code without a mutant has not passed its tests after 1 s: stopped" \
+  "$([ "$status" != 0 ] && echo yes) $([ $((SECONDS - t0)) -lt 30 ] && echo yes) $(grep '^\[mutants\]' <<<"$out")"
 
 [ "$fails" = 0 ] || { echo "$fails failed"; exit 1; }

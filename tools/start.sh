@@ -25,7 +25,8 @@
 # which must be in review, of this repository and by the account that runs this, and takes its
 # crates and locks too. A first has one second at a time, and a second is no first until its own
 # first is merged. The record keeps the number of the first, and tools/merge.sh lets the second
-# in only once that one is merged and its final head is in the second.
+# in only once that one is merged, and its final head and its squash are in the second (the squash
+# before the rest of dev, when a later commit changed a file of the first).
 # Refused when a lock is held; when a crate is held without --paths, or by a builder, or
 # by two holders already; or when a path meets a file of the holder's diff.
 # Refused too when the open pull requests cannot be read: what is held is not known then.
