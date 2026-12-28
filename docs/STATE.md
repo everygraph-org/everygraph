@@ -27,28 +27,28 @@ comparisons once, at the end (#100).
 ## In flight
 
 - **#1047** (`everygraph-map`): small graphs look like what they are. After it #1124.
-- **#33** (`everygraph-ingest`), PR #1155: Parquet, whole; goes to review when its gate is green.
-  After it #1025, #984, #439.
-- **#1021** (`everygraph-engine`), PR #1160: what a run reads and counts is said; in review. After
-  it #298, then #434.
-- **#838** (`everygraph-kernels`): components, strong components, triangles. After it #670, #438.
-- **#1149** (the viewer), PR #1163: the page of the map; in review.
-- **#866**, PR #1157: the tools. Reviewed, 4 must-fixes, all answered; the check of the fixes is by
-  the reviewer that found them. After it, by hand: what its text says under "By hand, at the merge",
-  and a box of #866: `gate.sh fast` lints `everygraph-community` alone too (#1158 came from there).
+- **#33** (`everygraph-ingest`), PR #1155: Parquet, whole; in review. After it #1025, #984, #439.
+- **#1021** (`everygraph-engine`), PR #1160: what a run reads and counts is said; one round of fixes
+  (1 must-fix: a budget named to `--fast` did not work). After it #298, then #434.
+- **#838** (`everygraph-kernels`), PR #1162, a draft: components, strong components, triangles. After
+  it #670, #438.
+- **#1149** (the viewer), PR #1163: the page of the map; one round of fixes (10 must-fixes).
 - **#1134** (its rule is in `dev`): com-friendster at three budgets is measured
   (`scratch/lane1134/friendster2`; the reads follow the model, the hash is that of the run in
-  memory). The times are not: the host was busy, so they run again alone. twitter-2010 runs now.
+  memory). The times are not: the host was busy, so they run again alone. twitter-2010 holds 29 GB
+  and is stopped after 22 runs. Both are `time` jobs of the queue (`scratch/lane1134/again/`), which
+  start by themselves when nobody works.
 - **#455**, then #259 (`everygraph-community`): start when #1160 is in `dev`.
 - **The graph files of `data/`** are built again in the format of #1154 (`tools/matrix.py rebuild`,
-  log in `scratch/window/rebuild.log`). The old ones are in `scratch/lane1134/data-old`, for the
+  log in `scratch/window/rebuild2.log`). The old ones are in `scratch/lane1134/data-old`, for the
   branches made before it.
 - **The long queue** (`tools/longrun.sh`, the unit `everygraph-queue`; `scratch/longrun/queue` and
-  `results.txt`): the mutants, then `sizes`. `matrix validation` of 28 December is green on the new
-  files of `data/` (875 cells, 5 skipped). The mutants of the map are done: 433 missed of 5,806,
-  in a comment of #1047.
-- **Red:** `gate (wasm)` on `dev` (#1158), corrected by #1161; it closes with the next run. #1159 is
-  macOS with no machine; it closes when a run finds one.
+  `results.txt`): the planner's builds, `sizes`, the mutants. `matrix validation` of 28 December is
+  green (875 cells, 5 skipped). The mutants of the map are done: 433 missed of 5,806, in a comment
+  of #1047.
+- **#866** holds three bugs of the new tools, found by the review of #1157, and the lint of one
+  crate alone in `gate.sh fast`: one pull request of the tools, when a tick is quiet.
+- **Red:** nothing on `dev`. #1159 is macOS with no machine: close it by hand when a run finds one.
 
 ## What a session must know
 
@@ -56,12 +56,13 @@ comparisons once, at the end (#100).
   `arms` takes 4.7 GB for one compile, and nextest makes two at once. All that runs is under one
   cap (`tools/bound.sh`); on Linux 7.0 the kernel often ends two processes for one (the header of
   the script): look there before this host changes its kernel.
-- **The graph files of `data/` are read-only** (`docs/WORKER.md` § 4): a trial works on a copy. Those
-  of the validation matrix are built by `tools/matrix.py rebuild`; the five small ones with weights or
-  dates from their first files, by `scratch/window/renewed/again.py`.
+- **The graph files of `data/` are read-only** (`docs/WORKER.md` § 4): a trial works on a
+  copy. Those of the validation matrix are built by `tools/matrix.py rebuild`; the five small ones
+  with weights or dates from their first files, by `scratch/window/renewed/again.py`.
 - **`main`** follows a CI run on `dev` with a green `ci-ok` at the next merge (`tools/promote.sh`).
-  A macOS job that finds no machine is cancelled and leaves `ci-ok` green: never run it again by
-  hand, because the new attempt takes the place of the run that `main` could follow.
+  A macOS job that finds no machine is cancelled and leaves `ci-ok` green. Run it again
+  (`gh run rerun ID --failed`, once) only when `main` is already at that commit: before, the new
+  attempt takes the place of the run that `main` could follow.
 - **A release and a freeze are two acts** (`docs/ROADMAP.md`, "A release and a freeze"): no release
   freezes a format or a name. Until the owner says so, a file of another version is refused with
   "build it again", and no reader of an earlier form stays in the code.
