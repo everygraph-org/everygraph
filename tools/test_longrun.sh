@@ -318,6 +318,8 @@ $lr add --now time measure hang >/dev/null
 $lr run >/dev/null 2>&1 & runner=$!; pids+=("$runner")
 await "$tmp/hangs" "[0-9]"; pids+=("$(cat "$tmp/hangs")")
 kill "$runner"; wait "$runner" || true
+expect "and gives the compile server every core again" "$(cpus "$(host_half gate),$(host_half long)")" \
+  "$(taskset -pc "$(cat "$tmp/server")" | sed 's/.*: //')"
 expect "a runner that is stopped stops its measurement, which stays in the queue" "ended|--now time measure hang||free" \
   "$([ -e "/proc/$(cat "$tmp/hangs")" ] && echo runs || echo ended)|$(cat "$tmp/lr/queue")|$(results)|$(flock -s -n "$tmp/everygraph-cores.lock" true && echo free)"
 

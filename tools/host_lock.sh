@@ -1,11 +1,11 @@
 # shellcheck shell=bash
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 #
-# The host's lock and its cores, sourced by tools/gate.sh, tools/longrun.sh, tools/mutants.sh
-# and tools/bound.sh. The lock has two classes, each a flock(1) on a file of its own:
+# The host's lock and its cores, sourced by tools/gate.sh, tools/suite.sh, tools/longrun.sh,
+# tools/mutants.sh and tools/bound.sh. The lock has two classes, each a flock(1) on a file of its own:
 #
 #   gate   the test steps of the gates (tools/gate.sh merge, full and changed, from any
-#          worktree): they take turns
+#          worktree) and the suites run by hand (tools/suite.sh): they take turns
 #   long   the long runs (tools/longrun.sh, tools/mutants.sh, and what sets
 #          EVERYGRAPH_HOST_CLASS=long): they take turns
 #

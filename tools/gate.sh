@@ -116,7 +116,7 @@ fi
 # The clean tree of this run, for tools/green_tree.sh; nothing when only some steps run.
 tree=""
 [ "$mode" = fast ] || [ "$mode" = list ] || [ -n "$only" ] || tree=$(tools/green_tree.sh tree)
-other_ways=$(compgen -e | grep -E '^(NEXTEST_PROFILE|RUSTUP_TOOLCHAIN|RUSTC|CARGO_PROFILE_.+|(CARGO_(ENCODED|BUILD|TARGET_.+)_)?RUSTFLAGS)$' | paste -sd, || true)
+other_ways=$(compgen -e | grep -E '^(NEXTEST_(PROFILE|RETRIES|FLAKY_RESULT|NO_TESTS|USER_CONFIG_FILE)|RUSTUP_TOOLCHAIN|RUSTC|CARGO_PROFILE_.+|(CARGO_(ENCODED|BUILD|TARGET_.+)_)?RUSTFLAGS)$' | paste -sd, || true)
 if [ -n "$tree" ] && [ -n "$other_ways" ]; then
   echo "[gate] neither records its tree nor reads its marks: set are $other_ways" >&2
   tree=""
@@ -301,6 +301,9 @@ target=${CARGO_TARGET_DIR:-$PWD/target}
 steps() {
 s fast lint fmt tools/check_fmt.sh
 s fast lint clippy cargo clippy --workspace --all-targets --locked -- -D warnings
+# The workspace turns on every feature of this crate, so code that only one of them uses is no
+# dead code there.
+s fast lint clippy-community cargo clippy -p everygraph-community --all-targets --locked -- -D warnings
 s fast lint clippy-core-nodefault cargo clippy -p everygraph-core --no-default-features --all-targets --locked -- -D warnings
 s fast lint clippy-core-i686 cargo clippy -p everygraph-core --target i686-unknown-linux-gnu --all-targets --locked -- -D warnings
 s fast lint clippy-core-i686-nodefault cargo clippy -p everygraph-core --target i686-unknown-linux-gnu --no-default-features --all-targets --locked -- -D warnings
