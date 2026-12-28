@@ -393,10 +393,10 @@ other runs.
   it is below `1 - δ`. Else *no detectable change*. So a change of at most δ gives a verdict
   in at most 5 % of the runs, whatever the number of rounds. *Not comparable*: the rounds
   are too few for the level of the pair, and the report names how many it needs (6 for one
-  pair, 10 for 12 pairs).
+  pair, 10 for 15 pairs).
 
 The exit status is 1 when a pair is slower or not comparable. `tests/all/compare.rs` checks
-the rule on simulated runs with drift and outliers (12 pairs, 20 rounds): no verdict on a
+the rule on simulated runs with drift and outliers (15 pairs, 20 rounds): no verdict on a
 change of 0 or δ in at least 95 % of the runs, a change of 5 % found in at least 75 % of the
 pairs, and one of 10 % in at least 99 %.
 
@@ -411,11 +411,13 @@ form one pair with the ratios of all of them, and a verdict needs every layout b
 **The gate on `dev`.** `specs/gate.toml` runs a base revision (`EVERYGRAPH_GATE_BASE`,
 `origin/dev` by default) against the working tree, through `everygraph-bench matrix cell`,
 which runs the planner and the engine of the product. It has 4 graphs (social, web, road,
-R-MAT) × PageRank, components and core numbers, on 4 threads, in 4 layouts of each build × 5
-rounds. The workflow `gate.yml` runs it in the nightly and weekly runs of `ci.yml`: `dev`
-against the last commit that passed, on one free runner. When a download of a graph fails,
-the gate says so and does not run. Only its verdicts are results, not its times. With
-`EVERYGRAPH_GATE_BASE=HEAD` both builds are of one source, and the gate must find nothing.
+R-MAT) × PageRank, components and core numbers, the triangles of two of them and the strong
+components of the web graph, on 4 threads, in 4 layouts of each build × 5 rounds. A case that
+the base cannot run yet compares the head with itself. The workflow `gate.yml` runs it in the
+nightly and weekly runs of `ci.yml`: `dev` against the last commit that passed, on one free
+runner. When a download of a graph fails, the gate says so and does not run. Only its
+verdicts are results, not its times. With `EVERYGRAPH_GATE_BASE=HEAD` both builds are of one
+source, and the gate must find nothing.
 
 ## The validation matrix
 
