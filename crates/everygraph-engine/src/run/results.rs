@@ -59,6 +59,9 @@ fn described(
         )
 }
 
+/// The error of a stored result that no write of this operation gives.
+const UNLIKE: ContainerError = ContainerError::InvalidResult("a stored result unlike its schema");
+
 /// The result `call` gives on a graph that is `directed` or not, as the file keeps it.
 fn kept_schema(call: &Call, directed: bool) -> Schema {
     call.result(Shape {
@@ -88,7 +91,6 @@ pub fn stored<S: ByteSource>(
         return Ok(None);
     };
     let schema = kept_schema(call, directed);
-    let unlike = ContainerError::InvalidResult("a stored result unlike its schema");
     let mut output = Output::default();
     for spec in schema.columns {
         let column = found.column(spec.name)?;
@@ -97,7 +99,7 @@ pub fn stored<S: ByteSource>(
         if (layout.ty() != stored_type(spec.ty) && !wide_nodes)
             || layout.nullable() != spec.nullable
         {
-            return Err(unlike.into());
+            return Err(UNLIKE.into());
         }
         for section in ["arrow", "layout"] {
             file.verify(&format!("{}/{section}/{}", found.name(), spec.name))?;
@@ -107,18 +109,7 @@ pub fn stored<S: ByteSource>(
         let read = column.open()?;
         let values = match spec.ty {
             ResultColumnType::Node if wide_nodes => {
-                let wide: NodeArray<u64> = read_values(&read, rows, memory)?;
-                // A null row stores 0; every other is a node of the graph.
-                if wide.iter().any(|&v| v >= u64::from(nodes)) && nodes > 0 {
-                    return Err(unlike.into());
-                }
-                let narrow = |v: usize| u32::try_from(wide[v]).unwrap_or(u32::MAX);
-                Column::Node(NodeArray::try_from_fn(
-                    memory,
-                    "stored result",
-                    rows,
-                    narrow,
-                )?)
+                Column::Node(read_wide_nodes(&read, rows, nodes, memory)?)
             }
             ResultColumnType::Node => Column::Node(read_values(&read, rows, memory)?),
             ResultColumnType::U32 => Column::U32(read_values(&read, rows, memory)?),
@@ -135,12 +126,12 @@ pub fn stored<S: ByteSource>(
         }
         output.columns.push((spec.name, values));
     }
-    let table = Table::new(schema, output, nodes).map_err(|_| unlike)?;
+    let table = Table::new(schema, output, nodes).map_err(|_| UNLIKE)?;
     Ok(Some(table.recorded(found.facts())))
 }
 
-/// Rows read at a time for their validity.
-const VALID_ROWS: usize = 1 << 12;
+/// Rows read at a time where each is turned into another form.
+const ROWS: usize = 1 << 12;
 
 /// The format's type of a column of `ty`: node ids are written `uint32` below 2^32
 /// nodes, which every graph of this version has.
@@ -170,6 +161,32 @@ fn read_values<T: Fixed + Default + Send>(
     Ok(values)
 }
 
+/// The `rows` node ids of a column of `uint64`, of a graph of `nodes` nodes: they are narrowed
+/// a few at a time, so that they hold no more than those of a column of `uint32`. A null row
+/// stores 0; every other is a node of the graph.
+fn read_wide_nodes(
+    column: &Stored<'_, &Section<'_, impl ByteSource>>,
+    rows: usize,
+    nodes: u32,
+    memory: &Memory,
+) -> Result<NodeArray<u32>, RunError> {
+    let mut values = NodeArray::try_from_fn(memory, "stored result", rows, |_| 0_u32)?;
+    let mut wide = [0_u64; ROWS];
+    let mut first = 0;
+    for part in values.segments_mut().flat_map(|s| s.chunks_mut(ROWS)) {
+        let wide = &mut wide[..part.len()];
+        column.read(first, wide)?;
+        first += part.len() as u64;
+        for (id, &wide) in part.iter_mut().zip(&*wide) {
+            *id = u32::try_from(wide)
+                .ok()
+                .filter(|&id| id < nodes)
+                .ok_or(UNLIKE)?;
+        }
+    }
+    Ok(values)
+}
+
 /// The `rows` values of a `bool` column.
 fn read_bools(
     column: &Stored<'_, &Section<'_, impl ByteSource>>,
@@ -192,9 +209,9 @@ fn read_validity(
     memory: &Memory,
 ) -> Result<Validity, RunError> {
     let mut validity = Validity::from_fn(memory, rows, |_| true)?;
-    let mut valid = [true; VALID_ROWS];
-    for first in (0..rows).step_by(VALID_ROWS) {
-        let valid = &mut valid[..VALID_ROWS.min(rows - first)];
+    let mut valid = [true; ROWS];
+    for first in (0..rows).step_by(ROWS) {
+        let valid = &mut valid[..ROWS.min(rows - first)];
         column.read_valid(first as u64, valid)?;
         for (i, &ok) in valid.iter().enumerate() {
             if !ok {
