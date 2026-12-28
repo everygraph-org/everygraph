@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The read modes on this platform (DESIGN D14): every operation on a stream of a file,
+//! The read modes on this platform (ADR 0014): every operation on a stream of a file,
 //! buffered and direct, gives the bits of the memory map, on the undirected lists of
 //! every 24th graph of the CI corpus and on the out- and in-lists of its directed graphs;
-//! and those bits are the ones recorded on Linux x86-64 in `read_modes.hashes`. A stream asked to read direct does
-//! on Linux, and reads buffered on macOS and Windows. The platforms job of `ci.yml` runs
-//! this test there.
+//! and those bits are the ones recorded on Linux x86-64 in `read_modes.hashes`. A stream
+//! asked to read direct does on Linux, and reads buffered on macOS and Windows. The
+//! platforms job of `ci.yml` runs this test there.
 //!
 //! A change that is meant to change a result records the new hashes:
 //! `EVERYGRAPH_BLESS=1 cargo test -p everygraph-determinism --test read_modes`, on Linux.

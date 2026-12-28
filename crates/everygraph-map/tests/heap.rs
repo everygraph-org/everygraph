@@ -129,7 +129,7 @@ type Item = fn(usize) -> String;
 /// The metadata full of each kind of element that the reader keeps, and of what it only
 /// checks; and why the file is refused in the end, if it is.
 const SHAPES: [(&str, Edit, Item, Option<&str>); 13] = [
-    // The most for a byte of the text: the file of the review of pull request 980.
+    // The most for a byte of the text.
     (
         "steps to come",
         |m| m["source"]["view"] = json!(["…"]),

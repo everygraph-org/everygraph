@@ -12,7 +12,7 @@ publish.workspace = true
 
 [dependencies]
 everygraph-core = { path = "../everygraph-core", default-features = false }
-# Memory maps (D11: mmap warm is the only in-RAM mode). The one crate allowed to map
+# Memory maps (ADR 0011: a warm map is the only in-RAM mode). The one crate allowed to map
 # files (deny.toml).
 memmap2 = "0.9"
 # `everygraph_io::table` (feature `tables`): result tables as Parquet and Arrow IPC files,
@@ -36,10 +36,11 @@ tables = ["dep:arrow-array", "dep:arrow-ipc", "dep:arrow-schema", "dep:parquet"]
 libc = "0.2"
 
 # What Windows can commit: the commit charge, a job object's limits and the process's
-# own commit (`src/sys/` only).
+# own commit. The number of a file on its volume (`src/sys/` only).
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_Storage_FileSystem",
     "Win32_System_JobObjects",
     "Win32_System_ProcessStatus",
     "Win32_System_SystemInformation",

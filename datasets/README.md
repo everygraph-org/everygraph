@@ -1,12 +1,12 @@
 # Datasets
 
-The graphs that Everygraph's benchmarks, quality gates and tests run on, registered by
-name in [`datasets.toml`](datasets.toml) with where to get them, their size, SHA-256,
+The graphs that the benchmarks, the quality checks and the tests of Everygraph run on.
+[`datasets.toml`](datasets.toml) registers each by name, with its source, size, SHA-256,
 counts and terms of use.
 
-**No dataset is redistributed in this repository.** Each entry points at the source that
-publishes it; `everygraph-bench fetch` downloads it from there onto your machine. The
-synthetic graphs are generated locally and are not data from anyone.
+**No dataset is redistributed in this repository.** `everygraph-bench fetch` downloads each
+from the source that publishes it. The synthetic graphs are generated on the machine and are
+nobody's data.
 
 ## Getting them
 
@@ -17,178 +17,136 @@ B=target/release/everygraph-bench
 $B list                      # what is registered, and what is on disk and verified
 $B fetch tier1               # the CI set: about 78 MB, plus the generated graphs
 $B fetch com-livejournal     # one dataset by name
-$B fetch tier2               # tiers 1 and 2: about 58 GB to download (mostly OpenAlex, Friendster, WDC and Twitter) and 1 GB generated
-$B verify tier1              # re-read the files and check them again
+$B fetch tier2               # tiers 1 and 2: about 58 GB to download and 1 GB generated
+$B verify tier1              # read the files and check them again
 $B path roadnet-ca           # where the files of a dataset are
 ```
 
-- **Data root.** `--data DIR`, else `$EVERYGRAPH_DATA`, else `./data` in the working
-  directory (ignored by git, so a fetch from the repository root never adds data to the
-  repository). Files go to `<root>/<dataset>/<file>`.
-- **Tiers.** 1 = continuous integration (small; every family that CI needs);
-  2 = workstation; 3 = server, optional. `tierN` selects that tier and the ones below.
-- **Generated graphs** are written by `fetch` from their generator and seed
-  (`crates/everygraph-bench/src/datasets/synth.rs`) and checked against the pinned
-  SHA-256 like a download. Tier 3 holds two of 1.4 and 9.3 GB.
-- **Download.** Several ranged connections per file (`--connections`, default 8: SNAP
-  serves about 0.7 MB/s per connection), resumed after an interruption from where each
-  range stopped, checked against the size and SHA-256 in the registry (and against the MD5
-  the source publishes, where it does), and moved into place only when it matches. A
-  failed check deletes the download. A server that ignores `Range` gets one plain
-  stream, refused up front if its declared length is wrong and cut one byte past the
-  expected size. Placed files are made read-only.
-- **A file that no longer matches** (the registry pinned a new version, or the file was
-  edited) stops `fetch` with the path to delete; `fetch --replace` deletes it and fetches
-  it again.
-- **Local copies.** `--from-dir DIR` copies a file of the same name from `DIR` instead of
-  downloading it, then checks it like a download. It is a copy, never a hard link, so
-  the data root shares no inode with `DIR`; on file systems that support it the copy
-  shares extents (a reflink, through `copy_file_range`). `DIR` is only read.
-- **Unpinned files.** Tier 3 may hold files nobody has downloaded yet, so the registry
-  has no SHA-256 for them. `fetch` refuses them unless given `--allow-unpinned`, and then
-  reports the checksum to record in `datasets.toml`.
+- **Data root.** `--data DIR`, else `$EVERYGRAPH_DATA`, else `./data`, which git ignores.
+  Files go to `<root>/<dataset>/<file>`.
+- **Tiers.** 1 is for continuous integration: small, with every family that it needs. 2 is
+  for a workstation, 3 for a server. `tierN` selects that tier and the ones below.
+- **Generated graphs** come from a generator and a seed
+  (`crates/everygraph-bench/src/datasets/synth.rs`). `fetch` writes them and checks them
+  against their SHA-256 like a download.
+- **A download** uses several ranged connections per file (`--connections`, 8 by default:
+  SNAP serves about 0.7 MB/s on each), goes on after an interruption, and is checked against
+  the size and the SHA-256 of the registry, and the MD5 of the source where it has one. Only
+  then does the file move into place, read-only. A failed check deletes the download.
+- **A file that no longer matches** the registry stops `fetch`, which names the path to
+  delete. `fetch --replace` deletes it and fetches it again.
+- **Local copies.** `--from-dir DIR` copies a file of the same name from `DIR`, which is only
+  read, and checks it like a download. It is a copy, never a hard link.
+- **A file without a SHA-256** (tier 3 only) needs `--allow-unpinned`; `fetch` then prints
+  the checksum to record.
 
 ## Terms of use
 
-Read the terms of each dataset before you use it; the table links them, and the sections
-below quote them. The registry records what the source says, not legal advice.
+Read the terms of each dataset before you use it: the table links them, and the sections
+below quote them. The registry records what the source says, and gives no legal advice.
 
-The rule is: **the terms allow use by anyone.** A dataset whose terms meet it is marked
-`open`. A dataset whose source states no terms is marked `local only`: each user
-downloads it from the source for their own measurements, nothing derived from it is
-published as data, and CI does not download it. The registry refuses an entry whose
-licence is unverified and that is not `local only`.
+The rule is: **the terms allow use by anyone.** Such a dataset is `open`. A dataset whose
+source states no terms, or terms that cannot be passed on, is `local only`: each user
+downloads it for their own measurements, nothing derived from it is published as data, and
+CI does not download it. The registry refuses an entry whose licence is unverified and that
+is not `local only`.
 
-- **Open:** dblp (CC0), Wikimedia clickstream (CC0), OpenAlex (CC0), the 9th DIMACS
-  challenge road graphs (U.S. Census TIGER/Line data, public domain), `europe-osm` and
-  `osm-italy-2026-01` (OpenStreetMap data, CC BY-SA 2.0 or ODbL: both allow use with
-  attribution and share-alike), `sx-stackoverflow` (derived from the Stack Exchange Data
-  Dump, CC BY-SA 4.0), and every generated graph.
-- **Local only:** SNAP and LAW state no licence and ask to be cited or acknowledged; LDBC
-  states none for its data sets. Absence of terms is not a licence. `wdc-host-2012` falls
-  under the Common Crawl terms of use: a licence to use that cannot be passed on.
-- MovieLens is not registered: its terms allow research use only, with no
-  redistribution.
+- **Open:** dblp, the Wikimedia clickstream and OpenAlex (CC0); the road graphs of the 9th
+  DIMACS challenge (TIGER/Line data of the U.S. Census, public domain); `europe-osm` and
+  `osm-italy-2026-01` (OpenStreetMap data, CC BY-SA 2.0 or ODbL); `sx-stackoverflow` (from
+  the Stack Exchange Data Dump, CC BY-SA 4.0); every generated graph.
+- **Local only:** SNAP and LAW state no licence and ask to be cited; LDBC states none for
+  its data sets. `wdc-host-2012` is under the terms of Common Crawl, a licence to use that
+  cannot be passed on.
+- MovieLens is not registered: its terms allow research use only.
 
-Fields that could not be checked against the source are listed as "not verified" in each
-section and marked † in the table.
+A field that could not be checked against the source is listed as "not verified" in its
+section and has a † in the table.
 
-## Converting formats `everygraph ingest` does not read
+## Formats that `everygraph ingest` does not read
 
-`everygraph ingest` reads text edge lists. [`to_edge_list.py`](to_edge_list.py) turns the
-other formats of the registry into one, on standard output: `dimacs-gr` (the DIMACS road
-graphs, with their weights), `mtx` (`europe-osm`, a SuiteSparse Matrix Market archive),
-`dblp` (the author-paper graph), `osm-pbf` (an OpenStreetMap extract: its roads, with
-their lengths) and `openalex` (a directory of OpenAlex works: their citations).
-Run it with `python3 -I`; it uses the standard library only. The LAW graphs (BVGraph) need a WebGraph reader (issue #720).
+[`to_edge_list.py`](to_edge_list.py) writes a text edge list on standard output from
+`dimacs-gr` (the DIMACS road graphs, with their weights), `mtx` (`europe-osm`, a Matrix
+Market archive), `dblp` (authors and papers), `osm-pbf` (the roads of an OpenStreetMap
+extract, with their lengths) and `openalex` (the citations of a directory of works). Run it
+with `python3 -I`; it uses the standard library only. No reader of the product takes the LAW
+graphs, which are in BVGraph (#720).
 
 ## Adding a dataset
 
-Add an entry to `datasets.toml` (the header comment lists the fields), fetch it once with
-`--allow-unpinned` against a registry where it is tier 3 to learn its SHA-256, pin it, and
-regenerate the tables below with
-`everygraph-bench list --write-readme datasets/README.md`. A test fails if this file and
-the registry disagree, and another if a family loses its last dataset.
+Add an entry to `datasets.toml`, whose head lists the fields. To learn its SHA-256, fetch it
+once with `--allow-unpinned` while the entry is in tier 3. Then pin it, and write the tables
+below again with `everygraph-bench list --write-readme datasets/README.md`. A test fails when
+this page and the registry disagree, and another when a family loses its last dataset.
 
 ## The graphs of the validation matrix
 
-Every family of the validation matrix (ADR 0030; `docs/research/review-2026-12/REPORT.md`
-§ 8.1) has registered graphs at the sizes the questions need: tiny ones in tier 1 for CI,
-medium ones in tier 2 for A/B runs during development, and large ones (10^9 edges, or
-tens of millions of components) only for questions about scale.
+Every family of the [validation matrix](../bench/README.md#the-validation-matrix) has graphs
+at the sizes that the questions need: tiny ones in tier 1, medium ones in tier 2, and large
+ones (10^9 edges, or tens of millions of components) for questions about scale.
+[`bench/matrix.toml`](../bench/matrix.toml) says which graphs calibrate a constant, which
+ones judge it, and with which options each is ingested.
 
-Each graph below was ingested by `everygraph ingest` under
-`systemd-run --user --scope -p MemoryMax=24G -p MemorySwapMax=0` with `--memory 20GB`,
-then `everygraph run components` and `everygraph verify --deep` (exit 0 for every graph),
-on 2026-12-01. The ingest options follow each entry's `to_edge_list`: `--directed` where
-the table says so, `--weight` and `--time` on the named columns (headerless files got a
-header line first), `--ids string` for the clickstream and dblp, and `--duplicates
-collapse` for the R-MAT graphs and `roadnet-ca` (SNAP lists each road twice).
-
-`osm-italy-2026-01`, `wdc-host-2012` and `openalex-2026-10-08` were ingested on
-2026-12-07 the same way, under `MemoryMax=32G` with `--memory 28GB`: `osm-italy-2026-01`
-with `--directed --weight metres` from the output of `to_edge_list.py osm-pbf`,
-`wdc-host-2012` with `--directed` from `sd-arc.gz` itself, and `openalex-2026-10-08` with
-`--directed` from the output of `to_edge_list.py openalex`.
-
-- **Nodes** are nodes with at least one edge. **Edges** are the edges of the `.eg`:
-  self-loops are dropped (the default), and repeated rows are kept as events except where
-  collapsed. **Components** are weakly connected components, with the size of the
-  largest.
-- R-MAT graphs have fewer nodes than ids (2^20, 2^25): skewed draws leave ids unused.
+- **Nodes** have at least one edge, so an R-MAT graph has fewer nodes than ids. **Edges** are
+  those of the `.eg` file: self-loops are dropped, which is the default, and repeated rows are
+  kept, except in the R-MAT graphs and `roadnet-ca` (`--duplicates collapse`; SNAP lists each
+  road twice). **Components** are weakly connected, with the size of the largest.
+- **The size** is that of a file that `everygraph ingest` wrote with those options. A `-` is a
+  graph whose size was not measured with the present writer.
+- `path-29`, `uniform-29` and `rmat-29` (tier 3, 2^29 ids) are not in the table: a run of the
+  subset `scale` generates them.
 
 | Family | Dataset | Tier | Nodes | Edges | Directed | Weighted | Components (largest) | `.eg` size |
 |---|---|--:|--:|--:|---|---|--:|--:|
-| social | `ego-facebook` | 1 | 4,039 | 88,234 | no | no | 1 (4,039) | 286.7 KB |
-| social | `com-youtube` | 1 | 1,134,890 | 2,987,624 | no | no | 1 (1,134,890) | 20.2 MB |
-| social | `com-livejournal` | 2 | 3,997,962 | 34,681,189 | no | no | 1 (3,997,962) | 172.5 MB |
-| social | `com-orkut` | 2 | 3,072,441 | 117,185,083 | no | no | 1 (3,072,441) | 500.3 MB |
-| social | `com-friendster` | 2 | 65,608,366 | 1,806,067,135 | no | no | 1 (65,608,366) | 10.7 GB |
+| social | `ego-facebook` | 1 | 4,039 | 88,234 | no | no | 1 (4,039) | 274.4 KB |
+| social | `com-youtube` | 1 | 1,134,890 | 2,987,624 | no | no | 1 (1,134,890) | 15.6 MB |
+| social | `com-livejournal` | 2 | 3,997,962 | 34,681,189 | no | no | 1 (3,997,962) | 156.5 MB |
+| social | `com-orkut` | 2 | 3,072,441 | 117,185,083 | no | no | 1 (3,072,441) | 488.0 MB |
+| social | `com-friendster` | 2 | 65,608,366 | 1,806,067,135 | no | no | 1 (65,608,366) | 10.5 GB |
 | directed-social | `soc-sign-bitcoin-otc` | 1 | 5,881 | 35,592 | yes | yes (time) | 4 (5,875) | 2.0 MB |
-| directed-social | `soc-epinions1` | 1 | 75,879 | 508,837 | yes | no | 2 (75,877) | 2.3 MB |
-| directed-social | `twitter-2010` | 2 | 41,652,230 | 1,468,364,884 | yes | no | 1 (41,652,230) | 6.1 GB |
-| web | `web-google` | 1 | 875,713 | 5,105,039 | yes | no | 2,746 (855,802) | 33.4 MB |
-| web | `sk-2005` | 2 | 50,636,073 | 1,930,292,948 | yes | no | 45 (50,634,118) | 5.7 GB |
+| directed-social | `soc-epinions1` | 1 | 75,879 | 508,837 | yes | no | 2 (75,877) | 2.0 MB |
+| directed-social | `twitter-2010` | 2 | 41,652,230 | 1,468,364,884 | yes | no | 1 (41,652,230) | 6.0 GB |
+| web | `web-google` | 1 | 875,713 | 5,105,039 | yes | no | 2,746 (855,802) | 29.9 MB |
+| web | `sk-2005` | 2 | 50,636,073 | 1,930,292,948 | yes | no | 45 (50,634,118) | - |
 | web | `wdc-host-2012` | 2 | 89,247,739 | 2,043,203,933 | yes | no | 466,735 (88,145,163) | 10.5 GB |
-| road | `usa-road-d-ny` | 1 | 264,346 | 733,846 | yes | yes | 1 (264,346) | 27.7 MB |
-| road | `roadnet-ca` | 1 | 1,965,206 | 2,766,607 | no | no | 2,638 (1,957,027) | 18.9 MB |
-| road | `europe-osm` | 2 | 50,912,018 | 54,054,660 | no | no | 1 (50,912,018) | 453.9 MB |
-| road | `usa-road-d-usa` | 2 | 23,947,347 | 58,333,344 | yes | yes | 1 (23,947,347) | 2.3 GB |
+| road | `usa-road-d-ny` | 1 | 264,346 | 733,846 | yes | yes | 1 (264,346) | 26.6 MB |
+| road | `roadnet-ca` | 1 | 1,965,206 | 2,766,607 | no | no | 2,638 (1,957,027) | 11.1 MB |
+| road | `europe-osm` | 2 | 50,912,018 | 54,054,660 | no | no | 1 (50,912,018) | 250.3 MB |
+| road | `usa-road-d-usa` | 2 | 23,947,347 | 58,333,344 | yes | yes | 1 (23,947,347) | 2.2 GB |
 | road | `osm-italy-2026-01` | 2 | 30,934,483 | 59,197,354 | yes | yes | 30,492 (26,814,104) | 2.7 GB |
-| citation | `cit-patents` | 2 | 3,774,768 | 16,518,947 | yes | no | 3,627 (3,764,117) | 120.4 MB |
+| citation | `cit-patents` | 2 | 3,774,768 | 16,518,947 | yes | no | 3,627 (3,764,117) | 105.3 MB |
 | citation | `openalex-2026-10-08` | 2 | 42,368,014 | 186,798,487 | yes | no | 30,032 (42,263,717) | 1.8 GB |
-| bipartite | `synth-bipartite-300x200` | 1 | 500 | 3,000 | no | no | 1 (500) | 49.2 KB |
-| bipartite | `dblp-author-paper` | 2 | 13,024,681 | 30,398,180 | no | no | 201,156 (12,399,465) | 705.8 MB |
-| weighted | `synth-weighted-gnm-1000-5000` | 1 | 1,000 | 5,000 | no | yes | 1 (1,000) | 274.4 KB |
-| weighted | `wiki-clickstream-ptwiki-2024-01` | 1 | 474,105 | 1,763,469 | yes | yes | 171 (473,710) | 82.1 MB |
+| bipartite | `synth-bipartite-300x200` | 1 | 500 | 3,000 | no | no | 1 (500) | 45.1 KB |
+| bipartite | `dblp-author-paper` | 2 | 13,024,681 | 30,398,180 | no | no | 201,156 (12,399,465) | 653.7 MB |
+| weighted | `synth-weighted-gnm-1000-5000` | 1 | 1,000 | 5,000 | no | yes | 1 (1,000) | 286.7 KB |
+| weighted | `wiki-clickstream-ptwiki-2024-01` | 1 | 474,105 | 1,763,469 | yes | yes | 171 (473,710) | 80.2 MB |
 | temporal | `college-msg` | 1 | 1,899 | 59,835 | yes | no (time) | 4 (1,893) | 1.1 MB |
-| temporal | `sx-stackoverflow` | 2 | 2,601,977 | 47,903,266 | yes | no (time) | 23,580 (2,572,345) | 971.7 MB |
-| kronecker | `synth-rmat-12` | 1 | 2,953 | 26,794 | no | no | 3 (2,949) | 131.1 KB |
-| kronecker | `rmat-20-a700` | 2 | 343,246 | 10,171,416 | no | no | 318 (342,611) | 37.8 MB |
-| kronecker | `rmat-20-a570` | 2 | 645,696 | 15,700,585 | no | no | 208 (645,282) | 66.4 MB |
-| kronecker | `rmat-20-a450` | 2 | 968,406 | 16,756,717 | no | no | 90 (968,227) | 82.9 MB |
-| kronecker | `kron-25` | 3 | 29,480,377 | 536,808,473 | no | no | 5,397 (29,469,557) | 3.3 GB |
+| temporal | `sx-stackoverflow` | 2 | 2,601,977 | 47,903,266 | yes | no (time) | 23,580 (2,572,345) | 961.3 MB |
+| kronecker | `synth-rmat-12` | 1 | 2,953 | 26,794 | no | no | 3 (2,949) | 118.8 KB |
+| kronecker | `rmat-20-a700` | 2 | 343,246 | 10,171,416 | no | no | 318 (342,611) | 36.4 MB |
+| kronecker | `rmat-20-a570` | 2 | 645,696 | 15,700,585 | no | no | 208 (645,282) | 63.8 MB |
+| kronecker | `rmat-20-a450` | 2 | 968,406 | 16,756,717 | no | no | 90 (968,227) | 79.0 MB |
+| kronecker | `kron-25` | 3 | 29,480,377 | 536,808,473 | no | no | 5,397 (29,469,557) | 3.2 GB |
 | random | `synth-gnm-1000-5000` | 1 | 1,000 | 5,000 | no | no | 1 (1,000) | 57.3 KB |
-| random | `rmat-20-a250` | 2 | 1,048,576 | 16,776,917 | no | no | 1 (1,048,576) | 87.1 MB |
-| lattice | `synth-path-100` | 1 | 100 | 99 | no | no | 1 (100) | 45.1 KB |
-| lattice | `synth-grid-30x30` | 1 | 900 | 1,740 | no | no | 1 (900) | 49.2 KB |
-| lattice | `path-1m` | 2 | 1,048,576 | 1,048,575 | no | no | 1 (1,048,576) | 8.4 MB |
-| lattice | `grid-1024x1024` | 2 | 1,048,576 | 2,095,104 | no | no | 1 (1,048,576) | 13.9 MB |
-| forest | `synth-forest-12` | 1 | 4,096 | 4,880 | no | no | 787 (100) | 81.9 KB |
-| forest | `forest-20` | 2 | 1,048,576 | 1,263,881 | no | no | 190,391 (9,270) | 13.8 MB |
-| forest | `forest-26` | 3 | 67,108,863 | 80,801,161 | no | no | 12,233,681 (10,000) | 991.3 MB |
-| synthetic | `synth-barbell-10` | 1 | 20 | 91 | no | no | 1 (20) | 45.1 KB |
-| synthetic | `synth-star-100` | 1 | 100 | 99 | no | no | 1 (100) | 45.1 KB |
-| synthetic | `synth-cycle-100` | 1 | 100 | 100 | no | no | 1 (100) | 45.1 KB |
-| synthetic | `synth-complete-20` | 1 | 20 | 190 | no | no | 1 (20) | 45.1 KB |
-| conformance | `ldbc-dota-league` | 2 | 61,170 | 50,870,313 | no | yes | 1 (61,170) | 1.8 GB |
-| conformance | `ldbc-graph500-22` | 2 | 2,396,657 | 64,155,735 | no | no | 734 (2,395,190) | 291.8 MB |
+| random | `rmat-20-a250` | 2 | 1,048,576 | 16,776,917 | no | no | 1 (1,048,576) | 82.9 MB |
+| lattice | `synth-path-100` | 1 | 100 | 99 | no | no | 1 (100) | 36.9 KB |
+| lattice | `synth-grid-30x30` | 1 | 900 | 1,740 | no | no | 1 (900) | 45.1 KB |
+| lattice | `path-1m` | 2 | 1,048,576 | 1,048,575 | no | no | 1 (1,048,576) | 4.2 MB |
+| lattice | `grid-1024x1024` | 2 | 1,048,576 | 2,095,104 | no | no | 1 (1,048,576) | 9.7 MB |
+| forest | `synth-forest-12` | 1 | 4,096 | 4,880 | no | no | 787 (100) | 65.5 KB |
+| forest | `forest-20` | 2 | 1,048,576 | 1,263,881 | no | no | 190,391 (9,270) | 9.6 MB |
+| forest | `forest-26` | 3 | 67,108,863 | 80,801,161 | no | no | 12,233,681 (10,000) | 722.9 MB |
+| synthetic | `synth-barbell-10` | 1 | 20 | 91 | no | no | 1 (20) | 36.9 KB |
+| synthetic | `synth-star-100` | 1 | 100 | 99 | no | no | 1 (100) | 36.9 KB |
+| synthetic | `synth-cycle-100` | 1 | 100 | 100 | no | no | 1 (100) | 36.9 KB |
+| synthetic | `synth-complete-20` | 1 | 20 | 190 | no | no | 1 (20) | 36.9 KB |
+| conformance | `ldbc-dota-league` | 2 | 61,170 | 50,870,313 | no | yes | 1 (61,170) | - |
+| conformance | `ldbc-graph500-22` | 2 | 2,396,657 | 64,155,735 | no | no | 734 (2,395,190) | - |
 
-Not ingested:
-
-- `uk-2005` is fetched and verified, but the product has no BVGraph reader (#720). The
-  rows of `sk-2005` and `twitter-2010` above were read from an arc list that a lab
-  conversion of their BVGraph files wrote, not from the registered files.
-- `ldbc-com-friendster` is the same graph as `com-friendster` (SNAP), ingested above.
-- `gsh-2015` (tier 3, 34 billion arcs) is not fetched.
-
-### Calibration and validation subsets
-
-A constant or a model is fitted on the calibration subset and judged on the rest
-(ADR 0030). The proposed split, for the subset file of the matrix harness:
-
-- **Calibration:** `com-livejournal`, `web-google`, `roadnet-ca`, `cit-patents`,
-  `rmat-20-a570`, `rmat-20-a250`, `grid-1024x1024`, `forest-20`: one medium graph per
-  family, 1 to 35 million edges.
-- **Validation:** every other graph of tiers 2 and 3: `com-orkut`, `twitter-2010`,
-  `com-friendster`, `sk-2005`, `europe-osm`, `usa-road-d-usa`, `dblp-author-paper`,
-  `sx-stackoverflow`, `rmat-20-a450`, `rmat-20-a700`, `path-1m`, `kron-25`, `forest-26`,
-  `ldbc-graph500-22`, `ldbc-dota-league`, `osm-italy-2026-01`, `wdc-host-2012`,
-  `openalex-2026-10-08`.
-- **CI:** tier 1, every family but citation, at 10^2 to 6 x 10^6 edges.
-- **Above 2^27 nodes:** no registered graph. A text edge list of an R-MAT graph at
-  2^28 to 2^29 nodes would be hundreds of GB; it comes from a generator streamed into the
-  ingest (#488), for the matrix harness.
+Three registered graphs are not in the table either: `uk-2005`, which is in BVGraph (the
+files of `sk-2005` and `twitter-2010` were made from an arc list of theirs);
+`ldbc-com-friendster`, the same graph as `com-friendster`; and `gsh-2015`, with 34 billion
+arcs.
 
 ## The registry
 
@@ -239,10 +197,10 @@ Values marked † are not verified against the source; see each dataset's notes.
 | [`osm-italy-2026-01`](https://download.geofabrik.de/europe/italy.html) | 2 | road | yes | yes | no | 30,934,483 | 59,197,354 | 2.1 GB | SHA-256 | open | [Open Database License (ODbL) 1.0: OpenStreetMap data, (c) OpenStreetMap contributors](https://www.openstreetmap.org/copyright) |
 | [`wdc-host-2012`](http://webdatacommons.org/hyperlinkgraph/2012-08/download.html) | 2 | web | yes | no | no | 89,247,739 | 2,043,203,933 | 9.2 GB | SHA-256 | local only | [The page: 'The extracted data is provided according the same terms of use, disclaimer of warranties and limitation of liabilities that apply to the Common Crawl corpus.' The Common Crawl terms of use grant 'a limited, non-assignable, non-transferable, non-sublicensable, non-exclusive, limited license to access and use' the data: use, but no right to pass the data on](https://commoncrawl.org/terms-of-use) |
 | [`openalex-2026-10-08`](https://help.openalex.org/access/snapshot/) | 2 | citation | yes | no | no | 42,368,014 | 186,798,487 | 23.2 GB | SHA-256 | open | [CC0 1.0 Universal: the snapshot bucket holds the CC0 legal code in LICENSE.txt, and OpenAlex states that its data is in the public domain](https://openalex.s3.amazonaws.com/LICENSE.txt) |
-| [`ldbc-test`](https://ldbcouncil.org/benchmarks/graphalytics/datasets/) | 1 | conformance | yes | yes | no | 212 | 523 | 10.1 kB | SHA-256 | local only | [No licence stated by LDBC for the data sets (checked on the data-sets page, 2026-11-26)](https://ldbcouncil.org/benchmarks/fair-use-policies/) † |
-| [`ldbc-graph500-22`](https://ldbcouncil.org/benchmarks/graphalytics/datasets/) | 2 | conformance | no | no | no | 2,396,657 | 64,155,735 | 212.2 MB | SHA-256 | local only | [No licence stated by LDBC for the data sets (checked on the data-sets page, 2026-11-26)](https://ldbcouncil.org/benchmarks/fair-use-policies/) † |
-| [`ldbc-dota-league`](https://ldbcouncil.org/benchmarks/graphalytics/datasets/) | 2 | conformance | no | yes | no | 61,170 | 50,870,313 | 119.8 MB | SHA-256 | local only | [No licence stated by LDBC for the data sets (checked on the data-sets page, 2026-11-26)](https://ldbcouncil.org/benchmarks/fair-use-policies/) † |
-| [`ldbc-com-friendster`](https://ldbcouncil.org/benchmarks/graphalytics/datasets/) | 2 | conformance | no | no | no | 65,608,366 | 1,806,067,135 | 7.2 GB | SHA-256 | local only | [No licence stated by LDBC for the data sets (checked on the data-sets page, 2026-11-26)](https://ldbcouncil.org/benchmarks/fair-use-policies/) † |
+| [`ldbc-test`](https://ldbcouncil.org/benchmarks/graphalytics/datasets/) | 1 | conformance | yes | yes | no | 212 | 523 | 10.1 kB | SHA-256 | local only | [No licence stated by LDBC for the data sets (checked on the data-sets page)](https://ldbcouncil.org/benchmarks/fair-use-policies/) † |
+| [`ldbc-graph500-22`](https://ldbcouncil.org/benchmarks/graphalytics/datasets/) | 2 | conformance | no | no | no | 2,396,657 | 64,155,735 | 212.2 MB | SHA-256 | local only | [No licence stated by LDBC for the data sets (checked on the data-sets page)](https://ldbcouncil.org/benchmarks/fair-use-policies/) † |
+| [`ldbc-dota-league`](https://ldbcouncil.org/benchmarks/graphalytics/datasets/) | 2 | conformance | no | yes | no | 61,170 | 50,870,313 | 119.8 MB | SHA-256 | local only | [No licence stated by LDBC for the data sets (checked on the data-sets page)](https://ldbcouncil.org/benchmarks/fair-use-policies/) † |
+| [`ldbc-com-friendster`](https://ldbcouncil.org/benchmarks/graphalytics/datasets/) | 2 | conformance | no | no | no | 65,608,366 | 1,806,067,135 | 7.2 GB | SHA-256 | local only | [No licence stated by LDBC for the data sets (checked on the data-sets page)](https://ldbcouncil.org/benchmarks/fair-use-policies/) † |
 | [`gsh-2015`](https://law.di.unimi.it/webdata/gsh-2015/) | 3 | web | yes | no | no | 988,490,691 | 33,877,399,152 | 8.6 GB | MD5 (source) only † | local only | [No licence stated by LAW](https://law.di.unimi.it/datasets.php) † |
 | `forest-26` | 3 | forest | no | no | no | 67,108,864 | 80,801,161 | generated | SHA-256 | open | Generated by everygraph-bench; no third-party terms |
 | `kron-25` | 3 | kronecker | no | no | no | 33,554,432 | 536,870,912 | generated | SHA-256 | open | Generated by everygraph-bench; no third-party terms |
@@ -355,7 +313,7 @@ Portuguese Wikipedia clickstream, January 2024: article-to-article clicks with c
 - **Licence / terms:** CC0 1.0 ("All Analytics datasets are available under the Creative Commons CC0 dedication", dumps.wikimedia.org).
 - **Use:** open
 - **Cite:** Wikimedia Foundation, Wikipedia clickstream (https://meta.wikimedia.org/wiki/Research:Wikipedia_clickstream). CC0 asks for no citation.
-- **Notes:** The real positively weighted graph of tier 1: directed, weights are counts (a clicks-between-articles graph rather than a co-occurrence graph). The meta page says pairs with 10 or fewer observations are removed; the smallest count in this file is 10. The January 2024 file was still online on 2026-11-25; no promise of permanence was found.
+- **Notes:** The real positively weighted graph of tier 1: directed, weights are counts (a clicks-between-articles graph rather than a co-occurrence graph). The meta page says pairs with 10 or fewer observations are removed; the smallest count in this file is 10. The source does not promise to keep the file online.
 - **Not verified:** nodes, edges
 - **File:** [`clickstream-ptwiki-2024-01.tsv.gz`](https://dumps.wikimedia.org/other/clickstream/2024-01/clickstream-ptwiki-2024-01.tsv.gz), 22182571 bytes, SHA-256 `223441b104c0fd0488beaeaf73fc41dba4cbee3cf25052bac91d460a6d02b2fb`
 
@@ -498,7 +456,7 @@ LiveJournal friendship network with ground-truth communities (SNAP com-LiveJourn
 - **Licence / terms:** No licence stated by SNAP. SNAP asks that the dataset be cited.
 - **Use:** local only
 - **Cite:** J. Yang and J. Leskovec. Defining and Evaluating Network Communities based on Ground-truth. ICDM, 2012.
-- **Notes:** The graph of the first lab's headline numbers (docs/FINDINGS.md). Issue #5 listed it in tier 1; it is tier 2 here because its 124 MB are twice the rest of tier 1 together and CI needs no graph this large.
+- **Notes:** Tier 2 because its 124 MB are more than the rest of tier 1 together, and CI needs no graph this large.
 - **Not verified:** licence
 - **File:** [`com-lj.ungraph.txt.gz`](https://snap.stanford.edu/data/bigdata/communities/com-lj.ungraph.txt.gz), 124262769 bytes, SHA-256 `e0e8996341b963ecbe0a572c71446c03fd6e93a6c521578eaae7566c68ff608e`
 
@@ -512,7 +470,7 @@ Orkut friendship network with ground-truth communities (SNAP com-Orkut)
 - **Licence / terms:** No licence stated by SNAP. SNAP asks that the dataset be cited.
 - **Use:** local only
 - **Cite:** J. Yang and J. Leskovec. Defining and Evaluating Network Communities based on Ground-truth. ICDM, 2012.
-- **Notes:** SHA-256 computed from the lab's copy ($EVERYGRAPH_DATA/raw, downloaded 2026-11-24), whose size equals the server's Content-Length; SNAP publishes no checksum to compare with.
+- **Notes:** The size of the file whose SHA-256 is here equals the server's Content-Length; SNAP publishes no checksum to compare with.
 - **Not verified:** licence
 - **File:** [`com-orkut.ungraph.txt.gz`](https://snap.stanford.edu/data/bigdata/communities/com-orkut.ungraph.txt.gz), 447251958 bytes, SHA-256 `f73e33fb685f411a10c952f2ba3ea788380b91a17bc636e38da1a23f6c6b2bc6`
 
@@ -526,7 +484,7 @@ Friendster friendship network with ground-truth communities (SNAP com-Friendster
 - **Licence / terms:** No licence stated by SNAP. SNAP asks that the dataset be cited.
 - **Use:** local only
 - **Cite:** J. Yang and J. Leskovec. Defining and Evaluating Network Communities based on Ground-truth. ICDM, 2012.
-- **Notes:** 9.4 GB compressed; at SNAP's ~0.7 MB/s per connection a single stream takes hours. SHA-256 computed from the lab's copy ($EVERYGRAPH_DATA/raw, downloaded 2026-11-24), whose size equals the server's Content-Length; it was not downloaded again, and SNAP publishes no checksum to compare with.
+- **Notes:** 9.4 GB compressed; at SNAP's ~0.7 MB/s per connection a single stream takes hours. The size of the file whose SHA-256 is here equals the server's Content-Length; SNAP publishes no checksum to compare with.
 - **Not verified:** licence
 - **File:** [`com-friendster.ungraph.txt.gz`](https://snap.stanford.edu/data/bigdata/communities/com-friendster.ungraph.txt.gz), 9371322431 bytes, SHA-256 `2efc60acf958220467b0bfc4ffcd2be9f46804dbfd9899e9796204d0ee41a5c6`
 
@@ -535,12 +493,12 @@ Friendster friendship network with ground-truth communities (SNAP com-Friendster
 Twitter follower graph, 2010 crawl (LAW twitter-2010)
 
 - **Format:** WebGraph BVGraph (.graph + .properties); the .offsets file is not published and is rebuilt by WebGraph
-- **To an edge list:** Needs a WebGraph reader: the optional webgraph feature of issue #720 (webgraph-rs), or the Java WebGraph tools (for example ArcListASCIIGraph) to write an arc list.
+- **To an edge list:** Needs a WebGraph reader: the optional webgraph feature (webgraph-rs, #720), or the Java WebGraph tools (for example ArcListASCIIGraph) to write an arc list.
 - **Counts:** nodes and arcs from twitter-2010.properties.
 - **Licence / terms:** No licence stated by LAW. LAW asks to acknowledge WebGraph and LLP when publishing results; the crawl is by Kwak et al.
 - **Use:** local only
 - **Cite:** H. Kwak, C. Lee, H. Park, S. Moon. What is Twitter, a social network or a news media? WWW 2010. Plus WebGraph (Boldi, Vigna, WWW 2004) and LLP (Boldi, Rosa, Santini, Vigna, WWW 2011).
-- **Notes:** Reading it needs the optional webgraph feature (issue #720). SHA-256 computed from the lab's copy ($EVERYGRAPH_DATA/raw); its MD5 equals the one LAW publishes in twitter-2010.md5sums, for both files. The direction of an arc (follower to followed or the reverse) is as described by LAW; not checked here.
+- **Notes:** MD5 of both files equals the one LAW publishes in twitter-2010.md5sums. The direction of an arc (follower to followed or the reverse) is as described by LAW; not checked here.
 - **Not verified:** licence
 - **File:** [`twitter-2010.graph`](http://data.law.di.unimi.it/webdata/twitter-2010/twitter-2010.graph), 2591013817 bytes, SHA-256 `e29ef53ba00f9dd441e142454745f4bb1c4274d19815b2983b5d7e640f9e58bb`
 - **File:** [`twitter-2010.properties`](http://data.law.di.unimi.it/webdata/twitter-2010/twitter-2010.properties), 1272 bytes, SHA-256 `79fa8752cc95cc1e9ae7aec455c0076d490d5e9f9b883262fa7d357e0076543c`
@@ -550,12 +508,12 @@ Twitter follower graph, 2010 crawl (LAW twitter-2010)
 Web crawl of the .uk domain, 2005 (LAW uk-2005)
 
 - **Format:** WebGraph BVGraph (.graph + .properties); the .offsets file is not published and is rebuilt by WebGraph
-- **To an edge list:** Needs a WebGraph reader: the optional webgraph feature of issue #720 (webgraph-rs), or the Java WebGraph tools to write an arc list.
+- **To an edge list:** Needs a WebGraph reader: the optional webgraph feature (webgraph-rs, #720), or the Java WebGraph tools to write an arc list.
 - **Counts:** nodes and arcs from uk-2005.properties.
 - **Licence / terms:** No licence stated by LAW. LAW asks to acknowledge WebGraph, LLP and UbiCrawler when publishing results.
 - **Use:** local only
 - **Cite:** WebGraph (Boldi, Vigna, WWW 2004), LLP (Boldi, Rosa, Santini, Vigna, WWW 2011), UbiCrawler (Boldi, Codenotti, Santini, Vigna, 2004).
-- **Notes:** Reading it needs the optional webgraph feature (issue #720). Downloaded fresh; MD5 equals the one LAW publishes in uk-2005.md5sums, for both files.
+- **Notes:** MD5 of both files equals the one LAW publishes in uk-2005.md5sums.
 - **Not verified:** licence
 - **File:** [`uk-2005.graph`](http://data.law.di.unimi.it/webdata/uk-2005/uk-2005.graph), 209998792 bytes, SHA-256 `a73fff765e2bc1c34def5162a28831781a2c7bba7beb4472d54bd15a923b5fad`
 - **File:** [`uk-2005.properties`](http://data.law.di.unimi.it/webdata/uk-2005/uk-2005.properties), 1211 bytes, SHA-256 `ff495767649fe1c00caeebca55eef506c7d6e94b4aa7aada7d7e400979c1a900`
@@ -570,7 +528,7 @@ European road network from OpenStreetMap, largest strongly connected component (
 - **Licence / terms:** Derived from OpenStreetMap data (Geofabrik extract, March 2010). OpenStreetMap data of that date was published under CC BY-SA 2.0 (OpenStreetMap moved to the ODbL 1.0 in 2012); the DIMACS10 page states no terms of its own.
 - **Use:** open
 - **Cite:** D. A. Bader, H. Meyerhenke, P. Sanders, D. Wagner (eds.). Graph Partitioning and Graph Clustering. 10th DIMACS Implementation Challenge, Contemporary Mathematics 588, 2013. Map data (c) OpenStreetMap contributors.
-- **Notes:** The SuiteSparse copy of the DIMACS10 graph. The original METIS file at Georgia Tech (sites.cc.gatech.edu/dimacs10/archive/data/streets/europe.osm.graph.bz2) answered 403 on 2026-12-01; the SuiteSparse host answered 403 from mid-October to late November 2026. Use by anyone: CC BY-SA 2.0 and the ODbL both allow it, with attribution and share-alike; which of the two binds this 2010 extract today does not change that.
+- **Notes:** The SuiteSparse copy of the DIMACS10 graph. The original METIS file at Georgia Tech (sites.cc.gatech.edu/dimacs10/archive/data/streets/europe.osm.graph.bz2) answers 403, and the SuiteSparse host sometimes does. Use by anyone: CC BY-SA 2.0 and the ODbL both allow it, with attribution and share-alike; which of the two binds this 2010 extract today does not change that.
 - **File:** [`europe_osm.tar.gz`](https://sparse.tamu.edu/MM/DIMACS10/europe_osm.tar.gz), 543648237 bytes, SHA-256 `22cfb3e6bf0c89193414c4310dbcf51266632c943c420728386d8ebaee1282af`
 
 ### `sx-stackoverflow`
@@ -632,7 +590,7 @@ Authors and their publications in the dblp computer science bibliography, releas
 Web crawl of the .sk domain, 2005 (LAW sk-2005)
 
 - **Format:** WebGraph BVGraph (.graph + .properties), nodes in crawl order; the .offsets file is not published and is rebuilt by WebGraph
-- **To an edge list:** Needs a WebGraph reader: the optional webgraph feature of issue #720 (webgraph-rs), or the Java WebGraph tools (for example ArcListASCIIGraph) to write an arc list.
+- **To an edge list:** Needs a WebGraph reader: the optional webgraph feature (webgraph-rs, #720), or the Java WebGraph tools (for example ArcListASCIIGraph) to write an arc list.
 - **Counts:** nodes and arcs from sk-2005.properties.
 - **Licence / terms:** No licence stated by LAW. LAW asks to acknowledge WebGraph, LLP and UbiCrawler when publishing results.
 - **Use:** local only
@@ -728,7 +686,7 @@ Italian road network with lengths, from the OpenStreetMap extract of Italy of 20
 - **Licence / terms:** Open Database License (ODbL) 1.0: OpenStreetMap data, (c) OpenStreetMap contributors. Use by anyone is allowed with attribution; a published derived database must be offered under the ODbL.
 - **Use:** open
 - **Cite:** Map data (c) OpenStreetMap contributors, https://www.openstreetmap.org/copyright. Extract by Geofabrik GmbH.
-- **Notes:** The natural-weights road graph from OpenStreetMap of the validation matrix; usa-road-d-usa is the one from TIGER/Line. Geofabrik keeps the extract of each 1 January (italy-YYMMDD.osm.pbf) beside the daily one; the published MD5 is in italy-260101.osm.pbf.md5. Every node of a road way is a node of the graph, as in the DIMACS road graphs, so most nodes have degree 2. Fetched 2026-12-07.
+- **Notes:** The natural-weights road graph from OpenStreetMap of the validation matrix; usa-road-d-usa is the one from TIGER/Line. Geofabrik keeps the extract of each 1 January (italy-YYMMDD.osm.pbf) beside the daily one; the published MD5 is in italy-260101.osm.pbf.md5. Every node of a road way is a node of the graph, as in the DIMACS road graphs, so most nodes have degree 2.
 - **File:** [`italy-260101.osm.pbf`](https://download.geofabrik.de/europe/italy/italy-260101.osm.pbf), 2144224195 bytes, SHA-256 `9d2b828fb2ae75c1bea253549a450e2dc4a42cb2abe20fcc9e13802458bf8d5b`
 
 ### `wdc-host-2012`
@@ -741,7 +699,7 @@ Host graph of the Web Data Commons hyperlink graph 2012, from the Common Crawl o
 - **Licence / terms:** The page: 'The extracted data is provided according the same terms of use, disclaimer of warranties and limitation of liabilities that apply to the Common Crawl corpus.' The Common Crawl terms of use grant 'a limited, non-assignable, non-transferable, non-sublicensable, non-exclusive, limited license to access and use' the data: use, but no right to pass the data on.
 - **Use:** local only
 - **Cite:** R. Meusel, S. Vigna, O. Lehmberg, C. Bizer. Graph Structure in the Web - Revisited. WWW 2014 (Web Science Track).
-- **Notes:** The web graph of REPORT section 8.1 at host level (each node a host, an arc when a page of one host links a page of another); the page graph (128 billion arcs) is not registered. Local only: the terms allow each user to use the data but not to sublicense it. Fetched 2026-12-07; the server sent Last-Modified 2014-05-20.
+- **Notes:** The web graph of the validation matrix at host level (each node a host, an arc when a page of one host links a page of another); the page graph (128 billion arcs) is not registered. Local only: the terms allow each user to use the data but not to sublicense it. The server's Last-Modified is 2014-05-20.
 - **File:** [`sd-arc.gz`](https://data.dws.informatik.uni-mannheim.de/hyperlinkgraph/2012-08/sd-arc.gz), 9216059662 bytes, SHA-256 `75e42259997255927bdcd0967dbce915c2f57679f0b5297790dd8e82bd2e6863`
 
 ### `openalex-2026-10-08`
@@ -754,7 +712,7 @@ Citations made by the 8.46 million OpenAlex works of the snapshot partition upda
 - **Licence / terms:** CC0 1.0 Universal: the snapshot bucket holds the CC0 legal code in LICENSE.txt, and OpenAlex states that its data is in the public domain.
 - **Use:** open
 - **Cite:** J. Priem, H. Piwowar, R. Orr. OpenAlex: A fully-open index of scholarly works, authors, venues, institutions, and concepts. arXiv:2205.01833, 2022.
-- **Notes:** The OpenAlex citation graph of REPORT section 8.1. The whole snapshot is 675 GB of works (464.8 million), partitioned by the date OpenAlex last updated each work, not by field or year; any topical slice needs it all, which is over the 50 GB a dataset may download here. This slice is one whole partition (23.2 GB, 25 files) with the complete reference list of each of its works, so out-degrees are exact and in-degrees count only citations from the slice. Its works span all years and fields (a sample of 6,000 had 13 references per work on average, two thirds of works none). Chosen over larger partitions (2026-09-29: 34.9 GB, 17.9 million works, about 175 million arcs) to stay in tier-2 size. Snapshot files are replaced at each release: the URLs hold until the partition is rewritten; the Internet Archive does not keep them. Fetched 2026-12-07 over plain HTTPS from the public bucket, without an account.
+- **Notes:** The OpenAlex citation graph of the validation matrix. The whole snapshot is 675 GB of works (464.8 million), partitioned by the date OpenAlex last updated each work, not by field or year; any topical slice needs it all, which is over the 50 GB a dataset may download here. This slice is one whole partition (23.2 GB, 25 files) with the complete reference list of each of its works, so out-degrees are exact and in-degrees count only citations from the slice. Its works span all years and fields (a sample of 6,000 had 13 references per work on average, two thirds of works none). Larger partitions exist (34.9 GB, 17.9 million works); this one keeps the size of tier 2. Snapshot files are replaced at each release: the URLs hold until the partition is rewritten; the Internet Archive does not keep them. The public bucket serves them over plain HTTPS, without an account.
 - **File:** [`part_0000.gz`](https://openalex.s3.amazonaws.com/data/jsonl/works/updated_date=2026-10-08/part_0000.gz), 928439480 bytes, SHA-256 `6ec17852a9ae673c76cbaa19c5c758f82294bdc024b9a9adc0f5556ad32deff2`
 - **File:** [`part_0001.gz`](https://openalex.s3.amazonaws.com/data/jsonl/works/updated_date=2026-10-08/part_0001.gz), 928346816 bytes, SHA-256 `156e9a515558a8a55d917c5a484c6fad82b679666bbfc259e545708d135fdc40`
 - **File:** [`part_0002.gz`](https://openalex.s3.amazonaws.com/data/jsonl/works/updated_date=2026-10-08/part_0002.gz), 928120634 bytes, SHA-256 `37e6907fbf9adf5a6f4a7632434f39106859f565e813ca97f99aa17164044ccd`
@@ -788,7 +746,7 @@ LDBC Graphalytics test graphs: example-directed, example-undirected and test-<al
 - **Format:** tar.zst per graph: <g>.properties, <g>.v (one vertex id per line), <g>.e ('u v' or 'u v w', space-separated), <g>-BFS, -CDLP, -LCC, -PR, -SSSP, -WCC ('id value' per line)
 - **To an edge list:** unzstd, untar. <g>.e is the edge list; vertex ids are listed in <g>.v and are not contiguous. Undirected graphs list each edge once.
 - **Counts:** Summed over the fourteen graphs (at most 50 vertices each), from their .properties files and equal to what the reader counted. directed and weighted are true for some of them: each graph's .properties file says which.
-- **Licence / terms:** No licence stated by LDBC for the data sets (checked on the data-sets page, 2026-11-26). The LDBC fair-use policy applies to results: unaudited numbers must not be called LDBC Benchmark Results.
+- **Licence / terms:** No licence stated by LDBC for the data sets (checked on the data-sets page). The LDBC fair-use policy applies to results: unaudited numbers must not be called LDBC Benchmark Results.
 - **Use:** local only
 - **Cite:** A. Iosup et al. The LDBC Graphalytics Benchmark. arXiv 2011.15028, v6, 2023.
 - **Notes:** The test-* archives were updated on 2023-03-05 (Last-Modified), after the reference-output corrections of March 2023.
@@ -815,7 +773,7 @@ LDBC Graphalytics graph500-22: Graph500 Kronecker generator, scale 22
 - **Format:** tar.zst: graph500-22.properties, graph500-22.v (one vertex id per line), graph500-22.e ('u v' or 'u v w', space-separated), graph500-22-BFS, -CDLP, -LCC, -PR, -SSSP, -WCC ('id value' per line)
 - **To an edge list:** unzstd, untar. graph500-22.e is the edge list, each undirected edge listed once; vertex ids are listed in graph500-22.v.
 - **Counts:** From the .properties file (meta.vertices, meta.edges), and equal to what the oracle's LDBC reader counted on the .v and .e files.
-- **Licence / terms:** No licence stated by LDBC for the data sets (checked on the data-sets page, 2026-11-26). The LDBC fair-use policy applies to results: unaudited numbers must not be called LDBC Benchmark Results.
+- **Licence / terms:** No licence stated by LDBC for the data sets (checked on the data-sets page). The LDBC fair-use policy applies to results: unaudited numbers must not be called LDBC Benchmark Results.
 - **Use:** local only
 - **Cite:** A. Iosup et al. The LDBC Graphalytics Benchmark. arXiv 2011.15028, v6, 2023.
 - **Notes:** Synthetic (Kronecker, Graph500 scale 22), generated by LDBC and published with reference outputs. Undirected. The .v file lists 2,396,657 of the 2^22 = 4,194,304 vertex ids of scale 22: vertices without edges are not in the data set.
@@ -829,7 +787,7 @@ LDBC Graphalytics dota-league: Dota 2 league players, edge weight = games played
 - **Format:** tar.zst: dota-league.properties, dota-league.v (one vertex id per line), dota-league.e ('u v' or 'u v w', space-separated), dota-league-BFS, -CDLP, -LCC, -PR, -SSSP, -WCC ('id value' per line)
 - **To an edge list:** unzstd, untar. dota-league.e is the edge list, each undirected edge listed once; vertex ids are listed in dota-league.v.
 - **Counts:** From the .properties file (meta.vertices, meta.edges), and equal to what the oracle's LDBC reader counted on the .v and .e files.
-- **Licence / terms:** No licence stated by LDBC for the data sets (checked on the data-sets page, 2026-11-26). The LDBC fair-use policy applies to results: unaudited numbers must not be called LDBC Benchmark Results.
+- **Licence / terms:** No licence stated by LDBC for the data sets (checked on the data-sets page). The LDBC fair-use policy applies to results: unaudited numbers must not be called LDBC Benchmark Results.
 - **Use:** local only
 - **Cite:** A. Iosup et al. The LDBC Graphalytics Benchmark. arXiv 2011.15028, v6, 2023.
 - **Notes:** A real weighted graph from the Game Trace Archive, as packaged by LDBC with reference outputs.
@@ -843,7 +801,7 @@ LDBC Graphalytics com-friendster: SNAP com-Friendster, as packaged by LDBC with 
 - **Format:** tar.zst: com-friendster.properties, com-friendster.v (one vertex id per line), com-friendster.e ('u v' or 'u v w', space-separated), com-friendster-BFS, -CDLP, -LCC, -PR, -SSSP, -WCC ('id value' per line)
 - **To an edge list:** unzstd, untar. com-friendster.e is the edge list, each undirected edge listed once; vertex ids are listed in com-friendster.v.
 - **Counts:** From the .properties file (meta.vertices, meta.edges), and equal to what the oracle's LDBC reader counted on the .v and .e files.
-- **Licence / terms:** No licence stated by LDBC for the data sets (checked on the data-sets page, 2026-11-26). The LDBC fair-use policy applies to results: unaudited numbers must not be called LDBC Benchmark Results.
+- **Licence / terms:** No licence stated by LDBC for the data sets (checked on the data-sets page). The LDBC fair-use policy applies to results: unaudited numbers must not be called LDBC Benchmark Results.
 - **Use:** local only
 - **Cite:** A. Iosup et al. The LDBC Graphalytics Benchmark. arXiv 2011.15028, v6, 2023.
 - **Notes:** The same graph as the `com-friendster` entry (SNAP), with LDBC's vertex file and reference outputs. SNAP terms also apply: SNAP asks that the dataset be cited.
@@ -855,12 +813,12 @@ LDBC Graphalytics com-friendster: SNAP com-Friendster, as packaged by LDBC with 
 General host-level-sampled web crawl, 2015 (LAW gsh-2015)
 
 - **Format:** WebGraph BVGraph (.graph + .properties); the .offsets file is not published and is rebuilt by WebGraph
-- **To an edge list:** Needs a WebGraph reader: the optional webgraph feature of issue #720 (webgraph-rs). An arc list would be hundreds of GB: process it in BVGraph form.
+- **To an edge list:** Needs a WebGraph reader: the optional webgraph feature (webgraph-rs, #720). An arc list would be hundreds of GB: process it in BVGraph form.
 - **Counts:** nodes and arcs from gsh-2015.properties: about 34 billion arcs.
 - **Licence / terms:** No licence stated by LAW. LAW asks to acknowledge WebGraph, LLP and BUbiNG when publishing results.
 - **Use:** local only
 - **Cite:** WebGraph (Boldi, Vigna, WWW 2004), LLP (Boldi, Rosa, Santini, Vigna, WWW 2011), BUbiNG (Boldi, Marino, Santini, Vigna, 2018).
-- **Notes:** Not downloaded (8.7 GB): SHA-256 is not pinned, so `fetch` needs --allow-unpinned and checks the MD5 that LAW publishes. Pin the SHA-256 it reports. LAW graphs above 10 billion arcs, as listed on 2026-11-25: uk-2014 (47.6 B arcs, 7.8 GB), gsh-2015 (33.9 B, 8.7 GB), clueweb12 (42.6 B, 11.9 GB), eu-2015 (91.8 B, 13.7 GB). gsh-2015 is chosen as a crawl not limited to one country domain; uk-2014 is the smaller download.
+- **Notes:** Not downloaded (8.7 GB): SHA-256 is not pinned, so `fetch` needs --allow-unpinned and checks the MD5 that LAW publishes. Pin the SHA-256 it reports. The LAW graphs above 10 billion arcs: uk-2014 (47.6 B arcs, 7.8 GB), gsh-2015 (33.9 B, 8.7 GB), clueweb12 (42.6 B, 11.9 GB), eu-2015 (91.8 B, 13.7 GB). gsh-2015 is chosen as a crawl not limited to one country domain; uk-2014 is the smaller download.
 - **Not verified:** licence, sha256
 - **File:** [`gsh-2015.graph`](http://data.law.di.unimi.it/webdata/gsh-2015/gsh-2015.graph), 8673000442 bytes, SHA-256 not pinned
 - **File:** [`gsh-2015.properties`](http://data.law.di.unimi.it/webdata/gsh-2015/gsh-2015.properties), 1387 bytes, SHA-256 not pinned
@@ -873,7 +831,7 @@ Forest of small components: 2^26 nodes, components of at most 10,000 nodes, seed
 - **To an edge list:** Drop '#' lines.
 - **Licence / terms:** Generated by everygraph-bench; no third-party terms.
 - **Use:** open
-- **Notes:** The scale graph without a giant component: about 12 million components. Same law as the lab's forest26 (g1tool), not the same bytes.
+- **Notes:** The scale graph without a giant component: about 12 million components.
 - **File:** `forest-26.txt` (generated), 1427663861 bytes, SHA-256 `432bd70e37d865a9f07b22359426f7fb85c71b5d3a42266743d680334e2cd2a4`
 
 ### `kron-25`
@@ -884,7 +842,7 @@ R-MAT, 2^25 ids, 16 rows per id, a = 450, b = c = 220, seed 20261130
 - **To an edge list:** Drop '#' lines. Rows are R-MAT draws in generation order: ingest with --duplicates collapse and the default --self-loops drop to get the simple graph Graph500 uses.
 - **Licence / terms:** Generated by everygraph-bench; no third-party terms.
 - **Use:** open
-- **Notes:** Nodes counts ids, some of them isolated; edges counts rows, with repeats and loops. The skewed graph at scale: about 537 million rows. Same parameters as the lab's kron25 (g1tool), not the same bytes.
+- **Notes:** Nodes counts ids, some of them isolated; edges counts rows, with repeats and loops. The skewed graph at scale: about 537 million rows.
 - **File:** `kron-25.txt` (generated), 9308377495 bytes, SHA-256 `91d96d159164fcd90af5b78c44d9634a4dc78819f30df37dfda590ef76aa89ec`
 
 ### `path-29`
@@ -895,7 +853,7 @@ Path on 2^29 nodes
 - **To an edge list:** Drop '#' lines.
 - **Licence / terms:** Generated by everygraph-bench; no third-party terms.
 - **Use:** open
-- **Notes:** Above 2^27 nodes, with local access: the scale subset of the validation matrix. The path of the review's r8 E1, without its repeated pair.
+- **Notes:** Above 2^27 nodes, with local access: the scale subset of the validation matrix.
 - **File:** `path-536870912.txt` (generated), 10515196089 bytes, SHA-256 `3ce52fd080fa55abe2a9905718be5bb2e8e1a5ba3c3d4936cb4304824c8f1cb0`
 
 ### `uniform-29`
@@ -906,7 +864,7 @@ Uniform random graph: R-MAT, 2^29 ids, 3 rows per id, a = b = c = 250, seed 2026
 - **To an edge list:** Drop '#' lines. Both ends of a row are uniform over the ids: ingest with --duplicates collapse and the default --self-loops drop.
 - **Licence / terms:** Generated by everygraph-bench; no third-party terms.
 - **Use:** open
-- **Notes:** Nodes counts ids, about 0.25% of them never drawn; edges counts rows, with repeats and loops. Above 2^27 nodes, with random access: the scale subset of the validation matrix, as the uniform graph of the review's r8 E1 (6 entries per node).
+- **Notes:** Nodes counts ids, about 0.25% of them never drawn; edges counts rows, with repeats and loops. Above 2^27 nodes, with random access: the scale subset of the validation matrix (6 entries per node).
 - **File:** `uniform-29.txt` (generated), 31545586136 bytes, SHA-256 `2808e3923829f4195719efaa0623bc982a443683333c1e901b2e8ed9f3e855f8`
 
 ### `rmat-29`

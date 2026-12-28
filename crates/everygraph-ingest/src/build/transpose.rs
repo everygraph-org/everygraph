@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The in-adjacency of a directed graph (DESIGN D6, ADR 0006): the transpose of the
-//! out-adjacency, stored as `adjacency.in.*` beside it and derived from it alone.
+//! The in-adjacency of a directed graph (ADR 0006): the transpose of the out-adjacency,
+//! stored as `adjacency.in.*` beside it and derived from it alone.
 //!
 //! It is built by the passes of the out-adjacency (module `lists`) with other items:
 //! for each entry `(u, v)` of the out-adjacency, the item `(v, u)`, once per stored

@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The system calls the harness needs beyond `std` — `flock`, `posix_fadvise`, `sync`,
-//! `kill`, `prctl(PR_SET_CHILD_SUBREAPER)` and `waitpid(-1)` — through `rustix`'s safe wrappers. They exist on Linux only; elsewhere each
-//! returns an "unsupported" error, so that the rest of the crate (specs, rows, the
-//! report) builds and is tested on every platform.
+//! `kill`, `prctl(PR_SET_CHILD_SUBREAPER)` and `waitpid(-1)` — through the safe wrappers
+//! of `rustix`. They exist on Linux only; elsewhere each returns an "unsupported" error,
+//! so that the rest of the crate (specs, rows, the report) builds and is tested on every
+//! platform.
 
 use std::fs::File;
 use std::io;

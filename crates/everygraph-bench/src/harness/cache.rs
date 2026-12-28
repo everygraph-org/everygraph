@@ -2,7 +2,7 @@
 
 //! The cold-cache protocol.
 //!
-//! There is no `sudo` here, so no `drop_caches`. Instead:
+//! The harness runs without root, so it has no `drop_caches`. Instead:
 //!
 //! 1. **Private copies.** `posix_fadvise(DONTNEED)` cannot drop pages that another
 //!    process keeps mapped, and the shared datasets are mapped by whoever uses them. So
@@ -14,9 +14,10 @@
 //!    util-linux `fincore`, must report at most 1% of it resident, or the repetition is
 //!    not measured and its row says `not_cold`.
 //! 3. **Rotate.** A solid-state drive keeps a cache of its own: reading the same blocks twice
-//!    in a row measures that cache, not the flash (FINDINGS § F1). Each dataset has at
-//!    least two copies, and consecutive cold repetitions of it — across cases and across
-//!    runs (the last copy read is kept in the copies' directory) — take them in turn.
+//!    in a row measures that cache, not the flash (`docs/FINDINGS.md`, "The machine and
+//!    the graphs"). Each dataset has at least two copies, and consecutive cold
+//!    repetitions of it — across cases and across runs (the last copy read is kept in the
+//!    copies' directory) — take them in turn.
 
 use std::fs::File;
 use std::io::{Read as _, Write as _};

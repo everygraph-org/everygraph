@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 #
-# Sourced by run-ci.sh and run-nightly.sh (issue #177).
+# Sourced by run-ci.sh and run-nightly.sh.
 #
 #   ldbc_unpack BENCH DATA OUT DATASET...
 #

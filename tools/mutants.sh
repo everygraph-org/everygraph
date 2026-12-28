@@ -8,7 +8,7 @@
 #   tools/mutants.sh diff BASE             write the product-code diff since BASE to
 #                                          target/mutants/pr.diff; print its mutant count
 #   tools/mutants.sh pr SHARD              test the mutants of that diff (SHARD is k/n)
-#   tools/mutants.sh crate PACKAGE [SHARD] test every mutant of PACKAGE (milestone audit)
+#   tools/mutants.sh crate PACKAGE [SHARD] test every mutant of PACKAGE
 #   tools/mutants.sh file PACKAGE FILE...  test the mutants of FILE (a glob relative to the
 #                                          repository) with PACKAGE's tests: a check that a
 #                                          rewritten test still kills its file's mutants
@@ -40,7 +40,7 @@ scope=(
 
 # A run holds the host lock's class `long` (tools/host_lock.sh) and runs on that
 # class's half of the cores: mutant runs take turns, and a gate on the other half goes on
-# beside them (two runs at once drove the load to 100 on 32 threads and slowed both).
+# beside them.
 mutants() {
     mkdir -p "$work"
     if command -v flock >/dev/null; then
@@ -49,8 +49,8 @@ mutants() {
         host_pin long
         take_host_lock long "[mutants] $mode" "tools/mutants.sh $mode" || exit 75
     fi
-    # Each mutant's tests get a share of the half: N mutants at once, each running tests
-    # on every core, drove the load to 200 on 32 threads.
+    # Each mutant's tests get a share of the half: else N mutants at once each run tests
+    # on every core.
     if [ -z "${RUST_TEST_THREADS:-}" ]; then
         local jobs=1 prev=""
         for a in "$@"; do

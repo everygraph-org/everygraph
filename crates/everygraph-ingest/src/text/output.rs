@@ -12,6 +12,7 @@ use super::parse::EXCERPT;
 use super::{Comments, Compression, Format, Ids, Layout, Strings, digits};
 #[cfg(doc)]
 use super::{IdType, OnInvalid, TextOptions, TextReader};
+use crate::table::Edges;
 
 /// Rows parsed from one part of the input, column by column; all columns have the
 /// same length.
@@ -42,6 +43,17 @@ impl Batch {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+
+    /// What a build reads of the rows.
+    #[must_use]
+    pub(crate) fn edges(&self) -> Edges<'_> {
+        Edges {
+            source: self.source.keys(),
+            target: self.target.keys(),
+            weight: self.weight.as_deref(),
+            time: self.time.as_deref(),
+        }
     }
 }
 
@@ -234,7 +246,7 @@ impl std::ops::AddAssign for LeadingZeros {
 }
 
 /// What a read must say of the rows that it took: what it gave otherwise than it is
-/// written, or cannot show in every form (`design/preview/own-data.md` D7).
+/// written, or cannot show in every form.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Remarks {
     /// Lines at the head of the text passed over as comments.

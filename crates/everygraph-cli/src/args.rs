@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Reading the command line with `clap` (`design/DECISIONS.md`, "Reading the command
-//! line"): the commands and the options that mean the same on each
-//! (`docs/api-sketch.md` § 5.2). The help texts are the commands' own, laid out as
-//! `docs/api-sketch.md` § 5.3 shows; `clap`'s errors become usage errors in the shape
+//! Reading the command line with `clap`: the commands and the options that mean the same
+//! on each (`docs/api-sketch.md` § 5.2). The help texts are the commands' own, laid out
+//! as `docs/api-sketch.md` § 5.3 shows; `clap`'s errors become usage errors in the shape
 //! of every other error (`docs/ux-contract.md` § 6.1), exit status 2.
 
 use std::ffi::OsString;

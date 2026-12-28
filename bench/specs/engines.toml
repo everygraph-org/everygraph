@@ -1,11 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 #
-# The query-engine bar of FINDINGS § F2: embedded engines answering point queries on lj
-# (neighbors, 2-hop count, shortest path) on the lab's seed-42 query set, plus igraph's
-# PageRank. As in the lab: 3 cores (taskset -c 0-2, as 9f0476a5d069:lab/f2-python/scripts/engines/
-# run_all.sh pinned them; the thread pools size themselves from the affinity, and
-# OMP_NUM_THREADS, POLARS_MAX_THREADS and RAYON_NUM_THREADS say 3 as well), warm, a
-# 6 GiB limit. Runners: bench/runners/run.py.
+# Query engines that answer point queries on lj in one process: neighbours, 2-hop count and
+# shortest path, on one set of queries drawn with seed 42; and igraph's PageRank. 3 cores
+# (taskset -c 0-2: the thread pools size themselves from the affinity, and
+# OMP_NUM_THREADS, POLARS_MAX_THREADS and RAYON_NUM_THREADS say 3 as well), warm, a 6 GiB
+# limit. Runners: bench/runners/run.py.
 #
 # Medians are per query, in milliseconds, measured inside the runner; the harness
 # repeats the whole process. `load_seconds` is each engine's own load path (text edge
@@ -16,8 +15,8 @@
 
 schema = 1
 name = "engines"
-description = "Embedded graph engines on lj point queries, as FINDINGS § F2"
-reference = "docs/FINDINGS.md § F2; 9f0476a5d069:lab/f2-python/results/goalA_*"
+description = "Embedded graph engines on lj point queries"
+reference = "#95; docs/FINDINGS.md, Other tools"
 # Every row records the SHA-256 of the interpreter and of the runner.
 binaries = ["{py}", "{repo}/bench/runners/run.py"]
 
@@ -85,11 +84,11 @@ name = "duckpgq"
 group = "queries"
 dataset_path = "export/lj"
 command = ["true"]
-unavailable = "DuckPGQ parses only on DuckDB 1.3.2 (parser error on 2.0.1, FINDINGS § F2), while bench/runners pins DuckDB 2.0.1 for the ingest bar of § B1; one uv project cannot hold both. It also downloads its extension from the community repository at run time. Needs a second locked project (follow-up)."
+unavailable = "DuckPGQ parses only on DuckDB 1.3.2 (parser error on 2.0.1), while bench/runners pins DuckDB 2.0.1 for the ingest of `baselines`; one uv project cannot hold both. It also downloads its extension from the community repository at run time. It needs a second locked project (#1030)."
 
 [[benchmark]]
 name = "neo4j"
 group = "queries"
 dataset_path = "export/lj"
 command = ["true"]
-unavailable = "Neo4j 5.26 Community + GDS is a server, not a library: Java 21 is installed, but the runner would have to download the server tarball and the GDS plugin, run an offline import, start the server bound to 127.0.0.1, query it over Bolt and stop it by its PID, all inside one measured process. Not written in this pull request (follow-up)."
+unavailable = "Neo4j 5.26 Community + GDS is a server, not a library: Java 21 is installed, but the runner would have to download the server tarball and the GDS plugin, run an offline import, start the server bound to 127.0.0.1, query it over Bolt and stop it by its PID, all inside one measured process. No runner does this yet (#1030)."

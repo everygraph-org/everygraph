@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 //
 // Probe: platform maths and `libm::pow` in a product crate (rule R2 of
-// docs/research/sota-numerics.md). Every crate below has its own copy of the list or
+// docs/spec/numerics.md). Every crate below has its own copy of the list or
 // reads the root `clippy.toml` (tools/lints.toml); each is probed.
 //
 // check: clippy

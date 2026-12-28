@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! What DESIGN D14 promises for Leiden on the same graph stored or viewed in other ways
-//! (ADR 0014, "Reproducibility"):
+//! What ADR 0014, "Reproducibility", promises for Leiden on the same graph stored or
+//! viewed in other ways:
 //!
 //! - a view as a mask (the graph's ids, the other nodes without edges) and the same
 //!   view materialized (its nodes renumbered in order) give the same communities;
@@ -9,8 +9,8 @@
 //!   `clamp(next_pow2(m / 65,536), 4, 1,024)`: `m` counts the nodes with edges;
 //! - `compact` keeps the communities of a graph file.
 //!
-//! The same graph with its ids in another order (`compact --order`, #179) is another
-//! input: D14 does not promise its communities.
+//! The same graph with its ids in another order (`compact --order`) is another input:
+//! nothing promises its communities.
 //!
 //! The views are compared on the communities of the view's nodes, numbered in the
 //! order of their smallest node. The graph is one whose communities change with the

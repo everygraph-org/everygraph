@@ -15,7 +15,8 @@ use everygraph_format::adjacency::encode;
 use everygraph_format::container::{Container, Kind, Provenance, Writer};
 use everygraph_format::identity;
 use everygraph_ingest::ids::{
-    BuildOptions, DictionaryError, IdColumnType, Key, KeySource, MemoryScratch, build_dictionary,
+    Batches, BuildOptions, DictionaryError, IdColumnType, KeySource, Keys, MemoryScratch,
+    build_dictionary,
 };
 use everygraph_kernels::edge_map::{Raw, Settings};
 use everygraph_map::layout;
@@ -39,13 +40,15 @@ impl KeySource for Names {
         1
     }
 
-    fn read_chunk(
-        &self,
-        _: usize,
-        f: &mut dyn FnMut(u64, Key<'_>) -> Result<(), DictionaryError>,
-    ) -> Result<(), DictionaryError> {
+    fn read_chunk(&self, _: usize, f: &mut Batches<'_>) -> Result<(), DictionaryError> {
         for i in 0..self.0 {
-            f(i as u64, Key::from(format!("k{i}").as_str()))?;
+            let key = format!("k{i}");
+            let key = Keys::Bytes {
+                bytes: key.as_bytes(),
+                first: 0,
+                ends: &[key.len()],
+            };
+            f(i as u64, &[key])?;
         }
         Ok(())
     }
@@ -226,7 +229,7 @@ fn what_is_not_a_graph_file_says_so_and_a_directory_cannot_be_read() {
 }
 
 /// A lost newest commit is a warning on standard error and status 0; status 5 with
-/// `--strict` (`design/DECISIONS.md`, "A lost newest commit").
+/// `--strict` (`docs/api-sketch.md` § 5.3).
 #[test]
 fn a_lost_newest_commit_is_a_warning_and_an_error_with_strict() {
     let dir = support::dir("verify", "lost");
@@ -326,8 +329,7 @@ fn usage_errors_exit_with_status_2_and_help_is_a_result() {
 
 /// `EVERYGRAPH_MEMORY` above the machine's memory is refused as `info` refuses it, by
 /// every command (P-16): a usage error, status 2, before the file is read, that names
-/// the variable, and whose ways change it (R3 of `design/preview/refusals.md`). The
-/// probe is on Linux.
+/// the variable, and whose ways change it. The probe is on Linux.
 #[test]
 #[cfg(target_os = "linux")]
 fn a_budget_above_the_machine_is_a_usage_error() {

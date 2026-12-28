@@ -34,8 +34,7 @@ pub(crate) fn document(document: &Value) -> Result<(), Failure> {
 }
 
 /// Standard output as rows are written to it. A reader that closes the pipe asked for
-/// no more rows: the rest is dropped and the end is quiet (`design/DECISIONS.md`, "A
-/// closed pipe").
+/// no more rows: the rest is dropped and the end is quiet (`docs/ux-contract.md` § 2.1).
 pub(crate) struct Pipe<'w, W> {
     out: &'w mut W,
     pub(crate) closed: bool,

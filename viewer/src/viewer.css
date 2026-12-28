@@ -4,12 +4,13 @@
 
 .map {
   position: relative; box-sizing: border-box; width: 100%; height: 100%;
-  display: grid; grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr);
+  display: grid; grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr) auto;
+  container-type: size;
   background: var(--map-bg); color: var(--map-ink);
   font: var(--weight-regular) var(--text-md)/var(--lh-md) var(--font-sans);
 }
 .stage, .gestures { grid-area: 2 / 1; position: relative; min-width: 0; min-height: 0; }
-.notices { grid-area: 1 / 1; }
+.notices { grid-area: 1 / 1 / 2 / -1; }
 .stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 .gestures { touch-action: none; cursor: grab; }
 .gestures:active { cursor: grabbing; }
@@ -22,11 +23,69 @@
 .notices .empty { position: absolute; inset: 0; display: grid; place-content: center; pointer-events: none; }
 
 .caption {
-  grid-area: 3 / 1; box-sizing: border-box; padding: var(--space-1) var(--space-3);
+  grid-area: 3 / 1 / 4 / -1; box-sizing: border-box; padding: var(--space-1) var(--space-3);
   background: var(--surface); color: var(--ink-2); border-top: var(--border) solid var(--line);
   font-size: var(--text-xs); line-height: var(--lh-xs);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
+
+/* The panel is beside the map; in a narrow element over it. Its button is at the end of the
+   caption, where it lies on no name and no marker. */
+.connections { display: contents; }
+.map:has(.toggle) .caption { padding-right: calc(104px + var(--space-2)); }
+.toggle {
+  grid-area: 3 / 1 / 4 / -1; justify-self: end; box-sizing: border-box; width: 104px; padding: 0; cursor: pointer;
+  border: 0; border-top: var(--border) solid var(--line); border-left: var(--border) solid var(--line);
+  background: var(--surface); color: var(--accent-ink); font: inherit; font-size: var(--text-xs); line-height: var(--lh-xs);
+}
+.toggle[aria-expanded="true"] { background: var(--surface-2); }
+.panel {
+  grid-area: 2 / 2; box-sizing: border-box; width: min(var(--panel), 100cqw); height: 100%; overflow: auto; scrollbar-width: thin;
+  background: var(--surface); color: var(--ink); border-left: var(--border) solid var(--line);
+}
+.panel[hidden] { display: none; }
+@container (max-width: 720px) {
+  .panel { grid-area: 2 / 1; justify-self: end; z-index: 1; }
+}
+.panel :is(p, h2, h3, ol) { margin: 0; padding: 0; }
+.panel header { position: relative; }
+.panel :is(header, section, .choices, .wait) { padding: var(--space-3) var(--space-4); border: 0; border-bottom: var(--border) solid var(--line); margin: 0; }
+.panel section:last-child { border-bottom: 0; }
+.panel :is(.kind, .path) { color: var(--ink-2); font-size: var(--text-sm); line-height: var(--lh-sm); }
+.panel :is(.path, small, .shown, h3, legend) { color: var(--muted); }
+.panel h2 { font-size: var(--text-xl); line-height: var(--lh-xl); font-weight: var(--weight-semibold); overflow-wrap: anywhere; padding-right: var(--space-6); }
+.panel .clear {
+  position: absolute; right: var(--space-2); top: var(--space-2); width: var(--control-sm); height: var(--control-sm);
+  border: 0; border-radius: var(--radius-sm); background: none; color: var(--ink-2); font: inherit; font-size: var(--text-xl); cursor: pointer;
+}
+.panel :is(h3, legend) { font-size: var(--text-xs); line-height: var(--lh-xs); font-weight: var(--weight-medium); letter-spacing: var(--tracking-wide); }
+.panel h3 { display: flex; justify-content: space-between; margin-bottom: var(--space-2); }
+.panel legend { float: left; width: 100%; padding: 0; margin-bottom: var(--space-2); }
+.choices { display: flex; flex-wrap: wrap; }
+.choices label { flex: 1 1 auto; cursor: pointer; }
+.choices input { position: absolute; opacity: 0; }
+.choices label span {
+  display: block; padding: 0 var(--space-2); text-align: center; white-space: nowrap; font-size: var(--text-sm); line-height: var(--control-sm);
+  border: var(--border) solid var(--line-strong); border-radius: var(--radius-xs); color: var(--ink-2);
+}
+.choices input:checked + span { border-color: var(--accent); color: var(--accent-ink); font-weight: var(--weight-medium); }
+.panel .stat { display: grid; grid-template-columns: 1fr auto; gap: 0 var(--space-3); align-items: center; padding: var(--space-1) 0; color: var(--ink-2); }
+.panel .amount { font-family: var(--font-mono); font-size: var(--text-sm); color: var(--ink); text-align: right; overflow-wrap: anywhere; }
+.panel small { font-size: var(--text-xs); }
+.panel ol { list-style: none; }
+.panel .row {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 var(--space-3); align-items: center; width: 100%; min-height: var(--control-md);
+  padding: var(--space-1) 0; border: 0; border-radius: var(--radius-sm); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer;
+}
+.panel .row:hover { background: var(--surface-2); }
+.panel .row .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.panel .row small { margin-left: var(--space-2); }
+.panel .bar { height: 3px; background: var(--surface-2); }
+.panel .row .bar { grid-column: 1 / -1; }
+.panel .bar i { display: block; height: 100%; min-width: 1px; background: var(--ink-2); }
+.panel .shown { margin-top: var(--space-2); font-size: var(--text-xs); line-height: var(--lh-xs); }
+.panel .more { margin-top: var(--space-2); padding: 0; min-height: 24px; border: 0; background: none; color: var(--accent-ink); font: inherit; font-size: var(--text-sm); text-decoration: underline; cursor: pointer; }
+.map :is(.toggle, .panel button):focus-visible, .choices input:focus-visible + span { outline: 2px solid var(--focus); outline-offset: 1px; }
 
 .state {
   grid-area: 1 / 1 / -1 / -1; place-self: center; display: grid; justify-items: center; gap: var(--space-3);

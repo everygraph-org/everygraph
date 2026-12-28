@@ -2,7 +2,7 @@
 
 //! Outputs and graph files that cannot be written, as a user meets them: what a command
 //! says before its work, what it says after it, and what is left in the files (P-5 of
-//! `docs/ux-contract.md`, U3 and U4 of `design/preview/first-use.md`).
+//! `docs/ux-contract.md`).
 
 #![forbid(unsafe_code)]
 #![allow(clippy::print_stderr, reason = "a test says what it could not check")]

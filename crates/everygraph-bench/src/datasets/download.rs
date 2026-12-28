@@ -38,8 +38,8 @@ pub const MIN_CHUNK: u64 = 1 << 20;
 /// How a download behaves on the network.
 #[derive(Debug, Clone)]
 pub struct DownloadOptions {
-    /// Parallel connections per file. SNAP serves about 0.7 MB/s per connection; the
-    /// lab measured about 17 MB/s with 8.
+    /// Parallel connections per file. A server may bound the rate of one connection: SNAP
+    /// serves about 0.7 MB/s on each.
     pub connections: usize,
     /// Retries of the first request, and of one chunk, before the download gives up.
     pub retries: u32,

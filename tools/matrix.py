@@ -45,7 +45,7 @@ the cells of up to N graphs run at once, each graph's in order, while the memory
 of the running cells together fit in --limit; a grid subset, timed, runs one at a time.
 
 Standard library only, Python 3.11 or later: it runs on the free GitHub-hosted runners
-and on the owner's laptop as it is. Everything it writes goes under --work.
+and on a laptop as it is. Everything it writes goes under --work.
 """
 
 from __future__ import annotations
@@ -74,7 +74,7 @@ REPO = Path(__file__).resolve().parent.parent
 EXE = ".exe" if os.name == "nt" else ""
 OPS = {"pagerank", "wcc", "kcore", "degrees", "communities", "build"}
 REGIMES = ["in_memory", "mapped", "streamed"]
-TIMEOUT_PER_GIB = 900  # the slowest cold cells measured: about 850 s a GiB (PR 847)
+TIMEOUT_PER_GIB = 900  # the slowest cold cells measured: about 850 s a GiB
 HELPER_RESERVE = 64 << 20  # the harness's: `measure` runs beside the command (bench/README.md)
 UNITS = {"K": 1 << 10, "M": 1 << 20, "G": 1 << 30, "T": 1 << 40}
 

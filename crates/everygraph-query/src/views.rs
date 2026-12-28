@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Filtered views (#93; ADR 0010; `docs/spec/graph-semantics.md` § 6).
+//! Filtered views (ADR 0010; `docs/spec/graph-semantics.md` § 6).
 //!
 //! A [`ViewSpec`] is a definition: predicates on node, pair and event columns, and node
 //! sets. Making one reads nothing. [`ViewSpec::build`] evaluates the predicates into
@@ -8,7 +8,7 @@
 //! which counts its nodes and edges. The view runs as a mask until
 //! [`Filtered::hold`] materializes it by the planner's rule (`planner::view_form`).
 //!
-//! What a view keeps (`design/DECISIONS.md`, "Nodes in a view"):
+//! What a view keeps (`docs/api-sketch.md` § 3.3):
 //!
 //! - a node of the parent when every node predicate holds and the node is in every node
 //!   set;

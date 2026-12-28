@@ -20,7 +20,8 @@ use everygraph_format::container::{
 use everygraph_format::verify::{Depth, verify};
 use everygraph_ingest::build::*;
 use everygraph_ingest::hooks::{
-    BUILD_TUNING, BuildTuning, add_tuned, build_tuned, open_with_chunk, transpose_blocks,
+    BUILD_TUNING, BuildTuning, TEXT_TUNING, add_tuned, build_tuned, key_hash, open_tuned,
+    open_with_chunk, transpose_blocks,
 };
 use everygraph_ingest::ids::{IdColumnType, KeyKind, MemoryScratch};
 use everygraph_ingest::text::{Delimiter, IdType, Remarks, TextError, TextOptions, TextReader};
@@ -28,6 +29,7 @@ use everygraph_oracle::corpus::{Tier, specs};
 use everygraph_oracle::generators::generate;
 use everygraph_oracle::graph::{self as oracle_graph, Graph};
 use everygraph_oracle::projection::Projection;
+use everygraph_oracle::tier::tier;
 use support::build::{
     FailingSink, SMALL, SPILLING, all_options, read_back, section_of, transposed,
 };
@@ -43,6 +45,8 @@ struct Run<'t> {
     tuning: &'t BuildTuning,
     threads: usize,
     in_adjacency: bool,
+    /// Whether the text is read in the blocks and batches of the product, whatever `chunk`.
+    product: bool,
 }
 
 impl Run<'static> {
@@ -55,6 +59,7 @@ impl Run<'static> {
             tuning: &BUILD_TUNING,
             threads: 8,
             in_adjacency: true,
+            product: false,
         }
     }
 }
@@ -75,7 +80,12 @@ impl Run<'_> {
         sink: K,
         progress: &dyn Progress,
     ) -> Result<(K, Report), BuildError> {
-        let reader = open_with_chunk(source, &self.text_options(), self.chunk).unwrap();
+        let reader = if self.product {
+            open_tuned(source, &self.text_options(), TEXT_TUNING)
+        } else {
+            open_with_chunk(source, &self.text_options(), self.chunk)
+        }
+        .unwrap();
         let memory = Memory::from(Arc::new(Budget::new(self.budget)));
         let mut options = BuildOptions::new(self.graph, NonZeroUsize::new(self.threads).unwrap());
         options.in_adjacency = self.in_adjacency;
@@ -309,6 +319,43 @@ fn the_ci_corpus_is_stored_as_the_oracle_projects_it() {
     }
 }
 
+proptest::proptest! {
+    #![proptest_config(everygraph_oracle::strategies::config(tier().pick(2, 16, 16)))]
+
+    /// Rows in no order, as many as a batch of the product holds, one more and one fewer, and
+    /// the same around 1,024, are stored as the oracle projects them. It fails when a row of a
+    /// batch of that size takes an identifier of another.
+    #[test]
+    fn batches_of_every_size_are_stored_as_the_oracle_projects_them(
+        seed in proptest::num::u64::ANY,
+        n in 2..3_000_u32,
+        directed in proptest::bool::ANY,
+        ids in proptest::sample::select(vec![IdType::Integer, IdType::String]),
+    ) {
+        let batch = TEXT_TUNING.piece_rows;
+        for rows in [1, 1_023, 1_024, 1_025, batch - 1, batch, batch + 1, 2 * batch + 1] {
+            let node = |i: usize| {
+                let (hash, _) = key_hash(&i.to_le_bytes(), seed);
+                u32::try_from(hash % u64::from(n)).unwrap()
+            };
+            let g = Graph {
+                name: format!("{rows} rows"),
+                n,
+                directed,
+                src: (0..rows).map(|row| node(2 * row)).collect(),
+                dst: (0..rows).map(|row| node(2 * row + 1)).collect(),
+                weight: None,
+                time: None,
+                partition: None,
+                semantics: oracle_graph::Semantics::default(),
+                provenance: serde_json::Value::Null,
+            };
+            let graph = GraphOptions { directed, ..GraphOptions::default() };
+            compare_with_oracle(&g, &Run { ids, product: true, ..Run::new(graph) });
+        }
+    }
+}
+
 /// The same with text identifiers: graph order by first appearance, look-ups through
 /// the hash function.
 #[test]
@@ -406,7 +453,7 @@ fn shifted_negative_identifiers_build_the_same_graph() {
     }
 }
 
-/// The example of the issue: `-1 5`, `5 6` gives the `int64` nodes -1, 5, 6.
+/// `-1 5`, `5 6` gives the `int64` nodes -1, 5, 6.
 #[test]
 fn a_negative_identifier_gives_int64_nodes() {
     let run = Run {
@@ -1309,8 +1356,8 @@ fn a_row_left_out_makes_no_node() {
 }
 
 /// The parameters of two builds of one text differ when the rows, the identifiers or the
-/// times that they read do, and are those of a graph that an older program built (whose
-/// `ids` of every column of integers was `integer`) for none.
+/// times that they read do. None gives `ids` as `integer`: a file that does was read by
+/// other rules.
 #[test]
 fn the_parameters_name_each_rule_that_makes_another_graph() {
     use everygraph_ingest::text::{Header, IdType::*, OnInvalid, TimeUnit::*};
@@ -2090,7 +2137,7 @@ fn the_cut_counts_what_the_ledger_held_before_it() {
 #[test]
 fn widths_the_header_cannot_store_are_refused_before_a_key_is_read() {
     use everygraph_ingest::ids::{
-        self, Collector, DictionaryError, Key, KeySource, build_dictionary,
+        self, Batches, Collector, DictionaryError, KeySource, build_dictionary,
     };
     struct Unread(IdColumnType);
     impl KeySource for Unread {
@@ -2100,11 +2147,7 @@ fn widths_the_header_cannot_store_are_refused_before_a_key_is_read() {
         fn chunks(&self) -> usize {
             1
         }
-        fn read_chunk(
-            &self,
-            _: usize,
-            _: &mut dyn FnMut(u64, Key<'_>) -> Result<(), DictionaryError>,
-        ) -> Result<(), DictionaryError> {
+        fn read_chunk(&self, _: usize, _: &mut Batches<'_>) -> Result<(), DictionaryError> {
             panic!("a key was read before the refusal")
         }
     }

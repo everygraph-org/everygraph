@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The text reader on untrusted bytes: it must never panic, and a frame's
-//! declared size must not become an allocation (`docs/research/sota-testing.md`,
-//! challenge 10). Run with `-malloc_limit_mb=64` (tools/fuzz.sh does), so that one
-//! allocation of a zstd frame's 128 MiB window fails the run.
+//! declared size must not become an allocation. Run with `-malloc_limit_mb=64`
+//! (`tools/fuzz.sh` does), so that one allocation of a zstd frame's 128 MiB window fails
+//! the run.
 //!
 //! The first byte picks the mode, its remainder by 3:
 //! - 0: the rest is the input, plain or compressed as its magic says;
@@ -13,15 +13,22 @@
 //!   accepts).
 //!
 //! What is left of it picks the options, a bit each: rows that start with `#`, a weight and
-//! a time column, identifiers that are integers, invalid rows left out.
+//! a time column, identifiers that are integers, invalid rows left out, integers in
+//! hexadecimal, an extra column.
+//!
+//! The rows, the refusals and their lines are the same when every row is left to the general
+//! parser, and none is read 8 bytes at a time.
 
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Write;
-
 use std::sync::Arc;
 
 use everygraph_core::{Budget, Memory, MemorySource, Pages};
 use everygraph_fuzz_harness::{Linear, Outcome, Target};
-use everygraph_ingest::text::{IdType, OnInvalid, TextError, TextOptions, TextReader, TimeUnit};
+use everygraph_ingest::hooks::without_fast_rows;
+use everygraph_ingest::text::{
+    Batch, IdType, Ids, OnInvalid, Summary, TextError, TextOptions, TextReader, TimeUnit,
+};
 
 /// The budget the reader is opened within, below which no allocation passes the 64 MiB
 /// that a run refuses.
@@ -106,10 +113,15 @@ fn run(bytes: &[u8], seen: &mut Outcome) {
         weight: bit(1).then(|| "3".to_owned()),
         time: bit(1).then(|| "4".to_owned()),
         time_unit: (bit(1) && bit(2)).then_some(TimeUnit::Milliseconds),
-        ids: if bit(2) {
-            IdType::Integer
+        ids: match (bit(2), bit(4)) {
+            (true, true) => IdType::Hex,
+            (true, false) => IdType::Integer,
+            (false, _) => IdType::Auto,
+        },
+        extra: if bit(5) {
+            vec!["3".to_owned()]
         } else {
-            IdType::Auto
+            Vec::new()
         },
         on_invalid: if bit(3) {
             OnInvalid::Skip
@@ -158,27 +170,16 @@ fn read(input: Vec<u8>, options: &TextOptions, memory: &Memory, seen: &mut Outco
     if copied > DECODED || lines > LINES {
         return;
     }
-    let mut pass = || {
-        let read = reader.read(|batch| batch.len()).map(|o| o.summary);
-        if let Ok(summary) = &read {
-            seen.work(usize::try_from(summary.lines).unwrap_or(usize::MAX));
-        }
-        read
-    };
-    let first = pass();
+    let first = pass(&reader, seen);
     // The lines of the copy, the last one with or without its end.
     let of_copy = ends + u64::from(last != b'\n');
     let of_pass = match &first {
-        Ok(summary) => Some(summary.lines),
+        Ok((summary, _)) => Some(summary.lines),
         Err(TextError::InvalidRows(summary)) => Some(summary.lines),
         Err(_) => None,
     };
     if let (Ok(()), Some(of_pass)) = (&copy, of_pass) {
         assert_eq!(of_pass, of_copy, "lines read, and lines of the plain copy");
-    }
-    // A second pass must give the same rows: a `ByteSource` is re-readable.
-    if copied <= DECODED / 8 {
-        assert_eq!(first.as_ref().ok(), pass().as_ref().ok());
     }
     seen.see(&first);
     // Plain text block by block, piece by piece, as a build reads it: the same counts.
@@ -194,7 +195,50 @@ fn read(input: Vec<u8>, options: &TextOptions, memory: &Memory, seen: &mut Outco
             .collect();
         let by_blocks = tallies.map(|t| reader.summarize(t));
         if let (Some(Ok(by_blocks)), Ok(first)) = (by_blocks, &first) {
-            assert_eq!(&by_blocks, first);
+            assert_eq!(by_blocks, first.0);
         }
     }
+    // A second pass gives the same, whichever parser reads the rows: a `ByteSource` is
+    // re-readable.
+    if copied <= DECODED / 8 {
+        let general = pass(&without_fast_rows(reader), seen);
+        assert_eq!(format!("{first:?}"), format!("{general:?}"));
+    }
+}
+
+/// The counts of a read, and the digest of its rows.
+fn pass(
+    reader: &TextReader<MemorySource<Vec<u8>>>,
+    seen: &mut Outcome,
+) -> Result<(Summary, u64), TextError> {
+    let read = reader.read(digest)?;
+    seen.work(usize::try_from(read.summary.lines).unwrap_or(usize::MAX));
+    // As of one batch of all the rows: the two parsers do not cut the pieces alike.
+    let rows = (read.batches.iter()).fold(0_u64, |all, &(rows, shift)| {
+        all.wrapping_mul(shift).wrapping_add(rows)
+    });
+    Ok((read.summary, rows))
+}
+
+/// The digest of the rows of `batch`, a polynomial of their hashes, and what the digest of
+/// the rows before them is multiplied by.
+fn digest(batch: Batch) -> (u64, u64) {
+    const FACTOR: u64 = 0x9e37_79b9_7f4a_7c15;
+    let id = |ids: &Ids, row: usize, h: &mut DefaultHasher| match ids {
+        Ids::Integer(ids) => ids[row].hash(h),
+        Ids::Signed(ids) => ids[row].hash(h),
+        Ids::String(ids) => ids.get(row).hash(h),
+    };
+    (0..batch.len()).fold((0, 1), |(rows, shift), row| {
+        let mut h = DefaultHasher::new();
+        id(&batch.source, row, &mut h);
+        id(&batch.target, row, &mut h);
+        batch.weight.as_ref().map(|w| w[row].to_bits()).hash(&mut h);
+        batch.time.as_ref().map(|t| t[row]).hash(&mut h);
+        for column in &batch.extra {
+            column.get(row).hash(&mut h);
+        }
+        let rows = rows.wrapping_mul(FACTOR).wrapping_add(h.finish());
+        (rows, shift.wrapping_mul(FACTOR))
+    })
 }

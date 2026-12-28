@@ -509,8 +509,8 @@ mod tests {
         assert_eq!(parse_proc_cgroup("1:name=systemd:/x\n"), None);
     }
 
-    /// Fixtures copied from a `systemd-run --user --scope -p MemoryMax=1G` scope on the
-    /// lab machine (kernel 6.12).
+    /// Fixtures copied from a `systemd-run --user --scope -p MemoryMax=1G` scope of Linux
+    /// 6.12.
     #[test]
     fn cgroup_files() {
         let events = "low 0\nhigh 0\nmax 12\noom 1\noom_kill 1\noom_group_kill 0\n";

@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 #
-# Reference runners of the correctness oracle (issue #6). Python lives here and nowhere
-# else in the engine: these libraries are test oracles, never dependencies of a shipped
-# artifact. python-igraph is GPL-2.0-or-later and leidenalg GPL-3.0-or-later; that is
-# fine for a test tool that is not distributed with Everygraph, and they must never move
-# into a shipped package.
+# Reference runners of the correctness oracle. Python lives here and nowhere else in the
+# engine: these libraries are test oracles, never dependencies of a shipped artifact.
+# python-igraph is GPL-2.0-or-later and leidenalg GPL-3.0-or-later; that is fine for a
+# test tool that is not distributed with Everygraph, and they must never move into a
+# shipped package.
 [project]
 name = "everygraph-oracle-ref"
 version = "0.0.0"
@@ -21,13 +21,15 @@ dependencies = [
     "scipy==1.18.1",
     "numpy==2.5.5",
     "leidenalg==0.12.0",
+    "networkit==11.3",
+    "polars==2.2.0",
 ]
 
 [project.scripts]
 oracle-ref = "everygraph_oracle_ref.cli:main"
 
 [dependency-groups]
-dev = ["pytest==9.2.0"]
+dev = ["pytest==9.2.0", "scikit-learn==1.10.0"]
 
 [build-system]
 requires = ["uv_build>=0.11,<0.12"]

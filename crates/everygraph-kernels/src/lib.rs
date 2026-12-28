@@ -23,8 +23,7 @@
 //! - [`degrees`]: degree and strength columns.
 //! - [`triangles`]: triangles and clustering coefficients, undirected and by LDBC
 //!   Graphalytics on a directed graph.
-//! - [`proof`]: the lab's Afforest on the framework, the first-neighbour baseline of
-//!   [`components`].
+//! - [`proof`]: Afforest, the components kernel with which the tests check the framework.
 //!
 //! - [`operation`]: the declaration of an operation (ADR 0032), and [`operations`], the
 //!   entries of this crate's: `pagerank`, `components`, `kcore`, `degrees`, `bfs`,

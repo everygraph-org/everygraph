@@ -845,8 +845,8 @@ fn times_are_stored_in_the_unit_that_they_were_read_in() {
                 &Silent,
             )
             .unwrap();
-            // A file whose provenance does not say how its times were read, as those from
-            // before that was a parameter: the column says it.
+            // A file whose provenance does not say how its times were read: the column
+            // says it.
             let older = without_parameter(build(false).0, "time_unit");
             let (older, added) = add_in_adjacency(
                 older,
@@ -1018,7 +1018,13 @@ fn the_transposition_completes_at_the_least_its_cut_plans() {
     let none = (false, false);
     let (one, _) = added_at_its_planned_least(&in_hubs, none, 1);
     let (eight, without) = added_at_its_planned_least(&in_hubs, none, 8);
-    assert_eq!((one, eight), (6_956_363, 6_956_363));
+    // The place of a buffer is shorter where addresses have 32 bits.
+    let least = if usize::BITS == 64 {
+        6_956_363
+    } else {
+        6_954_554
+    };
+    assert_eq!((one, eight), (least, least));
     let memory = Memory::from(Arc::new(Budget::new(eight - 1)));
     let pool = NonZeroUsize::new(8).unwrap();
     let sink = MemorySource::new(without);
@@ -1035,8 +1041,8 @@ fn the_transposition_completes_at_the_least_its_cut_plans() {
 /// targets, and 1,800,000 rows among them, one weight column, 8 threads: the counting pass
 /// reads 8 blocks of out-lists at once from 34,382,260 on, where the items' pass reads
 /// fewer. The columns are opened beside the blocks the items' pass reads, not beside the
-/// counting pass's blocks and the counts (it failed past its cut there; with 700,000
-/// targets it does not, so a smaller hub would not catch it).
+/// counting pass's blocks and the counts. A smaller hub, of 700,000 targets, does not
+/// tell the two apart.
 #[test]
 fn the_transposition_of_a_hub_completes_at_the_least_its_cut_plans() {
     const HUB: u64 = 900_000;

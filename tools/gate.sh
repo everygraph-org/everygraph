@@ -10,15 +10,15 @@
 #                             differ from origin/dev ($EVERYGRAPH_BASE) and of those that
 #                             depend on them (tools/changed_crates.py), and the oracle's
 #                             seeded half (about 200 s) when what it builds differs
-#                             (tools/changed_crates.py --oracle): beside the review
+#                             (tools/changed_crates.py --oracle)
 #   tools/gate.sh merge [--miri] [--oracle] [--seeded] [--only NAME[,NAME...]]
 #                             `fast` and the steps that catch a broken build or a wrong
 #                             result: the tests, the doctests, the golden transcripts, the
 #                             Python package and readers, the tests of these tools; the
 #                             canary when the compiler or tools/lints.toml differs, and
 #                             the viewer's checks when what they read differs.
-#                             tools/merge.sh runs it on the merge result, with --oracle
-#                             and --seeded when the batch changes what that half builds.
+#                             Run it on the result of a merge, with --oracle and --seeded
+#                             when the change reaches what that half builds.
 #   tools/gate.sh full [--miri] [--oracle] [--seeded] [--only NAME[,NAME...]]
 #                             `merge` and every other Linux x86_64 check of `ci-ok` and of
 #                             docs.yml (release build, i686 and wasm targets, the canary,
@@ -30,27 +30,25 @@
 # Each step names its jobs; hosted CI (.github/workflows/ci.yml) runs the steps on clean
 # runners with `full --only`, a few jobs of steps per runner. `--miri` adds the jobs
 # sanitizers and miri-core, `--oracle` the oracle's corpus half (step `oracle-corpus`),
-# `--seeded` its seeded half (`oracle-seeded`; the long-run queue runs it daily as
-# `gate merge --only oracle-seeded`). GitHub alone runs macOS, Windows,
-# Linux aarch64 and the no-OOM nightly sizes. Run a gate under a hard memory limit:
+# `--seeded` its seeded half (`oracle-seeded`). GitHub alone runs macOS, Windows, Linux
+# aarch64 and the no-OOM nightly sizes. Run a gate under a hard memory limit:
 #
 #   tools/bound.sh 16G tools/gate.sh merge
 #
 # A green `merge` or `full` run of every step on a work tree with no change against HEAD
 # records its tree with tools/green_tree.sh (flags `merge` or `merge+full`, then `+miri`,
-# `+oracle`, `+seeded`); tools/merge.sh then skips the gate on that tree.
+# `+oracle`, `+seeded`): a merge need not run the gate on that tree again.
 #
 # `merge`, `full` and `changed` run on the half of the cores of the host lock's class `gate`
 # (tools/host_lock.sh), so a long run (a mutant run, the nightly sizes) on the other half
 # never holds them up. Their test steps that use the whole half (nextest, the doctests)
-# take the class's lock, which every gate of this user takes, from any worktree,
-# tools/merge.sh's included: gates at once take turns. The nextest steps (`changed`,
-# `nextest`) come after a step that builds their tests without the lock
-# (`--no-run`, the same profile, features and target directory), so the lock holds only
-# the run. `fast` takes no lock and keeps every
-# core. The oracle and the Python package do not take it: they use a few cores at a time,
-# and other steps fill the rest. Inside a long run (tools/longrun.sh) the gate takes the
-# class `long` instead, which that run already holds.
+# take the class's lock, which every gate of this user takes, from any worktree: gates at
+# once take turns. The nextest steps (`changed`, `nextest`) come after a step that builds
+# their tests without the lock (`--no-run`, the same profile, features and target
+# directory), so the lock holds only the run. `fast` takes no lock and keeps every core. The
+# oracle and the Python package do not take it: they use a few cores at a time, and other
+# steps fill the rest. Inside a long run (EVERYGRAPH_HOST_CLASS=long) the gate takes the
+# class `long` instead.
 #
 # The steps run in lanes: the steps of one lane one after the other, in the order of the
 # list, and the lanes at once. A step's lane is its first job, except lane `tests`. It
@@ -280,6 +278,7 @@ s merge docs docs-drift python3 docs/tools/check_drift.py
 s merge docs docs-drift-tests python3 docs/tools/test_check_drift.py
 s merge docs status-tests python3 tools/test_status.py
 s merge docs record-tests python3 tools/test_record.py
+s merge docs tables-tests python3 bench/references/test_tables.py
 s merge docs docs-api-sketch python3 docs/tools/check_api_sketch.py
 s merge docs docs-graph-semantics python3 docs/tools/check_graph_semantics.py
 s merge docs docs-transcripts python3 docs/tools/check_transcripts.py docs/ux-contract.md
@@ -325,6 +324,7 @@ s full i686 i686-engine if:i686_libc cargo test -p everygraph-engine --target i6
 s full i686 i686-map if:i686_libc cargo test -p everygraph-map --target i686-unknown-linux-gnu --locked
 s full release release cargo build --workspace --release --locked
 s full release list-cost python3 tools/check_list_cost.py
+s full release ingest-cost python3 tools/check_ingest_cost.py
 s full fuzz-replay fuzz-replay env CARGO_TARGET_DIR="$target/fuzz" tools/fuzz.sh replay
 s full fuzz-release fuzz-compare-format tools/fuzz.sh compare adjacency container columns hierarchy egmap
 s full fuzz-release fuzz-compare-ingest tools/fuzz.sh compare text parquet

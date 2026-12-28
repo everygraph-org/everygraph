@@ -1,4 +1,0 @@
-sk-2005.graph http://data.law.di.unimi.it/webdata/sk-2005/sk-2005.graph md5 80abd1a60063a72f2565240441d0427c (equal to LAW sk-2005.md5sums)
-sk-2005.properties http://data.law.di.unimi.it/webdata/sk-2005/sk-2005.properties md5 da8f9b9f795c1d0442fccfe326b3dc4a
-europe_osm.tar.gz https://sparse.tamu.edu/MM/DIMACS10/europe_osm.tar.gz sha256 22cfb3e6bf0c89193414c4310dbcf51266632c943c420728386d8ebaee1282af
-graph500-22.e (LDBC Graphalytics, already on this host) sha256 b4e6717747a9840773674c99d319d14f346ab61f7d2124b711cb570af4e94657

@@ -14,7 +14,7 @@
 //!
 //! Levels are numbered from 1 at the coarsest; communities at every level from 0 by
 //! decreasing node count, then by their smallest node (`docs/api-sketch.md` § 2.12). The
-//! numbering is a function of the partition, so a deterministic run (DESIGN D14) gives
+//! numbering is a function of the partition, so a deterministic run (ADR 0014) gives
 //! every community the same id on every run.
 
 pub(crate) mod check;

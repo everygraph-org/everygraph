@@ -14,7 +14,7 @@
 //!
 //! **Freed blocks are kept for reuse** (`Kept`), at most [`KEPT_BLOCKS`] of them. A
 //! kernel called again, or one that makes and drops its arrays at every level, then gets
-//! pages that are already faulted in: unmapping every freed block made kernels called
+//! pages that are already faulted in: unmapping every freed block makes kernels called
 //! again slower, with several times the minor page faults (`docs/FINDINGS.md`, "Memory
 //! and native I/O"). A request takes the smallest kept block that holds it, and the tail
 //! it does not need is unmapped. A kept block counts with its page tables
@@ -65,9 +65,8 @@ use everygraph_core::{Kept, Pages, Rounding, page_tables, widen};
 use crate::written;
 
 /// Blocks of this size or more are mapped on their own: 128 KiB, glibc's own mmap
-/// threshold before it rises. At 1 MiB the blocks between the two stayed in glibc's
-/// arenas, and a dictionary build held more than its ledger (`docs/FINDINGS.md`, "Memory
-/// and native I/O").
+/// threshold before it rises. At 1 MiB the blocks between the two would stay in glibc's
+/// arenas, outside the ledger (`docs/FINDINGS.md`, "Memory and native I/O").
 pub const LARGE_BLOCK: usize = 128 << 10;
 
 /// Freed blocks kept for reuse, at most. A kernel makes a few dozen per-node arrays and
@@ -242,7 +241,7 @@ impl Shelf {
 
     /// Unmaps kept blocks, the largest first (the fewest maps to undo), until they and
     /// their page tables held `bytes`, or none is left; returns what they held. The last
-    /// one goes whole too: giving back only its tail that was still over saved no time
+    /// one goes whole too: giving back only its tail that is still over saves no time
     /// (`docs/FINDINGS.md`, "Memory and native I/O").
     fn unmap(&self, bytes: u64) -> u64 {
         let mut given = 0;

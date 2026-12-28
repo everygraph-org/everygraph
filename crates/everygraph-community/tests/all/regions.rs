@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! What the regions of a stored map tree hold (#63, #279): measures and summaries.
+//! What the regions of a stored map tree hold: measures and summaries.
 //!
 //! - Oracle: on every graph of the oracle's corpus, directed or not, with its repeated
 //!   pairs and loops under its semantics and a weight column of every kind of type,

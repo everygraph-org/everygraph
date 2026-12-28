@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Metamorphic relations (`docs/research/sota-testing.md`, challenge 2): the kernel runs
+//! Metamorphic relations: the kernel runs
 //! again on a transformed graph, or from another source, and the two answers must relate
 //! as the relation says. A relation needs no reference answer, so it also checks graphs
 //! that no reference reaches (above [`crate::corpus::PYTHON_MAX_NODES`]).
@@ -12,13 +12,13 @@
 //!
 //! | Relation | Run on | Kernels | Expected |
 //! |---|---|---|---|
-//! | `relabel` (R1) | `π(G)` | all but adjacency | `out'(π v) = out(v)`; partitions equal as partitions |
-//! | `union` (R2) | `G ⊔ π(G)`, the copy on ids `n..2n` | degrees, components, BFS, SSSP, core numbers, triangles, clustering, transitivity, PageRank, ingest report | `G`'s answer on both parts (unreachable in the copy for BFS and SSSP); PageRank `x / 2` on both parts, or `x` and 0 when personalized; totals doubled |
-//! | `cut` (R3) | `G[V1]`, every node kept | degrees, core numbers, triangles, components, BFS, SSSP | on `V1`: counts not larger, distances not smaller, classes inside `G`'s classes; outside `V1`: 0, unreachable, alone |
-//! | `reverse` (R5) | every row reversed | undirected: all; directed: those of the undirected projection, SCC, in- and out-degree swapped | equal |
-//! | `scale` (R7) | every weight × 2^5 (1 where there is no weight column) | SSSP, weighted PageRank, modularity and eigenvector centrality | distances × 2^5, the rest equal |
-//! | `zero-arc` (R11) | a row `s → v` of weight 0, `v` not a neighbour of the source `s` | BFS, SSSP | `d'(v)` = 1 (BFS) or 0 (SSSP), `d' ≤ d` everywhere |
-//! | `reroot` (R11) | the same graph, from `t`, the farthest node from `s` | BFS, SSSP | `d_s(x) ≤ d_s(t) + d_t(x)`, `d_t(x) ≤ d_t(s) + d_s(x)`; undirected: `d_t(s) = d_s(t)` |
+//! | `relabel` | `π(G)` | all but adjacency | `out'(π v) = out(v)`; partitions equal as partitions |
+//! | `union` | `G ⊔ π(G)`, the copy on ids `n..2n` | degrees, components, BFS, SSSP, core numbers, triangles, clustering, transitivity, PageRank, ingest report | `G`'s answer on both parts (unreachable in the copy for BFS and SSSP); PageRank `x / 2` on both parts, or `x` and 0 when personalized; totals doubled |
+//! | `cut` | `G[V1]`, every node kept | degrees, core numbers, triangles, components, BFS, SSSP | on `V1`: counts not larger, distances not smaller, classes inside `G`'s classes; outside `V1`: 0, unreachable, alone |
+//! | `reverse` | every row reversed | undirected: all; directed: those of the undirected projection, SCC, in- and out-degree swapped | equal |
+//! | `scale` | every weight × 2^5 (1 where there is no weight column) | SSSP, weighted PageRank, modularity and eigenvector centrality | distances × 2^5, the rest equal |
+//! | `zero-arc` | a row `s → v` of weight 0, `v` not a neighbour of the source `s` | BFS, SSSP | `d'(v)` = 1 (BFS) or 0 (SSSP), `d' ≤ d` everywhere |
+//! | `reroot` | the same graph, from `t`, the farthest node from `s` | BFS, SSSP | `d_s(x) ≤ d_s(t) + d_t(x)`, `d_t(x) ≤ d_t(s) + d_s(x)`; undirected: `d_t(s) = d_s(t)` |
 //! | `diagonal` | a kept loop of weight 1 at every node, the input's loops removed | eigenvector centrality | equal: `A + cI` has the eigenvectors of `A` |
 //! | `summed` | the same rows, those of a pair summed into one edge, or kept as events when they were summed | all but SSSP and the ingest report | equal |
 //! | `undirected` | the rows of a directed graph read as undirected | those of the undirected projection | equal |
@@ -38,19 +38,19 @@ use crate::rng::SplitMix64;
 /// A metamorphic relation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Relation {
-    /// R1: relabel the nodes by `π`.
+    /// Relabel the nodes by `π`.
     Relabel,
-    /// R2: the disjoint union with a relabelled copy.
+    /// The disjoint union with a relabelled copy.
     Union,
-    /// R3: the subgraph induced by half of the nodes.
+    /// The subgraph induced by half of the nodes.
     Cut,
-    /// R5: every row reversed.
+    /// Every row reversed.
     Reverse,
-    /// R7: every weight scaled by a power of two.
+    /// Every weight scaled by a power of two.
     Scale,
-    /// R11: an arc of weight 0 from the source.
+    /// An arc of weight 0 from the source.
     ZeroArc,
-    /// R11: distances from another source.
+    /// Distances from another source.
     Reroot,
     /// A loop of the same weight at every node (eigenvector centrality).
     Diagonal,

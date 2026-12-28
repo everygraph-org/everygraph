@@ -129,8 +129,8 @@ impl fmt::Display for Range {
 pub enum Key {
     /// Always.
     Always,
-    /// Except at this value, the one every earlier version used, so that their keys
-    /// stay the same.
+    /// Except at this value, so that a key that does not name the parameter stays the
+    /// same.
     Unless(Literal),
 }
 
@@ -149,7 +149,7 @@ pub struct Param {
     /// How it enters the key of a stored result.
     pub key: Key,
     /// A value that needs less memory, and what it gives up: a refusal offers it when it
-    /// fits (P-15). It is never chosen for the caller (DESIGN D14).
+    /// fits (P-15). It is never chosen for the caller (ADR 0014).
     pub lighter: Option<(Literal, &'static str)>,
     /// The values it takes, when not every value of its type.
     pub range: Option<Range>,

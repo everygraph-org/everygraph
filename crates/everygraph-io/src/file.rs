@@ -23,7 +23,7 @@ const REQUEST: usize = 8 << 20;
 /// Bytes of direct reads one source lets be in flight at once: 32 MiB. A thread whose
 /// read would exceed it waits until enough reads have finished (one read always goes).
 ///
-/// Without the bound, more threads made the device slower (`docs/FINDINGS.md`, "Memory
+/// Without the bound, more threads make the device slower (`docs/FINDINGS.md`, "Memory
 /// and native I/O").
 const MAX_IN_FLIGHT: u64 = 32 << 20;
 
@@ -35,12 +35,11 @@ const MAX_IN_FLIGHT: u64 = 32 << 20;
 ///   files that are read more than once or that fit in memory.
 /// - [`open_direct`](Self::open_direct): direct I/O (`O_DIRECT` on Linux, `F_NOCACHE`
 ///   on macOS, `FILE_FLAG_NO_BUFFERING` on Windows). For a large input read once, front
-///   to back: it made the input side of ingest faster (`docs/FINDINGS.md` § B1).
-///   Reads whose offset and buffer are aligned to [`SEGMENT_ALIGN`]
-///   go straight to the device into the caller's buffer, which is what
-///   [`SegmentReader`](everygraph_core::SegmentReader) produces; other reads are
-///   correct but go through a bounce buffer. At most 32 MiB of reads are in flight per
-///   source, whatever the number of threads: more made the drive slower.
+///   to back (`docs/FINDINGS.md`, "Reading and writing files"). Reads whose offset and
+///   buffer are aligned to [`SEGMENT_ALIGN`] go straight to the device into the caller's
+///   buffer, which is what [`SegmentReader`](everygraph_core::SegmentReader) produces;
+///   other reads are correct but go through a bounce buffer. At most 32 MiB of reads are
+///   in flight per source, whatever the number of threads: more make the drive slower.
 ///
 /// The length is taken when the file is opened. The file must not change while the
 /// source is open (the `ByteSource` contract); if it shrinks, reads past the new end

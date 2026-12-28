@@ -6,11 +6,12 @@ use std::ops::Range;
 
 use everygraph_core::widen;
 
+use super::fast::FastRow;
 use super::{
     Batch, Delimiter, IdType, Layout, LeadingZeros, Problem, ProblemKind, Remarks, TextOptions,
     Times, find, time,
 };
-use crate::ids::{Key, KeyKind};
+use crate::ids::{KeyKind, Keys};
 
 /// Bytes of a line kept as the excerpt of a problem.
 pub(super) const EXCERPT: usize = 160;
@@ -43,12 +44,16 @@ impl Ids {
         self.len() == 0
     }
 
-    /// The identifier of row `row`, as a key of the dictionary.
-    pub(crate) fn key(&self, row: usize) -> Key<'_> {
+    /// The identifiers, as keys of the dictionary.
+    pub(crate) fn keys(&self) -> Keys<'_> {
         match self {
-            Self::Integer(ids) => Key::UInt(ids[row]),
-            Self::Signed(ids) => Key::Int(ids[row]),
-            Self::String(ids) => Key::Bytes(ids.get(row).unwrap_or_default()),
+            Self::Integer(ids) => Keys::UInt(ids),
+            Self::Signed(ids) => Keys::Int(ids),
+            Self::String(ids) => Keys::Bytes {
+                bytes: &ids.bytes,
+                first: 0,
+                ends: &ids.ends,
+            },
         }
     }
 
@@ -105,7 +110,7 @@ impl Strings {
     }
 
     /// Whether `bytes` more bytes fit without the buffer growing.
-    fn has_room(&self, bytes: usize) -> bool {
+    pub(super) fn has_room(&self, bytes: usize) -> bool {
         self.bytes.capacity() - self.bytes.len() >= bytes
     }
 
@@ -367,15 +372,19 @@ pub(super) fn signed(b: &[u8], zeros: bool) -> Result<i64, ProblemKind> {
         ProblemKind::TooLarge => ProblemKind::OutsideI64,
         e => e,
     })?;
-    let value = if negative {
+    signed_of(negative, magnitude).ok_or(ProblemKind::OutsideI64)
+}
+
+/// The integer of this sign and magnitude, when an `i64` holds it.
+pub(super) fn signed_of(negative: bool, magnitude: u64) -> Option<i64> {
+    if negative {
         0_i64.checked_sub_unsigned(magnitude)
     } else {
         i64::try_from(magnitude).ok()
-    };
-    value.ok_or(ProblemKind::OutsideI64)
+    }
 }
 
-fn hex(b: &[u8]) -> Result<u64, ProblemKind> {
+pub(super) fn hex(b: &[u8]) -> Result<u64, ProblemKind> {
     if b.is_empty() {
         return Err(ProblemKind::Empty);
     }
@@ -407,7 +416,7 @@ fn hex(b: &[u8]) -> Result<u64, ProblemKind> {
     }
 }
 
-fn float(b: &[u8]) -> Result<f64, ProblemKind> {
+pub(super) fn float(b: &[u8]) -> Result<f64, ProblemKind> {
     if b.is_empty() {
         return Err(ProblemKind::Empty);
     }
@@ -424,7 +433,7 @@ pub(crate) fn is_rounded(magnitude: u128) -> bool {
 }
 
 /// Whether `b`, a weight read as `value`, is an integer that `value` is not.
-fn rounds(b: &[u8], value: f64) -> bool {
+pub(super) fn rounds(b: &[u8], value: f64) -> bool {
     // Below 2^53 a float holds every integer.
     if value.abs() < 9_007_199_254_740_992.0 {
         return false;
@@ -523,6 +532,8 @@ pub(super) struct CompiledLayout {
     max_line: usize,
     /// Keep at most this many problems per part (all are counted).
     max_problems: usize,
+    /// The rows read 8 bytes at a time.
+    fast: Option<FastRow>,
 }
 
 /// A rejected field: what, in which column, where.
@@ -562,7 +573,14 @@ impl CompiledLayout {
             names: used.map(|i| (i, layout.column_name(i))).collect(),
             max_line,
             max_problems: options.max_problems,
+            fast: FastRow::new(layout),
         }
+    }
+
+    /// Leaves every row to the general parser.
+    #[cfg(feature = "test-hooks")]
+    pub(super) fn without_fast_rows(&mut self) {
+        self.fast = None;
     }
 
     /// A batch with room for `rows` rows and, in each column of strings, `bytes` bytes.
@@ -656,10 +674,12 @@ impl CompiledLayout {
         // A row per line that holds a byte at most, and no column of strings longer than
         // the text: no buffer grows. Blank lines hold no row, so text of line ends alone
         // (a few bytes of a compressed input) reserves none.
-        let lines = text
-            .split(|&b| b == b'\n')
-            .filter(|line| !matches!(line, [] | [b'\r']))
-            .count();
+        let (mut lines, mut rest) = (0, text);
+        while !rest.is_empty() {
+            let end = find(b'\n', rest).unwrap_or(rest.len());
+            lines += usize::from(!matches!(&rest[..end], [] | [b'\r']));
+            rest = rest.get(end + 1..).unwrap_or_default();
+        }
         let room = lines.clamp(1, most.max(1));
         let mut at = 0;
         loop {
@@ -683,7 +703,11 @@ impl CompiledLayout {
     pub(super) fn parse_lines(&self, text: &[u8], part: &mut Partial) -> usize {
         let mut at = 0;
         while at < text.len() {
+            at += self.fast_rows(&text[at..], part);
             let rest = &text[at..];
+            if rest.is_empty() {
+                break;
+            }
             let (raw, next) = match find(b'\n', rest) {
                 Some(k) => (&rest[..k], at + k + 1),
                 None => (rest, text.len()),
@@ -727,6 +751,18 @@ impl CompiledLayout {
             part.counts.lines += 1;
             at = next;
         }
+        at
+    }
+
+    /// Parses the lines at the start of `text` into `part` 8 bytes at a time, until the batch
+    /// is full or a line is one for the general parser. Returns the bytes of `text` parsed.
+    fn fast_rows(&self, text: &[u8], part: &mut Partial) -> usize {
+        let Some(fast) = &self.fast else { return 0 };
+        let first = part.batch.len();
+        let within = (part.room - first, self.max_line);
+        let (rows, at) = fast.rows(text, within, &mut part.batch);
+        truncate(&mut part.batch, first + rows);
+        part.counts.lines += widen(rows);
         at
     }
 
@@ -788,7 +824,7 @@ impl CompiledLayout {
         } = part;
         if let Some(kind) = kind {
             let row = batch.len() - 1;
-            let fits = |ids: &Ids| kind.accepts(self.ids.column(), ids.key(row));
+            let fits = |ids: &Ids| kind.accepts(self.ids.column(), ids.keys().key(row));
             if !fits(&batch.source) || !fits(&batch.target) {
                 return;
             }

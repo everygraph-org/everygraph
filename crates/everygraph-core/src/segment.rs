@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Bounded, aligned chunks of a [`ByteSource`]: what readers and kernels loop over.
+//! Bounded, aligned chunks of a [`ByteSource`].
 //!
 //! [`Segments`] cuts `0..len` into ranges of a fixed size; [`SegmentReader`] reads one
 //! range at a time into a buffer it reuses, or hands out the bytes in place when the
@@ -189,10 +189,10 @@ impl Iterator for Segments {
 /// place and nothing is allocated. Otherwise the buffer is allocated on first use and
 /// grows to the longest range read; one reader per worker keeps that to one buffer each.
 ///
-/// The buffer is not reserved in a [`Budget`](crate::Budget): the reader serves the scan
-/// benchmark (`bench/specs/io.toml`) and tests, which run without one, and no product
-/// path reads through it. A product stream reserves its buffer, as the edge-map stream's
-/// window does (`everygraph-kernels`, `edge_map/compressed.rs`).
+/// The buffer is not reserved in a [`Budget`](crate::Budget): the reader serves tests,
+/// which run without one, and no product path reads through it. A product stream reserves
+/// its buffer, as the edge-map stream's window does (`everygraph-kernels`,
+/// `edge_map/compressed.rs`).
 #[derive(Debug, Default)]
 pub struct SegmentReader {
     buf: AlignedBuf,

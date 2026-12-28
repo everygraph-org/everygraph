@@ -1,21 +1,18 @@
 # Property columns: byte layout, version 1
 
-Status: specification for 0.1, written by #37 (property columns).
-Implemented by `crates/everygraph-format/src/columns/`. Checked from outside by
-`tools/check_columns_python.py`: pyarrow and Polars read the column sections of a file
-written by Rust, without Everygraph, and a reader of the layout and statistics records
-written from this text finds the same buffers and the same statistics. The decisions it
-implements are DESIGN D9 with ADR 0009 and ADR 0028, and research decision B17
-(`docs/research/README.md`; `docs/research/sota-ingest-query.md` § 3, challenge C4).
-
-A **column** is a sequence of `rows` values of one type, some of them null. It is stored
-as up to three sections of the `.eg` container (`eg-container.md`):
+A **column** is a sequence of `rows` values of one type, some of them null (ADR 0009). It is
+stored as up to three sections of the `.eg` container (`eg-container.md`):
 
 | Kind | Section | Holds |
 |---|---|---|
 | 7 | `<scope>/arrow/<column>` | the values: a complete Arrow IPC file (§ 3) |
 | 8 | `<scope>/layout/<column>` | the column's type and shape, and where each buffer of the Arrow file lies (§ 4) |
 | 9 | `<scope>/stats/<column>` | the statistics of a numeric column (§ 5) |
+
+`crates/everygraph-format/src/columns/` writes and reads this format.
+`tools/check_columns_python.py` checks it from outside: pyarrow and Polars read the columns of a
+file without Everygraph, and a reader of the layout and the statistics, made from this text, finds
+the same buffers and the same counts.
 
 Contents: 1 Conventions · 2 Types · 3 The column section · 4 The layout section ·
 5 The statistics section · 6 Names, and what a graph stores · 7 Reading · 8 Versions ·
@@ -247,76 +244,65 @@ empty and holds no `/`, says what its rows are:
 The role comes after a scope without `/` and before the column's name, so that no
 column name can make one section's name equal another's.
 
-**What the build stores** (#35, #246).
+**What a graph stores.** The build of today reads a weight and a time from text. It stores the
+weight as `float64`, the time, and under `"sum"` the columns `edges`, `first` and `last`. These are
+rules of the format that nothing writes yet (#839): the edge type, cold columns, edge ids, node
+columns, and exact sums of integers and decimals.
 
-- **Hot columns** — the weight, the time and the edge type declared at `eg.read` — are
+- **Hot columns** are the weight, the time and the edge type that the user declares. They are
   stored aligned with each adjacency: in the out-adjacency, and in the in-adjacency of a
-  directed graph (ADR 0006), each in its own order (ADR 0009: an indirection through an
-  edge id made weighted PageRank 1.7–2.1× slower). Every other edge column is **cold**:
-  stored once, in `edges`, in input order. A column becomes hot only by being declared;
-  promoting a column on its first use by a kernel needs a later commit that adds its
-  aligned copies, and is not done in 0.1.
-- **Per-event columns** (`<adj>.event`): each row's time, each row's weight under
-  `duplicates="events"`, and the **edge id** — the index in `edges` of each stored event,
-  `uint32` below 2^32 events and `uint64` from there (ADR 0028) — when the graph has a
-  cold column. The in-adjacency carries the edge id too. **An edge id is assigned once
-  and kept** (ADR 0028, S7): it never changes and is never reused. In a file built by
-  appends (`eg-container.md` § 13), the edge id of an event is its run's first edge id
-  plus its position in its batch's input order; merges and compaction copy it, a
-  retracted event leaves a gap, and the edge-id column is `uint64` in every run, so that
-  crossing 2^32 events never changes its type.
-- **Per-pair columns** (`<adj>.pair`), one row per entry. The pair sum of each weight
-  column `w` is stored as `w`, in the type `graph-semantics.md` § 4.3 gives a reported
-  sum: `float64` for a float input (the exact sum rounded once), `decimal128(38, 0)` for
-  an integer input, `decimal128(38, s)` for `decimal128(p ≤ 26, s)`, otherwise
-  `decimal256(76, s)`. It is what weighted kernels read (rounded to `f64` as they load
-  it, when it is not `float64`) and what reported sums show; the same stored value
-  serves both, so they cannot disagree. Under `duplicates="sum"` it is the weight column
-  itself (`graph-semantics.md` § 2.4), and the per-pair `edges` column (`uint64`) holds
-  each pair's multiplicity, with or without a weight; `first` and `last` are per-pair
-  too, under these names. Under `duplicates="collapse"` the kept row's weight and time
-  are per-pair columns under their own names.
-- **The in-adjacency's columns** are those of the out-adjacency, with the same names and
-  types, each row the value of the reversed entry or event: the transposition carries
-  the stored values, it does not compute them again. They have no digest of their own
-  (`eg-container.md` § 6, "Column digests"): a result that reads one names the same
-  column of the out-adjacency.
-- **The columns of a text input.** The text reader gives a `float64` weight and a time,
-  never null. The build stores them named as the input's header names them (`column N`,
-  from 1, without a header): the weight as `float64`; whole numbers of time as `int64`, as
-  they are written, when no unit was given; numbers of nanoseconds as `timestamp[ns]`; and
-  numbers of another unit and dates as `timestamp[us]`. A digit beyond a microsecond is kept
-  only in nanoseconds, and a time that loses one is counted (`graph-semantics.md` § 2.6).
-  `first` and `last` have the type of the time column, and so has each column of an
-  in-adjacency added later: it is the one stored for the out-adjacency. So a directed
-  graph read with `--weight value --time at` stores, under `"events"`,
-  `adjacency.out.event/…/value`, `adjacency.out.event/…/at` and
-  `adjacency.out.pair/…/value`; under `"sum"`, `adjacency.out.pair/…/value`, `edges`,
-  `first` and `last`; under `"collapse"`, `adjacency.out.pair/…/value` and `…/at`.
-- **Computed from the events when asked, not stored**: everything else over a pair's
-  events — the smallest event cost of `path()` (`graph-semantics.md` § 4.2), counts and
-  sums in a time window (§ 6 there), and the multiplicity under `duplicates="events"`,
-  which is `ev[e + 1] − ev[e]` of the `.events` section (1 without one). Whether a
-  per-pair multiplicity column would make kernels faster than decoding `.events` is to
-  be measured with the first weighted kernel (#47); kernels never
-  read per-event columns (ADR 0028).
-- **Edge types** are dictionary-encoded: `uint8` codes up to 256 values, `uint16` up to
-  65,536, `uint32` beyond (`graph-semantics.md` § 2.6): this format stores text only
-  dictionary-encoded (§ 9).
+  directed graph (ADR 0006), each in its own order. An indirection through an edge id made
+  weighted PageRank 1.7 to 2.1 times slower (ADR 0009). Every other edge column is **cold**:
+  stored once, in `edges`, in input order.
+- **Per-event columns** (`<adj>.event`) hold each row's time, each row's weight under
+  `duplicates="events"`, and the **edge id**, when the graph has a cold column: the index in
+  `edges` of each stored event, `uint32` below 2^32 events and `uint64` from there (ADR 0028).
+  The in-adjacency carries the edge id too. **An edge id is assigned once and kept**: it never
+  changes and is never reused (`eg-container.md` § 13 has the rule for files built by appends).
+- **Per-pair columns** (`<adj>.pair`) have one row per entry.
+  - The pair sum of each weight column `w` is stored as `w`, in the type that
+    `graph-semantics.md` § 4.3 gives a reported sum: `float64` for a float input (the exact sum
+    rounded once), `decimal128(38, 0)` for an integer input, `decimal128(38, s)` for
+    `decimal128(p ≤ 26, s)`, otherwise `decimal256(76, s)`. Weighted kernels read it, rounded to
+    `f64` as they load it when it is not `float64`, and reported sums show it: one stored value
+    serves both, so they cannot disagree.
+  - Under `duplicates="sum"` it is the weight column itself (`graph-semantics.md` § 2.4), and the
+    per-pair `edges` column (`uint64`) holds each pair's multiplicity, with or without a weight.
+    `first` and `last` are per-pair too, under these names.
+  - Under `duplicates="collapse"` the weight and the time of the row that is kept are per-pair
+    columns under their own names.
+- **The in-adjacency's columns** are those of the out-adjacency, with the same names and types.
+  Each row is the value of the reversed entry or event: the transposition carries the stored
+  values and does not compute them again. They have no digest of their own (`eg-container.md`
+  § 6, "Column digests"): a result that reads one names the same column of the out-adjacency.
+- **Names and types of the weight and the time.** They have the names of the input's header
+  (`column N`, from 1, without a header) and are never null. The weight is `float64`. Whole
+  numbers of time are `int64`, as they are written, when no unit was given; numbers of
+  nanoseconds are `timestamp[ns]`; numbers of another unit and dates are `timestamp[us]`. A
+  digit beyond a microsecond is kept only in nanoseconds, and a time that loses one is counted
+  (`graph-semantics.md` § 2.6). `first` and `last` have the type of the time column, and a
+  column of an in-adjacency has the type of the same column of the out-adjacency.
+
+  So a directed graph read with `--weight value --time at` stores, under `"events"`,
+  `adjacency.out.event/…/value`, `adjacency.out.event/…/at` and `adjacency.out.pair/…/value`;
+  under `"sum"`, `adjacency.out.pair/…/value`, `edges`, `first` and `last`; under `"collapse"`,
+  `adjacency.out.pair/…/value` and `…/at`.
+- **Computed from the events when asked, not stored**: everything else over a pair's events.
+  Examples are the smallest event cost of `path()` (`graph-semantics.md` § 4.2), counts and sums
+  in a time window (§ 6 there), and the multiplicity under `duplicates="events"`, which is
+  `ev[e + 1] − ev[e]` of the `.events` section (1 without one; #834 measures a stored column for
+  it). Kernels never read per-event columns (ADR 0028).
+- **Edge types** are dictionary-encoded: `uint8` codes up to 256 values, `uint16` up to 65,536,
+  `uint32` beyond (`graph-semantics.md` § 2.6).
 - **Nodes**: a node property table is the columns of scope `nodes`, one row per node.
-- **Nulls**: a null weight is skipped by sums, a null time is in no window
-  (`graph-semantics.md` § 2.6); in storage, a null is a cleared validity bit (§ 3.3).
-- **Statistics** are written for every numeric column of every scope. The largest
-  multiplicity of a pair (`graph-semantics.md` § 2.7) is a property of the graph, not
-  of a column: the build records it in the parameters of its provenance record
-  (`provenance/ingest`) as `multiplicity.max`, a decimal count, 0 for a graph without
-  a pair and 1 under `"collapse"`. It is a parameter because it is a fact of the
-  commit, like the counts of the ingest report beside it, and because a statistics
-  section belongs to a column.
-- **No degree histogram.** The degree of a node is `entry[v + 1] − entry[v]` of its
-  index (`eg-adjacency.md` § 3), so the exact histogram is one pass over the index, made
-  on read (#183); a stored one would cost six sections per graph and a
-  check of its own.
+- **Nulls**: a null weight is skipped by sums, and a null time is in no window
+  (`graph-semantics.md` § 2.6). In storage, a null is a cleared validity bit (§ 3.3).
+- **Statistics** are written for every numeric column of every scope. The largest multiplicity
+  of a pair (`graph-semantics.md` § 2.7) is a property of the graph and not of a column. The
+  build records it in the parameters of its provenance record (`provenance/ingest`) as
+  `multiplicity.max`, a decimal count: 0 for a graph without a pair, and 1 under `"collapse"`.
+- **No degree histogram.** The degree of a node is a difference of entry offsets in the index
+  (`eg-adjacency.md` § 3), so one pass over the index gives the exact histogram.
 
 ## 7. Reading
 
@@ -351,70 +337,56 @@ the names of § 6; a column of scope `<adj>.pair` has the adjacency's `entries` 
 of `<adj>.event` its `events` (or `entries` without a `.events` section), one of `nodes`
 the node count, one of `edges` `num_edges`.
 
-`everygraph verify --deep` checks all of this for every column of the file but the rows
-of `nodes` and `edges`, and also what a reader leaves to the hash: it reads every value,
-refuses a float that is not canonical, a null row that is not zero, a code that names no
-string and a decimal past its precision, recomputes the statistics from the values and
-compares them byte for byte with the stored ones, and computes the column's digest
-(`eg-container.md` § 6) and compares it with the one its record gives. A column of scope `<adj>.pair` or
-`<adj>.event` whose adjacency is not in the file is an error; a column of an
-in-adjacency must have the statistics of the same column of its out-adjacency, whose
-values it holds in its own order. The column `edges` of a graph that sums its duplicates
-is checked pair by pair, with the lists (`eg-adjacency.md` § 5). And it checks what the
-build derives: `multiplicity.max` against the largest `ev[e + 1] − ev[e]` of the
-adjacency, or under `duplicates="sum"` the largest `edges`; there, `first ≤ last` on every
-row (`everygraph_format::verify`).
+`everygraph verify --deep` checks all of this for every column of the file, but not the row
+count of a column of scope `nodes` or `edges`. It also checks what a reader leaves to the hash:
+
+- It reads every value. It refuses a float that is not canonical, a null row that is not zero, a
+  code that names no string and a decimal past its precision.
+- It computes the statistics from the values and compares them byte for byte with the stored ones.
+- It computes the column's digest (`eg-container.md` § 6) and compares it with the one of its
+  record.
+- A column of scope `<adj>.pair` or `<adj>.event` whose adjacency is not in the file is an
+  error. A column of an in-adjacency must have the statistics of the same column of its
+  out-adjacency, whose values it holds in its own order.
+- The column `edges` of a graph that sums its duplicates is checked pair by pair, with the lists
+  (`eg-adjacency.md` § 5).
+- `multiplicity.max` must be the largest `ev[e + 1] − ev[e]` of the adjacency, or the largest
+  `edges` under `duplicates="sum"`, where `first ≤ last` must hold on every row.
 
 ## 8. Versions
 
-Each of the three records has its version (the Arrow file is version 1 of this
-specification as a whole, through its layout). A reader refuses a version, a flag or a
-type code it does not know: a new type, a new flag or a different framing is a new
-version of the layout. A change that changes the bytes written for the same values (a
-different default `R` included) changes the golden bytes of
-`crates/everygraph-format/tests/all/columns.rs`, and needs a new version.
+Each of the three sections has its version: the column section has the one of its layout. A
+reader refuses a version, a flag or a type code that it does not know: a new type, a new flag or
+a different framing is a new version of the layout. A change of the bytes written for the same
+values, a different default `R` included, needs a new version too: the tests hold the bytes of
+golden files (`crates/everygraph-format/tests/all/columns.rs`).
 
-The container kinds are 7 (column), 8 (layout) and 9 (statistics), all defined in
-container version 1.0. No column enters the graph identity but `edges` of a graph that
-sums its duplicates (`eg-container.md` § 6, "The multiplicity"). Each column has a digest of
-its values (`eg-container.md` § 6, "Column digests"), which the results that read it
-name: the batch row count, the order of a dictionary's strings, the layout and the
-statistics do not change it.
+No column enters the graph identity, but `edges` of a graph that sums its duplicates
+(`eg-container.md` § 6, "The multiplicity"). Each column has a digest of its values
+(`eg-container.md` § 6, "Column digests"), which the results that read it name. The batch row
+count, the order of a dictionary's strings, the layout and the statistics do not change the
+digest.
 
 ## 9. Decided here
 
-- **Each column a complete Arrow IPC file**, not one file for all columns: a column can
-  be added, replaced or dropped by one commit, and any one can be opened alone with
-  `pa.ipc.open_file` on a slice of the map (B17).
-- **Our own framing**, about 500 lines with their documentation (`flatbuf.rs`,
-  `arrow.rs`), not arrow-rs's writer: a change in an Arrow library cannot change our
-  files, the bytes are pinned by golden tests, and the format crate keeps its two
-  dependencies (BLAKE3 and the core). pyarrow and Polars check what it writes.
-- **Every buffer at 4 KiB, not only the values.** Validity bitmaps too, so that each can
-  be mapped or read with direct I/O on its own; it costs a page of padding per non-empty
-  buffer, and each batch's metadata takes a page before its body. A small column takes
-  16 KiB of file: a 5-row `int64` column is a 4,330-byte column section, its layout and
-  its statistics, each padded to 4 KiB by the container (the sample of
-  `tools/check_columns_python.py`). By the same arithmetic, a column of one full batch of
-  2^26 `float32` values takes 16 KiB more than its 256 MiB of values.
-- **The side table is a section**, not Arrow custom metadata (which needs FlatBuffers to
-  read) and not the container's table of contents (which has no field for it). Its
-  offsets are relative to the column section, so that compaction keeps them true.
-- **The layout is canonical**, recomputed and compared by the reader, and the column's
-  framing is compared byte for byte: so a file in which Everygraph and pyarrow would find
-  different values cannot be opened, and fuzzing has one stored form to check.
-- **Unsigned dictionary codes** (`uint8`, `uint16`, `uint32`): Arrow allows them,
-  `graph-semantics.md` § 2.6 asks for `uint8` and `uint16`, and pyarrow and Polars read
-  them. Text is stored only dictionary-encoded, with `Utf8` (32-bit offsets) strings,
-  below 2 GiB of strings per column. A column of more distinct text (above 2^31 − 1
-  values or 2 GiB) is refused by this version; `LargeUtf8` is the way to add it.
-- **An empty validity bitmap for a batch without null**, as Arrow allows: one stored form
-  per batch, and no bitmap to read for columns without nulls.
-- **The exact sums.** Floats are summed by `everygraph_core::ExactSum`, the one exact
-  accumulator of the engine (rule R6 of `docs/research/sota-numerics.md`). Integers and
-  decimals are summed as integers, exactly, in 640 bits (2^64 values below 2^255), and
-  a decimal's sum is scaled by 10^−s, exactly, before its one rounding. Both are
-  independent of the order of the values.
-- **Not built here**: per-block minimum and maximum of time and weight (zone maps,
-  B18), which #93 (views) specifies and builds for the views of #93 and #94; and the
-  reading of columns from text and Parquet (#32, #33, #35).
+- **Each column a complete Arrow IPC file**, not one file for all columns: one commit adds,
+  replaces or drops a column, and `pa.ipc.open_file` opens any one alone on a slice of the map.
+- **Our own framing** (`flatbuf.rs`, `arrow.rs`), not the writer of an Arrow library: a change
+  in that library cannot change our files, and the format crate stays without the dependency.
+- **Every buffer at 4 KiB, not only the values.** Validity bitmaps too, so that each can be
+  mapped or read with direct I/O on its own. The cost is a page of padding for each buffer that
+  is not empty and a page for the metadata of each batch: a small column takes 16 KiB of file.
+- **The layout is a section**, not Arrow custom metadata, which needs FlatBuffers to read, and
+  not a field of the container's table of contents, which has none for it. Its offsets are
+  relative to the column section, so compaction keeps them true.
+- **The layout is canonical**: a reader recomputes and compares it, and compares the framing of
+  the column byte for byte. So a file in which Everygraph and pyarrow would find different
+  values cannot be opened, and fuzzing has one stored form to check.
+- **Text is stored only dictionary-encoded**, with unsigned codes and `Utf8` strings (32-bit
+  offsets). A column with 2^31 distinct strings or more, or 2 GiB of them, is refused;
+  `LargeUtf8` is the way to add it.
+- **An empty validity bitmap for a batch without null**, as Arrow allows: one stored form for each
+  batch, and no bitmap to read for a column without nulls.
+- **Exact sums.** Floats are summed by `ExactSum` (`numerics.md`, R6). Integers and decimals are
+  summed as integers in 640 bits, which hold 2^64 values below 2^255, and a decimal's sum is
+  scaled by 10^−s, exactly, before its one rounding. No sum depends on the order of the values.

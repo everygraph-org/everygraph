@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
-"""Progress (`docs/ux-contract.md` § 4): the events of § 4.6, handed to a function given
-as `progress=`, or printed on standard error: for a long operation (P-3) the plan block,
-the line of the running phase, redrawn in place when that is a terminal (G-10), and one
-line per finished phase; and the stop block (§ 5.4). An operation sends one `plan` event
-first and one `result`, `stopped` or `error` event last (G-16)."""
+"""Progress: the events, handed to a function given as `progress=`, or printed on standard
+error: for a long operation the plan block, the line of the running phase, redrawn in
+place when that is a terminal, and one line per finished phase; and the stop block. An
+operation sends one `plan` event first and one `result`, `stopped` or `error` event last."""
 
 from __future__ import annotations
 
@@ -46,8 +45,8 @@ def say(text: str) -> None:
 
 
 def _terminal() -> bool:
-    """Whether a line of standard error can be drawn again (G-10, S-10). What stands in for
-    the stream may have no `isatty`; a closed one raises."""
+    """Whether a line of standard error can be drawn again. What stands in for the stream
+    may have no `isatty`; a closed one raises."""
     try:
         return os.environ.get("TERM") != "dumb" and sys.stderr.isatty()
     except (AttributeError, ValueError):
@@ -56,11 +55,11 @@ def _terminal() -> bool:
 
 class Progress:
     """The receiver of the engine's events for one operation: `(kind, phase, value, t,
-    peak)`, on the calling thread (G-15). A `plan` event carries the plan document in
-    place of the phase, and a read's `input` event the headline and summary of its
-    input, printed with `progress=True` and sent to no progress function. An `unkept`
-    event carries the line that says, before the work, that the graph's file will not
-    keep the result. Without `lines`, the caller prints the phase lines itself."""
+    peak)`, on the calling thread. A `plan` event carries the plan document in place of
+    the phase, and a read's `input` event the headline and summary of its input, printed
+    with `progress=True` and sent to no progress function. An `unkept` event carries the
+    line that says, before the work, that the graph's file will not keep the result.
+    Without `lines`, the caller prints the phase lines itself."""
 
     def __init__(
         self,
@@ -109,7 +108,7 @@ class Progress:
 
     def _reached(self, phase: str) -> tuple[Any, ...]:
         """How far a phase is: its `fraction`, its pass, its `rate`, its `eta_seconds` and
-        its line (§ 4.4)."""
+        its line."""
         done = self.done.get(phase, 0)
         return _native.running(phase, _UNITS.get(phase, self.unit), done, self.totals.get(phase),
                                self.items.get(phase, done), self._elapsed(phase))
@@ -210,11 +209,11 @@ class Progress:
     def result(self, output: dict[str, Any], counts: dict[str, int], took: float, peak: int,
                dropped: dict[str, int] | None = None, scratch: int = 0,
                estimate: tuple[int, int] | None = None) -> None:
-        """The `result` event (G-16): what was made, and the actual figures next to the
-        plan's estimates (P-9). The estimate of the peak and its actual count the same
-        memory: `estimate` is what the plan counted for the operation's own budget and
-        the most that budget held; the plan's peak also counts what the ledger held
-        before and the memory outside the ledger, which `peak` does not measure."""
+        """The `result` event: what was made, and the actual figures next to the plan's
+        estimates. The estimate of the peak and its actual count the same memory:
+        `estimate` is what the plan counted for the operation's own budget and the most
+        that budget held; the plan's peak also counts what the ledger held before and the
+        memory outside the ledger, which `peak` does not measure."""
         actual = {"peak_memory_bytes": peak, "scratch_bytes": scratch,
                   "output_bytes": output.get("bytes") or 0}
         planned = (self.plan or {}).get("estimate", {})
@@ -240,8 +239,8 @@ class Progress:
         })
 
     def error(self, document: dict[str, Any]) -> None:
-        """The `error` event (G-16), with the error document of § 6.1, after the final
-        state of a phase that was running (G-17)."""
+        """The `error` event, with its error document, after the final state of a phase
+        that was running."""
         self.failed = True
         self.clear()
         if self.current is not None:
@@ -250,13 +249,13 @@ class Progress:
         self._send({**self._head("error"), "error": document}, quiet=True)
 
     def warning(self, code: str, message: str, why: str | None, continuing: str | None) -> None:
-        """A `warning` event of a stable `code` (§ 6.2)."""
+        """A `warning` event of a stable `code`."""
         self._send({**self._head("warning"), "code": code, "message": message, "why": why,
                     "ways_forward": [], "continuing": continuing})
 
     def left(self, kept: list[str], scratch: str | None, scratch_bytes: int, partial: str | None) -> None:
-        """What a stopped job keeps for the same call (C-3): its finished phases, its
-        scratch directory and its bytes, and the partial graph; told before `stopped`."""
+        """What a stopped job keeps for the same call: its finished phases, its scratch
+        directory and its bytes, and the partial graph; told before `stopped`."""
         self.kept = kept
         self.scratch = None if scratch is None else {"path": _shown(scratch), "bytes": scratch_bytes}
         self.partial = None if partial is None else _shown(partial)
@@ -272,8 +271,8 @@ class Progress:
         return self.phases[min(self.phases.index(ended[-1]) + 1, len(self.phases) - 1)]
 
     def stopped(self, reason: str, call: str, written: str) -> None:
-        """The stop event (G-16, G-18) before what stopped the call propagates; with
-        `progress=True`, the stop block of § 5.4, whose `written` line is `written`."""
+        """The stop event before what stopped the call propagates; with `progress=True`,
+        the stop block, whose `written` line is `written`."""
         if self.failed:
             return
         during = self._during()
@@ -327,8 +326,7 @@ class Progress:
 
 
 def _shown(path: str) -> str:
-    """`path` relative to the working directory when it is inside it, else absolute
-    (§ 5.4, `discard:`)."""
+    """`path` relative to the working directory when it is inside it, else absolute."""
     cwd = os.path.realpath(os.getcwd())
     try:
         inside = os.path.commonpath([cwd, path]) == cwd

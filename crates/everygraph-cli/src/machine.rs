@@ -79,8 +79,7 @@ impl Machine {
     ///
     /// As [`Machine::budget`]. A budget below the reserve of the command leaves its
     /// ledger nothing: it is refused first with that reserve, a lower bound, as `run`
-    /// refuses a budget below the process's part (`message::below_reserve`; E11 of
-    /// `design/preview/explain.md`).
+    /// refuses a budget below the process's part (`message::below_reserve`).
     pub(crate) fn accountant(
         &self,
         common: &Common,
@@ -109,8 +108,7 @@ impl Machine {
         Ok((budget, memory(budget, threads, file)))
     }
 
-    /// The threads of `common`: `--threads`, or one per physical core (A5 of
-    /// `design/preview/choices.md`).
+    /// The threads of `common`: `--threads`, or one per physical core.
     pub(crate) fn threads(&self, common: &Common) -> NonZeroUsize {
         common
             .threads

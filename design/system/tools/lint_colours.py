@@ -5,8 +5,7 @@
     python3 design/system/tools/lint_colours.py
 
 Checks every tracked .css, .scss and .less file and every <style> block of a tracked .html
-file, except under design/ (where the tokens and the previews live) and lab/ (research
-code). A colour is a hex literal or a colour function; write var(--name) instead.
+file, except under design/, where the tokens and the pages live. A colour is a hex literal or a colour function; write var(--name) instead.
 """
 import re
 import subprocess
@@ -14,7 +13,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
-EXEMPT = ("design/", "lab/")
+EXEMPT = ("design/",)
 COLOUR = re.compile(r"#[0-9a-fA-F]{3,8}\b|\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\(", re.I)
 STYLE = re.compile(r"<style[^>]*>(.*?)</style>", re.S | re.I)
 

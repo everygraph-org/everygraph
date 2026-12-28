@@ -6,6 +6,10 @@
   oracle-ref golden (--fetch|--write|--check) [--cache DIR] [--data-root DIR]
                                             golden files of small real graphs
   oracle-ref probe (--write|--check)        where NetworkX and igraph disagree
+  oracle-ref quality run GRAPH... --work DIR --out FILE
+                                            the communities of every tool, measured
+  oracle-ref quality score DIR LABELS       one partition, from what a tool wrote
+  oracle-ref quality report FILE...         the measured rows as Markdown
 """
 
 from __future__ import annotations
@@ -39,6 +43,27 @@ def main(argv: list[str] | None = None) -> int:
     pm = p.add_mutually_exclusive_group(required=True)
     pm.add_argument("--write", action="store_true")
     pm.add_argument("--check", action="store_true")
+    q = sub.add_parser("quality", help="the quality of communities, ours and the references'")
+    qs = q.add_subparsers(dest="quality", required=True)
+    qr = qs.add_parser("run", help="run the tools on the graphs and measure their partitions")
+    qr.add_argument("graphs", nargs="+", help="names of quality/graphs.py")
+    qr.add_argument("--tools", nargs="+", default=None, help="NAME or NAME:ITERATIONS (default: all)")
+    qr.add_argument("--seeds", type=int, default=7, help="partitions of each tool (default 7)")
+    qr.add_argument("--threads", type=int, default=4, help="threads of the parallel tools (default 4)")
+    qr.add_argument("--resolution", type=float, default=1.0)
+    qr.add_argument("--cuts", type=int, default=None, help="communities whose minimum cut is judged (default: all)")
+    qr.add_argument("--data-root", type=Path, default=None, help="data root of `everygraph-bench fetch`, only read (default $EVERYGRAPH_ORACLE_DATA)")
+    qr.add_argument("--work", type=Path, required=True, help="where the prepared graphs and the partitions go; a graph that is there is used again")
+    qr.add_argument("--everygraph", type=Path, default=ORACLE.parent / "target/release/everygraph")
+    qr.add_argument("--gve", type=Path, default=ORACLE / ".cache/gve/leiden", help="the program of oracle/gve/build.sh")
+    qr.add_argument("--out", type=Path, required=True, help="a new file of JSON lines")
+    qc = qs.add_parser("score", help="measure one partition")
+    qc.add_argument("graph", type=Path, help="a prepared graph (WORK/NAME), or an export of everygraph-bench")
+    qc.add_argument("labels", type=Path, help="what a tool wrote (quality/tools.py, read_labels)")
+    qc.add_argument("--resolution", type=float, default=1.0)
+    qc.add_argument("--cpm", type=float, default=None, help="also the Constant Potts Model at this resolution")
+    qt = qs.add_parser("report", help="the rows of `run` as Markdown")
+    qt.add_argument("files", nargs="+", type=Path)
     a = ap.parse_args(argv)
     if a.cmd == "run":
         # One BLAS thread per worker: the parallelism is the worker count, and a BLAS
@@ -61,6 +86,13 @@ def main(argv: list[str] | None = None) -> int:
         from . import probe
 
         return probe.main(write=a.write)
+    if a.cmd == "quality":
+        from . import golden
+        from .quality import table
+
+        if a.quality == "run":
+            a.data_root = a.data_root or golden.default_data_root()
+        return table.main(a)
     return 2
 
 

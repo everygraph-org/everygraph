@@ -1,3 +1,0 @@
-1 twitter-sym-a12-i1-t16-s1 32G $EVERYGRAPH_DATA/csr/twitter-sym/targets.u32 env EG_E1_BLOCK=12 $EVERYGRAPH_SCRATCH/g1/bin/leiden_bench run --graph $EVERYGRAPH_DATA/csr/twitter-sym --source raw --threads 16 --reps 1 --mode det --iterations 1 --seed 1
-2 twitter-sym-a14-i1-t16-s2 32G $EVERYGRAPH_DATA/csr/twitter-sym/targets.u32 env EG_E1_BLOCK=14 $EVERYGRAPH_SCRATCH/g1/bin/leiden_bench run --graph $EVERYGRAPH_DATA/csr/twitter-sym --source raw --threads 16 --reps 1 --mode det --iterations 1 --seed 2
-3 twitter-sym-a14-i1-t16-s3 32G $EVERYGRAPH_DATA/csr/twitter-sym/targets.u32 env EG_E1_BLOCK=14 $EVERYGRAPH_SCRATCH/g1/bin/leiden_bench run --graph $EVERYGRAPH_DATA/csr/twitter-sym --source raw --threads 16 --reps 1 --mode det --iterations 1 --seed 3

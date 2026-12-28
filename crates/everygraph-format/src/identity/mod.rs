@@ -65,7 +65,7 @@ pub(crate) const HASH_BUFFER: usize = 1 << 14;
 
 /// Groups of the lists decoded by one task, one after another: the buffers held at once
 /// are those of the tasks that run, so few tasks of several groups each keep a pass
-/// over a small graph within a small budget, as the blocks of the encoding did.
+/// over a small graph within a small budget.
 const GROUPS_PER_TASK: NonZeroUsize = NonZeroUsize::new(8).expect("8 > 0");
 
 /// The entries and the lists that a task decodes at a time, but for a longer list.

@@ -35,8 +35,8 @@ pub fn no_room(step: &str, path: &str, needs: u64, free: u64) -> Message {
 }
 
 /// The one line that says, before the work, that the run of the plan document `doc` cannot
-/// keep its result in its graph's file (`output.unkept`; U4 of
-/// `design/preview/first-use.md`); `None` when it keeps it or has none to keep.
+/// keep its result in its graph's file (`output.unkept`); `None` when it keeps it or has
+/// none to keep.
 pub(crate) fn will_not_keep(doc: &Value) -> Option<String> {
     let unkept = doc["output"].get("unkept")?;
     let file = base_name(doc["graph"]["path"].as_str().unwrap_or_default());

@@ -20,7 +20,8 @@ use super::{
 use crate::ids::dense::{DenseBits, Near, SetBytes};
 use crate::ids::hash::{FINE, KeyHash};
 use crate::ids::kind::{
-    IdColumnType, Key, KeyKind, MAX_FIXED_WIDTH, MAX_KEY_BYTES, check_stored, dense_index,
+    IdColumnType, Key, KeyKind, Keys, MAX_FIXED_WIDTH, MAX_KEY_BYTES, check_stored, dense_index,
+    int_code,
 };
 use crate::ids::lengths::{KeyLengths, KeySketch};
 use crate::ids::scratch::{Reservation, Scratch, Spill, buf, filled};
@@ -47,12 +48,12 @@ pub(super) fn collect<Sc: Scratch>(
         // A thread asks for a worker with its first key, once it has what it reads in: one
         // that waits for a worker never holds what the thread of another waits for.
         let mut lent = None;
-        let result = source.read_chunk(r.start, &mut |pos, key| {
+        let result = source.read_chunk(r.start, &mut |position, columns| {
             let worker = match &mut lent {
                 Some(worker) => worker,
                 none => none.insert(collector.worker()?),
             };
-            worker.add(pos, key).map(|_| ())
+            worker.add_rows(position, columns)
         });
         if let Err(e) = result {
             stop.store(true, Ordering::Relaxed);
@@ -292,6 +293,18 @@ impl<'a, Sc: Scratch> Collector<'a, Sc> {
             *rooms += more;
         }
         Ok(())
+    }
+
+    /// The bit of the integer key of `code` in the bitmap.
+    ///
+    /// # Errors
+    ///
+    /// [`DictionaryError::NotDense`] when the bitmap does not hold it.
+    #[inline]
+    fn dense_bit(&self, code: u64) -> Result<u32, DictionaryError> {
+        dense_index(self.column, code)
+            .filter(|&bit| u64::from(bit) < self.dense_limit)
+            .ok_or(DictionaryError::NotDense)
     }
 
     pub(super) fn counts(&self) -> bool {
@@ -730,43 +743,92 @@ impl<'a, Sc: Scratch> Worker<'_, 'a, Sc> {
     /// # Panics
     ///
     /// Never: a worker holds its state from [`Collector::worker`] until it is dropped.
+    #[inline(always)]
     pub fn add(&mut self, position: u64, key: Key<'_>) -> Result<Added, DictionaryError> {
         let c = self.collector;
-        let st = self
-            .state
-            .as_mut()
-            .expect("a worker holds its state until dropped");
-        let mut copy = [0_u8; MAX_FIXED_WIDTH];
-        let Some(len) = c.kind.normalize(c.column, key, &mut copy).map(<[u8]>::len) else {
-            if st.beyond && st.keep.is_none() {
-                // A worker that gave its room keeps nothing: the pool takes the key.
-                lock(&c.pool).invalid.add(position, key);
-            } else {
-                st.invalid.add(position, key);
-            }
-            return Ok(Added::Invalid);
+        let Some(dense) = &c.dense else {
+            return self.add_hashed(position, key);
         };
-        // Bytes keys are their own normalized form; the others are in `copy`.
-        let norm: &[u8] = match (c.kind, key) {
-            (KeyKind::Bytes, Key::Bytes(b)) => b,
-            _ => &copy[..len],
+        let Some(code) = int_code(c.column, key) else {
+            return Ok(self.invalid(position, key));
         };
-        if let Some(dense) = &c.dense {
-            let Some(bit) = dense_index(c.column, norm).filter(|&b| u64::from(b) < c.dense_limit)
-            else {
-                return Err(DictionaryError::NotDense);
-            };
-            let shared = c.shared.load(Ordering::Relaxed);
-            if let Err(refused) = dense.set(bit, &mut self.near, shared) {
-                c.set_again(dense, bit, refused, st)?;
-            }
-            return Ok(Added::Kept);
+        let bit = c.dense_bit(code)?;
+        let shared = c.shared.load(Ordering::Relaxed);
+        if let Err(refused) = dense.set(bit, &mut self.near, shared) {
+            c.set_again(dense, bit, refused, self.held())?;
         }
+        Ok(Added::Kept)
+    }
+
+    /// Adds the keys of consecutive rows, each of `columns` in turn: the first row's are at
+    /// `position` and the next ones, then the next row's. A key that is the one before it in
+    /// its column, as in rows sorted by source, is there already.
+    ///
+    /// # Errors
+    ///
+    /// As [`add`](Self::add).
+    pub(super) fn add_rows(
+        &mut self,
+        position: u64,
+        columns: &[Keys<'_>],
+    ) -> Result<(), DictionaryError> {
+        let row = widen(columns.len());
+        for (keys, first) in columns.iter().zip(position..) {
+            match *keys {
+                Keys::UInt(keys) => self.add_column(first, row, keys.iter().map(|&k| Key::UInt(k))),
+                Keys::Int(keys) => self.add_column(first, row, keys.iter().map(|&k| Key::Int(k))),
+                Keys::Bytes { .. } => {
+                    self.add_column(first, row, (0..keys.len()).map(|row| keys.key(row)))
+                }
+            }?;
+        }
+        Ok(())
+    }
+
+    /// Adds `keys`, the first at `position`, each `row` positions after the one before it.
+    #[inline]
+    fn add_column<'k>(
+        &mut self,
+        position: u64,
+        row: u64,
+        keys: impl Iterator<Item = Key<'k>>,
+    ) -> Result<(), DictionaryError> {
+        let mut last = None;
+        for (key, n) in keys.zip(0..) {
+            if last != Some(key) {
+                last = match self.add(position + n * row, key)? {
+                    Added::Kept => Some(key),
+                    Added::Invalid => None,
+                };
+            }
+        }
+        Ok(())
+    }
+
+    /// Counts `key`, which does not fit the collector's kind.
+    #[cold]
+    fn invalid(&mut self, position: u64, key: Key<'_>) -> Added {
+        let c = self.collector;
+        let st = self.held();
+        if st.beyond && st.keep.is_none() {
+            // A worker that gave its room keeps nothing: the pool takes the key.
+            lock(&c.pool).invalid.add(position, key);
+        } else {
+            st.invalid.add(position, key);
+        }
+        Added::Invalid
+    }
+
+    /// Adds a key to the worker's table.
+    fn add_hashed(&mut self, position: u64, key: Key<'_>) -> Result<Added, DictionaryError> {
+        let c = self.collector;
+        let mut copy = [0_u8; MAX_FIXED_WIDTH];
+        let Some(norm) = c.kind.normalize(c.column, key, &mut copy) else {
+            return Ok(self.invalid(position, key));
+        };
         if let Some(counting) = &c.counting {
-            let Some(bit) = dense_index(c.column, norm).filter(|&b| u64::from(b) < c.dense_limit)
-            else {
-                return Err(DictionaryError::NotDense);
-            };
+            let bit = c.dense_bit(int_code(c.column, key).ok_or(DictionaryError::NotDense)?)?;
+            let st = self.held();
             st.largest = st.largest.max(Some(bit));
             if let Some(set) = &counting.set
                 && !counting.refused.load(Ordering::Relaxed)

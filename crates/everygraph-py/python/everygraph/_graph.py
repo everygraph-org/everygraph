@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
-"""`eg.read`, `eg.open` and `Graph` (`docs/api-sketch.md` § 3.1, § 3.2)."""
+"""`eg.read`, `eg.open` and `Graph`."""
 
 from __future__ import annotations
 
@@ -29,8 +29,8 @@ _MEASURES = ("degree", "in_degree", "out_degree", "weighted", "pagerank", "core"
 
 
 def _machine() -> tuple[int, int, int] | None:
-    """The memory the process may use in all and can take now, and its default budget
-    (`docs/ux-contract.md` P-11); `None` where the system reports no memory figure."""
+    """The memory the process may use in all and can take now, and its default budget;
+    `None` where the system reports no memory figure."""
     return _native.machine_memory()
 
 
@@ -51,7 +51,7 @@ def _thread_count(value: int | str) -> int:
 
 def _threads(value: int | None) -> int:
     """The threads of a call that is not planned: the argument, `EVERYGRAPH_THREADS`, or
-    the physical cores the process may use (`docs/api-sketch.md` § 2.4)."""
+    the physical cores the process may use."""
     if value is None:
         env = os.environ.get("EVERYGRAPH_THREADS")
         return _native.default_threads() if env is None else _thread_count(env)
@@ -59,9 +59,8 @@ def _threads(value: int | None) -> int:
 
 
 def _parse_size(value: str | int, name: str = "memory") -> int:
-    """Bytes of a size (`docs/api-sketch.md` § 2.3): an `int` is bytes; text is a number
-    and a unit of `kB MB GB TB` (powers of 10) or `KiB MiB GiB TiB` (powers of 2), in
-    any case."""
+    """Bytes of a size: an `int` is bytes; text is a number and a unit of `kB MB GB TB`
+    (powers of 10) or `KiB MiB GiB TiB` (powers of 2), in any case."""
     if isinstance(value, bool) or not isinstance(value, (int, str)):
         raise TypeError(f"{name} must be a size such as \"8GB\" or a number of bytes")
     if isinstance(value, int):
@@ -78,7 +77,7 @@ def _parse_size(value: str | int, name: str = "memory") -> int:
 
 def _on_machine(given: str, budget: int, machine: tuple[int, int, int] | None) -> int:
     """The budget of `budget` bytes, given as `given`, on `machine`: one larger than the
-    machine is a `ValueError` (P-16)."""
+    machine is a `ValueError`."""
     if machine is None:
         return budget
     taken = _native.budget_on_machine(budget, machine[0])
@@ -90,9 +89,8 @@ def _on_machine(given: str, budget: int, machine: tuple[int, int, int] | None) -
 def _process() -> None:
     """Sets the budget of the process the first time a graph or a call needs it:
     `EVERYGRAPH_MEMORY`, else the default. Every graph and call of the process shares it;
-    a larger budget given to one raises it (ADR 0031, "Promise 2"). A variable that is
-    not a size, or larger than the machine (P-16), is a `ValueError` before the budget
-    is set."""
+    a larger budget given to one raises it. A variable that is not a size, or larger than
+    the machine, is a `ValueError` before the budget is set."""
     value = os.environ.get("EVERYGRAPH_MEMORY")
     budget = None
     if value:
@@ -111,9 +109,8 @@ def _process() -> None:
 
 def _memory(value: Size | None) -> tuple[int | None, str]:
     """The budget in bytes and where it came from: the argument, else
-    `EVERYGRAPH_MEMORY`, else the default (`docs/ux-contract.md` P-11), which is `None`
-    where the system reports no memory figure. A budget larger than the machine is a
-    `ValueError` (P-16)."""
+    `EVERYGRAPH_MEMORY`, else the default, which is `None` where the system reports no
+    memory figure. A budget larger than the machine is a `ValueError`."""
     _process()
     machine = _machine()
     given, origin = f"memory={value!r}", "argument"
@@ -128,7 +125,7 @@ def _memory(value: Size | None) -> tuple[int | None, str]:
 def _build_memory(value: Size | None) -> tuple[int, str]:
     """The budget of a build, as `_memory` gives it. A build has no default where the
     system reports no memory figure: the smallest budget that fits it is not known
-    before its input is read, so it asks for one (P-11)."""
+    before its input is read, so it asks for one."""
     budget, origin = _memory(value)
     if budget is None:
         raise ValueError(_errors.text(
@@ -303,9 +300,9 @@ def read(
 @contextlib.contextmanager
 def _stopping(events: Progress, resume: str, written: str, stored: str | None = None) -> Iterator[None]:
     """Sends the stop event, and prints the stop block, before a `KeyboardInterrupt`, or
-    an exception of the progress function, leaves the call (G-16, G-18, § 5.4); engine
-    errors pass through. `written` is what exists of the output, or `stored` once the
-    graph's file has the result."""
+    an exception of the progress function, leaves the call; engine errors pass through.
+    `written` is what exists of the output, or `stored` once the graph's file has the
+    result."""
     try:
         yield
     except _native.NativeError:
@@ -351,11 +348,11 @@ def _kind(value: Any) -> str:
 
 
 def _keys(nodes: Node | Iterable[Node], operation: str) -> list[Any]:
-    """The identifiers of a node set (`docs/api-sketch.md` § 2.2) given as identifiers."""
+    """The identifiers of a node set given as identifiers."""
     if isinstance(nodes, (str, int, bytes)):
         return [nodes]
     if hasattr(nodes, "__arrow_c_stream__") or hasattr(nodes, "columns"):
-        raise TypeError(f"{operation}: give the nodes as identifiers; tables come with #93")
+        raise TypeError(f"{operation}: give the nodes as identifiers, not as a table")
     return list(nodes)
 
 
@@ -461,9 +458,9 @@ class Graph(Operations):
                   force: dict[str, Any] | None) -> tuple[Any, ...]:
         """How a call runs, as the planner takes it: the budget and the most threads,
         each from the argument, the value given when the graph was obtained, the
-        environment, or the planner's default, with where it came from (§ 2.4); and
-        the choices a test forces, each a field of the engine's `Force` by its name in
-        the plan (`_force={"regime": "streamed"}`)."""
+        environment, or the planner's default, with where it came from; and the choices a
+        test forces, each a field of the engine's `Force` by its name in the plan
+        (`_force={"regime": "streamed"}`)."""
         if not isinstance(dry_run, bool):
             raise TypeError("dry_run must be True or False")
         if force is not None and not isinstance(force, dict):

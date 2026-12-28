@@ -3,7 +3,7 @@
 //! The form of a filtered view (ADR 0010).
 
 /// How a filtered view is held (ADR 0010; `edge_map::View`). Either gives the same
-/// bits (DESIGN D14).
+/// bits (ADR 0014).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ViewForm {
     /// A mask over the parent's lists: the bitsets, the map to parent ids and the

@@ -7,8 +7,7 @@
 //! undirected pair is written from its smaller node. The edge columns stored with the
 //! lists (a weight, a time) are not exported yet: the command says which it leaves out.
 //! With `--topology-only` it leaves them and the repeated rows out on purpose, and prints
-//! that the output is not anonymized (`design/DECISIONS.md`, "A structure-only export";
-//! `docs/research/README.md` H7).
+//! that the output is not anonymized.
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};

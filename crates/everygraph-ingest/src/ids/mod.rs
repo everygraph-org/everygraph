@@ -2,7 +2,7 @@
 
 //! The identifier dictionary: the keys of the input (addresses, user names, URLs,
 //! integers) and the dense node ids `0..n` the engine works with, in both directions
-//! (DESIGN D8, ADR 0008).
+//! (ADR 0008).
 //!
 //! # Use
 //!
@@ -20,9 +20,9 @@
 //! ([`BuildOptions::kind`]; `ids="string"` is [`KeyKind::Bytes`]). A key that does not
 //! fit is an invalid row — left out and reported with its position
 //! ([`InvalidKeys`]) — never a reason to read the column another way
-//! (`design/DECISIONS.md`, "Identifier columns"). Integers are stored as 8 bytes,
-//! hexadecimal text, UUIDs and base58 as their decoded bytes, fixed-size binary values
-//! as they are, all at a fixed width with no offsets; anything else as bytes (at most
+//! (`docs/spec/graph-semantics.md` § 2.3). Integers are stored as 8 bytes, hexadecimal
+//! text, UUIDs and base58 as their decoded bytes, fixed-size binary values as they are,
+//! all at a fixed width with no offsets; anything else as bytes (at most
 //! [`MAX_KEY_BYTES`]) with offsets. A fixed width is 1 to 64 bytes (1 to 128
 //! hexadecimal digits): a column type or a given kind outside that is refused before a
 //! key is read ([`DictionaryError::Unsupported`]). Hexadecimal keys are matched in any
@@ -83,9 +83,8 @@
 //! and of [`Dictionary::renumber`] that can reach 128 KiB come from the accountant's
 //! [`Pages`](everygraph_core::MemoryAccountant::pages): with `everygraph_io::PAGES` a
 //! freed buffer goes back to the system, so the process's anonymous memory follows the
-//! ledger instead of the allocator's retention (`design/DECISIONS.md`, "The memory
-//! promise covers the process"). A refused map ends the build with
-//! [`DictionaryError::AllocationFailed`]. What stays on the global allocator: the
+//! ledger instead of the allocator's retention (ADR 0035). A refused map ends the build
+//! with [`DictionaryError::AllocationFailed`]. What stays on the global allocator: the
 //! sections read when a dictionary is opened, the hash function's parts and the rank
 //! bitmap (each allocated once and kept), the prefix index, and the writers of
 //! [`MemoryScratch`], which stand for the disk.
@@ -188,15 +187,15 @@ use everygraph_core::par::ThreadsError;
 use everygraph_core::{InsufficientBudget, NodeId, ReadError};
 
 pub use build::{
-    Added, BuildOptions, Built, Collected, Collector, Distinct, InvalidKey, InvalidKeys, KeySource,
-    Worker, build_dictionary,
+    Added, Batches, BuildOptions, Built, Collected, Collector, Distinct, InvalidKey, InvalidKeys,
+    KeySource, Worker, build_dictionary,
 };
 pub(crate) use build::{Stored, Working, bitmap_limit};
 pub(crate) use dense::SetBytes;
 pub use dict::{Dictionary, SECTION_NAMES};
 pub(crate) use dict::{bitmap_tried, resident_least, working_for};
 pub(crate) use kind::{Detector, check_stored};
-pub use kind::{IdColumnType, Key, KeyKind, MAX_KEY_BYTES, OwnedKey, SAMPLE_SIZE};
+pub use kind::{IdColumnType, Key, KeyKind, Keys, MAX_KEY_BYTES, OwnedKey, SAMPLE_SIZE};
 pub(crate) use lengths::KeyLengths;
 pub(crate) use scratch::{Buf, PLACING_BLOCKS, buf};
 pub use scratch::{MemoryScratch, Scratch};

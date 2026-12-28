@@ -320,14 +320,12 @@ fn reference_graphs() -> Vec<(&'static str, Pairs)> {
 /// quality mode (the gates of #61).
 ///
 /// Except on `planted-20x100-80-8`, a planted partition near the limit of detection
-/// (two thirds of each node's edges leave its block): there the lab's stopping rule
-/// (local moving stops when a sweep gains at most 0.01 on level 0) stops local moving
-/// after too few sweeps (#260). The deterministic
-/// modes are pinned with a small margin: default 0.2588, quality 0.2792, against 0.2909.
-/// The fast mode is not deterministic (ADR 0014) and on this graph moves with the
-/// schedule: 0.2422-0.2849 in local runs, down to 0.216 on loaded and arm64 CI runners
-/// (#260). Its gate there asks only for two thirds of the best:
-/// the structure is found, the last sweeps may not be.
+/// (two thirds of each node's edges leave its block): there the stopping rule (local
+/// moving stops when a sweep gains at most 0.01 on level 0) stops local moving after too
+/// few sweeps (#455). The deterministic modes are pinned with a small margin: default
+/// 0.2588, quality 0.2792, against 0.2909. The fast mode is not deterministic (ADR 0014)
+/// and on this graph moves with the schedule, so its gate there asks only for two thirds
+/// of the best.
 #[test]
 fn modularity_is_within_the_gates_of_networkx_and_igraph() {
     let text = std::fs::read_to_string(concat!(
@@ -450,7 +448,7 @@ fn communities_of(n: u32, pairs: &[(u32, u32)]) -> Vec<u32> {
 fn relabelling_and_disjoint_union_keep_a_clear_partition() {
     // About 30 links inside its block and 1 out of it per node: blocks that one
     // iteration finds from any labelling. Weaker blocks let a node or a block land
-    // elsewhere after a relabelling, which D14 does not promise against.
+    // elsewhere after a relabelling, which ADR 0014 does not promise against.
     let clear = [
         planted(8, 100, 300, 1, 1),
         planted(6, 120, 250, 1, 4),

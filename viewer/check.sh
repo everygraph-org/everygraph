@@ -49,6 +49,7 @@ case ${1:-} in
     node scripts/check_borders.ts
     maps
     python3 -I tests/unit/expected.py ../tools/egmap.py out/maps >out/expected.jsonl
+    python3 -I tests/unit/sums.py ../tools/egmap.py tests/shared/lines.py out/maps >out/sums.jsonl
     node --test "tests/unit/*.test.ts"
     node scripts/build.ts
     node_modules/.bin/playwright test --project=chromium

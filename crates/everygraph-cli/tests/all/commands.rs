@@ -586,8 +586,7 @@ fn a_topology_export_writes_each_pair_once() {
     assert!(!stderr(&out).contains("anonymized"));
     assert_eq!(run(&dir, &["export", "g.eg"]).status.code(), Some(2));
 
-    // `info` names the edge columns with their roles, as `design/preview/cli.md` § 4 draws
-    // them.
+    // `info` names the edge columns with their roles.
     std::fs::write(dir.join("w.csv"), "src,dst,w,ts\na,b,1.5,10\nb,c,2,11\n").unwrap();
     let out = run(&dir, &["ingest", "w.csv", "--weight", "w", "--time", "ts"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
@@ -699,9 +698,8 @@ fn every_failure_has_its_exit_status_and_one_document() {
 }
 
 /// A node typed before the graph is the usage error that says the order, with the
-/// command to type: the two words swapped, every other word where it was (F1 of
-/// `design/preview/friction.md`). A node that is not a file either is still a graph that
-/// cannot be read.
+/// command to type: the two words swapped, every other word where it was. A node that is
+/// not a file either is still a graph that cannot be read.
 #[test]
 fn a_node_typed_before_the_graph_is_told_the_order() {
     let dir = graph("commands", "graph-first");
@@ -746,10 +744,9 @@ fn a_node_typed_before_the_graph_is_told_the_order() {
 
 /// A run whose process peaked above its budget, as the system counts it, says under its
 /// result what its ledger held within the budget and that the rest are pages of the
-/// graph file (F2 of `design/preview/friction.md`): `components` on one thread reads a
-/// graph file of some 15 MB through its map within a budget of 24 MB. The rest it names
-/// is no more than the file. Within its budget, and with `--json`, the process says
-/// nothing more.
+/// graph file: `components` on one thread reads a graph file of some 15 MB through its
+/// map within a budget of 24 MB. The rest it names is no more than the file. Within its
+/// budget, and with `--json`, the process says nothing more.
 #[test]
 fn a_process_above_its_budget_says_what_the_rest_is() {
     let dir = dir("commands", "memory-note");
@@ -933,7 +930,7 @@ fn the_budget_comes_from_memory_then_the_environment() {
     let budget = plan(&explain, &env);
     assert_eq!(budget["memory_bytes"], 1_000_000_000_u64, "{budget}");
     assert_eq!(budget["memory_from"], "environment", "{budget}");
-    // The text names where the budget came from (E8), and a node as it was typed.
+    // The text names where the budget came from, and a node as it was typed.
     let out = run_with(&dir, &["explain", "bfs", "g.eg", "a"], &env);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let text = stdout(&out);
@@ -1024,11 +1021,10 @@ fn explain_plans_the_rows_that_run_prints_and_writes() {
 /// every budget below it is refused with that exact figure, whatever the budget, not
 /// with the budget plus the step that failed. These commands do not plan: the reserve is
 /// a least, so the refusal names no smallest budget (M-5), and its way says "at least".
-/// On one thread the words are those of the process's reserve (E11 of
-/// `design/preview/explain.md`); on several, the reserve is said with its threads, and
-/// one thread is the first way. From the reserve on the command is past it: it fails at
-/// a step and names a budget above the one it had, or it completes; from the first
-/// budget that completes, every larger one completes.
+/// On one thread the words are those of the process's reserve; on several, the reserve is
+/// said with its threads, and one thread is the first way. From the reserve on the
+/// command is past it: it fails at a step and names a budget above the one it had, or it
+/// completes; from the first budget that completes, every larger one completes.
 #[test]
 fn info_export_and_verify_check_their_reserve_first() {
     let dir = dir("commands", "reserve");
@@ -1627,9 +1623,9 @@ fn the_smallest_budget_holds_the_open_graph_and_the_printed_rows() {
     }
 }
 
-/// A second writer on a graph file is refused, and nothing waits (`design/DECISIONS.md`,
-/// 2026-11-26): the command prints its result, says that it could not keep it and why,
-/// and a later run keeps it.
+/// A second writer on a graph file is refused, and nothing waits (`docs/api-sketch.md`
+/// § 2.9): the command prints its result, says that it could not keep it and why, and a
+/// later run keeps it.
 #[test]
 fn a_result_is_printed_at_once_when_another_writer_holds_the_file() {
     let dir = graph("commands", "busy");
@@ -2100,24 +2096,33 @@ fn keyed_graph(
     use everygraph_format::container::{Kind, Provenance, Writer};
     use everygraph_format::identity;
     use everygraph_ingest::ids::{
-        BuildOptions, DictionaryError, IdColumnType, Key, KeySource, MemoryScratch,
+        Batches, BuildOptions, DictionaryError, IdColumnType, Key, KeySource, Keys, MemoryScratch,
         build_dictionary,
     };
-    struct Keys(IdColumnType, [Key<'static>; 3]);
-    impl KeySource for Keys {
+    struct Three(IdColumnType, [Key<'static>; 3]);
+    impl KeySource for Three {
         fn column(&self) -> IdColumnType {
             self.0
         }
         fn chunks(&self) -> usize {
             1
         }
-        fn read_chunk(
-            &self,
-            _: usize,
-            f: &mut dyn FnMut(u64, Key<'_>) -> Result<(), DictionaryError>,
-        ) -> Result<(), DictionaryError> {
+        fn read_chunk(&self, _: usize, f: &mut Batches<'_>) -> Result<(), DictionaryError> {
             for (i, k) in self.1.iter().enumerate() {
-                f(i as u64, *k)?;
+                let end;
+                let key = match k {
+                    Key::Int(v) => Keys::Int(std::slice::from_ref(v)),
+                    Key::UInt(v) => Keys::UInt(std::slice::from_ref(v)),
+                    Key::Bytes(bytes) => {
+                        end = [bytes.len()];
+                        Keys::Bytes {
+                            bytes,
+                            first: 0,
+                            ends: &end,
+                        }
+                    }
+                };
+                f(i as u64, &[key])?;
             }
             Ok(())
         }
@@ -2156,7 +2161,7 @@ fn keyed_graph(
     }
     let budget = Budget::unlimited();
     let built = build_dictionary(
-        &Keys(column, keys),
+        &Three(column, keys),
         &BuildOptions::default(),
         &budget,
         &MemoryScratch,

@@ -6,8 +6,8 @@
 //! - `write PATH` writes a sample `.eg` file of property columns of every type, with
 //!   nulls, NaNs, −0.0, infinities, extreme integers and several batches, and prints
 //!   as JSON what each column holds (the values as given to the writer);
-//! - `write PATH --big` writes instead the check of `docs/research/sota-ingest-query.md`
-//!   C4: a `float32` column of 2^27 rows (two batches; row `i` holds `i as f32`) and a
+//! - `write PATH --big` writes instead a large sample (`tools/check_columns_python.py`):
+//!   a `float32` column of 2^27 rows (two batches; row `i` holds `i as f32`) and a
 //!   `uint8` dictionary column of 2^20 rows (row `i` holds code `i % 3` of
 //!   `["a", "bb", "ccc"]`).
 //!

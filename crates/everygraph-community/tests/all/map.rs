@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The map tree (#63, DESIGN D16).
+//! The map tree (ADR 0016).
 //!
 //! - Oracle: on planted, nested, ring and oracle-corpus graphs, every rule of the tree
 //!   is checked by code of its own: node counts, fan-out, kinds on every path, the

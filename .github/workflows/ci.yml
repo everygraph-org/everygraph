@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 #
 # Continuous integration: every push to dev, nightly, weekly, and by hand. A pull request
-# starts no run by itself: tools/merge.sh runs tools/gate.sh on the merge result, and the
-# author starts `gh workflow run ci.yml --ref <branch> -f only=ready` when it leaves draft.
-# The rules it follows are in docs/checks.md, "CI".
+# starts no run by itself: tools/gate.sh runs on the merge result, and the author starts
+# `gh workflow run ci.yml --ref <branch> -f only=ready` when it leaves draft. The rules it
+# follows are in docs/checks.md, "CI".
 #
 # The Linux jobs run steps of tools/gate.sh on clean runners (`tools/gate.sh full --only
 # NAMES`, .github/actions/gate): the gate is the one list of the Linux checks, and a
@@ -21,8 +21,7 @@
 # - weekly (Sunday): every job, Miri and TSan included;
 # - by hand: what a push runs, Miri and TSan included, or one group (input `only`); `ready`
 #   is what no gate runs before a merge: the three platforms and the 32-bit tests.
-# `ci-ok` is the summary of the run; tools/promote.sh moves `main` only to a commit whose
-# push run passed.
+# `ci-ok` is the summary of the run; `main` moves only to a commit whose push run passed.
 
 name: CI
 
@@ -36,7 +35,6 @@ on:
       - "!**.md"
       - "!docs/**"
       - "!design/**"
-      - "!lab/**"
       - "!bench/results/**"
       - "!LICENSE*"
       - "crates/*/tests/golden/**"
@@ -123,7 +121,7 @@ jobs:
           SCHEDULE: ${{ github.event.schedule }}
           ONLY: ${{ inputs.only }}
           GH_TOKEN: ${{ github.token }}
-          DOCUMENTS: ^([A-Za-z_]+\.md|docs/[A-Z]+\.md|docs/(adr|research|reports)/.*|design/.*|lab/.*)$
+          DOCUMENTS: ^([A-Za-z_]+\.md|docs/[A-Z]+\.md|docs/adr/.*|design/.*)$
           UNSAFE_PATHS: >-
             ^(Cargo\.(lock|toml)|tools/nightly-toolchain|tools/gate\.sh|\.config/nextest\.toml
             |\.github/workflows/ci\.yml|\.github/actions/gate/
@@ -246,9 +244,9 @@ jobs:
               . -> target
               . -> target/nested
               . -> target/nested-fuzzing
-          # The correctness oracle (issue #6): its two parts at once, each with 2 workers
-          # of 2 GiB of address space, so that an oversized case becomes a recorded
-          # MemoryError, not an OOM kill.
+          # The correctness oracle: its two parts at once, each with 2 workers of 2 GiB of
+          # address space, so that an oversized case becomes a recorded MemoryError, not
+          # an OOM kill.
           - lane: oracle
             only: oracle
             timeout: 25
@@ -332,7 +330,7 @@ jobs:
           only: ${{ matrix.only }}
 
   # The 32-bit tests (they link with the 32-bit C runtime): a job of its own, so that a
-  # branch can start it without the other lanes. The engine's are two thirds of its time.
+  # branch can start it without the other jobs. The engine's are two thirds of its time.
   i686:
     name: gate (i686)
     needs: [plan, lint]
@@ -453,11 +451,11 @@ jobs:
         with:
           only: ${{ matrix.only }}
 
-  # The no-OOM suite at the nightly sizes (issue #53): the slope test up to 2^18 nodes,
-  # the long search, and the cgroup matrix (graphs up to 2^22 nodes, budgets from a
-  # quarter of each operation's peak to 8 GiB, each run in a `systemd-run` scope). Every
-  # night, whatever dev's last run did: its records are the evidence of the promise.
-  # The small sizes run in the job `gate (tests)`.
+  # The no-OOM suite at the nightly sizes: the slope test up to 2^18 nodes, the long
+  # search, and the cgroup matrix (graphs up to 2^22 nodes, budgets from a quarter of each
+  # operation's peak to 8 GiB, each run in a `systemd-run` scope). Every night, whatever
+  # dev's last run did: its records are the evidence of the promise. The small sizes run
+  # in the job `gate (tests)`.
   no-oom:
     name: no-OOM, nightly sizes
     needs: plan

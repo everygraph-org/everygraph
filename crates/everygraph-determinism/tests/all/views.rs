@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! What DESIGN D14 promises for a view (ADR 0014, "Reproducibility"): every kernel of
-//! [`kernels`] and Leiden give the same bits on a view run as a mask and run
-//! materialized, at every configuration of the grid, over every kind of parent source.
+//! What ADR 0014, "Reproducibility", promises for a view: every kernel of [`kernels`] and
+//! Leiden give the same bits on a view run as a mask and run materialized, at every
+//! configuration of the grid, over every kind of parent source.
 //!
 //! The views are those of `everygraph_query::views`: a node view (labels and a node
 //! set), a pair view (a weight threshold) and an event view (a time window, with the

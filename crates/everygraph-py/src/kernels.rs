@@ -65,8 +65,7 @@ pub(crate) struct CallOptions {
 }
 
 /// The choices of `fields`, each a field of the engine's `Force` with its value by its
-/// name in the plan: the private `_force=` of a call, for tests (E13 of
-/// `design/preview/explain.md`).
+/// name in the plan: the private `_force=` of a call, for tests.
 ///
 /// # Errors
 ///

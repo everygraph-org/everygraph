@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: A security problem
+    url: https://github.com/everygraph-org/everygraph/security/advisories/new
+    about: Report it in private, as SECURITY.md says.
+  - name: What is planned, and in which order
+    url: https://github.com/everygraph-org/everygraph/blob/dev/docs/ROADMAP.md
+    about: The roadmap. Each part has its issue.

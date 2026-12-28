@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 #
-# Fuzzing (CONTRIBUTING.md, "Fuzzing"; docs/research/sota-testing.md,
-# challenge 5). Every job is a command of tools/fuzz.sh. A regression gate, not
-# evidence that no bug is left: a claim about a fuzzer needs many long trials (Klees et
-# al., CCS'18), so these runs are never cited as one.
+# Fuzzing (CONTRIBUTING.md, "Fuzzing"). Every job is a command of tools/fuzz.sh. A
+# regression gate, not evidence that no bug is left: a claim about a fuzzer needs many
+# long trials (Klees et al., CCS'18), so these runs are never cited as one.
 #
 # Nightly, weekly and by hand:
 # - nightly: 1 hour per target, then `tools/fuzz.sh merge`: of the new inputs, only those
@@ -132,7 +131,7 @@ jobs:
           echo "New corpus entries: $(git show --stat --format= HEAD | tail -1), on branch $BRANCH." >> "$GITHUB_STEP_SUMMARY"
           if [ -z "$(gh pr list --head "$BRANCH" --state open --json number --jq '.[].number')" ] &&
             ! gh pr create --head "$BRANCH" --title "Fuzz corpora: new entries" \
-              --body "New entries of the nightly fuzz runs that add coverage over the committed corpus (issue #191). The workflow replaces this branch each night. A pull request opened by a workflow starts no checks: close and reopen it to run them."; then
+              --body "New entries of the nightly fuzz runs that add coverage over the committed corpus. The workflow replaces this branch each night. A pull request opened by a workflow starts no checks: close and reopen it to run them."; then
             echo "Opening a pull request was refused; open one from $BRANCH." >> "$GITHUB_STEP_SUMMARY"
           fi
 

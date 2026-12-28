@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 #
-# The Python package (crates/everygraph-py, issue #81): builds the abi3 extension with
-# maturin into a fresh virtual environment, and runs its tests with pytest (NetworkX as
-# the oracle, and the user stories the package covers), after checking the stubs of the
-# methods made from the registry, and beside the command (tests/test_surfaces.py). The
-# versions are pinned, as every tool of CI is.
+# The Python package (crates/everygraph-py): builds the abi3 extension with maturin into a
+# fresh virtual environment, and runs its tests with pytest (NetworkX as the oracle, and
+# the user stories the package covers), after checking the stubs of the methods made from
+# the registry, and beside the command (tests/test_surfaces.py). The versions are pinned,
+# as every tool of CI is.
 #
 #   tools/check_python_package.sh        (needs uv; run under a hard memory limit locally)
 set -euo pipefail

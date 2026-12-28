@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The one text renderer of the command line and Python (`docs/ux-contract.md` H-0,
-//! § 9 item 4): [`render`] turns the events of an operation into the text a person
-//! reads, for a surface, in a rendering, within a width. It is a pure function: the
-//! times and figures it prints are in its events, and it reads no clock and probes
-//! nothing.
+//! § 4.5): [`render`] turns the events of an operation into the text a person reads, for
+//! a surface, in a rendering, within a width. It is a pure function: the times and
+//! figures it prints are in its events, and it reads no clock and probes nothing.
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -275,8 +274,7 @@ pub struct MadeReport {
     pub dropped: Vec<String>,
     /// What of a graph is not in the file made from it.
     pub left_out: Vec<String>,
-    /// What the read changed or cannot show (D7 of `design/preview/own-data.md`), a line
-    /// each.
+    /// What the read changed or cannot show, a line each.
     pub notes: Vec<String>,
     /// Duplicates summed into their pairs.
     pub merged: u64,
@@ -319,7 +317,7 @@ pub fn left_out(columns: &[&str], nodes: u64, rows: u64) -> Vec<String> {
 }
 
 /// What the build of `report` left out of the graph, each with its count, and what it read
-/// otherwise than the `input`, of `layout`, has it (D7 of `design/preview/own-data.md`).
+/// otherwise than the `input`, of `layout`, has it.
 #[must_use]
 pub fn changes(report: &Report, layout: &Layout, input: &Path) -> (Vec<String>, Vec<String>) {
     let dropped = dropped(
@@ -624,7 +622,7 @@ fn plan_text(
     if let Some(note) = note {
         let _ = writeln!(out, "            {note}");
     }
-    // O8 of `design/preview/operations.md`.
+    // Fewer threads than asked: what all of them need.
     if let Some(need) = budget["threads_asked_need_bytes"].as_u64() {
         let asked = bytes(&budget["threads_asked"]);
         let _ = writeln!(
@@ -645,8 +643,8 @@ fn plan_text(
     };
     let reason = regime["reason"].as_str().unwrap_or_default();
     let plan = style.symbols(&format!("{words} — {reason}"));
-    // Broken at a clause, under its value (W-1, E17 of `design/preview/explain.md`);
-    // the label is coloured after the width is counted.
+    // Broken at a clause, under its value (W-1); the label is coloured after the width is
+    // counted.
     let lines = wrap_clauses("  plan      ", 12, &plan, width);
     let _ = writeln!(out, "  {}{}", style.dim("plan"), &lines[6..]);
     let estimate = |key: &str| bytes(&doc["estimate"][key]["value"]);
@@ -800,8 +798,8 @@ fn error_text(
 
 /// `Ways forward:` and the ways (M-2): on the command line the note starts at column
 /// 29; in Python, after a call of up to 32 columns (M-3). A note too long for its line
-/// is broken at a clause and goes on under itself (E18 of `design/preview/explain.md`);
-/// after a long call it may start the next line ([`way_note`]).
+/// is broken at a clause and goes on under itself; after a long call it may start the
+/// next line ([`way_note`]).
 fn ways_text(ways: &[(&str, &str)], surface: Surface, style: Style, width: usize) -> String {
     let mut text = String::new();
     if ways.is_empty() {

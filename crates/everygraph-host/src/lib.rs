@@ -543,7 +543,8 @@ impl<'a, S: ByteSource + Sync> DataParts<'a, S> {
         facts.read_only = self.file.path().is_some_and(read_only);
         facts.table_bytes = lists.file.table_bytes();
         // A call plans against what the process's ledger has left, beside what this graph
-        // and its session hold already, which the plan counts (ADR 0031, "Promise 2").
+        // and its session hold already, which the plan counts (ADR 0031, "The guarantee of
+        // memory").
         let request = session.request(&lists, request).within(root, own);
         planner::plan(op, &facts, machine, &request)
             .map(|p| p.with_measured(kept))
@@ -576,8 +577,7 @@ pub enum PlanError {
 ///
 /// Why the result could not be kept, in words; the file then has its length of before
 /// ([`Writer::poison`]). A file that another writer holds is refused at once, with what
-/// `FileSink::open` says of it: nothing waits (`design/DECISIONS.md`, "A second writer on a
-/// graph file is refused").
+/// `FileSink::open` says of it: nothing waits (`docs/api-sketch.md` § 2.9).
 pub fn keep<S: ByteSource + Sync>(
     file: &GraphFile<S>,
     op: &Call,

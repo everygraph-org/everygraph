@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 #
-# The graph build of issue #35: `everygraph ingest`, a
-# plain-text edge list to a `.eg` graph in the default compressed format, committed with
-# fsync, read back and checked, then renamed. Each repetition is a separate process.
+# `everygraph ingest` (#439): a plain-text edge list to a `.eg` graph in the default
+# format, committed with fsync, read back and checked, then renamed. Each repetition is a
+# separate process.
 #
 # - ingest-social: lj and orkut at an 8 GB budget (everything in memory) and at 300 MB
 #   (most buckets spilled): the in-memory path against the spill path, with the bytes
@@ -18,7 +18,7 @@
 schema = 1
 name = "build"
 description = "everygraph ingest: text edge list to .eg, in memory and with spills"
-reference = "#35, Acceptance"
+reference = "#439"
 
 binaries = ["{everygraph}"]
 

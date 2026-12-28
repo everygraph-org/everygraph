@@ -669,12 +669,11 @@ pub(super) fn threads(graph: &GraphFacts, cap: NonZeroUsize) -> NonZeroUsize {
         .unwrap_or(NonZeroUsize::MIN)
 }
 
-/// The advice for a phase in `regime` (ADR 0029): a graph that fits is warmed; a phase
-/// of random access only (`random`) whose working set exceeds what the budget leaves
-/// (`room`) gets `MADV_RANDOM`; a stream's phase is shown as read in order, the advice its
-/// source gives itself before scans; a phase that scans, alone or between frontiers, keeps
-/// the kernel's read-ahead; a stream reads in order. Every kernel of this crate scans,
-/// so only the first, the second and the last case occur for them.
+/// The advice for a phase in `regime` (ADR 0011): a graph that fits is warmed; a stream's
+/// phase is shown as read in order, the advice its source gives itself before scans; a
+/// phase of random access only (`random`) whose working set exceeds what the budget leaves
+/// (`room`) gets `MADV_RANDOM`; a phase that scans, alone or between frontiers, keeps the
+/// kernel's read-ahead. No kernel reads at random alone, so no plan has `MADV_RANDOM`.
 pub fn advice(random: bool, regime: Regime, working_set: u64, room: u64) -> AccessHint {
     match regime {
         Regime::InMemory => AccessHint::WillNeed,

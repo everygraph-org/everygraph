@@ -3,7 +3,7 @@
 
 import { expect, type Page } from "@playwright/test";
 import type { MapHandle } from "../../src/core/map.ts";
-import type { Line } from "../../src/links/line.ts";
+import type { Line, LineRule, Lit } from "../../src/links/line.ts";
 import type { Showing } from "../../src/page/viewer.ts";
 import type { Camera } from "../../src/view/view.ts";
 import type { Server } from "../server.ts";
@@ -19,25 +19,30 @@ export interface Drawing {
   readonly width?: number;
   readonly height?: number;
   readonly theme?: "dark" | "light";
+  /** In the place of its own ones. */
   readonly lines?: readonly Line[];
+  readonly hasOwnLines?: boolean;
+  /** What is lit with anything under the pointer. */
+  readonly lit?: Lit;
   /** Flights, and labels that come and go, take their time. */
   readonly motion?: boolean;
 }
 
 /** Shows a map in an element of this size, with what is there of it by then. */
 export async function shown(
-  viewer: Page, server: Server, name: string, { width = 900, height = 700, theme = "dark", lines = [], motion = false }: Drawing = {},
+  viewer: Page, server: Server, name: string, { width = 900, height = 700, theme = "dark", lines = [], hasOwnLines = false, lit, motion = false }: Drawing = {},
 ): Promise<void> {
   await viewer.setViewportSize({ width: Math.max(width, 200), height: Math.max(height, 200) });
   await viewer.emulateMedia({ reducedMotion: motion ? "no-preference" : "reduce" });
-  await viewer.evaluate(async ([url, css, theme, lines]) => {
+  await viewer.evaluate(async ([url, css, theme, lines, hasOwnLines, lit]) => {
     document.body.style.margin = "0";
     const place = document.createElement("div");
     place.style.cssText = css;
     document.body.replaceChildren(place);
-    window.showing = await window.viewer.show(place, url, { theme, links: () => ({ of: () => lines, isSettled: true, failure: undefined, stop() {} }) });
+    const given: LineRule = () => ({ of: () => ({ lines, bandsEnd: new Map(), loops: [] }), isSettled: true, isMissing: false, failure: undefined, lit: (what) => (what && lit) ?? null, sums: () => null, called: () => undefined, overview: undefined, retry() {}, stop() {} });
+    window.showing = await window.viewer.show(place, url, { theme, ...(hasOwnLines ? {} : { links: given }) });
     if (window.showing.map !== null) window.map = window.showing.map;
-  }, [`${server.url}/maps/${name}.egmap`, `width:${width}px;height:${height}px`, theme, lines] as const);
+  }, [`${server.url}/maps/${name}.egmap`, `width:${width}px;height:${height}px`, theme, lines, hasOwnLines, lit] as const);
 }
 
 /** Shows a map, and waits until it is whole. */
@@ -66,6 +71,9 @@ export async function atRest(viewer: Page): Promise<void> {
       map.set({ pointer }, "move");
       // The map has asked for its frame before this one, so it draws first.
       await new Promise(requestAnimationFrame);
+      // A map learns that a line above or below it made it smaller only after this frame.
+      const { clientWidth, clientHeight } = document.querySelector("div")!.shadowRoot!.querySelector(".stage")!;
+      if (map.size.width !== Math.max(clientWidth, 1) || map.size.height !== Math.max(clientHeight, 1)) continue;
       if (map.shown.isSettled && JSON.stringify(map.state.camera) === JSON.stringify(map.state.goal)) return;
     }
   });

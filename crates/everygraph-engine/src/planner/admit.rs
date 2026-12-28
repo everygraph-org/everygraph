@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Admission (ADR 0031, "Promise 2" and step 1): what an admitted plan may hold is taken
-//! from the process's ledger before any work, as `DuckDB`'s buffer
+//! Admission (ADR 0031, "The guarantee of memory" and step 1): what an admitted plan may hold
+//! is taken from the process's ledger before any work, as `DuckDB`'s buffer
 //! manager reserves memory for an operator and Spark's memory manager grants execution
 //! memory to a task. Two calls admitted at once cannot both get memory that only one can
 //! have, and a call that was admitted is not refused later because another call took its

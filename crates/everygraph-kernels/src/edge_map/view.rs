@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! A filtered view of a graph as a [`Source`] (#93, ADR 0010): a mask over the parent's
+//! A filtered view of a graph as a [`Source`] (ADR 0010): a mask over the parent's
 //! lists, or the same view materialized as a [`Raw`] copy.
 //!
 //! A view is made from two optional bitsets in the parent's ids: the nodes it may keep,
@@ -8,13 +8,13 @@
 //! both bits allow it and both `u` and `t` are kept. With no entry bitset it keeps every
 //! node the node bitset allows: the induced subgraph. With an entry bitset it keeps only
 //! the allowed nodes that still have a kept entry, in either direction
-//! (`design/DECISIONS.md`, "Nodes in a view").
+//! (`docs/api-sketch.md` § 3.3).
 //!
 //! Both forms hand the kernels the same lists: the view's nodes are numbered densely in
 //! parent order, each list keeps its parent order, and the first entry of a list counts
 //! the view's entries before it. So a kernel sees one graph whichever form runs, and the
 //! reduction blocks, which the framework cuts by node count and entry offsets, are the
-//! same blocks: a deterministic kernel gives the same bits either way (DESIGN D14).
+//! same blocks: a deterministic kernel gives the same bits either way (ADR 0014).
 
 use std::fmt;
 use std::num::NonZeroUsize;

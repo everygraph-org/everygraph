@@ -13,7 +13,7 @@ const series = (p, n) => Array.from({ length: n }, (_, i) => p + (i + 1));
 const failures = [];
 const check = (ok, what) => { if (!ok) failures.push(what); return ok ? 'ok' : 'FAIL'; };
 
-// The pairs of foundations.html § 9 and where each is used. Text 4.5:1; large text,
+// The pairs that foundations.html shows, and where each is used. Text 4.5:1; large text,
 // icons and control borders 3:1 (WCAG 2.2, 1.4.3 and 1.4.11).
 const NEED = { text: 4.5, graphic: 3 };
 const PAIRS = [
@@ -51,7 +51,7 @@ for (const bg of ['bg', 'map-bg']) {
   console.log(`  ${v.padEnd(4)} --d1…10 on --${bg} (worst)`.padEnd(42) + `3:1 | ${r.map(x => x.toFixed(2)).join(' | ')}  data marks`);
 }
 
-// Categorical separation (design/preview/style/SPEC.md, "The data palette is measured").
+// Categorical separation (SPEC.md, "The data palette").
 // All ten are shown with labels. On the map, d1–d9 are the anchors of the top-level regions and d10 the neutral;
 // region-family.js keeps every pair of regions that touch at 15 / 8 / 8, which data.html § 2 measures per map.
 const VISION = [null, 'protan', 'deutan'];
@@ -64,7 +64,7 @@ for (const t of THEMES) for (const [name, n, floor] of FLOORS) {
   console.log(`  ${v.padEnd(4)} ${t.padEnd(5)} ${name.padEnd(20)} ${w.map(x => x.toFixed(1)).join(' / ')}  [${floor.join(' / ')}]`);
 }
 
-// No data colour equals the accent or a status colour (SPEC.md, "Settled while building").
+// No data colour equals the accent or a status colour (SPEC.md, "Colour").
 // Accent floor: the ΔE the palette search keeps (search-palette.mjs). Status colours always
 // come with an icon or a word, so their floor is only "not equal": ΔE 2, about one
 // just-noticeable difference in OKLab.

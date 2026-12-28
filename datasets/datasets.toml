@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 #
-# The dataset registry of Everygraph (issue #5). Read by `everygraph-bench`, which
-# compiles this file in; the tables in datasets/README.md are generated from it with
-# `everygraph-bench list --write-readme datasets/README.md`.
+# The dataset registry of Everygraph. `everygraph-bench` compiles this file in, and
+# `everygraph-bench list --write-readme datasets/README.md` writes the tables of
+# datasets/README.md from it.
 #
 # No dataset is redistributed in this repository: each entry says where the source
 # publishes it and under which terms. Read the terms before using a dataset.
@@ -24,7 +24,7 @@
 #   generator     generated locally, never downloaded (see crates/everygraph-bench/src/datasets/synth.rs)
 #   [[dataset.file]]  name, url, mirrors, size (bytes), sha256, md5_published (by the source)
 #
-# How values were obtained (2026-11-25): sizes from the servers' Content-Length; SHA-256
+# Where the values come from: sizes from the servers' Content-Length; SHA-256
 # computed by `everygraph-bench fetch` on a fresh download unless the entry says otherwise;
 # counts from the source's dataset page (SNAP, GroupLens README, DIMACS10 page) or from the
 # `.properties` file (LAW). Where a file was also checked against the published counts, the
@@ -237,7 +237,7 @@ page = "https://meta.wikimedia.org/wiki/Research:Wikipedia_clickstream"
 licence = "CC0 1.0 (\"All Analytics datasets are available under the Creative Commons CC0 dedication\", dumps.wikimedia.org)."
 licence_url = "https://dumps.wikimedia.org/other/clickstream/readme.html"
 citation = "Wikimedia Foundation, Wikipedia clickstream (https://meta.wikimedia.org/wiki/Research:Wikipedia_clickstream). CC0 asks for no citation."
-notes = "The real positively weighted graph of tier 1: directed, weights are counts (a clicks-between-articles graph rather than a co-occurrence graph). The meta page says pairs with 10 or fewer observations are removed; the smallest count in this file is 10. The January 2024 file was still online on 2026-11-25; no promise of permanence was found."
+notes = "The real positively weighted graph of tier 1: directed, weights are counts (a clicks-between-articles graph rather than a co-occurrence graph). The meta page says pairs with 10 or fewer observations are removed; the smallest count in this file is 10. The source does not promise to keep the file online."
 unverified = ["nodes", "edges"]
 
 [[dataset.file]]
@@ -520,7 +520,7 @@ page = "https://snap.stanford.edu/data/com-LiveJournal.html"
 licence = "No licence stated by SNAP. SNAP asks that the dataset be cited."
 licence_url = "https://snap.stanford.edu/data/index.html"
 citation = "J. Yang and J. Leskovec. Defining and Evaluating Network Communities based on Ground-truth. ICDM, 2012."
-notes = "The graph of the first lab's headline numbers (docs/FINDINGS.md). Issue #5 listed it in tier 1; it is tier 2 here because its 124 MB are twice the rest of tier 1 together and CI needs no graph this large."
+notes = "Tier 2 because its 124 MB are more than the rest of tier 1 together, and CI needs no graph this large."
 unverified = ["licence"]
 local_only = true
 
@@ -547,7 +547,7 @@ page = "https://snap.stanford.edu/data/com-Orkut.html"
 licence = "No licence stated by SNAP. SNAP asks that the dataset be cited."
 licence_url = "https://snap.stanford.edu/data/index.html"
 citation = "J. Yang and J. Leskovec. Defining and Evaluating Network Communities based on Ground-truth. ICDM, 2012."
-notes = "SHA-256 computed from the lab's copy ($EVERYGRAPH_DATA/raw, downloaded 2026-11-24), whose size equals the server's Content-Length; SNAP publishes no checksum to compare with."
+notes = "The size of the file whose SHA-256 is here equals the server's Content-Length; SNAP publishes no checksum to compare with."
 unverified = ["licence"]
 local_only = true
 
@@ -574,7 +574,7 @@ page = "https://snap.stanford.edu/data/com-Friendster.html"
 licence = "No licence stated by SNAP. SNAP asks that the dataset be cited."
 licence_url = "https://snap.stanford.edu/data/index.html"
 citation = "J. Yang and J. Leskovec. Defining and Evaluating Network Communities based on Ground-truth. ICDM, 2012."
-notes = "9.4 GB compressed; at SNAP's ~0.7 MB/s per connection a single stream takes hours. SHA-256 computed from the lab's copy ($EVERYGRAPH_DATA/raw, downloaded 2026-11-24), whose size equals the server's Content-Length; it was not downloaded again, and SNAP publishes no checksum to compare with."
+notes = "9.4 GB compressed; at SNAP's ~0.7 MB/s per connection a single stream takes hours. The size of the file whose SHA-256 is here equals the server's Content-Length; SNAP publishes no checksum to compare with."
 unverified = ["licence"]
 local_only = true
 
@@ -596,12 +596,12 @@ nodes = 41652230
 edges = 1468365182
 counts_note = "nodes and arcs from twitter-2010.properties."
 format = "WebGraph BVGraph (.graph + .properties); the .offsets file is not published and is rebuilt by WebGraph"
-to_edge_list = "Needs a WebGraph reader: the optional webgraph feature of issue #720 (webgraph-rs), or the Java WebGraph tools (for example ArcListASCIIGraph) to write an arc list."
+to_edge_list = "Needs a WebGraph reader: the optional webgraph feature (webgraph-rs, #720), or the Java WebGraph tools (for example ArcListASCIIGraph) to write an arc list."
 page = "https://law.di.unimi.it/webdata/twitter-2010/"
 licence = "No licence stated by LAW. LAW asks to acknowledge WebGraph and LLP when publishing results; the crawl is by Kwak et al."
 licence_url = "https://law.di.unimi.it/datasets.php"
 citation = "H. Kwak, C. Lee, H. Park, S. Moon. What is Twitter, a social network or a news media? WWW 2010. Plus WebGraph (Boldi, Vigna, WWW 2004) and LLP (Boldi, Rosa, Santini, Vigna, WWW 2011)."
-notes = "Reading it needs the optional webgraph feature (issue #720). SHA-256 computed from the lab's copy ($EVERYGRAPH_DATA/raw); its MD5 equals the one LAW publishes in twitter-2010.md5sums, for both files. The direction of an arc (follower to followed or the reverse) is as described by LAW; not checked here."
+notes = "MD5 of both files equals the one LAW publishes in twitter-2010.md5sums. The direction of an arc (follower to followed or the reverse) is as described by LAW; not checked here."
 unverified = ["licence"]
 local_only = true
 
@@ -631,12 +631,12 @@ nodes = 39459925
 edges = 936364282
 counts_note = "nodes and arcs from uk-2005.properties."
 format = "WebGraph BVGraph (.graph + .properties); the .offsets file is not published and is rebuilt by WebGraph"
-to_edge_list = "Needs a WebGraph reader: the optional webgraph feature of issue #720 (webgraph-rs), or the Java WebGraph tools to write an arc list."
+to_edge_list = "Needs a WebGraph reader: the optional webgraph feature (webgraph-rs, #720), or the Java WebGraph tools to write an arc list."
 page = "https://law.di.unimi.it/webdata/uk-2005/"
 licence = "No licence stated by LAW. LAW asks to acknowledge WebGraph, LLP and UbiCrawler when publishing results."
 licence_url = "https://law.di.unimi.it/datasets.php"
 citation = "WebGraph (Boldi, Vigna, WWW 2004), LLP (Boldi, Rosa, Santini, Vigna, WWW 2011), UbiCrawler (Boldi, Codenotti, Santini, Vigna, 2004)."
-notes = "Reading it needs the optional webgraph feature (issue #720). Downloaded fresh; MD5 equals the one LAW publishes in uk-2005.md5sums, for both files."
+notes = "MD5 of both files equals the one LAW publishes in uk-2005.md5sums."
 unverified = ["licence"]
 local_only = true
 
@@ -671,7 +671,7 @@ page = "https://sparse.tamu.edu/DIMACS10/europe_osm"
 licence = "Derived from OpenStreetMap data (Geofabrik extract, March 2010). OpenStreetMap data of that date was published under CC BY-SA 2.0 (OpenStreetMap moved to the ODbL 1.0 in 2012); the DIMACS10 page states no terms of its own."
 licence_url = "https://www.openstreetmap.org/copyright"
 citation = "D. A. Bader, H. Meyerhenke, P. Sanders, D. Wagner (eds.). Graph Partitioning and Graph Clustering. 10th DIMACS Implementation Challenge, Contemporary Mathematics 588, 2013. Map data (c) OpenStreetMap contributors."
-notes = "The SuiteSparse copy of the DIMACS10 graph. The original METIS file at Georgia Tech (sites.cc.gatech.edu/dimacs10/archive/data/streets/europe.osm.graph.bz2) answered 403 on 2026-12-01; the SuiteSparse host answered 403 from mid-October to late November 2026. Use by anyone: CC BY-SA 2.0 and the ODbL both allow it, with attribution and share-alike; which of the two binds this 2010 extract today does not change that."
+notes = "The SuiteSparse copy of the DIMACS10 graph. The original METIS file at Georgia Tech (sites.cc.gatech.edu/dimacs10/archive/data/streets/europe.osm.graph.bz2) answers 403, and the SuiteSparse host sometimes does. Use by anyone: CC BY-SA 2.0 and the ODbL both allow it, with attribution and share-alike; which of the two binds this 2010 extract today does not change that."
 
 [[dataset.file]]
 name = "europe_osm.tar.gz"
@@ -795,7 +795,7 @@ nodes = 50636154
 edges = 1949412601
 counts_note = "nodes and arcs from sk-2005.properties."
 format = "WebGraph BVGraph (.graph + .properties), nodes in crawl order; the .offsets file is not published and is rebuilt by WebGraph"
-to_edge_list = "Needs a WebGraph reader: the optional webgraph feature of issue #720 (webgraph-rs), or the Java WebGraph tools (for example ArcListASCIIGraph) to write an arc list."
+to_edge_list = "Needs a WebGraph reader: the optional webgraph feature (webgraph-rs, #720), or the Java WebGraph tools (for example ArcListASCIIGraph) to write an arc list."
 page = "https://law.di.unimi.it/webdata/sk-2005/"
 licence = "No licence stated by LAW. LAW asks to acknowledge WebGraph, LLP and UbiCrawler when publishing results."
 licence_url = "https://law.di.unimi.it/datasets.php"
@@ -981,7 +981,7 @@ page = "https://download.geofabrik.de/europe/italy.html"
 licence = "Open Database License (ODbL) 1.0: OpenStreetMap data, (c) OpenStreetMap contributors. Use by anyone is allowed with attribution; a published derived database must be offered under the ODbL."
 licence_url = "https://www.openstreetmap.org/copyright"
 citation = "Map data (c) OpenStreetMap contributors, https://www.openstreetmap.org/copyright. Extract by Geofabrik GmbH."
-notes = "The natural-weights road graph from OpenStreetMap of the validation matrix; usa-road-d-usa is the one from TIGER/Line. Geofabrik keeps the extract of each 1 January (italy-YYMMDD.osm.pbf) beside the daily one; the published MD5 is in italy-260101.osm.pbf.md5. Every node of a road way is a node of the graph, as in the DIMACS road graphs, so most nodes have degree 2. Fetched 2026-12-07."
+notes = "The natural-weights road graph from OpenStreetMap of the validation matrix; usa-road-d-usa is the one from TIGER/Line. Geofabrik keeps the extract of each 1 January (italy-YYMMDD.osm.pbf) beside the daily one; the published MD5 is in italy-260101.osm.pbf.md5. Every node of a road way is a node of the graph, as in the DIMACS road graphs, so most nodes have degree 2."
 
 [[dataset.file]]
 name = "italy-260101.osm.pbf"
@@ -1007,7 +1007,7 @@ page = "http://webdatacommons.org/hyperlinkgraph/2012-08/download.html"
 licence = "The page: 'The extracted data is provided according the same terms of use, disclaimer of warranties and limitation of liabilities that apply to the Common Crawl corpus.' The Common Crawl terms of use grant 'a limited, non-assignable, non-transferable, non-sublicensable, non-exclusive, limited license to access and use' the data: use, but no right to pass the data on."
 licence_url = "https://commoncrawl.org/terms-of-use"
 citation = "R. Meusel, S. Vigna, O. Lehmberg, C. Bizer. Graph Structure in the Web - Revisited. WWW 2014 (Web Science Track)."
-notes = "The web graph of REPORT section 8.1 at host level (each node a host, an arc when a page of one host links a page of another); the page graph (128 billion arcs) is not registered. Local only: the terms allow each user to use the data but not to sublicense it. Fetched 2026-12-07; the server sent Last-Modified 2014-05-20."
+notes = "The web graph of the validation matrix at host level (each node a host, an arc when a page of one host links a page of another); the page graph (128 billion arcs) is not registered. Local only: the terms allow each user to use the data but not to sublicense it. The server's Last-Modified is 2014-05-20."
 local_only = true
 
 [[dataset.file]]
@@ -1033,7 +1033,7 @@ page = "https://help.openalex.org/access/snapshot/"
 licence = "CC0 1.0 Universal: the snapshot bucket holds the CC0 legal code in LICENSE.txt, and OpenAlex states that its data is in the public domain."
 licence_url = "https://openalex.s3.amazonaws.com/LICENSE.txt"
 citation = "J. Priem, H. Piwowar, R. Orr. OpenAlex: A fully-open index of scholarly works, authors, venues, institutions, and concepts. arXiv:2205.01833, 2022."
-notes = "The OpenAlex citation graph of REPORT section 8.1. The whole snapshot is 675 GB of works (464.8 million), partitioned by the date OpenAlex last updated each work, not by field or year; any topical slice needs it all, which is over the 50 GB a dataset may download here. This slice is one whole partition (23.2 GB, 25 files) with the complete reference list of each of its works, so out-degrees are exact and in-degrees count only citations from the slice. Its works span all years and fields (a sample of 6,000 had 13 references per work on average, two thirds of works none). Chosen over larger partitions (2026-09-29: 34.9 GB, 17.9 million works, about 175 million arcs) to stay in tier-2 size. Snapshot files are replaced at each release: the URLs hold until the partition is rewritten; the Internet Archive does not keep them. Fetched 2026-12-07 over plain HTTPS from the public bucket, without an account."
+notes = "The OpenAlex citation graph of the validation matrix. The whole snapshot is 675 GB of works (464.8 million), partitioned by the date OpenAlex last updated each work, not by field or year; any topical slice needs it all, which is over the 50 GB a dataset may download here. This slice is one whole partition (23.2 GB, 25 files) with the complete reference list of each of its works, so out-degrees are exact and in-degrees count only citations from the slice. Its works span all years and fields (a sample of 6,000 had 13 references per work on average, two thirds of works none). Larger partitions exist (34.9 GB, 17.9 million works); this one keeps the size of tier 2. Snapshot files are replaced at each release: the URLs hold until the partition is rewritten; the Internet Archive does not keep them. The public bucket serves them over plain HTTPS, without an account."
 
 [[dataset.file]]
 name = "part_0000.gz"
@@ -1185,7 +1185,7 @@ url = "https://openalex.s3.amazonaws.com/data/jsonl/works/updated_date=2026-10-0
 size = 923330024
 sha256 = "b66e3f52e0fec2784468fd8d529099ba4ec1e1e1b265309824f1c83e9f93ddfb"
 
-# ---------------------------------------------------------------- LDBC Graphalytics (issue #177)
+# ---------------------------------------------------------------- LDBC Graphalytics
 # Each archive holds <graph>.properties, <graph>.v, <graph>.e and the reference output of
 # each algorithm, <graph>-<ALGO> (BFS, CDLP, LCC, PR, SSSP, WCC). The oracle's `ldbc`
 # command reads the extracted directory.
@@ -1204,7 +1204,7 @@ counts_note = "Summed over the fourteen graphs (at most 50 vertices each), from 
 format = "tar.zst per graph: <g>.properties, <g>.v (one vertex id per line), <g>.e ('u v' or 'u v w', space-separated), <g>-BFS, -CDLP, -LCC, -PR, -SSSP, -WCC ('id value' per line)"
 to_edge_list = "unzstd, untar. <g>.e is the edge list; vertex ids are listed in <g>.v and are not contiguous. Undirected graphs list each edge once."
 page = "https://ldbcouncil.org/benchmarks/graphalytics/datasets/"
-licence = "No licence stated by LDBC for the data sets (checked on the data-sets page, 2026-11-26). The LDBC fair-use policy applies to results: unaudited numbers must not be called LDBC Benchmark Results."
+licence = "No licence stated by LDBC for the data sets (checked on the data-sets page). The LDBC fair-use policy applies to results: unaudited numbers must not be called LDBC Benchmark Results."
 licence_url = "https://ldbcouncil.org/benchmarks/fair-use-policies/"
 citation = "A. Iosup et al. The LDBC Graphalytics Benchmark. arXiv 2011.15028, v6, 2023."
 notes = "The test-* archives were updated on 2023-03-05 (Last-Modified), after the reference-output corrections of March 2023."
@@ -1309,7 +1309,7 @@ counts_note = "From the .properties file (meta.vertices, meta.edges), and equal 
 format = "tar.zst: graph500-22.properties, graph500-22.v (one vertex id per line), graph500-22.e ('u v' or 'u v w', space-separated), graph500-22-BFS, -CDLP, -LCC, -PR, -SSSP, -WCC ('id value' per line)"
 to_edge_list = "unzstd, untar. graph500-22.e is the edge list, each undirected edge listed once; vertex ids are listed in graph500-22.v."
 page = "https://ldbcouncil.org/benchmarks/graphalytics/datasets/"
-licence = "No licence stated by LDBC for the data sets (checked on the data-sets page, 2026-11-26). The LDBC fair-use policy applies to results: unaudited numbers must not be called LDBC Benchmark Results."
+licence = "No licence stated by LDBC for the data sets (checked on the data-sets page). The LDBC fair-use policy applies to results: unaudited numbers must not be called LDBC Benchmark Results."
 licence_url = "https://ldbcouncil.org/benchmarks/fair-use-policies/"
 citation = "A. Iosup et al. The LDBC Graphalytics Benchmark. arXiv 2011.15028, v6, 2023."
 notes = "Synthetic (Kronecker, Graph500 scale 22), generated by LDBC and published with reference outputs. Undirected. The .v file lists 2,396,657 of the 2^22 = 4,194,304 vertex ids of scale 22: vertices without edges are not in the data set."
@@ -1336,7 +1336,7 @@ counts_note = "From the .properties file (meta.vertices, meta.edges), and equal 
 format = "tar.zst: dota-league.properties, dota-league.v (one vertex id per line), dota-league.e ('u v' or 'u v w', space-separated), dota-league-BFS, -CDLP, -LCC, -PR, -SSSP, -WCC ('id value' per line)"
 to_edge_list = "unzstd, untar. dota-league.e is the edge list, each undirected edge listed once; vertex ids are listed in dota-league.v."
 page = "https://ldbcouncil.org/benchmarks/graphalytics/datasets/"
-licence = "No licence stated by LDBC for the data sets (checked on the data-sets page, 2026-11-26). The LDBC fair-use policy applies to results: unaudited numbers must not be called LDBC Benchmark Results."
+licence = "No licence stated by LDBC for the data sets (checked on the data-sets page). The LDBC fair-use policy applies to results: unaudited numbers must not be called LDBC Benchmark Results."
 licence_url = "https://ldbcouncil.org/benchmarks/fair-use-policies/"
 citation = "A. Iosup et al. The LDBC Graphalytics Benchmark. arXiv 2011.15028, v6, 2023."
 notes = "A real weighted graph from the Game Trace Archive, as packaged by LDBC with reference outputs."
@@ -1363,7 +1363,7 @@ counts_note = "From the .properties file (meta.vertices, meta.edges), and equal 
 format = "tar.zst: com-friendster.properties, com-friendster.v (one vertex id per line), com-friendster.e ('u v' or 'u v w', space-separated), com-friendster-BFS, -CDLP, -LCC, -PR, -SSSP, -WCC ('id value' per line)"
 to_edge_list = "unzstd, untar. com-friendster.e is the edge list, each undirected edge listed once; vertex ids are listed in com-friendster.v."
 page = "https://ldbcouncil.org/benchmarks/graphalytics/datasets/"
-licence = "No licence stated by LDBC for the data sets (checked on the data-sets page, 2026-11-26). The LDBC fair-use policy applies to results: unaudited numbers must not be called LDBC Benchmark Results."
+licence = "No licence stated by LDBC for the data sets (checked on the data-sets page). The LDBC fair-use policy applies to results: unaudited numbers must not be called LDBC Benchmark Results."
 licence_url = "https://ldbcouncil.org/benchmarks/fair-use-policies/"
 citation = "A. Iosup et al. The LDBC Graphalytics Benchmark. arXiv 2011.15028, v6, 2023."
 notes = "The same graph as the `com-friendster` entry (SNAP), with LDBC's vertex file and reference outputs. SNAP terms also apply: SNAP asks that the dataset be cited."
@@ -1391,12 +1391,12 @@ nodes = 988490691
 edges = 33877399152
 counts_note = "nodes and arcs from gsh-2015.properties: about 34 billion arcs."
 format = "WebGraph BVGraph (.graph + .properties); the .offsets file is not published and is rebuilt by WebGraph"
-to_edge_list = "Needs a WebGraph reader: the optional webgraph feature of issue #720 (webgraph-rs). An arc list would be hundreds of GB: process it in BVGraph form."
+to_edge_list = "Needs a WebGraph reader: the optional webgraph feature (webgraph-rs, #720). An arc list would be hundreds of GB: process it in BVGraph form."
 page = "https://law.di.unimi.it/webdata/gsh-2015/"
 licence = "No licence stated by LAW. LAW asks to acknowledge WebGraph, LLP and BUbiNG when publishing results."
 licence_url = "https://law.di.unimi.it/datasets.php"
 citation = "WebGraph (Boldi, Vigna, WWW 2004), LLP (Boldi, Rosa, Santini, Vigna, WWW 2011), BUbiNG (Boldi, Marino, Santini, Vigna, 2018)."
-notes = "Not downloaded (8.7 GB): SHA-256 is not pinned, so `fetch` needs --allow-unpinned and checks the MD5 that LAW publishes. Pin the SHA-256 it reports. LAW graphs above 10 billion arcs, as listed on 2026-11-25: uk-2014 (47.6 B arcs, 7.8 GB), gsh-2015 (33.9 B, 8.7 GB), clueweb12 (42.6 B, 11.9 GB), eu-2015 (91.8 B, 13.7 GB). gsh-2015 is chosen as a crawl not limited to one country domain; uk-2014 is the smaller download."
+notes = "Not downloaded (8.7 GB): SHA-256 is not pinned, so `fetch` needs --allow-unpinned and checks the MD5 that LAW publishes. Pin the SHA-256 it reports. The LAW graphs above 10 billion arcs: uk-2014 (47.6 B arcs, 7.8 GB), gsh-2015 (33.9 B, 8.7 GB), clueweb12 (42.6 B, 11.9 GB), eu-2015 (91.8 B, 13.7 GB). gsh-2015 is chosen as a crawl not limited to one country domain; uk-2014 is the smaller download."
 unverified = ["licence", "sha256"]
 local_only = true
 
@@ -1425,7 +1425,7 @@ edges = 80801161
 format = "Edge list: '#' header, then 'u\\tv' with u < v"
 to_edge_list = "Drop '#' lines."
 licence = "Generated by everygraph-bench; no third-party terms."
-notes = "The scale graph without a giant component: about 12 million components. Same law as the lab's forest26 (g1tool), not the same bytes."
+notes = "The scale graph without a giant component: about 12 million components."
 generator = { kind = "forest", scale = 26, max_component = 10000, seed = 20261130 }
 
 [[dataset.file]]
@@ -1446,7 +1446,7 @@ edges = 536870912
 format = "Edge list: '#' header, then 'u\\tv' per row; rows may repeat and may be loops"
 to_edge_list = "Drop '#' lines. Rows are R-MAT draws in generation order: ingest with --duplicates collapse and the default --self-loops drop to get the simple graph Graph500 uses."
 licence = "Generated by everygraph-bench; no third-party terms."
-notes = "Nodes counts ids, some of them isolated; edges counts rows, with repeats and loops. The skewed graph at scale: about 537 million rows. Same parameters as the lab's kron25 (g1tool), not the same bytes."
+notes = "Nodes counts ids, some of them isolated; edges counts rows, with repeats and loops. The skewed graph at scale: about 537 million rows."
 generator = { kind = "rmat", scale = 25, edge_factor = 16, a = 450, b = 220, c = 220, seed = 20261130 }
 
 [[dataset.file]]
@@ -1467,7 +1467,7 @@ edges = 536870911
 format = "Edge list: '#' header, then 'u\\tv' with u < v"
 to_edge_list = "Drop '#' lines."
 licence = "Generated by everygraph-bench; no third-party terms."
-notes = "Above 2^27 nodes, with local access: the scale subset of the validation matrix. The path of the review's r8 E1, without its repeated pair."
+notes = "Above 2^27 nodes, with local access: the scale subset of the validation matrix."
 generator = { kind = "path", n = 536870912 }
 
 [[dataset.file]]
@@ -1488,7 +1488,7 @@ edges = 1610612736
 format = "Edge list: '#' header, then 'u\\tv' per row; rows may repeat and may be loops"
 to_edge_list = "Drop '#' lines. Both ends of a row are uniform over the ids: ingest with --duplicates collapse and the default --self-loops drop."
 licence = "Generated by everygraph-bench; no third-party terms."
-notes = "Nodes counts ids, about 0.25% of them never drawn; edges counts rows, with repeats and loops. Above 2^27 nodes, with random access: the scale subset of the validation matrix, as the uniform graph of the review's r8 E1 (6 entries per node)."
+notes = "Nodes counts ids, about 0.25% of them never drawn; edges counts rows, with repeats and loops. Above 2^27 nodes, with random access: the scale subset of the validation matrix (6 entries per node)."
 generator = { kind = "rmat", scale = 29, edge_factor = 3, a = 250, b = 250, c = 250, seed = 20261201 }
 
 [[dataset.file]]

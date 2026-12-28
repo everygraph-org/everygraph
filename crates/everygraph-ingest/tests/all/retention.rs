@@ -5,9 +5,8 @@
 //! anonymous memory of the process is some bytes above what it held before plus what
 //! the ledger still holds (the dictionary). That excess must not grow with the number
 //! of keys: an allocator that keeps freed blocks holds more of them the longer the
-//! build runs, until the process exceeds the budget it was promised
-//! (`design/DECISIONS.md`, "The memory promise covers the process";
-//! `docs/research/sota-testing.md`, challenge 3). With the build's large buffers from
+//! build runs, until the process exceeds the budget it was promised (ADR 0035).
+//! With the build's large buffers from
 //! `everygraph_io::PAGES`, they are given back when freed.
 //!
 //! The excess is read after the build, not at its peak. The ledger counts a block when
@@ -16,8 +15,8 @@
 //!
 //! What it catches: buffers that go back to glibc's heap instead of the page backend,
 //! at these sizes. What it does not: the choice of the backend's threshold, whose effect
-//! shows at hundreds of millions of keys (the benchmark's `build-500m`), and memory held
-//! during the build but given back before it returns.
+//! shows at hundreds of millions of keys, and memory held during the build but given back
+//! before it returns.
 //!
 //! Each build runs in a child process, this test binary again, so that no allocator
 //! state carries from one size to the next. The control test runs the same builds on

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The edge-map framework (DESIGN D12, ADR 0012). A kernel body is written once, as a
-//! closure over one node and its list. It runs over every [`Source`]: raw arrays, the
-//! compressed format in the heap, memory-mapped or streamed, and filtered views of
-//! either. It runs in many short calls.
+//! The edge-map framework (ADR 0012). A kernel body is written once, as a closure over
+//! one node and its list. It runs over every [`Source`]: raw arrays, the compressed
+//! format in the heap, memory-mapped or streamed, and filtered views of either. It runs
+//! in many short calls.
 //!
 //! # Drivers
 //!
@@ -63,7 +63,7 @@
 //!
 //! Every driver returns a reduction: a [`Reduce`] value that the body adds to through
 //! `&mut A`. The result does not depend on the thread count, the chunk size, the batch
-//! size or the source (DESIGN D14):
+//! size or the source (ADR 0014):
 //!
 //! - **Reduction blocks.** The nodes are cut into fixed blocks of at most
 //!   [`EdgeMap::block_nodes`] nodes, which end early past the entries of four times that
@@ -92,10 +92,10 @@
 //!   in different orders, so they are not interchangeable.
 //! - **Global scalars** (a dangling mass, a residual, a total) reduce into
 //!   [`ExactSum`]: its value does not depend on how the values are grouped, so it does
-//!   not rely on the reduction blocks either (`docs/research/sota-numerics.md`, R6).
+//!   not rely on the reduction blocks either (`docs/spec/numerics.md`, R6).
 //!   No float reduces through the blocks: there is no [`Reduce`] for `f32` or `f64`.
 //!   The blocks are a choice of this version, cut by node count; integers and
-//!   [`ExactSum`] give the same value however they are cut (DESIGN D14).
+//!   [`ExactSum`] give the same value however they are cut (ADR 0014).
 //! - **Views.** A [`View`] hands out the same lists, in the same ids, as a mask and
 //!   materialized, so the two forms share their blocks too.
 //!
@@ -138,9 +138,9 @@
 //! many times per entry, and the compiler cannot see that they are in range. Each
 //! source checks its lists once, in the memory it hands them out from, and a `Node<'g>`
 //! carries the proof (a generative lifetime brand, as in `GhostCell`). The bounds checks
-//! cost up to a third of the time of WCC (FINDINGS § K). `Raw` over a memory map relies
-//! also on the invariant of `everygraph-io`'s `src/sys/`: no writer changes a mapped
-//! file.
+//! cost up to a third of the time of WCC (`docs/FINDINGS.md`, "Constants of the code").
+//! `Raw` over a memory map relies also on the invariant of `everygraph-io`'s `src/sys/`:
+//! no writer changes a mapped file.
 //!
 //! Miri test: `MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-ignore-leaks" cargo +nightly miri
 //! test -p everygraph-kernels --lib edge_map::`, and `everygraph-memtest`'s `--test
@@ -209,12 +209,12 @@ pub fn set_tasks_bytes<A>(nodes: u32, sets: u64) -> u64 {
 /// that would take it past this many entries (a node counts its degree plus one). A run
 /// is one task, so a body that does little per entry keeps the work per task of a group
 /// of [`FRONTIER_GRAIN`] nodes of degree up to 127: a fork costs more than such a body
-/// (FINDINGS § K).
+/// (`docs/FINDINGS.md`, "Constants of the code").
 pub const RUN_ENTRIES: usize = 1 << 15;
 
 /// Entries of a part of a long list: `EdgeMap::push_set` cuts a list of more entries into
-/// parts at multiples of it. `PASGAL` cuts lists at 1,024 entries, Parallel-KCore at 128
-/// (`docs/research/sota-review-2026-11.md`, S3). Under Miri 64, so that a test graph
+/// parts at multiples of it. `PASGAL` cuts lists at 1,024 entries, Parallel-KCore at 128.
+/// Under Miri 64, so that a test graph
 /// small enough to interpret still has lists of several parts.
 pub const PART_ENTRIES: usize = PART.get();
 const PART: NonZeroUsize = NonZeroUsize::new(if cfg!(miri) { 64 } else { 1024 }).expect("non-zero");
@@ -325,8 +325,8 @@ pub struct Settings {
 }
 
 impl Default for Settings {
-    /// Tasks of 2^16 entries and batches of 8,192 entries (FINDINGS § M1-13); no
-    /// prefetch; scans in node order.
+    /// Tasks of 2^16 entries and batches of 8,192 entries (`docs/FINDINGS.md`, "Storage
+    /// and node orders"); no prefetch; scans in node order.
     fn default() -> Self {
         Self {
             chunk_entries: 1 << 16,

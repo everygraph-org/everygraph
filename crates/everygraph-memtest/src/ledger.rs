@@ -2,7 +2,7 @@
 
 //! [`Ledger`], the accountant of a measured run: a [`Budget`] that tells the counting
 //! allocator what it holds and which phase reserves, counts its reservations, and can
-//! refuse the k-th one (DESIGN D2: every allocation is fallible, so every refusal must
+//! refuse the k-th one (ADR 0002: every allocation is fallible, so every refusal must
 //! end in a typed error).
 //!
 //! The heap tests of other crates include this file and [`counting`] by `#[path]`

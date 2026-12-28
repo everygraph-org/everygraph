@@ -911,7 +911,9 @@ mod tests {
     /// not; a range more adds 16 B to it beside its bitmap, and a group its cells.
     #[test]
     fn a_settled_set_of_full_ranges_holds_no_table() {
-        let flat = |ranges: u64| widen(CONTAINERS) * 24 + ranges * BITMAP_BYTES;
+        // A cell is a pointer: 8 B, or 4 B where addresses have 32 bits.
+        let cell = widen(size_of::<usize>());
+        let flat = |ranges: u64| widen(CONTAINERS) * 3 * cell + ranges * BITMAP_BYTES;
         let full =
             |ranges: usize| DenseBits::bytes_holding((0..ranges).map(|c| (c, 1 << CONTAINER_BITS)));
         for ranges in [1, GROUP, GROUP + 1, 5_376, 48_640, 48_704, CONTAINERS] {
@@ -920,15 +922,18 @@ mod tests {
             let ranges = widen(ranges);
             assert_eq!(
                 held.filled - held.settled,
-                ranges * TABLE_BYTES + 8_192 * groups + 1_024
+                ranges * TABLE_BYTES + (1_024 * groups + 128) * cell
             );
             assert_eq!(
                 held.settled,
-                1_024 + groups * widen(GROUP) * 16 + ranges * BITMAP_BYTES
+                (128 + groups * widen(GROUP) * 2) * cell + ranges * BITMAP_BYTES
             );
             assert!(held.settled < flat(ranges), "{ranges}");
         }
-        assert_eq!(flat(65_536) - full(CONTAINERS).settled, 523_264);
+        assert_eq!(
+            flat(65_536) - full(CONTAINERS).settled,
+            (65_536 - 128) * cell
+        );
     }
 
     /// A table holds every key of a range up to its most, the key 0 and the key 1 apart,

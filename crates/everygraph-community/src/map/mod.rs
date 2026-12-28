@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The map tree (DESIGN D16, ADR 0016): a partition shaped into regions of bounded
-//! fan-out that the map can lay out.
+//! The map tree (ADR 0016): a partition shaped into regions of bounded fan-out that the
+//! map can lay out.
 //!
 //! - **The partition T** is kept exactly: its communities are regions of kind
 //!   [`Kind::Community`], at whatever depth.
@@ -78,8 +78,7 @@ pub enum Kind {
 pub enum SuperLevel {
     /// When the partition needs more than `F − 1` communities to cover 90% of the
     /// nodes. On a rebuild, `previous` is the decision of the map it replaces, kept
-    /// while the count stays within `F ± F/8` (`design/DECISIONS.md`, "The map's super
-    /// level").
+    /// while the count stays within `F ± F/8` (ADR 0016).
     Auto {
         /// Whether the previous map of the same graph had one; `None` for a first map.
         previous: Option<bool>,
@@ -273,7 +272,7 @@ impl Children {
 
 /// The map tree of `partition` (one community per node, below the node count), found
 /// on `source` by Leiden with `options.leiden`. Deterministic Leiden gives the same tree
-/// at any thread count, chunking and source (DESIGN D14).
+/// at any thread count, chunking and source (ADR 0014).
 ///
 /// # Errors
 ///

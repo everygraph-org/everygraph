@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Floating point that gives the same bits on every supported platform (DESIGN D14).
+//! Floating point that gives the same bits on every supported platform (ADR 0014).
 //!
-//! The rules are those of `docs/research/sota-numerics.md` § 4 (R1–R15); this module
+//! The rules are those of `docs/spec/numerics.md` (R1–R15); this module
 //! holds the pieces that code needs to follow them:
 //!
 //! - **Transcendentals.** `f64::sin` and its relatives call the platform's maths
@@ -33,7 +33,7 @@
 //! [`NUMERICS`] and [`LIBM_VERSION`] are the values of the provenance parameters
 //! `numerics` and `libm` (`docs/spec/eg-container.md` § 6). No writer records them.
 
-/// The version of the rule list of `docs/research/sota-numerics.md` § 4 that the
+/// The version of the rule list of `docs/spec/numerics.md` that the
 /// engine follows: the provenance parameter `numerics`.
 pub const NUMERICS: u32 = 1;
 
@@ -41,7 +41,7 @@ pub const NUMERICS: u32 = 1;
 /// `=` in `Cargo.toml`: the provenance parameter `libm`.
 pub const LIBM_VERSION: &str = "0.2.16";
 
-/// The NaN every result stores: quiet, positive, no payload (`docs/spec/eg-container.md` § 2).
+/// The NaN every result stores: quiet, positive, no payload (`docs/spec/eg-container.md` § 1).
 pub const CANONICAL_NAN: f64 = f64::from_bits(0x7FF8_0000_0000_0000);
 
 /// The `f32` NaN every result stores.

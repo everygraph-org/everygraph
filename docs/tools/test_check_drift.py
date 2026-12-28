@@ -101,10 +101,8 @@ class Drift(unittest.TestCase):
                     found = re.sub("^(?:https.*dev/|issues/|see:)", "", cite.strip("`"))
                     self.assertFails(f"{rel}:1: cites '{found}' of the old plan")
                     (self.repo.root / rel).unlink()
-        self.repo.write("docs/x.md", f"`lab/{name}-x/run.py`, `0123abcd:{plan}LATER.md`, "
-                                     f"ring-30x5, `{{repo}}/lab/{name}-x/a.py`, 0123abcd:lab/{name}.\n")
-        for record in ["lab/p/README.md", "bench/results/r.md", "docs/research/n.md"]:
-            self.repo.write(record, f"See {name}.\n")
+        self.repo.write("docs/x.md", f"`0123abcd:{plan}LATER.md`, ring-30x5, 0123abcd:lab/{name}.\n")
+        self.repo.write("bench/results/r.md", f"See {name}.\n")
         self.assertEqual(self.repo.errors(), [])
 
     def test_line_number_in_an_open_issue(self):
@@ -131,30 +129,22 @@ class Drift(unittest.TestCase):
         self.assertEqual(check_drift.unsafe_modules(self.repo.root, [rel, "crates/a/src/x.rs"]),
                          [rel])
 
-    def test_unsafe_named_in_a_comment_or_under_lab_is_not_a_module(self):
+    def test_unsafe_named_in_a_comment_is_not_a_module(self):
         self.repo.write("crates/a/src/y.rs", "// no #![allow(unsafe_code)] here\n")
-        self.repo.write("lab/p/src/main.rs", "#![allow(unsafe_code)]\n")
         self.assertEqual(self.repo.errors(), [])
 
-    def test_a_cited_card_id_names_a_card(self):
-        # Built from parts, so that this file cites no card itself.
-        review = "docs/research/review-2026-12"
-        card, absent = "zheng-2015-" "flashgraph", "liu-2017-" "graphene"
-        link = lambda target: "[card](" + target + ")"
-        self.repo.write(f"{review}/r1/cards.md", f"# r1\n\n## {card}\n\nA note.\n")
-        self.repo.write(f"{review}/r1/synthesis.md",
-                        f"FlashGraph ({card}, {link('cards.md#' + card)}) on sk-2005-sym; "
-                        f"`{absent}.pdf`; review-2026-12.\n")
-        self.repo.issue = f"As {card} shows.\n"
+    def test_a_private_name_in_a_document(self):
+        for name in ["DESIGN D9", "`docs/DESIGN.md` D14", "§ M1-13", "`REPORT.md` § 8", "sota-kernels",
+                     "r5 E1", "r9-dynamic § 3", "milestone F2"]:
+            with self.subTest(name=name):
+                self.repo.write("docs/x.md", f"As {name} says.\n")
+                self.assertFails("docs/x.md:1: has the private name")
+        # A pinned path keeps its words, and so do a record and the code.
+        self.repo.write("docs/x.md", "ADR 0009, `0123abcd:docs/research/sota-kernels.md`, issue #7, "
+                                     "the bytes `F2 01`, R6, sk-2005.\n")
+        for rel in ["bench/results/r.md", "crates/a/src/y.rs"]:
+            self.repo.write(rel, "// DESIGN D9\n")
         self.assertEqual(self.repo.errors(), [])
-        self.repo.issue = f"As {absent} shows.\n"
-        self.assertFails(f"#8:1: cites '{absent}', which is no card")
-        self.repo.issue = "Open work.\n"
-        self.repo.write(f"{review}/r2/synthesis.md", link("../r1/cards.md#" + card) + "\n")
-        self.assertEqual(self.repo.errors(), [])
-        self.repo.write(f"{review}/r2/synthesis.md", link("../r1/cards.md#" + absent) + "\n")
-        self.assertFails(f"links ../r1/cards.md#{absent}, which is no heading of "
-                         f"{review}/r1/cards.md")
 
     def test_a_cited_path_or_test_that_history_removed(self):
         def commit():
@@ -166,7 +156,6 @@ class Drift(unittest.TestCase):
                  "`results.txt`, `docs/later.md` and `$DATA/old.rs`.\n")
         self.repo.write(old, "#[test]\nfn a_test_that_was_renamed() {}\n")
         self.repo.write("docs/x.md", cites)
-        self.repo.write("lab/p/README.md", f"Was in `{old}`.\n")
         commit()
         self.assertEqual(self.repo.errors(), [])
         (self.repo.root / old).unlink()
@@ -178,7 +167,7 @@ class Drift(unittest.TestCase):
                        "docs/x.md:1: cites the test `a_test_that_was_renamed`"]:
             self.assertTrue(any(needle in e for e in errors), errors)
         self.assertEqual(len(errors), 3, errors)
-        # An open issue is checked; lab/, a fenced block and a ticked box are not.
+        # An open issue is checked; a fenced block and a ticked box are not.
         self.repo.write("docs/x.md", f"```\ncat {old}\n```\n")
         self.repo.issue = f"- [x] Was in `{old}`.\n- [ ] Move `{old}`.\n"
         self.assertEqual(self.repo.errors(),

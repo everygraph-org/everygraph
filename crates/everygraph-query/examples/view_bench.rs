@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The benchmark of filtered views (#93, ADR 0010, `bench/specs/views.toml`): a kernel
-//! on the whole graph, on a view held as a mask, and on the same view materialized, on
-//! a CSR directory of the dataset registry (`offsets.u64`, `targets.u32`), raw arrays in
-//! the heap, timed inside the process.
+//! The benchmark of filtered views (ADR 0010, `bench/specs/views.toml`): a kernel on the
+//! whole graph, on a view held as a mask, and on the same view materialized, on a CSR
+//! directory of the dataset registry (`offsets.u64`, `targets.u32`), raw arrays in the
+//! heap, timed inside the process.
 //!
 //! ```text
 //! view_bench --graph DIR --select edges|nodes --keep PERCENT

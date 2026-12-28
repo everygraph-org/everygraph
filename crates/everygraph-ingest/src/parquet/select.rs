@@ -80,7 +80,8 @@ pub(super) fn select(
     };
     let bytes = |l: Leaf| matches!(l.physical, Physical::ByteArray | Physical::Fixed(_));
     // An id is compared by its integer or its bytes: a column whose equal values may
-    // differ in their bytes, or that holds numbers, is refused (design/DECISIONS.md).
+    // differ in their bytes, or that holds numbers, is refused
+    // (`docs/spec/graph-semantics.md` § 2.6).
     let id_role = |f: usize, what: &str| {
         let l = leaf(f, what)?;
         if integer(l) && l.logical == Logical::Unsigned {

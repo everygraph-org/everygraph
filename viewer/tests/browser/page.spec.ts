@@ -479,19 +479,19 @@ test("after a file that is no map another one can be chosen, and the name of a f
   await expect(page.locator("img, b")).toHaveCount(0);
   await expect(page.getByRole("button")).toHaveText(words.CHOOSE);
   await page.locator("input").setInputFiles(fileURLToPath(new URL("../out/maps/full.egmap", DIST)));
-  await expect(page.locator(".caption")).toHaveText("Distance is not a measurement · 47 nodes · 130 edges");
+  await expect(page.locator(".caption")).toContainText("Distance is not a measurement · 47 nodes · 130 edges · 14 of 16 connected pairs drawn");
 });
 
 test("viewer.html shows a map from its address, and opened from a disk one that the user chooses", async ({ page, server }) => {
-  const caption = "Distance is not a measurement · 47 nodes · 130 edges";
+  const caption = "Distance is not a measurement · 47 nodes · 130 edges · 14 of 16 connected pairs drawn";
   await page.goto(`${server.url}/viewer.html?map=maps/full.egmap`);
-  await expect(page.locator(".caption")).toHaveText(caption);
+  await expect(page.locator(".caption")).toContainText(caption);
   const asked: string[] = [];
   page.on("request", (request) => asked.push(request.url()));
   await page.goto(new URL("viewer.html", DIST).href);
   await alert(page, words.FOLDER);
   await page.locator("input").setInputFiles(fileURLToPath(new URL("../out/maps/full.egmap", DIST)));
-  await expect(page.locator(".caption")).toHaveText(caption);
+  await expect(page.locator(".caption")).toContainText(caption);
   const isInside = await page.evaluate(() => document.fonts.ready.then((fonts) => [...fonts].map(({ family, status }) => `${family} ${status}`)));
   expect(isInside.map((font) => font.replaceAll('"', ""))).toEqual(["Inter loaded", "JetBrains Mono loaded"]);
   expect(asked.filter((url) => !/^(?:file|blob|data):/.test(url)), "it needs nothing from a server").toEqual([]);

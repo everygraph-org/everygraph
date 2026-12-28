@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 //
 // Probe: entropy-seeded and version-dependent generators (rule R9 of
-// docs/research/sota-numerics.md). The paths of the list resolve once `rand` is a
+// docs/spec/numerics.md). The paths of the list resolve once `rand` is a
 // dependency; `cargo deny` refuses the dependency itself.
 //
 // dependency: rand = { version = "0.9", default-features = false, features = ["std", "std_rng", "thread_rng", "os_rng"] }

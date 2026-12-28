@@ -9,7 +9,7 @@
 //! ThreadSanitizer this program must be reported with "data race". If it is not, the
 //! ThreadSanitizer job no longer proves anything about the code it checks.
 //!
-//! `everygraph-core` forbids `unsafe`, so a racy test cannot live there.
+//! `everygraph-core` denies `unsafe`, so a racy test cannot live there.
 
 use std::num::NonZeroUsize;
 

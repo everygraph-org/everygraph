@@ -196,8 +196,8 @@ type Outcome = (usize, Result<(), String>, Option<Option<u64>>);
 proptest! {
     #![proptest_config(everygraph_oracle::strategies::config(64))]
 
-    /// Calls admitted at once from several threads into one ledger (ADR 0031, "Promise
-    /// 2"), on synthetic counts: each plans in what the ledger has left, at its default
+    /// Calls admitted at once from several threads into one ledger (ADR 0031, "The guarantee
+    /// of memory"), on synthetic counts: each plans in what the ledger has left, at its default
     /// or at a budget it asks for, and is granted or refused before any work. The grants
     /// together stay within the ledger: every call that was granted then reserves all
     /// that its plan counts, or its whole budget when it is decided at its checkpoint, at

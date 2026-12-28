@@ -26,7 +26,7 @@ ignored = ["libfuzzer-sys"]
 libfuzzer-sys = "0.4"
 everygraph-fuzz-harness = { path = "../../../tools/fuzz-harness" }
 everygraph-core = { path = "../../everygraph-core", default-features = false }
-everygraph-ingest = { path = ".." }
+everygraph-ingest = { path = "..", features = ["test-hooks"] }
 # To wrap the input in a gzip member, with the backend the reader uses.
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 # To write the valid files that the `parquet` target damages.

@@ -27,8 +27,9 @@ pub fn compute(g: &Graph, p: &Projection, kernel: &Kernel) -> Option<Output> {
         Kernel::IngestReport => Output::Counts(p.report()),
         Kernel::Degree => Output::Ints(
             (0..n)
-                // On a directed graph: distinct neighbours in either direction, the
-                // degree in the undirected projection (design/DECISIONS.md, Q10).
+                // On a directed graph, the degree in the undirected projection: distinct
+                // neighbours in either direction
+                // (`docs/spec/graph-semantics.md` § 6).
                 .map(|v| Some(to_u64(p.undirected.degree(v)) + 2 * kept(v)))
                 .collect(),
         ),

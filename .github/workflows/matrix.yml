@@ -3,12 +3,12 @@
 # The validation matrix on the free GitHub-hosted runners (ADR 0030; bench/matrix.toml,
 # subset `runner`): x86-64 Linux, arm64 Linux, macOS arm64 (16 KiB pages) and Windows.
 # Each job builds the shipped profile, fetches and ingests the tier-1 graphs, runs every
-# cell of the subset with `tools/matrix.py laptop` (the owner's laptop runs the same
+# cell of the subset with `tools/matrix.py laptop` (a laptop runs the same
 # command) and uploads its rows. The last job reads the rows of all four machines
 # together: one hash per graph and operation across machines is one of the guarantees.
 #
 # On runners only counts, peaks, bits, refusals, ratios inside one job and measured
-# rates are results, never absolute times (REPORT § 8.3). The repository is public, so
+# rates are results, never absolute times (bench/README.md). The repository is public, so
 # the standard runners cost nothing; each job's minutes are in its step summary.
 #
 # The report fails only on a guarantee broken outside the known list of bench/matrix.toml

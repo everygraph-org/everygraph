@@ -4,9 +4,11 @@
 import { showMap, type MapHandle } from "../core/map.ts";
 import { EgmapError, VersionError } from "../format/bytes.ts";
 import { openMap, type OpenMap } from "../load/open.ts";
+import { everyLine } from "../links/layer.ts";
 import type { LineRule } from "../links/line.ts";
 import { SourceError } from "../source/bytes.ts";
 import { caption } from "../tools/caption.ts";
+import { connections } from "../tools/connections.ts";
 import { gestures } from "../tools/gestures.ts";
 import { notices } from "../tools/notices.ts";
 import * as words from "../words.ts";
@@ -18,7 +20,7 @@ declare const FONTS: readonly { readonly family: string; readonly weight: string
 
 export interface ShowOptions {
   readonly theme?: "dark" | "light";
-  /** Which lines are drawn; none without it. */
+  /** Which lines are drawn; without it, those of every open region. */
   readonly links?: LineRule;
   /** Ends the loading, and `show` fails with its reason. A map that is there is ended by `stop`. */
   readonly signal?: AbortSignal;
@@ -102,7 +104,7 @@ function noticeOf(e: unknown, name: string): words.Notice {
 
 /** Shows the map at a URL, or from a file of the user, in an element that has a size. */
 export async function show(place: HTMLElement, from: string | File, options: ShowOptions = {}): Promise<Showing> {
-  const { theme = "dark", links, signal } = options;
+  const { theme = "dark", links = everyLine, signal } = options;
   const none: Showing = { map: null, stop: () => place.shadowRoot?.replaceChildren() };
   if (typeof from === "string" && !URL.canParse(from, document.baseURI)) {
     sayInstead(place, words.NO_LINK(from), options);
@@ -119,7 +121,7 @@ export async function show(place: HTMLElement, from: string | File, options: Sho
     // The source has three quarters of it, and the tiles that stand in for others the rest.
     source = await openMap(from, bytes * 0.75, until);
     const drawn = await showMap(root, source, {
-      links, keepBytes: bytes * 0.25, tools: [gestures, notices, caption], signal: until,
+      links, keepBytes: bytes * 0.25, tools: [gestures, notices, caption, connections], signal: until,
     });
     if (drawn === null) {
       source.close();

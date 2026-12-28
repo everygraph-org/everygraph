@@ -23,7 +23,8 @@ use everygraph_format::container::Writer;
 use super::fill::Chunked;
 use super::{BuildError, Duplicates};
 use crate::ids::{Buf, Scratch};
-use crate::text::{self, Batch, Layout as TextLayout, Times};
+use crate::table::{Column, Columns, Edges};
+use crate::text::{self, Times};
 
 /// What the lists of the build are made of.
 pub(super) trait Item: Copy + Default + Send + Sync + 'static {
@@ -47,8 +48,8 @@ pub(super) trait FromRow: Item {
     type Payload: Copy + Default + Send + Sync + 'static;
 
     fn new(target: u32, payload: Self::Payload) -> Self;
-    /// What row `row` of `batch` carries; `at` is its position in the input.
-    fn payload(batch: &Batch, row: usize, at: u64) -> Self::Payload;
+    /// What row `row` of `edges` carries; `at` is its position in the input.
+    fn payload(edges: &Edges<'_>, row: usize, at: u64) -> Self::Payload;
 }
 
 impl FromRow for u32 {
@@ -57,7 +58,7 @@ impl FromRow for u32 {
     fn new(target: u32, (): ()) -> Self {
         target
     }
-    fn payload(_: &Batch, _: usize, _: u64) {}
+    fn payload(_: &Edges<'_>, _: usize, _: u64) {}
 }
 
 impl Item for u32 {
@@ -85,8 +86,10 @@ impl Item for u32 {
     }
 }
 
-/// The row of an item: its position in the input (`block << 32 | row`, which increases
-/// along the input), its weight and its time (0 for a column the graph does not have).
+/// The row of an item: its position in the input ([`EdgeTable::first_row`]), which increases
+/// along the input, its weight and its time (0 for a column the graph does not have).
+///
+/// [`EdgeTable::first_row`]: crate::table::EdgeTable::first_row
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct Row {
     pub(super) at: u64,
@@ -111,11 +114,11 @@ impl FromRow for Tagged {
     fn new(target: u32, row: Row) -> Self {
         Self { target, row }
     }
-    fn payload(batch: &Batch, row: usize, at: u64) -> Row {
+    fn payload(edges: &Edges<'_>, row: usize, at: u64) -> Row {
         Row {
             at,
-            weight: batch.weight.as_ref().map_or(0.0, |w| w[row]),
-            time: batch.time.as_ref().map_or(0, |t| t[row]),
+            weight: edges.weight.map_or(0.0, |w| w[row]),
+            time: edges.time.map_or(0, |t| t[row]),
         }
     }
 }
@@ -421,15 +424,15 @@ impl Layouts {
     }
 }
 
-/// The columns stored for the weight and time columns of `layout` under `duplicates`,
+/// The columns stored for the weight and time of the table's `columns` under `duplicates`,
 /// and the `edges` of `duplicates="sum"` (`docs/spec/eg-columns.md` § 6;
-/// `docs/spec/graph-semantics.md` § 2.4). Text gives `float64` weights, and times of the
-/// type that [`Times`] says, never null.
-pub(super) fn outputs(layout: &TextLayout, duplicates: Duplicates) -> Vec<Out> {
-    let name = |c: Option<usize>| c.map(|c| layout.column_name(c));
-    let (weight, time) = (name(layout.weight), name(layout.time));
+/// `docs/spec/graph-semantics.md` § 2.4): `float64` weights, and times of the type that
+/// [`Times`] says, never null.
+pub(super) fn outputs(columns: &Columns, duplicates: Duplicates) -> Vec<Out> {
+    let name = |column: &'_ Option<Column>| column.as_ref().map(|column| column.name.clone());
+    let (weight, time) = (name(&columns.weight), name(&columns.time));
     let (weight, time) = (weight.as_deref(), time.as_deref());
-    let times = match layout.times {
+    let times = match columns.times {
         None | Some(Times::Numbers) => ColumnType::Int64,
         Some(Times::Since1970(text::TimeUnit::Nanoseconds)) => {
             ColumnType::Timestamp(TimeUnit::Nanosecond)

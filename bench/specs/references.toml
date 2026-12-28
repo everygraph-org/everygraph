@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 #
-# Everygraph's kernels next to the best-known codes on this machine (#55 and #265):
-# GAP, GBBS, ConnectIt, Parallel-KCore, PASGAL, the COST line (McSherry's single-thread
-# code), NetworKit, python-igraph, GVE-Leiden, and the lab's Leiden (lab/b2-leiden).
+# Everygraph's kernels next to the best-known codes on this machine (#100): GAP, GBBS,
+# ConnectIt, Parallel-KCore, PASGAL, the COST line (McSherry's single-thread code),
+# NetworKit, python-igraph and GVE-Leiden. The communities group has no row of
+# Everygraph yet (#100).
 #
 # Validated outputs. The `validate` cases run first: each tool once at 16 threads, its
 # result written out and compared with Everygraph's by `bench/runners/run.py validate`:
@@ -10,7 +11,7 @@
 # checked to be a neighbour), PageRank within L1 1e-6, triangle counts between the
 # tools, and a modularity floor for Leiden and Louvain. The 1-thread rows are not
 # validated (these kernels' outputs do not depend on the thread count). A case's
-# `invalid` and `skipped_count` must be 0. lab/m3-12-reference-runs/tables.py drops every
+# `invalid` and `skipped_count` must be 0. bench/references/tables.py drops every
 # row whose tool did not pass the last validation of its graph and kernel. Not run:
 # igraph's PageRank (PRPACK's exact solve, not 20 iterations) and GAP's Gauss-Seidel
 # PageRank (another iterate). GBBS's PageRank is patched to return its result at the
@@ -35,8 +36,8 @@
 #   width is computed from the costs once, before the timed searches, as GAP's Δ = 2 was
 #   chosen by an untimed sweep. On twitter-sym there is no f64 GAP (its 16-byte records
 #   would need 38 GB): only the integer rows are its peers there;
-# - Leiden: 2 Leiden iterations for the lab Leiden, NetworKit and igraph, each tool's
-#   defaults otherwise; GVE-Leiden runs to its own convergence (it has no iteration
+# - Leiden: 2 Leiden iterations for NetworKit and igraph, each tool's defaults
+#   otherwise; GVE-Leiden runs to its own convergence (it has no iteration
 #   count), in f32 and f64. The settings are not equal, so the communities group gives
 #   no time ratio: each time stands next to its modularity and that modularity's spread;
 # - the same flags: every C++ tool and Everygraph without -march=native or
@@ -45,14 +46,13 @@
 #   release with fat LTO for the Rust ones);
 # - placement: every process runs under bench/references/pin.sh on the 16 physical cores
 #   (taskset -c 0-15). OpenMP threads (GAP, NetworKit, GVE) are bound one per core;
-#   Rayon and Parlay threads (Everygraph, the lab Leiden, GBBS, ConnectIt,
-#   Parallel-KCore, PASGAL) keep only the mask. Each row's `placement` condition says
-#   which;
-# - storage stated: GBBS maps its graph file (-b), the lab Leiden maps the CSR; every
-#   other tool reads the graph into the heap; load time is apart from kernel time where
-#   the tool reports it; peak memory from the cgroup for every row.
+#   Rayon and Parlay threads (Everygraph, GBBS, ConnectIt, Parallel-KCore, PASGAL)
+#   keep only the mask. Each row's `placement` condition says which;
+# - storage stated: GBBS maps its graph file (-b); every other tool reads the graph into
+#   the heap; load time is apart from kernel time where the tool reports it; peak memory
+#   from the cgroup for every row.
 #
-# Graphs, one or more of each family of the matrix (REPORT § 8.1): lj, orkut, twitter-sym
+# Graphs, one or more of each family of the matrix (bench/README.md): lj, orkut, twitter-sym
 # and Friendster (social); web-google and uk-2005 (web; uk-2005 in crawl order, 39.5 M
 # nodes, 783 M undirected edges); roadnet-ca and europe-osm (road; europe-osm 50.9 M
 # nodes, 54 M edges); rmat-20-a570 (R-MAT, a = 0.57); forest-20 (190,391 components, the
@@ -64,7 +64,7 @@
 # in-lists of their directed graph files; uk-2005 also drops the 5,462 nodes its crawl
 # leaves without a link (the tools differ on them).
 #
-# Ratios between tools are read only from an official run (docs/WORKER.md § 1). The
+# Ratios between tools are read only from an official run (bench/README.md). The
 # official window, each command after the one before (preparation first: builds,
 # conversions, downloads; then validation; then the timed cases without preparation):
 #   everygraph-bench run references --prepare-only --data "$EVERYGRAPH_DATA"
@@ -73,18 +73,15 @@
 #   everygraph-bench run references --official --skip-prepare --only friendster- --data "$EVERYGRAPH_DATA"
 #   everygraph-bench run references --official --skip-prepare --only native- --interleave --compare-by flavour=generic --data "$EVERYGRAPH_DATA"
 #   everygraph-bench run references --official --skip-prepare --only capacity- --data "$EVERYGRAPH_DATA"
-# The order check (#265): the orkut cases of `lab/m3-12-reference-runs/README.md`,
-# consecutive and then interleaved, in the same window.
-# The orkut cases alone took about 3 h at 6 repetitions (the window of
-# bench/results/references/20261127T023349Z-2510b9c16c0a.jsonl); the whole spec takes
-# longer, an estimate in lab/m3-12-reference-runs/README.md. The preparation downloads
-# the sources and wheels the first time (the network is needed then) and writes about
-# 150 GB of converted graphs under {work}/refs.
+# The order check, in the same window: bench/references/README.md, with its commands and
+# the time that the whole spec takes. The preparation downloads the sources and wheels the
+# first time (the network is needed then) and writes about 150 GB of converted graphs
+# under {work}/refs.
 
 schema = 1
 name = "references"
 description = "Everygraph's kernels against GAP, GBBS, ConnectIt, Parallel-KCore, PASGAL, COST, NetworKit, igraph and GVE-Leiden, validated, measured alike"
-reference = "#55; #265; #100; lab/m3-12-reference-runs"
+reference = "#100; bench/references/README.md"
 binaries = ["{eg}", "{egb}", "{cost}", "{py}", "{runners}/run.py", "{repo}/bench/references/build.sh", "{pin}"]
 
 [defaults]
@@ -102,7 +99,6 @@ trees = "{refs}/generic"
 eg = "{work}/eg-driver-generic/release/eg-driver"
 egb = "{work}/eg-bench-generic/release/everygraph-bench"
 cost = "{work}/cost-line-generic/release/cost-line"
-b2 = "{work}/lab-b2/release/b2"
 runners = "{repo}/bench/runners"
 py = "{runners}/.venv/bin/python"
 run = "{py} {runners}/run.py"
@@ -131,7 +127,6 @@ shell = """
 set -e
 RUSTFLAGS= CARGO_TARGET_DIR={work}/eg-driver-generic cargo build --release --offline --locked --manifest-path bench/references/eg-driver/Cargo.toml
 RUSTFLAGS= CARGO_TARGET_DIR={work}/cost-line-generic cargo build --release --offline --locked --manifest-path bench/references/cost-line/Cargo.toml
-RUSTFLAGS= CARGO_TARGET_DIR={work}/lab-b2 cargo build --release --offline --locked --manifest-path lab/b2-leiden/Cargo.toml
 """
 
 [[prepare]]
@@ -188,7 +183,7 @@ dataset_path = "export/{on}"
 threads = [16]
 matrix = { on = ["lj", "orkut", "roadnet-ca", "web-google", "forest-20", "rmat-20-a570"] }
 repetitions = 1
-command = ["{pin}", "sh", "-c", "OMP_NUM_THREADS=16 PARLAY_NUM_THREADS=16 exec {run} validate --graph {dataset} {tool} --sources {sources}/{on}.txt --binary {eg} --cost {cost} --b2 {b2} --out {refs}/validation/{on}.json --python --tc --leiden"]
+command = ["{pin}", "sh", "-c", "OMP_NUM_THREADS=16 PARLAY_NUM_THREADS=16 exec {run} validate --graph {dataset} {tool} --sources {sources}/{on}.txt --binary {eg} --cost {cost} --out {refs}/validation/{on}.json --python --tc --leiden"]
 conditions = { graph = "{on}", check = "partition, core numbers, distances from the first source, every parent, PageRank L1 <= 1e-6, triangle counts, Leiden modularity floor" }
 metric = [
   { name = "invalid", json = "/invalid" },
@@ -197,8 +192,8 @@ metric = [
 ]
 primary = "invalid"
 reference = [
-  { metric = "invalid", value = 0, tolerance = 0, source = "#265: a tool whose output differs is not reported" },
-  { metric = "skipped", value = 0, tolerance = 0, source = "#265: a check not run is not a pass" },
+  { metric = "invalid", value = 0, tolerance = 0, source = "a tool whose output differs is not reported" },
+  { metric = "skipped", value = 0, tolerance = 0, source = "a check not run is not a pass" },
 ]
 
 [[benchmark]]
@@ -220,8 +215,8 @@ metric = [
 ]
 primary = "invalid"
 reference = [
-  { metric = "invalid", value = 0, tolerance = 0, source = "#265: a tool whose output differs is not reported" },
-  { metric = "skipped", value = 0, tolerance = 0, source = "#265: a check not run is not a pass" },
+  { metric = "invalid", value = 0, tolerance = 0, source = "a tool whose output differs is not reported" },
+  { metric = "skipped", value = 0, tolerance = 0, source = "a check not run is not a pass" },
 ]
 
 # --- PageRank: f64, damping 0.85, 20 iterations, tol 0 -------------------------------------
@@ -320,7 +315,7 @@ dataset_path = "export/{graph}"
 matrix = { graph = ["lj", "orkut", "roadnet-ca", "web-google", "forest-20", "rmat-20-a570", "twitter-sym", "uk-2005", "europe-osm"] }
 exclude = [{ graph = "twitter-sym", threads = 1 }, { graph = "uk-2005", threads = 1 }, { graph = "europe-osm", threads = 1 }]
 command = ["{pin}", "{eg}", "--graph", "{dataset}", "--kernel", "cc", "--threads", "{threads}", "--reps", "5"]
-record = { tool = "Everygraph", version = "this revision", algorithm = "everygraph_kernels::components::wcc, hybrid sampling (edge_map_bench --kernel cc)", options = "raw CSR in the heap; median of 5" }
+record = { tool = "Everygraph", version = "this revision", algorithm = "everygraph_kernels::components::wcc, hybrid sampling", options = "raw CSR in the heap; median of 5" }
 record_json = { hash = "/hash" }
 conditions = { graph = "{graph}", tool = "Everygraph", kernel = "components", storage = "heap", placement = "{unbound}" }
 metric = [
@@ -588,7 +583,7 @@ metric = [
   { name = "load_seconds", json = "/load_seconds", unit = "s" },
 ]
 
-# --- SSSP from GAP's 64 sources, costs 1..255 (edge_map_bench's `uniform`) ----------------------
+# --- SSSP from GAP's 64 sources, costs 1..255 of the undirected pairs ----------------------------
 
 [[benchmark]]
 name = "sssp-eg"
@@ -725,41 +720,6 @@ metric = [
 # records its modularity (the tool's own; NetworKit's and igraph's by the runner's
 # function) and its number of communities. One run per process for every tool (GVE's
 # REPEAT_METHOD=1), the harness repeating the process.
-
-[[benchmark]]
-name = "leiden-lab"
-group = "communities"
-description = "lab/b2-leiden, default (asynchronous) mode; the graph memory-mapped"
-dataset_path = "export/{graph}"
-matrix = { graph = ["lj", "orkut", "roadnet-ca", "web-google", "forest-20", "rmat-20-a570"] }
-exclude = [{ graph = "orkut", threads = 1 }]
-command = ["{pin}", "{b2}", "run", "--graph", "{dataset}", "--algo", "leiden", "--threads", "{threads}", "--iterations", "2"]
-record = { tool = "lab/b2-leiden", version = "this revision", algorithm = "Leiden, asynchronous local moves, one refinement", options = "2 Leiden iterations, defaults otherwise (gamma 1); one run per process" }
-conditions = { graph = "{graph}", tool = "lab Leiden", kernel = "leiden", precision = "f64 weights", storage = "CSR memory-mapped", placement = "{unbound}" }
-# The line holds NaN (modularity_level0), which is not JSON: regular expressions.
-metric = [
-  { name = "seconds", regex = '"time_s":([0-9.]+)', unit = "s" },
-  { name = "load_seconds", regex = '"load_s":([0-9.]+)', unit = "s" },
-  { name = "modularity", regex = '"modularity":([0-9.]+)' },
-  { name = "communities", regex = '"communities":([0-9]+)' },
-]
-
-[[benchmark]]
-name = "leiden-lab-det"
-group = "communities"
-description = "lab/b2-leiden, deterministic mode (--det)"
-dataset_path = "export/{graph}"
-matrix = { graph = ["lj", "orkut", "roadnet-ca", "web-google", "forest-20", "rmat-20-a570"] }
-exclude = [{ graph = "orkut", threads = 1 }]
-command = ["{pin}", "{b2}", "run", "--graph", "{dataset}", "--algo", "leiden", "--threads", "{threads}", "--det", "--iterations", "2"]
-record = { tool = "lab/b2-leiden", version = "this revision", algorithm = "Leiden, deterministic sub-rounds, one refinement", options = "--det, 2 Leiden iterations, defaults otherwise; one run per process" }
-conditions = { graph = "{graph}", tool = "lab Leiden (deterministic)", kernel = "leiden", precision = "f64 weights", storage = "CSR memory-mapped", placement = "{unbound}" }
-metric = [
-  { name = "seconds", regex = '"time_s":([0-9.]+)', unit = "s" },
-  { name = "load_seconds", regex = '"load_s":([0-9.]+)', unit = "s" },
-  { name = "modularity", regex = '"modularity":([0-9.]+)' },
-  { name = "communities", regex = '"communities":([0-9]+)' },
-]
 
 [[benchmark]]
 name = "leiden-gve"
@@ -903,7 +863,7 @@ metric = [
   { name = "load_seconds", json = "/load_seconds", unit = "s" },
 ]
 
-# --- -march=native against generic (#265): orkut, 16 threads, each tool built both ways ------
+# --- -march=native against generic: orkut, 16 threads, each tool built both ways ------
 # One interleaved run gives the paired ratio native / generic of each tool and kernel:
 #   everygraph-bench run references --interleave --only native- --compare-by flavour=generic
 # 13 pairs need at least 10 rounds for a 95% interval over all of them.
@@ -958,7 +918,7 @@ record_json = { tool = "/tool", version = "/version", algorithm = "/algorithm", 
 conditions = { graph = "orkut", tool = "{kernel}", build = "{flavour}", storage = "heap", placement = "{unbound}" }
 metric = [{ name = "seconds", json = "/seconds", unit = "s" }]
 
-# --- The capacity curve (S9): Friendster, PageRank and components, 16 threads, under MemoryMax --
+# --- The capacity curve: Friendster, PageRank and components, 16 threads, under MemoryMax --
 # Each process runs under the budget as its cgroup's memory.max: time, or OOM, or timeout.
 # Before it runs, its input files leave the page cache (`run.py evict`), so every byte it
 # reads is read inside the cgroup and charged to it: the row's read_bytes, file and

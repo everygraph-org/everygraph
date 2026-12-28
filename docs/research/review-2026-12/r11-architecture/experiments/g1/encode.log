@@ -1,8 +1,0 @@
-web-google {"entries": 8644102, "data_bytes": 22386612}
-roadnet-ca {"entries": 5533214, "data_bytes": 8913432}
-graph500-22 {"entries": 128311470, "data_bytes": 276692763}
-europe-osm {"entries": 108109320, "data_bytes": 199194615}
-kron25 {"entries": 1073617792, "data_bytes": 3137876833}
-forest26 {"entries": 304201476, "data_bytes": 1111127033}
-sk-dir {"entries": 1949412601, "data_bytes": 2773512667}
-sk-sym {"entries": 3620126660, "data_bytes": 4913185170}

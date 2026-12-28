@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
-"""`Plan` (`docs/api-sketch.md` § 3.9): what an operation would do and cost, or why it
-cannot, made by the engine's planner before any work. Its document is the plan document
-of `docs/ux-contract.md` § 3.6; its text is the step table of § 3.4."""
+"""`Plan`: what an operation would do and cost, or why it cannot, made by the engine's
+planner before any work. Its text is the step table."""
 
 from __future__ import annotations
 

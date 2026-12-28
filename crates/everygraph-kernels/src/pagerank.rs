@@ -32,7 +32,7 @@
 //! the first iteration whose change is below [`PageRank::tol`], or after
 //! [`PageRank::max_iter`] iterations. With `tol = 0` it runs exactly `max_iter`
 //! iterations: the LDBC Graphalytics `PageRank`, whose formula is S1 with uniform teleport
-//! (`docs/research/memory-bounded-algorithms.md`, addendum item 17); LDBC asks for f64.
+//! (`docs/spec/graph-semantics.md` § 5.1); LDBC asks for f64.
 //!
 //! Other tools stop differently. `NetworkX` stops when the L1 change is below `n·tol`, so
 //! with its default `tol = 1e-6` a graph of more than 2 million nodes stops after one
@@ -43,7 +43,7 @@
 //! # Determinism
 //!
 //! The ranks are the same bits for any thread count, chunk size, batch size and source
-//! (DESIGN D14). Each node's sum over its list runs in one call, with four lanes fixed in
+//! (ADR 0014). Each node's sum over its list runs in one call, with four lanes fixed in
 //! the code. The dangling mass, the change and the eigenvector's norm are exact sums
 //! ([`ExactSum`]), so they do not depend on how nodes are grouped at all. f32 state
 //! (`F = f32`, `precision="low"`) keeps the contributions in f32 and the global sums
@@ -293,8 +293,8 @@ pub fn pagerank<S: Source, F: Real>(
         });
         let c = plan.per_node(one_segment(&contrib)?)?;
         let out = (one_segment_mut(&mut next)?, one_segment_mut(&mut rank)?);
-        // Exact sums, so one per worker: one per reduction block costs more (FINDINGS
-        // § K).
+        // Exact sums, so one per worker: one per reduction block costs more
+        // (`docs/FINDINGS.md`, "Constants of the code").
         let (_, kept) = plan.scan_keep(
             out,
             all,

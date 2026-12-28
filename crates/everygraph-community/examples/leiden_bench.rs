@@ -2,7 +2,7 @@
 
 //! The benchmark of production Leiden (`bench/specs/leiden.toml`) on a CSR directory
 //! of the dataset registry (`offsets.u64`, `targets.u32`), over one source, timed inside
-//! the process like the lab's `b2` (the time excludes loading and the evaluation).
+//! the process: the time excludes loading and the evaluation.
 //!
 //! ```text
 //! leiden_bench encode --graph DIR --out STORE

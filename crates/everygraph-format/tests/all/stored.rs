@@ -4,8 +4,7 @@
 //! result"): every column type and domain round-trips with its nulls and the facts of
 //! its run; the facts take no part in the look-up and no key parameter takes their
 //! prefix; `verify --deep` accepts what the writer writes and finds a result unlike its
-//! descriptor; a result of the form before (typed values, no parts) is listed and never
-//! served.
+//! descriptor; a result of typed values with no parts is listed and never served.
 
 #![forbid(unsafe_code)]
 #![cfg(not(miri))]

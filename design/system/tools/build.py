@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0 OR MIT
-"""Generate tokens.json and the mark files from tokens.css.
+"""Generate what has a copy of a value: tokens.json, the mark files, the drawings of the pages.
 
     python3 design/system/tools/build.py           write the generated files
     python3 design/system/tools/build.py --check   fail if any of them is out of date
 
-tokens.json is for readers that cannot read CSS: the command line's terminal styles and
-the Python text form. Its sections are "base" (theme-free values), "light" and "dark";
-names drop the leading "--" and every var() reference is resolved.
-The mark geometry is the one in design/preview/style/SPEC.md, "The mark".
+tokens.json has the tokens for a reader that cannot read CSS. Its sections are "base"
+(theme-free values), "light" and "dark"; names drop the leading "--" and every var()
+reference is resolved.
+The geometry of the mark is here and in no other file; design/system/SPEC.md, "The mark",
+says it in words. pages/assets/drawings.js has the marks and the icons of icons.svg as
+strings, because a page that is opened from the disk cannot read another file.
 """
 import json
 import re
@@ -79,7 +81,7 @@ def seal(square, rings, dot_colour):
 
 
 def seal_small(square, rings, dot_colour):
-    # 16 px and below: inner ring dropped, ring 3.6 and dot r 3.6 (SPEC.md, "The small Seal").
+    # 16 px and below: no inner ring, ring 3.6 and dot r 3.6.
     return (f'<rect width="32" height="32" rx="3" fill="{square}"/>'
             + ring(16, 16, 10.6, 3.6, rings) + dot(18.4, 17.9, 3.6, dot_colour))
 
@@ -107,11 +109,32 @@ def marks(t):
     return {f"mark/{name}": body for name, body in files.items()}
 
 
+def drawings():
+    """The marks in the colours of the page, and the icons, by name."""
+    # The square of a Seal is an inverse surface: pages/assets/kit.js gives its dot the other theme.
+    square, rings, inverse = "var(--ink)", "var(--bg)", 'var(--accent)" data-theme="INVERSE'
+    all_marks = {
+        "nest": nest("currentColor", "var(--accent)"),
+        "mono": nest("currentColor", "currentColor"),
+        "reversed": nest(rings, inverse),
+        "seal": seal(square, rings, inverse),
+        "seal-small": seal_small(square, rings, inverse),
+    }
+    icons = dict(re.findall(r'<symbol id="([\w-]+)"[^>]*>(.*?)</symbol>',
+                            (ROOT / "icons.svg").read_text(), flags=re.S))
+    lines = ["// SPDX-License-Identifier: Apache-2.0 OR MIT",
+             "// Generated from icons.svg and the marks of tools/build.py. Do not edit."]
+    for name, table in (("EGMarks", all_marks), ("EGIcons", icons)):
+        lines.append(f"var {name} = {json.dumps(table, indent=1)};")
+    return "\n".join(lines) + "\n"
+
+
 def generated():
     tokens = resolve(parse((ROOT / "tokens.css").read_text()))
     head = {"$comment": "Generated from tokens.css by tools/build.py. Do not edit."}
     files = {"tokens.json": json.dumps({**head, **tokens}, indent=1, ensure_ascii=False) + "\n"}
     files.update(marks(tokens))
+    files["pages/assets/drawings.js"] = drawings()
     return files
 
 
@@ -127,8 +150,8 @@ def main():
             path.parent.mkdir(exist_ok=True)
             path.write_text(body)
     if stale:
-        sys.exit("out of date with tokens.css (run design/system/tools/build.py): " + ", ".join(stale))
-    print("design/system: generated files " + ("match" if check else "written from") + " tokens.css")
+        sys.exit("out of date (run design/system/tools/build.py): " + ", ".join(stale))
+    print("design/system: the generated files " + ("match" if check else "are written"))
 
 
 if __name__ == "__main__":

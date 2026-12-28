@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
-"""`Table`: a result that is an Arrow table (`docs/api-sketch.md` § 3.4)."""
+"""`Table`: a result that is an Arrow table."""
 
 from __future__ import annotations
 
@@ -145,8 +145,8 @@ _IDENTIFIERS = {"node", "neighbor", "parent", "source", "target"}
 
 
 def _decimals(values: list[float]) -> int:
-    """As many decimals as distinguish the values shown (`docs/api-sketch.md` § 2.3),
-    and as give the smallest of them three significant digits; at least 4, at most 12."""
+    """As many decimals as distinguish the values shown, and as give the smallest of them
+    three significant digits; at least 4, at most 12."""
     distinct = len(set(values))
     small = min((abs(v) for v in values if v != 0 and math.isfinite(v)), default=1.0)
     least = min(max(4, 2 - math.floor(math.log10(small))), 12)
@@ -187,8 +187,8 @@ def _shorten(text: str, width: int) -> str:
 
 
 def _grid(t: Table) -> str:
-    """The grid of `docs/api-sketch.md` § 2.6: a header, the rows (first five, `…`,
-    last, for more than ten), and one footer line."""
+    """The grid: a header, the rows (first five, `…`, last, for more than ten), and one
+    footer line."""
     n = t.num_rows
     if n > _SHOWN:
         rows = [*t._native.rows(0, 5), None, *t._native.rows(n - 1, n)]

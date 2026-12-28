@@ -640,8 +640,8 @@ pub fn wrap(first: &str, indent: usize, text: &str, width: usize) -> String {
 }
 
 /// [`wrap`], broken between clauses, after a `,` or a `;`, when each clause fits a
-/// line, so that a line ends where a reader pauses (E16 to E19 of
-/// `design/preview/explain.md`); otherwise broken between words, as [`wrap`].
+/// line, so that a line ends where a reader pauses; otherwise broken between words, as
+/// [`wrap`].
 #[must_use]
 pub(crate) fn wrap_clauses(first: &str, indent: usize, text: &str, width: usize) -> String {
     let words = words(text);
@@ -657,10 +657,10 @@ pub(crate) fn wrap_clauses(first: &str, indent: usize, text: &str, width: usize)
     }
 }
 
-/// The note of a way forward whose way ends at column `start`, from there (E18 of
-/// `design/preview/explain.md`): broken at a clause and going on under itself. After a
-/// call that passes the note column of its surface, `column`, and leaves the note's first
-/// clause no room, the note starts the next line at `column` instead.
+/// The note of a way forward whose way ends at column `start`, from there: broken at a
+/// clause and going on under itself. After a call that passes the note column of its
+/// surface, `column`, and leaves the note's first clause no room, the note starts the
+/// next line at `column` instead.
 pub(crate) fn way_note(start: usize, column: usize, note: &str, width: usize) -> String {
     let clause = note.split_inclusive([',', ';']).next().unwrap_or(note);
     if start > column && start + clause.trim_end().chars().count() > width {

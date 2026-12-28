@@ -2,7 +2,7 @@
 
 //! Strongly connected components of a directed graph, from its out- and in-lists:
 //! BGSS, the prefix-doubling algorithm of Blelloch, Gu, Shun and Sun (SPAA 2016), in the
-//! form of Wang, Dong, Gu and Sun (SIGMOD 2023; `docs/research/sota-kernels.md` § 3).
+//! form of Wang, Dong, Gu and Sun (SIGMOD 2023).
 //!
 //! **Rounds.** Nodes are sources in a random order, in batches that double. A round
 //! searches forward and backward from every source of its batch at once, each search
@@ -34,7 +34,7 @@
 //! **Labels.** A part is a sum of hashes over the sets, so it does not depend on the
 //! order of inserts; parts that collide cost work only, never a wrong answer. A node
 //! joins its source in a union-find whose roots are the smallest node of their tree, so
-//! `labels[v]` is the smallest node of the component of `v` (DESIGN D14). The sets, the
+//! `labels[v]` is the smallest node of the component of `v` (ADR 0014). The sets, the
 //! labels and the work do not depend on the threads, the chunking or the source.
 
 use std::num::NonZeroUsize;
@@ -60,7 +60,8 @@ const GRAIN: NonZeroUsize = NonZeroUsize::new(1 << 14).expect("non-zero");
 const SEED: u64 = 0;
 
 /// The rest is finished by one thread when it is at most the graph over this (module
-/// documentation). A half is as fast, but its copy may be twice as large (FINDINGS § K).
+/// documentation). A half is as fast, but its copy may be twice as large
+/// (`docs/FINDINGS.md`, "Constants of the code").
 const REST: u64 = 4;
 
 /// Fewest slots of a set of pairs.

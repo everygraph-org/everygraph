@@ -279,6 +279,7 @@ pub enum Values {
     Double(Vec<f64>),
     /// Each value as the three little-endian words of an `INT96`.
     Int96(Vec<[u32; 3]>),
+    Bytes(Vec<Vec<u8>>),
 }
 
 /// A file whose schema is the message `schema`, of required columns: one row group of
@@ -309,6 +310,10 @@ pub fn columns(schema: &str, columns: &[Values]) -> Vec<u8> {
                         .iter()
                         .map(|&[a, b, c]| Int96::from(vec![a, b, c]))
                         .collect();
+                    w.write_batch(&v, None, None).unwrap();
+                }
+                (ColumnWriter::ByteArrayColumnWriter(w), Values::Bytes(v)) => {
+                    let v: Vec<ByteArray> = v.iter().map(|b| b.clone().into()).collect();
                     w.write_batch(&v, None, None).unwrap();
                 }
                 _ => panic!("a column of another type than the schema's"),

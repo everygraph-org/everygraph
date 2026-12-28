@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The in-process guard between memory maps and sinks (`design/DECISIONS.md`, "Memory-mapped
-//! files are read through a safe constructor", and "Range maps of a graph file").
+//! The in-process guard between memory maps and sinks (`docs/spec/eg-container.md` § 11).
 //!
 //! The bytes that a live [`MmapSource`](crate::MmapSource) maps must not be written,
 //! nor the file truncated into them: the map is handed out as a `&[u8]`, and a write

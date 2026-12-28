@@ -3,7 +3,7 @@
 //! The identity of a graph whose record says `duplicates` = `sum`, whose pairs are
 //! counted in the column `edges` (`docs/spec/eg-container.md` § 6): that of the same
 //! rows kept as events, checked by `verify --deep` with the lists, and refused where a
-//! record gives the identity of the pairs alone, as files written before did.
+//! record gives the identity of the pairs alone.
 //!
 //! Not run under Miri: safe code, and hashing makes it take minutes there.
 
@@ -299,7 +299,7 @@ fn under(mut w: Writer<Mem>, name: &str, record: &Provenance) -> Vec<u8> {
     w.into_sink().into_inner()
 }
 
-/// A file sealed when the identity left the counts out gives none: its record names the
+/// A file whose identity leaves the counts out gives none: its record names the
 /// index and the data alone as what the identity was computed from. It must be built
 /// again. So must one whose counts were written again, and one that lost them. The first
 /// is whole: `verify --deep` finds no problem, and says that the identity is unchecked.

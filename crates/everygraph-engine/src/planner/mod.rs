@@ -14,8 +14,8 @@
 //!   a refusal with the exact smallest budget that fits (P-13, P-14, M-5), and with the
 //!   ways forward that exist (P-15): a larger budget, and a parameter's lighter value
 //!   that the entry declares (`PageRank`'s f32 state). A lighter value is offered,
-//!   never chosen (DESIGN D14).
-//! - **The regime** (DESIGN D11, ADR 0031 step 2, ux-contract § 3.2): `in_memory` when
+//!   never chosen.
+//! - **The regime** (ADR 0011; ADR 0031, step 2; ux-contract § 3.2): `in_memory` when
 //!   every holder fits the budget and the graph's data part is in memory: a graph that
 //!   was never written, or a data part the page cache can keep beside the run
 //!   (`page_cache`: M, what the operating system could give the page cache beside the
@@ -23,14 +23,15 @@
 //!   Where the system reports no memory figure, the budget stands for that memory, and
 //!   the default budget is the smallest that fits, which leaves the page cache none. The
 //!   data part is read through the graph file's memory map, whose pages the budget never
-//!   counts (`docs/api-sketch.md` § 2.4). Otherwise an operation that scans is `streamed` when the stream's readers
-//!   fit: the edges are read in passes by positional reads (`Compressed::streamed`),
-//!   each reader's window in the budget. A stream does not read the data part through
-//!   the map, so its reserve counts no page tables for it (P-21, `read_mode::files`): it
-//!   can fit where no plan on the map does. An operation that reads lists at random (a
-//!   frontier kernel), one that reads a directed graph's in-lists too, and a scan whose
-//!   readers do not fit are `mapped`: read as needed from the map. When neither fits, the
-//!   refused plan is the one that needs less. The regime never changes the thread count.
+//!   counts (`docs/api-sketch.md` § 2.4). Otherwise an operation that scans is `streamed`
+//!   when the stream's readers fit: the edges are read in passes by positional reads
+//!   (`Compressed::streamed`), each reader's window in the budget. A stream does not read
+//!   the data part through the map, so its reserve counts no page tables for it (P-21,
+//!   `read_mode::files`): it can fit where no plan on the map does. An operation that
+//!   reads lists at random (a frontier kernel), one that reads a directed graph's
+//!   in-lists too, and a scan whose readers do not fit are `mapped`: read as needed from
+//!   the map. When neither fits, the refused plan is the one that needs less. The regime
+//!   never changes the thread count.
 //! - **The representations a call needs** (`crate::represent`): the in-lists of a
 //!   directed graph whose file does not hold them, transposed in memory (`transposing`),
 //!   and the undirected projection, merged from both lists (`merging`), each as a phase
@@ -46,11 +47,11 @@
 //!   in-lists searches on the compressed lists, bottom-up steps included, and an
 //!   operation that reads the in-lists cannot be forced onto it. A copy the session
 //!   holds counts in every later plan; a plan it does not fit beside drops it first.
-//! - **Threads** (DESIGN D13): the physical cores for the memory-bound kernels of this
-//!   crate, fewer for a small graph, at most what was asked, and fewer again only when
-//!   the plan does not fit the budget on more. A scan whose stream does not fit on them
-//!   reads the map on them rather than streaming on fewer (ADR 0031, step 2, gives the
-//!   measurement it rests on).
+//! - **Threads** (ADR 0013): the physical cores for a memory-bound kernel, fewer for a
+//!   small graph, at most what was asked, and fewer again only when the plan does not fit
+//!   the budget on more. A scan whose stream does not fit on them reads the map on them
+//!   rather than streaming on fewer (ADR 0031, step 2, gives the measurement it rests
+//!   on).
 //! - **The form of a view** ([`view_form`]): a mask, or materialized when the work reads
 //!   its lists more than once and the copy fits (ADR 0010). Either gives the same bits.
 //! - **A kept result** (`run::kept`): served from the file in place of the kernel, by
@@ -64,9 +65,9 @@
 //!   before a stream reads direct. It reads through the cache (`buffered`) otherwise,
 //!   and where the platform or the file system cannot read direct (`ReadModes::direct`).
 //!   The other regimes, and a graph in memory, read in place (`mapped`).
-//! - **Access advice per phase** (ADR 0029): `MADV_RANDOM` only for a random-access
-//!   phase whose working set exceeds the budget; a scan resets `MADV_NORMAL`; a graph
-//!   that fits is advised `WillNeed`, so that the map is warm.
+//! - **Access advice per phase** (ADR 0011): `MADV_RANDOM` only for a random-access phase
+//!   whose working set exceeds the budget; a scan resets `MADV_NORMAL`; a graph that fits
+//!   is advised `WillNeed`, so that the map is warm.
 //!
 //! **Memory** (ADR 0031, step 1). A run is a sequence of stages ([`Stage`]): the opening
 //! of the graph file, the build of each representation it needs, and the kernel's phase.
@@ -106,8 +107,8 @@
 //! and the checkpoint lowers it to the plan of what the run counted.
 //!
 //! Every choice can be forced ([`Force`]). None changes a result: every source gives
-//! the same bits, for any thread count (DESIGN D14, the edge-map framework's rules),
-//! and `tests/planner/bits.rs` runs every choice against the in-memory run.
+//! the same bits, for any thread count (ADR 0014, the edge-map framework's rules), and
+//! `tests/planner/bits.rs` runs every choice against the in-memory run.
 //!
 //! [`run::execute`] carries a plan out. A plan is a value: making one reads nothing and
 //! writes nothing. It serializes to the plan document of § 3.6 ([`Plan::to_json`]),
@@ -208,8 +209,8 @@ pub enum Unkept {
 
 /// Decides how `call` runs on `graph` (module documentation). When the plan does not fit
 /// on the threads it would choose, it takes fewer: each holds a reader, and the thread
-/// count never changes a result (DESIGN D14). A plan that still does not fit is admitted
-/// to its checkpoint when its entry declares one and what it holds until there fits
+/// count never changes a result (ADR 0014). A plan that still does not fit is admitted to
+/// its checkpoint when its entry declares one and what it holds until there fits
 /// ([`Band`]); else it is refused. So is a plan with a checkpoint ahead and a holder of
 /// no bound. A refused plan is the plan on the threads it would choose: its refusal names
 /// what that plan needs, and the smallest budget over every thread count, which is the

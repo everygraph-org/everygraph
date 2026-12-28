@@ -1,41 +1,32 @@
-# ADR 0023 — Licence Apache-2.0 OR MIT; published format specifications
+# ADR 0023: the code is Apache-2.0 OR MIT, and the file formats are published
 
 - **Status:** accepted
-- **Decision:** D23 in [DESIGN.md](../DESIGN.md#4-decisions)
-- **Date:** 2026-11-25
 
 ## Context
 
-An embeddable engine is adopted only if its licence lets companies and other projects
-depend on it, and a file format outlives its implementation only if it is specified.
-Recent graph projects show what happens otherwise.
+Companies and other projects depend on an engine only if its licence lets them. A file lives
+longer than the program that wrote it only if its format is written down.
 
 ## Decision
 
-Code is licensed Apache-2.0 OR MIT. The file formats (`.eg`, `.egmap`, the tile payload)
-are published as specifications.
+- The code is licensed Apache-2.0 OR MIT.
+- **Each format on disk has a specification** in `docs/spec/`, in the same change as its code. A
+  reader can be written from the text alone.
+- Every dependency has a licence that fits. `deny.toml` lists them, and names one by one the few
+  crates that are an exception.
 
-## Evidence
+## Why
 
-This is a decision informed by events, not by a measurement (FINDINGS R7, web research,
-as of 2026-11):
-- Kùzu was acqui-hired and archived on 2025-10-10, leaving users with a fork (LadybugDB).
-- CozoDB, IndraDB and lance-graph are dormant; Memgraph merged MAGE into its BSL core.
-- webgraph-rs, the one optional dependency of note, is Apache-2.0 OR MIT since 0.7.0
-  (FINDINGS § C), so the optional feature does not change the licence picture.
-- Issue #9 (licence, contribution rules, governance) is closed; the licence files are in
-  the repository root.
+- Kùzu was bought and archived, and left its users with a fork. Memgraph moved a library to a
+  licence that is not open. An open licence and an open format are what a user keeps in such a
+  case.
 
 ## Consequences
 
-- Dependencies must be compatible with Apache-2.0 OR MIT; the dependency licence check of
-  #9 runs in CI.
-- Each on-disk format has a written specification in the pull request that introduces it
-  (#28 for the container, `docs/spec/eg-container.md`; #30 for the adjacency,
-  `docs/spec/eg-adjacency.md`; #68 for tiles).
+- A pull request that changes a format changes its specification.
+- The check of the licences covers the dependencies of the tests too.
 
-## What would change our mind
+## What would change it
 
-- A dependency needed for v0.1 is only available under a licence incompatible with
-  Apache-2.0 OR MIT.
-- A foundation the project joins (#115) requires a different licence.
+- Something that the product needs exists only under a licence that does not fit.
+- A foundation that the project joins (#115) asks for another licence.

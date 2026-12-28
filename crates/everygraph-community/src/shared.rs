@@ -27,7 +27,7 @@ use crate::array::{Whole, array};
 use crate::level::Weights;
 use crate::table::{SumTable, Tables};
 
-/// Entries per piece of a row (FINDINGS § K).
+/// Entries per piece of a row (`docs/FINDINGS.md`, "Constants of the code").
 const PIECE: NonZeroUsize = NonZeroUsize::new(1 << 13).expect("non-zero");
 
 /// No place named the key.

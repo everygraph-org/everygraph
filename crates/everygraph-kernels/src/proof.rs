@@ -3,9 +3,9 @@
 //! The framework's proof kernel for connected components, written once against [`EdgeMap`]
 //! and run unchanged over every [`Source`] (ADR 0012).
 //!
-//! It is the lab's kernel of FINDINGS § B1, with the same algorithm, constants and work
-//! partition, and nothing more: Afforest, which samples first neighbours only. The production kernel is [`crate::components`]; this one stays
-//! as the first-neighbour baseline of its A/B.
+//! It is Afforest, which samples first neighbours only. The kernel of the product is
+//! [`crate::components`]; this one is run by the framework's tests and by
+//! `tools/wasm-toy`.
 
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
@@ -14,7 +14,7 @@ use everygraph_core::{Memory, NodeArray};
 use crate::edge_map::{EdgeMap, Error, Node, NodeCells, Source, all};
 
 /// Hooks the larger of the two roots under the smaller: the final label of a component
-/// is its smallest node, whatever order the links land in (the lab's `uf_link`).
+/// is its smallest node, whatever order the links land in.
 #[inline]
 fn link<'g>(comp: &NodeCells<'g>, u: Node<'g>, v: Node<'g>) {
     let (mut p1, mut p2) = (comp.load(u, Relaxed), comp.load(v, Relaxed));
@@ -53,9 +53,8 @@ fn sample_frequent<'g, S: Source>(
 }
 
 /// Weakly connected components of a symmetric graph by Afforest (two sampling rounds,
-/// then every list outside the most frequent component; the lab's `wcc_afforest`).
-/// Each label is the smallest node of its component; the labels are returned as the
-/// atomics they were computed in.
+/// then every list outside the most frequent component). Each label is the smallest node
+/// of its component; the labels are returned as the atomics they were computed in.
 ///
 /// # Errors
 ///

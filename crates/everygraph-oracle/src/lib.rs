@@ -21,7 +21,7 @@
 //! | [`invariants`] | checks that need no reference: certificates where a kernel has one |
 //! | [`relations`] | metamorphic relations: the kernel's answers on a graph and on a transformed one |
 //! | [`plugin`] | the [`KernelUnderTest`] trait and the harness |
-//! | [`external`] | the protocol for kernels in another process (the lab prototypes) |
+//! | [`external`] | the protocol for kernels in another process |
 //! | [`toy`] | a toy kernel with seeded bugs, the proof that the checks catch them |
 //! | [`tier`] | the size at which the tests run, `EVERYGRAPH_TIER` |
 //! | [`golden`] | known answers on small real graphs, with provenance |

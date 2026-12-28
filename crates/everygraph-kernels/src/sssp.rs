@@ -56,9 +56,10 @@ use crate::weights::Weights;
 /// The most nodes that a worker relaxes out of turn in a round (bucket fusion). It bounds
 /// the relaxations that a round may repeat: without it, a round that holds most of the
 /// graph follows its first nodes far ahead, over distances that its other nodes then lower,
-/// and on a graph with a few wide buckets twice the entries are relaxed (FINDINGS § K).
-/// The queue is first in, first out: a stack would make the order depth-first, whose
-/// repeated relaxations grow exponentially in the worst case.
+/// and on a graph with a few wide buckets twice the entries are relaxed
+/// (`docs/FINDINGS.md`, "Shortest paths"). The queue is first in, first out: a stack
+/// would make the order depth-first, whose repeated relaxations grow exponentially in the
+/// worst case.
 const FUSE: usize = 1024;
 
 /// The queues of a search, made before it for all its workers: were each made by the worker
@@ -73,12 +74,12 @@ fn queue_room(n: u32) -> usize {
 }
 
 /// Nodes of a round up to which a worker relaxes a node as soon as it has queued it: so few
-/// nodes hardly lower each other's (FINDINGS § K).
+/// nodes hardly lower each other's (`docs/FINDINGS.md`, "Shortest paths").
 const SMALL: u64 = 1024;
 
 /// Nodes in a worker's queue from which it relaxes them in a round of more than [`SMALL`]
 /// nodes. More leaves more nodes to the next round, less relaxes more nodes twice
-/// (FINDINGS § K).
+/// (`docs/FINDINGS.md`, "Shortest paths").
 const BATCH: usize = 64;
 
 /// Costs sampled by [`delta`].
@@ -296,7 +297,8 @@ impl<'a, 'g> Queue<'a, 'g> {
     /// Adds `v`, lowered to the distance of these `bits`, if there is room and `fits` is
     /// true, which is asked last; else `v` goes to the next round.
     ///
-    /// Inlined, as [`Step::relax`] is: it runs for each node lowered (FINDINGS § K).
+    /// Inlined, as [`Step::relax`] is: it runs for each node lowered (`docs/FINDINGS.md`,
+    /// "Shortest paths").
     #[inline(always)]
     fn push(&mut self, v: Node<'g>, bits: u64, fits: impl FnOnce() -> bool) {
         match self.nodes.get_mut(self.taken) {
@@ -349,8 +351,7 @@ impl<'g, S: Source> Step<'_, '_, 'g, S> {
     /// Inlined into the body: a call takes the row through a copy, which the body makes
     /// with 16-byte loads of a row that the driver wrote with 8-byte stores. The core
     /// cannot forward such a load, so each row waits until the rows before it retire,
-    /// and their misses no longer overlap: on web-google at one thread, 2.4× the
-    /// store-to-load conflicts and 1.3× the time (FINDINGS § F2-22).
+    /// and their misses do not overlap (`docs/FINDINGS.md`, "Shortest paths").
     #[inline(always)]
     fn relax(&self, row: Row<'_, 'g>, queue: &mut Queue<'_, 'g>) {
         let d = f64::from_bits(self.dist[row.node].load(Relaxed));

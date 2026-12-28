@@ -37,7 +37,7 @@ A probe file declares, in `//` comments at its top:
     // dependency: <a line for [dependencies] of each crate probed>  (optional)
     // crates: <package> ...      (optional; default everygraph-core; clippy only)
 
-The checks are the commands of CONTRIBUTING.md, "Checks":
+The checks:
 
     clippy  cargo clippy -p everygraph-core --all-targets -- -D warnings
             (-p each crate the probe names)
@@ -47,9 +47,9 @@ The checks are the commands of CONTRIBUTING.md, "Checks":
 
 Usage: python3 tools/check_portability_canary.py [PROBE ...]
        (from anywhere; PROBE is a file name under tools/canary/portability or
-       tools/canary/allocation without `.rs`; all probes by default). Needs cargo with clippy and the
-       wasm32-unknown-unknown target, and network access for the probe that adds a
-       dependency (or a cargo registry cache that has it).
+       tools/canary/allocation without `.rs`; all probes by default). Needs cargo with
+       clippy and the wasm32-unknown-unknown target, and network access for the probe
+       that adds a dependency (or a cargo registry cache that has it).
 Exit status 0 if every probe is caught, 1 otherwise.
 
 The scratch copy lives in target/portability-canary/ (ignored by git, reused between

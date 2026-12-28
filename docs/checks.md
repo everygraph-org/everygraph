@@ -1,30 +1,31 @@
 # How the checks work
 
-Which check runs when and where, and how to run it. The rules they check are in
-`CONTRIBUTING.md`. `tools/gate.sh list` prints the local checks, each with its CI job;
-the header of each script says exactly what it proves.
+Which check runs when and where, and how to run it. The rules that they check are in
+`CONTRIBUTING.md`. `tools/gate.sh list` prints the local checks, each with its CI job. The
+header of each script says exactly what it proves.
 
 ## When each check runs
 
-A check runs in the cheapest phase that still finds its defects soon, and first on this
-host. A gate is red only for its diff: what reads GitHub's issues runs after a merge, not
-in a gate. GitHub runs what the host lacks (macOS, Windows, Linux aarch64, a clean
-runner) and the scheduled runs. Nothing waits for it.
+- A check runs in the cheapest phase that still finds its defects soon, and first on the
+  maintainer's machine ("Host" in the table).
+- A gate is red only for its diff. What reads GitHub's issues runs after a merge.
+- GitHub runs what that machine lacks (macOS, Windows, Linux aarch64, a clean runner) and the
+  scheduled runs. No merge waits for it.
 
 | When | What | Where |
 |---|---|---|
 | Every push | `gate.sh fast` (the `pre-push` hook); the document checks on a commit that changes `docs/` (`pre-commit`) | Worktree |
 | The pull request leaves draft | `gate.sh changed`, once: the tests of the changed packages and of what depends on them, and the oracle's seeded half when the change reaches it | Worktree |
-| The same moment, when the change reaches `crates/` or `Cargo.lock` | `ci.yml` on the branch with `only=ready`: the three platforms and the 32-bit tests (`docs/WORKER.md` § 7) | GitHub |
-| Each tick, one batch | `gate.sh merge` in `tools/merge.sh`, with each half of the oracle that the batch reaches (`tools/changed_crates.py --oracle`), the canary when the compiler or `tools/lints.toml` changes, and the viewer's checks when what they read changes | Host |
+| The same moment, when the change reaches `crates/` or `Cargo.lock` | `ci.yml` on the branch with `only=ready`: the three platforms and the 32-bit tests | GitHub |
+| A merge, of one or more pull requests | `gate.sh merge` in `tools/merge.sh`, with each half of the oracle that the batch reaches (`tools/changed_crates.py --oracle`), the canary (`tools/check_portability_canary.py`) when the compiler or `tools/lints.toml` changes, and the viewer's checks when what they read changes | Host |
 | After each merge | The document checks that read the issues: `docs/tools/check_adrs.py`, `check_drift.py` and `check_api_sketch.py`, each with `--github` | Host |
 | Daily | The oracle's seeded half; `sizes` after a merge of memory accounting, the planner or ingest | Host, queue |
 | Each push to `dev` | `ci.yml`: lint, the Linux lanes, the three platforms; Miri and TSan when the push reaches `unsafe` code. `docs.yml`. `viewer.yml` when the push reaches the viewer, also on such a pull request | GitHub |
-| Nightly | `fuzz.yml`, an hour a target; `determinism.yml`, the full grid; `oracle.yml`, the nightly suite; in `ci.yml`, the no-OOM sizes and the performance gate (`gate.yml`, `dev` against the last commit it passed) | GitHub |
+| Nightly | `fuzz.yml`, an hour a target; `determinism.yml`, the full grid; `oracle.yml`, the nightly suite and the quality of the communities; in `ci.yml`, the no-OOM sizes and the performance gate (`gate.yml`, `dev` against the last commit it passed) | GitHub |
 | Weekly | `matrix validation` on the shape `host`; `tier release` | Host, queue |
 | Weekly | Every job of `ci.yml`, with Miri and TSan; `matrix.yml`; the fuzz canary; the Miri run of the `adjacency` corpus | GitHub |
-| A milestone's close | The steps of `docs/close.md` | Host |
-| A release | Every check on the tag; `matrix validation`; the double build (`reproducible.yml`); the wheels (`wheels.yml`). The workflow of the rest is not built yet (#105) | GitHub |
+| The end of a milestone | The whole validation matrix, the mutants of every crate, line coverage | Host |
+| A release | Every check on the tag; `matrix validation`; the double build (`reproducible.yml`); the wheels (`wheels.yml`). One workflow for all of it is #105 | GitHub |
 
 A branch goes to GitHub only for what no gate of this host runs before the merge:
 `gh workflow run ci.yml --ref BRANCH`, with `-f only=GROUP` (`ready`, `platforms`, `linux`,
@@ -33,27 +34,27 @@ A branch goes to GitHub only for what no gate of this host runs before the merge
 ## The long-run queue and the host lock
 
 `tools/longrun.sh` runs the checks too slow for a gate, one at a time: `add [@REF] JOB…`,
-`start`, `list`. Its header has the jobs, their limits and the line each writes to
+`start`, `list`. Its header has the jobs, their limits and the line that each writes to
 `results.txt`. A job that found nothing to run counts as not run. `tools/status.py` shows
 which job is due.
 
-- **At the end of a session:** the weekly jobs `matrix validation --shapes host --limit
-  32G --jobs 8` and `tier release`, so that by day the agents keep the memory.
-- **During one:** `gate merge --only oracle-seeded`; `sizes`; and, after a merge that
+- **When nobody works on the machine:** the weekly jobs `matrix validation --shapes host --limit
+  32G --jobs 8` and `tier release`, which need its memory.
+- **At any time:** `gate merge --only oracle-seeded`; `sizes`; and, after a merge that
   changes the planner, memory accounting or a kernel, `matrix validation --shapes host
   --limit 32G --ops OP…` on the operations that it reaches. One queued job covers every
   merge before it starts.
-- **Mutants** run at a milestone's close (`docs/close.md`, step 8), and else last in the
-  queue, when no other job waits: they cost hours and find little that a review's seeded
-  bugs do not. No pull request waits for them.
+- **Mutants** run at the end of a milestone, and else when no other job waits. They cost
+  hours and find little that the seeded bugs of a review do not. No pull request waits for
+  them.
 - **`fuzz`** only reproduces a find of `fuzz.yml`.
 
 A missed mutant or a broken guarantee fails its job and becomes a box that day.
 
 **A matrix job is green on memory** when no run is killed, no process passes its budget,
 and every tight-limit run completes. `--limit` is the memory of the cells that run at
-once, `--jobs N` the graphs at once; a timed subset takes `--jobs 1` (`bench/README.md`,
-"The validation matrix"; ADR 0035).
+once, and `--jobs N` the graphs at once. A timed subset takes `--jobs 1`
+(`bench/README.md`, "The validation matrix"; ADR 0035).
 
 **The host lock** (`tools/host_lock.sh`) has two classes, each on its half of the cores:
 `gate`, the test steps of the gates of every worktree, a merge gate first; and `long`, the
@@ -62,13 +63,13 @@ takes no lock.
 
 ## The local gate
 
-- **The core is linted four times** on purpose: once for each configuration it compiles
-  under (with and without `parallel`, 64-bit and 32-bit). The native i686 tests need the
-  32-bit C runtime (`gcc-multilib`); without it they are skipped, and the Miri run on i686
-  stands for them.
+- **The core is linted four times** on purpose, once for each configuration: with and
+  without `parallel`, 64-bit and 32-bit. The native i686 tests need the 32-bit C runtime
+  (`gcc-multilib`). Without it they are skipped, and the Miri run on i686 stands for them.
 - **Miri** runs only the tests that reach `unsafe` code, on the nightly of
-  `tools/nightly-toolchain`. The adjacency codec's run on a sample (`cfg!(miri)`), with
-  the scalar decoder and then the SSSE3 one; the core's skip the tests named `*full_size`.
+  `tools/nightly-toolchain`. Those of the adjacency codec run on a sample (`cfg!(miri)`),
+  with the scalar decoder and then the SSSE3 one. Those of the core skip the tests named
+  `*full_size`.
   The runs on rayon's pool need `-Zmiri-tree-borrows -Zmiri-ignore-leaks`: rayon's
   dependencies break the stricter defaults, our code does not.
 - **A test added to a binary that Miri runs** is timed first, alone, with the flags of its
@@ -125,7 +126,7 @@ Run it under a hard memory limit.
 ```sh
 tools/mutants.sh diff origin/dev         # the product diff of your branch, and its mutant count
 tools/mutants.sh pr 0/1                  # test those mutants (k/n: one shard of n)
-tools/mutants.sh crate everygraph-format # every mutant of a crate: a milestone's close
+tools/mutants.sh crate everygraph-format # every mutant of a crate: the end of a milestone
 tools/mutants.sh file everygraph-io crates/everygraph-io/src/clock.rs  # those of one file
 tools/mutants.sh report                  # the last run as Markdown
 ```
@@ -137,9 +138,9 @@ tools/mutants.sh report                  # the last run as Markdown
 - **Capacity arithmetic is mutated** (`skip_calls_defaults = false`), since a wrong
   capacity breaks the memory promise. What kills those mutants is a test in the same crate
   that compares the ledger with a counting allocator (`everygraph-memtest`'s, included by
-  `#[path]`): `tests/heap.rs` of the core, format, kernels and community, and ingest's
-  `tests/heap_peak/`. The core's other small holders are a box of #446.
-- What says nothing about results is not mutated: `exclude_re` in `.cargo/mutants.toml`,
+  `#[path]`): `tests/heap.rs` of the core, format, kernels, community and map, and ingest's
+  `tests/heap_peak/`.
+- What says nothing about a result is not mutated: `exclude_re` in `.cargo/mutants.toml`,
   each pattern with its reason.
 
 ## CI
@@ -166,12 +167,14 @@ Each workflow's header says when it runs and what its jobs do. The rules of a wo
 
 **A failed run on `dev` or on a schedule opens an issue,** "WORKFLOW: JOB failed", or adds
 a comment to the open one, with the commit and the failing input
-(`.github/actions/report-failure`). A job that stopped before what it checks (no runner, the
-network, a server) has the title "WORKFLOW: JOB did not reach its tests": it says nothing of the
-code, and its cause goes when it comes back within a week. So the name of a step that prepares
-a job starts with Install, Cache or Use. The pull request that fixes it says `Fixes #N`. When
-the cause needs more than a small fix, close it with a comment that names the box that
+(`.github/actions/report-failure`). The pull request that fixes it says `Fixes #N`. When the
+cause needs more than a small fix, close the issue with a comment that names the box that
 holds the cause.
+
+A job that stopped before what it checks (no runner, the network, a server) has the title
+"WORKFLOW: JOB did not reach its tests". It says nothing of the code. Find its cause only
+when it comes back within a week. The reporter knows such a job by the name of the step
+that failed: a step that prepares a job starts with Install, Cache or Use.
 
 **Miri and TSan on a push** follow `UNSAFE_PATHS` of `ci.yml`: the modules that allow
 `unsafe` (`docs/tools/check_drift.py --unsafe`), the safe code that their SAFETY comments
@@ -185,16 +188,16 @@ The checks of the checks, and the second readers:
 | `tools/check_portability_canary.py` | Each probe of `tools/canary/` breaks the portability or the allocation rule in one way, and the check it names must fail. A new way around a rule gets a probe in the pull request that closes it |
 | `tools/check_tsan.py` | The tests of the parallel code are clean under ThreadSanitizer, and a planted race is found. A crate with parallel state joins its `TESTS` |
 | `tools/check_wasm_toy.py`, `tools/check_wasm_codec.py` | A toy kernel, the edge-map framework, the map tree with its layout (on the oracle's corpus) and the `simd128` decoder give the native results in Node |
+| `tools/check_list_cost.py`, `tools/check_ingest_cost.py` | A list that is read, and a row that an ingest takes in, cost no more instructions than a limit: counted one by one (`tools/instructions.py`), so the load of the host changes nothing |
 | `tools/check_adjacency_python.py` | A writer and a reader of the adjacency in plain Python, written from the specification alone, have the bytes, the lists and the statistics of the Rust ones; a changed bit of an index is refused |
 | `tools/check_container_python.py`, `tools/check_columns_python.py` | A Python reader written from the specification alone, pyarrow and Polars read what Rust wrote, damaged files included |
 
-CI builds the core, format, ingest, kernels, engine, community, map and query for wasm32.
-The threaded wasm32 build is not in CI yet (#108).
+CI builds the core, format, ingest, kernels, engine, community, map and query for wasm32,
+without threads (#108).
 
 ## The portability rule
 
-No single tool can check it. Each piece covers what is written next to it and nothing
-more:
+No single tool can check it. Each piece covers what stands beside it and no more:
 
 | What is checked | By | What it does not cover |
 |---|---|---|
@@ -232,5 +235,5 @@ tests, which keeps the heap within `Budget::used()` plus a fixed slack.
 | No std transcendental (`sin`, `exp`, `ln`, `powf`, `powi`, … on `f64` and `f32`), no `libm::pow`, and no `rand`, `getrandom` or `fastrand` generator in a crate that produces results; use `everygraph_core::math` and `everygraph_core::rng` | The numerics list of `tools/lints.toml`, in the `clippy.toml` of every product crate that has one and in the root `clippy.toml`, which every other crate without a `clippy.toml` of its own reads. `tools/lints.py` writes the copies, and its `--check` (in the lint job) fails if one differs. The canary probes every product crate. The harness has its own `clippy.toml` without lists: its statistics are not results |
 | No `rand` except through proptest, no `getrandom` except through `rand_core` and TLS, no `fastrand` | `deny.toml` |
 | No float reduced by the edge-map framework's blocks: no `impl Reduce for` a type that holds `f32` or `f64` in a product crate; a float total goes through `ExactSum` | `tools/lints.py --check`, by a scan of the sources (the rule is in `everygraph_kernels::edge_map`, "Determinism") |
-| A result does not depend on the thread count, chunking, source or repetition; the edge-map reduction and `par::map_ranges` add in their specified order | `crates/everygraph-determinism` (weighted graphs with weights over 2^-20 to 2^21; order probes, R15b), sampled on every pull request, in full in `determinism.yml` |
+| A result does not depend on the thread count, chunking, source or repetition; the edge-map reduction and `par::map_ranges` add in their specified order | `crates/everygraph-determinism` (weighted graphs with weights over 2^-20 to 2^21; order probes), sampled on every pull request, in full in `determinism.yml` |
 | The pinned functions, `sqrt`, `mul_add`, `ExactSum` and the generator give the same bits on x86-64, i686, aarch64, macOS, Windows and wasm32 | `crates/everygraph-core/tests/all/numerics_golden.rs` in every test run of the core, and in Node through `tools/check_wasm_toy.py` |

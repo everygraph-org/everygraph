@@ -476,7 +476,7 @@ fn run_header(out: &mut String, run: &RunRows<'_>, target: f64) {
         if r.official {
             "**Official run**: lock held, idle gate passed at the start (1-minute load and MemAvailable); each repetition checked for other activity, and disturbed ones excluded from the numbers below."
         } else {
-            "**Exploratory run**: the machine was not checked for idleness. Do not quote these numbers as results (docs/WORKER.md § 1)."
+            "**Exploratory run**: the machine was not checked for idleness. Do not quote these numbers as results (CONTRIBUTING.md, \"Numbers\")."
         }
     );
     let _ = writeln!(out, "- Machine: {}", r.machine.summary());

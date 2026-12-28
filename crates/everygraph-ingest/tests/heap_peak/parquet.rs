@@ -247,6 +247,94 @@ fn the_heap_of_a_parquet_read_stays_within_its_ledger() {
     });
 }
 
+/// A build from a Parquet file holds no heap beyond its ledger, on one thread and on more: the
+/// row groups in flight with the strings of their dictionaries, the tallies with the problems of
+/// their invalid rows, and what the build makes of the rows. It fails when a buffer of rows is
+/// not reserved.
+#[test]
+fn a_build_from_parquet_holds_no_heap_beyond_its_ledger() {
+    let _alone = alone();
+    use std::num::NonZeroUsize;
+
+    use everygraph_core::{Memory, MemorySource, Pages};
+    use everygraph_format::container::Provenance;
+    use everygraph_ingest::build::{BuildOptions, GraphOptions, Silent, build};
+    use everygraph_ingest::parquet::{ParquetOptions, ParquetReader};
+    use everygraph_ingest::text::OnInvalid;
+    use support::parquet::{Ids, Table, TimeType, Writing};
+
+    if cfg!(miri) {
+        return;
+    }
+    let scratch = support::dictionary::Files::new(
+        std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("heap-{}-from-parquet", std::process::id())),
+    );
+    let n = 200_000_u64;
+    let node = |i: u64| splitmix(i) % 20_000;
+    let key = |i: u64| Some(format!("{:0200}", node(i)).into_bytes());
+    let strings = Ids::Strings(
+        (0..n).map(|i| key(2 * i).filter(|_| i % 7 != 0)).collect(),
+        (0..n).map(|i| key(2 * i + 1)).collect(),
+    );
+    let id = |i: u64| Some(node(i).cast_signed());
+    let integers = Ids::Int64(
+        (0..n).map(|i| id(2 * i)).collect(),
+        (0..n).map(|i| id(2 * i + 1)).collect(),
+    );
+    let mut failures = Vec::new();
+    for (name, ids, values) in [("integers", integers, false), ("strings", strings, true)] {
+        let time = (0..n).map(|i| Some(i.cast_signed())).collect();
+        let table = Table {
+            ids,
+            weight: values.then(|| (0..n).map(|i| Some((i % 9) as f64)).collect()),
+            time: values.then_some((TimeType::Micros, time)),
+            kind: None,
+            optional: values,
+        };
+        let file = table.write(&Writing {
+            dictionary: true,
+            rows_per_page: 3_000,
+            rows_per_group: 30_000,
+            ..Writing::default()
+        });
+        for threads in [4, 1] {
+            let threads = NonZeroUsize::new(threads).unwrap();
+            counting::scope(threads, || {
+                let ledger = std::sync::Arc::new(ledger::Ledger::new(None, Pages::HEAP, None));
+                let memory = Memory::from(ledger.clone());
+                let options = ParquetOptions {
+                    weight: values.then(|| "w".to_owned()),
+                    time: values.then(|| "t".to_owned()),
+                    on_invalid: OnInvalid::Skip,
+                    ..ParquetOptions::default()
+                };
+                let source = MemorySource::new(file.clone());
+                let sink = MemorySource::new(Vec::with_capacity(32 << 20));
+                counting::start();
+                let reader = ParquetReader::open(source, &options, &memory).unwrap();
+                let options = BuildOptions::new(GraphOptions::default(), threads);
+                let built = build(&reader, &options, &memory, &scratch, sink, &Silent);
+                let (_sink, report) = built.unwrap().commit(Provenance::default()).unwrap();
+                let phases = counting::untracked_by_phase();
+                assert_eq!(report.rows, n);
+                assert_eq!(report.rejected > 0, values);
+                #[expect(clippy::print_stderr, reason = "the peaks are the test's report")]
+                {
+                    eprintln!(
+                        "{name}, {threads} threads: ledger peak {} B, beyond it {phases:?}",
+                        ledger.budget().peak()
+                    );
+                }
+                let most = crate::build::unreserved(threads.get());
+                let beyond = phases.iter().filter(|p| p.1 > most);
+                failures.extend(beyond.map(|p| format!("{name}, {threads} threads: {p:?}")));
+            });
+        }
+    }
+    assert!(failures.is_empty(), "beyond the ledger: {failures:#?}");
+}
+
 /// What `ruzstd` 0.9.1 holds for a zstd Parquet page stays within the reservation of
 /// its decompressor: for a valid page whose blocks declare 43,689 then 43,690
 /// sequences, where its list of sequences doubles (the old list beside the new one,

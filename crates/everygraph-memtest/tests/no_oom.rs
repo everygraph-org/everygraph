@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The no-OOM promise in process (issue #53, `docs/research/sota-testing.md` challenge
-//! 3): for every operation, under the counting allocator,
+//! The no-OOM promise in process: for every operation, under the counting allocator,
 //!
 //! - the heap held beyond the ledger does not grow with the graph (a slope test over
 //!   sizes, on every family of generated graphs, and over the graphs a search finds);
@@ -40,9 +39,8 @@ static HEAP: Counting = Counting;
 /// smallest reduction blocks (64 nodes up to 2^18 nodes).
 const SIZES: [u32; 3] = [1 << 12, 1 << 14, 1 << 16];
 
-/// Most untracked bytes per node. One `u32` per node, the lab's WCC state that ran out of
-/// memory (FINDINGS § B1), is 4; what is left today is below 0.6 (O(max degree) and
-/// O(n / 256) buffers).
+/// Most untracked bytes per node. One `u32` per node is 4; the operations hold below 0.6
+/// (O(max degree) and O(n / 256) buffers).
 const SLOPE_LIMIT: f64 = 1.0;
 
 /// Most untracked bytes of any run: an ingest's, outside its known phases, is the
@@ -175,8 +173,8 @@ fn the_dictionary_holds_no_untracked_heap_while_it_chooses_the_kind() {
     });
 }
 
-/// The lab's WCC (FINDINGS § B1) kept one `u32` per node outside any budget. The same
-/// state next to the production WCC must fail the slope test, at about 4 bytes per node.
+/// One `u32` per node outside any budget, next to the state of WCC, must fail the slope
+/// test, at about 4 bytes per node.
 #[test]
 fn the_slope_test_catches_the_lab_wcc_state() {
     alone(|| {
@@ -199,7 +197,7 @@ fn the_slope_test_catches_the_lab_wcc_state() {
             without.push((f64::from(input.nodes), clean.untracked() as f64));
         }
         let (canary, clean) = (top_slope(&with), top_slope(&without));
-        eprintln!("WCC with the lab's state: {canary:.3} B/node; without: {clean:.3} B/node");
+        eprintln!("WCC with the untracked state: {canary:.3} B/node; without: {clean:.3} B/node");
         assert!(
             (3.5..=8.0).contains(&canary),
             "the canary shows {canary:.3} B/node"
@@ -340,7 +338,7 @@ fn a_search_finds_no_graph_where_untracked_heap_grows() {
 /// The search leaves out the operations with a known finding. A thread that made no
 /// reservation has its bytes put in the phase of the last reservation on any thread, so
 /// the bytes of ingest's first pass can land in a phase reserved just after it, on one
-/// run and not the next (seen once on macOS, PR #251); the slope test still covers them.
+/// run and not the next; the slope test still covers them.
 fn search(sizes: &[u32], measure_start: bool, steps: usize, dir: &Path) {
     let ops: Vec<Op> = ops()
         .into_iter()
@@ -361,9 +359,8 @@ fn search(sizes: &[u32], measure_start: bool, steps: usize, dir: &Path) {
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
-/// A graph the search found on CI, where SSSP's workers held a hub's list whole and
-/// their fusion queues outside the budget: it took more than [`THREADS`] workers to show
-/// on this graph, so it is measured at more.
+/// A graph where a hub's list and the fusion queues of SSSP's workers, held outside the
+/// budget, would show only with more than [`THREADS`] workers: so it is measured at more.
 #[test]
 fn sssp_holds_no_untracked_heap_that_grows_at_more_threads() {
     let recipe = Recipe {
@@ -420,10 +417,10 @@ fn a_long_search_finds_no_graph_where_untracked_heap_grows() {
     });
 }
 
-/// Leiden's fast mode reserves its order of node blocks (16 bytes for each 64 nodes,
-/// D-18): its untracked heap does not grow with the graph. The slope test's limit is
-/// four times what the order alone holds, so this test is tighter. Its two sizes are far
-/// apart: the queues of the thread pool hold some tens of KB, more or less as the tasks
+/// Leiden's fast mode reserves its order of node blocks (16 bytes for each 64 nodes): its
+/// untracked heap does not grow with the graph. The slope test's limit is four times what
+/// the order alone holds, so this test is tighter. Its two sizes are far apart: the
+/// queues of the thread pool hold some tens of KB, more or less as the tasks
 /// meet, and over a million nodes that is under the limit.
 #[test]
 fn leiden_fast_mode_holds_no_untracked_heap_that_grows() {

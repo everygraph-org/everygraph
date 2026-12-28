@@ -26,8 +26,8 @@ const OTHER_PURPOSES: &str = "(other purposes)";
 ///
 /// A budget made with [`within`](Self::within) is a call's, inside a root: each of its
 /// reservations is also a reservation of the root, so every call and every graph of a
-/// process shares the root's limit (ADR 0031, "Promise 2"). It can start with a claim on
-/// the root, which its reservations use first: a call that claims its plan when it
+/// process shares the root's limit (ADR 0031, "The guarantee of memory"). It can start with a
+/// claim on the root, which its reservations use first: a call that claims its plan when it
 /// starts cannot be refused later because another call took the memory meanwhile. A call
 /// that comes to know it needs less lowers its claim
 /// ([`trim_claim`](MemoryAccountant::trim_claim)), and other calls get the rest. The part

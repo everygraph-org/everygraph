@@ -1,15 +1,15 @@
-# The community hierarchy: layout, version 2
-
-Status: specification for 0.1, written by #62 (hierarchy artifact).
-Implemented by `crates/everygraph-community/src/hierarchy/`, and §§ 6 to 8 by `src/map/`
-there. It is a result kept in the
-graph file, with parts (`eg-container.md` § 6, "Results" and "Parts of a result"). The
-semantics it stores are those of `graph-semantics.md` § 5.5 (S5, S6).
+# Community hierarchies and map trees: layout
 
 A **hierarchy** is a sequence of `L ≥ 1` nested partitions of the nodes of a graph, as
 community detection makes them: each level's communities are unions of the communities of
-the level below. Level 1 is the coarsest (the partition, `docs/api-sketch.md` § 2.12),
-level `L` the finest. Every level holds exact counts and its **quotient graph**.
+the level below. Level 1 is the coarsest: it is the partition that a user reads. Level `L` is
+the finest. Every level holds exact counts and its **quotient graph**. A **map tree** (§ 6) cuts
+the partition into the regions that a map shows; §§ 7 and 8 store what a map says of them.
+
+Each of these is a result kept in the graph file, with parts (`eg-container.md` § 6, "Results"
+and "Parts of a result"). What the numbers mean is in `graph-semantics.md` § 5.5, whose rules S5
+and S6 are cited here. `crates/everygraph-community/src/hierarchy/` writes and reads
+the hierarchy, and `src/map/` there the rest.
 
 Contents: 1 Names · 2 Numbering · 3 What a writer and a checker guarantee · 4 Versions ·
 5 Decided here · 6 The map tree · 7 Measures of a map tree · 8 Summaries of a map tree.
@@ -20,9 +20,9 @@ Contents: 1 Names · 2 Numbering · 3 What a writer and a checker guarantee · 4
 
 The result is `results/communities/<key>` (operation `communities`, version 2). Its key
 holds every option of the run that can change the partition: `method` (`leiden`),
-`objective`, `use_direction`, `iterations`, `resolution`, `seed`, `refinement`, `prolong` and `split`, with the
-reserved `graph`, `version` and `deterministic`. Its sections, all referring to the
-result's record:
+`objective`, `use_direction`, `iterations`, `resolution`, `seed`, `refinement`, `prolong` and
+`split`, with the reserved `graph`, `version` and `deterministic`. Its sections, all referring to
+the result's record:
 
 | Section | Kind, type | Values |
 |---|---|---|
@@ -34,12 +34,13 @@ result's record:
 | `<result>/<ℓ>/parent` | 10, `u32` | for `ℓ ≥ 2`: the level-`ℓ − 1` community holding it |
 | `<result>/<ℓ>/quotient.index`, `.data`, `.events` | 11, 12, 13 | the quotient graph of level `ℓ` |
 
-A run with prolongation (`prolong`) stores one level, its partition: its finer levels
-are the coarsening the run went through before it moved nodes again, so they do not nest
-in the partition it returns. `ℓ` is written in decimal, from 1. The number of communities of level `ℓ` is the length of
+`ℓ` is written in decimal, from 1. The number of communities of level `ℓ` is the length of
 its `nodes`. The weight of the pairs between a community and the rest of the graph is
-`S(c) − 2·L(c)` and is not stored. On an unweighted graph every weight is a count of pairs
-(`internal_edges` and `external_edges` of `c.table()`).
+`S(c) − 2·L(c)` and is not stored. On an unweighted graph every weight is a count of pairs.
+
+A run with prolongation (`prolong`) stores one level, its partition. Its finer levels are the
+coarsening that the run went through before it moved nodes again, so they do not nest in the
+partition that it returns.
 
 **The quotient graph** of level `ℓ` is an undirected adjacency (`eg-adjacency.md`) over
 the communities of the level: an entry between `a ≠ b` in both lists when some pair joins
@@ -53,9 +54,9 @@ its modularity under singletons equals that of the level (S5).
 
 The communities of every level are numbered from 0 by decreasing `nodes`; of two with the
 same count, the one holding the smaller node comes first. The numbering is a function of
-the partition alone. So a run that gives the same partition — any deterministic run of the
-same input and seed (DESIGN D14) — gives every community at every level the same id, and a
-region can be cited by its level and id.
+the partition alone. So a run that gives the same partition, as every deterministic run of the
+same input and seed does, gives every community at every level the same id, and a community can be
+cited by its level and id.
 
 ## 3. What a writer and a checker guarantee
 
@@ -86,25 +87,24 @@ stored hierarchy of the file's graph again:
 
 ## 4. Versions
 
-The layout is version 2 of the operation `communities`; a change of layout or of what
-fills it is a new version, and so a new key (`eg-container.md` § 6).
+This is version 2 of the operation `communities`; a change of the layout or of the rule that
+fills it is a new version, and so a new key (`eg-container.md` § 6). A result of an older version
+is not served.
 
 ## 5. Decided here
 
 - **One result with parts**, not a section per array with keys of their own: a hierarchy
   is found, replaced and listed as one thing.
-- **Weights as events of a compressed adjacency**, not a per-entry weight column: they
-  are integers, and an Elias–Fano sequence of event offsets takes about
-  `2 + log2(events / entries)` bits per entry against 64 for a `u64` or an `f64`. The
-  quotient graph is then read by every kernel that reads an adjacency.
-- **Levels numbered from the top**, as the API numbers them, so that level 1 is the
-  partition whatever the depth.
+- **Weights as events of a compressed adjacency**, not a column with a weight per entry: they
+  are integers, and the sequence of event offsets takes about `2 + log2(events / entries)` bits
+  per entry, against 64. Every kernel that reads an adjacency can then read the quotient graph.
+- **Levels numbered from the top**, so that level 1 is the partition whatever the depth.
 - **The cut is derived, not stored**: `S(c) − 2·L(c)` is exact, and a stored copy could
   only disagree.
 
 ## 6. The map tree
 
-The **map tree** of a partition (DESIGN D16, ADR 0016) is a tree of regions: the root is
+The **map tree** of a partition (ADR 0016) is a tree of regions: the root is
 the graph, and the regions without children, the leaves, partition its nodes. It is
 the result `results/map/<key>` (operation `map`, version 3). Its key holds the options
 of the Leiden run that found the partition (as in § 1), and `fan_out` (the most children
@@ -128,7 +128,7 @@ count, then by smallest node. So the numbering is a function of the tree.
 | `<result>/membership` | 10, `u32` | `n` values: the leaf holding each node |
 | `<result>/siblings.index`, `.data`, `.events` | 11, 12, 13 | the sibling graph |
 
-| Code | Kind | Drawn as (`design/preview/style/SPEC.md`, "The map") |
+| Code | Kind | Drawn as (`design/system/SPEC.md`, "The map") |
 |---|---|---|
 | 0 | root: the graph | — |
 | 1 | super: a group of communities of the partition, found by Leiden on the whole graph at a lower resolution | solid outline |
@@ -156,8 +156,8 @@ from the root; there is exactly one.
 `everygraph verify --deep` checks every stored map of the file's graph:
 
 1. The parents and the numbering are those above; no region has more than `fan_out`
-   children and, from version 2, no leaf more than `leaf` nodes (from the record);
-   kind 0 is the root's only.
+   children and no leaf more than `leaf` nodes (from the record; a tree of version 1 may have
+   larger leaves); kind 0 is the root's only.
 2. On every path from the root, a super region and a community follow no community, a
    subcommunity follows one, an aggregate follows anything; every leaf has a community
    on its path. `membership` names leaves only.

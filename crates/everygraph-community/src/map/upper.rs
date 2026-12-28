@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The super level above the partition (ADR 0016; `design/DECISIONS.md`, "The map's
-//! super level"). The rule that decides it is [`wanted`], and only it.
+//! The super level above the partition (ADR 0016). The rule that decides it is
+//! [`wanted`], and only it.
 
 use std::cmp::Reverse;
 use std::num::NonZeroUsize;
@@ -135,8 +135,8 @@ pub(super) fn groups<S: Source>(
 /// The Leiden run of the super level: Leiden with `options` at `resolution` on the
 /// whole graph, its levels coarsened while they shrink the graph by 1% or more, up to
 /// 60 levels. The usual rule of [`leiden`](crate::leiden) stops early at a low
-/// resolution on road networks: roadnet-ca at `2^-7` gave 122 groups to cover 90% of
-/// the nodes against 16 (FINDINGS § M1-05).
+/// resolution on road networks: roadnet-ca at `2^-7` gives 122 groups to cover 90% of the
+/// nodes against 16.
 ///
 /// # Errors
 ///

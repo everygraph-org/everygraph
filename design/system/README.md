@@ -1,39 +1,69 @@
-# Everygraph style
+# The design system of Everygraph
 
-The shared assets of the Everygraph visual system (decision D24). The viewer, the
-documentation site, the notebook cards and the terminal output take their colours, type
-and marks from here. The rules that values cannot say are in
-[`design/preview/style/SPEC.md`](../preview/style/SPEC.md); the approved previews are in
-[`design/preview/style/`](../preview/style/).
+How everything of Everygraph looks and speaks: the viewer, the map, the terminal, a notebook,
+an exported page, a figure, the site. It is kept for good, and it has one home, this folder.
 
-| File | What it is |
+## What is where
+
+| Path | What it has |
 |---|---|
-| `tokens.css` | The source. Every colour, size, radius and duration as a CSS variable, light and dark themes (`data-theme="dark"`). |
-| `tokens.json` | Generated from `tokens.css` for readers without CSS: the command line's terminal styles and the Python text form. Sections `base`, `light`, `dark`; names without `--`; `var()` resolved. |
-| `fonts.css`, `fonts/` | Inter and JetBrains Mono, SIL Open Font License 1.1. The licence texts sit next to the fonts and travel with them. |
-| `icons.svg` | The icon set as an SVG sprite: 16-unit grid, 1.5 stroke, `currentColor`. `<svg width="16" height="16"><use href="icons.svg#search"/></svg>`. |
-| `mark/` | Generated from `tokens.css`: the Nest (light, dark, one colour), the Seal and the small Seal for 16 px and below (light and dark page), and `favicon.svg`, which follows the system theme. |
-| `social/` | The repository's social preview: `card.html`, `render.mjs` (headless Chromium through Playwright) and the PNG it writes, 1280 × 640. Not in the npm package. |
-| `package.json` | The npm manifest: what the package ships (the files above) and its exports. |
-| `tools/` | `build.py` (generates `tokens.json` and `mark/`), `measure.mjs` (contrast and palette floors), `widths.mjs` (the widths of the characters of the fonts, which the map builder lays its labels out with and the viewer draws them in), `lint_colours.py` (no colour literals in product stylesheets), `search-palette.mjs` (searches a categorical palette) and `color.mjs` (the colour maths the two Node tools share). No dependencies beyond Python's standard library and Node. |
+| [`SPEC.md`](SPEC.md) | The rules and their reasons. Start here. |
+| [`tokens.css`](tokens.css) | Every value: colour, size, space, radius, time. Two themes, the dark one under `data-theme="dark"`. The only source. |
+| [`pages/`](pages/index.html) | The rules, drawn. Open `pages/index.html` from the disk: it needs no server and no network. |
+| `fonts.css`, `fonts/` | Inter and JetBrains Mono, with their licences. |
+| `icons.svg` | The icons, as one sprite: a grid of 16 units, a stroke of 1.5, `currentColor`. |
+| `tokens.json`, `mark/` | Written from `tokens.css` by `tools/build.py`: the values for a program that cannot read CSS; the mark and the favicon as SVG. |
+| `social/` | The card that a link to the repository shows: `card.html`, `render.mjs` and the picture. |
+| `tools/` | Below. |
 
-In npm the package is `@everygraph/style`; it is kept private until the first release.
+| Page | What it shows |
+|---|---|
+| [`foundations.html`](pages/foundations.html) | the name, the mark, type, colour, space, icons |
+| [`components.html`](pages/components.html) | each control and panel, with all its states |
+| [`data.html`](pages/data.html) | the palette, tables, and the map: outlines, colours, lines, names, states |
+| [`terminal.html`](pages/terminal.html) | the command line |
+| [`notebook.html`](pages/notebook.html) | the cards of Python objects |
+| [`export.html`](pages/export.html) | figures, a shared page, an embed, a citation, file icons |
+| [`web.html`](pages/web.html) | the site and the documentation |
 
-## Rules for users of the package
+A part that is designed and not used yet says so, with the issue that builds it. All data on
+the pages is invented. Ideas for what is not designed yet are in
+[`design/preview/`](../preview/README.md).
 
-- Use `var(--name)`; never write a colour literal in a product stylesheet. CI checks this
-  (`tools/lint_colours.py`).
-- Data colours (`--d*`, `--s*`, `--v*`) are for data only. The ten categorical colours are
-  always shown with labels. On the map, `--d1` to `--d9` are the anchors of the top-level
-  regions and `--d10` the neutral (`design/preview/style/SPEC.md`, "The map").
+## How to use it
 
-## Changing a token
+- Write `var(--name)`, never a colour. `tools/lint_colours.py` checks each stylesheet of the
+  product.
+- Show a data colour (`--d*`, `--s*`, `--v*`) for data only, and always with a label.
+- The npm package is `@everygraph/style`; `package.json` says what it ships. It is private
+  until the first release.
 
-1. Edit `tokens.css`.
-2. `python3 design/system/tools/build.py` regenerates `tokens.json` and `mark/`.
-3. `node design/system/tools/measure.mjs` measures contrast, palette separation and ramps,
-   and fails if a value falls below its floor.
-4. For a new categorical palette, `tools/search-palette.mjs` searches one; measure it again.
+## How to change it or add to it
 
-CI runs `build.py --check`, `measure.mjs` and `lint_colours.py` on every pull request
-and push (`.github/workflows/docs.yml`).
+1. **The rule first:** its place in `SPEC.md`, with the reason in one sentence.
+2. **A value** goes into `tokens.css` and nowhere else. Then run
+   `python3 design/system/tools/build.py`, which writes `tokens.json`, `mark/` and the
+   drawings of the pages, and `node design/system/tools/measure.mjs`, which measures the
+   contrast and the palette and fails under a floor.
+3. **A component or a state** gets its drawing on its page, in both themes, with the tokens
+   and the parts of `pages/assets/`. It is "designed, not used yet" until the product has it.
+4. **An icon** goes into `icons.svg`; then `build.py`.
+5. **A palette** comes from `tools/search-palette.mjs`; then measure it.
+6. A change that a person sees in the product has a page in [`preview/`](../preview/README.md) first.
+
+| Tool | What it does |
+|---|---|
+| `build.py` | writes the generated files; `--check` fails when one is old |
+| `measure.mjs` | contrast, the distance between data colours, the steps of the scales |
+| `lint_colours.py` | finds a colour that is not a token in the stylesheets of the product |
+| `widths.mjs` | the widths of the characters, which the map builder lays its names out with |
+| `search-palette.mjs`, `color.mjs` | search for a palette; the mathematics of colour |
+
+They need Python and Node, and no package. The pull requests run `build.py --check`,
+`measure.mjs` and `lint_colours.py` (`.github/workflows/docs.yml`).
+
+## Licences
+
+What the package ships, the tools and the code of the pages: Apache-2.0 or MIT. The fonts: SIL
+Open Font License 1.1. The text and the pictures of the documents: CC BY 4.0
+([`LICENSE-DOCS`](../../LICENSE-DOCS)).

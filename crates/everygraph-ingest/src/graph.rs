@@ -369,7 +369,7 @@ impl<S: ByteSource + Sync> Graph<S> {
         self.events_of(&self.out, memory)
     }
 
-    /// The index of the in-adjacency of a directed graph (DESIGN D6); `None` when the
+    /// The index of the in-adjacency of a directed graph (ADR 0006); `None` when the
     /// file does not hold one: an undirected graph, or one built without it.
     #[must_use]
     pub fn in_index(&self) -> Option<&AdjacencyIndex> {

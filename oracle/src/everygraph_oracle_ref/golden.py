@@ -5,8 +5,8 @@ implementations and stored compactly with its provenance in oracle/golden/<name>
 Sources:
 - Zachary's karate club is vendored (78 edges, as shipped by NetworkX, checked against
   igraph's own copy).
-- The tier-1 datasets of the registry (datasets/datasets.toml, issue #5) are read from a
-  data root filled by `everygraph-bench fetch tier1 --data ROOT`.
+- The tier-1 datasets of the registry (datasets/datasets.toml) are read from a data root
+  filled by `everygraph-bench fetch tier1 --data ROOT`.
 - Three small SNAP graphs that the registry does not list are downloaded by `--fetch`
   into the oracle cache and checked against their SHA-256.
 
@@ -65,7 +65,7 @@ SNAP_TERMS = "SNAP datasets, Stanford Network Analysis Project (https://snap.sta
 
 WHITESPACE = {"separator": "whitespace", "comment": "#", "src": 0, "dst": 1, "keep": None, "ids": "integer"}
 
-# Graphs outside the registry. Published values from the SNAP pages (2026-11-25).
+# Graphs outside the registry. Published values from the SNAP pages.
 EXTRA = [
     {
         "name": "karate",
@@ -107,8 +107,7 @@ REGISTRY_PARSE = {
     "usa-road-d-ny": {**WHITESPACE, "comment": None, "src": 1, "dst": 2, "keep": {"column": 0, "equals": "a"}},
 }
 
-# Published SNAP figures for registry datasets, where SNAP gives them; checked against the
-# dataset pages on 2026-11-25.
+# Published SNAP figures for registry datasets, where SNAP gives them.
 REGISTRY_PUBLISHED = {
     "ego-facebook": {"triangle_total": 1612010, "largest_wcc": 4039},
     "com-youtube": {"triangle_total": 3056386, "largest_wcc": 1134890},

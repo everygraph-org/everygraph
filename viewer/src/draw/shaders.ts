@@ -2,6 +2,7 @@
 // The programs of the GPU. Lengths are CSS pixels and places are from the middle of the view,
 // `y` down. A program is built twice: to be seen, and with PICK, to say what is where.
 
+import { DASH, MARKS } from "../scene/scene.ts";
 import { NODE_PX } from "../view/view.ts";
 
 const HEAD = `#version 300 es
@@ -50,7 +51,7 @@ layout(location = 1) out vec4 o_ink;
 
 export const REGION_VERTEX = `${HEAD}${VIEW}${COLOUR}
 layout(location = 0) in vec3 a_place;
-layout(location = 1) in uvec4 a_zooms;
+layout(location = 1) in vec4 a_zooms;
 layout(location = 2) in uvec4 a_look;
 uniform int u_first;
 flat out vec3 v_disc;
@@ -71,13 +72,13 @@ void main() {
   v_look = a_look.y;
   v_index = u_first + gl_InstanceID;
 
-  float open = fade(float(a_zooms.y));
-  float gone = fade(float(a_zooms.z));
+  float open = fade(a_zooms.y);
+  float gone = fade(a_zooms.z);
 #ifdef PICK
   // A subdivision whose outline is gone shows it under the pointer.
   if ((a_look.y & 1u) != 0u) gone = 0.0;
 #endif
-  v_colour = vec4(colourOf(a_look), fade(float(a_zooms.x)) * (1.0 - gone));
+  v_colour = vec4(colourOf(a_look), fade(a_zooms.x) * (1.0 - gone));
   // A disc that covers the view has no tint, and is on the way there when little is outside it.
   float rest = clamp(4.0 * (length(abs(c) + u_half) - r) / length(u_half), 0.0, 1.0);
   float width = a_look.w == 0u ? 2.0 : a_look.w == 1u ? 1.5 : a_look.w == 2u ? mix(1.5, 1.0, open) : 1.0;
@@ -137,18 +138,21 @@ void main() {
 /** The points of the strip that a line is, two for each step along it. */
 export const LINE_POINTS = 2 * 33;
 
-export const LINE_VERTEX = `${HEAD}${VIEW}
+/** How long a dash is, from the edge of its first end. */
+const DASH_PX = 6;
+
+/** The curve of a line, from the edge of one of its ends to that of the other. */
+const CURVE = `
 layout(location = 0) in vec3 a_from;
 layout(location = 1) in vec3 a_to;
 layout(location = 2) in vec3 a_form;    // bow, width, ink
 layout(location = 3) in vec2 a_zooms;
-layout(location = 4) in uvec2 a_isNode;
-uniform int u_first;
-flat out vec3 v_form;                   // half its width, ink, how much of it is there
-flat out int v_index;
-out float v_side;
+layout(location = 4) in uvec4 a_ends;   // whether each is drawn as a node; the mark of each, and with the first one, DASH
+uniform float u_dim;                    // the part of its ink that a line keeps, and no less than the next
+uniform float u_least;
 
 vec2 p0, p1, p2;
+float from, to;
 vec2 at(float t) { return mix(mix(p0, p1, t), mix(p1, p2, t), t); }
 vec2 along(float t) { return 2.0 * mix(p1 - p0, p2 - p1, t); }
 // Where the curve leaves a disc around one of its ends, from a first guess (Newton).
@@ -162,18 +166,37 @@ float leaves(vec2 c, float r, float t) {
   return t;
 }
 float radius(float r, uint isNode) { return isNode == 1u ? min(r * u_scale, ${NODE_PX}.0) : r * u_scale; }
+// Whether an end is outside the view: a disc, and of a node its point.
+bool isOut(vec2 c, float r, uint isNode) {
+  vec2 d = max(abs(c) - u_half, 0.0);
+  return isNode == 1u ? d != vec2(0) : length(d) > r;
+}
 
-void main() {
+// Finds the curve, and says how much of the line is there.
+float curve() {
   p0 = toView(a_from.xy);
   p2 = toView(a_to.xy);
   vec2 way = p2 - p0;
-  p1 = 0.5 * (p0 + p2) + a_form.x * vec2(-way.y, way.x);
+  p1 = 0.5 * (p0 + p2) + 2.0 * a_form.x * vec2(-way.y, way.x);
   float far = max(length(way), 1e-3);
-  float r0 = radius(a_from.z, a_isNode.x);
-  float r1 = radius(a_to.z, a_isNode.y);
-  float from = leaves(p0, r0, min(r0 / far, 0.5));
-  float to = leaves(p2, r1, 1.0 - min(r1 / far, 0.5));
+  float r0 = radius(a_from.z, a_ends.x);
+  float r1 = radius(a_to.z, a_ends.y);
+  from = leaves(p0, r0, min(r0 / far, 0.5));
+  to = leaves(p2, r1, 1.0 - min(r1 / far, 0.5));
+  if (to <= from || isOut(p0, r0, a_ends.x) || isOut(p2, r1, a_ends.y)) return 0.0;
+  if (a_ends.z >= ${DASH}u) to = min(to, from + ${DASH_PX}.0 / max(length(along(from)), 1e-3));
+  return fade(a_zooms.x) * (1.0 - fade(a_zooms.y));
+}
+`;
 
+export const LINE_VERTEX = `${HEAD}${VIEW}${CURVE}
+uniform int u_first;
+flat out vec3 v_form;                   // half its width, ink, how much of it is there
+flat out int v_index;
+out float v_side;
+
+void main() {
+  float there = curve();
   // Of a line much longer than the view, the steps are where it passes: around the point
   // nearest to the middle, found from the best of nine.
   float near = 0.0;
@@ -199,8 +222,7 @@ void main() {
   v_side = float(gl_VertexID & 1) * 2.0 * edge - edge;
   vec2 v = along(t);
   put(at(t) + v_side * vec2(-v.y, v.x) / max(length(v), 1e-3));
-  float there = to > from ? fade(a_zooms.x) * (1.0 - fade(a_zooms.y)) : 0.0;
-  v_form = vec3(halfWidth, a_form.z, there);
+  v_form = vec3(halfWidth, max(a_form.z * u_dim, u_least), there);
   v_index = u_first + gl_InstanceID;
 }`;
 
@@ -220,9 +242,55 @@ void main() {
 #endif
 }`;
 
+/** The marks of a line, a square of two triangles for each end. */
+export const MARK_POINTS = 12;
+
+export const MARK_VERTEX = `${HEAD}${VIEW}${CURVE}
+flat out vec3 v_form;     // the size, or 0 for a dot; the ink; how much of it is there
+flat out float v_radius;  // of a dot
+out vec2 v_at;            // from the end of the line: forward, and to a side
+
+void main() {
+  float there = curve();
+  bool isLast = gl_VertexID >= 6;
+  uint mark = isLast ? a_ends.w : a_ends.z % ${DASH}u;
+  bool isHead = mark == ${MARKS.head}u;
+  float size = 4.5 + 0.9 * a_form.y;
+  v_radius = min(1.1 + 0.42 * a_form.y, 4.0);
+  // Between two ends that touch, a head would hide its line.
+  if (mark == ${MARKS.none}u || (isHead && length(at(to) - at(from)) < 4.0 * size)) there = 0.0;
+
+  int corner = int[6](0, 1, 2, 2, 1, 3)[gl_VertexID % 6];
+  vec2 part = vec2(corner & 1, corner >> 1);
+  v_at = isHead
+    ? mix(vec2(-1.7 * size - 1.0, -0.75 * size - 1.0), vec2(2.0, 0.75 * size + 1.0), part)
+    : (part * 2.0 - 1.0) * (v_radius + 1.0);
+  float t = isLast ? to : from;
+  vec2 ahead = normalize(along(t) + vec2(1e-6, 0)) * (isLast ? 1.0 : -1.0);
+  put(there > 0.0 ? at(t) + ahead * v_at.x + vec2(-ahead.y, ahead.x) * v_at.y : vec2(0));
+  v_form = vec3(isHead ? size : 0.0, max(min(a_form.z * (isHead ? 1.3 : 1.15), 1.0) * u_dim, u_least), there);
+}`;
+
+export const MARK_FRAGMENT = `${HEAD}${COVER}${TARGETS}
+flat in vec3 v_form;
+flat in float v_radius;
+in vec2 v_at;
+
+void main() {
+  float size = v_form.x;
+  float inside = v_radius - length(v_at);
+  if (size > 0.0) {
+    // A triangle with its point 1 px in the disc.
+    vec2 slope = vec2(0.75 * size, 1.7 * size + 1.0);
+    inside = min(v_at.x + 1.7 * size, (slope.x * (1.0 - v_at.x) - slope.y * abs(v_at.y)) / length(slope));
+  }
+  o_ground = vec4(0);
+  o_ink = vec4(v_form.y, 0, 0, 1) * cover(inside) * v_form.z;
+}`;
+
 export const NODE_VERTEX = `${HEAD}${VIEW}${COLOUR}
 layout(location = 0) in vec3 a_place;
-layout(location = 1) in uvec4 a_zooms;
+layout(location = 1) in vec4 a_zooms;
 layout(location = 2) in uvec4 a_look;
 uniform int u_first;
 flat out vec4 v_colour;
@@ -240,7 +308,7 @@ void main() {
 #endif
   v_at = (vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2.0 - 1.0) * reach;
   put(toView(a_place.xy) + v_at);
-  v_colour = vec4(colourOf(a_look), fade(float(a_zooms.x)));
+  v_colour = vec4(colourOf(a_look), fade(a_zooms.x));
   v_canvas = u_canvas;
   v_index = u_first + gl_InstanceID;
 }`;
@@ -272,15 +340,26 @@ void main() {
 #endif
 }`;
 
-/** One ring around what is under the pointer: the disc in pixels, and whether it is dashed. */
+/** A loop: how far its middle is from that of its node, in each direction, and its radius, parts of the node's. */
+const LOOP = { away: 0.9, r: 0.85 } as const;
+
+/** A ring over the discs. */
 export const RING_VERTEX = `${HEAD}${VIEW}
-uniform vec3 u_disc;
-uniform bool u_isNode;
+layout(location = 0) in vec3 a_disc;
+layout(location = 1) in vec4 a_form;    // whether it is drawn as a node, whether it is dashed, the first zoom, how far outside for the selection, −1 for a loop
 flat out vec3 v_disc;
+flat out vec3 v_node;                   // of a loop the node, which lies over it
+flat out vec3 v_form;                   // whether it is dashed, how much of it is there, half its width
 out vec2 v_at;
 void main() {
-  float r = u_disc.z * u_scale;
-  v_disc = vec3(toView(u_disc.xy), u_isNode ? min(r, ${NODE_PX}.0) + 2.0 : r);
+  float r = a_disc.z * u_scale;
+  v_form = vec3(a_form.y, fade(a_form.z), a_form.w > 0.0 ? 1.0 : 0.5);
+  v_disc = vec3(toView(a_disc.xy), a_form.x > 0.0 ? min(r, ${NODE_PX}.0) + (a_form.w > 0.0 ? 0.0 : 2.0) : r) + vec3(0, 0, a_form.w);
+  v_node = vec3(0);
+  if (a_form.w < 0.0) {
+    v_node = vec3(toView(a_disc.xy), min(r, ${NODE_PX}.0));
+    v_disc = vec3(v_node.xy + ${LOOP.away} * v_node.z * vec2(1, -1), ${LOOP.r} * v_node.z);
+  }
   vec2 corner = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2.0 - 1.0;
   v_at = clamp(v_disc.xy + corner * (v_disc.z + 2.0), -u_half - 1.0, u_half + 1.0);
   put(v_at);
@@ -288,13 +367,15 @@ void main() {
 
 export const RING_FRAGMENT = `${HEAD}${COVER}${DASHES}${OUTSIDE}
 uniform vec3 u_ink;
-uniform bool u_isDashed;
 flat in vec3 v_disc;
+flat in vec3 v_node;
+flat in vec3 v_form;
 in vec2 v_at;
 layout(location = 0) out vec4 o_colour;
 void main() {
-  float ring = cover(0.5 - abs(outside(v_at, v_disc))) * (u_isDashed ? dashes(v_at - v_disc.xy, v_disc.z, 1.0) : 1.0);
-  o_colour = vec4(u_ink, 1) * 0.55 * ring;
+  if (distance(v_at, v_node.xy) < v_node.z) discard;
+  float ring = cover(v_form.z - abs(outside(v_at, v_disc))) * (v_form.x > 0.0 ? dashes(v_at - v_disc.xy, v_disc.z, 1.0) : 1.0);
+  o_colour = vec4(u_ink, 1) * (v_form.z > 0.5 ? 1.0 : 0.55) * ring * v_form.y;
 }`;
 
 /** The two buffers on the screen: the colour of the ink over the ground, by the ink. */

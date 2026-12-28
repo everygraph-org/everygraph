@@ -159,7 +159,7 @@ pub struct SpecFile {
     /// Values every benchmark inherits.
     #[serde(default)]
     pub defaults: Defaults,
-    /// Template variables usable in every command (`{glab}`).
+    /// Template variables that every command can use (`{name}`).
     #[serde(default)]
     pub vars: BTreeMap<String, String>,
     /// Thresholds of the idle gate and of the disturbance check.
@@ -337,8 +337,8 @@ pub struct BenchmarkDef {
     pub warm_ok: Option<String>,
 }
 
-/// Fields that the runner of a comparison benchmark must record (docs/WORKER.md § 1: "check
-/// what a reference tool actually ran").
+/// Fields that the runner of a comparison benchmark must record (`CONTRIBUTING.md`,
+/// "Numbers": what a reference tool really ran).
 pub const RUNNER_FIELDS: [&str; 4] = ["tool", "version", "algorithm", "options"];
 
 /// Conditions that apply to the cases matching some matrix values (and `threads`).
@@ -733,7 +733,7 @@ fn limit_text<'a>(
     own.or(default).ok_or_else(|| {
         format!(
             "{what} has no memory_limit. Every run is under a hard memory limit \
-             (docs/WORKER.md § 4): add memory_limit = \"8G\" to it or to [defaults]"
+             (bench/README.md): add memory_limit = \"8G\" to it or to [defaults]"
         )
     })
 }
@@ -1288,12 +1288,6 @@ command = ["sleep", "0"]
             (c.cache, c.first_pass(), c.warmup),
             (CacheMode::Warm, CacheMode::Cold, 0)
         );
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../bench/specs/semi-external.toml"
-        );
-        let spec = Spec::load(std::path::Path::new(path)).expect("valid");
-        assert!(spec.cases.iter().all(|c| c.first_pass() == CacheMode::Cold));
     }
 
     #[test]

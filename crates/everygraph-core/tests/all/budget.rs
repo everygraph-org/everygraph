@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! One ledger per process (ADR 0031, "Promise 2"): budgets made within a root reserve
-//! from it, a claim is reserved at once and used first, and a root counts the blocks its
-//! allocator keeps.
+//! One ledger per process (ADR 0031, "The guarantee of memory"): budgets made within a root
+//! reserve from it, a claim is reserved at once and used first, and a root counts the blocks
+//! its allocator keeps.
 
 #![forbid(
     unsafe_code,

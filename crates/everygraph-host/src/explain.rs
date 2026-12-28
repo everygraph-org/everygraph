@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The text of `explain` and `--dry-run` (`docs/ux-contract.md` § 3.4,
-//! `design/preview/explain.md`), drawn from the plan document (§ 3.6) alone: the
-//! headline, the `fits` and `plan` lines, the step table, the stages block, the `why`,
-//! `reads` and `threads` lines, what a run measured, and a refusal's ways forward.
+//! The text of `explain` and `--dry-run` (`docs/ux-contract.md` § 3.4), drawn from the
+//! plan document (§ 3.6) alone: the headline, the `fits` and `plan` lines, the step
+//! table, the stages block, the `why`, `reads` and `threads` lines, what a run measured,
+//! and a refusal's ways forward.
 
 use std::fmt::Write as _;
 
@@ -49,8 +49,7 @@ struct Doc<'a> {
 }
 
 /// The line `label` (`plan`, `why`, …, or empty for a line that goes on under the value)
-/// with `value`, broken at a clause and gone on under the value (E16 of
-/// `design/preview/explain.md`).
+/// with `value`, broken at a clause and gone on under the value.
 fn labelled(out: &mut String, label: &str, value: &str) {
     let first = format!("  {label:<width$}", width = VALUE_AT - 2);
     let _ = writeln!(out, "{}", wrap_clauses(&first, VALUE_AT, value, WIDTH));
@@ -296,7 +295,7 @@ impl Doc<'_> {
 
     /// The headline: the operation, the graph, the parameters set away from their
     /// defaults, and the weight column, also when it is the default; broken after a comma
-    /// past 80 columns (E14).
+    /// past 80 columns.
     fn headline(&self, out: &mut String) {
         let d = self.doc;
         let name = d["graph"]["path"]
@@ -323,7 +322,7 @@ impl Doc<'_> {
     }
 
     /// The `threads` line: the threads, `forced` when they are, and each phase's advice,
-    /// broken after a comma and gone on under the first phase (E19).
+    /// broken after a comma and gone on under the first phase.
     fn threads(&self, out: &mut String) {
         let d = self.doc;
         let forced = array(&d["forced"]).iter().any(|f| f == "threads");
@@ -346,8 +345,7 @@ impl Doc<'_> {
         out.push_str(&wrap_clauses(&first, indent, &reads.join(", "), WIDTH));
     }
 
-    /// A refused plan's ways forward, as Python calls: each note broken under itself
-    /// (E18).
+    /// A refused plan's ways forward, as Python calls: each note broken under itself.
     fn ways(&self, out: &mut String, ways: &[Value]) {
         out.push_str("\n\n  Ways forward:");
         for w in ways {
@@ -484,8 +482,7 @@ impl Doc<'_> {
 }
 
 /// The step table: each column as wide as its longest entry in this plan, two spaces
-/// apart; a row that passes 80 columns puts its work on the next line, under the step
-/// (E15).
+/// apart; a row that passes 80 columns puts its work on the next line, under the step.
 fn steps(out: &mut String, steps: &[Value]) {
     let text = |s: &Value, key: &str| s[key].as_str().unwrap_or_default().to_owned();
     let rows: Vec<[String; 4]> = steps
@@ -514,8 +511,8 @@ fn steps(out: &mut String, steps: &[Value]) {
     }
 }
 
-/// The `known` line: each count that a kept result gives, with the result (E20); none
-/// without one.
+/// The `known` line: each count that a kept result gives, with the result; none without
+/// one.
 fn known(out: &mut String, graph: &Value) {
     let largest = &graph["hints"]["largest_component"];
     let Some(nodes) = largest["nodes"].as_u64() else {

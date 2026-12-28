@@ -6,9 +6,9 @@
 //! The values are decoded by the column readers of arrow-rs's `parquet` crate
 //! (definition levels, the plain, dictionary, delta and byte-stream-split encodings).
 //! Everything before them is this module's own, because a Parquet file declares sizes
-//! that a reader must not trust (`docs/research/review-2026-12/r7-trust/synthesis.md`,
-//! T6): `parquet` allocates from a footer's list lengths and a page's declared sizes
-//! before it has read the bytes behind them, and it has no fuzz target of its own.
+//! that a reader must not trust: `parquet` allocates from a footer's list lengths and a
+//! page's declared sizes before it has read the bytes behind them, and it has no fuzz
+//! target of its own.
 //!
 //! - **The footer** must lie inside the file. Its Thrift is read by a decoder that
 //!   checks each declared length against the bytes left and allocates nothing; what is
@@ -69,7 +69,7 @@ mod select;
 mod thrift;
 
 use std::num::NonZeroUsize;
-use std::ops::Range;
+use std::ops::{ControlFlow, Range};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -77,7 +77,12 @@ use everygraph_core::{
     ByteSource, InsufficientBudget, Memory, MemoryKind, Reservation, index, par, widen,
 };
 
-use crate::text::{Batch, Ids, OnInvalid, Strings, TimeUnit, truncate};
+use crate::build::BuildError;
+use crate::ids::KeyKind;
+use crate::table::{BlockSizes, Column, Columns, Counts, EdgeTable, Edges, Tallies};
+use crate::text::{
+    Batch, Ids, OnInvalid, ReaderBytes, Remarks, Strings, TimeUnit, grow_within, truncate,
+};
 use crate::zstd::decoder_bytes;
 use cells::{id, push_id, time, weight};
 use decode::{Cell, column_bytes, value_bytes};
@@ -474,7 +479,7 @@ impl<S: ByteSource + Send + Sync + 'static> ParquetReader<S> {
             }
             let group = |g: usize| {
                 let mut out = Vec::new();
-                let tally = self.read_group(g, memory, &mut |b| out.push(f(b)))?;
+                let tally = self.read_reserved(g, memory, &mut |b| out.push(f(b)))?;
                 Ok::<_, ParquetError>((out, tally))
             };
             let parts = par::map_ranges(end - first, NonZeroUsize::MIN, |range| {
@@ -518,13 +523,13 @@ impl<S: ByteSource + Send + Sync + 'static> ParquetReader<S> {
         memory: &Memory,
         f: &mut dyn FnMut(&Batch),
     ) -> Result<Tally, ParquetError> {
-        self.read_group(group, memory, f)
+        self.read_reserved(group, memory, f)
             .map_err(|e| self.refusal(e, group..group + 1, memory))
     }
 
     /// [`read_row_group`](Self::read_row_group), with the refusal of the reservation
     /// that failed.
-    fn read_group(
+    fn read_reserved(
         &self,
         group: usize,
         memory: &Memory,
@@ -535,6 +540,23 @@ impl<S: ByteSource + Send + Sync + 'static> ParquetReader<S> {
             MemoryKind::Anonymous,
             self.row_group_memory(group),
         )?;
+        self.read_group(group, memory, None, &mut |batch| {
+            f(batch);
+            ControlFlow::Continue(())
+        })
+    }
+
+    /// Decodes row group `group` and calls `f` on each batch of its valid rows, in order, until
+    /// it breaks. The caller has reserved [`row_group_memory`](Self::row_group_memory) in
+    /// `memory`, where the strings that it does not bound are reserved as they come. The tally
+    /// has no remark of the rows with an identifier that does not fit `only`.
+    fn read_group(
+        &self,
+        group: usize,
+        memory: &Memory,
+        only: Option<KeyKind>,
+        f: &mut dyn FnMut(&Batch) -> ControlFlow<()>,
+    ) -> Result<Tally, ParquetError> {
         // The strings that `row_group_memory` bounds are reserved in it.
         let mut credit = self.string_credit(group);
         let mut strings = Reservation::empty(memory, "parquet strings", MemoryKind::Anonymous);
@@ -582,9 +604,13 @@ impl<S: ByteSource + Send + Sync + 'static> ParquetReader<S> {
             }
             truncate(&mut batch, 0);
             self.room_for_strings(&columns, &mut batch, &mut grow)?;
-            self.rows(&columns, (n, row), &mut next, &mut batch, &mut tally);
-            if !batch.is_empty() {
-                f(&batch);
+            let whole = self.columns(&columns, n, only, &mut batch, &mut tally);
+            if whole.is_none() {
+                truncate(&mut batch, 0);
+                self.rows(&columns, (n, row), only, &mut next, &mut batch, &mut tally);
+            }
+            if !batch.is_empty() && f(&batch).is_break() {
+                break;
             }
             left -= widen(n);
             row += widen(n);
@@ -662,12 +688,64 @@ impl<S: ByteSource + Send + Sync + 'static> ParquetReader<S> {
         Ok(())
     }
 
-    /// Puts the valid rows of the step, `n` rows from row `first` of the file, into
-    /// `batch`, and counts the others. `next` holds a cursor per slot.
+    /// Puts the `n` rows of the step into the empty `batch`, a column at a time, when all are
+    /// valid and fit `only`. `None` when one is not or does not: a part of the columns may then
+    /// be in `batch`, and nothing is counted.
+    fn columns(
+        &self,
+        columns: &[decode::ChunkReader<S>],
+        n: usize,
+        only: Option<KeyKind>,
+        batch: &mut Batch,
+        tally: &mut Tally,
+    ) -> Option<()> {
+        if columns.iter().any(|column| column.values() < n) {
+            return None;
+        }
+        let p = &self.plan;
+        columns[p.source.0].ids(&mut batch.source)?;
+        columns[p.target.0].ids(&mut batch.target)?;
+        if only.is_some() && !(0..n).all(|row| self.fits(only, batch, row)) {
+            return None;
+        }
+        let (mut rounded_weights, mut truncated_times) = (0, 0);
+        if let (Some(slot), Some(weights)) = (p.weight, batch.weight.as_mut()) {
+            columns[slot].each(|cell| {
+                let (w, rounded) = weight(Some(cell)).ok()?;
+                weights.push(w);
+                rounded_weights += u64::from(rounded);
+                Some(())
+            })?;
+        }
+        if let (Some((slot, role)), Some(times)) = (p.time, batch.time.as_mut()) {
+            columns[slot].each(|cell| {
+                let (t, truncated) = time(Some(cell), role).ok()?;
+                times.push(t);
+                truncated_times += u64::from(truncated);
+                Some(())
+            })?;
+        }
+        let kind = p.kind.iter().zip(&mut batch.kind);
+        for (&slot, strings) in kind.chain(p.extra.iter().zip(&mut batch.extra)) {
+            columns[slot].each(|cell| {
+                strings.push_bytes(cell.bytes()?);
+                Some(())
+            })?;
+        }
+        tally.rows += widen(n);
+        tally.rounded_weights += rounded_weights;
+        tally.truncated_times += truncated_times;
+        Some(())
+    }
+
+    /// Puts the valid rows of the step, `n` rows from row `first` of the file, into the empty
+    /// `batch`, and counts the others. `next` holds a cursor per slot. Only the rows whose
+    /// identifiers fit `only` are remarked on.
     fn rows(
         &self,
         columns: &[decode::ChunkReader<S>],
         (n, first): (usize, u64),
+        only: Option<KeyKind>,
         next: &mut [usize],
         batch: &mut Batch,
         tally: &mut Tally,
@@ -699,13 +777,14 @@ impl<S: ByteSource + Send + Sync + 'static> ParquetReader<S> {
                 Ok((source, target, weight, time)) => {
                     push_id(&mut batch.source, source);
                     push_id(&mut batch.target, target);
+                    let remarked = self.fits(only, batch, batch.len() - 1);
                     if let (Some(column), Some((w, rounded))) = (batch.weight.as_mut(), weight) {
                         column.push(w);
-                        tally.rounded_weights += u64::from(rounded);
+                        tally.rounded_weights += u64::from(rounded && remarked);
                     }
                     if let (Some(column), Some((t, truncated))) = (batch.time.as_mut(), time) {
                         column.push(t);
-                        tally.truncated_times += u64::from(truncated);
+                        tally.truncated_times += u64::from(truncated && remarked);
                     }
                     let bytes = |slot: usize| match cell(slot) {
                         Some(Cell::Bytes(b)) => b,
@@ -721,6 +800,7 @@ impl<S: ByteSource + Send + Sync + 'static> ParquetReader<S> {
                 Err((slot, kind)) => {
                     tally.invalid += 1;
                     if tally.problems.len() < self.max_problems {
+                        grow_within(&mut tally.problems, 1, self.max_problems);
                         tally.problems.push(Problem {
                             row: first + widen(r),
                             column: self.layout.columns[self.footer.read[slot]].clone(),
@@ -734,6 +814,143 @@ impl<S: ByteSource + Send + Sync + 'static> ParquetReader<S> {
             }
         }
         tally.rows += widen(batch.len());
+    }
+
+    /// Whether the two identifiers of row `row` of `batch` fit `only`.
+    fn fits(&self, only: Option<KeyKind>, batch: &Batch, row: usize) -> bool {
+        only.is_none_or(|kind| {
+            [&batch.source, &batch.target]
+                .into_iter()
+                .all(|ids| kind.accepts(self.layout.ids.column(), ids.keys().key(row)))
+        })
+    }
+}
+
+/// A block is a row group. What the strings that [`ParquetReader::row_group_memory`] does not
+/// bound take is reserved as they are decoded.
+impl<S: ByteSource + Send + Sync + 'static> EdgeTable for ParquetReader<S> {
+    type Buffers = Memory;
+    type Tally = Tally;
+
+    fn columns(&self) -> Columns {
+        let layout = &self.layout;
+        let column = |position: usize| Column {
+            position,
+            name: layout.columns[position].clone(),
+        };
+        Columns {
+            ids: layout.ids,
+            kind: None,
+            source: column(layout.source),
+            target: column(layout.target),
+            weight: layout.weight.map(column),
+            time: layout.time.map(column),
+            times: layout.times,
+            header: true,
+            comments: false,
+            drops_zeros: false,
+            on_invalid: self.on_invalid,
+        }
+    }
+
+    fn blocks(&self) -> Result<usize, BuildError> {
+        Ok(self.layout.row_groups)
+    }
+
+    fn first_row(&self, block: usize) -> u64 {
+        self.footer.row_groups[block].first_row
+    }
+
+    fn block_sizes(&self) -> BlockSizes {
+        let groups = 0..self.layout.row_groups;
+        // A batch ends where a page of any column does, and at a step, however few of its rows
+        // are valid.
+        let batches = |group: usize| {
+            let pages = |slot| self.chunk_plan(group, slot).data_pages;
+            let steps = self.footer.row_groups[group]
+                .rows
+                .div_ceil(widen(self.step));
+            total((0..self.footer.read.len()).map(pages)).saturating_add(steps)
+        };
+        let name = self.layout.columns.iter().map(String::len).max();
+        let most = widen(self.max_problems);
+        let rows = (self.footer.row_groups.iter())
+            .map(|group| group.rows)
+            .max();
+        let problems = most.min(rows.unwrap_or(0));
+        // The slots of a list that grows by `grow_within`.
+        let slots = most.min(problems.saturating_mul(2).max(4));
+        let slot = widen(size_of::<(usize, Problem)>());
+        BlockSizes {
+            memory: (groups
+                .clone()
+                .map(|group| self.row_group_memory(group))
+                .max())
+            .unwrap_or(0),
+            pages: 0,
+            batch_rows: widen(self.step),
+            batches: groups.map(batches).max().unwrap_or(0),
+            tally: widen(size_of::<Option<Tally>>()),
+            problems: problems
+                .saturating_mul(widen(name.unwrap_or(0)))
+                .saturating_add(slots.saturating_mul(slot)),
+        }
+    }
+
+    fn holds(&self) -> ReaderBytes {
+        // What it keeps is reserved in the budget it was opened in ([`ParquetReader::held`]).
+        ReaderBytes::default()
+    }
+
+    fn ids_at_most(&self) -> u64 {
+        self.layout.rows.saturating_mul(2)
+    }
+
+    fn tallies(&self, blocks: usize) -> Tallies<Tally> {
+        Tallies::new(blocks, self.max_problems)
+    }
+
+    fn buffers(&self, memory: &Memory) -> Memory {
+        memory.clone()
+    }
+
+    fn read_block<E: From<BuildError>>(
+        &self,
+        block: usize,
+        memory: &mut Memory,
+        only: Option<KeyKind>,
+        mut each: impl FnMut(Edges<'_>) -> Result<(), E>,
+    ) -> Result<Tally, E> {
+        let mut failed = None;
+        let tally = self.read_group(
+            block,
+            memory,
+            only,
+            &mut |batch| match each(batch.edges()) {
+                Ok(()) => ControlFlow::Continue(()),
+                Err(e) => {
+                    failed = Some(e);
+                    ControlFlow::Break(())
+                }
+            },
+        );
+        match failed {
+            Some(e) => Err(e),
+            None => tally.map_err(|e| BuildError::from(e).of_block().into()),
+        }
+    }
+
+    fn summarize(&self, tallies: impl Iterator<Item = Tally>) -> Result<Counts, BuildError> {
+        let summary = Self::summarize(self, tallies)?;
+        Ok(Counts {
+            rows: summary.rows,
+            invalid_rows: summary.invalid_rows,
+            remarks: Remarks {
+                rounded_weights: summary.rounded_weights,
+                truncated_times: summary.truncated_times,
+                ..Remarks::default()
+            },
+        })
     }
 }
 

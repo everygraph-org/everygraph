@@ -5,7 +5,7 @@
 //! Kernels never name a thread pool. They cut their work into chunks and hand each
 //! chunk to one of the functions below. With the `parallel` feature the chunks run on
 //! rayon's current thread pool; without it they run in order on the calling thread.
-//! The second mode is what a browser build without threads gets (FINDINGS § G), and it
+//! The second mode is what a browser build without threads gets (ADR 0022), and it
 //! is why no other crate in the workspace depends on rayon directly.
 //!
 //! Two properties hold in both modes and at any thread count:
@@ -14,7 +14,7 @@
 //!   how many threads exist. Chunk `i` covers `i * grain .. min((i + 1) * grain, len)`.
 //! - **Results come back in chunk order.** [`map_ranges`] returns one value per chunk,
 //!   first chunk first. Folding that vector on the calling thread gives the same answer
-//!   everywhere, including for floating-point sums (DESIGN D14).
+//!   everywhere, including for floating-point sums (ADR 0014).
 //!
 //! With threads, the chunks are handed out one at a time (OpenMP calls it `dynamic, 1`): no
 //! chunk waits behind a long one while a thread has nothing to do. Rayon by itself stops
@@ -57,9 +57,9 @@
 //!
 //! # Parallel writes without `unsafe`
 //!
-//! The core forbids `unsafe`, and the crates above it should not need it to write an
-//! array in parallel. Abdi et al. (SPAA 2024, Table 3) sort the writes of parallel
-//! programs into patterns; each pattern the engine uses has one helper here:
+//! No kernel should need `unsafe` to write an array in parallel. Abdi et al. (SPAA 2024,
+//! Table 3) sort the writes of parallel programs into patterns; each pattern the engine
+//! uses has one helper here:
 //!
 //! - **Block**: task `i` writes elements `i * grain ..`. Use [`for_each_chunk_mut`]
 //!   (or [`SegVec::for_each_chunk_mut`](crate::SegVec::for_each_chunk_mut)). Free.
@@ -78,12 +78,12 @@
 //! The ranged helpers and `scatter` write [`Columns`]: one slice, or several of equal
 //! length (targets and their weights), cut at the same rows.
 //!
-//! The pattern to avoid is the lab's: positions taken with `fetch_add` on a shared
-//! counter and written through a raw pointer. Besides the `unsafe`, **the order it
-//! writes depends on the schedule**: which thread reaches a counter first decides
-//! which item gets the lower position, so the output changes from run to run and with
-//! the thread count. That order must never reach a result (DESIGN D14), so such code
-//! has to sort afterwards anyway. [`scatter`] writes the same order on every run.
+//! The pattern to avoid: positions taken with `fetch_add` on a shared counter and written
+//! through a raw pointer. Besides the `unsafe`, **the order it writes depends on the
+//! schedule**: which thread reaches a counter first decides which item gets the lower
+//! position, so the output changes from run to run and with the thread count. That order
+//! must never reach a result (ADR 0014), so such code has to sort afterwards anyway.
+//! [`scatter`] writes the same order on every run.
 
 use std::cell::{Cell, RefCell};
 use std::error::Error;
@@ -688,7 +688,7 @@ impl<D> fmt::Debug for Sink<'_, D> {
 /// item, so a pair of columns gets the targets and a property of each item in one call.
 ///
 /// The output positions are a function of the counts only. Hence the result does not
-/// depend on the thread count or the schedule (DESIGN D14).
+/// depend on the thread count or the schedule (ADR 0014).
 ///
 /// **Waves.** To bound the output, call `scatter` once per wave of buckets: the emitter
 /// sends only the items whose bucket is in the wave, numbered from the wave's first

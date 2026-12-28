@@ -13,6 +13,7 @@ use everygraph_format::adjacency::AdjacencyIndex;
 use crate::build::{self, BuildError, BuildOptions, Progress, Unfinished};
 use crate::ids::{DictionaryError, Distinct, Scratch};
 use crate::parquet::ParquetReader;
+use crate::table::EdgeTable;
 use crate::text::{BlockBuffers, TextError, TextOptions, TextReader};
 
 pub use crate::build::tuning::Tuning as BuildTuning;
@@ -51,6 +52,13 @@ pub fn open_with_chunk<S: ByteSource + Sync>(
     TextReader::open_with_chunk(source, options, chunk)
 }
 
+/// `reader`, with every row left to the general parser: what the rows read 8 bytes at a time
+/// are compared with.
+#[must_use]
+pub fn without_fast_rows<S: ByteSource + Sync>(reader: TextReader<S>) -> TextReader<S> {
+    reader.without_fast_rows()
+}
+
 /// Bytes `buffers` hold, with the room reserved.
 #[must_use]
 pub fn block_buffer_bytes(buffers: &BlockBuffers) -> u64 {
@@ -62,8 +70,8 @@ pub fn block_buffer_bytes(buffers: &BlockBuffers) -> u64 {
 /// # Errors
 ///
 /// As [`build::build`].
-pub fn build_tuned<S, Sc, K>(
-    reader: &TextReader<S>,
+pub fn build_tuned<E, Sc, K>(
+    table: &E,
     options: &BuildOptions,
     memory: &Memory,
     scratch: &Sc,
@@ -72,11 +80,11 @@ pub fn build_tuned<S, Sc, K>(
     tuning: &BuildTuning,
 ) -> Result<Unfinished<K>, BuildError>
 where
-    S: ByteSource + Sync,
+    E: EdgeTable,
     Sc: Scratch,
     K: ByteSink + Send + Sync,
 {
-    build::build_tuned(reader, options, memory, scratch, sink, progress, tuning)
+    build::build_tuned(table, options, memory, scratch, sink, progress, tuning)
 }
 
 /// [`build::add_in_adjacency`] with other sizes.

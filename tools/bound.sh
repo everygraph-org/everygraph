@@ -10,15 +10,16 @@
 # everygraph.slice of the user's systemd, whose cap is 4/5 of the host's memory, with no
 # swap. So a run without a bound, or many at once, never slow the host down or end a
 # session. Above the cap the kernel ends the largest process of the slice: one without
-# --first goes before one with it (the merge gate, the queue, a timed trial), whose memory
-# would have to be half the cap larger. Linux 7.0 often ends a second one too, before the
-# memory of the first is back, when that one is growing; 6.12 does not (0 of 145 collisions).
-# --weight is the share of the CPU among them (CPUWeight, 100 for the others).
+# --first goes before one with it (a merge gate, a timed trial), whose memory would have to
+# be half the cap larger. Linux 7.0 often ends a second one too, before the memory of the
+# first is back, when that one is growing; 6.12 does not. --weight is the share of the CPU
+# among them (CPUWeight, 100 for the others).
 #
-# The server of the shared compile cache is a service of its own in the slice, on the lanes'
-# half of the cores (tools/host_lock.sh) and with a limit of 20G. Else the first command that
-# compiles starts it: it then stays in that command's limit and on that command's cores, and
-# compiles there for everyone. A server that runs already is left as it is.
+# The server of the shared compile cache is a service of its own in the slice, on the half of
+# the cores of the class `gate` (tools/host_lock.sh) and with a limit of 20G. Else the first
+# command that compiles starts it: it then stays in that command's limit and on that
+# command's cores, and compiles there for everyone. A server that runs already is left as it
+# is.
 #
 # Pages of a file count while they are in memory, in the limit and in the cap, and leave when
 # the room is needed: a timing says under which limit it ran.
@@ -45,7 +46,7 @@ if ! command -v systemd-run >/dev/null || ! systemctl --user show-environment >/
 fi
 
 # A service of the user's systemd starts above 0, and may not go below that: it keeps what it
-# has, which is still far under the lanes' 500.
+# has, which is still far under the 500 of the others.
 if [ "$adjust" = 0 ] && ! choom -n 0 -- true 2>/dev/null; then adjust=$(cat /proc/self/oom_score_adj); fi
 slice=${EVERYGRAPH_SLICE:-everygraph.slice}
 cap=${EVERYGRAPH_CAP:-$(awk '/^MemTotal:/ { printf "%dK", $2 * 4 / 5 }' /proc/meminfo)}

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The container on untrusted bytes (`docs/research/sota-testing.md`, challenge 1h):
-//! nothing may panic, and what is accepted must be consistent.
+//! The container on untrusted bytes: nothing may panic, and what is accepted must be
+//! consistent.
 //!
 //! The first byte picks the mode:
 //! - 0: a table of contents, decoded at the offset the next 8 bytes give; one that
