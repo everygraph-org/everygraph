@@ -179,6 +179,8 @@ def test_a_table_writes_what_it_shows(tmp_path: pathlib.Path, monkeypatch: pytes
         (parts.head(2), "node,component\nx,0\ny,0\n"),
         (parts.sizes(), "component,nodes\n0,3\n1,2\n"),
         (parts.top(1), "component,nodes,rank\n0,3,1\n"),
+        # The rank of the rows as they are now, once.
+        (g.degrees(progress=False).top(3).top(2, by="rank"), "node,degree,weighted,rank\nz,1,2,1\nx,1,1.5,2\n"),
         (parts.head(0), "node,component\n"),
         (strength, "node,degree,weighted\ny,2,3.5\n,,\n"),
     ]

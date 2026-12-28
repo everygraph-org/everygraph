@@ -509,7 +509,7 @@ impl Table {
 
     /// The `n` rows with the largest value of `by`, or the smallest with `lowest`, in
     /// that order, ties in table order, rows whose value is null left out, with a column
-    /// `rank` from 1.
+    /// `rank` from 1, in place of the one that the table has.
     fn top(&self, py: Python<'_>, n: usize, by: &str, lowest: bool) -> PyResult<Self> {
         let value = values(self.values(by)?)?;
         let sign = if lowest { -1.0 } else { 1.0 };
@@ -525,11 +525,13 @@ impl Table {
             .collect();
         let mut table = self.take(&picked)?;
         let ranks: Vec<u32> = (1..=picked.len()).map(row).collect();
-        table.names.push("rank".into());
-        table.columns.push(Column::Values(
-            vec![Arc::new(UInt32Array::from(ranks))],
-            false,
-        ));
+        let ranks = Column::Values(vec![Arc::new(UInt32Array::from(ranks))], false);
+        if let Some(i) = table.names.iter().position(|name| name == "rank") {
+            table.columns[i] = ranks;
+        } else {
+            table.names.push("rank".into());
+            table.columns.push(ranks);
+        }
         Ok(table)
     }
 
