@@ -564,7 +564,9 @@ fn a_run_whose_file_does_not_fit_beside_it_says_so() {
 
 /// Where the number of passes is known, or its bound, the warning says it with the bytes.
 /// A run that reads its file once has nothing to say, whatever is free; nor has a stream,
-/// whose plan says its passes.
+/// whose plan says its passes. Both are of what the run reads of its file: not of lists that it
+/// never reads, nor of those that it built in memory. Kills a figure of both directions for a
+/// run along one, and passes over merged lists that are told as passes over the file.
 #[test]
 fn the_passes_are_said_where_they_are_known() {
     let ranks = |max_iter, tol| {
@@ -584,7 +586,7 @@ fn the_passes_are_said_where_they_are_known() {
         let doc = everygraph_host::document::plan(&p);
         (p.regime(), message::of_plan(&doc), doc)
     };
-    let (_, warnings, doc) = said(&ranks(12, 0.0), 500 * MB);
+    let (_, warnings, doc) = said(&ranks(12, 0.0), 350 * MB);
     assert_eq!(
         warnings[0].message,
         "web.eg does not fit in memory beside this run: it is read 12 times."
@@ -592,28 +594,59 @@ fn the_passes_are_said_where_they_are_known() {
     assert!(
         warnings[0]
             .why
-            .ends_with(" are free for them: 12 passes read 4.8 GB."),
+            .ends_with(" are free for them: 12 passes read 2.4 GB."),
         "{}",
         warnings[0].why
     );
     let reason = words(&doc["regime"]["read_again"], "reason");
     assert!(
-        reason.contains("it is read 12 times, 4.8 GB; with "),
+        reason.contains("it is read 12 times, 2.4 GB; with "),
         "{reason}"
     );
-    let (_, warnings, doc) = said(&ranks(100, 1e-6), 500 * MB);
+    let (_, warnings, doc) = said(&ranks(100, 1e-6), 350 * MB);
     assert_eq!(
         warnings[0].message,
         "web.eg does not fit in memory beside this run: it is read up to 100 times."
     );
-    assert!(warnings[0].why.ends_with(": up to 100 passes read 40 GB."));
+    assert!(warnings[0].why.ends_with(": up to 100 passes read 20 GB."));
     let reason = words(&doc["regime"]["read_again"], "reason");
     assert!(
-        reason.contains("up to 100 times, 40 GB at most; with "),
+        reason.contains("up to 100 times, 20 GB at most; with "),
         "{reason}"
     );
-    assert_eq!(said(&ranks(1, 0.0), 500 * MB).1, []);
+    assert_eq!(said(&ranks(1, 0.0), 350 * MB).1, []);
     assert_eq!(said(&ranks(12, 0.0), 40 * GB).1, []);
+    // It pulls along the in-lists, 200 MB, and never reads the out-lists, as large: that is
+    // the room it needs.
+    let again = |p: &Plan| p.read_again().map(|a| (a.edges, a.passes));
+    let pulls = within(&ranks(12, 0.0), &graph, 350 * MB, 350 * MB);
+    let twelve = planner::Passes {
+        low: 12,
+        high: 12,
+        bytes: 12 * 200 * MB,
+    };
+    assert_eq!(again(&pulls), Some((200 * MB, Some(twelve))));
+    let missing = pulls.read_again().unwrap().missing;
+    let enough = within(&ranks(12, 0.0), &graph, 350 * MB, 350 * MB + missing);
+    assert_eq!(
+        (enough.regime(), again(&enough)),
+        (planner::Regime::Mapped, None)
+    );
+    // The passes over lists that a run built in memory read no file: only those of their
+    // build do. The merge of both directions reads each twice; so does the turn of the
+    // out-lists where the file has no in-lists.
+    let twice = |edges| planner::Passes {
+        low: 2,
+        high: 2,
+        bytes: 2 * edges,
+    };
+    let merged = within(&call("communities"), &graph, GB, GB);
+    assert_eq!(again(&merged), Some((400 * MB, Some(twice(400 * MB)))));
+    graph.inn = None;
+    let holds = within(&ranks(12, 0.0), &graph, 2 * GB, 2 * GB).peak_bytes();
+    let half = holds + 100 * MB;
+    let turned = within(&ranks(12, 0.0), &graph, half, half);
+    assert_eq!(again(&turned), Some((200 * MB, Some(twice(200 * MB)))));
     let streamed = within(&call("pagerank"), &orkut(), 300 * MB, 300 * MB);
     assert_eq!(streamed.regime(), planner::Regime::Streamed);
     assert_eq!(streamed.read_again(), None);

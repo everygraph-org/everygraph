@@ -53,15 +53,27 @@ pub(super) enum ReadWhy {
 pub struct ReadAgain {
     /// The bytes that the run holds: until its next count, when one is ahead.
     pub holds: u64,
-    /// The bytes of the edges in the graph file.
+    /// The bytes of the edges in the graph file that it reads: a run on a directed graph may
+    /// read its in-lists alone.
     pub edges: u64,
     /// The bytes that the page cache could use for them beside the run (M).
     pub free: u64,
     /// The bytes of memory that must be free besides, so that it reads them once.
     pub missing: u64,
-    /// The fewest and the most passes that the run makes over them; `None` when the
-    /// structure of the graph sets them.
-    pub passes: Option<(u64, u64)>,
+    /// The passes that the run makes over them; `None` when the structure of the graph sets
+    /// their number.
+    pub passes: Option<Passes>,
+}
+
+/// The passes of a run over the edges in its graph file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Passes {
+    /// The fewest.
+    pub low: u64,
+    /// The most.
+    pub high: u64,
+    /// The bytes that the most of them read.
+    pub bytes: u64,
 }
 
 impl Plan {
@@ -72,15 +84,17 @@ impl Plan {
     /// system reports no memory figure.
     #[must_use]
     pub fn read_again(&self) -> Option<ReadAgain> {
-        let passes = match self.cost.file_passes() {
-            Times::Between(low, high) => Some((low, high)),
-            Times::Open(_) => None,
+        let file = self.cost.file();
+        let edges = file.lists[0].saturating_add(file.lists[1]);
+        let passes = match (file.passes, file.most) {
+            (Times::Between(low, high), Some(bytes)) => Some(Passes { low, high, bytes }),
+            _ => None,
         };
-        let once = passes.is_some_and(|(_, most)| most <= 1);
+        let once = passes.is_some_and(|p| p.bytes <= edges);
         if self.regime != Regime::Mapped || self.graph.in_memory || self.graph.kept || once {
             return None;
         }
-        let (edges, holds) = (self.cost.data, self.counting_bytes());
+        let holds = self.counting_bytes();
         let elsewhere = self.request.elsewhere;
         let free = page_cache(self.machine.memory, elsewhere, holds)?;
         let needs = elsewhere.saturating_add(holds).saturating_add(edges);

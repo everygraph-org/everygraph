@@ -321,9 +321,9 @@ why in the words that the `reads` line prints, and `regime.read_mode_because` by
   right and slow, so the plan says it before the work: in the `note` line (§ 3.4), in
   `regime.read_again` (§ 3.6) and in a warning (§ 6.2). While it runs, its line says how much
   was read (G-24).
-  - *It says* what the run holds, the bytes of the edges, the bytes that are free for them,
-    and how much more free memory holds them all. With that memory the run reads the edges
-    once.
+  - *It says* what the run holds, the bytes of the edges that it reads, the bytes that are free
+    for them, and how much more free memory holds them all. With that memory the run reads
+    them once.
   - *It names no budget.* The pages of the file are not in the budget: they take what the
     machine or a limit leaves beside the run. A small budget with much free memory says
     nothing.
@@ -1332,10 +1332,11 @@ this contract (plan, error, event, stop, file) and for the result document of
             "passes": {
               "type": "object",
               "additionalProperties": false,
-              "required": ["low", "high"],
+              "required": ["low", "high", "bytes"],
               "properties": {
                 "low": {"$ref": "#/$defs/count"},
-                "high": {"$ref": "#/$defs/count"}
+                "high": {"$ref": "#/$defs/count"},
+                "bytes": {"$ref": "#/$defs/count"}
               }
             }
           }
@@ -1494,8 +1495,10 @@ What the keys say, where the name is not enough:
   `regime.read_mode_because` does the same for the read mode (§ 3.2), and a step's `how`
   for its work.
 - `regime.read_again` is there when the run reads its file again (P-23): what the run holds
-  (`holds_bytes`), the edges (`edges_bytes`), what is free for them (`free_bytes`) and what is
-  missing (`missing_bytes`); `passes`, from `low` to `high`, only when they are known.
+  (`holds_bytes`), the edges that it reads there (`edges_bytes`), what is free for them
+  (`free_bytes`) and what is missing (`missing_bytes`); `passes`, from `low` to `high`, and the
+  `bytes` that the most of them read, only when they are known. PageRank on a directed graph
+  reads its in-lists alone, and a pass over lists that were built in memory reads no file.
 - `output.unkept` is there when a run has a result that its graph file cannot take (P-5):
   `kind` is then `none`, `needs_bytes` the most that the file would grow by, and with
   `no_room`, `available_bytes` what its disk has for it, less an `--out` on the same disk.

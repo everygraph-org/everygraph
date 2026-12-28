@@ -30,7 +30,7 @@ use everygraph_kernels::edge_map::{
     blocks,
 };
 use everygraph_kernels::operation::{
-    Access, Call, Counts, Holder, Holds, Needs, Pass, Representation, Shape, Stage, Times,
+    Access, Call, Counts, Holder, Holds, Lists, Needs, Pass, Representation, Shape, Stage, Times,
 };
 
 use super::choose::Supplies;
@@ -124,9 +124,57 @@ pub(super) struct StageCost {
     pub pages: u64,
     /// Its passes over the lists.
     pub passes: Times,
-    /// Whether it reads them from the graph file: not from a raw copy, nor from lists that
-    /// were merged in memory.
-    pub from_file: bool,
+    /// What they read of the lists in the graph file: nothing of a raw copy, nor of lists that
+    /// were built in memory.
+    pub file: FileReads,
+}
+
+/// What passes read of the lists in the graph file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct FileReads {
+    /// The bytes of the out-lists and of the in-lists that they read; 0 for those that they do
+    /// not.
+    pub lists: [u64; 2],
+    /// Those passes.
+    pub passes: Times,
+    /// The bytes that they read in all, at the most; `None` when the structure of the graph sets
+    /// their number.
+    pub most: Option<u64>,
+}
+
+impl FileReads {
+    const NONE: Self = Self {
+        lists: [0; 2],
+        passes: Times::exactly(0),
+        most: Some(0),
+    };
+
+    /// What `passes` over these `lists` of the file read.
+    fn of(lists: [u64; 2], passes: Times) -> Self {
+        let bytes = lists[0].saturating_add(lists[1]);
+        if bytes == 0 || passes == Times::exactly(0) {
+            return Self::NONE;
+        }
+        let most = match passes {
+            Times::Between(_, high) => Some(high.saturating_mul(bytes)),
+            Times::Open(_) => None,
+        };
+        Self {
+            lists,
+            passes,
+            most,
+        }
+    }
+
+    /// What these passes read, and then `more`.
+    fn then(self, more: Self) -> Self {
+        let ([out, inn], [more_out, more_in]) = (self.lists, more.lists);
+        Self {
+            lists: [out.max(more_out), inn.max(more_in)],
+            passes: self.passes.then(more.passes),
+            most: self.most.zip(more.most).map(|(a, b)| a.saturating_add(b)),
+        }
+    }
 }
 
 /// What a cost is counted on: the graph, where the run reads what a pair of it weighs, the
@@ -246,7 +294,7 @@ impl Cost {
             } else {
                 data
             },
-            reads: reader.reads(work.times()),
+            reads: reader.reads(work.passes()),
             unknown: (work.holders().filter(open))
                 .find(|h| h.most.is_none())
                 .map(|h| (h.name, h.purposes)),
@@ -264,11 +312,10 @@ impl Cost {
             .expect("a kernel's work has a stage")
     }
 
-    /// The passes of the run over the lists it reads from the graph file.
-    pub(super) fn file_passes(&self) -> Times {
+    /// What the run reads of the lists in the graph file.
+    pub(super) fn file(&self) -> FileReads {
         let every = self.builds.iter().map(|b| &b.stage).chain(&self.stages);
-        let reading = every.filter(|s| s.from_file).map(|s| s.passes);
-        reading.fold(Times::exactly(0), Times::then)
+        every.map(|s| s.file).fold(FileReads::NONE, FileReads::then)
     }
 
     /// The most state that a stage of the kernel's phase holds until the next count.
@@ -320,13 +367,16 @@ impl Made {
                     }
                 };
                 let pages = on.pages.most(work.held_arrays);
+                let ([out, in_lists], passes) =
+                    (in_file(on, supplies), Times::exactly(work.passes));
+                let reads_in = d.from.uses(Representation::InLists);
                 Self {
                     reads: Some(Estimate::exact(work.bytes_read)),
                     stage: StageCost {
                         held: vec![holder(work.peak + on.pages.most(work.arrays))],
                         pages,
-                        passes: Times::exactly(work.passes),
-                        from_file: true,
+                        passes,
+                        file: FileReads::of([out, if reads_in { in_lists } else { 0 }], passes),
                         ..StageCost::empty(words)
                     },
                     held: holder(work.held),
@@ -339,7 +389,7 @@ impl Made {
                 let plan = |h: &Holder| PlanHolder::of(h, &reader.counts, false);
                 let stage = reader.stage(words, &work.holders, plan, work.readers, &work.passes);
                 Self {
-                    reads: reader.reads(stage.passes),
+                    reads: reader.reads(&work.passes),
                     stage,
                     held: plan(&work.held),
                     pages: (on.pages).most(work.held.blocks(&reader.counts, on.pages.from)),
@@ -347,6 +397,14 @@ impl Made {
             }
         }
     }
+}
+
+/// The bytes of the out-lists of the graph file, and of its in-lists where a run with the
+/// representations of `supplies` reads them there.
+fn in_file(on: &On<'_>, supplies: &Supplies) -> [u64; 2] {
+    let from = supplies.get(Representation::InLists);
+    let inn = on.graph.inn.filter(|_| from == Some(Supply::File));
+    [on.graph.data_bytes, inn.map_or(0, |i| i.data_bytes)]
 }
 
 /// What reads lists in a run: its kernel, or the build of a representation that an entry
@@ -362,8 +420,9 @@ struct Reader<'a> {
     merged: bool,
     /// Whether they are those of the graph file.
     from_file: bool,
-    /// Bytes of the compressed data parts that hold those lists.
-    data: u64,
+    /// Bytes of the compressed data parts of the file that hold those lists: its out-lists, and
+    /// its in-lists.
+    data: [u64; 2],
     counts: Counts,
     /// Whether it reads the values of its entries as its scan goes on.
     values: bool,
@@ -389,13 +448,10 @@ impl<'a> Reader<'a> {
         // Lists read in place of the graph's hold both directions.
         let merged = matches!(graph, Cow::Owned(_));
         let inn = inn.filter(|_| !merged);
-        let in_file = supplies.iter().filter(|(d, _)| merged || needs.uses(d.rep));
-        let in_file = in_file.filter_map(|(d, supply)| match supply {
-            Supply::File => (d.in_file)(on.graph),
-            Supply::Held | Supply::Build | Supply::Alone => None,
-        });
+        let [out, in_lists] = in_file(on, supplies);
+        let reads_in = merged || needs.uses(Representation::InLists);
         Self {
-            data: on.graph.data_bytes + in_file.sum::<u64>(),
+            data: [out, if reads_in { in_lists } else { 0 }],
             counts: Counts {
                 nodes: graph.nodes,
                 entries: graph.entries,
@@ -414,20 +470,42 @@ impl<'a> Reader<'a> {
         }
     }
 
+    /// Of the data parts, the bytes that a pass over `lists` reads: none for in-lists that the
+    /// file does not hold.
+    fn bytes(&self, lists: Lists) -> [u64; 2] {
+        let [out, inn] = self.data;
+        let apart = self.on.graph.directed && !self.merged;
+        match lists {
+            Lists::Out if apart => [out, 0],
+            Lists::In if apart => [0, inn],
+            _ => self.data,
+        }
+    }
+
     /// The edge bytes that `passes` over its lists read, as whole passes over the data
     /// parts that hold them; `high` is a bound. None on the raw copy. `None` for a search:
     /// a bottom-up step scans the lists again at each level, so its levels set its passes.
-    fn reads(&self, passes: Times) -> Option<Estimate> {
+    fn reads<'p>(&self, passes: impl IntoIterator<Item = &'p Pass>) -> Option<Estimate> {
         if self.on.tier == Tier::Raw {
             return Some(Estimate::exact(0));
         }
-        let Times::Between(low, high) = passes else {
-            return None;
-        };
+        let (mut fewest, mut most) = (0_u64, 0_u64);
+        for pass in passes {
+            let Times::Between(low, high) = pass.times else {
+                return None;
+            };
+            // In-lists built from the out-lists have as many entries.
+            let bytes = match self.bytes(pass.lists) {
+                [0, 0] => self.data[0],
+                [out, inn] => out.saturating_add(inn),
+            };
+            fewest = fewest.saturating_add(low.saturating_mul(bytes));
+            most = most.saturating_add(high.saturating_mul(bytes));
+        }
         Some(Estimate {
-            value: high.saturating_mul(self.data),
-            low: low.saturating_mul(self.data),
-            high: high.saturating_mul(self.data),
+            value: most,
+            low: fewest,
+            high: most,
             basis: "model",
         })
     }
@@ -513,6 +591,8 @@ impl<'a> Reader<'a> {
             }
         }
         let blocks = |h: &Holder| h.blocks(&self.counts, self.on.pages.from);
+        let file = passes.iter().filter(|_| self.from_file);
+        let file = file.map(|p| FileReads::of(self.bytes(p.lists), p.times));
         StageCost {
             access,
             state,
@@ -521,7 +601,7 @@ impl<'a> Reader<'a> {
             per_reader,
             pages: self.on.pages.most(holders.iter().map(blocks).sum()),
             passes: Times::of(passes),
-            from_file: self.from_file,
+            file: file.fold(FileReads::NONE, FileReads::then),
             ..StageCost::empty(words)
         }
     }
@@ -557,7 +637,7 @@ impl StageCost {
             held: Vec::new(),
             pages: 0,
             passes: Times::exactly(0),
-            from_file: false,
+            file: FileReads::NONE,
         }
     }
 

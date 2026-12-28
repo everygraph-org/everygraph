@@ -1049,8 +1049,9 @@ impl Plan {
                 "free_bytes": again.free,
                 "missing_bytes": again.missing,
             });
-            if let Some((low, high)) = again.passes {
-                doc["regime"]["read_again"]["passes"] = json!({"low": low, "high": high});
+            if let Some(p) = again.passes {
+                let passes = json!({"low": p.low, "high": p.high, "bytes": p.bytes});
+                doc["regime"]["read_again"]["passes"] = passes;
             }
         }
         // What a run admitted to its checkpoint counts there.

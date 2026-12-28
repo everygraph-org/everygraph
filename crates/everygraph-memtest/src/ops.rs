@@ -175,20 +175,30 @@ impl Input {
 
     /// The graph file `op` reads: the directed one for a call that runs on it alone.
     fn graph_of(&self, op: Op) -> &GraphFile {
+        match self.file_name(op) {
+            DIRECTED => &self.directed,
+            NO_IN_LISTS => &self.no_in_lists,
+            _ => &self.graph,
+        }
+    }
+
+    /// The name of that file in the directory of the input.
+    #[must_use]
+    pub const fn file_name(&self, op: Op) -> &'static str {
         match op {
             Op::Call(
                 Called {
                     on: On::Directed, ..
                 },
                 _,
-            ) => &self.directed,
+            ) => DIRECTED,
             Op::Call(
                 Called {
                     on: On::NoInLists, ..
                 },
                 _,
-            ) => &self.no_in_lists,
-            _ => &self.graph,
+            ) => NO_IN_LISTS,
+            _ => GRAPH,
         }
     }
 
@@ -713,6 +723,20 @@ impl Op {
             .into_iter()
             .chain(INGESTS)
             .find(|op| op.name() == name)
+    }
+
+    /// The same call on the directed graph with both its lists.
+    ///
+    /// # Panics
+    ///
+    /// When it is not a call.
+    #[must_use]
+    pub fn on_directed(self) -> Self {
+        let Self::Call(called, regime) = self else {
+            panic!("{} is not a call", self.name())
+        };
+        let on = On::Directed;
+        Self::Call(Called { on, ..called }, regime)
     }
 
     /// The threads the operation runs on.

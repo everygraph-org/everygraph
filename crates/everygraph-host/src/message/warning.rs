@@ -167,12 +167,12 @@ fn open(now: &Plan, doc: &Value) -> Option<Warning> {
     })
 }
 
-/// How often the run of `again` (`regime.read_again`) reads the edges, when that is known,
-/// and what it reads so at the most.
+/// How often the run of `again` (`regime.read_again`) reads the edges, when that is known:
+/// whether exactly so often, or at the most, and the bytes that it reads so.
 fn passes(again: &Value) -> Option<(bool, u64, u64)> {
-    let (low, high) = (&again["passes"]["low"], again["passes"]["high"].as_u64()?);
-    let read = figure(&again["edges_bytes"]).saturating_mul(high);
-    Some((low.as_u64() == Some(high), high, read))
+    let passes = again["passes"].as_object()?;
+    let of = |key: &str| passes.get(key).map_or(0, figure);
+    Some((of("low") == of("high"), of("high"), of("bytes")))
 }
 
 /// `file does not fit in memory beside this run: it is read many times`, or as often as is

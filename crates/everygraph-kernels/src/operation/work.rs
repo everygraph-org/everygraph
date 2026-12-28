@@ -345,6 +345,18 @@ impl Times {
     }
 }
 
+/// Which of the lists that a kernel is given a pass of it reads. The lists of an undirected
+/// graph, and those of a projection, are of both directions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lists {
+    /// All of them, or as many: a bound.
+    All,
+    /// The out-lists of a directed graph.
+    Out,
+    /// Its in-lists.
+    In,
+}
+
 /// One pass of a kernel over its lists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Pass {
@@ -354,6 +366,8 @@ pub struct Pass {
     pub access: Access,
     /// How often.
     pub times: Times,
+    /// What it reads.
+    pub lists: Lists,
 }
 
 impl Pass {
@@ -364,6 +378,7 @@ impl Pass {
             what,
             access: Access::Scan,
             times,
+            lists: Lists::All,
         }
     }
 
@@ -374,7 +389,14 @@ impl Pass {
             what,
             access: Access::Mixed,
             times,
+            lists: Lists::All,
         }
+    }
+
+    /// The same pass, over `lists` alone.
+    #[must_use]
+    pub const fn over(self, lists: Lists) -> Self {
+        Self { lists, ..self }
     }
 }
 

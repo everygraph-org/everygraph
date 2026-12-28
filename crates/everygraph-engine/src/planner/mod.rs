@@ -156,7 +156,7 @@ pub use choose::Supply;
 use choose::{Supplies, choose, out_lists_alone, reads_kept};
 pub use cost::advice;
 pub use document::{rounded, rounded_down};
-pub use read_mode::ReadAgain;
+pub use read_mode::{Passes, ReadAgain};
 use read_mode::{ReadWhy, Resident};
 use refusal::NamedBudget;
 pub use refusal::{

@@ -289,29 +289,51 @@ fn the_page_tables_of_kept_blocks_stay_within_the_budget() {
     drop(std::hint::black_box(outside));
 }
 
-/// The variable that makes the test below the run in the scope, on the graph of the directory
-/// that it names.
+/// The variable that makes a test of [`read_once_with_what_is_missing`] the run in the scope,
+/// on the graphs of the directory that it names.
 const AGAIN: &str = "EVERYGRAPH_MEMTEST_AGAIN";
 
 /// The promise of a plan whose edges do not fit beside its run (`docs/ux-contract.md` P-23),
-/// as the disk sees it. K-core on the memory map of 4 million drawn edges, 50 or so of the
-/// lists on each page and read in no order of the file, under a hard limit that leaves room
-/// for half of them: its plan says that it reads the file again, and it reads several times
-/// the edges. Under the same limit and what the plan said is missing, the plan says nothing
-/// and the run reads the edges once. The bytes are those that the process read from the disk,
-/// and no page of the file is in memory before a run.
+/// for a run that reads the lists of its file in no order: k-core.
 ///
 /// It fails when the plan counts what is free from the budget, leaves the run's own memory out
 /// of it, or names less than is missing.
 #[test]
 fn with_the_memory_that_the_plan_names_the_edges_are_read_once() {
-    const TEST: &str = "with_the_memory_that_the_plan_names_the_edges_are_read_once";
-    let op = Op::named("kcore on undirected/mapped").expect("k-core on the map");
+    read_once_with_what_is_missing(
+        "with_the_memory_that_the_plan_names_the_edges_are_read_once",
+        Op::named("kcore on undirected/mapped").expect("k-core on the map"),
+        256,
+    );
+}
+
+/// The same for a run that reads one direction of a directed graph, half of its edges:
+/// `PageRank` follows the in-lists alone.
+///
+/// It fails when the plan counts the lists that no pass reads.
+#[test]
+fn the_edges_that_the_plan_names_are_those_of_the_lists_that_the_run_reads() {
+    let op = Op::named("pagerank on undirected/mapped").expect("PageRank on the map");
+    read_once_with_what_is_missing(
+        "the_edges_that_the_plan_names_are_those_of_the_lists_that_the_run_reads",
+        op.on_directed(),
+        512,
+    );
+}
+
+/// What `test` shows of `op`, as the disk sees it: `op` on the memory map of a graph of 65 536
+/// nodes with `drawn` drawn edges for each, under a hard limit that leaves room for a part of
+/// the lists it reads. Its plan says that it reads the file again, and it reads several times the edges.
+/// Under the same limit and what the plan said is missing, the plan says nothing and the run
+/// reads the edges that the plan named once, and nothing else but the small rest of the file.
+/// The bytes are those that the process read from the disk, and no page of the file is in
+/// memory before a run.
+fn read_once_with_what_is_missing(test: &str, op: Op, drawn: u32) {
     if let Some(dir) = std::env::var_os(AGAIN) {
         on_one_cpu();
         let input = Input::reopen(Path::new(&dir));
         let before = everygraph_io::disk_read().expect("/proc/self/io");
-        let ledger = op.declared_minimum(&input).expect("k-core declares it");
+        let ledger = op.declared_minimum(&input).expect("a declared call");
         let again = op
             .run_here(&input, ledger)
             .map_or([0; 2], |a| [a.edges, a.missing]);
@@ -326,17 +348,17 @@ fn with_the_memory_that_the_plan_names_the_edges_are_read_once() {
         return;
     }
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("everygraph-memtest-again-{}", std::process::id()));
+        .join(format!("everygraph-memtest-{test}-{}", std::process::id()));
     let recipe = Recipe {
-        degree16: 4096,
+        degree16: 16 * drawn,
         ..FAMILIES[0].at(1 << 16)
     };
     let input = Input::prepare(&recipe, &dir);
-    let ledger = op.declared_minimum(&input).expect("k-core declares it");
+    let ledger = op.declared_minimum(&input).expect("a declared call");
     // The scope holds the input's own arrays beside the run.
     let room = input.budget_for(ledger, op) + input.heap_bytes();
+    let graph = dir.join(input.file_name(op));
     drop(input);
-    let graph = dir.join("graph.eg");
     let bytes = std::fs::metadata(&graph).expect("the graph").len();
     let run = |limit: u64| {
         // Only pages that are on the disk can be dropped (`posix_fadvise(2)`), and coreutils
@@ -348,7 +370,7 @@ fn with_the_memory_that_the_plan_names_the_edges_are_read_once() {
             .arg(format!("if={}", graph.display()))
             .status();
         assert!(dropped.expect("dd").success());
-        let out = cgroup::scoped(TEST, limit, &[(AGAIN, dir.to_str().expect("a path"))]);
+        let out = cgroup::scoped(test, limit, &[(AGAIN, dir.to_str().expect("a path"))]);
         let said = String::from_utf8_lossy(&out.stdout);
         let figures = said.split_once("figures ").map(|(_, f)| f.lines().next());
         let figures = figures
@@ -364,11 +386,12 @@ fn with_the_memory_that_the_plan_names_the_edges_are_read_once() {
     // processes differ by in what the kernel holds for them.
     let [_, none, once] = run(room + bytes / 8 + missing.next_multiple_of(1 << 20));
     let _ = std::fs::remove_dir_all(&dir);
-    eprintln!("edges {edges}, missing {missing}: read {again}, then {once}");
+    eprintln!("edges {edges} of {bytes}, missing {missing}: read {again}, then {once}");
     assert!(0 < missing && missing < edges, "{missing} of {edges}");
     assert_eq!(none, 0, "with {missing} more, {none} are missing");
     assert!(again > 2 * edges, "{again} of {edges} read");
-    assert!(once <= bytes, "{once} read of a file of {bytes}");
+    let rest = edges / 4;
+    assert!(once.abs_diff(edges) < rest, "{once} read, {edges} named");
 }
 
 /// Keeps the calling thread on one processor. The kernel charges a control group in
