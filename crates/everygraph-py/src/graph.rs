@@ -4,8 +4,8 @@
 //! range, or the bytes of a graph built in memory. Its whole-graph algorithms are
 //! planned and run with the interpreter released, in one session per graph
 //! (`run::Session`). Every graph and every call holds its memory in the one ledger of
-//! the process ([`root`]; ADR 0031, "Promise 2"): a graph within the budget it was
-//! opened with, a call within the budget of its plan, which it claims from the root
+//! the process ([`root`]; ADR 0031, "The guarantee of memory"): a graph within the budget it
+//! was opened with, a call within the budget of its plan, which it claims from the root
 //! before any work. Results stay in their call's budget until Python lets go of them.
 
 use std::collections::HashMap;

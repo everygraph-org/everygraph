@@ -125,8 +125,8 @@ like. A gap is a finding with an issue, not a failed bar.
 ## Numbers
 
 - **Every number is official or exploratory, and says which.** *Official*: an idle machine, the
-  benchmark harness, a result file. The README, the documentation, a paper and a release use no
-  other. *Exploratory*: taken beside other work; only a ratio of interleaved runs, a count that the
+  benchmark harness, a result file. The documentation, a paper and a release use no
+  other as the speed of the product. *Exploratory*: taken beside other work; only a ratio of interleaved runs, a count that the
   load does not change, or a quality that is always the same.
 - **Every number names its source,** or says that it is an estimate.
 - **A measured number stands beside its result file,** in `docs/FINDINGS.md` or `docs/DESIGN.md`.
@@ -136,7 +136,8 @@ like. A gap is a finding with an issue, not a failed bar.
 - **Never speak in general from one kernel, one graph or one machine.** Name the case.
 - **Say what failed and what was not done** as plainly as what worked.
 - A trial of an operation that starts from a node uses at least 16 sources, drawn from a seed
-  that is written down before the measurement.
+  that is written down before the measurement. On one graph, three sources gave the opposite
+  answer to 16.
 
 ## Crates
 

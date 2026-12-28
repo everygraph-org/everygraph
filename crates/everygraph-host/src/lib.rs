@@ -543,7 +543,8 @@ impl<'a, S: ByteSource + Sync> DataParts<'a, S> {
         facts.read_only = self.file.path().is_some_and(read_only);
         facts.table_bytes = lists.file.table_bytes();
         // A call plans against what the process's ledger has left, beside what this graph
-        // and its session hold already, which the plan counts (ADR 0031, "Promise 2").
+        // and its session hold already, which the plan counts (ADR 0031, "The guarantee of
+        // memory").
         let request = session.request(&lists, request).within(root, own);
         planner::plan(op, &facts, machine, &request)
             .map(|p| p.with_measured(kept))

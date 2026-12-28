@@ -2,7 +2,7 @@
 
 The rows of the runs that a statement of today rests on. The protocol and the form of a row
 are in [bench/README.md](../README.md); the rules for a number are in
-[docs/WORKER.md](../../docs/WORKER.md) § 1 and § 2.
+[CONTRIBUTING.md](../../CONTRIBUTING.md#numbers).
 
 | Directory | What it holds |
 |---|---|

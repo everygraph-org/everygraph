@@ -310,7 +310,7 @@ Each is written once and holds everywhere. § 3 says only what is particular to 
 | Algorithms and queries are methods of the graph, with short names. | `g.pagerank()`, `g.kcore()` |
 | A method is named for what you get. How it is computed is a parameter. | `g.communities(method="leiden")` |
 | "nodes" and "edges" are in every name. The user's own nouns (`addresses`) appear in no name: they are for the summary of a card (planned #76). | `num_nodes`, `c.nodes()` |
-| "communities" are what the algorithm finds, and "regions" are the areas of a map. "groups" is used for neither. | `g.communities()`, `m.hierarchy` |
+| In code, in the terminal and in Python, "communities" are what the algorithm finds, "regions" are the areas of a map, and "groups" is used for neither. The page of a map has one word for its reader, "group" (`design/DECISIONS.md`). | `g.communities()`, `m.hierarchy` |
 | A part of a graph is a "view". | `g.filter()`, `g.window()`, `g.subgraph()` |
 | "budget" means memory and nothing else. A cap on a query is `limit` (a count of nodes or rows) or `timeout` (seconds). | `memory="8GB"`, `limit=10_000`, `timeout=10` |
 | The degrees of a node are `in_degree`, `out_degree` and `degree`: in tables, in `top()` and in filters. (`in` is a word of the filters and of Python.) | `g.top("degree", 100)` |
@@ -353,8 +353,9 @@ Each is written once and holds everywhere. § 3 says only what is particular to 
   - a `Community`, `c[0]` (planned #281), or a `Selection`, `m.selection` (planned #1039).
 - **Unknown identifiers.** A call about one node raises `UnknownNode`. A call about many
   returns a row of nulls for each unknown one and counts them in `meta["unknown"]`. A set
-  that is the input of a calculation (`personalize=`) raises `UnknownNode`: a restart at
-  other nodes than the ones asked for would be another result.
+  that is the input of a calculation (`personalize=`, and the sources of `reach`, planned
+  #440) raises `UnknownNode`: the result for other nodes than the ones asked for would be
+  another result.
 - **Graph order** is the order of the rows of `g.nodes()`. It is fixed when the graph is
   built, and is the same whenever the same input is read with the same parameters, at any
   number of threads and any budget. The order of a view is the order of its graph, for
@@ -655,7 +656,7 @@ the same set of rows. Ties are broken by graph order (§ 2.2).
 | `triangles(use_direction=True)`, `components(strong=True)`, `communities(use_direction=True)` (planned #1036) on an undirected graph | `Unsupported` |
 | `g.window()` (planned #1037) without a time column, or on a graph read with `duplicates="sum"` | `Unsupported`; a start after the end is a `ValueError` |
 | `path(a, a)` (planned #1043); `khop(a, k=0)` (planned #840) | Found, 0 hops, one node; the node itself at distance 0 |
-| `degrees()` of some nodes (planned #840) | One row for each node given, in that order, repeats too |
+| `degrees()` of some nodes | One row for each node given, in that order, repeats too |
 | `neighbors(direction="both")` on a directed graph (planned #840) | One row for each neighbour, with both directions summed. A kept loop counts once |
 | `edges_between()` on an undirected graph (planned #840) | Each pair once, `source ≤ target` |
 | `khop()` whose nodes are exactly `limit` (planned #840) | Whole, not `truncated`: a node beyond its rows must exist |
@@ -744,6 +745,7 @@ def from_edges(                                      # planned #1025
     **run: Unpack[Run],
 ) -> Graph: ...
 
+def from_networkx(graph, *, weight: str | None = None) -> Graph: ...   # planned #1025
 def from_scipy(matrix, *, directed: bool | None = None) -> Graph: ...  # planned #1025
 
 def config(                                          # planned #464
@@ -781,9 +783,12 @@ whatever the size of the file, and raises `CorruptFile` when the quick check fai
 
 **`eg.from_edges`** (planned #1025) makes a graph from two arrays of identifiers of equal
 length, NumPy or Arrow. It stays in memory while it is small, and is else a hidden `.eg`
-in scratch, removed with the graph object unless `g.save()` keeps it. **`eg.from_scipy`**
-(planned #1025) does so from a sparse matrix; `directed=None` means directed unless the
-matrix is symmetric.
+in scratch, removed with the graph object unless `g.save()` keeps it. **`eg.from_networkx`**
+(planned #1025) does so from a graph of NetworkX. It keeps the direction, the repeated edges
+and the nodes without an edge, and names the attributes that it leaves out; `weight` names the
+attribute that is the weight. An attribute `edges`, which `g.to_networkx()` writes, is read as
+the number of edges of the pair. **`eg.from_scipy`** (planned #1025) does so from a sparse
+matrix; `directed=None` means directed unless the matrix is symmetric.
 
 **`eg.config`** (planned #464) sets the defaults of the process. `memory` is then the
 budget of everything that the process does. A value given to a call still wins, and
@@ -2098,6 +2103,7 @@ stubs of § 3 and against `everygraph --json-usage`.
 | `eg.read` of a table in memory; of Parquet | planned #1025; planned #33 | |
 | `eg.open` | yes | 3, 8 |
 | `eg.from_edges` | planned #1025 | 10 |
+| `eg.from_networkx` | planned #1025 | — |
 | `eg.from_scipy` | planned #1025 | — |
 | `eg.config` | planned #464 | — |
 | `eg.__version__` | yes | — |
@@ -2133,7 +2139,7 @@ stubs of § 3 and against `everygraph --json-usage`.
 | `Table.write()` | planned #1025 | 1 |
 | `Table.on_map()` | planned #76 | — |
 | the Arrow interface of `Table` | yes | 6 |
-| the Arrow interface of `Table` and `Communities`, on the second | planned #281 | 6 |
+| the Arrow interface of `Communities` | planned #281 | 6 |
 | `len(c)`, `c.modularity`, `c.levels`, `c.meta`, `c.table()`, `c.nodes()`, `c.of()` | planned #281 | 1, 6 |
 | `c[i]`, `Community.id`, `Community.nodes()`, `len(Community)` | planned #281 | 7 |
 | `Hierarchy.depth`, `Hierarchy.table()`, `Hierarchy.siblings()`, `Hierarchy.of()` | planned #1033 | — |
@@ -2258,23 +2264,3 @@ stubs of § 3 and against `everygraph --json-usage`.
 | A layout on the GPU | The layout is not what a person waits for (ADR 0017). |
 | Graph neural networks, a figure editor, styles for small graphs | It hands the piece to the tools that do these (planned #85). |
 | The same speed on Windows for work out of core | It builds and is tested there, without that work on performance. |
-
-**Names that no page draws.** The pages of `design/` draw most of the names above. These have
-no drawing, and are here because a name in use needs them:
-<!-- docs/tools/check_api_sketch.py starts its list at **B. Names taken from issues** -->
-
-- functions: `eg.config`, `eg.from_edges`, `eg.from_scipy`;
-- `Graph`: `num_nodes`, `file`, `columns`, `info`, `has_edge`, `common_neighbors`,
-  `edges_between`, `to_networkx`, `to_igraph`, `to_scipy`; `View`: `base`, `definition`;
-- `Table`: `columns`, `num_rows`, `meta`, `to_arrow`, `write`, and `by=` of `top`;
-- `Communities`: `levels`, `modularity`, `meta`; `Community`: `id`; `Path`: `found`,
-  `hops`, `meta`;
-- `Map`: `file`, `levels`, `hierarchy`, `region`, `interval` with `start=`, `select`,
-  `saved`; `Hierarchy`: `depth`, `siblings`; `Selection`: `clauses`;
-- `Plan`: `operation`, `fits`, `estimate`, `measured`, `refusal`, `to_dict`;
-  `EverygraphError`: `message`, `why`, `arithmetic`, `ways_forward`, `changed`, `kept`,
-  `machine_memory_bytes`;
-- parameters: `layers=`, `seed=`, `threads=`, `temp_dir=`, `out=`, `overwrite=`, `ids=`,
-  `comments=`, `skip_invalid=`, `time_unit=`, `self_loops=`, `duplicates=`, `damping=`, `tol=`,
-  `max_iter=`, `personalize=`, `precision=`, `strong=`, `use_direction=`, `method=`,
-  `resolution=`, `objective=`, `iterations=`, `max_edges=`.

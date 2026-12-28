@@ -37,7 +37,7 @@
 //!
 //! # One ledger per process
 //!
-//! The budget is the process's (ADR 0031, "Promise 2"). A process makes one root
+//! The budget is the process's (ADR 0031, "The guarantee of memory"). A process makes one root
 //! [`Budget`] of it, which holds the process's part of the [`reserve`]
 //! (`docs/ux-contract.md` P-21), and every graph and every call reserves from it: a call
 //! through a [`Budget::within`] the root, which claims the call's plan with its own part

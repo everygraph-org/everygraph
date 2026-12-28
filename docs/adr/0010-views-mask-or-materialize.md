@@ -48,7 +48,7 @@ One iteration of PageRank on orkut, over the time on the whole graph (explorator
 - An operation says how many times it reads its lists.
 - Views are in the Rust library only.
 - A copy that fits the free memory can leave less for what the run builds later. The rule does
-  not see this today (#834).
+  not see this today (#1037).
 
 ## What would change it
 

@@ -3,8 +3,8 @@
 - **Status:** accepted
 - **Open:** #438, lists streamed from the file, runs under a budget, weights and events
 - **Open:** #525, the size of the files, and a processor without SSSE3
-- **Open:** #834, compressed against raw on web, weighted and directed graphs
-- **Open:** #834, when a decoded copy pays
+- **Open:** #834, compressed against raw on web, weighted and directed graphs, and when a decoded
+  copy pays
 - **Open:** #1141, the damage that a read misses
 - **Open:** #840, whether point queries need a flat index
 - **Open:** #1023, a file of another version is refused in clear words
@@ -128,8 +128,9 @@ validation matrix (ADR 0030), and says at which level: a kernel, a single list, 
 - Raw arrays are faster for PageRank, Leiden or point queries on graphs that fit in memory, and
   no tier of the planner closes the gap. Raw then becomes the form in memory, and compressed
   stays the form on disk.
-- An operation on com-orkut is slower on lines than on the earlier index by more than 5 %, or a
-  random read by more than 10 %, and no repair is found.
+- On the validation matrix an operation is slower on lines than on the earlier index by more than
+  the noise, and no repair is found. On com-orkut the limit is 5 % for an operation and 10 % for
+  a random read.
 - The build of twitter-2010 needs a larger smallest budget with lines than with the earlier
   index.
 - A processor without SSSE3 reads lines slower than the earlier index.

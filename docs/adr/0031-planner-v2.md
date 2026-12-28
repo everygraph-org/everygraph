@@ -1,13 +1,13 @@
 # ADR 0031: the planner counts memory exactly, takes the obvious choice, and predicts no time
 
 - **Status:** accepted
-- **Open:** #1021, a run that learns its size in two counts, and the two figures of its refusal
+- **Open:** #1021, a run that learns its size in two counts, the two figures of its refusal, and
+  a run that reads its file again and says so before the start
 - **Open:** #448, frontier kernels that read only the lists of active nodes from the drive
 - **Open:** #435, streams of the in-lists and of the projection
 - **Open:** #434, data kept in memory beside a stream, and memory that is given back between two
   passes when another holder needs it
 - **Open:** #447, a rule by measured rates, if keeping the data always is not the best
-- **Open:** #1021, a run that reads its file again says so before the start
 - **Open:** #464, one budget for the process, set from Python
 - **Open:** #525, the checks of these rules on more graphs, drives and file systems
 
@@ -91,9 +91,9 @@ budget stands for what is available):
 
 **Step 3. Adaptation between passes** is decided and not built (#434, #447). The first pass of a
 stream measures the rate of the reads and the time of the compute. Budget that is left then
-holds the data that is read again, and less of it only when the measured rates show that it
-gains nothing. A change happens only between two passes, never changes the result, and is
-written in the facts of the run.
+holds the data that is read again (#434). It holds less, by the measured rates, only if to hold
+always the most loses somewhere on the matrix (#447). A change happens only between two passes,
+never changes the result, and is written in the facts of the run.
 
 ### No prediction
 
@@ -101,7 +101,8 @@ No predicted seconds, no probe before a run, no stored profile of a machine, no 
 machine. The planner knows what the operating system says: memory, processors, page size, which
 pages of a file are cached. `explain` shows the stages with their holders, the regime, the read
 mode and its reason, the bytes and the passes, and never a predicted time. An expert can force a
-regime, a read mode or a thread count; no such choice changes a result.
+regime, a read mode or a thread count. Such a choice exists only for a measured case where the
+default is wrong, is off by default, is always shown by `explain`, and changes no result.
 
 ### The memory that no reservation sees
 
@@ -171,5 +172,7 @@ All exploratory.
 - Calls fail during a run because another call took their memory: then an arbiter enters.
 - A run at the default budget ends out of memory or swaps, or leaves other programs too little:
   then the share falls or the reserve grows.
+- Short runs lose too much because the first pass is spent on measuring: then a stored profile of
+  the measured rates enters, for each machine and drive, and goes when they change.
 - To fill all the budget that is left is as good as the rule of the measured rates: then that
   rule goes.

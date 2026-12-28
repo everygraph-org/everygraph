@@ -617,8 +617,8 @@ def test_a_plain_copy_in_scratch_held_in_memory_is_in_every_plan_and_in_the_peak
 
 
 def test_a_read_alone_does_not_say_that_others_hold_its_header(tmp_path):
-    """ADR 0031, "Promise 2": what others hold of the process's budget is none of this read's
-    own, whose header is in its budget from the opening on."""
+    """ADR 0031, "The guarantee of memory": what others hold of the process's budget is none of
+    this read's own, whose header is in its budget from the opening on."""
     path = tmp_path / "wide.csv"
     path.write_text(f"source,target,{'n' * 300_000}\n1,2,3\n")
     script = (

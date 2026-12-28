@@ -9,7 +9,7 @@
 //! ([`Prepared::copied`]), then the build is planned and admitted again, for as long as it is
 //! [`Prepared::compressed`]. The input is opened and sampled in a budget of
 //! [`opening`] bytes. Each surface calls these steps in its own order: that order is its
-//! memory promise (ADR 0031, "Promise 2").
+//! memory promise (ADR 0031, "The guarantee of memory").
 
 use std::collections::BTreeMap;
 use std::io;
@@ -334,10 +334,10 @@ impl Prepared {
         )
     }
 
-    /// Takes the budget of `plan` from `ledger` in one reservation (ADR 0031, "Promise 2";
-    /// `BuildPlan::admit`), which it gives back when it is dropped. What the reader held is
-    /// given back first: the build reserves that in its own budget, and so does the reader
-    /// until a compressed input has its plain copy.
+    /// Takes the budget of `plan` from `ledger` in one reservation (ADR 0031, "The guarantee of
+    /// memory"; `BuildPlan::admit`), which it gives back when it is dropped. What the reader
+    /// held is given back first: the build reserves that in its own budget, and so does the
+    /// reader until a compressed input has its plain copy.
     ///
     /// # Errors
     ///

@@ -119,9 +119,9 @@ validation matrix on it, named in the row. A run records the system it ran on.
 
 **9. A slow run is said, never refused.** A run is refused when it does not fit the budget or the
 disk. It is not refused or stopped because it reads its file again and again: the result is right,
-and only the user knows whether it is worth the wait. The plan says before the run that the file
-does not stay in memory, what is read again, and how much more free memory would hold it; the
-progress says it while the run goes (#1021). A run does not change its regime while it goes. **The
+and only the user knows whether it is worth the wait. The plan will say before the run that the
+file does not stay in memory, what is read again, and how much more free memory would hold it,
+and the progress will say it while the run goes. Neither is built (#1021). A run does not change its regime while it goes. **The
 plan counts no room for the pages of the file:** they get what the run leaves unused.
 
 **10. Not covered, and said so:**
@@ -183,6 +183,10 @@ stays mapped.
   bound there. The largest measured then holds everywhere.
 - The kernel limits the index of the page cache by the memory of the control group. That term then
   becomes a share of the budget.
+- The stop rule (#1028) stops a run on a verified system, or a kill comes before it: the cause
+  gets a term, or the rule changes. If it stops runs that would have ended, it goes.
+- Runs on the map read their file again, and a direct stream would have finished sooner: then a
+  run can change its regime between two passes.
 - A direct stream on more threads is no slower than the stream through the cache on fewer, also
   with the file in the cache and on a slow drive. A stream then reads direct before it loses
   threads.

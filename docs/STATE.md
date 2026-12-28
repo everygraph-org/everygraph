@@ -103,8 +103,8 @@ go into the issues, and nothing of them is built now.
 
 - The pre-release (#1045), when the owner says so: on TestPyPI first, then on PyPI and GitHub,
   after #450.
-- New repositories of `everygraph-org` (ADR 0036): `everygraph-bench` and the private
-  `everygraph-research`; #100, #209 and #470 wait for the first. `everygraph-site` exists (public).
+- A new repository of `everygraph-org` (ADR 0036): `everygraph-bench`; #100, #209 and #470 wait
+  for it. `everygraph-site` exists (public).
 
 ## Waiting on the owner's hands
 

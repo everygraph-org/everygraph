@@ -260,8 +260,8 @@ pub struct Request {
 impl Request {
     /// The same request, of a call inside the process's ledger `root`, which holds
     /// `own` bytes already for the call's graph and its session: the call plans against
-    /// what the ledger has left (ADR 0031, "Promise 2"). A budget asked for above the
-    /// ledger's limit counts as the limit: [`Plan::admit`] raises it.
+    /// what the ledger has left (ADR 0031, "The guarantee of memory"). A budget asked for above
+    /// the ledger's limit counts as the limit: [`Plan::admit`] raises it.
     #[must_use]
     pub fn within(self, root: &Budget, own: u64) -> Self {
         // The root holds the process's part of the reserve once; every plan counts it.

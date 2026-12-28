@@ -2,9 +2,11 @@
 """Check the architecture decision records under docs/adr/ (standard library only).
 
 Checks, on the form that docs/adr/README.md describes:
-  1. Each record is named NNNN-<slug>.md, one for each number, and its title has the number.
+  1. Each record is named NNNN-<slug>.md, one for each number, and its title has the number. No
+     number up to the last is missing but those of LEFT, whose content is in another record.
   2. Its header has one status, `accepted` or `proposed`, and `Open` lines that name an issue,
-     and nothing else. It has the five sections in their order; it can have others.
+     and nothing else. A proposed record has at least one. It has the five sections in their
+     order; it can have others.
   3. The index of docs/adr/README.md has one row for each record, with its status and the
      issues of its `Open` lines, and no other row.
   4. A path pinned to a commit (`COMMIT:PATH`, a glob too) exists there. A clone without the
@@ -29,6 +31,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "tools"))
 import issues  # noqa: E402
 
 STATUSES = ("accepted", "proposed")
+LEFT = {"0000", "0025", "0029", "0042"}
 SECTIONS = ["Context", "Decision", "Why", "Consequences", "What would change it"]
 NAME = re.compile(r"(\d{4})-[a-z0-9]+(?:-[a-z0-9]+)*\.md")
 FIELD = re.compile(r"^- \*\*(.+?):\*\* (.*)$", re.M)
@@ -50,6 +53,8 @@ def record_errors(number, text):
     opened = [value for name, value in fields if name == "Open"]
     errors += [f"an 'Open' line does not start with an issue: {value}"
                for value in opened if not ISSUE.match(value)]
+    if status == ["proposed"] and not opened:
+        errors.append("it is proposed, and no 'Open' line says what would settle it")
     errors += [f"the header has a line '{name}'" for name, _ in fields
                if name not in ("Status", "Open")]
     found = [name for name in re.findall(r"^## (.+?)\s*$", text, re.M) if name in SECTIONS]
@@ -99,6 +104,11 @@ def check(root, states=None):
             found += [f"#{n} is not an open issue" for n in sorted(opened)
                       if states.get(n) != "OPEN"]
         errors += [f"{path.name}: {error}" for error in found]
+
+    last = max((int(number) for number in records), default=-1)
+    required = {f"{n:04}" for n in range(last + 1)} - LEFT
+    errors += [f"ADR {n}: no file, and LEFT does not name it" for n in sorted(required - records.keys())]
+    errors += [f"ADR {n}: LEFT names it, and it has a file" for n in sorted(records.keys() & LEFT)]
 
     rows = ROW.findall(readme)
     numbers = [row[0] for row in rows]

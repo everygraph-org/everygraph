@@ -96,7 +96,7 @@ pub struct Shortfall<'a> {
     /// The scratch of a run is held in memory, so it counts against the budget (P-18).
     pub scratch_in_memory: bool,
     /// What the other graphs and calls of the process hold, of the process's budget
-    /// (ADR 0031, "Promise 2").
+    /// (ADR 0031, "The guarantee of memory").
     pub held_elsewhere: Option<(u64, u64)>,
     /// `checkpoint` when the run had started (P-22).
     pub when: Option<&'a str>,
@@ -340,7 +340,7 @@ fn free_now(free: u64, total: u64, variable: bool) -> Way {
 }
 
 /// What the other graphs and calls of the process hold of its budget, when they hold
-/// anything (ADR 0031, "Promise 2").
+/// anything (ADR 0031, "The guarantee of memory").
 pub(super) fn held_elsewhere(held: Option<(u64, u64)>) -> Option<String> {
     held.filter(|&(held, _)| held > 0).map(|(held, process)| {
         format!(

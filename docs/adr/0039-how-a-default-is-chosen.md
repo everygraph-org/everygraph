@@ -26,14 +26,14 @@ in the documents.
 
 **In the viewer** the same rule gives two kinds of setting. One that changes what the picture
 means is in the address, in the caption and in an export: which links are shown, their order,
-the measure, the least amount. A taste is kept by the browser and is never in the caption: the
+their direction, the measure, the least amount. A taste is kept by the browser and is never in the caption: the
 theme, the density, the size of the text. What is neither is not offered: the curve of a line,
 bundles, opacity, the forces of a layout.
 
 ## Why
 
 - The options that exist pass the rule. `--memory`, `--threads` and `--temp-dir` say what only
-  the user knows. `--weight`, `--window`, `--seed` and the parameters of an algorithm change the
+  the user knows. `--weight`, `--window`, `--edges`, `--nodes`, `--seed` and the parameters of an algorithm change the
   result. `--fast` gives up a promise.
 - Most tools that draw graphs offer settings of forces and curves. That these confuse more than
   they help is a judgement: no session with users measured it.

@@ -25,9 +25,9 @@ half from one run to the next.
 - **We compare with loaders that give the same output:** a compressed graph with an index, built
   in a budget, with equal bytes in every run. The comparison says what each tool writes and
   whether it syncs.
-- **The rates quoted today** are about 100 million edges a second when the writes fit, and about
-  60 million for Friendster with 32 GB (49 with 8 GB). They are a prototype's, and every document
-  that quotes them says so.
+- **A prototype's rates are not the product's.** The prototype gave about 100 million edges a second
+  when the writes fit, and about 60 million for Friendster with 32 GB (49 with 8 GB). A document
+  that quotes them says so. What the product does is in `docs/FINDINGS.md`.
 
 ## Why
 

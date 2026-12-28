@@ -98,7 +98,8 @@ runs the table again.
 | Shortest paths, f64 | 0.232 | 0.185 (GAP, built for f64) | 1.25 |
 | Core numbers | 0.572 | 0.455 (Parallel-KCore) | 1.26 |
 
-**Exploratory,** the kernels of today, quiet host, time over that of GAP:
+**Exploratory,** quiet host, time over that of GAP. The row of PageRank is older than the lines of
+48 nodes: on six graphs an iteration then took 0.62 to 1.01 of the time before.
 
 | Kernel | com-orkut | com-livejournal | rmat-20-a570 | web-google | roadNet-CA | Issue |
 |---|--:|--:|--:|--:|--:|---|

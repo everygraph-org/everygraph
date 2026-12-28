@@ -27,7 +27,9 @@ would change it. This index is the only list of the decisions.
 ## What would change it
 ```
 
-- The status is `accepted`, or `proposed` while the decision is not in force.
+- The status is `accepted`, or `proposed` while the decision is not in force. A `proposed` record
+  has an `Open` line for what would settle it, and the part that nothing measured supports is
+  not built before that issue reports.
 - There is one `Open` line for each open issue that holds a part of the decision, and none when
   nothing is missing. A closed issue is not cited.
 - **Why** has the few numbers that carry the decision, each with its graph, its threads and the

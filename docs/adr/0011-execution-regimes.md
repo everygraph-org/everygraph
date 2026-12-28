@@ -6,7 +6,7 @@
 - **Open:** #60, Leiden out of core
 - **Open:** #1021, a plan that says when a run will read its file again
 - **Open:** #585, advice to the operating system that does what it says
-- **Open:** #525, a slow drive
+- **Open:** #525, a slow drive, and files that are not on a local block device
 
 ## Context
 
@@ -49,13 +49,18 @@ When a pass wants the lists of less than half of the nodes, a stream reads only 
 joins ranges that are less than 16 KiB apart, and its window goes up to 8 MiB. It decodes in
 place what is already in memory.
 
+**Only a file on a local block device is mapped.** One on a network, on a removable drive or
+behind FUSE is read with positional reads. An error of the device under a map ends the process
+with `SIGBUS`, where a read returns an error that the engine can say. **This is not built** (#525):
+today every file is mapped in the same way.
+
 **Advice belongs to a phase, not to a run.** Before a phase that reads at random, with a working
 set larger than the memory it has, a map gets `MADV_RANDOM`; before a scan it gets the normal
 advice again. A working set that fits never gets `MADV_RANDOM`.
 
 **The regime, the read mode and the advice never change a result** (ADR 0014). The regime never
 changes the number of threads either. A run does not change its regime while it goes. A run that reads its file
-again says so, and is not refused for it (ADR 0035, decision 9).
+again is not refused for it, and will say so (#1021; ADR 0035, decision 9).
 
 ## Why
 
@@ -95,7 +100,8 @@ drive, unless a line says otherwise. Record:
 **A resident share** is not built. With direct reads, part of the edges could stay in memory
 between passes. Its best size is `max(0, 1 − C·B/S)`, with C the time a pass computes, B the
 speed of the reads and S the bytes of a pass. It is 0 for PageRank on Friendster, 0.09 on
-europe-osm and 0.53 on sk-2005. #434 decides between this rule and "always fill the budget".
+europe-osm and 0.53 on sk-2005. #434 builds the simpler rule, "always fill the budget", and
+measures it against none. #447 builds this one only if the simpler one loses somewhere.
 
 ## Consequences
 
@@ -104,7 +110,7 @@ europe-osm and 0.53 on sk-2005. #434 decides between this rule and "always fill 
 - A frontier kernel (BFS, SSSP, k-core) on a graph larger than the memory reads through the map
   today. On a graph with long paths it can read the file many times.
 - Every kernel of today also scans, so no plan asks for `MADV_RANDOM` yet. The rule is for the
-  phases of Leiden and of the layout out of core.
+  phases of Leiden and of the layout out of core. `MADV_SEQUENTIAL` was not tested.
 - Leiden needs memory for the graph of its first communities, which can have 22 to 44 % of the
   entries of the input. The planner counts it as a holder (ADR 0015).
 - An order of visits that uses a page again before it leaves memory saves more than any advice

@@ -80,7 +80,7 @@ A spec that reads an export makes it in its first preparation step:
 ## Official measurements
 
 A run is exploratory unless `--official` is given. An official run comes before a number
-goes into the README, the promises of the design, a paper or a release. Official runs happen
+goes into the README, the guarantees, a paper or a release. Official runs happen
 once per milestone, in one planned window, one at a time, on an idle machine.
 
 An official run does this, in this order:

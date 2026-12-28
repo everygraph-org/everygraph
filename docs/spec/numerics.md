@@ -99,7 +99,8 @@ who reads the code can hold.
     every source and several budgets, on graphs whose weights are spread evenly in the
     logarithm from 2^-20 to 2^21: with such weights a float sum depends on its order
     (`crates/everygraph-determinism`);
-  - **(b)** order probes show the tree of a reduction and compare it with the one of R4
+  - **(b)** order probes show the tree of a reduction and compare it with the one of the code
+    (`everygraph_kernels::edge_map`, "Reduction blocks")
     (`order_probes_reveal_the_specified_summation_tree`, same crate);
   - **(c)** each function of `math`, `sqrt`, `mul_add` and `ExactSum` gives one digest over
     100,000 inputs on x86-64, i686, aarch64, macOS, Windows and wasm32

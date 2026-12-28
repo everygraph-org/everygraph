@@ -42,11 +42,15 @@ edge is written as two opposite arcs, with a column that marks them. What follow
 only if two nodes are joined, answers as on the mixed graph: PageRank, searches, paths,
 components, cores, triangles. What counts edges counts such an edge twice: `num_edges`, and
 weighted degrees and communities with the default weight. For those two, `weight=False` or a
-column with half the weight on each arc is right.
+column with half the weight on each arc is right. **That column is wrong for PageRank,** so the
+weight is chosen for each call.
 
 **Outside the model:** edges of three nodes as a form of the adjacency, graphs whose neighbours
 are computed, changes in place, a schema with constraints, eigensolvers, the training of
 embeddings, maps in three dimensions.
+
+**Put off, not refused:** a language that describes a picture, plugins, algorithms over time, and
+layers that act on each other. Each comes back by one of the events under "What would change it".
 
 ## Why
 

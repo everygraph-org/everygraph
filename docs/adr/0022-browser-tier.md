@@ -14,7 +14,8 @@ installed. A browser gives at most 4 GiB of memory, and has traps of its own for
   build.
 - **Two builds:** one with threads, and one on a single thread for a page that cannot send the
   headers that threads need.
-- The limits of memory are measured in each browser before one is promised.
+- It is meant for graphs up to about 100 million edges. That is a judgement from the prototype:
+  the limits of memory are measured in each browser before one is promised.
 - The core keeps the rules of [ADR 0002](0002-portable-core.md) today, so the browser needs a
   shell and not a port.
 
@@ -36,4 +37,6 @@ Exploratory; Firefox and Safari were not measured.
 ## What would change it
 
 - The graphs that people bring to a browser need more memory than it gives.
+- The build cannot open a file of edges as a map in Firefox on a laptop, with the results of the
+  native one (#108).
 - Every browser has 64-bit memory at the speed of 32-bit: the limit goes away.

@@ -924,8 +924,8 @@ the current graph, never served for the new one.
   - Under `"sum"`, where a run replaces the stored value of a pair, its `count` covers only the
     pairs that it adds, and its accumulator holds the difference from the values that it
     replaces. So nothing is counted twice. With 5 in the base and a row of 8 appended to the
-    same pair, the run stores 13 and its accumulator holds 8: the whole graph has one value, and
-    its sum is 13.
+    same pair, the run stores 13, its `count` is 0 and its accumulator holds 8: the whole graph
+    has one value, and its sum is 13.
   - Under `"sum"`, `min` and `max` are updated from the values that the append writes. When a
     value that it replaces was the recorded `min` or `max`, both are computed again at that
     commit, by one pass over the per-pair columns of every run, not over the events. A merge

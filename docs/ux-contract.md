@@ -3177,7 +3177,7 @@ clock, as inputs. Every message lives in one catalogue
 
 **No test depends on wall time measured under load.** Tests in the suite use a fake clock or
 count work. Figures in seconds are measured only by the benchmark harness on an idle machine
-(`docs/WORKER.md` § 1).
+(`CONTRIBUTING.md`, "Numbers").
 
 Paths are under `crates/`, and `cli`, `host`, `engine`, `ingest`, `io`, `py` and `memtest`
 stand for `everygraph-cli` and so on.

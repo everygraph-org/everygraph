@@ -54,14 +54,14 @@ SPELLED = {
     ("Table", "__len__"): "len(t)",
     ("Table", "__arrow_c_schema__"): "the Arrow interface of `Table`",
     ("Table", "__arrow_c_stream__"): "the Arrow interface of `Table`",
-    ("Communities", "__arrow_c_schema__"): "and `Communities`",
-    ("Communities", "__arrow_c_stream__"): "and `Communities`",
+    ("Communities", "__arrow_c_schema__"): "the Arrow interface of `Communities`",
+    ("Communities", "__arrow_c_stream__"): "the Arrow interface of `Communities`",
 }
 # Classes whose fields are parameters, written `name=` in section 6.
 PARAMETER_CLASSES = {"Run"}
 # The subjects of a call (section 2.1): the only names a stub may take
 # positionally.
-SUBJECTS = {"data", "path", "source", "target", "matrix", "by", "n", "operation",
+SUBJECTS = {"data", "path", "source", "target", "matrix", "graph", "by", "n", "operation",
             "nodes", "node", "a", "b", "start", "end", "level", "community",
             "other", "requested_schema", "region", "text", "name"}
 

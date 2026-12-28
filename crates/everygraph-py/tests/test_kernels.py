@@ -1025,8 +1025,8 @@ for g in (g1, g2):
 @pytest.mark.parametrize("case", ["planned", "claimed"])
 def test_graphs_and_calls_of_a_process_share_one_ledger(tmp_path, case):
     """Two graphs and two calls at once in one process reserve from the one ledger of the
-    process (ADR 0031, "Promise 2"). With a process budget that holds one call's plan and
-    not two, the second call is refused before any work, whether it is made while the
+    process (ADR 0031, "The guarantee of memory"). With a process budget that holds one call's
+    plan and not two, the second call is refused before any work, whether it is made while the
     first runs (`planned`) or when the first's `plan` event arrives (`claimed`): a call
     claims its memory before it sends its plan, so the `plan` event of each call is the
     plan it ran on or was refused with (`docs/ux-contract.md` § 3.6, G-16). The refusal

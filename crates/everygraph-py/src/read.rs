@@ -659,7 +659,8 @@ impl Build<'_> {
     }
 
     /// Takes the budget of `plan`, the build of `input`, from the process's ledger in one
-    /// reservation (ADR 0031, "Promise 2"). The caller sends a plan ([`Self::send`]).
+    /// reservation (ADR 0031, "The guarantee of memory"). The caller sends a plan
+    /// ([`Self::send`]).
     fn admit(
         &self,
         input: &mut Prepared,
