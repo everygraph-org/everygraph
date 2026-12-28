@@ -156,3 +156,35 @@ fn round_trip_of_every_ci_graph_with_weights() {
         assert_eq!(read_entry(&d).expect("read"), e, "{}", e.graph.name);
     }
 }
+
+/// The case that fails a run of `config_without_replay` is kept beside the source file, as
+/// that of `config` is, and only `config` runs it again.
+#[test]
+fn a_run_without_replay_saves_the_case_that_fails() {
+    use everygraph_oracle::strategies::{config, config_without_replay};
+
+    let dir = Dir::new(env!("CARGO_TARGET_TMPDIR"), "oracle-without-replay");
+    let source = dir.path().join("a.rs").display().to_string().leak();
+    let runs = |of: fn(u32) -> ProptestConfig, passes: bool| {
+        let ran = std::cell::Cell::new(0);
+        let source_file = Some(&*source);
+        let mut runner = proptest::test_runner::TestRunner::new(ProptestConfig {
+            source_file,
+            ..of(1)
+        });
+        let result = runner.run(&any::<bool>(), |_| {
+            ran.set(ran.get() + 1);
+            prop_assert!(passes);
+            Ok(())
+        });
+        assert_eq!(result.is_ok(), passes);
+        ran.get()
+    };
+    runs(config_without_replay, false);
+    let saved = std::fs::read_to_string(dir.path().join("a.proptest-regressions")).expect("a file");
+    assert_eq!(saved.lines().filter(|l| l.starts_with("cc ")).count(), 1);
+    assert_eq!(
+        (runs(config_without_replay, true), runs(config, true)),
+        (1, 2)
+    );
+}

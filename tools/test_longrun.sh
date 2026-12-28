@@ -5,7 +5,9 @@
 # fake tools/fuzz.sh, tools/mutants.sh and tools/matrix.py, and a `systemd-run` that only
 # runs its command: no network. The queue runs one job at a time, each holding the host
 # lock's class `long`, each with one result line; a job stays in the queue until then. A
-# job that exits 0 and shows no tests or runs is `empty`; any other exit is `failed`.
+# job that exits 0 and shows no tests or runs is `empty`; any other exit is `failed`. A
+# measurement of time goes first once nobody works, on its half of the cores; any other job
+# gives way.
 #
 #   tools/test_longrun.sh
 set -euo pipefail
@@ -31,7 +33,9 @@ export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.org
 git init -q --bare -b dev "$tmp/origin.git"
 git clone -q "$tmp/origin.git" "$tmp/repo" 2>/dev/null
 cd "$tmp/repo"
-mkdir tools
+mkdir tools bench .config
+printf '[[subset]]\nname = "validation"\nkind = "thresholds"\n[[subset]]\nname = "timing"\n' >bench/matrix.toml
+printf '[profile.queue]\n' >.config/nextest.toml
 cp "$src/tools/longrun.sh" "$src/tools/host_lock.sh" "$src/tools/bound.sh" tools/
 # The fake fuzz.sh: a find (status 1) after 100 runs. libFuzzer then prints no Done line.
 printf '#!/bin/sh\nprintf "\\n#2\\tINITED cov: 5\\n#100\\tpulse  cov: 9\\n==1== ERROR: deadly signal\\n"\nexit 1\n' >tools/fuzz.sh
@@ -41,6 +45,7 @@ cat >tools/mutants.sh <<EOF
 #!/bin/sh
 case \$1 in
   diff) echo "\$2" >>"$tmp/bases"; echo 2 ;;
+  report) echo "report of \$2: missed, then timed out" ;;
   pr) mkdir -p target/mutants/mutants.out; printf 'a\\nb\\n' >target/mutants/mutants.out/caught.txt
     exit \$(cat "$tmp/status-mutants" 2>/dev/null || echo 0) ;;
 esac
@@ -70,6 +75,7 @@ case "\$*" in *--no-run*)
 esac
 w=\$1
 echo "\$w \${EVERYGRAPH_LOCK_HELD:-none} \${EVERYGRAPH_TIER:-none}" >>"$tmp/ran"
+echo "\$w \${EVERYGRAPH_CPU_WEIGHT:-full} \${NEXTEST_PROFILE:-default}" >>"$tmp/how"
 for _ in \$(seq 600); do [ -e "$tmp/hold" ] || break; sleep 0.1; done
 cat "$tmp/say-\$w" 2>/dev/null
 exit \$(cat "$tmp/status-\$w" 2>/dev/null || echo 0)
@@ -79,19 +85,35 @@ cat >"$tmp/bin/systemd-run" <<'EOF'
 while [ $# -gt 0 ]; do case $1 in --user | --scope | -q | --collect | --slice=*) shift ;; -p) shift 2 ;; *) break ;; esac; done
 exec "$@"
 EOF
+# The compile server is the process whose pid is in $tmp/server; no slice is changed.
+cat >"$tmp/bin/systemctl" <<EOF
+#!/bin/sh
+case "\$*" in *MainPID*) cat "$tmp/server" 2>/dev/null || echo 0 ;; esac
+EOF
 cat >"$tmp/bin/one-test" <<EOF
 #!/bin/sh
 [ -e "$tmp/fail-all" ] && exit 101
 [ -e "$tmp/fail-one" ] && mkdir "$tmp/failed-once" 2>/dev/null && exit 101
 echo "test result: ok. 1 passed; 0 failed"
 EOF
-chmod +x "$tmp/bin/cargo" "$tmp/bin/systemd-run" "$tmp/bin/one-test"
+cat >"$tmp/bin/measure" <<EOF
+#!/bin/sh
+if [ "\$1" = hang ]; then echo \$\$ >"$tmp/hangs"; exec sleep 600; fi
+cpus() { taskset -pc \$1 | sed 's/.*: //'; }
+echo "\$1 \${EVERYGRAPH_CPU_WEIGHT:-full} \$(cpus \$\$) \$(cpus \$(cat "$tmp/server"))" >>"$tmp/ran"
+flock -s -n "$tmp/everygraph-cores.lock" true && echo "a gate could take every core" >>"$tmp/ran"
+echo row
+EOF
+chmod +x "$tmp/bin/cargo" "$tmp/bin/systemd-run" "$tmp/bin/systemctl" "$tmp/bin/one-test" "$tmp/bin/measure"
+export EVERYGRAPH_LONGRUN_POLL=0.05
 export PATH=$tmp/bin:$PATH EVERYGRAPH_LONGRUN=$tmp/lr EVERYGRAPH_LOCK_DIR=$tmp
 lr=tools/longrun.sh
 results() { sed -E 's/^[^ ]+ [^ ]+ //; s/ wall=[0-9]+s log=.*//' "$tmp/lr/results.txt" | paste -sd'|'; }
 
 expect "a job that is not in the list is refused" 2 "$($lr add bogus >/dev/null 2>&1; echo $?)"
 expect "fuzz takes a number of seconds" 2 "$($lr add fuzz text soon >/dev/null 2>&1; echo $?)"
+expect "a word that the queue would split is refused" 2 "$($lr add time sh -c 'echo first; exit 3' >/dev/null 2>&1; echo $?)"
+expect "and an empty one" 2 "$($lr add time measure '' >/dev/null 2>&1; echo $?)"
 $lr add tier nightly >/dev/null
 $lr add sizes >/dev/null
 $lr add fuzz text 5 >/dev/null
@@ -114,6 +136,7 @@ expect "one result line per job, each counted from what it ran" \
   "$(results)"
 expect "each job ran holding the class long, the tier set" "nextest long nightly,test long none" "$(paste -sd, "$tmp/ran")"
 expect "the queue is empty" "" "$(cat "$tmp/lr/queue")"
+expect "each gives way, with the long time limits" "nextest idle queue,test idle queue" "$(paste -sd, "$tmp/how")"
 
 # A job stays in the queue while it runs.
 : >"$tmp/lr/results.txt"; : >"$tmp/ran"; touch "$tmp/hold"
@@ -208,6 +231,95 @@ expect "matrix: its cells counted; a broken guarantee fails" \
 expect "the matrix job builds first" "build long none,build long none" "$(paste -sd, "$tmp/ran")"
 expect "its arguments, and its rows under the queue's matrix/" "run validation --check 1" \
   "$(head -n 1 "$tmp/matrix-args") $(sed -n 2p "$tmp/matrix-args" | grep -c "^$tmp/lr/matrix/.*-validation\.jsonl$")"
+
+# A mutant job's log ends with its lists.
+expect "the log of a mutant job ends with its report" "report of mutants diff last: missed, then timed out" \
+  "$(tail -n 1 "$(find "$tmp/lr/logs" -name '*mutants.log' | sort | tail -n 1)")"
+
+# A measurement of time goes first, on its half, with the compile server on the other, and
+# holds the cores; an earlier job that measures none runs after it.
+. tools/host_lock.sh
+cpus() { taskset -c "$1" sh -c 'taskset -pc $$' | sed 's/.*: //'; }
+sleep 600 & pids+=($!); echo $! >"$tmp/server"
+expect "--now is for a measurement of time" 2 "$($lr add --now sizes >/dev/null 2>&1; echo $?)"
+: >"$tmp/lr/results.txt"; : >"$tmp/ran"; rm -f "$tmp"/status-* "$tmp"/say-*
+order() { results | tr '|' '\n' | cut -d: -f1 | paste -sd'|'; }
+$lr add tier pr >/dev/null
+$lr add time measure one >/dev/null
+$lr add matrix timing >/dev/null
+$lr add matrix validation >/dev/null
+$lr run >/dev/null 2>&1
+expect "measurements of time go first, those that measure none after them, in order" \
+  "time measure one|matrix timing|tier pr|matrix validation" "$(order)"
+expect "a measurement has its half, the full weight and the cores; the compile server the other half" \
+  "one full $(cpus "$(host_half long)") $(cpus "$(host_half gate)")" "$(head -n 2 "$tmp/ran" | grep -v build)"
+expect "after it the server has every core again" "$(cpus "$(host_half gate),$(host_half long)")" \
+  "$(taskset -pc "$(cat "$tmp/server")" | sed 's/.*: //')"
+expect "its evidence is its output" "ok lines=1 exit=0" "$(results | cut -d'|' -f1 | cut -d' ' -f4-)"
+
+# While someone works in a worktree, it waits and the others run.
+busy() {  # a command at work in a worktree
+  git worktree add -q --detach "$tmp/lane" dev
+  (cd "$tmp/lane" && exec sleep 600) & worker=$!; pids+=("$worker")
+}
+: >"$tmp/lr/results.txt"; : >"$tmp/ran"
+echo '     Summary [   1.000s] 3 tests run: 3 passed, 0 skipped' >"$tmp/say-nextest"
+busy
+$lr add time measure two >/dev/null
+$lr add tier pr >/dev/null
+$lr run >/dev/null 2>&1 & runner=$!; pids+=("$runner")
+await "$tmp/lr/results.txt" "tier pr"
+sleep 1  # long enough for ten looks
+expect "while someone works the others run, and the measurement waits" "tier pr" "$(order)"
+expect "list says so" "running: nothing: what is left waits until nobody works" "$($lr list | head -n 1)"
+kill "$worker"
+wait "$runner" || true
+expect "it starts by itself once nobody does" "tier pr|time measure two" "$(order)"
+
+# So it does while a gate runs; with --now it waits for that gate alone.
+git worktree remove --force "$tmp/lane"; busy
+: >"$tmp/lr/results.txt"; : >"$tmp/ran"
+exec 7>>"$tmp/everygraph-cores.lock"; flock -s -n 7
+$lr add tier pr >/dev/null
+$lr add --now time measure three >/dev/null
+$lr run >/dev/null 2>&1 7>&- & runner=$!; pids+=("$runner")
+await "$tmp/everygraph-time.first" "$runner"
+sleep 0.5
+expect "--now waits for the gate that runs, before the other jobs" "" "$(cat "$tmp/ran")"
+exec 7>&-
+wait "$runner" || true
+expect "and not for who works in a worktree" "time measure three|tier pr" "$(order)"
+expect "the mark that it waits is gone" no "$([ -e "$tmp/everygraph-time.first" ] && echo yes || echo no)"
+
+# While a mutant run started by hand holds the class `long`, --now takes no core from the gates.
+: >"$tmp/lr/results.txt"
+exec 7>>"$tmp/everygraph-long.lock"; flock -n 7
+$lr add --now time measure four >/dev/null
+$lr run >/dev/null 2>&1 7>&- & runner=$!; pids+=("$runner")
+await "$tmp/lr/running" "what holds the cores"
+sleep 0.5
+expect "--now waits for a long run too, and leaves the gates every core until then" \
+  "running: nothing: --now time measure four waits for what holds the cores, no" \
+  "$($lr list | head -n 1), $([ -e "$tmp/everygraph-time.first" ] && echo yes || echo no)"
+exec 7>&-
+wait "$runner" || true
+expect "it runs after it" "time measure four" "$(order)"
+
+# A backslash does not keep a job in the queue.
+: >"$tmp/lr/results.txt"
+$lr add --now time printf 'a\tb\n' >/dev/null
+timeout 20 $lr run >/dev/null 2>&1 || true
+expect "a job with a backslash runs once and leaves the queue" "time printf a\\tb\\n; 0" "$(order | paste -sd';'); $(wc -l <"$tmp/lr/queue")"
+: >"$tmp/lr/queue"
+
+# A runner that is stopped stops its job, and the job stays in the queue.
+: >"$tmp/lr/results.txt"
+$lr add --now time measure hang >/dev/null
+$lr run >/dev/null 2>&1 & runner=$!; pids+=("$runner")
+await "$tmp/hangs" "[0-9]"; pids+=("$(cat "$tmp/hangs")")
+kill "$runner"; wait "$runner" || true
+expect "a runner that is stopped stops its measurement, which stays in the queue" "ended|--now time measure hang||free" \
+  "$([ -e "/proc/$(cat "$tmp/hangs")" ] && echo runs || echo ended)|$(cat "$tmp/lr/queue")|$(results)|$(flock -s -n "$tmp/everygraph-cores.lock" true && echo free)"
 
 echo "test_longrun: $fails failed"
 [ $fails = 0 ]
