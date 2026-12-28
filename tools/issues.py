@@ -58,6 +58,11 @@ def open_boxes(body: str) -> list[str]:
     return [m.group(2) for m in map(BOX.match, body.split("\n")) if m and m.group(1) == " "]
 
 
+def bug_boxes(body: str) -> list[str]:
+    """The open boxes that are bugs (CLAUDE.md § 2): their text starts with "A bug"."""
+    return [box for box in open_boxes(body) if re.match(r"\W*A bug\b", box)]
+
+
 def labels(issue: dict) -> set[str]:
     return {x["name"] for x in issue["labels"]}
 
