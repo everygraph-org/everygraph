@@ -597,7 +597,8 @@ fn a_stray_key_is_an_invalid_row_and_changes_no_other_node() {
     let mut dirty = clean.clone();
     dirty.insert(5000, text("0x"));
     dirty.push(text("not-an-address"));
-    dirty.push(text(""));
+    // Each is an invalid row, also one that is as the key before it in its column.
+    dirty.extend([text(""), text(""), text("")]);
     let built = build_all(
         IdColumnType::Utf8,
         &dirty,
@@ -607,9 +608,9 @@ fn a_stray_key_is_an_invalid_row_and_changes_no_other_node() {
     );
     assert_eq!(built.dictionary.kind(), HEX40);
     assert_eq!(built.dictionary.len(), reference.len());
-    assert_eq!(built.invalid.count, 3);
+    assert_eq!(built.invalid.count, 5);
     let positions: Vec<u64> = built.invalid.first.iter().map(|k| k.position).collect();
-    assert_eq!(positions, vec![5000, 200_001, 200_002]);
+    assert_eq!(positions, [5000, 200_001, 200_002, 200_003, 200_004]);
     assert_eq!(built.invalid.first[0].key, "0x");
     assert_eq!(built.invalid.too_long, 0);
     check(

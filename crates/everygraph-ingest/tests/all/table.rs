@@ -133,11 +133,12 @@ proptest! {
     }
 }
 
-/// A table of `rows` rows from an identifier to the next, in groups and pages of its own.
-fn path(rows: i64, first: i64, written: &Writing) -> Vec<u8> {
-    let ids = |shift: i64| (0..rows).map(|row| Some(first + row + shift)).collect();
+/// A table of `rows` rows, with sources from `source` on, and targets from `target` on, among
+/// `rows` identifiers in a ring.
+fn ring(rows: i64, source: i64, target: i64, written: &Writing) -> Vec<u8> {
+    let ids = |first: i64| (0..rows).map(|row| Some((first + row) % rows)).collect();
     let table = Table {
-        ids: TableIds::Int64(ids(0), ids(1)),
+        ids: TableIds::Int64(ids(source), ids(target)),
         weight: None,
         time: None,
         kind: None,
@@ -157,17 +158,19 @@ impl Progress for FlagAt {
     }
 }
 
-/// A Parquet file rewritten or cut between the two reads of a build is refused, as a text is.
+/// A Parquet file rewritten or cut between the two reads of a build is refused, as a text is:
+/// also when one column alone has changed, and every identifier is still one of the first read.
 #[test]
 fn a_parquet_file_that_changes_while_it_is_read_is_refused() {
     let written = Writing {
         rows_per_group: 100,
         ..Writing::default()
     };
-    let before = path(1_000, 0, &written);
-    let other = path(1_000, 5, &written);
-    assert_eq!(before.len(), other.len());
-    for after in [other, before[..before.len() / 2].to_vec()] {
+    let before = ring(1_000, 0, 1, &written);
+    let cut = before[..before.len() / 2].to_vec();
+    let other = [(5, 6), (5, 1), (0, 6)].map(|(s, t)| ring(1_000, s, t, &written));
+    assert!(other.iter().all(|other| other.len() == before.len()));
+    for after in other.into_iter().chain([cut]) {
         let source = Changing::new(before.clone(), after);
         let flag = FlagAt(BuildPhase::Identifiers, Arc::clone(&source.switched));
         let memory = Memory::unlimited();
@@ -189,7 +192,7 @@ fn invalid_rows_of_a_parquet_file_are_refused_or_left_out() {
     let id = |id: &str| Some(id.as_bytes().to_vec());
     let table = Table {
         ids: TableIds::Strings(
-            vec![id("1"), id("2"), None, id("x"), id("3")],
+            vec![id("1"), id("2"), None, id("x"), id("4")],
             vec![id("2"), id("3"), id("1"), id("1"), id("1")],
         ),
         weight: Some([1.0, 2.0, 3.0, 4.0, 5.0].map(Some).to_vec()),
@@ -215,8 +218,8 @@ fn invalid_rows_of_a_parquet_file_are_refused_or_left_out() {
         other => panic!("{other:?}"),
     }
     let report = build(OnInvalid::Skip, &options).unwrap();
-    assert_eq!((report.rows, report.rejected, report.nodes), (5, 1, 4));
+    assert_eq!((report.rows, report.rejected, report.nodes), (5, 1, 5));
     options.ids = options.ids.with_kind(KeyKind::Integers);
     let report = build(OnInvalid::Skip, &options).unwrap();
-    assert_eq!((report.rows, report.rejected, report.nodes), (5, 2, 3));
+    assert_eq!((report.rows, report.rejected, report.nodes), (5, 2, 4));
 }

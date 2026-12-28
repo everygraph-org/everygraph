@@ -1018,7 +1018,13 @@ fn the_transposition_completes_at_the_least_its_cut_plans() {
     let none = (false, false);
     let (one, _) = added_at_its_planned_least(&in_hubs, none, 1);
     let (eight, without) = added_at_its_planned_least(&in_hubs, none, 8);
-    assert_eq!((one, eight), (6_956_363, 6_956_363));
+    // The place of a buffer is shorter where addresses have 32 bits.
+    let least = if usize::BITS == 64 {
+        6_956_363
+    } else {
+        6_954_554
+    };
+    assert_eq!((one, eight), (least, least));
     let memory = Memory::from(Arc::new(Budget::new(eight - 1)));
     let pool = NonZeroUsize::new(8).unwrap();
     let sink = MemorySource::new(without);
