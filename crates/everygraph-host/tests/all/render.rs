@@ -1650,6 +1650,11 @@ fn the_words_of_a_refusal_come_from_its_cause() {
             json!({"kind": "free"}),
             None,
         ),
+        way(
+            json!({"kind": "scratch_on_disk"}),
+            json!({"kind": "none"}),
+            None,
+        ),
     ];
     let engine = json!({
         "schema": 1, "error": "InsufficientBudget", "step": "ingest",
@@ -1667,6 +1672,14 @@ fn the_words_of_a_refusal_come_from_its_cause() {
         doc["why"],
         "ingest needs at least 2.5 GB for its out-adjacency, now counted exactly. The \
          in-adjacency is counted once that is written. The budget is 2.0 GB."
+    );
+    let mut identified = engine.clone();
+    identified["cause"]["named"] = "identifiers".into();
+    let identified = message::refusal(&identified, message::PythonCall::Read("eg.read(\"e.txt\")"));
+    assert_eq!(
+        identified["why"],
+        "ingest needs at least 2.5 GB, now its identifiers are read. The size of the largest \
+         lists is known only after them. The budget is 2.0 GB."
     );
     // A refusal at a checkpoint that names the parts of what it needs counted nothing:
     // a read admitted again once its plain copy is written. Its words are those of a
@@ -1768,6 +1781,11 @@ fn the_words_of_a_refusal_come_from_its_cause() {
                 "--memory 110MB",
                 "eg.read(\"e.txt\", memory=\"110MB\")",
                 "what is free now"
+            ],
+            [
+                "--temp-dir DIR",
+                "eg.read(\"e.txt\", temp_dir=\"DIR\")",
+                "scratch on a disk, not in memory",
             ],
         ]
     );

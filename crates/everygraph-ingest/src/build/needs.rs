@@ -124,6 +124,12 @@ impl Sample {
         self
     }
 
+    /// Whether the build's scratch is [held in memory](Self::scratch_in_memory).
+    #[must_use]
+    pub fn holds_scratch(&self) -> bool {
+        self.reader.scratch.is_some()
+    }
+
     /// What a build of `table`, whose headers declare `rows` rows of edges, is planned on without
     /// a read of any: the identifiers `named` in the part of the table that names the most, their
     /// number and their bytes, are taken for all of them. It may have more: then the build finds

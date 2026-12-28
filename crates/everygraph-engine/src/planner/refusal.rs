@@ -66,6 +66,8 @@ pub enum Change {
     Machine(u64),
     /// The default budget: no budget given.
     Default,
+    /// The scratch on a disk, not on a file system held in memory (P-18).
+    ScratchOnDisk,
     /// The lighter value of this parameter, which its entry declares.
     Lighter(&'static str, Literal),
     /// The call with these parameters.

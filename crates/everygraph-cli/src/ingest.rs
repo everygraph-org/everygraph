@@ -233,7 +233,7 @@ fn run(args: &Args, machine: &planner::Machine) -> Result<u8, Failure> {
     let ran_on = RanOn::now(&prepared.beside, Some(&root), machine.pages.page);
     let plan = IngestPlan::new(args, &prepared, machine, asked, &opening, (&output, &root))?;
     if args.dry_run {
-        return dry_run(args, &prepared, &plan, &output, &root);
+        return dry_run(args, &prepared, &plan, &output);
     }
     let err = crate::render::stderr();
     if !plan.fits() {
@@ -242,7 +242,7 @@ fn run(args: &Args, machine: &planner::Machine) -> Result<u8, Failure> {
             "{}",
             plan.text(args, &prepared, err, plan.long(args, &prepared))
         );
-        return Err(plan.refusal(args, &root));
+        return Err(plan.refusal(args));
     }
     // The build takes its budget from the process's ledger in one reservation (ADR 0031,
     // "The guarantee of memory").
@@ -251,7 +251,7 @@ fn run(args: &Args, machine: &planner::Machine) -> Result<u8, Failure> {
     let long = plan.long(args, &prepared);
     let text = plan.text(args, &prepared, err, long);
     let admitted =
-        (prepared.admit(&plan.build, &ledger)).map_err(|not| refused(args, &not.refusal, &root))?;
+        (prepared.admit(&plan.build, &ledger)).map_err(|not| refused(args, &not.refusal))?;
     let untracked = untracked::Measure::start();
     let spec = Spec {
         call: call(args),
@@ -373,12 +373,10 @@ pub(crate) fn call(args: &Args) -> Call {
     }
 }
 
-/// The failure of `refusal`, of the build of `args` before any work of it, with its scratch
-/// in `root`.
-pub(crate) fn refused(args: &Args, refusal: &Refusal, root: &Path) -> Failure {
+/// The failure of `refusal`, of the build of `args` before any work of it.
+pub(crate) fn refused(args: &Args, refusal: &Refusal) -> Failure {
     let python = args.asked().again();
-    let document = build::refused(refusal, PythonCall::Read(&python), root);
-    failure::refusal(refusal, &document, &args.input)
+    failure::refused(refusal, PythonCall::Read(&python), &args.input)
 }
 
 /// The detail of a kept phase's line: what it made.
@@ -450,14 +448,8 @@ fn old_scratch_text(others: &[StaleScratch], style: Style) -> String {
 
 /// Prints the plan and what would happen, writes nothing, and returns the exit status
 /// (§ 2.1: all of it on standard output; with `--json` the plan document alone, S-2).
-fn dry_run(
-    args: &Args,
-    input: &Prepared,
-    plan: &IngestPlan,
-    output: &Path,
-    root: &Path,
-) -> Result<u8, Failure> {
-    let refusal = (!plan.fits()).then(|| plan.refusal(args, root));
+fn dry_run(args: &Args, input: &Prepared, plan: &IngestPlan, output: &Path) -> Result<u8, Failure> {
+    let refusal = (!plan.fits()).then(|| plan.refusal(args));
     if args.common.json {
         output::document(&plan.document(args, input))?;
     } else {
@@ -539,7 +531,7 @@ impl Run<'_> {
     fn refused(&self, prepared: &Prepared, refusal: Refusal, guessed: Option<u64>) -> Failure {
         let (input, python) = (&self.args.input, self.args.asked().again());
         let asked = PythonCall::Read(&python);
-        let (refusal, document) = prepared.refused(self.job, refusal, asked, input, guessed);
+        let (refusal, document) = prepared.refused(refusal, asked, input, guessed);
         self.failed(failure::refusal(&refusal, &document, input), true)
     }
 

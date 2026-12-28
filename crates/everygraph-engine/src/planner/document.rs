@@ -408,6 +408,7 @@ impl Way {
             }
             Change::Machine(bytes) => kind("machine", &[("memory_bytes", json!(bytes))]),
             Change::Default => kind("default", &[]),
+            Change::ScratchOnDisk => kind("scratch_on_disk", &[]),
             Change::Lighter(name, lighter) => kind(
                 "lighter",
                 &[

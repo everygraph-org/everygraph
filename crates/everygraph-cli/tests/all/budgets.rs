@@ -6,11 +6,15 @@
 //! `--json-usage`, so a new one is in the table by its declaration.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
 use serde_json::Value;
 
+#[cfg(target_os = "linux")]
+use crate::ingest::InMemory;
+use crate::ingest::{graph_sections, zstd};
 use crate::support::{self, dir, document, run, run_with, schema, stderr, stdout};
 
 /// A command of the table: its words but the budget, typed in a directory of its own.
@@ -21,6 +25,8 @@ struct Case {
     variable: bool,
     /// The files that each try finds as they were made, each a copy of the other.
     fresh: Vec<(PathBuf, PathBuf)>,
+    /// The directory in memory that has the scratch of an ingest, else beside its output.
+    in_memory: Option<String>,
 }
 
 /// A budget that a refusal names: the words to type, its bytes, and whether its note says that
@@ -48,6 +54,9 @@ impl Case {
             return run_with(&self.dir, &args, &[("EVERYGRAPH_MEMORY", bytes)]);
         }
         args.extend(budget.iter().map(String::as_str));
+        if let (Some(root), false) = (&self.in_memory, on_a_disk(budget)) {
+            args.extend(["--temp-dir", root]);
+        }
         run(&self.dir, &args)
     }
 
@@ -68,13 +77,25 @@ impl Case {
             let command = way["command"].as_str().unwrap();
             assert!(said.contains(command), "{self}: {command} not in {said}");
         }
+        if self.in_memory.is_some() && !on_a_disk(budget) {
+            let first = &refusal["ways_forward"][0];
+            assert_eq!(first["command"], "--temp-dir DIR", "{self}: {refusal}");
+        }
         Some(refusal)
     }
 
     /// Follows every budget that the refusal at `given` names and that is not in `seen`, as it
     /// is typed and to the byte, until each completes: in one try where nothing says that it
-    /// may be refused again, else in at most `tries`, each above the one before.
-    fn follow(&self, given: &Named, tries: usize, seen: &mut BTreeSet<Vec<String>>) {
+    /// may be refused again, else in at most `tries`, each above the one before. A refusal that
+    /// names no budget has the way of scratch on a disk, in the budget given. Each refusal is
+    /// put in `refusals`.
+    fn follow(
+        &self,
+        given: &Named,
+        tries: usize,
+        seen: &mut BTreeSet<Vec<String>>,
+        refusals: &mut Vec<Value>,
+    ) {
         if !seen.insert(given.words.clone()) {
             return;
         }
@@ -85,30 +106,46 @@ impl Case {
             given.may_need_more && tries > 1,
             "{self} is refused at {given:?}: {refusal}"
         );
-        let named = named(&refusal, self.variable);
-        assert!(!named.is_empty(), "{self} at {given:?}: {refusal}");
-        let above = |way: &Named| way.bytes > given.bytes || way.words.len() > given.words.len();
+        let mut named = named(&refusal, self.variable);
+        let above = |way: &Named| way.bytes > given.bytes;
         assert!(named.iter().all(above), "{self} at {given:?}: {refusal}");
-        if let Some(smallest) = refusal["smallest_budget_bytes"].as_u64() {
-            let exact = named.iter().find(|way| way.bytes == smallest);
-            let exact = exact.unwrap_or_else(|| panic!("{self}: {refusal}"));
-            if seen.insert(vec![format!("{smallest} is the smallest")]) {
-                self.is_smallest(exact.bytes, &refusal);
+        let disk = ["--temp-dir".to_owned(), ".".to_owned()];
+        if named.is_empty() && self.in_memory.is_some() && !on_a_disk(&given.words) {
+            named.push(given.clone());
+            named[0].words.extend(disk);
+        } else if on_a_disk(&given.words) {
+            for way in &mut named {
+                way.words.extend(disk.clone());
             }
         }
+        assert!(!named.is_empty(), "{self} at {given:?}: {refusal}");
+        if let Some(smallest) = refusal["smallest_budget_bytes"].as_u64() {
+            let typed = format!("{smallest}B");
+            let exact = named.iter().find(|way| way.words.contains(&typed));
+            let exact = exact.unwrap_or_else(|| panic!("{self}: {refusal}"));
+            if seen.insert(vec![format!("{smallest} is the smallest")]) {
+                self.is_smallest(exact, &refusal);
+            }
+        }
+        refusals.push(refusal);
         for way in &named {
-            self.follow(way, tries - 1, seen);
+            self.follow(way, tries - 1, seen, refusals);
         }
     }
 
-    /// The command completes at `smallest`, a run within what its plan gives it beside the
+    /// The command completes at `exact`, a run within what its plan gives it beside the
     /// open graph, and is refused with the same budget one byte below it.
-    fn is_smallest(&self, smallest: u64, refusal: &Value) {
-        let memory = |bytes: u64| ["--memory".to_owned(), format!("{bytes}B")];
+    fn is_smallest(&self, exact: &Named, refusal: &Value) {
+        let smallest = exact.bytes;
+        let memory = |bytes: u64| {
+            let mut words = exact.words.clone();
+            words[1] = format!("{bytes}B");
+            words
+        };
         let below = (self.refused(&memory(smallest - 1)))
             .unwrap_or_else(|| panic!("{self} runs one byte below {refusal}"));
         assert_eq!(below["smallest_budget_bytes"], smallest, "{self}: {below}");
-        // What a run counts at a checkpoint, its dry run does not know.
+        // What is counted at a checkpoint, a dry run does not know.
         if self.args[0] == "run" && refusal["when"].is_null() {
             for (bytes, fits) in [(smallest, true), (smallest - 1, false)] {
                 let out = self.at(&memory(bytes), &["--dry-run", "--json"]);
@@ -124,15 +161,29 @@ impl Case {
         }
     }
 
-    /// Runs the case from a budget that holds nothing, within `tries`.
-    fn completes(&self, tries: usize) {
+    /// Runs the case from a budget that holds nothing, within `tries`; returns its refusals.
+    /// A dry run there names the same ways.
+    fn completes(&self, tries: usize) -> Vec<Value> {
         let nothing = Named {
             words: vec!["--memory".into(), "1B".into()],
             bytes: 1,
             may_need_more: true,
         };
-        self.follow(&nothing, tries, &mut BTreeSet::new());
+        let mut refusals = Vec::new();
+        self.follow(&nothing, tries, &mut BTreeSet::new(), &mut refusals);
+        if ["run", "ingest"].contains(&self.args[0].as_str()) {
+            let plan = document(&self.at(&nothing.words, &["--dry-run", "--json"]));
+            for key in ["ways_forward", "smallest_budget_bytes"] {
+                assert_eq!(plan["refusal"][key], refusals[0][key], "{self}: {plan}");
+            }
+        }
+        refusals
     }
+}
+
+/// Whether the scratch is on a disk, for a case that has it in memory.
+fn on_a_disk(budget: &[String]) -> bool {
+    budget.iter().any(|word| word == "--temp-dir")
 }
 
 impl std::fmt::Display for Case {
@@ -236,6 +287,7 @@ fn case(dir: &Path, name: &str, (args, variable): (Vec<String>, bool), graph: &s
         dir: own,
         args,
         variable,
+        in_memory: None,
     }
 }
 
@@ -326,6 +378,192 @@ fn every_operation_on_an_undirected_graph_completes_at_the_budget_that_is_named(
 #[test]
 fn every_operation_on_a_directed_graph_completes_at_the_budget_that_is_named() {
     every_operation("directed", "d.eg", "n1");
+}
+
+/// What an ingest has just learned when it is refused after its plan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Checkpoint {
+    /// The plain copy of a compressed input, and a sample of it.
+    Copied,
+    /// In the middle of its read, that the files of its scratch leave it too little: no
+    /// budget is known, and the way is a disk.
+    Reading,
+    /// The identifiers, which take more than the sample shows.
+    Identifiers,
+    /// The lists to build: the budget named is the exact smallest.
+    Cut,
+}
+
+/// The checkpoint of a `refusal` of an ingest, `None` before any work.
+fn checkpoint(refusal: &Value) -> Option<Checkpoint> {
+    let named = refusal["cause"]["named"].as_str();
+    let exact = refusal["smallest_budget_bytes"].is_u64();
+    assert_eq!(exact, named == Some("exact"), "{refusal}");
+    let checkpoint = match named {
+        Some("exact") => Checkpoint::Cut,
+        Some("identifiers") => Checkpoint::Identifiers,
+        _ if refusal["cause"].is_null() => Checkpoint::Reading,
+        _ => Checkpoint::Copied,
+    };
+    (refusal["when"] == "checkpoint").then_some(checkpoint)
+}
+
+/// Writes the input `name` of the table of ingests in `dir`: the rows of its stem, in the
+/// format of its extension.
+fn input(dir: &Path, name: &str) {
+    let few = |n: u64, name: &'static str| {
+        (0..n).map(move |i| format!("{name}{} {name}{}\n", i % 1_000, i * 7_919 % 1_000))
+    };
+    let (stem, format) = name.split_once('.').unwrap();
+    let text: String = match stem {
+        // 500,000 identifiers.
+        "wide" => (0..250_000)
+            .map(|i| format!("{i} {}\n", i + 1_000_000))
+            .collect(),
+        // Most of the edges are in the list of one node, after the sample.
+        "hub" => (0..250_000_u64)
+            .map(|i| format!("{} {}\n", i % 100_000, (i * 7_919 + 1) % 100_000))
+            .chain((0..1_500_000).map(|i| format!("0 {}\n", i % 100_000)))
+            .collect(),
+        // 1,000 identifiers in the sample, 600,000 after it, and then the list of one.
+        "late" => few(2_500_000, "")
+            .chain((0..300_000).map(|i| format!("{i} {}\n", i + 1_000_000)))
+            .chain((0..1_200_000).map(|i| format!("0 {}\n", i % 100_000)))
+            .collect(),
+        // Names, 1,000 in the sample and 290,000 between its two parts.
+        "between" => few(590_000, "n")
+            .chain((0..920_000).map(|i| format!("n0 n{}\n", i % 290_000)))
+            .chain(few(511_000, "n"))
+            .collect(),
+        // 700,000 names, each in any block, with a weight.
+        "names" => {
+            let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+            let mut drawn = || {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                (state >> 20) % 700_000
+            };
+            let rows = (0..700_000).map(|i| format!("n{},n{},{}\n", drawn(), drawn(), i % 64));
+            std::iter::once("source,target,weight\n".to_owned())
+                .chain(rows)
+                .collect()
+        }
+        _ => unreachable!("{name}"),
+    };
+    let bytes = match format {
+        "txt.gz" => {
+            let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            gz.write_all(text.as_bytes()).unwrap();
+            gz.finish().unwrap()
+        }
+        // The copy holds 24 MB of blank lines, which the build does not.
+        "txt.zst" => zstd(text.as_bytes(), 24_000_000),
+        _ => text.into_bytes(),
+    };
+    if format != "parquet" {
+        return std::fs::write(dir.join(name), bytes).unwrap();
+    }
+    let csv = format!("{stem}.csv");
+    std::fs::write(dir.join(&csv), bytes).unwrap();
+    for args in [
+        &["ingest", &csv, "--out", "p.eg"][..],
+        &["export", "p.eg", "--out", name],
+    ] {
+        let out = run(dir, args);
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    }
+}
+
+/// Each ingest of `rows`, an input with its options and the checkpoints that refuse it in one
+/// of the budgets on its way, completes at the budgets that its refusals name, with the graph
+/// of an ingest in ample memory, and leaves nothing else. The scratch is on a disk, or
+/// `in_memory`, where a refusal offers a disk first.
+fn every_ingest(name: &str, in_memory: Option<&Path>, rows: &[(&str, &[&str], &[Checkpoint])]) {
+    let dir = support::dir("budgets", name);
+    for (row, &(file, options, checkpoints)) in rows.iter().enumerate() {
+        input(&dir, file);
+        let own = dir.join(row.to_string());
+        std::fs::create_dir(&own).unwrap();
+        let file = format!("../{file}");
+        let args = ["ingest", &file, "--out", "g.eg", "--overwrite"];
+        let case = Case {
+            dir: own.clone(),
+            args: args.iter().chain(options).map(|&a| a.to_owned()).collect(),
+            variable: false,
+            fresh: Vec::new(),
+            in_memory: in_memory.map(|root| root.to_str().unwrap().to_owned()),
+        };
+        let ample = ["--memory".to_owned(), "1GB".to_owned()];
+        assert!(case.refused(&ample).is_none(), "{case}");
+        let graph = graph_sections(&own.join("g.eg"));
+        let refusals = case.completes(5);
+        assert!(refusals[0]["when"].is_null(), "{case}: {}", refusals[0]);
+        let at: BTreeSet<_> = refusals.iter().filter_map(checkpoint).collect();
+        assert_eq!(at, checkpoints.iter().copied().collect(), "{case}");
+        assert!(graph_sections(&own.join("g.eg")) == graph, "{case}");
+        // What a refused try kept, a try in ample memory goes on from.
+        assert!(case.refused(&ample).is_none(), "{case}");
+        if in_memory.is_some() {
+            let on_a_disk = [&ample[..], &["--temp-dir".to_owned(), ".".to_owned()]].concat();
+            assert!(case.refused(&on_a_disk).is_none(), "{case}");
+        }
+        for (left, count) in [(Some(&*own), 1), (in_memory, 0)] {
+            let left = left.map(|dir| std::fs::read_dir(dir).unwrap().count());
+            assert!(left.is_none_or(|left| left == count), "{case}: {left:?}");
+        }
+    }
+}
+
+#[test]
+fn an_ingest_from_text_completes_at_the_budgets_that_are_named() {
+    use Checkpoint::{Cut, Identifiers};
+    let rows: [(&str, &[&str], &[_]); 5] = [
+        ("wide.txt", &["--threads", "8"], &[]),
+        ("wide.txt", &["--ids", "string", "--threads", "1"], &[]),
+        ("hub.txt", &["--threads", "8"], &[Cut]),
+        ("late.txt", &["--threads", "4"], &[Identifiers, Cut]),
+        (
+            "names.csv",
+            &["--directed", "--weight", "weight"],
+            &[Identifiers],
+        ),
+    ];
+    every_ingest("text", None, &rows);
+}
+
+#[test]
+fn an_ingest_from_a_compressed_or_a_columnar_file_completes_at_the_budgets_that_are_named() {
+    use Checkpoint::{Copied, Identifiers};
+    let rows: [(&str, &[&str], &[_]); 3] = [
+        ("wide.txt.gz", &["--threads", "1"], &[Copied]),
+        ("wide.txt.zst", &["--threads", "8"], &[Copied]),
+        ("names.parquet", &["--directed"], &[Identifiers]),
+    ];
+    every_ingest("other", None, &rows);
+}
+
+/// The files of the scratch count against the budget (P-18): the plain copy, the runs of the
+/// dictionary, the edges of each part.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_ingest_with_its_scratch_in_memory_completes_at_the_budgets_that_are_named() {
+    use Checkpoint::{Copied, Cut, Reading};
+    let Some(scratch) = InMemory::new("budgets") else {
+        return;
+    };
+    let rows: [(&str, &[&str], &[_]); 5] = [
+        ("wide.txt", &["--threads", "8"], &[Cut]),
+        ("wide.txt.gz", &["--threads", "1"], &[]),
+        ("wide.txt.zst", &["--threads", "1"], &[Copied]),
+        ("names.csv", &["--threads", "4"], &[]),
+        (
+            "between.txt",
+            &["--directed", "--threads", "1"],
+            &[Reading, Cut],
+        ),
+    ];
+    every_ingest("in-memory", Some(&scratch.0), &rows);
 }
 
 /// The holders of each stage of a plan document but the opening, by stage, with the

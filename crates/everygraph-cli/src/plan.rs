@@ -12,7 +12,6 @@ use everygraph_core::{Memory, Storage};
 use everygraph_engine::planner::{self, BuildPlan, BuildSite, Origin, Request};
 use everygraph_host::budget;
 use everygraph_host::build::{self, Prepared};
-use everygraph_host::message::PythonCall;
 use everygraph_host::render::{Event, Input, Surface, render};
 use everygraph_ingest::build::{Sample, Silent};
 use serde_json::Value;
@@ -49,10 +48,8 @@ fn planned(
     machine: &planner::Machine,
     request: &Request,
 ) -> Result<BuildPlan, Failure> {
-    build::plan(sample, input.options(NonZeroUsize::MIN), machine, request).map_err(|r| {
-        let python = args.asked().again();
-        failure::refused(&r, PythonCall::Read(&python), &args.input)
-    })
+    build::plan(sample, input.options(NonZeroUsize::MIN), machine, request)
+        .map_err(|r| crate::ingest::refused(args, &r))
 }
 
 /// The plan of one ingest.
@@ -130,9 +127,9 @@ impl IngestPlan {
     }
 
     /// The refusal of a budget below the least the build needs, for `args`.
-    pub(crate) fn refusal(&self, args: &Args, root: &Path) -> Failure {
+    pub(crate) fn refusal(&self, args: &Args) -> Failure {
         let refusal = self.build.refusal().expect("a plan that does not fit");
-        crate::ingest::refused(args, refusal, root)
+        crate::ingest::refused(args, refusal)
     }
 
     /// The headline, the summary and, with `block`, the plan block (§ 3.4).

@@ -134,19 +134,13 @@ pub struct PlainCopy<'a> {
 }
 
 /// The error document of the refusal `r` of a read asked as `asked`: its `cause` says what
-/// the `copy` of its input showed, if that is why, and that its scratch is held
-/// `in_memory`, for which a disk is the first way forward (P-18).
+/// the `copy` of its input showed, if that is why.
 ///
 /// # Panics
 ///
 /// Never: the engine's error document is JSON.
 #[must_use]
-pub fn refused_read(
-    r: &Refusal,
-    asked: PythonCall<'_>,
-    copy: Option<PlainCopy<'_>>,
-    in_memory: bool,
-) -> Value {
+pub fn refused_read(r: &Refusal, asked: PythonCall<'_>, copy: Option<PlainCopy<'_>>) -> Value {
     let mut document: Value =
         serde_json::from_str(&r.to_json()).expect("a refusal document is JSON");
     if let Some(copy) = copy {
@@ -155,9 +149,6 @@ pub fn refused_read(
             "bytes": copy.bytes,
             "guessed_bytes": copy.guessed,
         });
-    }
-    if in_memory {
-        document["cause"]["scratch_in_memory"] = true.into();
     }
     refusal(&document, asked)
 }
@@ -168,12 +159,8 @@ pub fn refused_read(
 #[must_use]
 pub fn refusal(engine: &Value, asked: PythonCall<'_>) -> Value {
     let (message, why) = words(engine);
-    let disk = (engine["cause"]["scratch_in_memory"] == true)
-        .then(|| super::memory::on_disk(&asked.with(&["temp_dir=\"DIR\"".to_owned()])));
-    let of_plan = array(&engine["cause"]["ways"]).iter();
-    let ways: Vec<Value> = (disk.into_iter())
-        .chain(of_plan.map(|w| way(w, asked)))
-        .map(|w| w.document())
+    let ways: Vec<Value> = (array(&engine["cause"]["ways"]).iter())
+        .map(|w| way(w, asked).document())
         .collect();
     let mut out = Map::new();
     for (key, value) in engine.as_object().into_iter().flatten() {
@@ -647,6 +634,9 @@ fn way(w: &Value, asked: PythonCall<'_>) -> Way {
             "leave out --memory".to_owned(),
             "leave out memory=".to_owned(),
         ),
+        "scratch_on_disk" => {
+            return super::memory::on_disk(&asked.with(&["temp_dir=\"DIR\"".to_owned()]));
+        }
         "lighter" => lighter(change, asked),
         _ => instead(&change["parameters"], asked),
     };
