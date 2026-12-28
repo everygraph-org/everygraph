@@ -503,29 +503,35 @@ impl Prepared {
     /// What the start of the input says about its rows: the build's sample, taken within
     /// `memory`, and whether its count of rows is exact (`docs/ux-contract.md` N-1). A
     /// compressed input, which has no blocks to sample, gets the model's guess, and one in Parquet
-    /// whose pages are too large to be sampled in every budget what their headers say.
+    /// whose pages are too large to be sampled in every budget what their headers say. `progress`
+    /// is asked whether to stop.
     ///
     /// # Errors
     ///
-    /// The start of the input cannot be read, or `memory` does not hold the sample
-    /// ([`BuildError::Budget`]).
-    pub fn sample(&self, memory: &Memory) -> Result<(Sample, bool), BuildError> {
+    /// The start of the input cannot be read, `memory` does not hold the sample
+    /// ([`BuildError::Budget`]), or `progress` asked to stop.
+    pub fn sample(
+        &self,
+        memory: &Memory,
+        progress: &dyn Progress,
+    ) -> Result<(Sample, bool), BuildError> {
         let text = match &self.reader {
             Reader::Text(text) => text,
             // Every budget that it is opened in holds the least.
-            Reader::Parquet(table) => return Ok((table.sample(OPENING_LEAST, memory)?, true)),
+            Reader::Parquet(table) => {
+                return Ok((table.sample(OPENING_LEAST, memory, progress)?, true));
+            }
         };
-        Ok(if let Some(sample) = Sample::within(&**text, memory)? {
+        if let Some(sample) = Sample::within(&**text, memory, progress)? {
             let exact = sample.blocks <= 1;
-            (sample, exact)
-        } else {
-            let block = u64::try_from(text.block_bytes()).unwrap_or(u64::MAX);
-            let (rows, blocks) = (
-                self.plain_bytes() / MODEL_LINE_BYTES,
-                self.plain_bytes().div_ceil(block),
-            );
-            (Sample::new(&**text, rows, blocks), false)
-        })
+            return Ok((sample, exact));
+        }
+        let block = u64::try_from(text.block_bytes()).unwrap_or(u64::MAX);
+        let (rows, blocks) = (
+            self.plain_bytes() / MODEL_LINE_BYTES,
+            self.plain_bytes().div_ceil(block),
+        );
+        Ok((Sample::new(&**text, rows, blocks), false))
     }
 
     /// Takes the budget of `plan` from `ledger` in one reservation (ADR 0031, "The guarantee of
@@ -613,7 +619,7 @@ impl Prepared {
             Copied::Whole(copy) => {
                 self.reader.text().read_copy(copy);
                 reserve_only(0);
-                match self.sample(&memory) {
+                match self.sample(&memory, progress) {
                     Err(BuildError::Budget(_)) => {}
                     taken => return Ok(taken?.0),
                 }
@@ -628,7 +634,7 @@ impl Prepared {
             let parts = native::sampled_copy(text, bytes, opening, progress)?;
             text.read_copy(parts);
         }
-        Ok(self.sample(opening)?.0)
+        Ok(self.sample(opening, progress)?.0)
     }
 
     /// The refusal of the build of `input` in `job`, which has its plain text, for a call

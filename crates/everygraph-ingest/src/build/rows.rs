@@ -1094,6 +1094,7 @@ mod tests {
     use everygraph_core::{Budget, MemorySource};
 
     use super::*;
+    use crate::table::Passed;
     use crate::text::{TextOptions, TextReader};
 
     /// A key that is coded by a dictionary is looked up once in a block, whatever its batches,
@@ -1128,6 +1129,7 @@ mod tests {
                     target: ends[1],
                     weight: None,
                     time: None,
+                    passed: Passed::default(),
                 };
                 let node = |key: Key<'_>| {
                     let Key::UInt(key) = key else {

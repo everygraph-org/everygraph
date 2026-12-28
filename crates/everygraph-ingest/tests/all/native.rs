@@ -196,7 +196,7 @@ fn a_build_counts_the_page_tables_of_the_dictionary_it_maps() {
         )
         .unwrap();
         let options = BuildOptions::new(GraphOptions::default(), NonZeroUsize::MIN);
-        let sample = Sample::within(&reader, &Memory::unlimited());
+        let sample = Sample::within(&reader, &Memory::unlimited(), &Silent);
         let job = Job::open(dir.path(), &spec(case), &Silent).unwrap();
         let counted = Counted {
             sample: sample.unwrap().unwrap(),

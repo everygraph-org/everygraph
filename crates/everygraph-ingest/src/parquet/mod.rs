@@ -74,8 +74,8 @@ mod values;
 
 use everygraph_core::{ByteSource, Memory, Reservation, widen};
 
-use crate::build::{BuildError, Sample};
-use crate::table::{self, BlockSizes, Counts, EdgeTable, Edges, SAMPLED_ROWS, Say, Tallies};
+use crate::build::{BuildError, Progress, Sample};
+use crate::table::{self, BlockSizes, Counts, EdgeTable, Edges, Passed, Say, Tallies};
 use crate::text::{IdType, Layout, OnInvalid, ReaderBytes, Remarks, TimeUnit, Times, grow_within};
 use cells::{time, weight};
 use column::Column;
@@ -339,7 +339,7 @@ impl<F: Files> ParquetTable<F> {
     /// ([`Sample::within`]); or, where that takes more than `most` bytes for a large page or a
     /// large dictionary, what the headers of its pages say. `most` is what `memory` has for a
     /// sample in any budget: so the plan is the same in every one, and the budget that it names in
-    /// one is right in the others.
+    /// one is right in the others. `progress` is asked whether to stop.
     ///
     /// # Errors
     ///
@@ -348,7 +348,12 @@ impl<F: Files> ParquetTable<F> {
     /// # Panics
     ///
     /// Never: Parquet has its blocks from the start.
-    pub fn sample(&self, most: u64, memory: &Memory) -> Result<Sample, BuildError> {
+    pub fn sample(
+        &self,
+        most: u64,
+        memory: &Memory,
+        progress: &dyn Progress,
+    ) -> Result<Sample, BuildError> {
         let first = self.blocks.get(self.node_blocks);
         if first.is_some_and(|first| Sample::bytes_within(self, first.rows, memory) > most) {
             // Of integers the plan counts 8 bytes, whatever their column takes.
@@ -362,7 +367,7 @@ impl<F: Files> ParquetTable<F> {
                 (self.named.values, bytes),
             ));
         }
-        let sample = Sample::within(self, memory)?;
+        let sample = Sample::within(self, memory, progress)?;
         let mut sample = sample.expect("no Parquet file has to be decompressed first");
         // The files declare them.
         sample.rows = self.rows;
@@ -444,7 +449,8 @@ impl<F: Files> ParquetTable<F> {
         Ok(summary)
     }
 
-    /// Reads block `block` in `buffers`, and gives the rows of each batch to `each`.
+    /// Reads block `block` in `buffers`, and gives the valid rows of each batch to `each`, also
+    /// where there are none.
     fn read<E: From<BuildError>>(
         &self,
         block: usize,
@@ -485,29 +491,30 @@ impl<F: Files> ParquetTable<F> {
             // The columns whose values are given end their steps together, whatever their pages
             // do: so a batch ends where a step does, or a page.
             let mut n = usize::try_from(left).map_or(self.step, |left| left.min(self.step));
+            let mut text = 0;
             let ready = buffers.columns.iter().map(Column::ready);
             n = ready.filter(|&ready| ready > 0).fold(n, usize::min);
             for column in &mut buffers.columns {
                 if column.ready() == 0 {
                     column.fill(&source, n).map_err(failed)?;
+                    text += column.made();
                 }
                 n = n.min(column.ready());
             }
             let first = first_row + rows - left - kept.first_row;
             let kept_rows = self.rows(part, buffers, (n, file, first), say, &mut tally);
             tally.rows += widen(kept_rows);
-            if kept_rows > 0 {
-                let [source, target] = [part.plan.source, part.plan.target].map(|slot| {
-                    let column = &buffers.columns[slot];
-                    (column, column.dictionary())
-                });
-                each(Edges {
-                    source: source.0.keys(kept_rows, source.1.as_ref()),
-                    target: target.0.keys(kept_rows, target.1.as_ref()),
-                    weight: part.plan.weight.map(|_| &buffers.weight[..]),
-                    time: part.plan.time.map(|_| &buffers.time[..]),
-                })?;
-            }
+            let [source, target] = [part.plan.source, part.plan.target].map(|slot| {
+                let column = &buffers.columns[slot];
+                (column, column.dictionary())
+            });
+            each(Edges {
+                source: source.0.keys(kept_rows, source.1.as_ref()),
+                target: target.0.keys(kept_rows, target.1.as_ref()),
+                weight: part.plan.weight.map(|_| &buffers.weight[..]),
+                time: part.plan.time.map(|_| &buffers.time[..]),
+                passed: Passed { rows: n, text },
+            })?;
             buffers.columns.iter_mut().for_each(|column| column.give(n));
             left -= widen(n);
         }
@@ -768,13 +775,8 @@ impl<F: Files> EdgeTable for ParquetTable<F> {
         self.layout.nodes.as_ref().map_or(0, |nodes| nodes.rows)
     }
 
-    fn share(&self, block: usize, rows: u64) -> (u64, u64) {
-        let part = match rows < widen(SAMPLED_ROWS) {
-            // Those that are not valid too.
-            true => self.blocks[block].rows,
-            false => rows,
-        };
-        (part, self.rows)
+    fn share(&self, _: usize, rows: u64) -> (u64, u64) {
+        (rows, self.rows)
     }
 
     fn tallies(&self, blocks: usize) -> Tallies<Tally> {

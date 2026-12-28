@@ -28,7 +28,7 @@ use crate::support::Changing;
 use crate::support::arrays::{Arrays, Ids};
 use crate::support::build::{SMALL, SPILLING, all_options, section_of};
 use crate::support::parquet::{
-    Crafted, Ids as TableIds, Table, TimeType, Values, Writing, columns,
+    Crafted, Ids as TableIds, Table, TimeType, Values, Writing, columns, repeated,
 };
 
 /// The graph file of `table`, and its report.
@@ -281,22 +281,37 @@ impl Progress for StopAtQuestion {
     }
 }
 
+impl StopAtQuestion {
+    fn at(last: usize) -> Self {
+        Self {
+            last,
+            asked: Default::default(),
+            building: AtomicBool::new(false),
+        }
+    }
+}
+
+/// A table of `files`, whose rows that are not valid are left out.
+fn skipping(files: Vec<Vec<u8>>, node_files: usize) -> ParquetTable<Vec<MemorySource<Vec<u8>>>> {
+    let options = ParquetOptions {
+        on_invalid: OnInvalid::Skip,
+        node_files,
+        ..ParquetOptions::default()
+    };
+    let files = files.into_iter().map(MemorySource::new).collect();
+    ParquetTable::open(files, &options, &Memory::unlimited()).unwrap()
+}
+
 /// A build asks at each batch whether to stop, each time that it goes over the rows: a block of
 /// some bytes may have as many rows as a file can declare, and an interrupt does not wait for
 /// its end.
 #[test]
 fn a_build_stops_inside_a_block_of_many_rows() {
-    let source = MemorySource::new(Crafted::constant(7, 1 << 21).bytes());
-    let memory = Memory::unlimited();
-    let table = ParquetTable::open(vec![source], &ParquetOptions::default(), &memory).unwrap();
+    let table = skipping(vec![Crafted::constant(7, 1 << 21).bytes()], 0);
     assert_eq!(table.blocks().unwrap(), 1);
     let options = BuildOptions::new(GraphOptions::default(), NonZeroUsize::MIN);
     let build = |last| {
-        let stop = StopAtQuestion {
-            last,
-            asked: Default::default(),
-            building: AtomicBool::new(false),
-        };
+        let stop = StopAtQuestion::at(last);
         let result = built(&table, &options, (&BUILD_TUNING, 1 << 30), &stop);
         (result, stop.asked.map(AtomicUsize::into_inner))
     };
@@ -309,6 +324,75 @@ fn a_build_stops_inside_a_block_of_many_rows() {
         let (result, asked) = build(last);
         assert!(matches!(result, Err(BuildError::Stopped)), "{result:?}");
         assert_eq!(asked.iter().sum::<usize>(), last);
+    }
+}
+
+/// The same for the rows that are not valid, of edges and of nodes, which no batch gives: it
+/// fails when only a batch with a valid row asks.
+#[test]
+fn a_build_stops_inside_a_block_without_a_valid_row() {
+    let nulls = |null_columns| Crafted {
+        null_columns,
+        ..Crafted::constant(7, 1 << 21)
+    };
+    let edges = Crafted::constant(7, 3).bytes();
+    let options = BuildOptions::new(GraphOptions::default(), NonZeroUsize::MIN);
+    for table in [
+        skipping(vec![nulls(1).bytes()], 0),
+        skipping(vec![nulls(2).bytes()], 0),
+        skipping(vec![nulls(2).bytes(), edges], 1),
+    ] {
+        let build = |last| {
+            let stop = StopAtQuestion::at(last);
+            let result = built(&table, &options, (&BUILD_TUNING, 1 << 30), &stop);
+            (result, stop.asked.map(AtomicUsize::into_inner))
+        };
+        let (whole, [reading, _]) = build(usize::MAX);
+        assert_eq!(whole.unwrap().1.rejected, 1 << 21);
+        assert!(reading >= 64, "{reading} questions");
+        let (result, asked) = build(40);
+        assert!(matches!(result, Err(BuildError::Stopped)), "{result:?}");
+        assert_eq!(asked.iter().sum::<usize>(), 40);
+    }
+}
+
+/// What a plan is made on is read in a bounded time: some bytes of a file may declare any number
+/// of rows without a valid one, and of values as long as a page, one like the next. The questions
+/// whether to stop count its batches, each of at most 2^15 rows or 1 MiB of text made: a sample
+/// goes over 2^20 rows of a block, or 256 MiB of text, no more than three times. It fails when it
+/// goes on until it has enough valid rows, when the text of rows that are not valid is not
+/// counted, or that of the values of a dictionary, and when a stop waits for its end.
+#[test]
+fn a_plan_does_not_wait_for_valid_rows() {
+    let nulls = Crafted {
+        null_columns: 2,
+        ..Crafted::constant(7, 1 << 24)
+    };
+    let long = |null_columns| Crafted {
+        null_columns,
+        ..Crafted::strings(repeated(1 << 16, 1 << 14), 1 << 14, 7)
+    };
+    let mut value = 2048_u32.to_le_bytes().to_vec();
+    value.extend([b'a'; 2048]);
+    let dictionary = Crafted {
+        physical: 6,
+        dictionary: Some((value, 1)),
+        ..Crafted::constant(7, 1 << 20)
+    };
+    for (file, batches) in [(nulls, 32), (long(1), 257), (long(0), 129), (dictionary, 3)] {
+        let table = skipping(vec![file.bytes()], 0);
+        assert_eq!(table.blocks().unwrap(), 1);
+        let sampled = |last| {
+            let stop = StopAtQuestion::at(last);
+            let sample = table.sample(u64::MAX, &Memory::unlimited(), &stop);
+            (sample, stop.asked[0].load(Ordering::Relaxed))
+        };
+        let (sample, asked) = sampled(usize::MAX);
+        assert_eq!(sample.unwrap().rows, u64::try_from(file.rows).unwrap());
+        assert!(asked > 2 && asked <= 3 * batches, "{asked} of {batches}");
+        let (sample, asked) = sampled(3);
+        assert!(matches!(sample, Err(BuildError::Stopped)), "{sample:?}");
+        assert_eq!(asked, 3);
     }
 }
 

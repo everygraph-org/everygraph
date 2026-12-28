@@ -977,6 +977,63 @@ fn a_position_stays_one_in_each_file_and_a_name_that_is_there_twice_is_refused()
     }
 }
 
+/// The columns that no one asked for are found by their names in each file: where two have that
+/// name, the files are refused, in the order of the first or in another, since the position of the
+/// first file may be another column there. It fails when they are taken by their position. The
+/// first file alone, or positions that are given, say which one it is.
+#[test]
+fn default_columns_of_one_name_are_no_columns_of_the_next_file() {
+    let file = |names: [&str; 3], first: i64| {
+        let [a, b, c] = names;
+        let schema =
+            format!("message t {{ required int64 {a}; required int64 {b}; required int64 {c}; }}");
+        let of = |at: i64| Values::Int64(vec![first * at]);
+        MemorySource::new(columns(&schema, &[of(1), of(2), of(3)]))
+    };
+    let open = |files: Vec<_>, options: &ParquetOptions| {
+        ParquetTable::open(files, options, &Memory::unlimited())
+    };
+    let first = || file(["x", "x", "y"], 1);
+    let none = ParquetOptions::default();
+    let nodes = ParquetOptions {
+        node_files: 2,
+        ..ParquetOptions::default()
+    };
+    let id = |first| file(["id", "id", "y"], first);
+    let edges = || file(["s", "t", "y"], 1);
+    for (files, options, twice) in [
+        (vec![first(), file(["y", "x", "x"], 10)], &none, [2, 3]),
+        (vec![first(), first()], &none, [1, 2]),
+        (
+            vec![id(1), file(["y", "id", "id"], 10), edges()],
+            &nodes,
+            [2, 3],
+        ),
+    ] {
+        match open(files, options) {
+            Err(ParquetError::InFile { cause, .. }) => match *cause {
+                ParquetError::NameTwice { positions, .. } => assert_eq!(positions, twice),
+                other => panic!("{other:?}"),
+            },
+            other => panic!("{other:?}"),
+        }
+    }
+    let given = ParquetOptions {
+        source: Some("1".into()),
+        target: Some("2".into()),
+        ..ParquetOptions::default()
+    };
+    for (files, options, want) in [
+        (vec![first()], &none, vec![(1, 2)]),
+        (vec![first(), first()], &given, vec![(1, 2), (1, 2)]),
+    ] {
+        let (rows, _) = rows_of_blocks(&open(files, options).unwrap()).unwrap();
+        let ends = rows.into_iter().map(|row| (row.source, row.target));
+        let want = want.into_iter();
+        assert!(ends.eq(want.map(|(s, t)| (Key::Signed(s), Key::Signed(t)))));
+    }
+}
+
 /// Columns are found by their name in any case, by their position, and without a
 /// choice by a `from`/`to` or `source`/`target` pair, else as the first two; each role
 /// takes the types the format gives it.

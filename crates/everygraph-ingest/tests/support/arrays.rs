@@ -6,7 +6,7 @@ use everygraph_core::{Memory, widen};
 use everygraph_ingest::build::BuildError;
 use everygraph_ingest::ids::Keys;
 use everygraph_ingest::table::{
-    BlockSizes, Columns, Counts, EdgeTable, Edges, Say, Tallies, Tally,
+    BlockSizes, Columns, Counts, EdgeTable, Edges, Passed, Say, Tallies, Tally,
 };
 use everygraph_ingest::text::{ReaderBytes, Remarks};
 
@@ -152,11 +152,16 @@ impl EdgeTable for Arrays {
         for start in (first..end).step_by(self.batch) {
             let rows = start..(start + self.batch).min(end);
             let of_edges = of_nodes.is_none();
+            let passed = Passed {
+                rows: rows.len(),
+                text: 0,
+            };
             each(Edges {
                 source: source.keys(rows.clone()),
                 target: target.keys(rows.clone()),
                 weight: (self.weight.as_ref().filter(|_| of_edges)).map(|w| &w[rows.clone()]),
                 time: (self.time.as_ref().filter(|_| of_edges)).map(|t| &t[rows.clone()]),
+                passed,
             })?;
         }
         Ok(Rows(widen(end - first), Vec::new()))

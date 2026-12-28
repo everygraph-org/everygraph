@@ -231,11 +231,11 @@ fn input_of(
     block: usize,
     options: everygraph_ingest::build::BuildOptions,
 ) -> BuildInput {
-    use everygraph_ingest::build::Sample;
+    use everygraph_ingest::build::{Sample, Silent};
     use everygraph_ingest::hooks::open_with_chunk;
     let reader = open_with_chunk(MemorySource::new(text), &text_options(text), block).unwrap();
     BuildInput {
-        sample: Sample::within(&reader, &Memory::unlimited())
+        sample: Sample::within(&reader, &Memory::unlimited(), &Silent)
             .unwrap()
             .unwrap(),
         options,

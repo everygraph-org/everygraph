@@ -21,7 +21,8 @@ use super::lists::{batch_bytes, list_buffers, stats_bytes, tuned};
 use super::rows::{Ends, ItemCounts, cache_bytes_per_row, kept_bytes};
 use super::transpose::{OutPass, Transposition};
 use super::{
-    BuildError, BuildOptions, Duplicates, Resources, SLACK_SHIFT, SelfLoops, TUNING, Tuning,
+    BuildError, BuildOptions, Duplicates, Progress, Resources, SLACK_SHIFT, SelfLoops, TUNING,
+    Tuning,
 };
 use crate::ids::{
     Collected, Key, KeyKind, KeyLengths, Keys, SetBytes, Stored, Working, bitmap_limit,
@@ -155,13 +156,20 @@ impl Sample {
     /// the first come back (`Hubs`). Of a table of nodes, its rows count: each names a node.
     /// `None` for a compressed text, which has no blocks until it is decompressed. The blocks
     /// are read into buffers of their own and the identifiers of the first kept, of at most
-    /// `SAMPLED_ROWS`, 8 bytes each, both reserved in `memory`.
+    /// `SAMPLED_ROWS`, 8 bytes each, both reserved in `memory`. A read of a block ends once it
+    /// went over as many rows, valid or not, or over `SAMPLED_TEXT` bytes of their text: a few
+    /// bytes of a file may have any number of both. `progress` is asked at each batch whether to
+    /// stop.
     ///
     /// # Errors
     ///
-    /// A block could not be read, or `memory` does not hold the sample
-    /// ([`BuildError::Budget`]).
-    pub fn within<E: EdgeTable>(table: &E, memory: &Memory) -> Result<Option<Self>, BuildError> {
+    /// A block could not be read, `memory` does not hold the sample ([`BuildError::Budget`]), or
+    /// `progress` asked to stop.
+    pub fn within<E: EdgeTable>(
+        table: &E,
+        memory: &Memory,
+        progress: &dyn Progress,
+    ) -> Result<Option<Self>, BuildError> {
         let blocks = match table.blocks() {
             Ok(blocks) => blocks,
             Err(BuildError::Compressed) => return Ok(None),
@@ -180,26 +188,40 @@ impl Sample {
         let block = sampled_block(&input.block, memory);
         let mut held = memory.reserve(SAMPLED, MemoryKind::Anonymous, block)?;
         let mut buffers = table.buffers(memory);
-        // Calls `f` with the edges of each batch of a block, up to the most rows sampled, and
-        // returns their number.
-        let mut read = |block, f: &mut dyn FnMut(&Edges<'_>)| -> Result<u64, BuildError> {
-            let mut left = SAMPLED_ROWS;
+        // Calls `f` with the edges of each batch of a block, as far as a sample goes, and returns
+        // their number, with that of the rows gone over and whether these are all of the block.
+        let mut read = |block, f: &mut dyn FnMut(&Edges<'_>)| {
+            let (mut left, mut passed, mut text) = (SAMPLED_ROWS, 0, 0);
             let ended = table.read_block(block, &mut buffers, Say::Nothing, |edges| {
-                let rows = edges.len().min(left);
+                super::go_on(progress)?;
+                text += widen(edges.passed.text);
+                let most = edges.len().min(left);
+                let past = (0..most).find(|&row| {
+                    text += text_of(edges.source, row) + text_of(edges.target, row);
+                    text > SAMPLED_TEXT
+                });
+                let rows = past.unwrap_or(most);
                 f(&edges.of(0..rows));
                 left -= rows;
-                match left {
-                    0 => Err(Sampled::Enough),
-                    _ => Ok(()),
+                let of_batch = widen(edges.passed.rows);
+                passed += match rows == edges.len() {
+                    true => of_batch,
+                    false => (of_batch * widen(rows)).div_ceil(widen(edges.len())),
+                };
+                match left > 0 && passed < widen(SAMPLED_ROWS) && text <= SAMPLED_TEXT {
+                    true => Ok(()),
+                    false => Err(Sampled::Enough),
                 }
             });
-            match ended {
-                Ok(_) | Err(Sampled::Enough) => Ok(widen(SAMPLED_ROWS - left)),
-                Err(Sampled::Failed(e)) => Err(e),
-            }
+            let all = match ended {
+                Ok(_) => true,
+                Err(Sampled::Enough) => false,
+                Err(Sampled::Failed(e)) => return Err(e),
+            };
+            Ok((widen(SAMPLED_ROWS - left), passed, all))
         };
-        let seen = read(first, &mut |_| {})?;
-        let whole = blocks == 1 && (1..widen(SAMPLED_ROWS)).contains(&seen);
+        let (seen, passed, all) = read(first, &mut |_| {})?;
+        let whole = blocks == 1 && all && seen > 0;
         let sampled = block + 16 * seen;
         held.try_resize(sampled)?;
         let mut keys = Vec::with_capacity(usize::try_from(2 * seen).unwrap_or(0));
@@ -211,9 +233,9 @@ impl Sample {
             });
         })?;
         keys.sort_unstable();
-        // The rows of the table, when each part of it has as many as the `seen` of `block`.
-        let in_all = |rows: u64, (block, seen): (usize, u64)| {
-            let (part, all) = table.share(block, seen);
+        // The rows of the table, when each part of it has as many as the `passed` of `block`.
+        let in_all = |rows: u64, (block, passed): (usize, u64)| {
+            let (part, all) = table.share(block, passed);
             let rows = (u128::from(rows) * u128::from(all)).div_ceil(part.max(1).into());
             u64::try_from(rows).unwrap_or(u64::MAX)
         };
@@ -222,7 +244,7 @@ impl Sample {
         for block in sampled_blocks(blocks - first) {
             let block = first + block;
             let mut of_block = vec![Hub::default(); often.len()];
-            let rows = read(block, &mut |edges| {
+            let (_, passed, _) = read(block, &mut |edges| {
                 each_row(edges, |source, target| {
                     if source != target {
                         let hub = |key| often.binary_search(&key).ok();
@@ -236,7 +258,7 @@ impl Sample {
                 });
             })?;
             for (hub, seen) in hubs.iter_mut().zip(of_block) {
-                *hub = hub.least(seen.in_all(whole, |seen| in_all(seen, (block, rows))));
+                *hub = hub.least(seen.in_all(whole, |seen| in_all(seen, (block, passed))));
             }
         }
         // The whole input bounds the lists of the identifiers not followed too.
@@ -273,7 +295,7 @@ impl Sample {
                 (distinct, largest, bitmap_tried(held), integers(distinct))
             }
         };
-        let rows = in_all(seen, (first, seen));
+        let rows = in_all(seen, (first, passed));
         let nodes = estimate(2 * seen, 2 * rows, of_hubs, distinct).max(input.nodes);
         let taken = BuildNeed::exact(SAMPLED, sampled + input.reader.header);
         Ok(Some(Self {
@@ -301,6 +323,19 @@ fn sampled_block(sizes: &BlockSizes, memory: &Memory) -> u64 {
     (sizes.memory).saturating_add(memory.pages().rounding().most(2))
 }
 
+/// The most bytes of text that a sample goes over in a block: those made to read it, and those of
+/// its identifiers. They take a part of a second, and `SAMPLED_ROWS` rows with identifiers of 128
+/// bytes have no more.
+const SAMPLED_TEXT: u64 = 1 << 28;
+
+/// The bytes of the key of row `row`, where it is text.
+fn text_of(keys: Keys<'_>, row: usize) -> u64 {
+    match keys.key(row) {
+        Key::Bytes(text) => widen(text.len()),
+        Key::Int(_) | Key::UInt(_) => 0,
+    }
+}
+
 /// The length of a text identifier in the low bits of its hash ([`each_row`]).
 const LENGTH: u64 = (1 << 17) - 1;
 
@@ -323,7 +358,7 @@ fn each_row(edges: &Edges<'_>, mut f: impl FnMut(u64, u64)) {
 
 /// Why a read of a block for a sample ended before the block.
 enum Sampled {
-    /// It has as many rows as a sample takes.
+    /// It went as far as a sample does.
     Enough,
     Failed(BuildError),
 }

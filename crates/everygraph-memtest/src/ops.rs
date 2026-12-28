@@ -300,7 +300,8 @@ fn ingest_into<S: ByteSource + Sync>(
     };
     // The build reserves what the reader holds.
     reader.release();
-    let sample = Sample::within(&reader, memory).map_err(|e| Failure::of(build_refused(&e), e))?;
+    let sample =
+        Sample::within(&reader, memory, &Silent).map_err(|e| Failure::of(build_refused(&e), e))?;
     let ledger = ledger.filter(|ledger| ledger.limit() < u64::MAX);
     let planned = sample.zip(ledger).and_then(|(sample, ledger)| {
         let limit = ledger.limit();
@@ -782,7 +783,8 @@ impl Op {
                 let reader =
                     TextReader::open_within(&input.text, &text_options(), &Memory::unlimited())
                         .expect("the edge list");
-                let sample = Sample::within(&reader, &Memory::unlimited()).expect("a sample")?;
+                let sample =
+                    Sample::within(&reader, &Memory::unlimited(), &Silent).expect("a sample")?;
                 // The least of the plan, in the ledger: its budget less the reserve.
                 let least = ingest_plan(sample, (threads, directed), None)?.peak_bytes();
                 Some(everygraph_core::ledger_within(

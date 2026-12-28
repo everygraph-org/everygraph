@@ -746,6 +746,14 @@ impl Column {
         }
     }
 
+    /// The bytes of the text of the step that its page does not have as they are.
+    pub(super) fn made(&self) -> usize {
+        match self.encoded {
+            Encoded::Split { .. } | Encoded::Prefixed { .. } => self.expanded.len(),
+            _ => 0,
+        }
+    }
+
     /// Whether one of the next `rows` rows is null.
     pub(super) fn has_null(&self, rows: usize) -> bool {
         self.leaf.optional && self.nulls[self.next_rows(rows)].contains(&true)
