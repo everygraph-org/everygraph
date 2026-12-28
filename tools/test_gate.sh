@@ -73,6 +73,8 @@ expect "both gates are green" "gate: green full,gate: green full" \
   "$(cat "$tmp/out-a" "$tmp/out-b" | paste -sd,)"
 expect "the second gate says how long it waited" 1 \
   "$(grep -c "nextest waited [0-9]* s for the host's gate lock" "$tmp/err-b")"
+expect "and so does its log, with the time of the step" 1 \
+  "$(grep -cE '^\[gate\] nextest ok \([0-9]+ s, after [0-9]+ s for the lock\)$' "$tmp/log-b")"
 expect "the first gate did not wait" 0 "$(grep -c wait "$tmp/err-a" || true)"
 
 # While another gate holds the class: `fast` runs without it; a test step gives up after

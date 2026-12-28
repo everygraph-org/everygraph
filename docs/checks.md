@@ -36,20 +36,20 @@ A branch goes to GitHub only for what no gate of this host runs before the merge
 ## The long-run queue and the host lock
 
 `tools/longrun.sh` runs the checks too slow for a gate and the measurements of time, one at a
-time: `add [--now] [@REF] JOB…`, `start`, `list`. Its header has the jobs, their limits and the line that each writes to
-`results.txt`. A job that found nothing to run counts as not run. `tools/status.py` shows
-which job is due.
+time: `add [--now] [@REF] JOB…`, `start`, `list`. Its header has the jobs, their limits and
+the line that each writes to `results.txt`. A job that found nothing to run counts as not
+run. `tools/status.py` shows which job is due.
 
 - **A measurement of time** (`time COMMAND…`, or a timed `matrix` subset) goes first, and
   starts by itself when nobody works on the machine. By day nothing stops for it, unless a
   decision waits for it: `add --now`.
 - **When nobody works on the machine:** the weekly jobs `matrix validation --shapes host --limit
   32G --jobs 8` and `tier release`, which need its memory.
-- **At any time:** `gate merge --only oracle-seeded`; the planner's builds, which the tier `pr`
-  runs on fewer cases, `tier nightly -E package(=everygraph-engine)&test(/^builds::/)`; `sizes`; and, after a merge that
-  changes the planner, memory accounting or a kernel, `matrix validation --shapes host
-  --limit 32G --ops OP…` on the operations that it reaches. One queued job covers every
-  merge before it starts.
+- **At any time:** `gate merge --only oracle-seeded`; the planner's builds, which the tier
+  `pr` runs on fewer cases, `tier nightly -E package(=everygraph-engine)&test(/^builds::/)`;
+  `sizes`; and, after a merge that changes the planner, memory accounting or a kernel,
+  `matrix validation --shapes host --limit 32G --ops OP…` on the operations that it reaches.
+  One queued job covers every merge before it starts.
 - **Mutants** run at the end of a milestone, and else when no other job waits. They cost
   hours and find little that the seeded bugs of a review do not. No pull request waits for
   them.

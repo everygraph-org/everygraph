@@ -9,8 +9,8 @@
 #   tools/gate.sh changed     the tests (nextest, EVERYGRAPH_TIER=pr) of the packages that
 #                             differ from origin/dev ($EVERYGRAPH_BASE) and of those that
 #                             depend on them (tools/changed_crates.py), built as `merge`
-#                             builds them, with the whole workspace's features; and the oracle's
-#                             seeded half (about 200 s) when what it builds differs
+#                             builds them, with the features of the whole workspace; and the
+#                             oracle's seeded half (about 200 s) when what it builds differs
 #                             (tools/changed_crates.py --oracle)
 #   tools/gate.sh merge [--miri] [--oracle] [--seeded] [--only NAME[,NAME...]]
 #                             `fast` and the steps that catch a broken build or a wrong
@@ -78,6 +78,7 @@
 # everygraph-gate-logs in the common git directory), which keeps the last 20. The last
 # line of the output is
 #   gate: green|red MODE COMMIT [failed=A,B] [skipped=C] log=PATH
+# The log has each step's output, then its time and its wait for the lock.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -209,7 +210,7 @@ fi
 run_step() {
   # SIGINT back to its default: a gate started from a background shell ignores it, and the
   # Python package's Ctrl-C tests then fail.
-  local name=$1 lock=$2 t0 status=0 taken=0 env=(env --default-signal=INT); shift 2
+  local name=$1 lock=$2 t0=$SECONDS time waited="" status=0 taken=0 env=(env --default-signal=INT); shift 2
   # A step under the lock does not take it again (a nested flock deadlocks), and its
   # children do not inherit it: a daemon it starts (the sccache server) would keep it.
   if [ "$lock" = 1 ]; then
@@ -218,20 +219,21 @@ run_step() {
       return 0
     fi
     taken=$host_lock_taken
-    [ "$taken" = 0 ] || env+=(EVERYGRAPH_LOCK_HELD="$class")
+    [ "$taken" = 0 ] || { env+=(EVERYGRAPH_LOCK_HELD="$class"); waited=", after $((SECONDS - t0)) s for the lock"; }
   fi
   t0=$SECONDS
   "${env[@]}" "$@" 6>&- 7>&- 8>&- </dev/null >"$dir/$name.out" 2>&1 || status=$?
   [ "$taken" = 0 ] || exec 8>&-
+  time="$((SECONDS - t0)) s$waited"
   if [ $status = 0 ]; then
-    echo "[gate] $name ok ($((SECONDS - t0)) s)"
+    echo "[gate] $name ok ($time)"
     # The slow tests that nextest lists at the end of a Miri run, with their times.
     grep -E '^ +SLOW \[ *[0-9]' "$dir/$name.out" | sed 's/^ */    /' || true
   else
-    echo "[gate] $name FAILED ($((SECONDS - t0)) s): $*"
+    echo "[gate] $name FAILED ($time): $*"
     tail -n 40 "$dir/$name.out" | sed 's/^/    /'
   fi >"$dir/$name.msg"
-  { echo "=== $name: $*"; cat "$dir/$name.out"; } >"$dir/$name.log"
+  { echo "=== $name: $*"; cat "$dir/$name.out"; head -n 1 "$dir/$name.msg"; } >"$dir/$name.log"
   echo $status >"$dir/$name.status"
 }
 

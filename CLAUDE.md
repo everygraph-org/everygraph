@@ -156,8 +156,8 @@ implement it.
   changes a crate's public items, or renames, runs alone among its dependents.
 - **While its pull request is in review, a lane starts its next theme** on the same crates,
   on a branch made from the first (`tools/start.sh --on BRANCH`), one at a time. The two
-  merge in order, which `tools/merge.sh` checks: the fixes of the
-  review go into the first, and the second takes them.
+  merge in order, which `tools/merge.sh` checks: the fixes of the review go into the first,
+  and the second takes them.
 - **The host.** At most 6 agents that compile, reviewers counted; 4 while a queue job
   holds 24G or more. The memory limits of all that runs add up within
   `EVERYGRAPH_MEMORY`. Long commands run in the background.

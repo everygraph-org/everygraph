@@ -51,11 +51,11 @@
 #   DATE COMMIT JOB...: ok|failed|empty EVIDENCE exit=N wall=Ns log=PATH
 #
 # `ok` is exit 0 with evidence that the job ran something: tests=, runs=, mutants=, steps= or
-# lines= (of the output of a `time` job) above zero. `empty` is exit 0 without it: the job counts as not run. `failed` is
-# any other exit (a failed test or run, a fuzz find, a missed mutant, a build error). The log
-# of a mutant job ends with its missed mutants and, apart, those that timed out. A job
-# stays in the queue until its line is written, so a runner that dies leaves it for
-# the next one.
+# lines= (of the output of a `time` job) above zero. `empty` is exit 0 without it: the job
+# counts as not run. `failed` is any other exit (a failed test or run, a fuzz find, a missed
+# mutant, a build error). The log of a mutant job ends with its missed mutants and, apart,
+# those that timed out. A job stays in the queue until its line is written, so a runner that
+# dies leaves it for the next one.
 #
 # `ok` for a matrix job is exit 0 with cells= above zero; `failed` includes a broken
 # guarantee outside the known list of bench/matrix.toml (--check). A matrix job's cells
