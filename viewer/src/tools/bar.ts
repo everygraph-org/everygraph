@@ -4,7 +4,7 @@
 
 import type { MapHandle, Tool } from "../core/map.ts";
 import { LINK_CHOICES, type LinkChoice } from "../view/view.ts";
-import { BAR, nameOf, short } from "../words.ts";
+import { BAR, titleOf, type Called } from "../words.ts";
 import { button, make, viewOf } from "./parts.ts";
 
 interface Step {
@@ -26,9 +26,10 @@ function stepsOf(map: MapHandle): Step[] | undefined {
     // One that cannot be read is no reason to say nothing of the others.
     if (called === undefined && failure === undefined) return undefined;
     // A group and the first one inside it often have one main node: its size tells the two apart.
-    const whole = called === undefined ? BAR.between : nameOf(called.kind === "group" && called.name === above ? { ...called, name: null } : called);
+    const shown: Called | undefined = called?.kind === "group" && called.name === above ? { ...called, name: null } : called;
+    const [short, whole] = shown === undefined ? [BAR.between, BAR.between] : [titleOf(shown, true), titleOf(shown)];
     above = called?.name ?? null;
-    steps.push({ name: short(whole), whole, go: () => map.set({ goal: viewOf(map, [at]) }, "step") });
+    steps.push({ name: short, whole, go: () => map.set({ goal: viewOf(map, [at]) }, "step") });
   }
   return steps;
 }

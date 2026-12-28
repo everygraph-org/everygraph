@@ -47,11 +47,20 @@ const COUNT = (n: number | bigint, one: string, many: string): string => `${writ
 export const SMALL = (n: number): string => COUNT(n, "small group", "small groups");
 /** What a circle says above the number of its nodes, the first that has room; and one whose name says nothing, in its place. */
 export const SMALL_FORMS = (n: number): string[] => [SMALL(n), COUNT(n, "group", "groups")];
+export const LINKS = (n: number | bigint): string => COUNT(n, "link", "links");
 export const NODES = (n: number | bigint): string => COUNT(n, "node", "nodes");
 /** What stands for it in a list, at the border and on the way to it. */
 export function nameOf({ kind, id, name, groups, nodes }: Called): string {
   if (name !== null) return name;
   return kind === "node" ? `node ${id}` : kind === "small" ? SMALL(groups) : kind === "ungrouped" ? "Nodes in no group" : `Group of ${NODES(nodes)}`;
+}
+/** Whether a name is a number or a hash, which alone reads as a node or as an amount. */
+const isIdentifier = (name: string): boolean => /^\d+$|^(0x)?[0-9a-f]{16,}$/i.test(name);
+/** What it is called where nothing beside it says that it is a group; a name of at most 24 characters if `isShort`. */
+export function titleOf(called: Called, isShort = false): string {
+  const { kind, name, isGiven } = called;
+  const shown = name !== null && isShort ? short(name) : nameOf(called);
+  return kind === "group" && name !== null && isIdentifier(name) ? `Group ${isGiven ? "" : "of "}${shown}` : shown;
 }
 /** The same inside a sentence. */
 export function said(called: Called): string {
@@ -72,7 +81,7 @@ export const CAPTION = {
   first: "Distance is not a measurement",
   loading: "loading",
   nodes: NODES,
-  edges: (n: number | bigint): string => COUNT(n, "edge", "edges"),
+  links: LINKS,
   merged: (k: number): string => `groups of fewer than ${NODES(k)} are merged`,
   tooSmall: (n: number): string => `${NODES(n)} too small to draw`,
   pairs: (lines: number, pairs: number): string => `${written(lines)} of ${written(pairs)} connected pair${pairs === 1 ? "" : "s"} drawn`,
@@ -100,7 +109,7 @@ export const CAPTION = {
 };
 
 /** The unit of a measure: a sum has the name of its column. */
-export const unitOf = ({ kind, column = "" }: { readonly kind: string; readonly column?: string }): string => (kind === "sum" ? short(column) : "edges");
+export const unitOf = ({ kind, column = "" }: { readonly kind: string; readonly column?: string }): string => (kind === "sum" ? short(column) : "links");
 
 /** Of an amount of the main measure: a sum is that of a column, and anything else is links. */
 const BY = (column: string | null): string => (column === null ? "" : `, by ${short(column)}`);
@@ -109,7 +118,7 @@ export const capital = (text: string): string => text.charAt(0).toUpperCase() + 
 /** What the bar above the map says. */
 export const BAR = {
   noName: "Map without a name",
-  counts: (nodes: number, edges: bigint): string => `${CAPTION.nodes(nodes)} · ${CAPTION.edges(edges)}`,
+  counts: (nodes: number, links: bigint): string => `${NODES(nodes)} · ${LINKS(links)}`,
   way: "Where you are",
   whole: "Whole map",
   /** In the place of the steps for which there is no room. */
@@ -148,7 +157,7 @@ export const PANEL = {
 
   /** What is above the name of what is selected. */
   kind: ({ kind, name, isGiven }: Called): string =>
-    (kind === "node" ? "Node" : kind === "group" ? (name === null || isGiven ? "Group" : "Group of") : "Drawn as one circle"),
+    (kind === "node" ? "Node" : kind === "group" ? (name === null || isGiven || isIdentifier(name) ? "Group" : "Group of") : "Drawn as one circle"),
   main: "Main nodes",
   /** The unit of a degree, in which a loop counts twice. */
   neighbours: (hasLoops: boolean): string => (hasLoops ? "degree" : "neighbours"),

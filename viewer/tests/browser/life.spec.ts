@@ -14,7 +14,7 @@ import { atRest, captionIs, colours, drawn, isEmpty, moved, shown, strips, text 
 import { test } from "./page.ts";
 import { said } from "./said.ts";
 
-const FULL = "Distance is not a measurement · 47 nodes · 130 edges";
+const FULL = "Distance is not a measurement · 47 nodes · 130 links";
 
 /** What the page has started and ended since this was called. */
 interface Life { workers: { isEnded: boolean }[]; frames: number }

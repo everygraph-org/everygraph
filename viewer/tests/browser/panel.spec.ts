@@ -137,7 +137,7 @@ for (const width of [1440, 720, 390]) {
     await serves(server, NEST);
     await drawn(viewer, server, "meeting", { ...open, width });
     const [bar, steps] = [viewer.locator(".top"), viewer.locator(".top .way li")];
-    await expect(bar.locator(".title span")).toHaveText("60 nodes · 3 edges");
+    await expect(bar.locator(".title span")).toHaveText("60 nodes · 3 links");
     await expect(bar.locator(".title strong")).toHaveText(await viewer.evaluate(() => window.map.source.about.metadata.name) || BAR.noName);
     await expect(bar.getByLabel(BAR.links)).toBeVisible();
     await expect(steps).toHaveText([BAR.whole]);
@@ -146,7 +146,7 @@ for (const width of [1440, 720, 390]) {
     // A panel over the map has no part in this.
     if (width <= 720 && await viewer.locator(".panel").isVisible()) await viewer.locator(".toggle").click();
 
-    const all = [BAR.whole, "0", ...Array.from({ length: DEEP - 1 }, (_, i) => `Group of ${45 - 5 * i} nodes`)];
+    const all = [BAR.whole, "Group of 0", ...Array.from({ length: DEEP - 1 }, (_, i) => `Group of ${45 - 5 * i} nodes`)];
     const deep = async (): Promise<void> => void await moved(viewer, { x: 0.4, y: 0.5, zoom: 7.5 });
     await deep();
     const isShort = width === 390;
@@ -211,7 +211,7 @@ test("the panel is open at the start where it is beside the map, and who closes 
   await toggle.click();
   await expect(panel).toBeVisible();
   await select(viewer, { kind: "region", id: 1 });
-  await expect(panel.locator("h2")).toHaveText("0");
+  await expect(panel.locator("h2")).toHaveText("Group of 0");
   await select(viewer, null);
   await expect(panel.locator(".kind")).toHaveText(PANEL.overview);
 });
@@ -289,7 +289,7 @@ test("no text beside the map or on it has a word of the format, a key of a path 
   for await (const what of contents(viewer, server)) {
     const said = await allSaid(viewer);
     // The names of the fixture `full` are those that a user gave.
-    expect(said.filter((text) => /region|aggregate|communit|^[#+]\d|\/#|× ?expected/i.test(text)), what).toEqual([]);
+    expect(said.filter((text) => /region|\bedges?\b|aggregate|communit|^[#+]\d|\/#|× ?expected/i.test(text)), what).toEqual([]);
     seen += said.length;
   }
   expect(seen).toBeGreaterThan(200);

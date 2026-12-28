@@ -4,7 +4,7 @@
 
 import type { MapHandle, Selected, Tool } from "../core/map.ts";
 import type { Entity } from "../view/view.ts";
-import { NODES, nameOf, ofGroup, ofNode, ofWhole, PANEL, percent, unitOf, written, writtenAmount, type Called, type MostSaid } from "../words.ts";
+import { NODES, nameOf, ofGroup, ofNode, ofWhole, PANEL, percent, titleOf, unitOf, written, writtenAmount, type Called, type MostSaid } from "../words.ts";
 import { button, goTo, make, viewOf } from "./parts.ts";
 
 /** How many rows a list has at first, how many of the largest groups, and how many more each time. */
@@ -86,7 +86,7 @@ function ofSelection(map: MapHandle, selected: Selected, more: number): View {
   const mains = (isNode ? undefined : map.mains(entity.id)) ?? [];
   const highest = Math.max(...mains.map(({ degree }) => Number(degree ?? 0)), 1);
   return {
-    kind: called === undefined ? "" : PANEL.kind(called), title: rowName(called),
+    kind: called === undefined ? "" : PANEL.kind(called), title: called === undefined ? "…" : titleOf(called),
     said: isNode ? ofNode(home ? map.called({ kind: "region", id: home }) : null, isMain, mostOf(map, selected)) : called === undefined ? "" : ofGroup(called, all, mostOf(map, selected)),
     sections: [
       ...(mains.length === 0 ? [] : [{
@@ -96,7 +96,8 @@ function ofSelection(map: MapHandle, selected: Selected, more: number): View {
         })),
       }]),
       {
-        title: isNode ? PANEL.own : PANEL.outside, unit,
+        // The heading says links already.
+        title: isNode ? PANEL.own : PANEL.outside, unit: measure.kind === "sum" ? unit : "",
         stats: total === null ? (degree === null ? [] : [{ name: PANEL.degree, amount: written(degree) }]) : [
           { name: PANEL.all, amount: amountOf(total.amount) },
           ...(total.ways === null ? [] : [{ name: PANEL.out, amount: amountOf(total.ways[0]) }, { name: PANEL.in, amount: amountOf(total.ways[1]) }]),

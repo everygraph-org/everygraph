@@ -110,7 +110,7 @@ test("the ends of a selection outside the view have markers on the border, at mo
       // What is drawn, at the border and in the panel alone is all of it.
       const [drawnSum, marked] = [sum(here.map(({ amount }) => amount)), sum(markers.map(({ amount }) => amount))];
       const amounts = [
-        `${CAPTION.first} · One ${entity.kind === "node" ? "node" : "group"} selected${CAPTION.leaving(`${written(total)} edges`, false)}`,
+        `${CAPTION.first} · One ${entity.kind === "node" ? "node" : "group"} selected${CAPTION.leaving(`${written(total)} links`, false)}`,
         ...(here.length > 0 ? [CAPTION.here(written(drawnSum), drawnSum === 1, here.length)] : []),
         CAPTION.markers(markers.length, written(marked)), CAPTION.listed(written(total - drawnSum - marked)),
       ];
@@ -131,8 +131,8 @@ test("the panel lists everything that a region is joined to, and a row goes ther
   await drawn(viewer, server, "meeting", { hasOwnLines: true, width: 1300 });
   await selected(viewer, { kind: "region", id: 1 });
   const panel = viewer.locator(PANEL_OF);
-  await expect(panel.locator("h2")).toHaveText("0");
-  await expect(panel.locator(".kind")).toHaveText("Group of");
+  await expect(panel.locator("h2")).toHaveText("Group of 0");
+  await expect(panel.locator(".kind")).toHaveText("Group");
   await expect(panel.locator(".stat")).toHaveText([`${PANEL.all}${written(TOTAL)}`]);
   // Its main node is the first row, before those that it is joined to.
   const joined = panel.locator("section", { hasText: PANEL.strongest });
@@ -141,7 +141,7 @@ test("the panel lists everything that a region is joined to, and a row goes ther
     await expect(joined.locator(".row")).toHaveCount(count);
   }
   await expect(panel.locator(".more")).toHaveCount(0);
-  await expect(panel.locator(".shown")).toHaveText("Showing 60 of 60 · 100 % of the edges");
+  await expect(panel.locator(".shown")).toHaveText("Showing 60 of 60 · 100 % of the links");
   const all = (await rows(viewer)).slice(1);
   expect(all.reduce((sum, [, amount]) => sum + Number(amount), 0)).toBe(TOTAL);
   // The strongest of all is the one with 40 links.
@@ -197,7 +197,7 @@ test("a node has at most 105 lines around it, each other leaf a dash, and the ca
     const { total, lines, dashes, ends, isHere } = await found(viewer);
     expect([isHere, total, ends.length, lines, dashes], `${leaves} leaves`).toEqual([true, String(leaves), leaves, shown, Math.max(shown - 105, 0)]);
     const caption = (await text(viewer, ".caption"))!;
-    expect(caption).toContain(`One node selected: ${written(leaves)} edges leave it · ${CAPTION.here(written(shown), false, shown)}`);
+    expect(caption).toContain(`One node selected: ${written(leaves)} links leave it · ${CAPTION.here(written(shown), false, shown)}`);
     if (shown > 105) expect(caption).toContain(CAPTION.dashes(shown - 105));
     else expect(caption).not.toContain("dash");
     if (leaves > shown) expect(caption).toContain(CAPTION.listed(written(leaves - shown)));
@@ -233,7 +233,7 @@ test("the panel lists the links of a node with 262,144 of them", async ({ viewer
   const panel = viewer.locator(PANEL_OF);
   await expect(panel.locator(".stat")).toHaveText([`${PANEL.all}${written(leaves)}`]);
   await expect(panel.locator(".row")).toHaveCount(10);
-  await expect(panel.locator(".shown")).toHaveText(`Showing 10 of ${written(leaves)} · under 1 % of the edges`);
+  await expect(panel.locator(".shown")).toHaveText(`Showing 10 of ${written(leaves)} · under 1 % of the links`);
   await expect(panel.locator(".row .bar i").first()).toHaveAttribute("style", "width: 100%;");
   expect(failed).toEqual([]);
 });
@@ -292,14 +292,14 @@ test("links are drawn always, for the selection only, or not at all, and the cap
   const region = { kind: "region", id: 1 } as const;
   const none = await drawnFor("none", null);
   expect([none.lines, none.plates]).toEqual([0, 0]);
-  expect(none.caption).toMatch(new RegExp(`edges · ${CAPTION.hidden}$`));
+  expect(none.caption).toMatch(new RegExp(`links · ${CAPTION.hidden}$`));
   const hidden = await drawnFor("none", region);
   expect([hidden.lines, hidden.plates]).toEqual([0, 0]);
   expect(hidden.caption).toContain("One group selected: ");
-  expect(hidden.caption).toMatch(new RegExp(`edges · ${CAPTION.hidden}$`));
+  expect(hidden.caption).toMatch(new RegExp(`links · ${CAPTION.hidden}$`));
   const waiting = await drawnFor("selection", null);
   expect(waiting.lines).toBe(0);
-  expect(waiting.caption).toMatch(new RegExp(`edges · ${CAPTION.untilSelected}$`));
+  expect(waiting.caption).toMatch(new RegExp(`links · ${CAPTION.untilSelected}$`));
   const own = await drawnFor("selection", region);
   expect(own.lines).toBe(0);
   expect(own.plates).toBeGreaterThan(0);
@@ -385,7 +385,7 @@ test("in a narrow map the panel does not come over what was selected, but when i
   await viewer.waitForTimeout(600);
   await expect(viewer.locator(PANEL_OF)).toBeHidden();
   await viewer.locator(".toggle").click();
-  await expect(viewer.locator(`${PANEL_OF} h2`)).toHaveText("0");
+  await expect(viewer.locator(`${PANEL_OF} h2`)).toHaveText("Group of 0");
   expect(await viewer.evaluate(() => window.map.size.width)).toBe(720);
 });
 

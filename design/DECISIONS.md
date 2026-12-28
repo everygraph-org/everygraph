@@ -66,6 +66,9 @@ am I, and what do I look at. The page answers them before any click.
   view and fills at least 0.4 of its shorter side. Who sees the whole map is on the whole map, even
   when one group fills most of it. A long way keeps its first and its last two steps. A group often
   has the main node of the one around it: then the way gives its size in place of the same name.
+- **A group that has a number or a hash for a name is `Group of 376496`** in the way and at the top of
+  its panel: alone, the number reads as a node or as an amount. A name that people wrote stands as it
+  is: `Whole map › Brasil`. In a list of groups the heading says it, and on the map the circle.
 - **One panel, always at the same place,** open from the start on a map wider than 720 px. It has
   one content for each thing that one looks at: the whole map, a group, a node, a link (#1061). Each
   starts with a sentence in plain words and goes on with the numbers.
@@ -134,7 +137,7 @@ Which lines the map draws is ADR 0040. In the panel, for what is selected:
 **One line under the map, always of the same height.** A caption that grows moves the map.
 
 - Its order: "Distance is not a measurement"; what is selected and how much joins it to the rest;
-  the nodes and the edges; what is too small to draw, or merged in a summary map; the lines, and
+  the nodes and the links; what is too small to draw, or merged in a summary map; the lines, and
   how much they leave out; `loading`, or what could not be loaded.
 - **While the whole map is too small for any line** it says so: `0 of 120 connected pairs drawn:
   zoom in to see them`, with what is left out and what is inside the closed groups. A phone on its

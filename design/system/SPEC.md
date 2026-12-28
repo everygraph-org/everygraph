@@ -131,8 +131,9 @@ each change is at once.
   The names of the API are "nodes" and "edges".
 - **"Budget" means memory and nothing else.** A limit of a walk is `limit=` or `timeout=`.
 - "Community" is what community detection finds. **The reader of a map finds "group"** for each
-  circle that holds nodes, "link" for a line and "joined" for what it does. "Region" is the word of
-  the format, of the code and of these documents: on a road network it would be a place.
+  circle that holds nodes, "link" for what joins two nodes, in every count too, and "joined" for
+  what it does. "Region" and "edge" are words of the format, of the code, of the API and of these
+  documents: on a road network a region would be a place. A sum has the name of its column.
 
 ## The map
 

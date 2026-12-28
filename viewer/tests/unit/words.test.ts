@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { nameOf, ofGroup, ofNode, ofWhole, PANEL, said, type Called, type WholeSaid } from "../../src/words.ts";
+import { nameOf, ofGroup, ofNode, ofWhole, PANEL, said, titleOf, type Called, type WholeSaid } from "../../src/words.ts";
 
 const called = (more: Partial<Called> = {}): Called => ({ kind: "group", id: 1, name: "ann", isGiven: false, groups: 0, nodes: 40, ...more });
 const most = { called: called(), part: "12 %", others: 0, column: null };
@@ -12,7 +12,7 @@ const most = { called: called(), part: "12 %", others: 0, column: null };
 test("no word for the reader is one of the format or of the code", () => {
   const code = readFileSync(new URL("../../src/words.ts", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\/|\/\/.*/g, "");
   assert.ok(code.includes("Largest groups") && code.length > 5000);
-  assert.deepEqual(code.match(/region|expected|aggregate|communit/gi) ?? [], []);
+  assert.deepEqual(code.match(/region|\bedges?\b|expected|aggregate|communit/gi) ?? [], []);
 });
 
 test("a circle has its own name, that of its main node, or how much it holds", () => {
@@ -24,6 +24,17 @@ test("a circle has its own name, that of its main node, or how much it holds", (
   assert.deepEqual(forms.map(said), ["the group of ann", "the group ann", "a group of 40 nodes", "a group of 1 node", "2,731 small groups", "1 small group", "the nodes in no group", "ann", "node 7"]);
   assert.equal(PANEL.both(called({ name: null }), called({ name: null, nodes: 1200 })), "Groups of 40 and 1,200 nodes");
   assert.equal(PANEL.both(called(), called({ name: null })), "ann and Group of 40 nodes");
+});
+
+test("where nothing beside it says so, a group with a number or a hash for a name is said to be a group", () => {
+  const hash = "0x28c6c06298d514db089934071355e5743bf21d60";
+  const [people, number, address] = [called(), called({ name: "376496" }), called({ name: hash })];
+  assert.deepEqual([people, number, address, called({ name: "12", isGiven: true }), called({ name: null })].map((one) => titleOf(one)),
+    ["ann", "Group of 376496", `Group of ${hash}`, "Group 12", "Group of 40 nodes"]);
+  assert.equal(titleOf(address, true), "Group of 0x28c6…1d60");
+  // A word of the letters of a hash is a word, and a node is no group.
+  assert.deepEqual([titleOf(called({ name: "facade" })), titleOf(called({ name: "376496", kind: "node" }))], ["facade", "376496"]);
+  assert.deepEqual([people, number].map(PANEL.kind), ["Group of", "Group"]);
 });
 
 test("the sentence of the whole map is right for each kind of graph", () => {

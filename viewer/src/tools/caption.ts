@@ -7,7 +7,7 @@ import { CAPTION, percent, unitOf, writtenAmount } from "../words.ts";
 type Amount = number | bigint;
 const isOne = (amount: Amount, { kind }: { readonly kind: string }): boolean => kind !== "sum" && amount === 1n;
 const withUnit = (amount: Amount, measure: Selected["measure"]): string =>
-  `${writtenAmount(amount, measure.scale)} ${isOne(amount, measure) ? "edge" : unitOf(measure)}`;
+  `${writtenAmount(amount, measure.scale)} ${isOne(amount, measure) ? "link" : unitOf(measure)}`;
 
 /** What the lines show: how many pairs and how much of the measure, how much not, and how much is in what is closed. */
 export function saidOf({ measure, isSigned, isFar, pairs, lines, dashes, drawn, leftOut, inside }: NonNullable<Shown["sums"]>): string[] {
@@ -67,7 +67,7 @@ export const caption: Tool = (map, place) => {
       CAPTION.first,
       // A narrow map has room for the first parts alone, and the selection is what one looks at.
       ...(selection === null || selected === null ? [] : saidOfSelected(selected, links !== "none")),
-      CAPTION.nodes(nodes), CAPTION.edges(edges),
+      CAPTION.nodes(nodes), CAPTION.links(edges),
       // A summary map has no node to draw, and says why.
       ...(summary > 0 ? [CAPTION.merged(summary)] : undrawn_nodes > 0 ? [CAPTION.tooSmall(undrawn_nodes)] : []),
       ...(!hasLinks ? [] : links === "none" ? [CAPTION.hidden] : links === "selection" && selection === null ? [CAPTION.untilSelected] : []),
