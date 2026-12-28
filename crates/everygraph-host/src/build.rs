@@ -2,8 +2,8 @@
 
 //! The build of a table of edges, a text or Parquet, into a graph, as both surfaces drive it
 //! (`docs/api-sketch.md` § 3.1, § 5): [`prepare`] opens the input and reads what its
-//! first lines or its footers say, [`plan`] plans the build with the input's [`Prepared::options`] on its
-//! [`Prepared::sample`], [`Prepared::admit`] takes the plan's budget from a ledger, and
+//! first lines or its footers say, [`plan`] plans the build with the input's
+//! [`Prepared::options`] on its [`Prepared::sample`], [`Prepared::admit`] takes the plan's budget from a ledger, and
 //! [`Prepared::spec`] names the job that `native::Job::open` opens. A compressed input is
 //! planned on a guess; its plain copy is written and sampled in the budget admitted on that
 //! ([`Prepared::copied`]), then the build is planned and admitted again, for as long as it is

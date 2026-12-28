@@ -244,9 +244,9 @@ fn names_come_back<S: everygraph_core::ByteSource + Sync>(
 ///
 /// The names `source` and `target` say that the edges have a direction, and an ingest drops
 /// the loops. How the identifiers are read, the types of Parquet say, and of a text its first
-/// rows, so the reader is asked; an option that it might not need is named when it does not answer in `memory`. Where the
-/// graph that an ingest writes by itself has a file in its way, which may be `graph`, the
-/// command names a free one.
+/// rows, so the reader is asked; an option that it might not need is named when it does not
+/// answer in `memory`. Where the graph that an ingest writes by itself has a file in its way,
+/// which may be `graph`, the command names a free one.
 fn read_again<S: everygraph_core::ByteSource + Sync>(
     graph: &Graph<S>,
     ids: IdColumnType,

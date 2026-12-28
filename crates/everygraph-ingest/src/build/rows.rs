@@ -495,9 +495,9 @@ impl LookedUp {
 }
 
 /// The blocks a pass reads at once, each in buffers of its own ([`EdgeTable::buffers`]),
-/// reserved by the name that the table gives them ([`BlockSizes::name`]) before the pass begins: one set per thread of the
-/// build, made when the pass begins ([`fill`](Self::fill)), and kept from block to
-/// block until it ends ([`give_back`](Self::give_back), or the end of the `InFlight`). A
+/// reserved by the name that the table gives them ([`BlockSizes::name`]) before the pass
+/// begins: one set per thread of the build, made when the pass begins
+/// ([`fill`](Self::fill)), and kept from block to block until it ends ([`give_back`](Self::give_back), or the end of the `InFlight`). A
 /// thread that finds none idle waits for one, so a larger pool reads no more blocks at
 /// once; but a thread that already holds a set (a nested parallel loop), or finds none
 /// made, gets one more, if the budget holds it, as it would otherwise wait for ever.
