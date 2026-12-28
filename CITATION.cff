@@ -3,8 +3,8 @@ message: If you use Everygraph in your work, please cite it.
 type: software
 title: Everygraph
 abstract: >-
-  An engine for the analysis and the visualization of graphs of any size on one computer, inside a
-  memory budget, with the same result bit for bit on every machine.
+  Software to analyse graphs of any size and to draw them as maps on one computer, inside the
+  memory that it is given, with the same result bit for bit on every machine.
 authors:
   - name: The Everygraph contributors
 url: https://everygraph.org

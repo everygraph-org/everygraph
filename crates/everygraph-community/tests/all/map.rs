@@ -52,7 +52,7 @@ use everygraph_oracle::generators::{Decorations, Family, GraphSpec, generate};
 use everygraph_oracle::graph::Semantics;
 use everygraph_oracle::projection::Projection;
 use everygraph_oracle::tier::tier;
-use support::{Plain as Lists, SplitMix64, about, checked, nested, ring};
+use support::{Plain as Lists, SplitMix64, about, checked, nested, of_version, ring};
 
 /// The tree with its children and the nodes of every region.
 struct View<'a> {
@@ -1396,18 +1396,9 @@ fn check_finds_a_stored_map_that_breaks_its_rules() {
         assert_eq!(report.is_intact(), !over);
     }
     // The same under a version-1 record: version 1 had no bound on a leaf.
-    let old = key
-        .parameters()
-        .iter()
-        .filter(|(name, _)| !["deterministic", "graph", "version"].contains(&name.as_str()))
-        .fold(
-            ResultKey::new(key.graph(), map::OPERATION, 1, true).unwrap(),
-            |k, (name, value)| {
-                k.with(name, if name == "leaf" { "4" } else { value })
-                    .unwrap()
-            },
-        );
-    assert_eq!(key.parameters()["deterministic"], "true");
+    let old = of_version(&key, map::OPERATION, 1)
+        .with("leaf", "4")
+        .unwrap();
     assert!(checked(&whole.written(&bytes, &old)).is_intact());
     for (forged, what) in forged_whole {
         let report = checked(&forged.written(&bytes, &key));
@@ -1640,6 +1631,39 @@ fn rewritten(
     }
     w.commit().unwrap();
     w.into_sink().into_inner()
+}
+
+/// A map of an older version is not served: the leaves that a run makes now take its place.
+#[test]
+fn a_map_of_an_older_version_is_made_again() {
+    let lists = star_and_clique();
+    let (o, memory) = (MapOptions::default(), Memory::unlimited());
+    let (_, new) = tree(&lists, None, &o);
+    let apart: Vec<u32> = (0..lists.nodes()).map(|v| v % 7).collect();
+    let (_, old) = tree(&lists, Some(&apart), &o);
+    let mut w = file::undirected(&lists.offsets, &lists.targets);
+    let key = map::key(w.graph_identity().unwrap(), &o).unwrap();
+    let mut store = |key: &ResultKey, t: &MapTree| {
+        let s = Settings::default();
+        map::store(&mut w, key, &about(), &lists.csr(), &memory, s, t).unwrap();
+        w.commit().unwrap();
+        w.sink().as_slice().unwrap().to_vec()
+    };
+    let leaves = |bytes: &[u8], key: &ResultKey| {
+        let file = Container::open(MemorySource::new(bytes)).unwrap();
+        let found = StoredMap::find(&file, key).unwrap()?;
+        Some(found.membership(&memory).unwrap().iter().copied().collect())
+    };
+    let of = |t: &MapTree| Some(t.leaf.iter().copied().collect::<Vec<u32>>());
+    let (new_leaves, old_leaves) = (of(&new), of(&old));
+    assert_ne!(new_leaves, old_leaves);
+    for version in [1, 2] {
+        let before = of_version(&key, map::OPERATION, version);
+        let bytes = store(&before, &old);
+        assert_eq!(leaves(&bytes, &before), old_leaves, "version {version}");
+        assert_eq!(leaves(&bytes, &key), None, "version {version}");
+    }
+    assert_eq!(leaves(&store(&key, &new), &key), new_leaves);
 }
 
 /// The map tree stored and committed through `sink`, which holds the graph file.
