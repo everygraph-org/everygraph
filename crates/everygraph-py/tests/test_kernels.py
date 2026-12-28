@@ -364,6 +364,18 @@ def test_degrees_of_unknown_identifiers_are_null_rows(small):
     assert len(g.degrees([], progress=False)) == 0
 
 
+def test_a_set_with_an_unknown_node_stops_the_call(small):
+    """The scores for other nodes than the ones asked for would be another result. A plan
+    says that a set was given, and not the numbers that the graph has for its nodes."""
+    g_nx, path = small
+    g = eg.read(path, progress=False)
+    known = sorted(g_nx.nodes())[0]
+    with pytest.raises(eg.UnknownNode, match="2 of the 3 given") as e:
+        g.pagerank(personalize=["zz", known, "yy"], progress=False)
+    assert e.value.node == "zz"
+    assert g.pagerank(personalize=[known], dry_run=True).to_dict()["parameters"]["personalize"] is True
+
+
 def test_weights_of_a_node_set_are_refused(small):
     """`personalize={node: weight}` asks for shares that no operation takes: it is refused
     before any work, and never read as the nodes alone."""

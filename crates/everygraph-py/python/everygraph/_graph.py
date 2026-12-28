@@ -543,8 +543,9 @@ class Graph(Operations):
             order = "in the order of the nodes given"
         else:
             order = "in graph order" if op["domain"] == "nodes" else "in the order of the result"
-        # The plan shows each node as it was given, not by its number in the graph.
-        typed = json.dumps({p["name"]: parameters[p["name"]] for p in op["params"] if p["type"] == "node"},
+        # The plan shows each node as it was given, and a set as whether it was given, not by
+        # their numbers in the graph.
+        typed = json.dumps({p["name"]: parameters[p["name"]] for p in op["params"] if p["type"] in ("node", "nodes")},
                            default=lambda v: v.decode("utf-8", "backslashreplace") if isinstance(v, bytes) else int(v))
         return self._call(name, parameters, run, force,
                           lambda settings, events: self._native.run(name, native, settings, events, typed),

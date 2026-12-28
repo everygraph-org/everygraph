@@ -966,6 +966,34 @@ pub fn unknown_node(node: &str, graph: &str, of: Option<(u64, u64)>) -> Message 
         )])
 }
 
+/// Identifiers of the file `file` that are not nodes of `graph`: `unknown` of the `given`
+/// there, the first of them `node`, on `line`.
+#[must_use]
+pub fn unknown_in_file(
+    node: &str,
+    (file, line): (&str, u64),
+    graph: &str,
+    (unknown, given): (u64, u64),
+) -> Message {
+    let (first, line) = (printable(node), count(line));
+    let message = if unknown == 1 {
+        let headline = format!("{first}, on line {line} of {file}, is not in {graph}.");
+        Message::new("UnknownNode", headline)
+    } else {
+        let headline = format!(
+            "{} of the {} identifiers in {file} are not in {graph}.",
+            count(unknown),
+            count(given)
+        );
+        let first = format!("The first is {first}, on line {line}.");
+        Message::new("UnknownNode", headline).why(vec![first])
+    };
+    message.key("node", node).ways(vec![Way::phrase(
+        "check the identifiers: they are matched as the input wrote them",
+        "",
+    )])
+}
+
 /// A Parquet file given to a build on `surface`, which reads text edge lists only for
 /// now.
 #[must_use]

@@ -352,11 +352,13 @@ Each is written once and holds everywhere. § 3 says only what is particular to 
   - an Arrow or Polars array (planned #840);
   - any table with a column `node`: an Everygraph table, a Polars or pandas DataFrame, a
     pyarrow table, a DuckDB relation (planned #840);
-  - a `Community`, `c[0]` (planned #281), or a `Selection`, `m.selection` (planned #1039).
+  - a `Community`, `c[0]` (planned #281), or a `Selection`, `m.selection` (planned #1039);
+  - on the command line a file: one identifier on each line, or a CSV or TSV table whose
+    header has a column `node`, such as `--out` writes. An empty line is skipped.
 - **Unknown identifiers.** A call about one node raises `UnknownNode`. A call about many
   returns a row of nulls for each unknown one and counts them in `meta["unknown"]`. A set
   that is the input of a calculation (`personalize=`, and the sources of `reach`, planned
-  #440) raises `UnknownNode`: the result for other nodes than the ones asked for would be
+  #440) raises `UnknownNode` before any work: the result for other nodes than the ones asked for would be
   another result.
 - **Graph order** is the order of the rows of `g.nodes()`. It is fixed when the graph is
   built, and is the same whenever the same input is read with the same parameters, at any
@@ -536,9 +538,9 @@ written (C-1).
 | What | Where | For how long |
 |---|---|---|
 | The graph | `NAME.eg`: always from `ingest`; from `eg.read`, when the input has 100 MB or more (a compressed one counts as 4 times its size) or `out=` is given. Otherwise in memory; above 100 MB in a hidden `.eg` in scratch (planned #1025) | until it is deleted |
-| PageRank, components, core numbers, triangles and degrees of the whole graph of a file, with the parameters asked for | inside the graph file, with a record of what produced them (ADR 0027, `docs/spec/eg-container.md` § 8) | until the result is replaced (`compact` then reclaims its bytes) or the file is deleted |
+| PageRank, components, core numbers, triangles and, of an undirected graph, degrees, all of the whole graph of a file, with the parameters asked for | inside the graph file, with a record of what produced them (ADR 0027, `docs/spec/eg-container.md` § 8) | until the result is replaced (`compact` then reclaims its bytes) or the file is deleted |
 | Communities with their levels (planned #281); the hierarchy and the layout of the map (planned #1033) | inside the graph file | the same |
-| `bfs()`, `pagerank(personalize=…)`, `degrees()` with a weight, and today `communities()` | nowhere: the next call computes them again. For the session in the process (planned #464) | |
+| `bfs()`, `pagerank(personalize=…)`, `degrees()` of a directed graph, and today `communities()` | nowhere: the next call computes them again. For the session in the process (planned #464) | |
 | Results on a view | nowhere; for the session (planned #464) | |
 | Results of a graph in memory | in memory | while the graph lives |
 | The working map | `NAME.egmap` beside the graph; for a view or a graph in memory, in scratch until exported (planned #1033) | until it is deleted |
@@ -1661,7 +1663,7 @@ An option means on every command what § 2.4 says of its parameter.
 | Command | Its own options |
 |---|---|
 | `ingest` | `--source`, `--target`, `--weight`, `--time COLUMN`: each a name in the header or a position from 1. `--time-unit s\|ms\|us\|ns`, `--directed`, `--undirected`, `--self-loops drop\|keep`, `--duplicates events\|collapse\|sum`, `--ids auto\|uint64\|int64\|string`, `--no-comments`, `--skip-invalid` |
-| `run pagerank` | `--damping X`, `--tol X`, `--max-iter N`, `--precision full\|low`; `--personalize FILE`, one identifier per line or a table with a column `node` (planned #1024) |
+| `run pagerank` | `--damping X`, `--tol X`, `--max-iter N`, `--precision full\|low`; `--personalize FILE`, a set of nodes (§ 2.2) |
 | `run components` | `--strong` |
 | `run bfs` | `--direction out\|in\|both`, `--max-hops N` |
 | `run communities` | `--method leiden`, `--resolution X`, `--objective modularity\|cpm`, `--iterations N`; `--use-direction` (planned #1036) |
@@ -2224,7 +2226,7 @@ stubs of § 3 and against `everygraph --json-usage`.
 | `node_types=`, `--node-types`; `node_type=` of `top()`, `--node-type` | planned #984 | — |
 | `sources=`, `--sources` of `reach` | planned #440 | — |
 | `damping=`, `tol=`, `max_iter=`, `precision=`; `--damping`, `--tol`, `--max-iter`, `--precision` | yes | — |
-| `personalize=`; `--personalize` | yes; the option, planned #1024 | — |
+| `personalize=`; `--personalize` | yes | — |
 | `strong=`, `--strong` | yes | — |
 | `direction=`, `max_hops=` of `bfs`; `--direction`, `--max-hops` | yes | — |
 | `method=`, `resolution=`, `objective=`, `iterations=`; `--method`, `--resolution`, `--objective`, `--iterations` | yes | — |

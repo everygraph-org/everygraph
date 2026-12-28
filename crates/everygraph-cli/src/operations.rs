@@ -10,7 +10,9 @@
 //! flag is `--NAME`, and when it is on by default its opposite is the word of § 2.4
 //! (`--fast`) or `--no-NAME`; a flag that selects another entry of the name is
 //! `--NAME` (`--strong`). The `weight` of § 2.4 is `--weight NAME` and `--no-weight`.
-//! A set of nodes is not on the command line yet.
+//! A set of nodes is `--NAME FILE`; the one that selects rows is not there yet.
+
+use std::path::PathBuf;
 
 use clap::builder::PossibleValuesParser;
 use clap::{Arg, ArgAction, ArgMatches, Command};
@@ -54,17 +56,25 @@ enum Spelling {
     Flag(Option<String>),
     /// `--weight NAME` and `--no-weight` (§ 2.4).
     Weight,
+    /// `--NAME FILE`: a set of nodes, in a file.
+    File,
     /// Not on the command line yet.
     Absent,
 }
 
-fn spelling(p: &Param) -> Spelling {
+/// How the command line spells `p`, a parameter of `listed`. The one that selects the rows
+/// of the result is not there yet.
+fn spelling(listed: &Listed, p: &Param) -> Spelling {
     if p.column {
         return Spelling::Weight;
     }
+    if listed.entry.rows == Some(p.name) {
+        return Spelling::Absent;
+    }
     match (p.ty, p.default) {
         (Type::Node, None) => Spelling::Node,
-        (Type::Node | Type::Nodes, _) => Spelling::Absent,
+        (Type::Node, _) => Spelling::Absent,
+        (Type::Nodes, _) => Spelling::File,
         (Type::Bool, Some(Literal::Bool(true))) => {
             let off = OFF.iter().find(|(name, _)| *name == p.name).map_or_else(
                 || format!("no-{}", dashed(p.name)),
@@ -118,10 +128,10 @@ pub(crate) fn subcommands(listing: &[Listed], verb: Verb) -> Vec<Command> {
                     Arg::new("graph")
                         .value_name("GRAPH")
                         .required(true)
-                        .value_parser(clap::value_parser!(std::path::PathBuf)),
+                        .value_parser(clap::value_parser!(PathBuf)),
                 );
             for p in params(listed) {
-                cmd = match spelling(p) {
+                cmd = match spelling(listed, p) {
                     Spelling::Node => cmd.arg(
                         Arg::new(p.name)
                             .value_name("NODE")
@@ -129,6 +139,12 @@ pub(crate) fn subcommands(listing: &[Listed], verb: Verb) -> Vec<Command> {
                             .allow_hyphen_values(true),
                     ),
                     Spelling::Value(name) => cmd.arg(value(p, name)),
+                    Spelling::File => cmd.arg(
+                        Arg::new(p.name)
+                            .long(dashed(p.name))
+                            .value_name("FILE")
+                            .value_parser(clap::value_parser!(PathBuf)),
+                    ),
                     Spelling::Flag(off) => {
                         let on = Arg::new(p.name)
                             .long(dashed(p.name))
@@ -236,6 +252,8 @@ pub(crate) struct ParsedCall {
     pub(crate) given: Vec<(&'static str, Value)>,
     /// The nodes given, by parameter, as typed.
     pub(crate) nodes: Vec<(&'static str, String)>,
+    /// The file of each set of nodes given, by parameter.
+    pub(crate) files: Vec<(&'static str, PathBuf)>,
     /// The weight and its parameter, when the operation takes one.
     pub(crate) weight: Option<(&'static Param, Weight)>,
     /// Each flag that selects another entry of the name, and whether it was given.
@@ -251,6 +269,7 @@ pub(crate) fn asked(listing: &[Listed], name: &str, matches: &ArgMatches) -> Opt
         name: listed.entry.name,
         given: Vec::new(),
         nodes: Vec::new(),
+        files: Vec::new(),
         weight: None,
         flags: Vec::new(),
         keep: Keep::Keep,
@@ -263,7 +282,7 @@ pub(crate) fn asked(listing: &[Listed], name: &str, matches: &ArgMatches) -> Opt
         }
     }
     for p in params(listed) {
-        match spelling(p) {
+        match spelling(listed, p) {
             Spelling::Node => {
                 if let Some(text) = matches.get_one::<String>(p.name) {
                     asked.nodes.push((p.name, text.clone()));
@@ -299,6 +318,10 @@ pub(crate) fn asked(listing: &[Listed], name: &str, matches: &ArgMatches) -> Opt
                 };
                 asked.weight = Some((p, weight));
             }
+            Spelling::File => {
+                let file = matches.get_one::<PathBuf>(p.name);
+                asked.files.extend(file.map(|f| (p.name, f.clone())));
+            }
             Spelling::Absent => {}
         }
     }
@@ -329,9 +352,12 @@ pub(crate) fn options(asked: &ParsedCall) -> Vec<String> {
             Value::Real(x) => format!("--{}={x:?}", dashed(name)),
             Value::Choice(x) => format!("--{}={x}", dashed(name)),
             Value::Text(x) => format!("--{}={x}", dashed(name)),
-            // Nodes are typed as text, never as a value.
+            // Nodes are typed as text or are in a file, never a value.
             Value::Unset | Value::Node(_) | Value::Nodes(_) => continue,
         });
+    }
+    for (name, file) in &asked.files {
+        words.push(format!("--{}={}", dashed(name), file.display()));
     }
     match &asked.weight {
         Some((_, Weight::Column(column))) => words.push(format!("--weight={column}")),
@@ -383,7 +409,7 @@ fn keeping(listing: &[Listed]) -> String {
 pub(crate) fn help(listing: &[Listed], verb: Verb) -> String {
     let node = listing
         .iter()
-        .any(|l| params(l).iter().any(|p| spelling(p) == Spelling::Node));
+        .any(|l| params(l).iter().any(|p| spelling(l, p) == Spelling::Node));
     let mut text = match verb {
         Verb::Run => {
             let text = format!("Run a whole-graph algorithm. {}", keeping(listing));
@@ -401,7 +427,7 @@ pub(crate) fn help(listing: &[Listed], verb: Verb) -> String {
     for listed in listing {
         let mut name = listed.entry.name.to_owned();
         for p in params(listed) {
-            if spelling(p) == Spelling::Node {
+            if spelling(listed, p) == Spelling::Node {
                 name.push_str(" NODE");
             }
         }
@@ -458,7 +484,7 @@ pub(crate) fn help(listing: &[Listed], verb: Verb) -> String {
     for listed in listing {
         let mut options = String::new();
         for p in params(listed) {
-            match spelling(p) {
+            match spelling(listed, p) {
                 Spelling::Value(value) => {
                     let default = match p.default {
                         Some(Literal::Count(x)) => format!(" (default: {x})"),
@@ -469,6 +495,14 @@ pub(crate) fn help(listing: &[Listed], verb: Verb) -> String {
                     };
                     let option = format!("--{} {value}", dashed(p.name));
                     options.push_str(&line(&option, &format!("{}{default}", p.doc)));
+                }
+                Spelling::File => {
+                    let doc = format!(
+                        "{}. FILE has one identifier on each line, or is a CSV or TSV table \
+                         with a column node",
+                        p.doc
+                    );
+                    options.push_str(&line(&format!("--{} FILE", dashed(p.name)), &doc));
                 }
                 Spelling::Flag(off) => {
                     options.push_str(&line(&format!("--{}", dashed(p.name)), p.doc));
@@ -541,13 +575,13 @@ pub(crate) fn usage(listing: &[Listed]) -> Json {
         .iter()
         .map(|listed| {
             let mut doc = listed.to_json();
-            let spelled = |p: &Param, json: &mut Json| {
+            let spelled = |listed: &Listed, p: &Param, json: &mut Json| {
                 let form = &mut json.as_object_mut().expect("a parameter is an object");
-                match spelling(p) {
+                match spelling(listed, p) {
                     Spelling::Node => {
                         form.insert("argument".into(), json!("NODE"));
                     }
-                    Spelling::Value(_) => {
+                    Spelling::Value(_) | Spelling::File => {
                         form.insert("option".into(), json!(format!("--{}", dashed(p.name))));
                     }
                     Spelling::Flag(off) => {
@@ -576,10 +610,10 @@ pub(crate) fn usage(listing: &[Listed]) -> Json {
 }
 
 /// Adds to `doc`, the JSON of `listed`, how each of its parameters and flags is spelled.
-fn spell(doc: &mut Json, listed: &Listed, spelled: &dyn Fn(&Param, &mut Json)) {
+fn spell(doc: &mut Json, listed: &Listed, spelled: &dyn Fn(&Listed, &Param, &mut Json)) {
     if let Some(params) = doc["params"].as_array_mut() {
         for (p, json) in listed.entry.params.iter().zip(params) {
-            spelled(p, json);
+            spelled(listed, p, json);
         }
     }
     if let Some(flags) = doc["flags"].as_array_mut() {

@@ -107,6 +107,8 @@ fn messages() -> Vec<message::Message> {
         message::over_input(Path::new("Cargo.toml"), Path::new("./Cargo.toml"), &call).unwrap(),
         message::corrupt("g.eg", "the table of contents is cut short", Some("toc")),
         message::unknown_node("zz", "g.eg", Some((2, 3))),
+        message::unknown_in_file("zz", ("seeds.txt", 3), "g.eg", (2, 4)),
+        message::unknown_in_file("zz", ("seeds.txt", 3), "g.eg", (1, 4)),
         message::parquet(Surface::Command, "t.parquet"),
         message::parquet(Surface::Python, "t.parquet"),
         message::busy(),

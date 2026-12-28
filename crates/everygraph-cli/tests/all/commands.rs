@@ -79,9 +79,10 @@ fn first(rows: BTreeMap<String, Vec<Value>>) -> BTreeMap<String, Value> {
 }
 
 /// `PageRank` by power iteration on the undirected `edges`, dangling rank spread
-/// evenly: the oracle of `run pagerank`.
-fn pagerank(edges: &[(&str, &str)], nodes: &[&str]) -> BTreeMap<String, f64> {
+/// over `seeds`, where it restarts: the oracle of `run pagerank`.
+fn pagerank(edges: &[(&str, &str)], nodes: &[&str], seeds: &[&str]) -> BTreeMap<String, f64> {
     let n = nodes.len() as f64;
+    let restart = |v: &str| f64::from(u8::from(seeds.contains(&v))) / seeds.len() as f64;
     let mut adj: BTreeMap<&str, Vec<&str>> = nodes.iter().map(|&v| (v, Vec::new())).collect();
     for &(u, v) in edges {
         adj.get_mut(u).unwrap().push(v);
@@ -98,7 +99,10 @@ fn pagerank(edges: &[(&str, &str)], nodes: &[&str]) -> BTreeMap<String, f64> {
             .iter()
             .map(|&v| {
                 let pulled: f64 = adj[v].iter().map(|u| x[u] / adj[u].len() as f64).sum();
-                (v, 0.15 / n + 0.85 * (pulled + dangling / n))
+                (
+                    v,
+                    0.15 * restart(v) + 0.85 * (pulled + dangling * restart(v)),
+                )
             })
             .collect();
         x = next;
@@ -174,7 +178,7 @@ fn whole_graph_results_equal_an_independent_computation() {
         ("e", "f"),
     ];
     let nodes = ["a", "b", "c", "d", "e", "f", "h", "i"];
-    let oracle = pagerank(&edges, &nodes);
+    let oracle = pagerank(&edges, &nodes, &nodes);
     let got = first(rows(
         &dir,
         &["pagerank", "g.eg", "--tol", "0", "--max-iter", "1000"],
@@ -929,6 +933,130 @@ fn every_failure_has_its_exit_status_and_one_document() {
         );
         assert!(text.lines().all(|l| l.chars().count() <= 80), "{text}");
     }
+}
+
+/// `--personalize FILE` restarts at the nodes that FILE names, in each form that it takes.
+/// The scores are those of an independent computation.
+#[test]
+fn a_set_of_nodes_comes_from_a_file() {
+    let dir = graph("commands", "personalize");
+    let edges = [
+        ("a", "b"),
+        ("b", "c"),
+        ("c", "a"),
+        ("c", "i"),
+        ("d", "e"),
+        ("e", "f"),
+    ];
+    let nodes = ["a", "b", "c", "d", "e", "f", "h", "i"];
+    let expected = pagerank(&edges, &nodes, &["a", "h"]);
+    for (name, text) in [
+        ("lines.txt", "a\nh\n"),
+        ("windows.txt", "\u{feff}h\r\n\r\na\r\nh"),
+        ("table.csv", "score,node\n\"1,\"\"\n2\",a\n3,\"h\"\n"),
+        ("table.tsv", "node\tscore\na\t\"1\"\nh\t2\n"),
+        ("column.csv", "\"node\"\nh\na\n"),
+    ] {
+        std::fs::write(dir.join(name), text).unwrap();
+        let before = std::fs::read(dir.join("g.eg")).unwrap();
+        let of = [
+            "pagerank",
+            "g.eg",
+            "--personalize",
+            name,
+            "--tol",
+            "1e-14",
+            "--max-iter",
+            "1000",
+        ];
+        let got = first(rows(&dir, &of));
+        assert_eq!(got.len(), nodes.len());
+        for (node, score) in &expected {
+            let got = got[node].as_f64().unwrap();
+            assert!(
+                (got - score).abs() < 1e-12,
+                "{name}, {node}: {got}, not {score}"
+            );
+        }
+        // It is one result of many of the graph: none is kept.
+        assert_eq!(std::fs::read(dir.join("g.eg")).unwrap(), before);
+    }
+    // A plan and a result say that a set was given, and no number that the graph has for a
+    // node; a command to type again has the file.
+    let call = ["pagerank", "g.eg", "--personalize", "lines.txt", "--json"];
+    let plan = document(&run(&dir, &[&["explain"], &call[..]].concat()));
+    assert_eq!(plan["parameters"]["personalize"], true, "{plan}");
+    let done = document(&run(&dir, &[&["run"], &call[..]].concat()));
+    assert_eq!(done["meta"]["parameters"]["personalize"], true);
+    let whole = done["whole"]["command"].as_str().unwrap();
+    assert!(whole.contains("--personalize=lines.txt"), "{whole}");
+}
+
+/// A file with an identifier that is not in the graph stops the call before any work, and
+/// says how many there are and where the first is; so does one that is no set of nodes.
+#[test]
+fn a_file_that_names_no_set_of_nodes_is_refused() {
+    let dir = graph("commands", "personalize-refused");
+    let refused = |file: &[u8]| {
+        std::fs::write(dir.join("s.txt"), file).unwrap();
+        let call = ["run", "pagerank", "g.eg", "--personalize", "s.txt"];
+        let said = run(&dir, &call);
+        assert!(said.stdout.is_empty());
+        let out = run(&dir, &[&call[..], &["--json"]].concat());
+        assert_eq!(out.status, said.status);
+        let doc = document(&out);
+        schema::check("error", &doc).unwrap_or_else(|e| panic!("{e}: {doc}"));
+        assert_eq!(doc["changed"], false);
+        (out.status.code().unwrap(), stderr(&said), doc)
+    };
+    let (status, said, doc) = refused(b"a\n\n900001\nb\nzz\n");
+    assert_eq!((status, &doc["error"]), (6, &"UnknownNode".into()));
+    assert_eq!(doc["node"], "900001");
+    assert_eq!(
+        said,
+        "error: 2 of the 4 identifiers in s.txt are not in g.eg.\n\n  \
+         The first is 900001, on line 3.\n\n  Ways forward:\n    \
+         check the identifiers: they are matched as the input wrote them\n\n\
+         Nothing was changed.\n"
+    );
+    let (status, said, _) = refused(b"zz");
+    assert!(status == 6 && said.contains("zz, on line 1 of s.txt, is not in g.eg."));
+    let long = vec![b'a'; (1 << 16) + 1];
+    for (file, reason) in [
+        (&b""[..], "it names no node"),
+        (b"node,score\n", "it names no node"),
+        (b"score,node\n1,a\n2\n", "line 3 has no node"),
+        (
+            b"node\na\n\"b\n",
+            "the quotes that line 3 opens are not closed",
+        ),
+        (b"PAR1\x15\0\x15", "it is not a text file"),
+        (b"\x1F\x8B\x08a", "it is not a text file"),
+        (&long, "line 1 is longer than 64 KiB"),
+    ] {
+        let (status, said, doc) = refused(file);
+        assert_eq!(
+            (status, &doc["error"]),
+            (3, &"InvalidInput".into()),
+            "{said}"
+        );
+        assert_eq!(doc["reason"], reason);
+        assert!(
+            said.starts_with(&format!("error: Cannot read s.txt: {reason}.\n")),
+            "{said}"
+        );
+    }
+    let call = ["run", "pagerank", "g.eg", "--personalize"];
+    let missing = run(&dir, &[&call[..], &["none.txt"]].concat());
+    assert_eq!(missing.status.code(), Some(1));
+    // A result is not written over the file that names the nodes.
+    std::fs::write(dir.join("s.csv"), "node\na\n").unwrap();
+    let over = run(
+        &dir,
+        &[&call[..], &["s.csv", "--out", "s.csv", "--overwrite"]].concat(),
+    );
+    assert_eq!(over.status.code(), Some(1), "{}", stderr(&over));
+    assert_eq!(std::fs::read(dir.join("s.csv")).unwrap(), b"node\na\n");
 }
 
 /// A node typed before the graph is the usage error that says the order, with the
@@ -2279,7 +2407,7 @@ fn a_weight_column_is_the_weight_until_no_weight() {
         (&["--no-weight"], &bare, Value::Null, false.into()),
     ] {
         let doc = result(&[&["pagerank", "g.eg"], option].concat());
-        let want = pagerank(edges, &nodes);
+        let want = pagerank(edges, &nodes, &nodes);
         for row in doc["rows"].as_array().unwrap() {
             let (got, want) = (row[1].as_f64().unwrap(), want[row[0].as_str().unwrap()]);
             assert!((got - want).abs() < 1e-6, "{option:?} {row}: {want}");

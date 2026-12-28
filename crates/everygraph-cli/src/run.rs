@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use clap::{ArgMatches, Command, FromArgMatches};
-use everygraph_core::{Budget, ByteSource, Memory, MemoryError, untracked};
+use everygraph_core::{Budget, ByteSource, Held, Memory, MemoryError, untracked};
 use everygraph_engine::CallError;
 use everygraph_engine::planner::{self, Keep, Machine, Origin, Plan, Refusal, Request};
 use everygraph_engine::run::{self, Call, Follow, RunError, Table};
@@ -43,6 +43,7 @@ use crate::facts::{fact_json, facts_text, summary_json};
 use crate::failure::{self, Failure};
 use crate::graph;
 use crate::machine::{Limits, RanOn};
+use crate::node_set;
 use crate::operations::{self, ParsedCall, Verb, Weight};
 use crate::output::{self, Pipe};
 use crate::progress::{self, Lines, Phase, SharedNow};
@@ -171,7 +172,10 @@ fn call_of(args: &Args, machine: &Machine, at: &Watched) -> Result<u8, Failure> 
     let common = &args.common;
     if let Some(out) = &common.out {
         table::format_of(out)?;
-        failure::over_input(&args.graph, out)?;
+        let sets = args.asked.files.iter().map(|(_, file)| file);
+        for input in std::iter::once(&args.graph).chain(sets) {
+            failure::over_input(input, out)?;
+        }
         match args.verb {
             Verb::Run => failure::can_write(out, common.overwrite)?,
             Verb::Explain => failure::can_create(out)?,
@@ -306,7 +310,14 @@ fn planned<T>(
         &memory,
         limits,
     )?);
-    let op = call(&args.asked, &file, &nodes, &args.graph)?;
+    let mut sets = Vec::new();
+    for (name, set) in &args.asked.files {
+        sets.push((
+            *name,
+            node_set::read(set, &nodes, &args.graph, (&memory, limits))?,
+        ));
+    }
+    let op = call(&args.asked, &sets, &file, &nodes, &args.graph)?;
     // What the rows hold while they are printed or written, once the run is done: the
     // plan counts it in a stage after the run. `--out` writes every row, a batch at a
     // time; else a batch holds the rows shown.
@@ -840,6 +851,10 @@ fn python_call(asked: &ParsedCall, integers: Option<bool>) -> String {
         };
         given.push(format!("{name}={value}"));
     }
+    for (name, file) in &asked.files {
+        let nodes = node_set::python(file, integers.unwrap_or(false));
+        given.push(format!("{name}={nodes}"));
+    }
     match &asked.weight {
         Some((_, Weight::Pairs)) => given.push("weight=False".to_owned()),
         Some((_, Weight::Column(column))) => given.push(format!("weight={}", json!(column))),
@@ -868,9 +883,10 @@ fn whole_command(asked: &ParsedCall, graph: &Path) -> String {
 }
 
 /// The call `asked` names on the graph of `file`, at `path`, with its nodes resolved by
-/// `nodes` and the weight of § 2.4 by the column the graph declares.
+/// `nodes`, those of its files, `sets`, and the weight of § 2.4 by the column the graph declares.
 fn call<S: ByteSource>(
     asked: &ParsedCall,
+    sets: &[(&'static str, Held<Vec<u32>>)],
     file: &GraphFile<MmapSource>,
     nodes: &Nodes<'_, S>,
     path: &Path,
@@ -879,6 +895,7 @@ fn call<S: ByteSource>(
     for (name, text) in &asked.nodes {
         given.push((*name, Arg::Node(lookup(nodes, text, path)?)));
     }
+    given.extend((sets.iter()).map(|(name, set)| (*name, Arg::Nodes(set.to_vec()))));
     if let Some((p, weight)) = &asked.weight {
         let value = match weight {
             Weight::Column(name) => Arg::Text(name.clone()),
@@ -945,7 +962,12 @@ fn dry_run(
 ) -> Result<u8, Failure> {
     let mut document = everygraph_host::document::plan(plan);
     let typed = (args.asked.nodes.iter()).map(|(name, text)| (*name, typed_node(text, integers)));
-    everygraph_host::document::typed(&mut document, typed);
+    let sets = args
+        .asked
+        .files
+        .iter()
+        .map(|(name, _)| (*name, json!(true)));
+    everygraph_host::document::typed(&mut document, typed.chain(sets));
     let refusal = plan.refusal().map(|r| refused(r, plan.call(), &args.graph));
     let refusal = refusal.or(no_room.inspect(|failure| {
         document["fits"] = false.into();
