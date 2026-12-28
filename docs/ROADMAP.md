@@ -99,7 +99,6 @@ defect. Close: #1131.
 
 | What a user gets | Issues |
 |---|---|
-| Each list of neighbours is found and read at once | #1049 |
 | An export that reads back as the same graph, the right rows, no file written over its input, a graph file left as it was | #837, #1024 |
 | What a run reads and counts, said before and while it runs | #1021 |
 | One door for every input: columns | #1050 |
@@ -284,7 +283,7 @@ are the issues of the themes above; `·` parts two themes.
 
 | Queue | Crates | Themes in order |
 |---|---|---|
-| Lists and kernels | `everygraph-format`, `everygraph-kernels` | #1049 · #438 · #670 · #585 · #435 · #65 · #448 · #434 · #472 · #447. When a file is free: #838, then #1128, #52, #489 |
+| Lists and kernels | `everygraph-format`, `everygraph-kernels` | #438 · #670 · #585 · #435 · #65 · #448 · #434 · #472 · #447. When a file is free: #838, then #1128, #52, #489 |
 | Engine and entry points | `everygraph-engine`, `everygraph-host`, `everygraph-cli`, `everygraph-py`, `everygraph-query` | #837 and #1024 · #1021 · #874 · #298 and #835 · #440 and #641 · #840 · #1043 · #1028 · #1037 · #1027 · #464 · #247 and #292 · #723. On the planner, after #298: #1054 |
 | Entry points of the map | the same crates, between two themes of the queue above | #722 · #1033 and #76 · #1039 |
 | Ingest | `everygraph-ingest` | #1050 · #1022 and #1023 · #33 · #1025 · #439 · #984 · #839 · #752 · #1029 · #1112. When Python is free: #83, #85 |

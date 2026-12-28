@@ -3088,7 +3088,7 @@ in. Issues already built are not listed:
 | 4 Between two dates | | | #440, #1037 | | | #467 | #93, #94 | |
 | 5 Map and share | | | | #60, #302 | #722, #1033, #75, #76, #78 | #247, #467 | | #74 |
 | 6 Joined with my table | #83 | | | | | #467 | #95 | |
-| 7 A piece to NetworkX | #85 | | #1037 | | | #467 | #93 | #466 |
+| 7 A piece to NetworkX | #85 | | #1037 | | | #467 | #93, #466 | |
 | 8 Does not fit | | #53 | | #60 | | #464, #467 | | |
 | 9 Interrupted, resumed | | #1028 | | | | #464, #467 | | |
 | 10 From arrays | #1025, #83 | | | | | #467 | | |
