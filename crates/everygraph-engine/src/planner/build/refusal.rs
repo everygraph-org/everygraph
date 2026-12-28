@@ -43,7 +43,7 @@ pub(super) fn refusal(
     };
     let mut ways = Vec::new();
     if !fits_machine(least) {
-        ways.push(Way::machine(least));
+        ways.push(Way::machine(least, WayNote::None));
     } else if rounded(least) == rounded(most) {
         let (bytes, note) = if exact {
             let note = WayNote::Smallest {
@@ -78,6 +78,8 @@ pub(super) fn refusal(
         threads: if before { threads } else { one.threads.get() },
         parts,
         named,
+        at_most_bytes: None,
+        counting: None,
         lists: None,
         on_disk: false,
         budget_bytes: plan.budget,

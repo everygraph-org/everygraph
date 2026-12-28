@@ -4,7 +4,9 @@
 
 use std::num::NonZeroUsize;
 
-use everygraph_kernels::operation::{ListCounts, Literal, Representation, Unsupported, Value};
+use everygraph_kernels::operation::{
+    Counting, ListCounts, Literal, Representation, Unsupported, Value,
+};
 
 use crate::weights::BadWeights;
 
@@ -41,11 +43,11 @@ impl Way {
         Self { then, ..self }
     }
 
-    /// A machine with at least `bytes` of memory.
-    pub(super) fn machine(bytes: u64) -> Self {
+    /// A machine with at least `bytes` of memory, which gives `note`.
+    pub(super) fn machine(bytes: u64, note: WayNote) -> Self {
         Self {
             change: Change::Machine(bytes),
-            note: WayNote::None,
+            note,
             then: StillNeeds::Nothing,
             needs_bytes: Some(bytes),
         }
@@ -93,8 +95,12 @@ pub enum WayNote {
         /// The threads.
         threads: Option<usize>,
     },
-    /// A budget that works for this graph, on this many threads.
-    Works(usize),
+    /// Enough whatever is still to be counted: `None` before the run counts anything, else
+    /// what is left to count, in the words of its entry (`the second`).
+    Enough(Option<&'static str>),
+    /// The least that gets the run to its next count, where it may be refused again: as
+    /// [`Enough`](Self::Enough).
+    AtLeast(Option<&'static str>),
     /// The budget for all the threads the run takes, this many.
     ForAll(usize),
     /// What the entry says the change gives.
@@ -253,8 +259,11 @@ pub enum RefusedAt {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Shortfall {
     /// All the plan needs on its threads: the state, the readers' buffers, and what the
-    /// open graph and the session hold.
+    /// open graph and the session hold. With a count ahead, what it holds until there.
     pub needs_bytes: u64,
+    /// With a count ahead, the most that it can need once all is counted; `None` when
+    /// `needs_bytes` is all.
+    pub at_most_bytes: Option<u64>,
     /// The threads the call would take: before any work, what it needs is on them.
     pub threads: usize,
     /// What it needs, before any work; `None` at a checkpoint, where it is what the run
@@ -262,6 +271,8 @@ pub struct Shortfall {
     pub parts: Option<Breakdown>,
     /// At a checkpoint of a build, what the budgets it names are.
     pub(crate) named: Option<NamedBudget>,
+    /// With a count ahead, what the kernel counts, in words.
+    pub counting: Option<Counting>,
     /// At the checkpoint of a run, the lists its kernel counted, with the words its
     /// entry names them in ([`Entry::checkpoint`](everygraph_kernels::operation::Entry)).
     pub lists: Option<(&'static str, ListCounts)>,
@@ -270,7 +281,8 @@ pub struct Shortfall {
     /// The budget.
     pub budget_bytes: u64,
     /// The exact smallest budget that fits, on one thread (P-14), also when the machine
-    /// has less; `None` when the plan has no bound.
+    /// has less; `None` when no plan knows it yet: a count is ahead, or a holder has no
+    /// bound.
     pub smallest_budget_bytes: Option<u64>,
     /// Whether this machine has less memory in all than the least the plan needs, so
     /// that no budget on it is enough.

@@ -32,7 +32,7 @@ use everygraph_core::{
 };
 use everygraph_kernels::operation::Counted;
 
-use super::{Force, Held, Plan, Refusal, Request, Shortfall, Way, WayNote, plan};
+use super::{Force, Held, Plan, Request, plan};
 use crate::run::Session;
 
 /// How a plan is admitted (ADR 0031, step 1).
@@ -40,10 +40,10 @@ use crate::run::Session;
 pub enum Band {
     /// Its peak is within the budget: it runs.
     Run,
-    /// What it holds until its checkpoint is within the budget, and its peak is not or
-    /// it has a holder of no bound: it runs to its checkpoint, and is decided there.
+    /// What it holds until its next count is within the budget, and its peak is not or it
+    /// has a holder of no bound: it runs to that count, and is decided there.
     Checkpoint,
-    /// It is refused before any work.
+    /// It is refused.
     Refused,
 }
 
@@ -227,12 +227,23 @@ impl Plan {
     /// Lowers the claim of the run in `memory` to this plan, the plan of the run with
     /// what it counted at its checkpoint, while its session keeps `kept` bytes beside
     /// what the run built: the ledger gets the rest of the claim back at once, for other
-    /// calls. A plan with a holder of no bound left does not bound the run: its claim
-    /// stays whole.
+    /// calls. The claim of a run that is decided again at its next count stays whole; so
+    /// does that of a plan with a holder of no bound left, which does not bound the run.
     pub(crate) fn trim(&self, memory: &Memory, kept: u64) {
         if self.bounded() {
             memory.accountant().trim_claim(self.claim(kept));
         }
+    }
+
+    /// Makes the claim of the run in `memory`, which holds nothing now, that of this plan, on
+    /// which it begins again while its session keeps `kept` bytes: what the reserve of its
+    /// threads was is its ledger's.
+    pub(crate) fn claim_again(&self, memory: &Memory, kept: u64) {
+        self.trim(memory, kept);
+        let beside = self.graph.held.saturating_add(kept);
+        memory
+            .accountant()
+            .raise_to(self.ledger().saturating_sub(beside));
     }
 
     /// What the session keeps once it has dropped what this plan drops.
@@ -258,67 +269,48 @@ impl Plan {
         self.again(&request)
     }
 
-    /// The same run at its checkpoint, where its kernel `counted` that each holder named
-    /// there holds exactly these bytes: the same function plans it again, on the
-    /// threads and with the regime, the tier, the read mode and the read window it runs
-    /// with, and beside all that its session keeps since it was admitted: a run under
-    /// way drops nothing. A count below a holder's least counts as its least. The plan
-    /// fits, or is the refusal at the checkpoint, with the exact smallest budget.
+    /// The run of this plan at a count, where its kernel `counted` what each holder named
+    /// there holds from there on: the same function plans it again. First as it runs: on the
+    /// threads and with the regime, the tier, the read mode and the read window it runs with,
+    /// and beside all that its session keeps since it was admitted, for a run under way drops
+    /// nothing. When that does not fit, afresh: on any threads the call may take, and alone,
+    /// without what its session keeps and the run does not read. That plan fits, and the run
+    /// [begins again](Self::begins_again) on it; or it is the refusal at the checkpoint. A
+    /// least below a holder's own counts as its own.
     #[must_use]
     pub fn counted(&self, counted: Counted<'_>) -> Self {
-        self.counted_beside(counted, self.held())
-    }
-
-    /// [`counted`](Self::counted), for the session of a run that is refused there: it
-    /// has dropped what it kept beside the run, and keeps what the run reads. The
-    /// refusal of this plan names the smallest budget of the same call, which the
-    /// session then runs in.
-    #[must_use]
-    pub(crate) fn counted_alone(&self, counted: Counted<'_>) -> Self {
+        let goes_on = self.counted_as(counted, self.held(), Some(self.window));
+        if goes_on.fits() {
+            return goes_on;
+        }
         let mut held = self.held();
         held.retain(|h| self.reads_kept(h.rep));
-        self.counted_beside(counted, held)
+        self.counted_as(counted, held, None)
     }
 
-    /// The same refused plan, whose budget is one that works and not the smallest: its
-    /// refusal names no smallest budget, and its ways say so. The refusal at a
-    /// checkpoint of a run that would fit without what its session kept beside it.
+    /// Whether the run that counted what this plan was made with goes on with it, as it runs.
     #[must_use]
-    pub(crate) fn works_not_smallest(mut self) -> Self {
-        if let Some(r) = self.refusal.take() {
-            let threads = self.threads.get();
-            let shortfall = r.shortfall.map(|s| Shortfall {
-                smallest_budget_bytes: None,
-                ..s
-            });
-            let ways = r.ways_forward.into_iter().map(|way| match way.note {
-                WayNote::Smallest { threads: on, .. } => Way {
-                    note: WayNote::Works(on.unwrap_or(threads)),
-                    ..way
-                },
-                _ => way,
-            });
-            let (machine, ways) = (r.machine_memory_bytes, ways.collect());
-            self.refusal = Some(Refusal::new(
-                r.error,
-                r.operation,
-                r.cause,
-                shortfall,
-                machine,
-                ways,
-                r.when,
-            ));
-        }
-        self
+    pub fn goes_on(&self) -> bool {
+        let counted = self.request.counted.as_ref();
+        self.fits() && counted.is_some_and(|c| c.window.is_some())
     }
 
-    /// The plan of the run at its checkpoint with what it `counted`, beside what its
-    /// session keeps, `held`.
+    /// Whether it begins again on it.
+    #[must_use]
+    pub fn begins_again(&self) -> bool {
+        self.fits() && self.request.counted.is_some() && !self.goes_on()
+    }
+
+    /// The plan of the run at its checkpoint with what it `counted`, beside what its session
+    /// keeps, `held`: with the read `window` that it has, as it runs; without, afresh. It
+    /// reads the file as before either way: what it read through the page cache left an
+    /// index there, which a direct read would not lose.
     #[expect(
         clippy::iter_cloned_collect,
         reason = "a name and a count for each holder the kernel counted: a handful"
     )]
-    fn counted_beside(&self, counted: Counted<'_>, held: Vec<Held>) -> Self {
+    fn counted_as(&self, counted: Counted<'_>, held: Vec<Held>, window: Option<usize>) -> Self {
+        let force = self.request.force;
         let request = Request {
             memory: Some((self.budget, self.budget_from)),
             room: None,
@@ -326,30 +318,19 @@ impl Plan {
             counted: Some(super::RunCounts {
                 holders: counted.holders.iter().copied().collect(),
                 lists: counted.lists,
-                window: self.window,
-                all: super::first_threads(&self.graph, &self.machine, &self.request),
+                window,
                 own_alone: self.own_alone,
             }),
             force: Force {
                 regime: Some(self.regime),
                 tier: Some(self.tier),
-                threads: Some(self.threads),
+                threads: window.map_or(force.threads, |_| Some(self.threads)),
                 read_mode: Some(self.read_mode),
-                ..self.request.force
+                ..force
             },
             ..self.request.clone()
         };
         self.again(&request)
-    }
-
-    /// What the run counted at its checkpoint, when this is the plan of it
-    /// ([`Plan::counted`]).
-    pub(crate) fn counts(&self) -> Option<Counted<'_>> {
-        let counted = self.request.counted.as_ref()?;
-        Some(Counted {
-            holders: &counted.holders,
-            lists: counted.lists,
-        })
     }
 
     /// The plan of the same call on the same graph and machine, as `request` asks.

@@ -30,7 +30,7 @@ use everygraph_kernels::edge_map::{
     blocks,
 };
 use everygraph_kernels::operation::{
-    Access, Call, Counts, Holder, Needs, Pass, Representation, Shape, Stage, Times,
+    Access, Call, Counts, Holder, Holds, Needs, Pass, Representation, Shape, Stage, Times,
 };
 
 use super::choose::Supplies;
@@ -124,12 +124,14 @@ pub(super) struct StageCost {
     pub pages: u64,
     /// Its passes over the lists.
     pub passes: Times,
+    /// Whether it reads them from the graph file: not from a raw copy, nor from lists that
+    /// were merged in memory.
+    pub from_file: bool,
 }
 
 /// What a cost is counted on: the graph, where the run reads what a pair of it weighs, the
-/// threads of the run, the tier it reads, how the page backend rounds a block, and the
-/// bytes of the holders the run has counted at its checkpoint, each taken as exact and as
-/// no less than the holder's least.
+/// threads of the run, the tier it reads, how the page backend rounds a block, and what the
+/// holders that the run has counted at its checkpoint hold from there on.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct On<'a> {
     pub graph: &'a GraphFacts,
@@ -137,7 +139,7 @@ pub(super) struct On<'a> {
     pub threads: NonZeroUsize,
     pub tier: Tier,
     pub pages: Rounding,
-    pub counted: Option<&'a [(&'static str, u64)]>,
+    pub counted: Option<&'a [(&'static str, Holds)]>,
 }
 
 impl Cost {
@@ -177,8 +179,8 @@ impl Cost {
         let reader = Reader::of(needs, on, supplies);
         let counts = &reader.counts;
         let work = call.work(counts);
-        // A holder the run has counted at its checkpoint holds exactly that; before, its
-        // kernel has the checkpoint ahead. A count is no less than the holder's least:
+        // A holder the run has counted at its checkpoint holds what it said there; before,
+        // its kernel has the checkpoint ahead. A count is no less than the holder's least:
         // the bytes a run holds until its checkpoint (`Plan::counting_bytes`) are then a
         // lower bound of the plan of whatever it counts, so a refusal before any work
         // never refuses a run that would have fitted.
@@ -186,11 +188,11 @@ impl Cost {
             on.counted?
                 .iter()
                 .find(|(n, _)| *n == name)
-                .map(|(_, b)| *b)
+                .map(|&(_, holds)| holds)
         };
         let ahead = call.entry().checkpoint.is_some() && on.counted.is_none();
         let plan = |h: &Holder| match counted(h.name) {
-            Some(b) => PlanHolder::exact(h.name, b.max(h.least(counts))),
+            Some(holds) => PlanHolder::counted(h.name, holds, h.least(counts)),
             None => PlanHolder::of(h, counts, ahead),
         };
         let alone = held.iter().any(|h| !h.kept);
@@ -262,6 +264,22 @@ impl Cost {
             .expect("a kernel's work has a stage")
     }
 
+    /// The passes of the run over the lists it reads from the graph file.
+    pub(super) fn file_passes(&self) -> Times {
+        let every = self.builds.iter().map(|b| &b.stage).chain(&self.stages);
+        let reading = every.filter(|s| s.from_file).map(|s| s.passes);
+        reading.fold(Times::exactly(0), Times::then)
+    }
+
+    /// The most state that a stage of the kernel's phase holds until the next count.
+    pub(super) fn counting_bytes(&self) -> u64 {
+        let counting = |s: &StageCost| {
+            let holders = s.state.iter().chain(&s.held);
+            holders.map(PlanHolder::counting).sum::<u64>() + s.pages
+        };
+        self.stages.iter().map(counting).max().unwrap_or(0)
+    }
+
     /// What the elastic holders of one of its stages take, at the most, beyond their least
     /// when the budget has room.
     pub(super) fn more(&self) -> u64 {
@@ -308,6 +326,7 @@ impl Made {
                         held: vec![holder(work.peak + on.pages.most(work.arrays))],
                         pages,
                         passes: Times::exactly(work.passes),
+                        from_file: true,
                         ..StageCost::empty(words)
                     },
                     held: holder(work.held),
@@ -341,6 +360,8 @@ struct Reader<'a> {
     inn: Option<InLists>,
     /// Whether they hold both directions of a directed graph.
     merged: bool,
+    /// Whether they are those of the graph file.
+    from_file: bool,
     /// Bytes of the compressed data parts that hold those lists.
     data: u64,
     counts: Counts,
@@ -354,9 +375,13 @@ impl<'a> Reader<'a> {
     fn of(needs: &Needs, on: &'a On<'a>, supplies: &Supplies) -> Self {
         let mut graph = Cow::Borrowed(on.graph);
         let mut inn = None;
-        for (d, _) in supplies.iter().filter(|(d, _)| needs.uses(d.rep)) {
+        let mut from_file = on.tier == Tier::Compressed;
+        for (d, supply) in supplies.iter().filter(|(d, _)| needs.uses(d.rep)) {
             match d.read {
-                Read::Lists(Some(facts)) => graph = Cow::Owned(facts(on.graph)),
+                Read::Lists(Some(facts)) => {
+                    graph = Cow::Owned(facts(on.graph));
+                    from_file = supply == Supply::File;
+                }
                 Read::Beside(lists) => inn = Some(lists(on.graph)),
                 Read::Lists(None) | Read::Apart => {}
             }
@@ -385,6 +410,7 @@ impl<'a> Reader<'a> {
             graph,
             inn,
             merged,
+            from_file,
         }
     }
 
@@ -495,6 +521,7 @@ impl<'a> Reader<'a> {
             per_reader,
             pages: self.on.pages.most(holders.iter().map(blocks).sum()),
             passes: Times::of(passes),
+            from_file: self.from_file,
             ..StageCost::empty(words)
         }
     }
@@ -530,6 +557,7 @@ impl StageCost {
             held: Vec::new(),
             pages: 0,
             passes: Times::exactly(0),
+            from_file: false,
         }
     }
 

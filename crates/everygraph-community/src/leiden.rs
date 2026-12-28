@@ -20,7 +20,7 @@ use std::sync::atomic::Ordering::Relaxed;
 use everygraph_core::{Memory, NodeArray, par};
 use everygraph_kernels::edge_map::{EdgeMap, Error, NodeCells, Settings, Source};
 
-use crate::aggregate::{Counted, Dense, Quotient, dense, quotient_with};
+use crate::aggregate::{Dense, Quotient, dense, quotient_with};
 use crate::array::{GRAIN, Whole, array};
 use crate::level::{
     Ctx, LevelGraph, Moving, Ranks, Schedule, Strengths, Weights, local_move, refine, split,
@@ -296,9 +296,10 @@ pub(crate) struct Ledger<'a> {
     pub(crate) outer: &'a Memory,
     /// Whether it may hold rows of its first quotient graph before it calls `counted`.
     pub(crate) keep: bool,
-    /// Called once, with the nodes and the entries of the first quotient graph before a
-    /// byte of it is reserved; or with zeros, when the first iteration makes none.
-    pub(crate) counted: Counted<'a>,
+    /// Called with an iteration, its level 0 or 1, and the nodes and the entries of the
+    /// quotient graph that the level makes, before a byte of it is reserved; with zeros,
+    /// when it makes none.
+    pub(crate) counted: &'a dyn Fn(u32, u32, u64, u64) -> Result<(), Error>,
     /// Whether the result holds the levels.
     pub(crate) levels: bool,
 }
@@ -310,7 +311,7 @@ impl<'a> Ledger<'a> {
             memory,
             outer: memory,
             keep: true,
-            counted: &|_, _| Ok(()),
+            counted: &|_, _, _, _| Ok(()),
             levels: true,
         }
     }
@@ -332,7 +333,8 @@ fn labels<'g, S: Source>(
 /// One level: local moving, refinement, and either the aggregation into the next level
 /// or the end of the iteration.
 ///
-/// `first` is the ledger of the run on its first level, which counts what the run holds.
+/// `ledger` is that of the run on the first two levels of an iteration, whose quotient
+/// graphs are the largest that it holds.
 fn level<S: Source>(
     plan: &EdgeMap<'_, '_, S>,
     memory: &Memory,
@@ -340,11 +342,15 @@ fn level<S: Source>(
     (w, k): (Weights<'_>, &Strengths),
     bound: Option<&[u32]>,
     ctx: &Ctx<'_>,
-    first: Option<&Ledger<'_>>,
+    ledger: Option<&Ledger<'_>>,
 ) -> Result<Level, Error> {
     let n = plan.nodes();
-    let (keep, counted): (_, Counted<'_>) =
-        first.map_or((true, &|_, _| Ok(())), |run| (run.keep, run.counted));
+    // Past its first count, what a run may hold bounds the rows that it keeps.
+    let keep = ledger.is_none_or(|run| run.keep || (ctx.iteration, ctx.level) != (0, 0));
+    let counted = |nodes, entries| match ledger {
+        Some(run) => (run.counted)(ctx.iteration, ctx.level, nodes, entries),
+        None => Ok(()),
+    };
     let mut stats = LevelStats {
         iteration: ctx.iteration,
         level: ctx.level,
@@ -411,7 +417,7 @@ fn level<S: Source>(
             stats,
         });
     }
-    let (q, kq) = quotient_with(plan, memory, w, d.parts(), tables, keep, counted)?;
+    let (q, kq) = quotient_with(plan, memory, w, d.parts(), tables, keep, &counted)?;
     stats.passes = q.passes;
     let kq = k.above(plan, memory, d.map.whole(), d.count, kq)?;
     let bound = next_bound(plan, memory, &comm, &d)?;
@@ -618,7 +624,7 @@ pub(crate) fn leiden_with<S: Source>(
         stats: Vec::new(),
     };
     if total == 0 {
-        (ledger.counted)(0, 0)?;
+        (ledger.counted)(options.iterations.get() - 1, 0, 0, 0)?;
         result.membership = membership;
         return Ok(result);
     }
@@ -648,9 +654,8 @@ pub(crate) fn leiden_with<S: Source>(
             stage: 0,
             coarsening,
         };
-        let first = (iteration == 0).then_some(ledger);
         let mut out = EdgeMap::with(source, outer, settings, |plan| {
-            level(&plan, memory, &tables, (w0, &k0), bound, &ctx, first)
+            level(&plan, memory, &tables, (w0, &k0), bound, &ctx, Some(ledger))
         })?;
         loop {
             result.stats.push(out.stats);
@@ -670,8 +675,17 @@ pub(crate) fn leiden_with<S: Source>(
             ctx.level += 1;
             let csr = q.csr()?;
             let of = (q.weights(), &kq);
+            let ledger = (ctx.level == 1).then_some(ledger);
             out = EdgeMap::with(&csr, outer, settings, |plan| {
-                level(&plan, memory, &tables, of, Some(bound.whole()), &ctx, None)
+                level(
+                    &plan,
+                    memory,
+                    &tables,
+                    of,
+                    Some(bound.whole()),
+                    &ctx,
+                    ledger,
+                )
             })?;
             if arms.prolong {
                 above.push((q, kq));

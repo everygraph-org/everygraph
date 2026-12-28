@@ -8,9 +8,9 @@ use everygraph_core::Memory;
 
 use super::param::same;
 use super::{
-    ArgError, Args, Capabilities, Category, Counts, DETERMINISTIC, KernelInput, KernelRunner,
-    KernelSource, Key, Needs, Output, Own, Param, Representation, Schema, Type, Unsupported, Value,
-    Work,
+    ArgError, Args, Capabilities, Category, Counting, Counts, DETERMINISTIC, KernelInput,
+    KernelRunner, KernelSource, Key, Needs, Output, Own, Param, Representation, Schema, Type,
+    Unsupported, Value, Work,
 };
 use crate::edge_map::Error;
 
@@ -57,14 +57,14 @@ pub struct Entry {
     pub needs: fn(&Args, bool) -> Result<Needs, Unsupported>,
     /// Its counted work on a graph of these counts.
     pub work: fn(&Args, &Counts) -> Work,
-    /// The lists its kernel counts before its [`Checkpoint`], in words for `explain` and
-    /// for a refusal there (`the forward lists`); `None` when it has none. Such a kernel
-    /// counts first, holding only its exact holders, and says what the others will hold
-    /// before it reserves them. A call of such an entry is admitted when its least
-    /// memory fits, and decided at the checkpoint.
+    /// What its kernel counts at its [`Checkpoint`], in words for `explain` and for what a
+    /// run says there; `None` when it has none. Such a kernel counts first, holding only
+    /// its exact holders, and says what the others will hold before it reserves them. A
+    /// call of such an entry is admitted when its least memory fits, and decided at the
+    /// checkpoint.
     ///
     /// [`Checkpoint`]: super::Checkpoint
-    pub checkpoint: Option<&'static str>,
+    pub checkpoint: Option<fn(&Args) -> Counting>,
     /// Its [`Type::Nodes`] parameter that selects the rows of its result: the rows of
     /// those nodes, in that order. It does not change what the kernel computes, so it
     /// is not in the key of a stored result.
@@ -174,12 +174,11 @@ impl Entry {
         panic!("the rows of a parameter it does not have");
     }
 
-    /// The same, whose kernel has a [`Checkpoint`] and counts the lists `counts` before
-    /// it.
+    /// The same, whose kernel has a [`Checkpoint`] and there counts what `counts` says.
     ///
     /// [`Checkpoint`]: super::Checkpoint
     #[must_use]
-    pub const fn checkpoint(self, counts: &'static str) -> Self {
+    pub const fn checkpoint(self, counts: fn(&Args) -> Counting) -> Self {
         Self {
             checkpoint: Some(counts),
             ..self
@@ -351,6 +350,12 @@ impl Call {
     /// The reason.
     pub fn needs(&self, directed: bool) -> Result<Needs, Unsupported> {
         (self.entry.needs)(&self.args, directed)
+    }
+
+    /// What its kernel counts at its checkpoint ([`Entry::checkpoint`]).
+    #[must_use]
+    pub fn counting(&self) -> Option<Counting> {
+        Some(self.entry.checkpoint?(&self.args))
     }
 
     /// What its result says that a pair weighs (`docs/spec/graph-semantics.md` § 4.1): the

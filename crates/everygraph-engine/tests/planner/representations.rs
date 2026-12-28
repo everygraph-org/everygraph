@@ -51,14 +51,7 @@ fn at_smallest(
     op: &Call,
 ) -> (Plan, Result<Table, RunError>, Arc<Apart>) {
     let refused = planner::plan(op, g, &machine(), &request(1, Force::default())).unwrap();
-    let smallest = refused
-        .refusal()
-        .unwrap()
-        .shortfall
-        .as_ref()
-        .unwrap()
-        .smallest_budget_bytes
-        .unwrap();
+    let smallest = refused.refusal().and_then(enough).unwrap();
     let plan = planner::plan(op, g, &machine(), &request(smallest, Force::default())).unwrap();
     assert!(plan.fits(), "{plan:?}");
     let accountant = Arc::new(Apart::new(Budget::new(plan.ledger() - g.held), &[]));

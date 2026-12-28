@@ -11,8 +11,8 @@
 use everygraph_core::{InsufficientBudget, Memory};
 use everygraph_kernels::edge_map::{EdgeMap, Error, Raw, Settings, Source};
 use everygraph_kernels::operation::{
-    Access, ArgError, Args, Building, BuiltValue, Bytes, Checkpoint, Counted, Counts, Derived,
-    Entry, Holder, Kernel, KernelInput, Key, ListCounts, Needs, Param, Range, Representation,
+    Access, ArgError, Args, Building, BuiltValue, Bytes, Checkpoint, Counted, Counting, Counts,
+    Derived, Entry, Holder, Holds, Kernel, KernelInput, Key, Needs, Param, Range, Representation,
     Times, Type, Usage, Value,
 };
 use proptest::prelude::*;
@@ -72,9 +72,9 @@ fn a_formula_is_its_sizes_times_their_counts() {
 struct Refusing;
 
 impl Checkpoint for Refusing {
-    fn reached(&self, counted: Counted<'_>) -> Result<(), InsufficientBudget> {
-        let (holder, bytes) = counted.holders[0];
-        Err(InsufficientBudget::new(holder, bytes, 0))
+    fn reached(&self, counted: Counted<'_>) -> Result<bool, InsufficientBudget> {
+        let (holder, holds) = counted.holders[0];
+        Err(InsufficientBudget::new(holder, holds.least, 0))
     }
 }
 
@@ -83,22 +83,27 @@ impl Checkpoint for Refusing {
 #[test]
 fn the_kernel_reaches_the_checkpoint_of_its_run() {
     const KEPT: &str = "the lists it keeps";
+    const COUNTING: Counting = Counting {
+        first: KEPT,
+        then: Some("the others"),
+    };
     let entry = everygraph_kernels::operations()[0];
-    assert_eq!(entry.checkpoint, None);
-    assert_eq!(entry.checkpoint(KEPT).checkpoint, Some(KEPT));
+    let says = |entry: Entry| {
+        let entry: &'static Entry = Box::leak(Box::new(entry));
+        entry.variants(1).remove(0).counting()
+    };
+    assert_eq!(says(*entry), None);
+    assert_eq!(says(entry.checkpoint(|_| COUNTING)), Some(COUNTING));
     let (offsets, targets) = (vec![0_u64, 1, 1], vec![1_u32]);
     let csr = Raw::new(&offsets, &targets).unwrap();
     let memory = Memory::unlimited();
     EdgeMap::with(&csr, &memory, Settings::default(), |plan| {
         let counted = Counted {
-            holders: &[(KEPT, 64)],
-            lists: ListCounts {
-                nodes: 2,
-                entries: 1,
-            },
+            holders: &[(KEPT, Holds::exactly(64))],
+            lists: None,
         };
         let lanes = KernelInput::out(&plan, false);
-        assert_eq!(lanes.checkpoint.reached(counted), Ok(()));
+        assert_eq!(lanes.checkpoint.reached(counted), Ok(false));
         let lanes = lanes.with_checkpoint(&Refusing);
         assert_eq!(
             lanes.checkpoint.reached(counted),

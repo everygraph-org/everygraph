@@ -54,7 +54,8 @@ use everygraph_engine::planner::{
     Refusal, RefusedAt, Regime, Request, Stage, Tier, WayNote, advice,
 };
 use everygraph_engine::run::{
-    self, Call, Column, FileAdjacency, Output, RunError, Session, Table, execute, execute_then,
+    self, Call, Column, FileAdjacency, Follow, Output, RunError, Session, Table, execute,
+    execute_then,
 };
 use everygraph_fixtures::encoded;
 use everygraph_format::adjacency::{
@@ -64,7 +65,7 @@ use everygraph_format::container::{Container, Kind, Provenance, Writer};
 use everygraph_format::identity;
 use everygraph_io::{FileRange, MmapSource};
 use everygraph_kernels::edge_map::{EdgeMap, Raw, Settings};
-use everygraph_kernels::operation::{Fact, Representation, Shape, Usage, Value as Arg};
+use everygraph_kernels::operation::{Fact, Holds, Representation, Shape, Usage, Value as Arg};
 use everygraph_oracle::corpus::{Tier as Corpus, entries};
 use everygraph_oracle::projection::Projection;
 use everygraph_oracle::tier::{TestTier, tier};
@@ -919,6 +920,10 @@ impl<H: Hook> MemoryAccountant for Hooked<H> {
         self.run.trim_claim(claim);
         self.hook.counted();
     }
+
+    fn raise_to(&self, bytes: u64) {
+        self.run.raise_to(bytes);
+    }
 }
 
 /// The hook of a run or a build whose `fail`-th reservation is refused (the
@@ -1119,7 +1124,7 @@ fn check_call(name: &str, s: &Stored, full: &Stored, op: &Call) -> usize {
     let (plan, got, peak) = planned(s, op, below, Force::default(), &mut Session::new());
     let r = plan.refusal().expect("refused");
     let named = plan.bounded().then_some(smallest);
-    assert_eq!(r.shortfall.as_ref().unwrap().smallest_budget_bytes, named);
+    assert_eq!(enough(r), named);
     assert!(
         matches!(got, Err(RunError::Refused(_))) && peak == 0,
         "{name}"
@@ -1150,10 +1155,18 @@ fn smallest_budget(s: &Stored, op: &Call) -> u64 {
     on_stream
 }
 
-/// The refusal of `op` on `s` with `force` names a smallest budget, and so does the
+/// The budget that `refusal` says is enough: the smallest that works, or with a count ahead
+/// the one that works whatever it counts.
+fn enough(refusal: &Refusal) -> Option<u64> {
+    let smallest = refusal.shortfall.as_ref()?.smallest_budget_bytes;
+    let mut ways = refusal.ways_forward.iter();
+    let sure = || ways.find(|w| w.note == WayNote::Enough(None))?.needs_bytes;
+    smallest.or_else(sure)
+}
+
+/// The refusal of `op` on `s` with `force` names a budget that is [`enough`], and so does the
 /// refusal a byte below what admits the call: that budget, or for a call with a checkpoint
-/// what it holds until then. At the smallest budget the run completes with the bits
-/// `reference`,
+/// what it holds until then. At that budget the run completes with the bits `reference`,
 /// and each of its stages holds no more than the plan counts for it in the ledger. All of
 /// it on [`WHOLE_PAGES`] too, where the plan names a budget of its own: what the pages add
 /// can hide an array that a plan does not count, or be what it does not count. Returns the
@@ -1177,8 +1190,7 @@ fn named_budget_runs_on(
     let machine = machine_of(pages);
     let named = |budget| {
         let plan = planner::plan(op, &s.graph(), &machine, &request(budget, force)).unwrap();
-        let shortfall = plan.refusal().and_then(|r| r.shortfall.clone());
-        shortfall.and_then(|s| s.smallest_budget_bytes)
+        plan.refusal().and_then(enough)
     };
     let smallest = named(1).unwrap_or_else(|| panic!("{what}: a refusal that names no budget"));
     let mut session = Session::new();

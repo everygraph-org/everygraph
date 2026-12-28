@@ -63,31 +63,65 @@ pub trait EntryValues: Sync + fmt::Debug {
 /// The checkpoint of a run (ADR 0031, step 1; `docs/ux-contract.md` P-22): the point
 /// where a kernel has counted what its holders will hold, and holds only its exact
 /// holders. A kernel whose entry declares one ([`Entry::checkpoint`]) calls
-/// [`reached`](Self::reached) there, once, before it reserves a holder that is not exact.
+/// [`reached`](Self::reached) there, before it reserves a holder that is not exact. It
+/// calls it again at each later count, for as long as the run asks for it.
 /// Where the budget holds the entry's upper bound, the kernel may also hold there, inside
 /// that bound, what its counting pass made for the pass after it.
 ///
 /// [`Entry::checkpoint`]: super::Entry::checkpoint
 pub trait Checkpoint: Sync + fmt::Debug {
-    /// Says what the kernel `counted`. The engine plans the run again with it.
+    /// Says what the kernel `counted`. The engine plans the run again with it. Gives
+    /// whether the run is decided again at the kernel's next count: its budget does not
+    /// hold the most of what `counted` leaves open. Until then the kernel reserves no more
+    /// than the least of it. Else it may reserve the most, and has nothing more to say.
     ///
     /// # Errors
     ///
-    /// [`InsufficientBudget`] when the run does not fit its budget with these holders:
-    /// the kernel gives back what it holds and returns it, having reserved nothing more.
-    fn reached(&self, counted: Counted<'_>) -> Result<(), InsufficientBudget>;
+    /// [`InsufficientBudget`] when the run does not go on with these holders: the kernel
+    /// gives back what it holds and returns it, having reserved nothing more.
+    fn reached(&self, counted: Counted<'_>) -> Result<bool, InsufficientBudget>;
+}
+
+/// What the kernel of a call counts at its [`Checkpoint`], in the words of its plan, its
+/// refusals and its warnings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Counting {
+    /// What its first count is of: `the forward lists`, `the first quotient graph`.
+    pub first: &'static str,
+    /// What that count leaves open, up to a bound, for a later one: `the second`. `None` for
+    /// a kernel that counts all at once.
+    pub then: Option<&'static str>,
 }
 
 /// What a kernel counted at its [`Checkpoint`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Counted<'a> {
-    /// The bytes each holder named here holds from here on.
-    pub holders: &'a [(&'static str, u64)],
-    /// The lists it counted, which its entry names ([`Entry::checkpoint`]): a refusal
-    /// there says them as the reason for what the run needs.
-    ///
-    /// [`Entry::checkpoint`]: super::Entry::checkpoint
-    pub lists: ListCounts,
+    /// What each holder named here holds from here on.
+    pub holders: &'a [(&'static str, Holds)],
+    /// The lists it counted, for a kernel that counts all at once
+    /// ([`Counting::first`]): a refusal there says them as the reason for what the run
+    /// needs.
+    pub lists: Option<ListCounts>,
+}
+
+/// The bytes that a holder holds from a count on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Holds {
+    /// At the least, and all that it holds until the next count.
+    pub least: u64,
+    /// At the most: `least` once nothing of it is left to count.
+    pub most: u64,
+}
+
+impl Holds {
+    /// Exactly `bytes`.
+    #[must_use]
+    pub const fn exactly(bytes: u64) -> Self {
+        Self {
+            least: bytes,
+            most: bytes,
+        }
+    }
 }
 
 /// Lists a kernel counted: of how many nodes, holding how many entries.
@@ -99,13 +133,13 @@ pub struct ListCounts {
     pub entries: u64,
 }
 
-/// The checkpoint of a run that nothing plans: every count passes.
+/// The checkpoint of a run that nothing plans: every count passes, and is the last.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Unplanned;
 
 impl Checkpoint for Unplanned {
-    fn reached(&self, _: Counted<'_>) -> Result<(), InsufficientBudget> {
-        Ok(())
+    fn reached(&self, _: Counted<'_>) -> Result<bool, InsufficientBudget> {
+        Ok(false)
     }
 }
 

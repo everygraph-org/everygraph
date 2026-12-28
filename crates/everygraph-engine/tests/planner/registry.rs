@@ -751,9 +751,9 @@ fn the_estimate_is_monotone_in_the_budget() {
                         "{what}: threads fall"
                     );
                 }
-                if let Some(r) = p.refusal().and_then(|r| r.shortfall.as_ref()) {
+                if let Some(r) = p.refusal() {
                     let named = p.bounded().then_some(smallest);
-                    assert_eq!(r.smallest_budget_bytes, named, "{name} {}", op.name());
+                    assert_eq!(enough(r), named, "{name} {}", op.name());
                 }
                 assert!(!p.fits() || p.counting_bytes() <= budget);
                 last = Some(p);
