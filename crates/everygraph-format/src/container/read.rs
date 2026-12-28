@@ -580,9 +580,9 @@ pub(crate) fn check_section<S: ByteSource + ?Sized, E: From<ReadError>>(
         at = next;
     }
     Ok(
-        if *hash.finalize().as_bytes() != entry.hash || !check.is_section(entry) {
+        if *hash.finalize().as_bytes() != entry.hash || !check.end_section(entry) {
             Some(DAMAGED)
-        } else if !check.is_checks(entry) {
+        } else if !check.end(entry) {
             Some("the values of its blocks are not those that were written")
         } else {
             (!zeros).then_some("its padding is not zero")

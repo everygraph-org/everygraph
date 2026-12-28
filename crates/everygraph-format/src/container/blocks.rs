@@ -183,7 +183,7 @@ impl WholeCheck {
     }
 
     /// Whether the bytes of the section are those that `entry` says.
-    pub(super) fn is_section(&mut self, entry: &Entry) -> bool {
+    pub(super) fn end_section(&mut self, entry: &Entry) -> bool {
         std::mem::take(&mut self.section).finish() == entry.values
     }
 
@@ -197,7 +197,7 @@ impl WholeCheck {
     }
 
     /// Whether those bytes are the ones that `entry` says.
-    pub(super) fn is_checks(self, entry: &Entry) -> bool {
+    pub(super) fn end(self, entry: &Entry) -> bool {
         self.values.finish() == entry.values && self.pages.digest() == entry.values
     }
 }
