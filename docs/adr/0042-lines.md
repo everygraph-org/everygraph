@@ -121,7 +121,7 @@ https://github.com/everygraph-org/everygraph/issues/1049#issuecomment-8107172738
 
 **Not measured:** lists streamed from the file, a run under a budget, weights and `.events` on
 lines, a processor without SSSE3 (NEON, wasm), the writer on many threads, the smallest
-budgets. Each is a box of #1049.
+budgets. The processors without SSSE3 are a box of #438, the rest a box of #525.
 
 ## Consequences
 
@@ -151,4 +151,4 @@ more build.
 
 ## Closed by
 
-#1049 (the code, its boxes for what was not measured).
+#438 and #525 (what was not measured).
