@@ -13,33 +13,40 @@
 [![MSRV: Rust 1.101](https://img.shields.io/badge/MSRV-Rust%201.101-6b6258)](CONTRIBUTING.md#rust-version)
 [![Status: early development](https://img.shields.io/badge/status-early%20development-6b6258)](#what-works-today)
 
-Everygraph is an engine for the analysis and the visualization of graphs, on one computer. It
-puts large graphs, of millions and billions of links, in the reach of anyone who has a
-laptop, a workstation or one server: no cluster, and nothing to configure.
+Everygraph analyses a graph and draws it as a map, from ten links to billions, on the computer
+that you have.
 
-- **It uses the machine that you have.** The same call runs with 1 GB or with 1 TB of memory,
-  on one core or on all of them, and gains from each. What does not fit in memory is read from
-  the disk. It plans before it starts, and never takes more memory than you give it.
-- **The same question has the same answer,** bit for bit: on any machine, with any number of
-  threads, in memory or from the disk.
-- **It is made to be fast.** Each calculation follows the best method known for it. The parts
-  that all of them share are optimized once, for all. The aim is to stand beside the best tool
-  for each calculation.
-- **It takes any graph.** Social, web, road, payments, molecules; directed or not, with weights,
-  times, text names and repeated links. No default is tuned for one kind.
-- **It is an engine to build on.** An algorithm is a short program that says what happens to
-  nodes and links. Memory, disk, threads and equal results are the work of the engine.
-- **Its files are open formats.** `.eg` holds a graph with its columns and its results; `.egmap`
-  holds its map. Both have a public specification that any program can follow.
-- **It draws the graph too.** The map goes from the whole graph down to one node and its links,
-  in a browser, from one file.
-- **One engine, three ways in:** a Python module, a command line and Rust crates, with the
-  same names and the same results.
+A graph is a set of things and the links between them: people and messages, pages of the web,
+accounts and payments, roads, proteins. To study a large one you have to choose today. The
+tools that are easy stop at a certain size. The tools that go further want a cluster, and
+somebody who can run it. To see the result you need one more. Everygraph does the whole way in
+one place: from a file of links to an answer, and from the answer to a map.
 
-> **Early development.** Nothing is released yet. The map, the Rust interface and the
-> algorithms of one's own are not in the reach of a user yet: [what works
-> today](#what-works-today) and [what comes next](#what-comes-next) say where each part is.
-> What this page shows builds from the source and runs.
+- **Your machine is enough.** A laptop or a large server, one core or all of them: the same
+  call runs, and uses what it finds. What does not fit in memory is read from the disk. You say
+  how much memory it may take, and it never takes more.
+- **The same question has the same answer,** to the last bit: on your machine or on a
+  colleague's, with any number of threads, from memory or from the disk.
+- **It is made to be fast.** The parts that all calculations share are optimized once, for all
+  of them. Each calculation then follows the best method known for it. The aim is to stand
+  beside the best tool of each field.
+- **Every kind of graph is welcome.** Social, web, road, payment, molecule; directed or not; with
+  weights, times, names and repeated links. No setting is tuned for one kind.
+- **You can build on it.** Your algorithm is a short program that says what happens to nodes and
+  links. Memory, disk, threads and equal results are the work of the engine.
+- **Its files are open.** `.eg` holds a graph with its data and its results, `.egmap` holds its
+  map. The specification of both is public, so any program can read them and write them.
+- **You see the whole graph.** The map starts from all of it and goes down to one node and its
+  links. It opens in a browser, from one file that you can send.
+- **Use it from Python, from the terminal or from Rust:** the same names, the same plans, the
+  same results.
+
+Two of these are guarantees, and every change is tested against them: the memory and the answer.
+
+> **Early development.** Nothing is released yet, and three of these parts cannot be used yet: the
+> map, the Rust crates, and algorithms of your own. [What works today](#what-works-today) and
+> [what comes next](#what-comes-next) say where each one is. What this page shows builds from the
+> source and runs.
 
 ## Install from the source
 

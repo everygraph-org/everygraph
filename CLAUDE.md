@@ -103,8 +103,12 @@ open finding (§ 4). The script runs the gate, merges, writes the record in the 
 
 - **One round.** It starts when the pull request leaves draft. The reviewer gets the pull
   request and the issue, not the author's reasoning. One reviewer takes every ready pull
-  request of an area. Before the merge, read the branch's `only=ready` run
-  (`docs/WORKER.md` § 7), also the log of a cancelled job.
+  request of an area.
+- **The branch's `only=ready` run** (`docs/WORKER.md` § 7) starts with the pull request, and
+  the merge does not wait for it. A red one after the merge is the first item of the lane
+  that holds the crate. The merge waits for it, and reads it, only when the change touches
+  `everygraph-io`, an on-disk format, memory accounting or `unsafe`. `main` still moves only
+  on green.
 - **One fix round,** by the author, resumed with its context: the must-fixes, a red
   `changed`, and the should-fixes on the lane's crates. A should-fix that needs another
   crate, a preview or a decision becomes a box. A nit is fixed if it is small, else it is
@@ -150,6 +154,9 @@ implement it.
   held. A crate in review takes one more lane, only for a bug or the critical path, on
   files (`--paths`) that the review does not touch; that lane merges second. A lane that
   changes a crate's public items, or renames, runs alone among its dependents.
+- **While its pull request is in review, a lane starts its next theme** on the same crates,
+  on a branch made from the first, one at a time. The two merge in order: the fixes of the
+  review go into the first, and the second takes them.
 - **The host.** At most 6 agents that compile, reviewers counted; 4 while a queue job
   holds 24G or more. The memory limits of all that runs add up within
   `EVERYGRAPH_MEMORY`. Long commands run in the background.

@@ -18,6 +18,7 @@ use super::{
 };
 use crate::aggregate::Failed;
 use crate::array::{GRAIN, Whole, array};
+use crate::leiden::{Refinement, step};
 use crate::shared::{Sums, visit};
 use crate::table::Tables;
 
@@ -109,8 +110,13 @@ impl<'g> Moving<'g> {
         self.comm
     }
 
-    /// Gives back what only local moving reads.
-    pub(crate) fn end(&mut self, memory: &Memory) -> Result<(), Error> {
+    /// Gives back what refinement does not read: only a randomized one asks for the volumes
+    /// and the skews of the communities.
+    pub(crate) fn end(&mut self, memory: &Memory, ctx: &Ctx<'_>) -> Result<(), Error> {
+        if ctx.options.arms().refinement == Refinement::Greedy {
+            self.sigma = array(memory, "community volumes", 0, |_| AtomicU64::new(0))?;
+            self.delta = array(memory, "community skews", 0, |_| AtomicI64::new(0))?;
+        }
         self.size = array(memory, "community sizes", 0, |_| AtomicU32::new(0))?;
         self.active = array(memory, "active nodes", 0, |_| AtomicBool::new(false))?;
         Ok(())
@@ -561,6 +567,7 @@ pub(crate) fn local_move<'g, S: Source>(
             let most = starts.windows(2).map(|r| r[1] - r[0]).max().unwrap_or(0);
             let mut moves = array(memory, "moves", most, |_| Move::NONE)?;
             for _ in 0..MAX_SWEEPS {
+                step();
                 done.sweeps += 1;
                 (gain, processed) = (Gain::ZERO, 0);
                 for r in starts.windows(2) {
@@ -588,12 +595,14 @@ pub(crate) fn local_move<'g, S: Source>(
                 }
             }
         }
+        Schedule::Blocks { .. } => unreachable!("a schedule of refinement"),
         Schedule::Order { ids } => {
             let heavy = heavy(g, ctx.total);
             let light = |v: Node<'g>| heavy.binary_search(&v).is_err();
             let heavy_in_order = take(plan, memory, ids.whole(), |v| !light(v))?;
             done.heavy = u32::try_from(heavy.len()).expect("at most 1,000");
             for _ in 0..MAX_SWEEPS {
+                step();
                 done.sweeps += 1;
                 let frontier = take(plan, memory, ids.whole(), |v| {
                     light(v) && active[v.index()].load(Relaxed)

@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 031df1dfd1be0bf722fd2ba3684784b51a10c6fb687c8a3734975d171b4f5eb2 # shrinks to g = Graph { name: "prop-s4380969681683596991", n: 18, directed: false, src: [11, 3, 12, 16, 15, 9, 8, 7, 16, 6, 5, 7, 9, 4, 4, 14, 0, 0, 5, 1, 10, 13, 5, 2, 14, 15], dst: [12, 4, 13, 17, 16, 8, 9, 7, 17, 7, 6, 8, 10, 4, 5, 15, 0, 1, 6, 2, 11, 14, 6, 3, 14, 16], weight: None, time: None }, resolution = 1.0, iterations = 1, seed = 918
