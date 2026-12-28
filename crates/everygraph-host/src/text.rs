@@ -579,13 +579,29 @@ fn is_plain(word: &str, also: &str) -> bool {
 /// `word` for PowerShell and for `cmd.exe`: in double quotes, the only ones that both read.
 /// A double quote in it is written twice, a backslash before the closing quote too, or it
 /// would escape the quote (`CommandLineToArgvW`), and a control character is left out: no
-/// form of it is read by both. PowerShell still reads `$NAME` in double quotes, and
-/// `cmd.exe` `%NAME%`: no quoting that both take keeps them.
+/// form of it is read by both. `cmd.exe` still reads `%NAME%` in them.
+///
+/// PowerShell runs `$(command)` and reads a backtick inside double quotes, and ends them at
+/// a typographic one, so a file name could run what it holds when the command is pasted. A
+/// word with one of these is in single quotes, in which PowerShell reads nothing; it takes a
+/// typographic single quote for one too. `cmd.exe` knows no single quotes: there such a
+/// command does not find its file, and an `&` in it still ends the command.
 fn windows_word(word: &str) -> String {
     if is_plain(word, "\\") {
         return word.to_owned();
     }
-    let word = word.replace(char::is_control, "").replace('"', "\"\"");
+    let word = word.replace(char::is_control, "");
+    if word.contains(['$', '`', '\u{201c}', '\u{201d}', '\u{201e}']) {
+        let twice = |c: char| match c {
+            '\'' | '\u{2018}'..='\u{201b}' => [Some(c), Some(c)],
+            c => [Some(c), None],
+        };
+        return format!(
+            "'{}'",
+            word.chars().flat_map(twice).flatten().collect::<String>()
+        );
+    }
+    let word = word.replace('"', "\"\"");
     let trailing = &word[word.trim_end_matches('\\').len()..];
     format!("\"{word}{trailing}\"")
 }
@@ -788,6 +804,18 @@ mod tests {
             (r#"a"b"#, r#""a""b""#, r#"'a"b'"#),
             ("", r#""""#, "''"),
             ("a\u{7}b", r#""ab""#, r"$'a\x07b'"),
+            // What PowerShell runs or ends its double quotes at.
+            (
+                r"$(calc) it's.csv",
+                r"'$(calc) it''s.csv'",
+                r"'$(calc) it'\''s.csv'",
+            ),
+            ("a`nb", "'a`nb'", "'a`nb'"),
+            (
+                "a\u{201d}; calc \u{2019}",
+                "'a\u{201d}; calc \u{2019}\u{2019}'",
+                "'a\u{201d}; calc \u{2019}'",
+            ),
         ] {
             assert_eq!(windows_word(word), windows);
             assert_eq!(posix_word(word), posix);
