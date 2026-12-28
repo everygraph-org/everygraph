@@ -18,7 +18,7 @@
 //!   comes first and holds no more values than its bytes can; the data pages hold the
 //!   chunk's values exactly, in encodings the column's type allows.
 //! - **The blocks** of the table are cut in the same walk: a row group, or a part of a large
-//!   one that starts where a page of a column does ([`TUNING`]), so that the threads share the
+//!   one that starts where a page of a column does (`TUNING`), so that the threads share the
 //!   rows of one large group. A page of another column that a block starts inside is read by
 //!   both of its blocks: a block is long enough that this is a small part of the work.
 //! - **Reading** a block takes the largest page, dictionary and step of rows that the walk saw

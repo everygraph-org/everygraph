@@ -55,7 +55,7 @@ fn the_files_of_a_folder_and_of_a_pattern_are_in_the_order_of_their_paths() {
     for file in files {
         write(&dir.join(file), b"bytes");
     }
-    let mut whole = vec![
+    let whole = [
         "in/_day=1/c.parquet",
         "in/a.PARQUET",
         "in/b.parquet",
@@ -76,8 +76,10 @@ fn the_files_of_a_folder_and_of_a_pattern_are_in_the_order_of_their_paths() {
         symlink("day=2", dir.join("in/again")).unwrap();
         symlink("../elsewhere", dir.join("in/other")).unwrap();
         symlink("nothing.parquet", dir.join("in/gone.parquet")).unwrap();
-        whole.push("in/other/e.parquet");
-        assert_eq!(names(dir, "in"), whole);
+        assert_eq!(
+            names(dir, "in"),
+            [&whole[..], &["in/other/e.parquet"]].concat()
+        );
     }
 }
 

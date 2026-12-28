@@ -124,7 +124,7 @@ impl Sample {
     /// the first come back (`Hubs`). Of a table of nodes, its rows count: each names a node.
     /// `None` for a compressed text, which has no blocks until it is decompressed. The blocks
     /// are read into buffers of their own and the identifiers of the first kept, of at most
-    /// [`SAMPLED_ROWS`], 8 bytes each, both reserved in `memory`.
+    /// `SAMPLED_ROWS`, 8 bytes each, both reserved in `memory`.
     ///
     /// # Errors
     ///

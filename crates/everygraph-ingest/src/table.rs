@@ -6,9 +6,8 @@
 //! Text ([`TextReader`]) and Parquet ([`ParquetTable`]) give their rows through it, and a
 //! caller can give columns that it holds in memory. Integers go in as integers, text as bytes
 //! with where each value ends, and a column that names its values by their positions in a
-//! dictionary as these positions ([`Keys::Coded`]). The build knows nothing else of its input, so the same
-//! rows with the same [`Columns`] give the same graph, whatever holds them. [`Either`] is a table
-//! of one of two kinds, known when it is opened.
+//! dictionary as these positions ([`Keys::Coded`]). The build knows nothing else of its input, so
+//! the same rows with the same [`Columns`] give the same graph, whatever holds them.
 
 use std::ops::Range;
 
@@ -322,7 +321,7 @@ pub trait EdgeTable: Sync {
 
     /// What the first `rows` rows of block `block`, of edges, are of all the edges: the part and
     /// the whole, in a measure that the rows follow. A text gives the bytes of the whole block:
-    /// none has more than [`SAMPLED_ROWS`].
+    /// none has more than `SAMPLED_ROWS`.
     fn share(&self, block: usize, rows: u64) -> (u64, u64);
 
     /// What makes it ready to be read holds, before it has blocks: what decompresses a text.
