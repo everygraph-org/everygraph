@@ -176,7 +176,7 @@ class Record(unittest.TestCase):
     def test_a_second_run_changes_nothing_and_one_after_a_failure_ends_the_work(self):
         self.gh.issue(41, "No boxes yet.")
         lines = [x[6:] for x in ISSUE.splitlines() if x.startswith("- [ ] ")]
-        self.gh.pr(9, "Closes #40\nBOX #41: The reader names its file\n"
+        self.gh.pr(9, "Closes #40\n- BOX #41: The reader names its file\n"
                       + "".join(f"- [x] {x} — `t`\n" for x in lines))
         self.gh.fail = "issue close"
         # A failure of one pull request leaves the record of the next.
@@ -220,6 +220,14 @@ class Record(unittest.TestCase):
             self.gh.writes.clear()
             self.record(*order)
             self.assertEqual(self.gh.writes, [])
+
+    def test_a_box_line_in_another_form_is_refused(self):
+        self.gh.issue(40, "- [ ] One")
+        for line in ("**BOX #40: Two**", "- [ ] BOX #40: Two", "BOX #40 Two"):
+            with self.subTest(line):
+                self.gh.pr(5, f"Part of #40\n{line}\n", state="OPEN")
+                self.assertEqual(self.record("--check", 5), (1, [
+                    f"PR #5: a BOX line of PR #5 is not in the form `BOX #N: text`: {line}"]))
 
     def test_a_closes_left_with_an_open_box_does_not_stay_closed(self):
         self.gh.issue(40, "- [ ] One")
