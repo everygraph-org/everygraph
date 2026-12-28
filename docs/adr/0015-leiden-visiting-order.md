@@ -3,7 +3,8 @@
 - **Status:** accepted
 - **Open:** #1134, what refinement reads on com-friendster at three budgets
 - **Open:** #60, Leiden out of core
-- **Open:** #455, the number of iterations, the rule that stops a sweep, and block order against id order on more families
+- **Open:** #455, the number of iterations, the rule that stops a sweep and the one that ends an
+  iteration, and block order against id order on more families
 - **Open:** #61, our quality against the reference tools on six families of graphs
 - **Open:** #259, where the time goes
 - **Open:** #1021, a second quotient graph planned from its own count
@@ -100,15 +101,22 @@ graphs, below on one by 0.0001, and the seeds do not tell them apart on the othe
 ([FINDINGS](../FINDINGS.md#quality-of-the-communities)).
 
 **Refinement in blocks.** It reads the file 1.1 to 1.7 times on six graphs, in place of 15 to 54
-with a draw for each node. The quality is in or above the spread between seeds of that draw in all
-of 18 cases: the best gain and the random one, one iteration and three, with and without
-directions. In a prototype, level 0 of Friendster in 8 GiB read 84 GB in place of 296, in 0.37 to
-0.41 of the time ([FINDINGS](../FINDINGS.md#communities-below-the-memory-of-the-graph)).
+with a draw for each node. The quality is in or above the spread between seeds of that draw in
+all of 18 cases: the best gain and the random one, one iteration and three, with and without
+directions. Long chains lose a little: a path of 300,000 nodes goes from 0.99575 to 0.99516,
+lower with every seed, and europe-osm with three iterations from 0.99892 to 0.99891. With one
+iteration europe-osm gains 0.0001. No rule for these graphs alone is worth a second order. In a
+prototype, level 0 of Friendster in 8 GiB read 84 GB in place of 296, in 0.37 to 0.41 of the time
+([FINDINGS](../FINDINGS.md#communities-below-the-memory-of-the-graph)).
 
 **Where an iteration ends.** An iteration that ends where no node moves stops at the blocks of a
 graph whose groups hold blocks, and more iterations change nothing. The present rule finds the
-groups with every seed. It lowers the modularity in none of 224 pairs of runs. It costs up to 1.15
-times the instructions on three iterations of small graphs, and nothing on the real ones.
+groups with every seed. It lowers the modularity in none of 224 pairs of runs. It costs nothing
+on the real graphs measured, and up to 1.22 times the instructions with three iterations on
+graphs with planted groups. **On a forest it costs 1.10 times with one iteration and 1.57 with
+three, and gives nothing:** level after level, no node moves and refinement still joins some. The
+rule stays, because to end too early gives a wrong picture of the groups with nothing said, and
+the other error is only time. #455 looks for a rule that sees both cases.
 
 **The memory.** Friendster on 16 threads holds 17.2 GB in the ledger. Its plan says 66.7 GB at the
 start and 30.3 GB once the first quotient graph is counted. com-livejournal runs in 1 GB on one
@@ -153,5 +161,5 @@ communities.
 - Three iterations fall below the best reference tool by more than that spread. They do on
   web-google, by 0.0001, and on two LFR graphs, by 0.0003 ([FINDINGS](../FINDINGS.md#quality-of-the-communities), #455).
 - The reads of refinement do not follow the model on com-friendster (#1134).
-- On some graph the levels after one where no node moves take much of the time and bring nothing.
+- A rule that costs less on forests also finds the nested groups with every seed (#455).
 - A graph where the wide rows take more time than all the others.

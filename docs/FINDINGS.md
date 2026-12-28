@@ -271,14 +271,24 @@ and F3-05.
 - **A low resolution stops early on a road graph** with the usual three iterations. The map uses
   the deep setting there.
 
-**Refinement in the blocks of local moving** has the quality of a sub-round drawn for each node. In
-none of 18 cases is its median Q, over 7 seeds, below the range of the other rule: web-google,
+**Refinement in the blocks of local moving** has the quality of a sub-round drawn for each node on
+most graphs, and loses a little on long chains. In none of 18 cases is its median Q, over 7 seeds,
+below the range of the other rule: web-google,
 roadnet-ca, com-livejournal and com-orkut with the best gain at one and three iterations and with
 the random gain at one, and web-google, soc-epinions1 and cit-patents with directions, both
 gains. On roadnet-ca it is above, by 0.0001 to 0.0002. The weakest case is soc-epinions1: lower on
 5 and 6 seeds of 7, by a mean of 0.0004 and 0.0005, where the seeds spread over 0.016. One hash at
 1, 4 and 16 threads. (`bench/results/refinement-ooc/exploratory/`, `20261228-quality`,
 `-ending-order` and `-hash`; raw lists in memory, a limit of 8 GiB, seeds 11 to 17.)
+
+Two families show a difference that the seeds confirm. Median Q, with the least and the largest:
+
+| Graph | Iterations | A draw for each node | A draw for each block | Lower on |
+|---|--:|---|---|--:|
+| Path of 300,000 nodes, ids in order, best gain | 1 | 0.99575 [0.99569, 0.99583] | 0.99516 [0.99509, 0.99520] | 7 of 7 |
+| The same, random gain | 1 | 0.99568 [0.99564, 0.99574] | 0.99502 [0.99490, 0.99506] | 7 of 7 |
+| europe-osm, best gain | 3 | 0.99892 [0.99892, 0.99893] | 0.99891 [0.99890, 0.99891] | 5 of 5 |
+| europe-osm, best gain | 1 | 0.99838 [0.99837, 0.99839] | 0.99850 [0.99848, 0.99852] | 0 of 5 |
 
 **An iteration ends when refinement joins nothing,** not when no node moves. With the second rule,
 these runs ended on a level where a community still held several refined nodes. Median Q over
@@ -298,9 +308,15 @@ seeds 11 to 17, and instructions as a ratio (`20261228-ending-rule`, `-counter`,
 | web-google | 3 | 2 of 21 | 0.97812 | 0.97812 | 1.00 |
 | com-orkut | 1 | 1 of 7 | 0.67523 | 0.67523 | 1.00 |
 | com-orkut | 3 | 11 of 21 | 0.69269 | 0.69279 | 1.00 |
+| forest-20 | 1 | not counted | equal | equal | 1.10 |
+| forest-20 | 3 | not counted | equal | equal | 1.57 |
 
 - On nested-sbm-0.4 the seeds 1 to 7 show the gain: 3 of them ended at 0.596 to 0.598, and all 7
   now reach 0.80052 (`20261228-ending-seeds-1-7`).
+- **On a forest the rule costs and gives nothing.** With three iterations a run on forest-20 (seeds
+  21 to 25) builds 30 levels in place of 11. In the second and the third iteration no node moves on
+  any level, and Q is the same to five decimals. Two planted graphs of 300,000 nodes take 1.16 and
+  1.22 times the instructions with three iterations, for a small gain of Q (#455).
 - Q falls in none of 224 pairs of runs, those with the random gain included. One iteration of the
   LFR graphs and of web-google, and all of roadnet-ca and com-livejournal, give the same partition.
 
