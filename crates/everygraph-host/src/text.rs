@@ -559,7 +559,7 @@ pub(crate) fn cut(text: &str, width: usize) -> String {
 }
 
 /// `word` of a command, quoted where it needs it for the shells of the system that this
-/// program runs on ([`posix_word`], [`windows_word`]).
+/// program runs on: a POSIX shell, or PowerShell and `cmd.exe`.
 #[must_use]
 pub fn shell_word(word: &str) -> String {
     if cfg!(windows) {
