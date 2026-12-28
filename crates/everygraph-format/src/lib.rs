@@ -38,3 +38,5 @@ pub mod columns;
 pub mod container;
 pub mod identity;
 pub mod verify;
+
+pub mod trial_blocks;

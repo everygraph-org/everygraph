@@ -22,6 +22,7 @@ everygraph-kernels = { path = "../everygraph-kernels" }
 everygraph-oracle = { path = "../everygraph-oracle" }
 
 [dev-dependencies]
+libc = "0.2"
 everygraph-format = { path = "../everygraph-format" }
 everygraph-io = { path = "../everygraph-io" }
 # Leiden's arms are in the grid.

@@ -66,6 +66,7 @@ pub struct Adjacency<'a> {
     /// The short lists of line `apart.0`, when `data` does not hold them.
     apart: (usize, Bytes<'a>),
     decoder: Decoder,
+    blocks: Option<&'a crate::trial_blocks::Blocks>,
 }
 
 /// Where the bytes of a list are, and how to read them.
@@ -182,7 +183,31 @@ impl<'a> Adjacency<'a> {
             data,
             apart: (last, apart),
             decoder: Decoder::best(),
+            blocks: None,
         })
+    }
+
+    /// Trial.
+    #[must_use]
+    pub fn with_blocks(self, blocks: Option<&'a crate::trial_blocks::Blocks>) -> Self {
+        Self { blocks, ..self }
+    }
+
+    #[inline(always)]
+    fn checked(&self, v: u32, place: &Place<'_>) -> Result<(), DecodeError> {
+        let Some(blocks) = self.blocks else { return Ok(()) };
+        let len = if place.code == LONG { place.record } else { (usize::from(place.code >> 2) * (usize::from(place.code & 3) + 1)) as u64 };
+        if len == 0 { return Ok(()); }
+        let at = (place.bytes.as_ptr() as usize - self.data.bytes.as_ptr() as usize) as u64;
+        if blocks.check(0, self.data.bytes, at..at + len) { Ok(()) } else { Err(corrupt(v)) }
+    }
+
+    fn checked_nodes(&self, nodes: Range<u32>) -> Result<(), DecodeError> {
+        let Some(blocks) = self.blocks.filter(|b| !b.done()) else { return Ok(()) };
+        for range in self.index.data_ranges(nodes.clone()) {
+            if !blocks.check(0, self.data.bytes, range) { return Err(DecodeError { first: nodes.start, end: nodes.end }); }
+        }
+        Ok(())
     }
 
     /// The same adjacency read with another decoder.
@@ -306,6 +331,7 @@ impl<'a> Adjacency<'a> {
     ) -> Result<&'b [u32], ListError> {
         let k = with_kernel!(self.decoder, |kernel| {
             let (head, place) = self.find(kernel, v.get(), k);
+            self.checked(v.get(), &place)?;
             let kept = usize_of(place.kept);
             if buf.len() < kept + SLACK {
                 grow_held(buf, kept + SLACK, held)?;
@@ -370,6 +396,7 @@ impl<'a> Adjacency<'a> {
             batch.clear();
             let (head, place) = self.find(kernel, v.get(), usize::MAX);
             batch.grow(usize_of(head.degree));
+            self.checked(v.get(), &place)?;
             place.read(kernel, &head, &mut batch.targets)?;
             Ok(head.list(&batch.targets[..usize_of(head.degree)]))
         })
@@ -384,6 +411,7 @@ impl<'a> Adjacency<'a> {
         out: &mut [u32],
         ends: &mut [u64],
     ) -> Result<(), DecodeError> {
+        self.checked_nodes(nodes.clone())?;
         let run = with_kernel!(self.decoder, |kernel| self.run(
             kernel,
             nodes.clone(),
@@ -555,6 +583,22 @@ impl<'a> Adjacency<'a> {
         }
         batch.grow(end);
         let mut out = &mut batch.targets[start..];
+        if let Some(blocks) = self.blocks.filter(|b| !b.done()) {
+            if far {
+                for (place, head) in places.iter().zip(&batch.heads[first..]) { self.checked(head.node, place)?; }
+            } else {
+                let base = self.data.bytes.as_ptr() as usize;
+                let (mut from, mut to) = (usize::MAX, 0);
+                for place in places {
+                    if place.kept == 0 { continue; }
+                    let len = if place.code == LONG { place.record as usize } else { usize::from(place.code >> 2) * (usize::from(place.code & 3) + 1) };
+                    let at = place.bytes.as_ptr() as usize;
+                    from = from.min(at);
+                    to = to.max(at + len);
+                }
+                if from < to && !blocks.check(0, self.data.bytes, (from - base) as u64..(to - base) as u64) { return Err(corrupt(group[0])); }
+            }
+        }
         for (place, head) in places.iter().zip(&batch.heads[first..]) {
             place.read(kernel, head, out)?;
             out = &mut out[usize_of(place.kept)..];
@@ -623,6 +667,7 @@ impl<'a> Adjacency<'a> {
                 from.is_multiple_of(4) && 4 <= from && from < to && to <= d,
                 "entries {from}..{to} of a list of {d}"
             );
+            self.checked(v.get(), &place)?;
             if place.code != LONG {
                 batch.grow(d);
                 place.read(kernel, &head, &mut batch.targets)?;

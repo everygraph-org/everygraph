@@ -116,6 +116,7 @@ struct Stream<'a> {
     advice: AtomicU8,
     /// Bytes read from `data` so far.
     read: AtomicU64,
+    blocks: Option<&'a everygraph_format::trial_blocks::Blocks>,
 }
 
 impl fmt::Debug for Compressed<'_> {
@@ -187,8 +188,19 @@ impl<'a> Compressed<'a> {
                 window: rounded(window),
                 advice: AtomicU8::new(NONE),
                 read: AtomicU64::new(0),
+                blocks: None,
             }),
         })
+    }
+
+    /// Trial.
+    #[must_use]
+    pub fn with_blocks(mut self, blocks: Option<&'a everygraph_format::trial_blocks::Blocks>) -> Self {
+        match &mut self.backing {
+            Backing::Memory { adjacency, .. } => *adjacency = adjacency.with_blocks(blocks),
+            Backing::Stream(s) => s.blocks = blocks,
+        }
+        self
     }
 
     /// As [`Source::scan_prefixes`], with whole lists for a `prefix` of `None`: the nodes of each
@@ -485,6 +497,7 @@ impl Stream<'_> {
             .checked_next_multiple_of(ALIGN)
             .unwrap_or(u64::MAX)
             .min(self.data.len());
+        let Range { start, end } = match self.blocks { Some(b) => b.whole(start..end), None => start..end };
         let len = end - start;
         let held = b.bytes.clone();
         // What the buffer holds ends at a multiple of 4 KiB, or where the data part does.
@@ -498,6 +511,9 @@ impl Stream<'_> {
         self.data.read_at(start + kept as u64, read)?;
         self.read.fetch_add(read.len() as u64, Relaxed);
         b.bytes = start..end;
+        if let Some(blocks) = self.blocks {
+            if !blocks.check(start, b.buf.as_slice(), start..end) { return Err(Error::Invalid("damaged")); }
+        }
         Ok(())
     }
 

@@ -16,6 +16,7 @@ publish.workspace = true
 # detection of SSE4.1 and AVX2.
 blake3 = { version = "1.8", default-features = false, features = ["std", "pure"] }
 # A library does not decide whether threads exist (CONTRIBUTING.md, "Crates").
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
 everygraph-core = { path = "../everygraph-core", default-features = false }
 
 [dev-dependencies]

@@ -543,6 +543,7 @@ dependencies = [
  "everygraph-oracle",
  "everygraph-query",
  "flate2",
+ "libc",
  "ruzstd",
 ]
 
@@ -583,6 +584,7 @@ dependencies = [
  "everygraph-io",
  "everygraph-oracle",
  "proptest",
+ "xxhash-rust",
 ]
 
 [[package]]
