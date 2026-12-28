@@ -94,10 +94,10 @@
 0023-tree-u-s111	quality	06730f254c684448
 0023-tree-u-s111	weighted	a16fa224260d13e9
 0023-tree-u-s111	weighted cpm	5bbd46e55bae43fb
-0024-tree-u-s112	default	bacdaba99f80f3a0
-0024-tree-u-s112	quality	98c2a2b48d152959
-0024-tree-u-s112	weighted	42158a7a5ae50bd9
-0024-tree-u-s112	weighted cpm	efe5f5ee7e6b36a5
+0024-tree-u-s112	default	3f70b63f594b777e
+0024-tree-u-s112	quality	85b2762d3dc9c52f
+0024-tree-u-s112	weighted	ed3870cb0d90326d
+0024-tree-u-s112	weighted cpm	15a23c32ba6c7011
 0025-union-u-s113	default	1b2d1a9fc21f7c7c
 0025-union-u-s113	quality	206afe974952aece
 0025-union-u-s113	weighted	87dbd5ff47b79424
@@ -110,10 +110,10 @@
 0027-hub_near_chunk-u-s201	quality	5837891bfe2070ca
 0027-hub_near_chunk-u-s201	weighted	6ebad27677663085
 0027-hub_near_chunk-u-s201	weighted cpm	28d46d16f6f33618
-0028-hub_near_chunk-u-s202	default	a1c4e0d1364e4ba9
-0028-hub_near_chunk-u-s202	quality	e82d09a918133810
-0028-hub_near_chunk-u-s202	weighted	8f274b75f520be6c
-0028-hub_near_chunk-u-s202	weighted cpm	8f2e00d6a14b4a70
+0028-hub_near_chunk-u-s202	default	4428ae24b1ea475f
+0028-hub_near_chunk-u-s202	quality	f2da62d18ad52e4c
+0028-hub_near_chunk-u-s202	weighted	0bd86c952359c0d3
+0028-hub_near_chunk-u-s202	weighted cpm	e689522a56a755cd
 0029-block_aligned-u-s203	default	94d1a3b52d84b0dd
 0029-block_aligned-u-s203	quality	0fd5bc6478215d7c
 0029-block_aligned-u-s203	weighted	983d23fac499f2ff
@@ -126,14 +126,14 @@
 0031-block_aligned-u-s205	quality	fadffac873b89bf8
 0031-block_aligned-u-s205	weighted	5145a5c543d2848c
 0031-block_aligned-u-s205	weighted cpm	68316b6a83fb4f39
-0032-block_aligned-u-s206	default	35d99f0fb8ad6108
-0032-block_aligned-u-s206	quality	9dfd0459bda5be24
-0032-block_aligned-u-s206	weighted	43ad1fd2217f305d
-0032-block_aligned-u-s206	weighted cpm	7bb8bc69ebd44d7f
-0033-block_aligned-u-s207	default	a7a969eecfd25787
-0033-block_aligned-u-s207	quality	fdb03a3b0d2ff3f1
-0033-block_aligned-u-s207	weighted	a6ec30dff539401b
-0033-block_aligned-u-s207	weighted cpm	0dd42ca8a8614a32
+0032-block_aligned-u-s206	default	b7ca9b139d4358f5
+0032-block_aligned-u-s206	quality	3327ff37fda4a82d
+0032-block_aligned-u-s206	weighted	034733a8d62362f5
+0032-block_aligned-u-s206	weighted cpm	c8f959d04b921051
+0033-block_aligned-u-s207	default	67eab017dedadbe6
+0033-block_aligned-u-s207	quality	d49b0eab7751c3dd
+0033-block_aligned-u-s207	weighted	74184676f4447ba0
+0033-block_aligned-u-s207	weighted cpm	13d13a62334d58e5
 0034-empty-d-s0	default	81d23fd7003c2305
 0034-empty-d-s0	quality	81d23fd7003c2305
 0034-empty-d-s0	weighted	81d23fd7003c2305
@@ -230,10 +230,10 @@
 0057-tree-d-s111	quality	06730f254c684448
 0057-tree-d-s111	weighted	a16fa224260d13e9
 0057-tree-d-s111	weighted cpm	5bbd46e55bae43fb
-0058-tree-d-s112	default	bacdaba99f80f3a0
-0058-tree-d-s112	quality	98c2a2b48d152959
-0058-tree-d-s112	weighted	42158a7a5ae50bd9
-0058-tree-d-s112	weighted cpm	efe5f5ee7e6b36a5
+0058-tree-d-s112	default	3f70b63f594b777e
+0058-tree-d-s112	quality	85b2762d3dc9c52f
+0058-tree-d-s112	weighted	ed3870cb0d90326d
+0058-tree-d-s112	weighted cpm	15a23c32ba6c7011
 0059-union-d-s113	default	1b2d1a9fc21f7c7c
 0059-union-d-s113	quality	206afe974952aece
 0059-union-d-s113	weighted	87dbd5ff47b79424
@@ -246,10 +246,10 @@
 0061-hub_near_chunk-d-s201	quality	5837891bfe2070ca
 0061-hub_near_chunk-d-s201	weighted	6ebad27677663085
 0061-hub_near_chunk-d-s201	weighted cpm	28d46d16f6f33618
-0062-hub_near_chunk-d-s202	default	a1c4e0d1364e4ba9
-0062-hub_near_chunk-d-s202	quality	e82d09a918133810
-0062-hub_near_chunk-d-s202	weighted	8f274b75f520be6c
-0062-hub_near_chunk-d-s202	weighted cpm	8f2e00d6a14b4a70
+0062-hub_near_chunk-d-s202	default	4428ae24b1ea475f
+0062-hub_near_chunk-d-s202	quality	f2da62d18ad52e4c
+0062-hub_near_chunk-d-s202	weighted	0bd86c952359c0d3
+0062-hub_near_chunk-d-s202	weighted cpm	e689522a56a755cd
 0063-block_aligned-d-s203	default	94d1a3b52d84b0dd
 0063-block_aligned-d-s203	quality	0fd5bc6478215d7c
 0063-block_aligned-d-s203	weighted	983d23fac499f2ff
@@ -262,14 +262,14 @@
 0065-block_aligned-d-s205	quality	fadffac873b89bf8
 0065-block_aligned-d-s205	weighted	5145a5c543d2848c
 0065-block_aligned-d-s205	weighted cpm	68316b6a83fb4f39
-0066-block_aligned-d-s206	default	35d99f0fb8ad6108
-0066-block_aligned-d-s206	quality	9dfd0459bda5be24
-0066-block_aligned-d-s206	weighted	43ad1fd2217f305d
-0066-block_aligned-d-s206	weighted cpm	7bb8bc69ebd44d7f
-0067-block_aligned-d-s207	default	a7a969eecfd25787
-0067-block_aligned-d-s207	quality	fdb03a3b0d2ff3f1
-0067-block_aligned-d-s207	weighted	a6ec30dff539401b
-0067-block_aligned-d-s207	weighted cpm	0dd42ca8a8614a32
+0066-block_aligned-d-s206	default	b7ca9b139d4358f5
+0066-block_aligned-d-s206	quality	3327ff37fda4a82d
+0066-block_aligned-d-s206	weighted	034733a8d62362f5
+0066-block_aligned-d-s206	weighted cpm	c8f959d04b921051
+0067-block_aligned-d-s207	default	67eab017dedadbe6
+0067-block_aligned-d-s207	quality	d49b0eab7751c3dd
+0067-block_aligned-d-s207	weighted	74184676f4447ba0
+0067-block_aligned-d-s207	weighted cpm	13d13a62334d58e5
 0068-gnm-d-s1000	default	725f7da88685163c
 0068-gnm-d-s1000	quality	c22a0eb61045ca5b
 0068-gnm-d-s1000	weighted	ad613fb21b2a719c
@@ -390,10 +390,10 @@
 0097-tree-u-s1029	quality	56004563153fbd50
 0097-tree-u-s1029	weighted	b41614c2f509a7ca
 0097-tree-u-s1029	weighted cpm	74b01b466918d271
-0098-gnm-u-s1030	default	6111c9778a3ca7ea
-0098-gnm-u-s1030	quality	563131018d62c313
-0098-gnm-u-s1030	weighted	52745c11f8d950c9
-0098-gnm-u-s1030	weighted cpm	d50666730ea5595f
+0098-gnm-u-s1030	default	e3278bf6ab1c3907
+0098-gnm-u-s1030	quality	4e9090c34cfc88aa
+0098-gnm-u-s1030	weighted	dc96ea095f6b4c3e
+0098-gnm-u-s1030	weighted cpm	5b30cfca343cfb9c
 0099-gnm-u-s1031	default	9994d8439dddb566
 0099-gnm-u-s1031	quality	da6fdd8d6f203108
 0099-gnm-u-s1031	weighted	218cc70e1ec9fa35
@@ -410,10 +410,10 @@
 0102-union-u-s1034	quality	31a1398ae9000c56
 0102-union-u-s1034	weighted	1138f28c75e9a9e5
 0102-union-u-s1034	weighted cpm	03a74c7c03e5810e
-0103-gnm-u-s1035	default	7e02d5585591af57
-0103-gnm-u-s1035	quality	2033de2637e36c7c
-0103-gnm-u-s1035	weighted	4cd176c385cb1390
-0103-gnm-u-s1035	weighted cpm	81e6bc303f83a30c
+0103-gnm-u-s1035	default	7add544b0c545ee6
+0103-gnm-u-s1035	quality	93b397b709b4dd55
+0103-gnm-u-s1035	weighted	d02c788b2bba2819
+0103-gnm-u-s1035	weighted cpm	b23254ad54c073fe
 0104-gnm-d-s1036	default	270873984b9afa42
 0104-gnm-d-s1036	quality	8bea72bda9d88d8f
 0104-gnm-d-s1036	weighted	baa940f011bfdeed
@@ -578,10 +578,10 @@
 0144-union-d-s1076	quality	05ae3687264690f6
 0144-union-d-s1076	weighted	0a9b28f54a35642e
 0144-union-d-s1076	weighted cpm	48851bc33f84850e
-0145-power_law-d-s1077	default	acff9b1469bc22b5
-0145-power_law-d-s1077	quality	2da07447cca6ee02
-0145-power_law-d-s1077	weighted	0ada7ac3bb6012d8
-0145-power_law-d-s1077	weighted cpm	654b8104b3788e20
+0145-power_law-d-s1077	default	22e21f5c0e351b22
+0145-power_law-d-s1077	quality	d68f52e5fd3ca75f
+0145-power_law-d-s1077	weighted	ceb962e6ea73117d
+0145-power_law-d-s1077	weighted cpm	840eb26641d63e05
 0146-gnm-u-s1078	default	27010c05ac5f9df9
 0146-gnm-u-s1078	quality	7b86be6ac8bad471
 0146-gnm-u-s1078	weighted	f96d1f2a16d5acae
@@ -662,10 +662,10 @@
 0165-union-u-s1097	quality	105cad1c377c8975
 0165-union-u-s1097	weighted	491c89466fa5d788
 0165-union-u-s1097	weighted cpm	2bd213ff07a40240
-0166-planted-u-s1098	default	5d737a4ddc0f3fc5
-0166-planted-u-s1098	quality	bb05a3054e60f276
-0166-planted-u-s1098	weighted	0361bf3e0ba31d1a
-0166-planted-u-s1098	weighted cpm	64bbce6a7fde461e
+0166-planted-u-s1098	default	e2e019a9bb60d283
+0166-planted-u-s1098	quality	d7a33cd270942245
+0166-planted-u-s1098	weighted	d974f5e357c31c27
+0166-planted-u-s1098	weighted cpm	b7aac5532df6a5e0
 0167-power_law-u-s1099	default	404b941e5cb4b12f
 0167-power_law-u-s1099	quality	f620bd79ad203209
 0167-power_law-u-s1099	weighted	2329ded2b39f8946
@@ -718,10 +718,10 @@
 0179-power_law-u-s1111	quality	73401e5953b3cf1d
 0179-power_law-u-s1111	weighted	c4a89df9d3462372
 0179-power_law-u-s1111	weighted cpm	b39a53b9347d6971
-0180-gnm-u-s1112	default	99ce8459aeacd32e
-0180-gnm-u-s1112	quality	3dd0d8aa2eb8b089
-0180-gnm-u-s1112	weighted	80cb63a6d18f477d
-0180-gnm-u-s1112	weighted cpm	60b6623f5bfc3b06
+0180-gnm-u-s1112	default	a4181b2a28bb9170
+0180-gnm-u-s1112	quality	dfbfcb223fa4bc5b
+0180-gnm-u-s1112	weighted	c10596e4affe2b07
+0180-gnm-u-s1112	weighted cpm	bacf4f98f08cdcd1
 0181-star-d-s1113	default	3e1e3467622e5595
 0181-star-d-s1113	quality	3e1e3467622e5595
 0181-star-d-s1113	weighted	1a767e2f6b1edc20
@@ -882,10 +882,10 @@
 0220-tree-u-s1152	quality	7cae126e7157f017
 0220-tree-u-s1152	weighted	7c66af8cc751adbd
 0220-tree-u-s1152	weighted cpm	4d9c13b4c889f029
-0221-planted-u-s1153	default	46781f1377070e7a
-0221-planted-u-s1153	quality	48c956c68923ba07
-0221-planted-u-s1153	weighted	cf7a3c4d02675e65
-0221-planted-u-s1153	weighted cpm	57b5851223c70c28
+0221-planted-u-s1153	default	a33c1a7901fa911d
+0221-planted-u-s1153	quality	b4ddcecec74ddabf
+0221-planted-u-s1153	weighted	d5969a8586806f75
+0221-planted-u-s1153	weighted cpm	191bd2ad2a78c954
 0222-union-d-s1154	default	aebe20786fd746ff
 0222-union-d-s1154	quality	859a6ccf35a4dd34
 0222-union-d-s1154	weighted	0ed9cbf2a26e9e9d
@@ -1006,10 +1006,10 @@
 0251-tree-u-s1183	quality	12dcd2a3eb97c838
 0251-tree-u-s1183	weighted	dc07c69d156bd7db
 0251-tree-u-s1183	weighted cpm	da5d6f82d00b81eb
-0252-grid-u-s1184	default	8aec55f2d4dfbafc
-0252-grid-u-s1184	quality	f191259593278c99
-0252-grid-u-s1184	weighted	0b06b76ab1e8b4d9
-0252-grid-u-s1184	weighted cpm	84f228254fd35f0f
+0252-grid-u-s1184	default	d2488e605a273995
+0252-grid-u-s1184	quality	f9f15ae5e6682231
+0252-grid-u-s1184	weighted	4fba6cffb9cdd53c
+0252-grid-u-s1184	weighted cpm	b421579bfa4ba763
 0253-gnp-u-s1185	default	c5d33a31274d033c
 0253-gnp-u-s1185	quality	4ee5735bb5d34d91
 0253-gnp-u-s1185	weighted	d74ab2b8ba69680a
@@ -1242,15 +1242,15 @@
 0310-planted-d-s604	quality	a3f296107ab2b630
 0310-planted-d-s604	weighted	7d70a49b74d1d463
 0310-planted-d-s604	weighted cpm	81994adb52152479
-blocks	default	66f9bcbaa8ded59f
-blocks	quality	3aeb8549319781a0
-blocks	weighted	6b6daba19ab22a83
-blocks	weighted cpm	ceba6574c68d0fea
-cliques	default	f79d217c9266f1ec
-cliques	quality	657c03c4f617cfdf
-cliques	weighted	c8597d55c08458ba
-cliques	weighted cpm	3492cb480677cf72
-hubs	default	bdb0bce61e7979f8
-hubs	quality	67f892c83a8ebcee
-hubs	weighted	6cb189669aa25852
-hubs	weighted cpm	b2e17b9297ad5838
+blocks	default	62b37122256de9e6
+blocks	quality	a59efc7afb610888
+blocks	weighted	1801e0a063d491c1
+blocks	weighted cpm	24923942899c0bbf
+cliques	default	a31b3fb63b96707d
+cliques	quality	5e900fe7ac2d1203
+cliques	weighted	cbdf4a11815145a7
+cliques	weighted cpm	f1f45597623b8575
+hubs	default	776fd6ed23e083af
+hubs	quality	9f59919bb61ad940
+hubs	weighted	36f928a969d08249
+hubs	weighted cpm	e34ef591e841a9dc
