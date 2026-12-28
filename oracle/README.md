@@ -261,7 +261,24 @@ scikit-learn, igraph, NetworkX, leidenalg or the definition:
 `NAME@random` is the graph with its nodes renumbered at random, and `NAME@ORDER` with the new
 places of the file `WORK/NAME/ORDER.u32`. Its rows say what of the partition of the first
 graph, at the same seed, is kept: a structure that moves with the ids or the seed is not one
-of the graph.
+of the graph. The order `bp`, by recursive bisection, comes from the lab's program, which no
+longer builds whole; from an empty directory DIR, with WORK/NAME prepared by a run on NAME:
+
+```sh
+git archive 9f0476a5d069 | tar -x -C DIR && cd DIR/lab/m1-09-hierarchy-order
+sed -i -e '/^mod eval;/d' -e '/eval::main/d' -e 's/eval::permute(.*)/load(Path::new(""))/' src/main.rs
+cargo build --release
+target/release/m109 order --graph WORK/NAME --method bp --out WORK/NAME/bp.u32
+```
+
+The orders behind the rows in `docs/FINDINGS.md`, the same at 4 and 16 threads, have these
+SHA-256:
+
+| Graph | `bp.u32` |
+|---|---|
+| web-google | `5f89a79e0aa334dc88a5a61d8c5acd8531de32cc768a3ce15c8f522eb31671fb` |
+| roadnet-ca | `e6a7a7874c4f37a8e5580d6d9b978209f0735f3eec33f66d80f88de9b10d0ba5` |
+| wiki-clickstream | `49992181c625b350ac810cfa42f6c8654883ae7490736eafccbb4928abc40bde` |
 
 **What runs where.** `run-quality.sh`, in the job `quality` of `oracle.yml` each night, runs
 the small graphs and the planted ones; the table is in the run's summary. The larger graphs

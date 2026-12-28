@@ -2805,8 +2805,9 @@ igraph's Leiden (2 iterations) and multilevel, leidenalg (2 iterations) and GVE-
   are #455's to decide.
 - **w-karate** (34 nodes): the exact optimum is 0.4362. The default finds it with 1 seed of
   7, 3 iterations with 3, NetworKit's and igraph's Leiden with 1 and leidenalg with 2; the
-  other seeds end in one of a few local optima. The gap is the choice of the seed on a graph this small. On karate the
-  optimum, 0.4198, is what 3 iterations always give, and the default with 3 seeds of 7.
+  other seeds end in one of a few local optima. The gap is the choice of the seed on a graph
+  this small. On karate the optimum, 0.4198, is what 3 iterations always give, and the
+  default with 3 seeds of 7.
 - **Connected communities:** no partition of Everygraph, of NetworKit's, igraph's or
   leidenalg's Leiden or of GVE-Leiden has a disconnected community. The two Louvain
   implementations, PLM and igraph's multilevel, leave some in 56 of their 154 partitions
@@ -2824,8 +2825,7 @@ igraph's Leiden (2 iterations) and multilevel, leidenalg (2 iterations) and GVE-
   0.14.
 - **SNAP's 5,000 best groups:** the community that fits a group best holds 0.97 of its
   nodes on com-livejournal and 0.86 on com-youtube, but is far larger (precision 0.11 and
-  0.01). No tool has a precision above 0.17 and
-  0.022 at γ = 1.
+  0.01). No tool has a precision above 0.17 and 0.022 at γ = 1.
 
 **Deterministic against fast.** The seeds tell the two apart on two of the twelve graphs:
 the fast mode is 0.0002 above on roadnet-ca, as in § F3-02, and 0.018 below on the synthetic
@@ -2835,8 +2835,8 @@ planted graphs it is above by 0.0002 on lfr-0.2 (p 0.0006), and by 0.028 and 0.0
 nested-sbm-0.2 and 0.4 (p 0.04 and 0.19), where the defect below stops the default on more
 seeds.
 
-**Planted communities.** Each planted community is connected (a run refuses the graph
-otherwise). "Recovered" is the median element-centric similarity with the planted
+**Planted communities.** Each planted community of LFR and of the nested block model is
+connected (a run refuses the graph otherwise). "Recovered" is the median element-centric similarity with the planted
 partition:
 
 | Graph | Default | 3 iterations | Fast mode | Best reference | Default − best (p) | 3 iterations − best (p) | Recovered: default, best reference |
@@ -2851,7 +2851,9 @@ partition:
 | nested-sbm-0.6 | 0.7514 (0.7514–0.7514) | 0.7514 (0.7514–0.7514) | 0.7514 (0.7514–0.7514) | 6 of 6 tools 0.7514 (0.7514–0.7514) | +0.0000 (1.0000) | +0.0000 (1.0000) | 1.00, 1.00 |
 | nested-sbm-0.7 | 0.7248 (0.7248–0.7248) | 0.7248 (0.7248–0.7248) | 0.7225 (0.7090–0.7248) | 6 of 6 tools 0.7248 (0.7248–0.7248) | +0.0000 (1.0000) | +0.0000 (1.0000) | 1.00, 1.00 |
 
-- No tool recovers the planted communities of LFR whole at γ = 1.
+- No tool recovers the planted communities of LFR whole at γ = 1. At 0.6 and 0.7 of mixing
+  3 iterations are not told apart from the best reference: there the gap of the default is
+  the number of iterations (#455).
 - **planted-20x100-80-8:** local moving stops too early on a graph of so low a modularity.
   It is the case that #455 gives for its stopping rule; 3 iterations close the gap.
 - **A defect: an iteration can end too early.** A level on which local moving makes no move
@@ -2867,12 +2869,25 @@ partition:
     modularity of the first on all 7 seeds, 0.0003 below the best reference.
   - *A trial* of `let last = stats.communities == n` in its place (the change, the commands
     and their output are in PR #1137), 7 seeds:
-@@TRIAL@@
+
+    | Graph | Default: today → trial | 3 iterations: today → trial |
+    |---|---|---|
+    | nested-sbm-0.2 | 0.8070 → 0.8499 | 0.8070 → 0.8501 |
+    | nested-sbm-0.4 | 0.7157 → 0.8005 | 0.7157 → 0.8005 |
+    | lfr-0.2 | 0.77809 → 0.77821 | 0.77809 → 0.77832 |
+    | lfr-0.4 | 0.58062 → 0.58062 | 0.58062 → 0.58073 |
+
+    On lfr-0.2 that closes the gap of 3 iterations (p 0.02). On lfr-0.4 it closes 0.0001 of
+    0.0003; the cause of the rest is not measured, and #455 has it. The means of lfr-0.6,
+    lfr-0.7, com-youtube, com-livejournal, web-google, roadnet-ca and cit-patents move by less
+    than 0.0001, and that of planted-20x100-80-8 by +0.0007 and −0.0002, one seed each.
+
   The rule is part of the stopping rule of #455.
 
 **The order of the stored nodes** (#146 measured it on lj and orkut only). The same graph
 with its ids as published, renumbered at random, and in the recursive bisection order (BP)
-of § M1-09 (how it is made: `oracle/README.md`); 7 seeds, 8 threads, `20261228T092648Z-5a15fdaec8ee.jsonl.xz`:
+of § M1-09 (how it is made: `oracle/README.md`); 7 seeds, 8 threads,
+`20261228T092648Z-5a15fdaec8ee.jsonl.xz`:
 
 | Graph | Iterations | As published | Random | BP |
 |---|--:|---|---|---|
@@ -2887,10 +2902,9 @@ The seeds tell no two of the orders apart (p < 0.01). The nearest are BP above r
 roadnet-ca at 1 iteration, by 0.00005 (p 0.016; above the published ids p 0.054), and the
 published ids above random on wiki-clickstream at 3 iterations, by 0.0004 (p 0.054). So "no
 relabelling at ingest" (§ M1-14) holds for the quality on the web, road and weighted
-families too. A renumbered graph keeps of a
-partition what another seed keeps: on roadnet-ca the similarity at the same seed is 0.52
-against 0.51 from seed to seed, on web-google 0.94 and 0.94, on wiki-clickstream 0.67 and
-0.66, on soc-epinions1 0.47 and 0.45.
+families too. A renumbered graph keeps of a partition what another seed keeps: on roadnet-ca
+the similarity at the same seed is 0.52 against 0.51 from seed to seed, on web-google 0.94
+and 0.94, on wiki-clickstream 0.67 and 0.66, on soc-epinions1 0.47 and 0.45.
 
 **Not done.** com-orkut, europe-osm, twitter-2010 and com-friendster. leidenalg on the
 three middle graphs. A larger web graph: sk-2005 was not run, and uk-2005 needs a reader of
