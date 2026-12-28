@@ -28,6 +28,16 @@ impl Host {
         [false, true].map(|paged| Self { cores, paged })
     }
 
+    /// [`Host::both`]; at tier `pr` one of the two, the other for the next `turn`, so that
+    /// a test that counts its cases still builds with and without pages.
+    fn in_turn(cores: usize, turn: usize) -> Vec<Self> {
+        let both = Self::both(cores);
+        match tier() {
+            TestTier::Pr => vec![both[turn % 2]],
+            _ => both.to_vec(),
+        }
+    }
+
     fn pages(self) -> Pages {
         fn rounding() -> Rounding {
             Rounding {
@@ -858,11 +868,11 @@ fn kept_blocks_leave_room_for_the_whole_reserve_of_a_build() {
 }
 
 /// A budget that a refusal names completes with the same command, whatever its threads
-/// (P-14): asked for 1 to 8 threads, at budgets from the least one thread is admitted in
-/// to the least of all, a build completes on the most threads its budget holds, or it is
-/// refused after its read, once, and completes at each budget named there, typed as the
-/// refusal types it. 250,000 rows `i i+1000000`, and the same with a hub that only the
-/// cut knows ([`with_late_hubs`]).
+/// (P-14): asked for 1 to 8 threads (1, 3 and 8 at tier `pr`), at budgets from the least
+/// one thread is admitted in to the least of all, a build completes on the most threads its
+/// budget holds, or it is refused after its read, once, and completes at each budget named
+/// there, typed as the refusal types it. 250,000 rows `i i+1000000`, and the same with a hub
+/// that only the cut knows ([`with_late_hubs`]).
 #[test]
 fn a_budget_named_completes_whatever_the_threads_asked() {
     use everygraph_ingest::build::{BuildOptions, GraphOptions};
@@ -872,6 +882,8 @@ fn a_budget_named_completes_whatever_the_threads_asked() {
     let hub = with_late_hubs(wide.clone(), 1, 1_500_000, false);
     let block = 1 << 20;
     let (mut fell, mut refused) = (0, 0);
+    let every = &[1, 2, 3, 4, 5, 6, 7, 8][..];
+    let asked_for = tier().pick(&[1, 3, 8][..], every, every);
     for text in [&wide, &hub] {
         let input = input_of(
             text,
@@ -882,7 +894,7 @@ fn a_budget_named_completes_whatever_the_threads_asked() {
         let m = Host::from(8).machine();
         let all = planner::build(&input, &m, &request(one, Force::default()));
         let all = all.unwrap().all_need().expect("8 threads need more than 1");
-        for asked in 1..=8 {
+        for &asked in asked_for {
             let run = |budget| measured(text, block, &input, asked.into(), budget, &|_| {}, false);
             for part in 0..4 {
                 let budget = one + (all - one) * part / 3;
@@ -905,7 +917,11 @@ fn a_budget_named_completes_whatever_the_threads_asked() {
             }
         }
     }
-    assert!(fell > 10 && refused > 5, "{fell} fell, {refused} refused");
+    let (some, few) = tier().pick((5, 2), (10, 5), (10, 5));
+    assert!(
+        fell > some && refused > few,
+        "{fell} fell, {refused} refused"
+    );
 }
 
 /// The smallest budget a build of `input` on `host` is admitted in: the one that the
@@ -1122,6 +1138,7 @@ fn decided(
 
 /// [`decided_at_its_cut`] on random inputs ([`inputs`]), in four runs at once: a case
 /// builds its graph about ten times, and a case of a million rows takes seconds for each.
+/// The first run alone replays the cases that failed once.
 #[test]
 fn a_build_is_decided_at_its_cut_with_the_exact_smallest_budget() {
     use proptest::test_runner::{Config, TestRunner};
@@ -1134,11 +1151,17 @@ fn a_build_is_decided_at_its_cut_with_the_exact_smallest_budget() {
     let budgets = (0_u64..1_000, 0_u64..(4 << 20));
     std::thread::scope(|scope| {
         let runs: Vec<_> = (0..AT_ONCE)
-            .map(|_| {
-                scope.spawn(|| {
-                    let mut runner = TestRunner::new(config.clone());
+            .map(|run| {
+                let source_file = config.source_file.filter(|_| run == 0);
+                let config = Config {
+                    source_file,
+                    ..config.clone()
+                };
+                let budgets = budgets.clone();
+                scope.spawn(move || {
+                    let mut runner = TestRunner::new(config);
                     let run = runner.run(
-                        &(inputs(), any::<bool>(), budgets.clone()),
+                        &(inputs(), any::<bool>(), budgets),
                         |(case, paged, budgets)| decided_at_its_cut(&case, paged, budgets),
                     );
                     if let Err(failed) = run {
@@ -1189,7 +1212,8 @@ fn the_inputs_that_failed_once_are_decided_at_their_cut() {
 /// their end, which only the cut knows. Asked for 1 and 16 threads, [`decided`]: one byte
 /// below each budget named the build is refused, there it goes on, and at every larger one it
 /// completes. Where no list is long, no cut refuses what the checkpoint of the identifiers
-/// lets through. The same of an input that was not sampled.
+/// lets through. The same of an input that was not sampled. At tier `pr` each input runs
+/// with or without pages on each number of threads, and with one guess of its size.
 fn the_budgets_named_hold(rows_of: &str) {
     use everygraph_ingest::build::{BuildOptions, Duplicates, GraphOptions, Sample};
     use everygraph_ingest::hooks::open_with_chunk;
@@ -1232,7 +1256,7 @@ fn the_budgets_named_hold(rows_of: &str) {
         ],
         _ => unreachable!("{rows_of}"),
     };
-    for (name, text, directed, duplicates) in inputs {
+    for (turn, (name, text, directed, duplicates)) in inputs.into_iter().enumerate() {
         let graph = GraphOptions {
             directed,
             duplicates,
@@ -1249,14 +1273,18 @@ fn the_budgets_named_hold(rows_of: &str) {
             );
             refused
         };
-        for host in [1, 16].into_iter().flat_map(Host::both) {
-            check(&input, host);
+        for (k, cores) in [1, 16].into_iter().enumerate() {
+            for host in Host::in_turn(cores, turn + k) {
+                check(&input, host);
+            }
         }
         // A compressed input is not sampled: its rows and its blocks are a guess, that it
         // is one block too, and the read finds the real ones.
         let reader = open_with_chunk(MemorySource::new(&text[..]), &text_options(text), block);
         let reader = reader.unwrap();
-        for (cores, rows, blocks) in [(1, 1_000, 1), (16, 5_000_000, 64)] {
+        let guesses = [(1, 1_000, 1), (16, 5_000_000, 64)];
+        let guesses = tier().pick(&guesses[turn % 2..=turn % 2], &guesses[..], &guesses[..]);
+        for &(cores, rows, blocks) in guesses {
             let guessed = BuildInput {
                 sample: Sample::new(&reader, rows, blocks),
                 ..input.clone()
@@ -1287,7 +1315,8 @@ fn the_budgets_a_build_names_hold_on_a_hub() {
 /// A build whose pairs are collapsed or summed writes no byte of a graph that it then
 /// refuses for a reason its first cut knew: where the lists counted there give the pairs
 /// (one row, once or many times; rows from one node), no budget is refused at the cut of
-/// its transposition, from the least it is admitted in to the one it completes in.
+/// its transposition, from the least it is admitted in to the one it completes in. At tier
+/// `pr`, with or without pages for each number of threads, and at fewer larger budgets.
 fn pairs_are_not_refused_late(duplicates: everygraph_ingest::build::Duplicates) {
     use everygraph_ingest::build::{BuildOptions, GraphOptions};
     let rows = |rows: &mut dyn Iterator<Item = (u64, u64)>| {
@@ -1295,18 +1324,22 @@ fn pairs_are_not_refused_late(duplicates: everygraph_ingest::build::Duplicates) 
             .collect::<Vec<u8>>()
     };
     let block = 1 << 20;
-    for (name, text) in [
+    let above = [0, 1, 1 << 12, 1 << 16, 1 << 18, 1 << 20, 1 << 22];
+    let larger = tier().pick(&[0, 1, 1 << 18][..], &above[..], &above[..]);
+    let texts = [
         ("one row", rows(&mut std::iter::once((1, 2)))),
         ("one row, repeated", rows(&mut (0..400_000).map(|_| (1, 2)))),
         ("one source", rows(&mut (1..400_000).map(|i| (0, i)))),
-    ] {
+    ];
+    for (turn, (name, text)) in texts.into_iter().enumerate() {
         let graph = GraphOptions {
             directed: true,
             duplicates,
             ..GraphOptions::default()
         };
         let input = input_of(&text, block, BuildOptions::new(graph, threads(1)));
-        for host in [1, 4, 16].into_iter().flat_map(Host::both) {
+        let hosts = [1, 4, 16].into_iter().enumerate();
+        for host in hosts.flat_map(|(k, cores)| Host::in_turn(cores, turn + k)) {
             let what = format!("{name}, {duplicates:?}, {host:?}");
             let least = admitted_least(&input, host);
             let mut budget = least;
@@ -1314,7 +1347,7 @@ fn pairs_are_not_refused_late(duplicates: everygraph_ingest::build::Duplicates) 
                 assert!(!named.exact && named.needs > budget, "{what}: {named:?}");
                 budget = named.needs;
             }
-            for above in [0, 1, 1 << 12, 1 << 16, 1 << 18, 1 << 20, 1 << 22] {
+            for above in larger {
                 let built = gated(&text, block, &input, host, budget + above);
                 assert!(
                     matches!(built, Built::Done(_)),
@@ -1676,19 +1709,19 @@ fn integers_after_two(n: u64, step: u64) -> Vec<u8> {
 /// the bitmap and completes. And 6,000 identifiers 65,536 apart, in rows of 2 KB after a
 /// first block that names 2, in blocks of 4 MiB on one thread: the budget named once they
 /// are read is the one that holds a block, their bitmap and one worker, with nothing to
-/// spare, and completes.
+/// spare, and completes. At tier `pr` each runs with or without pages, in turn.
 #[test]
 fn a_bitmap_larger_than_the_first_block_gives_is_decided_at_a_checkpoint() {
-    for cores in [1, 4] {
+    for (turn, cores) in [1, 4].into_iter().enumerate() {
         let text = sparse_after_a_dense_block();
-        for host in Host::both(cores) {
+        for host in Host::in_turn(cores, turn) {
             let refused = refused_from_its_least(&text, 1 << 20, host, None, false);
             assert_eq!(refused, [At::Cut], "{host:?}");
         }
     }
-    for step in [48, 1_000] {
+    for (turn, step) in [48, 1_000].into_iter().enumerate() {
         let text = integers_after_two(2_000_000, step);
-        for host in Host::both(2) {
+        for host in Host::in_turn(2, turn) {
             let refused = refused_from_its_least(&text, 64 << 10, host, None, false);
             assert_eq!(refused, [At::Identifiers], "{step} apart, {host:?}");
         }
@@ -1697,7 +1730,7 @@ fn a_bitmap_larger_than_the_first_block_gives_is_decided_at_a_checkpoint() {
     for k in 1..=6_000_u64 {
         text.extend_from_slice(format!("0{:>2000}\n", k * 65_536).as_bytes());
     }
-    for host in Host::both(1) {
+    for host in Host::in_turn(1, 1) {
         let refused = refused_from_its_least(&text, 4 << 20, host, None, false);
         assert_eq!(
             refused,
@@ -2040,7 +2073,7 @@ fn complete_from_their_least(paged: bool) {
         least
     };
     let above = |text: &[u8], block, input: &BuildInput, host: Host, least| {
-        for mib in (0..64).step_by(5) {
+        for mib in (0..64).step_by(tier().pick(15, 5, 5)) {
             done(text, block, input, host, least + (mib << 20));
         }
     };
@@ -2143,7 +2176,7 @@ fn a_build_whose_dictionary_binds_once_its_identifiers_are_read_completes_at_the
 /// threads) is decided at its first cut too. Each has the bytes of a
 /// build with no limit on one thread and on all, and there the claim is lowered to the plan of what the
 /// transposition counted, which holds the graph identity's pass over the out-adjacency, as
-/// the format counts it.
+/// the format counts it. At tier `pr` each runs with or without pages, in turn.
 #[test]
 fn a_build_with_its_in_adjacency_is_decided_at_its_cuts() {
     use everygraph_ingest::build::{BuildOptions, Duplicates, GraphOptions, Silent, build};
@@ -2165,17 +2198,18 @@ fn a_build_with_its_in_adjacency_is_decided_at_its_cuts() {
         .collect();
     // The refusals from the least admitted, each at the budget the one before names, and
     // whether each is called exact.
-    for (text, duplicates, cores, refusals) in [
+    let cases = [
         (&in_hub, Duplicates::Events, 1, &[false][..]),
         (&in_hub, Duplicates::Events, 4, &[false]),
         (&in_hub, Duplicates::Collapse, 1, &[true]),
         (&in_hub, Duplicates::Collapse, 4, &[true]),
         (&out_hubs, Duplicates::Events, 8, &[false]),
-    ] {
+    ];
+    for (turn, (text, duplicates, cores, refusals)) in cases.into_iter().enumerate() {
         let input = &input_of(text, block, directed(duplicates));
         let reader =
             open_with_chunk(MemorySource::new(&text[..]), &text_options(text), block).unwrap();
-        for host in Host::both(cores) {
+        for host in Host::in_turn(cores, turn) {
             let what = format!("{host:?}, {duplicates:?}");
             let mut s = admitted_least(input, host);
             let mut refused = Vec::new();

@@ -21,7 +21,7 @@ header of each script says exactly what it proves.
 | The same moment, when the change reaches `crates/` or `Cargo.lock` | `ci.yml` on the branch with `only=ready`: the three platforms and the 32-bit tests | GitHub |
 | A merge, of one or more pull requests | `gate.sh merge` in `tools/merge.sh`, with each half of the oracle that the batch reaches (`tools/changed_crates.py --oracle`), the canary (`tools/check_portability_canary.py`) when the compiler or `tools/lints.toml` changes, and the viewer's checks when what they read changes. On a tree that `changed` passed, the packages whose tests it ran are not tested again (`tools/green_tree.sh`) | Host |
 | After each merge | The document checks that read the issues: `docs/tools/check_adrs.py`, `check_drift.py` and `check_api_sketch.py`, each with `--github` | Host |
-| Daily | The oracle's seeded half; `sizes` after a merge of memory accounting, the planner or ingest | Host, queue |
+| Daily | The oracle's seeded half; the planner's builds whole, at `tier nightly`; `sizes` after a merge of memory accounting, the planner or ingest | Host, queue |
 | Each push to `dev` | `ci.yml`: lint, the Linux lanes, the three platforms; Miri and TSan when the push reaches `unsafe` code. `docs.yml`. `viewer.yml` when the push reaches the viewer, also on such a pull request | GitHub |
 | Nightly | `fuzz.yml`, an hour a target; `determinism.yml`, the full grid; `oracle.yml`, the nightly suite and the quality of the communities; in `ci.yml`, the no-OOM sizes and the performance gate (`gate.yml`, `dev` against the last commit it passed) | GitHub |
 | Weekly | `matrix validation` on the shape `host`; `tier release` | Host, queue |
@@ -45,7 +45,8 @@ which job is due.
   decision waits for it: `add --now`.
 - **When nobody works on the machine:** the weekly jobs `matrix validation --shapes host --limit
   32G --jobs 8` and `tier release`, which need its memory.
-- **At any time:** `gate merge --only oracle-seeded`; `sizes`; and, after a merge that
+- **At any time:** `gate merge --only oracle-seeded`; the planner's builds, which the tier `pr`
+  runs on fewer cases, `tier nightly -E package(=everygraph-engine)&test(/^builds::/)`; `sizes`; and, after a merge that
   changes the planner, memory accounting or a kernel, `matrix validation --shapes host
   --limit 32G --ops OP…` on the operations that it reaches. One queued job covers every
   merge before it starts.

@@ -194,6 +194,7 @@ class Cadence(unittest.TestCase):
         self.assertEqual(status.cadence(last, now, lambda c, paths: True), [
             "  mutants diff: 26h ago at aaa1, ok",
             "  oracle seeded: 25h ago at eee5, ok - due",
+            "  tier nightly: never on dev - due",
             "  tier release: 2d ago at iii9, ok",
             "  matrix validation (whole): 9d ago at ccc3, ok - due at the session's end",
             "  matrix: 24h ago at ddd4, ok",
@@ -203,6 +204,7 @@ class Cadence(unittest.TestCase):
         self.assertEqual(status.cadence(last, now, lambda c, paths: False), [
             "  mutants diff: 26h ago at aaa1, ok",
             "  oracle seeded: 25h ago at eee5, ok",
+            "  tier nightly: never on dev - due",
             "  tier release: 2d ago at iii9, ok",
             "  matrix validation (whole): 9d ago at ccc3, ok - due at the session's end",
             "  matrix: 24h ago at ddd4, ok",
@@ -211,7 +213,7 @@ class Cadence(unittest.TestCase):
         self.assertEqual(seeded[:2], ["  mutants diff: 26h ago at aaa1, ok",
                                       "  oracle seeded: 25h ago at eee5, ok - due"])
         never = status.cadence({}, now, lambda c, paths: False)
-        self.assertEqual(never[2], "  tier release: never on dev - due at the session's end")
+        self.assertEqual(never[3], "  tier release: never on dev - due at the session's end")
         self.assertEqual(never[-1], "  sizes: never on dev - due")
 
     def test_a_sweep_is_due_a_week_after_the_last_when_anything_merged_since(self):
