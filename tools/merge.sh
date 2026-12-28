@@ -187,7 +187,8 @@ run_gate() {
     fi
   done
   # A tree that already passed the gate with these flags (tools/green_tree.sh): most often
-  # a fixer's branch merged with this same tip.
+  # a fixer's branch merged with this same tip. On one that only `changed` passed, the gate
+  # itself leaves out the tests that ran.
   tree=$(git -C "$wt" rev-parse "HEAD^{tree}")
   if (cd "$wt" && "$root/tools/green_tree.sh" has "$tree" "$need"); then
     say "gate: reused green of tree $tree ($need) on ${applied[*]:-the tip}"

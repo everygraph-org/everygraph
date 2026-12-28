@@ -9,7 +9,8 @@
 # and the messages, the log, the failed and the skipped lists keep the order of the list,
 # also when two steps fail at once. `changed`: the tests of the changed packages and of
 # their dependents, built first without the lock, and the oracle's seeded half only when a
-# package it builds changed, in a scratch repository. The viewer's steps: only when the
+# package it builds changed, in a scratch repository. `merge` on a tree that `changed`
+# passed: without the tests of the packages that it ran, and no others. The viewer's steps: only when the
 # branch reaches what they read.
 #
 #   tools/test_gate.sh
@@ -200,7 +201,7 @@ mkdir -p "$repo/tools" "$repo/crates/a" "$repo/crates/b" "$repo/crates/c" "$repo
 # shellcheck disable=SC2016  # expands in the fake script
 printf '#!/bin/sh\necho "$ORACLE_PART" >>"%s/seeded"\n' "$tmp" >"$repo/oracle/run-ci.sh"
 chmod +x "$repo/oracle/run-ci.sh"
-cp "$src/tools/gate.sh" "$src/tools/host_lock.sh" "$src/tools/changed_crates.py" "$src/tools/nightly-toolchain" \
+cp "$src/tools/gate.sh" "$src/tools/host_lock.sh" "$src/tools/changed_crates.py" "$src/tools/green_tree.sh" "$src/tools/nightly-toolchain" \
   "$repo/tools/"
 for c in a b c d e everygraph-oracle; do echo "$c" >"$repo/crates/$c/lib.rs"; done
 echo '#[path = "../a/lib.rs"]' >"$repo/crates/d/heap.rs"
@@ -214,7 +215,7 @@ cat >"$tmp/changed/cargo" <<EOF
 #!/bin/sh
 case \$1 in
   metadata) echo '{"packages": [$(package a ""), $(package b '{"name": "a"}, {"name": "serde"}'), $(package c ""), $(package d ""), $(package e ""), $(package everygraph-oracle '{"name": "e", "kind": "dev"}')]}' ;;
-  nextest) shift 2; echo "\$EVERYGRAPH_TIER \$*" >>"$tmp/nextest" ;;
+  nextest) shift 2; echo "\${EVERYGRAPH_TIER:-none} \$*" >>"$tmp/nextest"; [ ! -e "$tmp/tests-fail" ] ;;
 esac
 EOF
 chmod +x "$tmp/changed/cargo"
@@ -234,12 +235,13 @@ echo new >>"$repo/design/x.md"; echo new >"$repo/viewer/x.ts"
 expect "no package changed: the steps are skipped" "gate: green changed skipped=changed-build,changed, " \
   "$(changed k), $(cat "$tmp/nextest")"
 echo new >>"$repo/crates/a/lib.rs"
+abd="package(=a) | package(=b) | package(=d)"
 expect "a changed package and its dependents, by Cargo.toml and by #[path], at tier pr, built, then run" \
-  "gate: green changed, pr --locked --no-run -p a -p b -p d|pr --locked --no-tests=fail -p a -p b -p d" \
+  "gate: green changed, pr --locked --no-run --workspace -E $abd|pr --locked --no-tests=fail --workspace -E $abd" \
   "$(changed l), $(paste -sd'|' "$tmp/nextest")"
 git -C "$repo" checkout -q crates/a/lib.rs
 echo new >"$repo/crates/c/new.rs"
-expect "a new file counts" "pr --locked --no-tests=fail -p c" "$(changed m >/dev/null; tail -n 1 "$tmp/nextest")"
+expect "a new file counts" "pr --locked --no-tests=fail --workspace -E package(=c)" "$(changed m >/dev/null; tail -n 1 "$tmp/nextest")"
 echo new >>"$repo/docs/x.md"
 expect "a file outside every package: the workspace" "pr --locked --no-tests=fail --workspace" \
   "$(changed n >/dev/null; tail -n 1 "$tmp/nextest")"
@@ -247,6 +249,44 @@ expect "nothing the seeded half builds changed: no seeded bugs" "" "$(cat "$tmp/
 echo new >"$repo/crates/e/new.rs"
 expect "a package the seeded half builds changed: the seeded half too" "gate: green changed seeded" \
   "$(changed o) $(cat "$tmp/seeded")"
+
+# `merge` leaves out the tests of the packages that `changed` ran and passed on this tree.
+# Its other steps fail here; what the step `nextest` got is what counts.
+commit_all() { git -C "$repo" add -A; git -C "$repo" -c user.name=test -c user.email=test@example.org commit -q -m "$1"; }
+merged() {  # merged ID [NAME=VALUE...]: the arguments of nextest in a whole `merge`
+  local id=$1; shift; : >"$tmp/nextest"
+  (cd "$repo" && env "$@" PATH="$tmp/changed:$PATH" EVERYGRAPH_GATE_LOG="$tmp/log-$id" tools/gate.sh merge >/dev/null 2>"$tmp/err-$id") || true
+  paste -sd'|' "$tmp/nextest"
+}
+marks=$repo/.git/everygraph-green-trees
+all="none --workspace --locked --no-run|none --locked --workspace"
+rest="none --workspace --locked --no-run|none --locked --workspace --no-tests=pass -E not (package(=c))"
+git -C "$repo" switch -q -c lane; git -C "$repo" clean -fdq; git -C "$repo" checkout -q .
+echo new >"$repo/crates/c/new.rs"
+changed s1 >/dev/null
+expect "a green \`changed\` on a tree with a new file leaves no mark" no "$([ -s "$marks" ] && echo yes || echo no)"
+commit_all c
+touch "$tmp/tests-fail"
+expect "a red one neither" "gate: red changed failed=changed-build,changed no" "$(changed s2) $([ -s "$marks" ] && echo yes || echo no)"
+rm "$tmp/tests-fail"
+expect "no mark: every test" "$all" "$(merged s3)"
+changed s4 >/dev/null
+expect "the mark names the packages that ran" "$(git -C "$repo" rev-parse 'HEAD^{tree}') tests=c" "$(cat "$marks")"
+expect "it is no green merge" 1 "$(cd "$repo" && tools/green_tree.sh has "$(git rev-parse 'HEAD^{tree}')" merge; echo $?)"
+expect "on its tree, \`merge\` builds every test and leaves out those that ran" "$rest" "$(merged s5)"
+expect "and says so" 1 "$(grep -c 'nextest leaves out what .* passed on this tree: c$' "$tmp/err-s5")"
+expect "and leaves out no other step" "$(grep -oE '^\[gate\] [a-z0-9-]+ (ok|FAILED)' "$tmp/err-s3")" \
+  "$(grep -oE '^\[gate\] [a-z0-9-]+ (ok|FAILED)' "$tmp/err-s5")"
+expect "at another tier the tests are others: all run" "${all//none/nightly}" "$(merged s6 EVERYGRAPH_TIER=nightly)"
+echo more >>"$repo/crates/c/new.rs"
+expect "with a change that is not in the tree: all run" "$all" "$(merged s7)"
+commit_all more
+expect "on another tree: all run" "$all" "$(merged s8)"
+echo new >>"$repo/docs/x.md"; commit_all docs
+changed s9 >/dev/null
+expect "when \`changed\` ran the workspace: built, not run again" "none --workspace --locked --no-run" "$(merged s10)"
+expect "and listed as skipped" 1 "$(grep -c '^\[gate\] nextest skipped: .changed. passed every test on this tree$' "$tmp/err-s10")"
+git -C "$repo" switch -q dev; echo new >>"$repo/docs/x.md"; echo new >"$repo/viewer/x.ts"
 
 # The viewer's steps, in the same repository: in `merge` only when the branch reaches what
 # they read, the one in Firefox only with a display.

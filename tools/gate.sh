@@ -8,7 +8,8 @@
 #                             (tools/hooks/pre-push)
 #   tools/gate.sh changed     the tests (nextest, EVERYGRAPH_TIER=pr) of the packages that
 #                             differ from origin/dev ($EVERYGRAPH_BASE) and of those that
-#                             depend on them (tools/changed_crates.py), and the oracle's
+#                             depend on them (tools/changed_crates.py), built as `merge`
+#                             builds them, with the whole workspace's features; and the oracle's
 #                             seeded half (about 200 s) when what it builds differs
 #                             (tools/changed_crates.py --oracle)
 #   tools/gate.sh merge [--miri] [--oracle] [--seeded] [--only NAME[,NAME...]]
@@ -18,7 +19,9 @@
 #                             canary when the compiler or tools/lints.toml differs, and
 #                             the viewer's checks when what they read differs.
 #                             Run it on the result of a merge, with --oracle and --seeded
-#                             when the change reaches what that half builds.
+#                             when the change reaches what that half builds. On a tree that
+#                             `changed` passed, `nextest` leaves out the packages whose tests
+#                             that run ran (tools/green_tree.sh tested); no other step changes.
 #   tools/gate.sh full [--miri] [--oracle] [--seeded] [--only NAME[,NAME...]]
 #                             `merge` and every other Linux x86_64 check of `ci-ok` and of
 #                             docs.yml (release build, i686 and wasm targets, the canary,
@@ -37,7 +40,8 @@
 #
 # A green `merge` or `full` run of every step on a work tree with no change against HEAD
 # records its tree with tools/green_tree.sh (flags `merge` or `merge+full`, then `+miri`,
-# `+oracle`, `+seeded`): a merge need not run the gate on that tree again.
+# `+oracle`, `+seeded`): a merge need not run the gate on that tree again. A green `changed`
+# records the packages whose tests it ran.
 #
 # `merge`, `full` and `changed` run on the half of the cores of the host lock's class `gate`
 # (tools/host_lock.sh), so a long run (a mutant run, the nightly sizes) on the other half
@@ -102,11 +106,29 @@ if [ "$mode" = merge ] && [ "$class" = gate ]; then
   echo $$ >"$host_first"
   export EVERYGRAPH_GATE_FIRST=$$
 fi
-# The arguments of the step `changed`: `-p NAME` for each package, or `--workspace`.
-changed=()
+# The clean tree of this run, for tools/green_tree.sh; nothing when only some steps run.
+tree=""
+[ "$mode" = fast ] || [ "$mode" = list ] || [ -n "$only" ] || tree=$(tools/green_tree.sh tree)
+# packages_of NAME...: the nextest filter of these packages.
+packages_of() { local out; out=$(printf ' | package(=%s)' "$@"); echo "${out# | }"; }
+# The packages whose tests the step `changed` runs (`--workspace`: every one), and its
+# arguments. The whole workspace is built also for a few of them: with `-p`, cargo would build
+# them with fewer features than `merge` does, and other tests would pass.
+packages=() changed=(--workspace)
 if [ "$mode" = changed ]; then
-  packages=$(python3 tools/changed_crates.py "${EVERYGRAPH_BASE:-origin/dev}")
-  read -ra changed <<<"${packages//$'\n'/ }"
+  names=$(python3 tools/changed_crates.py "${EVERYGRAPH_BASE:-origin/dev}")
+  [ -z "$names" ] || mapfile -t packages <<<"$names"
+  [ "${packages[*]}" = --workspace ] || [ ${#packages[@]} = 0 ] || changed+=(-E "$(packages_of "${packages[@]}")")
+fi
+# The packages whose tests `changed` passed on this very tree, and the arguments of the step
+# `nextest` without them. At another tier than that of `changed` their tests are others.
+tested=() nextest=(--workspace)
+if [ "$mode" = merge ] && [ -n "$tree" ] && [ "${EVERYGRAPH_TIER:-pr}" = pr ]; then
+  mapfile -t tested < <(tools/green_tree.sh tested "$tree")
+  if [ ${#tested[@]} -gt 0 ] && [[ " ${tested[*]} " != *" --workspace "* ]]; then
+    echo "[gate] nextest leaves out what \`changed\` passed on this tree: ${tested[*]}" >&2
+    nextest+=(--no-tests=pass -E "not ($(packages_of "${tested[@]}"))")
+  fi
 fi
 
 # A condition of a step: status 0 and no output runs it. A reason on the output skips it
@@ -115,7 +137,8 @@ i686_libc() {
   [ "$(gcc -m32 -print-file-name=crtn.o 2>/dev/null)" != crtn.o ] ||
     echo "no 32-bit C runtime (gcc-multilib)"
 }
-no_changed_crate() { [ ${#changed[@]} -gt 0 ] || echo "no package differs from ${EVERYGRAPH_BASE:-origin/dev}"; }
+changed_crate() { [ ${#packages[@]} -gt 0 ] || echo "no package differs from ${EVERYGRAPH_BASE:-origin/dev}"; }
+untested() { [[ " ${tested[*]} " != *" --workspace "* ]] || echo "\`changed\` passed every test on this tree"; }
 # In `changed`, the seeded bugs run only when what they build differs.
 seeded_changed() {
   [ "$mode" = changed ] || return 0
@@ -136,8 +159,6 @@ viewer_changed() {
 viewer_display() { viewer_changed && { viewer/check.sh xvfb >/dev/null || echo "no Xvfb (viewer/check.sh)"; }; }
 
 pass=0 failed=() skipped=()
-tree=""
-[ "$mode" = fast ] || [ "$mode" = changed ] || [ "$mode" = list ] || [ -n "$only" ] || tree=$(tools/green_tree.sh tree)
 lanes=() lane_pids=()
 if [ "$mode" != list ]; then
   log=${EVERYGRAPH_GATE_LOG:-}
@@ -287,12 +308,12 @@ s full docs design-build python3 design/system/tools/build.py --check
 s full docs design-measure node design/system/tools/measure.mjs
 s full docs design-widths node design/system/tools/widths.mjs --check
 s full docs design-colours python3 design/system/tools/lint_colours.py
-s changed gate,test changed-build if:no_changed_crate env EVERYGRAPH_TIER=pr \
+s changed gate,test changed-build if:changed_crate env EVERYGRAPH_TIER=pr \
   cargo nextest run --locked --no-run "${changed[@]}"
-s changed gate,test changed if:no_changed_crate locked env EVERYGRAPH_TIER=pr \
+s changed gate,test changed if:changed_crate locked env EVERYGRAPH_TIER=pr \
   cargo nextest run --locked --no-tests=fail "${changed[@]}"
 s merge test,build nextest-build cargo nextest run --workspace --locked --no-run
-s merge test,build nextest locked cargo nextest run --workspace --locked
+s merge test,build nextest if:untested locked cargo nextest run --locked "${nextest[@]}"
 s merge test,build test-names locked python3 tools/check_test_names.py
 s merge doctests doctest locked cargo test --workspace --doc --locked
 s merge doctests test-core-nodefault cargo test -p everygraph-core --no-default-features --locked
@@ -388,7 +409,9 @@ lane_pids=()
 list() { local IFS=,; echo "$*"; }
 verdict=green; [ ${#failed[@]} = 0 ] || verdict=red
 echo "[gate] $mode: $pass passed, ${#failed[@]} failed, ${#skipped[@]} skipped" >&2
-if [ $verdict = green ] && [ -n "$tree" ]; then
+if [ $verdict = green ] && [ -n "$tree" ] && [ "$mode" = changed ]; then
+  [ ${#packages[@]} = 0 ] || tools/green_tree.sh record "$tree" "tests=$(list "${packages[@]}")"
+elif [ $verdict = green ] && [ -n "$tree" ]; then
   flags=merge; [ "$mode" = merge ] || flags+=+full; [ $miri = 0 ] || flags+=+miri; [ $oracle = 0 ] || flags+=+oracle
   [ $seeded = 0 ] || flags+=+seeded
   tools/green_tree.sh record "$tree" "$flags"
