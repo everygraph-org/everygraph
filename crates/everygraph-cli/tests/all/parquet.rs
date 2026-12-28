@@ -624,7 +624,7 @@ fn what_is_no_table_of_edges_in_parquet_is_refused_with_its_way() {
         let refusal = document(&out);
         schema::check("error", &refusal).unwrap_or_else(|e| panic!("{e}: {refusal}"));
         assert_eq!(refusal["error"], "InvalidInput", "{refusal}");
-        let message = refusal["message"].as_str().unwrap();
+        let message = refusal["message"].as_str().unwrap().replace('\\', "/");
         assert!(message.contains(what), "{args:?}: {message}");
         let text = stderr(&out)
             .split_whitespace()
