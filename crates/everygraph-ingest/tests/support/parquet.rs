@@ -6,6 +6,10 @@
 
 use std::sync::Arc;
 
+use everygraph_core::{Memory, MemoryKind, MemorySource, widen};
+use everygraph_ingest::build::BuildError;
+use everygraph_ingest::parquet::{Files, ParquetError, ParquetOptions, ParquetTable, Summary};
+use everygraph_ingest::table::{EdgeTable, Edges, Say};
 use parquet::basic::{Compression, Encoding, GzipLevel};
 use parquet::column::writer::ColumnWriter;
 use parquet::data_type::{ByteArray, Int96};
@@ -13,6 +17,49 @@ use parquet::file::properties::{WriterProperties, WriterVersion};
 use parquet::file::writer::SerializedFileWriter;
 use parquet::schema::parser::parse_message_type;
 use parquet::schema::types::ColumnPath;
+
+/// Files that a test holds in memory.
+pub type InMemory = Vec<MemorySource<Vec<u8>>>;
+
+/// The table of the file `bytes`, in no budget.
+pub fn open(
+    bytes: Vec<u8>,
+    options: &ParquetOptions,
+) -> Result<ParquetTable<InMemory>, ParquetError> {
+    ParquetTable::open(
+        vec![MemorySource::new(bytes)],
+        options,
+        &Memory::unlimited(),
+    )
+}
+
+/// Reads every block of `table`, the last one first, in one set of buffers that `memory` holds,
+/// and calls `each` with its batches and its position.
+pub fn read_blocks<F: Files>(
+    table: &ParquetTable<F>,
+    memory: &Memory,
+    mut each: impl FnMut(usize, &Edges<'_>),
+) -> Result<Summary, ParquetError> {
+    let blocks = table.blocks().unwrap();
+    let sizes = table.block_sizes();
+    let bytes = sizes.memory + sizes.problems + widen(blocks) * (sizes.tally + sizes.problems);
+    let _held = memory.reserve("a block", MemoryKind::Anonymous, bytes)?;
+    let mut buffers = table.buffers(memory);
+    let mut tallies = Vec::with_capacity(blocks);
+    for block in (0..blocks).rev() {
+        let read = table.read_block(block, &mut buffers, Say::All(None), |edges| {
+            each(block, &edges);
+            Ok::<_, BuildError>(())
+        });
+        tallies.push(read.map_err(|e| match e {
+            BuildError::Parquet(e) => e,
+            BuildError::InputChanged => ParquetError::Changed,
+            e => panic!("{e}"),
+        })?);
+    }
+    tallies.reverse();
+    table.summary(tallies)
+}
 
 /// The id columns of a table.
 #[derive(Clone, Debug)]
@@ -38,7 +85,8 @@ pub enum TimeType {
     Seconds,
 }
 
-/// An edge table: ids, and optional weight, time and type columns.
+/// An edge table: ids, and optional weight and time columns, and one that no reader is asked
+/// for.
 #[derive(Clone, Debug)]
 pub struct Table {
     pub ids: Ids,
@@ -82,7 +130,29 @@ impl Default for Writing {
     }
 }
 
+impl Ids {
+    /// Those of `rows`.
+    fn of(&self, rows: std::ops::Range<usize>) -> Self {
+        match self {
+            Self::Int64(s, d) => Self::Int64(s[rows.clone()].to_vec(), d[rows].to_vec()),
+            Self::UInt32(s, d) => Self::UInt32(s[rows.clone()].to_vec(), d[rows].to_vec()),
+            Self::Strings(s, d) => Self::Strings(s[rows.clone()].to_vec(), d[rows].to_vec()),
+        }
+    }
+}
+
 impl Table {
+    /// The table of its rows `rows`.
+    pub fn of(&self, rows: std::ops::Range<usize>) -> Self {
+        Self {
+            ids: self.ids.of(rows.clone()),
+            weight: self.weight.as_ref().map(|w| w[rows.clone()].to_vec()),
+            time: (self.time.as_ref()).map(|(ty, t)| (*ty, t[rows.clone()].to_vec())),
+            kind: self.kind.as_ref().map(|k| k[rows.clone()].to_vec()),
+            optional: self.optional,
+        }
+    }
+
     pub fn rows(&self) -> usize {
         match &self.ids {
             Ids::Int64(s, _) => s.len(),
@@ -644,8 +714,8 @@ pub fn delta_run(first: i64, step: i32, count: u32, last: u32) -> Vec<u8> {
 
 /// A `DELTA_LENGTH_BYTE_ARRAY` page with no bytes after its lengths, and its number of
 /// values. As 64-bit integers its lengths are not negative and add up to exactly 2^64,
-/// so that a sum that wraps finds them right; as `parquet` decodes them, 32-bit
-/// integers whose sums wrap, most are negative.
+/// so that a sum that wraps finds them right; as the format has them, 32-bit integers whose
+/// sums wrap, most are negative.
 pub fn wrapping_lengths() -> (Vec<u8>, u32) {
     let step = u128::from(i32::MAX.cast_unsigned());
     let sum = |n: u128| step * n * (n - 1) / 2;

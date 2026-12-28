@@ -164,8 +164,6 @@ pub(super) struct Chunk {
 #[derive(Debug)]
 pub(super) struct RowGroup {
     pub(super) rows: u64,
-    /// Rows of the row groups before it.
-    pub(super) first_row: u64,
 }
 
 /// What the reader keeps of a footer.
@@ -178,7 +176,7 @@ pub(super) struct Footer {
     /// The leaves read, as indices into `fields`.
     pub(super) read: Vec<usize>,
     /// The ledger's count of the vectors above.
-    held: Reservation,
+    _held: Reservation,
 }
 
 impl Footer {
@@ -192,11 +190,6 @@ impl Footer {
         self.fields[self.read[slot]]
             .leaf
             .expect("only leaves are read")
-    }
-
-    /// Bytes reserved for what the footer keeps.
-    pub(super) fn held(&self) -> u64 {
-        self.held.bytes()
     }
 }
 
@@ -500,16 +493,11 @@ pub(super) fn footer<S: ByteSource, T>(
                 }
                 push(&mut held, &mut chunks, chunk)?;
             }
-            let first_row = rows;
             rows = rows
                 .checked_add(group.rows)
                 .ok_or_else(|| invalid("the row groups hold more than 2^64 rows"))?;
             let rows = group.rows;
-            Ok(push(
-                &mut held,
-                &mut row_groups,
-                RowGroup { rows, first_row },
-            )?)
+            Ok(push(&mut held, &mut row_groups, RowGroup { rows })?)
         })
     })?;
     held.shrink(widen(found.capacity() * size_of::<Option<Chunk>>()));
@@ -520,7 +508,7 @@ pub(super) fn footer<S: ByteSource, T>(
         row_groups,
         chunks,
         read,
-        held,
+        _held: held,
     };
     Ok((footer, selection))
 }

@@ -125,8 +125,8 @@ pub use output::{
     Batch, LeadingZeros, Problem, ProblemKind, Remarks, Summary, TextError, TextOutput,
 };
 pub(crate) use output::{beyond_columns, no_column_left, same_column};
+pub(crate) use parse::is_rounded;
 pub use parse::{Ids, Strings};
-pub(crate) use parse::{is_rounded, truncate};
 #[cfg(feature = "native")]
 pub use parts::Parts;
 #[cfg(feature = "native")]
@@ -139,6 +139,21 @@ use crate::table::{BlockSizes, Columns, Counts as TableCounts, EdgeTable, Edges,
 use head::Head;
 use parse::Counts;
 use tuning::{TUNING, Tuning};
+
+/// The weight that the text `b` gives, as a field of a weight column does.
+pub(crate) fn weight_of(b: &[u8]) -> Option<f64> {
+    parse::float(b).ok()
+}
+
+/// The time that the text `b` gives, as a field of a time column read as `times` does.
+pub(crate) fn time_of(b: &[u8], times: Times) -> Option<i64> {
+    time::parse(b, times).ok()
+}
+
+/// Whether the text `b` is a date, or a time of one.
+pub(crate) fn is_date(b: &[u8]) -> bool {
+    time::written(b) == Some(time::Written::Date)
+}
 
 /// Bytes looked at by [`TextReader::open_within`], unless they hold no row whole.
 const SAMPLE: usize = 64 << 10;
@@ -1118,6 +1133,11 @@ impl crate::table::Tally for Tally {
         Self::rows(self)
     }
 
+    fn reject(&mut self, rows: u64) {
+        self.0.rows -= rows;
+        self.0.counts.invalid += rows;
+    }
+
     fn problems(&mut self) -> &mut Vec<Problem> {
         &mut self.0.counts.problems
     }
@@ -1142,8 +1162,10 @@ impl<S: ByteSource + Sync> EdgeTable for TextReader<S> {
 
     fn block_sizes(&self) -> BlockSizes {
         BlockSizes {
+            name: "text blocks in flight",
             memory: self.block_memory(),
             pages: widen(self.text_bytes()),
+            coded: 0,
             batch_rows: widen(self.tuning.piece_rows),
             batches: widen(self.block_pieces()),
             tally: widen(size_of::<Option<Tally>>()),
@@ -1191,6 +1213,7 @@ impl<S: ByteSource + Sync> EdgeTable for TextReader<S> {
         let summary = Self::summarize(self, tallies)?;
         Ok(TableCounts {
             rows: summary.rows,
+            node_rows: 0,
             invalid_rows: summary.invalid_rows,
             remarks: summary.remarks,
         })

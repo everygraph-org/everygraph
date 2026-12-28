@@ -1,37 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! From a decoded cell to an id, a weight or a time.
+//! From a decoded cell to a weight or a time.
 
-use super::decode::Cell;
+use super::column::Cell;
 use super::meta::Unit;
 use super::{ProblemKind, Time};
-use crate::text::{Ids, is_rounded, of_float};
-
-/// An id of a row.
-pub(super) enum Id<'a> {
-    Unsigned(u64),
-    Signed(i64),
-    Bytes(&'a [u8]),
-}
-
-pub(super) fn id(cell: Option<Cell<'_>>) -> Result<Id<'_>, ProblemKind> {
-    match cell.ok_or(ProblemKind::Null)? {
-        Cell::Int(v) => Ok(Id::Signed(v)),
-        Cell::Unsigned(v) => Ok(Id::Unsigned(v)),
-        Cell::Bytes([]) => Err(ProblemKind::Empty),
-        Cell::Bytes(b) => Ok(Id::Bytes(b)),
-        Cell::Float(_) | Cell::Double(_) | Cell::Int96(_) => unreachable!("refused at open"),
-    }
-}
-
-pub(super) fn push_id(ids: &mut Ids, id: Id<'_>) {
-    match (ids, id) {
-        (Ids::Integer(v), Id::Unsigned(x)) => v.push(x),
-        (Ids::Signed(v), Id::Signed(x)) => v.push(x),
-        (Ids::String(s), Id::Bytes(b)) => s.push_bytes(b),
-        _ => unreachable!("both id columns have the same type"),
-    }
-}
+use crate::text::{is_rounded, of_float};
 
 /// The weight, and whether it is an integer that a float does not hold.
 #[expect(
@@ -75,10 +49,7 @@ pub(super) fn time(cell: Option<Cell<'_>>, time: Time) -> Result<(i64, bool), Pr
         (Time::Timestamp(Unit::Millis), Cell::Int(v)) => v.checked_mul(1000),
         (Time::Timestamp(Unit::Micros | Unit::Nanos), Cell::Int(v)) => Some(v),
         (Time::Date, Cell::Int(days)) => days.checked_mul(DAY),
-        (Time::Int96, Cell::Int96(x)) => {
-            let &[low, high, day] = x.data() else {
-                unreachable!("an INT96 is three words")
-            };
+        (Time::Int96, Cell::Int96([low, high, day])) => {
             let nanos = u64::from(low) | u64::from(high) << 32;
             truncated = nanos % 1000 != 0;
             let of_day = i64::try_from(nanos / 1000).ok();

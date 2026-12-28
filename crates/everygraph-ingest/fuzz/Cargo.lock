@@ -172,11 +172,9 @@ version = "0.0.0"
 name = "everygraph-ingest"
 version = "0.0.0"
 dependencies = [
- "bytes",
  "everygraph-core",
  "everygraph-format",
  "flate2",
- "parquet",
  "ruzstd",
  "snap",
  "xxhash-rust",

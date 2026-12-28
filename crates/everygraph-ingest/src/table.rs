@@ -3,9 +3,10 @@
 //! The input of a build ([`EdgeTable`]): a table with an edge in each row, read in blocks, and
 //! each block in batches of columns ([`Edges`]).
 //!
-//! Text ([`TextReader`]) and Parquet ([`ParquetReader`]) give their rows through it, and a
-//! caller can give columns that it holds in memory. Integers go in as integers, and text as
-//! bytes with where each value ends. The build knows nothing else of its input, so the same
+//! Text ([`TextReader`]) and Parquet ([`ParquetTable`]) give their rows through it, and a
+//! caller can give columns that it holds in memory. Integers go in as integers, text as bytes
+//! with where each value ends, and a column that names its values by their positions in a
+//! dictionary as these positions ([`Keys::Coded`]). The build knows nothing else of its input, so the same
 //! rows with the same [`Columns`] give the same graph, whatever holds them.
 
 use everygraph_core::Memory;
@@ -14,7 +15,7 @@ use crate::build::BuildError;
 use crate::ids::{KeyKind, Keys};
 use crate::text::{IdType, Layout, OnInvalid, ReaderBytes, Remarks, Times, grow_within};
 #[cfg(doc)]
-use crate::{parquet::ParquetReader, text::TextReader};
+use crate::{parquet::ParquetTable, text::TextReader};
 
 /// A column that is read: its position from 0, and its name.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -104,10 +105,15 @@ impl Edges<'_> {
 /// The most that reading one block holds, in bytes and in batches.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BlockSizes {
+    /// What a refusal and a report call this memory, as "text blocks in flight".
+    pub name: &'static str,
     /// The bytes of the memory a block is read in.
     pub memory: u64,
     /// Of these, the bytes that come from the budget's pages, in one buffer.
     pub pages: u64,
+    /// The values of the dictionaries of its two identifiers ([`Keys::Coded`]): the build looks
+    /// each of them up once, and keeps what it found beside the block.
+    pub coded: u64,
     /// Rows of a batch.
     pub batch_rows: u64,
     /// Batches of a block beyond one for each [`batch_rows`](Self::batch_rows) of its valid
@@ -122,6 +128,11 @@ pub struct BlockSizes {
 }
 
 impl BlockSizes {
+    /// The bytes of what a build keeps of the values that it looked up in a block.
+    pub(crate) fn looked_up(&self) -> u64 {
+        self.coded.saturating_mul(8)
+    }
+
     /// The most batches that `rows` valid rows in `blocks` blocks are read in.
     pub(crate) fn most_batches(&self, rows: u64, blocks: u64) -> u64 {
         rows.div_ceil(self.batch_rows.max(1)) + blocks.saturating_mul(self.batches)
@@ -163,6 +174,9 @@ pub trait Tally: Send {
 
     /// Its valid rows.
     fn rows(&self) -> u64;
+
+    /// Counts `rows` of its valid rows as invalid: their identifier is of another kind.
+    fn reject(&mut self, rows: u64);
 
     /// What is said of its invalid rows, in their order.
     fn problems(&mut self) -> &mut Vec<Self::Problem>;
@@ -227,9 +241,11 @@ impl<T: Tally> Tallies<T> {
 /// The counts of a whole table.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counts {
-    /// Valid rows.
+    /// Valid rows, of edges.
     pub rows: u64,
-    /// Invalid rows, which are left out.
+    /// Valid rows of the table of nodes.
+    pub node_rows: u64,
+    /// Invalid rows of both, which are left out.
     pub invalid_rows: u64,
     /// What there is to say of the valid rows.
     pub remarks: Remarks,
@@ -253,6 +269,13 @@ pub trait EdgeTable: Sync {
     /// [`BuildError::Compressed`] for a table that has no blocks yet.
     fn blocks(&self) -> Result<usize, BuildError>;
 
+    /// How many of the blocks, the first ones, are of a table of nodes: an identifier a row,
+    /// given as its source and as its target. Each is a node of the graph, also when no edge
+    /// has it.
+    fn node_blocks(&self) -> usize {
+        0
+    }
+
     /// The position of the first row of block `block`: that of a row increases along the
     /// table, and is below 2^63.
     fn first_row(&self, block: usize) -> u64;
@@ -275,7 +298,8 @@ pub trait EdgeTable: Sync {
     fn buffers(&self, memory: &Memory) -> Self::Buffers;
 
     /// Reads block `block` in `buffers`, and calls `each` with the valid rows of each batch,
-    /// in their order; the tally has what `say` asks for. The rows with an identifier that does
+    /// in their order; the tally has what `say` asks for. In a block, a column that is coded has
+    /// one dictionary. The rows with an identifier that does
     /// not fit its kind are given too.
     ///
     /// # Errors

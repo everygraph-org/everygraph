@@ -8,7 +8,7 @@ use everygraph_core::{InsufficientBudget, MemoryError, ReadError};
 
 use super::thrift;
 #[cfg(doc)]
-use super::{ParquetOptions, ParquetReader};
+use super::{ParquetOptions, ParquetTable};
 use crate::table;
 #[cfg(doc)]
 use crate::text::OnInvalid;
@@ -31,7 +31,9 @@ pub enum ProblemKind {
 /// One invalid row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Problem {
-    /// The row, from 0, in file order.
+    /// The file, by its position among those of the table.
+    pub file: usize,
+    /// The row, from 0, in the file.
     pub row: u64,
     /// The name of the column the problem is in.
     pub column: String,
@@ -57,9 +59,11 @@ impl fmt::Display for Problem {
 /// Counts of a whole read.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Summary {
-    /// Valid rows, handed out in batches.
+    /// Valid rows of edges.
     pub rows: u64,
-    /// Invalid rows.
+    /// Valid rows of nodes.
+    pub node_rows: u64,
+    /// Invalid rows, those of nodes too.
     pub invalid_rows: u64,
     /// Weights of the valid rows that are integers a 64-bit float does not hold, given as
     /// the nearest one.
@@ -71,9 +75,8 @@ pub struct Summary {
     pub problems: Vec<Problem>,
 }
 
-/// The rows and problems of one row group ([`ParquetReader::read_row_group`]), for
-/// [`ParquetReader::summarize`].
-#[derive(Debug)]
+/// The rows and problems of one block, for [`ParquetTable::summary`].
+#[derive(Debug, Default)]
 pub struct Tally {
     pub(super) rows: u64,
     pub(super) invalid: u64,
@@ -83,7 +86,7 @@ pub struct Tally {
 }
 
 impl Tally {
-    /// Valid rows of the row group.
+    /// Valid rows of the block.
     #[must_use]
     pub const fn rows(&self) -> u64 {
         self.rows
@@ -97,22 +100,17 @@ impl table::Tally for Tally {
         self.rows
     }
 
+    fn reject(&mut self, rows: u64) {
+        self.rows -= rows;
+        self.invalid += rows;
+    }
+
     fn problems(&mut self) -> &mut Vec<Problem> {
         &mut self.problems
     }
 }
 
-/// The result of [`ParquetReader::read`].
-#[derive(Debug)]
-pub struct ParquetOutput<T> {
-    /// What the function returned for each batch, in file order. The function is not
-    /// called on empty batches.
-    pub batches: Vec<T>,
-    /// Counts.
-    pub summary: Summary,
-}
-
-/// Why a Parquet file cannot be read.
+/// Why a table of Parquet files cannot be read.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum ParquetError {
@@ -148,6 +146,29 @@ pub enum ParquetError {
     FractionOfTime(String),
     /// A unit was given for this column, whose type of times has its own.
     UnitOfDates(String),
+    /// This column is not of the type it has in the first file.
+    OtherType {
+        /// The column.
+        column: String,
+        /// Its type.
+        of: String,
+        /// That of the first file.
+        first: String,
+    },
+    /// The name of a folder is not a value of the role it was asked for in.
+    Folder {
+        /// The folder, as `day=2024-03-01`.
+        folder: String,
+        /// `time` or `weight`.
+        role: &'static str,
+    },
+    /// Of the many files of a table, one cannot be read.
+    InFile {
+        /// Its position among them.
+        file: usize,
+        /// Why.
+        cause: Box<ParquetError>,
+    },
     /// The budget cannot hold a step: refused before it allocates.
     Budget(InsufficientBudget),
     /// Memory that fits the budget could not be allocated.
@@ -174,6 +195,11 @@ impl fmt::Display for ParquetError {
                 write!(f, "{column} has numbers with a fraction, and no unit")
             }
             Self::UnitOfDates(column) => write!(f, "{column} has dates, which take no unit"),
+            Self::OtherType { column, of, first } => {
+                write!(f, "{column} is {of}, and {first} in the first file")
+            }
+            Self::Folder { folder, role } => write!(f, "the folder {folder} is not a {role}"),
+            Self::InFile { file, cause } => write!(f, "file {}: {cause}", file + 1),
             Self::Budget(e) => e.fmt(f),
             Self::Memory(e) => e.fmt(f),
             Self::InvalidRows(summary) => match summary.invalid_rows {
@@ -190,7 +216,24 @@ impl std::error::Error for ParquetError {
             Self::Read(cause) => Some(cause),
             Self::Budget(cause) => Some(cause),
             Self::Memory(cause) => Some(cause),
+            Self::InFile { cause, .. } => Some(cause),
             _ => None,
+        }
+    }
+}
+
+impl ParquetError {
+    /// The error of file `file` of `count`: which one it is, where there are several and it
+    /// says something of the file alone.
+    pub(super) fn in_file(self, file: usize, count: usize) -> Self {
+        match self {
+            Self::Changed | Self::Budget(_) | Self::Memory(_) | Self::InvalidRows(_) => self,
+            Self::InFile { .. } => self,
+            cause if count > 1 => Self::InFile {
+                file,
+                cause: Box::new(cause),
+            },
+            cause => cause,
         }
     }
 }

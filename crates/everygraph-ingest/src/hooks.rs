@@ -12,11 +12,12 @@ use everygraph_format::adjacency::AdjacencyIndex;
 
 use crate::build::{self, BuildError, BuildOptions, Progress, Unfinished};
 use crate::ids::{DictionaryError, Distinct, Scratch};
-use crate::parquet::ParquetReader;
+use crate::parquet::{Files, ParquetError, ParquetOptions, ParquetTable};
 use crate::table::EdgeTable;
 use crate::text::{BlockBuffers, TextError, TextOptions, TextReader};
 
 pub use crate::build::tuning::Tuning as BuildTuning;
+pub use crate::parquet::Tuning as ParquetTuning;
 pub use crate::text::tuning::Tuning as TextTuning;
 
 /// The sizes of a product build.
@@ -114,13 +115,18 @@ pub fn transpose_blocks(index: &AdjacencyIndex, block_entries: u64) -> Vec<u32> 
     build::transpose::block_starts(index, block_entries)
 }
 
-/// `reader`, decoding `step` rows at a time instead of the product's step.
-#[must_use]
-pub fn parquet_with_step<S: ByteSource + Send + Sync + 'static>(
-    reader: ParquetReader<S>,
-    step: usize,
-) -> ParquetReader<S> {
-    reader.with_step(step)
+/// [`ParquetTable::open`] with other sizes.
+///
+/// # Errors
+///
+/// As [`ParquetTable::open`].
+pub fn open_parquet_tuned<F: Files>(
+    files: F,
+    options: &ParquetOptions,
+    tuning: ParquetTuning,
+    memory: &Memory,
+) -> Result<ParquetTable<F>, ParquetError> {
+    ParquetTable::open_tuned(files, options, tuning, memory)
 }
 
 /// The runs that the workers of the distinct-key pass spilled before `distinct`: one each

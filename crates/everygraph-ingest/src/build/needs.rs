@@ -532,7 +532,6 @@ const RESIDENT: &str = "identifier dictionary";
 const DIGESTS: &str = "block digests";
 /// The tallies of the first pass (`rows::TableKeys`).
 pub(super) const TALLIES: &str = "block tallies";
-const READING: &str = "text blocks in flight";
 const MAPPED: &str = "mapped rows";
 const SPILLS: &str = "spill buffers";
 const LISTS: &str = "list buffers";
@@ -604,7 +603,7 @@ impl Shape {
     /// The buffers of one block, with `pieces` bytes for the rows a piece maps to
     /// (`rows::InFlight`).
     fn set(&self, pieces: u64) -> u64 {
-        self.block.memory + pieces + self.rounding.most(2)
+        self.block.memory + self.block.looked_up() + pieces + self.rounding.most(2)
     }
 
     /// The blocks the counting pass reads at once on `threads` threads, with the rows
@@ -1054,7 +1053,8 @@ fn staged_in(
             most: Some(working_bytes),
             elastic: true,
         },
-        READING | LISTS => need,
+        LISTS => need,
+        name if name == shape.block.name => need,
         name => per_node(name, need.least),
     };
     let [of_filling, of_writing] = cut.beyond_cut(threads, ledger, mapped);
@@ -1156,7 +1156,7 @@ fn before(shape: &Shape, sizes: Sizes, threads: usize, through: Through) -> [Bui
     } = through;
     let sets = shape.sets(threads);
     let digests = BuildNeed::exact(DIGESTS, digests);
-    let reading = BuildNeed::exact(READING, shape.reading(threads, sizes));
+    let reading = BuildNeed::exact(shape.block.name, shape.reading(threads, sizes));
     // The text and the mapped rows of each block in flight, a block of mapped rows for each
     // piece (`Rows::new`), the digests and the
     // dictionary, and the blocks of a range the dictionary places: the arrays a page
@@ -1178,7 +1178,7 @@ fn before(shape: &Shape, sizes: Sizes, threads: usize, through: Through) -> [Bui
             "identifiers",
             building,
             vec![
-                BuildNeed::exact(READING, read),
+                BuildNeed::exact(shape.block.name, read),
                 digests,
                 BuildNeed::exact(TALLIES, tallies_bytes(shape.blocks, sets, &shape.block)),
                 working,
@@ -1366,7 +1366,7 @@ impl Cut<'_> {
         let index = |bytes| BuildNeed::exact(INDEX, bytes);
         let directory = BuildNeed::exact(DIRECTORY, cut.directory);
         // The heap of the blocks' rows, which the cut does not count as given back.
-        let heap = shape.block.memory - shape.block.pages;
+        let heap = shape.block.memory + shape.block.looked_up() - shape.block.pages;
         let mut needs = [
             vec![
                 index(index_room(self.nodes, most)),
@@ -1377,7 +1377,7 @@ impl Cut<'_> {
             vec![
                 index(index_bytes(self.nodes.into(), most)),
                 directory,
-                BuildNeed::exact(READING, shape.sets(threads) * heap),
+                BuildNeed::exact(shape.block.name, shape.sets(threads) * heap),
                 BuildNeed::exact(LISTS, cut.lists),
                 BuildNeed::exact(FINISHING, cut.finishing),
             ],

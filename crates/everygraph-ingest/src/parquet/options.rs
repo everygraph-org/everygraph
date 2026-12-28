@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! What a Parquet reader is asked for ([`ParquetOptions`]) and what it settles
+//! What a table of Parquet files is asked for ([`ParquetOptions`]) and what it settles
 //! ([`ParquetLayout`]).
 
 #[cfg(doc)]
-use super::ParquetReader;
-#[cfg(doc)]
-use crate::text::Batch;
+use super::ParquetTable;
 use crate::text::{IdType, OnInvalid, TimeUnit, Times};
 
-/// Options of [`ParquetReader::open`]. The default reads the source and target columns
+/// Options of [`ParquetTable::open`]. The default reads the source and target columns
 /// the text reader would pick by name, else the first two that have one, and refuses invalid
 /// rows.
 #[derive(Clone, Debug)]
@@ -26,13 +24,15 @@ pub struct ParquetOptions {
     pub weight: Option<String>,
     /// A time column.
     pub time: Option<String>,
-    /// An edge-type column, kept as bytes.
-    pub kind: Option<String>,
-    /// Other columns to keep, as bytes, in this order.
-    pub extra: Vec<String>,
     /// The unit of a time column that holds plain numbers. Without it integers are kept as
     /// they are, and a column of floating-point numbers is refused.
     pub time_unit: Option<TimeUnit>,
+    /// How many of the files, the first ones, are a table of nodes: each of their rows is an
+    /// identifier, and a node of the graph also when no edge has it.
+    pub node_files: usize,
+    /// The column of the table of nodes that has their identifiers. Default: `id`, else
+    /// `node`, else its first.
+    pub node_id: Option<String>,
     /// What to do with invalid rows.
     pub on_invalid: OnInvalid,
     /// How many problems to keep for the report; all are counted.
@@ -46,19 +46,20 @@ impl Default for ParquetOptions {
             target: None,
             weight: None,
             time: None,
-            kind: None,
-            extra: Vec::new(),
             time_unit: None,
+            node_files: 0,
+            node_id: None,
             on_invalid: OnInvalid::Refuse,
             max_problems: 10,
         }
     }
 }
 
-/// What [`ParquetReader::open`] settled. Positions index [`ParquetLayout::columns`].
+/// What [`ParquetTable::open`] settled. Positions index [`ParquetLayout::columns`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParquetLayout {
-    /// The names of the columns at the top of the schema.
+    /// The names of the columns: those at the top of the schema of the first file of edges,
+    /// then those that the names of its folders give.
     pub columns: Vec<String>,
     /// Position of the source column.
     pub source: usize,
@@ -70,15 +71,22 @@ pub struct ParquetLayout {
     pub time: Option<usize>,
     /// How the time column is read, when there is one.
     pub times: Option<Times>,
-    /// Position of the edge-type column.
-    pub kind: Option<usize>,
-    /// Positions of the extra columns, in the order of [`Batch::extra`].
-    pub extra: Vec<usize>,
     /// [`IdType::Integer`], [`IdType::Signed`] or [`IdType::String`], from the type of
     /// the id columns.
     pub ids: IdType,
-    /// Rows of the file, as its row groups declare them.
+    /// Rows of the files of edges, as they declare them.
     pub rows: u64,
-    /// Row groups of the file.
-    pub row_groups: usize,
+    /// The table of nodes, when there is one.
+    pub nodes: Option<NodesLayout>,
+}
+
+/// What [`ParquetTable::open`] settled of a table of nodes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NodesLayout {
+    /// The names of its columns, as [`ParquetLayout::columns`].
+    pub columns: Vec<String>,
+    /// Position of the column of the identifiers.
+    pub id: usize,
+    /// Rows of its files.
+    pub rows: u64,
 }

@@ -45,6 +45,8 @@ impl Ids {
 #[derive(Clone, Debug)]
 pub struct Arrays {
     pub columns: Columns,
+    /// The identifiers of the table of nodes.
+    pub nodes: Option<Ids>,
     pub source: Ids,
     pub target: Ids,
     pub weight: Option<Vec<f64>>,
@@ -66,8 +68,18 @@ impl Tally for Rows {
         self.0
     }
 
+    fn reject(&mut self, rows: u64) {
+        self.0 -= rows;
+    }
+
     fn problems(&mut self) -> &mut Vec<std::convert::Infallible> {
         &mut self.1
+    }
+}
+
+impl Arrays {
+    fn node_rows(&self) -> usize {
+        self.nodes.as_ref().map_or(0, Ids::len)
     }
 }
 
@@ -80,7 +92,11 @@ impl EdgeTable for Arrays {
     }
 
     fn blocks(&self) -> Result<usize, BuildError> {
-        Ok(self.source.len().div_ceil(self.block))
+        Ok(self.node_blocks() + self.source.len().div_ceil(self.block))
+    }
+
+    fn node_blocks(&self) -> usize {
+        self.node_rows().div_ceil(self.block)
     }
 
     fn first_row(&self, block: usize) -> u64 {
@@ -89,8 +105,10 @@ impl EdgeTable for Arrays {
 
     fn block_sizes(&self) -> BlockSizes {
         BlockSizes {
+            name: "arrays",
             memory: 0,
             pages: 0,
+            coded: 0,
             batch_rows: widen(self.batch),
             batches: 1,
             tally: widen(size_of::<Option<Rows>>()),
@@ -104,7 +122,7 @@ impl EdgeTable for Arrays {
     }
 
     fn ids_at_most(&self) -> u64 {
-        2 * widen(self.source.len())
+        widen(self.node_rows() + 2 * self.source.len())
     }
 
     fn tallies(&self, blocks: usize) -> Tallies<Rows> {
@@ -120,23 +138,30 @@ impl EdgeTable for Arrays {
         _: Say,
         mut each: impl FnMut(Edges<'_>) -> Result<(), E>,
     ) -> Result<Rows, E> {
-        let first = block * self.block;
-        let end = (first + self.block).min(self.source.len());
+        let of_nodes = self.nodes.as_ref().filter(|_| block < self.node_blocks());
+        let [source, target] = of_nodes.map_or([&self.source, &self.target], |nodes| [nodes; 2]);
+        let before = of_nodes.map_or(self.node_blocks(), |_| 0);
+        let first = (block - before) * self.block;
+        let end = (first + self.block).min(source.len());
         for start in (first..end).step_by(self.batch) {
             let rows = start..(start + self.batch).min(end);
+            let of_edges = of_nodes.is_none();
             each(Edges {
-                source: self.source.keys(rows.clone()),
-                target: self.target.keys(rows.clone()),
-                weight: self.weight.as_ref().map(|w| &w[rows.clone()]),
-                time: self.time.as_ref().map(|t| &t[rows.clone()]),
+                source: source.keys(rows.clone()),
+                target: target.keys(rows.clone()),
+                weight: (self.weight.as_ref().filter(|_| of_edges)).map(|w| &w[rows.clone()]),
+                time: (self.time.as_ref().filter(|_| of_edges)).map(|t| &t[rows.clone()]),
             })?;
         }
         Ok(Rows(widen(end - first), Vec::new()))
     }
 
     fn summarize(&self, tallies: impl Iterator<Item = Rows>) -> Result<Counts, BuildError> {
+        let rows: Vec<u64> = tallies.map(|rows| rows.0).collect();
+        let (nodes, edges) = rows.split_at(self.node_blocks());
         Ok(Counts {
-            rows: tallies.map(|rows| rows.0).sum(),
+            rows: edges.iter().sum(),
+            node_rows: nodes.iter().sum(),
             invalid_rows: 0,
             remarks: Remarks::default(),
         })

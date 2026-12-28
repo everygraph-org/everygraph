@@ -88,24 +88,8 @@ impl Strings {
         self.bytes.capacity() + self.ends.capacity() * size_of::<usize>()
     }
 
-    /// Makes room for `strings` more strings of `bytes` bytes in all; `grow` is told
-    /// the bytes of the room added, and may refuse it, before it is taken.
-    pub(crate) fn room<E>(
-        &mut self,
-        strings: usize,
-        bytes: usize,
-        grow: impl FnOnce(usize) -> Result<(), E>,
-    ) -> Result<(), E> {
-        let ends = (self.ends.len() + strings).saturating_sub(self.ends.capacity());
-        let more = (self.bytes.len() + bytes).saturating_sub(self.bytes.capacity());
-        grow(ends * size_of::<usize>() + more)?;
-        self.ends.reserve_exact(strings);
-        self.bytes.reserve_exact(bytes);
-        Ok(())
-    }
-
     /// Appends `value`.
-    pub(crate) fn push_bytes(&mut self, value: &[u8]) {
+    pub(super) fn push_bytes(&mut self, value: &[u8]) {
         self.bytes.extend_from_slice(value);
         self.ends.push(self.bytes.len());
     }
@@ -965,7 +949,7 @@ fn heap_bytes(batch: &Batch) -> u64 {
 }
 
 /// Cuts every column of `batch` back to `rows` rows.
-pub(crate) fn truncate(batch: &mut Batch, rows: usize) {
+pub(super) fn truncate(batch: &mut Batch, rows: usize) {
     batch.source.truncate(rows);
     batch.target.truncate(rows);
     if let Some(column) = batch.weight.as_mut() {

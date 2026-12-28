@@ -10,8 +10,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering}
 use std::sync::{Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use everygraph_core::{
-    ByteSource, InsufficientBudget, Memory, MemoryError, MemoryKind, NodeArray, Reservation,
-    Rounding, par, usize_of, widen,
+    ByteSource, InsufficientBudget, Memory, MemoryError, MemoryKind, NodeArray, NodeId,
+    Reservation, Rounding, par, usize_of, widen,
 };
 use xxhash_rust::xxh3::xxh3_64;
 
@@ -21,12 +21,16 @@ use super::needs::{Identifiers, Known, MappedRows, TALLIES, tallies_bytes};
 use super::{BuildError, BuildPhase, GraphOptions, ONE, Progress, SelfLoops, buffer};
 use crate::ids::{
     Batches, Buf, Collected, Dictionary, DictionaryError, IdColumnType, Key, KeyKind, KeySource,
+    Keys,
 };
+#[cfg(doc)]
+use crate::table::BlockSizes;
 use crate::table::{Counts, EdgeTable, Edges, Say, Tallies, Tally as _};
 use crate::text::{HEADER, OnInvalid, ReaderBytes, SCRATCH_IN_MEMORY};
 
 /// The input as the dictionary reads it: the source and target keys of every row, in
-/// input order. The position of a key is twice that of its row, and one more for a target. It
+/// input order, and those of the table of nodes before them. The position of a key is twice
+/// that of its row, and one more for a target. It
 /// keeps each block's tally, reserved for the whole first pass, and fingerprint, and
 /// reports the first full read as the `reading` phase.
 pub(super) struct TableKeys<'r, E: EdgeTable> {
@@ -36,6 +40,7 @@ pub(super) struct TableKeys<'r, E: EdgeTable> {
     fingerprints: &'r Fingerprints,
     tallies: Mutex<(Tallies<E::Tally>, Reservation)>,
     first_reads: AtomicUsize,
+    /// The rows of edges.
     rows: AtomicU64,
     /// The rows from an identifier to itself.
     loops: AtomicU64,
@@ -165,14 +170,21 @@ impl<E: EdgeTable> KeySource for TableKeys<'_, E> {
     fn read_chunk(&self, chunk: usize, f: &mut Batches<'_>) -> Result<(), DictionaryError> {
         super::go_on(self.progress)?;
         let kind = self.kind.get().copied();
-        let mut buffers = self.in_flight.take()?;
+        let of_nodes = chunk < self.table.node_blocks();
+        let mut lent = self.in_flight.take()?;
+        let (buffers, _) = lent.parts();
         let mut digest = Digest::default();
         let mut at = 2 * self.table.first_row(chunk);
+        // The rows of nodes whose identifier does not fit the kind: of those of edges, the
+        // passes over the rows count them.
+        let mut misfits = 0;
         let mut loops = 0;
         let column = self.column();
-        let tally = (self.table).read_block(chunk, &mut buffers, Say::All(kind), |edges| {
+        let mut tally = (self.table).read_block(chunk, buffers, Say::All(kind), |edges| {
             loops += digest.add(&edges);
             let columns = [edges.source, edges.target];
+            let columns = &columns[..if of_nodes { 1 } else { 2 }];
+            let width = widen(columns.len());
             // The rows that fit, in runs: all of them, but for a kind that some do not.
             let misfit = |kind: KeyKind, rows: Range<usize>| {
                 let fits = |row| (columns.iter()).all(|keys| kind.accepts(column, keys.key(row)));
@@ -183,18 +195,23 @@ impl<E: EdgeTable> KeySource for TableKeys<'_, E> {
                 let end = kind.and_then(|kind| misfit(kind, first..edges.len()));
                 let end = end.unwrap_or(edges.len());
                 if first < end {
-                    let position = at + 2 * widen(first);
-                    f(position, &columns.map(|keys| keys.of(first..end)))?;
+                    let position = at + width * widen(first);
+                    let rows = [edges.source, edges.target].map(|keys| keys.of(first..end));
+                    f(position, &rows[..columns.len()])?;
                 }
+                misfits += u64::from(end < edges.len());
                 first = end + 1;
             }
-            at += 2 * widen(edges.len());
+            at += width * widen(edges.len());
             Ok::<_, DictionaryError>(())
         })?;
         if !self.fingerprints.check(chunk, digest) {
             return Err(BuildError::InputChanged.into());
         }
-        let rows = tally.rows();
+        if of_nodes {
+            tally.reject(misfits);
+        }
+        let rows = if of_nodes { 0 } else { tally.rows() };
         let first = lock(&self.tallies).0.record(chunk, tally);
         if first {
             self.loops.fetch_add(loops, Ordering::Relaxed);
@@ -307,35 +324,59 @@ impl Fingerprints {
 }
 
 /// The digest of a block's identifiers, taken row by row, so that it does not depend
-/// on how the block was cut into batches.
+/// on how the block was cut into batches: of a column that is coded, the values of its
+/// dictionary once, and then their codes.
 #[derive(Default)]
 struct Digest {
     state: u64,
     rows: u64,
+    /// Whether the dictionaries of the two columns were met.
+    dictionaries: [bool; 2],
 }
 
 impl Digest {
     const K: u64 = 0x9E37_79B9_7F4A_7C15;
 
-    /// Adds the rows of `edges`, and returns those from an identifier to itself.
-    fn add(&mut self, edges: &Edges<'_>) -> u64 {
-        let id = |key: Key<'_>| match key {
+    fn id(key: Key<'_>) -> u64 {
+        match key {
             Key::UInt(id) => id,
             Key::Int(id) => u64::from_ne_bytes(id.to_ne_bytes()),
             Key::Bytes(id) => xxh3_64(id),
-        };
+        }
+    }
+
+    /// Adds the rows of `edges`, and returns those from an identifier to itself.
+    fn add(&mut self, edges: &Edges<'_>) -> u64 {
         let mut loops = 0;
-        let Ok(()) = edges.source.rows(
-            edges.target,
-            #[inline(always)]
-            |_, source, target| {
-                self.mix(id(source));
-                self.mix(id(target));
-                loops += u64::from(source == target);
-                Ok::<_, Infallible>(())
-            },
-        );
         self.rows += widen(edges.len());
+        let coded = [edges.source, edges.target].map(Keys::coded);
+        if coded.iter().all(Option::is_none) {
+            let Ok(()) = edges.source.rows(
+                edges.target,
+                #[inline(always)]
+                |_, source, target| {
+                    self.mix(Self::id(source));
+                    self.mix(Self::id(target));
+                    loops += u64::from(source == target);
+                    Ok::<_, Infallible>(())
+                },
+            );
+            return loops;
+        }
+        for (column, coded) in coded.into_iter().enumerate() {
+            if let Some((values, _)) = coded
+                && !std::mem::replace(&mut self.dictionaries[column], true)
+            {
+                (0..values.len()).for_each(|row| self.mix(Self::id(values.key(row))));
+            }
+        }
+        for row in 0..edges.len() {
+            let keys = [edges.source.key(row), edges.target.key(row)];
+            for (key, coded) in keys.into_iter().zip(coded) {
+                self.mix(coded.map_or_else(|| Self::id(key), |(_, codes)| codes[row].into()));
+            }
+            loops += u64::from(keys[0] == keys[1]);
+        }
         loops
     }
 
@@ -428,8 +469,33 @@ pub(super) fn batch_bytes<E: EdgeTable, T: FromRow>(table: &E) -> u64 {
     (table.block_sizes().batch_rows).saturating_mul(cache_bytes_per_row::<T>())
 }
 
+/// The nodes of the values of the dictionaries of a block, of its source and of its target,
+/// each looked up once: 0 for one that was not looked up, 1 for one that is none, else its node
+/// and 2.
+#[derive(Default)]
+struct LookedUp([Vec<u64>; 2]);
+
+impl LookedUp {
+    /// Forgets the dictionaries of the block before.
+    fn clear(&mut self) {
+        self.0.iter_mut().for_each(Vec::clear);
+    }
+
+    /// Makes the room for the dictionaries of `edges`, where they are the first of the block.
+    fn meet(&mut self, edges: &Edges<'_>) {
+        for (nodes, keys) in self.0.iter_mut().zip([edges.source, edges.target]) {
+            if let Some((values, _)) = keys.coded()
+                && nodes.is_empty()
+            {
+                nodes.reserve_exact(values.len());
+                nodes.resize(values.len(), 0);
+            }
+        }
+    }
+}
+
 /// The blocks a pass reads at once, each in buffers of its own ([`EdgeTable::buffers`]),
-/// reserved as "text blocks in flight" before the pass begins: one set per thread of the
+/// reserved by the name that the table gives them ([`BlockSizes::name`]) before the pass begins: one set per thread of the
 /// build, made when the pass begins ([`fill`](Self::fill)), and kept from block to
 /// block until it ends ([`give_back`](Self::give_back), or the end of the `InFlight`). A
 /// thread that finds none idle waits for one, so a larger pool reads no more blocks at
@@ -438,6 +504,7 @@ pub(super) fn batch_bytes<E: EdgeTable, T: FromRow>(table: &E) -> u64 {
 pub(super) struct InFlight<'r, E: EdgeTable> {
     table: &'r E,
     memory: Memory,
+    name: &'static str,
     /// Bytes reserved for each block.
     bytes: u64,
     /// Of [`bytes`](Self::bytes), those from the budget's pages: the text and the rows a
@@ -450,7 +517,7 @@ pub(super) struct InFlight<'r, E: EdgeTable> {
 /// The sets of an [`InFlight`] not lent, how many exist, and how many
 /// [`fill`](InFlight::fill) makes.
 struct Pool<B> {
-    idle: Vec<(B, Reservation)>,
+    idle: Vec<(B, LookedUp, Reservation)>,
     made: usize,
     sets: usize,
 }
@@ -459,9 +526,6 @@ std::thread_local! {
     /// The [`InFlight`]s (by address) whose buffers this thread holds.
     static HOLDING: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
 }
-
-/// What [`InFlight`] reserves.
-const IN_FLIGHT: &str = "text blocks in flight";
 
 impl<'r, E: EdgeTable> InFlight<'r, E> {
     /// The buffers of `threads` blocks of `table` (fewer if it has fewer blocks), with
@@ -480,7 +544,8 @@ impl<'r, E: EdgeTable> InFlight<'r, E> {
         Self {
             table,
             memory: memory.clone(),
-            bytes: sizes.memory + batch_bytes + rounding,
+            name: sizes.name,
+            bytes: sizes.memory + sizes.looked_up() + batch_bytes + rounding,
             pages: sizes.pages + batch_bytes + rounding,
             pool: Mutex::new(Pool {
                 idle: Vec::with_capacity(sets),
@@ -499,7 +564,7 @@ impl<'r, E: EdgeTable> InFlight<'r, E> {
         let all = widen(missing).saturating_mul(self.bytes);
         let available = self.memory.available();
         if all > available {
-            return Err(InsufficientBudget::new(IN_FLIGHT, all, available));
+            return Err(InsufficientBudget::new(self.name, all, available));
         }
         for _ in 0..missing {
             let held = self.make()?;
@@ -535,11 +600,12 @@ impl<'r, E: EdgeTable> InFlight<'r, E> {
         widen(given_back).saturating_mul(self.bytes)
     }
 
-    fn make(&self) -> Result<(E::Buffers, Reservation), InsufficientBudget> {
+    fn make(&self) -> Result<(E::Buffers, LookedUp, Reservation), InsufficientBudget> {
         let reservation = self
             .memory
-            .reserve(IN_FLIGHT, MemoryKind::Anonymous, self.bytes)?;
-        Ok((self.table.buffers(&self.memory), reservation))
+            .reserve(self.name, MemoryKind::Anonymous, self.bytes)?;
+        let buffers = self.table.buffers(&self.memory);
+        Ok((buffers, LookedUp::default(), reservation))
     }
 
     /// Buffers for one block, given back when dropped: idle ones, or the next ones
@@ -578,20 +644,16 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// Buffers lent by an [`InFlight`].
 struct Lent<'i, 'r, E: EdgeTable> {
     in_flight: &'i InFlight<'r, E>,
-    held: Option<(E::Buffers, Reservation)>,
+    held: Option<(E::Buffers, LookedUp, Reservation)>,
 }
 
-impl<E: EdgeTable> std::ops::Deref for Lent<'_, '_, E> {
-    type Target = E::Buffers;
-
-    fn deref(&self) -> &E::Buffers {
-        &self.held.as_ref().expect("held until dropped").0
-    }
-}
-
-impl<E: EdgeTable> std::ops::DerefMut for Lent<'_, '_, E> {
-    fn deref_mut(&mut self) -> &mut E::Buffers {
-        &mut self.held.as_mut().expect("held until dropped").0
+impl<E: EdgeTable> Lent<'_, '_, E> {
+    /// What the block is read in, and what is found of its dictionaries, of which nothing is
+    /// yet.
+    fn parts(&mut self) -> (&mut E::Buffers, &mut LookedUp) {
+        let (buffers, looked_up, _) = self.held.as_mut().expect("held until dropped");
+        looked_up.clear();
+        (buffers, looked_up)
     }
 }
 
@@ -692,29 +754,93 @@ impl<'a, 'd, E: EdgeTable, D: ByteSource + Sync, T: FromRow> Rows<'a, 'd, E, D, 
 
     /// The rows of `edges`, whose first row is at position `at`, whose two keys are in
     /// the dictionary.
-    fn map(&self, edges: &Edges<'_>, at: u64) -> Result<Mapped<T>, BuildError> {
+    fn map(
+        &self,
+        edges: &Edges<'_>,
+        at: u64,
+        looked_up: &mut LookedUp,
+    ) -> Result<Mapped<T>, BuildError> {
         // Reserved with the piece (`batch_bytes`), or as the mapped rows when kept.
-        let mut rows = buffer(&self.in_flight.memory, edges.len(), IN_FLIGHT)?;
-        // The source before, and its id: in rows sorted by source, that of the next one too.
+        let mut rows = buffer(&self.in_flight.memory, edges.len(), self.in_flight.name)?;
+        map_rows(
+            edges,
+            looked_up,
+            #[inline(always)]
+            |key| Ok(self.dictionary.id_of_member(key)?.map(NodeId::get)),
+            #[inline(always)]
+            |row, u, v| {
+                let pair = u64::from(u) << 32 | u64::from(v);
+                rows.push((pair, T::payload(edges, row, at + widen(row))));
+            },
+        )?;
+        Ok(rows)
+    }
+}
+
+/// Calls `each` with every row of `edges` whose two keys have a node, and these: `node` gives
+/// that of a key. A value of a dictionary is looked up once in a block, and what was found is in
+/// `looked_up`.
+#[inline]
+fn map_rows(
+    edges: &Edges<'_>,
+    looked_up: &mut LookedUp,
+    mut node: impl FnMut(Key<'_>) -> Result<Option<u32>, DictionaryError>,
+    mut each: impl FnMut(usize, u32, u32),
+) -> Result<(), DictionaryError> {
+    let coded = [edges.source, edges.target].map(Keys::coded);
+    if coded.iter().all(Option::is_none) {
+        // The source before, and its node: in rows sorted by source, that of the next one too.
         let mut last = None;
-        edges.source.rows(
+        return edges.source.rows(
             edges.target,
             #[inline(always)]
             |row, source, target| {
                 let u = match last {
                     Some((key, id)) if key == source => id,
-                    _ => self.dictionary.id_of_member(source)?,
+                    _ => node(source)?,
                 };
                 last = Some((source, u));
-                if let (Some(u), Some(v)) = (u, self.dictionary.id_of_member(target)?) {
-                    let pair = u64::from(u.get()) << 32 | u64::from(v.get());
-                    rows.push((pair, T::payload(edges, row, at + widen(row))));
+                if let (Some(u), Some(v)) = (u, node(target)?) {
+                    each(row, u, v);
                 }
-                Ok::<_, DictionaryError>(())
+                Ok(())
             },
-        )?;
-        Ok(rows)
+        );
     }
+    looked_up.meet(edges);
+    let mut last = [None; 2];
+    for row in 0..edges.len() {
+        let mut ends = [None; 2];
+        for column in 0..2 {
+            ends[column] = if let Some((values, codes)) = coded[column] {
+                let code = usize_of(codes[row]);
+                let found = &mut looked_up.0[column][code];
+                if *found == 0 {
+                    *found = node(values.key(code))?.map_or(1, |node| u64::from(node) + 2);
+                }
+                found.checked_sub(2).map(low)
+            } else {
+                let key = if column == 0 {
+                    edges.source
+                } else {
+                    edges.target
+                }
+                .key(row);
+                match last[column] {
+                    Some((before, node)) if before == key => node,
+                    _ => {
+                        let node = node(key)?;
+                        last[column] = Some((key, node));
+                        node
+                    }
+                }
+            };
+        }
+        if let [Some(u), Some(v)] = ends {
+            each(row, u, v);
+        }
+    }
+    Ok(())
 }
 
 /// Where the items of an adjacency come from: blocks that a pass reads in parallel, as
@@ -745,6 +871,9 @@ impl<E: EdgeTable, D: ByteSource + Sync, T: FromRow> Items<T> for Rows<'_, '_, E
     fn items(&self, block: usize, mut f: impl FnMut(u32, T)) -> Result<BlockCounts, BuildError> {
         super::go_on(self.progress)?;
         let mut counts = BlockCounts::default();
+        if block < self.table.node_blocks() {
+            return Ok(counts);
+        }
         let cached = self.cache.as_ref().map(|(blocks, _)| &blocks[block]);
         if let Some(pieces) = cached.and_then(OnceLock::get) {
             for rows in pieces {
@@ -752,13 +881,14 @@ impl<E: EdgeTable, D: ByteSource + Sync, T: FromRow> Items<T> for Rows<'_, '_, E
             }
             return Ok(counts);
         }
-        let mut buffers = self.in_flight.take()?;
+        let mut lent = self.in_flight.take()?;
+        let (buffers, looked_up) = lent.parts();
         let mut digest = Digest::default();
         let mut kept = Vec::new();
         let mut at = self.table.first_row(block);
-        (self.table).read_block(block, &mut buffers, Say::Nothing, |edges| {
+        (self.table).read_block(block, buffers, Say::Nothing, |edges| {
             digest.add(&edges);
-            let rows = self.map(&edges, at)?;
+            let rows = self.map(&edges, at, looked_up)?;
             let read = widen(edges.len());
             at += read;
             counts.rows += read;
@@ -964,6 +1094,64 @@ mod tests {
     use super::*;
     use crate::text::{TextOptions, TextReader};
 
+    /// A key that is coded by a dictionary is looked up once in a block, whatever its batches,
+    /// also where the keys of the other column are not coded, and a key of no node too; and the
+    /// rows are those of the same keys not coded. It fails when what is found is not kept from
+    /// batch to batch.
+    #[test]
+    fn a_value_of_a_dictionary_is_looked_up_once() {
+        let values = Keys::UInt(&[10, 11, 12, 13]);
+        let (codes, others) = ([0, 2, 2, 1, 0, 2, 3, 0], [12, 12, 10, 13, 10, 10, 12, 11]);
+        let keys = codes.map(|code| match values.key(usize_of(code)) {
+            Key::UInt(key) => key,
+            _ => unreachable!("they are integers"),
+        });
+        let mapped = |coded: bool, turned: bool| {
+            let (mut rows, mut looked) = (Vec::new(), Vec::new());
+            let mut looked_up = LookedUp::default();
+            for batch in [0..3, 3..8] {
+                let ends = if coded {
+                    let codes = &codes[batch.clone()];
+                    let values = &values;
+                    Keys::Coded { values, codes }
+                } else {
+                    Keys::UInt(&keys[batch.clone()])
+                };
+                let mut ends = [ends, Keys::UInt(&others[batch.clone()])];
+                if turned {
+                    ends.reverse();
+                }
+                let edges = Edges {
+                    source: ends[0],
+                    target: ends[1],
+                    weight: None,
+                    time: None,
+                };
+                let node = |key: Key<'_>| {
+                    let Key::UInt(key) = key else {
+                        unreachable!("they are integers")
+                    };
+                    looked.push(key);
+                    Ok((key != 11).then(|| u32::try_from(key).unwrap()))
+                };
+                let each = |row, u, v| rows.push((batch.start + row, u, v));
+                map_rows(&edges, &mut looked_up, node, each).unwrap();
+            }
+            (rows, looked)
+        };
+        for turned in [false, true] {
+            let (rows, looked) = mapped(true, turned);
+            assert_eq!(rows, mapped(false, turned).0);
+            assert_eq!(rows.len(), 6);
+            // Those of the dictionary, and the six runs of the other column, which a batch ends.
+            let mut count = [0; 4];
+            looked
+                .iter()
+                .for_each(|&key| count[usize::try_from(key - 10).unwrap()] += 1);
+            assert_eq!(count, [1 + 2, 1 + 1, 1 + 2, 1 + 1], "{looked:?}");
+        }
+    }
+
     /// What the blocks in flight reserve is reserved once, before any is made, and given
     /// back on every path: a set given back, one more made for a thread that holds one,
     /// that one refused, a thread that waits for a set given back, and the end of the
@@ -1018,8 +1206,9 @@ mod tests {
         let held: Vec<_> = (0..3).map(|_| in_flight.take().unwrap()).collect();
         std::thread::scope(|s| {
             let other = s.spawn(|| {
-                let mut buffers = in_flight.take().unwrap();
-                let pieces = reader.read_block_into(0, &mut buffers).unwrap();
+                let mut lent = in_flight.take().unwrap();
+                let (buffers, _) = lent.parts();
+                let pieces = reader.read_block_into(0, buffers).unwrap();
                 pieces.tally().rows()
             });
             // It cannot go on while every set is held.

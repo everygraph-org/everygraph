@@ -12,14 +12,16 @@ use everygraph_format::container::{Container, Provenance};
 use everygraph_ingest::build::{
     BuildError, BuildOptions, BuildPhase, GraphOptions, PROVENANCE, Progress, Report, Silent,
 };
-use everygraph_ingest::hooks::{self, BUILD_TUNING, BuildTuning, build_tuned, open_with_chunk};
+use everygraph_ingest::hooks::{
+    BUILD_TUNING, BuildTuning, ParquetTuning, build_tuned, open_parquet_tuned, open_with_chunk,
+};
 use everygraph_ingest::ids::{KeyKind, MemoryScratch};
-use everygraph_ingest::parquet::{ParquetError, ParquetOptions, ParquetReader};
+use everygraph_ingest::parquet::{ParquetError, ParquetOptions, ParquetTable};
 use everygraph_ingest::table::{EdgeTable, Edges, Say, Tally as _};
 use everygraph_ingest::text::{OnInvalid, TextError};
 use proptest::prelude::*;
 
-use crate::parquet::{Key, csv, expected, options_for, table, text_options, writing};
+use crate::parquet::{Key, Row, csv, expected, options_for, table, text_options, writing};
 use crate::support::Changing;
 use crate::support::arrays::{Arrays, Ids};
 use crate::support::build::{SMALL, SPILLING, all_options, section_of};
@@ -60,16 +62,33 @@ fn sections(file: &[u8]) -> Vec<(String, u64, Vec<u8>)> {
         .collect()
 }
 
-/// The valid rows of `table` as arrays, read as `parquet` reads its columns.
-fn arrays(table: &Table, parquet: &impl EdgeTable, (block, batch): (usize, usize)) -> Arrays {
+/// The valid rows of `table` as arrays, read as `parquet` reads its columns; those of its first
+/// `nodes` rows whose source is one are a table of nodes, of their sources.
+fn arrays(
+    table: &Table,
+    nodes: usize,
+    parquet: &impl EdgeTable,
+    (block, batch): (usize, usize),
+) -> Arrays {
+    let of_nodes = |mut table: Table| {
+        match &mut table.ids {
+            TableIds::Int64(s, d) => d.clone_from(s),
+            TableIds::UInt32(s, d) => d.clone_from(s),
+            TableIds::Strings(s, d) => d.clone_from(s),
+        }
+        (table.weight, table.time) = (None, None);
+        expected(&table).0
+    };
+    let node_rows = (nodes > 0).then(|| of_nodes(table.of(0..nodes)));
+    let table = &table.of(nodes..table.rows());
     let (rows, _) = expected(table);
-    let ids = |end: fn(&crate::parquet::Row) -> &Key| {
+    let ids = |rows: &[Row], end: fn(&Row) -> &Key| {
         let mut ids = match table.ids {
             TableIds::Int64(..) => Ids::Int(Vec::new()),
             TableIds::UInt32(..) => Ids::UInt(Vec::new()),
             TableIds::Strings(..) => Ids::Bytes(Vec::new(), Vec::new()),
         };
-        for row in &rows {
+        for row in rows {
             match (&mut ids, end(row)) {
                 (Ids::Int(ids), Key::Signed(id)) => ids.push(*id),
                 (Ids::UInt(ids), Key::Int(id)) => ids.push(*id),
@@ -85,8 +104,9 @@ fn arrays(table: &Table, parquet: &impl EdgeTable, (block, batch): (usize, usize
     let weight = |_| rows.iter().map(|row| f64::from_bits(row.weight.unwrap()));
     Arrays {
         columns: parquet.columns(),
-        source: ids(|row| &row.source),
-        target: ids(|row| &row.target),
+        nodes: node_rows.map(|rows| ids(&rows, |row| &row.source)),
+        source: ids(&rows, |row| &row.source),
+        target: ids(&rows, |row| &row.target),
         weight: table.weight.as_ref().map(|w| weight(w).collect()),
         time: (table.time.as_ref()).map(|_| rows.iter().map(|row| row.time.unwrap()).collect()),
         block,
@@ -105,20 +125,20 @@ proptest! {
     fn the_same_rows_give_the_same_file(
         table in table(),
         writing in writing(),
-        (step, block, batch, chunk) in (1..70_usize, 1..90_usize, 1..40_usize, 1..300_usize),
+        (step, pages, block, batch, chunk) in
+            (1..70_usize, 0..2_000_u64, 1..90_usize, 1..40_usize, 1..300_usize),
         (directed, graph, threads, spills) in
             (any::<bool>(), 0..6_usize, 1..5_usize, any::<bool>()),
     ) {
         let graph = all_options(directed)[graph];
         let options = BuildOptions::new(graph, NonZeroUsize::new(threads).unwrap());
         let how = (if spills { &SPILLING } else { &SMALL }, 1 << 30);
-        let memory = Memory::unlimited();
-        let file = MemorySource::new(table.write(&writing));
-        let parquet = ParquetReader::open(file, &options_for(&table), &memory).unwrap();
-        let parquet = hooks::parquet_with_step(parquet, step);
+        let files = vec![MemorySource::new(table.write(&writing))];
+        let tuning = ParquetTuning { step, block: pages };
+        let parquet = open_parquet_tuned(files, &options_for(&table), tuning, &Memory::unlimited()).unwrap();
         let (of_parquet, report) = built(&parquet, &options, how, &Silent).unwrap();
 
-        let arrays = arrays(&table, &parquet, (block, batch));
+        let arrays = arrays(&table, 0, &parquet, (block, batch));
         let (of_arrays, _) = built(&arrays, &options, how, &Silent).unwrap();
         prop_assert_eq!(sections(&of_parquet), sections(&of_arrays));
 
@@ -130,6 +150,54 @@ proptest! {
         };
         prop_assert_eq!(sections(&of_parquet), sections(&of_text));
         prop_assert_eq!(report.counts(), text_report.counts());
+    }
+}
+
+proptest! {
+    #![proptest_config(everygraph_oracle::strategies::config(128))]
+
+    /// The rows of many files, each written in its own way, and a table of nodes of some give the
+    /// graph file of the same rows in arrays. It fails when a file is read in the place of
+    /// another, or a row of nodes as one of edges.
+    #[test]
+    fn many_files_and_a_table_of_nodes_give_the_file_of_their_rows(
+        table in table(),
+        writing in proptest::collection::vec(writing(), 1..5),
+        (nodes, node_files) in (0..60_usize, 0..3_usize),
+        (step, pages, block, batch) in (1..70_usize, 0..2_000_u64, 1..90_usize, 1..40_usize),
+        (graph, threads, spills) in (0..6_usize, 1..5_usize, any::<bool>()),
+    ) {
+        let rows = table.rows();
+        let nodes = if node_files == 0 { 0 } else { nodes.min(rows) };
+        let cut = |rows: std::ops::Range<usize>, files: usize| {
+            let of_file = rows.len().div_ceil(files).max(1);
+            (0..files).map(move |file| {
+                let at = |file: usize| (rows.start + file * of_file).min(rows.end);
+                at(file)..at(file + 1)
+            })
+        };
+        let edge_files = writing.len();
+        let ways = writing.iter().cycle();
+        let of_nodes = (node_files > 0).then(|| cut(0..nodes, node_files));
+        let files: Vec<_> = (of_nodes.into_iter().flatten().chain(cut(nodes..rows, edge_files)))
+            .zip(ways)
+            .map(|(rows, writing)| MemorySource::new(table.of(rows).write(writing)))
+            .collect();
+        let asked = ParquetOptions {
+            node_files,
+            node_id: Some("SRC".to_owned()),
+            ..options_for(&table)
+        };
+        let tuning = ParquetTuning { step, block: pages };
+        let parquet = open_parquet_tuned(files, &asked, tuning, &Memory::unlimited()).unwrap();
+        let graph = all_options(true)[graph];
+        let options = BuildOptions::new(graph, NonZeroUsize::new(threads).unwrap());
+        let how = (if spills { &SPILLING } else { &SMALL }, 1 << 30);
+        let (of_parquet, report) = built(&parquet, &options, how, &Silent).unwrap();
+        let arrays = arrays(&table, nodes, &parquet, (block, batch));
+        let (of_arrays, valid) = built(&arrays, &options, how, &Silent).unwrap();
+        prop_assert_eq!(sections(&of_parquet), sections(&of_arrays));
+        prop_assert_eq!(report.rows - report.rejected, valid.rows);
     }
 }
 
@@ -159,28 +227,33 @@ impl Progress for FlagAt {
 }
 
 /// A Parquet file rewritten or cut between the two reads of a build is refused, as a text is:
-/// also when one column alone has changed, and every identifier is still one of the first read.
+/// also when one column alone has changed, and every identifier is still one of the first read;
+/// and when only the dictionaries of its columns have, whose rows name the same positions.
 #[test]
 fn a_parquet_file_that_changes_while_it_is_read_is_refused() {
-    let written = Writing {
-        rows_per_group: 100,
-        ..Writing::default()
-    };
-    let before = ring(1_000, 0, 1, &written);
-    let cut = before[..before.len() / 2].to_vec();
-    let other = [(5, 6), (5, 1), (0, 6)].map(|(s, t)| ring(1_000, s, t, &written));
-    assert!(other.iter().all(|other| other.len() == before.len()));
-    for after in other.into_iter().chain([cut]) {
-        let source = Changing::new(before.clone(), after);
-        let flag = FlagAt(BuildPhase::Identifiers, Arc::clone(&source.switched));
-        let memory = Memory::unlimited();
-        let reader = ParquetReader::open(source, &ParquetOptions::default(), &memory).unwrap();
-        let options = BuildOptions::new(GraphOptions::default(), NonZeroUsize::MIN);
-        let result = built(&reader, &options, (&BUILD_TUNING, 1 << 30), &flag);
-        assert!(
-            matches!(result, Err(BuildError::InputChanged)),
-            "{result:?}"
-        );
+    for dictionary in [false, true] {
+        let written = Writing {
+            rows_per_group: 100,
+            dictionary,
+            ..Writing::default()
+        };
+        let before = ring(1_000, 0, 1, &written);
+        let cut = before[..before.len() / 2].to_vec();
+        let other = [(5, 6), (5, 1), (0, 6)].map(|(s, t)| ring(1_000, s, t, &written));
+        assert!(other.iter().all(|other| other.len() == before.len()));
+        for after in other.into_iter().chain([cut]) {
+            let source = Changing::new(before.clone(), after);
+            let flag = FlagAt(BuildPhase::Identifiers, Arc::clone(&source.switched));
+            let memory = Memory::unlimited();
+            let asked = ParquetOptions::default();
+            let reader = ParquetTable::open(vec![source], &asked, &memory).unwrap();
+            let options = BuildOptions::new(GraphOptions::default(), NonZeroUsize::MIN);
+            let result = built(&reader, &options, (&BUILD_TUNING, 1 << 30), &flag);
+            assert!(
+                matches!(result, Err(BuildError::InputChanged)),
+                "{result:?}"
+            );
+        }
     }
 }
 
@@ -197,7 +270,7 @@ fn a_page_header_that_changes_is_a_change_of_the_file() {
     let source = Changing::new(written(10), written(100));
     let flag = FlagAt(BuildPhase::Reading, Arc::clone(&source.switched));
     let memory = Memory::unlimited();
-    let reader = ParquetReader::open(source, &ParquetOptions::default(), &memory).unwrap();
+    let reader = ParquetTable::open(vec![source], &ParquetOptions::default(), &memory).unwrap();
     let options = BuildOptions::new(GraphOptions::default(), NonZeroUsize::MIN);
     let result = built(&reader, &options, (&BUILD_TUNING, 1 << 30), &flag);
     assert!(
@@ -207,8 +280,8 @@ fn a_page_header_that_changes_is_a_change_of_the_file() {
 }
 
 /// What a Parquet table says of its blocks holds for each of them, in pages of a few rows and
-/// in one page a row group: the memory of its largest row group, the batches that its pages
-/// end, and the problems of a group of invalid rows. Every row has two identifiers of its own.
+/// in one page a row group: the batches that its pages end, and the problems of its invalid
+/// rows. Every row has two identifiers of its own.
 #[test]
 fn a_parquet_table_says_the_most_that_a_block_holds() {
     let ids = |end: i64| {
@@ -233,15 +306,22 @@ fn a_parquet_table_says_the_most_that_a_block_holds() {
             rows_per_group: 1_000,
             ..Writing::default()
         }));
-        let reader = ParquetReader::open(source, &options, &memory).unwrap();
-        let reader = hooks::parquet_with_step(reader, 5);
+        let tuning = ParquetTuning {
+            step: 5,
+            block: 1 << 13,
+        };
+        let reader =
+            open_parquet_tuned(vec![source], &options, tuning, &Memory::unlimited()).unwrap();
         let sizes = reader.block_sizes();
         assert_eq!(reader.ids_at_most(), 4_600);
-        let groups = 0..reader.blocks().unwrap();
-        let of_groups: Vec<u64> = groups.clone().map(|g| reader.row_group_memory(g)).collect();
-        assert_eq!(Some(&sizes.memory), of_groups.iter().max());
-        assert!(short || of_groups[2] < of_groups[0], "{of_groups:?}");
-        for block in groups {
+        // A row group of short pages is more than one block.
+        let blocks = reader.blocks().unwrap();
+        assert!(
+            if short { blocks > 3 } else { blocks == 3 },
+            "{blocks} blocks"
+        );
+        let mut most = 0;
+        for block in 0..blocks {
             let mut batches = 0;
             let each = |_: Edges<'_>| {
                 batches += 1;
@@ -252,14 +332,16 @@ fn a_parquet_table_says_the_most_that_a_block_holds() {
                 .read_block(block, &mut buffers, Say::All(None), each)
                 .unwrap();
             let problems = tally.problems();
-            assert!(problems.len() >= 100, "{} problems", problems.len());
+            most = most.max(problems.len());
             let names: usize = problems.iter().map(|p| p.column.capacity()).sum();
-            let held = widen(problems.capacity() * size_of_val(&problems[0]) + names);
+            let slot = problems.first().map_or(0, size_of_val);
+            let held = widen(problems.capacity() * slot + names);
             assert!(held <= sizes.problems, "{held} bytes of problems");
             let full = tally.rows().div_ceil(sizes.batch_rows);
             assert!(!short || batches > full, "{batches} batches, {full} full");
             assert!(batches <= full + sizes.batches, "{batches} batches");
         }
+        assert!(most >= 100, "{most} problems");
     }
 }
 
@@ -290,7 +372,7 @@ fn nothing_is_remarked_of_a_row_left_out_of_whole_columns() {
         ..ParquetOptions::default()
     };
     let source = MemorySource::new(bytes);
-    let reader = ParquetReader::open(source, &asked, &Memory::unlimited()).unwrap();
+    let reader = ParquetTable::open(vec![source], &asked, &Memory::unlimited()).unwrap();
     let mut options = BuildOptions::new(GraphOptions::default(), NonZeroUsize::MIN);
     options.ids = options.ids.with_kind(KeyKind::Integers);
     let (_, report) = built(&reader, &options, (&BUILD_TUNING, 1 << 30), &Silent).unwrap();
@@ -322,7 +404,7 @@ fn invalid_rows_of_a_parquet_file_are_refused_or_left_out() {
             ..options_for(&table)
         };
         let source = MemorySource::new(bytes.clone());
-        let reader = ParquetReader::open(source, &asked, &Memory::unlimited()).unwrap();
+        let reader = ParquetTable::open(vec![source], &asked, &Memory::unlimited()).unwrap();
         built(&reader, options, (&BUILD_TUNING, 1 << 30), &Silent).map(|(_, report)| report)
     };
     match build(OnInvalid::Refuse, &options) {
