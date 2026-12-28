@@ -10,7 +10,7 @@ import os
 import pathlib
 import time
 import warnings
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from typing import Any, Literal
 
 from . import _errors, _native
@@ -360,6 +360,9 @@ def _keys(nodes: Node | Iterable[Node], operation: str) -> list[Any]:
         return [nodes]
     if hasattr(nodes, "__arrow_c_stream__") or hasattr(nodes, "columns"):
         raise TypeError(f"{operation}: give the nodes as identifiers, not as a table")
+    if isinstance(nodes, Mapping):
+        raise TypeError(f"{operation}: a set of nodes takes no weights, every node in it counts "
+                        "the same: give the identifiers alone, as in list(nodes)")
     return list(nodes)
 
 
@@ -534,7 +537,10 @@ class Graph(Operations):
                 raise TypeError(f"{flag} must be True or False")
             parameters[flag] = native[flag] = values[flag]
         memory, threads, dry_run, progress = run
-        order = "in graph order" if op["domain"] == "nodes" else "in the order of the result"
+        if "unknown" in more:
+            order = "in the order of the nodes given"
+        else:
+            order = "in graph order" if op["domain"] == "nodes" else "in the order of the result"
         # The plan shows each node as it was given, not by its number in the graph.
         typed = json.dumps({p["name"]: parameters[p["name"]] for p in op["params"] if p["type"] == "node"},
                            default=lambda v: v.decode("utf-8", "backslashreplace") if isinstance(v, bytes) else int(v))

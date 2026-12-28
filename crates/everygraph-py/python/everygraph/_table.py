@@ -245,6 +245,8 @@ def _grid(t: Table) -> str:
     # A tolerance of 0 asks for a number of iterations: that they ran is no fault.
     if t.meta.get("converged") is False and t.meta["parameters"].get("tol") != 0:
         foot += " · not converged"
+    if t.meta.get("unknown"):
+        foot += f" · {t.meta['unknown']:,} given not in the graph"
     out.append(foot + _weighted_by(t))
     if t._last:
         out.append(t._last)

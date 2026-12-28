@@ -357,6 +357,21 @@ def test_degrees_of_unknown_identifiers_are_null_rows(small):
     assert rows[0] == rows[2] == {"node": known, "degree": g_nx.degree(known)}
     assert rows[1] == {"node": None, "degree": None}
     assert t.meta["unknown"] == 1
+    assert repr(t).endswith("3 rows · in the order of the nodes given · 1 given not in the graph")
+    known_only = g.degrees([known], progress=False)
+    assert known_only.meta["unknown"] == 0 and "not in the graph" not in repr(known_only)
+    assert len(g.degrees([], progress=False)) == 0
+
+
+def test_weights_of_a_node_set_are_refused(small):
+    """`personalize={node: weight}` asks for shares that no operation takes: it is refused
+    before any work, and never read as the nodes alone."""
+    g_nx, path = small
+    g = eg.read(path, progress=False)
+    weights = dict.fromkeys(sorted(g_nx.nodes())[:2], 0.5)
+    with pytest.raises(TypeError, match="takes no weights"):
+        g.pagerank(personalize=weights, progress=False)
+    assert len(g.pagerank(personalize=list(weights), progress=False)) == len(g_nx)
 
 
 def test_negative_integers_are_found_as_integers(tmp_path):
@@ -366,10 +381,19 @@ def test_negative_integers_are_found_as_integers(tmp_path):
     assert len(g.bfs(5, progress=False)) == 3
 
 
-def test_top_of_a_bfs_ranks_by_distance(small):
+def test_top_of_a_bfs_is_the_nearest_nodes(small):
+    """The source first, and without `by` only: `by` ranks the largest first."""
     g_nx, path = small
-    t = eg.read(path, progress=False).bfs(min(g_nx.nodes()), progress=False).top(1)
-    assert t.columns == ["node", "distance", "parent", "rank"]
+    source = min(g_nx.nodes())
+    t = eg.read(path, progress=False).bfs(source, progress=False)
+    near = t.top(3)
+    assert near.columns == ["node", "distance", "parent", "rank"]
+    distance = nx.single_source_shortest_path_length(g_nx, source)
+    assert pa.table(near)["node"][0].as_py() == source
+    assert pa.table(near)["distance"].to_pylist() == sorted(distance.values())[:3]
+    assert "by distance, the smallest first" in repr(near)
+    far = pa.table(t.top(1, by="distance"))["distance"].to_pylist()
+    assert far == [max(distance.values())]
 
 
 def test_kernel_events_follow_the_event_schema(small, validate):
@@ -673,6 +697,9 @@ def test_components_match_networkx_and_are_numbered_by_size(small):
     sizes = pa.table(wcc.sizes())
     assert sizes.column_names == ["component", "nodes"]
     assert sizes["nodes"].to_pylist() == [len(p) for p in parts]
+    first = pa.table(wcc.top(2))
+    assert first.column_names == ["component", "nodes", "rank"]
+    assert first["nodes"].to_pylist() == [len(p) for p in parts][:2]
     assert wcc.meta["components"] == len(parts)
     with pytest.raises(eg.Unsupported) as e:
         g.components(strong=True, progress=False)
