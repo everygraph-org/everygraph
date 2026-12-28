@@ -93,11 +93,14 @@ expect "the build of the tests runs without the lock, their run waits for it" \
   "$(EVERYGRAPH_LOCK_WAIT_S=1 gate d full --only nextest-build,nextest || true) $(grep -c "start d" "$tmp/steps")"
 exec 7>&-
 
-# The class `long`: a mutant run waits for another long run and gives up, ...
+# The class `long`: a mutant run waits for another long run and gives up, ... It is a copy: a
+# mutant run empties the build directory of its checkout, where a true one may be at work.
+mkdir -p "$tmp/mutants/tools"
+cp "$src/tools/mutants.sh" "$src/tools/host_lock.sh" "$src/tools/bound.sh" "$tmp/mutants/tools/"
 : >"$tmp/steps"
 exec 7>>"$tmp/everygraph-long.lock"
 flock -n 7
-EVERYGRAPH_LOCK_WAIT_S=1 "$src/tools/mutants.sh" crate x >/dev/null 2>"$tmp/err-m" && status=0 || status=$?
+EVERYGRAPH_LOCK_WAIT_S=1 "$tmp/mutants/tools/mutants.sh" crate x >/dev/null 2>"$tmp/err-m" && status=0 || status=$?
 expect "tools/mutants.sh takes the class long, says that it waits, and gives up" \
   "75 1 1 0" "$status $(grep -c "^\[mutants\] crate waits for the host's long lock $tmp/everygraph-long.lock" "$tmp/err-m") \
 $(grep -c "^\[mutants\] crate: the host's long lock is still taken after" "$tmp/err-m") \
@@ -109,7 +112,7 @@ expect "a gate's test step runs while a long run holds the class long" "gate: gr
 exec 7>&-
 # ... and a mutant run and a gate's test step run at once, each on every core.
 : >"$tmp/steps"
-(FAKE=m "$src/tools/mutants.sh" crate x >/dev/null 2>"$tmp/err-m") & pids+=($!)
+(FAKE=m "$tmp/mutants/tools/mutants.sh" crate x >/dev/null 2>"$tmp/err-m") & pids+=($!)
 await "$tmp/steps" "start m"
 gate f full --only nextest >"$tmp/out-f" & pids+=($!)
 await "$tmp/steps" "start f"
