@@ -83,8 +83,8 @@ pub struct GraphFacts {
     pub kept: bool,
     /// Bytes the open graph file holds of the same budget for the whole run: its
     /// adjacency indexes and their statistics, which `everygraph_ingest::graph::Graph`
-    /// and its `Stats` keep reserved. `of` and `with_in` set those of the adjacencies
-    /// they read.
+    /// and its `Stats` keep reserved, and the nodes that the call was given
+    /// (`Args::nodes_bytes`). `of` and `with_in` set those of the adjacencies they read.
     pub held: u64,
     /// The most the budget held while the file was opened: `Graph::open` holds the indexes, and
     /// counts the lists that a file without statistics does not. A smallest budget below it

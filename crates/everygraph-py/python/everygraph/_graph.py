@@ -465,14 +465,30 @@ class Graph(Operations):
         """The graph as messages name it: its file's name, or `this graph`."""
         return self.file.name if self.file else "this graph"
 
-    def _ids(self, nodes: Node | Iterable[Node], operation: str) -> list[int]:
+    def _nodes(self, nodes: Node | Iterable[Node], operation: str, name: str, *,
+               rows: bool = False) -> tuple[_native.Nodes, int]:
+        """The nodes `nodes`, the parameter `name` of `operation`, as the engine takes them, and how many of them
+        are not in the graph: with `rows` each is a row of the result; else they are a set,
+        in which an unknown one raises."""
         keys = _keys(nodes, operation)
-        found = self._native.lookup(keys)
-        unknown = [k for k, f in zip(keys, found, strict=True) if f is None]
-        if unknown:
-            fields = {"node": str(unknown[0]), "unknown": len(unknown), "given": len(keys)}
+        found, unknown, first = self._found(operation, lambda: self._native.node_list(keys, rows))
+        if first is not None and not rows:
+            fields = {"node": str(keys[first]), "unknown": unknown, "given": len(keys)}
             raise _errors.native("UnknownNode", fields, operation, f"g.{operation}()", self._where())
-        return [f for f in found if f is not None]
+        if not keys and not rows:
+            raise ValueError(f"{name}: an empty node set")
+        return found, unknown
+
+    def _found(self, operation: str, find: Callable[[], _T]) -> _T:
+        """What `find` gives of the nodes of `operation`; an engine error of it as this
+        package raises it."""
+        try:
+            return find()
+        except _native.NativeError as e:
+            machine = _machine()
+            _errors.raise_native(e, operation, f"g.{operation}()", where=self._where(),
+                                 machine_memory=machine[0] if machine else None)
+            raise
 
     def _settings(self, run: dict[str, Any], force: dict[str, Any] | None) -> tuple[Any, ...]:
         """How a call runs, as the planner takes it: the budget and the most threads,
@@ -543,9 +559,8 @@ class Graph(Operations):
         for param in op["params"]:
             value = values[param["name"]]
             if param["name"] == op["rows"] and value is not None:
-                ids = self._native.lookup(_keys(value, name))
-                parameters[param["name"]], native[param["name"]] = True, ids
-                more["unknown"] = sum(i is None for i in ids)
+                parameters[param["name"]] = True
+                native[param["name"]], more["unknown"] = self._nodes(value, name, param["name"], rows=True)
             else:
                 parameters[param["name"]], native[param["name"]] = self._value(name, param, value)
         for flag, _ in op["flags"]:
@@ -572,10 +587,7 @@ class Graph(Operations):
         if param["column"]:
             return value, value
         if kind == "nodes":
-            ids = None if value is None else self._ids(value, operation)
-            if ids == []:
-                raise ValueError(f"{name}: an empty node set")
-            return value is not None, ids
+            return value is not None, None if value is None else self._nodes(value, operation, name)[0]
         if value is None and not param["required"] and param["default"] is None:
             return None, None
         if kind == "choice":
@@ -600,7 +612,7 @@ class Graph(Operations):
             return number, number
         if kind == "node":
             try:
-                found = self._native.lookup([value])[0]
+                found = self._found(operation, lambda: self._native.lookup(value))
             except TypeError:
                 raise TypeError(f"{operation}() takes one node, not {_kind(value)}.") from None
             if found is None:

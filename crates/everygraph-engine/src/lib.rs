@@ -43,8 +43,9 @@
     clippy::disallowed_macros
 )]
 
+use everygraph_core::Memory;
 use everygraph_kernels::operation::{
-    ArgError, Call, ColumnSpec, Entry, Literal, Range, Shape, Type, Value,
+    ArgError, Call, ColumnSpec, Entry, Literal, NodeList, Range, Shape, Type, Value,
 };
 use everygraph_kernels::result::{Domain, FactSpec, First};
 use serde_json::{Value as Json, json};
@@ -318,7 +319,9 @@ fn placeholder(ty: Type, range: Option<Range>) -> Value {
             _ => 0.0,
         }),
         Type::Node => Value::Node(0),
-        Type::Nodes => Value::Nodes(Vec::new()),
+        Type::Nodes => Value::Nodes(
+            NodeList::new([], &Memory::unlimited()).expect("no bytes are never refused"),
+        ),
         Type::Choice(choices) => Value::Choice(choices.first().copied().unwrap_or("")),
         Type::Property => Value::Text(String::new()),
     }

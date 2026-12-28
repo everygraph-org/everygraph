@@ -506,8 +506,8 @@ impl<'a, S: ByteSource + Sync> DataParts<'a, S> {
     }
 
     /// The plan of `op` as `request` asks, for `session`, the graph's session, inside
-    /// `root`, the process's ledger, which holds `own` bytes for the graph and the
-    /// session already, on `machine`; with what the run that made the result it serves
+    /// `root`, the process's ledger, which holds `own` bytes for the graph, the session and
+    /// the nodes of `op` already, on `machine`; with what the run that made the result it serves
     /// measured.
     ///
     /// # Errors
@@ -537,7 +537,7 @@ impl<'a, S: ByteSource + Sync> DataParts<'a, S> {
                 facts.held = budget.used();
                 request.after = after;
             }
-            None => facts.held += self.held(),
+            None => facts.held += self.held() + op.args().nodes_bytes(),
         }
         let kept = match request.keep {
             Keep::Keep => run::kept(lists.file, op, graph.directed(), graph.nodes())

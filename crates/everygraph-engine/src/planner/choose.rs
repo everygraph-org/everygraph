@@ -479,15 +479,18 @@ impl<'a> Choice<'a> {
         (beside, drops)
     }
 
-    /// Adds to each of the run's `stages` what they all hold: the open file's indexes and
-    /// what the session keeps `beside` the run.
+    /// Adds to each of the run's `stages` what they all hold: the open file's indexes, the
+    /// nodes that the call was given, and what the session keeps `beside` the run.
     fn hold_in_every_stage(&self, stages: &mut Stages, beside: &[PlanHolder]) {
-        let indexes = PlanHolder {
+        let nodes = self.call.args().nodes_bytes();
+        let holder = |name, bytes| PlanHolder {
             before: true,
-            ..PlanHolder::exact("graph indexes", self.graph.held)
+            ..PlanHolder::exact(name, bytes)
         };
+        let indexes = holder("graph indexes", self.graph.held.saturating_sub(nodes));
+        let nodes = (nodes > 0).then(|| holder("nodes given", nodes));
         for (_, s) in stages.iter_mut() {
-            s.insert(0, indexes);
+            s.splice(0..0, std::iter::once(indexes).chain(nodes));
             s.extend(beside);
         }
     }

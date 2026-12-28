@@ -19,7 +19,7 @@ use everygraph_format::identity;
 use everygraph_format::verify::{Depth, verify};
 use everygraph_kernels::edge_map::{EdgeMap, Error, Raw, Settings, Source};
 use everygraph_kernels::operation::{
-    Args, Category, Entry, Kernel, Regime, Returns, Shape, Value, Work,
+    Args, Category, Entry, Kernel, NodeList, Regime, Returns, Shape, Value, Work,
 };
 use everygraph_kernels::result::{
     ColumnSpec, Domain, Fact, First, RUN_FACTS, ResultColumnType, RunFacts, Schema, is_valid,
@@ -177,14 +177,17 @@ fn a_stored_result_is_found_under_its_own_operation_only() {
         Some("false")
     );
     // Two seed sets of one length have two keys; one set has one.
-    let personal = |seeds: Vec<u32>| {
-        let c = call("pagerank", [("personalize", Value::Nodes(seeds))]).unwrap();
+    let nodes = |ids: &[u32]| {
+        Value::Nodes(NodeList::new(ids.iter().copied(), &Memory::unlimited()).unwrap())
+    };
+    let personal = |seeds: &[u32]| {
+        let c = call("pagerank", [("personalize", nodes(seeds))]).unwrap();
         key(c)
     };
-    assert_ne!(personal(vec![0, 1]), personal(vec![0, 2]));
-    assert_eq!(personal(vec![0, 2]), personal(vec![0, 2]));
+    assert_ne!(personal(&[0, 1]), personal(&[0, 2]));
+    assert_eq!(personal(&[0, 2]), personal(&[0, 2]));
     // One table per seed set, and three columns of a directed graph: never kept.
-    let seeds = call("pagerank", [("personalize", Value::Nodes(vec![1]))]).unwrap();
+    let seeds = call("pagerank", [("personalize", nodes(&[1]))]).unwrap();
     let kept = |c: &everygraph_engine::run::Call, directed| {
         c.result(Shape {
             directed,
@@ -196,7 +199,7 @@ fn a_stored_result_is_found_under_its_own_operation_only() {
     assert!(kept(&degrees, false) && !kept(&degrees, true));
     // The nodes that select the rows of degrees do not change what is computed: the
     // result kept for every node serves them.
-    let some = call("degrees", [("nodes", Value::Nodes(vec![2, 0]))]).unwrap();
+    let some = call("degrees", [("nodes", nodes(&[2, 0]))]).unwrap();
     assert_eq!(some.entry().rows, Some("nodes"));
     assert_eq!(key(some), key(degrees));
 }

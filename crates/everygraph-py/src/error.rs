@@ -139,7 +139,7 @@ pub(crate) fn budget(refused: &InsufficientBudget, budget: u64) -> Failure {
         .count("budget_bytes", budget)
 }
 
-fn memory(e: MemoryError, budget_bytes: u64) -> Failure {
+pub(crate) fn memory(e: MemoryError, budget_bytes: u64) -> Failure {
     match e {
         MemoryError::Budget(refused) => budget(&refused, budget_bytes),
         other => Failure::new("EverygraphError").text("message", other),

@@ -106,6 +106,7 @@ mod time;
 pub(crate) mod tuning;
 
 use std::alloc::Allocator;
+use std::borrow::Cow;
 use std::io::Read;
 use std::num::NonZeroUsize;
 use std::ops::Range;
@@ -139,6 +140,28 @@ use crate::table::{BlockSizes, Columns, Counts as TableCounts, EdgeTable, Edges,
 use head::Head;
 use parse::Counts;
 use tuning::{TUNING, Tuning};
+
+/// Gives each field of `line`, a line without its end whose fields `delimiter` separates, to
+/// `visit`, in order and without its quotes: [the rule](self#fields) of every row of a text.
+///
+/// # Errors
+///
+/// [`ProblemKind::UnclosedQuote`] and [`ProblemKind::TextAfterQuote`], for a delimiter that
+/// is no tab: the fields before are given.
+pub fn fields<'a>(
+    line: &'a [u8],
+    delimiter: u8,
+    mut visit: impl FnMut(Cow<'a, [u8]>),
+) -> Result<(), ProblemKind> {
+    let each = |field: parse::Field| {
+        visit(if field.is_escaped() {
+            Cow::Owned(field.unescaped(line).collect())
+        } else {
+            Cow::Borrowed(field.value(line))
+        });
+    };
+    parse::each_field(line, Some(delimiter), each).map_err(|(kind, _)| kind)
+}
 
 /// The weight that the text `b` gives, as a field of a weight column does.
 pub(crate) fn weight_of(b: &[u8]) -> Option<f64> {

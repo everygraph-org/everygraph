@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use clap::{ArgMatches, Command, FromArgMatches};
-use everygraph_core::{Budget, ByteSource, Held, Memory, MemoryError, untracked};
+use everygraph_core::{Budget, ByteSource, Memory, MemoryError, untracked};
 use everygraph_engine::CallError;
 use everygraph_engine::planner::{self, Keep, Machine, Origin, Plan, Refusal, Request};
 use everygraph_engine::run::{self, Call, Follow, RunError, Table};
@@ -35,7 +35,7 @@ use everygraph_ingest::ids::{DictionaryError, Key, KeyKind};
 use everygraph_ingest::native;
 use everygraph_io::{CallClock, MmapSource};
 use everygraph_kernels::edge_map::Error;
-use everygraph_kernels::operation::{ArgError, Representation, Type, Value as Arg};
+use everygraph_kernels::operation::{ArgError, NodeList, Representation, Type, Value as Arg};
 use everygraph_kernels::result::Domain;
 use serde_json::{Value, json};
 
@@ -324,7 +324,7 @@ fn planned<T>(
             node_set::read(set, &nodes, &args.graph, (&memory, limits))?,
         ));
     }
-    let op = call(&args.asked, &sets, &file, &nodes, &args.graph)?;
+    let op = call(&args.asked, sets, &file, &nodes, &args.graph)?;
     // What the rows hold while they are printed or written, once the run is done: the
     // plan counts it in a stage after the run. `--out` writes every row, a batch at a
     // time; else a batch holds the rows shown.
@@ -844,7 +844,7 @@ fn typed_node(text: &str, integers: bool) -> Value {
 
 /// The Python call that `asked` makes, as the stop block's `resume` writes it (§ 5.4):
 /// its nodes, typed as the graph's identifiers (`integers`; as typed, text, before the
-/// graph is open), then each option given, by name.
+/// graph is open), then each option given, by name, after the import that one needs.
 fn python_call(asked: &ParsedCall, integers: Option<bool>) -> String {
     let mut given: Vec<String> = asked
         .nodes
@@ -863,9 +863,11 @@ fn python_call(asked: &ParsedCall, integers: Option<bool>) -> String {
         };
         given.push(format!("{name}={value}"));
     }
+    let mut import = String::new();
     for (name, file) in &asked.files {
-        let nodes = node_set::python(file, integers.unwrap_or(false));
+        let (nodes, module) = node_set::python(file, integers.unwrap_or(false));
         given.push(format!("{name}={nodes}"));
+        import = module.map_or(import, |module| format!("import {module}; "));
     }
     match &asked.weight {
         Some((_, Weight::Pairs)) => given.push("weight=False".to_owned()),
@@ -877,7 +879,7 @@ fn python_call(asked: &ParsedCall, integers: Option<bool>) -> String {
         Keep::Apart => given.push("keep=False".to_owned()),
         Keep::Again => given.push("recompute=True".to_owned()),
     }
-    format!("g.{}({})", asked.name, given.join(", "))
+    format!("{import}g.{}({})", asked.name, given.join(", "))
 }
 
 /// The command that writes every row of the result of `asked` on `graph`: a row for each
@@ -898,7 +900,7 @@ fn whole_command(asked: &ParsedCall, graph: &Path) -> String {
 /// `nodes`, those of its files, `sets`, and the weight of § 2.4 by the column the graph declares.
 fn call<S: ByteSource>(
     asked: &ParsedCall,
-    sets: &[(&'static str, Held<Vec<u32>>)],
+    sets: Vec<(&'static str, NodeList)>,
     file: &GraphFile<MmapSource>,
     nodes: &Nodes<'_, S>,
     path: &Path,
@@ -907,7 +909,7 @@ fn call<S: ByteSource>(
     for (name, text) in &asked.nodes {
         given.push((*name, Arg::Node(lookup(nodes, text, path)?)));
     }
-    given.extend((sets.iter()).map(|(name, set)| (*name, Arg::Nodes(set.to_vec()))));
+    given.extend((sets.into_iter()).map(|(name, set)| (name, Arg::Nodes(set))));
     if let Some((p, weight)) = &asked.weight {
         let value = match weight {
             Weight::Column(name) => Arg::Text(name.clone()),
@@ -1332,6 +1334,10 @@ mod tests {
                 "everygraph run pagerank {} --damping=0.5 --no-weight --out pagerank.parquet",
                 shell_word("my g.eg")
             )
+        );
+        let line = ["run", "pagerank", "g.eg", "--personalize", "no such file"];
+        assert!(
+            super::python_call(&asked(&line), None).starts_with("g.pagerank(personalize=[line for")
         );
         let line = ["explain", "components", "g.eg", "--strong"];
         assert_eq!(

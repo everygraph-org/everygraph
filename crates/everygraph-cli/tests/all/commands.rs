@@ -1001,7 +1001,7 @@ fn a_set_of_nodes_comes_from_a_file() {
         ("lines.txt", "a\nh\n"),
         ("windows.txt", "\u{feff}h\r\n\r\na\r\nh"),
         ("table.csv", "score,node\n\"1,\"\"\n2\",a\n3,\"h\"\n"),
-        ("table.tsv", "node\tscore\na\t\"1\"\nh\t2\n"),
+        ("table.tsv", "node\tscore\n a \t\"1\nh\t2\n"),
         ("column.csv", "\"node\"\nh\na\n"),
     ] {
         std::fs::write(dir.join(name), text).unwrap();
@@ -1039,6 +1039,138 @@ fn a_set_of_nodes_comes_from_a_file() {
     assert!(whole.contains("--personalize=lines.txt"), "{whole}");
 }
 
+/// A name with a separator or a quote in it is the name of the row, in a table and in a
+/// list, and never the part of it that is another node: each file gives the bytes of the
+/// list that has the names one on each line.
+#[test]
+fn a_name_in_a_table_of_nodes_is_read_whole() {
+    let dir = dir("commands", "personalize-names");
+    let names = ["Doe, John", "Doe", "\"q", "Doe\tJohn", "say \"hi\"", "b"];
+    let quoted = |name: &str| format!("\"{}\"", name.replace('"', "\"\""));
+    let edges: String = (names.windows(2))
+        .map(|w| format!("{},{}\n", quoted(w[0]), quoted(w[1])))
+        .collect();
+    std::fs::write(dir.join("h.csv"), format!("from,to\n{edges}")).unwrap();
+    let made = run(&dir, &["ingest", "h.csv", "--undirected"]);
+    assert!(made.status.success(), "{}", stderr(&made));
+    let of = |file: &str, text: &str| {
+        std::fs::write(dir.join(file), text).unwrap();
+        run(&dir, &["run", "pagerank", "h.eg", "--personalize", file])
+    };
+    let edges: Vec<(&str, &str)> = names.windows(2).map(|w| (w[0], w[1])).collect();
+    for name in names {
+        let list = of("list.txt", &format!("{name}\n"));
+        let scores: BTreeMap<String, f64> = (stdout(&list).lines().skip(1))
+            .map(|row| {
+                let (node, score) = row.split_once('\t').unwrap();
+                (node.replace("\\t", "\t"), score.parse().unwrap())
+            })
+            .collect();
+        for (node, score) in pagerank(&edges, &names, &[name]) {
+            let got = scores[&node];
+            assert!(
+                (got - score).abs() < 1e-5,
+                "{name}, {node}: {got}, not {score}"
+            );
+        }
+        let field = quoted(name);
+        let mut files = vec![
+            ("one.csv", format!("node\n{field}\n")),
+            ("first.csv", format!("node,score\n{field},1\n")),
+            ("last.csv", format!("score,node\n1,{field}\n")),
+            ("last.tsv", format!("score\tnode\n1\t{field}\n")),
+            ("bare.csv", format!("node\n{name}\n")),
+        ];
+        // A tab separates the fields of a row of tabs.
+        if !name.contains('\t') {
+            files.push(("bare.tsv", format!("node\tscore\n{name}\t1\n")));
+        }
+        for (file, text) in files {
+            let table = of(file, &text);
+            assert!(
+                stdout(&table) == stdout(&list),
+                "{file}: {text}{}",
+                stderr(&table)
+            );
+        }
+    }
+    // The command that a person writes: the nearest nodes of one, then the ranks around them.
+    let near = run(&dir, &["run", "bfs", "h.eg", "Doe, John", "--top", "1"]);
+    let seeds: String = (stdout(&near).lines())
+        .map(|row| format!("{}\n", row.split('\t').next().unwrap()))
+        .collect();
+    assert_eq!(seeds, "node\nDoe, John\n");
+    assert!(stdout(&of("seeds.txt", &seeds)) == stdout(&of("list.txt", "Doe, John\n")));
+}
+
+/// A large set is read whole, each name of it once, and held once: the run holds no more
+/// beyond its ledger than with a set of one node, and the plan names what the set takes.
+#[test]
+fn a_large_set_of_nodes_is_held_once() {
+    const NODES: u32 = 400_000;
+    let dir = dir("commands", "personalize-large");
+    // A name with quotes in it, then the numbers.
+    let name = |v: u32| match v {
+        0 => "\"say \"\"0\"\"\"".to_owned(),
+        v => v.to_string(),
+    };
+    let edges: String = (0..NODES / 2)
+        .map(|v| format!("{},{}\n", name(2 * v), name(2 * v + 1)))
+        .collect();
+    std::fs::write(dir.join("g.csv"), format!("a,b\n{edges}")).unwrap();
+    assert!(
+        run(&dir, &["ingest", "g.csv", "--undirected"])
+            .status
+            .success()
+    );
+    let ask = |verb: &str, more: &[&str]| {
+        let call = [verb, "pagerank", "g.eg", "--threads", "1", "--json"];
+        let out = run(&dir, &[&call[..], more].concat());
+        assert!(out.status.success(), "{}", stderr(&out));
+        document(&out)
+    };
+    // Each of the pairs is alone: the ranks of a set that has both nodes of some are the
+    // same for each of those, and 0 for the others.
+    let few = 5_000;
+    let names = |of: u32| -> String { (0..of).map(|v| name(v) + ",1\n").collect() };
+    std::fs::write(dir.join("few.csv"), format!("node,x\n{}", names(few))).unwrap();
+    let ranks = run(
+        &dir,
+        &["run", "pagerank", "g.eg", "--personalize", "few.csv"],
+    );
+    let ranks = stdout(&ranks);
+    let mut ranked = 0;
+    for row in ranks.lines().skip(1) {
+        let (node, score) = row.split_once('\t').unwrap();
+        let score: f64 = score.parse().unwrap();
+        let given = node == "say \"0\"" || node.parse::<u32>().is_ok_and(|v| v < few);
+        let expected = if given { 1.0 / f64::from(few) } else { 0.0 };
+        assert!((score - expected).abs() < 1e-9, "{node}: {score}");
+        ranked += u32::from(given);
+    }
+    assert_eq!(ranked, few);
+    std::fs::write(dir.join("one.txt"), "7\n").unwrap();
+    let all = names(NODES);
+    std::fs::write(dir.join("all.csv"), format!("node,x\n{all}{all}")).unwrap();
+    let untracked = |file: &str| {
+        let done = ask("run", &["--personalize", file]);
+        done["meta"]["run"]["untracked_peak_bytes"]
+            .as_u64()
+            .unwrap()
+    };
+    let (one, all) = (untracked("one.txt"), untracked("all.csv"));
+    let set = u64::from(4 * NODES);
+    // What the allocator counts by, on this thread and on that of the run.
+    let slack = 4 * everygraph_io::LARGE_BLOCK as u64;
+    assert!(
+        all <= one + slack && slack < set / 2,
+        "{all} bytes, {one} for one node"
+    );
+    let plan = ask("explain", &["--personalize", "all.csv"]).to_string();
+    assert!(plan.contains("\"nodes given\""), "{plan}");
+    assert!(!ask("explain", &[]).to_string().contains("nodes given"));
+}
+
 /// A file with an identifier that is not in the graph stops the call before any work, and
 /// says how many there are and where the first is; so does one that is no set of nodes.
 #[test]
@@ -1072,10 +1204,26 @@ fn a_file_that_names_no_set_of_nodes_is_refused() {
     for (file, reason) in [
         (&b""[..], "it names no node"),
         (b"node,score\n", "it names no node"),
-        (b"score,node\n1,a\n2\n", "line 3 has no node"),
+        (b"score,node\n1,a\n2,\n", "line 3 has no node"),
         (
-            b"node\na\n\"b\n",
-            "the quotes that line 3 opens are not closed",
+            b"score,node\n1,a\n2\n",
+            "line 3 has 1 field, and the header has 2",
+        ),
+        (
+            b"score,node\n1,a, b\n",
+            "line 2 has 3 fields, and the header has 2",
+        ),
+        (
+            b"node\tscore\na\tb\t1\n",
+            "line 2 has 3 fields, and the header has 2",
+        ),
+        (
+            b"node,score\na,1\n\"b,2\n",
+            "line 3 opens quotes that are not closed",
+        ),
+        (
+            b"node,score\n\"a\"b,1\n",
+            "line 2 has text after a closing quote",
         ),
         (b"PAR1\x15\0\x15", "it is not a text file"),
         (b"\x1F\x8B\x08a", "it is not a text file"),
@@ -1283,6 +1431,7 @@ fn a_file_of_another_version_is_refused_with_both_numbers_and_the_way() {
 
 /// A graph file without the sections of a column that its record names, the weight or the
 /// time, is damaged on every command, each with the name of the column: `info` does not list
+/// what the file lacks, and `verify` does not pass it at either depth.
 #[test]
 fn a_file_without_a_column_that_its_record_names_is_damaged() {
     use everygraph_core::MemorySource;
@@ -1363,6 +1512,7 @@ fn a_file_with_kept_results_holds_no_folder() {
 /// opens a graph: a file of edges is offered `ingest`, a `.eg` file its input. A container
 /// that holds no graph, and a graph whose index is damaged, are damaged files whose way
 /// is `verify`. A budget that holds the process but not the open graph is refused as
+/// memory.
 #[test]
 fn a_file_that_is_not_a_graph_is_named_with_the_way_that_fits() {
     use everygraph_core::MemorySource;

@@ -353,8 +353,13 @@ Each is written once and holds everywhere. § 3 says only what is particular to 
   - any table with a column `node`: an Everygraph table, a Polars or pandas DataFrame, a
     pyarrow table, a DuckDB relation (planned #840);
   - a `Community`, `c[0]` (planned #281), or a `Selection`, `m.selection` (planned #1039);
-  - on the command line a file: one identifier on each line, or a CSV or TSV table whose
-    header has a column `node`, such as `--out` writes. An empty line is skipped.
+  - on the command line a file: one identifier on each line, or a table whose header has a
+    column `node`: a CSV file, such as `--out` writes, or a TSV file, such as a pipe gets.
+    An empty line is skipped. The fields of a table are read as those of an edge list:
+    a row with another number of fields than the header stops the call, with its
+    line. Where `node` is the only column, a row is one identifier, whole, also with a comma
+    in it. A `\t` or `\\` that a pipe wrote for a tab or a backslash is not turned back:
+    `--out FILE.csv` keeps both.
 - **Unknown identifiers.** A call about one node raises `UnknownNode`. A call about many
   returns a row of nulls for each unknown one and counts them in `meta["unknown"]`. A set
   that is the input of a calculation (`personalize=`, and the sources of `reach`, planned
@@ -1739,7 +1744,7 @@ table: `2 components · the largest has 3 nodes`. The summary of `run communitie
 § 3.5 (planned #281).
 
 **The first rows.** Each operation declares the rows that its result is about, and `--top N`
-shows the first `N` of them, with a column `rank`: `docs/ux-contract.md` § 6.4. `components`
+shows the first `N` of them, with a column `rank`: `docs/ux-contract.md` § 6.6. `components`
 and `communities` print a row for each group, the largest first, with and without `--top`:
 the group of each node leaves through `--out`. `--node-type film`, the first rows of one
 type, is planned #984.

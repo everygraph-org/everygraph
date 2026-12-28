@@ -3,18 +3,20 @@
 //! A set of nodes in a file (`--personalize FILE`): one identifier on each line, or a CSV
 //! or TSV table with a column `node`, such as `--out` writes.
 
-use std::borrow::Cow;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::Path;
 
-use everygraph_core::{ByteSource, Held, Memory, MemoryKind, Reservation};
+use everygraph_core::{ByteSource, Memory, MemoryError, MemoryKind};
 use everygraph_host::message;
 use everygraph_host::table::Nodes;
 use everygraph_ingest::ids::Key;
+use everygraph_ingest::text::{ProblemKind, fields};
+use everygraph_kernels::operation::{NodeList, NodeSetBuilder};
 
 use crate::failure::{self, Failure};
 use crate::machine::Limits;
+use crate::render::counted;
 
 /// The column of a table that names its nodes.
 const COLUMN: &[u8] = b"node";
@@ -24,8 +26,7 @@ const COLUMN: &[u8] = b"node";
 const LONGEST: usize = 1 << 16;
 
 /// The nodes that the file at `path` names, each by its number in the graph of `nodes`, the
-/// file at `graph`, held under `memory` within `limits`. One that is there twice is twice
-/// in the list: an operation takes them as a set.
+/// file at `graph`, held under `memory` within `limits`.
 ///
 /// # Errors
 ///
@@ -36,21 +37,24 @@ pub(crate) fn read<S: ByteSource>(
     nodes: &Nodes<'_, S>,
     graph: &Path,
     (memory, limits): (&Memory, Limits),
-) -> Result<Held<Vec<u32>>, Failure> {
-    let refused = |e| {
-        failure::memory(&format!("The read of {}", path.display()), limits, &e).on_existing_file()
+) -> Result<NodeList, Failure> {
+    let refused = |e: MemoryError| match e {
+        MemoryError::Budget(e) => {
+            let what = format!("The read of {}", path.display());
+            failure::memory(&what, limits, &e).on_existing_file()
+        }
+        e => failure::internal(&format!("Cannot hold a set of nodes: {e}.")),
     };
-    let mut held = Reservation::empty(memory, "a set of nodes", MemoryKind::Anonymous);
-    // The line, twice while its buffer grows.
+    // The line, twice while its buffer grows, and as much for its identifier.
     let text = memory
         .reserve(
             "a line of a set of nodes",
             MemoryKind::Anonymous,
-            2 * LONGEST as u64,
+            4 * LONGEST as u64,
         )
-        .map_err(refused)?;
+        .map_err(|e| refused(e.into()))?;
     let mut lines = Lines::open(path)?;
-    let mut ids: Vec<u32> = Vec::new();
+    let mut set = NodeSetBuilder::new(memory);
     // The first unknown identifier, its line, and how many there are.
     let mut unknown: Option<(String, u64, u64)> = None;
     let mut given = 0;
@@ -61,17 +65,7 @@ pub(crate) fn read<S: ByteSource>(
             found.map_err(|e| failure::corrupt(graph, &e))?,
             &mut unknown,
         ) {
-            (Some(id), _) => {
-                if ids.len() == ids.capacity() {
-                    // The old list is there until the new one has its values.
-                    let more = ids.capacity().max(1024);
-                    let of = |n: usize| 4 * n as u64;
-                    held.try_grow(of(ids.capacity() + more)).map_err(refused)?;
-                    ids.reserve_exact(more);
-                    held.shrink(held.bytes() - of(ids.capacity()));
-                }
-                ids.push(id.get());
-            }
+            (Some(id), _) => set.insert(id.get()).map_err(refused)?,
             (None, Some((_, _, more))) => *more += 1,
             (None, unknown) => {
                 *unknown = Some((String::from_utf8_lossy(name).into_owned(), line, 1));
@@ -84,14 +78,15 @@ pub(crate) fn read<S: ByteSource>(
         let message = message::unknown_in_file(&first, (&file, line), &graph, (unknown, given));
         return Err(Failure::of(message, failure::UNKNOWN_NODE).on_existing_file());
     }
-    if ids.is_empty() {
+    if given == 0 {
         return Err(invalid(path, "it names no node"));
     }
-    Ok(Held::new(ids, held))
+    Ok(set.finish())
 }
 
-/// The Python expression for the identifiers in the file at `path`, numbers when `integers`.
-pub(crate) fn python(path: &Path, integers: bool) -> String {
+/// The Python expression for the identifiers in the file at `path`, numbers when `integers`,
+/// and the module that it needs.
+pub(crate) fn python(path: &Path, integers: bool) -> (String, Option<&'static str>) {
     let file = serde_json::json!(path.display().to_string());
     let of = |name: &str| {
         if integers {
@@ -100,19 +95,25 @@ pub(crate) fn python(path: &Path, integers: bool) -> String {
             name.to_owned()
         }
     };
+    // A mark of the byte order at the start is no part of the first word.
+    let open = |how: &str| format!("open({file}, encoding=\"utf-8-sig\"{how})");
     let table = Lines::open(path).ok().and_then(|lines| lines.table);
-    match table {
-        Some((b'\t', _)) => format!(
-            "[{} for row in csv.DictReader(open({file}), delimiter=\"\\t\")]",
-            of("row[\"node\"]")
-        ),
-        Some(_) => format!(
-            "[{} for row in csv.DictReader(open({file}))]",
-            of("row[\"node\"]")
-        ),
-        None if integers => format!("[int(line) for line in open({file}) if line.strip()]"),
-        None => format!("[line for line in open({file}).read().splitlines() if line]"),
-    }
+    let Some(table) = table else {
+        let lines = format!("{}.read().split(\"\\n\")", open(""));
+        return (
+            format!("[{} for line in {lines} if line]", of("line")),
+            None,
+        );
+    };
+    // Where a row is one identifier, a comma in it separates nothing.
+    let tabs = if table.separator == b'\t' || table.columns == 1 {
+        ", delimiter=\"\\t\""
+    } else {
+        ""
+    };
+    let rows = format!("csv.DictReader({}{tabs})", open(", newline=\"\""));
+    let nodes = format!("[{} for row in {rows}]", of("row[\"node\"]"));
+    (nodes, Some("csv"))
 }
 
 /// A file that names no set of nodes, for `reason`.
@@ -127,6 +128,54 @@ fn invalid(path: &Path, reason: &str) -> Failure {
         .on_existing_file()
 }
 
+/// How the rows of a table are read.
+#[derive(Clone, Copy)]
+struct Table {
+    /// What separates the fields of a row.
+    separator: u8,
+    /// The place of the column `node`.
+    at: usize,
+    /// The columns of the header.
+    columns: usize,
+}
+
+impl Table {
+    /// The table whose header is `line`, if that has a column `node`.
+    fn of(line: &[u8]) -> Option<Self> {
+        b",\t".iter().copied().find_map(|separator| {
+            let (mut at, mut columns) = (None, 0);
+            let read = fields(line, separator, |name| {
+                if *name == *COLUMN {
+                    at.get_or_insert(columns);
+                }
+                columns += 1;
+            });
+            read.ok()?;
+            Some(Self {
+                separator,
+                at: at?,
+                columns,
+            })
+        })
+    }
+
+    /// The identifier of the row `line`, and how many fields the row has.
+    fn node(self, line: &[u8]) -> Result<(Vec<u8>, usize), ProblemKind> {
+        let (mut node, mut count) = (Vec::new(), 0);
+        let read = fields(line, self.separator, |field| {
+            if count == self.at {
+                node = field.into_owned();
+            }
+            count += 1;
+        });
+        // The row of one column is its identifier, as it is unless it is a field in quotes.
+        if self.columns == 1 && (read.is_err() || count > 1 || !line.starts_with(b"\"")) {
+            return Ok((line.to_vec(), 1));
+        }
+        read.map(|()| (node, count))
+    }
+}
+
 /// The identifiers of a file, in its order.
 struct Lines<'p> {
     path: &'p Path,
@@ -135,8 +184,7 @@ struct Lines<'p> {
     text: Vec<u8>,
     /// Lines read.
     line: u64,
-    /// Of a table, what separates its fields and the place of the column `node`.
-    table: Option<(u8, usize)>,
+    table: Option<Table>,
     /// Whether the first line, read to know whether this is a table, is still to be given.
     first: bool,
 }
@@ -164,16 +212,7 @@ impl<'p> Lines<'p> {
             first: false,
         };
         if lines.more()? {
-            lines.table = b",\t".iter().copied().find_map(|separator| {
-                let mut at = 0;
-                while let Some(name) = field(&lines.text, separator, at).0 {
-                    if *name == *COLUMN {
-                        return Some((separator, at));
-                    }
-                    at += 1;
-                }
-                None
-            });
+            lines.table = Table::of(&lines.text);
             lines.first = lines.table.is_none();
         }
         Ok(lines)
@@ -185,21 +224,33 @@ impl<'p> Lines<'p> {
             return Ok(None);
         }
         let start = self.line;
-        let Some((separator, at)) = self.table else {
+        let Some(table) = self.table else {
             return Ok(Some((start, &self.text)));
         };
-        // A field in quotes may hold the end of a line.
-        while field(&self.text, separator, usize::MAX).1 {
-            self.text.push(b'\n');
-            if !self.append()? {
-                let why = format!("the quotes that line {start} opens are not closed");
-                return Err(invalid(self.path, &why));
+        let refused = |why: String| Err(invalid(self.path, &format!("line {start} {why}")));
+        let (name, count) = loop {
+            match table.node(&self.text) {
+                Ok(read) => break read,
+                // A field in quotes may hold the end of a line.
+                Err(ProblemKind::UnclosedQuote) => {
+                    self.text.push(b'\n');
+                    if !self.append()? {
+                        return refused("opens quotes that are not closed".to_owned());
+                    }
+                }
+                Err(_) => return refused("has text after a closing quote".to_owned()),
             }
-        }
-        let name = match field(&self.text, separator, at).0 {
-            Some(name) if !name.is_empty() => name.into_owned(),
-            _ => return Err(invalid(self.path, &format!("line {start} has no node"))),
         };
+        if count != table.columns {
+            let fields = counted(count as u64, "field", "fields");
+            return refused(format!(
+                "has {fields}, and the header has {}",
+                table.columns
+            ));
+        }
+        if name.is_empty() {
+            return refused("has no node".to_owned());
+        }
         self.text = name;
         Ok(Some((start, &self.text)))
     }
@@ -237,32 +288,51 @@ impl<'p> Lines<'p> {
     }
 }
 
-/// Field `at` of `row`, without its quotes, and whether `row` ends inside quotes.
-fn field(row: &[u8], separator: u8, at: usize) -> (Option<Cow<'_, [u8]>>, bool) {
-    let (mut start, mut n, mut quoted, mut found) = (0, 0, false, None);
-    for (i, &byte) in row.iter().enumerate() {
-        // Quotes count in a field that starts with one; two of them inside are one.
-        if byte == b'"' && row[start] == b'"' {
-            quoted = !quoted;
-        } else if byte == separator && !quoted {
-            if n == at {
-                found = Some(&row[start..i]);
-            }
-            (start, n) = (i + 1, n + 1);
+#[cfg(test)]
+mod tests {
+    use super::python;
+    use crate::table::tests::Scratch;
+
+    /// The Python of a file reads what the command reads: a table by its column `node`, whose
+    /// rows are whole where it has no other, without the mark of the byte order, and else
+    /// each line; as numbers where the graph has numbers.
+    #[test]
+    fn the_python_of_a_file_reads_it_as_the_command() {
+        let dir = Scratch::new("node-set-python");
+        let of = |text: &str, integers| {
+            let path = dir.join("s.txt");
+            std::fs::write(&path, text).unwrap();
+            let file = serde_json::json!(path.display().to_string()).to_string();
+            let (python, module) = python(&path, integers);
+            (python.replace(&file, "FILE"), module)
+        };
+        for (text, integers, expected, module) in [
+            (
+                "a\nb\n",
+                false,
+                r#"[line for line in open(FILE, encoding="utf-8-sig").read().split("\n") if line]"#,
+                None,
+            ),
+            (
+                "\u{feff}score,node\n1,2\n",
+                true,
+                r#"[int(row["node"]) for row in csv.DictReader(open(FILE, encoding="utf-8-sig", newline=""))]"#,
+                Some("csv"),
+            ),
+            (
+                "node\nDoe, John\n",
+                false,
+                r#"[row["node"] for row in csv.DictReader(open(FILE, encoding="utf-8-sig", newline=""), delimiter="\t")]"#,
+                Some("csv"),
+            ),
+            (
+                "node\tscore\na\t1\n",
+                false,
+                r#"[row["node"] for row in csv.DictReader(open(FILE, encoding="utf-8-sig", newline=""), delimiter="\t")]"#,
+                Some("csv"),
+            ),
+        ] {
+            assert_eq!(of(text, integers), (expected.to_owned(), module), "{text}");
         }
     }
-    if n == at {
-        found = Some(&row[start..]);
-    }
-    let bare = |text: &[u8]| {
-        let inside = text.strip_prefix(b"\"")?.strip_suffix(b"\"")?;
-        let mut twice = false;
-        let one = inside.iter().copied().filter(|&byte| {
-            twice = byte == b'"' && !twice;
-            !twice
-        });
-        Some(one.collect())
-    };
-    let found = found.map(|text| bare(text).map_or(Cow::Borrowed(text), Cow::Owned));
-    (found, quoted)
 }

@@ -376,6 +376,26 @@ def test_a_set_with_an_unknown_node_stops_the_call(small):
     assert g.pagerank(personalize=[known], dry_run=True).to_dict()["parameters"]["personalize"] is True
 
 
+def test_a_set_of_nodes_is_held_once(tmp_path):
+    """The run holds no more beyond its ledger with a set of every node, each given twice,
+    than with one node, and the ranks are those of the set."""
+    n = 400_000
+    (tmp_path / "g.csv").write_text("a,b\n" + "".join(f"{v},{v + 1}\n" for v in range(0, n, 2)))
+    g = eg.read(tmp_path / "g.csv", directed=False, progress=False, threads=1)
+
+    def ranks(nodes):
+        t = g.pagerank(personalize=nodes, tol=1e-12, max_iter=1000, progress=False, threads=1)
+        return pa.table(t)["pagerank"].to_pylist(), t.meta["run"]["untracked_peak_bytes"]
+
+    (_, one), (every, all_) = ranks([7]), ranks([*range(n), *range(n)])
+    assert all(abs(score - 1 / n) < 1e-12 for score in every)
+    assert all_ <= one + 512 * 1024 < one + 4 * n / 2, (one, all_)
+    plan = g.pagerank(personalize=range(n), dry_run=True, threads=1).to_dict()
+    assert "nodes given" in json.dumps(plan)
+    few, _ = ranks(range(1000, 3000))
+    assert [round(score * 2000, 8) for score in few] == [float(1000 <= v < 3000) for v in range(n)]
+
+
 def test_weights_of_a_node_set_are_refused(small):
     """`personalize={node: weight}` asks for shares that no operation takes: it is refused
     before any work, and never read as the nodes alone."""
@@ -481,7 +501,7 @@ def test_a_plan_says_where_its_budget_was_set_and_the_node_as_given(tmp_path, sm
     assert fits(eg.open(tmp_path / "g.eg").explain("pagerank")).endswith(" of 2.0 GB budget (EVERYGRAPH_MEMORY)")
     # A node whose number in the graph is not its identifier.
     first = next(iter(nx_graph.nodes()))
-    source = next((n for n in nx_graph.nodes() if opened._native.lookup([n])[0] != n), first)
+    source = next((n for n in nx_graph.nodes() if opened._native.lookup(n) != n), first)
     plan = opened.explain("bfs", source=source)
     assert repr(plan).splitlines()[0] == f"Plan for bfs() on g.eg — source {source}"
     assert plan.to_dict()["parameters"]["source"] == source
