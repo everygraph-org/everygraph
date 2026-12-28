@@ -6,7 +6,7 @@
 - **Amended:** 2026-12-01, by #454 (leiden schedule): the schedule of the
   deterministic mode, chosen from r3 E1 ("Amendment" below); 2026-12-01, by #532
   (#532): refinement in blocks, option B ("Second amendment"
-  below); 2026-12-27, by #316: the memory of a run ("Third amendment" below).
+  below), measured in the product on 2026-12-28 by #1134; 2026-12-27, by #316: the memory of a run ("Third amendment" below).
 
 ## Context
 
@@ -215,7 +215,8 @@ refinement, deterministic mode).
 **Decision.** In the deterministic mode refinement draws a sub-round for each block of
 local moving's schedule and runs it block-sequentially as option B above, in RAM and out
 of core: one schedule, so the result does not depend on the budget, the thread count or
-the source, and D14 holds unnarrowed. Every deterministic hash changed once, when the product took it. Option D is rejected: lower quality on most
+the source, and D14 holds unnarrowed. Every deterministic hash changed once, when the
+product took it. Option D is rejected: lower quality on most
 cells, two scans per pass instead of one, and a larger quotient. Option E (a seeded
 relabelled working copy) stays the escape hatch of #60 if bytes out of
 core do not follow the model.
@@ -225,10 +226,15 @@ direction. A sub-round is drawn for each block with a node that has an entry, by
 block's place among them, so a mask over a graph and its copy give the same bits. A block
 keeps what its joins added in a sorted list, not in the shared sums. A node whose row is too
 wide for a table (third amendment) decides after the joins of its sub-round are made, one
-such node after another in id order. The joins of a sub-round are undone in the block's
-place only by what another block did: a node that a block's own node joined is no longer
-alone, and stays. The room of the blocks that run at once is that of the largest sub-round
-(16 bytes for each of its nodes in the greedy form), so it does not grow with the threads.
+such node after another in id order. A join is undone only when a node of another block
+moved the community away: a node that its own block joined is no longer alone, and stays.
+The room of the blocks that run at once is that of the largest sub-round (16 bytes for each
+of its nodes in the greedy form), so it does not grow with the threads.
+
+*Measured in the product* (FINDINGS § F3-06, exploratory). Over 18 cells, greedy, randomized
+and directed, the median Q is in or above the seed range of the rule before. On six graphs
+refinement reads 1.1 to 1.7 stores, where it read 15 to 54. com-friendster and twitter-2010
+have not run yet (#1134).
 
 **Consequences.**
 

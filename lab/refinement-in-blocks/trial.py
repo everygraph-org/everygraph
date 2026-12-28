@@ -31,7 +31,7 @@ the cores of the long runs).
 Each case is one row of DIR/KIND.jsonl, under its own hard limit (tools/bound.sh, no swap).
 A case that has its row is not run again, so a trial that was stopped goes on with the same
 command. A case that the budget refused or the kernel ended is a row too, with its exit status
-and its last line of stderr.
+and what it said last.
 
 What a run of `budgets` reads, by the model, written before the runs. S is the data part of the
 store, B what a sweep reads when it reads each block of the schedule once in whole pages of
@@ -182,7 +182,8 @@ class Trial:
             row["out"] = json.loads(done.stdout)
         except json.JSONDecodeError:
             lines = [x for x in done.stderr.splitlines() if x.strip()]
-            row["error"] = next((x for x in lines if "Err" in x or "rror" in x), "")[:600]
+            told = [x for x in lines if "Budget" in x or "rror" in x]
+            row["error"] = (told or lines or [""])[-1][:600]
         with self.path.open("a") as f:
             f.write(json.dumps(row) + "\n")
         print(f"{key}: exit {done.returncode}, {wall:.1f} s", flush=True)

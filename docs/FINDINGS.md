@@ -42,6 +42,7 @@ stable. Extrapolations are marked as such. Code and raw results are in `lab/<exp
 | § Review 2026-12 | Which numbers above the review refuted, corrected or narrowed, and its own experiments | exploratory; one official file cited |
 | § F3-02 | The schedule of deterministic Leiden (#454) | shared; exploratory |
 | § F3-05 | Refinement out of core: options B and D (#532) | shared; exploratory |
+| § F3-06 | Refinement in blocks, in the product: its quality and its reads (#1134) | shared; exploratory; bytes, hashes and Q are counts |
 | § F2-22 | SSSP's relaxation waited on a row copy (#553) | shared; counts and interleaved A/B |
 | § F2-25 | `Buckets` at 16 threads: one key read per move (#564) | shared; counts and interleaved A/B |
 | § K | Constants of the kernels and queries, measured in their pull requests | shared; exploratory |
@@ -2253,6 +2254,105 @@ stores read by refinement in its pass, and in total:
   Not done: greedy refinement only (randomized and directed refinement go to
   #60), option E built, twitter-sym at three iterations, sk-2005, budgets below a
   quarter of the store.
+
+## F3-06 — refinement in blocks, in the product: its quality and its reads (#1134; 2026-12-28, shared machine)
+
+**Every time is exploratory** (load 56 to 374): modularity, hashes and bytes are not times, but
+the bytes of a sweep on 16 threads depend a little on the load ("Readers" below). Deterministic
+mode, 16 threads on 8 cores, each run under a hard limit without swap. "Before" is the rule of a
+sub-round for each node, "after" the blocks of ADR 0015's second amendment, both on the adjacency
+in lines of 48 nodes. Seeds, statistics and the model of level 0 were fixed before the first run
+of the new rule. Script: `lab/refinement-in-blocks/trial.py`. Rows:
+`bench/results/refinement-ooc/exploratory/20261228-*.jsonl`. **Not run yet: com-friendster at 16,
+8 and 4 GiB, and twitter-2010;** #1134 holds them.
+
+**Quality** (on raw lists in memory, limit 8 GiB; seeds 11 to 17; the median and the range of Q).
+In none of the 18 cells is the median below the range of before.
+
+| Graph | Refinement | Iter. | Before | After | Median of after | After − before by seed: mean, lower on |
+|---|---|---|---|---|---|---|
+| web-google | greedy | 1 | 0.97755 [0.97754, 0.97759] | 0.97756 [0.97749, 0.97759] | in | −0.00001, 3 of 7 |
+| web-google | greedy | 3 | 0.97811 [0.97809, 0.97813] | 0.97812 [0.97812, 0.97813] | in | +0.00001, 2 of 7 |
+| web-google | randomized | 1 | 0.97753 [0.97750, 0.97757] | 0.97752 [0.97743, 0.97757] | in | −0.00002, 4 of 7 |
+| roadnet-ca | greedy | 1 | 0.99214 [0.99208, 0.99219] | 0.99232 [0.99229, 0.99233] | above | +0.00017, 0 of 7 |
+| roadnet-ca | greedy | 3 | 0.99315 [0.99313, 0.99317] | 0.99315 [0.99313, 0.99318] | in | +0.00000, 3 of 7 |
+| roadnet-ca | randomized | 1 | 0.99222 [0.99217, 0.99230] | 0.99234 [0.99230, 0.99237] | above | +0.00011, 0 of 7 |
+| com-livejournal | greedy | 1 | 0.75009 [0.74606, 0.75569] | 0.75039 [0.74559, 0.75538] | in | +0.00003, 2 of 7 |
+| com-livejournal | greedy | 3 | 0.76782 [0.76491, 0.77032] | 0.76794 [0.76447, 0.77042] | in | −0.00006, 4 of 7 |
+| com-livejournal | randomized | 1 | 0.74768 [0.74453, 0.75427] | 0.74758 [0.74478, 0.75404] | in | +0.00002, 3 of 7 |
+| com-orkut | greedy | 1 | 0.67653 [0.67004, 0.68123] | 0.67523 [0.67010, 0.68149] | in | +0.00065, 3 of 7 |
+| com-orkut | greedy | 3 | 0.69010 [0.68163, 0.69054] | 0.69269 [0.68241, 0.69368] | above | +0.00303, 1 of 7 |
+| com-orkut | randomized | 1 | 0.67255 [0.67087, 0.68096] | 0.67437 [0.67094, 0.68095] | in | +0.00022, 3 of 7 |
+| web-google | directed, greedy | 1 | 0.97945 [0.97941, 0.97949] | 0.97945 [0.97943, 0.97948] | in | +0.00000, 3 of 7 |
+| web-google | directed, randomized | 1 | 0.97942 [0.97941, 0.97947] | 0.97944 [0.97943, 0.97947] | in | +0.00001, 2 of 7 |
+| soc-epinions1 | directed, greedy | 1 | 0.46817 [0.45383, 0.47001] | 0.46798 [0.45331, 0.46919] | in | −0.00036, 5 of 7 |
+| soc-epinions1 | directed, randomized | 1 | 0.46721 [0.45413, 0.46904] | 0.46691 [0.45290, 0.46827] | in | −0.00049, 6 of 7 |
+| cit-patents | directed, greedy | 1 | 0.81039 [0.80921, 0.81116] | 0.81074 [0.80934, 0.81123] | in | +0.00012, 3 of 7 |
+| cit-patents | directed, randomized | 1 | 0.80943 [0.80807, 0.81045] | 0.80952 [0.80826, 0.81011] | in | −0.00008, 5 of 7 |
+
+- The weakest case is soc-epinions1: lower on 5 and 6 of 7 seeds, by a mean of 0.0004 and 0.0005,
+  where the seeds of before spread over 0.016.
+- *An early end that both rules share.* An iteration ends when local moving makes no move, also
+  when a community still holds several refined nodes (#455). In these runs 27 of 182 iterations
+  before and 34 of 182 after ended so; on com-orkut with greedy refinement, 20 and 26 of 28. So
+  the comparison on com-orkut is of runs that end early, and what a repair changes there is not
+  measured. No iteration ended at level 0, which is all that reads the file.
+- One hash at 1, 4 and 16 threads for each of the 14 pairs of a graph and a refinement, and no
+  community in pieces (seed 11). The time of whole runs, after / before: medians of 0.62 to 1.31.
+
+**Level 0 from the file** (stores: the bytes read over the data part; direct reads, windows of
+256 KiB, limit 2 GiB, seed 11, greedy, one run). The model of a sweep: each block of the schedule
+once, in whole pages of 4 KiB.
+
+| Graph | Model of a sweep | Sweeps after, least to most | Refinement: before → after | Level 0 in all: before → after |
+|---|--:|--:|--:|--:|
+| web-google | 1.18 | 1.19 to 1.23 | 16.18 → 1.11 | 23.0 → 8.0 |
+| roadnet-ca | 1.64 | 1.94 to 2.27 | 33.11 → 1.67 | 65.5 → 34.5 |
+| com-livejournal | 1.20 | 1.17 to 1.25 | 53.92 → 1.15 | 63.2 → 10.5 |
+| com-orkut | 1.20 | 1.19 to 1.25 | 33.35 → 1.18 | 42.7 → 10.5 |
+| rmat-20-a570 | 1.24 | 1.27 to 1.30 | 15.43 → 1.17 | 21.3 → 7.0 |
+| forest-20 | 1.33 | 1.61 to 1.74 | 16.67 → 1.34 | 25.2 → 10.1 |
+
+- At 1 GiB and 512 MiB the refinement reads the same within 0.04 stores, and each run gives the
+  hash of the run in RAM. These limits are all above what level 0 holds here (0.05 to 0.18 GB):
+  they show that the bytes do not follow the budget, not that a tight one works.
+- *Readers.* The model holds on one thread. A worker takes a reader for each 256 nodes, and one
+  that gets another worker's reads the page at the cut again. The first sweep and the refinement
+  of roadnet-ca read 1.63 and 1.63 stores on 1 thread, 1.9 and 1.7 on 4, 2.6 to 2.7 and 1.9 to 2.0
+  on 16 (three runs each; less on a busier host); europe-osm, with a model of 2.23, 2.22 and 2.22
+  on 1 and 3.57 and 2.60 on 16 (one run). It shows where lists are short and blocks are small; a
+  block of 2^14 entries hides it.
+
+**The first quotient graph** is the largest read of a run from the file. It is built from the
+lists of the members of each community, in the order of the members, so nearly every list costs
+its own page. The model walks the members and counts the pages that are not those of the list
+before; a row too wide for a table adds two or three walks of its lists. It was written after runs
+on web-google, com-livejournal and roadnet-ca; the wide rows were added after com-orkut read 1.2
+times its walk. rmat-20-a570 and forest-20 came after both.
+
+| Graph | Read, stores | By the model | One walk | If every list were read alone |
+|---|--:|--:|--:|--:|
+| com-orkut | 24.2 | 23.5 to 28.0 | 20.0 | 27.1 |
+| rmat-20-a570 | 42.3 | 42.0 to 42.3 | 42.0 | 43.2 |
+| com-livejournal | 76.2 | 76.3 to 77.8 | 74.9 | 108.9 |
+| web-google | 154.3 | 154.3 | 154.3 | 159.1 |
+| roadnet-ca | 202.1 | 201.9 | 201.9 | 938.7 |
+| forest-20 | 541.4 | 541.4 | 541.4 | 568.8 |
+
+- Ended after three stores on one thread, the step had read 0.1158, 0.1912 and 0.0302 of the
+  entries on com-livejournal, com-orkut and web-google; the model says 0.1158, 0.1912 and 0.0303.
+- *com-friendster, by the model:* at most 27 stores for one walk (65.6 M nodes × 4 KiB, and the
+  store), against about 8 for all of level 0 (§ F3-05); the wide rows, 31 % of its entries, come on top. The walk
+  itself needs the refined communities and comes with the first run.
+- *The buckets of #60, by the same model:* one pass in the order of the nodes reads one store,
+  10.3 GB on com-friendster. Buckets that leave the memory are written once and read once: at
+  most 58 GB each way with the record of 16 bytes of #60's design, 29 with the 8 of the prototype
+  (§ M1-02). Not built, not measured.
+
+**Decision.** Option B is the rule of every refinement, in RAM and out of core (ADR 0015, second
+amendment). On these graphs its reads follow the model, so nothing here asks for option E;
+com-friendster at three budgets confirms that or not. What #60 has to replace is the build of the
+first quotient graph from the members' lists.
 
 ## F2-22 — SSSP's relaxation waited on a row copy (#553; 2026-12-01, shared machine)
 
