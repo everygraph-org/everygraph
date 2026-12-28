@@ -2,10 +2,10 @@
 
 //! The Parquet reader: tables written by arrow-rs's writer with every
 //! option drawn, read back as the table holds them and as the text reader reads the
-//! same table written as CSV, and in the budget a refusal names; files of three
+//! same table written as CSV; files of three
 //! production writers (`tests/parquet/`); files whose headers declare sizes their bytes
-//! do not justify, or work out of proportion to them; a file rewritten while it is
-//! read; and a source whose every read fails in turn.
+//! do not justify, or counts that do not agree; columns of few bytes and many rows; a file
+//! rewritten while it is read; and a source whose every read fails in turn.
 
 #![forbid(unsafe_code)]
 
@@ -15,11 +15,13 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use everygraph_core::{Budget, Memory, MemorySource, widen};
-use everygraph_ingest::hooks;
+use everygraph_core::{Memory, MemorySource, widen};
+use everygraph_ingest::hooks::{self, ParquetTuning};
+use everygraph_ingest::ids::{self, Keys};
 use everygraph_ingest::parquet::{
-    ParquetError, ParquetOptions, ParquetReader, ProblemKind, Summary,
+    Files, ParquetError, ParquetOptions, ParquetTable, ProblemKind, Summary,
 };
+use everygraph_ingest::table::{EdgeTable as _, Edges};
 use everygraph_ingest::text::{
     Batch, Header, IdType, Ids, OnInvalid, TextError, TextOptions, TextReader, TimeUnit, Times,
 };
@@ -27,8 +29,8 @@ use everygraph_io::faults::{FaultPlan, Faulty};
 use parquet::basic::Compression;
 use proptest::prelude::*;
 use support::parquet::{
-    Crafted, Ids as TableIds, Table, TimeType, Values, Writing, columns, delta_run, empty, gzip,
-    wrapping_lengths,
+    Crafted, Ids as TableIds, InMemory, Table, TimeType, Values, Writing, columns, delta_run,
+    empty, gzip, read_blocks, wrapping_lengths,
 };
 
 /// One row as the tests compare it.
@@ -38,7 +40,6 @@ pub(crate) struct Row {
     pub(crate) target: Key,
     pub(crate) weight: Option<u64>,
     pub(crate) time: Option<i64>,
-    kind: Option<Vec<u8>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,7 +61,23 @@ fn rows_of(batch: &Batch) -> Vec<Row> {
             target: key(&batch.target, i),
             weight: batch.weight.as_ref().map(|w| w[i].to_bits()),
             time: batch.time.as_ref().map(|t| t[i]),
-            kind: batch.kind.as_ref().map(|k| k.get(i).unwrap().to_vec()),
+        })
+        .collect()
+}
+
+/// The rows of a batch of a table.
+fn rows_of_edges(edges: &Edges<'_>) -> Vec<Row> {
+    let key = |keys: Keys<'_>, i: usize| match keys.key(i) {
+        ids::Key::UInt(v) => Key::Int(v),
+        ids::Key::Int(v) => Key::Signed(v),
+        ids::Key::Bytes(v) => Key::Bytes(v.to_vec()),
+    };
+    (0..edges.len())
+        .map(|i| Row {
+            source: key(edges.source, i),
+            target: key(edges.target, i),
+            weight: edges.weight.map(|w| w[i].to_bits()),
+            time: edges.time.map(|t| t[i]),
         })
         .collect()
 }
@@ -69,32 +86,44 @@ pub(crate) fn options_for(table: &Table) -> ParquetOptions {
     ParquetOptions {
         weight: table.weight.as_ref().map(|_| "w".to_owned()),
         time: table.time.as_ref().map(|_| "t".to_owned()),
-        kind: table.kind.as_ref().map(|_| "k".to_owned()),
         time_unit: matches!(table.time, Some((TimeType::Seconds, _))).then_some(TimeUnit::Seconds),
         on_invalid: OnInvalid::Skip,
         ..ParquetOptions::default()
     }
 }
 
-/// Reads `bytes` with `options`, `step` rows at a time, in a budget of what it reserves:
-/// no batch holds more rows than a step.
+/// The rows of every block of `table`, in their order.
+pub(crate) fn rows_of_blocks<F: Files>(
+    table: &ParquetTable<F>,
+) -> Result<(Vec<Row>, Summary), ParquetError> {
+    let mut rows = vec![Vec::new(); table.blocks().unwrap()];
+    let summary = read_blocks(table, &Memory::unlimited(), |block, edges| {
+        rows[block].extend(rows_of_edges(edges));
+    })?;
+    Ok((rows.concat(), summary))
+}
+
+/// Reads `bytes` with `options`, `step` rows at a time, in blocks of pages of `block` bytes: no
+/// batch holds more rows than a step.
 fn read(
     bytes: Vec<u8>,
     options: &ParquetOptions,
-    step: usize,
+    (step, block): (usize, u64),
 ) -> Result<(Vec<Row>, Summary), ParquetError> {
-    let memory = Memory::unlimited();
-    let reader = ParquetReader::open(MemorySource::new(bytes), options, &memory)?;
-    let reader = hooks::parquet_with_step(reader, step);
-    let out = reader.read(&memory, |batch| {
-        assert!(
-            batch.len() <= step,
-            "{} rows in a step of {step}",
-            batch.len()
-        );
-        rows_of(batch)
+    let files = vec![MemorySource::new(bytes)];
+    let table = hooks::open_parquet_tuned(
+        files,
+        options,
+        ParquetTuning { step, block },
+        &Memory::unlimited(),
+    )?;
+    assert_eq!(table.block_sizes().batch_rows, widen(step));
+    let mut most = 0;
+    read_blocks(&table, &Memory::unlimited(), |_, edges| {
+        most = most.max(edges.len());
     })?;
-    Ok((out.batches.concat(), out.summary))
+    assert!(most <= step, "{most} rows in a step of {step}");
+    rows_of_blocks(&table)
 }
 
 /// Microseconds in a day.
@@ -126,14 +155,12 @@ pub(crate) fn expected(table: &Table) -> (Vec<Row>, u64) {
                 TimeType::Seconds => v.checked_mul(1_000_000),
             })
         });
-        let kind = table.kind.as_ref().map(|k| k[i].clone());
         let row = ids.and_then(|(source, target)| {
             Some(Row {
                 source,
                 target,
                 weight: weight.map_or(Some(None), |w| w.map(Some))?,
                 time: time.map_or(Some(None), |t| t.map(Some))?,
-                kind: kind.map_or(Some(None), |k| k.map(Some))?,
             })
         });
         match row {
@@ -194,11 +221,6 @@ pub(crate) fn csv(table: &Table) -> Vec<u8> {
         }
         if let Some(k) = &table.kind {
             fields.push(k[i].clone().unwrap_or_default());
-            // An empty type is valid text: a null one makes the row invalid through its
-            // source instead.
-            if k[i].is_none() {
-                fields[0].clear();
-            }
         }
         out.extend_from_slice(&fields.join(&b','));
         out.push(b'\n');
@@ -213,7 +235,6 @@ pub(crate) fn text_options(table: &Table) -> TextOptions {
         header: Header::Present,
         weight: table.weight.as_ref().map(|_| "w".to_owned()),
         time: table.time.as_ref().map(|_| "t".to_owned()),
-        kind: table.kind.as_ref().map(|_| "k".to_owned()),
         ids: match table.ids {
             TableIds::Strings(..) => IdType::String,
             TableIds::Int64(..) => IdType::Signed,
@@ -242,10 +263,12 @@ fn text_rows(table: &Table) -> Option<(Vec<Row>, Summary)> {
         out.batches.concat(),
         Summary {
             rows: s.rows,
+            node_rows: 0,
             invalid_rows: s.invalid_rows,
             rounded_weights: s.remarks.rounded_weights,
             truncated_times: s.remarks.truncated_times,
-            problems: Vec::new(),
+            not_utf8: s.remarks.not_utf8,
+            ..Summary::default()
         },
     ))
 }
@@ -281,7 +304,7 @@ pub(crate) fn table() -> impl Strategy<Value = Table> {
                         TableIds::Int64(s, d)
                     })
                     .boxed(),
-                1 => proptest::collection::vec((optional(0..50_u32, o), optional(0..50_u32, o)), n)
+                1 => proptest::collection::vec((optional_u32(o), optional_u32(o)), n)
                     .prop_map(|v| {
                         let (s, d) = v.into_iter().unzip();
                         TableIds::UInt32(s, d)
@@ -323,6 +346,11 @@ fn optional_i64(nulls: bool, limit: i64) -> impl Strategy<Value = Option<i64>> {
     optional(-limit / 8..limit, nulls)
 }
 
+/// Small numbers, and those that are negative where 32 bits are read as signed.
+fn optional_u32(nulls: bool) -> impl Strategy<Value = Option<u32>> {
+    optional(prop_oneof![0..50_u32, u32::MAX - 9..=u32::MAX], nulls)
+}
+
 pub(crate) fn writing() -> impl Strategy<Value = Writing> {
     (
         0..4_u8,
@@ -331,22 +359,27 @@ pub(crate) fn writing() -> impl Strategy<Value = Writing> {
         any::<bool>(),
         any::<bool>(),
         1..40_usize,
-        1..90_usize,
+        1..200_usize,
+        // The pages of two columns end at other rows where their bytes do.
+        prop_oneof![Just(1_usize << 20), 1..300_usize],
     )
         .prop_map(
-            |(codec, v2, dictionary, delta, split, rows_per_page, rows_per_group)| Writing {
-                compression: match codec {
-                    0 => Compression::UNCOMPRESSED,
-                    1 => Compression::SNAPPY,
-                    _ => gzip(),
-                },
-                v2,
-                dictionary,
-                delta,
-                split,
-                rows_per_page,
-                rows_per_group,
-                ..Writing::default()
+            |(codec, v2, dictionary, delta, split, rows_per_page, rows_per_group, page_bytes)| {
+                Writing {
+                    compression: match codec {
+                        0 => Compression::UNCOMPRESSED,
+                        1 => Compression::SNAPPY,
+                        _ => gzip(),
+                    },
+                    v2,
+                    dictionary,
+                    delta,
+                    split,
+                    rows_per_page,
+                    rows_per_group,
+                    page_bytes,
+                    ..Writing::default()
+                }
             },
         )
 }
@@ -355,11 +388,16 @@ proptest! {
     #![proptest_config(everygraph_oracle::strategies::config(128))]
 
     /// Any table, written any way the writer allows, reads back as the table holds it,
-    /// at any step, and as the text reader reads the same table as CSV.
+    /// at any step, cut into blocks of any size, and as the text reader reads the same table as
+    /// CSV.
     #[test]
-    fn tables_read_back_as_written(table in table(), writing in writing(), step in 1..70_usize) {
+    fn tables_read_back_as_written(
+        table in table(),
+        writing in writing(),
+        tuning in (1..70_usize, 0..2_000_u64),
+    ) {
         let bytes = table.write(&writing);
-        let (rows, summary) = read(bytes, &options_for(&table), step).unwrap();
+        let (rows, summary) = read(bytes, &options_for(&table), tuning).unwrap();
         let (want, invalid) = expected(&table);
         prop_assert_eq!(&rows, &want);
         prop_assert_eq!(summary.rows, widen(want.len()));
@@ -367,32 +405,6 @@ proptest! {
         if let Some((text, text_summary)) = text_rows(&table) {
             prop_assert_eq!(rows, text);
             prop_assert_eq!(summary.invalid_rows, text_summary.invalid_rows);
-        }
-    }
-
-    /// A read refused by a budget that holds the buffers of every row group names a
-    /// budget in which it reads the table.
-    #[test]
-    fn a_refusal_names_a_budget_that_reads(table in table(), writing in writing()) {
-        let bytes = table.write(&writing);
-        let options = options_for(&table);
-        let reader =
-            ParquetReader::open(MemorySource::new(bytes), &options, &Memory::unlimited()).unwrap();
-        let (want, _) = expected(&table);
-        let most = (0..reader.layout().row_groups)
-            .map(|g| reader.row_group_memory(g))
-            .max()
-            .unwrap_or(0);
-        let read_in = |bytes: u64| {
-            let memory = Memory::from(Arc::new(Budget::new(bytes)));
-            reader.read(&memory, rows_of).map(|o| o.batches.concat())
-        };
-        match read_in(most.saturating_sub(1)) {
-            Ok(rows) => prop_assert_eq!(rows, want),
-            Err(ParquetError::Budget(refused)) => {
-                prop_assert_eq!(read_in(refused.needed).unwrap(), want);
-            }
-            Err(e) => panic!("{e}"),
         }
     }
 }
@@ -419,7 +431,6 @@ fn fixture_rows(strings: bool) -> (Vec<Row>, u64) {
             target: key(d),
             weight: Some((i as f64 / 2.0).to_bits()),
             time: Some(1_600_000_000_000_000 + i64::try_from(i).unwrap() * 1000),
-            kind: Some(format!("n{}", i % 37).into_bytes()),
         });
     }
     (rows, invalid)
@@ -433,7 +444,6 @@ fn files_of_production_writers_read_as_written() {
         target: Some("dst".to_owned()),
         weight: Some("w".to_owned()),
         time: Some("t".to_owned()),
-        kind: Some("name".to_owned()),
         on_invalid: OnInvalid::Skip,
         ..ParquetOptions::default()
     };
@@ -447,9 +457,9 @@ fn files_of_production_writers_read_as_written() {
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
         let bytes = std::fs::read(&path).unwrap();
         let (want, invalid) = fixture_rows(name.contains("strings"));
-        for step in [7, 1 << 15] {
+        for tuning in [(7, 0), (7, 1 << 12), (1 << 15, 4 << 20)] {
             let (rows, summary) =
-                read(bytes.clone(), &options, step).unwrap_or_else(|e| panic!("{name}: {e}"));
+                read(bytes.clone(), &options, tuning).unwrap_or_else(|e| panic!("{name}: {e}"));
             assert_eq!(rows, want, "{name}");
             assert_eq!(summary.invalid_rows, invalid, "{name}");
             assert!(
@@ -463,13 +473,12 @@ fn files_of_production_writers_read_as_written() {
     assert_eq!(files, 6);
 }
 
-fn open(bytes: Vec<u8>) -> Result<ParquetReader<MemorySource<Vec<u8>>>, ParquetError> {
-    let options = ParquetOptions::default();
-    ParquetReader::open(MemorySource::new(bytes), &options, &Memory::unlimited())
+fn open(bytes: Vec<u8>) -> Result<ParquetTable<InMemory>, ParquetError> {
+    support::parquet::open(bytes, &ParquetOptions::default())
 }
 
-fn read_all(reader: &ParquetReader<MemorySource<Vec<u8>>>) -> Result<u64, ParquetError> {
-    Ok(reader.read(&Memory::unlimited(), Batch::len)?.summary.rows)
+fn read_all<F: Files>(table: &ParquetTable<F>) -> Result<u64, ParquetError> {
+    Ok(read_blocks(table, &Memory::unlimited(), |_, _| {})?.rows)
 }
 
 #[test]
@@ -491,10 +500,8 @@ fn a_file_made_byte_by_byte_reads() {
     assert_eq!(read_all(&open(file.bytes()).unwrap()).unwrap(), 100);
 }
 
-/// Whether `result` is a refusal of the input by the reader's checks, not by a panic of
-/// `parquet` caught (on wasm32 a panic aborts).
 fn is_invalid(result: Result<impl std::fmt::Debug, ParquetError>) -> bool {
-    matches!(result, Err(ParquetError::InvalidInput(m)) if !m.starts_with("the Parquet decoder failed"))
+    matches!(result, Err(ParquetError::InvalidInput(_)))
 }
 
 /// Sizes that the file declares and its bytes do not justify are refused before they
@@ -521,11 +528,33 @@ fn sizes_the_bytes_do_not_justify_are_refused() {
         ..file.clone()
     };
     assert!(is_invalid(open(groups.bytes())));
+    // A page of version 2 with a value in each row, which says that so many are null.
+    for nulls in [0, 1] {
+        let declared = Crafted {
+            nulls: Some(nulls),
+            ..file.clone()
+        };
+        let read = read_all(&open(declared.bytes()).unwrap());
+        assert_eq!(is_invalid(read), nulls > 0, "{nulls} nulls");
+    }
     let dictionary = Crafted {
         dictionary: Some((vec![0; 16], i32::MAX)),
         ..file.clone()
     };
     assert!(is_invalid(open(dictionary.bytes())));
+    // The position after the last of a dictionary: a run of 100 of it, in 2 bits.
+    for (code, valid) in [(1, true), (2, false)] {
+        let page = vec![2, 0xc8, 1, code];
+        let file = Crafted {
+            declared_uncompressed: 4,
+            declared_compressed: 4,
+            page,
+            dictionary: Some((vec![0; 16], 2)),
+            ..file.clone()
+        };
+        let read = read_all(&open(file.bytes()).unwrap());
+        assert_eq!(is_invalid(read), !valid, "position {code}");
+    }
     // More values in the page than in the chunk, and a page past its chunk.
     let values = Crafted {
         values: 101,
@@ -561,46 +590,85 @@ fn sizes_the_bytes_do_not_justify_are_refused() {
     assert!(is_invalid(open(long.bytes())));
 }
 
-/// Pages whose work is out of proportion to their bytes are refused: a run of 2^21
-/// rows from a dictionary of one value in a few bytes, and `DELTA_BYTE_ARRAY` values
-/// each one byte longer than the one before, which copy n²/2 bytes from n.
+/// The rows that the footer declares are those of its row groups, and both are there: a file
+/// that lost a row group gives no graph of the others.
 #[test]
-fn work_out_of_proportion_to_the_bytes_is_refused() {
-    let rows = 1 << 21;
-    let mut run = vec![0_u8];
-    let mut header = rows << 1;
-    while header >= 0x80 {
-        run.push(u8::try_from(header & 0x7f).unwrap() | 0x80);
-        header >>= 7;
-    }
-    run.push(u8::try_from(header).unwrap());
-    let len = i32::try_from(run.len()).unwrap();
-    let constant = Crafted {
-        rows: i64::from(rows),
-        values: rows,
-        page: run,
-        declared_uncompressed: len,
-        declared_compressed: len,
-        dictionary: Some((7_i64.to_le_bytes().to_vec(), 1)),
-        ..Crafted::of(&[])
+fn a_footer_whose_counts_do_not_agree_is_refused() {
+    let file = Crafted::of(&(0..100).collect::<Vec<i64>>());
+    let of_rows = |footer_rows| Crafted {
+        footer_rows,
+        ..file.clone()
     };
-    assert!(is_invalid(open(constant.bytes())));
+    let no_group = Crafted {
+        groups: 0,
+        footer_rows: |_| Some(100),
+        ..file.clone()
+    };
+    let no_list = Crafted {
+        group_list: false,
+        ..no_group.clone()
+    };
+    for (file, said) in [
+        (
+            of_rows(|rows| Some(2 * rows)),
+            "the footer declares 200 rows and its row groups have 100",
+        ),
+        (
+            of_rows(|rows| Some(rows - 1)),
+            "the footer declares 99 rows and its row groups have 100",
+        ),
+        (
+            of_rows(|_| Some(-1)),
+            "the footer has a negative number of rows",
+        ),
+        (of_rows(|_| None), "the footer has no number of rows"),
+        (
+            no_group,
+            "the footer declares 100 rows and its row groups have 0",
+        ),
+        (no_list, "the footer has no list of row groups"),
+    ] {
+        let error = open(file.bytes()).unwrap_err();
+        assert!(error.to_string().contains(said), "{error}");
+        assert!(matches!(error, ParquetError::InvalidInput(_)), "{error:?}");
+    }
+}
 
-    let n = 100_000;
+/// A few bytes may stand for any number of rows, and are read: 2^21 rows of one value in a run,
+/// and text that begins as the one before, each value a byte longer, `n²/2` bytes from `n`. A
+/// block of them holds what its headers say, and has no more batches than it says.
+#[test]
+fn a_page_of_few_bytes_and_many_values_is_read() {
+    let rows = 1 << 21;
+    let reader = open(Crafted::constant(7, rows).bytes()).unwrap();
+    assert_eq!(read_all(&reader).unwrap(), 1 << 21);
+
+    let n = 20_000;
     let mut page = delta_run(0, 1, n, 0);
     page.extend(delta_run(1, 0, n, 0));
     page.extend(vec![b'a'; n as usize]);
-    let growing = Crafted::strings(page, n, 7);
-    let reader = open(growing.bytes()).unwrap();
-    let memory = Memory::from(Arc::new(Budget::new(256 << 20)));
-    assert!(is_invalid(reader.read(&memory, Batch::len)));
+    let growing = open(Crafted::strings(page, n, 7).bytes()).unwrap();
+    let sizes = growing.block_sizes();
+    assert!(sizes.memory < 4 << 20);
+    let (mut batches, mut row) = (0, 0);
+    let read = read_blocks(&growing, &Memory::unlimited(), |_, edges| {
+        batches += 1;
+        for at in 0..edges.len() {
+            row += 1;
+            assert!(matches!(edges.source.key(at), ids::Key::Bytes(v) if v.len() == row));
+        }
+    });
+    assert_eq!(read.unwrap().rows, u64::from(n));
+    // 200 MB in steps of 1 MiB.
+    assert!(batches > 150, "{batches} batches");
+    let most = 1 + sizes.batches;
+    assert!(batches <= most, "{batches} batches, of {most}");
 }
 
-/// Lengths that `parquet` decodes as 32-bit integers whose sums wrap are checked as it
-/// decodes them: lengths that add up to the bytes left only as 64-bit integers whose
-/// sum wraps are refused, in a release build as with overflow checks.
+/// Lengths are 32-bit integers whose sums wrap: those that add up to the bytes left only as
+/// 64-bit integers whose sum wraps are refused, in a release build as with overflow checks.
 #[test]
-fn lengths_are_checked_as_parquet_decodes_them() {
+fn lengths_that_add_up_only_when_their_sum_wraps_are_refused() {
     let (page, n) = wrapping_lengths();
     let reader = open(Crafted::strings(page, n, 6).bytes()).unwrap();
     let result = read_all(&reader);
@@ -662,7 +730,7 @@ fn ids_whose_bytes_are_not_their_identity_are_refused() {
     };
     assert!(matches!(
         open(decimal.bytes()),
-        Err(ParquetError::Unsupported(_))
+        Err(ParquetError::WrongType { .. })
     ));
 }
 
@@ -681,15 +749,17 @@ fn long_fixed_length_values_are_reserved_as_they_are_held() {
         declared_compressed: n,
         ..Crafted::of(&[])
     };
-    let reader = open(file.bytes()).unwrap();
-    // Two columns of it.
-    assert!(
-        reader.row_group_memory(0) < 10 << 20,
-        "{}",
-        reader.row_group_memory(0)
-    );
-    let memory = Memory::from(Arc::new(Budget::new(reader.row_group_memory(0))));
-    assert_eq!(reader.read(&memory, Batch::len).unwrap().summary.rows, 1);
+    for (encoding, most) in [(0, 3 << 20), (9, 5 << 20)] {
+        let file = Crafted {
+            encoding: Some(encoding),
+            ..file.clone()
+        };
+        let table = open(file.bytes()).unwrap();
+        // Two columns of it.
+        let memory = table.block_sizes().memory;
+        assert!(((2 << 20)..most).contains(&memory), "{memory}");
+        assert_eq!(read_all(&table).unwrap(), 1);
+    }
 }
 
 /// A file rewritten after the reader walked its pages is refused, not trusted: its
@@ -707,126 +777,23 @@ fn a_file_rewritten_while_it_is_read_is_refused() {
     let source = support::Changing::new(before, after);
     let swapped = Arc::clone(&source.switched);
     let options = ParquetOptions::default();
-    let reader = ParquetReader::open(source, &options, &Memory::unlimited()).unwrap();
+    let table = ParquetTable::open(vec![source], &options, &Memory::unlimited()).unwrap();
     swapped.store(true, Ordering::Relaxed);
-    let result = reader
-        .read(&Memory::unlimited(), Batch::len)
-        .map(|o| o.summary);
+    let result = read_all(&table);
     assert!(matches!(result, Err(ParquetError::Changed)), "{result:?}");
-}
 
-/// A row group refuses to read in a budget smaller than it reserves, names a budget,
-/// and reads in that budget exactly: for strings in the plain encoding, which the page
-/// headers bound, it is the memory reserved before reading; for strings from a
-/// dictionary, more.
-#[test]
-fn a_row_group_reads_in_the_budget_it_names() {
-    let table = Table {
-        ids: TableIds::Strings(
-            (0..5000)
-                .map(|i| Some(format!("node{}", i % 300).into_bytes()))
-                .collect(),
-            (0..5000)
-                .map(|i| Some(format!("node{}", i % 7).into_bytes()))
-                .collect(),
-        ),
-        weight: Some((0..5000).map(|i| Some(f64::from(i))).collect()),
-        time: None,
-        kind: None,
-        optional: false,
-    };
-    for dictionary in [false, true] {
-        let bytes = table.write(&Writing {
-            compression: Compression::SNAPPY,
-            dictionary,
-            rows_per_page: 500,
-            ..Writing::default()
-        });
-        let reader = ParquetReader::open(
-            MemorySource::new(bytes),
-            &options_for(&table),
-            &Memory::unlimited(),
-        )
-        .unwrap();
-        let need = reader.row_group_memory(0);
-        let tight = Memory::from(Arc::new(Budget::new(need - 1)));
-        let Err(ParquetError::Budget(refused)) = reader.read_row_group(0, &tight, &mut |_| {})
-        else {
-            panic!("read in a budget below the memory it reserves");
-        };
-        assert_eq!(
-            refused.needed == need,
-            !dictionary,
-            "{} {need}",
-            refused.needed
-        );
-        let budget = Arc::new(Budget::new(refused.needed));
-        let memory = Memory::from(Arc::clone(&budget));
-        let tally = reader.read_row_group(0, &memory, &mut |_| {}).unwrap();
-        assert_eq!(tally.rows(), 5000);
-        assert_eq!(budget.used(), 0);
-    }
-}
-
-/// Row groups read in parallel fit every budget in which each reads alone: two row
-/// groups of 100,000 ids of 34 bytes in pages of 20,000 rows, once refused in a budget
-/// of the sum of their estimates, with strings in
-/// the plain encoding, from a dictionary and in `DELTA_BYTE_ARRAY`. A budget a byte
-/// below what one needs alone is refused, naming a budget that reads the file.
-#[test]
-fn parallel_reads_fit_where_each_row_group_fits_alone() {
-    let n = 200_000_u64;
-    let id = |i: u64| Some(format!("{:034}", (i * 7919) % (n / 4)).into_bytes());
-    let table = Table {
-        ids: TableIds::Strings(
-            (0..n).map(id).collect(),
-            (0..n).map(|i| id(i + 1)).collect(),
-        ),
-        weight: None,
-        time: None,
-        kind: None,
-        optional: false,
-    };
-    for (dictionary, delta) in [(false, false), (true, false), (false, true)] {
-        let bytes = table.write(&Writing {
-            compression: Compression::SNAPPY,
-            dictionary,
-            delta,
-            rows_per_page: 20_000,
-            rows_per_group: 100_000,
-            ..Writing::default()
-        });
-        let reader = ParquetReader::open(
-            MemorySource::new(bytes),
-            &options_for(&table),
-            &Memory::unlimited(),
-        )
-        .unwrap();
-        assert_eq!(reader.layout().row_groups, 2);
-        let alone: Vec<u64> = (0..2)
-            .map(|g| {
-                let budget = Arc::new(Budget::new(u64::MAX));
-                reader
-                    .read_row_group(g, &Memory::from(Arc::clone(&budget)), &mut |_| {})
-                    .unwrap();
-                budget.peak()
-            })
-            .collect();
-        let estimates: u64 = (0..2).map(|g| reader.row_group_memory(g)).sum();
-        let read_in = |bytes: u64| {
-            let budget = Arc::new(Budget::new(bytes));
-            let rows = reader.read(&Memory::from(Arc::clone(&budget)), Batch::len);
-            assert_eq!(budget.used(), 0);
-            rows.map(|o| o.summary.rows)
-        };
-        let most = alone.iter().copied().max().unwrap();
-        let what = format!("dictionary {dictionary}, delta {delta}: alone {alone:?}");
-        assert_eq!(read_in(most.max(estimates)).unwrap(), n, "{what}");
-        let Err(ParquetError::Budget(refused)) = read_in(most - 1) else {
-            panic!("{what}: read in a budget below a row group's");
-        };
-        assert!(refused.needed >= most, "{what}: {refused}");
-        assert_eq!(read_in(refused.needed).unwrap(), n, "{what}");
+    // Of two files, the one that changed is named.
+    let sources =
+        [&rewritten, &file].map(|then| support::Changing::new(file.bytes(), then.bytes()));
+    let swapped = Arc::clone(&sources[0].switched);
+    let table = ParquetTable::open(Vec::from(sources), &options, &Memory::unlimited()).unwrap();
+    swapped.store(true, Ordering::Relaxed);
+    match read_all(&table).unwrap_err() {
+        ParquetError::InFile { file, cause } => {
+            assert_eq!(file, "file 1");
+            assert!(matches!(*cause, ParquetError::Changed), "{cause:?}");
+        }
+        error => panic!("{error:?}"),
     }
 }
 
@@ -858,14 +825,10 @@ fn every_failed_read_is_an_error() {
     let options = options_for(&table);
     let run = |plan: FaultPlan| {
         let source = Faulty::new(MemorySource::new(bytes.clone()), plan);
-        let memory = Memory::unlimited();
-        ParquetReader::open(source, &options, &memory)
-            .and_then(|reader| reader.read(&memory, Batch::len).map(|o| o.summary.rows))
+        let table = ParquetTable::open(vec![source], &options, &Memory::unlimited())?;
+        read_all(&table)
     };
-    let clean = Faulty::new(MemorySource::new(bytes.clone()), FaultPlan::NONE);
-    let memory = Memory::unlimited();
-    let reader = ParquetReader::open(clean, &options, &memory).unwrap();
-    assert_eq!(reader.read(&memory, Batch::len).unwrap().summary.rows, 300);
+    assert_eq!(run(FaultPlan::NONE).unwrap(), 300);
     let ops = reader_ops(&bytes, &options);
     assert!(ops > 10);
     for k in 0..ops {
@@ -875,6 +838,8 @@ fn every_failed_read_is_an_error() {
                 ..FaultPlan::at(k)
             }) {
                 Err(ParquetError::Read(_)) => {}
+                // A block shorter than when the file was opened.
+                Err(ParquetError::Changed) if short_read => {}
                 other => panic!("read {k} failed (short: {short_read}): {other:?}"),
             }
         }
@@ -887,10 +852,9 @@ fn reader_ops(bytes: &[u8], options: &ParquetOptions) -> u64 {
         MemorySource::new(bytes.to_vec()),
         FaultPlan::NONE,
     ));
-    let memory = Memory::unlimited();
-    let shared = Shared(std::sync::Arc::clone(&source));
-    let reader = ParquetReader::open(shared, options, &memory).unwrap();
-    reader.read(&memory, Batch::len).unwrap();
+    let shared = vec![Shared(std::sync::Arc::clone(&source))];
+    let table = ParquetTable::open(shared, options, &Memory::unlimited()).unwrap();
+    read_all(&table).unwrap();
     source.ops()
 }
 
@@ -937,69 +901,136 @@ fn a_column_that_cannot_take_its_role_is_refused_with_a_sentence_that_names_it()
             },
             "it has 13 columns, so there is no column 100",
         ),
-        (
-            ids("l", "dst"),
-            "the list column l as a source is not supported",
-        ),
+        (ids("l", "dst"), "l is a list, which cannot be a source"),
         (
             ids("src", "n"),
-            "the nested column n as a target is not supported",
+            "n is a nested column, which cannot be a target",
         ),
-        (
-            ids("w", "dst"),
-            "the column w of type DOUBLE as a source is not supported",
-        ),
+        (ids("w", "dst"), "w is DOUBLE, which cannot be a source"),
         (
             ids("j", "s"),
-            "the column j of type BYTE_ARRAY (with a logical type) as a source is not supported",
+            "j is BYTE_ARRAY (with a logical type), which cannot be a source",
         ),
         (
             ids("src", "s"),
-            "a source and a target column of different types is not supported",
+            "src is INT64 and s is BYTE_ARRAY (string), and identifiers have one type",
         ),
         (
             ParquetOptions {
                 weight: name("s"),
                 ..ParquetOptions::default()
             },
-            "the column s of type BYTE_ARRAY (string) as a weight is not supported",
+            "s is BYTE_ARRAY (string), which cannot be a weight",
         ),
         (
             ParquetOptions {
                 time: name("b"),
                 ..ParquetOptions::default()
             },
-            "the column b of type BOOLEAN as a time is not supported",
+            "b is BOOLEAN, which cannot be a time",
         ),
         (
             ParquetOptions {
                 time: name("l"),
                 ..ParquetOptions::default()
             },
-            "the list column l as a time is not supported",
-        ),
-        (
-            ParquetOptions {
-                kind: name("src"),
-                ..ids("src", "dst")
-            },
-            "the column src of type INT64 as an edge type is not supported",
-        ),
-        (
-            ParquetOptions {
-                extra: vec!["ts".to_owned()],
-                ..ParquetOptions::default()
-            },
-            "the column ts of type INT64 (timestamp) as an extra column is not supported",
+            "l is a list, which cannot be a time",
         ),
     ] {
-        let error = ParquetReader::open(
-            MemorySource::new(bytes.clone()),
-            &options,
-            &Memory::unlimited(),
-        )
-        .unwrap_err();
+        let error = support::parquet::open(bytes.clone(), &options).unwrap_err();
         assert_eq!(error.to_string(), said, "{options:?}");
+    }
+}
+
+/// A name that two columns have says neither: it is refused where it is asked for, with both
+/// positions; and a position is the same column in each file of a table, whatever the names.
+#[test]
+fn a_position_stays_one_in_each_file_and_a_name_that_is_there_twice_is_refused() {
+    let file = |first: i64| {
+        let schema = "message t { required int64 s; required int64 x; required int64 x; }";
+        let of = |at: i64| Values::Int64(vec![first + at, first + at + 1]);
+        MemorySource::new(columns(schema, &[of(0), of(10), of(20)]))
+    };
+    let options = |target: &str| ParquetOptions {
+        source: Some("1".into()),
+        target: Some(target.into()),
+        ..ParquetOptions::default()
+    };
+    let open = |target: &str| {
+        let files = vec![file(100), file(200), file(300)];
+        ParquetTable::open(files, &options(target), &Memory::unlimited())
+    };
+    for (target, at) in [("2", 10), ("3", 20)] {
+        let (rows, _) = rows_of_blocks(&open(target).unwrap()).unwrap();
+        let targets: Vec<Key> = rows.into_iter().map(|row| row.target).collect();
+        let want = [100, 101, 200, 201, 300, 301].map(|v| Key::Signed(v + at));
+        assert_eq!(targets, want, "{target}");
+    }
+    for name in ["x", "X"] {
+        match open(name) {
+            Err(ParquetError::InFile { cause, .. }) => match *cause {
+                ParquetError::NameTwice { positions, .. } => assert_eq!(positions, [2, 3]),
+                other => panic!("{other:?}"),
+            },
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+/// The columns that no one asked for are found by their names in each file: where two have that
+/// name, the files are refused, in the order of the first or in another, since the position of the
+/// first file may be another column there. It fails when they are taken by their position. The
+/// first file alone, or positions that are given, say which one it is.
+#[test]
+fn default_columns_of_one_name_are_no_columns_of_the_next_file() {
+    let file = |names: [&str; 3], first: i64| {
+        let [a, b, c] = names;
+        let schema =
+            format!("message t {{ required int64 {a}; required int64 {b}; required int64 {c}; }}");
+        let of = |at: i64| Values::Int64(vec![first * at]);
+        MemorySource::new(columns(&schema, &[of(1), of(2), of(3)]))
+    };
+    let open = |files: Vec<_>, options: &ParquetOptions| {
+        ParquetTable::open(files, options, &Memory::unlimited())
+    };
+    let first = || file(["x", "x", "y"], 1);
+    let none = ParquetOptions::default();
+    let nodes = ParquetOptions {
+        node_files: 2,
+        ..ParquetOptions::default()
+    };
+    let id = |first| file(["id", "id", "y"], first);
+    let edges = || file(["s", "t", "y"], 1);
+    for (files, options, twice) in [
+        (vec![first(), file(["y", "x", "x"], 10)], &none, [2, 3]),
+        (vec![first(), first()], &none, [1, 2]),
+        (
+            vec![id(1), file(["y", "id", "id"], 10), edges()],
+            &nodes,
+            [2, 3],
+        ),
+    ] {
+        match open(files, options) {
+            Err(ParquetError::InFile { cause, .. }) => match *cause {
+                ParquetError::NameTwice { positions, .. } => assert_eq!(positions, twice),
+                other => panic!("{other:?}"),
+            },
+            other => panic!("{other:?}"),
+        }
+    }
+    let given = ParquetOptions {
+        source: Some("1".into()),
+        target: Some("2".into()),
+        ..ParquetOptions::default()
+    };
+    for (files, options, want) in [
+        (vec![first()], &none, vec![(1, 2)]),
+        (vec![first(), first()], &given, vec![(1, 2), (1, 2)]),
+    ] {
+        let (rows, _) = rows_of_blocks(&open(files, options).unwrap()).unwrap();
+        let ends = rows.into_iter().map(|row| (row.source, row.target));
+        let want = want.into_iter();
+        assert!(ends.eq(want.map(|(s, t)| (Key::Signed(s), Key::Signed(t)))));
     }
 }
 
@@ -1017,13 +1048,13 @@ fn each_role_takes_the_columns_named_for_it() {
         (
             &bytes,
             ParquetOptions::default(),
-            (0, 1, None, None, None, vec![]),
+            (0, 1, None, None),
             IdType::Signed,
         ),
         (
             &paired,
             ParquetOptions::default(),
-            (2, 1, None, None, None, vec![]),
+            (2, 1, None, None),
             IdType::Signed,
         ),
         (
@@ -1033,11 +1064,9 @@ fn each_role_takes_the_columns_named_for_it() {
                 target: Some("12".into()),
                 weight: name("u"),
                 time: name("d"),
-                kind: name("s"),
-                extra: vec!["j".to_owned()],
                 ..ParquetOptions::default()
             },
-            (5, 11, Some(5), Some(7), Some(3), vec![6]),
+            (5, 11, Some(5), Some(7)),
             IdType::Integer,
         ),
         (
@@ -1049,7 +1078,7 @@ fn each_role_takes_the_columns_named_for_it() {
                 time: name("ts"),
                 ..ParquetOptions::default()
             },
-            (3, 12, Some(2), Some(8), None, vec![]),
+            (3, 12, Some(2), Some(8)),
             IdType::String,
         ),
         (
@@ -1059,26 +1088,41 @@ fn each_role_takes_the_columns_named_for_it() {
                 time_unit: Some(TimeUnit::Milliseconds),
                 ..ParquetOptions::default()
             },
-            (0, 1, None, Some(2), None, vec![]),
+            (0, 1, None, Some(2)),
             IdType::Signed,
         ),
     ] {
-        let reader = ParquetReader::open(
-            MemorySource::new(bytes.clone()),
-            &options,
-            &Memory::unlimited(),
-        )
-        .unwrap_or_else(|e| panic!("{options:?}: {e}"));
+        let reader = support::parquet::open(bytes.clone(), &options)
+            .unwrap_or_else(|e| panic!("{options:?}: {e}"));
         let layout = reader.layout();
-        let found = (
-            layout.source,
-            layout.target,
-            layout.weight,
-            layout.time,
-            layout.kind,
-            layout.extra.clone(),
-        );
+        let found = (layout.source, layout.target, layout.weight, layout.time);
         assert_eq!((found, layout.ids), (roles, ids), "{options:?}");
+    }
+}
+
+/// Without a choice the identifiers of a table of nodes are in its column `id`, else `node`, in
+/// any case, else in the first.
+#[test]
+fn the_identifiers_of_nodes_are_in_the_column_named_for_them() {
+    let edges = columns(
+        "message t { required int64 a; required int64 b; }",
+        &[Values::Int64(vec![1]), Values::Int64(vec![2])],
+    );
+    for (names, id) in [
+        (["kind", "ID", "x"], 1),
+        (["Node", "x", "Id"], 2),
+        (["x", "NODE", "y"], 1),
+        (["x", "nodes", "y"], 0),
+    ] {
+        let fields = names.map(|name| format!("required int64 {name};"));
+        let nodes = empty(&format!("message t {{ {} }}", fields.concat()));
+        let files = vec![MemorySource::new(nodes), MemorySource::new(edges.clone())];
+        let options = ParquetOptions {
+            node_files: 1,
+            ..ParquetOptions::default()
+        };
+        let table = ParquetTable::open(files, &options, &Memory::unlimited()).unwrap();
+        assert_eq!(table.layout().nodes.as_ref().unwrap().id, id, "{names:?}");
     }
 }
 
@@ -1111,8 +1155,7 @@ fn refused_rows_are_counted_and_each_problem_names_its_column() {
             on_invalid: OnInvalid::Refuse,
             ..options_for(&table)
         };
-        let reader =
-            ParquetReader::open(MemorySource::new(bytes), &options, &Memory::unlimited()).unwrap();
+        let reader = support::parquet::open(bytes, &options).unwrap();
         let error = read_all(&reader).unwrap_err();
         assert_eq!(error.to_string(), refused);
         let ParquetError::InvalidRows(summary) = error else {
@@ -1161,22 +1204,18 @@ fn ends(columns: &[&str], asked: &TextOptions) -> Result<(String, String), Strin
         .map(|r| of(r.layout().source, r.layout().target))
         .map_err(|e| e.to_string());
 
-    let fields = columns.iter().map(|&name| {
-        let bytes = asked.kind.iter().chain(&asked.extra).any(|n| n == name);
-        let of_type = if bytes { "binary" } else { "int64" };
-        format!("required {of_type} {name};")
-    });
+    let fields = columns
+        .iter()
+        .map(|&name| format!("required int64 {name};"));
     let table = empty(&format!("message t {{ {} }}", fields.collect::<String>()));
     let options = ParquetOptions {
         source: asked.source.clone(),
         target: asked.target.clone(),
         weight: asked.weight.clone(),
         time: asked.time.clone(),
-        kind: asked.kind.clone(),
-        extra: asked.extra.clone(),
         ..ParquetOptions::default()
     };
-    let of_table = ParquetReader::open(MemorySource::new(table), &options, &Memory::unlimited())
+    let of_table = support::parquet::open(table, &options)
         .map(|r| of(r.layout().source, r.layout().target))
         .map_err(|e| e.to_string());
     assert_eq!(of_text, of_table, "{columns:?}, {asked:?}");
@@ -1268,11 +1307,9 @@ fn a_column_not_asked_for_is_not_the_one_asked_for() {
 fn a_column_of_another_role_is_no_end() {
     let some = |name: &str| Some(name.to_owned());
     type Role = fn(&mut TextOptions, String);
-    let roles: [Role; 4] = [
+    let roles: [Role; 2] = [
         |o, name| o.weight = Some(name),
         |o, name| o.time = Some(name),
-        |o, name| o.kind = Some(name),
-        |o, name| o.extra.push(name),
     ];
     let left = "columns, and fewer than two are left for the source and the target";
     for role in roles {
@@ -1401,7 +1438,7 @@ fn a_time_of_a_float_is_the_one_of_its_text() {
                 on_invalid: OnInvalid::Skip,
                 ..ParquetOptions::default()
             };
-            let (of_table, summary) = read(table.clone(), &options, 1000).unwrap();
+            let (of_table, summary) = read(table.clone(), &options, (1000, 1 << 16)).unwrap();
             let options = TextOptions {
                 time: Some("3".into()),
                 time_unit: Some(unit),
@@ -1434,10 +1471,40 @@ fn an_empty_identifier_makes_its_row_invalid() {
         kind: text(&["", "", ""]),
         optional: false,
     };
-    let (rows, summary) = read(table.write(&Writing::default()), &options_for(&table), 2).unwrap();
+    let (rows, summary) = read(
+        table.write(&Writing::default()),
+        &options_for(&table),
+        (2, 0),
+    )
+    .unwrap();
     assert_eq!((rows.len(), summary.invalid_rows), (1, 2));
     let said: Vec<String> = summary.problems.iter().map(ToString::to_string).collect();
     assert_eq!(said, ["src is empty", "dst is empty"]);
+}
+
+/// An identifier that is not UTF-8 is kept as its bytes and counted each time a valid row has
+/// it, whether its column has a dictionary or not.
+#[test]
+fn identifiers_that_are_not_utf8_are_counted() {
+    let of = |values: [&[u8]; 4]| values.iter().map(|v| Some(v.to_vec())).collect();
+    let table = Table {
+        ids: TableIds::Strings(
+            of([b"\xe9a", "\u{e9}".as_bytes(), b"\xe9a", b"a"]),
+            of([b"b", b"\xff", b"\xe9a", b""]),
+        ),
+        weight: None,
+        time: None,
+        kind: None,
+        optional: false,
+    };
+    for dictionary in [true, false] {
+        let file = table.write(&Writing {
+            dictionary,
+            ..Writing::default()
+        });
+        let (rows, summary) = read(file, &options_for(&table), (3, 0)).unwrap();
+        assert_eq!((rows.len(), summary.not_utf8), (3, 4), "{dictionary}");
+    }
 }
 
 /// A weight of an integer column reads as its nearest float, and is counted when it is
@@ -1481,24 +1548,17 @@ fn each_number_type_reads_as_a_weight_or_a_time() {
             on_invalid: OnInvalid::Skip,
             ..ParquetOptions::default()
         };
-        ParquetReader::open(
-            MemorySource::new(bytes.clone()),
-            &options,
-            &Memory::unlimited(),
-        )
+        support::parquet::open(bytes.clone(), &options)
     };
     let read = |weight: &str, time: &str, unit| {
         let reader = open(weight, time, unit).unwrap();
-        let out = reader
-            .read(&Memory::unlimited(), |b| {
-                (b.weight.clone().unwrap(), b.time.clone().unwrap())
-            })
-            .unwrap();
-        let (weights, times): (Vec<_>, Vec<_>) = out.batches.into_iter().unzip();
-        let problems: Vec<ProblemKind> = out.summary.problems.iter().map(|p| p.kind).collect();
-        let times = (times.concat(), reader.layout().times.unwrap());
-        let counts = (out.summary.rounded_weights, out.summary.truncated_times);
-        (weights.concat(), times, problems, counts)
+        let (rows, summary) = rows_of_blocks(&reader).unwrap();
+        let weights = rows.iter().map(|row| f64::from_bits(row.weight.unwrap()));
+        let times = rows.iter().map(|row| row.time.unwrap()).collect();
+        let problems: Vec<ProblemKind> = summary.problems.iter().map(|p| p.kind).collect();
+        let counts = (summary.rounded_weights, summary.truncated_times);
+        let times: (Vec<i64>, _) = (times, reader.layout().times.unwrap());
+        (weights.collect::<Vec<f64>>(), times, problems, counts)
     };
     use TimeUnit::{Microseconds, Milliseconds, Nanoseconds, Seconds};
     let far = vec![ProblemKind::TimeOutOfRange];

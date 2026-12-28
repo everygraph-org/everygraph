@@ -21,10 +21,11 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use everygraph_core::{Memory, MemorySource};
-use everygraph_ingest::build::{BuildOptions, GraphOptions, Silent, build};
-use everygraph_ingest::ids::MemoryScratch;
-use everygraph_ingest::parquet::{ParquetOptions, ParquetReader};
-use everygraph_ingest::text::{Ids, TextOptions, TextReader};
+use everygraph_ingest::build::{BuildError, BuildOptions, GraphOptions, Silent, build};
+use everygraph_ingest::ids::{Keys, MemoryScratch};
+use everygraph_ingest::parquet::{ParquetOptions, ParquetTable};
+use everygraph_ingest::table::{EdgeTable as _, Say};
+use everygraph_ingest::text::{TextOptions, TextReader};
 use parquet::basic::Compression;
 use parquet::data_type::Int64Type;
 use parquet::file::properties::WriterProperties;
@@ -60,14 +61,24 @@ fn main() {
         }
         group.close().expect("its end");
         let source = MemorySource::new(writer.into_inner().expect("its bytes"));
-        let reader =
-            ParquetReader::open(source, &ParquetOptions::default(), &memory).expect("a table");
+        let options = ParquetOptions::default();
+        let table = ParquetTable::open(vec![source], &options, &memory).expect("a table");
         println!("{rows}");
-        let read = reader.read(&memory, |batch| match (&batch.source, &batch.target) {
-            (Ids::Signed(a), Ids::Signed(b)) => (a.iter().sum::<i64>(), b.iter().sum::<i64>()),
-            _ => unreachable!("integers"),
-        });
-        black_box(read.expect("its rows").batches);
+        let mut buffers = table.buffers(&memory);
+        let mut sum = 0;
+        for block in 0..table.blocks().expect("its blocks") {
+            let read = table.read_block(block, &mut buffers, Say::Nothing, |edges| {
+                for keys in [edges.source, edges.target] {
+                    let Keys::Int(keys) = keys else {
+                        unreachable!("integers");
+                    };
+                    sum += keys.iter().sum::<i64>();
+                }
+                Ok::<_, BuildError>(())
+            });
+            read.expect("its rows");
+        }
+        black_box(sum);
         return;
     }
     let name = if input == "text" { "user_" } else { "" };

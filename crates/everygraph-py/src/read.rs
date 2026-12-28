@@ -68,6 +68,8 @@ impl From<Asked> for Ask {
 #[pyo3(from_item_all)]
 pub(crate) struct Arguments {
     out: Option<PathBuf>,
+    nodes: Option<PathBuf>,
+    node_id: Option<String>,
     source: Option<String>,
     target: Option<String>,
     weight: Option<String>,
@@ -90,6 +92,8 @@ impl Arguments {
     fn of(self, path: PathBuf) -> Ask {
         let read = Asked {
             path,
+            nodes: self.nodes,
+            node_id: self.node_id,
             out: self.out,
             text: TextOptions {
                 source: self.source,
@@ -154,20 +158,22 @@ fn opening(memory: u64) -> Memory {
 fn open_input(ask: &Ask, limit: u64, memory: &Memory) -> Result<Opened, Fail> {
     let path = &ask.read.path;
     let input = build::prepare(&ask.read, memory).map_err(|e| match e {
-        PrepareError::Open(e) => Fail::Os(e, path.display().to_string()),
-        PrepareError::Text(e) => error::text(&ask.read, limit, e),
-        PrepareError::Parquet => error::parquet(path),
+        PrepareError::Open(path, e) => Fail::Os(e, path.display().to_string()),
+        PrepareError::Read(e) => error::read(&ask.read, limit, e),
+        PrepareError::Refused(message) => error::document(&message),
     })?;
     let target = match &ask.read.out {
         Some(out) => Target::File(native::canonical(out)),
         None if input.plain_bytes() < FILE_FROM_BYTES => Target::Memory,
-        None => Target::File(native::default_output(path)),
+        None => Target::File(native::default_output(&input.beside)),
     };
     let output = match &target {
         Target::File(out) => {
             let call = message::Call(ask.again.clone());
-            if let Some(message) = message::over_input(path, out, &call) {
-                return Err(error::document(&message));
+            for input in [Some(path), ask.read.nodes.as_ref()].into_iter().flatten() {
+                if let Some(message) = message::over_input(input, out, &call) {
+                    return Err(error::document(&message));
+                }
             }
             native::canonical(out).display().to_string()
         }
@@ -182,7 +188,7 @@ fn open_input(ask: &Ask, limit: u64, memory: &Memory) -> Result<Opened, Fail> {
     })
 }
 
-/// The job of a read of the text edge list at `path` with the arguments `asked`, from its
+/// The job of a read of the table of edges at `path` with the arguments `asked`, from its
 /// first lines, before any work: its fingerprint, and the call as the ways forward of its
 /// errors write it again ([`Asked::again`]). The read is given `memory` bytes.
 #[pyfunction]
@@ -200,7 +206,7 @@ pub(crate) fn inspect(
     Ok((job, ask.again))
 }
 
-/// Reads the text edge list at `path`; the arguments are those of the package's
+/// Reads the table of edges at `path`; the arguments are those of the package's
 /// `everygraph.read`, already checked by it, and with `summary` the read sends the
 /// headline and summary of its input first, from the sample its build plans with.
 /// Returns the graph and what was read.
@@ -442,7 +448,6 @@ fn make(
     events: &Events,
     left: &Mutex<Option<Leftover>>,
 ) -> Result<(Shared, Option<Made>), Fail> {
-    let input = &ask.read.path;
     let limit = run.memory.0;
     // A ledger of its own, inside the process's: `Run::budget` holds what stays beside the
     // build, and its peak is the figure of a read that its graph file serves (P-9).
@@ -454,21 +459,14 @@ fn make(
     // The input is sampled once: for its summary, which a read always prints (P-3), and
     // for the plan of its build. A compressed input has no blocks to sample before its
     // plain copy is written: its plan takes the model's guess, as the command's does.
-    let (sample, exact) =
-        (opened.input.sample(&opening)).map_err(|e| error::text(&ask.read, limit, e))?;
+    let sampled = opened.input.sample(&opening, events);
+    let (sample, exact) = sampled.map_err(|e| match e {
+        BuildError::Stopped => stopped(),
+        e => error::read(&ask.read, limit, e),
+    })?;
     // Sent with the first plan, once the job says whether this read continues another.
     let text = run.summary.then(|| {
-        let name = input
-            .file_name()
-            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-        let summary = render::Input::of(
-            name,
-            opened.input.identity.bytes,
-            (&ask.read.text, opened.input.reader.layout()),
-            (sample.rows, exact),
-            &opened.input.graph,
-            opened.input.from,
-        );
+        let summary = render::Input::of(&ask.read, &opened.input, (sample.rows, exact));
         crate::text::python(&[render::Event::Input(&summary)])
     });
     let summary = Summary {
@@ -787,7 +785,9 @@ impl Build<'_> {
             python: &self.ask.call.python,
             command: &self.ask.call.command,
             input: &self.ask.read.path,
-            input_bytes: input.identity.bytes,
+            input_bytes: input.edge_bytes(),
+            parquet_files: input.reader.parquet_files(),
+            nodes: self.ask.read.nodes.as_deref(),
             layout: input.reader.layout(),
             kept,
             directed_from: input.from,
@@ -824,26 +824,14 @@ impl Build<'_> {
         };
         let keep = || !self.events.stopped();
         let checkpoint = planner::Checkpoint::new(plan, budget, self.events);
-        let built = native::write(
-            &input.reader,
-            plan.options(),
-            &memory,
-            job.scratch(),
-            job,
-            target,
-            provenance,
-            &checkpoint,
-            &keep,
-        );
+        let built = input.write(plan, &memory, job, target, provenance, &checkpoint, &keep);
         // The result compares the build's peak with what the build counted, not with the
         // budget it was admitted in (P-9).
         self.run.build.counted(checkpoint.run_bytes());
-        built
-            .map(|(written, report, _)| (written, report))
-            .map_err(|e| match checkpoint.refusal() {
-                Some(refusal) => self.refused(job, input, refusal.clone(), (*held, None)),
-                None => self.end(job, e),
-            })
+        built.map_err(|e| match checkpoint.refusal() {
+            Some(refusal) => self.refused(job, input, refusal.clone(), (*held, None)),
+            None => self.end(job, e),
+        })
     }
 
     /// Ends `job` after `e`: a stop keeps the finished phases for the same call again, as a

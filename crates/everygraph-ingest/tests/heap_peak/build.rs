@@ -263,7 +263,7 @@ fn untracked_heap(build: &Build, text: &str) -> (Vec<(&'static str, u64)>, Vec<S
             ..BUILD_TUNING
         };
         let needs = needs(
-            &Sample::within(&reader, &Memory::unlimited())
+            &Sample::within(&reader, &Memory::unlimited(), &Silent)
                 .unwrap()
                 .unwrap(),
             &options,

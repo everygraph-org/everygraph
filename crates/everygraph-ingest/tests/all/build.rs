@@ -514,7 +514,7 @@ fn the_tallies_of_the_first_pass_are_reserved_as_planned() {
     let reader =
         open_with_chunk(MemorySource::new(text.as_bytes()), &text_options, 1 << 12).unwrap();
     assert!(reader.blocks().unwrap().unwrap() > 8);
-    let sample = Sample::within(&reader, &Memory::unlimited())
+    let sample = Sample::within(&reader, &Memory::unlimited(), &Silent)
         .unwrap()
         .unwrap();
     for threads in [1, 4] {
@@ -576,7 +576,7 @@ fn the_plan_counts_the_sample_the_plain_copy_and_the_header() {
         let header = reader.holds().header;
         assert!(header > 300_000 && budget.used() == header, "{name}");
         let before = Arc::new(Budget::new(1 << 30));
-        let sample = Sample::within(&reader, &Memory::from(Arc::clone(&before))).unwrap();
+        let sample = Sample::within(&reader, &Memory::from(Arc::clone(&before)), &Silent).unwrap();
         let sample = sample.unwrap_or_else(|| {
             let (memory, none) = (Memory::from(Arc::clone(&before)), |_: &[u8]| Ok(()));
             (reader.decompress_into::<TextError>(&memory, false, none)).unwrap();
@@ -1063,7 +1063,7 @@ fn the_plan_counts_a_longest_list_seen_across_the_input() {
         let run = Run::new(graph);
         let source = MemorySource::new(text.as_bytes());
         let reader = open_with_chunk(source, &run.text_options(), block).unwrap();
-        let sample = Sample::within(&reader, &Memory::unlimited())
+        let sample = Sample::within(&reader, &Memory::unlimited(), &Silent)
             .unwrap()
             .unwrap();
         let options = BuildOptions::new(graph, NonZeroUsize::MIN);
@@ -1111,7 +1111,7 @@ fn the_plan_in_a_larger_ledger_holds_no_less_than_the_least() {
     let source = MemorySource::new(text.as_bytes());
     let text_options = Run::new(GraphOptions::default()).text_options();
     let reader = open_with_chunk(source, &text_options, 1 << 16).unwrap();
-    let sample = Sample::within(&reader, &Memory::unlimited())
+    let sample = Sample::within(&reader, &Memory::unlimited(), &Silent)
         .unwrap()
         .unwrap();
     let held = |ledger| {
@@ -1146,7 +1146,7 @@ fn planned_once_read(text: &str, graph: GraphOptions, samples: &[Sample]) -> Vec
     }
     let source = MemorySource::new(text.as_bytes());
     let reader = open_with_chunk(source, &Run::new(graph).text_options(), 1 << 16).unwrap();
-    let own = [Sample::within(&reader, &Memory::unlimited())
+    let own = [Sample::within(&reader, &Memory::unlimited(), &Silent)
         .unwrap()
         .unwrap()];
     assert!(own[0].blocks > 1);
@@ -1194,7 +1194,7 @@ fn the_plan_of_an_input_read_counts_no_hub_of_its_sample() {
     let samples = [&even, &hub].map(|text| {
         let source = MemorySource::new(text.as_bytes());
         let reader = open_with_chunk(source, &Run::new(graph).text_options(), 1 << 16).unwrap();
-        Sample::within(&reader, &Memory::unlimited())
+        Sample::within(&reader, &Memory::unlimited(), &Silent)
             .unwrap()
             .unwrap()
     });
@@ -1909,7 +1909,7 @@ fn the_sample_of_one_block_counts_its_identifiers() {
         };
         let reader =
             open_with_chunk(MemorySource::new(text.as_bytes()), &options, 1 << 22).unwrap();
-        Sample::within(&reader, &Memory::unlimited())
+        Sample::within(&reader, &Memory::unlimited(), &Silent)
             .unwrap()
             .unwrap()
     };
@@ -2000,7 +2000,7 @@ fn the_cut_counts_the_in_lists_of_a_directed_graph_with_its_in_adjacency_alone()
         };
         let reader =
             open_with_chunk(MemorySource::new(&text[..]), &run.text_options(), run.chunk).unwrap();
-        let sample = Sample::within(&reader, &Memory::unlimited())
+        let sample = Sample::within(&reader, &Memory::unlimited(), &Silent)
             .unwrap()
             .unwrap();
         let mut more = sample;

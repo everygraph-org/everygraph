@@ -11,7 +11,8 @@ use super::{
     Batch, Delimiter, IdType, Layout, LeadingZeros, Problem, ProblemKind, Remarks, TextOptions,
     Times, find, time,
 };
-use crate::ids::{KeyKind, Keys};
+use crate::ids::Keys;
+use crate::table::Say;
 
 /// Bytes of a line kept as the excerpt of a problem.
 pub(super) const EXCERPT: usize = 160;
@@ -87,24 +88,8 @@ impl Strings {
         self.bytes.capacity() + self.ends.capacity() * size_of::<usize>()
     }
 
-    /// Makes room for `strings` more strings of `bytes` bytes in all; `grow` is told
-    /// the bytes of the room added, and may refuse it, before it is taken.
-    pub(crate) fn room<E>(
-        &mut self,
-        strings: usize,
-        bytes: usize,
-        grow: impl FnOnce(usize) -> Result<(), E>,
-    ) -> Result<(), E> {
-        let ends = (self.ends.len() + strings).saturating_sub(self.ends.capacity());
-        let more = (self.bytes.len() + bytes).saturating_sub(self.bytes.capacity());
-        grow(ends * size_of::<usize>() + more)?;
-        self.ends.reserve_exact(strings);
-        self.bytes.reserve_exact(bytes);
-        Ok(())
-    }
-
     /// Appends `value`.
-    pub(crate) fn push_bytes(&mut self, value: &[u8]) {
+    pub(super) fn push_bytes(&mut self, value: &[u8]) {
         self.bytes.extend_from_slice(value);
         self.ends.push(self.bytes.len());
     }
@@ -476,8 +461,8 @@ pub(super) struct Partial {
     /// The fields of a line up to the last column used.
     fields: Vec<Field>,
     pub(super) counts: Counts,
-    /// The kind that both identifiers of a row must fit for the row to be remarked on.
-    pub(super) kind: Option<KeyKind>,
+    /// What its counts say beside the number of lines and rows.
+    pub(super) say: Say,
 }
 
 impl Partial {
@@ -623,7 +608,7 @@ impl CompiledLayout {
             room: rows,
             fields: Vec::with_capacity(self.kept),
             counts: Counts::default(),
-            kind: None,
+            say: Say::All(None),
         }
     }
 
@@ -787,8 +772,9 @@ impl CompiledLayout {
     fn reject(&self, part: &mut Partial, line: u64, (kind, column, span): Reject, text: &[u8]) {
         let counts = &mut part.counts;
         counts.invalid += 1;
-        if counts.problems.len() < self.max_problems {
-            super::grow_within(&mut counts.problems, 1, self.max_problems);
+        let most = part.say.problems(self.max_problems);
+        if counts.problems.len() < most {
+            super::grow_within(&mut counts.problems, 1, most);
             let row_without = self.row_without(column, text, &part.fields);
             let named = |i| self.names.iter().find(|&&(c, _)| c == i);
             counts.problems.push(Problem {
@@ -819,10 +805,10 @@ impl CompiledLayout {
             batch,
             fields,
             counts,
-            kind,
+            say,
             ..
         } = part;
-        if let Some(kind) = kind {
+        if let Some(kind) = say.only() {
             let row = batch.len() - 1;
             let fits = |ids: &Ids| kind.accepts(self.ids.column(), ids.keys().key(row));
             if !fits(&batch.source) || !fits(&batch.target) {
@@ -963,7 +949,7 @@ fn heap_bytes(batch: &Batch) -> u64 {
 }
 
 /// Cuts every column of `batch` back to `rows` rows.
-pub(crate) fn truncate(batch: &mut Batch, rows: usize) {
+pub(super) fn truncate(batch: &mut Batch, rows: usize) {
     batch.source.truncate(rows);
     batch.target.truncate(rows);
     if let Some(column) = batch.weight.as_mut() {

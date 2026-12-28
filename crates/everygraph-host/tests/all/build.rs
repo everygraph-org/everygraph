@@ -53,7 +53,7 @@ fn the_least_opening_holds_the_sample_of_any_text() {
             &memory,
         );
         let (sample, exact) = input
-            .sample(&memory)
+            .sample(&memory, &Silent)
             .unwrap_or_else(|e| panic!("{name}: {e}"));
         assert!(!exact && sample.rows > 0, "{name}");
     }
@@ -93,7 +93,7 @@ fn a_compressed_input_holds_its_header_and_its_copy_in_the_budget_admitted() {
         let memory = Memory::from(Arc::clone(&ledger));
         let mut input = prepared(&path, &text, &memory);
         assert!(input.compressed() && ledger.used() > 10_000);
-        let (sample, _) = input.sample(&memory).unwrap();
+        let (sample, _) = input.sample(&memory, &Silent).unwrap();
         let options = input.options(NonZeroUsize::MIN);
         let machine = everygraph_host::machine(None);
         let plan = |budget| {
@@ -150,12 +150,12 @@ fn the_sample_of_a_plain_copy_takes_the_room_of_the_threads() {
             &TextOptions::default(),
             &memory,
         );
-        input.sample(&memory).unwrap();
+        input.sample(&memory, &Silent).unwrap();
         ledger.peak()
     };
     let memory = Memory::from(Arc::new(Budget::new(opening(0))));
     let mut input = prepared(&path, &TextOptions::default(), &memory);
-    let (sample, _) = input.sample(&memory).unwrap();
+    let (sample, _) = input.sample(&memory, &Silent).unwrap();
     let request = Request {
         memory: Some((256 << 20, Origin::Argument)),
         threads: Some((NonZeroUsize::MIN, Origin::Argument)),

@@ -348,7 +348,8 @@ pub struct Direction {
     pub comment: &'static str,
 }
 
-/// What [`TextReader::open_within`] settled. Delimiter and id type are never `Auto` here.
+/// What [`TextReader::open_within`] settled, or `ParquetTable::open`, whose columns have the names
+/// of a header. The id type is never `Auto` here, and the delimiter only of what is no text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Layout {
     /// Compression of the source.
@@ -383,7 +384,7 @@ pub struct Layout {
     pub ids_asked: bool,
     /// Why [`IdType::Auto`] chose [`IdType::String`] for columns of decimal integers.
     /// The dictionary then keeps every key as text, so that none is an invalid row.
-    pub(super) ids_note: Option<String>,
+    pub(crate) ids_note: Option<String>,
     /// Whether the source and the target may be nodes of two types that were read as one
     /// set, and the user should know: the names of the two columns say no direction, and
     /// the identifiers are integers or text, which two types may share. Two types never
@@ -391,9 +392,22 @@ pub struct Layout {
     pub one_set: bool,
     /// In a file of two kinds of node, the column of the source or the target that has
     /// digits only: every row has only digits there, and not in the other.
-    pub(super) digits: Option<usize>,
+    pub(crate) digits: Option<usize>,
     /// What is done with rows that cannot be read.
     pub on_invalid: OnInvalid,
+    /// The table of nodes that is read with the edges.
+    pub nodes: Option<NodesLayout>,
+}
+
+/// The table of nodes that is read with the edges.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NodesLayout {
+    /// The names of its columns, in the order of its columns.
+    pub columns: Vec<String>,
+    /// Position of the column of the identifiers.
+    pub id: usize,
+    /// Rows of its files.
+    pub rows: u64,
 }
 
 impl Layout {

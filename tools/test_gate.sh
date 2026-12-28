@@ -11,9 +11,10 @@
 # also when two steps fail at once. `changed`: the tests of the changed packages and of
 # their dependents, built first without the lock, and the oracle's seeded half only when a
 # package it builds changed, in a scratch repository. `merge` on a tree that `changed`
-# passed: without the tests of the packages that it ran, and no others. Documents only: their
-# checks and the tests that read them. The viewer's steps: only when the
-# branch reaches what they read.
+# passed: without the tests of the packages that it ran, and no others. `merge` again on the
+# same tree: only the steps that failed or did not end. Documents only: their
+# checks and the tests that read them. The viewer's steps and
+# the tests of the tools: only when the branch reaches what they read.
 #
 #   tools/test_gate.sh
 set -euo pipefail
@@ -219,6 +220,8 @@ PATH=$tmp/lanes:$PATH gate i full --only miri-io-allocation >/dev/null
 expect "--only runs a step of --miri without the flag" "miri-io-allocation ok" "$(messages i)"
 PATH=$tmp/lanes:$PATH gate j full --only nested,deny >/dev/null
 expect "--only takes a job's name for its steps" "deny ok,nested-crates ok" "$(messages j)"
+PATH=$tmp/lanes:$PATH gate j full --only build >/dev/null || true
+expect "also when a step has two" "nextest-build ok,nextest ok,test-names FAILED" "$(messages j)"
 : >"$tmp/steps"
 for names in no-such-step deny,no-such-step; do
   rc=0; PATH=$tmp/lanes:$PATH gate k merge --only "$names" >"$tmp/out-k" || rc=$?
@@ -327,7 +330,7 @@ for v in NEXTEST_PROFILE=queue NEXTEST_RETRIES=2 NEXTEST_NO_TESTS=pass RUSTUP_TO
 done
 expect "no mark: every test" "$all" "$(merged s3)"
 changed s4 >/dev/null
-expect "the mark names the packages that ran" "$(git -C "$repo" rev-parse 'HEAD^{tree}') tests=c" "$(cat "$marks")"
+expect "the mark names the packages that ran" "$(git -C "$repo" rev-parse 'HEAD^{tree}') tests=c" "$(grep -vE ' (step|red)=' "$marks")"
 expect "it is no green merge" 1 "$(cd "$repo" && tools/green_tree.sh has "$(git rev-parse 'HEAD^{tree}')" merge; echo $?)"
 expect "on its tree, \`merge\` builds every test and leaves out those that ran" "$rest" "$(merged s5)"
 expect "and says so" 1 "$(grep -c 'nextest leaves out what .* passed on this tree: c$' "$tmp/err-s5")"
@@ -345,13 +348,20 @@ expect "when \`changed\` ran the workspace: built, not run again" "none --worksp
 expect "and listed as skipped" 1 "$(grep -c '^\[gate\] nextest skipped: .changed. passed every test on this tree$' "$tmp/err-s10")"
 
 # Only documents differ: the document checks and the tests that read a document that differs.
-steps_of() { grep -oE '^\[gate\] [a-z0-9-]+ (ok|FAILED|skipped)' "$tmp/err-$1" | cut -d' ' -f2 | paste -sd,; }
-doc_steps=$("$src/tools/gate.sh" list | awk '$1 == "merge" && $2 == "docs" { print $3 }' | paste -sd,)
+# The tests of the tools run in `merge` when what they read differs, or nothing does.
+tool_tests=$(sed -nE 's/^s merge [a-z]+ ([a-z-]+) if:tools_changed .*/\1/p' "$src/tools/gate.sh")
+tools_of() { grep -cE "^\[gate\] ($(paste -sd'|' <<<"$tool_tests")) (ok|FAILED)" "$tmp/err-$1" || true; }
+expect "a change of a crate alone runs no test of the tools" 0 "$(tools_of s3)"
+steps_of() {  # but the tests of the tools
+  grep -oE '^\[gate\] [a-z0-9-]+ (ok|FAILED|skipped)' "$tmp/err-$1" | cut -d' ' -f2 | grep -vxF "$tool_tests" | paste -sd,
+}
+doc_steps=$("$src/tools/gate.sh" list | awk '$1 == "merge" && $2 == "docs" { print $3 }' | grep -vxF "$tool_tests" | paste -sd,)
 readers="(package(=everygraph-cli) & binary(=all) & test(/^commands::/)) | (package(=everygraph-host) & binary(=all) & test(/^render::/))"
 mkdir "$repo/docs/tools"
 git -C "$repo" switch -q -c words dev; echo new >>"$repo/docs/x.md"; echo rule >"$repo/RULES.md"; commit_all words
 expect "a document that no test reads: no test in \`merge\`" "" "$(merged w1)"
 expect "but its checks, and the host paths" "host-paths,$doc_steps,nextest-build,nextest" "$(steps_of w1)"
+expect "and no test of the tools" 0 "$(tools_of w1)"
 expect "and in \`changed\` too" " host-paths,$doc_steps,changed-build,changed" "$(changed w2 >/dev/null; cat "$tmp/nextest") $(steps_of w2)"
 # shellcheck disable=SC2016  # Markdown, not a command
 printf 'Text.\n```json\n{"$schema": 1}\n```\n' >"$repo/docs/ux-contract.md"; commit_all contract
@@ -362,12 +372,19 @@ expect "a contract with the same schemas: the tests that read its text" \
   "none --workspace --locked --no-run|none --locked --workspace -E $readers" "$(merged w4)"
 expect "in \`changed\` too" "pr --locked --no-run --workspace -E $readers|pr --locked --no-tests=fail --workspace -E $readers" \
   "$(changed w5 >/dev/null; paste -sd'|' "$tmp/nextest")"
-for f in crates/c/lib.rs tools/x.sh docs/tools/x.py viewer/x.ts README.md .config/nextest.toml oracle/x.md; do
+every=$(wc -l <<<"$tool_tests")
+for f in crates/c/lib.rs tools/x.sh docs/tools/x.py bench/references/x.py .github/x.yml viewer/x.ts README.md .config/nextest.toml oracle/x.md; do
   git -C "$repo" switch -q -C one words; mkdir -p "$(dirname "$repo/$f")"; echo new >>"$repo/$f"; commit_all one
   expect "with $f, every step runs" "$all $(steps_of s3)" "$(merged w6) $(steps_of w6 | sed s/,viewer,viewer-firefox//)"
+  case $f in tools/* | docs/tools/* | bench/references/* | .config/* | .github/*) wanted=$every ;; *) wanted=0 ;; esac
+  expect "with $f, $wanted tests of the tools" "$wanted" "$(tools_of w6)"
 done
 git -C "$repo" update-ref refs/remotes/origin/dev HEAD
-expect "nothing differs from dev: every step runs" "$all $(steps_of s3)" "$(merged w7) $(steps_of w7)"
+expect "nothing differs from dev: every step runs, the viewer's, the canary and the tests of the tools too" \
+  "$all $(steps_of s3),viewer,viewer-firefox,canary $every" "$(merged w7) $(steps_of w7) $(tools_of w7)"
+echo new >"$repo/tools/new.sh"
+expect "a new file that is in no commit counts" "$every" "$(merged w7 >/dev/null; tools_of w7)"
+rm "$repo/tools/new.sh"
 git -C "$repo" switch -q -C one words
 # A green run of the document checks says nothing of a base that dev does not have.
 mkdir -p "$repo/docs/tools"
@@ -385,7 +402,7 @@ merged w9 >/dev/null
 expect "green against dev: it is" "0 green" "$(grep -c FAILED "$tmp/err-w9") $(green)"
 git -C "$repo" switch -q -C dev "$(git -C "$repo" rev-list --max-parents=0 dev)"
 git -C "$repo" update-ref refs/remotes/origin/dev HEAD
-echo new >>"$repo/docs/x.md"; echo new >"$repo/viewer/x.ts"
+echo new >>"$repo/docs/x.md"
 
 # The viewer's steps, in the same repository: in `merge` only when the branch reaches what
 # they read, the one in Firefox only with a display.
@@ -398,11 +415,130 @@ viewer() {  # viewer ID: tools/gate.sh merge --only viewer there; its verdict, t
 commit() { git -C "$repo" -c user.name=test -c user.email=test@example.org commit -q -m "$1" -- "$2"; }
 commit docs docs/x.md
 expect "a change that the viewer does not read: none of its steps" "gate: green merge " "$(viewer p | paste -sd' ')"
-git -C "$repo" add viewer/x.ts; commit viewer viewer/x.ts
+echo new >"$repo/viewer/x.ts"; git -C "$repo" add viewer/x.ts; commit viewer viewer/x.ts
 expect "a change of the viewer: its checks, and Firefox skipped without a display" \
   "gate: green merge skipped=viewer-firefox check " "$(viewer q | paste -sd' ')"
 touch "$tmp/display"
 expect "and in Firefox with one" "gate: green merge check ,check firefox" "$(viewer r | paste -sd' ')"
+
+# `merge` run again on the same tree repeats what failed or did not end, and nothing else. In a
+# repository where each step is a stub, which writes `start COMMAND` and `end COMMAND`; the one
+# whose command holds the text of $tmp/fails fails, and that of $tmp/hangs waits.
+again=$tmp/again
+mkdir -p "$again/tools" "$again/crates/c" "$tmp/stub"
+(cd "$repo/tools" && cp gate.sh host_lock.sh changed_crates.py green_tree.sh nightly-toolchain "$again/tools/")
+cat >"$tmp/stub/ran" <<EOF
+#!/bin/sh
+echo "start \$*" >>"$tmp/ran"
+case "\$*" in *"\$(cat "$tmp/hangs" 2>/dev/null || echo none)"*) sleep 600 ;; esac
+case "\$*" in *"\$(cat "$tmp/fails" 2>/dev/null || echo none)"*) exit 1 ;; esac
+echo "end \$*" >>"$tmp/ran"
+EOF
+cat >"$tmp/stub/cargo" <<EOF
+#!/bin/sh
+case \$1 in build | nextest) mkdir -p "\${CARGO_TARGET_DIR:-target}"; cat crates/c/lib.rs >"\${CARGO_TARGET_DIR:-target}/built" ;; esac
+[ "\$1" != metadata ] || { echo '{"packages": [{"name": "c", "manifest_path": "$again/crates/c/Cargo.toml", "dependencies": []}]}'; exit; }
+exec ran cargo "\$@"
+EOF
+printf '#!/bin/sh\nexec ran uv "$@"\n' >"$tmp/stub/uv"
+for t in $("$src/tools/gate.sh" list | awk '$1 == "fast" || $1 == "merge" || $1 == "oracle"' | grep -oE '[a-z/]+/[a-z_-]+\.(py|sh)' | sort -u); do
+  [ ! -e "$again/$t" ] || continue
+  mkdir -p "$(dirname "$again/$t")"
+  # shellcheck disable=SC2016  # expands in the stub
+  case $t in
+    *.py) printf 'import os, sys\nos.execvp("ran", ["ran", *sys.argv])\n' >"$again/$t" ;;
+    *) printf '#!/bin/sh\nexec ran "$0" "$@"\n' >"$again/$t"; chmod +x "$again/$t" ;;
+  esac
+done
+chmod +x "$tmp"/stub/*
+in_again() { git -C "$again" -c user.name=test -c user.email=test@example.org "$@"; }
+echo target/ >"$again/.gitignore"
+in_again init -q -b dev; in_again add -A; in_again commit -q -m base; in_again update-ref refs/remotes/origin/dev HEAD
+echo new >"$again/crates/c/lib.rs"; echo new >"$again/tools/x"; in_again add -A; in_again commit -q -m change
+again_gate() { (cd "$again" && PATH=$tmp/stub:$PATH EVERYGRAPH_GATE_LOG=$tmp/log-again exec tools/gate.sh merge "$@" 2>"$tmp/err-again"); }
+repeat() {  # repeat [NAME=VALUE...] [--OPTION...]: the verdict of `merge`, and how many steps ran
+  : >"$tmp/ran"
+  local v; v=$( (while [[ ${1:-} == *=* ]]; do export "${1?}"; shift; done; again_gate "$@") | tail -n 1 | sed 's/ log=.*//; s/ [0-9a-f]\{7,\}//')
+  echo "$v $(grep -c ^start "$tmp/ran" || true)"
+}
+steps=$(PATH=$tmp/stub:$PATH "$src/tools/gate.sh" list | awk '($1 == "fast" || $1 == "merge") && $2 != "viewer" && $2 != "canary"' | wc -l)
+echo check_container >"$tmp/fails"
+expect "a red gate runs every step" "gate: red merge failed=container $steps" "$(repeat)"
+in_again commit -q --amend -m "the same merge, made again"
+expect "again on the same tree, in another commit: only the step that failed" "gate: red merge failed=container 1" "$(repeat)"
+expect "it is that one" "start tools/check_container_python.py" "$(cat "$tmp/ran")"
+expect "and it says how many it left out" 1 "$(grep -c "^\[gate\] $((steps - 1)) of the steps passed on this tree before" "$tmp/err-again")"
+key=$(sed -n 's/.* red=\(.*\):container$/\1/p' "$again/.git/everygraph-green-trees" | tail -n 1)
+left=$(grep -oE '^\[gate\] [a-z0-9-]+ ok \(before' "$tmp/err-again" | cut -d' ' -f2 | sort)
+expect "each step left out has a green mark of its own" "$left" \
+  "$(sed -n "s/^$(in_again rev-parse 'HEAD^{tree}') step=$key://p" "$again/.git/everygraph-green-trees" | sort -u)"
+for other in EVERYGRAPH_TIER=nightly RUST_TEST_THREADS=1 NEXTEST_PROFILE=queue PROPTEST_CASES=1 CARGO_TARGET_DIR="$tmp/other"; do
+  expect "with ${other%%=*} set, every step" "gate: red merge failed=container $steps" "$(repeat "$other")"
+done
+mkdir "$tmp/other-cc"; printf '#!/bin/sh\n' >"$tmp/other-cc/cc"; chmod +x "$tmp/other-cc/cc"
+expect "with another compiler, every step" "gate: red merge failed=container $steps" "$(repeat PATH="$tmp/other-cc:$PATH")"
+expect "with another list of steps, every step" "gate: red merge failed=container $((steps + 1))" "$(repeat --oracle)"
+echo more >"$again/crates/c/new.rs"
+expect "with a file that is in no commit, every step" "gate: red merge failed=container $steps" "$(repeat)"
+expect "and again, since that leaves no mark" "gate: red merge failed=container $steps" "$(repeat)"
+in_again add -A; in_again commit -q -m more; first=$(in_again rev-parse HEAD)
+expect "on another tree, every step" "gate: red merge failed=container $steps" "$(repeat)"
+beside=$(in_again commit-tree -p origin/dev -m beside "origin/dev^{tree}")
+expect "against a base that is not in dev, every step" "gate: red merge failed=container $steps" "$(repeat EVERYGRAPH_BASE="$beside")"
+expect "and again, since that leaves no mark either" "gate: red merge failed=container $steps" "$(repeat EVERYGRAPH_BASE="$beside")"
+rm "$tmp/fails"
+expect "the step repaired from outside: it alone runs, and the gate is green" "gate: green merge 1" "$(repeat)"
+expect "and the tree is recorded green" 0 "$(cd "$again" && tools/green_tree.sh has "$(git rev-parse 'HEAD^{tree}')" merge; echo $?)"
+expect "nothing is left to run" "gate: green merge 0" "$(repeat)"
+echo check_container >"$tmp/fails"
+expect "--again runs every step" "gate: red merge failed=container $steps" "$(repeat --again)"
+rm "$tmp/fails"
+expect "and a step that failed there has no green mark any more" "gate: green merge 1" "$(repeat)"
+in_again update-ref refs/remotes/origin/dev "$(in_again commit-tree -p origin/dev -m dev "origin/dev^{tree}")"
+in_again reset -q --hard "$(in_again commit-tree -p origin/dev -m again "$first^{tree}")"
+expect "on another commit of dev, every step" "gate: green merge $steps" "$(repeat)"
+# A gate that is stopped: clippy hangs, and what comes after it in its lane never starts.
+echo last >"$again/crates/c/new.rs"; in_again commit -q -am last
+echo "cargo clippy --workspace --all-targets --locked" >"$tmp/hangs"; : >"$tmp/ran"
+lint=$("$src/tools/gate.sh" list | awk '$1 == "fast" && $2 == "lint"' | wc -l)
+again_gate >/dev/null & stopped=$!; pids+=("$stopped")
+tree=$(in_again rev-parse 'HEAD^{tree}')
+for _ in $(seq 600); do
+  [ "$(grep -c "^$tree step=" "$again/.git/everygraph-green-trees" || true)" != $((steps - lint + 1)) ] || break; sleep 0.1
+done
+kill "$stopped"; wait "$stopped" || true; pids=()
+rm "$tmp/hangs"
+expect "after a gate that was stopped, the steps that did not end" "gate: green merge $((lint - 1))" "$(repeat)"
+expect "the one that hung is one of them" 1 "$(grep -c '^end cargo clippy --workspace --all-targets --locked' "$tmp/ran")"
+
+# Tree A with nextest and the viewer red, then B, which builds in the same directories, then A: the
+# green steps are left out, and the two read what A builds.
+cat >"$again/viewer/check.sh" <<EOF
+#!/bin/sh
+[ "\$1" != xvfb ] || exit 1
+cargo build --package c
+echo "viewer reads \$(cat "\$CARGO_TARGET_DIR/built")" >>"$tmp/ran"
+[ ! -e "$tmp/fails" ]
+EOF
+cat >"$tmp/stub/cargo-nextest" <<EOF
+#!/bin/sh
+ran cargo "\$@"
+case "\$*" in *--no-run*) exit ;; esac
+echo "nextest reads \$(cat target/built)" >>"$tmp/ran"
+[ ! -e "$tmp/fails" ]
+EOF
+chmod +x "$tmp/stub/cargo-nextest"
+# shellcheck disable=SC2016  # expands in the stub
+sed -i 's/^exec ran/[ "$1" != nextest ] || exec cargo-nextest "$@"\n&/' "$tmp/stub/cargo"
+echo A >"$again/crates/c/lib.rs"; in_again add -A; in_again commit -q -m A; a=$(in_again rev-parse HEAD)
+echo nothing >"$tmp/fails"
+expect "tree A" "gate: red merge failed=nextest,viewer skipped=viewer-firefox" "$(repeat | sed 's/ [0-9]*$//')"
+echo B >"$again/crates/c/lib.rs"; in_again commit -q -am B; rm "$tmp/fails"
+expect "tree B" "gate: green merge skipped=viewer-firefox" "$(repeat | sed 's/ [0-9]*$//')"
+in_again checkout -q "$a"
+expect "both directories hold what B built" "B B" "$(cat "$again/target/built" "$again/target/readers/built" | paste -sd' ')"
+expect "tree A again: the tests with their build, and the viewer" "gate: green merge skipped=viewer-firefox 3" "$(repeat)"
+expect "they read what A builds" "nextest reads A,viewer reads A" "$(grep ' reads ' "$tmp/ran" | sort | paste -sd,)"
 
 # shellcheck disable=SC2016  # the line itself
 expect "each test of a tool drops the variables of who runs it" "" \
@@ -410,14 +546,18 @@ expect "each test of a tool drops the variables of who runs it" "" \
 
 # A merge gate goes first: a step of another gate waits while the merge gate lives.
 first_dir=$(mktemp -d "$tmp/first.XXXXXX")
-sleep 3 & merge_pid=$!
+sleep 600 & merge_pid=$!; pids+=("$merge_pid")
 echo "$merge_pid" >"$first_dir/everygraph-gate.first"
-waited=$( (EVERYGRAPH_LOCK_DIR=$first_dir EVERYGRAPH_GATE_FIRST="" EVERYGRAPH_LOCK_HELD="" bash -c '
-  . tools/host_lock.sh; t0=$SECONDS; take_host_lock gate "[t]" "a step" 2>/dev/null; echo $((SECONDS - t0))') )
-expect "a step waits for a live merge gate" "yes" "$([ "$waited" -ge 2 ] && echo yes || echo "no ($waited s)")"
-waited=$( (EVERYGRAPH_LOCK_DIR=$first_dir EVERYGRAPH_GATE_FIRST="$merge_pid" EVERYGRAPH_LOCK_HELD="" bash -c '
-  . tools/host_lock.sh; t0=$SECONDS; take_host_lock gate "[t]" "a step" 2>/dev/null; echo $((SECONDS - t0))') )
-expect "the merge gate's own steps do not wait" "yes" "$([ "$waited" -le 1 ] && echo yes || echo "no ($waited s)")"
+take() {  # take FIRST: takes the lock as a step of the gate FIRST does, and says so
+  EVERYGRAPH_LOCK_DIR=$first_dir EVERYGRAPH_GATE_FIRST=$1 EVERYGRAPH_LOCK_HELD="" \
+    bash -c '. tools/host_lock.sh; take_host_lock gate "[t]" "a step" && echo taken' 2>&1
+}
+take "" >"$tmp/other-step" & other=$!; pids+=("$other")
+await "$tmp/other-step" "lets the merge gate (pid $merge_pid) go first"
+expect "the merge gate's own steps do not wait" "taken" "$(take "$merge_pid")"
+expect "a step of another gate waits for a live merge gate" 0 "$(grep -c taken "$tmp/other-step" || true)"
+kill "$merge_pid"; wait "$other"; pids=()
+expect "and takes the lock after it" "taken" "$(tail -n 1 "$tmp/other-step")"
 
 # A suite run by hand is built at once, and runs in its turn with the gates.
 mkdir "$tmp/suite"
@@ -445,8 +585,8 @@ exec 5>&-
 rm "$tmp/suite/ran"
 (exec env -u EVERYGRAPH_HOST_CLASS -u EVERYGRAPH_LOCK_HELD -u EVERYGRAPH_GATE_FIRST PATH="$tmp/suite:$PATH" \
   EVERYGRAPH_LOCK_DIR="$first_dir" tools/suite.sh -p hang >/dev/null 2>&1) & stopped=$!
-for _ in $(seq 100); do [ -s "$tmp/suite/pid" ] && break; sleep 0.1; done
-kill "$stopped"; flock -w 20 "$first_dir/everygraph-gate.lock" echo free >>"$tmp/suite/ran"; wait "$stopped" || true
+await "$tmp/suite/pid" .
+kill "$stopped"; flock -w 60 "$first_dir/everygraph-gate.lock" echo free >>"$tmp/suite/ran"; wait "$stopped" || true
 expect "a suite that is stopped ends its tests, and then gives the lock back" "ended|free" \
   "$(sed 1,2d "$tmp/suite/ran" | paste -sd'|')"
 

@@ -164,8 +164,6 @@ pub(super) struct Chunk {
 #[derive(Debug)]
 pub(super) struct RowGroup {
     pub(super) rows: u64,
-    /// Rows of the row groups before it.
-    pub(super) first_row: u64,
 }
 
 /// What the reader keeps of a footer.
@@ -178,7 +176,7 @@ pub(super) struct Footer {
     /// The leaves read, as indices into `fields`.
     pub(super) read: Vec<usize>,
     /// The ledger's count of the vectors above.
-    held: Reservation,
+    _held: Reservation,
 }
 
 impl Footer {
@@ -192,11 +190,6 @@ impl Footer {
         self.fields[self.read[slot]]
             .leaf
             .expect("only leaves are read")
-    }
-
-    /// Bytes reserved for what the footer keeps.
-    pub(super) fn held(&self) -> u64 {
-        self.held.bytes()
     }
 }
 
@@ -477,8 +470,12 @@ pub(super) fn footer<S: ByteSource, T>(
     let mut row_groups = Vec::new();
     let mut chunks = Vec::new();
     let mut rows = 0_u64;
-    let mut seen = false;
+    let (mut seen, mut declared) = (false, None);
     Input::new(&bytes).fields(|input, id, t| {
+        if id == 3 {
+            declared = Some(input.i64(t)?);
+            return Ok(());
+        }
         if id != 4 || seen {
             return input.skip(t).map_err(ParquetError::from);
         }
@@ -500,18 +497,26 @@ pub(super) fn footer<S: ByteSource, T>(
                 }
                 push(&mut held, &mut chunks, chunk)?;
             }
-            let first_row = rows;
             rows = rows
                 .checked_add(group.rows)
                 .ok_or_else(|| invalid("the row groups hold more than 2^64 rows"))?;
             let rows = group.rows;
-            Ok(push(
-                &mut held,
-                &mut row_groups,
-                RowGroup { rows, first_row },
-            )?)
+            Ok(push(&mut held, &mut row_groups, RowGroup { rows })?)
         })
     })?;
+    if !seen {
+        return Err(invalid("the footer has no list of row groups"));
+    }
+    match declared.map(u64::try_from) {
+        None => return Err(invalid("the footer has no number of rows")),
+        Some(Err(_)) => return Err(invalid("the footer has a negative number of rows")),
+        Some(Ok(declared)) if declared != rows => {
+            return Err(ParquetError::InvalidInput(format!(
+                "the footer declares {declared} rows and its row groups have {rows}"
+            )));
+        }
+        Some(Ok(_)) => {}
+    }
     held.shrink(widen(found.capacity() * size_of::<Option<Chunk>>()));
     drop(found);
     disjoint(&chunks, memory)?;
@@ -520,7 +525,7 @@ pub(super) fn footer<S: ByteSource, T>(
         row_groups,
         chunks,
         read,
-        held,
+        _held: held,
     };
     Ok((footer, selection))
 }
@@ -632,9 +637,9 @@ fn column_chunk(
         1 => Codec::Snappy,
         2 => Codec::Gzip,
         6 => Codec::Zstd,
-        3 => return Err(unsupported("LZO compression")),
-        4 => return Err(unsupported("Brotli compression")),
-        5 | 7 => return Err(unsupported("LZ4 compression")),
+        3 => return Err(ParquetError::Codec("LZO")),
+        4 => return Err(ParquetError::Codec("Brotli")),
+        5 | 7 => return Err(ParquetError::Codec("LZ4")),
         _ => return Err(invalid("a column chunk has an unknown compression")),
     };
     let values = u64::try_from(m.num_values)

@@ -40,11 +40,12 @@ The size of a region is the number of its nodes. The size of a name says nothing
 A small graph is the first thing that a new user sees.
 
 - **Circles in circles at every size, with no second method for small graphs.** Four local rules
-  make the places serve the links (#1047, not built): more room between the circles; a group
+  make the places serve the links (ADR 0017): more room between the circles; a group
   turned toward its links; a node drawn toward the links that leave; nodes with the same
   neighbours laid out as one. And a region with no groups is not cut into parts. On 18 small
-  graphs a trial brought the crossings to 0.40 of today's; a force layout (Fruchterman-Reingold)
-  gave 0.57. The price: nodes cover 1 to 34 % less area.
+  graphs the crossings are 0.31 of those before, and two force layouts (Fruchterman-Reingold) give
+  0.45 and 1.00. The price: on some graphs the nodes cover less area, up to 61 % less on a
+  caterpillar.
 - **A node is at most 14 px in radius,** at the centre of its place. At full size the nodes of a
   small graph would cover its links.
 - **Nodes with no edge share one grey hatched area,** with their count.

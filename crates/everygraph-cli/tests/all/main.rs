@@ -8,6 +8,7 @@ mod disk;
 mod export;
 mod ingest;
 mod output;
+mod parquet;
 mod support;
 mod verify;
 mod words;

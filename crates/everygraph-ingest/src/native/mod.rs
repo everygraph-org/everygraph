@@ -214,8 +214,8 @@ pub fn recoverable(e: &WriteError) -> bool {
 /// list may have (`transfers.csv.gz` → `transfers.eg`; `docs/api-sketch.md` § 2.7).
 #[must_use]
 pub fn default_output(input: &Path) -> PathBuf {
-    const EXTENSIONS: [&str; 9] = [
-        "gz", "zst", "txt", "csv", "tsv", "edges", "el", "edgelist", "ssv",
+    const EXTENSIONS: [&str; 10] = [
+        "gz", "zst", "txt", "csv", "tsv", "edges", "el", "edgelist", "ssv", "parquet",
     ];
     let mut name = input
         .file_name()

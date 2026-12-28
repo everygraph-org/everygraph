@@ -233,7 +233,7 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Result<Command, u8>, Failure> {
                 common.memory = environment()?;
             }
             if let Command::Ingest(asked) = &command {
-                asked.unit_of_a_time()?;
+                asked.complete()?;
             }
             Ok(Ok(command))
         }
@@ -325,6 +325,11 @@ fn from_clap(e: &clap::Error, args: &[OsString]) -> Failure {
         ErrorKind::UnknownArgument if arg.starts_with('-') => {
             unknown("option", &option, near_option(&option, &command))
         }
+        // A shell writes the names of the files in the place of a pattern.
+        ErrorKind::UnknownArgument if command == "ingest" => format!(
+            "ingest takes one FILE, and {arg} is one more: many files are read as a folder, or as a \
+             pattern in quotes."
+        ),
         ErrorKind::UnknownArgument => {
             format!("{name} takes no {arg}; it is one argument too many.")
         }
@@ -433,6 +438,15 @@ mod tests {
             (
                 &["ingest", "a.txt", "--time-unit", "ms"],
                 "--time-unit is the unit of a time column: name it with --time.",
+            ),
+            (
+                &["ingest", "a.txt", "--node-id", "address"],
+                "--node-id is a column of the table of nodes: give the table with --nodes.",
+            ),
+            (
+                &["ingest", "a.parquet", "b.parquet"],
+                "ingest takes one FILE, and b.parquet is one more: many files are read as a \
+                 folder, or as a pattern in quotes.",
             ),
             (
                 &["ingest", "a.txt", "--memory", "8 parsecs"],

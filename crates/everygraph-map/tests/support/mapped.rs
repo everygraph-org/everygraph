@@ -258,7 +258,8 @@ impl Mapped {
             Laid::spirals(&parents, &homes).store(&mut w, &key);
         } else {
             let plan = layout::Plan::new(&stored, &memory, 1, 0, 1 << 12).unwrap();
-            let laid = layout::build(&stored, &lists.csr(), &memory, settings, &plan).unwrap();
+            let laid =
+                layout::build(&stored, &lists.csr(), false, &memory, settings, &plan).unwrap();
             layout::store(&mut w, &key, &about(), &stored, &laid).unwrap();
         }
         let counted: Vec<Counted> = measures()

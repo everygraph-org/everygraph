@@ -33,10 +33,11 @@
 #                          batch can change: tools/changed_crates.py --oracle)
 # EVERYGRAPH_LOCK_WAIT     seconds that --lock waits for the lock (default 3600)
 #
-# The gate runs under tools/bound.sh with a limit of 16G, on the cores of the host lock's
-# class `gate`, where it goes before the lanes' work (CPUWeight=1000: on a full host a test
-# passed its time limit), and its test steps take that class's lock, as every other gate of
-# the host does (tools/host_lock.sh). Logs go to
+# The gate runs under tools/bound.sh with a limit of 20G (its lanes build the largest crate in
+# three forms at once, of 3.4 GB each: 16G was passed), on the cores of the host lock's class
+# `gate`, where it goes before the lanes' work (CPUWeight=1000: on a full host a test passed
+# its time limit), and its test steps take that class's lock, as every other gate of the host
+# does (tools/host_lock.sh). Logs go to
 # <common git dir>/everygraph-merge-logs/. The last line is one of
 #   merge: merged N... | merge: tested N... (dry run)    then any of
 #   red N log=PATH | conflict N... | refused N... | unmerged N |
@@ -85,7 +86,7 @@ flock -n 9 || { echo "merge: busy"; exit 75; }
 
 wt=${EVERYGRAPH_MERGE_WT:-$(dirname "${EVERYGRAPH_DATA:?set EVERYGRAPH_MERGE_WT or EVERYGRAPH_DATA}")/merge-wt}
 read -ra gate <<<"${EVERYGRAPH_MERGE_GATE:-tools/gate.sh merge}"
-scope=("$(cd "$(dirname "$0")" && pwd)/bound.sh" --first --weight 1000 16G)
+scope=("$(cd "$(dirname "$0")" && pwd)/bound.sh" --first --weight 1000 20G)
 logs=$common/everygraph-merge-logs/$(date -u +%Y%m%dT%H%M%S)
 mkdir -p "$logs"
 say() { echo "[merge] $*" >&2; }
@@ -222,8 +223,8 @@ run_gate() {
     fi
   done
   # A tree that already passed the gate with these flags (tools/green_tree.sh): most often
-  # a fixer's branch merged with this same tip. On one that only `changed` passed, the gate
-  # itself leaves out the tests that ran.
+  # a fixer's branch merged with this same tip. On one that only `changed` passed, or
+  # where a gate was red or stopped, the gate itself leaves out what passed.
   tree=$(git -C "$wt" rev-parse "HEAD^{tree}")
   if (cd "$wt" && "$root/tools/green_tree.sh" has "$tree" "$need"); then
     say "gate: reused green of tree $tree ($need) on ${applied[*]:-the tip}"
