@@ -221,4 +221,4 @@ nodes to which DRGraph gave no place on web-google count at the centre.
 
 ## Closed by
 
-#280, the map tree of Friendster and the layout on it.
+#1034, the map tree of Friendster and the layout on it.

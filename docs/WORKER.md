@@ -75,15 +75,17 @@ there is one, and opens one pull request, on a branch `sweep-DATE` that starts f
 - **What loads or makes a graph or a map, a fuzz or a property test of your own, and every
   gate run under a hard memory limit,** also for a minute: without one, the kernel may end
   the session of every agent. `tools/bound.sh LIMIT COMMAND…` sets it, and puts what runs
-  under one cap for the host. The limit is `$EVERYGRAPH_MEMORY_LIMIT`, or 16G for a gate,
-  unless the brief says another; a timed trial adds `--first`.
+  under one cap for the host. The limit is 12G for a build, 16G for a gate and
+  `$EVERYGRAPH_MEMORY_LIMIT` for the rest, unless the brief says another; a timed trial adds
+  `--first`.
 - Compile through the shared cache (`sccache` as `RUSTC_WRAPPER`) with
   `CARGO_BUILD_JOBS=6`: other agents compile too.
 - **The host has a public IP.** A server binds to `127.0.0.1` only.
 - No `sudo`.
 - **Remove by a literal path,** never through a variable (`rm -rf "$D"/…`), in a command of
   its own and not from inside the directory: the session refuses the rest, with all that the
-  command holds, and only a person can approve it. Until then the lane stands still.
+  command holds, and only a person can approve it. Until then the lane stands still. Each
+  trial takes a new directory or file name, so that nothing is removed between two.
 - **Never kill by name or pattern** (`pkill`, `kill $(pgrep …)`): it kills other
   experiments and your own shell. Kill the PIDs you recorded. `llama`, `mongod`, `docker`
   and `tailscaled` are not ours.
@@ -132,10 +134,10 @@ there is one, and opens one pull request, on a branch `sweep-DATE` that starts f
     `Closes` that leaves one open.
   - A criterion you cannot meet is not relaxed: leave it open, with the measured value and
     the reason.
-  - A finding you cannot fix here is a line `BOX #N: text`, which becomes a box of issue
-    N. For one that no issue holds, propose the title. An idea that looked good and was
-    not tried is such a line too, for the issue "Ideas not tried" of its area (#473): the
-    idea, why it may pay, the trial that decides it.
+  - A finding you cannot fix here is a line `BOX #N: text`, which becomes a box of issue N;
+    a bug's text starts with "A bug". For one that no issue holds, propose the title. An idea that looked good and was not
+    tried is such a line too, for the issue "Ideas not tried" of its area (milestone
+    Research): the idea, why it may pay, the trial that decides it.
 - **A decision merges with its code:** its ADR, its rows in `docs/DESIGN.md` § 4,
   `docs/adr/README.md` and `design/DECISIONS.md` are in this pull request. Update each
   place that cites your issue (`git grep '#N\b'`).

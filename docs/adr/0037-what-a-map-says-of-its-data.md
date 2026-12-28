@@ -82,7 +82,7 @@ this record says what was chosen and why.
    map of a view numbers its own nodes, and `nodes.graph` gives the graph's id of each:
    without it, the per-node arrays would need one value for every node of the graph, or
    could not be read at all. The ids of a view stay inside the file (ADR 0033).
-   - *0.1 writes* `null`: views come in 0.2 (#93, #94).
+   - *0.1 writes* `null`: the map of a view is #1037's.
 5. **A layer can come from outside** (§ 5.6). A layer's `origin` is the same object as
    the grouping's. The digest of data from outside is the column digest of
    `eg-container.md` § 6 over one value per node, as a column of the `type` that the

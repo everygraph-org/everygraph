@@ -61,18 +61,17 @@ only the owner changes permissions.
 
 **The issues are the plan and its only copy.** Nothing outside them is built.
 
-- **An issue** says enough for an agent that reads only it: a title that names the
-  outcome (only an epic or a close starts with its milestone), the goal, the context, the
-  design, the boxes, and a line `**Depends on** #N`. It has a milestone and one label each
-  of `type:`, `area:`, priority, `risk:` and `size:` (an epic, the first three); `later`
-  while it is frozen until its milestone's close; `correctness` when, and only when, it has
-  a bug box. `tools/status.py` prints what is wrong in the plan, and `--ready` what can
-  start, the bugs first.
+- **An issue** says enough for an agent that reads only it: a title that names the outcome
+  (only a close starts with its milestone), the goal, the context, the design, the boxes,
+  and a line `**Depends on** #N`. It has a milestone and one label each of `type:`,
+  `area:`, priority, `risk:` and `size:`; `later` while it is frozen until its milestone's
+  close; `correctness` when, and only when, it has an open bug box. `tools/status.py`
+  prints what is wrong in the plan, and `--ready` what can start, the bugs first.
 - **A finding is classed when it is filed.**
-  - A bug (a wrong result, a broken guarantee, a red check) is a box of the issue it
-    concerns, else of its lane's findings issue. The lane that holds the crate fixes it
-    before any feature.
-  - What the milestone's exit needs is a box of the lane's findings issue.
+  - A bug (a wrong result, a broken guarantee, a red check) is a box that starts with
+    "A bug", in the issue it concerns, else in its milestone's close. The lane that holds
+    the crate fixes it before any feature.
+  - What the milestone's exit needs is a box of the milestone's close.
   - Polish is a line of the polish list, an issue labelled `later`.
 - **An issue under review** gets no new box but a must-fix of its own pull request.
 - **An issue closes with no open box.** Move the boxes that remain to an open issue first.
@@ -104,7 +103,8 @@ open finding (§ 4). The script runs the gate, merges, writes the record in the 
 
 - **One round.** It starts when the pull request leaves draft. The reviewer gets the pull
   request and the issue, not the author's reasoning. One reviewer takes every ready pull
-  request of an area.
+  request of an area. Before the merge, read the branch's `only=ready` run
+  (`docs/WORKER.md` § 7), also the log of a cancelled job.
 - **One fix round,** by the author, resumed with its context: the must-fixes, a red
   `changed`, and the should-fixes on the lane's crates. A should-fix that needs another
   crate, a preview or a decision becomes a box. A nit is fixed if it is small, else it is
@@ -154,8 +154,8 @@ tell the open pull requests that implement it.
   holds 24G or more. The memory limits of all that runs add up within
   `EVERYGRAPH_MEMORY`. Long commands run in the background.
 - **The brief** is the role file, by its path, the issue's number, the worktree, the
-  effort, the memory limit and the gate runs. A rule that a brief repeats belongs in a
-  file.
+  effort, and a memory limit only if it is not that of `docs/WORKER.md` § 4. A rule that a
+  brief repeats belongs in a file.
 - **A subagent's claim is a claim:** run its key numbers again and read its diff. Its
   report is its final message.
 - An agent that hands over is followed by a fresh one, started from its report. After a

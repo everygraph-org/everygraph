@@ -36,13 +36,13 @@ others, deleted together, is `79446ebc88b2`.
 | Spec | What it measured | Where the question went |
 |---|---|---|
 | `headline` | the first lab's `glab` (`79446ebc88b2:lab/b1-core`): ingest, in-RAM kernels, larger than RAM | `build`, `kernels`, `components-kcore`, `semi-external` and `references` measure the product |
-| `tracer` | text to a map on Friendster through `glab`, `b2` and `gmap` (#15) | the map pipeline in the product is F4 (#458) |
+| `tracer` | text to a map on Friendster through `glab`, `b2` and `gmap` (#15) | the map pipeline in the product is #1034 |
 | `det-leiden` | the sub-round rule of deterministic Leiden on `b2` and `m102` (#18) | the rule is in the product; `leiden` measures it |
 | `ooc-leiden` | out-of-core Leiden in `9f0476a5d069:lab/m1-02-ooc-leiden` (#16) | the product version is #60 |
 | `mmap-hints` | madvise hints on `gmap`, `pq`, `b2` and `m102` (#172) | ADR 0029; the product reads with `MADV_RANDOM` |
 | `hierarchy-order` | node orders against `b2` and the lab codec (#23) | BP ordering is #179 |
 | `codec` | size, scan and random reads of version 1 of the adjacency, through `af90ff49ec6f:lab/m2-03-codec` (#30) | `tools/check_list_cost.py` counts the instructions of a list each night; `docs/spec/eg-adjacency.md` § 7 has the sizes |
-| `hierarchy-shaping` | the map hierarchy in `m102` and `gmap` (#19) | the product's map hierarchy (#62); its Friendster run is #280 |
+| `hierarchy-shaping` | the map hierarchy in `m102` and `gmap` (#19) | the product's map hierarchy (#62); its Friendster run is #1034 |
 
 ## Inputs
 
@@ -492,7 +492,7 @@ everygraph-bench matrix report ROWS.jsonl… [--references bench/results/referen
 ```
 
 **Subsets** (`matrix.toml`). `calibration` is what a constant or a rule is fitted on;
-`validation` is where it is judged, and the F1 exit uses it: the guarantees at the
+`validation` is where it is judged, and each milestone's close uses it: the guarantees at the
 planner's thresholds, one run per cell, and each graph's build; `timing` is the regret and the steps, run in a
 measurement window; `runner` is the tier-1 set
 for the free runners, the owner's laptop and CI; `scale` is the cells above 2^27 nodes
@@ -751,7 +751,7 @@ the specs store those fields in every row. `seconds` is the tool's call alone: l
 is `load_seconds`, and turning the answer into a result (summing scores, modularity)
 happens after the clock stops. The environment is `runners/uv.lock`; the specs'
 preparation step runs `uv sync --frozen --project bench/runners` (it needs the network
-the first time). The F2 engines run on cores 0–2 (`taskset`), as the lab pinned them.
+the first time). The engines of `specs/engines.toml` run on cores 0–2 (`taskset`), as the lab pinned them.
 
 | Tool | Spec | Version | Status |
 |---|---|---|---|

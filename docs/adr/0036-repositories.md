@@ -25,11 +25,11 @@ The organisation `everygraph-org` has these repositories, each with one purpose:
 | Repository | Holds | Does not hold |
 |---|---|---|
 | `everygraph` (this one) | The product's code, its tests and the checks that decide a merge (the oracle, memtest, the determinism suite, fuzzing, the validation matrix's guarantees at the planner's thresholds, the bench harness they use), the decisions (ADRs, specs, the contract, `design/` previews that a page or a row still cites), the plan, the user documentation's sources | Competitor runs, timing grids, official benchmark results beyond the last one a decision cites, research reviews and notes no decision cites, prototypes no issue cites |
-| `everygraph-bench` (new) | Like-for-like comparisons with other systems (the references and runners of `bench/references` and `bench/runners`, the competitors' builds), timing grids, the official runs and their history, plots, Graphalytics runs (milestone G); it uses a released or pinned version of `everygraph` | The guarantees' checks: those stay where a merge needs them |
+| `everygraph-bench` (new) | Like-for-like comparisons with other systems (the references and runners of `bench/references` and `bench/runners`, the competitors' builds), timing grids, the official runs and their history, plots, Graphalytics runs; it uses a released or pinned version of `everygraph` | The guarantees' checks: those stay where a merge needs them |
 | `everygraph-site` (public; made 2026-12-09) | The site of everygraph.org: the landing page, the rendered user documentation built from this repository's sources at a release, the showcase, later the visitors' gallery | The documentation's sources |
 | `everygraph-research` (new, private) | The reviews, notes and the owner's handoff under `docs/research`, the library's index; kept private because it holds working material and third-party texts, not a product | Anything a decision of this repository rests on: what an ADR or a spec cites is quoted into that ADR or spec before the move |
 
-What moves, and when: at the F2 close (#451) an audit lists, for every file under
+What moves, and when: at the close of Speed (#451) an audit lists, for every file under
 `docs/research`, `lab/`, `bench/references`, `bench/runners`, `bench/results` and
 `design/preview`, who cites it in the present tree; what nothing cites is deleted (git
 keeps it), what only the benchmark work needs goes to `everygraph-bench`, what only
@@ -39,7 +39,7 @@ to the repository and commit it now points to. The crates written ahead of their
 otherwise they are deleted and written again at their milestone.
 
 Each new repository is created only after it is announced in the session report and
-`docs/STATE.md`, in a later session (`CLAUDE.md` § 8), the others at the F2 close.
+`docs/STATE.md`, in a later session (`CLAUDE.md` § 8), the others at the close of Speed.
 `everygraph-site` was made earlier, at the owner's request on 2026-12-09, and is public:
 PyPI asked for a page at everygraph.org before it approves the organization; Vercel
 serves the site from the repository, and its page says the project's state as it is.
@@ -62,7 +62,7 @@ serves the site from the repository, and its page says the project's state as it
   repository that can change under it.
 - The bench harness (`everygraph-bench`'s crate) stays here while the matrix uses it; the
   competitors' build scripts and their results leave.
-- Nothing moves before the F2 close; until then new competitor runs and research notes go
+- Nothing moves before the close of Speed; until then new competitor runs and research notes go
   to the scratch area, not to the tree.
 
 ## What would change our mind
@@ -76,6 +76,6 @@ serves the site from the repository, and its page says the project's state as it
 
 ## Closed by
 
-#451 (F2's close, the audit and the moves); #99 (the site builds the documentation from
+#451 (the close of Speed: the audit and the moves); #99 (the site builds the documentation from
 this repository's sources); #100 and #209 (the comparisons and the Graphalytics runs in
 `everygraph-bench`).
