@@ -173,6 +173,12 @@ fn a_dictionary_of_long_identifiers_is_in_the_plan() {
     let args = ["ingest", "t.parquet", "--threads", "4", "--out", "t.eg"];
     let budgets = named(&dir, &args);
     assert_eq!(budgets.len(), 2, "{budgets:?}");
+    let refused = stderr(&run(&dir, &[&args[..], &["--memory", "1MB"]].concat()));
+    let words = refused.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        words.contains(" for the Parquet pages in flight, "),
+        "{refused}"
+    );
     for memory in budgets {
         let made = completed(&dir, &args, &memory);
         assert_eq!(made["counts"]["nodes"], 90, "{made}");
@@ -191,8 +197,9 @@ fn a_table_of_many_nodes_is_in_the_plan() {
         7_000,
         columns(0..1_000, text_ends),
     );
-    let nodes =
-        (0..300_000_u64).map(|n| format!("{:016x}-{n:032}", n.wrapping_mul(0x9E37_79B9_7F4A_7C15)));
+    // Each of 150,000 names four times, far apart.
+    let name = |n: u64| format!("{:016x}-{n:032}", n.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+    let nodes = (0..600_000_u64).map(|n| name(n * 7_919 % 150_000));
     table(
         &dir.join("many.parquet"),
         50_000,
@@ -214,7 +221,7 @@ fn a_table_of_many_nodes_is_in_the_plan() {
         let args = [&args[..], &["--threads", "2"], &scratch].concat();
         for memory in named(&dir, &args) {
             let made = completed(&dir, &args, &memory);
-            assert!(made["counts"]["nodes"].as_u64() > Some(300_000), "{made}");
+            assert!(made["counts"]["nodes"].as_u64() > Some(150_000), "{made}");
             std::fs::remove_file(dir.join("g.eg")).unwrap();
         }
     }
@@ -244,13 +251,7 @@ fn names_that_are_not_utf8_are_said_and_not_exported() {
 
 /// The budgets that the refusal of `args` before any work names, as they are typed.
 fn named(dir: &Path, args: &[&str]) -> Vec<String> {
-    let out = run(dir, &[args, &["--memory", "1MB", "--json"]].concat());
-    let text = stderr(&out)
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    assert!(text.contains("Parquet pages in flight"), "{text}");
-    ways(&out)
+    ways(&run(dir, &[args, &["--memory", "1MB", "--json"]].concat()))
 }
 
 /// What `args` make within `memory`, a budget that was named: a build is refused at most once
