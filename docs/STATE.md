@@ -3,7 +3,7 @@
 Read this first. It says where the project is now; it is not a journal: what was merged
 is in `git log`. Replace what is no longer true, in at most one commit per tick.
 
-## Where we are (2026-12-28)
+## Where we are (2026-12-29)
 
 - **Repository** `everygraph-org/everygraph` (public). `dev` is the fast default branch;
   `main` is the verified branch (`CLAUDE.md` § 2).
@@ -28,22 +28,23 @@ comparisons once, at the end (#100).
 
 - **The blocks before the trial of the package** (`docs/ROADMAP.md`, "The queues"): a pull request
   takes one mechanism from every issue that has some. At least two of the four themes are of these.
-  - *A budget that is named always works* (#298, #874, #1022, #1027; `everygraph-engine`), on the
-    branch of #1155; its second pull request is the disk.
-  - *Results and options* (#1024, `Table.write` of #1025; `everygraph-kernels`, then the surfaces).
-  - Next: *text and identifiers* (#1142, #984; `everygraph-ingest`) when #1155 is in; *columns and
-    values* (#839, U+FFFD of #837) when #1141 is in; then #1025 and #450 with #852.
-- **#33** (`everygraph-ingest`), PR #1155: Parquet, whole; the last two must-fixes (a file of some
-  hundred bytes that runs for hours, two columns of one name).
-- **#1141** (`everygraph-format`): a damaged file never gives a number. Each block of 4 KiB has its
+  - *A budget that is named always works* (#298, #874, #1022, #1027; `everygraph-engine`), a branch
+    that takes #1155 in; its second pull request is the disk.
+  - *Results and options* (#1024, `Table.write` of #1025), PR #1171: one round of fixes (2 must-fixes:
+    `--personalize FILE` cuts a name at a comma, and the set of nodes is copied outside the budget).
+  - Next: *text and identifiers* (#1142, #984; `everygraph-ingest`) when #1170 is in review, because
+    #1170 changes 17 files of that crate; *columns and values* (#839, U+FFFD of #837) when it is in;
+    then #1025 and #450 with #852.
+- **#1141** (`everygraph-format`), draft PR #1170: a damaged file never gives a number. Each block of 4 KiB has its
   XXH3-64, checked before it is used; the format goes to 0.2, so the files of `data/` are built
   again after the merge (`tools/matrix.py rebuild`; twitter-2010 and sk-2005 by
   `scratch/window/again3.py`: the text of sk-2005 with its 14 lone nodes is in `window/again3`).
-- **#1047** (`everygraph-map`), PR #1168: small graphs look like what they are; one round of fixes
-  (1 must-fix: a place that depended on the sign of a NaN). After it #1124.
+- **#1021**, PR #1174 (in review): the red of `gate (tests)` that holds `main` (#1172). Two readings of
+  the free memory differ by what the kernel counts for each processor, so a plan named again what
+  was already free.
+- **#1047** is open for its box of mutants only; then #1124, the two bugs of the map.
 - **#838** is open for one time only (strong components), a `time` job of the queue.
-- **#866:** the tests of the tools run only when the tools change, and a red gate repeats only its red
-  steps; then the slow tests, which set the length of every gate.
+- **#866:** the slow tests, which set the length of every gate, when their crates are free.
 - **#1134** (its rule is in `dev`): com-friendster at three budgets is measured
   (`scratch/lane1134/friendster2`; the reads follow the model, the hash is that of the run in
   memory). The times are not: the host was busy, so they run again alone. twitter-2010 holds 29 GB
@@ -57,11 +58,14 @@ comparisons once, at the end (#100).
   `results.txt`): the planner's builds, `sizes`, the mutants, two `time` jobs. On 28 December `matrix
   validation` (875 cells), `sizes` and the planner's builds were green. The mutants of the map are
   done: 433 missed of 5,806, in a comment of #1047.
-- **Red:** nothing known. #1167 corrected `gate (builds)`; the first green run on `dev` moves `main`.
+- **Red:** `gate (tests)` on `dev` (#1172, above). `main` moves after #1174.
 
 ## What a session must know
 
-- **Memory of a lane:** 12G for a build, 16G for a gate. `everygraph-community` with the feature
+- **Memory of a lane:** 12G for a build, 16G for its gate, 20G for the merge gate. When the compile
+  cache holds nothing of a change, `everygraph-community` takes 3.4 GB in each of three forms at
+  once. The cache's server is the unit `everygraph-sccache`: when a command has started it, it
+  compiles inside that command's limit (`scratch/window/sccache-own.sh` moves it). The crate with the feature
   `arms` takes 4.7 GB for one compile, and nextest makes two at once. All that runs is under one
   cap (`tools/bound.sh`); on Linux 7.0 the kernel often ends two processes for one (the header of
   the script): look there before this host changes its kernel.
