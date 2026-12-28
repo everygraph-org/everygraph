@@ -73,9 +73,11 @@ there is one, and opens one pull request, on a branch `sweep-DATE` that starts f
 - **Never kill by name or pattern** (`pkill`, `kill $(pgrep …)`): it kills other
   experiments and your own shell. Kill the PIDs you recorded. `llama`, `mongod`, `docker`
   and `tailscaled` are not ours.
-- **A command of more than 10 minutes** is cut in the foreground: run it in the background
-  with a log that ends with a `done` line. A wait has a bound, and waits on a recorded PID
-  or that line, never on `$!` of `setsid` or on a pattern that matches itself.
+- **A command of more than 10 minutes** is cut in the foreground: run it in the background,
+  as one command that ends when the work ends, and go on with other work. Never wait with a
+  loop of `sleep` in the foreground. For work that you did not start, the background command
+  is the wait: it has a bound, and ends on a recorded PID or on the last line of a log, never
+  on `$!` of `setsid` or on a pattern that matches itself.
 - A script that takes a lock is not run inside the same lock: a nested `flock` deadlocks.
 - Under `pipefail`, `cmd | grep -q` can be false on a large output (SIGPIPE): read it all.
 - In the shared repository, never `git fetch --depth` and never a bare `git stash`: every
