@@ -1785,6 +1785,6 @@ A map file comes from anywhere: a URL, a mail. What bounds a reader's work and m
 - **Region colour** (`colour` 0 to 4, § 3.2): the viewer draws a hue family per top-level
   region, derived from `regions.parent` (`design/DECISIONS.md`, "Region colours: a hue
   family per top-level region"; no format change). What the baked `colour` field means
-  under that rule is decided by #459.
+  under that rule is decided by #1124.
 - **How `layers.<name>.region.m2` is rounded**, so that its bits follow from the values
   whatever the order and the threads: by #1031.

@@ -82,7 +82,7 @@ they need, nine packages and 67 MB, all MIT or Apache-2.0.
 - **A software renderer is known by its name** (SwiftShader, llvmpipe, softpipe, Microsoft
   Basic Render). `failIfMajorPerformanceCaveat` does not tell: both browsers gave a context.
 - The RTX 4090 (`--use-angle=gl-egl --ignore-gpu-blocklist`) and frame times are #77's;
-  WebKit is #77's or #726's.
+  WebKit is #77's too.
 
 ### 4. The checks, and where their results go
 
@@ -244,7 +244,7 @@ a `File`. The live engine (#74) is another source with the same three and its ow
 
 **The scene** is a pure function: tiles, figures of the map, parents, lines → lists of typed
 arrays, one array for each channel (place, zooms, look). It is made again when the tiles, the
-parents or the lines change (#72 adds the colours), not when the view or the
+parents or the lines change (#1129 adds the colours), not when the view or the
 pointer moves: the camera and the tokens are uniforms. The centre is given in two binary32 parts,
 so a pan is smooth at zoom 16. Its work grows with the number of entities, and not with their
 square, whatever a file says (`egmap.md` § 9): the page has one thread for it and the pointer.
@@ -283,7 +283,7 @@ square, whatever a file says (`egmap.md` § 9): the page has one thread for it a
 - **The name of a node** stands below its disc. Up to a quarter that the tile says it may be over
   the disc instead, on a box in the colour of the canvas, where it may hide nodes without a
   name. The pointer still reaches them, and the one under it is seen above the box.
-- **The filter** (#72) is one value for each instance and a range with soft ends, as a uniform.
+- **The filter** (#1127) is one value for each instance and a range with soft ends, as a uniform.
 - **The nodes are in the order of their importance:** by `zmin`, degree, then id. The scene is
   the same on every renderer.
 
@@ -340,7 +340,7 @@ square, whatever a file says (`egmap.md` § 9): the page has one thread for it a
 | links: automatic, of the selection, none (`#links=`) | #73 | yes |
 | what is selected: one region or one node | #73; #72 makes it a list of clauses | yes |
 | their order, measure, least amount, direction | #1061 | yes |
-| the colour | #72 | yes |
+| the colour | #1129 | yes |
 
 A field comes with its issue, not before. What is a taste (theme, density, size of the text)
 is another object, kept by the browser, and never in a link (ADR 0039).
@@ -363,8 +363,8 @@ element to fill and this handle, and nothing else:
 - `map.at(x, y)`: the entity there, or none.
 
 A tool never gets the renderer. When it needs something new on the map (a path, a mark), that
-is a new field of the state that the scene reads. So #486, #504 and #312 are each one file in
-`tools`, with a canvas or elements of their own. Export (#72) is another reader of the scene's
+is a new field of the state that the scene reads. So #1127, #504 and #312 are each one file in
+`tools`, with a canvas or elements of their own. Export (#1129) is another reader of the scene's
 lists.
 
 ### 8. How each part is tested
