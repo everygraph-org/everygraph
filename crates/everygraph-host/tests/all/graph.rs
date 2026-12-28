@@ -13,7 +13,7 @@ use everygraph_core::{Budget, ByteSource, Memory, MemorySource, ReadMode, ReadMo
 use everygraph_engine::planner::{self, Request};
 use everygraph_engine::run::{self, Call, Session, Table};
 use everygraph_format::container::{Container, Kind, RESULTS, Writer};
-use everygraph_host::{GraphFile, MapError, keep, map};
+use everygraph_host::{DataParts, GraphFile, MapError, keep, map};
 use everygraph_io::{FileSink, MmapSource, memory_backed};
 use everygraph_kernels::operation::Value as ArgValue;
 
@@ -64,7 +64,7 @@ fn commit_section(path: &Path, name: &str, bytes: &[u8]) {
 /// The result of `op` on `file`, computed in memory.
 fn computed<S: ByteSource + Sync>(file: &GraphFile<S>, op: &Call) -> Table {
     let memory = Memory::unlimited();
-    let parts = everygraph_host::DataParts::of(file, None, op, &memory).unwrap();
+    let parts = DataParts::of(file, None, op, &memory).unwrap();
     let root = planner::process_ledger(1 << 40, everygraph_io::PAGES).unwrap();
     let mut session = Session::new();
     let machine = everygraph_host::machine(None);
@@ -259,6 +259,31 @@ fn a_result_is_not_kept_without_its_graph_file() {
 /// written, that of the record, too: the file has its bytes of before. On Windows, which does
 /// not shorten a file that is mapped, as the open graph does, more may follow them, and the next
 /// keep writes over it.
+/// The plans of a session count what its open graph holds of the budget by the facts of the
+/// file: all that it holds, with the values of its blocks. It kills the facts without them, whose
+/// runs would pass their budget by that much.
+#[test]
+fn the_facts_of_an_open_graph_count_all_that_it_holds() {
+    for (i, family) in crate::damage::families().into_iter().enumerate() {
+        let bytes = crate::damage::written(i, family);
+        let budget = std::sync::Arc::new(Budget::new(u64::MAX));
+        let memory = Memory::from(std::sync::Arc::clone(&budget));
+        let file = GraphFile::open(MemorySource::new(&bytes[..]), None, &memory).unwrap();
+        assert_eq!(file.facts().held, budget.used(), "family {i}");
+        // What a call opens of the results that the file has now, and of the events.
+        for op in ["degrees", "components"] {
+            let op = everygraph_engine::call(op, []).unwrap();
+            let results = Container::open(MemorySource::new(&bytes[..])).unwrap();
+            let parts = DataParts::of(&file, Some(results), &op, &memory).unwrap();
+            assert_eq!(
+                file.facts().held + parts.held(),
+                budget.used(),
+                "family {i}"
+            );
+        }
+    }
+}
+
 #[test]
 fn a_keep_that_memory_refuses_between_two_sections_leaves_the_file_as_it_was() {
     // The bitmap of a nullable column holds more than the values of the blocks before it.
@@ -311,7 +336,7 @@ fn the_room_of_a_kept_result_holds_what_the_file_grows_by() {
     for op in calls {
         let file = open(&path);
         let output = computed(&file, &op);
-        let parts = everygraph_host::DataParts::of(&file, None, &op, &memory).unwrap();
+        let parts = DataParts::of(&file, None, &op, &memory).unwrap();
         let root = planner::process_ledger(1 << 40, everygraph_io::PAGES).unwrap();
         let plan = parts
             .plan(

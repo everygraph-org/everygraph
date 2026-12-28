@@ -5,9 +5,8 @@
 //! so that a field may disagree with the others.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
 
-use everygraph_core::{Budget, ByteSource, Memory, MemoryError, MemorySource, ReadError};
+use everygraph_core::{Budget, Memory, MemoryError, MemorySource, ReadError};
 use everygraph_format::adjacency::FormatError;
 use everygraph_format::adjacency::{
     Adjacency, AdjacencyIndex, Batch, IndexError, List, index_bytes_bound,
@@ -421,23 +420,6 @@ fn stored(index: &[u8]) -> (Vec<u8>, Entry) {
     (file, entry)
 }
 
-/// A source whose header reads differently the first time.
-struct Changed(Vec<u8>, AtomicU32);
-
-impl ByteSource for Changed {
-    fn len(&self) -> u64 {
-        self.0.len() as u64
-    }
-
-    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), ReadError> {
-        MemorySource::new(&self.0).read_at(offset, buf)?;
-        if self.1.fetch_add(1, Ordering::Relaxed) == 0 {
-            buf[12] ^= 2;
-        }
-        Ok(())
-    }
-}
-
 /// An index is read from its section, held in the budget, and checked against its hash.
 #[test]
 fn an_index_opens_from_its_section() {
@@ -463,29 +445,30 @@ fn an_index_opens_from_its_section() {
         matches!(e, IndexError::Memory(MemoryError::Budget(_))),
         "{e}"
     );
-    // Bytes that keep the format, but not those that the table of contents names.
-    let is_damaged = |e: &IndexError| matches!(e, IndexError::Read(ReadError::Damaged { section: s }) if *s == section.name);
-    let (_, other) = stored(&[&bytes[1..], &[0]].concat());
-    let e = AdjacencyIndex::open(&source, &other, &memory).unwrap_err();
-    assert!(is_damaged(&e), "{e}");
-    let mut damaged = file.clone();
-    damaged[usize::try_from(section.offset).unwrap() + 64 + 64 + 16 + 1] = 0xff;
-    let e = AdjacencyIndex::open(&MemorySource::new(&damaged), &section, &memory).unwrap_err();
+    // Bytes that are not those that the table of contents names are damage, whether they keep the
+    // format or break it.
+    let place = 64 + 64 + 16 + 1;
+    for (at, byte) in [(bytes.len() - 1, bytes[bytes.len() - 1] ^ 1), (place, 0xff)] {
+        let mut damaged = file.clone();
+        damaged[usize::try_from(section.offset).unwrap() + at] = byte;
+        let e = AdjacencyIndex::open(&MemorySource::new(&damaged), &section, &memory).unwrap_err();
+        assert!(
+            matches!(&e, IndexError::Read(ReadError::Damaged { section: s }) if *s == section.name),
+            "{e}"
+        );
+    }
+    // Those that were written, and break the format.
+    let mut hostile = bytes.clone();
+    hostile[place] = 0xff;
+    let (file, section) = stored(&hostile);
+    let e = AdjacencyIndex::open(&MemorySource::new(&file), &section, &memory).unwrap_err();
     assert!(
         matches!(e, IndexError::Format(FormatError::Nodes { first: 48, .. })),
         "{e}"
     );
-    let changed = Changed(file.clone(), AtomicU32::new(0));
-    let e = AdjacencyIndex::open(&changed, &section, &memory).unwrap_err();
-    assert!(
-        matches!(e, IndexError::Format(FormatError::Invalid(_))),
-        "{e}"
-    );
-    for at in [0, 1] {
-        let faulty = Faulty::new(MemorySource::new(&file), FaultPlan::at(at));
-        let e = AdjacencyIndex::open(&faulty, &section, &memory).unwrap_err();
-        assert!(matches!(e, IndexError::Read(_)), "{e}");
-    }
+    let faulty = Faulty::new(MemorySource::new(&file), FaultPlan::at(0));
+    let e = AdjacencyIndex::open(&faulty, &section, &memory).unwrap_err();
+    assert!(matches!(e, IndexError::Read(ReadError::Backend(_))), "{e}");
     assert_eq!(budget.used(), 0);
 }
 

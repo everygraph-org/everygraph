@@ -32,7 +32,7 @@ use everygraph_oracle::rng::SplitMix64;
 use everygraph_oracle::tier::tier;
 
 /// A graph of each family, with sections of many blocks where the family has room for them.
-fn families() -> Vec<Family> {
+pub(crate) fn families() -> Vec<Family> {
     let (n, m) = (5_000, 15_000);
     vec![
         Family::Empty,
@@ -165,8 +165,8 @@ fn name(numbers: bool, v: u32) -> String {
 }
 
 /// The graph file of the `i`th family: with weights and times, directed in one half of the
-/// families, with three kept results.
-fn subject(dir: &Path, i: usize, family: Family) -> Subject {
+/// families.
+pub(crate) fn written(i: usize, family: Family) -> Vec<u8> {
     let directed = i % 2 == 1;
     let graph = generate(&GraphSpec {
         name: format!("{i}"),
@@ -217,9 +217,13 @@ fn subject(dir: &Path, i: usize, family: Family) -> Subject {
     let options = BuildOptions::new(semantics, NonZeroUsize::new(4).unwrap());
     let (memory, sink) = (Memory::unlimited(), MemorySource::new(Vec::new()));
     let built = build::build(&reader, &options, &memory, &MemoryScratch, sink, &Silent).unwrap();
-    let bytes = built.commit(record).unwrap().0.into_inner();
+    built.commit(record).unwrap().0.into_inner()
+}
+
+/// The file of [`written`] in `dir`, with three kept results.
+fn subject(dir: &Path, i: usize, family: Family) -> Subject {
     let path = dir.join(format!("{i}.eg"));
-    std::fs::write(&path, bytes).unwrap();
+    std::fs::write(&path, written(i, family)).unwrap();
 
     let file = open(&path).unwrap();
     let (nodes, weight) = (file.graph().nodes(), file.graph().weight());
@@ -252,7 +256,7 @@ fn subject(dir: &Path, i: usize, family: Family) -> Subject {
         };
         let kept = calls.last().unwrap().with(kept.0, kept.1).unwrap();
         let output = computed(&file, &kept, (Regime::InMemory, 4), ReadMode::Buffered).unwrap();
-        keep(&file, &kept, &output, Some(0), &memory).unwrap();
+        keep(&file, &kept, &output, Some(0), &Memory::unlimited()).unwrap();
         calls.push(kept);
     }
     drop(file);

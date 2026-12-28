@@ -190,7 +190,7 @@ fn refuses_what_is_not_a_whole_graph() {
     bytes[at] ^= 0xFF;
     let damaged = Graph::open(MemorySource::new(&bytes[..]), &memory);
     assert!(
-        matches!(&damaged, Err(OpenError::Corrupt { section: Some(s), .. }) if s == OUT_INDEX),
+        matches!(&damaged, Err(OpenError::Read(ReadError::Damaged { section })) if **section == *OUT_INDEX),
         "{damaged:?}"
     );
 }

@@ -46,8 +46,8 @@ It holds under six conditions, which code and documents cite by number:
    a file. It is not built: no measurement on lines shows a use for it.
 
 **A block is checked at its first read.** Beside each section the file holds an XXH3-64 value of
-each block of 4 KiB, and a value of each page of these values. The first time that a process reads
-a block, it checks it, before it uses a byte. A block that is not what was written ends the run
+each block of 4 KiB, and a value of each page of these values. A process that reads a block for
+the first time checks it before it uses a byte. A block that is not what was written ends the run
 with the name of the section, and nothing is kept. There is no setting that leaves the check out.
 One bit a block and the values of the pages are in the ledger from the opening of the file, and
 the plan counts them: 1/32,768 of the file. `docs/spec/eg-container.md` § 7 owns the rule, for the
@@ -94,13 +94,14 @@ have the smaller harm in their worst case, which is the rule of ADR 0039.
 78 % of the changed bits in the data give a wrong list with no error (five graphs).
 
 - **XXH3-64 finds what a disk or a network does,** at 0.65 instructions a byte. BLAKE3 takes 3.2
-  with AVX2 and 15.9 where it has no vector code, as in a browser. What it adds, that
-  nobody can make another block with the same value, protects nothing here: who changes the file
-  can write the hash again. The table keeps a BLAKE3 hash of each section, as its identity.
+  with AVX2 and 15.9 where it has no vector code, as in a browser. What it adds, that nobody can
+  make another block with the same value, protects nothing here: who changes the file can write
+  the hash again. The table keeps a BLAKE3 hash of each section, as its identity.
 - **The cost is that of the first read,** in instructions more than without a check, on six graphs
   of six families: 0.9 to 4.2 % on an iteration of PageRank, 1.7 to 6.9 % on components. A second
   pass costs nothing. A search that reads few of the lists pays more, up to 49 %, and 10,000
-  look-ups of a list take 1.2 to 4.3 times the instructions the first time.
+  look-ups of a list take 1.2 to 4.3 times the instructions the first time. The degrees of a
+  directed graph, which read two lists a node one by one, take up to 14 % more.
 - **A block of 4 KiB is what a direct read takes,** so the check reads no byte more from the drive.
   Larger blocks save at most 0.4 % of the instructions of a full pass, and read up to 11.8 times
   the bytes for the look-ups.
