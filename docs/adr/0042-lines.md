@@ -56,7 +56,7 @@ Two ways were built outside the repository and measured in one program:
 Conditions 2 (scans decode batches of lists) and 3 (queries decode prefixes) of ADR 0004 hold.
 Its rule on the decoded copy said "never" for PageRank, components, k-core, triangles and
 Leiden, from social graphs alone: it stays the default, and #447 measures it again on lines.
-The flat index of condition 6 was never built; #337 says on lines whether it has a use.
+The flat index of condition 6 was never built; #840 says on lines whether it has a use.
 
 The flag `sparse` of ADR 0028 (A1) stays reserved: its sequence of the nodes that have a list
 goes after the table, and the lines then cover only these nodes.

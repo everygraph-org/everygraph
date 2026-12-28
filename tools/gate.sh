@@ -87,6 +87,15 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+# A name of --only that is no step and no job would select nothing, and the gate be green.
+if [ -n "$only" ] && [ "$mode" != list ]; then
+  unknown=$(tools/gate.sh list | awk -v only="$only" '
+    { known[$3] = 1; n = split($2, jobs, ","); for (i = 1; i <= n; i++) known[jobs[i]] = 1 }
+    END { n = split(only, names, ","); for (i = 1; i <= n; i++) if (!(names[i] in known)) print "\"" names[i] "\"" }')
+  if [ -n "$unknown" ]; then
+    echo "gate: --only names no step or job: ${unknown//$'\n'/, } (tools/gate.sh list)" >&2; exit 2
+  fi
+fi
 # shellcheck source=tools/host_lock.sh
 . tools/host_lock.sh
 class=${EVERYGRAPH_HOST_CLASS:-gate}

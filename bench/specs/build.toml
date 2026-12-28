@@ -11,9 +11,6 @@
 #   every repetition meets the drive's sustained write rate (ADR 0026).
 # - scaling: orkut at 1 to 32 threads, whole command.
 #
-# Acceptance of #35: lj <= 0.5 s, orkut <= 1.0 s, Friendster <= 25 s at 32 GB and <= 60 s
-# at 8 GB, bytes written reported next to every time.
-#
 # Run (an estimate, not measured: about 30 minutes, plus a release build and about
 # 2 minutes to decompress the inputs the first time):
 #   everygraph-bench run build --official --data "$EVERYGRAPH_DATA"

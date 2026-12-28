@@ -2,7 +2,7 @@
 
 //! The process's part of the reserve is room for the heap that no ledger counts, not
 //! memory the ledger tracks: heap that the command line holds outside its ledger shows in
-//! `untracked_peak_bytes` also below the reserve (issue #666). The ledger is the one the
+//! `untracked_peak_bytes` also below the reserve. The ledger is the one the
 //! command line makes (`planner::process_ledger`), the allocator is its allocator, and
 //! the source of truth is a block of 1 MiB, which that allocator maps and counts exactly.
 //! One test, on the only thread of the process ([`harness`]): the count is global.

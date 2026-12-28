@@ -95,7 +95,7 @@ documentation):
   a page written back stays held by the client until the server commits it, which
   `sync_file_range` does not ask for: such pages are not counted. Other written pages
   not yet on the drive are counted with the ledger (Decision, "Written pages").
-- **macOS.** No limit can be set on a process, so the cgroup monitor (#566) has nothing
+- **macOS.** No limit can be set on a process, so the cgroup monitor (#1028) has nothing
   to read. The runner probe compared the engine's own peak with its estimate; that peak
   does not see memory outside the ledger.
 - **Windows.** The system does not overcommit. An allocation is charged against the
@@ -156,7 +156,7 @@ documents, nothing run):
   from counts measured so far.
 - **The contract had one refusal point.** `docs/ux-contract.md` § 3.5 said every refusal
   comes before any work, while this ADR has decisions during the run (the frontier's pass
-  bound, the thrash refusal #296, adaptation) and ingest refuses at its cut.
+  bound, the stop of #1028, adaptation) and ingest refuses at its cut.
 - **One ledger is enough for an embedded engine.** An atomic grant at admission and
   reclaimable holders that are dropped on demand (DuckDB evicts unpinned blocks) serve
   the calls of one process. Arbitration of memory between running queries (Velox) is for
@@ -272,9 +272,8 @@ documents, nothing run):
   `20261209T124652Z-stream-smallest-linux-x86_64`). That planner counted the whole
   file's index for a direct stream (24,685,660 bytes). The planner that counts the
   index by read mode names 2,289,484,998 bytes (a plan, pull request 948), and no cold
-  run has checked that budget yet (#851). Today a
-  build does not count the page tables of the dictionary it maps
-  (#851). The page
+  run has checked that budget yet (#298). Today a
+  build does not count the page tables of the dictionary it maps (#298). The page
   tables' term counts every level of
   them, `(m + l) / 511`: with the last level alone it was a page short for each GiB
   mapped (8,404,992 bytes held for a map of 4 GiB, 8,388,608 counted; same PR).
@@ -584,7 +583,7 @@ macOS and Windows memory limits is from their documentation, not measured here.
 - The plan and refusal schemas carry the holder shape `{least, most, elastic}` with no
   closed list of kinds, and a refusal carries `when` (before the run, or at a checkpoint).
 - The process-wide ledger, the reserve and the allocators are #167; the cgroup monitor
-  and the peaks of macOS and Windows as run facts are #566 (cgroup monitor).
+  and the peaks of macOS and Windows as run facts are #1028.
   Python's process-wide budget (`eg.config`) is #464 (python core).
 - The F0 rework deletes the time model and its constants (REPORT § 6.13).
 - The executor measures every pass and writes the rates into the provenance and
@@ -595,7 +594,7 @@ macOS and Windows memory limits is from their documentation, not measured here.
   system's peaks on Linux, macOS and Windows, regret and steps. The monotone-estimate
   test stays.
 - A run that reads its file again says so and goes on (#1021); the cgroup monitor stops
-  only a run that the kernel is about to kill (#296). A run does not change its regime
+  only a run that the kernel is about to kill (#1028). A run does not change its regime
   while it goes (ADR 0035).
 - Machine-specific choices that remain (huge pages, NUMA placement) are taken from what
   the operating system states, never from a probe of rates.
@@ -631,6 +630,6 @@ macOS and Windows memory limits is from their documentation, not measured here.
 
 ## Closed by
 
-#53 (no OOM on the product sources); #296 (the stop before a kill); #1021 (slow runs
+#53 (no OOM on the product sources); #1028 (the stop before a kill); #1021 (slow runs
 said); #447 (adaptation at pass boundaries); #448 (frontier kernels out of core); the
 matrix of ADR 0030.

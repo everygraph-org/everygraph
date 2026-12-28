@@ -18,7 +18,7 @@ that check to FAIL with every message the probe lists. A probe that is accepted,
 that fails for another reason, fails the canary.
 
 The same lists reach the other crates that take them (tools/lints.toml): a clippy probe
-names the crates it goes in, and each is probed. The allocation rule (issue #31: no
+names the crates it goes in, and each is probed. The allocation rule (no
 buffer sized outside the memory budget) is checked the same way, by the probes under
 tools/canary/allocation/.
 

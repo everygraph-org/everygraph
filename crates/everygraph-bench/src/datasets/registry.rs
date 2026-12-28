@@ -25,7 +25,7 @@ pub const UNVERIFIABLE_FIELDS: &[&str] = &[
 ];
 
 /// The kind of graph a dataset stands for. Every family of the validation matrix
-/// (`docs/research/review-2026-12/REPORT.md` § 8.1, issue #24) has at least one dataset;
+/// (`docs/research/review-2026-12/REPORT.md` § 8.1) has at least one dataset;
 /// the registry tests check it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -488,7 +488,6 @@ sha256 = "{H64}"
 
     #[test]
     fn every_family_has_a_registered_dataset() {
-        // Acceptance of issue #5: each family of issue #25 has at least one dataset.
         let r = Registry::embedded().expect("valid");
         for family in Family::ALL {
             assert!(

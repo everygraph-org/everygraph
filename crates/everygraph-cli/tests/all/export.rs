@@ -263,7 +263,8 @@ fn an_export_says_what_is_not_in_the_file() {
 /// the name is its way, and works.
 #[test]
 fn an_export_to_csv_of_a_name_with_a_nul_byte_is_refused() {
-    let dir = dir("export", "nul");
+    // Not `nul`, which Windows keeps for a device.
+    let dir = dir("export", "nul-byte");
     let mut text: String = (0..20_000).map(|i| format!("n{i} n{}\n", i + 1)).collect();
     text.push_str("n0 a\0b\n");
     fs::write(dir.join("in.txt"), text).unwrap();

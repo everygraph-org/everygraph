@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The library half of `everygraph-bench`: the dataset registry and fetcher
-//! ([`datasets`], issue #5), the benchmark harness ([`harness`], issue #4) and the
-//! validation matrix ([`matrix`], issue #426), and the raw CSR inputs of the reference
+//! ([`datasets`]), the benchmark harness ([`harness`]), the
+//! validation matrix ([`matrix`]) and the raw CSR inputs of the reference
 //! tools ([`export`]). Other
-//! tools (the correctness oracle of issue #6) find datasets by name through
+//! tools (the correctness oracle) find datasets by name through
 //! [`datasets`].
 
 #![forbid(unsafe_code)]

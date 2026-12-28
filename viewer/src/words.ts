@@ -15,13 +15,11 @@ export const CAPTION = {
   edges: (n: number | bigint): string => COUNT(n, "edge", "edges"),
   merged: (k: number): string => `groups of fewer than ${COUNT(k, "node", "nodes")} are merged`,
   tooSmall: (n: number): string => `${COUNT(n, "node", "nodes")} too small to draw`,
-  leftOut: (n: number): string => `${COUNT(n, "node", "nodes")} here not drawn`,
   failed: "a part of the map could not be loaded",
 };
 
 export const NO_NODES = "This graph has no nodes.";
-export const SOFTWARE =
-  "Drawing without graphics acceleration: a large map shows fewer links and nodes to stay responsive.";
+export const SOFTWARE = "Drawing without graphics acceleration: the picture is coarser while it moves.";
 export const NO_WEBGL =
   "This map needs WebGL 2, and this browser cannot create it here. Graphics acceleration may be turned off, or the " +
   "browser runs without a display. Turn acceleration on in the browser settings, or open the map in another browser.";

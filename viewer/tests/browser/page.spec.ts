@@ -6,12 +6,12 @@ import { expect, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { readHeader } from "../../src/format/directory.ts";
-import { scaleOf, toMap, toScreen, type Camera, type Size } from "../../src/view/view.ts";
+import { toMap, toScreen, type Camera, type Size } from "../../src/view/view.ts";
 import * as words from "../../src/words.ts";
 import { withMadeTiles } from "../made.ts";
-import { answerRange, mapBytes } from "../server.ts";
+import { answerRange, mapBytes, type Server } from "../server.ts";
 import { tilesOfFile } from "./file.ts";
-import { atRest, captionIs, colours, drawn, isEmpty, moved, text } from "./map.ts";
+import { atRest, captionIs, colours, drawn, isEmpty, moved, seenColours, text } from "./map.ts";
 import { test } from "./page.ts";
 
 const DIST = new URL("../../dist/", import.meta.url);
@@ -132,36 +132,93 @@ test("while a tile is not there the caption says so, and says it when one fails"
   await captionIs(viewer, said);
 });
 
-/** 700 nodes in rows, one region around all but the last. */
-const crowd = (): Buffer => {
-  const nodes = Array.from({ length: 700 }, (_, id) => ({
-    id, region: 1, x: 0.12 + 0.025 * (id % 28), y: 0.18 + 0.025 * Math.floor(id / 28), r: 0.01, degree: 1 + (id % 7),
-  }));
-  return withMadeTiles(mapBytes("crowd.egmap"), 0, { regions: [{ id: 1, x: 0.5, y: 0.5, r: 0.49, nodes: 700, kind: 0, depth: 1 }], nodes });
+/** Nodes in rows, more than a moving view has without a graphics card. */
+const CROWD = Array.from({ length: 2500 }, (_, id) => ({
+  id, region: 1, x: 0.17 + 0.0135 * (id % 50), y: 0.17 + 0.0135 * Math.floor(id / 50), r: 0.004, degree: 1 + (id % 7),
+}));
+/** The first in their order, and the last three, with their names. */
+const NAMED = [6, 2485, 2492, 2499];
+
+const drawnCrowd = async (viewer: Page, server: Server, height = 700): Promise<void> => {
+  const nodes = CROWD.map((node) => (NAMED.includes(node.id) ? { ...node, name: `node ${node.id}`, zOn: 0 } : node));
+  const map = withMadeTiles(mapBytes("crowd.egmap"), 0, { regions: [{ id: 1, x: 0.5, y: 0.5, r: 0.49, nodes: 2500, kind: 0, depth: 1 }], nodes });
+  server.answer = (request, response) => answerRange(request, response, map);
+  await drawn(viewer, server, "crowd", { height });
 };
 
-test("without a graphics card a picture has 600 nodes, the caption counts the rest, and a notice says why", async ({ viewer, server }) => {
-  const map = crowd();
-  server.answer = (request, response) => answerRange(request, response, map);
-  await drawn(viewer, server, "crowd");
-  expect(await text(viewer, ".software")).toBe(words.SOFTWARE);
-  const ids = await viewer.evaluate(() => window.map.shown.nodes.map(({ id }) => id));
-  expect(ids).toHaveLength(600);
-  expect(await text(viewer, ".caption")).toContain(" · 100 nodes here not drawn");
-  // Of one first zoom those of the least degree are left out, and of these the last ids.
-  const least = Array.from({ length: 700 }, (_, id) => id).filter((id) => id % 7 === 0);
-  expect(Array.from({ length: 700 }, (_, id) => id).filter((id) => !ids.includes(id))).toEqual(least);
-  // Closer, the caption counts those in the view alone.
-  const camera = await moved(viewer, { x: 0.12, y: 0.18, zoom: 2 });
-  const size = await viewer.evaluate(() => window.map.size);
-  const isIn = (id: number): boolean => {
-    const [x, y] = toScreen(camera, size, 0.12 + 0.025 * (id % 28), 0.18 + 0.025 * Math.floor(id / 28));
-    return Math.hypot(Math.max(-x, x - size.width, 0), Math.max(-y, y - size.height, 0)) < 0.01 * scaleOf(2);
+/** From now on the renderer of the test, which is a software one, says that it is another. */
+const withGraphicsCard = (viewer: Page): Promise<void> => viewer.evaluate(() => {
+  const ask = WebGL2RenderingContext.prototype.getParameter;
+  WebGL2RenderingContext.prototype.getParameter = function (this: WebGL2RenderingContext, name: number) {
+    const said = ask.call(this, name) as unknown;
+    return typeof said === "string" ? "A graphics card" : said;
   };
-  const here = least.filter(isIn).length;
-  expect(here).toBeLessThan(100);
-  expect(here).toBeGreaterThan(0);
-  expect(await text(viewer, ".caption")).toContain(` · ${here} nodes here not drawn`);
+});
+
+test("at rest a software renderer draws the nodes and the names that a graphics card draws, and leaves none out", async ({ viewer, server }) => {
+  const picture = async (height: number) => {
+    await drawnCrowd(viewer, server, height);
+    const { camera, size, nodes, labels } = await viewer.evaluate(() => ({
+      camera: window.map.state.camera, size: window.map.size, nodes: window.map.shown.nodes,
+      labels: window.map.shown.labels.map(({ label: { kind, id }, left, top }) => ({ kind, id, left, top })),
+    }));
+    const at = (x: number, y: number): [number, number] => toScreen(camera, size, x, y);
+    // Each node, and a point between it and the next ones.
+    const [on, beside] = [0, 0.0135 / 2].map((by) => CROWD.map(({ x, y }) => at(x + by, y + by))) as [[number, number][], [number, number][]];
+    const all = Array.from({ length: 150 * Math.floor(size.height / 6) }, (_, i): [number, number] => [6 * (i % 150), 6 * Math.floor(i / 150)]);
+    return {
+      size, nodes, labels, caption: await text(viewer, ".caption"), notice: await text(viewer, ".software"),
+      on: await colours(viewer, on), beside: await colours(viewer, beside), seen: await seenColours(viewer, all),
+    };
+  };
+  const { notice, ...software } = await picture(700);
+  const line = await viewer.evaluate(() => document.querySelector("div")!.shadowRoot!.querySelector<HTMLElement>(".software")!.offsetHeight);
+  expect(notice).toBe(words.SOFTWARE);
+  expect(software.nodes.map(({ id }) => id).sort((a, b) => a - b)).toEqual(CROWD.map(({ id }) => id));
+  expect(new Set(software.beside.map(String)).size, "the region alone").toBe(1);
+  expect(software.on.flatMap((colour, id) => (String(colour) === String(software.beside[0]) ? [id] : [])), "nodes without a disc").toEqual([]);
+  expect(software.labels.map(({ id }) => id).sort((a, b) => a - b)).toEqual(NAMED);
+  // What the metadata of this file says; of this view nothing is counted.
+  expect(software.caption).toBe("Distance is not a measurement · 65,537 nodes · 2 edges · 65,537 nodes too small to draw");
+
+  await withGraphicsCard(viewer);
+  // Without the line of the notice, a map of the same size.
+  const { notice: none, ...card } = await picture(700 - line);
+  expect(none).toBeNull();
+  expect(card).toEqual(software);
+});
+
+test("a software renderer draws a moving view with the first 2,400 nodes and the discs at half the size, a graphics card with all", async ({ viewer, server }) => {
+  await viewer.evaluate(() => {
+    const told: string[] = [];
+    const { viewport, drawArraysInstanced } = WebGL2RenderingContext.prototype;
+    WebGL2RenderingContext.prototype.viewport = function (...size) {
+      told.push(`${size[2]} px`);
+      viewport.apply(this, size);
+    };
+    WebGL2RenderingContext.prototype.drawArraysInstanced = function (...what) {
+      // The one region is no list.
+      if (what[3] > 1) told.push(`${what[3]} nodes`);
+      drawArraysInstanced.apply(this, what);
+    };
+    Object.assign(window, { told });
+  });
+  const told = (): Promise<string[]> => viewer.evaluate(() => (window as unknown as { told: string[] }).told.splice(0));
+  for (const [isSoftware, pictures] of [
+    [true, [["450 px", "900 px", "2400 nodes"], ["900 px", "900 px", "2500 nodes"]]],
+    [false, [["900 px", "900 px", "2500 nodes"]]],
+  ] as const) {
+    if (!isSoftware) await withGraphicsCard(viewer);
+    await drawnCrowd(viewer, server);
+    await expect.poll(told).toEqual([]);
+    await viewer.evaluate(() => {
+      const { camera } = window.map.state;
+      window.map.set({ camera: { ...camera, zoom: camera.zoom + 0.1 } }, "move");
+    });
+    const seen: string[] = [];
+    await expect.poll(async () => seen.push(...await told())).toBeGreaterThanOrEqual(pictures.flat().length);
+    expect(seen).toEqual(pictures.flat());
+  }
 });
 
 test("one can look four zooms past the last tiles and no closer, also at a map that is a point", async ({ viewer, server }) => {
@@ -202,35 +259,6 @@ test("a view larger than a texture of the graphics card is drawn whole", async (
   // A map without nodes, which are not drawn by way of a texture.
   await drawn(viewer, server, "summary-of-one", { width: 300, height: 20_000 });
   expect(await isEmpty(viewer)).toBe(false);
-});
-
-test("with a graphics card every node is drawn, and nothing is said of it", async ({ viewer, server }) => {
-  // The renderer of the test says that it is another one.
-  await viewer.evaluate(() => {
-    const ask = WebGL2RenderingContext.prototype.getParameter;
-    WebGL2RenderingContext.prototype.getParameter = function (this: WebGL2RenderingContext, name: number) {
-      const said = ask.call(this, name) as unknown;
-      return typeof said === "string" ? "A graphics card" : said;
-    };
-  });
-  const map = crowd();
-  server.answer = (request, response) => answerRange(request, response, map);
-  await drawn(viewer, server, "crowd");
-  expect(await viewer.evaluate(() => window.map.shown.nodes.length)).toBe(700);
-  expect(await text(viewer, ".software")).toBeNull();
-  expect(await text(viewer, ".caption")).not.toContain("not drawn");
-  // Nor is a moving view drawn at half the size.
-  await viewer.evaluate(() => {
-    const { viewport } = WebGL2RenderingContext.prototype;
-    WebGL2RenderingContext.prototype.viewport = function (...size) {
-      sizes.add(size[2]);
-      viewport.apply(this, size);
-    };
-    const sizes = new Set<number>();
-    Object.assign(window, { sizes });
-  });
-  await moved(viewer, { x: 0.4, y: 0.5, zoom: 2 });
-  expect(await viewer.evaluate(() => [...(window as unknown as { sizes: Set<number> }).sizes])).toEqual([900]);
 });
 
 test("no picture is drawn while nothing changes, and a moving view is drawn at half the size", async ({ viewer, server }) => {

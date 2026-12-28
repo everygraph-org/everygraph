@@ -76,13 +76,13 @@ they need, nine packages and 67 MB, all MIT or Apache-2.0.
   refuses WebGL 2 for as long as it runs (`widget/gtk/GfxInfo.cpp`, `GFX_TEST_TIMEOUT`; the
   console says "AllowWebgl2:false"). This happened on the hosted runner. The preference leaves
   that answer out, and the renderer is the same.
-- **Every test runs on a software renderer**, so the decided limits for one (half resolution
-  while moving, 600 nodes, no frame when nothing changes) are what a test sees by default. A
-  test of the other path sets the renderer's class in the page; it does not need a GPU.
+- **Every test runs on a software renderer**, so what is decided for one (§ 6) is what a test
+  sees by default. A test of the other path gives the renderer another name in the page; it does
+  not need a GPU.
 - **A software renderer is known by its name** (SwiftShader, llvmpipe, softpipe, Microsoft
   Basic Render). `failIfMajorPerformanceCaveat` does not tell: both browsers gave a context.
 - The RTX 4090 (`--use-angle=gl-egl --ignore-gpu-blocklist`) and frame times are #77's;
-  WebKit is #77's or #726's.
+  WebKit is #77's too.
 
 ### 4. The checks, and where their results go
 
@@ -237,7 +237,7 @@ a `File`. The live engine (#74) is another source with the same three and its ow
 
 **The scene** is a pure function: tiles, figures of the map, parents, lines → lists of typed
 arrays, one array for each channel (place, zooms, look). It is made again when the tiles, the
-parents or the lines change (#72 adds the selection and the colours), not when the view or the
+parents or the lines change (#72 adds the selection, #1129 the colours), not when the view or the
 pointer moves: the camera and the tokens are uniforms. The centre is given in two binary32 parts,
 so a pan is smooth at zoom 16. Its work grows with the number of entities, and not with their
 square, whatever a file says (`egmap.md` § 9): the page has one thread for it and the pointer.
@@ -273,9 +273,9 @@ square, whatever a file says (`egmap.md` § 9): the page has one thread for it a
 - **The name of a node** stands below its disc. Up to a quarter that the tile says it may be over
   the disc instead, on a box in the colour of the canvas, where it may hide nodes without a
   name. The pointer still reaches them, and the one under it is seen above the box.
-- **The filter** (#72) is one value for each instance and a range with soft ends, as a uniform.
-- The 600 nodes of a software renderer are the first by `zmin`, degree, then id; the scene
-  returns how many it left out.
+- **The filter** (#1127) is one value for each instance and a range with soft ends, as a uniform.
+- **The nodes are in the order of their importance:** by `zmin`, degree, then id. The scene is
+  the same on every renderer.
 
 **The renderer** draws the lists in this order:
 
@@ -297,8 +297,9 @@ Step 4, the marks at the ends of a line and the dashes of a weak split come with
   whatever the tint below, and one blend function serves all. A disc inside another lets ¼ of
   ¼ through. A disc that covers the view has no tint and lets all through; it gets there
   gradually, with the zoom.
-- **On a software renderer** the two buffers have half the size while the view moves; nodes
-  and labels stay sharp.
+- **On a software renderer** a view at rest is drawn as on a graphics card, with all that is in
+  it. Only while it moves the two buffers have half the size, and of the nodes the first 2,400
+  are drawn; nodes and labels stay sharp.
 - **A line** is one instance: the two ends (centre, radius, region or node), the bow, the
   width, the ink, the first zoom and the last one (a band gives way to its links), and the
   marks at its ends. The GPU makes the curve and stops it at the discs' edges, which move
@@ -323,7 +324,8 @@ Step 4, the marks at the ends of a line and the dashes of a weak split come with
 | what is under the pointer or the focus | #71 | no |
 | links: automatic, of the selection, none | #73 | yes |
 | their order, measure, least amount, direction | #1061 | yes |
-| the clauses of the selection; the colour | #72 | yes |
+| the clauses of the selection | #72 | yes |
+| the colour | #1129 | yes |
 
 A field comes with its issue, not before. What is a taste (theme, density, size of the text)
 is another object, kept by the browser, and never in a link (ADR 0039).
@@ -336,14 +338,14 @@ element to fill and this handle, and nothing else:
 - `map.state`, `map.set(change, "step" | "move")` and `map.on(listener)`. A step is a history
   entry for Back; a move replaces the last one.
 - `map.source`: the source of § 6.
-- `map.shown`: what the last scene drew, as data. Counts, what was left out, the amounts of
-  the links, and the place of each entity in pixels (for the tag beside the focus and the
+- `map.shown`: what the last scene drew, as data. Counts, the amounts of the links, drawn and
+  left out, and the place of each entity in pixels (for the tag beside the focus and the
   structure for a screen reader, #197).
 - `map.at(x, y)`: the entity there, or none.
 
 A tool never gets the renderer. When it needs something new on the map (a path, a mark), that
-is a new field of the state that the scene reads. So #486, #504 and #312 are each one file in
-`tools`, with a canvas or elements of their own. Export (#72) is another reader of the scene's
+is a new field of the state that the scene reads. So #1127, #504 and #312 are each one file in
+`tools`, with a canvas or elements of their own. Export (#1129) is another reader of the scene's
 lists.
 
 ### 8. How each part is tested
@@ -424,6 +426,10 @@ caches.
 - *A fade by time for discs and lines*: a flight would show what its zoom does not have. *A fade
   by the zoom for labels*, which was built first: the first view of com-livejournal rests at zoom
   1.8, where names were grey for as long as one looked, and four regions had theirs twice.
+- *A limit on the nodes of a view at rest*, 600 on a software renderer, which was built first: at
+  zoom 9 roadNet-CA showed 553 of its 3,619 nodes in view, so groups lost their shape and names
+  stood on nothing. The pixels and the names set the cost of a frame, not the nodes (the table is
+  in the comments of #73), and at rest there is none.
 - *Labels by WebGL*: an atlas of letters, or a picture for each text, to gain time that nobody
   has measured yet.
 

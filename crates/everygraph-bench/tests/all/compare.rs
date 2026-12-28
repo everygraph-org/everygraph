@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The regression gate's statistics on simulated interleaved runs (#55): false alarms
+//! The regression gate's statistics on simulated interleaved runs: false alarms
 //! on unchanged code, and the power to see a change of a given size.
 //!
 //! A simulated suite has 12 pairs and 20 rounds, as `bench/specs/gate.toml` runs. In

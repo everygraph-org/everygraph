@@ -37,7 +37,7 @@ From the codec bake-off (FINDINGS § C; shared machine; 32 threads unless noted;
 
 ## Consequences
 
-- #42 builds the feature; its acceptance requires that the default build has no webgraph
+- #720 builds the feature; its acceptance requires that the default build has no webgraph
   code or dependencies.
 - Web-graph users who need the smallest files use the archival tier and accept slower
   decode; kernels run on the default codec after import.

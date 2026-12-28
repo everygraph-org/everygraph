@@ -1,7 +1,7 @@
 # Preview — the map from the command line and Python: names, layers, summaries, sharing
 
 **Approved by the owner on 2026-12-09: the ★ forms** (#458; `design/DECISIONS.md`). Seven places where building
-the map of F4 needs words or options that no approved page gives. Each choice draws two
+the map needs words or options that no approved page gives. Each choice draws two
 or three forms; the recommended one is first, marked ★, with its reason. The viewer's states that `style/viewer.html` does not
 show are drawn in [`style/map-states.html`](style/map-states.html).
 
@@ -113,7 +113,7 @@ transfers.eg · 9.3 GB · 212,418,907 nodes · 1,830,397,917 edges
 > but the map grows with every result (about 4 bytes a node each), is rebuilt after
 > each new result, and an export carries results the author may not want to share.*
 >
-> **C. None in 0.1**: colour by region only; layers come with the live map of 0.2.
+> **C. None in 0.1**: colour by region only; layers come with the live map.
 > *Least work; the approved "colour by attribute" and "colour by metric" states would
 > not exist in 0.1.*
 

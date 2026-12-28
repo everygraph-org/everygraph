@@ -233,8 +233,8 @@ The landing page in the three round-1 directions:
 | ![](https://github.com/everygraph-org/everygraph/blob/design-previews-archive/design/preview/screens/b-09-notebook-html.webp?raw=true) | ![](https://github.com/everygraph-org/everygraph/blob/design-previews-archive/design/preview/screens/b-10-notebook-text.webp?raw=true) |
 
 > **N1 — rich output.** ★ Styled cards in notebooks, the same content as plain text in a
-> terminal. Alternative: plain text everywhere. In 0.1 a map opens in the browser with
-> `g.map().show()`; the map as a notebook widget comes in 0.2.
+> terminal. Alternative: plain text everywhere. A map opens in the browser with
+> `g.map().show()`, and in the notebook as a widget (#76).
 
 > **N2 — errors.** ★ The explanation first, the Python traceback folded away. Alternative:
 > always show the traceback.
