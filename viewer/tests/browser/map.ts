@@ -65,12 +65,16 @@ export async function moved(viewer: Page, camera: Camera): Promise<Camera> {
   return viewer.evaluate(() => window.map.state.camera);
 }
 
-/** Until the tiles are there and the picture is that of a view at rest. */
+/** Until the tiles are there and the picture, with what the tools say of it, is that of a view at rest. */
 export async function atRest(viewer: Page): Promise<void> {
   await viewer.evaluate(async () => {
     if (window.showing.map === null) return;
     await document.fonts.ready;
     const { map } = window;
+    // As the tools read it after a picture. What they ask for then can come at once, and the map is
+    // settled before the picture that has it.
+    let isDrawn = false;
+    const end = map.on(() => { isDrawn = map.shown.isSettled; });
     for (;;) {
       // Another pointer is another picture of the same view.
       const { pointer } = map.state;
@@ -81,8 +85,9 @@ export async function atRest(viewer: Page): Promise<void> {
       // A map learns that a line above or below it made it smaller only after this frame.
       const { clientWidth, clientHeight } = document.querySelector("div")!.shadowRoot!.querySelector(".stage")!;
       if (map.size.width !== Math.max(clientWidth, 1) || map.size.height !== Math.max(clientHeight, 1)) continue;
-      if (map.shown.isSettled && JSON.stringify(map.state.camera) === JSON.stringify(map.state.goal)) return;
+      if (isDrawn && map.shown.isSettled && JSON.stringify(map.state.camera) === JSON.stringify(map.state.goal)) break;
     }
+    end();
   });
 }
 

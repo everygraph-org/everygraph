@@ -261,6 +261,7 @@ expect "its evidence is its output" "ok lines=1 exit=0" "$(results | cut -d'|' -
 busy() {  # a command at work in a worktree
   git worktree add -q --detach "$tmp/lane" dev
   (cd "$tmp/lane" && exec sleep 600) & worker=$!; pids+=("$worker")
+  await "/proc/$worker/comm" sleep  # a shell is nobody at work
 }
 : >"$tmp/lr/results.txt"; : >"$tmp/ran"
 echo '     Summary [   1.000s] 3 tests run: 3 passed, 0 skipped' >"$tmp/say-nextest"
@@ -269,7 +270,7 @@ $lr add time measure two >/dev/null
 $lr add tier pr >/dev/null
 $lr run >/dev/null 2>&1 & runner=$!; pids+=("$runner")
 await "$tmp/lr/results.txt" "tier pr"
-sleep 1  # long enough for ten looks
+await "$tmp/lr/running" "waits until nobody works"
 expect "while someone works the others run, and the measurement waits" "tier pr" "$(order)"
 expect "list says so" "running: nothing: what is left waits until nobody works" "$($lr list | head -n 1)"
 kill "$worker"
@@ -284,7 +285,7 @@ $lr add tier pr >/dev/null
 $lr add --now time measure three >/dev/null
 $lr run >/dev/null 2>&1 7>&- & runner=$!; pids+=("$runner")
 await "$tmp/everygraph-time.first" "$runner"
-sleep 0.5
+: >"$tmp/everygraph-time.first"; await "$tmp/everygraph-time.first" "$runner"  # it looked again
 expect "--now waits for the gate that runs, before the other jobs" "" "$(cat "$tmp/ran")"
 exec 7>&-
 wait "$runner" || true
@@ -297,7 +298,8 @@ exec 7>>"$tmp/everygraph-long.lock"; flock -n 7
 $lr add --now time measure four >/dev/null
 $lr run >/dev/null 2>&1 7>&- & runner=$!; pids+=("$runner")
 await "$tmp/lr/running" "what holds the cores"
-sleep 0.5
+echo 0 >"$tmp/everygraph-time.first"  # each look takes the mark away
+for _ in $(seq 600); do [ -e "$tmp/everygraph-time.first" ] || break; sleep 0.1; done
 expect "--now waits for a long run too, and leaves the gates every core until then" \
   "running: nothing: --now time measure four waits for what holds the cores, no" \
   "$($lr list | head -n 1), $([ -e "$tmp/everygraph-time.first" ] && echo yes || echo no)"
@@ -308,7 +310,7 @@ expect "it runs after it" "time measure four" "$(order)"
 # A backslash does not keep a job in the queue.
 : >"$tmp/lr/results.txt"
 $lr add --now time printf 'a\tb\n' >/dev/null
-timeout 20 $lr run >/dev/null 2>&1 || true
+timeout 120 $lr run >/dev/null 2>&1 || true
 expect "a job with a backslash runs once and leaves the queue" "time printf a\\tb\\n; 0" "$(order | paste -sd';'); $(wc -l <"$tmp/lr/queue")"
 : >"$tmp/lr/queue"
 

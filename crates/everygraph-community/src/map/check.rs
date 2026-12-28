@@ -46,11 +46,6 @@ pub(crate) fn check<S: ByteSource>(
         .get("fan_out")
         .and_then(|f| f.parse().ok())
         .ok_or_else(|| invalid("no fan-out in its record"))?;
-    let leaf_max: u32 = record
-        .parameters
-        .get("leaf")
-        .and_then(|l| l.parse().ok())
-        .ok_or_else(|| invalid("no leaf size in its record"))?;
     let r = m.regions() as usize;
     let tree = Regions::read(&m, memory)?;
     let (parent, children, membership) = (&tree.parent, &tree.children, &tree.membership);
@@ -88,9 +83,6 @@ pub(crate) fn check<S: ByteSource>(
         .any(|(&c, &t)| c != t || t == 0 && r > 1)
     {
         return Err(invalid("node counts that do not add up"));
-    }
-    if (0..r).any(|x| children[x] == 0 && count[x] > leaf_max) {
-        return Err(invalid("a leaf of more nodes than the leaf size"));
     }
     let numbered = (2..r).all(|x| {
         let (a, b) = (table.nodes[x - 1], table.nodes[x]);

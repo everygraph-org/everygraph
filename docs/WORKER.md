@@ -59,7 +59,7 @@ there is one, and opens one pull request, on a branch `sweep-DATE` that starts f
 - **What loads or makes a graph or a map, a fuzz or a property test of your own, and every
   gate run under a hard memory limit,** also for a minute: without one, the kernel may end
   the session of every agent. `tools/bound.sh LIMIT COMMAND…` sets it, and puts what runs
-  under one cap for the host. The limit is 12G for a build, 16G for a gate and
+  under one cap for the host. The limit is 12G for a build, 16G for a lane's gate and
   `$EVERYGRAPH_MEMORY_LIMIT` for the rest, unless the brief says another; a timed trial adds
   `--first`.
 - Compile through the shared cache (`sccache` as `RUSTC_WRAPPER`) with
