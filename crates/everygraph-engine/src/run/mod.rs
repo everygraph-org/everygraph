@@ -504,9 +504,8 @@ pub fn execute_then<S: ByteSource + Sync, T>(
         let Some(next) = gate.next().take().filter(|next| !next.goes_on()) else {
             return Err(e);
         };
-        // The run ended at a count, and what comes next, a run or a refusal, counts nothing
+        // The run ended at a count, and what comes next, a run or a refusal, reads nothing
         // that it built or that its session kept beside it.
-        built.session.drop_built(&built.kept);
         built.session.drop_beside(&next);
         if let Some(refusal) = next.refusal() {
             return Err(RunError::Refused(Box::new(refusal.clone())));
