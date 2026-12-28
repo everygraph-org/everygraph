@@ -323,7 +323,7 @@ fn reference_graphs() -> Vec<(&'static str, Pairs)> {
 /// (two thirds of each node's edges leave its block): there the lab's stopping rule
 /// (local moving stops when a sweep gains at most 0.01 on level 0) stops local moving
 /// after too few sweeps (#260). The deterministic
-/// modes are pinned with a small margin: default 0.2588, quality 0.2792, against 0.2909.
+/// modes are pinned with a small margin: default 0.2603, quality 0.2802, against 0.2909.
 /// The fast mode is not deterministic (ADR 0014) and on this graph moves with the
 /// schedule: 0.2422-0.2849 in local runs, down to 0.216 on loaded and arm64 CI runners
 /// (#260). Its gate there asks only for two thirds of the best:

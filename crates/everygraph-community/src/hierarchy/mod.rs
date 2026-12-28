@@ -51,7 +51,8 @@ const PARENT: &str = "parent";
 const QUOTIENT: &str = "quotient";
 
 /// The key of the hierarchy of a Leiden run with `options` on the graph `graph`: every
-/// option that can change the result, none that cannot.
+/// option that can change the result, none that cannot. (But for `Arms::refined`: such a run
+/// ends before it has communities, so it is measured and never stored.)
 ///
 /// # Errors
 ///
