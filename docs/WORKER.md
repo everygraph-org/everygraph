@@ -150,8 +150,9 @@ there is one, and opens one pull request, on a branch `sweep-DATE` that starts f
     the same time.
   - With it, when the change reaches `crates/` or `Cargo.lock`, start macOS, Windows, Linux
     aarch64 and the 32-bit tests on the branch, whole, and do not wait for them:
-    `gh workflow run ci.yml --ref BRANCH -f only=ready`. Who reviews or merges reads the
-    result (`gh run list -w ci.yml -b BRANCH`): a failed test is a must-fix; a job that got
+    `gh workflow run ci.yml --ref BRANCH -f only=ready`. The merge waits for the result
+    (`gh run list -w ci.yml -b BRANCH`) only in the cases of `CLAUDE.md` § 4. A failed test
+    is a must-fix before the merge, and the first item of its crate after it; a job that got
     no machine says nothing.
   - After the fix round, `fast` only, and `only=ready` again if it was red. A red merge
     gate comes back to you with its log.

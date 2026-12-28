@@ -8,63 +8,45 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
 - **Repository** `everygraph-org/everygraph` (public). `dev` is the fast default branch;
   `main` is the verified branch (`CLAUDE.md` § 2).
 - **The plan** is in the issues, by milestones that say what a person gets, one issue for one
-  theme and one pull request. All their texts were written again on 28 December, but those of
-  #1050, #61 and #1134, whose texts are written when their pull requests are in `dev`, and #292,
-  which closes with the documents (`apply.py` in the monitor's folder). `docs/ROADMAP.md` has the
-  old order until the pull request of the documents; the issues have the new one.
-- **The memory model is closed** (ADR 0035 as amended by #949; `design/DECISIONS.md`,
-  2026-12-10).
+  theme and one pull request, in the order of `docs/ROADMAP.md`. The text of #1134 is written when
+  its pull request is in `dev` (`apply.py` in the monitor's folder).
+- **The memory model is closed** (ADR 0035).
 - **This host's work area** is `~/everygraph-work/` (`data/`, `scratch/`, `merge-wt/`,
   `library/`), named in `.env.local` and the user settings.
 - **The monitor session** ("Pianificazione F2 e sviluppo F4 Everygraph", on this host)
   answers for the owner (the owner's word, 2026-12-25). Visibility, publications, payments,
   credentials and permissions stay with the owner alone.
 
-## The pace: finish what has started, start nothing new
+## The pace: four themes at once
 
-The owner's word of 28 December, by the monitor session. It holds until the owner says go. The
-only exception is a bug that gives a wrong result, loses data or breaks `dev`, decided with the
-monitor. The monitor tests the product as its users would and sends one list of findings: they
-go into the issues, and nothing of them is built now.
+The owner's word of 28 December, by the monitor session: start again, neither too much nor too
+little. One more lane when the host is under half for an hour with work ready; one less when the
+tests of a lane take twice as long, below 12 GB of free memory, or with `cpu some avg300` above
+25 %. The owner sees no partial measurement: the work of the plan comes first, and the full
+comparisons once, at the end (#100).
 
 ## In flight
 
-- **#1050, the input of an ingest as columns, pull request #1136:** its gates are green; it is with
-  the independent reviewer, then one round of fixes.
-- **#61, its first part, pull request #1137:** the routine that measures the quality of groups, the
-  references and their table. Approved; it waits for its two hosted runs.
-- **#837, only its first open box, pull request #1140:** on Windows an output that is a hard link of
-  the input is refused. Approved, with one short round of fixes; it waits for its hosted run. The
-  rest of #837 waits for the owner's go.
-- **#1134, Leiden from disk,** the largest risk of version 0.1: the refinement reads the store
-  between 1.1 and 1.7 times where it read it 16 to 54 times, with the same quality. com-friendster
-  and twitter-sym under three budgets wait for the long queue's half of the machine
-  (`scratch/lane1134/friendster/run.sh`, its `run.log`); then the independent review.
-- **After #1137, one bug alone (#455, P0):** Leiden ends a level too early, and on nested groups the
-  default gives much worse groups with nothing said. A small pull request with the ending rule, a
-  test on nested blocks and the recorded values, and an independent review. The choice of the
-  default and of the quality mode in #455 waits for the owner's go.
-- **After those four, one pull request on the tools,** with an independent review: the jobs of the
-  queue that measure no time take the cores that the gates leave free, and the gates take all;
-  measurements of time are first in the queue and start when no lane works; the heavy tests of
-  `tests/planner/builds.rs` have a small form in a gate and the whole one each day; a change of
-  documents alone runs the document checks and the tests that read those files; `merge` does not
-  repeat the tests that `changed` passed on the same tree; no agent waits in a loop of `sleep`. It
-  brings the times before and after, and what a mutant finds on a free and on a busy machine.
-- **The lines of the map (#73) are in `dev`.** To show the owner, because the approved page does not
-  have it: the `Connections` button in the caption, and the panel that opens by itself after a
-  first selection. The pictures are in `scratch/maps-0.2/pictures`, beside the four real maps.
-- **The text of the repository says only the present** (the owner's request of 28 December): one
-  pull request, on the branch `the-repository-says-only-the-present`. The history, the prototypes
-  and the results of settled experiments leave the tree; `git show 3ee50142d:PATH` prints them.
-  What it leaves as it was, because only the owner's word changes them: `CLAUDE.md` and
-  `.claude/`. #292 takes its new text after the merge.
+- **#1023** (`everygraph-format`): a file tells no folder, and one of another version is refused.
+  It merges first: #839, #984, #1141 and #752 wait for it. After it #1047, then #1124.
+- **#33** (`everygraph-ingest`): Parquet, whole. After it #1025, #984, #439.
+- **#1021** (`everygraph-engine`): what a run reads and counts is said. After it #298, then #434.
+- **#838** (`everygraph-kernels`): components, strong components, triangles. After it #670, #438.
+- **#1150** (`everygraph-community`): the order of the refinement (#1134) and the ending bug of
+  #455. Reviewed; one round of fixes. It does not wait for com-friendster and twitter-sym
+  (`scratch/lane1134/friendster2/run.sh`, on the long lock), nor for the table of quality: they
+  close boxes later. The merged texts are on the monitor's branch `leiden-on-clean`. After it #455,
+  then #259.
+- **The tools, one pull request** (#866), with an independent review: the brief is
+  `scratch/window/clean-28/tools-brief.md`. `start.sh` also learns to open a branch from a branch in
+  review.
+- **#1149**, the page of the map: the viewer alone, when the host is quiet.
 - **The long queue** (`tools/longrun.sh`, the unit `everygraph-queue`; `scratch/longrun/queue` and
-  `results.txt`): `matrix validation` on the new files of `data/`, `mutants diff last`, then the
-  times of the two formats, which hold no merge (#476). The mutants of the map are done: 433
-  missed of 5,806, in a comment of #1047.
-- **Red:** the nightly comparison of speed (#1096: a counter in a loop on one thread, repaired by
-  #1080; the next nightly run closes it).
+  `results.txt`): `matrix validation` on the new files of `data/`, the mutants, `sizes`. The mutants
+  of the map are done: 433 missed of 5,806, in a comment of #1047.
+- **Red:** nothing on `dev`. The nightly run of 28 December is green, the comparison of speed
+  too (#1096 is closed).
+- **macOS:** the hosted runs of 28 December found no machine; the next push tries again.
 
 ## What a session must know
 
@@ -87,16 +69,14 @@ go into the issues, and nothing of them is built now.
   (without the converted graphs: `everygraph-bench run references --prepare-only` makes them
   again), `audit/ingest-partial` (#866), `plan-snapshot` and `plan-apply` (the issues before each
   change of the plan, and its log), `maps-0.2`, `quiet` (scripts and rows of the
-  measurements of 25 and 26 December; each result is a comment of its issue), `window` (the two
-  sets of graph files for the queue).
+  measurements of 25 and 26 December; each result is a comment of its issue), `window` (the
+  briefs and the checks of 28 December).
 
-## Next, when the owner says go
+## Next
 
-1. Three lanes together: what a run shows and writes (#837 with #1024), then #1021; the groups
-   with weights (#302); the places of a small graph (#1047), which come before the first map.
-2. Then each queue in the order of the roadmap, the themes with a bug before any theme of speed.
-   The data go on after #1050 with #1023, then #1141 (a damaged file never gives a number), #1022,
-   #1142, #33 and #1025.
+1. Each queue of `docs/ROADMAP.md` in its order; the themes with a bug before any theme of speed.
+2. The previews that the ready issues need, in one pull request; the work does not wait for an
+   answer on them (the owner's word of 28 December).
 3. The owner's trial of the engine (#450) comes before the first whole map (#722).
 
 ## Announced, to be done in a later session
