@@ -22,7 +22,7 @@ use crate::level::{Strengths, Weights};
 /// The operation of the result (`results/map/<key>`).
 pub const OPERATION: &str = "map";
 /// The version of the layout and of the algorithm that fills it, in the key.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 pub(super) const PARENT: &str = "parent";
 pub(super) const KIND: &str = "kind";
