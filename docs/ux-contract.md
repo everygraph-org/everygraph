@@ -2882,7 +2882,13 @@ Nothing was changed.
           }
         },
         "named": {
-          "enum": ["exact", "out_adjacency", "identifiers", "first_count", "this_run"]
+          "enum": [
+            "exact",
+            "out_adjacency",
+            "identifiers",
+            "first_count",
+            "this_run"
+          ]
         },
         "on_disk": {"type": "boolean"},
         "beyond_machine": {"type": "boolean"},
