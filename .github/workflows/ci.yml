@@ -277,9 +277,9 @@ jobs:
             uv: |
               tools/check_columns_python.py
               tools/check_egmap_readers.py
-          # The nested crates, the release build and the tests of the gate's own tools.
+          # The nested crates, the release build and the tests of the tools (docs.yml has one more).
           - lane: builds
-            only: nested,release,gate
+            only: nested,release,gate,status-tests,record-tests,tables-tests
             timeout: 20
             workspaces: |
               . -> target
