@@ -274,23 +274,28 @@ fn the_partial_sums_are_reserved_chunk_by_chunk() {
 }
 
 /// Triangles are counted on the lists themselves where they are short and in memory: no rank
-/// is made. A few long lists, or lists that are read from a stream, are oriented. Each way
-/// gives the bits of the others and of the certificate. Kills a count by id of a stream, one of
-/// long lists, and one that never runs.
+/// is made. A few long lists, or lists that are read from a stream, are oriented, also where
+/// the one long list has a thousandth of the entries: a count by id decodes it again for each
+/// of its nodes. Each way gives the bits of the others and of the certificate. Kills a count by
+/// id of a stream, one of long lists, one that never runs, and a mean degree that takes a hub
+/// for less than it is.
 #[test]
 fn short_lists_in_memory_are_counted_where_they_are() {
-    let n = 20_000_u32;
-    // Each node with the 4 on each side; then the same with a hub of all nodes besides.
-    let ring = |v: u32| (1..5).flat_map(move |d| [(v + d) % n, (v + n - d) % n]);
-    let short = Lists::from_lists((0..n).map(|v| ring(v).collect()));
-    let long = Lists::from_lists((0..=n).map(|v| {
-        if v == n {
-            (0..n).collect()
-        } else {
-            ring(v).chain([n]).collect()
-        }
-    }));
-    let counted = |l: &Lists, source: &Compressed<'_>, threads: usize| {
+    // Each of `n` nodes with the 2 on each side, and in the middle a hub of every `step`-th.
+    let ring = |n: u32, step: u32| {
+        let hub = n / 2;
+        let joined = move |v: u32| step > 0 && v.is_multiple_of(step) && v != hub;
+        Lists::from_lists((0..n).map(|v| {
+            let near = (1..3).flat_map(|d| [(v + d) % n, (v + n - d) % n]);
+            let all = if v == hub { n } else { 0 };
+            let far = (0..all).filter(|&u| joined(u));
+            near.chain(far).chain(joined(v).then_some(hub)).collect()
+        }))
+    };
+    let short = ring(20_000, 0);
+    let long = ring(20_000, 1);
+    let hub = ring(1_120_000, 260);
+    let counted = |source: &Compressed<'_>, threads: usize| {
         let budget = Arc::new(Budget::unlimited());
         let memory = Memory::from(Arc::clone(&budget));
         let settings = source.settings();
@@ -300,7 +305,6 @@ fn short_lists_in_memory_are_counted_where_they_are() {
             })
         });
         let got = Got::of(&t.unwrap().unwrap());
-        certify(l, &got);
         let ranked = budget
             .report()
             .purposes
@@ -308,14 +312,21 @@ fn short_lists_in_memory_are_counted_where_they_are() {
             .any(|p| p.purpose == "triangle ranks");
         (got, ranked)
     };
-    for (l, name, by_rank) in [(&short, "short", false), (&long, "long", true)] {
+    for (l, name, by_rank) in [
+        (&short, "short", false),
+        (&long, "long", true),
+        (&hub, "one long", true),
+    ] {
         let e = encoded(l);
         let data = Counted::new(&e.data);
         let stream = Compressed::streamed(&e.index, &data, 0).unwrap();
+        let first = with(&e, |c| counted(c, 1));
+        certify(l, &first.0);
+        assert_eq!(first.1, by_rank, "{name}");
+        assert_eq!(with(&e, |c| counted(c, 4)), first, "{name}, 4 threads");
         for threads in [1, 4] {
-            let (first, ranked) = with(&e, |c| counted(l, c, threads));
-            assert_eq!(ranked, by_rank, "{name} lists, {threads} threads");
-            assert_eq!(counted(l, &stream, threads), (first, true), "{name} lists");
+            let got = counted(&stream, threads);
+            assert_eq!(got, (first.0.clone(), true), "{name}, a stream");
         }
     }
 }

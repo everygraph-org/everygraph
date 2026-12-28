@@ -543,8 +543,8 @@ A loaded host. A ratio is the median over runs in turn, with the least and the m
 where the runs spread. "Arrays" and "file" are plain arrays and the encoded lists in memory.
 Every form gave the same hash on every graph.
 
-- **`FLAT`, 32** (`triangles.rs`). Triangles are counted on the graph's own lists, by identifier,
-  when the mean degree of the node of an entry is at most 32. Cycles by identifier over cycles by
+- **`FLAT`, 8** (`triangles.rs`). Triangles are counted on the graph's own lists, by identifier,
+  when the mean degree of the node of an entry is at most 8. Cycles by identifier over cycles by
   rank, one thread, arrays / file, with that mean:
 
   | Graph | Mean | Arrays | File |
@@ -558,6 +558,25 @@ Every form gave the same hash on every graph.
   | dblp-author-paper | 51 | 0.56 | 1.39 |
   | web-google, com-livejournal, com-youtube | above | 1.14, 0.75, 0.86 | 1.70, 1.12, 1.97 |
 
+  Between 8 and 32 the mean does not say which form is faster on the file, where a count by
+  identifier decodes a list again for each pair. Made graphs of 500,000 or 1,000,000 nodes, file,
+  one thread, median of 5 or 7 runs in turn, instructions / cycles by identifier over by rank.
+  "Near" is each node with the nearest on each side, "window" pairs near each other, "uniform"
+  random pairs:
+
+  | Mean, about | Near | Window | Uniform |
+  |--:|--:|--:|--:|
+  | 8 | 1.09 / 0.93 | 1.11 / 0.84 | 1.14 / 0.73 |
+  | 12 | 1.32 / 1.40 | 1.32 / 0.99 | 1.38 / 0.79 |
+  | 20 | 2.02 / 2.30 | 1.86 / 1.65 | 2.00 / 0.83 |
+  | 30 | 2.23 / 2.48 | 2.04 / 0.90 | 2.09 / 0.94 |
+
+  So 8 is the highest of these at which no family loses cycles. Its gain on the file is in cycles
+  only: at 4 the near graph takes 0.76 of the instructions. On arrays all three gain up to 20 (0.48
+  to 0.80 of the cycles). The price of 8 is the gain on cit-patents. The sum has no bound on the
+  degree of one node: with one of 4,096, a graph of 1.28 M nodes of mean degree 4 and a hub of
+  31,248 passed as flat and took 3.9 times the instructions on the file. On arrays that graph loses
+  by it: 0.87 of the instructions of before by rank, 0.53 by identifier.
   On 16 threads the time is 0.40 and 0.67 of that before on arrays, 0.37 and 0.52 on the file
   (roadNet-CA, forest-20). roadNet-CA takes 514 M instructions in place of 1,338 on arrays.
   On one thread it is 2.1 times the time of GAP, forest-20 1.8: GAP counts the triangles of the
@@ -587,8 +606,8 @@ Every form gave the same hash on every graph.
   after the first neighbour of each node of web-google no component is a giant, and the second
   pass still reads all the entries. The first two leave it 3.5 %, but were read in a pass of
   their own.
-- **`DRAWN`, 1,024** (`components.rs`). The hub is the node of highest degree among them, and any
-  node of the giant component serves, so the number was not varied. FastCC pushes from the hub
+- **`DRAWN`, 1,024** (`components.rs`). The hub is the node of highest degree among them. The number
+  was not varied: beside the constant stands why no value can harm. FastCC pushes from the hub
   before the pass: with that step the times are level, so it is not there.
   Time over the full pass / over the pass that samples / over GAP, arrays, median of 3 rounds
   where the table says no other number:
@@ -603,7 +622,8 @@ Every form gave the same hash on every graph.
   GAP waits for work asleep here (`OMP_WAIT_POLICY=passive`), or it loses 5 times on a loaded
   host.
 - **The table of the sizes is gone from the numbers of components** (`by_key.rs`, `KEYS`, 512).
-  The roots are sorted by size in parallel, and no loop has a step for each possible size. The number of keys was not varied.
+  The roots are sorted by size in parallel, and no loop has a step for each possible size. The
+  number of keys was not varied: beside the constant stands what bounds its cost.
   Time over the table, arrays, on 1 / 4 / 16 threads: roadNet-CA 0.96 / 0.95 / 0.92, com-youtube
   1.07 / 1.09 / 0.88, forest-20 (many components) 1.17 / 0.95 / 0.90. The runs spread by
   a fifth, so only the instructions are sure: 0.89, 0.99 and 1.03.

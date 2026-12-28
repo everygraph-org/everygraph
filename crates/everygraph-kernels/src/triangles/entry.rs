@@ -20,7 +20,8 @@ const ORIENTING: &str = "orienting";
 const ORIENT: &str = "orient the edges into memory";
 
 /// The forward lists of the undirected projection, or the triangles counted without them
-/// ([`Prepared`]).
+/// ([`Prepared`]). The counters of these are the ones that a call declares ([`counting`]), and
+/// it makes no others: so the least that this holds beside them is the neighbours.
 const FORWARD: Derived = Derived {
     name: "forward",
     phase: ORIENTING,
@@ -29,10 +30,10 @@ const FORWARD: Derived = Derived {
     reused_by: "calls",
     needs: Needs::OUT.with(Representation::Projection, Usage::Needs),
     work: |c| Building {
-        holders: vec![orienting(c, 2).at_least(Bytes::nodes(12))],
+        holders: vec![orienting(c, 2).at_least(Bytes::nodes(4))],
         readers: 1,
         passes: orientation(Times::Between(1, 2)),
-        held: lists(2).at_least(Bytes::nodes(12)),
+        held: lists(2).at_least(Bytes::nodes(4)),
     },
     build: &Prepare,
 };
@@ -256,10 +257,7 @@ impl Kernel for Count {
         lanes: &KernelInput<'_, '_, '_, S>,
         memory: &Memory,
     ) -> Result<Output, Error> {
-        let prepared = lanes.own::<Prepared>(&FORWARD)?;
-        let counted = prepared.counts(memory, lanes.settings)?;
-        let neighbours = prepared.part(Prepared::neighbours, Prepared::into_neighbours);
-        let t = coefficients(counted, &neighbours, memory)?;
+        let t = coefficients(lanes.own::<Prepared>(&FORWARD)?, memory, lanes.settings)?;
         Ok(Output::columns(vec![
             ("triangles", Column::U64(t.triangles)),
             (CLUSTERING, Column::F64(t.clustering)),

@@ -51,6 +51,7 @@ use crate::edge_map::{
     Compressed, EdgeMap, Error, Raw, Reduce, Settings, Source, all, ids, ix, one_segment,
     one_segment_mut,
 };
+use crate::operation::Lent;
 
 mod entry;
 pub(crate) use entry::{DIRECTED, ENTRY};
@@ -69,12 +70,10 @@ const BLOCKS: usize = 16;
 /// The mean degree of the node of an entry, `Σ d² / Σ d`, at most, where triangles are
 /// counted by id (`docs/FINDINGS.md`, "Constants of the code"). The two lists of a pair are
 /// about that long, and a count by id decodes one of them again for each pair; a rank by
-/// degree costs a copy of the pairs, and cuts the lists that a few long ones make.
-const FLAT: u64 = 32;
-
-/// The most that an entry adds to `Σ d²`: far above [`FLAT`], and small enough for the sum
-/// over 2^52 entries.
-const MOST_DEGREE: u64 = 1 << 12;
+/// degree costs a copy of the pairs, and cuts the lists that a few long ones make. A count by
+/// id decodes the list of a node at most once for each of its entries, so `Σ d²` bounds the
+/// entries that it reads again: `FLAT` for each entry of the graph.
+const FLAT: u64 = 8;
 
 /// What the ledger calls the buffers that both ways of counting hold.
 const COUNTS: &str = "triangle counts";
@@ -116,21 +115,32 @@ pub fn triangles<S: Source>(
     settings: Settings,
 ) -> Result<Triangles, Error> {
     let prepared = prepare(plan, memory, settings)?;
-    let counted = prepared.counts(memory, settings)?;
-    coefficients(counted, &prepared.into_neighbours(), memory)
+    coefficients(Lent::Alone(Box::new(prepared)), memory, settings)
 }
 
-/// The triangles of the undirected graph of these `neighbours`, `counts` through each node
-/// and `total` in all, and its clustering coefficients.
+/// The triangles of the undirected graph that was `prepared`, through each node and in all,
+/// and its clustering coefficients.
 fn coefficients(
-    (counts, total): (NodeArray<AtomicU64>, u64),
-    neighbours: &NodeArray<u32>,
+    prepared: Lent<'_, Prepared>,
     memory: &Memory,
+    settings: Settings,
 ) -> Result<Triangles, Error> {
-    let c = one_segment(&counts)?;
-    let triangles = NodeArray::try_from_fn(memory, "triangles", c.len(), |v| c[v].load(Relaxed))?;
-    drop(counts);
-    let k = one_segment(neighbours)?;
+    let column = |counts: &NodeArray<AtomicU64>| {
+        let c = one_segment(counts)?;
+        let count = |v: usize| c[v].load(Relaxed);
+        Ok::<_, Error>(NodeArray::try_from_fn(memory, "triangles", c.len(), count)?)
+    };
+    let (of, from) = (Prepared::neighbours, Prepared::into_neighbours);
+    let (triangles, total, neighbours) = match &*prepared {
+        Prepared::Lists(forward) => {
+            let (counts, total) = count(forward, memory, settings)?;
+            // The lists are freed before the column is made.
+            let neighbours = prepared.part(of, from);
+            (column(&counts)?, total, neighbours)
+        }
+        Prepared::Counted(counts, total, _) => (column(counts)?, *total, prepared.part(of, from)),
+    };
+    let k = one_segment(&*neighbours)?;
     let t = one_segment(&triangles)?;
     let clustering = NodeArray::try_from_fn(memory, "clustering", k.len(), |v| {
         ratio((2 * t[v]).into(), pairs(k[v]).into())
@@ -235,23 +245,6 @@ impl Prepared {
         }
     }
 
-    /// The triangles through each node, and in all.
-    fn counts(
-        &self,
-        memory: &Memory,
-        settings: Settings,
-    ) -> Result<(NodeArray<AtomicU64>, u64), Error> {
-        match self {
-            Self::Lists(forward) => count(forward, memory, settings),
-            Self::Counted(counts, total, _) => {
-                let c = one_segment(counts)?;
-                let copy = |v: usize| AtomicU64::new(c[v].load(Relaxed));
-                let counts = NodeArray::try_from_fn(memory, COUNTS, c.len(), copy)?;
-                Ok((counts, *total))
-            }
-        }
-    }
-
     /// Each node's neighbours other than itself.
     fn neighbours(&self) -> &NodeArray<u32> {
         match self {
@@ -292,12 +285,11 @@ fn flat<S: Source>(plan: &EdgeMap<'_, '_, S>) -> Result<Option<u32>, Error> {
     impl Reduce for Degrees {
         const ZERO: Self = Self(0, 0);
         fn add(self, other: Self) -> Self {
-            Self(self.0 + other.0, self.1.max(other.1))
+            Self(self.0.saturating_add(other.0), self.1.max(other.1))
         }
     }
     let Degrees(squares, longest) = plan.vertices((), |sum: &mut Degrees, (), _, _, d| {
-        let d64 = u64::from(d);
-        *sum = sum.add(Degrees(d64 * d64.min(MOST_DEGREE), d));
+        *sum = sum.add(Degrees(u64::from(d) * u64::from(d), d));
     })?;
     Ok((squares <= FLAT * plan.source().entries()).then_some(longest))
 }
@@ -897,6 +889,12 @@ mod tests {
                 24_514_683_659_817_484_401,
                 5_630_962_135_624_682_292_433,
                 f64::from_bits(0x3f71_d507_951e_64fe),
+            ),
+            // A tie, but for what the long division leaves.
+            (
+                9_444_732_965_739_291_475_969,
+                18_889_465_931_478_580_854_784,
+                f64::from_bits(0x3fe0_0000_0000_0001),
             ),
         ] {
             assert_eq!(ratio(a, b).to_bits(), want.to_bits(), "{a} / {b}");
