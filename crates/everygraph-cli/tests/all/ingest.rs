@@ -1469,6 +1469,23 @@ fn an_ingest_is_planned_with_the_kind_of_its_identifiers() {
     assert!(integers < text, "{integers} {text}");
 }
 
+/// A text that starts with a byte order mark, as Excel saves "CSV UTF-8", gives the graph of
+/// the same text without it, also when it is longer than the sample of its layout.
+#[test]
+fn a_long_text_with_a_byte_order_mark_gives_the_graph_without_it() {
+    let dir = dir("ingest", "mark");
+    let text = format!("from,to\n{}", edges(20_000).replace(' ', ","));
+    assert!(text.len() > 1 << 17);
+    let mut graphs = Vec::new();
+    for (name, mark) in [("plain", ""), ("marked", "\u{feff}")] {
+        std::fs::write(dir.join(format!("{name}.csv")), format!("{mark}{text}")).unwrap();
+        let out = run(&dir, &["ingest", &format!("{name}.csv")]);
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+        graphs.push(graph_sections(&dir.join(format!("{name}.eg"))));
+    }
+    assert_eq!(graphs[0], graphs[1]);
+}
+
 /// `kill -9` at drifting moments: `NAME.eg` is never there unless whole, and the next
 /// run continues from what was kept to the graph of an uninterrupted one (C-1, R-8).
 #[cfg(unix)]

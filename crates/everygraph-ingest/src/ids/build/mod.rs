@@ -33,7 +33,7 @@ use super::dense::{DenseBits, PURPOSE as BITMAP};
 use super::dict::Dictionary;
 use super::hash::{FINE, index};
 use super::kind::{
-    Detector, IdColumnType, Key, KeyKind, MAX_FIXED_WIDTH, MAX_KEY_BYTES, check_stored, dense_index,
+    Detector, IdColumnType, Key, KeyKind, Keys, MAX_KEY_BYTES, check_stored, dense_index, int_code,
 };
 pub(super) use super::lengths::SKETCH_BYTES;
 use super::scratch::{Reservation, Scratch, WRITE_BUFFER, filled};
@@ -174,6 +174,9 @@ impl BuildOptions {
     }
 }
 
+/// What takes the batches of a chunk ([`KeySource::read_chunk`]).
+pub type Batches<'f> = dyn FnMut(u64, &[Keys<'_>]) -> Result<(), DictionaryError> + 'f;
+
 /// An input that can be read in chunks, possibly in parallel and more than once.
 ///
 /// Chunk boundaries are a property of the input (a file's blocks, a table's row
@@ -239,8 +242,9 @@ pub trait KeySource: Sync {
         Ok(())
     }
 
-    /// Calls `f` with the position and the key of every identifier of chunk `chunk`, in
-    /// input order.
+    /// Calls `f` with the identifiers of chunk `chunk`, batch after batch in input order: the
+    /// columns of consecutive rows, of one length, and the position of the first key. The keys
+    /// of a row have the next positions, then those of the next row.
     ///
     /// It must not use [`everygraph_core::par`] itself: the chunk is already one task
     /// of a parallel loop that holds a [`Worker`] while it runs, and a nested parallel
@@ -253,11 +257,7 @@ pub trait KeySource: Sync {
     /// # Errors
     ///
     /// The input could not be read, or `f` failed (its error is passed through).
-    fn read_chunk(
-        &self,
-        chunk: usize,
-        f: &mut dyn FnMut(u64, Key<'_>) -> Result<(), DictionaryError>,
-    ) -> Result<(), DictionaryError>;
+    fn read_chunk(&self, chunk: usize, f: &mut Batches<'_>) -> Result<(), DictionaryError>;
 }
 
 /// Keys that did not fit the column's kind: invalid rows (`design/DECISIONS.md`,
@@ -578,22 +578,26 @@ fn tell(source: &dyn KeySource, keys: &Collected) -> Result<bool, DictionaryErro
 }
 
 /// The kind of the column, from its first keys, and whether those keys allow the
-/// bitmap (integers in `0..2^32`). The keys are looked at as they are read, not kept.
+/// bitmap (integers in `0..2^32`). The keys are looked at as they are read, row by row, not
+/// kept.
 fn detect_from(source: &dyn KeySource) -> Result<(KeyKind, bool), DictionaryError> {
     let column = source.column();
     let mut detector = Detector::new(column);
     // Whether every key that is an integer is in `0..2^32`.
     let mut dense = true;
     for chunk in 0..source.chunks() {
-        let r = source.read_chunk(chunk, &mut |_, key| {
-            if detector.is_full() {
-                return Err(DictionaryError::NotDense);
+        let r = source.read_chunk(chunk, &mut |_, columns| {
+            for row in 0..columns.first().map_or(0, |keys| keys.len()) {
+                for keys in columns {
+                    if detector.is_full() {
+                        return Err(DictionaryError::NotDense);
+                    }
+                    let key = keys.key(row);
+                    detector.add(key);
+                    dense &= int_code(column, key)
+                        .is_none_or(|code| dense_index(column, code).is_some());
+                }
             }
-            detector.add(key);
-            let mut buf = [0_u8; MAX_FIXED_WIDTH];
-            dense &= KeyKind::Integers
-                .normalize(column, key, &mut buf)
-                .is_none_or(|n| dense_index(column, n).is_some());
             Ok(())
         });
         match r {

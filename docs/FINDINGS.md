@@ -2750,6 +2750,15 @@ cites this section where a choice rests on one of them.
   smallest build: the ledger counts a block when it is reserved, the kernel a page when
   it is first written. Hence the test reads the excess after the build, and allows it to
   grow by 8 MiB.
+- **What a row of an ingest costs** (#1050; instructions in user space by `perf stat`, so
+  the load of the host changes little; undirected, 8 threads, a budget of 8 GB, one run
+  each). com-livejournal, 34,681,189 rows, as text: 3,684 instructions a row at 0d93e44ca,
+  3,530 with the adjacency of #1049, and 1,750 when the build takes batches of columns, a
+  row is read 8 bytes at a time and equal targets are found in one scan. The same rows with
+  text identifiers (`user_N`): 5,554, 5,398 and 4,011; with integers spread below 2^64:
+  6,317, 6,163 and 3,473. The peak of the first is 1,344 MB, that of #1049. The Parquet
+  reader alone, 1 thread, Snappy: 443 instructions a row before, 177 when whole columns are
+  copied, the sums taken included; with Zstandard 599, of which most is the decompression.
 
 ---
 

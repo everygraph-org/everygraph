@@ -33,16 +33,16 @@ use support::parquet::{
 
 /// One row as the tests compare it.
 #[derive(Clone, Debug, PartialEq)]
-struct Row {
-    source: Key,
-    target: Key,
-    weight: Option<u64>,
-    time: Option<i64>,
+pub(crate) struct Row {
+    pub(crate) source: Key,
+    pub(crate) target: Key,
+    pub(crate) weight: Option<u64>,
+    pub(crate) time: Option<i64>,
     kind: Option<Vec<u8>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Key {
+pub(crate) enum Key {
     Int(u64),
     Signed(i64),
     Bytes(Vec<u8>),
@@ -65,7 +65,7 @@ fn rows_of(batch: &Batch) -> Vec<Row> {
         .collect()
 }
 
-fn options_for(table: &Table) -> ParquetOptions {
+pub(crate) fn options_for(table: &Table) -> ParquetOptions {
     ParquetOptions {
         weight: table.weight.as_ref().map(|_| "w".to_owned()),
         time: table.time.as_ref().map(|_| "t".to_owned()),
@@ -101,7 +101,7 @@ fn read(
 const DAY: i64 = 86_400_000_000;
 
 /// The rows of `table` this reader keeps, and the number of rows it refuses.
-fn expected(table: &Table) -> (Vec<Row>, u64) {
+pub(crate) fn expected(table: &Table) -> (Vec<Row>, u64) {
     let mut rows = Vec::new();
     let mut invalid = 0;
     for i in 0..table.rows() {
@@ -146,7 +146,7 @@ fn expected(table: &Table) -> (Vec<Row>, u64) {
 
 /// `table` as CSV, a null as an empty field, a time as microseconds (one that does not
 /// fit, as a number too large for them).
-fn csv(table: &Table) -> Vec<u8> {
+pub(crate) fn csv(table: &Table) -> Vec<u8> {
     let mut out = b"src,dst".to_vec();
     for (name, present) in [
         ("w", table.weight.is_some()),
@@ -206,10 +206,9 @@ fn csv(table: &Table) -> Vec<u8> {
     out
 }
 
-/// The rows of `table` as the text reader gives them; `None` when too few of the first are
-/// valid for a table of edges.
-fn text_rows(table: &Table) -> Option<(Vec<Row>, Summary)> {
-    let options = TextOptions {
+/// How [`csv`] writes `table`.
+pub(crate) fn text_options(table: &Table) -> TextOptions {
+    TextOptions {
         delimiter: everygraph_ingest::text::Delimiter::Byte(b','),
         header: Header::Present,
         weight: table.weight.as_ref().map(|_| "w".to_owned()),
@@ -220,12 +219,20 @@ fn text_rows(table: &Table) -> Option<(Vec<Row>, Summary)> {
             TableIds::Int64(..) => IdType::Signed,
             TableIds::UInt32(..) => IdType::Integer,
         },
-        time_unit: Some(TimeUnit::Microseconds),
+        time_unit: Some(match table.time {
+            Some((TimeType::Nanos, _)) => TimeUnit::Nanoseconds,
+            _ => TimeUnit::Microseconds,
+        }),
         on_invalid: OnInvalid::Skip,
         ..TextOptions::default()
-    };
+    }
+}
+
+/// The rows of `table` as the text reader gives them; `None` when too few of the first are
+/// valid for a table of edges.
+fn text_rows(table: &Table) -> Option<(Vec<Row>, Summary)> {
     let source = MemorySource::new(csv(table));
-    let reader = match TextReader::open_within(source, &options, &Memory::unlimited()) {
+    let reader = match TextReader::open_within(source, &text_options(table), &Memory::unlimited()) {
         Err(TextError::NotATable { .. }) => return None,
         opened => opened.unwrap(),
     };
@@ -255,7 +262,7 @@ fn optional<T: Clone + std::fmt::Debug + 'static>(
     }
 }
 
-fn table() -> impl Strategy<Value = Table> {
+pub(crate) fn table() -> impl Strategy<Value = Table> {
     (
         0..120_usize,
         any::<bool>(),
@@ -316,7 +323,7 @@ fn optional_i64(nulls: bool, limit: i64) -> impl Strategy<Value = Option<i64>> {
     optional(-limit / 8..limit, nulls)
 }
 
-fn writing() -> impl Strategy<Value = Writing> {
+pub(crate) fn writing() -> impl Strategy<Value = Writing> {
     (
         0..4_u8,
         any::<bool>(),
@@ -705,8 +712,7 @@ fn a_file_rewritten_while_it_is_read_is_refused() {
     let result = reader
         .read(&Memory::unlimited(), Batch::len)
         .map(|o| o.summary);
-    let shown = format!("{result:?}");
-    assert!(is_invalid(result), "{shown}");
+    assert!(matches!(result, Err(ParquetError::Changed)), "{result:?}");
 }
 
 /// A row group refuses to read in a budget smaller than it reserves, names a budget,

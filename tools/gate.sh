@@ -325,6 +325,7 @@ s full i686 i686-engine if:i686_libc cargo test -p everygraph-engine --target i6
 s full i686 i686-map if:i686_libc cargo test -p everygraph-map --target i686-unknown-linux-gnu --locked
 s full release release cargo build --workspace --release --locked
 s full release list-cost python3 tools/check_list_cost.py
+s full release ingest-cost python3 tools/check_ingest_cost.py
 s full fuzz-replay fuzz-replay env CARGO_TARGET_DIR="$target/fuzz" tools/fuzz.sh replay
 s full fuzz-release fuzz-compare-format tools/fuzz.sh compare adjacency container columns hierarchy egmap
 s full fuzz-release fuzz-compare-ingest tools/fuzz.sh compare text parquet

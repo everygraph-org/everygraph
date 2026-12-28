@@ -41,14 +41,57 @@ fn text(s: impl Into<String>) -> In {
     In::Bytes(s.into().into_bytes())
 }
 
-/// Keys in chunks of `chunk`; the position of a key is its index.
-struct Keys {
+/// A column of keys of one type, as an input holds it.
+enum Column {
+    Int(Vec<i64>),
+    UInt(Vec<u64>),
+    Bytes(Vec<u8>, Vec<usize>),
+}
+
+impl Column {
+    fn of<'k>(keys: impl Iterator<Item = &'k In>) -> Self {
+        let (mut ints, mut uints) = (Vec::new(), Vec::new());
+        let (mut bytes, mut ends) = (Vec::new(), Vec::new());
+        for key in keys {
+            match key {
+                In::Int(v) => ints.push(*v),
+                In::UInt(v) => uints.push(*v),
+                In::Bytes(b) => {
+                    bytes.extend_from_slice(b);
+                    ends.push(bytes.len());
+                }
+            }
+        }
+        if !ints.is_empty() {
+            Self::Int(ints)
+        } else if !uints.is_empty() {
+            Self::UInt(uints)
+        } else {
+            Self::Bytes(bytes, ends)
+        }
+    }
+
+    fn keys(&self) -> Keys<'_> {
+        match self {
+            Self::Int(keys) => Keys::Int(keys),
+            Self::UInt(keys) => Keys::UInt(keys),
+            Self::Bytes(bytes, ends) => Keys::Bytes {
+                bytes,
+                first: 0,
+                ends,
+            },
+        }
+    }
+}
+
+/// Keys in chunks of `chunk`, in rows of one or two; the position of a key is its index.
+struct Listed {
     column: IdColumnType,
     keys: Vec<In>,
     chunk: usize,
 }
 
-impl KeySource for Keys {
+impl KeySource for Listed {
     fn column(&self) -> IdColumnType {
         self.column
     }
@@ -57,15 +100,20 @@ impl KeySource for Keys {
         self.keys.len().div_ceil(self.chunk)
     }
 
-    fn read_chunk(
-        &self,
-        chunk: usize,
-        f: &mut dyn FnMut(u64, Key<'_>) -> Result<(), DictionaryError>,
-    ) -> Result<(), DictionaryError> {
+    fn read_chunk(&self, chunk: usize, f: &mut Batches<'_>) -> Result<(), DictionaryError> {
         let start = chunk * self.chunk;
-        let end = (start + self.chunk).min(self.keys.len());
-        for (i, k) in self.keys[start..end].iter().enumerate() {
-            f(u64::try_from(start + i).unwrap(), k.key())?;
+        let keys = &self.keys[start..(start + self.chunk).min(self.keys.len())];
+        // One batch for keys of one type, else one for each key.
+        let type_of = std::mem::discriminant::<In>;
+        let one = keys.iter().all(|k| type_of(k) == type_of(&keys[0]));
+        let batch = if one { keys.len() } else { 1 };
+        for (i, keys) in keys.chunks(batch).enumerate() {
+            let columns = if keys.len().is_multiple_of(2) { 2 } else { 1 };
+            let columns: Vec<Column> = (0..columns)
+                .map(|c| Column::of(keys.iter().skip(c).step_by(columns)))
+                .collect();
+            let columns: Vec<_> = columns.iter().map(Column::keys).collect();
+            f(widen(start + i * batch), &columns)?;
         }
         Ok(())
     }
@@ -273,7 +321,7 @@ fn build_all<'a, Sc: Scratch>(
     budget: &'a Budget,
     scratch: &'a Sc,
 ) -> Built<'a, Sc::Source> {
-    let source = Keys {
+    let source = Listed {
         column,
         keys: keys.to_vec(),
         chunk: 97,
@@ -549,7 +597,8 @@ fn a_stray_key_is_an_invalid_row_and_changes_no_other_node() {
     let mut dirty = clean.clone();
     dirty.insert(5000, text("0x"));
     dirty.push(text("not-an-address"));
-    dirty.push(text(""));
+    // Each is an invalid row, also one that is as the key before it in its column.
+    dirty.extend([text(""), text(""), text("")]);
     let built = build_all(
         IdColumnType::Utf8,
         &dirty,
@@ -559,9 +608,9 @@ fn a_stray_key_is_an_invalid_row_and_changes_no_other_node() {
     );
     assert_eq!(built.dictionary.kind(), HEX40);
     assert_eq!(built.dictionary.len(), reference.len());
-    assert_eq!(built.invalid.count, 3);
+    assert_eq!(built.invalid.count, 5);
     let positions: Vec<u64> = built.invalid.first.iter().map(|k| k.position).collect();
-    assert_eq!(positions, vec![5000, 200_001, 200_002]);
+    assert_eq!(positions, [5000, 200_001, 200_002, 200_003, 200_004]);
     assert_eq!(built.invalid.first[0].key, "0x");
     assert_eq!(built.invalid.too_long, 0);
     check(
@@ -597,7 +646,7 @@ fn a_stray_key_is_an_invalid_row_and_changes_no_other_node() {
     assert_eq!(invalid.first[0].position, 2);
     assert!(invalid.first[0].too_long && !built.invalid.first[0].too_long);
     // A kind that cannot hold the column is refused.
-    let source = Keys {
+    let source = Listed {
         column: IdColumnType::Utf8,
         keys: dirty,
         chunk: 100,
@@ -742,7 +791,7 @@ impl Scratch for FailingScratch {
 fn a_failed_read_is_of_the_scratch_or_of_a_section() {
     let keys = users(3_000, 4_000);
     let budget = Budget::new(1 << 30);
-    let source = Keys {
+    let source = Listed {
         column: IdColumnType::Utf8,
         keys: keys.clone(),
         chunk: 512,
@@ -802,7 +851,7 @@ fn caused_by<E: std::error::Error + 'static>(error: &DictionaryError) -> bool {
 fn a_budget_that_cannot_hold_the_work_is_refused() {
     let keys = addresses(1000, 2000);
     let budget = Budget::new(4096);
-    let source = Keys {
+    let source = Listed {
         column: IdColumnType::Utf8,
         keys,
         chunk: 100,
@@ -1384,7 +1433,7 @@ fn threshold_input() -> Vec<In> {
 
 /// Whether the threshold input builds under `budget` (bytes), in this process.
 fn builds_under(budget: u64) -> bool {
-    let source = Keys {
+    let source = Listed {
         column: IdColumnType::Utf8,
         keys: threshold_input(),
         chunk: 97,
@@ -1619,7 +1668,7 @@ fn hashed_least(lengths: &KeyLengths) -> Working {
 fn builds_in_its_least(keys: Vec<In>) -> Result<(), String> {
     let least = hashed_least(&lengths_of(&keys));
     let budget = Budget::new(least.collecting.max(least.building));
-    let source = Keys {
+    let source = Listed {
         column: IdColumnType::Utf8,
         keys,
         chunk: 4096,
@@ -1702,7 +1751,7 @@ fn keys_whose_hashes_fall_in_one_unit_build_in_their_least() {
 /// A source of keys that records what it is told of them once collected, and refuses
 /// its budget there when `refuse` says so.
 struct Told {
-    keys: Keys,
+    keys: Listed,
     told: Mutex<Vec<Collected>>,
     refuse: fn(&Collected) -> bool,
 }
@@ -1710,7 +1759,7 @@ struct Told {
 impl Told {
     fn new(keys: Vec<In>, refuse: fn(&Collected) -> bool) -> Self {
         Self {
-            keys: Keys {
+            keys: Listed {
                 column: IdColumnType::Utf8,
                 keys,
                 chunk: 4096,
@@ -1753,11 +1802,7 @@ impl KeySource for Told {
         Ok(())
     }
 
-    fn read_chunk(
-        &self,
-        chunk: usize,
-        f: &mut dyn FnMut(u64, Key<'_>) -> Result<(), DictionaryError>,
-    ) -> Result<(), DictionaryError> {
+    fn read_chunk(&self, chunk: usize, f: &mut Batches<'_>) -> Result<(), DictionaryError> {
         self.keys.read_chunk(chunk, f)
     }
 }
@@ -1876,14 +1921,10 @@ impl KeySource for Falling {
         self.told.collected(keys)
     }
 
-    fn read_chunk(
-        &self,
-        chunk: usize,
-        f: &mut dyn FnMut(u64, Key<'_>) -> Result<(), DictionaryError>,
-    ) -> Result<(), DictionaryError> {
+    fn read_chunk(&self, chunk: usize, f: &mut Batches<'_>) -> Result<(), DictionaryError> {
         let mut waits = self.reads.fetch_add(1, Ordering::Relaxed) < 4;
-        self.told.read_chunk(chunk, &mut |pos, key| {
-            f(pos, key)?;
+        self.told.read_chunk(chunk, &mut |pos, keys| {
+            f(pos, keys)?;
             if std::mem::take(&mut waits) {
                 self.all.wait();
             }
@@ -1982,11 +2023,7 @@ impl KeySource for Blocks<'_> {
         self.told.collected(keys)
     }
 
-    fn read_chunk(
-        &self,
-        chunk: usize,
-        f: &mut dyn FnMut(u64, Key<'_>) -> Result<(), DictionaryError>,
-    ) -> Result<(), DictionaryError> {
+    fn read_chunk(&self, chunk: usize, f: &mut Batches<'_>) -> Result<(), DictionaryError> {
         self.told.read_chunk(chunk, f)
     }
 }
@@ -2154,11 +2191,7 @@ impl KeySource for Together<'_> {
         self.blocks.collected(keys)
     }
 
-    fn read_chunk(
-        &self,
-        chunk: usize,
-        f: &mut dyn FnMut(u64, Key<'_>) -> Result<(), DictionaryError>,
-    ) -> Result<(), DictionaryError> {
+    fn read_chunk(&self, chunk: usize, f: &mut Batches<'_>) -> Result<(), DictionaryError> {
         if self
             .reads
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
@@ -2482,7 +2515,7 @@ proptest! {
                 dict::working_for(&KeyLengths::uniform(n, 8), largest, tried, true, Rounding::NONE)
             }
         };
-        let source = Keys { column, keys, chunk: 4096 };
+        let source = Listed { column, keys, chunk: 4096 };
         let budget = Budget::new(least.collecting.max(least.building));
         let options = BuildOptions {
             max_keys: (form < 2).then_some(2 * n),
@@ -2602,7 +2635,7 @@ fn a_dictionary_in_scratch_held_in_memory_builds_in_what_is_planned() {
         let lengths = lengths_of(&read);
         let least = build::hashed_least(&lengths, build::Sampled::Unknown, false, Rounding::NONE);
         let reads = widen(read.len());
-        let source = Keys {
+        let source = Listed {
             column: IdColumnType::Utf8,
             keys: read,
             chunk: 1000,

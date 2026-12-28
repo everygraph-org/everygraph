@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use everygraph_core::{ByteSource, ReadError};
-use everygraph_ingest::ids::{DictionaryError, IdColumnType, Key, KeySource, Scratch};
+use everygraph_ingest::ids::{Batches, DictionaryError, IdColumnType, KeySource, Keys, Scratch};
 
 /// Scratch files with no buffer of their own (the library's write buffers are its
 /// own, and reserved).
@@ -99,6 +99,15 @@ impl Scratch for Files {
     }
 }
 
+/// A column of the one key `bytes`, which ends at `end`.
+pub fn one<'k>(bytes: &'k [u8], end: &'k usize) -> Keys<'k> {
+    Keys::Bytes {
+        bytes,
+        first: 0,
+        ends: std::slice::from_ref(end),
+    }
+}
+
 /// Keys made on demand (so that the input is not on the heap).
 pub struct Synthetic {
     pub column: IdColumnType,
@@ -114,19 +123,15 @@ impl KeySource for Synthetic {
     fn chunks(&self) -> usize {
         usize::try_from(self.stream.div_ceil(1 << 14)).unwrap()
     }
-    fn read_chunk(
-        &self,
-        chunk: usize,
-        f: &mut dyn FnMut(u64, Key<'_>) -> Result<(), DictionaryError>,
-    ) -> Result<(), DictionaryError> {
+    fn read_chunk(&self, chunk: usize, f: &mut Batches<'_>) -> Result<(), DictionaryError> {
         let start = u64::try_from(chunk).unwrap() << 14;
         let mut buf = Vec::with_capacity(128);
         for j in start..(start + (1 << 14)).min(self.stream) {
             let i = splitmix(j) % self.n;
             buf.clear();
             match (self.make)(i, &mut buf) {
-                Some(v) => f(j, Key::UInt(v))?,
-                None => f(j, Key::Bytes(&buf))?,
+                Some(v) => f(j, &[Keys::UInt(&[v])])?,
+                None => f(j, &[one(&buf, &buf.len())])?,
             }
         }
         Ok(())

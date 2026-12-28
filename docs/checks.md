@@ -185,6 +185,7 @@ The checks of the checks, and the second readers:
 | `tools/check_portability_canary.py` | Each probe of `tools/canary/` breaks the portability or the allocation rule in one way, and the check it names must fail. A new way around a rule gets a probe in the pull request that closes it |
 | `tools/check_tsan.py` | The tests of the parallel code are clean under ThreadSanitizer, and a planted race is found. A crate with parallel state joins its `TESTS` |
 | `tools/check_wasm_toy.py`, `tools/check_wasm_codec.py` | A toy kernel, the edge-map framework, the map tree with its layout (on the oracle's corpus) and the `simd128` decoder give the native results in Node |
+| `tools/check_list_cost.py`, `tools/check_ingest_cost.py` | A list that is read, and a row that an ingest takes in, cost no more instructions than a limit: counted one by one (`tools/instructions.py`), so the load of the host changes nothing |
 | `tools/check_adjacency_python.py` | A writer and a reader of the adjacency in plain Python, written from the specification alone, have the bytes, the lists and the statistics of the Rust ones; a changed bit of an index is refused |
 | `tools/check_container_python.py`, `tools/check_columns_python.py` | A Python reader written from the specification alone, pyarrow and Polars read what Rust wrote, damaged files included |
 

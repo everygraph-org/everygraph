@@ -3,13 +3,15 @@
 //! The input, block by block: its keys for the identifier dictionary, then its rows as
 //! pairs of node ids, then the items each row sends to the lists of its ends.
 
+use std::convert::Infallible;
 use std::num::NonZeroUsize;
+use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use everygraph_core::{
-    ByteSource, InsufficientBudget, Memory, MemoryError, MemoryKind, NodeArray, ReadError,
-    Reservation, Rounding, par, usize_of, widen,
+    ByteSource, InsufficientBudget, Memory, MemoryError, MemoryKind, NodeArray, Reservation,
+    Rounding, par, usize_of, widen,
 };
 use xxhash_rust::xxh3::xxh3_64;
 
@@ -18,24 +20,21 @@ use super::layout::Lengths;
 use super::needs::{Identifiers, Known, MappedRows, TALLIES, tallies_bytes};
 use super::{BuildError, BuildPhase, GraphOptions, ONE, Progress, SelfLoops, buffer};
 use crate::ids::{
-    Buf, Collected, Dictionary, DictionaryError, IdColumnType, Key, KeyKind, KeySource,
+    Batches, Buf, Collected, Dictionary, DictionaryError, IdColumnType, Key, KeyKind, KeySource,
 };
-use crate::text::{
-    Batch, BlockBuffers, HEADER, Ids, OnInvalid, ReaderBytes, SCRATCH_IN_MEMORY, Summary, Tallies,
-    TextError, TextReader,
-};
+use crate::table::{Counts, EdgeTable, Edges, Tallies, Tally as _};
+use crate::text::{HEADER, OnInvalid, ReaderBytes, SCRATCH_IN_MEMORY};
 
 /// The input as the dictionary reads it: the source and target keys of every row, in
-/// input order. The position of a key is `(block << 32) | (2 * row + column)`, which
-/// increases along the input because a block of 4 MiB holds fewer than 2^31 rows. It
+/// input order. The position of a key is twice that of its row, and one more for a target. It
 /// keeps each block's tally, reserved for the whole first pass, and fingerprint, and
 /// reports the first full read as the `reading` phase.
-pub(super) struct TextKeys<'r, S> {
-    reader: &'r TextReader<S>,
-    in_flight: &'r InFlight<'r, S>,
+pub(super) struct TableKeys<'r, E: EdgeTable> {
+    table: &'r E,
+    in_flight: &'r InFlight<'r, E>,
     blocks: usize,
     fingerprints: &'r Fingerprints,
-    tallies: Mutex<(Tallies, Reservation)>,
+    tallies: Mutex<(Tallies<E::Tally>, Reservation)>,
     first_reads: AtomicUsize,
     rows: AtomicU64,
     /// The rows from an identifier to itself.
@@ -47,25 +46,25 @@ pub(super) struct TextKeys<'r, S> {
     progress: &'r dyn Progress,
 }
 
-impl<'r, S: ByteSource + Sync> TextKeys<'r, S> {
+impl<'r, E: EdgeTable> TableKeys<'r, E> {
     pub(super) fn new(
-        in_flight: &'r InFlight<'r, S>,
+        in_flight: &'r InFlight<'r, E>,
         fingerprints: &'r Fingerprints,
         threads: NonZeroUsize,
         progress: &'r dyn Progress,
     ) -> Result<Self, MemoryError> {
         let blocks = fingerprints.blocks();
-        let reader = in_flight.reader;
-        let bytes = Self::tallies_on(threads, reader, blocks);
+        let table = in_flight.table;
+        let bytes = Self::tallies_on(threads, table, blocks);
         let reserved = in_flight
             .memory
             .reserve(TALLIES, MemoryKind::Anonymous, bytes)?;
         Ok(Self {
-            reader,
+            table,
             in_flight,
             blocks,
             fingerprints,
-            tallies: Mutex::new((reader.tallies(blocks), reserved)),
+            tallies: Mutex::new((table.tallies(blocks), reserved)),
             first_reads: AtomicUsize::new(0),
             rows: AtomicU64::new(0),
             loops: AtomicU64::new(0),
@@ -81,13 +80,12 @@ impl<'r, S: ByteSource + Sync> TextKeys<'r, S> {
         let _ = self.kind.set(kind);
     }
 
-    /// What the tallies of `blocks` blocks of `reader` hold while `threads` threads read.
-    fn tallies_on(threads: NonZeroUsize, reader: &TextReader<S>, blocks: usize) -> u64 {
+    /// What the tallies of `blocks` blocks of `table` hold while `threads` threads read.
+    fn tallies_on(threads: NonZeroUsize, table: &E, blocks: usize) -> u64 {
         tallies_bytes(
             widen(blocks),
             widen(threads.get().min(blocks)),
-            reader.tally_bytes(),
-            reader.problems_bytes(),
+            &table.block_sizes(),
         )
     }
 
@@ -101,7 +99,7 @@ impl<'r, S: ByteSource + Sync> TextKeys<'r, S> {
     fn go_on_with(&self, threads: NonZeroUsize) {
         self.threads.store(threads.get(), Ordering::Relaxed);
         self.in_flight.keep(threads.get());
-        let bytes = Self::tallies_on(threads, self.reader, self.blocks);
+        let bytes = Self::tallies_on(threads, self.table, self.blocks);
         let (_, held) = &mut *lock(&self.tallies);
         held.shrink(held.bytes().saturating_sub(bytes));
     }
@@ -112,18 +110,18 @@ impl<'r, S: ByteSource + Sync> TextKeys<'r, S> {
     }
 
     /// What the tallies of every block add up to.
-    pub(super) fn summarize(self) -> Result<Summary, TextError> {
+    pub(super) fn summarize(self) -> Result<Counts, BuildError> {
         let (tallies, _held) = self
             .tallies
             .into_inner()
             .unwrap_or_else(PoisonError::into_inner);
-        self.reader.summarize(tallies.into_tallies())
+        self.table.summarize(tallies.into_tallies())
     }
 }
 
-impl<S: ByteSource + Sync> KeySource for TextKeys<'_, S> {
+impl<E: EdgeTable> KeySource for TableKeys<'_, E> {
     fn column(&self) -> IdColumnType {
-        self.reader.layout().ids.column()
+        self.table.columns().ids.column()
     }
 
     fn chunks(&self) -> usize {
@@ -164,48 +162,37 @@ impl<S: ByteSource + Sync> KeySource for TextKeys<'_, S> {
         Ok(())
     }
 
-    fn read_chunk(
-        &self,
-        chunk: usize,
-        f: &mut dyn FnMut(u64, Key<'_>) -> Result<(), DictionaryError>,
-    ) -> Result<(), DictionaryError> {
-        if self.progress.stopped() {
-            return Err(DictionaryError::Input(Box::new(Stop)));
-        }
-        let changed = || DictionaryError::Input(Box::new(Changed));
+    fn read_chunk(&self, chunk: usize, f: &mut Batches<'_>) -> Result<(), DictionaryError> {
+        super::go_on(self.progress)?;
         let kind = self.kind.get().copied();
         let mut buffers = self.in_flight.take()?;
-        let mut pieces = self
-            .reader
-            .read_block_into(chunk, &mut buffers)
-            .map_err(|e| {
-                if truncated(&e) {
-                    changed()
-                } else {
-                    DictionaryError::Input(Box::new(e))
-                }
-            })?
-            .remark_only(kind);
         let mut digest = Digest::default();
-        let mut at = widen(chunk) << 32;
+        let mut at = 2 * self.table.first_row(chunk);
         let mut loops = 0;
         let column = self.column();
-        let fits = |key: Key<'_>| kind.is_none_or(|kind| kind.accepts(column, key));
-        while let Some(batch) = pieces.next() {
-            digest.add(batch);
-            for row in 0..batch.len() {
-                let (source, target) = (batch.source.key(row), batch.target.key(row));
-                loops += u64::from(source == target);
-                if fits(source) && fits(target) {
-                    f(at, source)?;
-                    f(at | 1, target)?;
+        let tally = (self.table).read_block(chunk, &mut buffers, kind, |edges| {
+            loops += digest.add(&edges);
+            let columns = [edges.source, edges.target];
+            // The rows that fit, in runs: all of them, but for a kind that some do not.
+            let misfit = |kind: KeyKind, rows: Range<usize>| {
+                let fits = |row| (columns.iter()).all(|keys| kind.accepts(column, keys.key(row)));
+                rows.into_iter().find(|&row| !fits(row))
+            };
+            let mut first = 0;
+            while first < edges.len() {
+                let end = kind.and_then(|kind| misfit(kind, first..edges.len()));
+                let end = end.unwrap_or(edges.len());
+                if first < end {
+                    let position = at + 2 * widen(first);
+                    f(position, &columns.map(|keys| keys.of(first..end)))?;
                 }
-                at += 2;
+                first = end + 1;
             }
-        }
-        let tally = pieces.tally();
+            at += 2 * widen(edges.len());
+            Ok::<_, DictionaryError>(())
+        })?;
         if !self.fingerprints.check(chunk, digest) {
-            return Err(changed());
+            return Err(BuildError::InputChanged.into());
         }
         let rows = tally.rows();
         let first = lock(&self.tallies).0.record(chunk, tally);
@@ -220,40 +207,6 @@ impl<S: ByteSource + Sync> KeySource for TextKeys<'_, S> {
         }
         Ok(())
     }
-}
-
-/// What a read reports when the input changed under it; `BuildError::InputChanged`.
-#[derive(Debug)]
-pub(super) struct Changed;
-
-impl std::fmt::Display for Changed {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("the input changed while it was read")
-    }
-}
-
-impl std::error::Error for Changed {}
-
-/// What a read reports when the caller asked to stop; `BuildError::Stopped`.
-#[derive(Debug)]
-pub(crate) struct Stop;
-
-impl std::fmt::Display for Stop {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("stopped at the caller's request")
-    }
-}
-
-impl std::error::Error for Stop {}
-
-/// Whether a read failed because the source is now shorter than when it was opened.
-fn truncated(e: &TextError) -> bool {
-    let TextError::Read(ReadError::Backend(cause)) = e else {
-        return matches!(e, TextError::Read(ReadError::OutOfBounds { .. }));
-    };
-    cause
-        .downcast_ref::<std::io::Error>()
-        .is_some_and(|io| io.kind() == std::io::ErrorKind::UnexpectedEof)
 }
 
 /// A digest of each block's identifiers, taken the first time the block is read and
@@ -354,7 +307,7 @@ impl Fingerprints {
 }
 
 /// The digest of a block's identifiers, taken row by row, so that it does not depend
-/// on how the block was cut into pieces.
+/// on how the block was cut into batches.
 #[derive(Default)]
 struct Digest {
     state: u64,
@@ -364,17 +317,26 @@ struct Digest {
 impl Digest {
     const K: u64 = 0x9E37_79B9_7F4A_7C15;
 
-    fn add(&mut self, batch: &Batch) {
-        let id = |ids: &Ids, row: usize| match ids {
-            Ids::Integer(values) => values[row],
-            Ids::Signed(values) => u64::from_ne_bytes(values[row].to_ne_bytes()),
-            Ids::String(values) => xxh3_64(values.get(row).unwrap_or_default()),
+    /// Adds the rows of `edges`, and returns those from an identifier to itself.
+    fn add(&mut self, edges: &Edges<'_>) -> u64 {
+        let id = |key: Key<'_>| match key {
+            Key::UInt(id) => id,
+            Key::Int(id) => u64::from_ne_bytes(id.to_ne_bytes()),
+            Key::Bytes(id) => xxh3_64(id),
         };
-        for row in 0..batch.len() {
-            self.mix(id(&batch.source, row));
-            self.mix(id(&batch.target, row));
-        }
-        self.rows += widen(batch.len());
+        let mut loops = 0;
+        let Ok(()) = edges.source.rows(
+            edges.target,
+            #[inline(always)]
+            |_, source, target| {
+                self.mix(id(source));
+                self.mix(id(target));
+                loops += u64::from(source == target);
+                Ok::<_, Infallible>(())
+            },
+        );
+        self.rows += widen(edges.len());
+        loops
     }
 
     fn mix(&mut self, x: u64) {
@@ -400,13 +362,14 @@ pub(super) struct BlockCounts {
 
 /// The rows of the input as pairs of node ids, with what their items carry (`T`),
 /// block by block.
-pub(super) struct Rows<'a, 'd, S, D, T: FromRow> {
-    reader: &'a TextReader<S>,
+pub(super) struct Rows<'a, 'd, E: EdgeTable, D, T: FromRow> {
+    table: &'a E,
     dictionary: &'a Dictionary<'d, D>,
     graph: GraphOptions,
     fingerprints: &'a Fingerprints,
     progress: &'a dyn Progress,
-    in_flight: InFlight<'a, S>,
+    on_invalid: OnInvalid,
+    in_flight: InFlight<'a, E>,
     /// The mapped pairs of each block, piece by piece, kept by the first pass when the
     /// budget holds them, so that the next passes neither parse nor look up again; with
     /// what they hold reserved.
@@ -460,34 +423,34 @@ pub(super) fn kept_bytes(
     (bytes <= available / 8).then_some(bytes)
 }
 
-/// Bytes the mapped rows of a piece of `reader` hold.
-pub(super) fn piece_bytes<S: ByteSource + Sync, T: FromRow>(reader: &TextReader<S>) -> u64 {
-    widen(reader.piece_rows()).saturating_mul(cache_bytes_per_row::<T>())
+/// Bytes the mapped rows of a batch of `table` hold.
+pub(super) fn batch_bytes<E: EdgeTable, T: FromRow>(table: &E) -> u64 {
+    (table.block_sizes().batch_rows).saturating_mul(cache_bytes_per_row::<T>())
 }
 
-/// The blocks a pass reads at once, each in buffers of its own (`TextReader::block_buffers`),
+/// The blocks a pass reads at once, each in buffers of its own ([`EdgeTable::buffers`]),
 /// reserved as "text blocks in flight" before the pass begins: one set per thread of the
 /// build, made when the pass begins ([`fill`](Self::fill)), and kept from block to
 /// block until it ends ([`give_back`](Self::give_back), or the end of the `InFlight`). A
 /// thread that finds none idle waits for one, so a larger pool reads no more blocks at
 /// once; but a thread that already holds a set (a nested parallel loop), or finds none
 /// made, gets one more, if the budget holds it, as it would otherwise wait for ever.
-pub(super) struct InFlight<'r, S> {
-    reader: &'r TextReader<S>,
+pub(super) struct InFlight<'r, E: EdgeTable> {
+    table: &'r E,
     memory: Memory,
     /// Bytes reserved for each block.
     bytes: u64,
     /// Of [`bytes`](Self::bytes), those from the budget's pages: the text and the rows a
-    /// piece maps to.
+    /// batch maps to.
     pages: u64,
-    pool: Mutex<Pool>,
+    pool: Mutex<Pool<E::Buffers>>,
     returned: Condvar,
 }
 
 /// The sets of an [`InFlight`] not lent, how many exist, and how many
 /// [`fill`](InFlight::fill) makes.
-struct Pool {
-    idle: Vec<(BlockBuffers, Reservation)>,
+struct Pool<B> {
+    idle: Vec<(B, Reservation)>,
     made: usize,
     sets: usize,
 }
@@ -500,24 +463,25 @@ std::thread_local! {
 /// What [`InFlight`] reserves.
 const IN_FLIGHT: &str = "text blocks in flight";
 
-impl<'r, S: ByteSource + Sync> InFlight<'r, S> {
-    /// The buffers of `threads` blocks of `reader` (fewer if it has fewer blocks), with
-    /// `piece_bytes` more for each, in `memory`, none made yet.
+impl<'r, E: EdgeTable> InFlight<'r, E> {
+    /// The buffers of `threads` blocks of `table` (fewer if it has fewer blocks), with
+    /// `batch_bytes` more for each, in `memory`, none made yet.
     pub(super) fn new(
-        reader: &'r TextReader<S>,
+        table: &'r E,
         memory: &Memory,
         threads: usize,
         blocks: usize,
-        piece_bytes: u64,
+        batch_bytes: u64,
     ) -> Self {
         let sets = threads.min(blocks);
         // Each buffer from the pages holds whole pages.
         let rounding = memory.pages().rounding().most(2);
+        let sizes = table.block_sizes();
         Self {
-            reader,
+            table,
             memory: memory.clone(),
-            bytes: reader.block_memory() + piece_bytes + rounding,
-            pages: widen(reader.text_bytes()) + piece_bytes + rounding,
+            bytes: sizes.memory + batch_bytes + rounding,
+            pages: sizes.pages + batch_bytes + rounding,
             pool: Mutex::new(Pool {
                 idle: Vec::with_capacity(sets),
                 made: 0,
@@ -571,16 +535,16 @@ impl<'r, S: ByteSource + Sync> InFlight<'r, S> {
         widen(given_back).saturating_mul(self.bytes)
     }
 
-    fn make(&self) -> Result<(BlockBuffers, Reservation), InsufficientBudget> {
+    fn make(&self) -> Result<(E::Buffers, Reservation), InsufficientBudget> {
         let reservation = self
             .memory
             .reserve(IN_FLIGHT, MemoryKind::Anonymous, self.bytes)?;
-        Ok((self.reader.block_buffers(self.memory.pages()), reservation))
+        Ok((self.table.buffers(&self.memory), reservation))
     }
 
     /// Buffers for one block, given back when dropped: idle ones, or the next ones
     /// given back.
-    fn take(&self) -> Result<Lent<'_, 'r, S>, InsufficientBudget> {
+    fn take(&self) -> Result<Lent<'_, 'r, E>, InsufficientBudget> {
         let me = std::ptr::from_ref(self).addr();
         let nested = HOLDING.with(|h| h.borrow().contains(&me));
         let mut pool = lock(&self.pool);
@@ -612,26 +576,26 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// Buffers lent by an [`InFlight`].
-struct Lent<'i, 'r, S> {
-    in_flight: &'i InFlight<'r, S>,
-    held: Option<(BlockBuffers, Reservation)>,
+struct Lent<'i, 'r, E: EdgeTable> {
+    in_flight: &'i InFlight<'r, E>,
+    held: Option<(E::Buffers, Reservation)>,
 }
 
-impl<S> std::ops::Deref for Lent<'_, '_, S> {
-    type Target = BlockBuffers;
+impl<E: EdgeTable> std::ops::Deref for Lent<'_, '_, E> {
+    type Target = E::Buffers;
 
-    fn deref(&self) -> &BlockBuffers {
+    fn deref(&self) -> &E::Buffers {
         &self.held.as_ref().expect("held until dropped").0
     }
 }
 
-impl<S> std::ops::DerefMut for Lent<'_, '_, S> {
-    fn deref_mut(&mut self) -> &mut BlockBuffers {
+impl<E: EdgeTable> std::ops::DerefMut for Lent<'_, '_, E> {
+    fn deref_mut(&mut self) -> &mut E::Buffers {
         &mut self.held.as_mut().expect("held until dropped").0
     }
 }
 
-impl<S> Drop for Lent<'_, '_, S> {
+impl<E: EdgeTable> Drop for Lent<'_, '_, E> {
     fn drop(&mut self) {
         let me = std::ptr::from_ref(self.in_flight).addr();
         HOLDING.with(|h| {
@@ -647,9 +611,9 @@ impl<S> Drop for Lent<'_, '_, S> {
     }
 }
 
-impl<'a, 'd, S: ByteSource + Sync, D: ByteSource + Sync, T: FromRow> Rows<'a, 'd, S, D, T> {
+impl<'a, 'd, E: EdgeTable, D: ByteSource + Sync, T: FromRow> Rows<'a, 'd, E, D, T> {
     pub(super) fn new(
-        input: &super::Input<'a, 'd, S, D>,
+        input: &super::Input<'a, 'd, E, D>,
         graph: GraphOptions,
         progress: &'a dyn Progress,
         threads: usize,
@@ -657,20 +621,19 @@ impl<'a, 'd, S: ByteSource + Sync, D: ByteSource + Sync, T: FromRow> Rows<'a, 'd
         cache: Option<Cache>,
     ) -> Result<Self, MemoryError> {
         let super::Input {
-            reader,
+            table,
             dictionary,
             fingerprints,
             ..
         } = *input;
         let blocks = fingerprints.blocks();
-        let in_flight = InFlight::new(reader, memory, threads, blocks, piece_bytes::<S, T>(reader));
+        let in_flight = InFlight::new(table, memory, threads, blocks, batch_bytes::<E, T>(table));
         in_flight.fill()?;
         let kept = cache.and_then(|c| {
             // A map of its own per piece, in whole pages: a piece holds 32 Ki rows
             // (512 KiB), and the cache at most an eighth of the budget, so the maps
             // stay below `vm.max_map_count` up to a budget of about 256 GB.
-            let pieces = c.rows.div_ceil(widen(reader.piece_rows()))
-                + widen(blocks).saturating_mul(widen(reader.block_pieces()));
+            let pieces = (table.block_sizes()).most_batches(c.rows, widen(blocks));
             kept_bytes(
                 c.rows.saturating_mul(cache_bytes_per_row::<T>()),
                 pieces,
@@ -687,11 +650,12 @@ impl<'a, 'd, S: ByteSource + Sync, D: ByteSource + Sync, T: FromRow> Rows<'a, 'd
             None => None,
         };
         Ok(Self {
-            reader,
+            table,
             dictionary,
             graph,
             fingerprints,
             progress,
+            on_invalid: table.columns().on_invalid,
             in_flight,
             cache,
         })
@@ -726,19 +690,29 @@ impl<'a, 'd, S: ByteSource + Sync, D: ByteSource + Sync, T: FromRow> Rows<'a, 'd
         }
     }
 
-    /// The rows of `batch`, whose first row is at position `at`, whose two keys are in
+    /// The rows of `edges`, whose first row is at position `at`, whose two keys are in
     /// the dictionary.
-    fn map(&self, batch: &Batch, at: u64) -> Result<Mapped<T>, BuildError> {
-        // Reserved with the piece (`piece_bytes`), or as the mapped rows when kept.
-        let mut rows = buffer(&self.in_flight.memory, batch.len(), IN_FLIGHT)?;
-        for row in 0..batch.len() {
-            let source = self.dictionary.id_of_member(batch.source.key(row))?;
-            let target = self.dictionary.id_of_member(batch.target.key(row))?;
-            if let (Some(u), Some(v)) = (source, target) {
-                let pair = u64::from(u.get()) << 32 | u64::from(v.get());
-                rows.push((pair, T::payload(batch, row, at + widen(row))));
-            }
-        }
+    fn map(&self, edges: &Edges<'_>, at: u64) -> Result<Mapped<T>, BuildError> {
+        // Reserved with the piece (`batch_bytes`), or as the mapped rows when kept.
+        let mut rows = buffer(&self.in_flight.memory, edges.len(), IN_FLIGHT)?;
+        // The source before, and its id: in rows sorted by source, that of the next one too.
+        let mut last = None;
+        edges.source.rows(
+            edges.target,
+            #[inline(always)]
+            |row, source, target| {
+                let u = match last {
+                    Some((key, id)) if key == source => id,
+                    _ => self.dictionary.id_of_member(source)?,
+                };
+                last = Some((source, u));
+                if let (Some(u), Some(v)) = (u, self.dictionary.id_of_member(target)?) {
+                    let pair = u64::from(u.get()) << 32 | u64::from(v.get());
+                    rows.push((pair, T::payload(edges, row, at + widen(row))));
+                }
+                Ok::<_, DictionaryError>(())
+            },
+        )?;
         Ok(rows)
     }
 }
@@ -756,7 +730,7 @@ pub(super) trait Items<T>: Sync {
     fn held(&self) -> u64;
 }
 
-impl<S: ByteSource + Sync, D: ByteSource + Sync, T: FromRow> Items<T> for Rows<'_, '_, S, D, T> {
+impl<E: EdgeTable, D: ByteSource + Sync, T: FromRow> Items<T> for Rows<'_, '_, E, D, T> {
     fn blocks(&self) -> usize {
         self.fingerprints.blocks()
     }
@@ -779,29 +753,19 @@ impl<S: ByteSource + Sync, D: ByteSource + Sync, T: FromRow> Items<T> for Rows<'
             return Ok(counts);
         }
         let mut buffers = self.in_flight.take()?;
-        let mut pieces = self
-            .reader
-            .read_block_into(block, &mut buffers)
-            .map_err(|e| {
-                if truncated(&e) {
-                    BuildError::InputChanged
-                } else {
-                    e.into()
-                }
-            })?;
         let mut digest = Digest::default();
         let mut kept = Vec::new();
-        let mut at = widen(block) << 32;
-        while let Some(batch) = pieces.next() {
-            digest.add(batch);
-            let rows = self.map(batch, at)?;
-            let read = widen(batch.len());
+        let mut at = self.table.first_row(block);
+        (self.table).read_block(block, &mut buffers, None, |edges| {
+            digest.add(&edges);
+            let rows = self.map(&edges, at)?;
+            let read = widen(edges.len());
             at += read;
             counts.rows += read;
             counts.rejected += read - widen(rows.len());
             // Identifiers that do not fit their kind were refused after the first pass,
             // so under `Refuse` a row left out here was not there then.
-            if counts.rejected > 0 && self.reader.on_invalid() == OnInvalid::Refuse {
+            if counts.rejected > 0 && self.on_invalid == OnInvalid::Refuse {
                 return Err(BuildError::InputChanged);
             }
             self.send(&rows, &mut counts, &mut f);
@@ -813,7 +777,8 @@ impl<S: ByteSource + Sync, D: ByteSource + Sync, T: FromRow> Items<T> for Rows<'
                 }
                 kept.push(rows);
             }
-        }
+            Ok(())
+        })?;
         if !self.fingerprints.check(block, digest) {
             return Err(BuildError::InputChanged);
         }
@@ -997,7 +962,7 @@ mod tests {
     use everygraph_core::{Budget, MemorySource};
 
     use super::*;
-    use crate::text::TextOptions;
+    use crate::text::{TextOptions, TextReader};
 
     /// What the blocks in flight reserve is reserved once, before any is made, and given
     /// back on every path: a set given back, one more made for a thread that holds one,
@@ -1009,9 +974,9 @@ mod tests {
         let reader =
             TextReader::open_with_chunk(MemorySource::new(&text[..]), &TextOptions::default(), 64)
                 .unwrap();
-        let blocks = reader.blocks().unwrap().unwrap();
+        let blocks = EdgeTable::blocks(&reader).unwrap();
         assert!(blocks > 2);
-        let per = reader.block_memory() + 10;
+        let per = reader.block_sizes().memory + 10;
         let refused = Memory::from(Arc::new(Budget::new(2 * per - 1)));
         assert!(
             InFlight::new(&reader, &refused, 2, blocks, 10)

@@ -9,6 +9,7 @@ use super::PARAMETERS;
 #[cfg(doc)]
 use super::{keys, lists};
 use crate::ids;
+use crate::table::{Column, Columns};
 use crate::text::{Layout as TextLayout, OnInvalid, Times};
 
 /// What happens to a row from a node to itself (`docs/spec/graph-semantics.md` § 2.3).
@@ -100,7 +101,7 @@ impl BuildOptions {
     }
 }
 
-/// The parameters that a build of the text read as `layout` with `graph` records in its
+/// The parameters that a build of a table read as `columns` with `graph` records in its
 /// provenance, before what the build itself finds (graph order, isolated nodes): the
 /// direction, self-loops, duplicates, the identifier type, the source and target
 /// columns, the weight and time columns when there are, whether these are names of a header
@@ -110,7 +111,8 @@ impl BuildOptions {
 /// parameters from the same input make the same graph, so a file whose provenance holds
 /// these is the cache of that build (`docs/api-sketch.md` § 2.7).
 #[must_use]
-pub fn parameters(graph: &GraphOptions, layout: &TextLayout) -> BTreeMap<String, String> {
+pub fn parameters(graph: &GraphOptions, columns: impl Into<Columns>) -> BTreeMap<String, String> {
+    let columns = columns.into();
     let self_loops = match graph.self_loops {
         SelfLoops::Drop => "drop",
         SelfLoops::Keep => "keep",
@@ -120,35 +122,39 @@ pub fn parameters(graph: &GraphOptions, layout: &TextLayout) -> BTreeMap<String,
         Duplicates::Collapse => "collapse",
         Duplicates::Sum => "sum",
     };
-    let times = layout.times.map(|times| match times {
+    let times = columns.times.map(|times| match times {
         Times::Numbers => "as written",
         Times::Dates => "dates",
         Times::Since1970(unit) => unit.name(),
     });
-    let name = |at: Option<usize>| at.map(|at| layout.column_name(at));
     let read = [
-        Some(layout.source),
-        Some(layout.target),
-        layout.weight,
-        layout.time,
+        Some(columns.source),
+        Some(columns.target),
+        columns.weight,
+        columns.time,
     ];
-    let positions = read.map(|at| at.map_or_else(|| "-".to_owned(), |at| (at + 1).to_string()));
+    let position = |column: &Option<Column>| match column {
+        Some(column) => (column.position + 1).to_string(),
+        None => "-".to_owned(),
+    };
+    let positions = read.each_ref().map(position).join(",");
+    let [source, target, weight, time] = read.map(|column| column.map(|column| column.name));
     let values = [
         Some(graph.directed.to_string()),
         Some(self_loops.into()),
         Some(duplicates.into()),
         // The reader has settled which: never `auto`.
-        Some(layout.ids.name().into()),
-        name(Some(layout.source)),
-        name(Some(layout.target)),
-        name(layout.weight),
-        name(layout.time),
-        Some(layout.header.is_some().to_string()),
-        Some(positions.join(",")),
+        Some(columns.ids.name().into()),
+        source,
+        target,
+        weight,
+        time,
+        Some(columns.header.to_string()),
+        Some(positions),
         times.map(str::to_owned),
-        Some((layout.comments.lines > 0).to_string()),
-        Some((layout.on_invalid == OnInvalid::Skip).to_string()),
-        Some(layout.reads_zeros().to_string()),
+        Some(columns.comments.to_string()),
+        Some((columns.on_invalid == OnInvalid::Skip).to_string()),
+        Some(columns.drops_zeros.to_string()),
     ];
     PARAMETERS
         .into_iter()

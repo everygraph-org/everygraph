@@ -17,7 +17,7 @@ use super::build::{
 use super::dense::{DenseBits, RankBitmap, SetBytes};
 use super::hash::{KeyHash, index};
 use super::kind::{
-    IdColumnType, Key, KeyKind, MAX_FIXED_WIDTH, MAX_KEY_BYTES, dense_base, dense_index,
+    IdColumnType, Key, KeyKind, MAX_FIXED_WIDTH, MAX_KEY_BYTES, dense_base, dense_index, int_code,
 };
 use super::lengths::KeyLengths;
 use super::mphf::{Mphf, Part, PartRow, part_shape};
@@ -727,11 +727,7 @@ impl<'a, S: ByteSource> Dictionary<'a, S> {
     /// A section could not be read, or holds a value it cannot hold
     /// ([`DictionaryError::Corrupt`]).
     pub fn lookup(&self, key: Key<'_>) -> Result<Option<NodeId>, DictionaryError> {
-        let mut buf = [0_u8; MAX_FIXED_WIDTH];
-        let Some(norm) = self.normalize(key, &mut buf) else {
-            return Ok(None);
-        };
-        self.lookup_normalized(norm, true)
+        self.id_of(key, true)
     }
 
     /// The id of `key`, which must be one of the dictionary's keys: the key read back
@@ -744,14 +740,38 @@ impl<'a, S: ByteSource> Dictionary<'a, S> {
     /// A section could not be read, or holds a value it cannot hold
     /// ([`DictionaryError::Corrupt`]).
     pub fn id_of_member(&self, key: Key<'_>) -> Result<Option<NodeId>, DictionaryError> {
-        let mut buf = [0_u8; MAX_FIXED_WIDTH];
-        let Some(norm) = self.normalize(key, &mut buf) else {
-            return Ok(None);
-        };
-        self.lookup_normalized(norm, false)
+        self.id_of(key, false)
     }
 
-    fn lookup_normalized(
+    /// The id of `key`, whose bytes are compared with the key read back when `verify`. The
+    /// keys of a bitmap are integers, looked up without their bytes.
+    #[inline]
+    fn id_of(&self, key: Key<'_>, verify: bool) -> Result<Option<NodeId>, DictionaryError> {
+        if let Some(bitmap) = &self.dense {
+            return self.id_in(bitmap, int_code(self.header.column, key));
+        }
+        let mut buf = [0_u8; MAX_FIXED_WIDTH];
+        match self.normalize(key, &mut buf) {
+            Some(norm) => self.id_of_normalized(norm, verify),
+            None => Ok(None),
+        }
+    }
+
+    /// The id in `bitmap` of the integer key of `code`.
+    #[inline]
+    fn id_in(
+        &self,
+        bitmap: &RankBitmap,
+        code: Option<u64>,
+    ) -> Result<Option<NodeId>, DictionaryError> {
+        let bit = code.and_then(|code| dense_index(self.header.column, code));
+        match bit.and_then(|bit| bitmap.rank(bit)) {
+            Some(rank) => self.rank_to_id(rank).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    fn id_of_normalized(
         &self,
         norm: &[u8],
         verify: bool,
@@ -759,11 +779,8 @@ impl<'a, S: ByteSource> Dictionary<'a, S> {
         if self.header.n == 0 {
             return Ok(None);
         }
-        if let Some(d) = &self.dense {
-            let Some(rank) = dense_index(self.header.column, norm).and_then(|i| d.rank(i)) else {
-                return Ok(None);
-            };
-            return self.rank_to_id(rank).map(Some);
+        if let Some(bitmap) = &self.dense {
+            return self.id_in(bitmap, norm.try_into().ok().map(u64::from_be_bytes));
         }
         let slot = u64::from(self.mphf.eval(KeyHash::of(norm, self.header.hash_seed)));
         let id = self.checked_id(read_u32(self.sec(Sec::SlotToId).expect("validated"), slot)?)?;
@@ -835,7 +852,12 @@ impl<'a, S: ByteSource> Dictionary<'a, S> {
                 &mut last,
             )
             .ok()
-            .and_then(|()| dense_index(self.header.column, &last))
+            .and_then(|()| {
+                dense_index(
+                    self.header.column,
+                    last.try_into().ok().map(u64::from_be_bytes)?,
+                )
+            })
             .unwrap_or(u32::MAX);
         let bits = DenseBits::bytes_at_most(n, largest);
         Ok(Working {
@@ -972,7 +994,7 @@ impl<'a, S: ByteSource> Dictionary<'a, S> {
                     // `n` is below 2^32 (checked when the header was decoded).
                     let id = NodeId::new(u32::try_from(id).unwrap_or(u32::MAX));
                     self.normalized_key(id, &mut key)?;
-                    if self.lookup_normalized(&key, true)? == Some(id) {
+                    if self.id_of_normalized(&key, true)? == Some(id) {
                         Ok(())
                     } else {
                         Err(DictionaryError::Corrupt(

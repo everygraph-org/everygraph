@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use everygraph_core::{ByteSource, ReadError};
 
+pub mod arrays;
 pub mod build;
 // Positioned reads through `FileExt`; its tests (heap_peak, retention) are Unix-only.
 #[cfg(unix)]

@@ -764,9 +764,9 @@ mod tests {
     use super::super::{Collector, lock};
     use super::*;
     use crate::ids::dict::SectionWriters;
-    use crate::ids::kind::{IdColumnType, Key, KeyKind};
+    use crate::ids::kind::{IdColumnType, Key, KeyKind, Keys};
     use crate::ids::scratch::Scatter;
-    use crate::ids::{BuildOptions, MemoryScratch};
+    use crate::ids::{Batches, BuildOptions, MemoryScratch};
 
     impl Passes<'_> {
         /// The most the passes hold when they start with `room` bytes free: the build takes
@@ -842,11 +842,7 @@ mod tests {
             Ok(())
         }
 
-        fn read_chunk(
-            &self,
-            _: usize,
-            _: &mut dyn FnMut(u64, Key<'_>) -> Result<(), DictionaryError>,
-        ) -> Result<(), DictionaryError> {
+        fn read_chunk(&self, _: usize, _: &mut Batches<'_>) -> Result<(), DictionaryError> {
             Ok(())
         }
     }
@@ -974,15 +970,15 @@ mod tests {
             1
         }
 
-        fn read_chunk(
-            &self,
-            _: usize,
-            f: &mut dyn FnMut(u64, Key<'_>) -> Result<(), DictionaryError>,
-        ) -> Result<(), DictionaryError> {
-            for i in 0..50_000 {
-                f(i, Key::Bytes(format!("{i:09}").as_bytes()))?;
-            }
-            Ok(())
+        fn read_chunk(&self, _: usize, f: &mut Batches<'_>) -> Result<(), DictionaryError> {
+            let text: String = (0..50_000).map(|i| format!("{i:09}")).collect();
+            let ends: Vec<_> = (1..=50_000).map(|i| 9 * i).collect();
+            let keys = Keys::Bytes {
+                bytes: text.as_bytes(),
+                first: 0,
+                ends: &ends,
+            };
+            f(0, &[keys])
         }
     }
 

@@ -221,6 +221,8 @@ pub(super) struct ChunkPlan {
     /// most values of a data page; 0 for an encoding the chunk does not use.
     pub(super) pages: [usize; ENCODINGS],
     pub(super) values: [usize; ENCODINGS],
+    /// Its data pages.
+    pub(super) data_pages: u64,
 }
 
 impl ChunkPlan {
@@ -340,6 +342,7 @@ pub(super) fn walk<S: ByteSource>(
             }
             Kind::Data | Kind::DataV2 => {
                 data = true;
+                plan.data_pages += 1;
                 let values = u64::from(h.values);
                 if values > left {
                     return Err(invalid(
@@ -410,10 +413,6 @@ fn check_sizes(codec: Codec, h: &Header) -> Result<(), ParquetError> {
     Ok(())
 }
 
-fn changed() -> ParquetError {
-    invalid("a page header changed while the file was read")
-}
-
 /// A position among the pages of a column chunk whose headers [`walk`] checked.
 struct Cursor<S> {
     source: Arc<S>,
@@ -450,7 +449,7 @@ impl<S: ByteSource> Cursor<S> {
                 return Ok(None);
             }
             if self.at >= self.end {
-                return Err(changed());
+                return Err(ParquetError::Changed);
             }
             let cap = self.header.capacity();
             let h = read_header(
@@ -458,7 +457,13 @@ impl<S: ByteSource> Cursor<S> {
                 self.at,
                 self.end,
                 &mut self.header,
-                &mut |n| if n > cap { Err(changed()) } else { Ok(()) },
+                &mut |n| {
+                    if n > cap {
+                        Err(ParquetError::Changed)
+                    } else {
+                        Ok(())
+                    }
+                },
             )?;
             let p = &self.plan;
             let walked = match h.kind {
@@ -476,7 +481,7 @@ impl<S: ByteSource> Cursor<S> {
                 || (self.codec != Codec::Uncompressed && h.compressed > p.compressed)
                 || widen(h.len + h.compressed) > self.end - self.at
             {
-                return Err(changed());
+                return Err(ParquetError::Changed);
             }
             check_sizes(self.codec, &h)?;
             if h.kind != Kind::Other {

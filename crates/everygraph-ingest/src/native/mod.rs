@@ -30,6 +30,7 @@ use crate::build::{
     self, BuildError, BuildOptions, BuildPhase, Checked, Keys, PROVENANCE, Progress, Report,
 };
 use crate::ids::Scratch;
+use crate::table::EdgeTable;
 use crate::text::{PlainCopy, SCRATCH_IN_MEMORY, TextError, TextReader};
 
 /// Spill files in a directory. On Unix every file is unlinked as soon as it is made, so
@@ -444,7 +445,7 @@ impl<F: Store> Drop for Partial<'_, F> {
     }
 }
 
-/// Builds the graph of the plain-text `reader` for `job`, from the phases it keeps on:
+/// Builds the graph of the rows of `table` for `job`, from the phases it keeps on:
 /// [`build::keys`] unless `identifiers` is kept, then [`build::lists`] unless `building`
 /// is kept, each kept as it finishes. The graph is committed with `provenance`, read
 /// back and checked ([`build::check`], the phase `checking`), and put at `output`. A
@@ -475,8 +476,8 @@ impl<F: Store> Drop for Partial<'_, F> {
     clippy::too_many_arguments,
     reason = "a build's inputs, its job, its sink and its caller's gate"
 )]
-pub fn write<S: ByteSource + Sync, Sc: Scratch, F: Store>(
-    reader: &TextReader<S>,
+pub fn write<E: EdgeTable, Sc: Scratch, F: Store>(
+    table: &E,
     options: &BuildOptions,
     memory: &Memory,
     scratch: &Sc,
@@ -505,13 +506,13 @@ pub fn write<S: ByteSource + Sync, Sc: Scratch, F: Store>(
         keep()
     };
     let keys = || -> Result<Keys<'_, F::Source>, WriteError> {
-        let header = reader.holds().header;
+        let header = table.holds().header;
         if job.kept(BuildPhase::Identifiers) {
             let mut keys = job.keys(header, options.threads, memory)?;
             keys.decide(memory, progress)?;
             return Ok(keys);
         }
-        let keys = build::keys(reader, options, memory, scratch, progress)?;
+        let keys = build::keys(table, options, memory, scratch, progress)?;
         let threads = keys.threads();
         let kept = job.keep_keys(&keys, memory)?;
         drop((keys, kept));
@@ -522,7 +523,7 @@ pub fn write<S: ByteSource + Sync, Sc: Scratch, F: Store>(
         Output::Memory => {
             let keys = keys()?;
             let sink = MemorySource::new(Vec::new());
-            let unfinished = build::lists(reader, &keys, options, memory, scratch, sink, progress)?;
+            let unfinished = build::lists(table, &keys, options, memory, scratch, sink, progress)?;
             drop(keys);
             let threads = unfinished.threads();
             let (sink, report) = unfinished.commit(Provenance {
@@ -552,7 +553,7 @@ pub fn write<S: ByteSource + Sync, Sc: Scratch, F: Store>(
                         .map_err(io_error(&partial_path))?;
                     let mut partial = Partial(store, Some(partial_path.clone()));
                     let unfinished =
-                        build::lists(reader, &keys, options, memory, scratch, sink, progress)?;
+                        build::lists(table, &keys, options, memory, scratch, sink, progress)?;
                     drop(keys);
                     threads = unfinished.threads();
                     let (sink, report) = unfinished.commit(Provenance {
