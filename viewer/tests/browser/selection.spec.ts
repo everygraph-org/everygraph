@@ -524,6 +524,12 @@ test("lines, markers and bars that say something have a contrast of 3 to 1, and 
       await selected(viewer, { kind: "region", id: 1 });
       expect(await least("lit"), what).toBeGreaterThan(2.9);
 
+      // With one of them lit, the others are taken back.
+      await selected(viewer, { kind: "region", id: 2 });
+      const back = await least("lines");
+      if (asked === "more") expect(back, what).toBeGreaterThan(2.9);
+      else expect(back, `${what}: the others recede more`).toBeLessThan(rest);
+
       const [bar, behind, surface, plate, canvas] = await viewer.evaluate(() => {
         const root = document.querySelector("div")!.shadowRoot!;
         const pixel = document.createElement("canvas").getContext("2d", { willReadFrequently: true })!;

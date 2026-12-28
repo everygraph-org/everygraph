@@ -53,7 +53,7 @@ export interface Shown {
   readonly labels: readonly LabelPlace[];
   /** What is written over them: the markers, then the amounts of the strongest lines that are lit. */
   readonly plates: readonly Plate[];
-  /** Those with both ends in the view, but for the dashes; without those that are lit. */
+  /** Those of the zoom with both ends in the view, but for the dashes. */
   readonly lines: readonly Line[];
   /** The degree of a node under the pointer that has more links than are lit; null for any other thing. */
   readonly degree: bigint | null;
