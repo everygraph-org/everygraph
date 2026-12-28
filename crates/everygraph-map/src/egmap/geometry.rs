@@ -123,7 +123,7 @@ pub(crate) fn inside(disc: Disc, outer: Disc) -> bool {
 }
 
 /// Whether two discs do not overlap; they may touch (§ 3.5).
-pub(super) fn apart(a: Disc, b: Disc) -> bool {
+pub(crate) fn apart(a: Disc, b: Disc) -> bool {
     let (dx, dy) = (
         f64::from(a.0) - f64::from(b.0),
         f64::from(a.1) - f64::from(b.1),
