@@ -31,8 +31,9 @@ the region.
 
 **A region where Leiden finds one community is one leaf, at any size:** a star, a clique, a random
 part, nodes without an edge between them. A leaf of more than 64 nodes therefore says that the
-graph has no groups there. The layout bounds what such a leaf costs
-([ADR 0017](0017-layout-disc-packing.md)), and a tile holds only what is in its square.
+graph has no groups there. A tile holds only what is in its square, and the layout bounds the
+matrices of such a leaf. It does not bound its pairs: the largest leaf sets the least budget of a
+layout ([ADR 0017](0017-layout-disc-packing.md)).
 
 **Above T there is a super level** when T needs more than 63 communities to cover 90 % of the
 nodes that have an edge.

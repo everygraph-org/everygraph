@@ -59,8 +59,9 @@ graph larger than memory, and be readable: things that are linked are near.
 NP₁ says how well the nearest nodes on the map agree with the neighbours in the graph, from 0 to
 1. The global measure is Spearman's ρ between the distance on the map and the distance in hops.
 "Before" is this layout without the rules on small graphs: no room, turn, pull or twins, and a
-star cut into parts of 64. All figures here are exploratory
-(`bench/results/small-graphs/exploratory/`).
+star cut into parts of 64. All figures here are exploratory. Those of this layout are in
+`bench/results/small-graphs/exploratory/`. Those of DRGraph, and the agreement of com-orkut, are
+of an earlier record (`git show 3ee50142d:docs/adr/0017-layout-disc-packing.md`).
 
 | Graph | NP₁: before, now, DRGraph | Agreement of the 10 nearest with known communities: before, now, DRGraph | Global measure: before, now, DRGraph | Instructions, now over before |
 |---|---|---|---|--:|
@@ -68,7 +69,7 @@ star cut into parts of 64. All figures here are exploratory
 | com-orkut | 0.135, 0.143, 0.002 | 0.59, not measured, 0.04 | 0.30, 0.35, 0.55 | 1.17 |
 | roadNet-CA | 0.765, 0.763, 0.165 | none known | 0.71, 0.73, 0.11 | 1.17 |
 | web-google | 0.316, 0.346, 0.100 | none known | 0.05, 0.09, 0.02 | 0.50 |
-| com-youtube | 0.316, 0.377, not measured | 0.285, 0.288, not measured | −0.05, −0.05, not measured | 0.43 |
+| com-youtube | 0.316, 0.378, not measured | 0.285, 0.288, not measured | −0.05, −0.05, not measured | 0.43 |
 
 Among the regions of a level the ten strongest neighbours are kept as well or better at the
 deepest level (0.19 to 0.20 on com-livejournal, 0.24 to 0.26 on com-orkut) and at the second. At
@@ -76,9 +77,8 @@ the top level, of 26 to 64 regions, no change is larger than two standard errors
 web-google, which gains.
 
 It is ahead near a node and behind far from it, which is the claim above. The work falls where the
-discs started on top of each other, and grows by the pass that turns the regions. That pass looks
-up the leaf of both ends of each link, so on a large graph the processor time grows more than the
-instructions: 1.6 times on com-orkut and 1.2 on com-livejournal and roadNet-CA (one run each).
+discs started on top of each other, and grows by the pass that turns the regions. The time of that
+pass on the largest graphs is not measured yet.
 
 **On small graphs,** 18 of 24 to 4,039 nodes with straight links, against the layout of
 Fruchterman and Reingold in two libraries, at their defaults. `docs/FINDINGS.md`, "The map", has
@@ -95,13 +95,17 @@ geometric mean of the crossings moves by less than 1.5 %, and the stress by less
 
 - *At most half covered.* Discs of one size cover at most 0.91 of the plane, and pushed at random
   about 0.8, so at half each has a way out. It is flat from 0.33 to 0.71.
-- *A pull of 0.1, in the last 10 sweeps.* Without the pull there are 7 % more crossings. From
-  0.05 to 0.2 the crossings fall by 6 % and NP₁ by 0.02. It is flat from 5 to 15 sweeps.
+- *A pull of 0.1, in the last 10 sweeps.* The sweeps are flat from 5 to 15. The pull is not: it is
+  a compromise that rests on these 12 graphs. Without it there are 7 % more crossings, and from
+  0.05 to 0.2 the crossings fall by 6 % and NP₁ by 0.02.
 - *A gap of 0.7 between two children without a path of links,* as a share of the farthest pair
-  with one. At a half, one of the two is at the edge of the group of the other. It is flat
-  from 0.5 to 1.2, and a nearer group leaves more room for the discs.
+  with one. At a half, one of the two is at the edge of the group of the other. The small
+  graphs are flat from 0.5 to 1.2, so the choice rests on the large ones, and there on web-google
+  alone: 0.7 gives it 10 % more area than 1.2, com-youtube and com-livejournal 1 %, and com-orkut
+  and roadNet-CA nothing.
 - *Three twins.* Two make no ring. Without twins a ring of cliques has 25 % more crossings, karate
-  16 % more and Les Misérables 8 % fewer, NP₁ falls by 0.02, and a star has no closed form.
+  16 % more and Les Misérables 8 % fewer, NP₁ falls by 0.02, and a star has no closed form. From 5
+  twins on, in place of 3, there are 1.2 % fewer crossings, and NP₁ falls by 0.012.
 - *6 rings, and a spiral with a step of 1.21 radii.* No constant of taste: past 6 rings the spiral is
   the narrowest form for nearly every count, and 1.21 is the least step at which no two of its
   discs overlap, for any disc in the middle.
@@ -141,6 +145,9 @@ Tried, and not taken:
   emptier. The star of 301 nodes gains 69 %.
 - The pull costs neighbours on large graphs: NP₁ is 0.003 to 0.006 higher without it. It stays, for
   the small ones.
+- **The largest leaf sets the least budget.** All pairs of a leaf are in one batch: at most 16
+  bytes a pair and 40 a node. On one thread the least budget of a star of 1,000,001 nodes goes from
+  32 to 91 MB.
 - To read the pairs of a batch takes 40 bytes a node more than the pairs. A thread needs up to
   4 MiB to place in, in place of 68 KiB. So the least budget grows: with 8 threads from 40 to
   113 MB on web-google, and from 156 to 205 MB on com-livejournal.

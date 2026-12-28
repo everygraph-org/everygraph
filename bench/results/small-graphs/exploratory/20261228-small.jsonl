@@ -7,7 +7,7 @@
 {"graph": "star-301", "nodes": 301, "edges": 300, "layout": "networkx", "crossings": 0.0, "stress": 0.1752, "np1": 0.003}
 {"graph": "star-301", "nodes": 301, "edges": 300, "layout": "igraph", "crossings": 0.0, "stress": 0.1752, "np1": 0.003}
 {"graph": "path-100", "nodes": 100, "edges": 99, "layout": "everygraph before", "crossings": 7, "stress": 0.3185, "np1": 0.88, "regions": 11, "node_area": 0.0306}
-{"graph": "path-100", "nodes": 100, "edges": 99, "layout": "everygraph", "crossings": 0, "stress": 0.0298, "np1": 0.993, "regions": 11, "node_area": 0.0305}
+{"graph": "path-100", "nodes": 100, "edges": 99, "layout": "everygraph", "crossings": 0, "stress": 0.0312, "np1": 0.993, "regions": 11, "node_area": 0.0305}
 {"graph": "path-100", "nodes": 100, "edges": 99, "layout": "networkx", "crossings": 9.0, "stress": 0.3964, "np1": 0.72}
 {"graph": "path-100", "nodes": 100, "edges": 99, "layout": "igraph", "crossings": 1.0, "stress": 0.1571, "np1": 0.97}
 {"graph": "cycle-100", "nodes": 100, "edges": 100, "layout": "everygraph before", "crossings": 7, "stress": 0.4222, "np1": 0.867, "regions": 11, "node_area": 0.0855}
@@ -27,7 +27,7 @@
 {"graph": "caterpillar", "nodes": 100, "edges": 99, "layout": "networkx", "crossings": 16.0, "stress": 0.2075, "np1": 0.206}
 {"graph": "caterpillar", "nodes": 100, "edges": 99, "layout": "igraph", "crossings": 0.0, "stress": 0.0551, "np1": 0.235}
 {"graph": "tree-255", "nodes": 255, "edges": 254, "layout": "everygraph before", "crossings": 26, "stress": 0.167, "np1": 0.887, "regions": 17, "node_area": 0.1638}
-{"graph": "tree-255", "nodes": 255, "edges": 254, "layout": "everygraph", "crossings": 21, "stress": 0.1666, "np1": 0.883, "regions": 17, "node_area": 0.165}
+{"graph": "tree-255", "nodes": 255, "edges": 254, "layout": "everygraph", "crossings": 21, "stress": 0.1665, "np1": 0.883, "regions": 17, "node_area": 0.165}
 {"graph": "tree-255", "nodes": 255, "edges": 254, "layout": "networkx", "crossings": 90.0, "stress": 0.1912, "np1": 0.129}
 {"graph": "tree-255", "nodes": 255, "edges": 254, "layout": "igraph", "crossings": 9.0, "stress": 0.151, "np1": 0.234}
 {"graph": "cliques-2x12", "nodes": 24, "edges": 133, "layout": "everygraph before", "crossings": 756, "stress": 0.1298, "np1": 0.866, "regions": 3, "node_area": 0.2815}
@@ -51,7 +51,7 @@
 {"graph": "women", "nodes": 32, "edges": 89, "layout": "networkx", "crossings": 203.0, "stress": 0.1217, "np1": 0.301}
 {"graph": "women", "nodes": 32, "edges": 89, "layout": "igraph", "crossings": 203.0, "stress": 0.1199, "np1": 0.298}
 {"graph": "ba-300", "nodes": 300, "edges": 596, "layout": "everygraph before", "crossings": 8070, "stress": 0.2569, "np1": 0.377, "regions": 16, "node_area": 0.2187}
-{"graph": "ba-300", "nodes": 300, "edges": 596, "layout": "everygraph", "crossings": 7440, "stress": 0.2394, "np1": 0.375, "regions": 16, "node_area": 0.2292}
+{"graph": "ba-300", "nodes": 300, "edges": 596, "layout": "everygraph", "crossings": 7440, "stress": 0.2394, "np1": 0.373, "regions": 16, "node_area": 0.2292}
 {"graph": "ba-300", "nodes": 300, "edges": 596, "layout": "networkx", "crossings": 7528.0, "stress": 0.1675, "np1": 0.019}
 {"graph": "ba-300", "nodes": 300, "edges": 596, "layout": "igraph", "crossings": 5860.0, "stress": 0.1511, "np1": 0.017}
 {"graph": "ws-200", "nodes": 200, "edges": 400, "layout": "everygraph before", "crossings": 390, "stress": 0.2539, "np1": 0.791, "regions": 15, "node_area": 0.1637}
@@ -63,10 +63,10 @@
 {"graph": "planted-4x30", "nodes": 120, "edges": 571, "layout": "networkx", "crossings": 4896.0, "stress": 0.13, "np1": 0.262}
 {"graph": "planted-4x30", "nodes": 120, "edges": 571, "layout": "igraph", "crossings": 4744.0, "stress": 0.1285, "np1": 0.266}
 {"graph": "gnm-500", "nodes": 500, "edges": 1000, "layout": "everygraph before", "crossings": 25101, "stress": 0.2688, "np1": 0.375, "regions": 28, "node_area": 0.2074}
-{"graph": "gnm-500", "nodes": 500, "edges": 1000, "layout": "everygraph", "crossings": 22832, "stress": 0.2614, "np1": 0.344, "regions": 28, "node_area": 0.219}
+{"graph": "gnm-500", "nodes": 500, "edges": 1000, "layout": "everygraph", "crossings": 22832, "stress": 0.2614, "np1": 0.346, "regions": 28, "node_area": 0.219}
 {"graph": "gnm-500", "nodes": 500, "edges": 1000, "layout": "networkx", "crossings": 16400.0, "stress": 0.1744, "np1": 0.026}
 {"graph": "gnm-500", "nodes": 500, "edges": 1000, "layout": "igraph", "crossings": 16476.0, "stress": 0.1674, "np1": 0.023}
 {"graph": "facebook", "nodes": 4039, "edges": 88234, "layout": "everygraph before", "crossings": 71808144, "stress": 0.1641, "np1": 0.346, "regions": 199, "node_area": 0.1212}
-{"graph": "facebook", "nodes": 4039, "edges": 88234, "layout": "everygraph", "crossings": 65362879, "stress": 0.1588, "np1": 0.387, "regions": 199, "node_area": 0.1043}
+{"graph": "facebook", "nodes": 4039, "edges": 88234, "layout": "everygraph", "crossings": 65362724, "stress": 0.1581, "np1": 0.387, "regions": 199, "node_area": 0.1043}
 {"graph": "facebook", "nodes": 4039, "edges": 88234, "layout": "networkx", "crossings": 84117957.0, "stress": 0.2116, "np1": 0.173}
 {"graph": "facebook", "nodes": 4039, "edges": 88234, "layout": "igraph", "crossings": 69073847.0, "stress": 0.1488, "np1": 0.208}

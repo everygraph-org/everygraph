@@ -49,6 +49,9 @@ the warnings of the run, the bytes that it read from the disk and the peak of it
   20,000 nodes for NP₁, 60 sources with 2,000 nodes each for the stress and Spearman's ρ, 10,000
   regions of a depth for the neighbours kept among regions (`np10`: value, standard error, number
   of regions). `gt10` is the share of the 10 nearest nodes in the same known community.
+  `measures_of` is the commit whose places they are of: `897b9126c` had a finer unit for the sums
+  of directions, and its places on the graphs that were measured twice differ in NP₁ by less than
+  a fifth of the standard error.
 - *The small graphs* are made by NetworkX 3.7, with seed 1 where there is one, but for
   ego-Facebook. The force layouts run at their defaults: the median of 3 starts, of 1 for
   ego-Facebook.

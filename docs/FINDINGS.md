@@ -510,8 +510,8 @@ and a lower stress are better.
 Where a force layout is better, the reason is one of these:
 
 - **Groups in discs leave room between the groups.** Two linked nodes of two groups are farther
-  apart than in one cloud. So the stress is higher on every graph with groups in one another
-  (karate, Les Misérables, Southern women, ego-Facebook, Watts-Strogatz, the planted groups),
+  apart than in one cloud. So the stress is higher on karate, Les Misérables, Southern women,
+  Watts-Strogatz and the planted groups, and on ego-Facebook against igraph alone,
   while more neighbours are kept near: NP₁ is 0.58 in the mean, and 0.35 and 0.44 there.
 - **A graph without groups is still cut.** Leiden finds groups in a random graph, in one of
   Barabási and Albert and in a tree. Links between the parts then cross. The random graph has 39 %
