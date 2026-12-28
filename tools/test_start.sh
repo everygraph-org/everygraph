@@ -3,8 +3,10 @@
 #
 # Tests of tools/start.sh and its release by tools/merge.sh, in a scratch repository with
 # a local origin and a stub `gh`: no network, no GitHub. The stub's open pull requests are
-# the lines `N BRANCH DRAFT` of $STUB/prs, with their heads in the origin (`pull` makes one);
-# the states of those of BRANCH, for tools/merge.sh, are $STUB/of-BRANCH;
+# the lines `N BRANCH DRAFT [FORK AUTHOR]` of $STUB/prs, by default of this repository and the
+# owner's account, with their heads in the origin (`pull` makes one); the state of N as the
+# first of another, for tools/merge.sh, is $STUB/state-N, and that of the newest of a branch
+# name $STUB/state-BRANCH;
 # its issue N is $STUB/issue-N, by default an open one of the owner's account titled "I N".
 # While $STUB/down exists, the list of pull requests fails.
 #
@@ -44,10 +46,14 @@ mkdir -p "$STUB" "$tmp/bin"
 : >"$STUB/prs"
 cat >"$tmp/bin/gh" <<'EOF'
 #!/bin/sh
-case "$1 $2 $3" in "pr list --head") [ ! -e "$STUB/down" ] && cat "$STUB/of-$4"; exit ;; esac
+case "$*" in "pr view "*" --json state,headRefOid "*)
+  [ ! -e "$STUB/down" ] && echo "$(cat "$STUB/state-$3") $(git -C "$ORIGIN" rev-parse -q --verify "refs/pull/$3/head")"; exit ;;
+esac
 case "$1 $2" in
   "pr list") [ ! -e "$STUB/down" ] || exit 1
-    while read -r n rest; do echo "$n $rest $(git -C "$ORIGIN" rev-parse "refs/pull/$n/head")"; done <"$STUB/prs" ;;
+    while read -r n branch draft fork author; do
+      echo "$n $branch $draft $(git -C "$ORIGIN" rev-parse "refs/pull/$n/head") ${fork:-false} ${author:-test}"
+    done <"$STUB/prs" ;;
   "repo view") echo test ;;
   "api user") echo test ;;
   "issue view") cat "$STUB/issue-$3" 2>/dev/null ||
@@ -147,35 +153,58 @@ git worktree remove "$tmp/w4"; git branch -q -D 104-i-104
 
 # --on: the next theme on the branch of a pull request in review, one at a time.
 on() { tools/start.sh "$1" --crates b --locks cargo-lock --on "$2" --worktree "$tmp/w$1" 2>/dev/null || true; }
-pull 7 crates/b/lib.rs Cargo.lock
+pull 7 crates/b/lib.rs crates/b/faulty.rs Cargo.lock
 printf '7 other true\n' >"$STUB/prs"
-expect "--on a draft is refused" "start: refused: other has no pull request in review" "$(on 104 other)"
-expect "and on a branch with no pull request" "start: refused: gone has no pull request in review" "$(on 104 gone)"
+none="has no pull request of ours in review"
+expect "--on a draft is refused" "start: refused: other $none" "$(on 104 other)"
+expect "and on a branch with no pull request" "start: refused: gone $none" "$(on 104 gone)"
+pull 13 crates/c/theirs.rs
+printf '13 other false true someone\n' >"$STUB/prs"
+expect "and on a fork's branch" "start: refused: other $none" "$(on 104 other)"
+printf '13 other false false someone\n' >"$STUB/prs"
+expect "and on one by another account" "start: refused: other $none" "$(on 104 other)"
 printf '7 other false\n8 more false\n' >"$STUB/prs"
 expect "a crate that a third holds stays refused" "held: crate b by PR #8 more" \
   "$(refused 104 --crates b --on other --worktree "$tmp/w104")"
-echo "7 other false" >"$STUB/prs"
-expect "--on starts from the head of the first, on its crates and locks" \
+printf '13 other false true someone\n7 other false\n' >"$STUB/prs"
+expect "--on starts from the head of the first, on its crates and locks, not from a fork's of that name" \
   "start: 104-i-104 at $tmp/w104 $(git -C "$tmp/origin.git" rev-parse refs/pull/7/head)" \
   "$(on 104 other) $(git -C "$tmp/w104" rev-parse HEAD)"
-expect "--list says it" "#104 104-i-104 (started, on other) [building]: crates b; locks cargo-lock" "$(tools/start.sh --list | grep '^#104')"
+echo "7 other false" >"$STUB/prs"
+expect "--list says it" "#104 104-i-104 (started, on #$pr other) [building]: crates b; locks cargo-lock" "$(tools/start.sh --list | grep '^#104')"
 expect "a first has one second at a time" "start: refused: other has a second already (104-i-104)" "$(on 105 other)"
 git -C "$tmp/w104" push -q origin HEAD:refs/pull/10/head
 printf '7 other false\n10 104-i-104 false\n' >"$STUB/prs"
-expect "a second is no first while its own is open" "start: refused: 104-i-104 is itself on other, which is not merged" "$(on 105 104-i-104)"
-export EVERYGRAPH_MERGE_WT=$tmp/mwt EVERYGRAPH_MERGE_GATE=true
+expect "a second is no first while its own is open" "start: refused: 104-i-104 is itself on #$pr other, which is not merged" "$(on 105 104-i-104)"
+cat >"$tmp/bin/see" <<EOF
+#!/bin/sh
+[ -e crates/b/faulty.rs ] && echo faulty >"$tmp/seen" || echo clean >"$tmp/seen"
+EOF
+chmod +x "$tmp/bin/see"
+export EVERYGRAPH_MERGE_WT=$tmp/mwt EVERYGRAPH_MERGE_GATE=see
 merges() { tools/merge.sh --dry-run 10 2>&1 | grep -E '^merge:|refused' | sed 's/^\[merge\] //' | paste -sd'|'; }
-kept="merge that first, then merge dev into 104-i-104|merge: refused 10"
-echo "#7 OPEN" >"$STUB/of-other"
+kept="merge that first, then its final head into 104-i-104, and dev after it|merge: refused 10"
+echo OPEN >"$STUB/state-7"
 expect "merge.sh refuses the second while the first is open, and says so" \
-  "refused #10: its branch is on other (#7 OPEN): $kept" "$(merges)"
-echo "#7 CLOSED" >"$STUB/of-other"
-expect "and when it was closed without a merge" "refused #10: its branch is on other (#7 CLOSED): $kept" "$(merges)"
+  "refused #10: it is on #$pr other, which is OPEN: $kept" "$(merges)"
+echo CLOSED >"$STUB/state-7"; echo MERGED >"$STUB/state-other"
+expect "and when it was closed without a merge, whatever became of another of its branch name" \
+  "refused #10: it is on #$pr other, which is CLOSED: $kept" "$(merges)"
 touch "$STUB/down"
-expect "and when GitHub does not say" 1 "$(merges | grep -c 'on other (a pull request that cannot be read)')"
+expect "and when GitHub does not say" "refused #10: it is on #$pr other, which is not readable: $kept" "$(merges)"
 rm "$STUB/down"
-echo "#7 MERGED" >"$STUB/of-other"
-expect "once the first is merged, the second goes in" "merge: tested 10" "$(merges)"
+# The review takes a file out of the first, which then enters dev as a squash.
+git switch -q --detach "$(git -C "$ORIGIN" rev-parse refs/pull/7/head)"
+git rm -q crates/b/faulty.rs; git commit -q -m "fix round"; git push -q origin HEAD:refs/pull/7/head
+final=$(git rev-parse HEAD)
+git switch -q --detach origin/dev; git merge -q --squash "$final" >/dev/null; git commit -q -m "first"; git push -q origin HEAD:dev
+git switch -q dev; echo MERGED >"$STUB/state-7"
+lacks="refused #10: it lacks the final head of #$pr other: merge $final (refs/pull/7/head) into 104-i-104, and dev after it|merge: refused 10"
+expect "a merged first whose fix round is not in the second: refused, with what to do" "$lacks" "$(merges)"
+git -C "$tmp/w104" fetch -q origin dev; git -C "$tmp/w104" merge -q -m dev origin/dev >/dev/null; git -C "$tmp/w104" push -q origin HEAD:refs/pull/10/head
+expect "dev alone does not bring it" "$lacks" "$(merges)"
+git -C "$tmp/w104" merge -q -m final "$final" >/dev/null; git -C "$tmp/w104" push -q origin HEAD:refs/pull/10/head
+expect "with it the second goes in, without what the review took out" "merge: tested 10 clean" "$(merges) $(cat "$tmp/seen")"
 echo "10 104-i-104 false" >"$STUB/prs"
 expect "and may be a first" "start: 105-i-105 at $tmp/w105" "$(on 105 104-i-104)"
 for n in 104 105; do

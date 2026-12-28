@@ -13,11 +13,11 @@
 # In order: tools/promote.sh; fetch, and record the tip of origin/dev; only open pull requests
 # of this repository's branches by the account the coordinator works as (`gh api user`: the
 # gate runs their code on this host) that close no issue with a box they do not tick
-# (tools/record.py --check, one pull request at a time), and that are on no branch whose pull
-# request is not merged (tools/start.sh --on); in the worktree, reset to the tip,
-# then `git merge --squash` and one commit per pull request (one that does not apply is left
-# out: merge dev into its branch); the gate on the result, unless tools/green_tree.sh has that tree green with the flags
-# it needs. Green and origin/dev still at the tip: `gh pr merge --squash --match-head-commit`
+# (tools/record.py --check, one pull request at a time); one that was started on another
+# (tools/start.sh --on) only when that one is merged and its final head is in this one; in the
+# worktree, reset to the tip, then `git merge --squash` and one commit per pull request (one
+# that does not apply is left out: merge dev into its branch); the gate on the result, unless
+# tools/green_tree.sh has that tree green with the flags it needs. Green and origin/dev still at the tip: `gh pr merge --squash --match-head-commit`
 # in the same order (the commit is the title and the number, its body only the pull request's
 # own closing keywords), tools/start.sh --release of each branch, and the record in the issues
 # (tools/record.py: the ticked boxes, the new ones, the closed and the reopened issues), then
@@ -117,17 +117,21 @@ declare -A sha title body branch
 labels=() refused=() conflicts=() reds=() accepted=() applied=()
 declare -A redlog
 owner="" me=""
-# unmerged_first BRANCH: status 0 when the branch that BRANCH was started on (tools/start.sh
-# --on) is merged, or there is none; else its name, with its pull request. One that is
-# closed and not merged counts too: the second still holds its commits.
-unmerged_first() {
-  local on prs
+# lacks_first BRANCH HEAD: when BRANCH was started on another pull request, the first
+# (tools/start.sh --on), and HEAD may not enter dev yet, why. The first must be merged, and its
+# final head be in HEAD: dev has it as a squash, which does not say that HEAD holds its older
+# commits, so what its review took out would come back with HEAD, and no conflict would say so.
+lacks_first() {
+  local on n state="" final=""
   on=$(sed -n 's/^on //p' "$common/everygraph-starts/$1" 2>/dev/null) || true
   [ -n "$on" ] || return 0
-  prs=$(gh pr list --head "$on" --state all --json number,state -q '.[] | "#\(.number) \(.state)"') || prs="a pull request that cannot be read"
-  if grep -q ' MERGED$' <<<"$prs" && ! grep -q ' OPEN$' <<<"$prs"; then return 0; fi
-  echo "$on (${prs//$'\n'/, })"
-  return 1
+  n=${on%% *}
+  read -r state final < <(gh pr view "$n" --json state,headRefOid -q '"\(.state) \(.headRefOid)"') || true
+  if [ "$state" != MERGED ]; then
+    echo "it is on #$on, which is ${state:-not readable}: merge that first, then its final head into $1, and dev after it"
+  elif ! git -C "$wt" merge-base --is-ancestor "$final" "$2" 2>/dev/null; then
+    echo "it lacks the final head of #$on: merge $final (refs/pull/$n/head) into $1, and dev after it"
+  fi
 }
 for it in "${items[@]}"; do
   if [ $heads = 1 ]; then
@@ -148,12 +152,10 @@ for it in "${items[@]}"; do
     else "" end' <<<"$json")
   if [ -n "$why" ]; then say "refused #$it: $why"; refused+=("$it"); continue; fi
   branch[$it]=$(jq -r .headRefName <<<"$json")
-  if ! first=$(unmerged_first "${branch[$it]}"); then
-    say "refused #$it: its branch is on $first: merge that first, then merge dev into ${branch[$it]}"
-    refused+=("$it"); continue
-  fi
   git -C "$wt" fetch -q origin "refs/pull/$it/head"
   sha[$it]=$(git -C "$wt" rev-parse FETCH_HEAD)
+  why=$(lacks_first "${branch[$it]}" "${sha[$it]}")
+  if [ -n "$why" ]; then say "refused #$it: $why"; refused+=("$it"); continue; fi
   say "#$it head ${sha[$it]}"
   title[$it]="$(jq -r .title <<<"$json") (#$it)"
   body[$it]=$(jq -r .body <<<"$json" | python3 tools/record.py --keywords)
