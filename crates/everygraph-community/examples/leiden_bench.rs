@@ -6,6 +6,7 @@
 //!
 //! ```text
 //! leiden_bench encode --graph DIR --out STORE
+//! leiden_bench arcs --text FILE --out DIR
 //! leiden_bench run --graph DIR [--store STORE]
 //!     [--source raw|compressed|mmap|streamed|eg]
 //!     [--threads T] [--reps R] [--mode det|fast] [--iterations K|converge]
@@ -14,11 +15,22 @@
 //!     [--weights ones|wide|f32]
 //!     [--chunk ENTRIES] [--budget-gib G | --budget-mib M] [--pages heap|io]
 //!     [--check 1] [--hier FILE]
-//!     [--direct 1] [--prefetch 1]
+//!     [--direct 1] [--window BYTES] [--prefetch 1] [--refined 1] [--directed 1]
 //! ```
 //!
+//! `encode` writes the store list by list: it never holds the graph. `arcs` reads the arcs of
+//! a text file (two ids a line, `#` before a comment) and writes the undirected projection of
+//! their graph as a CSR directory, with `arcs.u8`: for each entry, 1 for the arc from the
+//! list's node, plus 2 for the arc to it. `--directed 1` maximizes directed modularity on it.
+//!
 //! `--source streamed` reads the store's data part by positional reads in windows of
-//! 4 KiB, from the file opened for direct reads with `--direct 1`. `--advise random`
+//! `--window` bytes (4 KiB at least), from the file opened for direct reads with
+//! `--direct 1`, and reports what each step read: `step_bytes` holds the bytes asked for
+//! before the first sweep, in each sweep of local moving, in the refinement of the level and
+//! after it, level after level; `step_begins` the seconds and the bytes read from storage at
+//! the first read of each. `model_sweep_bytes` is what a sweep of level 0 reads when it reads
+//! each block of the schedule once, in whole pages of 4 KiB. `--refined 1` stops after the
+//! refinement of level 0 and gives its communities. `--advise random`
 //! gives the memory map `MADV_RANDOM` for the whole run. Every run reports `read_bytes`,
 //! the process's bytes read from storage while Leiden ran (`/proc/self/io`, Linux),
 //! `peak_reserved`, the budget's peak, and `rss_peak`, the process's peak resident
@@ -51,19 +63,21 @@
 )]
 
 use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use everygraph_community::hierarchy::Hierarchy;
 use everygraph_community::{
-    Communities, EdgeWeights, Mode, Objective, Options, Refinement, SplitAt, leiden_weighted,
-    weighted_table,
+    Communities, EdgeWeights, Mode, Objective, Options, Refinement, STEPS, SplitAt,
+    leiden_weighted, weighted_table,
 };
-use everygraph_core::{AccessHint, Budget, ByteSource, Memory, MemorySource, par};
-use everygraph_format::adjacency::{Adjacency, AdjacencyIndex, encode};
+use everygraph_core::{AccessHint, Budget, ByteSource, Memory, MemorySource, ReadError, par};
+use everygraph_format::adjacency::{Adjacency, AdjacencyIndex, ListWriter};
 use everygraph_format::container::{Container, Provenance, Writer};
 use everygraph_io::{FileSink, FileSource, MmapSource};
 use everygraph_kernels::edge_map::{Compressed, Raw, Settings, Source};
@@ -119,6 +133,8 @@ fn options(a: &Args) -> Options {
     if a.get("split").is_some_and(|s| s == "every") {
         o.arms.split = SplitAt::EveryLevel;
     }
+    o.arms.refined = a.get("refined").is_some_and(|r| r == "1");
+    o.use_direction = a.get("directed").is_some_and(|d| d == "1");
     if let Some(g) = a.get("gamma") {
         o.resolution = g.parse().expect("--gamma");
     }
@@ -285,9 +301,17 @@ fn time<S: Source>(source: &S, a: &Args, settings: Settings) -> String {
     let reps: usize = a.get("reps").map_or(1, |s| s.parse().expect("--reps"));
     let o = options(a);
     let weights = a.get("weights").map(|kind| pair_weights(source, kind));
-    let w = weights
-        .as_deref()
-        .map_or(EdgeWeights::Unit, EdgeWeights::Pairs);
+    let arcs = o.use_direction.then(|| {
+        let arcs = std::fs::read(Path::new(&a["graph"]).join("arcs.u8")).expect("arcs.u8");
+        let of = |bit| arcs.iter().map(|x| f64::from((x >> bit) & 1_u8)).collect();
+        let sides: [Vec<f64>; 2] = [of(0), of(1)];
+        sides
+    });
+    let w = match (&arcs, &weights) {
+        (Some([out, inn]), _) => EdgeWeights::Directed { out, inn },
+        (None, Some(w)) => EdgeWeights::Pairs(w),
+        (None, None) => EdgeWeights::Unit,
+    };
     let mut secs = Vec::new();
     let mut last: Option<Communities> = None;
     let read_before = read_bytes();
@@ -385,6 +409,99 @@ fn time<S: Source>(source: &S, a: &Args, settings: Settings) -> String {
     )
 }
 
+/// The steps that [`Steps`] tells apart: 50 iterations of 10 levels would have more.
+const MOST_STEPS: usize = 1 << 13;
+
+/// What each step of a run asked of the data part of a store.
+struct Steps {
+    file: FileSource,
+    start: Instant,
+    bytes: Vec<AtomicU64>,
+    /// The seconds and the bytes read from storage at the first read of each step.
+    begins: Vec<OnceLock<(f64, u64)>>,
+}
+
+impl Steps {
+    fn new(file: FileSource) -> Self {
+        Self {
+            file,
+            start: Instant::now(),
+            bytes: (0..MOST_STEPS).map(|_| AtomicU64::new(0)).collect(),
+            begins: (0..MOST_STEPS).map(|_| OnceLock::new()).collect(),
+        }
+    }
+
+    /// As two fields of the JSON line.
+    fn report(&self) -> String {
+        let steps = (STEPS.load(Relaxed) + 1).min(MOST_STEPS);
+        let bytes: Vec<String> = self.bytes[..steps]
+            .iter()
+            .map(|b| b.load(Relaxed).to_string())
+            .collect();
+        let begins: Vec<String> = self.begins[..steps]
+            .iter()
+            .map(|b| {
+                b.get()
+                    .map_or("null".into(), |(t, read)| format!("[{t:.3}, {read}]"))
+            })
+            .collect();
+        format!(
+            "\"step_bytes\": [{}], \"step_begins\": [{}]",
+            bytes.join(", "),
+            begins.join(", ")
+        )
+    }
+}
+
+impl ByteSource for Steps {
+    fn len(&self) -> u64 {
+        self.file.len()
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), ReadError> {
+        let step = STEPS.load(Relaxed).min(MOST_STEPS - 1);
+        self.begins[step].get_or_init(|| (self.start.elapsed().as_secs_f64(), read_bytes()));
+        self.bytes[step].fetch_add(buf.len() as u64, Relaxed);
+        self.file.read_at(offset, buf)
+    }
+
+    fn advise(&self, range: std::ops::Range<u64>, hint: AccessHint) {
+        self.file.advise(range, hint);
+    }
+}
+
+/// The bytes of a sweep of level 0 over every node, each block of the schedule read once in
+/// whole pages: the blocks as the documentation of `everygraph_community`'s levels cuts them,
+/// for a graph without weights.
+fn model_sweep_bytes(index: &AdjacencyIndex) -> u64 {
+    let n = index.nodes();
+    let alive = index.degrees(0..n).filter(|&d| d > 0).count() as u64;
+    let rounds = (alive / 65_536).next_power_of_two().clamp(4, 1024);
+    let shift = (index.entries() / (32 * rounds))
+        .checked_ilog2()
+        .map_or(0, |s| s.min(14));
+    let pages = |nodes: std::ops::Range<u32>| -> u64 {
+        let ranges = index.data_ranges(nodes);
+        let whole = |r: &std::ops::Range<u64>| match r.end.div_ceil(4096) - r.start / 4096 {
+            _ if r.is_empty() => 0,
+            pages => pages * 4096,
+        };
+        ranges.iter().map(whole).sum()
+    };
+    let (mut at, mut block, mut first, mut end, mut sum) = (0_u64, 0, 0, 0, 0);
+    for (v, d) in (0..n).zip(index.degrees(0..n)) {
+        if d == 0 {
+            continue;
+        }
+        if at >> shift != block {
+            sum += pages(first..end);
+            (block, first) = (at >> shift, v);
+        }
+        (at, end) = (at + u64::from(d), v + 1);
+    }
+    sum + pages(first..end)
+}
+
 fn store_paths(store: &Path) -> (PathBuf, PathBuf) {
     (store.join("adjacency.index"), store.join("adjacency.data"))
 }
@@ -462,8 +579,21 @@ fn run(a: &Args) {
                 FileSource::open(&data)
             }
             .expect("data");
-            let stream = Compressed::streamed(&index, &file, 0).expect("data part");
-            (t.elapsed().as_secs_f64(), time(&stream, a, settings))
+            let window = a.get("window").map_or(0, |w| w.parse().expect("--window"));
+            let steps = Steps::new(file);
+            let stream = Compressed::streamed(&index, &steps, window).expect("data part");
+            let settings = Settings {
+                prefetch: settings.prefetch,
+                ..stream.settings()
+            };
+            let (load, result) = (t.elapsed().as_secs_f64(), time(&stream, a, settings));
+            let store = format!(
+                "\"store_bytes\": {}, \"index_bytes\": {}, \"model_sweep_bytes\": {}",
+                index.data_bytes(),
+                index.heap_bytes(),
+                model_sweep_bytes(&index)
+            );
+            (load, format!("{result}, {store}, {}", steps.report()))
         }
         other => panic!("unknown --source {other}"),
     })
@@ -480,17 +610,86 @@ fn encode_store(a: &Args) {
     let graph = PathBuf::from(&a["graph"]);
     let out = PathBuf::from(&a["out"]);
     let offsets = read_words(&graph.join("offsets.u64"), u64::from_le_bytes);
-    let targets = read_words(&graph.join("targets.u32"), u32::from_le_bytes);
-    let encoded = encode(&offsets, &targets).expect("encode");
+    let targets = std::fs::File::open(graph.join("targets.u32")).expect("targets.u32");
+    let mut targets = BufReader::with_capacity(1 << 20, targets);
     std::fs::create_dir_all(&out).expect("store directory");
-    let (index, data) = store_paths(&out);
-    std::fs::write(index, encoded.index.as_bytes()).expect("write index");
-    std::fs::write(data, &encoded.data).expect("write data");
+    let (index_path, data_path) = store_paths(&out);
+    let mut data_file = std::fs::File::create(data_path).expect("the data part");
+    let mut writer = ListWriter::new(&Memory::unlimited(), 0).expect("a writer");
+    let (mut data, mut bytes) = (Vec::new(), Vec::new());
+    for list in offsets.windows(2) {
+        bytes.resize(4 * (list[1] - list[0]) as usize, 0);
+        targets.read_exact(&mut bytes).expect("a list");
+        let list = bytes
+            .chunks_exact(4)
+            .map(|c| u32::from_le_bytes(c.try_into().expect("4 bytes")));
+        writer.push(list, &mut data).expect("an increasing list");
+        if data.len() > 1 << 23 {
+            data_file.write_all(&data).expect("write the data part");
+            data.clear();
+        }
+    }
+    let index = writer.finish(false, &mut data).expect("an index");
+    data_file.write_all(&data).expect("write the data part");
+    data_file.sync_all().expect("the data part is on the drive");
+    std::fs::write(index_path, index.as_bytes()).expect("write the index");
     println!(
         "{{\"entries\": {}, \"data_bytes\": {}}}",
-        targets.len(),
-        encoded.data.len()
+        index.entries(),
+        index.data_bytes()
     );
+}
+
+/// The undirected projection of the arcs of a text file, and the arcs of each entry.
+fn arcs(a: &Args) {
+    let out = PathBuf::from(&a["out"]);
+    let text = BufReader::new(std::fs::File::open(&a["text"]).expect("the arcs"));
+    let mut pairs = Vec::new();
+    for line in text.lines() {
+        let line = line.expect("a line");
+        let mut ids = line.split([' ', '\t', ',']).map(str::parse::<u32>);
+        if let (Some(Ok(u)), Some(Ok(v))) = (ids.next(), ids.next()) {
+            if u != v {
+                pairs.extend([(u, v, 1_u8), (v, u, 2)]);
+            }
+        }
+    }
+    let mut ids: Vec<u32> = pairs.iter().map(|p| p.0).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    let dense = |x| ids.binary_search(&x).expect("an id") as u32;
+    for p in &mut pairs {
+        (p.0, p.1) = (dense(p.0), dense(p.1));
+    }
+    pairs.sort_unstable();
+    pairs.dedup_by(|b, a| {
+        let same = (a.0, a.1) == (b.0, b.1);
+        if same {
+            a.2 |= b.2;
+        }
+        same
+    });
+    let mut degrees = vec![0_u64; ids.len()];
+    pairs.iter().for_each(|p| degrees[p.0 as usize] += 1);
+    let ends = degrees.iter().scan(0, |at, d| {
+        *at += d;
+        Some(*at)
+    });
+    let offsets: Vec<u8> = std::iter::once(0)
+        .chain(ends)
+        .flat_map(u64::to_le_bytes)
+        .collect();
+    let targets: Vec<u8> = pairs.iter().flat_map(|p| p.1.to_le_bytes()).collect();
+    let sides: Vec<u8> = pairs.iter().map(|p| p.2).collect();
+    std::fs::create_dir_all(&out).expect("the directory");
+    for (name, bytes) in [
+        ("offsets.u64", offsets),
+        ("targets.u32", targets),
+        ("arcs.u8", sides),
+    ] {
+        std::fs::write(out.join(name), bytes).expect("write");
+    }
+    println!("{{\"nodes\": {}, \"entries\": {}}}", ids.len(), pairs.len());
 }
 
 fn main() -> ExitCode {
@@ -498,8 +697,9 @@ fn main() -> ExitCode {
     match cmd.as_str() {
         "run" => run(&a),
         "encode" => encode_store(&a),
+        "arcs" => arcs(&a),
         _ => {
-            eprintln!("usage: leiden_bench encode|run --graph DIR ... (see the source)");
+            eprintln!("usage: leiden_bench encode|arcs|run --graph DIR ... (see the source)");
             return ExitCode::from(2);
         }
     }

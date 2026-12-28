@@ -15,6 +15,8 @@
 
 use std::num::NonZeroU32;
 use std::sync::atomic::AtomicU32;
+#[cfg(feature = "arms")]
+use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering::Relaxed;
 
 use everygraph_core::{Memory, NodeArray, par};
@@ -144,6 +146,21 @@ pub struct Arms {
     pub prolong: bool,
     /// After the last level by default.
     pub split: SplitAt,
+    /// Stop after the refinement of level 0 and return its communities: all that a run
+    /// reads of its graph but the first quotient graph's lists.
+    pub refined: bool,
+}
+
+/// The steps that the runs of this process began: each sweep of local moving, each
+/// refinement, and what follows it on its level. A benchmark reads it at each read of the
+/// graph, to say what each step read.
+#[cfg(feature = "arms")]
+pub static STEPS: AtomicUsize = AtomicUsize::new(0);
+
+/// A step of a run begins ([`STEPS`]).
+pub(crate) fn step() {
+    #[cfg(feature = "arms")]
+    STEPS.fetch_add(1, Relaxed);
 }
 
 /// What [`leiden`] does.
@@ -374,7 +391,9 @@ fn level<S: Source>(
         order @ Schedule::Order { .. } => order,
     };
     // Of the refinement only its communities outlive it, and so of local moving.
+    step();
     let rcomm = refine(g, memory, &st, &schedule, tables, ctx)?;
+    step();
     drop(schedule);
     let comm = st.into_communities();
     let d = dense(plan, memory, |v| rcomm.load(v, Relaxed).get())?;
@@ -383,16 +402,21 @@ fn level<S: Source>(
     let alone = k.alone;
     let first_of_later = ctx.iteration > 0 && ctx.level == 0;
     let (levels, (kept, of)) = (ctx.coarsening.levels, ctx.coarsening.keep);
-    let last = (stats.moves == 0 && !first_of_later)
+    let refined = ctx.options.arms().refined;
+    let last = refined
+        || (stats.moves == 0 && !first_of_later)
         || ctx.level + 1 >= levels
         || u64::from(stats.communities - alone) * of > u64::from(n - alone) * kept;
     if last {
         counted(0, 0)?;
-        drop(d);
-        let parts = split(plan, memory, w, &comm)?;
+        let d = if refined {
+            d
+        } else {
+            drop(d);
+            let parts = split(plan, memory, w, &comm)?;
+            dense(plan, memory, |v| parts.load(v, Relaxed).get())?
+        };
         drop(comm);
-        let d = dense(plan, memory, |v| parts.load(v, Relaxed).get())?;
-        drop(parts);
         stats.communities = d.count;
         let table = tally(
             plan,

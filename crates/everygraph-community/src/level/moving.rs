@@ -18,6 +18,7 @@ use super::{
 };
 use crate::aggregate::Failed;
 use crate::array::{GRAIN, Whole, array};
+use crate::leiden::step;
 use crate::shared::{Sums, visit};
 use crate::table::Tables;
 
@@ -562,6 +563,7 @@ pub(crate) fn local_move<'g, S: Source>(
             let most = starts.windows(2).map(|r| r[1] - r[0]).max().unwrap_or(0);
             let mut moves = array(memory, "moves", most, |_| Move::NONE)?;
             for _ in 0..MAX_SWEEPS {
+                step();
                 done.sweeps += 1;
                 (gain, processed) = (Gain::ZERO, 0);
                 for r in starts.windows(2) {
@@ -595,6 +597,7 @@ pub(crate) fn local_move<'g, S: Source>(
             let heavy_in_order = take(plan, memory, ids.whole(), |v| !light(v))?;
             done.heavy = u32::try_from(heavy.len()).expect("at most 1,000");
             for _ in 0..MAX_SWEEPS {
+                step();
                 done.sweeps += 1;
                 let frontier = take(plan, memory, ids.whole(), |v| {
                     light(v) && active[v.index()].load(Relaxed)
