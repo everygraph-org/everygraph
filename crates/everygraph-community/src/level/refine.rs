@@ -236,8 +236,8 @@ impl<'g, S: Source> By<'_, '_, 'g, S> {
     /// block `b` the nodes with an entry from `firsts[b]` to `firsts[b + 1]`.
     fn blocks(&self, firsts: &[u32], blocks: &[u32], starts: &[usize]) -> Result<(), Error> {
         let (g, st, r) = (self.g, self.st, self.r);
-        // Between two sub-rounds, the refined communities again. In one, what each block has
-        // decided: a node that joins another has left itself.
+        // What each block decides in its sub-round: a node that joins another has left itself.
+        // After it, a node whose join was not made is itself again.
         let next = g.plan.node_cells(self.memory)?;
         let changes = if self.theta.is_some() { g.k.len() } else { 0 };
         let changes = array(self.memory, "cut changes", changes, |_| AtomicI64::new(0))?;
@@ -290,7 +290,6 @@ impl<'g, S: Source> By<'_, '_, 'g, S> {
                     // Another node may have joined it since it was set aside.
                     if let Some((d, change)) = picked.filter(|_| r.alone(g, u)) {
                         self.join(u, d, change);
-                        next.store(u, d, Relaxed);
                     }
                     Ok(())
                 },
@@ -515,13 +514,95 @@ mod tests {
     // Few candidates and few draws: a count is an exact float.
     #![allow(clippy::cast_precision_loss)]
 
-    use everygraph_core::widen;
+    use std::sync::Arc;
+
+    use everygraph_core::{Budget, widen};
     use everygraph_kernels::edge_map::{EdgeMap, Raw, Settings};
 
     use super::*;
     use crate::leiden::{Coarsening, Options};
     use crate::level::{Ranks, Weights, node, strengths};
+    use crate::recorded::cliques;
     use crate::shared::lists;
+
+    /// The room of the blocks holds the buffers of every block of a sub-round at once, each
+    /// for all its nodes: the most that they take, when every worker holds one. A run on one
+    /// thread holds one block's, so the heap of a run does not show a room that is too small.
+    #[test]
+    fn the_room_of_the_blocks_holds_the_buffers_of_a_whole_sub_round() {
+        let (offsets, targets) = cliques(&[25; 200], 2, 9);
+        let csr = Raw::new(&offsets, &targets).unwrap();
+        let arcs: Vec<f64> = targets.iter().map(|_| 1.0).collect();
+        let directed = Weights::Directed {
+            out: &arcs,
+            inn: &arcs,
+            unit: 1.0,
+        };
+        for (w, theta) in [
+            (Weights::Unit, None),
+            (Weights::Unit, Some(1.0)),
+            (directed, None),
+            (directed, Some(1.0)),
+        ] {
+            let budget = Arc::new(Budget::unlimited());
+            let memory = Memory::from(Arc::clone(&budget));
+            let options = Options {
+                use_direction: matches!(w, Weights::Directed { .. }),
+                ..Options::default()
+            };
+            let need = EdgeMap::with(&csr, &memory, Settings::default(), |plan| {
+                let k = strengths(&plan, &memory, w, &options)?;
+                let g = LevelGraph::new(&plan, w, &k);
+                let ctx = Ctx {
+                    options: &options,
+                    total: k.total,
+                    coefficient: 1.0 / real(k.total),
+                    weight_scale: None,
+                    level: 0,
+                    iteration: 0,
+                    stage: 0,
+                    coarsening: Coarsening::USUAL,
+                };
+                let ranks = Ranks::new(k.of.whole());
+                let one: Vec<u32> = k.of.iter().map(|_| 0).collect();
+                let st = Moving::new(&plan, &memory, &k, &ranks, Some(&one), &ctx)?;
+                let r = Refining::new(g, &memory, &st, theta.is_some())?;
+                let tables = Tables::new(&memory, plan.nodes(), csr.entries())?;
+                let by = By {
+                    g,
+                    memory: &memory,
+                    st: &st,
+                    r: &r,
+                    tables: &tables,
+                    ctx: &ctx,
+                    theta,
+                };
+                let schedule = Schedule::refining(g, &ranks, &memory, &ctx)?;
+                let Schedule::Blocks {
+                    firsts,
+                    blocks,
+                    starts,
+                } = &schedule
+                else {
+                    unreachable!("the schedule of refinement")
+                };
+                by.blocks(firsts, blocks.whole(), starts)?;
+                let buffers = |&b: &u32| {
+                    let nodes = (firsts[b as usize + 1] - firsts[b as usize]) as usize;
+                    let of = Gained::new(nodes, g.skew.is_some(), theta.is_some());
+                    let words = of.mass.capacity() + of.skew.capacity() + of.cut.capacity();
+                    nodes * size_of::<Node<'_>>() + of.to.capacity() * 4 + words * 8
+                };
+                let rounds = starts.windows(2);
+                let rounds = rounds.map(|of| blocks.whole()[of[0]..of[1]].iter().map(buffers));
+                Ok::<_, Error>(rounds.map(Iterator::sum).max().unwrap_or(0))
+            })
+            .unwrap();
+            let purposes = budget.report().purposes;
+            let room = purposes.iter().find(|p| p.purpose == "refined blocks");
+            assert_eq!(room.unwrap().peak, widen(need), "{w:?}, {theta:?}");
+        }
+    }
 
     /// How often each candidate is drawn against `exp(gain / θ)`, by Pearson's test: the
     /// seeds are fixed, so it gives one answer. Kills a draw of the wrong sign, one draw for

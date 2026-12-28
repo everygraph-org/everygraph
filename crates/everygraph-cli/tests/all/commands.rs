@@ -1930,6 +1930,30 @@ fn info_says_that_a_result_which_did_not_read_the_summed_rows_is_stale() {
     assert!(text.contains("stale: of another version"), "{text}");
 }
 
+/// The entry of the communities has the version that a hierarchy is stored under: `info`
+/// lists one of this version as served.
+#[test]
+fn info_lists_a_stored_hierarchy_as_current() {
+    use everygraph_format::container::{Provenance, Writer};
+    let dir = graph("commands", "hierarchy-info");
+    let sink = everygraph_io::FileSink::open(dir.join("g.eg")).unwrap();
+    let mut writer = Writer::update(sink).unwrap();
+    let identity = writer.graph_identity().unwrap();
+    let key = everygraph_community::hierarchy::key(identity, &Default::default()).unwrap();
+    // The table of a hierarchy of one level, and one of its parts: `info` reads neither.
+    let about = Provenance::default();
+    writer.add_result(&key, &about, &[1_u64, 1]).unwrap();
+    writer
+        .add_result_part(&key, "membership", [0_u32; 8])
+        .unwrap();
+    writer.commit().unwrap();
+    drop(writer);
+    let listed = document(&run(&dir, &["info", "g.eg", "--json"]));
+    let result = &listed["results"][0];
+    assert_eq!(result["operation"], "communities", "{listed}");
+    assert_eq!(result["stale"], Value::Null, "{listed}");
+}
+
 #[test]
 fn a_stored_result_without_one_value_per_node_is_not_served() {
     use everygraph_format::container::{Container, Provenance, Writer};
