@@ -27,10 +27,10 @@ store, B what a sweep reads when it reads each block of the schedule once in who
     refinement               <= B     only the nodes that are still alone
     after it                 S        a scan, for the modularity of the refined communities
 
-The bound of a sweep holds for one reader. The workers of a sweep take a reader for each 256
-nodes, and one that gets another worker's reads the page at the cut again: a small part of a
-block of 2^14 entries, a large one where the lists are short (roadnet-ca on one thread is at
-the model, on 16 above it).
+These bounds hold on one thread. A worker takes a reader for each 256 nodes, in the sweeps and in
+refinement, and one that gets another worker's reads the page at the cut again: a small part of a
+block of 2^14 entries, a large one where the lists are short (roadnet-ca: at the model on one
+thread; on 16, 1.3 to 1.6 times it in the sweeps and 1.2 in refinement, less on a busy host).
 
 With direct reads none of these depends on the budget. With reads through the page cache they
 fall as far as the budget leaves room for a part of S, and are never more than read-ahead adds.

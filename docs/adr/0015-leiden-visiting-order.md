@@ -212,16 +212,23 @@ refinement, deterministic mode).
   full runs through the block cache give the raw source's hash on web-google,
   roadNet-CA, lj and orkut (seed 1, every level, 16 threads, and 4 threads for B).
 
-**Decision.** Measured for greedy refinement on undirected graphs only; #60
-measures randomized and directed refinement before they take B. In the deterministic
-mode refinement draws a sub-round for each block of
+**Decision.** In the deterministic mode refinement draws a sub-round for each block of
 local moving's schedule and runs it block-sequentially as option B above, in RAM and out
 of core: one schedule, so the result does not depend on the budget, the thread count or
-the source, and D14 holds unnarrowed. Every deterministic hash changes once, when the
-product implements it (#60). Option D is rejected: lower quality on most
+the source, and D14 holds unnarrowed. Every deterministic hash changed once, when the product took it. Option D is rejected: lower quality on most
 cells, two scans per pass instead of one, and a larger quotient. Option E (a seeded
 relabelled working copy) stays the escape hatch of #60 if bytes out of
 core do not follow the model.
+
+*As built.* It is the rule of every refinement: greedy or randomized, with or without
+direction. A sub-round is drawn for each block with a node that has an entry, by the
+block's place among them, so a mask over a graph and its copy give the same bits. A block
+keeps what its joins added in a sorted list, not in the shared sums. A node whose row is too
+wide for a table (third amendment) decides after the joins of its sub-round are made, one
+such node after another in id order. The joins of a sub-round are undone in the block's
+place only by what another block did: a node that a block's own node joined is no longer
+alone, and stays. The room of the blocks that run at once is that of the largest sub-round
+(16 bytes for each of its nodes in the greedy form), so it does not grow with the threads.
 
 **Consequences.**
 
