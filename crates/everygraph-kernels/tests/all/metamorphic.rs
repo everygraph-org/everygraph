@@ -20,7 +20,7 @@ use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 use everygraph_core::{Memory, NodeArray, par};
-use everygraph_kernels::components::{WccOptions, number, wcc};
+use everygraph_kernels::components::{number, wcc};
 use everygraph_kernels::degrees::{Loop, degrees};
 use everygraph_kernels::edge_map::{EdgeMap, Raw, Settings};
 use everygraph_kernels::kcore::kcore;
@@ -109,7 +109,7 @@ impl Lists {
 #[derive(Debug, PartialEq)]
 struct Results {
     labels: Vec<u32>,
-    one_pass: Vec<u32>,
+    whole: Vec<u32>,
     component: Vec<u32>,
     sizes: Vec<u32>,
     core: Vec<u32>,
@@ -126,16 +126,9 @@ fn results(g: &Lists, threads: usize) -> Results {
     let plain = |a: NodeArray<AtomicU32>| a.iter().map(|a| a.load(Relaxed)).collect();
     par::with_threads(NonZeroUsize::new(threads).unwrap(), || {
         EdgeMap::with(&csr, &memory, settings, |plan| {
-            let sampled = WccOptions {
-                symmetric: true,
-                sample: true,
-            };
-            let labels = wcc(&plan, &memory, sampled).unwrap();
-            let one_pass = WccOptions {
-                sample: false,
-                ..sampled
-            };
-            let single = wcc(&plan, &memory, one_pass).unwrap();
+            let labels = wcc(&plan, &memory, true).unwrap();
+            // Every list read whole, as those of a directed graph.
+            let whole = wcc(&plan, &memory, false).unwrap();
             let numbered = number(&labels, &memory).unwrap();
             // The facts of the numbering are those of its column.
             let counted = sizes(numbered.component.as_slice().unwrap());
@@ -148,7 +141,7 @@ fn results(g: &Lists, threads: usize) -> Results {
             let degree = degrees(&plan, &memory, Loop::Twice).unwrap();
             Results {
                 labels: plain(labels),
-                one_pass: plain(single),
+                whole: plain(whole),
                 component: numbered.component.iter().copied().collect(),
                 sizes: sizes(numbered.component.as_slice().unwrap()),
                 core: core.iter().copied().collect(),
@@ -176,7 +169,7 @@ fn check(g: &Lists, seed: u64) {
     let n = g.n() as usize;
 
     // Regimes and numbering.
-    assert_eq!(r.one_pass, r.labels);
+    assert_eq!(r.whole, r.labels);
     let mut by_label = std::collections::BTreeMap::new();
     for v in 0..n {
         assert!(r.labels[v] as usize <= v && r.labels[r.labels[v] as usize] == r.labels[v]);

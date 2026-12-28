@@ -13,17 +13,21 @@
 //! finishes in its round.
 //!
 //! Before the rounds, a node with an empty in-list or out-list is a component of its own.
-//! The first round has one source, the first node of the order, and searches by
-//! direction-optimizing BFS ([`crate::traversal`]). The BFS checks no part and no done
-//! node: there is one part yet, and a node that is done then cannot be reached both ways.
+//! The first round has one source, the hub: of a few drawn nodes, that with the highest
+//! product of its two degrees, which is in the largest component of most graphs that have a
+//! large one (Slota, Rajamanickam and Madduri, IPDPS 2014). The order comes after it, if it
+//! is needed.
+//!
+//! **One source.** The searches of a round of one source keep the nodes that they reach in a
+//! node set each, and pull where their frontier is large. They run at once: a graph of long
+//! paths has few nodes a step, and one search alone leaves workers with nothing to do.
 //!
 //! **Pairs.** A search keeps the pairs (node, source) it found in a concurrent set. A
 //! step pushes from each node of the frontier only the sources that the node got in the
 //! step before. The pairs take what the budget leaves, up to two slots a node and an
 //! entry: a round whose pairs do not fit is cut in two halves, each a round of its own,
-//! before it changes any state. A round of
-//! one source keeps no pairs: the nodes it reaches each way are a node set. So a run
-//! needs no room for pairs, and more room makes fewer, larger rounds.
+//! before it changes any state. A round of one source keeps no pairs. So a run needs no
+//! room for pairs, and more room makes fewer, larger rounds.
 //!
 //! **The rest.** Once the largest component is found, few nodes are left on most graphs,
 //! and each round still looks at all. When the nodes left and their entries are a quarter
@@ -44,11 +48,11 @@ use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering::Relaxed};
 use everygraph_core::rng::{Purpose, below, draw, mix64};
 use everygraph_core::{Memory, MemoryError, MemoryKind, NodeArray, par, usize_of};
 
+use crate::components::hub;
 use crate::edge_map::{
-    EdgeMap, Error, Frontier, Node, NodeCells, NodeList, NodeSet, Reduce, Row, Source, ix,
+    EdgeMap, Error, Frontier, Node, NodeCells, NodeList, NodeSet, Row, Source, Traversal, ix,
     one_segment, one_segment_mut,
 };
-use crate::traversal::{self, Bfs, UNREACHED};
 
 mod entry;
 pub(crate) use entry::ENTRY;
@@ -280,21 +284,6 @@ impl<'g> State<'g> {
     }
 }
 
-/// The smallest order and its node: the first source.
-#[derive(Clone, Copy)]
-struct First(u64, u32);
-
-impl Reduce for First {
-    const ZERO: Self = Self(u64::MAX, u32::MAX);
-    fn add(self, other: Self) -> Self {
-        if (other.0, other.1) < (self.0, self.1) {
-            other
-        } else {
-            self
-        }
-    }
-}
-
 /// Strongly connected components of the directed graph whose out-lists `out` reads and
 /// whose in-lists `inn` reads: `labels[v]` is the smallest node of the component of
 /// `v`. Returned as the atomics they were computed in.
@@ -331,67 +320,33 @@ pub fn scc<'g, S: Source>(
             }
         })?;
     }
-    // Batch `b` holds the nodes whose place in the order, out of `n`, has `b` bits.
-    let mut batch_of =
-        NodeArray::try_from_fn(memory, "strong components: batches", usize_of(n), |_| 0_u8)?;
-    let first = out.vertices(
-        one_segment_mut(&mut batch_of)?,
-        |first: &mut First, batch_of, i, v, _| {
-            let order = draw(SEED, Purpose::SCC_ORDER, [v.get(), 0, 0, 0]);
-            let place = below(order, u64::from(n));
-            #[expect(clippy::cast_possible_truncation, reason = "at most 64")]
-            let bits = (64 - place.leading_zeros()) as u8;
-            batch_of[i] = bits;
-            if !state.done.contains(v) {
-                *first = first.add(First(order, v.get()));
-            }
-        },
-    )?;
-    if let Some(first) = out.node(first.1) {
-        let ahead = traversal::bfs(out, Some(inn), first.get(), &Bfs::default(), memory)?;
-        let back = traversal::bfs(inn, Some(out), first.get(), &Bfs::default(), memory)?;
-        let (ahead, back) = (
-            out.per_node(one_segment(&ahead.distance)?)?,
-            out.per_node(one_segment(&back.distance)?)?,
-        );
-        out.vertices((), |(): &mut (), (), _, v, _| {
-            let f = ahead[v] != UNREACHED;
-            let b = back[v] != UNREACHED;
-            if f {
-                state.found(v, first, true);
-            }
-            if b {
-                state.found(v, first, false);
-            }
-            if f && b {
-                state.join(v, first);
-            }
-        })?;
-    }
-    let batch_of = out.per_node(one_segment(&batch_of)?)?;
+    let mut lists = Lists {
+        out,
+        inn,
+        searches: [
+            Search::new(out, inn, memory)?,
+            Search::new(inn, out, memory)?,
+        ],
+    };
     let mut batch = out.node_set(memory)?;
     let mut sources = out.node_list(memory)?;
-    let mut frontier = Frontier::new(out, memory)?;
-    let mut seen = [out.node_set(memory)?, out.node_set(memory)?];
-    for b in 0..=64 {
-        let (taken, left) = out.vertices((), |count: &mut (u64, u64), (), _, v, degree| {
+    if let Some(hub) = hub(out, |v| u64::from(out.degree(v)) * u64::from(inn.degree(v))) {
+        // There is one part yet, and a node that is done is not reached both ways.
+        lists.one(&state, hub, |_| true)?;
+    }
+    let mut batches = Batches { of: None, next: 0 };
+    loop {
+        let left = out.vertices((), |left: &mut u64, (), _, v, degree| {
             if !state.done.contains(v) {
-                count.1 += 1 + u64::from(degree);
-                if batch_of[v] == b {
-                    batch.insert(v);
-                    count.0 += 1;
-                }
+                *left += 1 + u64::from(degree);
             }
         })?;
         if left == 0 {
             break;
         }
-        if taken == 0 {
-            continue;
-        }
         if left <= (u64::from(n) + out.source().entries()) / REST {
-            match rest(out, &state, &mut seen[0], &mut sources, memory) {
-                // This round makes the rest smaller, before the next try.
+            match rest(out, &state, &mut batch, &mut sources, memory) {
+                // The next round makes the rest smaller, before the next try.
                 Err(Error::Memory(_)) => {}
                 found => {
                     found?;
@@ -399,15 +354,9 @@ pub fn scc<'g, S: Source>(
                 }
             }
         }
+        batches.fill(out, &state, &mut batch, memory)?;
         batch.drain_into(&mut sources)?;
-        let lists = Lists { out, inn };
-        lists.round(
-            &state,
-            sources.as_slice()?,
-            &mut frontier,
-            &mut seen,
-            memory,
-        )?;
+        lists.round(&state, sources.as_slice()?, memory)?;
     }
     state.parent.flatten();
     Ok(state.parent.into_ids())
@@ -526,13 +475,95 @@ fn rest<'g, S: Source>(
     Ok(())
 }
 
-/// The out-lists and the in-lists of the graph.
-struct Lists<'p, 's, 'g, S: Source> {
-    out: &'p EdgeMap<'s, 'g, S>,
-    inn: &'p EdgeMap<'s, 'g, S>,
+/// The nodes in batches that double: batch `b` holds those whose place in a random order,
+/// out of the number of nodes, has `b` bits. Its first use makes it.
+struct Batches {
+    of: Option<NodeArray<u8>>,
+    next: u8,
 }
 
-impl<'g, S: Source> Lists<'_, '_, 'g, S> {
+impl Batches {
+    /// Fills `batch`, which is empty, with the nodes not done of the next batch that has
+    /// some. The caller has seen that some node is not done.
+    fn fill<'g, S: Source>(
+        &mut self,
+        plan: &EdgeMap<'_, 'g, S>,
+        state: &State<'g>,
+        batch: &mut NodeSet<'g>,
+        memory: &Memory,
+    ) -> Result<(), Error> {
+        let of = match &self.of {
+            Some(of) => of,
+            None => {
+                let n = u64::from(plan.nodes());
+                self.of.insert(NodeArray::try_from_fn(
+                    memory,
+                    "strong components: batches",
+                    ix(n),
+                    |v| {
+                        let v = u32::try_from(v).expect("a node");
+                        let place = below(draw(SEED, Purpose::SCC_ORDER, [v, 0, 0, 0]), n);
+                        #[expect(clippy::cast_possible_truncation, reason = "at most 64")]
+                        let bits = (64 - place.leading_zeros()) as u8;
+                        bits
+                    },
+                )?)
+            }
+        };
+        let of = plan.per_node(one_segment(of)?)?;
+        let mut taken = 0;
+        while taken == 0 && self.next <= 64 {
+            taken = plan.vertices((), |taken: &mut u64, (), _, v, _| {
+                if of[v] == self.next && !state.done.contains(v) {
+                    batch.insert(v);
+                    *taken += 1;
+                }
+            })?;
+            self.next += 1;
+        }
+        Ok(())
+    }
+}
+
+/// A search from one source along the lists of one direction, and the nodes it reached.
+struct Search<'p, 'g, S: Source> {
+    walk: Traversal<'p, 'g, S>,
+    seen: NodeSet<'g>,
+}
+
+impl<'p, 'g, S: Source> Search<'p, 'g, S> {
+    /// A search along `lists`, whose reverse is `back`.
+    fn new(
+        lists: &'p EdgeMap<'p, 'g, S>,
+        back: &'p EdgeMap<'p, 'g, S>,
+        memory: &Memory,
+    ) -> Result<Self, Error> {
+        Ok(Self {
+            walk: Traversal::new(lists, Some(back), memory)?,
+            seen: lists.node_set(memory)?,
+        })
+    }
+
+    /// Fills `seen` with the nodes that `s` reaches over `open` nodes.
+    fn run(&mut self, s: Node<'g>, open: impl Fn(Node<'g>) -> bool + Sync) -> Result<(), Error> {
+        let Self { walk, seen } = self;
+        seen.insert(s);
+        walk.start(&[s]);
+        while !walk.is_empty() {
+            walk.step(|v| !seen.contains(v) && open(v), |v, _| seen.insert(v))?;
+        }
+        Ok(())
+    }
+}
+
+/// The out-lists and the in-lists of the graph, and a search along each.
+struct Lists<'p, 'g, S: Source> {
+    out: &'p EdgeMap<'p, 'g, S>,
+    inn: &'p EdgeMap<'p, 'g, S>,
+    searches: [Search<'p, 'g, S>; 2],
+}
+
+impl<'g, S: Source> Lists<'_, 'g, S> {
     /// A round from `sources`: the searches both ways, then the parts and the components
     /// they find. When the pairs of many sources do not fit, in the budget or in
     /// [`most_slots`], the round is cut in two
@@ -540,21 +571,25 @@ impl<'g, S: Source> Lists<'_, '_, 'g, S> {
     /// so a cut round leaves it as it was. A source done by the first half searches only
     /// the nodes not done, inside its part, so it changes no part's split of a component.
     fn round(
-        &self,
+        &mut self,
         state: &State<'g>,
         sources: &[Node<'g>],
-        frontier: &mut Frontier<'g>,
-        seen: &mut [NodeSet<'g>; 2],
         memory: &Memory,
     ) -> Result<(), Error> {
         if let &[s] = sources {
-            return self.one(state, s, frontier, seen);
+            if state.done.contains(s) {
+                return Ok(());
+            }
+            let home = state.part[s.index()].load(Relaxed);
+            return self.one(state, s, |u| {
+                !state.done.contains(u) && state.part[u.index()].load(Relaxed) == home
+            });
         }
-        match self.many(state, sources, frontier, memory) {
+        match self.many(state, sources, memory) {
             Err(Error::Memory(_)) => {
                 let (first, second) = sources.split_at(sources.len() / 2);
-                self.round(state, first, frontier, seen, memory)?;
-                self.round(state, second, frontier, seen, memory)
+                self.round(state, first, memory)?;
+                self.round(state, second, memory)
             }
             done => done,
         }
@@ -562,12 +597,12 @@ impl<'g, S: Source> Lists<'_, '_, 'g, S> {
 
     /// A round of many sources, which keeps the pairs each search finds.
     fn many(
-        &self,
+        &mut self,
         state: &State<'g>,
         sources: &[Node<'g>],
-        frontier: &mut Frontier<'g>,
         memory: &Memory,
     ) -> Result<(), Error> {
+        let frontier = self.searches[0].walk.frontier();
         let n = u64::from(self.out.nodes());
         let most = (
             n.saturating_mul(sources.len() as u64),
@@ -594,37 +629,25 @@ impl<'g, S: Source> Lists<'_, '_, 'g, S> {
         Ok(())
     }
 
-    /// A round of the one source `s`, unless it is done: the nodes it reaches each way
-    /// are the node sets `seen`, which it leaves empty.
+    /// A round of the one source `s` over `open` nodes: the nodes it reaches each way are
+    /// node sets, and the two searches run at once, for one alone has few nodes a step on a
+    /// graph of long paths.
     fn one(
-        &self,
+        &mut self,
         state: &State<'g>,
         s: Node<'g>,
-        frontier: &mut Frontier<'g>,
-        seen: &mut [NodeSet<'g>; 2],
+        open: impl Fn(Node<'g>) -> bool + Sync,
     ) -> Result<(), Error> {
-        if state.done.contains(s) {
-            return Ok(());
+        let mut runs = self.searches.each_mut().map(|search| (search, Ok(())));
+        par::for_each_chunk_mut(&mut runs, NonZeroUsize::MIN, |_, runs| {
+            for (search, result) in runs {
+                *result = search.run(s, &open);
+            }
+        });
+        for (_, result) in runs {
+            result?;
         }
-        let home = state.part[s.index()].load(Relaxed);
-        let open =
-            |u: Node<'g>| !state.done.contains(u) && state.part[u.index()].load(Relaxed) == home;
-        let [ahead, back] = seen;
-        for (plan, set) in [(self.out, &*ahead), (self.inn, &*back)] {
-            set.insert(s);
-            frontier.start(&[s]);
-            frontier.rounds(|now, next| {
-                let most = now.small_len().unwrap_or(plan.nodes().into());
-                plan.frontier_set(now, most, |(): &mut (), row, _| {
-                    for &u in row.list {
-                        if open(u) && set.insert(u) {
-                            next.insert(u);
-                        }
-                    }
-                })?;
-                Ok(ControlFlow::Continue(()))
-            })?;
-        }
+        let [ahead, back] = self.searches.each_mut().map(|search| &mut search.seen);
         ahead.sum(|v| {
             state.found(v, s, true);
             if back.contains(v) {

@@ -236,7 +236,7 @@ fn a_build_from_the_merged_lists_counts_both_and_advises_neither() {
     );
     let both = s.graph().data_bytes + s.graph().inn.unwrap().data_bytes;
     let reads = |k: usize| phases[k].bytes_read.map(|b| (b.low, b.high));
-    assert_eq!(reads(1), Some((2 * both, 2 * both)));
+    assert_eq!(reads(1), Some((both, 2 * both)));
     execute(
         &plan,
         &lists,
@@ -313,7 +313,8 @@ fn triangles_count_every_array_they_hold_on_a_sparse_graph() {
 /// a call that they fit to its end. The plan of the run under way decides the same.
 #[test]
 fn forward_lists_that_do_not_fit_to_the_end_are_freed_once_read() {
-    let s = path(20_001);
+    // Not flat: the lists are made, and hold what the plan counts.
+    let s = star(20_001);
     let n = 20_001;
     let op = call("triangles", Vec::new());
     let forward = forward();
@@ -357,11 +358,12 @@ fn forward_lists_that_do_not_fit_to_the_end_are_freed_once_read() {
         let left = holds(&plan, "clustering", "neighbours");
         assert_eq!(left, alone.then_some(4 * n));
         let how = if alone {
-            json!({"code": "passes", "low": 2, "high": 2})
+            json!({"code": "passes", "low": 1, "high": 2})
         } else {
             json!({"code": "built", "for": "calls"})
         };
-        assert_eq!(step(&plan, "orient the edges into memory"), Some(how));
+        let name = "orient the edges into memory, or count on them";
+        assert_eq!(step(&plan, name), Some(how));
         check_schema("plan:1", &json(&plan.to_json()));
         // Nor does a caller that then holds rows hold the lists beside them.
         let ask = Request {

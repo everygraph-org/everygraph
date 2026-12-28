@@ -44,6 +44,7 @@ pub(super) mod sealed {
 /// node order, which index the graph's per-entry columns (weights, for example).
 ///
 /// A source provides [`nodes`](Self::nodes), [`entry_offset`](Self::entry_offset),
+/// [`in_memory`](Self::in_memory),
 /// [`reader`](Self::reader), [`list_bytes`](Self::list_bytes), [`scan`](Self::scan) and
 /// [`list`](Self::list); every other method has a default built on them, which a source
 /// overrides when it can do better.
@@ -68,6 +69,9 @@ pub(super) mod sealed {
 ///     }
 ///     fn entry_offset(&self, _: u32) -> u64 {
 ///         0
+///     }
+///     fn in_memory(&self) -> bool {
+///         true
 ///     }
 ///     fn reader(&self, _: &Memory, _: usize, _: usize) -> Result<(), Error> {
 ///         Ok(())
@@ -134,6 +138,10 @@ pub unsafe trait Source: sealed::Sealed + Sync {
         let d = self.entry_offset(v + 1) - self.entry_offset(v);
         u32::try_from(d).expect("a degree below 2^32")
     }
+
+    /// Whether a list is read by random access at the cost of its own entries: the data is
+    /// in memory, and no other entries are read with it.
+    fn in_memory(&self) -> bool;
 
     /// Calls `f(v, degree)` for each node of `nodes`, in order.
     fn degrees(&self, nodes: Range<u32>, mut f: impl FnMut(u32, u32)) {
@@ -694,6 +702,10 @@ unsafe impl Source for Raw<'_> {
 
     fn entry_offset(&self, v: u32) -> u64 {
         self.offsets.get()[ix(v.into())]
+    }
+
+    fn in_memory(&self) -> bool {
+        true
     }
 
     fn list_bytes(&self, _: u64, _: u64, _: usize) -> u64 {
