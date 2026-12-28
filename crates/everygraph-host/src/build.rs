@@ -305,6 +305,8 @@ impl Reader {
 pub struct Prepared {
     /// The input as a table of edges.
     pub reader: Reader,
+    /// The input's canonical path, which names the job.
+    path: String,
     /// The input's identity (R-6), taken once, when it was opened.
     pub identity: Input,
     /// The path that the graph's file goes beside, and takes its name from: the file, the
@@ -441,6 +443,7 @@ pub fn prepare(asked: &Asked, memory: &Memory) -> Result<Prepared, PrepareError>
     let beside = place.map_or_else(|| asked.path.clone(), |place| place.folder);
     Ok(Prepared {
         reader,
+        path: native::canonical(&asked.path).display().to_string(),
         identity,
         beside: match beside.file_name() {
             Some(_) => beside,
@@ -697,7 +700,10 @@ impl Prepared {
     pub fn spec(&self, output: String) -> Spec {
         Spec {
             operation: "ingest",
-            input: self.identity.clone(),
+            input: Input {
+                name: self.path.clone(),
+                ..self.identity.clone()
+            },
             output,
             parameters: self.parameters.clone(),
             ..Spec::default()

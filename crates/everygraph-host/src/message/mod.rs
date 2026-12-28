@@ -22,7 +22,7 @@ pub use engine::{
 };
 pub use input::{
     busy, corrupt, internal, invalid_input, names_not_utf8, names_with_nul, no_files,
-    nodes_of_text, not_a_graph, not_converged, output_exists, over_input, result_exists, tolerance,
+    nodes_of_text, not_converged, not_opened, output_exists, over_input, result_exists, tolerance,
     unkept, unknown_node, unreadable,
 };
 pub use memory::{

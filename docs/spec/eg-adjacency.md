@@ -434,11 +434,13 @@ lists and the same errors.
 
 ## 6. Versions
 
-The version field of the index changes when a reader of the version before would misread the
-bytes. A reader refuses what it does not know, and never guesses: an unknown version, a flag
-that § 3 does not define (bit 0 is reserved and refused), a free node byte. An index of version
-1 is refused with the advice to build the file again. A new form of list takes a free node byte:
-a reader without it refuses the whole index when it opens it, so the version need not change.
+Each change of the bytes gives the graph file another number, and a reader opens one number only
+(`eg-container.md` § 10). The version field of the index says which layout the index has where it
+is read alone, and changes when a reader of the version before would misread the bytes. A reader
+refuses what it does not know, and never guesses: an unknown version, a flag that § 3 does not
+define (bit 0 is reserved and refused), a free node byte. A new form of list takes a free node
+byte: a reader without it refuses the whole index when it opens it, so the version of the index
+need not change.
 Node ids wider than 32 bits need a new version: words and differences are 32-bit here.
 
 The `.events` section has its own version field, under the same rule. The `.stats` section has one
@@ -480,7 +482,7 @@ inside them:
 - **Statistics per adjacency, in a section of their own** (§ 3.3), not one section for the file:
   an in-adjacency added later (§ 3.2) brings its own, and the record is a function of one
   adjacency's sections, bound to them by their hashes. A reader ignores a record that it cannot
-  use, so a later version can add counts without making older readers refuse new files.
+  use: the counts are for a plan, and a graph is whole without them.
 - **Bit lengths of gaps, not logarithms,** keep `gap_bits` a count. Its mean is within one bit
   of the mean logarithm of the gap.
 - **Targets need not be below `n`.** The codec stores any sorted sets of `u32`. That they are

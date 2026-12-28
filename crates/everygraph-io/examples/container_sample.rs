@@ -43,7 +43,7 @@ use everygraph_format::adjacency::{
 };
 use everygraph_format::columns::{ColumnSpec, ColumnType, write_column};
 use everygraph_format::container::{
-    Container, Domain, FACTS, Form, Input, Kind, Provenance, ResultKey, Role, Writer,
+    Container, Domain, FACTS, FORMAT, Form, Input, Kind, Provenance, ResultKey, Role, Writer,
 };
 use everygraph_format::identity;
 use everygraph_io::{FileSink, FileSource, persist};
@@ -209,8 +209,8 @@ fn list(path: &Path) -> String {
     let mut out = format!(
         "{{\"generation\": {}, \"version\": [{}, {}], \"recovered\": {}, \"identity\": {identity}, \"columns\": {{{}}}, \"stats\": {{{}}}, \"results\": {}, \"sections\": [",
         file.generation(),
-        file.version().0,
-        file.version().1,
+        FORMAT.major,
+        FORMAT.minor,
         file.recovered_from().is_some(),
         digests.join(", "),
         stats.join(", "),
@@ -248,8 +248,6 @@ fn results_json(file: &Container<FileSource>) -> String {
             let form = match r.form {
                 Form::Columns => "columns",
                 Form::Parts => "parts",
-                Form::Values => "values",
-                Form::Unknown => "unknown",
                 Form::Damaged => "damaged",
             };
             let p = &r.provenance.parameters;

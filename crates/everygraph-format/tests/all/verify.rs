@@ -263,6 +263,7 @@ fn raw(index: &[u8], data: &[u8], extra: &[(&str, Kind)]) -> Vec<u8> {
     for (name, kind) in extra {
         w.add_section(name, *kind, &[], None).unwrap();
     }
+    seal(&mut w, "provenance/ingest", built_with(UNDIRECTED));
     w.commit().unwrap();
     w.into_sink().into_inner()
 }
@@ -962,6 +963,8 @@ fn an_events_section_is_found_exactly_where_the_index_announces_one() {
             )
             .unwrap();
         }
+        let params = [("directed", "true"), ("self_loops", "keep")];
+        seal(&mut w, "provenance/ingest", built_with(&params));
         w.commit().unwrap();
         w.into_sink().into_inner()
     };

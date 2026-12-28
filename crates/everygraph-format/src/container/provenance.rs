@@ -34,7 +34,7 @@ pub struct Provenance {
 /// The fingerprint of one input.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Input {
-    /// How the input was named (a path as given, a URL, a label).
+    /// How the input was named (the name of a file without its folders, a URL, a label).
     pub name: String,
     /// Its length in bytes.
     pub bytes: u64,

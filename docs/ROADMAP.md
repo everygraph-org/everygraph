@@ -59,7 +59,7 @@ changed. **The freeze** is one act of its own: the formats (#273) and the public
 No issue and no milestone waits for it.
 
 Until then the repository has one state of each format, the last. A file of another version
-is refused with "build it again" (#1023), and no reader of an earlier form stays in the
+is refused with "build it again", and no reader of an earlier form stays in the
 code. So a change of the bytes needs no reason but its worth, and is never hurried by a
 date.
 
@@ -95,7 +95,7 @@ defect. Close: #1131.
 | What a user gets | Issues |
 |---|---|
 | An export that reads back as the same graph, the right rows, no file written over its input, a graph file left as it was | #837, #1024 |
-| A file that is never misread: its version, and every byte that a run reads is checked | #1023, #1141 |
+| A file that is never misread: every byte that a run reads is checked | #1141 |
 | An honest ingest: the disk that it takes, true figures, a budget that completes | #1022 |
 | A table saved by a spreadsheet, in any country | #1142 |
 | Data in memory becomes a graph, in Python | #1025 |
@@ -284,7 +284,7 @@ are the issues of the themes above; `·` parts two themes.
 | Lists and kernels | `everygraph-format`, `everygraph-kernels` | #1141 · #438 · #670 · #585 · #435 · #448 · #434 · #472. When a file is free: #838, #834, then #1128, #52, #489, #65 |
 | Engine and entry points | `everygraph-engine`, `everygraph-host`, `everygraph-cli`, `everygraph-py`, `everygraph-query` | #837 and #1024 · #1021 · #874 · #298 and #835 · #1027 · #440, #641 and #613 · #840 · #1037 · #1043 · #1028 · #183 · #464 · #247 · #723 and #1146 · #1148. On the planner, after #298: #1054 |
 | Entry points of the map | the same crates, between two themes of the queue above | #722 · #1033 · #1039 · #76 |
-| Ingest | `everygraph-ingest` | #1023 · #1022 · #1142 · #1025 · #984 · #839 · #439 · #752 · #1029 · #1112. When Python is free: #83, #85 |
+| Ingest | `everygraph-ingest` | #1022 · #1142 · #1025 · #984 · #839 · #439 · #752 · #1029 · #1112. When Python is free: #83, #85 |
 | Groups | `everygraph-community`; the oracle | the early end of a level (the bug of #455) · #1134 in the long queue · #302 · #1059 · #281 · #259 and #1052 · #60. Beside them, on the oracle: #61 and #455 · #456 |
 | Map | `everygraph-map` | #1047 · #1124 · #1034 · #1031 and #1126 · #70 and #459 · #75 and #196 · #1062 |
 | Viewer | `viewer/` | #1149 · #72 · #1032 · #1129 · #1145 · #1061 · #1127 · #197 and #77 · #78 |

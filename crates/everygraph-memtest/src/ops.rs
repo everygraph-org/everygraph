@@ -893,7 +893,6 @@ impl<'a> Opened<'a> {
         let in_stats = graph.in_stats(memory)?;
         let mut facts = planner::GraphFacts {
             directed: graph.directed(),
-            in_size: stats.in_lists,
             stored: Some(planner::Stored::of(&file.part)),
             ..planner::GraphFacts::of(
                 graph.index(),
@@ -902,7 +901,8 @@ impl<'a> Opened<'a> {
                 file.map.len(),
                 graph.edges(),
             )
-        };
+        }
+        .with_in_size(stats.in_lists);
         if let (Some(inn), Some(s)) = (graph.in_index(), &in_stats) {
             facts = facts.with_in(inn, &s.profile);
         }

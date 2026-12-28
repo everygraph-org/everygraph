@@ -24,5 +24,5 @@ that owns it.
 | [`map.md`](map.md) | `map` and `open` on the command line and in Python: names, layers, summaries, the embed | #722, #1031, #1032, #1033, #75, #196 |
 | [`node-types.md`](node-types.md) | two types of node in one table | #984 |
 | [`operations.md`](operations.md) | `distances`, `reach`, `eigenvector`; which rows come first; a result that is not kept | #440, #1024, #837 |
-| [`own-data.md`](own-data.md) | a table in memory; a graph file of another version; a dataset in Parquet and a table of nodes | #1025, #1023, #33 |
+| [`own-data.md`](own-data.md) | a table in memory; a dataset in Parquet and a table of nodes | #1025, #33 |
 | [`refusals.md`](refusals.md) | two drives; a file that does not fit beside its run; a run that counts twice | #1027, #1021 |

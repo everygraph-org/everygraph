@@ -123,6 +123,12 @@ pub(crate) fn error_text(document: &str, written: bool, kept: Option<String>) ->
     Ok(text.trim_end_matches('\n').to_owned())
 }
 
+/// The format of a graph file that this version opened, and what to expect of it.
+#[pyfunction]
+pub(crate) fn format_of_file() -> String {
+    everygraph_host::text::format_of_file()
+}
+
 /// The text of a warning, on one line with no line end.
 #[pyfunction]
 pub(crate) fn warning_text(message: &str, why: &str, continuing: &str) -> String {

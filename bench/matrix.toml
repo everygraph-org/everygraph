@@ -155,71 +155,141 @@ read_rate = 150_000_000
 #   ingest    the options of `everygraph ingest`
 #   convert   the format of `datasets/to_edge_list.py`, whose output is ingested
 #   unbuilt   why the run cannot build the graph from its registry files
+#   counts    the nodes, edges and pairs of the graph file, which a file that `rebuild` makes
+#             has too (bench/README.md, "A new number of the format")
 
 [graphs.twitter-2010]
 unbuilt = "BVGraph files: no reader in the product (#720)"
+counts = { nodes = 41652230, edges = 1468364884, pairs = 1468364884 }
 
 [graphs.sk-2005]
 unbuilt = "BVGraph files: no reader in the product (#720)"
+counts = { nodes = 50636073, edges = 1930292948, pairs = 1930292948 }
 
 [graphs.europe-osm]
 convert = "mtx"
+counts = { nodes = 50912018, edges = 54054660, pairs = 54054660 }
 
 [graphs.usa-road-d-usa]
 convert = "dimacs-gr"
 ingest = ["--directed", "--weight", "weight"]
+counts = { nodes = 23947347, edges = 58333344, pairs = 57708624 }
 
 [graphs.dblp-author-paper]
 convert = "dblp"
 ingest = ["--ids", "string"]
+counts = { nodes = 13024681, edges = 30398180, pairs = 30397851 }
 
 [graphs.sx-stackoverflow]
-unbuilt = "a file with no header line, whose time column ingest cannot name"
+ingest = ["--directed", "--time", "3"]
+counts = { nodes = 2601977, edges = 47903266, pairs = 34875684 }
 
 [graphs.rmat-20-a450]
 ingest = ["--duplicates", "collapse"]
+counts = { nodes = 968406, edges = 16756717, pairs = 16756717 }
 
 [graphs.rmat-20-a700]
 ingest = ["--duplicates", "collapse"]
+counts = { nodes = 343246, edges = 10171416, pairs = 10171416 }
 
 [graphs.kron-25]
 ingest = ["--duplicates", "collapse"]
+counts = { nodes = 29480377, edges = 536808473, pairs = 536808473 }
 
 [graphs.ldbc-graph500-22]
 unbuilt = "a tar.zst archive, which neither ingest nor to_edge_list.py reads"
+counts = { nodes = 2396657, edges = 64155735, pairs = 64155735 }
 
 [graphs.ldbc-dota-league]
 unbuilt = "a tar.zst archive, which neither ingest nor to_edge_list.py reads"
+counts = { nodes = 61170, edges = 50870313, pairs = 50870313 }
 
 [graphs.osm-italy-2026-01]
 convert = "osm-pbf"
 ingest = ["--directed", "--weight", "metres"]
+counts = { nodes = 30934483, edges = 59197354, pairs = 59197263 }
 
 [graphs.openalex-2026-10-08]
 convert = "openalex"
 ingest = ["--directed"]
+counts = { nodes = 42368014, edges = 186798487, pairs = 186798487 }
 
 [graphs.web-google]
 ingest = ["--directed"]
+counts = { nodes = 875713, edges = 5105039, pairs = 5105039 }
 
 [graphs.soc-epinions1]
 ingest = ["--directed"]
+counts = { nodes = 75879, edges = 508837, pairs = 508837 }
 
 [graphs.wdc-host-2012]
 ingest = ["--directed"]
+counts = { nodes = 89247739, edges = 2043203933, pairs = 2043203933 }
 
 [graphs.roadnet-ca]
 # Its head says "Directed graph", but each road is there in both directions.
 ingest = ["--undirected", "--duplicates", "collapse"]
+counts = { nodes = 1965206, edges = 2766607, pairs = 2766607 }
 
 [graphs.synth-rmat-12]
 ingest = ["--duplicates", "collapse"]
+counts = { nodes = 2953, edges = 26794, pairs = 26794 }
 
 [graphs.uniform-29]
 ingest = ["--duplicates", "collapse"]
 
 [graphs.rmat-29]
 ingest = ["--duplicates", "collapse"]
+
+[graphs.cit-patents]
+counts = { nodes = 3774768, edges = 16518947, pairs = 16518947 }
+
+[graphs.com-friendster]
+counts = { nodes = 65608366, edges = 1806067135, pairs = 1806067135 }
+
+[graphs.com-livejournal]
+counts = { nodes = 3997962, edges = 34681189, pairs = 34681189 }
+
+[graphs.com-orkut]
+counts = { nodes = 3072441, edges = 117185083, pairs = 117185083 }
+
+[graphs.com-youtube]
+counts = { nodes = 1134890, edges = 2987624, pairs = 2987624 }
+
+[graphs.forest-20]
+counts = { nodes = 1048576, edges = 1263881, pairs = 1263881 }
+
+[graphs.forest-26]
+counts = { nodes = 67108863, edges = 80801161, pairs = 80801161 }
+
+[graphs.grid-1024x1024]
+counts = { nodes = 1048576, edges = 2095104, pairs = 2095104 }
+
+[graphs.path-1m]
+counts = { nodes = 1048576, edges = 1048575, pairs = 1048575 }
+
+[graphs.rmat-20-a250]
+ingest = ["--duplicates", "collapse"]
+counts = { nodes = 1048576, edges = 16776917, pairs = 16776917 }
+
+[graphs.rmat-20-a570]
+ingest = ["--duplicates", "collapse"]
+counts = { nodes = 645696, edges = 15700585, pairs = 15700585 }
+
+[graphs.synth-bipartite-300x200]
+counts = { nodes = 500, edges = 3000, pairs = 3000 }
+
+[graphs.synth-forest-12]
+counts = { nodes = 4096, edges = 4880, pairs = 4880 }
+
+[graphs.synth-gnm-1000-5000]
+counts = { nodes = 1000, edges = 5000, pairs = 5000 }
+
+[graphs.synth-grid-30x30]
+counts = { nodes = 900, edges = 1740, pairs = 1740 }
+
+[graphs.synth-path-100]
+counts = { nodes = 100, edges = 99, pairs = 99 }
 
 # Known broken cells: a guarantee that breaks on these cells for a cause an issue
 # tracks. `everygraph-bench matrix report --matrix bench/matrix.toml` names the issue

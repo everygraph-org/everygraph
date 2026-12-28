@@ -63,7 +63,7 @@ comparisons once, at the end (#100).
   hand, because the new attempt takes the place of the run that `main` could follow.
 - **A release and a freeze are two acts** (`docs/ROADMAP.md`, "A release and a freeze"): no release
   freezes a format or a name. Until the owner says so, a file of another version is refused with
-  "build it again" (#1023), and no reader of an earlier form stays in the code.
+  "build it again", and no reader of an earlier form stays in the code.
 - **What dies with a session and is made again by the next:** the scheduled tick (every hour while
   code lanes run, every two hours when nothing waits for a merge) and the waits on the queue.
 - **Scratch that stays:** the directory of the reference runs, for the official measurements

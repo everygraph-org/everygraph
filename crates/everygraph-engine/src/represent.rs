@@ -303,21 +303,20 @@ fn raw_work(g: &GraphFacts, _: usize) -> Work {
     }
 }
 
-/// The in-lists a file does not hold, before they are built: their size as the graph's
-/// statistics count it ([`GraphFacts::in_size`]); where they do not, no list longer than the
-/// graph's nodes or entries, and the most bytes that lists of so many entries take.
+/// The most that the in-lists of a graph of `nodes` nodes and `entries` entries take, where
+/// its file has no statistics that count them: that section is optional
+/// (`docs/spec/eg-adjacency.md` § 3.3). No list is longer than the nodes or the entries.
 #[must_use]
-pub fn in_lists_bound(g: &GraphFacts) -> InLists {
-    let n = u64::from(g.nodes);
-    g.in_size.unwrap_or(InLists {
-        data_bytes: list_bytes_bound(g.entries),
-        max_degree: u32::try_from(g.entries.min(n)).unwrap_or(u32::MAX),
-    })
+pub fn in_lists_bound(nodes: u32, entries: u64) -> InLists {
+    InLists {
+        data_bytes: list_bytes_bound(entries),
+        max_degree: u32::try_from(entries.min(nodes.into())).unwrap_or(u32::MAX),
+    }
 }
 
 /// The size of the in-lists: the file's, else those that are built.
 fn in_lists(g: &GraphFacts) -> InLists {
-    g.inn.unwrap_or_else(|| in_lists_bound(g))
+    g.inn.unwrap_or(g.in_size)
 }
 
 /// Its arrays first: the offsets (8 per node) and targets (4 per entry) of the transposed
@@ -361,16 +360,21 @@ fn encoded_bytes(nodes: u32, entries: u64, data_bytes: u64) -> u64 {
 fn projection_graph(g: &GraphFacts) -> GraphFacts {
     let inn = in_lists(g);
     let (entries, data_bytes) = (2 * g.entries, g.data_bytes + inn.data_bytes);
-    GraphFacts {
-        entries,
+    let lists = InLists {
         data_bytes: merge_bytes_bound(g.nodes, entries, data_bytes, g.union_growth),
         max_degree: g.max_degree.saturating_add(inn.max_degree),
+    };
+    GraphFacts {
+        entries,
+        data_bytes: lists.data_bytes,
+        max_degree: lists.max_degree,
         directed: false,
         kept: false,
         held: 0,
         opened: 0,
         inn: None,
-        in_size: None,
+        // Its lists are symmetric.
+        in_size: lists,
         ..g.clone()
     }
 }
@@ -666,10 +670,10 @@ mod tests {
             held: 0,
             opened: 0,
             inn: None,
-            in_size: Some(InLists {
+            in_size: InLists {
                 data_bytes: inn.index().data_bytes(),
                 max_degree: longest(inn),
-            }),
+            },
             union_growth: union_growth(&DegreeProfile::of(index)),
             hints: Hints::default(),
             in_memory: true,

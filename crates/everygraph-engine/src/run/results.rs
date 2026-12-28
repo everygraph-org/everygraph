@@ -20,10 +20,8 @@ use everygraph_kernels::result::{
 use serde_json::{Value, json};
 
 use super::RunError;
-use crate::hints::recorded_call;
 #[cfg(doc)]
 use crate::planner;
-use crate::weights;
 
 /// The key the result of `call` on the graph `graph`, `directed` or not, is kept under:
 /// every run is deterministic, and the key describes the columns of the result the file
@@ -225,9 +223,7 @@ pub fn kept<S: ByteSource>(
 }
 
 /// The kept result of `call` that [`stored`] serves: one of `nodes` rows when its
-/// domain is the nodes, and one that names the column that it weighs the pairs by. One that
-/// names none was made by a build that did not read it. Reads its record and the layout of
-/// its first column.
+/// domain is the nodes. Reads its record and the layout of its first column.
 fn find<'f, S: ByteSource>(
     file: &'f Container<S>,
     call: &Call,
@@ -247,9 +243,6 @@ fn find<'f, S: ByteSource>(
     let Some(found) = file.find_columns(&key(call, graph, directed)?)? else {
         return Ok(None);
     };
-    if !names_what_it_read(file, call, directed, found.provenance())? {
-        return Ok(None);
-    }
     // A result of the domain nodes has one row per node: its first column says.
     if let (Domain::Nodes, Some(first)) = (schema.domain, schema.columns.first())
         && found.column(first.name)?.layout().rows() != u64::from(nodes)
@@ -257,36 +250,6 @@ fn find<'f, S: ByteSource>(
         return Ok(None);
     }
     Ok(Some(found))
-}
-
-/// Whether `record`, of a result of `call` on the graph of `file`, names the column that a
-/// run of `call` weighs the pairs by, if it weighs them by one.
-fn names_what_it_read<S: ByteSource>(
-    file: &Container<S>,
-    call: &Call,
-    directed: bool,
-    record: &Provenance,
-) -> Result<bool, ContainerError> {
-    let read = weights::input(file, call, directed)?;
-    Ok(read.is_none_or(|column| record.inputs.iter().any(|i| i.name == column)))
-}
-
-/// Whether `record`, of a result in `file`, a graph that is `directed` or not, is of a build
-/// that did not read the number of rows summed into each pair, which this one weighs the
-/// pairs by: [`stored`] does not serve the result.
-///
-/// # Errors
-///
-/// [`ContainerError::Read`] when the source fails.
-pub fn lacks_counts<S: ByteSource>(
-    file: &Container<S>,
-    directed: bool,
-    record: &Provenance,
-) -> Result<bool, ContainerError> {
-    match recorded_call(record) {
-        Some(call) => Ok(!names_what_it_read(file, &call, directed, record)?),
-        None => Ok(false),
-    }
 }
 
 /// Adds `table` to `writer` as the result of `call` on the graph `graph` it was computed

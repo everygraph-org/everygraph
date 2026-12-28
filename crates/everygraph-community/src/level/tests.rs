@@ -460,9 +460,12 @@ fn refinement_of_rows_too_wide_for_a_table_follows_its_sequential_reference() {
     pairs.extend((0..hubs).map(|h| (h, corner(triangles, h), 1)));
     let (offsets, targets, _) = weighted_lists(2 * hubs + 3 * triangles, &pairs);
     let lists = (offsets, targets);
-    let mut cases = vec![refined_by(3, 1.0, false), refined_by(3, 1.0, true)];
-    #[cfg(feature = "arms")]
-    cases.push(randomized(refined_by(3, 0.5, false), 0.01));
+    let cases = [
+        refined_by(3, 1.0, false),
+        refined_by(3, 1.0, true),
+        #[cfg(feature = "arms")]
+        randomized(refined_by(3, 0.5, false), 0.01),
+    ];
     for options in &cases {
         let met = refinement_against_a_reference(&lists, options);
         assert!(met.wide > 0 && met.joined_since > 0, "{options:?}: {met:?}");

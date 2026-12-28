@@ -16,6 +16,7 @@ mod corpus;
 mod crash;
 mod dataset;
 mod faults;
+mod golden;
 mod graph;
 mod native;
 mod parquet;

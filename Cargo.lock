@@ -483,6 +483,7 @@ dependencies = [
  "arrow-array",
  "arrow-ipc",
  "arrow-schema",
+ "blake3",
  "clap",
  "everygraph-community",
  "everygraph-core",

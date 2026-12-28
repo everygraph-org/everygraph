@@ -1,4 +1,4 @@
-# The `.eg` container: byte layout, version 1.0
+# The `.eg` container: byte layout, format 0.1
 
 A graph file holds named, content-hashed **sections**: the parts of the graph (adjacency,
 identifier dictionary, columns) and what is derived from it (in-adjacency, results, hierarchy,
@@ -14,9 +14,10 @@ ADR 0007 (the container), ADR 0027 (one file, in every state) and ADR 0033 (resu
 
 ## Status
 
-The format is not frozen, and no release freezes it (#273). The code reads and writes the last
-state only: a file of an earlier state is built again. The version in the header is 1.0 until
-#1023 makes it the number of the format, which a reader compares and refuses in clear words.
+The format is not frozen, and no release freezes it (#273). It has a **number**, `0.1` in this
+text, which goes up with each change after which a build would not write the same file (§ 10). The
+code writes and reads that number only: a file of another number is refused with both, and is
+built again from its data.
 
 Contents: 1 Conventions · 2 Header blocks · 3 Sections · 4 Table of contents ·
 5 Kinds and codecs · 6 Provenance records · 7 Reading · 8 Updating · 9 Compaction ·
@@ -49,9 +50,7 @@ offset 0      header block 0   (4096 bytes; 128 used)
 - An **item** is a section or a table of contents. The **padded end** of an item of
   length `len` at `offset` is `ceil((offset + len + 16) / 4096) × 4096`: the first
   multiple of 4096 at least 16 bytes after its last byte.
-- "Reserved" fields are written as zero by writers of this version and **ignored** by
-  readers, so that a later minor version may use them for information an older reader
-  can do without (§ 10).
+- "Reserved" fields are written as zero and **ignored** by readers.
 
 ## 2. Header blocks
 
@@ -64,13 +63,13 @@ zero and are not read.
 offset  size  field
 0       8     magic              89 45 47 52 41 50 48 0A  ("\x89EGRAPH\n")
 8       4     byte order         0x0A0B0C0D (bytes 0D 0C 0B 0A)
-12      2     major version      1
-14      2     minor version      0
+12      2     major version      0 until the format is frozen
+14      2     minor version      1: until then, the number of the format (§ 10)
 16      4     block              0 or 1: which block this is; must match its position
 20      4     reserved
 24      8     generation         1 … 2^64 − 1: the number of the commit this block records
 32      8     required features  bit set (§ 10); bit 0 reserved (`segments`)
-40      8     optional features  bit set (§ 10); none defined in 1.0
+40      8     optional features  bit set (§ 10); none defined
 48      8     TOC offset         where the table of contents starts
 56      8     TOC length         its length in bytes
 64      32    TOC hash           BLAKE3 of the TOC's TOC-length bytes
@@ -81,17 +80,17 @@ A block **counts** only when its magic is right and its block hash matches; a re
 version only from a block that counts. A block with the magic whose hash does not match is
 **torn**, whatever bytes 8 to 95 hold. A commit cut short writes a prefix of the new block over
 what the block held before, and after a power cut that may be garbage. The new magic can then be
-beside a major version that is garbage, and that block must read as unfinished, not as a file of
+beside a version that is garbage, and that block must read as unfinished, not as a file of
 another version. Bytes 0 to 15 (magic, byte order, versions) and the block hash (bytes 96 to
-127, BLAKE3 of bytes 0 to 95) keep their place and meaning in every version, so that a reader
-can always tell a foreign block from a torn one.
+127, BLAKE3 of bytes 0 to 95) keep their place and meaning in every version, and nothing else
+does. So a reader can always tell a foreign block from a torn one, and say its number.
 
 A block that counts is:
 
 - **foreign** — a file this reader does not read (§ 7) — when its byte order is written
-  big-endian (bytes `0A 0B 0C 0D`), or when its byte order is `0x0A0B0C0D` and its major
-  version is above 1;
-- **valid** when its byte order is `0x0A0B0C0D`, its major version is 1, its generation
+  big-endian (bytes `0A 0B 0C 0D`), or when its byte order is `0x0A0B0C0D` and its major and
+  minor versions are not those of the reader's format;
+- **valid** when its byte order is `0x0A0B0C0D`, its versions are the reader's, its generation
   is not 0 and its block field is its position (0 at offset 0, 1 at offset 4096; a block
   copied to the other place is not valid);
 - otherwise not valid, and treated as torn: no writer writes such a block.
@@ -118,22 +117,20 @@ single allocation is above 2 GiB, for wasm32 (ADR 0002).
 ## 4. Table of contents
 
 The table of contents (TOC) lists the sections of one commit. It is stored at a multiple
-of 4096 and padded like a section; its length is exactly `32 + n × entry size + names
-length`.
+of 4096 and padded like a section; its length is exactly `32 + n × 72 + names length`.
 
 ```
 offset  size  field
 0       8     magic          "EGTOC\0\0\0"
 8       4     entries        n
-12      4     entry size     72 in 1.0; a multiple of 8, at least 72
+12      4     entry size     72
 16      8     names length   bytes of the name area
 24      8     reserved
-32            n entries of entry-size bytes each, sorted by name
+32            n entries of 72 bytes each, sorted by name
               the name area: names-length bytes
 ```
 
-An entry (the first 72 bytes; a later minor version may make entries longer, and a
-reader skips the bytes it does not know):
+An entry:
 
 ```
 offset  size  field
@@ -203,6 +200,13 @@ The **codec** says how the stored bytes encode the content. Only 0 is defined: t
 stored bytes are the content. The hash covers the stored bytes, so a section with a
 codec the reader does not know can still be listed, verified and copied, but not read.
 
+**A codec is a pure function of the input of its section.** No random sample, no clock and no
+number of threads chooses a byte: the same input gives the same section on every machine and in
+every run. What a coder samples, it samples at places that the input alone fixes. Without this
+rule a file could not be checked against a second build, and an unchanged section would get
+another hash. It holds for the codecs that a specification of a section defines inside it too
+(the node bytes of `eg-adjacency.md`, the front-coded keys of the dictionary).
+
 ## 6. Provenance records
 
 A provenance record (kind 1, codec 0) says how the sections that refer to it were made: the
@@ -221,7 +225,7 @@ offset  size  field
 32            engine       string, such as "everygraph 0.1.0"
               operation    string, such as "ingest" or "pagerank"
               inputs       u32 count, then for each:
-                             name       string (a path as given, a URL, a label)
+                             name       string (the name of a file, a URL, a label)
                              bytes      u64
                              modified   time
                              algorithm  string: what the digest is; empty for none
@@ -235,10 +239,19 @@ before reading it. The operation that writes a record chooses the values, which 
 its input file the build writes the algorithm `xxh3-128-first-last-1MiB`: XXH3-128 of the first
 and the last MiB of the file, or of the whole file up to 2 MiB, least significant byte first.
 
-Of a folder, a pattern or a table of nodes in Parquet it writes one input: the name that was
-given, the bytes of all the files, the latest time, and the algorithm `xxh3-128-parquet-files`.
-This is XXH3-128 of the number of files of nodes and then, for each file in order, of its name
-(its length first), its bytes, its time and XXH3-128 of its last 64 KiB, which hold the footer.
+Of a folder, a pattern or a table of nodes in Parquet it writes one input: the bytes of all the
+files, the latest time, and the algorithm `xxh3-128-parquet-files`. This is XXH3-128 of the number
+of files of nodes and then, for each file in order, of its name in the dataset (its length first),
+its bytes, its time and XXH3-128 of its last 64 KiB, which hold the footer.
+
+**A record holds no path.** The name of an input that is a file or a folder is the last part of its
+path, once links are followed; that of a pattern is its last part, as it was given. A graph file is
+shared, and the folders of the machine that built it are nobody else's concern. A reader that must
+know whether an input is the same one compares the name, the length, the time and the digest.
+
+**The record of the graph** is the one that `adjacency.out.index` refers to. A reader takes the
+options of the graph and the names of its columns from it and from no other record. A graph whose
+index refers to no record is damaged.
 
 ### Graph identity
 
@@ -276,13 +289,8 @@ never computes the identity; `everygraph verify --deep` computes it from the lis
 
 A file **records no identity** when its `adjacency.out.index` refers to no record or to one
 without a well-formed `graph`, or when `graph.sections` does not match. No result is served from
-such a file or stored in it, and it must be built again. Two kinds of summed graph are such files:
-
-- It has no column `edges`: `verify --deep` finds it damaged.
-- Its `graph.sections` covers the index and the data alone, so its identity leaves the
-  multiplicities out: `verify --deep` finds no damage, says that the identity was not checked
-  and that the file must be built again, and ends with status 0, as for a file with no damage
-  (`docs/api-sketch.md` § 5.4).
+such a file or stored in it, and `verify --deep` finds it damaged: a summed graph without its
+column `edges` is one.
 
 A file without `adjacency.out.index` holds no graph. Its identity is that of the graph of no node,
 undirected.
@@ -309,7 +317,7 @@ identity  BLAKE3 of
 ```
 
 A graph of no node has no group. Neighbours are `u32` while `n` ≤ 2^32, and `u64` from there on; a
-graph of this version has fewer than 2^32 nodes. A group holds at most 65,536 nodes, and at most
+graph of this format has fewer than 2^32 nodes. A group holds at most 65,536 nodes, and at most
 about 65,536 entries but for one long list. Its bounds are a function of the degrees alone, so no
 choice of the encoding moves them, and the build and `verify` hash groups in parallel.
 
@@ -434,12 +442,11 @@ result has the same number of rows: one per node of the graph, in graph order, f
 count (its statistics say so). The order of the columns is the operation's (its registry entry):
 the key does not fix it.
 
-A reader knows the domains, the roles and the parameters under `schema.` below. A record whose
-descriptor holds another one is of a later version: a reader lists it and never serves it, and
-`verify` leaves it unchecked; it is not damage. A result whose key a reader asks for, and whose
+The domains, the roles and the parameters under `schema.` are those below, and there is no other. A
+result whose record cannot be read, or holds a descriptor that breaks these rules, is listed as
+damaged, and the other results are listed still. A result whose key a reader asks for, and whose
 columns are not of the types that the operation's schema gives (a column of node ids aside,
-`uint32` or `uint64`), is damaged. A result whose record cannot be read is listed as damaged,
-and the other results are listed still. `everygraph verify --deep` decodes every provenance
+`uint32` or `uint64`), is damaged. `everygraph verify --deep` decodes every provenance
 record once.
 
 - **The column descriptor** is the Arrow field of each column (name, type, nullable) and,
@@ -449,7 +456,7 @@ record once.
   row) or `value`. They are part of the key: the schema is a function of the operation
   and its parameters (ADR 0032), so they add nothing that the call does not fix.
 - **Node ids** are `uint32` while the graph has fewer than 2^32 nodes and `uint64`
-  otherwise; every reader of version 1 accepts both for a column of node ids, and returns
+  otherwise; every reader accepts both for a column of node ids, and returns
   them to the user as u64-capable ids (ADR 0003, ADR 0033).
 - **The null rule.** A row of a dense domain (`nodes`, `pairs`, `levels`, `one`) holds a
   value in every column, unless the column's field is nullable: a null then means that
@@ -499,10 +506,6 @@ offset  size  field
 The values start 16 bytes into a section that starts at a multiple of 4096, so a memory
 map serves them aligned for their type.
 
-A section of kind 10 named `<result>` that has no part and a key without a descriptor is a result
-that no key of this version names. A reader lists it (`everygraph info` shows it as of another
-version, stale) and never serves it, and `verify` checks it as any section. No writer writes one.
-
 ### Parts of a result
 
 A result that needs more than one array (the levels of a community hierarchy,
@@ -543,12 +546,11 @@ A set of nodes in a result's key (`personalize` of PageRank) is written as its c
 `nodes`, and the first 16 bytes of the BLAKE3 hash of its node numbers in order, each 4 bytes
 little-endian, in lowercase hexadecimal (32 digits). Two sets of one count have two keys.
 
-The parameter `weight` is `edges`, or for a column of the edges the word `column`, a space and
-the column's name, so that a column named `edges` has a key of its own. It is left out when each
-pair weighs 1. A result that depends on a column of the pairs (the one that `weight` names, or
-with `edges` the column `edges` of a graph read with `duplicates="sum"`) names the column's
-section in the out-adjacency as an input. A reader does not serve a result that depends on such
-a column and does not name it.
+The parameter `weight` is `pairs` when each pair weighs 1, `edges` when it weighs its number of
+edges, or for a column of the edges the word `column`, a space and the column's name, so that a
+column named `edges` has a key of its own. A result that depends on a column of the pairs (the
+one that `weight` names, or with `edges` the column `edges` of a graph read with
+`duplicates="sum"`) names the column's section in the out-adjacency as an input.
 
 ## 7. Reading
 
@@ -737,24 +739,26 @@ from the TOC alone (`Container::reclaimable_bytes`).
 
 ## 10. Versions
 
-- **Major version.** A reader refuses a major version that it does not know, in either header
-  block whose hash matches (§ 2, § 7). A new major version is needed when a reader of the
-  previous one would misread the file.
-- **The block hash stays in every major version:** bytes 96–127 of a header block are the
+- **The number of the format.** Until the freeze (#273) the major version is 0 and the minor
+  version is the number of the format, written `0.1`. It goes up by one with each change after
+  which a writer would not write the same file for the same input: another layout, codec, name,
+  parameter, or value of a hash. The change of a file that a person can still read is one too,
+  because nothing says which of the two states wrote it.
+- **One number is read.** A reader refuses every other number, earlier or later, in either header
+  block whose hash matches (§ 2, § 7), with the two numbers and the way: build the file again from
+  its data. No code reads what an earlier number wrote. The rule that lets a reader skip what a
+  later minor version adds comes with the freeze.
+- **1.0 is an earlier format.** Every file from before the first number says 1.0, whatever its
+  state. A reader calls it an earlier one, and the freeze takes another number.
+- **The block hash stays in every version:** bytes 96–127 of a header block are the
   unkeyed BLAKE3 hash, 32 bytes, of bytes 0–95. A reader recognizes a newer block only through
   that hash; without it, it would read the block as torn, and a writer could overwrite the newer
   commit. A later version may add header fields after byte 128 under a hash of its own.
-- **Minor version.** A reader reads every minor version of its major. A new minor version may
-  only add what an older reader can ignore: kinds, codecs, optional feature bits, longer TOC
-  entries, meanings for reserved fields. A writer does not update a file whose minor version is
-  newer than its own (it could not keep what the newer minor added); it may update an older one,
-  and writes its own minor version.
 - **Required features.** A bit set in the header: a reader refuses a file in which a bit that it
-  does not know is set, without falling back to an older commit. This is how a later version
-  adds something that must be understood, such as a section kind without which the graph would
-  read wrong. None is defined. Bit 0, `segments`, is reserved (§ 13), and a reader refuses a
-  file that sets it. The bit goes with kind 6: a file holds the segment manifest exactly when it
-  sets bit 0.
+  does not know is set, without falling back to an older commit. A bit is for what must be
+  understood, such as a section kind without which the graph would read wrong. None is defined.
+  Bit 0, `segments`, is reserved (§ 13), and a reader refuses a file that sets it. The bit goes
+  with kind 6: a file holds the segment manifest exactly when it sets bit 0.
 - **Optional features.** A bit set that a reader may ignore; writers keep the bits that they find.
   None is defined.
 - **Unknown kinds** are listed and skipped (§ 5). **Unknown codecs** make a section unreadable

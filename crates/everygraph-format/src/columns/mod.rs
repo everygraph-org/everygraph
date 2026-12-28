@@ -48,7 +48,7 @@
 mod arrow;
 mod check;
 
-pub(crate) use check::verify_columns;
+pub(crate) use check::{check_declared, verify_columns};
 pub(crate) use layout::{BATCH, HEADER, Header};
 mod flatbuf;
 mod layout;

@@ -1,8 +1,8 @@
-# Idea: a table in memory, a graph file of another version, a dataset in Parquet
+# Idea: a table in memory, a dataset in Parquet
 
-Three things that a person meets with their own data. A direction, not an
-obligation; the figures are invented. The structure of an error is M-1 of
-`docs/ux-contract.md`. The numbers D8 to D10 are those that the issues cite.
+Two things that a person meets with their own data. A direction, not an obligation; the figures
+are invented. The structure of an error is M-1 of `docs/ux-contract.md`. The numbers D8 and D10
+are those that the issues cite.
 
 ## D8. Data in memory, in Python
 
@@ -55,32 +55,6 @@ file of edges.
   `louvain_communities`, `single_source_shortest_path_length`, `degree`.
 - Once `eg.from_networkx` exists, the refusal of a GraphML, GML or GEXF file has one way more:
   in Python, `networkx.read_graphml` and `eg.from_networkx`.
-
-## D9. A graph file of another version
-
-A version reads one format. It refuses a file of another with both numbers and the way: build it
-again from the data. It cannot name the input, because only the first bytes of the file keep
-their place in every version. Issue #1023.
-
-```text
-error: Cannot read t.eg: an earlier version of Everygraph wrote it.
-
-  The file has format 0.3, and this version reads format 0.4 only.
-
-  Ways forward:
-    build it again    from your data, with everygraph ingest
-
-Nothing was changed.
-```
-
-For a file of a later version the reason is `a later version of Everygraph wrote it`, and there
-is one way more, the first: `update  Everygraph, to the version that wrote the file`.
-
-`info` and `eg.open` say it before anybody relies on the file:
-
-```text
-  format    0.4: a later version may not open this file; keep your data
-```
 
 ## D10. Data in Parquet, and a table of nodes
 

@@ -11,7 +11,7 @@ mod key;
 use everygraph_core::{ByteSink, ByteSource, ReadError};
 
 use super::read::{Container, Section, read_record};
-use super::stored::{DOMAIN, Descriptor, FACTS};
+use super::stored::{Descriptor, FACTS};
 use super::write::Writer;
 use super::{ContainerError, Entry, Kind, Provenance, RESULTS};
 pub use digest::{ColumnDigest, GraphIdentity, SECTION_INPUT};
@@ -334,13 +334,8 @@ pub enum Form {
     /// A section of typed values with parts (`docs/spec/eg-communities.md`):
     /// [`Container::find_result`].
     Parts,
-    /// A section of typed values without parts and a key without a descriptor: the form
-    /// a result had before its stored form. It is listed and never served.
-    Values,
-    /// Columns under a descriptor of a later version: a domain, a role or a parameter
-    /// under `schema.` this reader does not know. It is listed and never served.
-    Unknown,
-    /// A result whose record cannot be read: damaged. Its provenance is empty.
+    /// A result whose record cannot be read, or holds a descriptor that breaks its rules.
+    /// Its provenance is empty.
     Damaged,
 }
 
@@ -371,9 +366,6 @@ impl<S: ByteSource> Container<S> {
     /// not listed. Reads each record and those of the columns it read, not the values. In
     /// a file that records no graph identity, or whose graph record cannot be read, no
     /// result is of this graph.
-    ///
-    /// A result whose record cannot be read is listed as [`Form::Damaged`]; one whose
-    /// descriptor is of a later version as [`Form::Unknown`].
     ///
     /// # Errors
     ///
@@ -418,8 +410,15 @@ impl<S: ByteSource> Container<S> {
             let under = bytes_under(&format!("{name}/"));
             let record = self.get(&format!("{name}.provenance")).map_or(0, |r| r.len);
             let bytes = root.unwrap_or(0) + under + record;
-            let provenance = match read {
-                Ok(p) => p,
+            let described = read.and_then(|p| match (root, Descriptor::of(&p.parameters)?) {
+                (Some(_), _) => Ok(Some((p, Form::Parts))),
+                (None, Some(_)) => Ok(Some((p, Form::Columns))),
+                (None, None) => Ok(None),
+            });
+            let (provenance, form) = match described {
+                Ok(Some(described)) => described,
+                // A record that describes no result.
+                Ok(None) => continue,
                 Err(e @ ContainerError::Read(ReadError::Backend(_))) => return Err(e),
                 Err(_) => {
                     listed.push(ListedResult {
@@ -432,13 +431,6 @@ impl<S: ByteSource> Container<S> {
                     });
                     continue;
                 }
-            };
-            let form = match root {
-                None if !provenance.parameters.contains_key(DOMAIN) => continue,
-                None if Descriptor::is_known(&provenance.parameters) => Form::Columns,
-                None => Form::Unknown,
-                Some(_) if under > 0 => Form::Parts,
-                Some(_) => Form::Values,
             };
             listed.push(ListedResult {
                 bytes,

@@ -13,11 +13,14 @@ use std::path::Path;
 use everygraph_core::{Memory, MemorySource};
 use everygraph_format::container::{Input, Provenance};
 
+use everygraph_core::ByteSource;
 use everygraph_ingest::build::{
     self, BuildError, BuildOptions, Checked, GraphOptions, Report, Silent,
 };
 use everygraph_ingest::ids::Scratch;
 use everygraph_ingest::native::*;
+use everygraph_ingest::parquet::{Dataset, ParquetOptions, ParquetTable};
+use everygraph_ingest::table::EdgeTable;
 use everygraph_ingest::text::{TextOptions, TextReader};
 use everygraph_oracle::scratch::Dir;
 
@@ -144,6 +147,7 @@ fn the_output_drops_the_extensions_of_an_edge_list() {
     assert_eq!(out("lj.txt"), Path::new("lj.eg"));
     assert_eq!(out("graph.v2.tsv"), Path::new("graph.v2.eg"));
     assert_eq!(out(".csv"), Path::new(".csv.eg"));
+    assert_eq!(out("a/transfers.parquet"), Path::new("a/transfers.eg"));
 }
 
 /// A job's identifier is the first 16 hexadecimal digits of its fingerprint, the same
@@ -322,6 +326,92 @@ fn a_withdrawn_graph_leaves_the_file_in_the_way_as_it_was() {
     assert_eq!(names(dir.path()), ["g.eg"]);
 }
 
+/// A graph file is shared, and tells nothing of the folders of who built it: built from an
+/// input named by its absolute path, as text, compressed text or Parquet, no byte of it holds
+/// the name of the input's folder. The name of the input alone is there: of a folder of files
+/// its own, and of a pattern its last part.
+#[test]
+fn a_graph_file_holds_the_name_of_its_input_and_no_folder() {
+    /// The rows of the text of `source`.
+    fn text<S: ByteSource + Sync>(source: S) -> TextReader<S> {
+        TextReader::open_within(source, &TextOptions::default(), &Memory::unlimited()).unwrap()
+    }
+    /// The graph file built from `table`, the rows of the input `identity`.
+    fn built(table: &impl EdgeTable, job: &Job, identity: Input, out: &Path) -> Vec<u8> {
+        let about = Provenance {
+            inputs: vec![identity],
+            ..Provenance::default()
+        };
+        let options = BuildOptions::new(GraphOptions::default(), NonZeroUsize::MIN);
+        let (memory, scratch) = (Memory::unlimited(), job.scratch());
+        let output = Output::File(out);
+        write(
+            table,
+            &options,
+            &memory,
+            scratch,
+            job,
+            output,
+            about,
+            &Silent,
+            &|| true,
+        )
+        .unwrap();
+        std::fs::read(out).unwrap()
+    }
+
+    let dir = dir("a-folder-of-mine");
+    let folder = dir.path().file_name().unwrap().to_str().unwrap();
+    let parquet = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/parquet/polars-zstd.parquet");
+    let parquet = std::fs::read(parquet).unwrap();
+    let options = ParquetOptions::default();
+    let holds = |bytes: &[u8], text: &str| bytes.windows(text.len()).any(|w| w == text.as_bytes());
+    for (name, bytes) in [
+        ("rows.txt", b"1 2\n2 3\n".to_vec()),
+        ("rows.txt.gz", crate::support::gzip(b"1 2\n2 3\n")),
+        ("rows.parquet", parquet.clone()),
+    ] {
+        let path = std::path::absolute(dir.path().join(name)).unwrap();
+        std::fs::write(&path, bytes).unwrap();
+        let (source, identity) = open_input(&path).unwrap();
+        let (memory, out) = (Memory::unlimited(), dir.path().join("g.eg"));
+        let job = Job::open(dir.path(), &spec(name), &Silent).unwrap();
+        let file = match name {
+            "rows.txt" => built(&text(source), &job, identity, &out),
+            "rows.txt.gz" => {
+                let copy = job.plain_copy(&text(source), &memory, &Silent).unwrap();
+                built(&text(copy.into_source().unwrap()), &job, identity, &out)
+            }
+            _ => {
+                let table = ParquetTable::open(vec![source], &options, &memory).unwrap();
+                built(&table, &job, identity, &out)
+            }
+        };
+        assert!(holds(&file, name), "{name}");
+        assert!(!holds(&file, folder), "{name}");
+    }
+
+    let moves = std::path::absolute(dir.path().join("moves-of-mine")).unwrap();
+    std::fs::create_dir(&moves).unwrap();
+    std::fs::write(moves.join("part-0.parquet"), parquet).unwrap();
+    let pattern = moves.join("part-*.parquet");
+    for (asked, name, folders) in [
+        (&moves, "moves-of-mine", vec![folder]),
+        (&pattern, "part-*.parquet", vec![folder, "moves-of-mine"]),
+    ] {
+        let (memory, out) = (Memory::unlimited(), dir.path().join("g.eg"));
+        let (files, _held) = Dataset::find(asked, None, &memory).unwrap();
+        let identity = files.identity(asked, &memory).unwrap();
+        let table = ParquetTable::open(files, &options, &memory).unwrap();
+        let job = Job::open(dir.path(), &spec(name), &Silent).unwrap();
+        let file = built(&table, &job, identity, &out);
+        assert!(holds(&file, name), "{name}");
+        for folder in folders {
+            assert!(!holds(&file, folder), "{name}");
+        }
+    }
+}
+
 /// What a path holds for a build: nothing only where there is no file, the same graph
 /// only for the same input and every parameter the same both ways (a weight column the
 /// build of the file read and the new build does not is another graph).
@@ -382,6 +472,11 @@ fn only_a_missing_path_holds_nothing() {
     .expect("a graph");
     assert_eq!(held(&out, &identity, &parameters), Held::Same);
     assert_eq!(held(&out, &identity, &plain), Held::OtherGraph, "no weight");
+    let elsewhere = Input {
+        name: "f.txt".into(),
+        ..identity.clone()
+    };
+    assert_eq!(held(&out, &elsewhere, &parameters), Held::OtherGraph);
     let directed = GraphOptions {
         directed: true,
         ..GraphOptions::default()
@@ -422,6 +517,7 @@ fn the_identity_sees_a_change_of_the_same_size_and_time() {
         (second.bytes, second.modified)
     );
     assert_ne!(first.digest, second.digest);
+    assert_eq!(first.name, "e.txt", "the last part of the path alone");
     assert_eq!(
         open_input(&dir.path().join(".").join("e.txt"))
             .expect("again")

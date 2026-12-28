@@ -9,7 +9,7 @@ use std::path::Path;
 
 use everygraph_core::ReadError;
 use everygraph_core::math::ln;
-use everygraph_format::container::ContainerError;
+use everygraph_format::container::{ContainerError, FormatVersion};
 use everygraph_ingest::build::{BuildError, Duplicates};
 use everygraph_ingest::ids::{InvalidKeys, MAX_KEY_BYTES};
 use everygraph_ingest::parquet::{self, ParquetError};
@@ -114,16 +114,21 @@ pub fn over_input(input: &Path, out: &Path, call: &super::Call) -> Option<Messag
 #[must_use]
 pub fn corrupt(path: &str, what: &str, section: Option<&str>) -> Message {
     let verify = command("verify", path, &[]);
-    Message::new("CorruptFile", format!("{path} is damaged: {what}."))
+    // What is damaged may name a section or a column by the bytes that the file has for it.
+    let headline = printable(&format!("{path} is damaged: {what}."));
+    Message::new("CorruptFile", headline)
         .key("path", path)
         .key("section", section)
         .ways(vec![Way::new(&verify, &verify, "what is damaged")])
 }
 
-/// A file at `path` that was opened as a graph and is none, or is the start of one, as `e`
-/// says; `None` for any other error.
+/// A file at `path` that was opened as a graph and is none, is the start of one, or was
+/// written by another version of Everygraph, as `e` says; `None` for any other error.
 #[must_use]
-pub fn not_a_graph(path: &str, e: &ContainerError) -> Option<Message> {
+pub fn not_opened(path: &str, e: &ContainerError) -> Option<Message> {
+    if let ContainerError::UnsupportedVersion { file, reads } = e {
+        return Some(of_another_version(path, *file, *reads));
+    }
     let read_again = Way::phrase("read the input again", "");
     let (what, way) = match e {
         ContainerError::Read(ReadError::OutOfBounds {
@@ -149,6 +154,28 @@ pub fn not_a_graph(path: &str, e: &ContainerError) -> Option<Message> {
     };
     let message = Message::new("CorruptFile", format!("{} {what}.", printable(path)));
     Some(message.key("path", path).ways(vec![way]))
+}
+
+/// The graph file at `path` that has the format `file`, where this version reads `reads`. Only
+/// the first bytes of a file keep their place in every version, so the message cannot name the
+/// input that it was built from.
+fn of_another_version(path: &str, file: FormatVersion, reads: FormatVersion) -> Message {
+    let again = Way::phrase("build it again", "from your data, with everygraph ingest");
+    let (writer, ways) = if file.is_before(reads) {
+        ("an earlier", vec![again])
+    } else {
+        let update = Way::phrase("update", "Everygraph, to the version that wrote the file");
+        ("a later", vec![update, again])
+    };
+    let headline = format!(
+        "Cannot read {}: {writer} version of Everygraph wrote it.",
+        printable(path)
+    );
+    let why = format!("The file has format {file}, and this version reads format {reads} only.");
+    Message::new("CorruptFile", headline)
+        .key("path", path)
+        .why(vec![why])
+        .ways(ways)
 }
 
 /// The two forms of "run the same command again", after `what`.

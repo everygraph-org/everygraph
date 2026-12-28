@@ -254,19 +254,15 @@ impl Dataset {
             all.update(&file.modified.unwrap_or(i64::MIN).to_le_bytes());
             all.update(&end.to_le_bytes());
         }
-        let name = match Place::of(edges) {
-            Some(place) if place.given => {
-                let parts: PathBuf = place.parts.iter().collect();
-                let folder = match place.folder.as_os_str().is_empty() {
-                    true => Path::new("."),
-                    false => &place.folder,
-                };
-                canonical(folder).join(parts)
-            }
+        // The last part alone: the graph file is shared, and says nothing of the folders of who
+        // built it.
+        let edges = match Place::of(edges) {
+            Some(place) if place.given => edges.to_path_buf(),
             _ => canonical(edges),
         };
+        let name = edges.file_name().unwrap_or_default();
         Ok(Input {
-            name: name.display().to_string(),
+            name: name.to_string_lossy().into_owned(),
             bytes: self.bytes(),
             modified: self.found.iter().filter_map(|file| file.modified).max(),
             algorithm: "xxh3-128-parquet-files".into(),
