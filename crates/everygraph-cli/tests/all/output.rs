@@ -48,60 +48,37 @@ fn printing_to(dir: &Path, args: &[&str], to: impl Into<Stdio>) -> (Option<i32>,
 /// An output that is the file that the command reads, by another spelling of its path or
 /// by a link, or whose temporary name is that file, is refused before the work, also with
 /// `--overwrite`: a new name is its only way, and the file is as it was.
-#[cfg(unix)]
-#[test]
-fn no_command_writes_over_the_file_that_it_reads() {
-    let dir = graph("same-file");
-    fs::create_dir(dir.join("sub")).unwrap();
-    // A command takes a graph under any name, and `--out` a name that says a format.
-    fs::copy(dir.join("g.eg"), dir.join("g.csv")).unwrap();
-    for (file, symbolic, hard) in [
-        ("in.txt", "link.eg", ["hard.eg", "first.eg.partial"]),
-        ("g.csv", "link.csv", ["hard.csv", "first.csv.partial"]),
-    ] {
-        std::os::unix::fs::symlink(file, dir.join(symbolic)).unwrap();
-        for name in hard {
-            fs::hard_link(dir.join(file), dir.join(name)).unwrap();
-        }
-    }
-    let text = [
-        "in.txt",
-        "./in.txt",
-        "sub/../in.txt",
-        "link.eg",
-        "hard.eg",
-        "first.eg",
-    ];
-    let graph = [
-        "g.csv",
-        "./g.csv",
-        "sub/../g.csv",
-        "link.csv",
-        "hard.csv",
-        "first.csv",
-    ];
-    let commands: [(&[&str], &[&str]); 5] = [
-        (&["ingest", "in.txt"], &text),
-        (&["run", "pagerank", "g.csv"], &graph),
-        (&["run", "bfs", "g.csv", "a"], &graph),
-        (&["export", "g.csv"], &graph),
-        // By another path it is in place, below.
-        (&["compact", "g.csv"], &["hard.csv", "first.csv"]),
-    ];
-    let files = || ["in.txt", "g.csv"].map(|name| fs::read(dir.join(name)).unwrap());
-    let before = files();
-    for (command, outs) in commands {
-        let input = if command[0] == "ingest" {
-            "in.txt"
-        } else {
-            "g.csv"
-        };
-        for (out, overwrite) in outs.iter().flat_map(|out| [(out, false), (out, true)]) {
-            let mut args = [command, &["--out", out]].concat();
+mod no_command_writes_over_the_file_that_it_reads {
+    use super::*;
+
+    /// The names of the input `FILE.EXT` as an output: other spellings, a link, a name
+    /// whose temporary name is a hard link, and a hard link.
+    const NAMES: [&str; 6] = ["FILE", "./FILE", "sub/../FILE", "link", "first", "hard"];
+
+    /// Runs `command` on `input`, whose links end in `extension`, with each of `names` as
+    /// `--out`.
+    fn refused(name: &str, command: &[&str], input: &str, extension: &str, names: &[&str]) {
+        let dir = directory(name);
+        let file = dir.join(input);
+        let linked = |name: &str| dir.join(format!("{name}.{extension}"));
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(input, linked("link")).unwrap();
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_file(input, linked("link")).unwrap();
+        fs::hard_link(&file, linked("hard")).unwrap();
+        fs::hard_link(&file, dir.join(format!("first.{extension}.partial"))).unwrap();
+        let before = fs::read(&file).unwrap();
+        for (name, overwrite) in names.iter().flat_map(|n| [(n, false), (n, true)]) {
+            let out = if name.contains("FILE") {
+                name.replace("FILE", input)
+            } else {
+                format!("{name}.{extension}")
+            };
+            let mut args = [command, &["--out", &out]].concat();
             if overwrite {
                 args.push("--overwrite");
             }
-            let why = if out.starts_with("first") {
+            let why = if *name == "first" {
                 format!("it is first written as {out}.partial, the same file as the input, {input}")
             } else {
                 format!("it is the same file as the input, {input}")
@@ -126,26 +103,68 @@ fn no_command_writes_over_the_file_that_it_reads() {
                 .unwrap_or_else(|e| panic!("{args:?}: {e}"));
             assert_eq!(refused["error"], "OutputExists", "{refused}");
             assert_eq!(refused["holds"], "the input", "{refused}");
-            assert!(files() == before, "{args:?}");
+            assert!(fs::read(&file).unwrap() == before, "{args:?}");
         }
     }
-    // A plan of such a call is refused as the call is.
-    for args in [
-        &["ingest", "in.txt", "--out", "./in.txt", "--dry-run"][..],
-        &["run", "pagerank", "g.csv", "--out", "./g.csv", "--dry-run"],
-        &["explain", "pagerank", "g.csv", "--out", "./g.csv"],
-    ] {
-        let refused = run(&dir, args);
-        let said = stderr(&refused);
-        assert_eq!(refused.status.code(), Some(1), "{args:?}: {said}");
-        assert!(
-            said.contains("the same file as the input"),
-            "{args:?}: {said}"
-        );
+
+    /// [`graph`]'s files, a directory `sub`, and the graph as `g.csv`: a command takes a
+    /// graph under any name, and `--out` a name that says a format.
+    fn directory(name: &str) -> PathBuf {
+        let dir = graph(&format!("same-file-{name}"));
+        fs::create_dir(dir.join("sub")).unwrap();
+        fs::copy(dir.join("g.eg"), dir.join("g.csv")).unwrap();
+        dir
     }
-    // A graph is still compacted onto itself, by any path that leads to it.
-    ok(&dir, &["compact", "g.eg", "--out", "./g.eg"]);
-    ok(&dir, &["verify", "g.eg", "--deep"]);
+
+    #[test]
+    fn ingest() {
+        refused("ingest", &["ingest", "in.txt"], "in.txt", "eg", &NAMES);
+    }
+
+    #[test]
+    fn run_pagerank() {
+        let command = ["run", "pagerank", "g.csv"];
+        refused("pagerank", &command, "g.csv", "csv", &NAMES);
+    }
+
+    #[test]
+    fn run_bfs() {
+        let command = ["run", "bfs", "g.csv", "a"];
+        refused("bfs", &command, "g.csv", "csv", &NAMES);
+    }
+
+    #[test]
+    fn export() {
+        refused("export", &["export", "g.csv"], "g.csv", "csv", &NAMES);
+    }
+
+    /// By another path that leads to it, a graph is compacted in place.
+    #[test]
+    fn compact() {
+        let command = ["compact", "g.csv"];
+        refused("compact", &command, "g.csv", "csv", &["first", "hard"]);
+        let dir = directory("in-place");
+        ok(&dir, &["compact", "g.eg", "--out", "./g.eg"]);
+        ok(&dir, &["verify", "g.eg", "--deep"]);
+    }
+
+    #[test]
+    fn a_plan() {
+        let dir = directory("plan");
+        for args in [
+            &["ingest", "in.txt", "--out", "./in.txt", "--dry-run"][..],
+            &["run", "pagerank", "g.csv", "--out", "./g.csv", "--dry-run"],
+            &["explain", "pagerank", "g.csv", "--out", "./g.csv"],
+        ] {
+            let refused = run(&dir, args);
+            let said = stderr(&refused);
+            assert_eq!(refused.status.code(), Some(1), "{args:?}: {said}");
+            assert!(
+                said.contains("the same file as the input"),
+                "{args:?}: {said}"
+            );
+        }
+    }
 }
 
 /// Each command that prints a result, in each form, with the last line of its message when
