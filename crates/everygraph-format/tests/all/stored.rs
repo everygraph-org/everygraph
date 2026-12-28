@@ -33,8 +33,13 @@ fn graph() -> Writer<Mem> {
     let targets = [1_u32, 0, 2, 1, 3, 2, 4, 3, 5, 4];
     let e = encode(&offsets, &targets).unwrap();
     let mut w = Writer::create(Mem::default()).unwrap();
-    w.add_section("adjacency.out.index", Kind::ADJACENCY_INDEX, &e.index, None)
-        .unwrap();
+    w.add_section(
+        "adjacency.out.index",
+        Kind::ADJACENCY_INDEX,
+        e.index.as_bytes(),
+        None,
+    )
+    .unwrap();
     w.add_section("adjacency.out.data", Kind::ADJACENCY_DATA, &e.data, None)
         .unwrap();
     let mut record = Provenance::default();

@@ -2138,8 +2138,12 @@ fn keyed_graph(
         ..Provenance::default()
     };
     for (name, kind, bytes) in [
-        ("adjacency.out.index", Kind::ADJACENCY_INDEX, &e.index),
-        ("adjacency.out.data", Kind::ADJACENCY_DATA, &e.data),
+        (
+            "adjacency.out.index",
+            Kind::ADJACENCY_INDEX,
+            e.index.as_bytes(),
+        ),
+        ("adjacency.out.data", Kind::ADJACENCY_DATA, &e.data[..]),
     ] {
         w.add_section(name, kind, bytes, None).unwrap();
     }

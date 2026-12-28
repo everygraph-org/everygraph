@@ -17,15 +17,15 @@ use everygraph_core::{
     ByteSource, InsufficientBudget, Memory, MemoryKind, ReadError, Reservation, widen,
 };
 use everygraph_format::adjacency::{
-    AdjacencyEvents, AdjacencyIndex, AdjacencyStats, DegreeProfile, FormatError, InLists,
-    ListCounts, MAX_SECTION_BYTES, STATS_HEAP_BYTES,
+    AdjacencyEvents, AdjacencyIndex, AdjacencyStats, DegreeProfile, InLists, ListCounts,
+    MAX_SECTION_BYTES, STATS_HEAP_BYTES,
 };
 use everygraph_format::container::{Container, ContainerError, Kind, Section};
 use everygraph_format::verify::{Depth, verify};
 
 use crate::build::{
     BuildError, IN_DATA, IN_EVENTS, IN_INDEX, IN_STATS, OUT_DATA, OUT_EVENTS, OUT_INDEX, OUT_STATS,
-    PROVENANCE, read_section,
+    PROVENANCE, open_index,
 };
 use crate::ids::{Dictionary, DictionaryError};
 
@@ -97,7 +97,6 @@ fn no_thread(e: ThreadsError) -> OpenError {
 /// One adjacency of a graph file: its index, held in memory, and its section names.
 struct Lists {
     index: AdjacencyIndex,
-    _held: Reservation,
     /// Its index, data, events and statistics sections.
     names: [&'static str; 4],
 }
@@ -109,26 +108,17 @@ impl Lists {
         memory: &Memory,
     ) -> Result<Self, OpenError> {
         let [index_name, data, ..] = names;
-        let mut held = Reservation::empty(memory, "adjacency index", MemoryKind::Anonymous);
-        let bytes = read_section(file.source(), file.get(index_name), index_name, &mut held)
-            .map_err(|e| match e {
+        let index = open_index(file.source(), file.get(index_name), index_name, memory).map_err(
+            |e| match e {
                 BuildError::Budget(b) => OpenError::Budget(b),
                 BuildError::Container(ContainerError::Read(e)) => OpenError::Read(e),
                 other => corrupt(index_name, other),
-            })?;
-        let index =
-            AdjacencyIndex::parse(&bytes).map_err(|e: FormatError| corrupt(index_name, e))?;
-        drop(bytes);
-        let heap = u64::try_from(index.heap_bytes()).unwrap_or(u64::MAX);
-        held.try_resize(heap).map_err(OpenError::Budget)?;
+            },
+        )?;
         if file.get(data).map(|e| e.len) != Some(index.data_bytes()) {
             return Err(corrupt(data, "its length is not the one its index gives"));
         }
-        Ok(Self {
-            index,
-            _held: held,
-            names,
-        })
+        Ok(Self { index, names })
     }
 
     /// The statistics of this adjacency, under `memory`: its [`record`], or the degree
@@ -143,7 +133,7 @@ impl Lists {
         let (profile, lists, in_lists) = match record(file, index, self.names, &mut held)? {
             Some(read) => {
                 let (degrees, lists, in_lists) = read.into_parts();
-                (degrees, Some(lists), in_lists)
+                (degrees, Some(lists), Some(in_lists))
             }
             None => {
                 held.try_grow(widen(STATS_HEAP_BYTES))
@@ -213,8 +203,7 @@ pub struct Stats {
     pub profile: DegreeProfile,
     /// The loops and log-gap bits, from the `.stats` section; `None` without one.
     pub lists: Option<ListCounts>,
-    /// The size of the in-lists, from a `.stats` section of version 2; `None` (not
-    /// known) without one.
+    /// The size of the in-lists, from the `.stats` section; `None` (not known) without one.
     pub in_lists: Option<InLists>,
     /// What the budget holds for them.
     pub held: Reservation,
@@ -346,7 +335,7 @@ impl<S: ByteSource + Sync> Graph<S> {
     ///
     /// # Errors
     ///
-    /// [`OpenError::Corrupt`] for a version-1 record that breaks a rule;
+    /// [`OpenError::Corrupt`] for a record that breaks a rule;
     /// [`OpenError::Read`] when the source fails; [`OpenError::Budget`] when the counts
     /// do not fit.
     pub fn stats(&self, memory: &Memory) -> Result<Stats, OpenError> {

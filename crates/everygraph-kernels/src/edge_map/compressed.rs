@@ -29,7 +29,7 @@
 //!   window grows (it starts small and doubles). So a scan reads about the data part
 //!   once: at most 1.05 times it at the smallest window, counted at the source in
 //!   `tests/all/stream.rs`.
-//! - **Only active lists.** In a block where at most half the nodes pass the filter,
+//! - **Only active lists.** In a block where fewer than half the nodes pass the filter,
 //!   only the records of the nodes that pass are read, merged where they are less than
 //!   16 KiB apart. So a kernel whose active set shrinks (bottom-up BFS, the finish of
 //!   components) reads less as it goes (on-demand reads through the offsets: Seraph,
@@ -56,11 +56,11 @@ use everygraph_core::{
     NodeId, Reservation, SEGMENT_ALIGN, SegVec, widen,
 };
 use everygraph_format::adjacency::{
-    Adjacency, AdjacencyIndex, Batch, FormatError, SLACK, record_bound,
+    Adjacency, AdjacencyIndex, Batch, FormatError, list_bytes_bound, window_bytes_bound,
 };
 
 use super::source::{bad_target, in_range};
-use super::{Error, FRONTIER_GRAIN, Settings, Source, block_nodes, ix, one_segment};
+use super::{Error, FRONTIER_GRAIN, Settings, Source, block_nodes, ix};
 
 const ALIGN: u64 = SEGMENT_ALIGN as u64;
 
@@ -74,6 +74,13 @@ const MIN_TASK: u64 = 256 << 10;
 
 /// Byte gap below which two ranges are advised, or read, as one.
 const COALESCE_GAP: u64 = 16 << 10;
+
+/// Byte gap below which the short lists of a line are read with the rest of its nodes: one page,
+/// so that the two are at most one page more than either.
+const APART_GAP: u64 = ALIGN;
+
+/// Consecutive nodes from which their lists are decoded together, not picked one by one.
+const RUN: usize = 4;
 
 /// The last advice given to the data part of a stream.
 const NONE: u8 = 0;
@@ -185,6 +192,48 @@ impl<'a> Compressed<'a> {
         })
     }
 
+    /// As [`Source::scan_prefixes`], with whole lists for a `prefix` of `None`: the nodes of each
+    /// piece of `nodes` that pass `filter` are gathered, then read; a stream reads ahead to the
+    /// task's end where at least half of them pass.
+    fn scan_some(
+        &self,
+        r: &mut CompressedReader,
+        nodes: Range<u32>,
+        filter: impl Fn(u32) -> bool,
+        prefix: Option<usize>,
+        mut f: impl FnMut(u32, u64, &[u32], usize),
+    ) -> Result<(), Error> {
+        let active = r.active.as_mut_slice();
+        let active = active.ok_or(Error::Invalid("nodes of a call past one segment"))?;
+        let piece = u32::try_from(active.len()).unwrap_or(u32::MAX);
+        let mut at = nodes.start;
+        while at < nodes.end {
+            let stop = at.saturating_add(piece).min(nodes.end);
+            let mut passed = 0;
+            for v in at..stop {
+                // Written before it is known whether it passes: no branch on what is often random.
+                active[passed] = v;
+                passed += usize::from(filter(v));
+            }
+            let (passed, all) = (&active[..passed], ix((stop - at).into()));
+            at = stop;
+            match (&self.backing, &mut r.stream) {
+                (Backing::Memory { adjacency, .. }, _) => {
+                    let mut i = 0;
+                    while i < passed.len() {
+                        i += r.decode.read(adjacency, &passed[i..], prefix, &mut f)?;
+                    }
+                }
+                (Backing::Stream(s), Some(w)) => {
+                    let dense = 2 * passed.len() >= all;
+                    s.read(&mut r.decode, w, passed, dense, prefix, &mut f)?;
+                }
+                (Backing::Stream(_), None) => return Err(OTHER_BACKING),
+            }
+        }
+        Ok(())
+    }
+
     fn in_memory(adjacency: Adjacency<'a>, hints: Option<&'a (dyn ByteSource + Sync)>) -> Self {
         let index = adjacency.index();
         Self {
@@ -245,8 +294,9 @@ impl<'a> Compressed<'a> {
     /// The most memory one reader of a stream made with `window` reserves, over an
     /// adjacency of `nodes` nodes, `entries` entries, `data_bytes` bytes of records and
     /// a longest list of `longest` entries, with batches of about `batch` entries: its
-    /// buffer, the usual window or the longest record, and its decode batch while it
-    /// grows from its usual size to the longest list's. A reader of data in memory reserves less: its decode batch only.
+    /// buffer, the usual window or the longest record, the short lists of a line apart, and
+    /// its decode batch of the usual size or the longest list's. A reader of data in memory
+    /// reserves less: no buffer.
     #[must_use]
     pub fn reader_bytes(
         nodes: u32,
@@ -256,45 +306,70 @@ impl<'a> Compressed<'a> {
         window: usize,
         batch: usize,
     ) -> u64 {
+        let usual = usual(rounded(window), data_bytes, batch) as u64 + ALIGN;
+        let record = list_bytes_bound(longest.into()).min(data_bytes) + 3 * ALIGN;
+        // One buffer at a time (`Buffer::shift`).
+        usual.max(record) + APART + Self::batch_bytes(nodes, entries, longest, batch)
+    }
+
+    /// The part of [`reader_bytes`](Self::reader_bytes) that is not a buffer of the stream: all
+    /// that a reader of data in memory reserves.
+    #[must_use]
+    pub fn batch_bytes(nodes: u32, entries: u64, longest: u32, batch: usize) -> u64 {
         let lists = ix(block_nodes(nodes).into()).max(FRONTIER_GRAIN);
-        // A batch holds no more entries than the graph.
-        let most = entries.saturating_add(8);
-        let batch = (batch.max(1) as u64).min(most);
-        let long = u64::from(longest).max(batch).min(most);
-        let targets = |e: u64| (e + 8).saturating_mul(size_of::<u32>() as u64);
-        let ends = Batch::bytes_for(0, lists) as u64;
-        let decode = 2 * ends + targets(batch) + targets(long);
-        let usual = usual(rounded(window), data_bytes, ix(batch)) as u64 + ALIGN;
-        let record = record_bound(u64::from(longest)).min(data_bytes) + 3 * ALIGN;
-        // One buffer at a time (`Window::shift`).
-        usual.max(record) + decode + (lists * size_of::<u32>()) as u64
+        // A batch holds no more entries than the graph, one at a time (`DecodeReader::make_room`).
+        let most = widen(batch).max(longest.into()).min(entries);
+        targets_bytes(most) + Batch::bytes_for(0, lists) + widen(lists * size_of::<u32>())
     }
 }
 
-/// The reader of a [`Compressed`] source: its decode batch, and for a stream its read
-/// window and the nodes of a piece of a scan that pass its filter.
+/// The reader of a [`Compressed`] source: its decode batch, the nodes of a piece of a scan that
+/// pass its filter, and for a stream its read window.
 #[derive(Debug)]
 pub struct CompressedReader {
     decode: DecodeReader,
-    stream: Option<(Window, SegVec<u32>)>,
+    /// As long as a batch has lists at most.
+    active: SegVec<u32>,
+    stream: Option<Window>,
 }
 
 /// The read window of a stream's reader.
 #[derive(Debug)]
 struct Window {
+    lists: Buffer,
+    /// The short lists of a line, when the bytes of a few nodes end with them far after the rest:
+    /// records of nodes that were not asked for lie between.
+    apart: Buffer,
+    /// Where a scan reads ahead to: the end of the records of its task.
+    task_end: u64,
+}
+
+/// What the buffer of short lists apart reserves: the lists of one line, across two pages.
+const APART: u64 = 3 * ALIGN;
+
+/// A buffer of the bytes of the data part that a read filled.
+#[derive(Debug)]
+struct Buffer {
     buf: AlignedBuf,
     /// The bytes of the data part that the start of `buf` holds.
     bytes: Range<u64>,
     /// Invariant: `held.bytes()` is the heap of `buf`.
     held: Reservation,
-    /// The size `buf` keeps: a window and the records of one batch, so that a batch
-    /// needs a larger buffer only when its first list alone does.
+    /// The size `buf` keeps: for the window, a window and the records of one batch, so that a
+    /// batch needs a larger buffer only when its first list alone does.
     usual: usize,
-    /// Where a scan reads ahead to: the end of the records of its task.
-    task_end: u64,
 }
 
-impl Window {
+impl Buffer {
+    fn new(memory: &Memory, usual: usize) -> Self {
+        Self {
+            buf: AlignedBuf::default(),
+            bytes: 0..0,
+            held: Reservation::empty(memory, "edge-map stream window", MemoryKind::Anonymous),
+            usual,
+        }
+    }
+
     /// Makes `buf` at least `len` bytes, and returns how many bytes at its start are
     /// `buf[keep]`, moved there. A larger buffer is twice the old one, up to `usual`, or
     /// `len` if that is more. So a reader that reads a few short lists holds about what
@@ -303,21 +378,24 @@ impl Window {
     /// buffer is freed before the new one is reserved, and keeps nothing: a reader never
     /// holds two buffers, so it holds at most `usual` or the longest record. The kept
     /// bytes are read again, at most one window at each growth.
-    fn shift(&mut self, len: usize, keep: Range<usize>) -> Result<usize, Error> {
+    fn shift(&mut self, len: u64, keep: Range<usize>) -> Result<usize, Error> {
         self.bytes = 0..0;
-        if len <= self.buf.len() {
+        let had = widen(self.buf.len());
+        if len <= had {
             let kept = keep.len();
             self.buf.as_mut_slice().copy_within(keep, 0);
             return Ok(kept);
         }
-        let want = len.max(self.usual.min(2 * self.buf.len()));
+        let want = len.max(widen(self.usual).min(2 * had));
         self.buf = AlignedBuf::default();
         self.held.shrink(self.held.bytes());
         // `AlignedBuf` holds its length and less than `ALIGN` bytes of padding.
-        let heap = want as u64 + ALIGN;
+        let heap = want + ALIGN;
         self.held.try_grow(heap)?;
         let pages = self.held.memory().pages().allocator();
-        let Ok(buf) = AlignedBuf::try_zeroed_in(want, pages) else {
+        // A record can be longer than the target addresses.
+        let buf = usize::try_from(want).map(|want| AlignedBuf::try_zeroed_in(want, pages));
+        let Ok(Ok(buf)) = buf else {
             self.held.shrink(heap);
             return Err(Error::Memory(MemoryError::AllocationFailed {
                 purpose: "edge-map stream window",
@@ -328,10 +406,16 @@ impl Window {
         Ok(0)
     }
 
-    /// The bytes of the data part `range`, if the window holds them.
-    fn get(&self, range: Range<u64>) -> Option<&[u8]> {
-        let at = |x: u64| usize::try_from(x.checked_sub(self.bytes.start)?).ok();
-        self.buf.as_slice().get(at(range.start)?..at(range.end)?)
+    /// The bytes of the data part from the start of `range` on, if the buffer holds them all.
+    fn get(&self, range: &Range<u64>) -> Option<&[u8]> {
+        if !(self.bytes.start <= range.start && range.end <= self.bytes.end) {
+            return None;
+        }
+        let held = self
+            .buf
+            .as_slice()
+            .get(..ix(self.bytes.end - self.bytes.start));
+        held?.get(ix(range.start - self.bytes.start)..)
     }
 
     /// Frees a buffer that grew beyond its usual size.
@@ -345,132 +429,112 @@ impl Window {
 }
 
 impl Stream<'_> {
-    /// The offset in the data part of the record of `v`, for `v` in `0..=nodes`.
-    fn byte_at(&self, v: u32) -> u64 {
-        self.index.data_range(v..v).start
-    }
-
     fn advise(&self, phase: u8, hint: AccessHint) {
         if self.advice.swap(phase, Relaxed) != phase {
             self.data.advise(0..self.data.len(), hint);
         }
     }
 
-    /// A reader's window, for batches of about `batch` entries and calls of at most
-    /// `lists` lists.
-    fn window(
-        &self,
-        memory: &Memory,
-        batch: usize,
-        lists: usize,
-    ) -> Result<(Window, SegVec<u32>), Error> {
-        let mut active = SegVec::new(memory, "edge-map stream nodes");
-        active.try_reserve(lists)?;
-        let window = Window {
-            buf: AlignedBuf::default(),
-            bytes: 0..0,
-            held: Reservation::empty(memory, "edge-map stream window", MemoryKind::Anonymous),
-            usual: usual(self.window, self.index.data_bytes(), batch),
-            task_end: 0,
-        };
-        Ok((window, active))
-    }
-
     /// The window, or a buffer for the whole record when it is longer (one at a time,
-    /// `Window::shift`), and the decode batch of a part.
+    /// `Buffer::shift`), and the decode batch of a part.
     fn list_bytes(&self, entries: u64, part: u64, batch: usize) -> u64 {
         let usual = usual(self.window, self.index.data_bytes(), batch) as u64 + ALIGN;
-        let record = (record_bound(entries) + 1).min(self.index.data_bytes()) + 3 * ALIGN;
-        usual
-            .max(record)
-            .saturating_add(DecodeReader::batch_bytes(part))
+        let record = list_bytes_bound(entries).min(self.index.data_bytes()) + 3 * ALIGN;
+        usual.max(record).saturating_add(targets_bytes(part))
     }
 
-    /// The end of the batch that starts at `at`, as [`Adjacency::decode_nodes`] cuts
-    /// it: the first list, then lists while they fit in `max` entries, up to `end`.
-    fn batch_end(&self, at: u32, end: u32, max: usize) -> u32 {
-        let (mut stop, mut entries) = (at, 0_u64);
-        for d in self.index.degrees(at..end) {
-            entries += u64::from(d);
-            if stop > at && entries > max as u64 {
+    /// The bytes to read for the lists of `nodes[..i]`, which are at `need`, and for those that
+    /// follow: over the runs of consecutive nodes while each starts less than [`COALESCE_GAP`]
+    /// bytes after the last, up to about a window.
+    fn reach(&self, nodes: &[u32], mut i: usize, need: Range<u64>) -> Range<u64> {
+        let mut reach = need.clone();
+        while i < nodes.len() && nodes[i] > nodes[i - 1] && reach.end - reach.start < self.window {
+            let e = i + run(&nodes[i..]);
+            let [lists, apart] = self.index.data_ranges(nodes[i]..nodes[e - 1] + 1);
+            if lists.start > reach.end + COALESCE_GAP {
                 break;
             }
-            stop += 1;
-        }
-        stop
-    }
-
-    /// Where a read of the records of `nodes[..i]` should end: the end of the records of
-    /// `nodes[i - 1]` (`end`), extended over the runs of consecutive nodes that follow
-    /// while each starts less than [`COALESCE_GAP`] bytes after the last, up to `cap`.
-    fn run_end(&self, nodes: &[u32], mut i: usize, mut end: u64, cap: u64) -> u64 {
-        while i < nodes.len() && end < cap && nodes[i] > nodes[i - 1] {
-            if self.byte_at(nodes[i]) > end + COALESCE_GAP {
-                break;
+            // A record may start before the short lists of the nodes before it in its line.
+            if need.end.saturating_sub(lists.start) <= self.window {
+                reach.start = reach.start.min(lists.start);
             }
-            let mut e = i + 1;
-            while e < nodes.len() && nodes[e] == nodes[e - 1] + 1 {
-                e += 1;
-            }
-            end = self.byte_at(nodes[e - 1] + 1);
+            reach.end = reach.end.max(lists.end).max(apart.end);
             i = e;
         }
-        end
+        reach
     }
 
-    /// Makes the window hold `need`. On a miss, the window becomes `need.start` (rounded
-    /// down to 4 KiB) to at least `need.end` and at most one window, or to `limit(cap)`
-    /// if that is less, where `cap` is the end of one window. The bytes it already holds
-    /// from there on are moved, not read again, unless the window grows.
+    /// Makes `b` hold `need`. On a miss, it reads what `reach(need)` gives, up to one window from
+    /// where `need` starts, and `need` whole, from 4 KiB boundary to 4 KiB boundary. The bytes it
+    /// already holds from there on are moved, not read again, unless the buffer grows.
     fn fill(
         &self,
-        w: &mut Window,
+        b: &mut Buffer,
         need: Range<u64>,
-        limit: impl FnOnce(u64) -> u64,
+        reach: impl FnOnce(Range<u64>) -> Range<u64>,
     ) -> Result<(), Error> {
-        if need.is_empty() || (w.bytes.start <= need.start && need.end <= w.bytes.end) {
+        if need.is_empty() || (b.bytes.start <= need.start && need.end <= b.bytes.end) {
             return Ok(());
         }
-        let start = need.start / ALIGN * ALIGN;
+        let reach = reach(need.clone());
+        let start = reach.start.min(need.start) / ALIGN * ALIGN;
         let cap = start.saturating_add(self.window);
-        let end = limit(cap).min(cap).max(need.end);
-        let end = end
+        let end = reach
+            .end
+            .min(cap)
+            .max(need.end)
             .checked_next_multiple_of(ALIGN)
             .unwrap_or(u64::MAX)
             .min(self.data.len());
-        let len = ix(end - start);
-        let held = w.bytes.clone();
-        // On a miss `need.end` is past `held.end`, so `held.end` is not the end of the
-        // data part and is a multiple of 4 KiB.
+        let len = end - start;
+        let held = b.bytes.clone();
+        // What the buffer holds ends at a multiple of 4 KiB, or where the data part does.
         let keep = if held.contains(&start) {
-            ix(start - held.start)..ix(held.end - held.start)
+            ix(start - held.start)..ix(end.min(held.end) - held.start)
         } else {
             0..0
         };
-        let kept = w.shift(len, keep)?;
-        let read = &mut w.buf.as_mut_slice()[kept..len];
+        let kept = b.shift(len, keep)?;
+        let read = &mut b.buf.as_mut_slice()[kept..ix(len)];
         self.data.read_at(start + kept as u64, read)?;
         self.read.fetch_add(read.len() as u64, Relaxed);
-        w.bytes = start..end;
+        b.bytes = start..end;
         Ok(())
     }
 
-    /// The adjacency of the lists of `nodes` over the records the window holds.
-    fn records<'w>(&'w self, w: &'w Window, nodes: Range<u32>) -> Result<Adjacency<'w>, Error> {
-        let bytes = self.index.data_range(nodes.clone());
-        let records = if bytes.is_empty() {
-            Some(&[][..])
+    /// The adjacency of the lists of `nodes`, whose bytes it reads: as `reach` gives when the
+    /// window does not hold them.
+    fn records<'w>(
+        &'w self,
+        w: &'w mut Window,
+        nodes: Range<u32>,
+        reach: impl FnOnce(Range<u64>) -> Range<u64>,
+    ) -> Result<Adjacency<'w>, Error> {
+        let [lists, apart] = self.index.data_ranges(nodes.clone());
+        if !apart.is_empty() && apart.start <= lists.end + APART_GAP {
+            self.fill(&mut w.lists, lists.start..apart.end, reach)?;
         } else {
-            w.get(bytes)
+            self.fill(&mut w.lists, lists.clone(), reach)?;
+            if w.lists.get(&apart).is_none() {
+                self.fill(&mut w.apart, apart.clone(), |need| need)?;
+            }
+        }
+        let bytes = [lists, apart].map(|range| {
+            if range.is_empty() {
+                return Some(&[][..]);
+            }
+            w.lists.get(&range).or_else(|| w.apart.get(&range))
+        });
+        let [Some(lists), Some(apart)] = bytes else {
+            return Err(Error::Invalid("records outside the read window"));
         };
-        let records = records.ok_or(Error::Invalid("records outside the read window"))?;
-        Adjacency::window(self.index, nodes, records).map_err(Error::Format)
+        Adjacency::window(self.index, nodes, [lists, apart]).map_err(Error::Format)
     }
 
     /// Calls `f` for each node of `nodes` with its list, in order. Runs of consecutive
     /// nodes are decoded together, a batch at a time. A scan reads ahead (`ahead`) to the
     /// end of its task; other reads end with the nodes they serve. With `prefix`, only
-    /// the first `prefix` entries of each list are decoded.
+    /// the first `prefix` entries of each list are decoded, at least.
     fn read(
         &self,
         d: &mut DecodeReader,
@@ -478,176 +542,168 @@ impl Stream<'_> {
         nodes: &[u32],
         ahead: bool,
         prefix: Option<usize>,
-        mut f: impl FnMut(u32, u64, &[u32], u32),
+        mut f: impl FnMut(u32, u64, &[u32], usize),
     ) -> Result<(), Error> {
         let mut i = 0;
         while i < nodes.len() {
-            let mut e = i + 1;
-            while e < nodes.len() && nodes[e] == nodes[e - 1] + 1 {
-                e += 1;
-            }
+            let e = i + run(&nodes[i..]);
             let end = nodes[e - 1] + 1;
-            let mut at = nodes[i];
-            while at < end {
-                let stop = self.batch_end(at, end, d.max_entries());
-                let need = self.index.data_range(at..stop);
+            while i < e {
+                let at = nodes[i];
+                let stop = self
+                    .index
+                    .batch_end(d.fitting(at..end), widen(d.max_entries));
                 let task_end = w.task_end;
-                self.fill(w, need, |cap| {
+                let records = self.records(w, at..stop, |need| {
                     if ahead {
-                        task_end
-                    } else {
-                        self.run_end(nodes, e, self.byte_at(end), cap)
+                        return need.start..task_end;
                     }
+                    let [lists, apart] = self.index.data_ranges(at..end);
+                    let run = need.start..need.end.max(lists.end).max(apart.end);
+                    self.reach(nodes, e, run)
                 })?;
-                let records = self.records(w, at..stop)?;
-                at = match prefix {
-                    None => d.decode(&records, at..stop)?,
-                    Some(len) => d.decode_some(&records, at..stop, len, &mut |_| true)?,
-                };
-                d.hand_out_some(self.index, |_| true, &mut f);
+                let batch = &nodes[i..i + ix((stop - at).into())];
+                i += d.read(&records, batch, prefix, &mut f)?;
             }
-            i = e;
         }
         Ok(())
     }
+}
 
-    /// As [`Source::scan_prefixes`], with whole lists for a `prefix` of `None`: the
-    /// nodes of each piece of `nodes` that pass `filter` are read (their list buffered in
-    /// `active`), ahead to the task's end where at least half of them pass.
-    fn scan(
-        &self,
-        d: &mut DecodeReader,
-        (w, active): &mut (Window, SegVec<u32>),
-        nodes: Range<u32>,
-        filter: impl Fn(u32) -> bool,
-        prefix: Option<usize>,
-        mut f: impl FnMut(u32, u64, &[u32], u32),
-    ) -> Result<(), Error> {
-        let piece = u32::try_from(d.lists().max(1)).unwrap_or(u32::MAX);
-        let mut at = nodes.start;
-        while at < nodes.end {
-            let stop = at.saturating_add(piece).min(nodes.end);
-            active.clear();
-            for v in (at..stop).filter(|&v| filter(v)) {
-                active.try_push(v)?;
-            }
-            let list = one_segment(active)?;
-            let dense = 2 * list.len() >= ix((stop - at).into());
-            self.read(d, w, list, dense, prefix, &mut f)?;
-            at = stop;
-        }
-        Ok(())
-    }
+/// The nodes at the start of `nodes` that are consecutive.
+#[inline]
+fn run(nodes: &[u32]) -> usize {
+    let next = nodes.windows(2).position(|w| w[1] != w[0].wrapping_add(1));
+    next.map_or(nodes.len(), |i| i + 1)
+}
 
-    /// The record of `v` in the window.
-    fn record<'w>(&'w self, w: &'w mut Window, v: u32) -> Result<Adjacency<'w>, Error> {
-        let need = self.index.record_range(NodeId::new(v));
-        self.fill(w, need, |_| 0)?;
-        self.records(w, v..v + 1)
+/// The nodes before the first [`RUN`] of `nodes` that are consecutive.
+#[inline]
+fn alone(nodes: &[u32]) -> usize {
+    let far = widen(RUN - 1);
+    let next = nodes.array_windows::<RUN>().position(|w| {
+        // The first and the last of them say it, but where the nodes do not increase.
+        u64::from(w[RUN - 1].wrapping_sub(w[0])) == far && run(w) == RUN
+    });
+    next.unwrap_or(nodes.len())
+}
+
+/// Whether each entry of `list`, of node `v`, is a node of `adjacency`.
+#[inline]
+fn in_graph(adjacency: &Adjacency<'_>, v: u32, list: &[u32]) -> Result<(), Error> {
+    let n = adjacency.index().nodes();
+    if in_range(list, n) {
+        return Ok(());
     }
+    Err(bad_target(v, std::iter::once(list), n))
 }
 
 /// The decode batch of a [`CompressedReader`], and the reservation that covers its heap.
 #[derive(Debug)]
 struct DecodeReader {
     batch: Batch,
+    /// Entries per batch, about.
     max_entries: usize,
-    /// Lists per call at most, the usual size of the batch's list ends.
-    lists: usize,
     /// Invariant: `held.bytes() >= batch.heap_bytes()`.
     held: Reservation,
 }
 
 impl DecodeReader {
-    fn new(memory: &Memory, batch: usize, lists: usize) -> Result<Self, Error> {
-        let mut r = Self {
-            batch: Batch::default(),
-            max_entries: batch,
-            lists,
-            held: Reservation::empty(memory, "edge-map decode batch", MemoryKind::Anonymous),
-        };
-        r.make_room(0, lists)?;
-        Ok(r)
+    /// A reader of batches of about `max_entries` entries and at most `lists` lists.
+    fn new(memory: &Memory, max_entries: usize, lists: usize) -> Result<Self, Error> {
+        let bytes = Batch::bytes_for(0, lists);
+        let held = memory.reserve("edge-map decode batch", MemoryKind::Anonymous, bytes)?;
+        let mut batch = Batch::default();
+        batch.reserve(0, lists);
+        Ok(Self {
+            batch,
+            max_entries,
+            held,
+        })
     }
 
-    /// Decodes from `nodes.start` of `adjacency`, as far as the batch size allows, and
-    /// checks what the batch hands out; returns the first node not decoded. A batch that
-    /// fails a check is emptied.
-    fn decode(&mut self, adjacency: &Adjacency<'_>, nodes: Range<u32>) -> Result<u32, Error> {
-        let entries = adjacency.batch_entries(nodes.clone(), self.max_entries);
-        self.make_room(entries, nodes.len())?;
-        let n = adjacency.index().nodes();
-        let checked = adjacency
-            .decode_nodes(nodes.clone(), self.max_entries, &mut self.batch)
-            .map_err(Error::from)
-            .and_then(|end| check(&self.batch, nodes.start, end, n).map(|()| end));
-        if checked.is_err() {
-            self.batch.clear();
+    /// The lists that a batch holds at most, whose place was reserved with the reader. A call may
+    /// have more nodes: many without a list are few entries.
+    #[inline]
+    fn lists(&self) -> usize {
+        self.batch.capacity().1
+    }
+
+    /// The first nodes of `nodes`, as many as a batch holds lists.
+    #[inline]
+    fn fitting(&self, nodes: Range<u32>) -> Range<u32> {
+        let lists = u32::try_from(self.lists()).unwrap_or(u32::MAX);
+        nodes.start..nodes.end.min(nodes.start.saturating_add(lists))
+    }
+
+    /// Calls `f(v, first_entry, list, degree)` for the lists of `nodes` from the first on, as many
+    /// as a batch holds, and returns how many: whole lists, of runs of consecutive nodes together,
+    /// or with `prefix` at least that many entries of each.
+    #[inline]
+    fn read(
+        &mut self,
+        adjacency: &Adjacency<'_>,
+        mut nodes: &[u32],
+        prefix: Option<usize>,
+        f: &mut impl FnMut(u32, u64, &[u32], usize),
+    ) -> Result<usize, Error> {
+        nodes = &nodes[..nodes.len().min(self.lists())];
+        if prefix.is_none() {
+            let (start, run) = (nodes[0], run(nodes));
+            if run >= RUN {
+                let end = start + u32::try_from(run).expect("nodes");
+                return Ok(ix((self.decode(adjacency, start..end, f)? - start).into()));
+            }
+            nodes = &nodes[..alone(nodes)];
         }
-        checked
+        let prefix = prefix.unwrap_or(usize::MAX);
+        self.make_room(adjacency.room_for(nodes[0], prefix, self.max_entries))?;
+        let taken = adjacency.decode_picked(nodes, prefix, self.max_entries, &mut self.batch)?;
+        self.hand_out(adjacency, f)?;
+        Ok(taken)
     }
 
-    /// As [`decode`](Self::decode), but only the first `prefix` entries of the lists that
-    /// `select` passes ([`Adjacency::decode_prefixes`]).
-    fn decode_some(
+    /// As [`read`](Self::read), for the lists of a range of nodes, whole, from its start on: the
+    /// first node not decoded.
+    #[inline]
+    fn decode(
         &mut self,
         adjacency: &Adjacency<'_>,
         nodes: Range<u32>,
-        prefix: usize,
-        select: &mut dyn FnMut(u32) -> bool,
+        f: &mut impl FnMut(u32, u64, &[u32], usize),
     ) -> Result<u32, Error> {
-        let entries = adjacency.prefix_entries(nodes.clone(), prefix, self.max_entries);
-        self.make_room(entries, nodes.len())?;
-        let n = adjacency.index().nodes();
-        let checked = adjacency
-            .decode_prefixes(
-                nodes.clone(),
-                prefix,
-                select,
-                self.max_entries,
-                &mut self.batch,
-            )
-            .map_err(Error::from)
-            .and_then(|end| check(&self.batch, nodes.start, end, n).map(|()| end));
-        if checked.is_err() {
-            self.batch.clear();
-        }
-        checked
+        let nodes = self.fitting(nodes);
+        self.make_room(adjacency.room_for(nodes.start, usize::MAX, self.max_entries))?;
+        let end = adjacency.decode_nodes(nodes, self.max_entries, &mut self.batch)?;
+        self.hand_out(adjacency, f)?;
+        Ok(end)
     }
 
-    /// Calls `f(v, first_entry, list, degree)` for each list of a batch of
-    /// [`decode_some`](Self::decode_some) that `select` passed, or that is empty and
-    /// `filter` passes: a list left out is empty in the batch, and an empty list is the
-    /// list of a node of degree 0, whatever `filter` says now.
-    fn hand_out_some(
+    /// Calls `f` for the lists of the batch, each entry a node of `adjacency`.
+    #[inline]
+    fn hand_out(
         &self,
-        index: &AdjacencyIndex,
-        filter: impl Fn(u32) -> bool,
-        mut f: impl FnMut(u32, u64, &[u32], u32),
-    ) {
-        let mut entry = index.entry_offset(NodeId::new(self.batch.first())).get();
-        for (i, (v, list)) in self.batch.iter().enumerate() {
-            let d = self.batch.degree(i);
-            let taken = if d == 0 {
-                filter(v.get())
-            } else {
-                !list.is_empty()
-            };
-            if taken {
-                f(
-                    v.get(),
-                    entry,
-                    list,
-                    u32::try_from(d).expect("a degree below 2^32"),
-                );
-            }
-            entry += d as u64;
+        adjacency: &Adjacency<'_>,
+        f: &mut impl FnMut(u32, u64, &[u32], usize),
+    ) -> Result<(), Error> {
+        self.checked(adjacency)?;
+        for list in self.batch.iter() {
+            f(list.node.get(), list.entry, list.targets, list.degree);
         }
+        Ok(())
+    }
+
+    /// The first entry and the list of `v`.
+    #[inline]
+    fn list(&mut self, adjacency: &Adjacency<'_>, v: u32) -> Result<(u64, &[u32]), Error> {
+        self.make_room(adjacency.room_for(v, usize::MAX, 0))?;
+        let list = adjacency.decode_list(NodeId::new(v), &mut self.batch)?;
+        in_graph(adjacency, v, list.targets)?;
+        Ok((list.entry, list.targets))
     }
 
     /// Entries `from.0..to` of the list of `v` of `adjacency`, given entry `from.0 − 1`
-    /// (`from.1`), checked: a prefix for `from.0 == 0`
-    /// ([`Adjacency::decode_prefixes`]), else [`Adjacency::decode_part`].
+    /// (`from.1`): the first of the list for `from.0 == 0`, else [`Adjacency::decode_part`].
     fn part(
         &mut self,
         adjacency: &Adjacency<'_>,
@@ -655,113 +711,65 @@ impl DecodeReader {
         from: (usize, u32),
         to: usize,
     ) -> Result<&[u32], Error> {
-        // Both decodes grow the batch to this.
-        self.make_room(adjacency.part_entries(from.0, to), 1)?;
-        let n = adjacency.index().nodes();
-        let decoded = if from.0 == 0 {
-            adjacency
-                .decode_prefixes(v..v + 1, to, |_| true, to, &mut self.batch)
-                .map(|_| ())
+        self.make_room(Adjacency::part_entries(from.0, to))?;
+        let part = if from.0 == 0 {
+            adjacency.decode_picked(&[v], to, 0, &mut self.batch)?;
+            // Of a short list the batch holds more than its first entries.
+            let targets = self.batch.targets();
+            &targets[..targets.len().min(to)]
         } else {
-            adjacency.decode_part(NodeId::new(v), from, to, &mut self.batch)
+            adjacency.decode_part(NodeId::new(v), from, to, &mut self.batch)?
         };
-        let checked = decoded
-            .map_err(Error::from)
-            .and_then(|()| check(&self.batch, v, v + 1, n));
-        if checked.is_err() {
-            self.batch.clear();
-        }
-        checked.map(|()| self.batch.list(0))
+        in_graph(adjacency, v, part)?;
+        Ok(part)
     }
 
-    /// Calls `f` for each list of the batch, with its node and first entry.
-    fn hand_out(&self, index: &AdjacencyIndex, mut f: impl FnMut(u32, u64, &[u32])) {
-        let mut entry = index.entry_offset(NodeId::new(self.batch.first())).get();
-        for (v, list) in self.batch.iter() {
-            f(v.get(), entry, list);
-            entry += list.len() as u64;
-        }
-    }
-
-    /// The most a reader's batch holds for one list, or part of a list, of `entries`
-    /// entries: its targets with the decoders' slack, and the ends of one list. A batch
-    /// that grows gives its old buffers back first (`make_room`).
-    fn batch_bytes(entries: u64) -> u64 {
-        let entries = usize::try_from(entries.saturating_add(widen(SLACK))).unwrap_or(usize::MAX);
-        u64::try_from(Batch::bytes_for(entries, 1)).unwrap_or(u64::MAX)
-    }
-
-    /// Entries per batch, about.
-    fn max_entries(&self) -> usize {
-        self.max_entries
-    }
-
-    /// Lists per call at most.
-    fn lists(&self) -> usize {
-        self.lists
-    }
-
-    /// The only list of the batch, after a decode of one node.
-    fn only(&self) -> &[u32] {
-        self.batch.list(0)
-    }
-
-    /// Makes room in the batch for `entries` entries in `lists` lists, reserved first.
-    fn make_room(&mut self, entries: usize, lists: usize) -> Result<(), Error> {
-        let (have_entries, have_lists) = self.batch.capacity();
-        if entries <= have_entries && lists <= have_lists {
+    /// Whether each entry of the batch is a node of `adjacency`.
+    #[inline]
+    fn checked(&self, adjacency: &Adjacency<'_>) -> Result<(), Error> {
+        if in_range(self.batch.targets(), adjacency.index().nodes()) {
             return Ok(());
         }
-        // A decode overwrites the batch, so the old buffers go first: a reader never
-        // holds two grown batches at once.
-        self.batch.shrink_to(0, 0);
-        self.held.shrink(self.held.bytes());
-        self.held
-            .try_grow(Batch::bytes_for(entries, lists) as u64)?;
-        self.batch.reserve(entries, lists);
-        let held = self.batch.heap_bytes() as u64;
-        if let Err(e) = self.held.try_resize(held) {
-            self.batch.shrink_to(0, 0);
-            self.held.shrink(self.held.bytes());
-            return Err(e.into());
+        let mut lists = self.batch.iter();
+        lists.try_for_each(|list| in_graph(adjacency, list.node.get(), list.targets))
+    }
+
+    /// Makes room in the batch for `entries` entries, reserved first. A decode overwrites the
+    /// batch, so the old buffer goes first: a reader never holds two at once.
+    #[inline]
+    fn make_room(&mut self, entries: usize) -> Result<(), Error> {
+        if entries <= self.batch.capacity().0 {
+            return Ok(());
         }
+        self.grow(entries)
+    }
+
+    #[cold]
+    fn grow(&mut self, entries: usize) -> Result<(), Error> {
+        self.free_entries();
+        self.held.try_grow(Batch::bytes_for(widen(entries), 0))?;
+        self.batch.reserve(entries, self.batch.capacity().1);
         Ok(())
     }
 
-    /// Frees a batch that grew beyond its usual size, and makes room as a new reader
-    /// does. It is freed, not shrunk: a shrinking reallocation may hold the old and the
-    /// new buffer at once, and only the old one is reserved.
+    /// Frees a batch that grew beyond its usual size for a long list.
     fn release(&mut self) {
-        let usual = self.max_entries.saturating_add(8);
-        let (entries, lists) = self.batch.capacity();
-        if entries > usual || lists > self.lists {
-            self.batch.shrink_to(0, 0);
-            self.held.shrink(self.held.bytes());
-            // Refused, the batch stays empty, and the next decode reserves its room.
-            let _ = self.make_room(0, self.lists);
+        if self.batch.capacity().0 > Batch::entries_for(self.max_entries) {
+            self.free_entries();
         }
+    }
+
+    fn free_entries(&mut self) {
+        let before = self.batch.heap_bytes();
+        self.batch.shrink_to(0, self.batch.capacity().1);
+        self.held.shrink(widen(before - self.batch.heap_bytes()));
     }
 }
 
-/// Checks that `batch` holds the lists of `first..end`, that together they are exactly
-/// `batch.targets()`, and that those name only nodes below `n`.
-fn check(batch: &Batch, first: u32, end: u32, n: u32) -> Result<(), Error> {
-    let lists = batch.len();
-    let targets = batch.targets().as_ptr_range();
-    let shape = batch.first() == first
-        && lists == ix((end - first).into())
-        && lists > 0
-        && batch.list(0).as_ptr_range().start == targets.start
-        && batch.list(lists - 1).as_ptr_range().end == targets.end;
-    if !shape {
-        return Err(Error::Invalid(
-            "a decoded batch does not hold the lists asked for",
-        ));
-    }
-    if !in_range(batch.targets(), n) {
-        return Err(bad_target(first, (0..lists).map(|i| batch.list(i)), n));
-    }
-    Ok(())
+/// What a batch holds for `entries` entries, or for the short list that has them.
+fn targets_bytes(entries: u64) -> u64 {
+    let entries = usize::try_from(entries).unwrap_or(usize::MAX);
+    Batch::bytes_for(widen(Adjacency::part_entries(0, entries)), 0)
 }
 
 /// Passes [`AccessHint::WillNeed`] to `source` for the byte ranges of `nodes`, merged
@@ -797,29 +805,26 @@ fn rounded(window: usize) -> u64 {
         .next_multiple_of(ALIGN)
 }
 
-/// The buffer a reader keeps for batches of about `batch` entries: one window and the
-/// records of one batch (at most `⌈e/4⌉ + 4e` bytes for `e` entries, and one more control
-/// byte for each list, and no more than the `data_bytes` of the data part), across 4 KiB
-/// boundaries on both sides.
+/// The buffer a reader keeps for batches of about `batch` entries: one window, and the bytes of
+/// one batch, in one range or in two that are near (no more than the `data_bytes` of the data
+/// part), across 4 KiB boundaries on both sides.
 fn usual(window: u64, data_bytes: u64, batch: usize) -> usize {
-    let entries = batch as u64;
-    let records = record_bound(entries)
-        .saturating_add(entries)
+    let lists = window_bytes_bound(widen(batch))
+        .saturating_add(APART_GAP)
         .min(data_bytes);
-    let bytes = window.saturating_add(records).saturating_add(2 * ALIGN);
+    let bytes = window.saturating_add(lists).saturating_add(2 * ALIGN);
     let bytes = bytes.checked_next_multiple_of(ALIGN).unwrap_or(u64::MAX);
     usize::try_from(bytes).unwrap_or(usize::MAX)
 }
 
 impl super::source::sealed::Sealed for Compressed<'_> {}
 
-// SAFETY: every list handed out comes from the reader's decode batch after `check`
-// accepted it in the same call (`DecodeReader::decode`, `decode_some` or `part`): the
-// batch holds the lists asked for, they lie inside `batch.targets()`, and every target
-// there is below `n`. The index is borrowed, so `n` does not change. `scan` and
-// `scan_prefixes` call `filter` and `f` only with nodes of `nodes`; `lists` hands out
-// runs of consecutive elements of `nodes`; `list` and `list_part` decode only `v`, and
-// the index refuses a `v` that is not a node.
+// SAFETY: every list handed out is a part of the entries of the reader's decode batch, which
+// `DecodeReader::checked` accepted in the same call, after the last write to them: each is below
+// `n`. The index is borrowed, so `n` does not change. `scan` and `scan_prefixes` call `filter`
+// and `f` only with nodes of `nodes` (`DecodeReader::decode` with those of a range that it is
+// given, `pick` with elements of a slice); `lists` only with elements of `nodes`; `list` and
+// `list_part` decode only `v`, and the index refuses a `v` that is not a node.
 unsafe impl Source for Compressed<'_> {
     type Reader = CompressedReader;
 
@@ -835,6 +840,7 @@ unsafe impl Source for Compressed<'_> {
         self.index.entry_offset(NodeId::new(v)).get()
     }
 
+    #[inline]
     fn degree(&self, v: u32) -> u32 {
         self.index.degree(NodeId::new(v))
     }
@@ -848,7 +854,7 @@ unsafe impl Source for Compressed<'_> {
 
     fn list_bytes(&self, entries: u64, part: u64, batch: usize) -> u64 {
         match &self.backing {
-            Backing::Memory { .. } => DecodeReader::batch_bytes(part),
+            Backing::Memory { .. } => targets_bytes(part),
             Backing::Stream(s) => s.list_bytes(entries, part, batch),
         }
     }
@@ -859,19 +865,27 @@ unsafe impl Source for Compressed<'_> {
         batch: usize,
         lists: usize,
     ) -> Result<CompressedReader, Error> {
+        let lists = lists.max(1);
+        let mut active = SegVec::new(memory, "edge-map nodes");
+        active.try_resize(lists, 0)?;
         Ok(CompressedReader {
             decode: DecodeReader::new(memory, batch, lists)?,
+            active,
             stream: match &self.backing {
                 Backing::Memory { .. } => None,
-                Backing::Stream(s) => Some(s.window(memory, batch, lists)?),
+                Backing::Stream(s) => Some(Window {
+                    lists: Buffer::new(memory, usual(s.window, self.index.data_bytes(), batch)),
+                    apart: Buffer::new(memory, ix(2 * ALIGN)),
+                    task_end: 0,
+                }),
             },
         })
     }
 
     fn begin_task(&self, r: &mut CompressedReader, nodes: Range<u32>) {
-        if let (Backing::Stream(s), Some((w, _))) = (&self.backing, &mut r.stream) {
+        if let (Backing::Stream(s), Some(w)) = (&self.backing, &mut r.stream) {
             s.advise(SCAN, AccessHint::Sequential);
-            w.task_end = s.byte_at(nodes.end);
+            w.task_end = self.index.data_ranges(nodes)[0].end;
         }
     }
 
@@ -883,35 +897,18 @@ unsafe impl Source for Compressed<'_> {
         filter: impl Fn(u32) -> bool,
         mut f: impl FnMut(u32, u64, &[u32]),
     ) -> Result<(), Error> {
+        let mut f = |v, entry, list: &[u32], _| f(v, entry, list);
         match &self.backing {
             // A block where every node passes (a full scan) decodes its lists whole,
             // without a selection per node.
             Backing::Memory { adjacency, .. } if nodes.clone().all(&filter) => {
                 let mut at = nodes.start;
                 while at < nodes.end {
-                    at = r.decode.decode(adjacency, at..nodes.end)?;
-                    r.decode.hand_out(self.index, &mut f);
+                    at = r.decode.decode(adjacency, at..nodes.end, &mut f)?;
                 }
                 Ok(())
             }
-            Backing::Memory { .. } => {
-                self.scan_prefixes(r, nodes, filter, usize::MAX, |v, entry, list, _| {
-                    f(v, entry, list);
-                })
-            }
-            Backing::Stream(s) => {
-                let w = r.stream.as_mut().ok_or(OTHER_BACKING)?;
-                s.scan(
-                    &mut r.decode,
-                    w,
-                    nodes,
-                    filter,
-                    None,
-                    |v, entry, list, _| {
-                        f(v, entry, list);
-                    },
-                )
-            }
+            _ => self.scan_some(r, nodes, filter, None, f),
         }
     }
 
@@ -923,22 +920,9 @@ unsafe impl Source for Compressed<'_> {
         len: usize,
         mut f: impl FnMut(u32, u64, &[u32], u32),
     ) -> Result<(), Error> {
-        let d = &mut r.decode;
-        match (&self.backing, &mut r.stream) {
-            (Backing::Memory { adjacency, .. }, _) => {
-                if !nodes.clone().any(&filter) {
-                    return Ok(());
-                }
-                let mut at = nodes.start;
-                while at < nodes.end {
-                    at = d.decode_some(adjacency, at..nodes.end, len.max(1), &mut |v| filter(v))?;
-                    d.hand_out_some(self.index, &filter, &mut f);
-                }
-                Ok(())
-            }
-            (Backing::Stream(s), Some(w)) => s.scan(d, w, nodes, filter, Some(len.max(1)), f),
-            (Backing::Stream(_), None) => Err(OTHER_BACKING),
-        }
+        self.scan_some(r, nodes, filter, Some(len.max(1)), |v, entry, list, d| {
+            f(v, entry, list, u32::try_from(d).expect("a degree"));
+        })
     }
 
     fn lists(
@@ -947,44 +931,33 @@ unsafe impl Source for Compressed<'_> {
         nodes: &[u32],
         mut f: impl FnMut(u32, u64, &[u32]),
     ) -> Result<(), Error> {
+        let mut f = |v, entry, list: &[u32], _| f(v, entry, list);
         let d = &mut r.decode;
         match (&self.backing, &mut r.stream) {
             (Backing::Memory { adjacency, .. }, _) => {
                 let mut i = 0;
                 while i < nodes.len() {
-                    // A run of consecutive nodes is one decode.
-                    let start = nodes[i];
-                    let mut end = i + 1;
-                    while end < nodes.len() && nodes[end] == nodes[end - 1] + 1 {
-                        end += 1;
-                    }
-                    let stop = d.decode(adjacency, start..nodes[end - 1] + 1)?;
-                    d.hand_out(self.index, &mut f);
-                    i += ix(u64::from(stop - start));
+                    i += d.read(adjacency, &nodes[i..], None, &mut f)?;
                 }
                 Ok(())
             }
-            (Backing::Stream(s), Some((w, _))) => {
+            (Backing::Stream(s), Some(w)) => {
                 s.advise(BY_NODE, AccessHint::Normal);
-                s.read(d, w, nodes, false, None, |v, e, l, _| f(v, e, l))
+                s.read(d, w, nodes, false, None, f)
             }
             (Backing::Stream(_), None) => Err(OTHER_BACKING),
         }
     }
 
     fn list<'r>(&'r self, r: &'r mut CompressedReader, v: u32) -> Result<(u64, &'r [u32]), Error> {
-        let d = &mut r.decode;
         match (&self.backing, &mut r.stream) {
-            (Backing::Memory { adjacency, .. }, _) => {
-                d.decode(adjacency, v..v + 1)?;
-            }
-            (Backing::Stream(s), Some((w, _))) => {
+            (Backing::Memory { adjacency, .. }, _) => r.decode.list(adjacency, v),
+            (Backing::Stream(s), Some(w)) => {
                 assert!(v < self.n, "node {v} outside the graph");
-                d.decode(&s.record(w, v)?, v..v + 1)?;
+                r.decode.list(&s.records(w, v..v + 1, |need| need)?, v)
             }
-            (Backing::Stream(_), None) => return Err(OTHER_BACKING),
+            (Backing::Stream(_), None) => Err(OTHER_BACKING),
         }
-        Ok((self.entry_offset(v), d.only()))
     }
 
     fn list_part<'r>(
@@ -994,12 +967,12 @@ unsafe impl Source for Compressed<'_> {
         from: (usize, u32),
         to: usize,
     ) -> Result<&'r [u32], Error> {
-        let d = &mut r.decode;
         match (&self.backing, &mut r.stream) {
-            (Backing::Memory { adjacency, .. }, _) => d.part(adjacency, v, from, to),
-            (Backing::Stream(s), Some((w, _))) => {
+            (Backing::Memory { adjacency, .. }, _) => r.decode.part(adjacency, v, from, to),
+            (Backing::Stream(s), Some(w)) => {
                 assert!(v < self.n, "node {v} outside the graph");
-                d.part(&s.record(w, v)?, v, from, to)
+                let records = s.records(w, v..v + 1, |need| need)?;
+                r.decode.part(&records, v, from, to)
             }
             (Backing::Stream(_), None) => Err(OTHER_BACKING),
         }
@@ -1012,14 +985,15 @@ unsafe impl Source for Compressed<'_> {
             Backing::Stream(s) => Some(s.data),
         };
         if let Some(source) = source {
-            advise_runs(source, nodes, |v| index.record_range(NodeId::new(v)));
+            // The bytes of one list are one range.
+            advise_runs(source, nodes, |v| index.data_ranges(v..v + 1)[0].clone());
         }
     }
 
     fn idle(&self, r: &mut CompressedReader) {
         r.decode.release();
-        if let Some((w, _)) = &mut r.stream {
-            w.release();
+        if let Some(w) = &mut r.stream {
+            w.lists.release();
         }
     }
 }

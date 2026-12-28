@@ -38,7 +38,7 @@ use everygraph_community::{
     Communities, EdgeWeights, Objective, Options, leiden, leiden_weighted, weighted_table,
 };
 use everygraph_core::{Budget, ExactSum, Memory, MemorySource, par};
-use everygraph_format::adjacency::{Adjacency, AdjacencyIndex, encode};
+use everygraph_format::adjacency::{Adjacency, encode};
 use everygraph_format::container::{Provenance, Writer};
 use everygraph_kernels::edge_map::{Compressed, Error, Raw, Settings, Source};
 use serde_json::Value;
@@ -519,7 +519,7 @@ fn weighted_results_do_not_depend_on_threads_chunks_sources_or_budgets() {
     for (name, l, o) in &cases {
         let csr = Raw::new(&l.offsets, &l.targets).unwrap();
         let encoded = encode(&l.offsets, &l.targets).unwrap();
-        let index = AdjacencyIndex::parse(&encoded.index).unwrap();
+        let index = encoded.index;
         let heap = Compressed::new(Adjacency::new(&index, &encoded.data).unwrap());
         let free = Arc::new(Budget::unlimited());
         let first = on(1, || {

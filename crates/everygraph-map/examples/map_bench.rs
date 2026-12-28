@@ -316,11 +316,7 @@ fn laid<S: ByteSource + Sync>(a: &Args, source: &S) {
     let memory = Memory::from(Arc::clone(&budget));
     let file = Container::open(source).expect("a container");
     let index = index_of(&file);
-    let held = memory.reserve(
-        "graph index",
-        MemoryKind::Anonymous,
-        index.heap_bytes() as u64,
-    );
+    let held = memory.reserve("graph index", MemoryKind::Anonymous, index.heap_bytes());
     let _held = held.expect("the graph's index");
     let data = file.section("adjacency.out.data").expect("the lists");
     let window = number(a, "window", Compressed::window_for(budget.limit(), threads));
@@ -356,7 +352,7 @@ fn laid<S: ByteSource + Sync>(a: &Args, source: &S) {
         },
         cached: source.len(),
     };
-    let bytes = plan.peak() + index.heap_bytes() as u64;
+    let bytes = plan.peak() + index.heap_bytes();
     let bytes = bytes + reserve(threads, files, bytes);
     if a.contains_key("plan") {
         return println!(
@@ -653,7 +649,7 @@ fn built<S: ByteSource + Sync>(a: &Args, source: &Watched<'_, S>) {
     let memory = Memory::from(Arc::clone(&staged));
     let file = Container::open(source).expect("a container");
     let index = index_of(&file);
-    let held = index.heap_bytes() as u64;
+    let held = index.heap_bytes();
     let _held = memory.reserve("graph index", MemoryKind::Anonymous, held);
     let key = map::key(file.graph_identity().expect("an identity"), &options(a)).expect("a key");
     let filled: usize = number(a, "names", 1);

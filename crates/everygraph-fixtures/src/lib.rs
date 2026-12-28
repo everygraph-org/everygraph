@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The test fixtures of Everygraph that need the format and I/O crates: [`stored`], one
-//! adjacency in every storage the sources read; [`mod@file`], a graph file as a build
+//! adjacency in every storage the sources read, and lists encoded; [`mod@file`], a graph file as a build
 //! writes it; [`counted`], a byte source that counts what is read from it; and, with the
 //! feature `schema`, `schema`, the JSON schemas of the docs.
 //!
@@ -19,4 +19,4 @@ pub mod schema;
 pub mod stored;
 
 pub use counted::Counted;
-pub use stored::Stored;
+pub use stored::{Stored, encoded};

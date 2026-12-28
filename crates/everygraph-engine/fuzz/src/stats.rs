@@ -36,7 +36,8 @@ use everygraph_core::{
 use everygraph_engine::planner::{self, Machine, Origin, Request};
 use everygraph_engine::run::{self, Call, Column, FileAdjacency, RunError, Session, Table};
 use everygraph_format::adjacency::{
-    AdjacencyIndex, AdjacencyStats, DegreeProfile, InLists, InListsCounter, ListCounts, encode,
+    AdjacencyIndex, AdjacencyStats, DegreeProfile, Encoded, InLists, InListsCounter, ListCounts,
+    encode, list_bytes_bound,
 };
 use everygraph_format::container::{Container, Kind, Provenance, Writer};
 use everygraph_format::identity;
@@ -205,7 +206,7 @@ impl<'a> Case<'a> {
             left -= more;
         }
         let lists: Vec<Vec<u32>> = degrees.iter().map(|&d| (0..d as u32).collect()).collect();
-        let (index, _) = encoded(&lists);
+        let index = encoded(&lists).index;
         let word = |at: usize| {
             let bytes = self.in_lists[at..at + 4].try_into().expect("4 bytes");
             u32::from_le_bytes(bytes)
@@ -213,15 +214,10 @@ impl<'a> Case<'a> {
         // A size the record's checks allow for these nodes and entries, or any size at
         // all, which they refuse.
         let within = |x: u32, low: u64, high: u64| low + u64::from(x) % (high - low + 1);
-        let control = entries.div_ceil(4);
         let lists = n.min(entries);
         let in_lists = if word(8) & 1 == 0 {
             InLists {
-                data_bytes: within(
-                    word(0),
-                    entries + control,
-                    4 * entries + (entries + 3 * lists) / 4,
-                ),
+                data_bytes: within(word(0), entries, list_bytes_bound(entries)),
                 max_degree: within(word(4), entries.div_ceil(n), lists) as u32,
             }
         } else {
@@ -230,25 +226,23 @@ impl<'a> Case<'a> {
                 max_degree: word(4),
             }
         };
-        AdjacencyStats::new(DegreeProfile::of(&index), counts).with_in_lists(in_lists)
+        AdjacencyStats::new(DegreeProfile::of(&index), counts, in_lists)
     }
 }
 
-/// The index of `lists`, and their index and data parts as a file holds them.
-fn encoded(lists: &[Vec<u32>]) -> (AdjacencyIndex, [Vec<u8>; 2]) {
+/// `lists`, encoded.
+fn encoded(lists: &[Vec<u32>]) -> Encoded {
     let mut offsets = vec![0_u64];
     for list in lists {
         offsets.push(offsets.last().expect("one offset") + list.len() as u64);
     }
-    let e = encode(&offsets, &lists.concat()).expect("sorted lists of nodes");
-    let index = AdjacencyIndex::parse(&e.index).expect("the index just encoded");
-    (index, [e.index, e.data])
+    encode(&offsets, &lists.concat()).expect("sorted lists of nodes")
 }
 
 /// Adds the adjacency `lists` under `names`, with its statistics, or with those `lie`
 /// gives it.
 fn adjacency(w: &mut Writer<Mem>, names: [&str; 3], lists: &[Vec<u32>], lie: Option<&Case<'_>>) {
-    let (index, [index_bytes, data]) = encoded(lists);
+    let Encoded { index, data } = encoded(lists);
     let nodes = index.nodes();
     let mut counts = ListCounts::default();
     let mut in_lists = InListsCounter::new(&Memory::unlimited(), nodes).expect("memory");
@@ -262,13 +256,11 @@ fn adjacency(w: &mut Writer<Mem>, names: [&str; 3], lists: &[Vec<u32>], lie: Opt
         w.add_section(name, kind, bytes, None)
             .expect("a section in memory");
     };
-    add(w, names[0], Kind::ADJACENCY_INDEX, &index_bytes);
+    add(w, names[0], Kind::ADJACENCY_INDEX, index.as_bytes());
     add(w, names[1], Kind::ADJACENCY_DATA, &data);
     let stats = match lie {
         Some(case) => case.lie(nodes, index.entries(), counts),
-        None => {
-            AdjacencyStats::new(DegreeProfile::of(&index), counts).with_in_lists(in_lists.finish())
-        }
+        None => AdjacencyStats::new(DegreeProfile::of(&index), counts, in_lists.finish()),
     };
     let stats = stats.to_bytes(&binding(|name| w.get(name).map(|e| e.hash), names));
     add(w, names[2], Kind::ADJACENCY_STATS, &stats);
@@ -331,10 +323,7 @@ fn calls(file: Vec<u8>, case: &Case<'_>, truthful: bool, seen: &mut Outcome) -> 
     let mut graph = planner::GraphFacts {
         directed: case.directed,
         in_memory: true,
-        in_size: stats.in_lists().map(|i| planner::InLists {
-            data_bytes: i.data_bytes,
-            max_degree: i.max_degree,
-        }),
+        in_size: Some(stats.in_lists()),
         ..planner::GraphFacts::of(
             &out.index,
             stats.degrees(),

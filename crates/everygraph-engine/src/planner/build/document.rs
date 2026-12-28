@@ -2,7 +2,7 @@
 
 //! The plan document of a build (`docs/ux-contract.md` § 3.6).
 
-use everygraph_format::adjacency::record_bound;
+use everygraph_format::adjacency::list_bytes_bound;
 use everygraph_ingest::build::{self, DirectedFrom, Duplicates, Sample, SelfLoops};
 use everygraph_ingest::text::{Compression, IdType, Layout, TimeUnit, Times};
 use serde_json::{Value, json};
@@ -133,14 +133,11 @@ impl BuildPlan {
             basis,
         };
         let entries = self.entries;
-        let bound = record_bound(entries);
+        let bound = list_bytes_bound(entries);
         let output = Estimate {
             value: bound,
-            low: if read {
-                entries.saturating_add(entries.div_ceil(4)).min(bound)
-            } else {
-                0
-            },
+            // A byte an entry.
+            low: if read { entries } else { 0 },
             high: if read { bound } else { NO_BOUND },
             basis,
         };

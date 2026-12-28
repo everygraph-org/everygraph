@@ -7,7 +7,9 @@
 //! than a block are the cases where an amortized buffer would hold more than it reserved.
 //!
 //! A reader that a long list grew gives that batch back within its reservation. A
-//! [`View`] runs as a mask over a CSR and over a compressed parent, and materialized.
+//! [`View`] runs as a mask over a CSR and over a compressed parent, and materialized; it
+//! reads a sparse parent, where few entries are the lists of very many nodes, for a column
+//! and for its own lists.
 //!
 //! Under Miri (CONTRIBUTING.md, "`unsafe`") it runs the framework's `unsafe` code and the
 //! counting allocator's on threads.
@@ -18,7 +20,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 use everygraph_core::{Budget, Memory, MemorySource, NodeArray, Pages};
-use everygraph_format::adjacency::{Adjacency, AdjacencyIndex, encode};
+use everygraph_format::adjacency::{Adjacency, Encoded, encode};
 use everygraph_io::faults::{self, Faulty};
 use everygraph_kernels::edge_map::{Compressed, EdgeMap, Node, Raw, Settings, Source, View, all};
 use everygraph_memtest::counting::{self, Counting};
@@ -35,6 +37,10 @@ const SLACK: usize = 16 << 10;
 /// Entries of the shortest long list. Under Miri, which only checks the `unsafe` code,
 /// the lists are shorter than the slack and the test checks nothing else.
 const LONG: u32 = if cfg!(miri) { 300 } else { 10_000 };
+
+/// Nodes of the sparse graph, all in one task: far more than the lists of a reader's batch, and
+/// under Miri half of them are more.
+const SPARSE: u32 = if cfg!(miri) { 2_200 } else { 1 << 18 };
 
 /// Nodes 0, 1 and 2 list `LONG`, `LONG + 1` and `LONG + 2` nodes; the others a few.
 fn graph(n: u32) -> (Vec<u64>, Vec<u32>) {
@@ -113,13 +119,21 @@ fn excess<S: Source>(source: &S) -> usize {
 /// list with the usual batch: the reader grows its batch for the list, and gives it back
 /// as it goes back to the pool.
 fn grown<S: Source>(source: &S) -> u64 {
+    beyond(|memory| {
+        EdgeMap::with(source, memory, Settings::default(), |plan| {
+            let long = plan.node(0).expect("node 0");
+            plan.frontier(&[long], |(): &mut (), _, _| ()).unwrap();
+        });
+    })
+}
+
+/// The most heap beyond the ledger, at any allocation, of `run`, which gives back what it
+/// reserves.
+fn beyond(run: impl FnOnce(&Memory)) -> u64 {
     let ledger = Arc::new(Ledger::new(None, Pages::HEAP, None));
     let memory = Memory::from(Arc::clone(&ledger));
     counting::start();
-    EdgeMap::with(source, &memory, Settings::default(), |plan| {
-        let long = plan.node(0).expect("node 0");
-        plan.frontier(&[long], |(): &mut (), _, _| ()).unwrap();
-    });
+    run(&memory);
     let most = counting::untracked_by_phase().iter().map(|p| p.1).max();
     assert_eq!(ledger.budget().used(), 0);
     most.unwrap_or(0)
@@ -134,7 +148,7 @@ fn readers_hold_no_more_heap_than_they_reserve() {
         let n = 2 * LONG;
         let (offsets, targets) = graph(n);
         let encoded = encode(&offsets, &targets).unwrap();
-        let index = AdjacencyIndex::parse(&encoded.index).unwrap();
+        let index = encoded.index;
         let compressed = Compressed::new(Adjacency::new(&index, &encoded.data).unwrap());
         let data = Faulty::new(
             MemorySource::new(&encoded.data[..]),
@@ -168,6 +182,57 @@ fn readers_hold_no_more_heap_than_they_reserve() {
                 grown <= SLACK as u64,
                 "{name}: {grown} B of heap beyond the ledger, with a grown batch"
             );
+        }
+    });
+}
+
+/// One node in 64 has 3 entries, so a task of 2^16 entries has more nodes than any batch has
+/// lists. [`View::gather`] and [`View::materialize`] give a reader the nodes of a whole task: all
+/// of them, nodes apart, short runs, and one long run.
+#[test]
+fn a_view_of_a_sparse_parent_is_read_within_what_its_readers_reserve() {
+    alone(|| {
+        let (mut offsets, mut targets) = (vec![0_u64], Vec::new());
+        for v in 0..SPARSE {
+            if v % 64 == 1 {
+                targets.extend([v - 1, v, v + 1]);
+            }
+            offsets.push(targets.len() as u64);
+        }
+        let Encoded { index, data } = encode(&offsets, &targets).unwrap();
+        let bytes = Faulty::new(MemorySource::new(&data[..]), faults::FaultPlan::NONE);
+        let compressed = Compressed::new(Adjacency::new(&index, &data).unwrap());
+        let streamed = Compressed::streamed(&index, &bytes, 0).unwrap();
+        // Under Miri a view that scans its parent, and in memory one that picks lists: those of a
+        // stream take it minutes, and `readers_hold_no_more_heap_than_they_reserve` reads some.
+        for (parent, source, under_miri) in
+            [("in memory", &compressed, 2), ("streamed", &streamed, 1)]
+        {
+            type Keep = fn(u64) -> bool;
+            let kept: [(&str, Option<Keep>); 4] = [
+                ("all nodes", None),
+                ("nodes apart", Some(|v| v % 2 == 0)),
+                ("runs of two", Some(|v| v % 3 != 0)),
+                ("one run", Some(|v| v < u64::from(SPARSE / 2))),
+            ];
+            let views = if cfg!(miri) { under_miri } else { kept.len() };
+            for (nodes, keep) in kept.into_iter().take(views) {
+                let keep = keep.map(|keep| bits(SPARSE.into(), keep));
+                let (free, settings) = (Memory::unlimited(), Settings::default());
+                let mut view = View::new(source, &free, settings, keep, None).unwrap();
+                let gathered = beyond(|memory| {
+                    drop(view.gather(memory, "test", |e| e).unwrap());
+                });
+                let copied = beyond(|memory| {
+                    view.materialize(memory).unwrap();
+                    view.release();
+                });
+                assert!(
+                    gathered.max(copied) <= SLACK as u64,
+                    "{parent}, {nodes}: gather {gathered} B, materialize {copied} B of heap \
+                     beyond the ledger"
+                );
+            }
         }
     });
 }

@@ -69,8 +69,8 @@ small cost. Of the two, A has the smaller harm in its worst case.
 
 A quiet host (Ryzen 9 7950X, 16 cores), 2026-12-27; graphs in memory; exploratory. Plain
 arrays, B and A in turn in one program; the 67 results compared are equal; medians of 4 to 66
-turns at 16 threads. The rows, the program and the counts of bytes are in `lab/lines/`; the
-tables at 1 and 32 threads (fewer turns, a direction only) in
+turns at 16 threads. The rows, the program and the counts of bytes are in
+`af90ff49ec6f:lab/lines/`; the tables at 1 and 32 threads (fewer turns, a direction only) in
 https://github.com/everygraph-org/everygraph/issues/1049#issuecomment-8107172738.
 
 **Time of A against B, 16 threads, in %:**
@@ -125,19 +125,18 @@ budgets. Each is a box of #1049.
 
 ## Consequences
 
-- `docs/spec/eg-adjacency.md` gets its version 2 with the code. Until then it describes the
-  bytes of today.
-- The code that finds, writes or cuts lists changes (#1049): the format, the kernels' edge map,
-  the ingest, the engine (`represent.rs`, the planner's bounds), the stored hierarchies of
-  `everygraph-community`, `verify`, the fuzz targets, `tools/eg_container.py` and
-  `tools/wasm-codec`. The container, the `.events` section and the columns do not change.
-- `.stats` gets a new version with it: its size of the in-lists takes the new size of a list, and
-  its least size becomes one byte an entry, because today's rule would refuse a right file.
-- The graph files of a user and of this host are built again once.
-- A graph of long lists needs a larger smallest budget, because its index grows. #1049 records
-  it on every graph of the matrix.
-- B's cursor is not built. A prefetch for frontiers and a gap-coded short list are ideas not
-  tried (#1055, #1056).
+- `docs/spec/eg-adjacency.md` is version 2. The container, the `.events` section and the columns
+  do not change.
+- `.stats` is version 3: its size of the in-lists takes the new size of a list, and its least
+  size is one byte an entry, because the earlier rule would refuse a right file.
+- The graph files of a user are built again once.
+- A graph of long lists needs a larger smallest budget, because its index grows.
+- **Lists here and there are read in groups.** A line and its list are two or three misses in a
+  row. The reader that takes many nodes (`Adjacency::decode_picked`) reads the lines of a group
+  of 16 first, then the first bytes of their lists, and then decodes: the misses of a group
+  overlap. It does so only where the adjacency is larger than a cache near the core, so a small
+  graph pays nothing.
+- B's cursor is not built, and a gap-coded short list is an idea not tried (#1056).
 
 ## What would change our mind
 

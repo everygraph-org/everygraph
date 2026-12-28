@@ -10,7 +10,7 @@ use everygraph_community::map::measure::{self, Counted};
 use everygraph_community::map::{self, MapOptions, StoredMap};
 use everygraph_community::{Options, leiden};
 use everygraph_core::{Budget, ByteSource, InsufficientBudget, Memory, MemoryError, MemorySource};
-use everygraph_format::adjacency::{AdjacencyIndex, IndexBuilder, append_record, encode_events};
+use everygraph_format::adjacency::{AdjacencyIndex, ListWriter, encode_events};
 use everygraph_format::columns::{self, ColumnSpec, ColumnType, write_column};
 use everygraph_format::container::{Container, Kind, Provenance, ResultKey, Writer};
 use everygraph_format::identity;
@@ -79,14 +79,12 @@ impl Graph {
                 lists.insert((p.v, p.u), *p);
             }
         }
-        let mut index = IndexBuilder::new(&Memory::unlimited(), self.n).unwrap();
+        let mut index = ListWriter::new(&Memory::unlimited(), 0).unwrap();
         let mut data = Vec::new();
         for u in 0..self.n {
-            let before = data.len();
             let row = lists.range((u as usize, 0)..(u as usize + 1, 0));
-            let row: Vec<u32> = row.map(|(&(_, v), _)| v as u32).collect();
-            let degree = append_record(u, row, &mut data).unwrap();
-            index.push(degree, (data.len() - before) as u64).unwrap();
+            let row: Vec<_> = row.map(|(&(_, v), _)| v as u32).collect();
+            index.push(row, &mut data).unwrap();
         }
         let events: u64 = lists.values().map(|p| p.events as u64).sum();
         let repeated = events > lists.len() as u64;
@@ -95,8 +93,8 @@ impl Graph {
             let name = format!("adjacency.out.{name}");
             w.add_section(&name, kind, bytes, None).unwrap();
         };
-        let index = index.finish(repeated).unwrap().to_vec();
-        section("index", Kind::ADJACENCY_INDEX, &index);
+        let index = index.finish(repeated, &mut data).unwrap();
+        section("index", Kind::ADJACENCY_INDEX, index.as_bytes());
         section("data", Kind::ADJACENCY_DATA, &data);
         if repeated {
             let of = lists.values().map(|p| p.events as u64);
