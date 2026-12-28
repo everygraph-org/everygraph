@@ -22,7 +22,8 @@
 # memory limit of $EVERYGRAPH_MUTANTS_MEMORY (default 12G; in the long-run queue the job's).
 # A busy host makes it slow, and more mutants time out; the caught and the missed stay so, but
 # for a test that measures time. No test is killed for its time (the nextest profile `mutants`),
-# and the limit of a mutant is long (.cargo/mutants.toml).
+# and the limit of a mutant is long (.cargo/mutants.toml). The first build and tests, without a
+# mutant, have $EVERYGRAPH_MUTANTS_FIRST_S seconds (default 14400).
 # A mutant that times out is listed apart from the missed: test it again on a quiet host.
 
 set -euo pipefail
@@ -73,7 +74,29 @@ mutants() {
     local run=(env -u RUSTC_WRAPPER)
     [ "${EVERYGRAPH_LOCK_HELD:-}" = long ] ||
         run=("$root/tools/bound.sh" --weight idle "${EVERYGRAPH_MUTANTS_MEMORY:-12G}" "${run[@]}")
-    (cd "$root" && CARGO_TARGET_DIR="$work/build" NEXTEST_PROFILE=mutants "${run[@]}" cargo mutants --output "$work" "$@") 8>&-
+    local pid first=${EVERYGRAPH_MUTANTS_FIRST_S:-14400}
+    touch "$work/started"
+    (
+        cd "$root"
+        pid=$BASHPID  # that of cargo-mutants after the `exec`
+        first_run "$pid" "$first" >/dev/null &
+        CARGO_TARGET_DIR="$work/build" NEXTEST_PROFILE=mutants exec "${run[@]}" cargo mutants --output "$work" "$@"
+    ) 8>&-
+}
+
+# first_run PID SECONDS: stops the run PID when its build and tests without a mutant have not
+# ended after SECONDS. cargo-mutants has no limit for them, and writes outcomes.json at their
+# end.
+first_run() {
+    local pid=$1 end=$((SECONDS + $2)) step=10
+    [ "$2" -ge 60 ] || step=1
+    while kill -0 "$pid" 2>/dev/null && ! [ "$out/outcomes.json" -nt "$work/started" ]; do
+        if [ "$SECONDS" -ge "$end" ]; then
+            echo "[mutants] the code without a mutant has not passed its tests after $2 s: stopped" >&2
+            kill "$pid"; return
+        fi
+        sleep "$step"
+    done
 }
 
 count() {

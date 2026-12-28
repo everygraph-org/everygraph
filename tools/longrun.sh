@@ -315,7 +315,7 @@ case ${1:-} in
     # only while a job runs: bash runs a trap after the command in the foreground, and a wait
     # for the lock may take a day.
     # shellcheck disable=SC2317  # called by the trap
-    stop() { kill "$running" 2>/dev/null; wait "$running"; [ "$kind" = work ] || server_cores all; exit 143; }
+    stop() { kill "$running" 2>/dev/null || true; wait "$running" || true; [ "$kind" = work ] || server_cores all; exit 143; }
     while next; do
       if [ -z "$line" ]; then
         echo "$$ nothing: what is left waits until nobody works" >"$dir/running"
