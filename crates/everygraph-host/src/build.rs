@@ -612,7 +612,7 @@ impl Prepared {
                     Err(BuildError::Budget(_)) => {}
                     taken => return Ok(taken?.0),
                 }
-                let bytes = self.plain_bytes();
+                let bytes = self.reader.text().text_len();
                 self.reader.release();
                 job.give_up_copy()?.then_some(bytes)
             }
@@ -643,14 +643,15 @@ impl Prepared {
             when: RefusedAt::Checkpoint,
             ..refusal
         };
-        let bytes = self.plain_bytes();
         let input = input.display().to_string();
-        let copy = guessed.filter(|&guess| bytes > guess);
-        let copy = copy.map(|guessed| PlainCopy {
-            input: &input,
-            bytes,
-            guessed,
-        });
+        let copy = match (&self.reader, guessed) {
+            (Reader::Text(text), Some(guessed)) if text.text_len() > guessed => Some(PlainCopy {
+                input: &input,
+                bytes: text.text_len(),
+                guessed,
+            }),
+            _ => None,
+        };
         let document = message::refused_read(&refusal, asked, copy, job.in_memory());
         (refusal, document)
     }

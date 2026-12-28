@@ -370,7 +370,7 @@ def test_a_folder_in_parquet_and_its_nodes_become_a_graph(tmp_path, capsys):
     assert g.pagerank(progress=False).to_arrow().equals(want.pagerank(progress=False).to_arrow())
 
     capsys.readouterr()
-    g = eg.read(tmp_path / "moves", nodes=tmp_path / "people.parquet", node_id="id", progress=False)
+    g = eg.read(tmp_path / "moves", nodes=tmp_path / "people.parquet", node_id="id")
     assert (g.num_nodes, g.num_edges) == (4, 3)
     said = " ".join(capsys.readouterr().err.split())
     assert "2 Parquet files" in said and "2 rows of" in said, said
@@ -434,7 +434,7 @@ def test_system_errors_keep_their_class(tmp_path, validate):
     with pytest.raises(PermissionError):
         eg.open(tmp_path / "e.eg")
     with pytest.raises(IsADirectoryError):
-        eg.read(tmp_path, progress=False)
+        eg.open(tmp_path)
 
 
 def test_the_budget_refuses_before_any_work(tmp_path, validate):

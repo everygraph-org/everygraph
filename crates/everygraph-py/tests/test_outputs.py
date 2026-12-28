@@ -120,7 +120,8 @@ def test_a_file_that_is_no_whole_graph_is_said_as_what_it_is(table: pathlib.Path
     assert refused.value.message == f"{table} is not a graph file."
     assert any("eg.read(" in way.python for way in refused.value.ways_forward)
     for call in (eg.open, eg.read):
-        with pytest.raises((eg.EverygraphError, OSError), match="directory"):
+        # A folder is read when it has Parquet files.
+        with pytest.raises((eg.EverygraphError, OSError), match="directory|it has no Parquet file"):
             call(here)
 
 
