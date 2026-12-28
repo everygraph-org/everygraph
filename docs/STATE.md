@@ -8,7 +8,10 @@ is in `git log`. Replace what is no longer true, in at most one commit per tick.
 - **Repository** `everygraph-org/everygraph` (public). `dev` is the fast default branch;
   `main` is the verified branch (`CLAUDE.md` § 2).
 - **The plan** is in the issues, by milestones that say what a person gets, one issue for one
-  theme and one pull request; `docs/ROADMAP.md` has their order.
+  theme and one pull request. All their texts were written again on 28 December, but those of
+  #1050, #61 and #1134, whose texts are written when their pull requests are in `dev`, and #292,
+  which closes with the documents (`apply.py` in the monitor's folder). `docs/ROADMAP.md` has the
+  old order until the pull request of the documents; the issues have the new one.
 - **The memory model is closed** (ADR 0035 as amended by #949; `design/DECISIONS.md`,
   2026-12-10).
 - **This host's work area** is `~/everygraph-work/` (`data/`, `scratch/`, `merge-wt/`,
@@ -47,7 +50,9 @@ go into the issues, and nothing of them is built now.
   branches when #1122, #1136, #1137 and the repair of #837 are in `dev`: the documents, then
   `docs/spec` (with an independent reviewer), then the comments of the code. Until then no lane
   rewrites those texts. `docs/research`, `docs/reports` and the old results leave the tree; git
-  keeps them. The internal pages, this one too, leave last, for a repository on this host.
+  keeps them. The working files (`CLAUDE.md`, `.claude/`, this page, the tools) stay here. The
+  first of these pull requests must bring `.github/ISSUE_TEMPLATE`, `CITATION.cff` and the new
+  `GOVERNANCE.md`: #1045 and #105 count them as done.
 - **The long queue** (`tools/longrun.sh`, the unit `everygraph-queue`; `scratch/longrun/queue` and
   `results.txt`): `matrix validation` on the new files of `data/`, `mutants diff last`, then the
   times of the two formats, which hold no merge (#476). The mutants of the map are done: 433
@@ -84,7 +89,8 @@ go into the issues, and nothing of them is built now.
 1. Three lanes together: what a run shows and writes (#837 with #1024), then #1021; the groups
    with weights (#302); the places of a small graph (#1047), which come before the first map.
 2. Then each queue in the order of the roadmap, the themes with a bug before any theme of speed.
-   The ingest goes on after #1050 with #1023, #33 and #1022, then #1025.
+   The data go on after #1050 with #1023, then #1141 (a damaged file never gives a number), #1022,
+   #1142, #33 and #1025.
 3. The owner's trial of the engine (#450) comes before the first whole map (#722).
 
 ## Announced, to be done in a later session
