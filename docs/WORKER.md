@@ -135,12 +135,13 @@ there is one, and opens one pull request, on a branch `sweep-DATE` that starts f
   - A criterion you cannot meet is not relaxed: leave it open, with the measured value and
     the reason.
   - A finding you cannot fix here is a line `BOX #N: text`, which becomes a box of issue N;
-    a bug's text starts with "A bug". For one that no issue holds, propose the title. An idea that looked good and was not
-    tried is such a line too, for the issue "Ideas not tried" of its area (milestone
-    Research): the idea, why it may pay, the trial that decides it.
-- **A decision merges with its code:** its ADR, its rows in `docs/DESIGN.md` § 4,
-  `docs/adr/README.md` and `design/DECISIONS.md` are in this pull request. Update each
-  place that cites your issue (`git grep '#N\b'`).
+    a bug's text starts with "A bug". For one that no issue holds, propose the title. An
+    idea that looked good and was not tried is such a line too, for the issue "Ideas not
+    tried" of its area (milestone Research): the idea, why it may pay, the trial that
+    decides it.
+- **A decision merges with its code:** its ADR, its row in `docs/adr/README.md` and, when a user sees it,
+  `design/DECISIONS.md` are in this pull request. Update each place that cites your issue
+  (`git grep '#N\b'`).
 - **What a user sees or types** is built to the approved design (`design/DECISIONS.md`
   and its page under `design/preview/`). Without an approved preview, stop that part and
   say so.
