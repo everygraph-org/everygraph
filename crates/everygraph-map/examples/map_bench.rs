@@ -161,6 +161,11 @@ fn index_of<S: ByteSource>(file: &Container<S>) -> AdjacencyIndex {
     AdjacencyIndex::parse(&held).expect("an index")
 }
 
+fn directed<S: ByteSource>(file: &Container<S>) -> bool {
+    let record = file.provenance("adjacency.out.index").expect("a record");
+    record.is_some_and(|r| r.parameters.get("directed").is_some_and(|d| d == "true"))
+}
+
 fn tree(a: &Args) {
     // The file cannot be mapped while the tree is committed to it.
     if let Some(from) = a.get("from") {
@@ -176,10 +181,7 @@ fn grown<S: ByteSource + Sync>(a: &Args, source: &S) {
     let index = index_of(&file);
     let data = file.section("adjacency.out.data").expect("the lists");
     let lists = Compressed::mapped(&index, &data).expect("the lists");
-    let record = file.provenance("adjacency.out.index").expect("a record");
-    let directed =
-        record.is_some_and(|r| r.parameters.get("directed").is_some_and(|d| d == "true"));
-    if directed {
+    if directed(&file) {
         let bytes = data.as_slice().expect("the file in memory");
         let (offsets, targets) = projection(&Adjacency::new(&index, bytes).expect("the lists"));
         rooted(a, &Raw::new(&offsets, &targets).expect("the projection"));
@@ -230,12 +232,12 @@ fn rooted<G: Source>(a: &Args, lists: &G) {
         w.commit().expect("a commit");
     });
     println!(
-        "{{\"stored_bytes\": {}, \"regions\": {}, \"depth\": {}, \"cover\": {}, \"binned\": {:?}}}",
+        "{{\"stored_bytes\": {}, \"regions\": {}, \"depth\": {}, \"cover\": {}, \"whole\": {:?}}}",
         size() - before,
         t.parent.len(),
         t.shape.depth,
         t.shape.cover,
-        [u64::from(t.shape.binned.0), t.shape.binned.1],
+        [u64::from(t.shape.whole.0), t.shape.whole.1],
     );
 }
 
@@ -321,7 +323,7 @@ fn laid<S: ByteSource + Sync>(a: &Args, source: &S) {
     let data = file.section("adjacency.out.data").expect("the lists");
     let window = number(a, "window", Compressed::window_for(budget.limit(), threads));
     let lists = Compressed::streamed(&index, &data, window).expect("the lists");
-    let settings = lists.settings();
+    let (settings, directed) = (lists.settings(), directed(&file));
     let key = map::key(file.graph_identity().expect("an identity"), &options(a)).expect("a key");
     let tree = StoredMap::find(&file, &key)
         .expect("a tree")
@@ -370,7 +372,7 @@ fn laid<S: ByteSource + Sync>(a: &Args, source: &S) {
         let start = Instant::now();
         let workers = NonZeroUsize::new(threads).expect("--threads > 0");
         let layout = par::with_threads(workers, || {
-            layout::build(&tree, &lists, &memory, settings, &plan)
+            layout::build(&tree, &lists, directed, &memory, settings, &plan)
         });
         made = Some(layout.expect("a pool").expect("a layout"));
         seconds.push(start.elapsed().as_secs_f64());

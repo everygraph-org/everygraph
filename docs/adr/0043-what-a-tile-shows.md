@@ -1,7 +1,6 @@
 # ADR 0043: from far, a region shows the names of its main members; a tile leaves nothing out
 
 - **Status:** accepted
-- **Open:** #1047, maps with leaves of thousands of nodes
 - **Open:** #77, the bytes of the first view of real maps
 
 ## Context

@@ -6,8 +6,7 @@
 //!   is checked by code of its own: node counts, fan-out, kinds on every path, the
 //!   partition kept exactly, every split equal to Leiden run on the region's subgraph
 //!   built here (modularity, or the Constant Potts Model at a density counted here),
-//!   every region Leiden cannot split cut into the bins of a visiting order made here,
-//!   no leaf above the leaf size, aggregates that
+//!   every region where Leiden finds one community whole at any size, aggregates that
 //!   keep the largest children, and the super level equal to Leiden at its resolution
 //!   with a majority vote done here, at the largest resolution that meets the cover.
 //! - Metamorphic: the subtree of a community equals the map of that community's
@@ -29,11 +28,13 @@
 
 use crate::support;
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
-use everygraph_community::map::{self, Kind, MapOptions, MapTree, StoredMap, SuperLevel};
+use everygraph_community::map::{
+    self, Kind, MapOptions, MapTree, RegionCounts, StoredMap, SuperLevel,
+};
 use everygraph_community::{Objective, Options, leiden, modularity};
 use everygraph_core::{
     Budget, ByteSink, ByteSource, Memory, MemoryKind, MemorySource, Reservation, par,
@@ -167,7 +168,7 @@ fn rules(name: &str, lists: &Lists, partition: &[u32], t: &MapTree, o: &MapOptio
     let v = View::new(t);
     let f = *o.fan_out.end() as usize;
     let r = t.parent.len() as u32;
-    let mut binned = HashSet::new();
+    let mut whole = (0, 0);
     assert_eq!(
         (t.kind[0], t.parent[0]),
         (Kind::Root, 0),
@@ -202,43 +203,15 @@ fn rules(name: &str, lists: &Lists, partition: &[u32], t: &MapTree, o: &MapOptio
         }
         if kids.is_empty() {
             assert_eq!(communities, 1, "{name}: leaf {x} under no community");
-            assert!(
-                members.len() <= o.leaf as usize,
-                "{name}: leaf {x} is large"
-            );
         }
-        // Splits: Leiden on the region's subgraph, built here; or bins.
-        if matches!(kind, Kind::Community | Kind::Subcommunity) && !binned.contains(&x) {
+        // Splits: Leiden on the region's subgraph, built here.
+        if matches!(kind, Kind::Community | Kind::Subcommunity) {
             let parts = v.resolved(x);
             if members.len() <= o.leaf as usize {
                 assert!(parts.is_empty(), "{name}: {x} is small and split");
                 continue;
             }
-            let inside = |u: u32| {
-                lists
-                    .list(u)
-                    .iter()
-                    .any(|&w| w != u && members.binary_search(&w).is_ok())
-            };
             let alone = lists.induced(members);
-            let mut bins_of_x = || {
-                let mut got = subtree(t, x, |u| u);
-                got.retain(|(nodes, _, _)| nodes != members);
-                assert_eq!(
-                    got,
-                    bins(&alone, members, o.leaf as usize, f),
-                    "{name}: bins of {x}"
-                );
-                let mut stack = kids.clone();
-                while let Some(y) = stack.pop() {
-                    binned.insert(y);
-                    stack.extend(&v.kids[y as usize]);
-                }
-            };
-            if !members.iter().any(|&u| inside(u)) {
-                bins_of_x();
-                continue;
-            }
             let k = members.len() as f64;
             let pairs = (0..members.len() as u32)
                 .map(|i| {
@@ -258,7 +231,13 @@ fn rules(name: &str, lists: &Lists, partition: &[u32], t: &MapTree, o: &MapOptio
                 },
                 ..o.leiden
             };
-            let found = run(&alone, &sub);
+            // Leiden leaves the nodes of a region without edges one by one.
+            let linked = (0..members.len() as u32).any(|i| alone.list(i).iter().any(|&j| j != i));
+            let found = if linked {
+                run(&alone, &sub)
+            } else {
+                vec![0; members.len()]
+            };
             let mut got: Vec<Vec<u32>> = parts
                 .iter()
                 .map(|&c| v.members[c as usize].clone())
@@ -266,7 +245,8 @@ fn rules(name: &str, lists: &Lists, partition: &[u32], t: &MapTree, o: &MapOptio
             got.sort();
             let want = sets(members, &found);
             if want.len() == 1 {
-                bins_of_x();
+                assert!(kids.is_empty(), "{name}: {x} is one community and cut");
+                whole = (whole.0 + 1, whole.1 + members.len() as u64);
             } else {
                 assert_eq!(got, want, "{name}: the split of {x}");
                 for &c in &parts {
@@ -288,6 +268,7 @@ fn rules(name: &str, lists: &Lists, partition: &[u32], t: &MapTree, o: &MapOptio
             }
         }
     }
+    assert_eq!(t.shape.whole, whole, "{name}: leaves above the leaf size");
     // Communities without an edge: two or more are one aggregate under the root.
     let lonely = |c: &[u32]| c.iter().all(|&u| lists.list(u).iter().all(|&w| w == u));
     let edgeless: Vec<u32> = (0..r)
@@ -429,72 +410,6 @@ fn rules(name: &str, lists: &Lists, partition: &[u32], t: &MapTree, o: &MapOptio
     }
 }
 
-/// The bins of a region that Leiden cannot split, of `members` and their subgraph
-/// `alone`, in the form of [`subtree`]: its nodes in breadth-first order, each component
-/// from its node of least degree (the first on a tie), cut into runs.
-fn bins(
-    alone: &Lists,
-    members: &[u32],
-    leaf: usize,
-    f: usize,
-) -> Vec<(Vec<u32>, String, Vec<u32>)> {
-    let k = members.len();
-    let mut starts: Vec<usize> = (0..k).collect();
-    starts.sort_by_key(|&i| (alone.list(i as u32).len(), i));
-    let mut seen = vec![false; k];
-    let mut order = Vec::new();
-    for s in starts {
-        if std::mem::replace(&mut seen[s], true) {
-            continue;
-        }
-        let mut queue = VecDeque::from([s]);
-        while let Some(u) = queue.pop_front() {
-            order.push(members[u]);
-            for &w in alone.list(u as u32) {
-                if !std::mem::replace(&mut seen[w as usize], true) {
-                    queue.push_back(w as usize);
-                }
-            }
-        }
-    }
-    let mut out = Vec::new();
-    cut(&order, leaf, f, &mut out);
-    out.sort();
-    out
-}
-
-/// Cuts `run` into the fewest runs of near-equal length that each fit a subtree of
-/// the least depth `d` with `leaf · f^d` nodes or more, and those above `leaf` again;
-/// pushes each run's entry and returns the smallest node of each.
-fn cut(
-    run: &[u32],
-    leaf: usize,
-    f: usize,
-    out: &mut Vec<(Vec<u32>, String, Vec<u32>)>,
-) -> Vec<u32> {
-    let depth = (0..).find(|&d| leaf * f.pow(d) >= run.len()).unwrap();
-    let most = leaf * f.pow(depth - 1);
-    let parts = run.len().div_ceil(most);
-    let mut firsts = Vec::new();
-    let mut rest = run;
-    for i in 0..parts {
-        let len = run.len() / parts + usize::from(i < run.len() % parts);
-        let (part, after) = rest.split_at(len);
-        rest = after;
-        let mut kids = if len > leaf {
-            cut(part, leaf, f, out)
-        } else {
-            Vec::new()
-        };
-        kids.sort_unstable();
-        let mut nodes = part.to_vec();
-        nodes.sort_unstable();
-        firsts.push(nodes[0]);
-        out.push((nodes, format!("{:?}", Kind::Subcommunity), kids));
-    }
-    firsts
-}
-
 /// The map tree of `lists` and its partition (Leiden's when `partition` is `None`).
 pub fn tree(lists: &Lists, partition: Option<&[u32]>, o: &MapOptions) -> (Vec<u32>, MapTree) {
     tree_in(&Memory::unlimited(), lists, partition, o)
@@ -512,7 +427,7 @@ fn tree_in(
     (partition, t)
 }
 
-/// A star of 300 leaves joined to a clique of 29 nodes: a region Leiden cannot split.
+/// A star of 300 leaves joined to a clique of 29 nodes: the star is one community to Leiden.
 fn star_and_clique() -> Lists {
     let mut pairs: Vec<(u32, u32)> = (1..=300).map(|v| (0, v)).collect();
     for a in 301..330 {
@@ -627,10 +542,10 @@ fn every_map_tree_keeps_its_rules_and_matches_the_oracle() {
 }
 
 /// A hub makes one community of most of its neighbours, and Leiden finds nothing to split
-/// below it: here three hubs of 100,000 neighbours. A builder without the bins leaves a
-/// leaf of tens of thousands of nodes; one without the aggregates, as many children.
+/// below it: here three hubs of 100,000 neighbours. A builder that cuts it makes leaves of
+/// the leaf size alone; one without the aggregates, tens of thousands of children.
 #[test]
-fn the_tree_of_a_hub_heavy_graph_keeps_both_bounds() {
+fn a_hub_and_its_neighbours_are_one_leaf_and_the_fan_out_holds() {
     let lists = hubs(3, 100_000, 150_000);
     let degree = |v: u32| lists.list(v).len();
     assert_eq!(
@@ -643,11 +558,7 @@ fn the_tree_of_a_hub_heavy_graph_keeps_both_bounds() {
     assert!(v.kids.iter().all(|k| k.len() <= 64), "the fan-out");
     let leaves = (0..t.nodes.len()).filter(|&x| v.kids[x].is_empty());
     let widest = leaves.map(|x| t.nodes[x]).max().unwrap();
-    assert!(widest <= 64, "a leaf of {widest} nodes");
-    assert!(
-        t.nodes.iter().skip(1).any(|&n| n > 10_000),
-        "a hub's community"
-    );
+    assert!(widest > 10_000, "a leaf of {widest} nodes for a hub");
     let (bytes, _) = stored(&lists, &t, &o);
     let report = checked(&bytes);
     assert!(
@@ -702,7 +613,7 @@ fn the_super_level_and_aggregates_appear_where_the_rules_say() {
     assert_eq!(t.nodes[aggregates[0]], 27 * 4);
     assert_eq!(t.shape.under_aggregate, 27 * 4);
     let (_, t) = tree(&star_and_clique(), None, &MapOptions::default());
-    assert_eq!(t.shape.binned, (1, 301));
+    assert_eq!(t.shape.whole, (1, 301));
 }
 
 #[test]
@@ -1034,16 +945,26 @@ fn the_siblings_and_the_counts_read_from_any_source() {
 
         let mut regions = Vec::new();
         outer
-            .each_region(|x, nodes, children| regions.push((x, nodes, children)))
+            .each_region(|x, counts| regions.push((x, counts)))
             .unwrap();
         let parents = inner.parents(&Memory::unlimited()).unwrap();
         let mut children = vec![0; parents.len()];
         for &p in parents.iter().skip(1) {
             children[p as usize] += 1;
         }
-        let nodes = inner.table(&Memory::unlimited()).unwrap().nodes;
-        let counts = (0..).zip(nodes.iter()).zip(children);
-        let counts: Vec<_> = counts.map(|((x, &n), c)| (x, n, c)).collect();
+        let table = inner.table(&Memory::unlimited()).unwrap();
+        let counts = (0..)
+            .zip(children)
+            .zip(table.nodes.iter().zip(table.internal.iter()));
+        let of = |((x, children), (&nodes, &internal))| {
+            let counts = RegionCounts {
+                nodes,
+                children,
+                internal,
+            };
+            (x, counts)
+        };
+        let counts: Vec<_> = counts.map(of).collect();
         assert_eq!(regions, counts, "{name}");
     }
 }
@@ -1119,7 +1040,7 @@ fn the_same_input_gives_the_same_bytes_at_any_thread_count_and_budget() {
     let (n, pairs) = nested(&[500, 520], &[8, 1, 0], 11);
     let nested = Lists::from_pairs(n, &pairs);
     let everything = vec![0; n as usize];
-    // A star that Leiden cannot split: bins.
+    // A star that is one community to Leiden.
     let star = star_and_clique();
     for (name, lists, partition) in [
         ("nested", &nested, Some(&everything[..])),
@@ -1137,7 +1058,7 @@ fn the_same_input_gives_the_same_bytes_at_any_thread_count_and_budget() {
                     if partition.is_some() {
                         assert!(t.shape.rounds > 1);
                     } else if region_objective == Objective::Modularity {
-                        assert!(t.shape.binned.0 > 0);
+                        assert!(t.shape.whole.0 > 0);
                     }
                     stored(lists, &t, &o).0
                 })
@@ -1357,24 +1278,6 @@ fn check_finds_a_stored_map_that_breaks_its_rules() {
         inside.internal[x as usize] += 1;
     }
     forged_whole.push((inside, "not those of the graph"));
-    // The tree under a record whose leaf size its leaves exceed.
-    let (small, _) = stored(
-        &lists,
-        &t,
-        &MapOptions {
-            leaf: 4,
-            ..o.clone()
-        },
-    );
-    let report = checked(&small);
-    assert!(
-        report
-            .problems
-            .iter()
-            .any(|p| p.what.contains("more nodes than the leaf size")),
-        "{:?}",
-        report.problems
-    );
     // A tree whose widest region has one child more than the record's fan-out, and
     // exactly as many.
     let widest = (0..r).map(kids).max().unwrap() as u32;
