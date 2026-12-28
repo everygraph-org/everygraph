@@ -90,10 +90,12 @@ export function graphSource({
     arrays.set(values, Uint32Array.from(lists[place].flatMap((row) => row.map(([key]) => key))));
   }
   const measures = hasAmounts ? ["m1", "m2"] : ["m1"];
-  const typed = (values: Amount[]): Values => (values.some((v) => typeof v === "number") ? Float64Array.from(values, Number) : values as bigint[]);
+  /** Numbers are amounts of a `float64` measure. */
+  const isFloat = links.some(([, , there, back]) => typeof there === "number" || typeof back === "number");
   const extents = new Map<string, { regions: Extent | null; nodes: Extent | null }>();
   for (const name of measures) {
     const isPairs = name === measures.at(-1);
+    const typed = (values: Amount[]): Values => (isFloat && !isPairs ? Float64Array.from(values, Number) : values as bigint[]);
     const both = ({ pairs, amounts }: Flow): [Amount, Amount] => (isPairs ? [BigInt(pairs[0]), BigInt(pairs[1])] : amounts);
     const one = (flow: Flow | undefined): [Amount, Amount] => (flow === undefined ? [0n, 0n] : both(flow));
     const sum = (flow: Flow | undefined): Amount => add(...one(flow));
@@ -135,7 +137,7 @@ export function graphSource({
     metadata: {
       mainIsKnown: true, source: { directed: isDirected },
       measures: measures.map((name): Measure => ({
-        name, kind: name === measures.at(-1) ? "pairs" : "sum", type: "uint64",
+        name, ...(name === measures.at(-1) ? { kind: "pairs", type: "uint64" } : { kind: "sum", type: isFloat ? "float64" : "uint64", column: "value" }),
         between_regions: extents.get(name)!.regions, between_nodes: extents.get(name)!.nodes,
       })),
     },
@@ -153,23 +155,39 @@ export function graphSource({
   };
 }
 
-/** A tile with every region of a graph but the root, and these nodes, all drawn from zoom 0. */
-export function graphTile({ regions, nodes, links, place = () => [0.5, 0.5] }: Graph, shown: Iterable<number> = Array(nodes).keys()): Tile {
-  const depths = [0];
-  for (const { parent } of regions) depths.push(depths[parent]! + 1);
+/** The same source with another value at one place of an array, as a file that breaks a rule has it. */
+export const broken = (source: Source, array: string, at: number, value: number | bigint): Source => ({
+  ...source,
+  async values(name, from, to, signal) {
+    const values = await source.values(name, from, to, signal);
+    if (name === array && from <= at && at < to) (values as (number | bigint)[])[at - from] = value;
+    return values;
+  },
+});
+
+/** A tile with every region of a graph that is drawn (docs/spec/egmap.md § 3.1), and these nodes, all from zoom 0. */
+export function graphTile({ regions: listed, nodes, links, place = () => [0.5, 0.5] }: Graph, shown: Iterable<number> = Array(nodes).keys()): Tile {
+  /** Of each region, the root the first, how deep it is, and the kind and the radius that its children have around them. */
+  const all = [{ depth: 0, kind: 5, limit: Infinity, isDrawn: false }];
+  for (const { parent, kind = 0, r } of listed) {
+    const around = all[parent]!;
+    const isDrawn = !(kind === 2 && around.kind === 2) && 10 * r <= 9 * around.limit;
+    all.push({ depth: around.depth + 1, kind, limit: isDrawn ? r : around.limit, isDrawn });
+  }
+  const regions = listed.map((region, i) => ({ ...region, id: i + 1, depth: all[i + 1]!.depth })).filter(({ id }) => all[id]!.isDrawn);
   const dots = [...shown];
   const degrees = new Uint32Array(nodes);
   for (const [a, b] of links) for (const end of [a, b]) degrees[end]!++;
-  const home = (node: number): number => regions.findLastIndex(({ from, to }) => from <= node && node < to) + 1;
+  const home = (node: number): number => listed.findLastIndex(({ from, to }) => from <= node && node < to) + 1;
   const zeros = (count: number): Uint8Array<ArrayBuffer> => new Uint8Array(count);
   const floats = (values: readonly number[]): Float32Array<ArrayBuffer> => Float32Array.from(values);
   return {
     z: 0, x: 0, y: 0, cover: 0, strings: [""],
     regions: {
-      id: Uint32Array.from(regions, (_, i) => i + 1), x: floats(regions.map(({ x }) => x)), y: floats(regions.map(({ y }) => y)),
+      id: Uint32Array.from(regions, ({ id }) => id), x: floats(regions.map(({ x }) => x)), y: floats(regions.map(({ y }) => y)),
       r: floats(regions.map(({ r }) => r)), nodes: BigUint64Array.from(regions, ({ from, to }) => BigInt(to - from)),
       kind: Uint8Array.from(regions, ({ kind = 0 }) => kind), colour: zeros(regions.length),
-      depth: Uint8Array.from(regions, (_, i) => depths[i + 1]!), zmin: zeros(regions.length), zNodes: zeros(regions.length),
+      depth: Uint8Array.from(regions, ({ depth }) => depth), zmin: zeros(regions.length), zNodes: zeros(regions.length),
       zTop: zeros(regions.length).fill(255), zOff: zeros(regions.length).fill(255),
     },
     nodes: {

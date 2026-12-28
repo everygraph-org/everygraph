@@ -100,15 +100,14 @@ export function tightest<P extends Pair>({ members, pairs }: { readonly members:
   return all.filter((i) => pairs[i]!.amount >= least).sort(tighter()).slice(0, most).map((i) => pairs[i]!);
 }
 
-/** `more`: by how much the room of every line is raised, for the whole map. */
-export function rank({ r, members, pairs }: Group, more = 1): Ranked[] {
+export function rank({ r, members, pairs }: Group): Ranked[] {
   const isOfNodes = isLeaf(members);
   const { all, ways, heavier, tighter } = ordersOf(members, pairs);
   const lengths = Float64Array.from(pairs, ({ a, b }, i) => Math.max(Math.sqrt(ways[i]!) - (members[a]!.r ?? 0) - (members[b]!.r ?? 0), 0));
   const inForest = forest(all.toSorted(isOfNodes ? heavier : tighter()), pairs, members.length);
   const order = all.toSorted((i, j) => Number(inForest[j]) - Number(inForest[i]) || heavier(i, j));
 
-  const [room, roomOfLinks] = [isOfNodes ? ROOM_PX.nodes : ROOM_PX.regions, ROOM_PX.nodes].map((px) => px * more) as [number, number];
+  const room = isOfNodes ? ROOM_PX.nodes : ROOM_PX.regions;
   const area = Math.PI * (r * r);
   const held = new Uint8Array(members.length);
   let long = 0;
@@ -123,7 +122,7 @@ export function rank({ r, members, pairs }: Group, more = 1): Ranked[] {
     }
     long += lengths[i]!;
     withLinks += links * Math.sqrt(ways[i]!) - lengths[i]!;
-    return { pair, room: (room * long) / area, linksRoom: isOfNodes ? Infinity : (roomOfLinks * withLinks) / area };
+    return { pair, room: (room * long) / area, linksRoom: isOfNodes ? Infinity : (ROOM_PX.nodes * withLinks) / area };
   });
 }
 

@@ -3,8 +3,8 @@
 // § 3.8, each an exact sum of what the arrays say.
 
 import type { Measure } from "../format/metadata.ts";
-import { add, less, type Joint } from "./amounts.ts";
-import type { Contents, Joined } from "./contents.ts";
+import { add, restOf, type Joint } from "./amounts.ts";
+import { MOST_MEMBERS, type Contents, type Joined } from "./contents.ts";
 import type { Area } from "./line.ts";
 import { discOf } from "./reach.ts";
 import type { Amount } from "./rule.ts";
@@ -16,6 +16,8 @@ export interface Sums {
   /** The main one, which the amounts are of, and whether some of it may be negative: then no part of it is a share. */
   readonly measure: Measure;
   readonly isSigned: boolean;
+  /** Whether the whole map is too small here for any line. */
+  readonly isFar: boolean;
   /** How many pairs of these things are joined, and how many have a line: a band that gave way counts as its links. */
   readonly pairs: number;
   readonly lines: number;
@@ -80,7 +82,8 @@ export function sumsOf({ box, scale, insides, regionFrom, nodeFrom, untilOf, gro
   const groups: Opened[] = [];
   for (const open of insides.values()) {
     const { region: { id }, regions } = open;
-    if (!isOpen(id) || (id !== 0 && !isIn(open.region))) continue;
+    // The root also while it is closed: then none of its pairs has a line.
+    if (id !== 0 && (!isOpen(id) || !isIn(open.region))) continue;
     const there = regions.map((region) => isIn(discOf(region)));
     const closed = regions.flatMap((region, i) => (there[i] && !isOpen(region.id) ? [i] : []));
     let group: Opened | undefined;
@@ -95,12 +98,12 @@ export function sumsOf({ box, scale, insides, regionFrom, nodeFrom, untilOf, gro
       }
     }
     // Where some pairs have no row, all that joins the members is known, and not where it is.
-    const isPart = group !== undefined && (group.pairs === null || isPartial(open)) && there.filter(Boolean).length > 1;
+    const isPart = group !== undefined && (group.pairs === null || isPartial(open)) && (open.members > MOST_MEMBERS || there.filter(Boolean).length > 1);
     if (closed.length > 0 || isPart) {
       const sizes = sizesOf(id);
       if (sizes === undefined) return null;
       for (const i of closed) inside = add(inside, sizes.of[i]!);
-      if (isPart) leftOut = add(leftOut, [...sizes.of, ...(group!.pairs ?? []).map(({ main }) => main)].reduce(less, sizes.own));
+      if (isPart) leftOut = add(leftOut, restOf(sizes.own, [...sizes.of, ...(group!.pairs ?? []).map(({ main }) => main)]));
     }
     if (group === undefined) continue;
     const { ids, order, areSingle } = group;
@@ -118,5 +121,5 @@ export function sumsOf({ box, scale, insides, regionFrom, nodeFrom, untilOf, gro
   for (const { one, other, until, joint } of linksUnder(groups.flatMap(({ rows }) => rows), insides, nodes, untilOf)) {
     if (scale >= until) count(joint, Math.max(one.from, other.from) <= scale);
   }
-  return { measure, isSigned, pairs, lines, dashes, drawn, leftOut, inside };
+  return { measure, isSigned, isFar: !isOpen(0), pairs, lines, dashes, drawn, leftOut, inside };
 }

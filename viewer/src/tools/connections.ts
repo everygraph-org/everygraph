@@ -12,7 +12,7 @@ const ROWS = { first: 10, more: 20 } as const;
 const DOUBLE_MS = 400;
 /** In no more than this the panel lies over the map (viewer.css), and opens when it is asked for alone. */
 const OVER_PX = 720;
-/** Pixels around a region that one flies to, and the zoom at which one looks at a node. */
+/** Pixels around a region that one flies to. */
 const MARGIN = 48;
 
 type Amount = number | bigint;
@@ -66,14 +66,16 @@ function goTo(map: MapHandle, entity: Entity, at: Disc): void {
   map.set({ selection: entity, goal: entity.kind === "region" && at.r > 0 ? near : { ...goal, x: at.x, y: at.y } }, "step");
 }
 
+const nameOf = (map: MapHandle, entity: Entity): string => {
+  const is = map.called(entity);
+  return is === undefined ? "…" : is.name ?? (is.key || nameless(entity));
+};
+
 function ofSelection(map: MapHandle, { entity, called, ends, total, unlisted, degree, measure, isSigned }: Selected, most: number): View {
   const amountOf = (amount: Amount): string => writtenAmount(amount, measure.scale);
   const unit = unitOf(measure);
-  const nameOf = (entity: Entity): { name: string; path: string } => {
-    const is = map.called(entity);
-    return { name: is === undefined ? "…" : is.name ?? (is.key || nameless(entity)), path: is?.path ?? "" };
-  };
-  const strongest = Math.max(...ends.map(({ part }) => part), 0);
+  // They are in this order.
+  const strongest = ends[0]?.part ?? 0;
   const listed = ends.slice(0, most);
   const part = listed.reduce((sum, end) => sum + end.part, 0);
   const isWhole = Number(unlisted) === 0;
@@ -84,9 +86,8 @@ function ofSelection(map: MapHandle, { entity, called, ends, total, unlisted, de
     ...(isWhole ? [] : [PANEL.unlisted(amountOf(unlisted))]),
   ];
   const isNode = entity.kind === "node" || called?.nodes === 1;
-  const { name, path } = nameOf(entity);
   return {
-    kind: isNode ? PANEL.node : PANEL.region(called?.nodes), title: name, path,
+    kind: isNode ? PANEL.node : PANEL.region(called?.nodes), title: nameOf(map, entity), path: called?.path ?? "",
     sections: [
       {
         title: PANEL.outside, unit,
@@ -97,10 +98,9 @@ function ofSelection(map: MapHandle, { entity, called, ends, total, unlisted, de
       },
       ...(degree !== null ? [] : [{
         title: PANEL.strongest, unit,
-        rows: listed.map(({ name, at, amount, part }) => {
-          const { name: text, path } = nameOf(name);
-          return { name: text, small: path, amount: amountOf(amount), bar: part / strongest, go: () => goTo(map, name, at) };
-        }),
+        rows: listed.map(({ name, at, amount, part }) => ({
+          name: nameOf(map, name), small: map.called(name)?.path ?? "", amount: amountOf(amount), bar: part / strongest, go: () => goTo(map, name, at),
+        })),
         shown: shown.join(". "),
         more: Math.min(ends.length - listed.length, ROWS.more),
       }]),
@@ -118,10 +118,6 @@ function ofAll(map: MapHandle): View | null {
     return isSigned || whole === 0 ? {} : { small: percent(amount, rest), part: Number(amount) / whole };
   };
   const strongest = Math.max(...coupled.map(({ amount }) => Number(amount)), 0);
-  const nameOf = (entity: Entity): string => {
-    const is = map.called(entity);
-    return is === undefined ? "…" : is.name ?? (is.key || nameless(entity));
-  };
   return {
     kind: PANEL.overview, title: PANEL.top(regions, nodes), path: map.source.about.metadata.name,
     sections: [
@@ -135,7 +131,7 @@ function ofAll(map: MapHandle): View | null {
       ...(pairs === null || coupled.length === 0 ? [] : [{
         title: PANEL.coupled, unit: unitOf(measure),
         rows: coupled.map(({ ends: [a, b], amount, times }): Row => ({
-          name: PANEL.both(nameOf(a), nameOf(b)), small: PANEL.expected(times), amount: amountOf(amount), bar: strongest > 0 ? Number(amount) / strongest : 0,
+          name: PANEL.both(nameOf(map, a), nameOf(map, b)), small: PANEL.expected(times), amount: amountOf(amount), bar: strongest > 0 ? Number(amount) / strongest : 0,
           go: () => map.set({ selection: a }, "step"),
         })),
         shown: PANEL.ranked(coupled.length, pairs),
@@ -151,6 +147,8 @@ export const connections: Tool = (map, place) => {
   let [isOpen, most, last]: [boolean, number, string] = [false, ROWS.first, ""];
   let selected: Entity | null = null;
   let opening = 0;
+  /** Ends the wait for the width that the map gets when the panel comes or goes. */
+  let widened = (): void => {};
 
   const toggle = button("toggle", PANEL.title, () => open(!isOpen));
   const panel = make("aside", "panel");
@@ -165,17 +163,26 @@ export const connections: Tool = (map, place) => {
   panel.append(choices, said);
   place.append(toggle, panel);
 
-  /** What was in view stays so: the map beside the panel is narrower, and is seen from further away. */
+  /** The width that the map has beside the panel as it is now; the map itself learns it later. */
+  const width = (): number => {
+    const all = place.parentElement!.clientWidth;
+    return isOpen && all > OVER_PX ? all - panel.offsetWidth : all;
+  };
+  /** What was in view, or will be at the end of a flight, stays so: a narrower map is seen from further away. */
   function open(isNow: boolean): void {
     if (isNow === isOpen) return;
-    const [{ camera }, { width }, home] = [map.state, map.size, map.home];
     isOpen = isNow;
     show();
-    const end = map.on(() => {
-      if (map.size.width === width) return;
-      end();
+    widened();
+    const before = map.size.width;
+    if (width() === before) return;
+    widened = map.on(() => {
+      const [{ camera }, { home, size }] = [map.state, map];
+      if (size.width === before) return;
+      widened();
+      // The whole map stays whole by itself.
       const isHome = camera.x === home.x && camera.y === home.y && camera.zoom === home.zoom;
-      if (!isHome) map.set({ camera: { ...camera, zoom: camera.zoom + Math.log2(map.size.width / width) } }, "move");
+      if (!isHome) map.set({ camera: { ...camera, zoom: camera.zoom + Math.log2(size.width / before) } }, "move");
     });
   }
 

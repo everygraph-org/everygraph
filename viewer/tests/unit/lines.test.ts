@@ -7,6 +7,9 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { NEVER, type Tile } from "../../src/format/tile.ts";
 import { everyLine } from "../../src/links/layer.ts";
+import { Amounts } from "../../src/links/amounts.ts";
+import { outerOf } from "../../src/links/contents.ts";
+import { Tree } from "../../src/links/tree.ts";
 import type { Area, Drawn, Line, LineLayer, Lit } from "../../src/links/line.ts";
 import { tilesOf } from "../../src/load/loader.ts";
 import { ringsFor, sceneOf, type Discs } from "../../src/scene/scene.ts";
@@ -293,6 +296,18 @@ test("a region beside one that is never drawn has one line to each region in tha
   assert.deepEqual([nameOf(from3[0]!.line), from3[0]!.marks, from3[0]!.bow], ["region 3 - region 4", ["head", "none"], -from4[0]!.bow]);
 });
 
+test("a node and its region say each way in the main measure, also where some of it is below 0", async () => {
+  const graph: Graph = {
+    nodes: 4, maxZoom: 6, isDirected: true, hasAmounts: true, links: [[0, 2, -5n, 2n], [0, 1, 4n], [3, 0, 9n]],
+    regions: [{ parent: 0, x: 0.3, y: 0.5, r: 0.2, from: 0, to: 2 }, { parent: 0, x: 0.75, y: 0.5, r: 0.2, from: 2, to: 4 }],
+  };
+  const total = async (kind: "region" | "node", id: number) =>
+    (await litAt(graphSource(graph).source, [graphTile(graph)], 6, { kind, id })).lit!.total;
+  assert.deepEqual(await total("node", 0), { amount: 10n, ways: [-1n, 11n] });
+  assert.deepEqual(await total("node", 2), { amount: -3n, ways: [2n, -5n] });
+  assert.deepEqual(await total("region", 1), { amount: 6n, ways: [-5n, 11n] });
+});
+
 test("what no list says of a region is said to be so: a link to a node beside the region around it", async () => {
   const graph: Graph = { ...nested, nodes: 41, links: [...nested.links, [0, 40]] };
   const { source } = graphSource(graph);
@@ -349,6 +364,107 @@ test("a node with 262,144 links lights them all; with one more, none, and its de
     const most = Math.max(...asked.filter(({ array }) => array === "adjacency.targets").map(({ from, to }) => to - from), 0);
     assert.equal(most, isAll ? links : 0);
   }
+});
+
+/** A region of so many nodes, beside one of two nodes that have a link to its first and its last one. */
+const large = (nodes: number, more: Partial<Graph> = {}): Graph => ({
+  nodes: nodes + 2, maxZoom: 10,
+  regions: [{ parent: 0, x: 0.3, y: 0.5, r: 0.25, from: 0, to: nodes }, { parent: 0, x: 0.8, y: 0.5, r: 0.1, from: nodes, to: nodes + 2 }],
+  links: [[0, nodes], [nodes - 1, nodes + 1], [5, 200_000], [5, 6], [nodes, nodes + 1]],
+  place: (node) => (node >= nodes ? [0.78 + 0.04 * (node - nodes), 0.5] : [0.1 + 0.4 * (node / nodes), 0.5]), ...more,
+});
+
+test("of a region with more than 262,145 members no list is read whole, open or closed, and what is in it is still said", async () => {
+  for (const [nodes, isRead] of [[262_145, true], [262_146, false]] as const) {
+    const graph = large(nodes);
+    const { source, asked } = graphSource(graph);
+    /** The longest part of a list with a value for each node or more that was read at once. */
+    const most = (): number => Math.max(...asked.filter(({ array }) => /^(order|positions|adjacency)/.test(array)).map(({ from, to }) => to - from), 0);
+    let told = Promise.withResolvers<void>();
+    const layer = everyLine(source, () => told.resolve());
+    const settled = async <T>(ask: () => T): Promise<T> => {
+      for (;;) {
+        const found = ask();
+        if (layer.isSettled) return found;
+        await told.promise;
+        told = Promise.withResolvers();
+      }
+    };
+    const tile = graphTile(graph, [0, 5, 6, 200_000, nodes, nodes + 1]);
+    // The panel with nothing selected, from far.
+    const { regions, nodes: beside, inside, between } = (await settled(() => layer.overview))!;
+    assert.deepEqual([regions, beside, inside, between], [2, 0, 3n, 2n]);
+    const at = async (zoom: number) => settled(() => {
+      const { lines } = layer.of({ tiles: [tile], zoom, area: ALL });
+      return { lines, sums: layer.sums(ALL, zoom)! };
+    });
+    await at(0);
+    assert.ok(most() < 1024, `${most()} values are read of a closed region`);
+    // Near by both are open.
+    const { lines, sums } = await at(10);
+    assert.equal(lines.some((line) => nameOf(line) === "node 5 - node 6"), isRead);
+    // What is not read is left out: 2 links in the region, and the band over it stays.
+    assert.deepEqual([sums.drawn, sums.leftOut, sums.inside], isRead ? [5n, 0n, 0n] : [3n, 2n, 0n]);
+    assert.equal(most() >= nodes, isRead);
+    const lit = (await settled(() => layer.lit({ kind: "node", id: 5 }, ALL, 10)))!;
+    assert.deepEqual(lit.lines.map(nameOf).sort(), ["node 5 - node 200000", "node 5 - node 6"]);
+    assert.deepEqual([lit.total!.amount, lit.unlisted], [2n, 0n]);
+    layer.stop();
+  }
+});
+
+test("of a node with many neighbours in a region of too many members the 105 strongest are listed, and the rest is said", async () => {
+  const nodes = 262_146;
+  const links = Array.from({ length: 300 }, (_, i) => [0, 1000 + i, BigInt(1 + ((i * 7) % 300))] as const);
+  const graph = large(nodes, { links: [...links, [0, nodes, 1n]], hasAmounts: true });
+  const { source, asked } = graphSource(graph);
+  const { lit } = await litAt(source, [graphTile(graph, [0, ...links.map(([, node]) => node), nodes])], 10, { kind: "node", id: 0 });
+  const amounts = lit!.ends.map(({ amount }) => amount);
+  assert.deepEqual(amounts, [...Array.from({ length: 105 }, (_, i) => BigInt(300 - i)), 1n]);
+  assert.equal(lit!.unlisted, BigInt(195 * 196 / 2));
+  assert.ok(asked.every(({ array, from, to }) => !/^(order|positions)/.test(array) || to - from <= 4));
+});
+
+test("an outer row of more than 262,144 regions is not read", async () => {
+  for (const [far, isRead] of [[262_144, true], [262_145, false]] as const) {
+    const { source, asked } = graphSource({
+      nodes: 3 + far, regions: [
+        { parent: 0, x: 0.3, y: 0.5, r: 0.2, from: 0, to: 2 }, { parent: 1, x: 0.3, y: 0.5, r: 0.1, from: 0, to: 1 },
+      ], links: [[0, 1], [0, 2]],
+    });
+    // The row of region 2 as a file with so many entries has it: each leads to region 1.
+    const { arrays } = source.about;
+    const long: Source = {
+      about: { ...source.about, arrays: new Map([...arrays].map(([name, entry]) => [name, /outer(?!\.offsets)/.test(name) ? { ...entry, count: far } : entry])) },
+      tile: source.tile,
+      values: async (array, from, to, signal) => {
+        if (array === "outer.offsets") return BigUint64Array.from({ length: to - from }, (_, i) => (from + i > 2 ? BigInt(far) : 0n));
+        if (!array.includes("outer")) return source.values(array, from, to, signal);
+        asked.push({ array, from, to });
+        return array === "outer.regions" ? new Uint32Array(to - from).fill(1) : new BigUint64Array(to - from).fill(1n);
+      },
+    };
+    const stop = new AbortController().signal;
+    const { row } = await outerOf(long, new Tree(long, stop), Amounts.of(long)!, 2, stop);
+    assert.equal(row.length, isRead ? far : 0);
+    assert.equal(Math.max(...asked.filter(({ array }) => array === "outer.regions").map(({ from, to }) => to - from)), isRead ? far : 0);
+  }
+});
+
+test("a region with 200,000 nodes of its own around a child that covers the view has its lines", async () => {
+  const own = 200_000;
+  const graph: Graph = {
+    nodes: own + 4, maxZoom: 12, links: [[0, 1], [1, 2], [2, 3], [3, 4]],
+    regions: [
+      { parent: 0, x: 0.5, y: 0.5, r: 0.45, from: 0, to: own + 4 },
+      { parent: 1, x: 0.5, y: 0.5, r: 0.2, from: 0, to: 4 },
+    ],
+  };
+  // The tiles there have the child, and not the region around it.
+  const { regions, ...tile } = graphTile(graph, [0, 1, 2, 3]);
+  const only = Object.fromEntries(Object.entries(regions).map(([name, values]) => [name, values.slice(1)])) as unknown as Tile["regions"];
+  const lines = await linesAt(graphSource(graph).source, [{ ...tile, regions: only }], 12);
+  assert.deepEqual(lines.map(nameOf).sort(), ["node 0 - node 1", "node 1 - node 2", "node 2 - node 3"]);
 });
 
 test("a band stays over a region whose links are more than 262,144 entries, so none of them is without a mark", async () => {

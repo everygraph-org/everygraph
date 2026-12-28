@@ -26,7 +26,7 @@ export interface Contents {
   readonly inside: Inside;
   /** The regions as `Inside` has them, then the nodes. */
   readonly members: readonly Member[];
-  /** The map position of each node, and its id in the graph. */
+  /** The map position of each node, and its id in the graph; none where the region has more than `MOST_MEMBERS`. */
   readonly nodes: readonly number[];
   readonly ids: readonly number[];
   /** Null where the region has too many of them, or the file has none (§ 3.8). */
@@ -38,8 +38,10 @@ export interface Contents {
   readonly loops: readonly number[];
 }
 
-/** The most entries that are read for the pairs of one region, or for the links of one node. */
+/** The most entries that are read for the pairs of one region, for its outer row, or for the links of one node. */
 const MOST_ENTRIES = 262_144;
+/** The most members of a region that are read: a node with as many links, and all that they lead to. */
+export const MOST_MEMBERS = MOST_ENTRIES + 1;
 /** A parent of more children has no matrix (docs/spec/egmap.md § 5.3). */
 const MOST_IN_MATRIX = 65_535;
 
@@ -58,6 +60,12 @@ export async function contentsOf(
   source: Source, tree: Tree, amounts: Amounts, inside: Inside, signal: AbortSignal,
 ): Promise<Contents> {
   const { regions, nodes: runs, holders } = inside;
+  if (inside.members > MOST_MEMBERS) {
+    return {
+      inside, members: regions.map((region) => ({ ...region, volume: 0 })),
+      nodes: [], ids: [], pairs: null, rows: [], areSingle: [], loops: [],
+    };
+  }
   // All that depends on nothing else is asked for at once.
   const [places, names, entries, starts, sizes] = await Promise.all([
     Promise.all(runs.map(([from, to]) => source.values("positions", 2 * from, 2 * to, signal))),
@@ -170,8 +178,8 @@ async function loopsIn(source: Source, tree: Tree, nodes: readonly number[]): Pr
 }
 
 /** How many entries say the pairs of a region; more than can be when the file has not all of them. */
-async function entriesOf(source: Source, tree: Tree, { region, regions, nodes, holders }: Inside): Promise<number> {
-  if (holders.some(({ from, to }) => to - from > MOST_IN_MATRIX)) return Infinity;
+async function entriesOf(source: Source, tree: Tree, { region, regions, nodes, members, holders }: Inside): Promise<number> {
+  if (members > MOST_MEMBERS || holders.some(({ from, to }) => to - from > MOST_IN_MATRIX)) return Infinity;
   const spans = await Promise.all([
     ...holders.map(({ id }) => spanOf(source, tree, MATRIX, id, id + 1)),
     ...regions.filter(({ parent }) => parent !== region.id).map(({ id }) => spanOf(source, tree, OUTER, id, id + 1)),
@@ -228,7 +236,7 @@ async function spanOf(source: Source, tree: Tree, list: List, from: number, to: 
 
 /** What leaves and enters a region. */
 export interface Outer {
-  /** Its outer row: the regions outside its parent that a pair joins to it. */
+  /** Its outer row: the regions outside its parent that a pair joins to it; none when they are too many. */
   readonly row: readonly { readonly region: Region; readonly joint: Joint }[];
   /** In the main measure, of the whole region: both ways together, and in a graph with directions each. */
   readonly total: Amount;
@@ -238,16 +246,16 @@ export interface Outer {
 }
 
 export async function outerOf(source: Source, tree: Tree, amounts: Amounts, id: number, signal: AbortSignal): Promise<Outer> {
-  const [from, to] = await spanOf(source, tree, OUTER, id, id + 1);
+  const [from, end] = await spanOf(source, tree, OUTER, id, id + 1);
+  const to = end - from > MOST_ENTRIES ? from : end;
   const [ids, joint, ways, counted] = await Promise.all([
     source.values(OUTER.values, from, to, signal), amounts.of("outer", from, to, signal),
     ...[amounts.main, amounts.counted].map((measure) =>
       Promise.all(amounts.crossingOf(measure).map(async (array) => (await tree.values(array, id, id + 1))[0]!))) as [Promise<Amount[]>, Promise<Amount[]>],
   ]);
-  const regions = await Promise.all(listOf(ids).map((id) => {
-    need(Number(id) < source.about.regions, `array ${OUTER.values}: there is no region ${id}`);
-    return tree.region(Number(id));
-  }));
+  const row = Array.from(ids, Number);
+  for (const one of row) need(one < source.about.regions, `array ${OUTER.values}: there is no region ${one}`);
+  const regions = await tree.regions(row);
   return {
     row: regions.map((region, i) => ({ region, joint: joint(i) })), total: ways.reduce(add), counted: counted.reduce(add),
     ways: amounts.isDirected ? ways as unknown as Ways : null,
@@ -287,6 +295,19 @@ export async function linksOf(source: Source, amounts: Amounts, id: number, sign
   need(targets.every((target, i) => target < source.about.nodes && (i === 0 || targets[i - 1]! < target)),
     `array ${ADJACENCY.values}: the links of node ${id} do not increase, or lead to no node`);
   return { ...own, links: { targets, joint } };
+}
+
+/** A node by its map position. */
+export interface Single {
+  readonly id: number;
+  readonly x: number;
+  readonly y: number;
+}
+export async function singleAt(source: Source, position: number, signal: AbortSignal): Promise<Single> {
+  const [ids, place] = await Promise.all([
+    source.values("order.map", position, position + 1, signal), source.values("positions", 2 * position, 2 * position + 2, signal),
+  ]);
+  return { id: Number(ids[0]), x: Number(place[0]), y: Number(place[1]) };
 }
 
 const listOf = (values: Values): Amount[] => Array.from<Amount>(values as ArrayLike<Amount>);

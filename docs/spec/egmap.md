@@ -817,9 +817,14 @@ written `(a, b)` with `a` before `b`. Their amounts are
   region that is the other member.
 
 What joins two members in two children of one region that are both never drawn has no row in the
-file. It is no pair, and counts as left out. A region has **no pairs at all** where a matrix that
-they need is empty, since a region has more than 65,535 children, and where more than **262,144**
-entries of `matrix.pairs`, of the outer rows and of the adjacency would have to be read for them.
+file. It is no pair, and counts as left out. A region has **no pairs at all**
+
+- where a matrix that they need is empty, since a region has more than 65,535 children;
+- where it has more than **262,145** members, a node with 262,144 others that it is joined to:
+  `regions.nodes` says it, before anything of these members is read;
+- where more than **262,144** entries of `matrix.pairs`, of the outer rows and of the adjacency
+  would have to be read for them.
+
 What is in such a region can have lines.
 
 **A region is open** from the scale `open` on, when its members are large enough to carry lines.
@@ -902,9 +907,13 @@ those with no line at rest, each added to one of its **ends**:
   neighbour itself.
 
 The amounts of the ends add up to what crosses the edge of the region, or to all links of the
-node. Only for a region can some be missing: the links to a node that lies beside a region around
-it, in no child, and the pairs that no row says or that are too many (above). A program says how
-much that is.
+node. Some can be missing, and a program says how much that is:
+
+- of a region, the links to a node that lies beside a region around it, in no child; the pairs that
+  no row says, or that are too many (above); and an outer row of more than 262,144 entries, whole;
+- of a node, where some of its neighbours are ends themselves and members of a region with more
+  than 262,145: only the 105 strongest links to such neighbours are listed, of equals the ones
+  first in the row.
 
 An end that meets the view and is drawn has a line, whatever the room. Its bow is that of the
 pair, 0.12 for a link between two nodes, and 0.04 for any other end. Around a node the first 105
@@ -940,6 +949,14 @@ to the right of it on the screen where `s` is above 0.
   for `j` from 0 to 31: `(1 − t) · (1 − t) · ax + 2 · t · (1 − t) · cx + t · t · bx`, and the same
   in `y`.
 
+**The ends and the order.** In a graph with directions each line has an arrowhead at the end that
+receives more, in the measure that counts, and at both ends when the smaller of the two amounts is
+at least half of the larger. In one without, a line with a region at one of its ends has a dot at
+both when it is 2.5 pixels wide or more. The lines are drawn by the depth of their region, those of
+the root first, and the links whose band gave way after all others. Of one depth they go from the
+least ink to the most, and of equals from the thin to the wide: so where two cross, one sees the
+stronger.
+
 **Width and ink** decide nothing of the above, so a program can compute them as it likes. With `w`
 the amount, and `least` and `most` the smallest and the largest amount of the measure that counts,
 of `between_regions` and `between_nodes` together:
@@ -952,7 +969,7 @@ of `between_regions` and `between_nodes` together:
   The ink is 25 % at a strength of 0 and 90 % at 1, and 55 % where all are equal.
 
 **The three amounts.** A view says how much of the measure it shows, in the main measure. Take the
-open regions that meet the view, and of each the members that meet it: a region by its disc, a
+root, and the open regions that meet the view, and of each the members that meet it: a region by its disc, a
 node by its centre, and so does a region of one node. A member that is not drawn yet is one of
 them, and closed. Then
 
@@ -964,6 +981,12 @@ them, and closed. Then
 - **left out** is that of the other such pairs, and links. A region with two such members or more
   may have pairs that no row says (above), or no pairs at all: there all the rest of what is in it
   is left out too, wherever it is, its own `internal` less those of its members and less its pairs.
+  A region with more than 262,145 members counts as one with two in the view. In a `float64` measure
+  such a rest is 0 when it is at most 10⁻⁹ of that `internal`: it is the rounding of the sums.
+
+The root counts also while it is closed, when the whole map is so small that no line has room. A
+reader sees its members then, so what joins them is not inside something closed: none of these pairs
+has a line, and all of them are left out. A program says that they come nearer by.
 
 A link belongs to one of the three, or an end of it is outside the view. When the whole map is in
 the view they add up to the `internal` of the root, less the loops of the nodes that no closed

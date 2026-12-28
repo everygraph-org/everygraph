@@ -10,10 +10,10 @@ const withUnit = (amount: Amount, measure: Selected["measure"]): string =>
   `${writtenAmount(amount, measure.scale)} ${isOne(amount, measure) ? "edge" : unitOf(measure)}`;
 
 /** What the lines show: how many pairs and how much of the measure, how much not, and how much is in what is closed. */
-export function saidOf({ measure, isSigned, pairs, lines, dashes, drawn, leftOut, inside }: NonNullable<Shown["sums"]>): string[] {
+export function saidOf({ measure, isSigned, isFar, pairs, lines, dashes, drawn, leftOut, inside }: NonNullable<Shown["sums"]>): string[] {
   const written = (amount: Amount): string => withUnit(amount, measure);
   const total = Number(drawn) + Number(leftOut);
-  const part = isSigned ? `: ${written(drawn)}` : total > 0 ? `: ${CAPTION.share(percent(drawn, leftOut), unitOf(measure))}` : "";
+  const part = isFar ? `: ${CAPTION.far}` : isSigned ? `: ${written(drawn)}` : total > 0 ? `: ${CAPTION.share(percent(drawn, leftOut), unitOf(measure))}` : "";
   return [
     ...(pairs === 0 ? [] : [CAPTION.pairs(lines, pairs) + part]),
     ...(Number(leftOut) === 0 ? [] : [CAPTION.leftOut(written(leftOut))]),
@@ -22,26 +22,19 @@ export function saidOf({ measure, isSigned, pairs, lines, dashes, drawn, leftOut
   ];
 }
 
-const add = (a: Amount, b: Amount): Amount => (typeof a === "bigint" ? a + (b as bigint) : a + (b as number));
-const less = (a: Amount, b: Amount): Amount => (typeof a === "bigint" ? a - (b as bigint) : a - (b as number));
-
 /** What joins the selection to the rest, and where one reads it: by a line, at the border, or in the panel. */
-export function saidOfSelected({ entity: { kind }, isHere, total, unlisted, dashes, ends, markers, measure }: Selected, hasLines: boolean): string[] {
+export function saidOfSelected({ entity: { kind }, isHere, total, unlisted, dashes, ends, drawn, markers, marked, rest, measure }: Selected, hasLines: boolean): string[] {
   if (!isHere) return [CAPTION.outside(kind)];
   if (total === null) return [];
-  const nothing = typeof total.amount === "bigint" ? 0n : 0;
   const written = (amount: Amount): string => writtenAmount(amount, measure.scale);
   const said = [total.ways === null ? CAPTION.leaving(kind, withUnit(total.amount, measure), isOne(total.amount, measure))
     : CAPTION.both(kind, withUnit(total.ways[0], measure), withUnit(total.ways[1], measure))];
   if (!hasLines) return said;
-  const here = ends.filter(({ where }) => where === "here");
-  const [drawn, marked] = [here, (markers ?? []).flatMap(({ end }) => end ?? [])].map((all) => all.reduce((sum, { amount }) => add(sum, amount), nothing)) as [Amount, Amount];
-  const rest = less(less(less(total.amount, drawn), marked), unlisted);
-  if (here.length > 0) said.push(CAPTION[total.ways === null ? "here" : "hereBoth"](written(drawn), isOne(drawn, measure), here.length));
+  const here = ends.filter(({ where }) => where === "here").length;
+  if (here > 0) said.push(CAPTION[total.ways === null ? "here" : "hereBoth"](written(drawn), isOne(drawn, measure), here));
   if (dashes > 0) said.push(CAPTION.dashes(dashes));
-  // Of a sum that is rounded, what is left may be the rounding.
   if (markers !== undefined && markers.length > 0) said.push(CAPTION.markers(markers.length, written(marked)));
-  if (markers !== undefined && (typeof rest === "bigint" ? rest !== 0n : Math.abs(rest) > 1e-9 * Math.abs(Number(total.amount)))) said.push(CAPTION.listed(written(rest)));
+  if (markers !== undefined && Number(rest) !== 0) said.push(CAPTION.listed(written(rest)));
   if (Number(unlisted) !== 0) said.push(CAPTION.unlisted(written(unlisted)));
   return said;
 }

@@ -39,6 +39,8 @@ export interface Inside {
   readonly regions: readonly Child[];
   /** The nodes that none of these regions holds, as runs of map positions in their order. */
   readonly nodes: readonly (readonly [from: number, to: number])[];
+  /** How many regions and nodes these are. */
+  readonly members: number;
   /** The region, and those in it that are never drawn, whose children these are. */
   readonly holders: readonly Holder[];
   /** The scale from which it is open. */
@@ -52,6 +54,8 @@ const KEPT_BYTES = 1 << 24;
 const KEPT_REGIONS = 1 << 17;
 /** Chunks that a search for the children of a region reads at once. */
 const PROBES = 3;
+/** So many regions are made together. */
+const BLOCK = 64;
 /** A region of more children has no lines: a file could name four thousand million. */
 const MOST_CHILDREN = 1 << 20;
 
@@ -85,6 +89,15 @@ export class Tree {
 
   async region(id: number): Promise<Region> {
     return (await this.#regions(id, id + 1))[0]!;
+  }
+
+  /** Many of them, by blocks: a row can have hundreds of thousands. */
+  async regions(ids: readonly number[]): Promise<Region[]> {
+    const blocks = new Map<number, Region[]>();
+    await Promise.all([...new Set(ids.map((id) => Math.floor(id / BLOCK)))].map(async (block) => {
+      blocks.set(block, await this.#regions(block * BLOCK, Math.min((block + 1) * BLOCK, this.#source.about.regions)));
+    }));
+    return ids.map((id) => blocks.get(Math.floor(id / BLOCK))![id % BLOCK]!);
   }
 
   /** The regions from the top down to this one, each with its rank among its siblings, from 1. */
@@ -132,7 +145,7 @@ export class Tree {
     const around = nearest?.id ?? 0;
     // Each way up ends: a parent comes before its child.
     const open = id === 0 ? own : Math.max(own, (await this.inside(around)).open);
-    return { region, around, ...inside, open };
+    return { region, around, ...inside, members, open };
   }
 
   /** Puts what `holder` holds into `into`, and in the place of a child that is never drawn, what that holds. */

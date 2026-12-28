@@ -4,6 +4,8 @@
 
 import { expect } from "@playwright/test";
 import { counted } from "../unit/expected.ts";
+import { graphFile } from "../graph-file.ts";
+import { answerRange } from "../server.ts";
 import { captionIs, colours, drawn, moved, strips } from "./map.ts";
 import { test } from "./page.ts";
 
@@ -17,6 +19,28 @@ test("the caption says how much the lines show, how much they do not, and how mu
     await drawn(viewer, server, name, { hasOwnLines: true });
     await captionIs(viewer, first + said);
   }
+});
+
+test("a map that is too small for any line says how many pairs there are, and to come nearer", async ({ viewer, server }) => {
+  // 60 regions with a ring of 4 nodes in each, and two rings through all regions.
+  const map = await graphFile({
+    nodes: 240, maxZoom: 4,
+    regions: Array.from({ length: 60 }, (_, i) => ({ parent: 0, x: 0.05 + 0.1 * (i % 10), y: 0.05 + 0.18 * Math.floor(i / 10), r: 0.03, from: 4 * i, to: 4 * i + 4 })),
+    links: Array.from({ length: 240 }, (_, i) => [[i, i % 4 === 3 ? i - 3 : i + 1], [i, (i + 4 + 4 * (i % 2)) % 240]] as const).flat(),
+    place: (node) => [0.05 + 0.1 * (Math.floor(node / 4) % 10) + 0.01 * (node % 2), 0.05 + 0.18 * Math.floor(node / 40) + 0.01 * ((node >> 1) % 2)],
+  });
+  server.answer = (request, response) => answerRange(request, response, map);
+  const first = "Distance is not a measurement · 240 nodes · 480 edges · ";
+  // As a phone on its side has it.
+  await drawn(viewer, server, "meeting", { hasOwnLines: true, width: 740, height: 360 });
+  expect(await viewer.evaluate(() => window.map.shown.lines.length)).toBe(0);
+  await captionIs(viewer, `${first}0 of 120 connected pairs drawn: zoom in to see them · 240 edges left out · 240 edges are inside closed regions`);
+  await drawn(viewer, server, "meeting", { hasOwnLines: true });
+  expect(await viewer.evaluate(() => window.map.shown.lines.length)).toBeGreaterThan(0);
+  expect(await viewer.evaluate(() => {
+    const { isFar, drawn, leftOut, inside } = window.map.shown.sums!;
+    return [isFar, Number(drawn) + Number(leftOut) + Number(inside)];
+  })).toEqual([false, 480]);
 });
 
 test("the three amounts of a view are those of a recount of the file", async ({ viewer, server }) => {
@@ -33,8 +57,8 @@ test("the three amounts of a view are those of a recount of the file", async ({ 
       await moved(viewer, home);
       await moved(viewer, { x, y, zoom });
       const sums = await viewer.evaluate(() => {
-        const { pairs, lines, dashes, drawn, leftOut, inside } = window.map.shown.sums!;
-        return { pairs, lines, dashes, drawn: String(drawn), leftOut: String(leftOut), inside: String(inside) };
+        const { isFar, pairs, lines, dashes, drawn, leftOut, inside } = window.map.shown.sums!;
+        return { isFar, pairs, lines, dashes, drawn: String(drawn), leftOut: String(leftOut), inside: String(inside) };
       });
       expect(sums, `${map} at ${JSON.stringify({ x, y, zoom })}`).toEqual(said);
     }

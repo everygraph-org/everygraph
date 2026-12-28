@@ -7,8 +7,8 @@ import { CLOSER } from "../format/directory.ts";
 import { NEVER, type Tile } from "../format/tile.ts";
 import type { Source } from "../source/source.ts";
 import { writtenAmount } from "../words.ts";
-import { add, Amounts, less, turned, type Joint, type Ways } from "./amounts.ts";
-import { allOpen, contentsOf, linksOf, outerOf, readAhead, type AllOpen, type Contents, type Joined, type Outer, type Own } from "./contents.ts";
+import { add, addWays, Amounts, less, restOf, turned, type Joint, type Ways } from "./amounts.ts";
+import { allOpen, contentsOf, linksOf, outerOf, readAhead, singleAt, type AllOpen, type Contents, type Joined, type Outer, type Own, type Single } from "./contents.ts";
 import { Known } from "./known.ts";
 import { ABOVE, INK, LIT_INK, type Area, type Drawn, type End, type Line, type LineLayer, type LineRule, type Lit, type Loop, type Mark, type Name, type Overview, type Tiles } from "./line.ts";
 import { calledNode, calledRegion, type Called } from "./names.ts";
@@ -117,6 +117,8 @@ class Layer implements LineLayer {
   /** For what is under the pointer: what joins a region to those outside its parent, and all the links of a node. */
   readonly #outer: Known<Outer>;
   readonly #own: Known<Own>;
+  /** Nodes by their map positions, of regions with too many members to read them all. */
+  readonly #singles: Known<Single>;
   /** What regions and nodes are called, for what is said of them outside their tiles. */
   readonly #called: Readonly<Record<Name["kind"], Known<Called>>>;
   /** Under the number 0. */
@@ -136,6 +138,7 @@ class Layer implements LineLayer {
     const tree = new Tree(source, this.#stop.signal);
     this.#outer = new Known((id, stop) => outerOf(source, tree, amounts, id, stop), changed);
     this.#own = new Known((id, stop) => linksOf(source, amounts, id, stop), changed);
+    this.#singles = new Known((position, stop) => singleAt(source, position, stop), changed);
     this.#called = {
       region: new Known((id, stop) => calledRegion(source, tree, id, stop), changed),
       node: new Known((id, stop) => calledNode(source, tree, id, stop), changed),
@@ -165,12 +168,12 @@ class Layer implements LineLayer {
     const groups: Group[] = [];
     for (const inside of insides.values()) {
       const { regions, region: { id }, open } = inside;
-      if (open > limit) continue;
+      if (open > limit && id !== 0) continue;
       // Nothing joins one region in the view. Of a node a link can go to another region. The caption
-      // counts what joins the members that are too small to be drawn too.
+      // counts what joins the members that are too small to be drawn too, and those of a closed root.
       const isNeeded = (inside.nodes.length > 0 && isMet(area, inside.region)) || regions.filter((region) => isMet(area, region)).length > 1;
       const group = isNeeded ? this.#groups.get(id) : this.#groups.peek(id);
-      if (group === undefined) continue;
+      if (group === undefined || open > limit) continue;
       groups.push(group);
       const ends = [...regions.map((region) => here.regions.get(region.id)), ...group.ids.map((node) => here.nodes.get(node))];
       const keys = [...regions.map((region) => keyOf("region", region.id)), ...group.nodes.map((position) => keyOf("node", position))];
@@ -182,7 +185,7 @@ class Layer implements LineLayer {
         const at = ends[regions.length + i];
         if (at !== undefined) loops.push({ node: at.end, first: zoomAt(Math.max(open, at.from)) });
       }
-      const depth = id === 0 ? 0 : here.regions.get(id)?.depth ?? Math.min(...ends.map((end) => end?.depth ?? ABOVE)) - 1;
+      const depth = id === 0 ? 0 : here.regions.get(id)?.depth ?? ends.reduce((least, end) => Math.min(least, end?.depth ?? ABOVE), ABOVE) - 1;
       for (const { pair, room, linksRoom, bow, ink } of group.order) {
         const [a, b] = [ends[pair.a], ends[pair.b]];
         if (a === undefined || b === undefined) continue;
@@ -220,7 +223,7 @@ class Layer implements LineLayer {
     const view = this.#view;
     const found = what === null || view === null ? null
       : "kind" in what ? this.#ofOne(what, view, box, scaleAt(zoom)) : this.#between(what, view);
-    for (const known of [this.#outer, this.#own]) known.sweep();
+    for (const known of [this.#outer, this.#own, this.#singles]) known.sweep();
     return found;
   }
 
@@ -247,7 +250,7 @@ class Layer implements LineLayer {
   }
 
   get #all(): readonly Known<unknown>[] {
-    return [this.#insides, this.#groups, this.#allOpen, this.#outer, this.#own, this.#sizes, this.#overview, ...Object.values(this.#called)];
+    return [this.#insides, this.#groups, this.#allOpen, this.#outer, this.#own, this.#singles, this.#sizes, this.#overview, ...Object.values(this.#called)];
   }
   get isSettled(): boolean {
     return this.#all.every((known) => known.isSettled);
@@ -284,7 +287,7 @@ class Layer implements LineLayer {
     const seen: Seen = {
       scale, isIn: isInBox(box),
       from: ({ kind, id }) => (kind === "region" ? here.regions : here.nodes).get(id)?.from ?? (kind === "region" && insides.has(id) ? 0 : Infinity),
-      inside: (id) => this.#insides.get(id), group: (id) => this.#groups.get(id),
+      inside: (id) => this.#insides.get(id), group: (id) => this.#groups.get(id), single: (position) => this.#singles.get(position),
     };
     /** As the tiles have it, which know how large a node is drawn. */
     const endOf = ({ kind, id }: Name, { x, y, r }: { readonly x: number; readonly y: number; readonly r: number | null }): End =>
@@ -305,14 +308,13 @@ class Layer implements LineLayer {
     if (reached === undefined) return null;
     const { joint } = own.links;
     const nothing = this.#amounts.main.type === "float64" ? 0 : 0n;
-    let [total, counted, out, back]: Amount[] = [nothing, this.#amounts.isSigned ? 0n : nothing, nothing, nothing];
+    let [total, counted]: [Amount, Amount] = [nothing, this.#amounts.isSigned ? 0n : nothing];
+    let ways: Ways | null = this.#amounts.isDirected ? [nothing, nothing] : null;
     for (let link = 0; link < own.degree; link++) {
-      const { main, amount, ways } = joint(link);
-      [total, counted] = [add(total!, main), add(counted!, amount)];
-      if (ways !== null) [out, back] = [add(out!, ways[0]), add(back!, ways[1])];
+      const { main, amount, mainWays } = joint(link);
+      [total, counted, ways] = [add(total, main), add(counted, amount), addWays(ways, mainWays)];
     }
-    // The ways are those of the measure that counts.
-    return lit(me, reached, { total: total!, counted: counted!, ways: this.#amounts.isDirected && !this.#amounts.isSigned ? [out!, back!] : null });
+    return lit(me, reached, { total, counted, ways });
   }
 
   /** What is lit without a link. */
@@ -331,7 +333,6 @@ class Layer implements LineLayer {
     const here = reached.filter(({ where }) => where === "here");
     const most = Number(here[0]?.joint.amount ?? 0);
     const whole = Number(counted);
-    const rest = reached.reduce((rest, { joint }) => less(rest, joint.main), total);
     const start = { end: me, from: 0 };
     const lines = here.map((far, i): Line => {
       const [end, { joint, bow }] = [{ end: endOf(far.name, far), from: from(far.name) }, far];
@@ -344,8 +345,7 @@ class Layer implements LineLayer {
     });
     return {
       ...this.#nothing, me, isHere, lines: lines.reverse(), dashes: Math.max(me.isNode ? here.length - NODE_LINES : 0, 0), total: { amount: total, ways },
-      // Of a sum that is rounded, this may be the rounding.
-      unlisted: typeof rest === "number" && Math.abs(rest) <= 1e-9 * Math.abs(Number(total)) ? 0 : rest,
+      unlisted: restOf(total, reached.map(({ joint }) => joint.main)),
       amounts: here.slice(0, MOST_SAID).map((far) => {
         const at = endOf(far.name, far);
         return { at, isNode: at.isNode, text: writtenAmount(far.joint.main, this.#amounts.main.scale) };
@@ -422,12 +422,13 @@ async function overviewOf(source: Source, tree: Tree, amounts: Amounts, stop: Ab
     tree.values(`measures.${amounts.counted.name}.internal`, id, id + 1),
   ]);
   const { members, pairs, ids } = contents;
-  const nameOf = (i: number): Name => (i < inside.regions.length ? { kind: "region", id: inside.regions[i]!.id } : { kind: "node", id: ids[i - inside.regions.length]! });
+  const regions = inside.regions.length;
+  const nameOf = (i: number): Name => (i < regions ? { kind: "region", id: inside.regions[i]!.id } : { kind: "node", id: ids[i - regions]! });
   const isWhole = pairs !== null && !isPartial(inside);
   // What is in the root and in no region of it has the loops of its nodes too, which join nothing.
-  const rest = of.reduce(less, own);
+  const rest = restOf(own, of);
   return {
-    regions: inside.regions.length, nodes: members.length - inside.regions.length, pairs: isWhole ? pairs.length : null,
+    regions, nodes: inside.members - regions, pairs: isWhole ? pairs.length : null,
     between: isWhole ? pairs.reduce((sum, { main }) => add(sum, main), less(own, own)) : rest, inside: less(own, rest), measure: amounts.main, isSigned: amounts.isSigned,
     coupled: tightest({ members, pairs: pairs ?? [] }, MOST_COUPLED).map(({ a, b, amount, main }) => {
       const [w, left, right] = [amount, members[a]!.volume, members[b]!.volume].map(Number) as [number, number, number];

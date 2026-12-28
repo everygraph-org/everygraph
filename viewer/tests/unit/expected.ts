@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { createReadStream, openAsBlob } from "node:fs";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import type { Mark } from "../../src/links/line.ts";
 import type { Where } from "../../src/links/reach.ts";
 import type { ArrayEntry, Values } from "../../src/format/arrays.ts";
 import { FORMAT } from "../../src/format/bytes.ts";
@@ -57,6 +58,7 @@ export async function dumpOf(name: string): Promise<Said> {
 export interface Counted {
   readonly map: string;
   readonly view: Camera & Size;
+  readonly isFar: boolean;
   readonly pairs: number;
   readonly lines: number;
   readonly dashes: number;
@@ -64,9 +66,11 @@ export interface Counted {
   readonly leftOut: string | number;
   readonly inside: string | number;
   /** Of the first views alone: the pairs with a line, and what some regions and nodes are joined to. */
-  readonly marks?: readonly (readonly [string, string])[];
+  readonly marks?: readonly CountedLine[];
   readonly things?: readonly CountedThing[];
 }
+/** The two things of a line, the depth of the region that has it, null for one above all, and its form. */
+export type CountedLine = readonly [a: string, b: string, depth: number | null, width: number, ink: number, atA: Mark, atB: Mark];
 /** What the links of a region or a node lead to; each thing is written as `region 3`. */
 export interface CountedThing {
   readonly thing: string;

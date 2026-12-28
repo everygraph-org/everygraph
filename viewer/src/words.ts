@@ -10,13 +10,15 @@ export const nameless = ({ kind, id }: { readonly kind: "region" | "node"; reado
 export const written = (n: number | bigint): string => String(n).replace(/\B(?=(?:\d{3})+$)/g, ",");
 /** An integer or a decimal exactly, with the digits of its scale; a binary64 value rounded, and said to be. */
 export function writtenAmount(amount: number | bigint, scale = 0): string {
+  const sign = amount < 0 ? "−" : "";
   if (typeof amount === "number") {
-    const [whole, part] = String(Number(amount.toPrecision(6))).split(".") as [string, string?];
-    return `≈ ${/e/.test(whole + part) ? amount.toPrecision(6) : written(BigInt(whole)) + (part === undefined ? "" : `.${part}`)}`;
+    const said = String(Number(Math.abs(amount).toPrecision(6)));
+    const [whole, part] = said.split(".") as [string, string?];
+    return `≈ ${sign}${said.includes("e") ? said : written(BigInt(whole)) + (part === undefined ? "" : `.${part}`)}`;
   }
   const digits = String(amount < 0n ? -amount : amount).padStart(scale + 1, "0") + "0".repeat(Math.max(-scale, 0));
   const at = digits.length - Math.max(scale, 0);
-  return `${amount < 0n ? "−" : ""}${written(BigInt(digits.slice(0, at)))}${scale > 0 ? `.${digits.slice(at)}` : ""}`;
+  return `${sign}${written(BigInt(digits.slice(0, at)))}${scale > 0 ? `.${digits.slice(at)}` : ""}`;
 }
 /** A name of at most 24 characters (docs/spec/egmap.md § 3.4). */
 export function short(name: string): string {
@@ -44,6 +46,8 @@ export const CAPTION = {
   merged: (k: number): string => `groups of fewer than ${COUNT(k, "node", "nodes")} are merged`,
   tooSmall: (n: number): string => `${COUNT(n, "node", "nodes")} too small to draw`,
   pairs: (lines: number, pairs: number): string => `${written(lines)} of ${written(pairs)} connected pair${pairs === 1 ? "" : "s"} drawn`,
+  /** In the place of a part, where the whole map is too small for any line. */
+  far: "zoom in to see them",
   /** What the lines have of what joins the things in view; the unit is that of the main measure. */
   share: (part: string, unit: string): string => `${part} of the ${unit} between what is shown`,
   leftOut: (amount: string): string => `${amount} left out`,

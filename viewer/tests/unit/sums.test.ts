@@ -10,6 +10,8 @@ import type { Source } from "../../src/source/source.ts";
 import { openMap } from "../../src/source/static.ts";
 import { toMap, zoomIn, type Camera, type Size } from "../../src/view/view.ts";
 import type { Area, Line, LineLayer } from "../../src/links/line.ts";
+import { saidOf } from "../../src/tools/caption.ts";
+import type { Sums } from "../../src/links/sums.ts";
 import { counted, isAmount, mapFile, nameOf } from "./expected.ts";
 import { graphSource, graphTile, type Graph } from "./graph.ts";
 
@@ -68,22 +70,40 @@ test("the three amounts of a view are those of a recount from the links", async 
   assert.ok(whole > 10, `${whole} whole maps`);
 });
 
-test("in every view the pairs with a line are those of the recount", async () => {
-  let seen = 0;
+test("in every view the pairs with a line, the form of each and their order are those of the recount", async () => {
+  let [seen, given] = [0, 0];
+  const marks = { none: 0, dot: 0, head: 0 };
+  const isNear = (is: number, told: number): boolean => Math.abs(is - told) < 1e-9;
   for (const [name, { views }] of await counted()) {
     const [source, all] = [await openMap(await mapFile(name), 1 << 26), views.filter(({ marks }) => marks !== undefined)];
     let at = 0;
-    for await (const marks of seenIn(source, all.map(({ view }) => view), (_, box, zoom, __, lines) => {
+    for await (const drawn of seenIn(source, all.map(({ view }) => view), (_, box, zoom, __, lines) => {
       const isIn = isInBox(box);
       return lines.filter(({ first, last, isDash, ends }) => first <= zoom && zoom < last && !isDash && ends.every((end) => isIn(end.isNode ? { ...end, r: 0 } : end)))
-        .map(({ ends }) => ends.map(nameOf).sort().join(" - "));
+        .map((line) => ({ line, pair: line.ends.map(nameOf) as [string, string] }));
     })) {
       const { view, marks: told } = all[at++]!;
-      assert.deepEqual(marks.sort(), told!.map((pair) => pair.toSorted().join(" - ")).sort(), `${name} at ${JSON.stringify(view)}`);
-      seen += marks.length;
+      const what = `${name} at ${JSON.stringify(view)}`;
+      const forms = new Map(told!.map((one) => [[one[0], one[1]].sort().join(" - "), one]));
+      assert.deepEqual(drawn.map(({ pair }) => pair.toSorted().join(" - ")).sort(), [...forms.keys()].sort(), what);
+      let before = [-1, 0, 0];
+      for (const { line, pair } of drawn) {
+        const [a, , depth, width, ink, ...ends] = forms.get(pair.toSorted().join(" - "))!;
+        const own = `${what}: ${pair.join(" - ")}`;
+        assert.ok(isNear(line.width, width) && isNear(line.ink, ink), `${own} is ${line.width} px at ${line.ink}, not ${width} px at ${ink}`);
+        assert.deepEqual(line.marks, a === pair[0] ? ends : ends.toReversed(), own);
+        // Each lies on the ones before it: of the same depth the stronger, and of equals the wider.
+        const now = [depth ?? Infinity, ink, width];
+        const first = now.findIndex((value, i) => value !== before[i] && !isNear(value, before[i]!));
+        assert.ok(first < 0 || now[first]! > before[first]!, `${own} lies on a stronger one`);
+        before = now;
+        for (const end of ends) marks[end]++;
+        if (depth === null) given++;
+        seen++;
+      }
     }
   }
-  assert.ok(seen > 1000, `${seen} lines`);
+  assert.ok(seen > 1000 && given > 100 && Object.values(marks).every((count) => count > 100), JSON.stringify({ seen, given, marks }));
 });
 
 test("what the links of a region or a node lead to is that of the recount, and all of it adds up to what crosses its edge", async () => {
@@ -102,7 +122,7 @@ test("what the links of a region or a node lead to is that of the recount, and a
       assert.deepEqual([nameOf(me!), isHere], [said.thing, said.isHere], what);
       assert.ok(isAmount(total!.amount, said.total), `${what}: ${total!.amount} is not ${said.total}`);
       assert.ok(isAmount(unlisted, said.unlisted), `${what}: ${unlisted} is not ${said.unlisted}`);
-      if (!isSigned) for (const [i, way] of (said.ways ?? []).entries()) assert.ok(isAmount(total!.ways![i]!, way), `${what}: way ${i}`);
+      for (const [i, way] of (said.ways ?? []).entries()) assert.ok(isAmount(total!.ways![i]!, way), `${what}: way ${i}`);
       const order = (a: readonly [string, ...unknown[]], b: readonly [string, ...unknown[]]): number => (a[0] < b[0] ? -1 : 1);
       const [is, told] = [ends.map(({ name, where, amount }) => [nameOf(name), where, amount] as const).sort(order), said.ends.toSorted(order)];
       assert.deepEqual(is.map(([name, where]) => [name, where]), told.map(([name, where]) => [name, where]), what);
@@ -138,8 +158,8 @@ test("what is in the regions at the top, between them, and the most tightly coup
   assert.ok(seen > 30, `${seen} pairs`);
 });
 
-/** Those of a made graph in a part of the map, as numbers. */
-async function sumsIn(graph: Graph, zoom: number, box: Area): Promise<{ [key: string]: number }> {
+/** Those of a made graph in a part of the map. */
+async function sumsOf(graph: Graph, zoom: number, box: Area): Promise<Sums> {
   let told = Promise.withResolvers<void>();
   const layer = everyLine(graphSource(graph).source, () => told.resolve());
   for (;;) {
@@ -147,13 +167,50 @@ async function sumsIn(graph: Graph, zoom: number, box: Area): Promise<{ [key: st
     const sums = layer.sums(box, zoom);
     if (layer.isSettled) {
       layer.stop();
-      const { pairs, lines, dashes, drawn, leftOut, inside } = sums!;
-      return { pairs, lines, dashes, drawn: Number(drawn), leftOut: Number(leftOut), inside: Number(inside) };
+      return sums!;
     }
     await told.promise;
     told = Promise.withResolvers();
   }
 }
+/** The same as numbers. */
+async function sumsIn(graph: Graph, zoom: number, box: Area): Promise<{ [key: string]: number }> {
+  const { pairs, lines, dashes, drawn, leftOut, inside } = await sumsOf(graph, zoom, box);
+  return { pairs, lines, dashes, drawn: Number(drawn), leftOut: Number(leftOut), inside: Number(inside) };
+}
+
+test("while the root is closed what joins its members is left out, and with what is in them that is the whole graph", async () => {
+  // 60 regions of 4 nodes: a ring in each, and each node with one of the next region or of the one after.
+  const graph: Graph = {
+    nodes: 240, maxZoom: 4,
+    regions: Array.from({ length: 60 }, (_, i) => ({ parent: 0, x: 0.1 + 0.08 * (i % 10), y: 0.2 + 0.1 * Math.floor(i / 10), r: 0.03, from: 4 * i, to: 4 * i + 4 })),
+    links: Array.from({ length: 240 }, (_, i) => [[i, i % 4 === 3 ? i - 3 : i + 1], [i, (i + 4 + 4 * (i % 2)) % 240]] as const).flat(),
+  };
+  // It opens at 14 · √120 / 0.5 = 307 px, and that is zoom 0.26.
+  const [far, near] = [await sumsOf(graph, 0.15, [0, 0, 1, 1]), await sumsOf(graph, 0.3, [0, 0, 1, 1])];
+  const { isFar, pairs, lines, drawn, leftOut, inside } = far;
+  assert.deepEqual({ isFar, pairs, lines, drawn, leftOut, inside }, { isFar: true, pairs: 120, lines: 0, drawn: 0n, leftOut: 240n, inside: 240n });
+  assert.deepEqual([near.isFar, near.pairs, near.inside, (near.drawn as bigint) + (near.leftOut as bigint)], [false, 120, 240n, 240n]);
+  assert.ok(near.lines > 0);
+  // Of a part of the map, what has its two ends there.
+  const part = await sumsOf(graph, 0.15, [0, 0, 0.5, 1]);
+  assert.ok(0 < part.pairs && part.pairs < 120 && (part.inside as bigint) < 240n && part.lines === 0);
+});
+
+test("what the rounding of a sum leaves is not left out", async () => {
+  // An aggregate of two aggregates, so that some pairs may have no row, and both links have one.
+  const graph: Graph = {
+    nodes: 4, maxZoom: 4, hasAmounts: true, links: [[0, 1, 0.3], [2, 3, 0.6]], place: (node) => [0.3 + 0.13 * node, 0.5],
+    regions: [
+      { parent: 0, x: 0.5, y: 0.5, r: 0.4, from: 0, to: 4, kind: 2 },
+      ...[0, 2].map((i) => ({ parent: 1, x: 0.365 + 0.13 * i, y: 0.5, r: 0.15, from: i, to: i + 2, kind: 2 })),
+      ...[0, 1, 2, 3].map((i) => ({ parent: i < 2 ? 2 : 3, x: 0.3 + 0.13 * i, y: 0.5, r: 0.05, from: i, to: i + 1 })),
+    ],
+  };
+  const sums = await sumsOf(graph, 4, [0, 0, 1, 1]);
+  assert.equal(sums.leftOut, 0);
+  assert.deepEqual(saidOf(sums), ["2 of 2 connected pairs drawn: 100 % of the value between what is shown"]);
+});
 
 test("a loop is no part of what joins the things at the top", async () => {
   const graph: Graph = {

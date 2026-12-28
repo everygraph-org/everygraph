@@ -9,7 +9,9 @@ import { Renderer, type Colours, type Frame, type Rgb } from "../draw/renderer.t
 import { CLOSER } from "../format/directory.ts";
 import type { Tile } from "../format/tile.ts";
 import { INK, LIT_INK, type Area, type Drawn, type Far, type Line, type LineLayer, type LineRule, type Lit, type Overview } from "../links/line.ts";
+import { add, restOf } from "../links/amounts.ts";
 import type { Called } from "../links/names.ts";
+import type { Amount } from "../links/rule.ts";
 import type { Sums } from "../links/sums.ts";
 import { Loader } from "../load/loader.ts";
 import { Parents, readAhead } from "../load/parents.ts";
@@ -44,6 +46,10 @@ export interface Selected extends Lit {
   readonly called: Called | undefined;
   /** The strongest first; undefined while a name is not known. */
   readonly markers: readonly Marker[] | undefined;
+  /** Of its links, how much has a line, how much is in the markers, and how much is in the list of its ends alone. */
+  readonly drawn: Amount;
+  readonly marked: Amount;
+  readonly rest: Amount;
 }
 
 /** What the last picture has; of a moving view, what it has at rest. */
@@ -502,7 +508,13 @@ class DrawnMap implements MapHandle {
     });
     const boxes = markerBoxes(plates, toScreen(camera, this.#size, middle.x, middle.y), this.#size);
     const markers = plates.flatMap(({ entity, called, end, text }, i): Marker[] => (boxes[i] && called ? [{ entity, called, end, text, ...boxes[i] }] : []));
-    return this.#selected = { ...lit, entity, called: this.called(entity), markers: names.includes(undefined) ? undefined : markers };
+    const whole = lit.total?.amount ?? 0n;
+    const sumOf = (all: readonly Far[]): Amount => all.reduce<Amount>((sum, { amount }) => add(sum, amount), typeof whole === "bigint" ? 0n : 0);
+    const [drawn, marked] = [sumOf(ends.filter(({ where }) => where === "here")), sumOf(markers.flatMap(({ end }) => end ?? []))];
+    return this.#selected = {
+      ...lit, entity, called: this.called(entity), markers: names.includes(undefined) ? undefined : markers,
+      drawn, marked, rest: restOf(whole, [drawn, marked, lit.unlisted]),
+    };
   }
 
   /** The disc of what is under the pointer. */

@@ -6,10 +6,11 @@
 One line of JSON for each view of each map of the fixtures with links: `map`, `view` (`x`, `y`, `zoom`,
 `width`, `height`), then the amounts of docs/spec/egmap.md § 3.8 in the main measure, `drawn`, `leftOut`
 and `inside`, each a string where it is exact; `pairs` and `lines`, how many pairs of things in the view
-are joined and drawn; and `dashes`. It is written from the specification alone, and takes what joins two
+are joined and drawn; `dashes`; and `isFar`, whether the root is closed. It is written from the specification alone, and takes what joins two
 things from the links one by one: the viewer takes it from the matrix and the outer rows.
 
-The first views of a map have two more: `marks`, the pairs of things with a line, and `things`, what the
+The first views of a map have two more: `marks`, the pairs of things with a line, each with its depth
+(null above all), its width, its ink and what it has at its two ends, and `things`, what the
 links of some regions and nodes lead to (§ 3.8, "The links of one thing"). And each map has a line with
 `overview`: how much is in the regions at the top and between them, and their most tightly coupled pairs.
 """
@@ -36,7 +37,7 @@ rule = module("lines", sys.argv[2])
 MOST = 20_000  # nodes of a map that is counted
 VIEWS = 60
 NEVER = math.inf
-ZMIN = 8  # the column of a region and of a node in a tile with the zoom from which it is drawn
+DEPTH, ZMIN = 7, 8  # the columns of a region in a tile; a node has its zoom in the same one
 
 
 class Map:
@@ -61,10 +62,10 @@ class Map:
                 self.children[p].append(i)
         places = [egmap.f32(b, "positions") for b in v["positions"]]
         self.place = list(zip(places[::2], places[1::2]))
-        self.zoom_of_region, self.zoom_of_node = {}, {}
+        self.zoom_of_region, self.zoom_of_node, self.depth = {}, {}, {0: 0}
         for t in m.tiles():
             for row in t["regions"]:
-                self.zoom_of_region[row[0]] = row[ZMIN]
+                self.zoom_of_region[row[0]], self.depth[row[0]] = row[ZMIN], row[DEPTH]
             for row in t["nodes"]:
                 self.zoom_of_node[row[0]] = row[ZMIN]
         self.id = v["order.map"]
@@ -112,6 +113,24 @@ class Map:
 
     def of_region(self, measure, what, i):
         return self.number(measure, self.vals[f"measures.{measure['name']}.{what}"][i])
+
+    def form(self, amount, ways, smallest, largest, has_region):
+        """The width and the ink of a line, and what is at its two ends."""
+        extents = [q for q in (self.counted.get("between_regions"), self.counted.get("between_nodes")) if q]
+        least, most = min(Fraction(q["least"]) for q in extents), max(Fraction(q["most"]) for q in extents)
+        width = 1.5
+        if least < most:
+            top = min(0.8 * math.log10(most / least), 4.5) if least > 0 else 4.5
+            width += top * float((amount - least) / (most - least)) ** 0.25
+        low, high = math.sqrt(smallest), math.sqrt(largest)
+        ink = 0.25 + 0.65 * (math.sqrt(amount) - low) / (high - low) if low < high else 0.55
+        if self.directed:
+            there, back = ways
+            both = 2 * min(ways) >= max(ways)
+            ends = ["head" if both or back > there else "none", "head" if both or there > back else "none"]
+        else:
+            ends = ["dot" if has_region and width >= 2.5 else "none"] * 2
+        return [width, ink, *ends]
 
     @staticmethod
     def said(measure, ways):
@@ -173,24 +192,25 @@ class Map:
             sides = ("out", "in") if self.directed else ("external",)
             size = [2 * self.of_region(c, "internal", i) + sum(self.of_region(c, s, i) for s in sides) for i in regions]
             places = [self.disc[i] for i in regions] + [(*self.place[u], None) for u in nodes]
-            pairs, main, lost = [], {}, []
+            pairs, main, ways_of, lost = [], {}, {}, []
             for (a, b), links in joined[d].items():
                 def total(measure):
                     ways = [0] * (2 if self.directed else 1)
                     for e, back in links:
                         for i, x in enumerate(self.amount(measure, e)[::-1 if back else 1]):
                             ways[i] += x
-                    return self.said(measure, ways)
+                    return self.said(measure, ways), ways
                 if not self.has_row(a, b):
-                    lost.append(total(self.main))
+                    lost.append(total(self.main)[0])
                     continue
-                pairs.append((at[a], at[b], total(c), len(links)))
-                main[at[a], at[b]] = total(self.main)
+                amount, ways_of[at[a], at[b]] = total(c)
+                pairs.append((at[a], at[b], amount, len(links)))
+                main[at[a], at[b]] = total(self.main)[0]
             pairs.sort()
             volumes = [*size, *(volume[u] for u in nodes)]
             found = rule.lines(r, [(*p, v) for p, v in zip(places, volumes)],
                                [(a, b, w, n) for a, b, w, n in pairs])
-            self.regions[d] = {"keys": keys, "own": own, "lines": found, "main": main, "degree": degree, "lost": lost,
+            self.regions[d] = {"keys": keys, "own": own, "lines": found, "main": main, "ways": ways_of, "degree": degree, "lost": lost,
                                "pairs": pairs, "volumes": volumes}
 
     def open(self, d):
@@ -222,20 +242,25 @@ class Map:
             return d == 0 and self.open(0) <= scale or d != 0 and drawn_from(("r", d)) <= scale and self.open(d) <= scale
 
         marks = []
+        # None where no pair joins two nodes, and then there is no link.
+        of_links = self.counted["between_nodes"] and [Fraction(self.counted["between_nodes"][q]) for q in ("least", "most")]
         pairs = lines = dashes = 0
         drawn = left = inside = 0
         for d, group in self.regions.items():
-            if not is_open(d) or (d != 0 and not is_in(("r", d))):
+            # A root that is closed has members that one sees, and no line.
+            if d != 0 and not (is_open(d) and is_in(("r", d))):
                 continue
-            keys = group["keys"]
+            keys, amount_of = group["keys"], {(a, b): Fraction(w) for a, b, w, _ in group["pairs"]}
             here = [is_in(key) for key in keys]
             for key, there in zip(keys, here):
                 if there and key[0] == "r" and not is_open(key[1]):
                     inside += self.of_region(self.main, "internal", key[1])
             if sum(here) > 1 and self.is_part(d):
                 # All of it that no row says, a loop of a node too.
-                left += self.of_region(self.main, "internal", d) - sum(group["main"].values()) \
-                    - sum(self.of_region(self.main, "internal", i) for kind, i in keys if kind == "r")
+                own = self.of_region(self.main, "internal", d)
+                rest = own - sum(group["main"].values()) - sum(self.of_region(self.main, "internal", i) for kind, i in keys if kind == "r")
+                if self.main["type"] != "float64" or abs(rest) > Fraction(1, 10**9) * abs(own):
+                    left += rest
             for a, b, room, links_room, _ in group["lines"]:
                 first = max(self.open(d), drawn_from(keys[a]), drawn_from(keys[b]))
                 until = NEVER
@@ -248,7 +273,9 @@ class Map:
                             pairs += 1
                             amount = self.said(self.main, self.amount(self.main, e))
                             if max(drawn_from(("n", u)), drawn_from(("n", w))) <= scale:
-                                marks.append([("n", u), ("n", w)])
+                                ways = self.amount(self.counted, e)
+                                marks.append([("n", u), ("n", w), None, *self.form(
+                                    self.said(self.counted, ways), ways, *of_links, False)])
                                 lines, drawn = lines + 1, drawn + amount
                             else:
                                 left += amount
@@ -257,15 +284,16 @@ class Map:
                     continue
                 pairs += 1
                 if room is not None and max(first, room) <= scale:
-                    marks.append([keys[a], keys[b]])
+                    marks.append([keys[a], keys[b], self.depth[d], *self.form(
+                        amount_of[a, b], group["ways"][a, b], min(amount_of.values()), max(amount_of.values()), bool(ends))])
                     lines, drawn = lines + 1, drawn + group["main"][a, b]
                 else:
                     left += group["main"][a, b]
                 if room is None and first <= scale and 1 in (group["degree"][keys[a][1]], group["degree"][keys[b][1]]):
                     dashes += 1
         self.seen = is_in, drawn_from, is_open, scale
-        self.marks = [[self.named(a), self.named(b)] for a, b in marks]
-        return {"pairs": pairs, "lines": lines, "dashes": dashes,
+        self.marks = [[self.named(a), self.named(b), *form] for a, b, *form in marks]
+        return {"isFar": not is_open(0), "pairs": pairs, "lines": lines, "dashes": dashes,
                 **{name: self.plain(v) for name, v in (("drawn", drawn), ("leftOut", left), ("inside", inside))}}
 
     def named(self, key):

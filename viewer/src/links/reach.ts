@@ -3,9 +3,9 @@
 // "The links of one thing"): each link has one end there, and the ends add up to all of them.
 
 import { plus, turned, type Joint } from "./amounts.ts";
-import type { Contents, Joined, Links } from "./contents.ts";
+import { MOST_MEMBERS, type Contents, type Joined, type Links, type Single } from "./contents.ts";
 import type { Name } from "./line.ts";
-import { LEAST_BOW, LINK_BOW } from "./rule.ts";
+import { LEAST_BOW, LINK_BOW, NODE_LINES } from "./rule.ts";
 import type { Inside, Region } from "./tree.ts";
 
 /** Where an end is: drawn in the view, outside the view, or in the view and too small to be drawn. */
@@ -32,6 +32,8 @@ export interface Seen {
   readonly from: (name: Name) => number;
   readonly inside: (id: number) => Inside | undefined;
   readonly group: (id: number) => (Contents & { readonly order: readonly { readonly pair: Joined; readonly bow: number }[] }) | undefined;
+  /** The node at a map position. */
+  readonly single: (position: number) => Single | undefined;
 }
 
 const whereOf = ({ scale, isIn, from }: Seen, name: Name, disc: { x: number; y: number; r: number | null }): Where =>
@@ -64,10 +66,17 @@ export function ofRegion(id: number, outer: readonly { readonly region: Region; 
 
 /**
  * Of a node: each node of an open region in the view; of all others the outermost region that
- * holds them and not the node, as far as it is closed or outside the view.
+ * holds them and not the node, as far as it is closed or outside the view. Of the nodes in a region
+ * of too many members, the strongest alone, as many as have a line.
  */
 export function ofNode(at: number, { targets, joint }: Links, seen: Seen): Reached[] | undefined {
   const reached: Reached[] = [];
+  /** The links to nodes of which no group here has the place. */
+  const loose: number[] = [];
+  const put = (link: number, { id, x, y }: Single): void => {
+    const [name, disc]: [Name, { x: number; y: number; r: null }] = [{ kind: "node", id }, { x, y, r: null }];
+    reached.push({ name, ...disc, joint: joint(link), bow: at < targets[link]! ? LINK_BOW : -LINK_BOW, where: whereOf(seen, name, disc) });
+  };
   const firstFrom = (position: number): number => {
     let [low, high] = [0, targets.length];
     while (low < high) {
@@ -104,18 +113,28 @@ export function ofNode(at: number, { targets, joint }: Links, seen: Seen): Reach
       else reached.push({ name, ...disc, joint: together(from, to), bow: LEAST_BOW, where: whereOf(seen, name, disc) });
     }
     const runs = nodes.map(([from, to]) => [firstFrom(from), firstFrom(to)] as const).filter(([from, to]) => from < to);
+    if (inside.members > MOST_MEMBERS) {
+      for (const [from, to] of runs) for (let link = from; link < to; link++) loose.push(link);
+      return isKnown;
+    }
     const group = runs.length > 0 ? seen.group(id) : undefined;
     if (runs.length > 0 && group === undefined) return false;
     const places = new Map(group?.nodes.map((position, i) => [position, i]));
     for (const [from, to] of runs) {
       for (let link = from; link < to; link++) {
         const i = places.get(targets[link]!)!;
-        const name: Name = { kind: "node", id: group!.ids[i]! };
         const { x, y } = group!.members[regions.length + i]!;
-        reached.push({ name, x, y, r: null, joint: joint(link), bow: at < targets[link]! ? LINK_BOW : -LINK_BOW, where: whereOf(seen, name, { x, y, r: null }) });
+        put(link, { id: group!.ids[i]!, x, y });
       }
     }
     return isKnown;
   };
-  return look(0) ? reached : undefined;
+  if (!look(0)) return undefined;
+  // Of equals the first one: how far it is no list here says.
+  const amounts = new Map(loose.map((link) => [link, joint(link).amount]));
+  const strongest = loose.sort((a, b) => (amounts.get(a)! > amounts.get(b)! ? -1 : amounts.get(a)! < amounts.get(b)! ? 1 : a - b)).slice(0, NODE_LINES);
+  const singles = strongest.map((link) => seen.single(targets[link]!));
+  if (singles.includes(undefined)) return undefined;
+  for (const [i, link] of strongest.entries()) put(link, singles[i]!);
+  return reached;
 }

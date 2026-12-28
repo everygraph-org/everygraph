@@ -217,6 +217,25 @@ test("a node has at most 105 lines around it, each other leaf a dash, and the ca
   }
 });
 
+test("the panel lists the links of a node with 262,144 of them", async ({ viewer, server }) => {
+  const leaves = 262_144;
+  const star: Graph = {
+    nodes: leaves + 1, maxZoom: 6, regions: [{ parent: 0, x: 0.5, y: 0.5, r: 0.45, from: 0, to: leaves + 1 }],
+    links: Array.from({ length: leaves }, (_, i) => [0, i + 1] as const), place: (node) => (node === 0 ? [0.5, 0.5] : [0.5 + 0.4 * Math.cos(node), 0.5 + 0.4 * Math.sin(node)]),
+  };
+  const failed: string[] = [];
+  viewer.on("pageerror", ({ message }) => failed.push(message));
+  serves(server, await graphFile(star, Array(100).keys()));
+  await drawn(viewer, server, "meeting", { hasOwnLines: true, width: 1300 });
+  await selected(viewer, { kind: "node", id: 0 });
+  const panel = viewer.locator(PANEL_OF);
+  await expect(panel.locator(".stat")).toHaveText([`${PANEL.all}${written(leaves)}`]);
+  await expect(panel.locator(".row")).toHaveCount(10);
+  await expect(panel.locator(".shown")).toHaveText(`Showing 10 of ${written(leaves)} · under 1 % of the edges`);
+  await expect(panel.locator(".row .bar i").first()).toHaveAttribute("style", "width: 100%;");
+  expect(failed).toEqual([]);
+});
+
 test("what the panel, the lines and the markers say of fixtures is what a recount of the file says", async ({ viewer, server }) => {
   const maps = await counted();
   let seen = 0;
@@ -351,6 +370,40 @@ test("in a narrow map the panel does not come over what was selected, but when i
   await viewer.locator(".toggle").click();
   await expect(viewer.locator(`${PANEL_OF} .path`)).toHaveText("#1");
   expect(await viewer.evaluate(() => window.map.size.width)).toBe(720);
+});
+
+test("the panel leaves the view where the reader brought it: later, when the map gets another width, and at the end of a flight", async ({ viewer, server }) => {
+  serves(server, await graphFile(WHEEL));
+  await drawn(viewer, server, "meeting", { hasOwnLines: true, width: 600 });
+  const toggle = viewer.locator(".toggle");
+  await moved(viewer, { x: 0.5, y: 0.5, zoom: 2 });
+  // Here the panel lies over the map, which keeps its width.
+  for (let i = 0; i < 2; i++) await toggle.click();
+  const there = await moved(viewer, { x: 0.3, y: 0.3, zoom: 3 });
+  await viewer.evaluate(() => { document.querySelector("div")!.style.width = "640px"; });
+  await atRest(viewer);
+  expect(await viewer.evaluate(() => [window.map.size.width, window.map.state.camera] as const)).toEqual([640, there]);
+
+  const isAt = async (x: number, y: number, zoom: number): Promise<void> => {
+    await atRest(viewer);
+    const camera = await viewer.evaluate(() => window.map.state.camera);
+    for (const [is, told] of [[camera.x, x], [camera.y, y], [camera.zoom, zoom]] as const) expect(is).toBeCloseTo(told, 6);
+  };
+  await drawn(viewer, server, "meeting", { hasOwnLines: true, width: 1300, motion: true });
+  const width = await viewer.evaluate(() => window.map.size.width);
+  await viewer.evaluate(async () => {
+    window.map.set({ goal: { x: 0.3, y: 0.3, zoom: 4 } }, "step");
+    for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame);
+    if (window.map.state.camera.zoom === 4) throw new Error("the flight is over");
+    document.querySelector("div")!.shadowRoot!.querySelector<HTMLElement>(".toggle")!.click();
+  });
+  const narrow = 4 + Math.log2((width - 360) / width);
+  await isAt(0.3, 0.3, narrow);
+  // Twice at once is as if it never was, and once more has the view of before.
+  await viewer.evaluate(() => { for (let i = 0; i < 2; i++) document.querySelector("div")!.shadowRoot!.querySelector<HTMLElement>(".toggle")!.click(); });
+  await isAt(0.3, 0.3, narrow);
+  await toggle.click();
+  await isAt(0.3, 0.3, 4);
 });
 
 test("under the pointer a region, a node and a band have their links lit, with the amounts of the eight strongest", async ({ viewer, server }) => {
