@@ -318,7 +318,7 @@ fn every_spec_in_the_repository_passes_the_check() {
         text(&out.stderr)
     );
     assert!(
-        text(&out.stdout).contains("kernels: "),
+        text(&out.stdout).contains("references: "),
         "{}",
         text(&out.stdout)
     );
