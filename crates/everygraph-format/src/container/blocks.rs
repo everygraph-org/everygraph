@@ -340,11 +340,12 @@ impl Blocks {
         }
         let values_at = values_start(entry.offset, entry.len);
         let values = values_bytes(entry.len);
-        let mut pages = Vec::with_capacity(small(count(values)));
+        let pages_of_values = small(count(values));
+        let mut pages = Vec::with_capacity(pages_of_values);
         let (mut top, mut piece) = (Xxh3::new(), [0; BYTES]);
         let mut at = values_at + values;
-        while pages.len() < pages.capacity() {
-            let bytes = &mut piece[..BYTES.min((pages.capacity() - pages.len()) * VALUE)];
+        while pages.len() < pages_of_values {
+            let bytes = &mut piece[..BYTES.min((pages_of_values - pages.len()) * VALUE)];
             file.read_at(at, bytes)?;
             top.update(bytes);
             pages.extend(bytes.as_chunks().0.iter().map(|b| u64::from_le_bytes(*b)));

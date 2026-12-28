@@ -804,7 +804,8 @@ fn error_text(
     let mut text = String::new();
     match surface {
         Surface::Command => {
-            let mark = if style.unicode { "✗ " } else { "error: " };
+            // With the room of the wider mark in both forms (W-3).
+            let mark = "error: ";
             let headline = wrap(mark, 2, message, width);
             let headline = style.bold(&headline[mark.len()..]);
             let _ = writeln!(text, "{} {headline}", style.error());

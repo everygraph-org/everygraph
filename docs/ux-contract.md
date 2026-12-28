@@ -3099,8 +3099,8 @@ it: nothing is printed as a result, and nothing is kept in the file. `info` says
 (`checked   each block of 4.1 kB, when a run first reads it`).
 
 ```text
-✗ transfers.eg is damaged: the bytes of its section adjacency.out.data are not
-  those that were written.
+✗ transfers.eg is damaged: the bytes of its section adjacency.out.data are
+  not those that were written.
 
   Ways forward:
     everygraph verify transfers.eg    what is damaged
@@ -3133,8 +3133,8 @@ command reads when it opens a file, and says so:
 ✓ The header and the table of contents of transfers.eg are right. Its data was
   not read.
 
-  not read  496 MB in 13 of its 14 sections; everygraph verify transfers.eg reads
-            them
+  not read  496 MB in 13 of its 14 sections; everygraph verify transfers.eg
+            reads them
   commit    generation 3
 ```
 
