@@ -176,10 +176,12 @@ impl<'p, 'g, S: Source> Traversal<'p, 'g, S> {
         })
     }
 
-    /// Makes `nodes` the frontier, and empties the next round's set, which a step that
-    /// failed may have left part full. The kernel has claimed them.
+    /// Starts a walk from `nodes`, which the kernel has claimed: they are the frontier, no
+    /// entry is explored, and the next round's set, which a step that failed may have left
+    /// part full, is empty.
     pub fn start(&mut self, nodes: &[Node<'g>]) {
         self.pulling = false;
+        self.unexplored = self.out.source().entries();
         self.frontier.start(nodes);
         self.len = nodes.len() as u64;
         self.scout = nodes.iter().map(|&v| u64::from(self.out.degree(v))).sum();
