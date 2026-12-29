@@ -883,9 +883,16 @@ command = ["python3", "-c", "import time\nx = []\nfor _ in range(256):\n    x.ap
 /// and `read_bytes` is near 0. Others' traffic is the machine's minus these bytes
 /// (`gate::others_io`, tested on its own); it is not checked here, because the other
 /// tests of a parallel run read storage at the same time.
+///
+/// The kernel does not drop a page that something else holds at that moment, as another
+/// CPU's batch on a busy machine, and nobody reads such a page from storage: what is still
+/// in the cache is not expected.
 #[test]
 fn a_timed_out_run_counts_the_reads_of_its_orphaned_children() {
     use everygraph_bench::harness::cache::evict;
+    use everygraph_core::ReadModes as _;
+    use everygraph_io::FileRange;
+    use std::fs::File;
     let _storage = storage();
     if !systemd_run_works() {
         eprintln!("skipped: systemd-run --user --scope does not work here (no user session)");
@@ -893,9 +900,16 @@ fn a_timed_out_run_counts_the_reads_of_its_orphaned_children() {
     }
     let data = scratch("timeout-data");
     let file = data.join("data.bin");
-    let size: u64 = 64 << 20;
+    let size: u64 = 8 << 20;
     std::fs::write(&file, vec![3u8; usize::try_from(size).expect("size")]).expect("data");
     evict(&file).expect("evict");
+    let cold = size
+        - File::open(&file)
+            .and_then(|f| FileRange::new(&f, 0..size))
+            .expect("the file")
+            .cached_bytes()
+            .expect("the page cache of our own file");
+    assert!(cold > size / 2, "{cold} of {size} bytes are cold");
     // `sh` forks a subshell that reads the file and then sleeps; the timeout kills both.
     let spec = format!(
         r#"
@@ -924,8 +938,8 @@ shell = "sh -c 'cat {} > /dev/null; exec sleep 60' & wait"
     let io = r.io.as_ref().expect("io");
     assert!(io.unknown.is_none(), "{io:?}");
     assert!(
-        io.read_bytes >= size,
-        "the orphaned reader's {size} bytes are the run's own: {io:?}"
+        io.read_bytes >= cold,
+        "the orphaned reader's {cold} bytes are the run's own: {io:?}"
     );
     assert!(
         r.disturbance.activity.others_io_mb_s_during.is_some(),
@@ -987,10 +1001,12 @@ fn eviction_empties_the_page_cache_of_a_private_file() {
     }
     let dir = scratch("evict");
     let f = dir.join("data.bin");
-    std::fs::write(&f, vec![1u8; 4 << 20]).expect("write");
+    // So large that the few pages that another CPU holds at the eviction are no share of it.
+    let size = 32 << 20;
+    std::fs::write(&f, vec![1u8; size]).expect("write");
     let _ = std::fs::read(&f).expect("read it into the cache");
     let (before, total) = resident(&f).expect("fincore");
-    assert_eq!(total, 4 << 20);
+    assert_eq!(total, size as u64);
     if before == 0 {
         eprintln!("skipped: the file system keeps nothing in the page cache");
         return;
