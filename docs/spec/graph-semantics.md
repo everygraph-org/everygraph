@@ -651,7 +651,7 @@ Community detection reads real weights as fixed-point integers: each weight beco
 the largest with `T·2^s < 2^60`. So every sum above is
 exact in any order and on any quotient. Each weight is then a multiple of `2^-s` and is
 off by at most `2^-(s+1)`; a weight below that counts as 0. Integer weights with
-`T < 2^60` are exact. The stored result does not record `s` yet (#302).
+`T < 2^60` are exact. The record of a stored result has `s` (`eg-communities.md` § 1).
 
 **The quotient graph** of a partition (the aggregation step of Louvain and Leiden, and
 the oracle's `quotient` kernel) has one node per community, an edge between communities

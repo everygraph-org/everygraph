@@ -167,7 +167,6 @@ people's files, where it can.
 | What a user gets | Issues |
 |---|---|
 | The choice of the method for groups from disk, by a trial that goes early in the long queue | #1134 |
-| Weights and repeated pairs in the hierarchy | #302 |
 | One form for every result that is kept | #1059 |
 | Quality that is measured, and a quality mode | #61, #455 |
 | Groups kept in the file and read level by level | #281 |
@@ -298,14 +297,14 @@ The blocks before the trial of the package (#450), beside the queues below:
 | Engine and entry points | `everygraph-engine`, `everygraph-host`, `everygraph-cli`, `everygraph-py`, `everygraph-query` | #837 · #874 · #298 and #835 · #1027 · #440, #641 and #613 · #840 · #1037 · #1043 · #1028 · #183 · #464 · #247 · #723 and #1146 · #1148. On the planner, after #298: #1054 |
 | Entry points of the map | the same crates, between two themes of the queue above | #722 · #1033 · #1039 · #76 |
 | Ingest | `everygraph-ingest` | #1022 · #1142 · #1025 · #984 · #839 · #439 · #752 · #1029 · #1112. When Python is free: #83, #85 |
-| Groups | `everygraph-community`; the oracle | the early end of a level (the bug of #455) · #1134 in the long queue · #302 · #1059 · #281 · #259 and #1052 · #60. Beside them, on the oracle: #61 and #455 · #456 |
+| Groups | `everygraph-community`; the oracle | the early end of a level (the bug of #455) · #1134 in the long queue · #1059 · #281 · #259 and #1052 · #60. Beside them, on the oracle: #61 and #455 · #456 |
 | Map | `everygraph-map` | #1047 · #1034 · #1031 and #1126 · #70 and #459 · #75 and #196 · #1062 |
 | Viewer | `viewer/` | #72 · #1032 · #1129 · #1145 · #1061 · #1127 · #197 and #77 · #78 |
 | Proof and release | `bench/`, the workflows, `docs/` | #450 and #852 · #1045 · #525 · #720 · #621 and #442 · #53 and #54 · #1125 · #99 · #467 · #100 · #1064 and #101 · #105 |
 
 **The longest chains to 0.1:**
 
-- the map: #1047 and #302 ─► #722 ─► #1033, with #1031 ─► #75, with #1032 and
+- the map: #1047 ─► #722 ─► #1033, with #1031 ─► #75, with #1032 and
   #196 ─► #462;
 - a person's own data: #1025 ─► #450 ─► #1131;
 - groups larger than the memory: #434, with #1134 ─► #60 ─► #457;
