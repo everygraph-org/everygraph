@@ -557,16 +557,6 @@ impl<'a, S: ByteSource> Dictionary<'a, S> {
         self.sets.iter().try_for_each(|set| set.set.verify())
     }
 
-    /// The position of node `id` in graph order ([`Set::graph_position`]).
-    ///
-    /// # Errors
-    ///
-    /// As [`Set::graph_position`].
-    pub fn graph_position(&self, id: NodeId) -> Result<u32, DictionaryError> {
-        let (set, id) = self.within(id)?;
-        Ok(set.first + set.set.graph_position(id)?)
-    }
-
     /// [`Set::mapped`] of every set.
     ///
     /// # Errors

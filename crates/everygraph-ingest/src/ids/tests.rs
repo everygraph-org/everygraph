@@ -1316,7 +1316,6 @@ fn three_sets_that_share_their_numbers_are_written_and_read() {
                 _ => OwnedKey::UInt(u64::from(i)),
             };
             assert_eq!(dict.key(node).unwrap(), expected);
-            assert_eq!(dict.graph_position(node).unwrap(), node.get());
         }
     }
     let several = |names: &[&str]| Found::Several(names.iter().map(|&n| n.to_owned()).collect());

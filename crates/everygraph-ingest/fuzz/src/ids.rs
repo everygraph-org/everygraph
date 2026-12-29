@@ -19,7 +19,7 @@ use everygraph_fuzz_harness::{Linear, Outcome, Target};
 use everygraph_ingest::hooks::dictionary_of;
 use everygraph_ingest::ids::{
     Batches, BuildOptions, Dictionary, DictionaryError, Found, IdColumnType, KeySource, Keys,
-    MemoryScratch, build_set,
+    MemoryScratch, Named, build_set,
 };
 
 /// What builds and holds a dictionary of four sets of at most 64 identifiers.
@@ -128,11 +128,15 @@ fn read(sections: &Sections, seen: &mut Outcome) -> Result<(), DictionaryError> 
     seen.counted(ledger.peak());
     let verified = dict.verify();
     seen.see(&(dict.len(), dict.types().collect::<Vec<_>>(), &verified));
+    for set in dict.sets().iter().map(Named::set) {
+        let mut ids = (0..set.len()).map(NodeId::new);
+        let is_in_it = |id| set.graph_position(id).is_ok_and(|at| at < set.len());
+        assert!(ids.all(is_in_it) || verified.is_err());
+    }
     for id in (0..dict.len()).map(NodeId::new) {
         seen.work(1);
         let (key, of_type) = (dict.key(id), dict.type_of(id)?);
         seen.see(&(&key, of_type));
-        assert!(dict.graph_position(id).is_ok_and(|at| at < dict.len()) || verified.is_err());
         let Ok(key) = key else { continue };
         let text = match of_type {
             Some(name) => format!("{name}:{key}"),
