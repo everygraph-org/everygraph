@@ -697,6 +697,23 @@ fn a_result_is_stored_under_the_name_of_its_weights_alone() {
     assert!(unweighted(&plain, &found).contains("other weights"));
     // A refusal leaves the writer as it was.
     store(&mut w, &key(&read.options), &about, weights).unwrap();
+
+    // The numbers of edges of a graph that adds up its repeated pairs are a column.
+    let mut g = g;
+    g.semantics.duplicates = Duplicates::Sum;
+    let file = written(&g, &[]).into_sink().into_inner();
+    let read = Read::of(&file, &g, &[], PairWeight::Edges, false);
+    let (lists, weights) = read.graph();
+    let mut w = Writer::update(MemorySource::new(file.clone())).unwrap();
+    let of = w.graph_identity().unwrap();
+    let key = hierarchy::weighted_key(of, &read.options, PairWeight::Edges).unwrap();
+    let found = leiden_weighted(&lists, weights, &free, s, &read.options).unwrap();
+    let mut store = |about: &Provenance| {
+        hierarchy::store_weighted(&mut w, &key, about, (&lists, weights), &free, s, &found)
+    };
+    let refused = store(&crate::support::about()).unwrap_err().to_string();
+    assert!(refused.contains("does not name the column"), "{refused}");
+    store(&read.about()).unwrap();
 }
 
 #[test]

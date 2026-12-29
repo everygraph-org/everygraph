@@ -21,18 +21,14 @@ pub(crate) const PAIR: &str = "adjacency.out.pair";
 pub(crate) const EDGES: &str = "edges";
 
 impl<'a> PairWeight<'a> {
-    /// The column of the pairs that it is read from; `None` for the numbers of edges of a
-    /// graph that keeps them as events.
-    fn column<S: ByteSource>(self, file: &Container<S>) -> Result<Option<&'a str>, HierarchyError> {
+    /// The column of the pairs that it is read from in the graph of `record`; `None` for the
+    /// numbers of edges of a graph that keeps them as events.
+    pub(super) fn column(self, record: &Provenance) -> Option<&'a str> {
         match self {
-            Self::Column(name) => Ok(Some(name)),
+            Self::Column(name) => Some(name),
             Self::Edges => {
-                let record = file.provenance("adjacency.out.index")?.unwrap_or_default();
-                let summed = record
-                    .parameters
-                    .get("duplicates")
-                    .is_some_and(|d| d == "sum");
-                Ok(summed.then_some(EDGES))
+                let duplicates = record.parameters.get("duplicates");
+                duplicates.is_some_and(|d| d == "sum").then_some(EDGES)
             }
         }
     }
@@ -48,7 +44,7 @@ impl<'a> PairWeight<'a> {
         self,
         file: &Container<S>,
     ) -> Result<Option<Input>, HierarchyError> {
-        let Some(name) = self.column(file)? else {
+        let Some(name) = self.column(&file.graph_record()?) else {
             return Ok(None);
         };
         let input = column_input(file, &SectionNames::new(PAIR, name).column)?;
@@ -156,8 +152,8 @@ impl<'f> Side<'f> {
         let Some(lists) = Lists::of(file, name, memory)? else {
             return Ok(None);
         };
-        let column = weight.map(|w| w.column(file)).transpose()?.flatten();
-        let values = match (weight, column) {
+        let record = file.graph_record()?;
+        let values = match (weight, weight.and_then(|w| w.column(&record))) {
             (None, _) => Values::One,
             (Some(_), None) => match lists.events(file, name, memory)? {
                 Some(events) => Values::Events(events),

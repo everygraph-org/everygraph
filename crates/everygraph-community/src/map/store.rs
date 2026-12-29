@@ -402,7 +402,7 @@ pub fn store_weighted<G: Source, K: ByteSink>(
     if w.scale != tree.weight_scale {
         return Err(invalid("a tree of other weights"));
     }
-    let about = &weighed(key, about, &w)?;
+    let about = &weighed(writer, key, about, &w)?;
     let t = numbered(memory, tree)?;
     let mut c = counts((source, w.w), memory, settings, &t)?;
     let children = children_of(memory, t.parent.whole())?;

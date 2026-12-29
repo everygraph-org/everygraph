@@ -13,7 +13,7 @@ use everygraph_core::{ByteSink, ByteSource, ReadError};
 use super::read::{Container, Section, read_record};
 use super::stored::{Descriptor, FACTS};
 use super::write::Writer;
-use super::{ContainerError, Entry, Kind, Provenance, RESULTS};
+use super::{ContainerError, Entry, GRAPH_INDEX, Kind, Provenance, RESULTS};
 pub use digest::{ColumnDigest, GraphIdentity, SECTION_INPUT};
 use digest::{GRAPH, changed_inputs, recorded_digest, recorded_identity};
 pub use key::ResultKey;
@@ -482,6 +482,21 @@ impl<S: ByteSink> Writer<S> {
     /// As [`Container::column_digest`].
     pub fn column_digest(&self, column: &str) -> Result<Option<ColumnDigest>, ContainerError> {
         recorded_digest(self.get(column), column, |r| self.record(r))
+    }
+
+    /// The record of the graph the next commit holds ([`Container::graph_record`]); `None`
+    /// when it holds no graph.
+    ///
+    /// # Errors
+    ///
+    /// As [`Container::graph_record`].
+    pub fn graph_record(&self) -> Result<Option<Provenance>, ContainerError> {
+        let Some(index) = self.get(GRAPH_INDEX) else {
+            return Ok(None);
+        };
+        let record = index.provenance.as_deref();
+        self.record(record.ok_or(ContainerError::NoIdentity)?)
+            .map(Some)
     }
 
     /// Decodes the provenance record `name` of the next commit.

@@ -105,7 +105,7 @@ pub fn store_weighted<G: Source, K: ByteSink>(
 ) -> Result<(), HierarchyError> {
     let w = scaled(source, weights)?;
     found_with(w.scale, communities)?;
-    let about = weighed(key, about, &w)?;
+    let about = weighed(writer, key, about, &w)?;
     let maps = levels_of(source.nodes(), communities);
     let run = StoreInput {
         source,
@@ -117,8 +117,10 @@ pub fn store_weighted<G: Source, K: ByteSink>(
     store_with(writer, key, &about, &run, &maps)
 }
 
-/// `about`, the record of the result of `key` made with the weights `w`, with their scale.
-pub(crate) fn weighed(
+/// `about`, the record of the result of `key` made with the weights `w` of the graph of
+/// `writer`, with their scale.
+pub(crate) fn weighed<K: ByteSink>(
+    writer: &Writer<K>,
     key: &ResultKey,
     about: &Provenance,
     w: &Scaled<'_>,
@@ -139,7 +141,8 @@ pub(crate) fn weighed(
     if directed(parameters) != matches!(w.w, Weights::Directed { .. }) {
         return refused("a key and weights of which one alone has directions");
     }
-    if let PairWeight::Column(name) = weight {
+    let graph = writer.graph_record()?.unwrap_or_default();
+    if let Some(name) = weight.column(&graph) {
         let section = SectionNames::new(PAIR, name).column;
         if !about.inputs.iter().any(|i| i.name == section) {
             return refused("a record that does not name the column of the weights");
@@ -168,7 +171,7 @@ pub fn store_levels<G: Source, K: ByteSink>(
     maps: &[&[u32]],
 ) -> Result<(), HierarchyError> {
     let w = scaled(source, EdgeWeights::Unit)?;
-    let about = &weighed(key, about, &w)?;
+    let about = &weighed(writer, key, about, &w)?;
     let run = StoreInput {
         source,
         w: w.w,
