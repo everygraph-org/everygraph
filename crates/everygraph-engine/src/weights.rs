@@ -234,6 +234,57 @@ impl Stated {
     }
 }
 
+/// The weights of a graph in figures, by which a person sees that a mark in them was read
+/// wrongly.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Total {
+    /// The name of their column.
+    pub name: String,
+    /// Their sum, each edge once; `None` on an undirected graph that kept its loops, whose column
+    /// holds the other edges twice.
+    pub sum: Option<f64>,
+    /// The smallest and the largest: of an edge, or of the edges summed into a pair.
+    pub range: (f64, f64),
+}
+
+impl Total {
+    /// Those of the weight column of the graph `file`, read within `memory`; `None` without one,
+    /// and for a graph without an edge.
+    ///
+    /// # Errors
+    ///
+    /// The source fails, a section is damaged, or `memory` does not hold the column's layout.
+    pub fn of<S: ByteSource>(
+        file: &Container<S>,
+        memory: &Memory,
+    ) -> Result<Option<Self>, RunError> {
+        let mut record = file.graph_record()?.parameters;
+        let Some(name) = record.remove("weight") else {
+            return Ok(None);
+        };
+        let is = |key: &str, value: &str| record.get(key).is_some_and(|v| v == value);
+        let mut held = Reservation::empty(memory, LAYOUTS, MemoryKind::Anonymous);
+        let scopes = [EVENTS, PAIRS[0]].map(|scope| SectionNames::new(scope, &name));
+        let [events, pairs] = &scopes;
+        let names = file.get(&events.layout).map_or(pairs, |_| events);
+        if file.get(&names.layout).is_none() {
+            return Ok(None);
+        }
+        let layout = layout(file, names, &mut held)?;
+        let found = Statistics::of(file, names, &layout, &mut held)?;
+        let edges = match (is("directed", "true"), is("counts.self_loops", "0")) {
+            (true, _) => Some(1.0),
+            (false, true) => Some(2.0),
+            (false, false) => None,
+        };
+        Ok((layout.rows() > 0).then(|| Self {
+            name,
+            sum: edges.map(|edges| found.sum / edges),
+            range: (found.min, found.max),
+        }))
+    }
+}
+
 /// The values of a column, by its statistics.
 struct Statistics {
     /// Whether each is 1.

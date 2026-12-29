@@ -325,6 +325,25 @@ pub struct TextOptions {
     pub max_problems: usize,
 }
 
+impl TextOptions {
+    /// The separator, the lines passed over and the decimal mark that the caller asks for:
+    /// with others, the same text is another table with the same columns.
+    pub(crate) fn form(&self) -> Option<String> {
+        let separator = match self.delimiter {
+            Delimiter::Auto => None,
+            Delimiter::Whitespace => Some("separator blanks".to_owned()),
+            Delimiter::Byte(byte) => Some(format!("separator {}", byte.escape_ascii())),
+        };
+        let skipped = (self.skip_lines > 0).then(|| format!("skip {}", self.skip_lines));
+        let decimal = self.decimal.map(|mark| format!("decimal {mark:?}"));
+        let said: Vec<String> = [separator, skipped, decimal]
+            .into_iter()
+            .flatten()
+            .collect();
+        (!said.is_empty()).then(|| said.join(", "))
+    }
+}
+
 impl Default for TextOptions {
     fn default() -> Self {
         Self {
@@ -379,6 +398,8 @@ pub struct Layout {
     pub delimiter: Delimiter,
     /// The lines passed over because the caller said so.
     pub skipped: u64,
+    /// What the caller said of the form of the text (`TextOptions::form`).
+    pub(crate) form: Option<String>,
     /// The comments before the header or the first row.
     pub comments: Comments,
     /// What they say of the graph's direction.

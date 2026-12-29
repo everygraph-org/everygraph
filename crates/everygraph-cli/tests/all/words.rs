@@ -7,6 +7,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use serde_json::json;
+
 use crate::support::{
     dir, document, quoted, run, run_to_its_end, run_with, schema, stderr, stdout,
 };
@@ -275,8 +277,111 @@ fn the_plan_teaches_how_to_choose_the_columns() {
         assert!(!said.contains("to choose"), "{said}");
     }
     let said = read("src-dst", "id,SRC,dst\n1,2,3\n", &[], true);
-    assert!(said.contains("directed (from the column names)"), "{said}");
+    let edges = "directed (from the column names; to change: --undirected)";
+    assert!(said.contains(edges), "{said}");
     assert!(said.contains("SRC -> source | dst -> target"), "{said}");
+}
+
+/// What the first line was taken for, and what said a direction, is in the summary, in the
+/// document, and in the graph, where `info` has it; each option that they name for the opposite
+/// is of the same table read so.
+#[test]
+fn a_summary_says_what_the_first_line_is_and_the_option_for_the_opposite() {
+    let rows = "anna,bruno\nbruno,carla\n";
+    let header = format!("sender,receiver\n{rows}");
+    let of = |out: &str, name: &str| {
+        let mut lines = out
+            .lines()
+            .skip_while(|l| !l.starts_with(&format!("  {name}")));
+        let first = lines.next().unwrap_or_default().trim().to_owned();
+        let more = lines.take_while(|l| l.starts_with("            "));
+        more.fold(first, |text, line| format!("{text} {}", line.trim()))
+    };
+    for (n, (text, options, counts, first, edges, said)) in [
+        (
+            &*header,
+            &[][..],
+            [3, 2],
+            "header    sender, receiver",
+            "directed (from the column names; to change: --undirected)",
+            json!([null, "words", true]),
+        ),
+        (
+            rows,
+            &[],
+            [3, 2],
+            "header    none: the first row is anna, bruno",
+            "undirected (nothing says a direction; to change: --directed)",
+            json!(["anna, bruno", "guess", false]),
+        ),
+        (
+            rows,
+            &["--header", "yes", "--directed"],
+            [2, 1],
+            "header    anna, bruno",
+            "directed",
+            json!([null, "caller", true]),
+        ),
+        (
+            &header,
+            &["--header", "no"],
+            [5, 3],
+            "header    none: the first row is sender, receiver",
+            "undirected (nothing says a direction; to change: --directed)",
+            json!(["sender, receiver", "caller", false]),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let dir = dir("words", &format!("first-line-{n}"));
+        fs::write(dir.join("t.csv"), text).unwrap();
+        let out = run(&dir, &[&["ingest", "t.csv"], options].concat());
+        let summary = stderr(&out);
+        assert_eq!(out.status.code(), Some(0), "{summary}");
+        assert!(of(&summary, "header").starts_with(first), "{summary}");
+        assert!(of(&summary, "edges").contains(edges), "{summary}");
+        let args = ["ingest", "t.csv", "--overwrite", "--json"];
+        let document = document(&run(&dir, &[&args, options].concat()));
+        let read = &document["read"];
+        let found = json!([
+            read["first_row"],
+            read["header_from"],
+            read["header"].is_string()
+        ]);
+        assert_eq!(found, said, "{document}");
+        let [nodes, rows] = ["nodes", "edges"].map(|name| document["counts"][name].as_u64());
+        assert_eq!([nodes, rows], counts.map(Some), "{document}");
+        // The graph keeps it.
+        let info = self::document(&run(&dir, &["info", "t.eg", "--json"]));
+        assert_eq!(info["build"]["read"], *read, "{info}");
+        let info = stdout(&run(&dir, &["info", "t.eg"]));
+        assert!(of(&info, "header").starts_with(first), "{info}");
+    }
+}
+
+/// The command that a summary gives for a file of Windows makes one that is read as its
+/// program shows it, the characters that Latin-1 has not with the others.
+#[cfg(unix)]
+#[test]
+fn the_advice_on_an_encoding_gives_the_names_back() {
+    let dir = dir("words", "encoding");
+    fs::write(
+        dir.join("t.csv"),
+        b"from,to\nL\x92Aquila,5 \x80\n5 \x80,Citt\xe0\n",
+    )
+    .unwrap();
+    let out = run(&dir, &["ingest", "t.csv"]);
+    let said = stderr(&out);
+    let command = said.split_once("to convert: ").unwrap().1;
+    let command = command.lines().next().unwrap().replace("NEW", "new.csv");
+    let shell = std::process::Command::new("sh")
+        .args(["-c", &command])
+        .current_dir(&dir)
+        .status();
+    assert!(shell.unwrap().success(), "{command}");
+    let expected = "from,to\nL\u{2019}Aquila,5 \u{20ac}\n5 \u{20ac},Citt\u{e0}\n";
+    assert_eq!(fs::read_to_string(dir.join("new.csv")).unwrap(), expected);
 }
 
 /// A number or a time in a form that is not read says the form that is; a table without a
@@ -290,15 +395,31 @@ fn a_number_or_a_time_in_another_form_says_the_form_that_is_read() {
         &["--weight", "w"],
         false,
     );
-    assert!(said.starts_with("t.csv | 31 B | no valid row\n"), "{said}");
+    assert!(said.starts_with("t.csv | 31 B | 1 row\n"), "{said}");
     assert!(said.contains(number), "{said}");
-    let dates = "from,to,at\n1,2,27/12/2026\n2,3,28/12/2026\n";
-    let said = read("time", dates, &["--time", "at"], false);
+    // The two numbers say two forms: no option reads both.
+    assert!(!said.contains("--decimal"), "{said}");
+    let said = read(
+        "none",
+        "from,to,w\n1,2,x\n2,3,y\n",
+        &["--weight", "w"],
+        false,
+    );
     assert!(said.contains("| no valid row\n"), "{said}");
+    let options = ["--weight", "w", "--decimal", ","];
+    let said = read("comma", "from;to;w\n1;2;1,5\n2;3;x\n", &options, false);
+    assert!(said.contains("a number is read as 1,5\n"), "{said}");
+    let dates = "from,to,at\n1,2,2026-12-27\n2,3,soon\n";
+    let said = read("time", dates, &["--time", "at"], false);
     assert!(said.contains(" at -> time\n"), "{said}");
     assert!(said.contains("a time is read as 2026-12-27\n"), "{said}");
     let options = ["--time", "at", "--time-unit", "s"];
-    let said = read("time-unit", dates, &options, false);
+    let said = read(
+        "time-unit",
+        "from,to,at\n1,2,7\n2,3,soon\n",
+        &options,
+        false,
+    );
     assert!(
         said.contains("a time is read as a number, 1764547200\n"),
         "{said}"

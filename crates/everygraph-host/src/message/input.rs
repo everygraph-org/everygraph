@@ -241,6 +241,8 @@ struct Read<'a> {
     file: String,
     /// How it was read; `None` where the refusal came before that was settled.
     layout: Option<Layout>,
+    /// Those of its first rows that are not valid, read so; `None` where they were refused.
+    invalid: Option<u64>,
     /// Whether its first rows, read so, are of a table.
     is_table: bool,
 }
@@ -253,6 +255,8 @@ impl<'a> Read<'a> {
             _ => settled(asked, budget),
         };
         let is_table = settled.as_ref().is_some_and(Settled::is_table);
+        let refused = matches!(e, BuildError::Text(e) if Settled::of(e).is_some());
+        let invalid = (settled.as_ref().filter(|_| !refused)).map(Settled::invalid);
         let layout = match e {
             BuildError::Text(TextError::NotATable { layout, .. }) => Some(Layout::clone(layout)),
             _ => settled.map(|settled| settled.layout),
@@ -262,6 +266,7 @@ impl<'a> Read<'a> {
             budget,
             file: printable(&asked.path.display().to_string()),
             layout,
+            invalid,
             is_table,
         }
     }
@@ -269,29 +274,33 @@ impl<'a> Read<'a> {
     /// The call that was made, `change`d: what a way forward asks for. `None` where that is no
     /// way: the file is then refused from its first lines, or other columns are its source and
     /// its target, or its header is a row or a row its header, so that the graph is another.
-    fn changed_to(&self, change: impl FnOnce(&mut Asked)) -> Option<String> {
+    fn changed_to(&self, change: impl FnOnce(&mut Asked)) -> Option<(String, Settled)> {
         let mut asked = self.asked.clone();
         change(&mut asked);
         let then = settled(&asked, self.budget)?;
         let table = |l: &Layout| (l.source, l.target, l.header.is_some());
         let same = (self.layout.as_ref()).is_none_or(|layout| table(layout) == table(&then.layout));
-        same.then(|| asked.again())
+        same.then(|| (asked.again(), then))
     }
 
     /// The way that adds the option `command` to a command, whose call is `change`d.
     fn adding(&self, command: &str, note: &str, change: impl FnOnce(&mut Asked)) -> Option<Way> {
-        let python = self.changed_to(change)?;
+        let (python, _) = self.changed_to(change)?;
         Some(Way::new(command, &python, note))
     }
 
-    /// The way that adds `option`, as Python and as the command write it.
-    fn adding_option(
+    /// The way that reads the values of a column in another form, by the option `name` with
+    /// `value`: every one of the first rows is then valid, or more of them than before.
+    fn in_form(
         &self,
-        (_, command): (String, String),
+        (name, value): (&str, &str),
         note: &str,
         change: impl FnOnce(&mut Asked),
     ) -> Option<Way> {
-        self.adding(&command, note, change)
+        let (python, then) = self.changed_to(change)?;
+        let more = self.invalid.is_none_or(|before| then.invalid() < before);
+        let (_, command) = text_option(name, value);
+        (more || then.invalid() == 0).then(|| Way::new(&command, &python, note))
     }
 
     /// The call that was made, `change`d so that its first rows are of a table, and what they
@@ -351,8 +360,8 @@ impl<'a> Read<'a> {
     fn decimals(&self, number: &Unclear) -> Vec<Way> {
         let way = |(decimal, value): &(Decimal, String)| {
             let note = format!("{} is {value}", printable(&number.value));
-            let option = text_option("decimal", decimal.name());
-            self.adding_option(option, &note, |asked| asked.text.decimal = Some(*decimal))
+            let option = ("decimal", decimal.name());
+            self.in_form(option, &note, |asked| asked.text.decimal = Some(*decimal))
         };
         number.read_as.iter().filter_map(way).collect()
     }
@@ -363,8 +372,8 @@ impl<'a> Read<'a> {
             let micros = format.read(value.as_bytes())?;
             let date = text::date(micros.checked_mul(1000)?);
             let note = format!("{} is {date}", printable(value));
-            let option = text_option("time_format", &format.to_string());
-            self.adding_option(option, &note, |asked| {
+            let option = ("time_format", &*format.to_string());
+            self.in_form(option, &note, |asked| {
                 asked.text.time_format = Some(*format);
             })
         };
@@ -897,10 +906,17 @@ impl<'a> Read<'a> {
     /// have another form; empty for others.
     fn forms(&self, summary: &Summary) -> String {
         let has = |kind| summary.problems.iter().any(|p| p.kind == kind);
-        let number = has(ProblemKind::NotANumber).then_some("a number is read as 1.5");
-        let time = has(ProblemKind::NotATime).then_some(match self.asked.text.time_unit {
-            Some(_) => "a time is read as a number, 1764547200",
-            None => "a time is read as 2026-12-27",
+        let numbers = (self.layout.as_ref()).and_then(|layout| layout.numbers.as_ref());
+        let comma = numbers.is_some_and(|numbers| numbers.decimal == Some(Decimal::Comma));
+        let number = has(ProblemKind::NotANumber).then(|| {
+            let one = if comma { "1,5" } else { "1.5" };
+            format!("a number is read as {one}")
+        });
+        let text = &self.asked.text;
+        let time = has(ProblemKind::NotATime).then(|| match (text.time_unit, text.time_format) {
+            (_, Some(format)) => format!("a time is read as {format}"),
+            (Some(_), None) => "a time is read as a number, 1764547200".to_owned(),
+            (None, None) => "a time is read as 2026-12-27".to_owned(),
         });
         number
             .into_iter()

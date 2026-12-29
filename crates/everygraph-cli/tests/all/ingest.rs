@@ -511,7 +511,7 @@ fn invalid_rows_are_refused_with_their_lines() {
 /// without its phases, its times and sizes.
 #[test]
 fn a_file_is_read_and_refused_in_the_words_of_the_previews() {
-    let summary = "  edges     undirected (the column names give no direction)\n            \
+    let summary = "  edges     undirected (nothing says a direction; to change: --directed)\n            \
                    duplicates kept as events | self-loops dropped\n";
     let (integers, text) = ("  ids       integers\n", "  ids       text\n");
     let columns = "  columns   column 1 -> source | column 2 -> target\n";
@@ -533,7 +533,7 @@ fn a_file_is_read_and_refused_in_the_words_of_the_previews() {
         )),
         ("# Directed graph (each unordered pair of nodes is saved once): CollegeMsg.txt\n\
           # Nodes: 2\n1 2\n", "", 0, format!(
-            "\n{integers}{one_set}  edges     directed (from the comment # Directed graph)\n            \
+            "\n{integers}{one_set}  edges     directed (from the comment # Directed graph; to change: --undirected)\n            \
              duplicates kept as events | self-loops dropped\n{columns}  comments  \
              2 lines at the head, the first: # Directed graph (each unordered ...\n\n"
         )),
@@ -544,7 +544,8 @@ fn a_file_is_read_and_refused_in_the_words_of_the_previews() {
         )),
         ("from,to,value\n1,2,9007199254740993\nx,3,1\n3,3,2\n4,5\n",
          "--weight value --ids uint64 --skip-invalid", 0,
-            "  dropped: 2 invalid rows | 1 self-loop\n  weights: 1 of value is above 2^53 in size \
+            "  dropped: 2 invalid rows | 1 self-loop\n  weight value: sum 9.007199254740992e15,\n    \
+             from 9.007199254740992e15 to 9.007199254740992e15\n  weights: 1 of value is above 2^53 in size \
              and was rounded to the nearest\n    number\n  next: ".to_owned()),
         ("from,to,at\n007,2,2024-03-02T11:04:35.1234567Z\n", "--time at --ids int64", 0,
             "  ids: 1 starts with a zero and was read as the integer without it\n  times: 1 of \
@@ -556,7 +557,7 @@ fn a_file_is_read_and_refused_in_the_words_of_the_previews() {
                 .to_owned()),
         ("from,to\ncaf\u{fffd},b\nna\u{fffd}f,\u{fffd}\n", "", 0,
             "  names: 3 are not UTF-8, the first at line 2;\n    \
-             to convert: iconv -f LATIN1 -t UTF-8 file.csv > NEW\n  next: ".to_owned()),
+             to convert: iconv -f CP1252 -t UTF-8 file.csv > NEW\n  next: ".to_owned()),
         ("from,to,when\n1,2,1764547200.123\n", "--time when", 3,
             "error: Cannot read file.csv: when has numbers with a fraction, and no unit.\n\n  \
              file.csv:2 is 1764547200.123.\n\n  Ways forward:\n    --time-unit s           \
@@ -833,11 +834,23 @@ fn an_existing_file_is_replaced_only_when_asked() {
     only(&dir, &["edges.eg", "edges.txt"]);
 
     // Other parameters, or a changed input, make another graph: refused, then rebuilt
-    // with --overwrite.
-    let collapse = ["ingest", "edges.txt", "--duplicates", "collapse"];
-    let out = run(&dir, &collapse);
-    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
-    assert!(stderr(&out).contains("edges.eg exists and holds another graph."));
+    // with --overwrite. So does another form of the text, whose columns are the same.
+    for other in [
+        &["--duplicates", "collapse"][..],
+        &["--skip-lines", "1"],
+        &["--separator", " "],
+    ] {
+        let out = run(&dir, &[&["ingest", "edges.txt"], other].concat());
+        assert_eq!(out.status.code(), Some(1), "{other:?}: {}", stderr(&out));
+        let refusal = "edges.eg exists and holds another graph.";
+        assert!(stderr(&out).contains(refusal), "{}", stderr(&out));
+    }
+    std::fs::write(dir.join("mark.csv"), "from,to,w\n1,2,1.500\n").unwrap();
+    for (mark, status) in [(".", 0), (".", 0), (",", 1)] {
+        let args = ["ingest", "mark.csv", "--weight", "w", "--decimal", mark];
+        let out = run(&dir, &args);
+        assert_eq!(out.status.code(), Some(status), "{mark}: {}", stderr(&out));
+    }
     std::fs::write(dir.join("edges.txt"), edges(101)).unwrap();
     let out = run(&dir, &["ingest", "edges.txt"]);
     assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));

@@ -8,6 +8,7 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
+use everygraph_engine::weights::Total;
 use everygraph_ingest::build::{Duplicates, Report, SelfLoops};
 use everygraph_ingest::parquet::Place;
 use everygraph_ingest::text::{Comments, IdType, Layout, TimeUnit, Times};
@@ -16,7 +17,7 @@ use serde_json::Value;
 use crate::build::{Asked, Prepared};
 use crate::message::{LastLine, Warning, Way};
 use crate::progress::Reached;
-use crate::reading::Reading;
+use crate::reading::{Reading, weight_text};
 use crate::text::{
     Style, command, converted, count, counted, cut, duration, printable, rough_count, rough_size,
     size, size_up, way_note, wrap, wrap_clauses,
@@ -347,9 +348,14 @@ pub fn left_out(columns: &[&str], nodes: u64, rows: u64) -> Vec<String> {
 }
 
 /// What the build of `report` left out of the graph, each with its count, and what it read
-/// otherwise than the `input`, of `layout`, has it.
+/// otherwise than the `input`, of `layout`, has it, after the weights of the graph in figures.
 #[must_use]
-pub fn changes(report: &Report, layout: &Layout, input: &Path) -> (Vec<String>, Vec<String>) {
+pub fn changes(
+    report: &Report,
+    layout: &Layout,
+    input: &Path,
+    weights: Option<&Total>,
+) -> (Vec<String>, Vec<String>) {
     let dropped = dropped(
         report.rejected,
         report.dropped_self_loops,
@@ -394,15 +400,14 @@ pub fn changes(report: &Report, layout: &Layout, input: &Path) -> (Vec<String>, 
             format!("names: N are not UTF-8{first}"),
         ),
     ];
-    let notes = (notes.into_iter())
-        .filter_map(|(n, one, many)| match n {
-            0 => None,
-            1 => Some(one),
-            // The first `N` is the count: it comes before any name of a column.
-            n => Some(many.replacen('N', &count(n), 1)),
-        })
-        .collect();
-    (dropped, notes)
+    let notes = (notes.into_iter()).filter_map(|(n, one, many)| match n {
+        0 => None,
+        1 => Some(one),
+        // The first `N` is the count: it comes before any name of a column.
+        n => Some(many.replacen('N', &count(n), 1)),
+    });
+    let weights = weights.map(weight_text);
+    (dropped, weights.into_iter().chain(notes).collect())
 }
 
 /// The text of `events` on `surface` in `style`, in lines of at most `width` columns
@@ -469,7 +474,8 @@ fn input_text(out: &mut String, input: &Input, surface: Surface, style: Style, w
     // Two columns for the mark of a cut in ASCII.
     if let Some((line, other)) = input.reading.header(surface, width - 14) {
         let other = other.map_or_else(String::new, |other| format!("{under}{other}"));
-        let _ = writeln!(out, "  {}    {line}{other}", style.dim("header"));
+        let said = style.symbols(&format!("{line}{other}"));
+        let _ = writeln!(out, "  {}    {said}", style.dim("header"));
     }
     let _ = writeln!(out, "  {}       {}", style.dim("ids"), input.ids);
     let ignored = |columns: &[String]| match columns.len() {

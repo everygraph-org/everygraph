@@ -330,6 +330,31 @@ pub fn figure(x: f64) -> String {
     format!("{x:.decimals$}")
 }
 
+/// A value of a column, to be recognized: its thousands apart, and two decimals, or three digits
+/// of what is below 1.
+#[must_use]
+pub fn value(x: f64) -> String {
+    let size = x.abs();
+    if !size.is_finite() || size >= 1e15 || size > 0.0 && size < 1e-6 {
+        return format!("{x:e}");
+    }
+    let mut decimals = 2;
+    let mut scaled = size;
+    while scaled < 1.0 && scaled > 0.0 {
+        scaled *= 10.0;
+        decimals += 1;
+    }
+    let text = format!("{size:.decimals$}");
+    let (whole, fraction) = text.split_once('.').unwrap_or((&text, ""));
+    let fraction = match fraction.trim_end_matches('0') {
+        "" => String::new(),
+        digits => format!(".{digits}"),
+    };
+    let sign = if x < 0.0 { "-" } else { "" };
+    let whole = count(whole.parse().unwrap_or(0));
+    format!("{sign}{whole}{fraction}")
+}
+
 /// An age, in its largest unit only: `6 min ago`, `3 days ago` (§ 2.6).
 pub fn age(seconds: u64) -> String {
     let (n, one, many) = match seconds {

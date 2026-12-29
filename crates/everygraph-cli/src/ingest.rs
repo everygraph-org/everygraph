@@ -17,9 +17,11 @@ use std::time::Instant;
 use everygraph_core::{Budget, Memory, MemoryReport, par, untracked};
 use everygraph_engine::planner::{self, Origin, Refusal};
 use everygraph_engine::run::run_json;
-use everygraph_format::container::Provenance;
+use everygraph_engine::weights::Total;
+use everygraph_format::container::{Container, Provenance};
 use everygraph_host::build::{self, Admitted, Asked, AskedRun, PrepareError, Prepared, shown};
 use everygraph_host::message::{self, PythonCall};
+use everygraph_host::reading::weight_document;
 use everygraph_host::render::{Event, MadeReport, Surface, changes, render};
 use everygraph_host::text::python_string;
 use everygraph_ingest::build::{BuildError, BuildPhase, Duplicates, Progress, Report, SelfLoops};
@@ -29,6 +31,7 @@ use everygraph_ingest::native::{
 use everygraph_ingest::text::{
     Decimal, Delimiter, Header, IdType, OnInvalid, TextOptions, TimeFormat, TimeUnit,
 };
+use everygraph_io::FileSource;
 use everygraph_kernels::result::RunFacts;
 use serde_json::{Map, Value, json};
 
@@ -688,7 +691,12 @@ impl Run<'_> {
             native::Written::Memory(b) => b.len() as u64,
         };
         let elapsed = self.started.elapsed().as_secs_f64();
-        let changed = changes(&report, prepared.reader.layout(), &args.input);
+        // The graph is there: what cannot be read of it now is not said.
+        let weights = FileSource::open(output).map(Container::open);
+        let weights = (weights.ok().and_then(Result::ok))
+            .and_then(|file| Total::of(&file, &memory).ok().flatten());
+        let layout = prepared.reader.layout();
+        let changed = changes(&report, layout, &args.input, weights.as_ref());
         result_block(output, bytes, &report, changed, elapsed, self.style);
         let last = checkpoint.last();
         let (on, asked) = (last.threads(), last.threads_asked());
@@ -696,6 +704,7 @@ impl Run<'_> {
             let kept: Vec<&str> = job.found().kept.iter().map(|p| p.name()).collect();
             let mut document = file_document(job.id(), output, bytes, &report, &kept, elapsed);
             document["read"] = prepared.reading.document();
+            document["weight"] = weights.as_ref().map(weight_document).into();
             document["written"] = native::written(&job.wrote(), report.edges);
             document["run"] = self.facts(on, &budget);
             output::document(&document).map_err(|failure| failure.written(output))?;

@@ -232,6 +232,7 @@ pub(super) fn detect(
         header,
         first_line,
         skipped,
+        form: options.form(),
         columns,
         source: ids_at[0],
         target: ids_at[1],

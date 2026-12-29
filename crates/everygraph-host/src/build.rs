@@ -268,15 +268,22 @@ impl Settled {
         })
     }
 
-    /// Whether the first rows are of a table read so: 9 in 10 are valid at the least.
+    /// Whether the first rows are of a table read so: 9 in 10 are valid at the least, or in a
+    /// small one all but a rule and a total.
     pub(crate) fn is_table(&self) -> bool {
         let [valid, invalid] = self.first_rows;
-        valid > 0 && valid >= invalid.saturating_mul(9)
+        valid > 0 && (valid >= invalid.saturating_mul(9) || invalid <= valid.min(2))
+    }
+
+    /// Those of the first rows that are not valid.
+    pub(crate) fn invalid(&self) -> u64 {
+        self.first_rows[1]
     }
 }
 
 /// How the input that is `asked` for, which a call of `budget` bytes opened before, is read;
-/// `None` when it is refused, but for the form of its values. What that holds is given back before it returns.
+/// `None` when it is refused, but for the form of its values. What that holds is given back
+/// before it returns.
 pub(crate) fn settled(asked: &Asked, budget: u64) -> Option<Settled> {
     let memory = Memory::from(Arc::new(Budget::new(opening(budget))));
     let of_files = || {
@@ -393,8 +400,8 @@ pub struct Prepared {
     pub from: DirectedFrom,
     /// How its first line and its direction were read.
     pub reading: Reading,
-    /// The parameters its build records: the cache's key (`build::parameters`), with the
-    /// input's identity, and [`reading`](Self::reading).
+    /// The parameters its build records: with the input's identity, the cache's key
+    /// (`build::parameters`).
     pub parameters: BTreeMap<String, String>,
 }
 
@@ -519,8 +526,7 @@ pub fn prepare(asked: &Asked, memory: &Memory) -> Result<Prepared, PrepareError>
     };
     let is_text = matches!(reader, Reader::Text(_));
     let reading = Reading::of(reader.layout(), is_text, directed, from);
-    let mut parameters = build::parameters(&graph, reader.layout());
-    reading.record(&mut parameters);
+    let parameters = build::parameters(&graph, reader.layout());
     let beside = place.map_or_else(|| asked.path.clone(), |place| place.folder);
     Ok(Prepared {
         reader,
@@ -749,7 +755,7 @@ impl Prepared {
     }
 
     /// Builds the graph in `job` as `plan` has it, within `memory`, and puts it at `output`
-    /// (`native::write`).
+    /// (`native::write`), with how the table was read in its record.
     ///
     /// # Errors
     ///
@@ -761,10 +767,11 @@ impl Prepared {
         memory: &Memory,
         job: &Job,
         output: native::Output<'_>,
-        provenance: Provenance,
+        mut provenance: Provenance,
         progress: &dyn Progress,
         keep: &dyn Fn() -> bool,
     ) -> Result<(native::Written, Report), WriteError> {
+        self.reading.record(&mut provenance.parameters);
         let (options, scratch) = (plan.options(), job.scratch());
         let written = match &self.reader {
             Reader::Text(text) => native::write(

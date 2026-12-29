@@ -285,6 +285,7 @@ fn layout(edges: &Opened, options: &ParquetOptions) -> Layout {
         compression: Compression::None,
         delimiter: Delimiter::Auto,
         skipped: 0,
+        form: None,
         comments: Comments::default(),
         direction: None,
         header: Some(edges.names.clone()),

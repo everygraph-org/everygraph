@@ -6,12 +6,13 @@
 
 use std::collections::BTreeMap;
 
+use everygraph_engine::weights::Total;
 use everygraph_ingest::build::DirectedFrom;
 use everygraph_ingest::text::{FirstLine, Layout};
 use serde_json::{Value, json};
 
 use crate::render::Surface;
-use crate::text::{WIDTH, cut, printable};
+use crate::text::{WIDTH, cut, printable, value};
 
 /// The parameters of a graph's record that keep it. They do not name the graph: the cache does
 /// not compare them.
@@ -127,7 +128,7 @@ impl Reading {
             false => "undirected",
         };
         let from = match (&*self.directed_from, self.comment) {
-            ("comment", Some(words)) => format!("from {words}"),
+            ("comment", Some(words)) => format!("from the comment {words}"),
             ("comment", None) => "from a comment in the file".to_owned(),
             ("column names", _) => "from the column names".to_owned(),
             ("default", _) => "nothing says a direction".to_owned(),
@@ -189,6 +190,34 @@ pub fn graph_text(parameters: &BTreeMap<String, String>, directed: bool) -> Stri
     let lines = header.map(|header| ("header", header)).into_iter();
     let lines: Vec<String> = lines.chain([("edges", edges)]).map(line).collect();
     lines.join("\n")
+}
+
+/// The weights of a graph in figures, for the lines of what a read made: `weight amount: sum
+/// 12,840,113.2, from 0.01 to 98,000`.
+#[must_use]
+pub fn weight_text(total: &Total) -> String {
+    format!("weight {}", figures(total, ": "))
+}
+
+/// The name of the weights and their figures, `between` them.
+#[must_use]
+pub fn figures(total: &Total, between: &str) -> String {
+    let (least, most) = total.range;
+    let sum = total.sum.map(|sum| format!("sum {}, ", value(sum)));
+    let name = cut(&printable(&total.name), 40);
+    format!(
+        "{name}{between}{}from {} to {}",
+        sum.unwrap_or_default(),
+        value(least),
+        value(most)
+    )
+}
+
+/// The same as a document has them.
+#[must_use]
+pub fn weight_document(total: &Total) -> Value {
+    let (least, most) = total.range;
+    json!({"name": total.name, "sum": total.sum, "min": least, "max": most})
 }
 
 /// The columns that a label takes before its line.

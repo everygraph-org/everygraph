@@ -151,6 +151,62 @@ def test_direction_comes_from_the_column_names_or_the_caller(tmp_path):
     assert eg.read(named, directed=False, progress=False).num_edges == 2
 
 
+def test_a_graph_says_how_its_first_line_and_its_direction_were_read(tmp_path, capfd):
+    rows = "anna,bruno\nbruno,carla\n"
+    path = tmp_path / "e.csv"
+    for text, options, counts, header, edges in [
+        ("sender,receiver\n" + rows, {}, (3, 2), "sender, receiver",
+         "directed (from the column names)"),
+        (rows, {}, (3, 2), "none: the first row is anna, bruno",
+         "undirected (nothing says a direction)"),
+        (rows, {"header": True, "directed": True}, (2, 1), "anna, bruno", "directed"),
+    ]:
+        path.write_text(text)
+        for g in (eg.read(path, progress=False, **options),
+                  eg.read(path, progress=False, out=tmp_path / "e.eg", overwrite=True, **options),
+                  eg.open(tmp_path / "e.eg")):
+            assert (g.num_nodes, g.num_edges) == counts
+            said = [line.strip() for line in repr(g).splitlines()]
+            assert f"header    {header}" in said and f"edges     {edges}" in said, repr(g)
+    # A refused column of a direction names the way back.
+    path.write_text(rows)
+    g = eg.read(path, progress=False)
+    assert "read it again with directed=True" in repr(g), repr(g)
+    for name in ("in_degree", "out_degree"):
+        with pytest.raises(ValueError, match=f"this graph is undirected, so there is no {name}.*directed=True"):
+            g.degrees()[name]
+    assert g.degrees()["degree"] is not None
+    assert "in_degree" in eg.read(path, progress=False, directed=True).degrees().columns
+    assert not capfd.readouterr().err
+
+
+def test_the_ways_of_a_refused_table_read_it(tmp_path, capsys):
+    """What a spreadsheet writes, refused with the call that reads it: each is run as it is written."""
+    path = tmp_path / "e.csv"
+    title = "Payments;;\n\nfrom;to;w\na;b;1,50\nb;c;2,25\n"
+    for text, options, words, said in [
+        ("from,to,w\na,b,1.500\n", {"weight": "w"}, ["decimal=\",\"", "decimal=\".\""],
+         ["sum 1,500, from 1,500 to 1,500", "sum 1.5, from 1.5 to 1.5"]),
+        (title, {"weight": "w"}, ["skip_lines=2"], ["sum 3.75, from 1.5 to 2.25"]),
+        ("from,to,day\na,b,03/04/2026\n", {"time": "day"},
+         ["time_format=\"%d/%m/%Y\"", "time_format=\"%m/%d/%Y\""], [None, None]),
+        ("a:b\nb:c\nc:d\n", {}, ["separator=\":\""], [None]),
+    ]:
+        path.write_text(text)
+        with pytest.raises(eg.InvalidInput) as e:
+            eg.read(path, progress=False, **options)
+        ways = [w.python for w in e.value.ways_forward]
+        for word, figures in zip(words, said, strict=True):
+            (way,) = [way for way in ways if word in way]
+            capsys.readouterr()
+            g = eval(way, {"eg": eg})
+            assert g.num_edges >= 1
+            assert figures is None or f"weight w: {figures}" in capsys.readouterr().err
+    for wrong in ({"separator": "ab"}, {"decimal": "'"}, {"time_format": "%Q"}, {"skip_lines": -1}):
+        with pytest.raises((ValueError, OverflowError)):
+            eg.read(path, progress=False, weight="b", time="c", **wrong)
+
+
 def test_self_loops_and_duplicates(tmp_path, capsys):
     path = write_edges(tmp_path / "e.csv", [(1, 1), (1, 2), (2, 1), (1, 2), (2, 3)])
     g = eg.read(path)

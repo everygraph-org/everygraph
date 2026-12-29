@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use everygraph_core::{Budget, ByteSource, FileBytes, Memory, par};
 use everygraph_engine::planner::{self, Origin, Request};
+use everygraph_engine::weights::Total;
 use everygraph_format::container::Provenance;
 use everygraph_host::build::{self, Asked, AskedRun, NotAdmitted, PrepareError, Prepared};
 use everygraph_host::message::{self, PythonCall};
@@ -594,17 +595,22 @@ fn make(
         admitted = build.copy(&job, input, admitted, &opening)?;
     }
     let (written, report) = build.write(&job, input, admitted, target)?;
-    let made = Made {
-        written: native::written(&job.wrote(), report.edges).to_string(),
-        changes: render::changes(&report, input.reader.layout(), &ask.read.path),
-        report,
-    };
+    let phases = native::written(&job.wrote(), report.edges).to_string();
     drop(job);
     let graph = match written {
         Written::File(path, _) => open_written(&path, Arc::clone(&run.budget), limit),
         Written::Memory(bytes) => graph::in_memory(bytes, Arc::clone(&run.budget), limit),
     }
     .map_err(Fail::begun)?;
+    // What cannot be read of the graph now is not said.
+    let memory = Memory::from(Arc::clone(&run.budget));
+    let weights = Total::of(graph.file().container(), &memory).ok().flatten();
+    let (layout, path) = (input.reader.layout(), &ask.read.path);
+    let made = Made {
+        written: phases,
+        changes: render::changes(&report, layout, path, weights.as_ref()),
+        report,
+    };
     Ok((graph, Some(made)))
 }
 

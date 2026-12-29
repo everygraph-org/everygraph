@@ -28,7 +28,8 @@ def test_story_1_read_says_what_it_made(friends, capsys):
     loops = sum(1 for line in friends.read_text().splitlines()[1:] if len(set(line.split(","))) == 1)
     assert f"✓ friends.csv · in memory · {g.num_nodes:,} nodes · {g.num_edges:,} edges" in err
     assert f"dropped: {loops:,} self-loop" in err
-    assert not g.directed  # the column names give no direction
+    assert not g.directed  # nothing says a direction
+    assert "nothing says a direction" in err
 
 
 def test_story_2_pagerank_top_and_reopen(friends, tmp_path):

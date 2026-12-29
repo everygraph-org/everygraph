@@ -9,7 +9,7 @@ use super::PARAMETERS;
 #[cfg(doc)]
 use super::{keys, lists};
 use crate::ids;
-use crate::table::{Column, Columns};
+use crate::table::{Column, Columns, FORM};
 use crate::text::{Layout as TextLayout, OnInvalid, Times};
 
 /// What happens to a row from a node to itself (`docs/spec/graph-semantics.md` § 2.3).
@@ -119,7 +119,8 @@ impl BuildOptions {
 /// direction, self-loops, duplicates, the identifier type, the source and target
 /// columns, the weight and time columns when there are, the column of the identifiers of a
 /// table of nodes, whether these are names of a header and their positions, since two columns
-/// may have one name, how the times are read, and the rules that change which rows and
+/// may have one name, how the times are read, what the caller said of the form of a text, and
+/// the rules that change which rows and
 /// identifiers there are: comments passed over, invalid rows skipped, and zeros at the start
 /// of an integer dropped. Two builds with the same
 /// parameters from the same input make the same graph, so a file whose provenance holds
@@ -177,6 +178,7 @@ pub fn parameters(graph: &GraphOptions, columns: impl Into<Columns>) -> BTreeMap
     PARAMETERS
         .into_iter()
         .zip(values)
+        .chain([(FORM, columns.form)])
         .filter_map(|(k, v)| Some((k.to_owned(), v?)))
         .collect()
 }

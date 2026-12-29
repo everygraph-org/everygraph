@@ -459,7 +459,7 @@ fn a_result_is_kept_in_the_graph_file_and_served_from_it() {
     assert_eq!(info["build"]["dropped"]["self_loops"], 1);
     assert!(info["reclaimable_bytes"].as_u64().unwrap() > 0);
     let text = stdout(&run(&dir, &["info", "g.eg"]));
-    assert!(!text.contains("columns"), "{text}");
+    assert!(!text.contains("  columns "), "{text}");
     assert!(text.contains("  computed so far\n    pagerank"), "{text}");
     assert!(text.contains(" iterations"), "{text}");
 }
