@@ -22,7 +22,7 @@ use super::rows::{Ends, ItemCounts, cache_bytes_per_row, kept_bytes};
 use super::transpose::{OutPass, Transposition};
 use super::{
     BuildError, BuildOptions, Duplicates, Progress, Resources, SLACK_SHIFT, SelfLoops, TUNING,
-    Tuning,
+    Tuning, copy_bytes,
 };
 use crate::ids::{
     Collected, Key, KeyKind, KeyLengths, Keys, SetBytes, Stored, Working, bitmap_limit,
@@ -1139,6 +1139,7 @@ fn staged_in(
             scratch,
             tallies: 0,
             dictionary: resident,
+            copy: copy_bytes(stored.built),
             counts,
             available: 0,
         },
@@ -1354,6 +1355,7 @@ pub(super) struct Held {
     /// What the first pass held for the tallies, given back by the cut.
     pub(super) tallies: u64,
     pub(super) dictionary: u64,
+    pub(super) copy: u64,
     pub(super) counts: u64,
     pub(super) available: u64,
 }
@@ -1527,6 +1529,7 @@ impl Cut<'_> {
             tuning: self.tuning,
             rounding: self.shape.rounding,
             held: self.held.digests + self.held.dictionary + stats_bytes(self.nodes),
+            copy: self.held.copy,
             scratch_in_memory: self.held.scratch.is_some(),
         });
         next.needs(threads, ledger).stages
@@ -1603,8 +1606,9 @@ impl Cut<'_> {
                 + sets * pages
                 + mapped,
             batches: widen(threads) * sizes.batch,
-            lists: list_buffers(sizes.columns),
+            lists: list_buffers(self.nodes, most, self.events, sizes.columns),
             identity: Some(self.columns.digest()),
+            copy: held.copy,
             rounding: shape.rounding,
         };
         let uncut = Uncut {

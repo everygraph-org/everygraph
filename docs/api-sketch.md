@@ -489,7 +489,7 @@ forward as code to copy, and what state things are in. Its attributes hold the s
 | `UnknownNode` | `LookupError` | A call about one node names an identifier that is not in the graph or the view. | `node` | 6 |
 | `Unsupported` | | The operation is not defined for this graph (`strong=True` or `use_direction=True` on an undirected graph, a weight column that it lacks, a window without a time column), the file is of a kind that is not read, or a size guard stops a conversion. | `operation`, `reason` | 2 |
 | `OutputExists` | `FileExistsError` | The output path holds a file that is not to be replaced (below). Before any work. | `path`, `holds` (`"other graph"`, `"not ours"` or `"the input"`) | 1 |
-| `CorruptFile` | | A graph file fails its checks, is no graph file, or has a format that this version does not read. | `path`, `section` | 5 |
+| `CorruptFile` | | A graph file is damaged where a call reads it, is no graph file, or has a format that this version does not read. Each block of the file is checked at its first read, so the error comes at any point of a call, and no number of a damaged block is given. | `path`, `section` | 5 |
 
 A second writer on a graph file, or a second run of the same job, is refused with an
 `EverygraphError` of no more specific class, exit status 1. It becomes `ResourceBusy`,
@@ -823,7 +823,8 @@ g = eg.read("transfers/day=2024-03-*/*.parquet")
 - A table of nodes and its edges are both in Parquet, with identifiers of one type.
 
 **`eg.open`** opens a `.eg` file. It reads the header and the table of contents only,
-whatever the size of the file, and raises `CorruptFile` when the quick check fails.
+whatever the size of the file, and raises `CorruptFile` when they are damaged. What it does not
+read is checked when a call reads it.
 
 **`eg.from_edges`** (planned #1025) makes a graph from two arrays of identifiers of equal
 length, NumPy or Arrow. It stays in memory while it is small, and is else a hidden `.eg`
@@ -970,7 +971,7 @@ A graph prints its headline and its kind:
 >>> eg.open("transfers.eg")
 transfers.eg · 9.3 GB · 212,418,907 nodes · 1,830,397,917 edges
   edges     directed
-  format    0.1: a later version may not open this file; keep your data
+  format    0.2: a later version may not open this file; keep your data
 >>> eg.read("friends.csv")
 Graph in memory · 68,304 nodes · 999,962 edges
   edges     undirected
@@ -989,14 +990,16 @@ transfers.eg · 9.3 GB · created 2026-12-28 from transfers.csv
   columns   value (weight), block_time (time)
   dropped   7 self-loops
   file      generation 2 · 38 sections · 850 MB reclaimable
-  format    0.1: a later version may not open this file; keep your data
+  format    0.2: a later version may not open this file; keep your data
+  checked   each block of 4.1 kB, when a run first reads it
 
   computed so far
     pagerank  850 MB · 15 iterations · 41 s · 2026-12-28 · 3 min ago
 ```
 
 - A kept result that is no longer served says why: `stale: of an earlier graph`,
-  `stale: COLUMN changed since` or `stale: of another version`.
+  `stale: COLUMN changed since`, `stale: of another version`, or, where its record cannot be
+  read, `damaged: everygraph verify says more`.
 - When at least a fifth of the file would be freed, `next: everygraph compact FILE`
   follows.
 - The sections are listed only in the document of `--json` (§ 5.3).
@@ -1635,7 +1638,7 @@ everygraph info GRAPH
 everygraph run NAME GRAPH [NODE]      [options of NAME] [--top N] [--out FILE]
 everygraph explain NAME GRAPH [NODE]  [options of NAME] [--top N] [--out FILE]
 everygraph export GRAPH  [--topology-only] --out FILE
-everygraph verify FILE   [--deep] [--strict]
+everygraph verify FILE   [--quick | --deep]
 everygraph compact FILE  [--drop-results] [--out NEW]
 
 everygraph query NAME GRAPH NODE [NODE] [options of NAME] [--out FILE]
@@ -1652,7 +1655,7 @@ everygraph completions SHELL
 | `run NAME GRAPH` | A whole-graph algorithm: `pagerank`, `communities`, `bfs` (it takes one `NODE`), `components`, `kcore`, `degrees`, `triangles`. Its options are the parameters of the method. | `g.NAME(…)` | yes |
 | `explain NAME GRAPH` | The plan of `run NAME GRAPH` with the same options, as `run … --dry-run` prints it. It runs and writes nothing. | `g.explain("NAME", …)` | yes |
 | `export GRAPH --out FILE` | Writes one row for each stored edge, in the format of the extension: `.parquet`, `.arrow`, `.csv` or `.json`. It says what it leaves out: today the property columns (planned #839) and the nodes without an edge. `--topology-only` writes each connected pair once and no column, to share a failing case. That output is **not anonymized**, and the command says so: the structure alone can identify people. | `g.save(path)` (planned #1025) | yes |
-| `verify FILE` | Checks that a `.eg` is intact: quickly, or with `--deep` every byte and every invariant. A `.egmap`: planned #247. | | yes |
+| `verify FILE` | Reads every byte of a `.eg` and says whether it is what was written. With `--deep`, also whether its parts agree with each other. With `--quick`, only the header and the table of contents, and it does not say that the file is intact. A `.egmap`: planned #247. | | yes |
 | `compact FILE` | Writes a copy that holds only what the newest commit uses, and so reclaims the bytes of replaced results. Without `--out` the copy replaces `FILE` once it is complete, so a stop leaves `FILE` as it was. `info` says how much it would reclaim. With `--drop-results` it leaves out every kept result too. | | yes |
 | `query NAME GRAPH NODE …` | A question about particular nodes: `neighbors`, `khop`, `path` (two nodes). | `g.NAME(…)` | planned #840; `path`, planned #1043 |
 | `map GRAPH` | Builds what is missing and writes the working map beside the graph. With `--out FILE`, a map to share, and `--reveal` is required. A map of a view needs `--out`. | `g.map()`, `m.export(…)` | planned #722; `--out`, planned #75 |
@@ -1669,7 +1672,7 @@ An option means on every command what § 2.4 says of its parameter.
 | Option | Python | On |
 |---|---|---|
 | `--memory SIZE`, `-m` | `memory=` | `ingest`, `run`, `explain`, `export` |
-| `--threads N`, `-t` | `threads=` | `ingest`, `run`, `explain`, `export` |
+| `--threads N`, `-t` | `threads=` | `ingest`, `run`, `explain` |
 | `--out FILE`, `-o` | `out=`, `t.write()`, `g.save()`, `m.export()` | `ingest`, `run`, `explain` (which plans it), `export`, `compact` |
 | `--overwrite` | `overwrite=True` | `ingest`, `run`, `export`, `compact` |
 | `--dry-run` | `dry_run=True`, `g.explain()` | `ingest`, `run` |
@@ -1698,7 +1701,7 @@ An option means on every command what § 2.4 says of its parameter.
 | `run triangles` | `--use-direction` |
 | `export` | `--topology-only` |
 | `compact` | `--drop-results`: the graph alone, for who gives it away |
-| `verify` | `--deep`; `--strict`: status 5 also when the newest commit cannot be read |
+| `verify` | `--quick` or `--deep` |
 | `query neighbors`, `query khop` | `--direction out\|in\|both`; `--k N` for `khop` (planned #840) |
 | `query path` | `--weight NAME`, `--max-hops N` (planned #1043); `--avoid-hubs N`, which is `avoid=g.top("degree", N)` (planned #91) |
 | `map` | `--reveal full\|summary`, required with `--out` (planned #75); `--layer NAME`, a result or a column to colour by, and `--label COLUMN` (planned #1033) |
@@ -1891,7 +1894,7 @@ absent. The command adds the peak of its own process, `process_peak_bytes` and
 `kernel_start` (what the kernel held for the group at the start). A result read from the
 graph file has the `meta` of the run that made it, without these.
 
-**The verify document** is the same whether the file is intact (status 0) or not
+**The verify document** is the same whether the check found no damage (status 0) or some
 (status 5). A file that cannot be read gives the error document.
 
 ```json
@@ -1902,19 +1905,22 @@ graph file has the `meta` of the run that made it, without these.
   "type": "object",
   "additionalProperties": false,
   "required": [
-    "schema", "verify", "deep", "intact", "generation", "lost_generation",
-    "sections", "sections_hashed", "bytes_hashed", "problems", "notes", "unchecked"
+    "schema", "verify", "depth", "intact", "generation", "lost_generation",
+    "sections", "sections_read", "bytes_read", "bytes_unread", "reclaimable_bytes",
+    "problems", "notes", "unchecked"
   ],
   "properties": {
     "schema": {"const": 1},
     "verify": {"type": "string"},
-    "deep": {"type": "boolean"},
-    "intact": {"type": "boolean"},
+    "depth": {"enum": ["quick", "bytes", "deep"]},
+    "intact": {"type": ["boolean", "null"]},
     "generation": {"type": ["integer", "null"], "minimum": 1},
     "lost_generation": {"type": ["integer", "null"], "minimum": 2},
     "sections": {"type": "integer", "minimum": 0},
-    "sections_hashed": {"type": "integer", "minimum": 0},
-    "bytes_hashed": {"type": "integer", "minimum": 0},
+    "sections_read": {"type": "integer", "minimum": 0},
+    "bytes_read": {"type": "integer", "minimum": 0},
+    "bytes_unread": {"type": "integer", "minimum": 0},
+    "reclaimable_bytes": {"type": "integer", "minimum": 0},
     "problems": {"type": "array", "items": {"$ref": "#/$defs/finding"}},
     "notes": {"type": "array", "items": {"$ref": "#/$defs/finding"}},
     "unchecked": {"type": "array", "items": {"type": "string"}}
@@ -1933,41 +1939,46 @@ graph file has the `meta` of the run that made it, without these.
 }
 ```
 
-`generation` is the commit that the file reads as. `lost_generation` is a newer commit
-that it holds and cannot read: a warning, or status 5 with `--strict`. `intact` is true
-exactly when `problems` is empty. The `section` of a problem is `null` for the header and
-the table of contents. `notes` are what may be damage or the trace of a commit cut short,
-which leaves the file whole. `unchecked` says which checks could not be made. A file with
+`generation` is the commit that the file reads as. `lost_generation` is a newer commit that it
+holds and cannot read. `intact` is `false` when there is a problem or a note (status 5), `true` when
+there is none and every byte of the sections was read, and `null` when nobody knows, as after
+`--quick`. `bytes_read` and `bytes_unread` are the bytes of the sections that were read and of the
+others. `reclaimable_bytes` are those that no section holds, such as those of a result that was
+replaced: nothing reads them, this check included. The `section` of a problem is `null` for the
+header and the table of contents. `notes` say why the newest commit is lost, or may be: what the
+file reads as can be whole beside it. `unchecked` says which checks could not be made. A file with
 one damaged section:
 
 ```json
 {
   "schema": 1,
   "verify": "transfers.eg",
-  "deep": true,
+  "depth": "bytes",
   "intact": false,
   "generation": 1,
   "lost_generation": null,
   "sections": 12,
-  "sections_hashed": 12,
-  "bytes_hashed": 160432128,
+  "sections_read": 12,
+  "bytes_read": 160432128,
+  "bytes_unread": 0,
+  "reclaimable_bytes": 0,
   "problems": [
-    {"section": "provenance/ingest", "problem": "its bytes do not match its hash"}
+    {"section": "adjacency.out.data", "problem": "its bytes are not those that were written"}
   ],
   "notes": [],
   "unchecked": []
 }
 ```
 
-**The info document** is what `everygraph info` prints, as data: the file, its graph, the
-record of its build, the bytes that `compact` would reclaim, every section, and every
-stored result with its record. `format` has the number of the file's format and what to expect
-of it. The `parameters` of a result are its key, `facts` are what
-its operation measured, and `run` is as in `meta.run`. `stale` is `null` for a result that
-is served, `"graph"` for one of an earlier graph, `"input"` for one whose inputs changed,
-and `"version"` for one of another version of its algorithm. `self_loops`, `duplicates`,
-`weight` and `time` are those of the ingest, `null` when there is none. Times are ISO
-8601 in UTC.
+**The info document** is what `everygraph info` prints, as data: the file, its graph, the record
+of its build, the bytes that `compact` would reclaim, those of the blocks that a run checks at
+their first read, every section, and every stored result with its record. `format` has the number
+of the file's format and what to expect of it. The `parameters` of a result are its key, `facts`
+are what its operation measured, and `run` is as in `meta.run`. `stale` is `null` for a result
+that is served, `"graph"` for one of an earlier graph, `"input"` for one whose inputs changed,
+`"version"` for one of another version of its algorithm, and `"damaged"` for one whose record
+cannot be read. `self_loops`, `duplicates`, `weight` and `time` are those of the ingest, `null`
+when there is none. Times are ISO 8601 in UTC.
 
 ```json
 {
@@ -1978,7 +1989,7 @@ and `"version"` for one of another version of its algorithm. `self_loops`, `dupl
   "additionalProperties": false,
   "required": [
     "schema", "info", "bytes", "generation", "format", "graph", "build",
-    "reclaimable_bytes", "sections", "results"
+    "reclaimable_bytes", "block_bytes", "sections", "results"
   ],
   "properties": {
     "schema": {"const": 1},
@@ -2039,6 +2050,7 @@ and `"version"` for one of another version of its algorithm. `self_loops`, `dupl
       }
     },
     "reclaimable_bytes": {"$ref": "#/$defs/count"},
+    "block_bytes": {"$ref": "#/$defs/count"},
     "sections": {
       "type": "array",
       "items": {
@@ -2077,7 +2089,7 @@ and `"version"` for one of another version of its algorithm. `self_loops`, `dupl
             "additionalProperties": {"type": ["integer", "number", "boolean", "null"]}
           },
           "run": {"type": "object"},
-          "stale": {"enum": ["graph", "input", "version", null]}
+          "stale": {"enum": ["graph", "input", "version", "damaged", null]}
         }
       }
     }
@@ -2101,7 +2113,7 @@ After `run pagerank`, with the sections of the dictionary left out:
   "bytes": 236478464,
   "generation": 2,
   "format": {
-    "number": "0.1",
+    "number": "0.2",
     "note": "a later version may not open this file; keep your data"
   },
   "graph": {
@@ -2118,6 +2130,7 @@ After `run pagerank`, with the sections of the dictionary left out:
     "dropped": {"self_loops": 0}
   },
   "reclaimable_bytes": 4096,
+  "block_bytes": 4096,
   "sections": [
     {"name": "adjacency.out.data", "kind": "adjacency data",
      "bytes": 138724756},
@@ -2161,7 +2174,7 @@ puts its document on standard output.
 | 2 | Usage: the command could not be understood or cannot be honoured. An unknown command or option, a missing argument (`UsageError`), a budget larger than the machine's memory, a filter that does not parse (`InvalidExpression`), or what the graph or the file does not support (`Unsupported`). |
 | 3 | The input is not valid (`InvalidInput`): rows that cannot be read, a column that it lacks, or a weight that is negative, NaN or infinite where an operation needs weights. |
 | 4 | Refused for lack of memory or disk (`InsufficientBudget`, `InsufficientDisk`), or the disk fills during a run. Also a dry run whose plan does not fit. |
-| 5 | A graph file is damaged, is not one or has the format of another version (`CorruptFile`), or `everygraph verify` found a problem. |
+| 5 | A graph file is damaged, is not one or has the format of another version (`CorruptFile`), or `everygraph verify` found a problem or a lost commit. |
 | 6 | No such node: an identifier that is not in the graph or the view (`UnknownNode`). |
 | 130 | Stopped by `Ctrl-C` (SIGINT). |
 | 143 | Stopped by SIGTERM. |
@@ -2279,7 +2292,7 @@ stubs of § 3 and against `everygraph --json-usage`.
 | `everygraph run` with `pagerank`, `communities`, `components`, `kcore`, `triangles`, `degrees`, `bfs` | yes | 1, 2, 4, 6, 8, 10 |
 | `run distances`, `run reach`, `run eigenvector` | planned #440 | — |
 | `everygraph explain`; `everygraph info`; `everygraph verify`; `everygraph compact`; `everygraph export` | yes | 7, 8 |
-| `--json`, `--top`, `--topology-only`, `--deep`, `--strict`, `--json-usage` | yes | 2 |
+| `--json`, `--top`, `--topology-only`, `--deep`, `--json-usage` | yes | 2 |
 | the exit statuses | yes | 8, 9 |
 | `everygraph query` with `neighbors`, `khop`; with `path` | planned #840; planned #1043 | 3 |
 | `everygraph map`, `everygraph open` | planned #722 | 5 |

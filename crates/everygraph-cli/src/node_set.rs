@@ -28,17 +28,18 @@ const COLUMN: &[u8] = b"node";
 /// reserve (ADR 0035, decision 1).
 const LONGEST: usize = 1 << 16;
 
-/// The most bytes that [`read`] holds for the file at `path`, on a graph of `nodes` nodes.
-pub(crate) fn most_bytes(path: &Path, nodes: u32) -> u64 {
+/// The most bytes that [`read`] takes for the file at `path`, on a graph of `nodes` nodes, and
+/// what the nodes that it gives then hold.
+pub(crate) fn bytes(path: &Path, nodes: u32) -> (u64, u64) {
     // A node takes a byte and the end of its line, but for the one with an empty name. What is
     // not a regular file does not say how long it is.
     let file = path.metadata().ok().filter(std::fs::Metadata::is_file);
     let given = file.and_then(|file| u32::try_from(file.len() / 2 + 2).ok());
-    NodeSetBuilder::most_bytes(nodes, given.unwrap_or(nodes))
+    NodeSetBuilder::bytes(nodes, given.unwrap_or(nodes))
 }
 
 /// The nodes that the file at `path` names, each by its number in the graph of `nodes`, the
-/// file at `graph_at`, held under `memory` within `limits`, which hold [`most_bytes`].
+/// file at `graph_at`, held under `memory` within `limits`, which hold [`bytes`].
 ///
 /// # Errors
 ///

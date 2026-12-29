@@ -99,13 +99,18 @@ fn problems(file: &[u8]) -> Vec<Problem> {
 }
 
 #[test]
-fn a_sound_file_is_intact_at_both_depths() {
+fn a_sound_file_is_intact_where_every_byte_was_read() {
     let file = graph(&triangle(), UNDIRECTED);
-    for depth in [Depth::Fast, Depth::Deep] {
+    for (depth, intact, read) in [
+        (Depth::Quick, None, 1),
+        (Depth::Bytes, Some(true), 3),
+        (Depth::Deep, Some(true), 3),
+    ] {
         let report = check(&file, depth);
-        assert!(report.is_intact(), "{depth:?}: {:?}", report.problems);
+        assert_eq!(report.intact(), intact, "{depth:?}: {:?}", report.problems);
+        assert_eq!(report.is_intact(), intact.is_some());
         assert_eq!(report.generation, Some(1));
-        assert_eq!((report.sections, report.sections_hashed), (3, 3));
+        assert_eq!((report.sections, report.sections_read), (3, read));
         assert!(report.unchecked.is_empty(), "{:?}", report.unchecked);
         // The second header block of a file of one commit is all zero: no note.
         assert!(report.notes.is_empty(), "{depth:?}: {:?}", report.notes);
@@ -115,7 +120,9 @@ fn a_sound_file_is_intact_at_both_depths() {
             .iter()
             .map(|e| e.len)
             .sum();
-        assert_eq!(report.bytes_hashed, bytes);
+        assert_eq!(report.bytes_read + report.bytes_unread, bytes);
+        assert_eq!(report.bytes_unread > 0, intact.is_none());
+        assert_eq!(report.reclaimable_bytes, 0);
     }
     let deep = check(&file, Depth::Deep);
     assert_eq!(deep.adjacencies.len(), 1);
@@ -125,13 +132,17 @@ fn a_sound_file_is_intact_at_both_depths() {
     );
 }
 
-/// Flips every bit of `file` in turn and returns the bits whose deep report `expected`
+/// Flips every bit of `file` in turn and returns the bits whose report at `depth` `expected`
 /// rejects.
 #[expect(
     clippy::disallowed_methods,
     reason = "a test may use threads; the crate's code goes through par, sequential here"
 )]
-fn flips(file: &[u8], expected: impl Fn(usize, &Report) -> bool + Sync) -> Vec<usize> {
+fn flips(
+    file: &[u8],
+    depth: Depth,
+    expected: impl Fn(usize, &Report) -> bool + Sync,
+) -> Vec<usize> {
     let bits = file.len() * 8;
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
     std::thread::scope(|scope| {
@@ -143,7 +154,7 @@ fn flips(file: &[u8], expected: impl Fn(usize, &Report) -> bool + Sync) -> Vec<u
                     let mut missed = Vec::new();
                     for bit in (t..bits).step_by(threads) {
                         damaged[bit / 8] ^= 1 << (bit % 8);
-                        if !expected(bit, &check(&damaged, Depth::Deep)) {
+                        if !expected(bit, &check(&damaged, depth)) {
                             missed.push(bit);
                         }
                         damaged[bit / 8] ^= 1 << (bit % 8);
@@ -170,17 +181,15 @@ fn head(b: usize) -> std::ops::Range<usize> {
 /// is written once, so every byte belongs to a header block, a section, the table of
 /// contents or their padding, and each must be checked. A flip in the used bytes of
 /// header block 1, which the file does not read from, cannot be told from a commit cut
-/// short: it is a note; every other flip is a problem.
+/// short: it is a note; every other flip is a problem. Neither file is intact.
 #[test]
 fn every_single_bit_flip_is_detected() {
     let file = graph(&triangle(), UNDIRECTED);
     assert!(check(&file, Depth::Deep).is_intact());
-    let missed = flips(&file, |bit, report| {
-        if head(1).contains(&bit) {
-            report.is_intact() && report.notes.len() == 1
-        } else {
-            !report.is_intact()
-        }
+    let missed = flips(&file, Depth::Deep, |bit, report| {
+        let noted = usize::from(head(1).contains(&bit));
+        report.intact() == Some(false)
+            && (report.problems.is_empty(), report.notes.len()) == (noted == 1, noted)
     });
     assert!(
         missed.is_empty(),
@@ -189,13 +198,13 @@ fn every_single_bit_flip_is_detected() {
     );
 }
 
-/// The same on a file of two commits. A flip in the newest header block (block 1) makes
-/// the file read as generation 1: it cannot be told from a second commit cut short
-/// while its header block was written, so it is a note, and generation 2 is named as
-/// lost when the block still points to its table of contents
-/// (`docs/api-sketch.md` § 5.3). A flip in the newest table of contents makes the file
-/// read as generation 1 too, with generation 2 named as lost. A flip in the table of
-/// generation 1, which no reader of generation 2 reads, changes nothing.
+/// The same on a file of two commits, at each depth: whatever loses the newest one, no check says
+/// that the file is intact. A flip in the newest header block (block 1) makes the file read as
+/// generation 1: it cannot be told from a second commit cut short while its header block was
+/// written, so it is a note, and generation 2 is named as lost when the block still points to its
+/// table of contents. A flip in the newest table of contents makes the file read as generation 1
+/// too, with generation 2 named as lost. A flip in the table of generation 1, which no reader of
+/// generation 2 reads, changes nothing.
 #[test]
 fn every_single_bit_flip_of_a_file_of_two_commits_is_detected_or_harmless() {
     let mut w = Writer::update(Mem::new(graph(&triangle(), UNDIRECTED))).unwrap();
@@ -204,52 +213,123 @@ fn every_single_bit_flip_of_a_file_of_two_commits_is_detected_or_harmless() {
         .unwrap();
     w.commit().unwrap();
     let file = w.into_sink().into_inner();
-    assert_eq!(check(&file, Depth::Deep).generation, Some(2));
+    let toc_len = |block: usize| {
+        let at = block * 4096 + 56;
+        usize::try_from(u64::from_le_bytes(file[at..at + 8].try_into().unwrap())).unwrap()
+    };
+    // Each table is in the last block of its commit, with its padding.
     let bits =
         |end: u64| usize::try_from(end - 4096).unwrap() * 8..usize::try_from(end).unwrap() * 8;
     let (old_toc, new_toc) = (bits(old_end), bits(file.len() as u64));
-    let missed = flips(&file, |bit, report| {
-        let note = report.is_intact() && report.notes.len() == 1;
-        let lost =
-            report.is_intact() && report.generation == Some(1) && report.lost_generation == Some(2);
-        if new_toc.contains(&bit) {
-            !report.is_intact() || lost
-        } else if old_toc.contains(&bit) {
-            report.is_intact() && report.notes.is_empty()
-        } else if head(0).contains(&bit) {
-            !report.is_intact() || (note && report.generation == Some(2))
-        } else if head(1).contains(&bit) {
-            // All but the position, length and hash of the table.
-            let points = !(4096 + 48..4096 + 96).contains(&(bit / 8));
-            let lost = report.lost_generation == points.then_some(2);
-            !report.is_intact() || (note && report.generation == Some(1) && lost)
-        } else {
-            !report.is_intact()
-        }
-    });
-    assert!(
-        missed.is_empty(),
-        "{} flips missed: {missed:?}",
-        missed.len()
-    );
+    let new_table = new_toc.start..new_toc.start + toc_len(1) * 8;
+    for depth in [Depth::Quick, Depth::Bytes, Depth::Deep] {
+        assert_eq!(check(&file, depth).generation, Some(2));
+        assert_ne!(check(&file, depth).intact(), Some(false));
+        let missed = flips(&file, depth, |bit, report| {
+            let noted = report.intact() == Some(false) && report.problems.is_empty();
+            let reads_as = |generation, lost| {
+                noted
+                    && report.notes.len() == 1
+                    && (report.generation, report.lost_generation) == (Some(generation), lost)
+            };
+            if new_table.contains(&bit) {
+                reads_as(1, Some(2))
+            } else if old_toc.contains(&bit) {
+                report.intact() == check(&file, depth).intact() && report.notes.is_empty()
+            } else if head(0).contains(&bit) {
+                reads_as(2, None)
+            } else if head(1).contains(&bit) {
+                // All but the position, length and hash of the table.
+                let points = !(4096 + 48..4096 + 96).contains(&(bit / 8));
+                reads_as(1, points.then_some(2))
+            } else {
+                // Of the sections, the quick check reads the record of the graph only.
+                report.intact() == Some(false) || depth == Depth::Quick && report.intact().is_none()
+            }
+        });
+        assert!(
+            missed.is_empty(),
+            "{} flips missed at {depth:?}: {missed:?}",
+            missed.len()
+        );
+    }
 }
 
+/// A commit whose header block is lost whole, or whose bytes were cut away, leaves no file that
+/// is intact: a file of more than one commit has two header blocks, and the newest one points to a
+/// table that must be there.
 #[test]
-fn the_fast_check_reads_only_small_sections() {
-    let big = vec![7u8; 2 << 20];
+fn a_file_cut_before_its_newest_commit_or_with_an_empty_block_is_not_intact() {
+    let mut w = Writer::create(Mem::default()).unwrap();
+    let mut ends = Vec::new();
+    for name in ["a", "b", "c"] {
+        w.add_section(name, Kind::PRIVATE, name.as_bytes(), None)
+            .unwrap();
+        w.commit().unwrap();
+        ends.push(w.sink().len());
+    }
+    let file = w.into_sink().into_inner();
+    // Generation 3 is in block 0, generation 2 in block 1.
+    let empty = |block: usize| {
+        let mut file = file.clone();
+        file[block * 4096..][..4096].fill(0);
+        file
+    };
+    let cut = |end: u64| file[..usize::try_from(end).unwrap()].to_vec();
+    for (what, file, generation, lost) in [
+        ("cut after generation 2", cut(ends[1]), 2, Some(3)),
+        ("cut in generation 3", cut(ends[1] + 4096), 2, Some(3)),
+        ("block 0 is empty", empty(0), 2, None),
+        ("block 1 is empty", empty(1), 3, None),
+    ] {
+        for depth in [Depth::Quick, Depth::Bytes, Depth::Deep] {
+            let report = check(&file, depth);
+            assert_eq!(report.intact(), Some(false), "{what}: {report:?}");
+            assert!(report.problems.is_empty(), "{what}: {report:?}");
+            assert_eq!(report.notes.len(), 1, "{what}: {report:?}");
+            assert_eq!(
+                (report.generation, report.lost_generation),
+                (Some(generation), lost),
+                "{what}"
+            );
+        }
+    }
+}
+
+/// The quick check does not say that a file is intact: of a damaged section that it does not
+/// read, it says that nobody knows. The check of the bytes finds it, in the section and in the
+/// values of its blocks.
+#[test]
+fn a_check_says_intact_only_of_what_it_read() {
+    let big = vec![7u8; 3 << 20];
     let mut w = Writer::create(Mem::default()).unwrap();
     w.add_section("results/big", Kind::new(0x8000_0001).unwrap(), &big, None)
         .unwrap();
     w.commit().unwrap();
-    let mut file = w.into_sink().into_inner();
-    file[8192 + 1000] ^= 1;
-    let fast = check(&file, Depth::Fast);
-    assert!(fast.is_intact());
-    assert_eq!(fast.sections_hashed, 0);
-    let deep = check(&file, Depth::Deep);
-    assert_eq!(deep.problems.len(), 1);
-    assert_eq!(deep.problems[0].section.as_deref(), Some("results/big"));
-    assert_eq!(deep.problems[0].what, "its bytes do not match its hash");
+    let file = w.into_sink().into_inner();
+    let bytes = "its bytes are not those that were written";
+    let values = "the values of its blocks are not those that were written";
+    let after = 8192 + big.len() + 16;
+    for (at, what) in [
+        (8192 + 1000, bytes),
+        // A value of the first page and of the second, and the value of the second page.
+        (after, values),
+        (after + 4096, values),
+        (after + 768 * 8 + 8, values),
+    ] {
+        let mut file = file.clone();
+        file[at] ^= 1;
+        let quick = check(&file, Depth::Quick);
+        assert_eq!((quick.intact(), quick.sections_read), (None, 0));
+        assert_eq!(quick.bytes_unread, big.len() as u64);
+        for depth in [Depth::Bytes, Depth::Deep] {
+            let report = check(&file, depth);
+            assert_eq!(report.intact(), Some(false));
+            assert_eq!(report.problems.len(), 1);
+            assert_eq!(report.problems[0].section.as_deref(), Some("results/big"));
+            assert_eq!(report.problems[0].what, what, "{at}");
+        }
+    }
 }
 
 /// A file holding adjacency `adjacency.out` made of `index` and `data` as given, and
@@ -449,8 +529,7 @@ fn the_hash_buffers_are_reserved_and_fit_the_budget() {
         let t = threads(asked);
         [
             (&file, asked, u64::MAX, Depth::Deep, t * mib),
-            // A section above 1 MiB is not hashed by the fast check.
-            (&file, asked, u64::MAX, Depth::Fast, t * 40_000),
+            (&file, asked, u64::MAX, Depth::Bytes, t * mib),
             (&file, asked, t * mib - 1, Depth::Deep, t * mib / 2),
             (&file, asked, t << 12, Depth::Deep, t << 12),
             // One buffer for all the threads.
@@ -465,12 +544,7 @@ fn the_hash_buffers_are_reserved_and_fit_the_budget() {
         let case = format!("{threads} threads, {limit} B");
         assert_eq!(held, [("section hashes", buffers)], "{case}");
         assert!(report.problems.is_empty() && report.unchecked.is_empty());
-        let hashed = if depth == Depth::Deep {
-            report.sections
-        } else {
-            report.sections - 1
-        };
-        assert_eq!(report.sections_hashed, hashed, "{case}");
+        assert_eq!(report.sections_read, report.sections, "{case}");
     }
     for limit in [u64::MAX, 3 << 12, 1 << 12] {
         let (report, _) = run(&damaged, 3, limit, Depth::Deep);
@@ -478,10 +552,11 @@ fn the_hash_buffers_are_reserved_and_fit_the_budget() {
         assert_eq!(found, [&Some("x.0".to_owned())], "{limit}");
     }
     let (report, held) = run(&file, 3, (1 << 12) - 1, Depth::Deep);
-    assert!(held.is_empty() && report.sections_hashed == 0, "{held:?}");
+    assert!(held.is_empty() && report.sections_read == 0, "{held:?}");
+    assert_eq!(report.intact(), None);
     assert_eq!(
         report.unchecked,
-        ["the hashes of the sections (not enough memory for their buffers)"]
+        ["the bytes of the sections (not enough memory for their buffers)"]
     );
 }
 
@@ -798,14 +873,14 @@ fn a_file_that_reads_as_an_older_commit_names_the_lost_one() {
     {
         let mut damaged = file.clone();
         damaged[at] ^= 1;
-        let report = check(&damaged, Depth::Fast);
-        assert!(report.is_intact(), "{:?}", report.problems);
+        let report = check(&damaged, Depth::Quick);
+        assert!(report.problems.is_empty(), "{:?}", report.problems);
         assert_eq!(
             (report.generation, report.lost_generation),
             (Some(2), Some(3))
         );
     }
-    assert_eq!(check(&file, Depth::Fast).lost_generation, None);
+    assert_eq!(check(&file, Depth::Quick).lost_generation, None);
 
     // Generation 3's block points at a region of the file with its hash: a table as long
     // as `MAX_TOC_BYTES` is named, one byte more is not.
@@ -837,7 +912,7 @@ fn a_file_that_reads_as_an_older_commit_names_the_lost_one() {
         damaged[48..56].copy_from_slice(&at.to_le_bytes());
         damaged[56..64].copy_from_slice(&len.to_le_bytes());
         damaged[64..96].copy_from_slice(hash.as_bytes());
-        let report = check(&damaged, Depth::Fast);
+        let report = check(&damaged, Depth::Quick);
         assert_eq!(
             (report.generation, report.lost_generation),
             (Some(2), lost),
@@ -875,7 +950,8 @@ fn a_commit_torn_over_a_garbage_header_block_reads_as_the_older_commit() {
             "cut {cut}"
         );
         let report = check(&file, Depth::Deep);
-        assert!(report.is_intact(), "cut {cut}: {:?}", report.problems);
+        assert_eq!(report.intact(), Some(false), "cut {cut}");
+        assert!(report.problems.is_empty(), "cut {cut}: {report:?}");
         assert_eq!(report.generation, Some(1), "cut {cut}");
         assert!(
             report.notes.len() == 1 && report.notes[0].what.starts_with("header block 1 "),
@@ -892,7 +968,7 @@ fn a_commit_torn_over_a_garbage_header_block_reads_as_the_older_commit() {
 
 #[test]
 fn what_is_not_a_graph_file_is_a_problem_and_a_failing_source_an_error() {
-    let report = check(b"source,target\n1,2\n", Depth::Fast);
+    let report = check(b"source,target\n1,2\n", Depth::Quick);
     assert_eq!(report.generation, None);
     assert_eq!(report.problems.len(), 1);
 
@@ -901,7 +977,7 @@ fn what_is_not_a_graph_file_is_a_problem_and_a_failing_source_an_error() {
         bad: 0..u64::MAX,
     };
     assert!(matches!(
-        verify(&failing, Depth::Fast, &Memory::unlimited()),
+        verify(&failing, Depth::Quick, &Memory::unlimited()),
         Err(ReadError::Backend(_))
     ));
 }
@@ -1249,7 +1325,7 @@ fn a_damaged_index_whose_structure_is_whole_is_one_problem() {
         let mut damaged = sound.clone();
         damaged[usize::try_from(byte).unwrap()] ^= 1;
         let found = problems(&damaged);
-        assert_eq!(found[0].what, "its bytes do not match its hash");
+        assert_eq!(found[0].what, "its bytes are not those that were written");
         for problem in &found {
             assert_eq!(problem.section.as_deref(), Some("adjacency.out.index"));
         }
@@ -1390,7 +1466,7 @@ fn a_part_of_a_result_adjacency_without_its_partner_is_a_problem() {
         w.add_section(name, kind, b"alone", None).unwrap();
         seal(&mut w, "provenance/ingest", built_with(UNDIRECTED));
         w.commit().unwrap();
-        let report = check(&w.into_sink().into_inner(), Depth::Fast);
+        let report = check(&w.into_sink().into_inner(), Depth::Quick);
         assert!(
             report
                 .problems
@@ -1416,7 +1492,7 @@ fn a_damaged_block_of_an_older_commit_loses_no_generation() {
     }
     // Generation 3 is in block 0; block 1 holds generation 2. Its own hash is damaged.
     file[4096 + 100] ^= 1;
-    let report = check(&file, Depth::Fast);
+    let report = check(&file, Depth::Quick);
     assert_eq!((report.generation, report.lost_generation), (Some(3), None));
     assert_eq!(report.notes.len(), 1, "{:?}", report.notes);
 }
@@ -1456,7 +1532,7 @@ fn a_record_whose_hash_holds_is_a_problem_exactly_when_it_does_not_decode() {
             vec![Some("provenance/other".to_owned())]
         };
         assert_eq!(found, expected, "{record:?}");
-        assert!(check(&file, Depth::Fast).is_intact());
+        assert!(check(&file, Depth::Bytes).is_intact());
     }
     assert!(seen[0] > 0 && seen[1] > 0, "{seen:?}");
 }
@@ -1495,7 +1571,7 @@ fn with_record(record: &[u8]) -> Vec<u8> {
 
 /// The names of adjacency sections against their kinds (spec § 5), for every kind that
 /// is a part of an adjacency, with and without its partner, under its own suffix and
-/// another; and a section of another kind named like a part. The problems the fast
+/// another; and a section of another kind named like a part. The problems the quick
 /// check finds on the section are exactly those the rules give.
 #[test]
 fn each_part_of_an_adjacency_is_named_for_its_kind_and_has_its_partner() {
@@ -1531,7 +1607,7 @@ fn each_part_of_an_adjacency_is_named_for_its_kind_and_has_its_partner() {
             w.add_section(s, *kind, b"", None).unwrap();
         }
         w.commit().unwrap();
-        check(&w.into_sink().into_inner(), Depth::Fast)
+        check(&w.into_sink().into_inner(), Depth::Quick)
             .problems
             .into_iter()
             .filter(|p| p.section.as_deref() == Some(name))

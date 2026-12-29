@@ -33,7 +33,7 @@ use serde_json::{Map, Value, json};
 
 use clap::builder::{PossibleValuesParser, TypedValueParser};
 
-use crate::args::Common;
+use crate::args::{Common, Threads};
 use crate::failure::{self, Failure};
 use crate::machine::{Machine, RanOn};
 use crate::output;
@@ -85,6 +85,8 @@ pub(crate) struct Args {
     #[arg(long)]
     skip_invalid: bool,
     #[command(flatten)]
+    pub(crate) on: Threads,
+    #[command(flatten)]
     pub(crate) common: Common,
 }
 
@@ -131,7 +133,7 @@ impl Args {
             self_loops: self.self_loops,
             duplicates: self.duplicates,
             run: AskedRun {
-                threads: self.common.threads,
+                threads: self.on.threads,
                 memory: (self.common.memory.as_ref())
                     .filter(|given| given.origin == Origin::Argument)
                     .map(|given| python_string(&given.text)),

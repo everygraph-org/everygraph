@@ -16,7 +16,9 @@ use everygraph_core::{
 use super::counts::Counts;
 use super::hash::Leaf;
 use super::{DECODED, GROUP, GROUPS_PER_TASK, LISTS, MAX_READ, PURPOSE};
-use crate::adjacency::{Adjacency, AdjacencyIndex, Batch, InLists, InListsCounter, ListCounts};
+use crate::adjacency::{
+    Adjacency, AdjacencyIndex, Batch, DecodeError, InLists, InListsCounter, ListCounts,
+};
 use crate::container::Entry;
 use crate::container::layout::small;
 
@@ -229,7 +231,12 @@ impl<'a, S: ByteSource> Lists<'a, S> {
             room(batch, lists.room_for(v, usize::MAX, DECODED), 0, held)?;
             v = lists
                 .decode_nodes(part, DECODED, batch)
-                .map_err(|e| Stop::Bad(e.first, "its list does not decode"))?;
+                .map_err(|e| match e {
+                    DecodeError::Corrupt { first, .. } => {
+                        Stop::Bad(first, "its list does not decode")
+                    }
+                    DecodeError::Damaged { section } => Stop::Read(ReadError::Damaged { section }),
+                })?;
             batch
                 .iter()
                 .try_for_each(|list| f(list.node.get(), list.targets))?;

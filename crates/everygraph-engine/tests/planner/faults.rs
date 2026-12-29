@@ -343,7 +343,10 @@ fn a_kept_result_whose_kth_reservation_is_refused_leaves_the_file_as_it_was() {
                 Err(e) => {
                     // Only the refused reservation fails it: the loop ends.
                     assert!(failing.hook.failed(), "{what} at {k}: {e:?}");
-                    assert!(refused_reservation(&e), "{what} at {k}: {e:?}");
+                    // No plan counts it: the run is done.
+                    let refused =
+                        matches!(e, RunError::Kernel(Error::Memory(MemoryError::Budget(_))));
+                    assert!(refused, "{what} at {k}: {e:?}");
                     // What was not committed is not in the file.
                     let bytes = w.into_sink().into_inner();
                     let file = Container::open(MemorySource::new(bytes.clone())).unwrap();

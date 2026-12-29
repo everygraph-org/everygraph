@@ -1515,12 +1515,12 @@ fn limit_cases() -> Vec<Row> {
         all.push(hub.guessed(rows, blocks));
     }
 
-    // Pairs collapsed or summed whose lists the first cut gives: it is not refused again once
-    // the out-adjacency is written, for what the first cut knew.
+    // Pairs collapsed or summed whose lists the first cut gives: refused there at most, and
+    // not again once the out-adjacency is written, for what the first cut knew.
     let one_row = || b"1 2\n".to_vec();
     let repeated = || b"1 2\n".repeat(400_000);
     let one_source = move || rows(&mut (1..400_000).map(|i| (0, i)), "");
-    for (duplicates, of_source) in [(Collapse, &[][..]), (Sum, &[OutAdjacency])] {
+    for duplicates in [Collapse, Sum] {
         let on = (MIB, &[1, 4, 16][..]);
         let of = |mut row: Row| {
             row.name += &format!(", {duplicates:?}");
@@ -1536,7 +1536,7 @@ fn limit_cases() -> Vec<Row> {
         all.push(of(Row::new(
             "one source",
             (MIB, &[4]),
-            of_source,
+            &[OutAdjacency],
             one_source,
         )));
     }
@@ -1549,7 +1549,14 @@ fn limit_cases() -> Vec<Row> {
     for (nodes, pad, (hubs, rows), (block, cores), directed, refused) in [
         (2_000, None, (1, 600_000), (MIB, &[4]), false, LISTS),
         (40_000, None, (1, 400_000), (4_096, &[8]), false, &[Counted]),
-        (280_000, Some(0), (1, 400_000), (4_096, &[8]), false, LISTS),
+        (
+            280_000,
+            Some(0),
+            (1, 400_000),
+            (4_096, &[8]),
+            false,
+            &[Counted],
+        ),
         (
             280_000,
             Some(60),

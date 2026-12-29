@@ -1469,7 +1469,8 @@ fn a_failing_write_leaves_no_result_or_all_of_it() {
                 outcome.is_ok() || bytes != base || found == [false; 2],
                 "{at}"
             );
-            assert!(checked(&bytes).is_intact(), "{at}");
+            // A commit cut short is noted, and what it was made on is whole.
+            assert_eq!(checked(&bytes).problems, [], "{at}");
         }
     }
 }

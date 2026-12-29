@@ -7,8 +7,10 @@
 //! (`docs/api-sketch.md` § 2.7).
 
 use std::path::Path;
+use std::sync::Arc;
 
-use everygraph_core::{InsufficientBudget, MemoryError};
+use everygraph_core::{InsufficientBudget, MemoryError, ReadError};
+use everygraph_format::container::ContainerError;
 use everygraph_host::build::{Asked, unread};
 use everygraph_host::message::{self, Message};
 use everygraph_ingest::build::BuildError;
@@ -229,29 +231,43 @@ fn build(asked: &Asked, budget_bytes: u64, in_memory: bool, e: BuildError) -> Fa
     }
 }
 
+/// A graph, of the file at `path` if it is in one, that is damaged, as `why` says.
+pub(crate) fn corrupt(path: Option<&Path>, why: impl ToString) -> Failure {
+    let f = Failure::new("CorruptFile").text("why", why);
+    match path {
+        Some(path) => f.text("path", path.display()),
+        None => f,
+    }
+}
+
+/// [`corrupt`] in `section`, whose bytes are not those that were written.
+fn damaged(path: Option<&Path>, section: Arc<str>) -> Failure {
+    let f = |e: ReadError| corrupt(path, e);
+    f(ReadError::Damaged {
+        section: Arc::clone(&section),
+    })
+    .text("section", section)
+}
+
 /// A graph file that cannot be opened.
 pub(crate) fn open(path: &Path, e: OpenError, budget_bytes: u64) -> Fail {
     match e {
+        OpenError::Read(ReadError::Damaged { section }) => damaged(Some(path), section).into(),
         OpenError::Read(e) => Fail::Os(std::io::Error::other(e), path.display().to_string()),
         OpenError::Budget(refused) => budget(&refused, budget_bytes).into(),
         OpenError::Corrupt { section, what } => {
-            let f = Failure::new("CorruptFile")
-                .text("path", path.display())
-                .text("why", what);
+            let f = corrupt(Some(path), what);
             match section {
                 Some(s) => f.text("section", s).into(),
                 None => f.into(),
             }
         }
-        other => Failure::new("CorruptFile")
-            .text("path", path.display())
-            .text("why", other)
-            .into(),
+        other => corrupt(Some(path), other).into(),
     }
 }
 
-/// A dictionary that fails.
-pub(crate) fn dictionary(e: DictionaryError, budget_bytes: u64) -> Failure {
+/// The dictionary of the graph of the file at `path`, if it is in one, that fails.
+pub(crate) fn dictionary(path: Option<&Path>, e: DictionaryError, budget_bytes: u64) -> Failure {
     match e {
         DictionaryError::Budget(refused) => budget(&refused, budget_bytes),
         DictionaryError::AllocationFailed { bytes } => memory(
@@ -261,20 +277,31 @@ pub(crate) fn dictionary(e: DictionaryError, budget_bytes: u64) -> Failure {
             },
             budget_bytes,
         ),
-        other => Failure::new("CorruptFile")
-            .text("section", "ids")
-            .text("why", other),
+        DictionaryError::Read(ReadError::Damaged { section }) => damaged(path, section),
+        other => corrupt(path, other).text("section", "ids"),
     }
 }
 
-/// A kernel that fails, in `operation`.
-pub(crate) fn kernel(operation: &str, e: KernelError, budget_bytes: u64) -> Failure {
+/// What the graph of the file at `path`, if it is in one, keeps of a result, that fails.
+pub(crate) fn stored(path: Option<&Path>, e: ContainerError) -> Failure {
+    match e {
+        ContainerError::Read(ReadError::Damaged { section }) => damaged(path, section),
+        e => corrupt(path, e).text("section", "results"),
+    }
+}
+
+/// A kernel that fails, in `operation`, on the graph of the file at `path`, if it is in one.
+pub(crate) fn kernel(
+    operation: &str,
+    path: Option<&Path>,
+    e: KernelError,
+    budget_bytes: u64,
+) -> Failure {
     match e {
         KernelError::Memory(e) => memory(e, budget_bytes),
+        KernelError::Read(ReadError::Damaged { section }) => damaged(path, section),
         e @ (KernelError::Decode(_) | KernelError::Format(_) | KernelError::Target { .. }) => {
-            Failure::new("CorruptFile")
-                .text("section", "adjacency.out")
-                .text("why", e)
+            corrupt(path, e).text("section", "adjacency.out")
         }
         other => Failure::new("EverygraphError")
             .text("message", format!("{operation}() failed: {other}.")),

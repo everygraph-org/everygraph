@@ -99,11 +99,16 @@ impl Header {
     }
 
     /// That of the dictionary of these sections; `None` where it has none that is valid.
-    fn of<S: ByteSource>(section: impl Fn(&str) -> Option<S>) -> Option<Self> {
+    fn of<S: ByteSource>(
+        section: impl Fn(&str) -> Result<Option<S>, ReadError>,
+    ) -> Result<Option<Self>, ReadError> {
         let source = section(SECTION_NAMES[Sec::Header as usize])?;
-        let bytes = widen(HEADER_BYTES);
-        let header = (source.len() == bytes).then(|| read_range(&source, 0, bytes).ok())??;
-        Self::decode(&header).ok()
+        let mut header = [0; HEADER_BYTES];
+        let Some(source) = source.filter(|s| s.len() == widen(HEADER_BYTES)) else {
+            return Ok(None);
+        };
+        source.read_at(0, &mut header)?;
+        Ok(Self::decode(&header).ok())
     }
 
     fn decode(h: &[u8]) -> Result<Self, DictionaryError> {
@@ -232,7 +237,7 @@ pub(crate) struct SectionWriters<'a, W: std::io::Write> {
     pub(crate) key_offsets: Option<Spill<W>>,
     /// What phase D fills.
     pub(crate) slot_to_id: Option<Spill<W>>,
-    /// The write buffers of the writers above and of the ones `finish` makes.
+    /// The write buffers of the writers above.
     _buffers: Option<Reservation<'a>>,
 }
 
@@ -242,10 +247,11 @@ impl<'a, W: std::io::Write + Send> SectionWriters<'a, W> {
         accountant: &'a dyn MemoryAccountant,
         width: Option<usize>,
     ) -> Result<Self, DictionaryError> {
+        let writers = 2 + usize::from(width.is_none());
         let buffers = Reservation::new(
             accountant,
             "id dictionary write buffers",
-            widen(4 * WRITE_BUFFER),
+            widen(writers * WRITE_BUFFER),
         )?;
         let spill = || Spill::new(scratch, "id dictionary section");
         let mut w = Self {
@@ -451,7 +457,7 @@ impl<'a, S: ByteSource> Dictionary<'a, S> {
     }
 
     /// Opens a dictionary from its sections, as listed by [`Dictionary::sections`].
-    /// `section` returns the source of a section by name, or `None` if it is absent.
+    /// `section` gives the source of a section by name, or `None` if it is absent.
     /// The hash function (or the rank bitmap) is read into memory and reserved against
     /// `accountant`; the other sections are read on demand.
     ///
@@ -461,22 +467,29 @@ impl<'a, S: ByteSource> Dictionary<'a, S> {
     /// inconsistent content; budget and read errors.
     pub fn open(
         accountant: &'a dyn MemoryAccountant,
-        mut section: impl FnMut(&str) -> Option<S>,
+        mut section: impl FnMut(&str) -> Result<Option<S>, ReadError>,
     ) -> Result<Self, DictionaryError> {
         Self::open_sections(accountant, &mut section)
     }
 
     /// What the identifiers of the dictionary of these sections are, from its header alone.
-    pub fn kind_of(section: impl Fn(&str) -> Option<S>) -> Option<KeyKind> {
-        Some(Header::of(section)?.kind)
+    ///
+    /// # Errors
+    ///
+    /// Those of the read of the header.
+    pub fn kind_of(
+        section: impl Fn(&str) -> Result<Option<S>, ReadError>,
+    ) -> Result<Option<KeyKind>, ReadError> {
+        Ok(Header::of(section)?.map(|header| header.kind))
     }
 
     /// The most bytes that opening the dictionary of these sections takes, and what it then
     /// holds, from its header and the sizes of its sections alone; `None` where it has none
     /// that opens.
-    pub fn opening(section: impl Fn(&str) -> Option<S>) -> Option<(u64, u64)> {
-        let len_of = |sec: Sec| section(SECTION_NAMES[sec as usize]).map_or(0, |s| s.len());
-        let header = Header::of(&section)?;
+    pub fn opening(section: impl Fn(&str) -> Result<Option<S>, ReadError>) -> Option<(u64, u64)> {
+        let of = |sec: Sec| section(SECTION_NAMES[sec as usize]).ok().flatten();
+        let len_of = |sec: Sec| of(sec).map_or(0, |s| s.len());
+        let header = Header::of(&section).ok()??;
         Some(match header.repr {
             Repr::Hashed => {
                 let held = u64::from(header.parts) * (widen(size_of::<Part>()) + 4);
@@ -484,11 +497,12 @@ impl<'a, S: ByteSource> Dictionary<'a, S> {
                 (held + len_of(Sec::Parts), held)
             }
             Repr::Dense => {
-                let source = section(SECTION_NAMES[Sec::Dense as usize])?;
+                let source = of(Sec::Dense)?;
                 let held = RankBitmap::bytes(index((source.len() / 8).min(1 << 26)));
-                let read = match source.as_slice() {
+                // Of no bytes, so that a source in memory reads none to say that it is.
+                let read = match source.slice(0..0) {
                     Some(_) => 0,
-                    None => source.len().min(widen(READ_PIECE)),
+                    None => widen(READ_PIECE),
                 };
                 (held + read, held)
             }
@@ -497,18 +511,18 @@ impl<'a, S: ByteSource> Dictionary<'a, S> {
 
     /// The bytes that [`verify`](Self::verify) takes on one thread for a dictionary of these
     /// sections: a buffer of its longest key.
-    pub fn checking(section: impl Fn(&str) -> Option<S>) -> Option<u64> {
-        let width = Self::kind_of(section)?.width();
+    pub fn checking(section: impl Fn(&str) -> Result<Option<S>, ReadError>) -> Option<u64> {
+        let width = Self::kind_of(section).ok()??.width();
         Some(widen(width.unwrap_or(MAX_KEY_BYTES)))
     }
 
     fn open_sections(
         accountant: &'a dyn MemoryAccountant,
-        section: &mut dyn FnMut(&str) -> Option<S>,
+        section: &mut dyn FnMut(&str) -> Result<Option<S>, ReadError>,
     ) -> Result<Self, DictionaryError> {
         let mut sections: [Option<S>; 11] = Default::default();
         for (slot, name) in sections.iter_mut().zip(SECTION_NAMES) {
-            *slot = section(name);
+            *slot = section(name)?;
         }
         let header_source = sections[Sec::Header as usize]
             .as_ref()

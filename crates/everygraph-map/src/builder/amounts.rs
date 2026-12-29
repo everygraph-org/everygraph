@@ -18,7 +18,7 @@ use everygraph_core::{
 };
 use everygraph_format::adjacency::{AdjacencyEvents, AdjacencyIndex};
 use everygraph_format::columns::{ColumnLayout, ColumnType, SectionNames};
-use everygraph_format::container::Container;
+use everygraph_format::container::{Container, ContainerError};
 
 use super::{BuildError, invalid};
 use crate::egmap::{Amount, Element, MeasureKind, Values, Wide};
@@ -552,15 +552,15 @@ impl<'f> Column<'f> {
     }
 }
 
-/// The section `name` of a file in memory; `None` when the file has none.
+/// The section `name` of a file in memory, checked; `None` when the file has none.
 pub(super) fn in_memory<'f, S: ByteSource>(
     file: &'f Container<S>,
     name: &str,
 ) -> Result<Option<&'f [u8]>, BuildError> {
-    let Some(entry) = file.get(name) else {
+    let Some(section) = file.find(name).map_err(ContainerError::from)? else {
         return Ok(None);
     };
-    let bytes = file.source().slice(entry.offset..entry.offset + entry.len);
+    let bytes = section.in_memory().map_err(ContainerError::from)?;
     let missing = || {
         invalid(format!(
             "the section {name} of the graph file is not in memory"

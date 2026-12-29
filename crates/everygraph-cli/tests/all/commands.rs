@@ -464,6 +464,47 @@ fn a_result_is_kept_in_the_graph_file_and_served_from_it() {
     assert!(text.contains(" iterations"), "{text}");
 }
 
+/// A result whose record has a changed byte is damaged, not of an earlier graph: its record
+/// does not say of which graph it is. The other result is served.
+#[test]
+fn a_result_whose_record_is_damaged_is_listed_as_damaged() {
+    let dir = graph("commands", "damaged-record");
+    for name in ["pagerank", "components"] {
+        assert_eq!(run(&dir, &["run", name, "g.eg"]).status.code(), Some(0));
+    }
+    let mut bytes = std::fs::read(dir.join("g.eg")).unwrap();
+    let record = {
+        let file = Container::open(MemorySource::new(&bytes[..])).unwrap();
+        let mut entries = file.entries().iter();
+        let of =
+            |name: &str| name.starts_with("results/pagerank/") && name.ends_with(".provenance");
+        entries.find(|e| of(&e.name)).unwrap().offset
+    };
+    bytes[usize::try_from(record).unwrap() + 40] ^= 1;
+    std::fs::write(dir.join("g.eg"), &bytes).unwrap();
+    let out = run(&dir, &["info", "g.eg", "--json"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let info = document(&out);
+    schema::check("info", &info).unwrap_or_else(|e| panic!("{e}: {info}"));
+    let results = info["results"].as_array().unwrap();
+    let stale: BTreeMap<&str, &Value> = results
+        .iter()
+        .map(|r| (r["operation"].as_str().unwrap(), &r["stale"]))
+        .collect();
+    let damaged = Value::from("damaged");
+    assert_eq!(
+        stale,
+        BTreeMap::from([("components", &Value::Null), ("pagerank", &damaged)])
+    );
+    let text = stdout(&run(&dir, &["info", "g.eg"]));
+    let line = text.lines().find(|l| l.contains("    pagerank ")).unwrap();
+    assert!(
+        line.ends_with("damaged: everygraph verify says more"),
+        "{text}"
+    );
+    assert!(!text.contains("stale"), "{text}");
+}
+
 #[test]
 fn compact_reclaims_what_replaced_commits_left_and_keeps_every_result() {
     let dir = graph("commands", "compact");

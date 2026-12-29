@@ -4,24 +4,25 @@
 //! its in-adjacency when the file holds one (a directed graph), its identifier
 //! dictionary and what its provenance says (`docs/api-sketch.md` § 3.2).
 //!
-//! Opening reads the header, the table of contents, the small sections (each checked
-//! against its hash: `everygraph_format::verify`, [`Depth::Fast`]) and the index of each
-//! adjacency, which is held in memory under the budget. The data part, the statistics
-//! (`docs/spec/eg-adjacency.md` § 3.3) and the dictionary's large arrays are read on
-//! demand from the source.
+//! Opening reads the header, the table of contents, the record of the graph
+//! (`everygraph_format::verify`, [`Depth::Quick`]) and the index of each adjacency, which is
+//! held in memory under the budget. The data part, the statistics
+//! (`docs/spec/eg-adjacency.md` § 3.3) and the dictionary's large arrays are read on demand
+//! from the source, and each block of them is checked at its first read
+//! (`docs/spec/eg-container.md` § 7).
 
 use std::fmt;
 
 use everygraph_core::par::{self, ThreadsError};
 use everygraph_core::{
-    ByteSource, InsufficientBudget, Memory, MemoryKind, ReadError, Reservation, SEGMENT_ALIGN,
-    widen,
+    ByteSource, InsufficientBudget, Memory, MemoryError, MemoryKind, ReadError, Reservation,
+    SEGMENT_ALIGN, widen,
 };
 use everygraph_format::adjacency::{
     AdjacencyEvents, AdjacencyIndex, AdjacencyStats, DegreeProfile, InLists, ListCounts,
     MAX_SECTION_BYTES, STATS_HEAP_BYTES,
 };
-use everygraph_format::container::{Container, ContainerError, Entry, Kind, Section};
+use everygraph_format::container::{self, Container, ContainerError, Entry, Kind, Section};
 use everygraph_format::verify::{Depth, verify};
 
 use crate::build::{
@@ -86,10 +87,18 @@ impl Opening {
         sum(&self.most)
     }
 
-    /// With the index of each adjacency of `file`: what [`Graph::open`] takes.
+    /// With what checks the blocks of `file`: what [`Container::within`] takes.
+    #[must_use]
+    pub fn checks<S: ByteSource>(self, file: &Container<S>) -> Self {
+        let held = file.checks_bytes();
+        self.with(container::CHECKS, held, held)
+    }
+
+    /// With what checks the blocks of `file` and the index of each adjacency: what
+    /// [`Graph::open`] takes.
     #[must_use]
     pub fn graph<S: ByteSource>(self, file: &Container<S>) -> Self {
-        adjacencies(file).fold(self, |opening, [index, ..]| {
+        adjacencies(file).fold(self.checks(file), |opening, [index, ..]| {
             let len = file.get(index).map_or(0, |entry| entry.len);
             // The index starts at a multiple of the pages (`AdjacencyIndex::heap_bytes`).
             let held = len + widen(SEGMENT_ALIGN) - 1;
@@ -105,16 +114,9 @@ impl Opening {
         let nodes = nodes.and_then(|r| r.parameters.get("counts.nodes")?.parse().ok());
         // Of any number of nodes, the counts per range are few.
         let kept = widen(DegreeProfile::heap_bytes_for(nodes.unwrap_or(u32::MAX)));
-        adjacencies(file).fold(self, |opening, [.., stats]| {
-            // A record of counts that this reader cannot use is counted again.
-            let counts = stats_entry(file, stats).is_none();
-            let most = if counts {
-                widen(STATS_HEAP_BYTES)
-            } else {
-                kept
-            };
-            opening.with(STATISTICS, most.max(kept), kept)
-        })
+        // Whether a record can be used, or its counts are made again, only its read says.
+        let most = widen(STATS_HEAP_BYTES);
+        adjacencies(file).fold(self, |opening, _| opening.with(STATISTICS, most, kept))
     }
 
     /// With the events of each adjacency of `file` that has some: what [`Graph::events`] and
@@ -131,14 +133,14 @@ impl Opening {
     /// which are open for it alone.
     #[must_use]
     pub fn checked_identifiers<S: ByteSource>(self, file: &Container<S>) -> Self {
-        let buffer = Dictionary::checking(|name| file.section(name).ok());
+        let buffer = Dictionary::checking(|name| file.find(name));
         (self.identifiers(file)).with(crate::ids::CHECK, buffer.unwrap_or(0), 0)
     }
 
     /// With the identifiers of `file`: what [`Graph::dictionary`] takes.
     #[must_use]
     pub fn identifiers<S: ByteSource>(self, file: &Container<S>) -> Self {
-        match Dictionary::opening(|name| file.section(name).ok()) {
+        match Dictionary::opening(|name| file.find(name)) {
             Some((most, kept)) => self.with("identifiers", most, kept),
             None => self,
         }
@@ -152,13 +154,6 @@ fn adjacencies<S: ByteSource>(file: &Container<S>) -> impl Iterator<Item = [&'st
         .filter(|[index, ..]| file.get(index).is_some())
 }
 
-/// The entry `stats` of `file`, when it is a record of counts that this reader can hold.
-fn stats_entry<'f, S: ByteSource>(file: &'f Container<S>, stats: &str) -> Option<&'f Entry> {
-    file.get(stats).filter(|entry| {
-        entry.kind == Kind::ADJACENCY_STATS && entry.len <= widen(MAX_SECTION_BYTES)
-    })
-}
-
 /// What the events of a section of `len` bytes hold once they are decoded: their words and
 /// their select samples.
 fn events_bytes(len: u64) -> u64 {
@@ -169,10 +164,11 @@ fn events_bytes(len: u64) -> u64 {
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum OpenError {
-    /// The source failed to deliver bytes.
+    /// The source failed to deliver bytes, or gave some that are not those that were written
+    /// ([`ReadError::Damaged`]).
     Read(ReadError),
-    /// The file is not a graph, or fails its quick integrity check: the section it is
-    /// in (`None` for the header and the table of contents) and what is wrong.
+    /// The file is not a graph: the section it is in (`None` for the header and the table of
+    /// contents) and what is wrong.
     Corrupt {
         /// The section, if the problem is in one.
         section: Option<String>,
@@ -212,11 +208,28 @@ fn corrupt(section: &str, what: impl fmt::Display) -> OpenError {
 impl From<ContainerError> for OpenError {
     fn from(e: ContainerError) -> Self {
         match e {
-            ContainerError::Read(e) => Self::Read(e),
+            ContainerError::Read(e) => e.into(),
+            ContainerError::Memory(e) => e.into(),
             other => Self::Corrupt {
                 section: None,
                 what: other.to_string(),
             },
+        }
+    }
+}
+
+impl From<ReadError> for OpenError {
+    fn from(e: ReadError) -> Self {
+        Self::Read(e)
+    }
+}
+
+impl From<MemoryError> for OpenError {
+    fn from(e: MemoryError) -> Self {
+        match e {
+            MemoryError::Budget(refused) => Self::Budget(refused),
+            // The system refused what the budget had room for.
+            e => Self::Read(ReadError::Backend(Box::new(e))),
         }
     }
 }
@@ -244,7 +257,8 @@ impl Lists {
         let index = open_index(file.source(), file.get(index_name), index_name, memory).map_err(
             |e| match e {
                 BuildError::Budget(b) => OpenError::Budget(b),
-                BuildError::Container(ContainerError::Read(e)) => OpenError::Read(e),
+                BuildError::Memory(e) => e.into(),
+                BuildError::Container(e) => e.into(),
                 other => corrupt(index_name, other),
             },
         )?;
@@ -269,7 +283,7 @@ impl Lists {
                 (degrees, Some(lists), Some(in_lists))
             }
             None => {
-                held.try_grow(widen(STATS_HEAP_BYTES))
+                held.try_resize(widen(STATS_HEAP_BYTES))
                     .map_err(OpenError::Budget)?;
                 (DegreeProfile::of(index), None, None)
             }
@@ -308,16 +322,17 @@ fn record<S: ByteSource>(
     [index_name, data, _, stats]: [&'static str; 4],
     held: &mut Reservation,
 ) -> Result<Option<AdjacencyStats>, OpenError> {
-    let Some(entry) = stats_entry(file, stats) else {
+    let usable = |entry: &&Entry| {
+        entry.kind == Kind::ADJACENCY_STATS && entry.len <= widen(MAX_SECTION_BYTES)
+    };
+    let Some(entry) = file.get(stats).filter(usable) else {
         return Ok(None);
     };
     // Read on the stack: the heap a record read takes is the entries per range the profile
     // keeps.
     let mut buf = [0; MAX_SECTION_BYTES];
     let bytes = &mut buf[..usize::try_from(entry.len).unwrap_or(0)];
-    file.source()
-        .read_at(entry.offset, bytes)
-        .map_err(OpenError::Read)?;
+    file.section(stats)?.read_at(0, bytes)?;
     held.try_grow(widen(DegreeProfile::heap_bytes_for(index.nodes())))
         .map_err(OpenError::Budget)?;
     let hash = |name| file.get(name).map_or([0; 32], |e| e.hash);
@@ -367,11 +382,11 @@ impl<S: ByteSource + Sync> Graph<S> {
     ///
     /// # Errors
     ///
-    /// [`OpenError::Corrupt`] for a file that is not a graph or fails the quick check;
-    /// [`OpenError::Read`] when the source fails or no thread can be started;
+    /// [`OpenError::Corrupt`] for a file that is not a graph; [`OpenError::Read`] when the
+    /// source fails, or is damaged where it is read, or no thread can be started;
     /// [`OpenError::Budget`] when an index does not fit.
     pub fn open(source: S, memory: &Memory) -> Result<Self, OpenError> {
-        let report = par::in_call(|| verify(&source, Depth::Fast, memory))
+        let report = par::in_call(|| verify(&source, Depth::Quick, memory))
             .map_err(no_thread)?
             .map_err(OpenError::Read)?;
         if let Some(p) = report.problems.into_iter().next() {
@@ -380,9 +395,9 @@ impl<S: ByteSource + Sync> Graph<S> {
                 what: p.what,
             });
         }
-        let file = Container::open(source)?;
+        let file = Container::open(source)?.within(memory)?;
         let provenance = file.graph_record().map_err(|e| match e {
-            ContainerError::Read(e) => OpenError::Read(e),
+            e @ ContainerError::Read(_) => e.into(),
             other => corrupt(OUT_INDEX, other),
         })?;
         let parameter = |key: &str| {
@@ -550,17 +565,14 @@ impl<S: ByteSource + Sync> Graph<S> {
             return Ok(None);
         }
         let name = lists.names[2];
-        let entry = self
+        let section = self
             .file
-            .get(name)
+            .find(name)?
             .ok_or_else(|| corrupt(name, "missing, though the index announces it"))?;
-        let bytes = self
-            .file
-            .source()
-            .slice(entry.offset..entry.offset + entry.len)
-            .ok_or_else(|| corrupt(name, "not held in memory"))?;
+        let bytes = section.in_memory()?;
+        let bytes = bytes.ok_or_else(|| corrupt(name, "not held in memory"))?;
         let held = memory
-            .reserve(EVENTS, MemoryKind::Anonymous, events_bytes(entry.len))
+            .reserve(EVENTS, MemoryKind::Anonymous, events_bytes(section.len()))
             .map_err(OpenError::Budget)?;
         let events = AdjacencyEvents::parse(bytes, &lists.index).map_err(|e| corrupt(name, e))?;
         Ok(Some((events, held)))
@@ -568,9 +580,12 @@ impl<S: ByteSource + Sync> Graph<S> {
 
     /// What the identifiers are, from the header of their dictionary: none of it is held.
     /// `None` where there is none that opens.
-    #[must_use]
-    pub fn identifiers(&self) -> Option<KeyKind> {
-        Dictionary::kind_of(|name| self.file.section(name).ok())
+    ///
+    /// # Errors
+    ///
+    /// Those of the read of the header.
+    pub fn identifiers(&self) -> Result<Option<KeyKind>, ReadError> {
+        Dictionary::kind_of(|name| self.file.find(name))
     }
 
     /// The identifier dictionary, whose resident part is held under `memory`.
@@ -583,7 +598,7 @@ impl<S: ByteSource + Sync> Graph<S> {
         &'a self,
         memory: &'a Memory,
     ) -> Result<Dictionary<'a, Section<'a, S>>, DictionaryError> {
-        let d = Dictionary::open(memory.accountant(), |name| self.file.section(name).ok())?;
+        let d = Dictionary::open(memory.accountant(), |name| self.file.find(name))?;
         if d.len() != self.nodes() {
             return Err(DictionaryError::Corrupt(
                 "the dictionary and the adjacency differ in nodes",

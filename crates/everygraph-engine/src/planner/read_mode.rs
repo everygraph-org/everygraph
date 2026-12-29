@@ -245,8 +245,10 @@ pub(super) fn page_cache(
 
 /// The bytes that the process has yet to take of the memory available: the `peak` of the run
 /// and what its ledger holds for other calls, less what it holds already in physical pages.
-/// That is its anonymous memory, up to what the ledger holds now: what the process holds
-/// besides, no call gives back.
+/// That is its anonymous memory, up to what the ledger holds now. No figure of the system tells
+/// the pages of the ledger from those of the program itself, such as the arrays of a Python
+/// process: beside a large one, what the ledger reserved and has not touched is taken for held.
+/// The map may then be chosen where the edges do not fit, which is slower and never wrong.
 fn to_come(memory: SystemMemory, request: &Request, graph: &GraphFacts, peak: u64) -> u64 {
     let kept = request.held.iter().map(|h| h.bytes);
     let ledger = kept.fold(PROCESS_RESERVE, u64::saturating_add);

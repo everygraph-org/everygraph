@@ -558,14 +558,14 @@ fn the_transposition_in_a_small_ledger_holds_no_heap_beyond_it() {
     }
 }
 
-/// A build at the least its cut names holds no heap beyond its ledger: the plan of what
-/// it counted (`everygraph_ingest::build::Cut::needs`, with the mapped rows kept where they
-/// fit) is the least ledger in which each of its stages from the counting on holds no
-/// more, and at that ledger the heap the build holds beyond what it reserved stays within
-/// [`UNRESERVED`] in every phase, while one byte less is refused at the cut. Where the build needs more before
-/// its cut (the dictionary), the ledger is the
-/// smallest from there that reaches the cut. Directed builds leave out the in-adjacency,
-/// whose transposition makes a cut of its own.
+/// A build at the least its cut names holds no heap beyond its ledger: the plan of what it
+/// counted (`everygraph_ingest::build::Cut::needs`, with the mapped rows kept where they
+/// fit) is the least ledger in which each of its stages from the counting on holds no more,
+/// and at that ledger the heap the build holds beyond what it reserved stays within
+/// [`UNRESERVED`] in every phase, while one byte less is refused at the cut. Where the
+/// build needs more before its cut (the dictionary), the ledger is the smallest from there
+/// that reaches the cut. Directed builds leave out the in-adjacency, whose transposition
+/// makes a cut of its own.
 #[test]
 fn a_build_at_the_least_of_its_cut_holds_no_heap_beyond_its_ledger() {
     let _alone = alone();

@@ -24,7 +24,7 @@ use std::num::NonZeroUsize;
 use std::ops::Range;
 
 use everygraph_core::{AccessHint, MAX_SEGMENT_BYTES, Rounding};
-use everygraph_format::container::result_room;
+use everygraph_format::container::{result_room, writing_bytes};
 use everygraph_kernels::edge_map::{
     Compressed, Error, FRONTIER_GRAIN, PART_ENTRIES, RUN_ENTRIES, Raw, Settings, Traversed as Done,
     blocks,
@@ -117,6 +117,9 @@ pub(super) struct StageCost {
     pub readers: u64,
     /// The bytes each reader holds, when `buffers` is the readers' alone; else 0.
     pub per_reader: u64,
+    /// The most that writing the result to the graph file holds: once the kernel is done, in
+    /// the place of `buffers`.
+    pub writer: u64,
     /// The representations it holds.
     pub held: Vec<PlanHolder>,
     /// The most the page backend adds to the arrays above by rounding their blocks to
@@ -267,6 +270,18 @@ impl Cost {
             directed: graph.directed,
             in_lists: counts.in_lists,
         });
+        let room = result_room(
+            graph.table_bytes,
+            output.columns.len() as u64,
+            graph.nodes.into(),
+            output.bytes(graph.nodes),
+        );
+        if let Some(last) = stages
+            .last_mut()
+            .filter(|_| output.stored && graph.path.is_some())
+        {
+            last.writer = writing_bytes(room);
+        }
         let open = |h: &&Holder| counted(h.name).is_none();
         let scratch = |s: &Stage| -> u64 {
             let open = s.holders.iter().filter(open);
@@ -283,12 +298,7 @@ impl Cost {
             nodes: graph.nodes.into(),
             // A kept column, and the validity of a nullable one, is read into an array.
             output: output.bytes(graph.nodes) + pages.most(2 * output.columns.len() as u64),
-            room: result_room(
-                graph.table_bytes,
-                output.columns.len() as u64,
-                graph.nodes.into(),
-                output.bytes(graph.nodes),
-            ),
+            room,
             // A run whose kernel reads only what its session kept reads no lists.
             data: if work.passes().next().is_none() && builds.is_empty() {
                 0
@@ -602,6 +612,7 @@ impl<'a> Reader<'a> {
             buffers: readers * per_reader,
             readers,
             per_reader,
+            writer: 0,
             pages: self.on.pages.most(holders.iter().map(blocks).sum()),
             passes: Times::of(passes),
             file: file.fold(FileReads::NONE, FileReads::then),
@@ -637,6 +648,7 @@ impl StageCost {
             buffers: 0,
             readers: 0,
             per_reader: 0,
+            writer: 0,
             held: Vec::new(),
             pages: 0,
             passes: Times::exactly(0),
@@ -679,6 +691,11 @@ impl StageCost {
             .sum()
     }
 
+    /// What the writer of the result holds more than the readers did.
+    fn beyond_readers(&self) -> u64 {
+        self.writer.saturating_sub(self.buffers)
+    }
+
     /// What it holds in the ledger: its own holders, the readers' buffers, the
     /// representations, and the pages their arrays are rounded to.
     pub(super) fn holders(&self) -> Vec<PlanHolder> {
@@ -687,6 +704,7 @@ impl StageCost {
             PlanHolder::upper("read buffers", self.buffers)
                 .times(self.buffers / self.per_reader.max(1), self.per_reader),
         );
+        holders.push(PlanHolder::upper("write buffers", self.beyond_readers()));
         holders.extend(&self.held);
         holders.push(PlanHolder::upper(PAGE_ROUNDING, self.pages));
         holders

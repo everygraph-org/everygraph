@@ -2049,17 +2049,18 @@ fn the_cut_counts_the_in_lists_of_a_directed_graph_with_its_in_adjacency_alone()
 /// The cut counts what the ledger held up to it: the dictionary was built in the room
 /// the first pass left beside the digests and the tallies, and the cut's first stage
 /// counts that room, no less, so that it holds at least the ledger's peak until then.
-/// From the least budget that reaches the cut up, where the room caps the dictionary.
-/// A cap tighter than the room (`digests + 4 × tallies`) fails here; one looser than it
-/// fails the planner's build tests (`everygraph-engine`, `tests/planner/builds.rs`).
+/// From the least budget that reaches the cut up, where the room caps the dictionary, to
+/// those with room for all its passes need, which is then what the stage counts: a lone
+/// task of theirs takes what is left, and needs no more. A cap tighter than the room
+/// (`digests + 4 × tallies`) fails here; one looser than it fails the planner's build tests
+/// (`everygraph-engine`, `tests/planner/builds.rs`).
 #[test]
 fn the_cut_counts_what_the_ledger_held_before_it() {
-    /// The first stage of the cut's plan, the dictionary's working set in it, and the
-    /// ledger's peak at the cut.
+    /// The first stage of the cut's plan, and the ledger's peak at the cut.
     struct AtCut {
         budget: Arc<Budget>,
         threads: usize,
-        seen: std::sync::OnceLock<(u64, u64, u64)>,
+        seen: std::sync::OnceLock<(u64, u64)>,
     }
 
     impl Progress for AtCut {
@@ -2069,12 +2070,8 @@ fn the_cut_counts_what_the_ledger_held_before_it() {
         ) -> Result<(Resources, MappedRows), everygraph_core::InsufficientBudget> {
             let needs = cut.needs(self.threads, self.budget.limit(), MappedRows::GiveBack);
             let first = &needs.stages[0].needs;
-            let working = first.iter().find(|n| n.name == "identifier dictionary");
-            let _ = self.seen.set((
-                first.iter().map(|n| n.least).sum(),
-                working.map_or(0, |n| n.least),
-                self.budget.peak(),
-            ));
+            let counted = first.iter().map(|n| n.least).sum();
+            let _ = self.seen.set((counted, self.budget.peak()));
             Ok((cut.resources(), MappedRows::GiveBack))
         }
     }
@@ -2130,14 +2127,14 @@ fn the_cut_counts_what_the_ledger_held_before_it() {
         let seen: Vec<_> = (0..32)
             .filter_map(|i| at_cut(high + i * 4_000).map(|s| (high + i * 4_000, s)))
             .collect();
-        let most = seen.iter().map(|(_, (_, w, _))| *w).max().unwrap_or(0);
+        let all = seen.iter().map(|(_, (first, _))| *first).max().unwrap();
         assert!(
-            seen.iter().any(|(_, (_, w, _))| *w < most),
-            "{threads} threads: the room never caps the dictionary: {seen:?}"
+            seen.iter().any(|(_, (first, _))| *first < all) && all < seen[31].0,
+            "{threads} threads: the room caps the dictionary at some budgets: {seen:?}"
         );
-        for (ledger, (first, _, peak)) in seen {
+        for (ledger, (first, peak)) in seen {
             assert!(
-                first >= peak,
+                first >= peak.min(all),
                 "{threads} threads, ledger {ledger}: the cut counts {first}, the ledger held {peak}"
             );
         }

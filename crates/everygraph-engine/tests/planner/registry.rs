@@ -1057,6 +1057,7 @@ fn hubs(directed: bool) -> Stored {
 /// holder of the kernel, "node set tasks", in the same way.
 #[test]
 fn what_the_drivers_hold_is_what_the_plan_counts_for_them() {
+    use everygraph_kernels::operation::Counts;
     const TASKS: &str = "node set tasks";
     const STARTS: &str = "edge-map block starts";
     // What a driver reserves for its partial values (`everygraph_kernels::edge_map`), beside
@@ -1115,7 +1116,25 @@ fn what_the_drivers_hold_is_what_the_plan_counts_for_them() {
                 }
             }
             tasks += peak(&[TASKS]);
+            // A scan holds a value for each block, and one of the out-lists may run beside one of
+            // the in-lists. What a frontier may hold is counted beside them, and has room for a
+            // larger value than the entry says.
             let per_block = peak(&PARTIALS[..1]) / u64::from(blocks(s.nodes()));
+            let counts = Counts {
+                nodes: s.nodes(),
+                entries: 0,
+                max_degree: 0,
+                directed: s.directed,
+                in_lists: false,
+                weighted: false,
+                workers: 4,
+            };
+            let needs = op.needs(s.directed).unwrap();
+            let own = needs.declared().iter().map(|d| (d.work)(&counts).adds);
+            let stages = op.work(&counts).stages;
+            let adds = stages.iter().map(|stage| stage.adds).chain(own).max();
+            let adds = given * adds.unwrap();
+            assert!(per_block <= adds, "{what}: {per_block} of {adds}");
             wide = wide.max(per_block);
             most_starts = most_starts.max(peak(&[STARTS]));
         }

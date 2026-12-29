@@ -548,7 +548,7 @@ fn first_after_last<S: ByteSource>(
         return Ok(None);
     };
     let layout = |names: &SectionNames| -> Result<ColumnLayout, ColumnError> {
-        let section = file.section(&names.layout)?;
+        let section = file.unchecked(&names.layout)?;
         let mut bytes = vec![0; small(section.len())];
         section.read_at(0, &mut bytes)?;
         ColumnLayout::parse(&bytes)
@@ -567,7 +567,10 @@ fn first_after_last<S: ByteSource>(
     if held.try_grow(2 * ROWS.min(a.rows()) * 8).is_err() {
         return Ok(None);
     }
-    let (sa, sb) = (file.section(&first.column)?, file.section(&last.column)?);
+    let (sa, sb) = (
+        file.unchecked(&first.column)?,
+        file.unchecked(&last.column)?,
+    );
     let (mut x, mut y) = (Vec::new(), Vec::new());
     let mut left = a.rows();
     let mut row = 0;
@@ -603,7 +606,7 @@ fn check_column<S: ByteSource>(
     memory: &Memory,
 ) -> Result<Option<(u64, Option<ColumnStats>, ColumnDigest)>, ColumnError> {
     let read = |name: &str| -> Result<Vec<u8>, ColumnError> {
-        let section = file.section(name)?;
+        let section = file.unchecked(name)?;
         let mut bytes = vec![0; small(section.len())];
         section.read_at(0, &mut bytes)?;
         Ok(bytes)
@@ -622,7 +625,7 @@ fn check_column<S: ByteSource>(
             "its layout names another column than its section",
         ));
     }
-    let values = ColumnReader::open(&layout, file.section(&names.column)?)?;
+    let values = ColumnReader::open(&layout, file.unchecked(&names.column)?)?;
     if held.try_grow(values.check_bytes()).is_err() {
         return Ok(None);
     }

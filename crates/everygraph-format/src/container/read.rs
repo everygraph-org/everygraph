@@ -3,33 +3,44 @@
 //! Opening a container and reading its sections (`docs/spec/eg-container.md` § 7).
 
 use std::ops::Range;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
-use everygraph_core::{AccessHint, ByteSource, ReadError};
+use everygraph_core::{
+    AccessHint, ByteSource, Memory, MemoryError, MemoryKind, ReadError, Reservation,
+};
 
-use super::layout::{self, BLOCK_USIZE, Block, Header, KNOWN_REQUIRED, padded, small};
+use super::blocks::{BLOCK, Blocks, Checks, WholeCheck, checks_bytes, held_bytes};
+use super::layout::{self, Block, HEADER_BLOCK, Header, KNOWN_REQUIRED, padded, small};
 use super::{
-    Codec, ContainerError, Entry, FORMAT, GRAPH_INDEX, GraphIdentity, HEADER_BYTES, Kind,
+    Codec, ContainerError, DAMAGED, Entry, FORMAT, GRAPH_INDEX, GraphIdentity, HEADER_BYTES, Kind,
     MAX_PROVENANCE_BYTES, Provenance, SEGMENT_PREFIX,
 };
+use crate::adjacency::DataPart;
 
 /// The most bytes read at a time when a section is hashed from a source that is not in
 /// memory: the buffer that [`Container::verify`] holds.
 pub const HASH_CHUNK: usize = 1 << 20;
 
+/// What the values that check the blocks of a file are held as ([`Container::within`]).
+pub const CHECKS: &str = "the values of the blocks";
+
 /// An opened `.eg` container: the committed table of contents of a [`ByteSource`].
 ///
-/// Opening reads the two header blocks (one read of their first 4,224 bytes) and the
-/// table of contents they point to (one read), and nothing else; sections are read
-/// when asked for. The
-/// source must not change while the container is open (the `ByteSource` contract): a
-/// writer commits to the file by appending, so a container opened before a commit
-/// keeps reading the state it opened.
+/// Opening reads the two header blocks (one read of their first 4,224 bytes) and the table
+/// of contents they point to (one read), and nothing else; sections are read when asked
+/// for, and each block of them is checked at its first read ([`section`](Self::section)).
+/// The source must not change while the container is open (the `ByteSource` contract): a
+/// writer commits to the file by appending, so a container opened before a commit keeps
+/// reading the state it opened.
 #[derive(Debug)]
 pub struct Container<S> {
     source: S,
     header: Header,
     entries: Vec<Entry>,
+    /// The blocks of each section, in the order of `entries`, once it was asked for.
+    blocks: Vec<OnceLock<Blocks>>,
+    /// What holds the blocks in the caller's memory.
+    held: Option<Reservation>,
     recovered_from: Option<u64>,
     unreadable_block: Option<u32>,
     /// The graph identity, read from the graph's provenance record on first use.
@@ -49,7 +60,7 @@ struct Heads {
 /// block, so that one unreadable sector does not hide the other block.
 fn read_headers<S: ByteSource>(source: &S) -> Result<Heads, ContainerError> {
     let used = layout::HEADER_USED;
-    let mut head = [0u8; BLOCK_USIZE + layout::HEADER_USED];
+    let mut head = [0u8; HEADER_BLOCK + layout::HEADER_USED];
     let head_len = small(source.len()).min(head.len());
     let error = match source.read_at(0, &mut head[..head_len]) {
         Ok(()) => {
@@ -57,7 +68,7 @@ fn read_headers<S: ByteSource>(source: &S) -> Result<Heads, ContainerError> {
                 blocks: [
                     layout::decode_header(&head[..head_len.min(used)], 0, FORMAT),
                     layout::decode_header(
-                        head.get(BLOCK_USIZE..head_len).unwrap_or(&[]),
+                        head.get(HEADER_BLOCK..head_len).unwrap_or(&[]),
                         1,
                         FORMAT,
                     ),
@@ -71,7 +82,7 @@ fn read_headers<S: ByteSource>(source: &S) -> Result<Heads, ContainerError> {
     };
     let mut blocks = [Block::Absent, Block::Absent];
     let mut unreadable = Vec::with_capacity(2);
-    for ((index, start), block) in [(0u32, 0usize), (1, BLOCK_USIZE)]
+    for ((index, start), block) in [(0u32, 0usize), (1, HEADER_BLOCK)]
         .into_iter()
         .zip(blocks.iter_mut())
     {
@@ -159,6 +170,8 @@ impl<S: ByteSource> Container<S> {
                     return Ok(Self {
                         source,
                         header: *header,
+                        blocks: entries.iter().map(|_| OnceLock::new()).collect(),
+                        held: None,
                         entries,
                         // Whenever the block used is not the first in order, a tie
                         // included: an update then needs consent.
@@ -173,6 +186,33 @@ impl<S: ByteSource> Container<S> {
             }
         }
         Err(first_error.unwrap_or(ContainerError::NotCommitted))
+    }
+
+    /// The same container, with what checks the blocks of its sections held in `memory`: at
+    /// once that of all, so that no section that is read later asks for more. It is 1/32,768 of
+    /// the file.
+    ///
+    /// # Errors
+    ///
+    /// [`ContainerError::Memory`] when they do not fit.
+    pub fn within(mut self, memory: &Memory) -> Result<Self, ContainerError> {
+        let held = memory.reserve(CHECKS, MemoryKind::Anonymous, self.checks_bytes());
+        self.held = Some(held.map_err(MemoryError::Budget)?);
+        Ok(self)
+    }
+
+    /// Bytes that [`within`](Self::within) takes, as [`CHECKS`].
+    #[must_use]
+    pub fn checks_bytes(&self) -> u64 {
+        let len = self.source.len();
+        let sections = self.entries.iter();
+        sections.map(|e| held_bytes(e.len.min(len))).sum()
+    }
+
+    /// Bytes that its memory holds for it ([`within`](Self::within)).
+    #[must_use]
+    pub fn held_bytes(&self) -> u64 {
+        self.held.as_ref().map_or(0, Reservation::bytes)
     }
 
     /// The number of commits that led to this state (1 for a file written once).
@@ -218,10 +258,11 @@ impl<S: ByteSource> Container<S> {
     /// The section named `name`.
     #[must_use]
     pub fn get(&self, name: &str) -> Option<&Entry> {
-        self.entries
-            .binary_search_by(|e| (*e.name).cmp(name))
-            .ok()
-            .map(|i| &self.entries[i])
+        self.position(name).map(|i| &self.entries[i])
+    }
+
+    fn position(&self, name: &str) -> Option<usize> {
+        self.entries.binary_search_by(|e| (*e.name).cmp(name)).ok()
     }
 
     fn entry(&self, name: &str) -> Result<&Entry, ContainerError> {
@@ -229,49 +270,88 @@ impl<S: ByteSource> Container<S> {
             .ok_or_else(|| ContainerError::NoSuchSection(name.to_owned()))
     }
 
-    /// The content of section `name`, as a byte source of its own.
+    /// The content of section `name`, as a byte source of its own, which checks each block of
+    /// it at its first read (spec § 7). The values of its blocks are read when the section is
+    /// asked for the first time.
     ///
     /// # Errors
     ///
     /// [`ContainerError::NoSuchSection`], or [`ContainerError::UnsupportedCodec`] when
-    /// its codec is not [`Codec::NONE`].
+    /// its codec is not [`Codec::NONE`]; [`ReadError::Damaged`] when the values of its
+    /// blocks are not those that were written; [`ContainerError::Read`].
     pub fn section(&self, name: &str) -> Result<Section<'_, S>, ContainerError> {
-        let entry = self.entry(name)?;
-        if entry.codec != Codec::NONE {
-            return Err(ContainerError::UnsupportedCodec {
-                name: entry.name.to_string(),
-                codec: entry.codec,
-            });
-        }
+        let (at, entry) = self.readable(name)?;
+        Ok(self.checked(at, entry)?)
+    }
+
+    fn checked<'a>(&'a self, at: usize, entry: &Entry) -> Result<Section<'a, S>, ReadError> {
+        let cell = &self.blocks[at];
+        let blocks = match cell.get() {
+            Some(blocks) => blocks,
+            None => {
+                let loaded = Blocks::load(&self.source, entry)?;
+                cell.get_or_init(|| loaded)
+            }
+        };
         Ok(Section {
-            source: &self.source,
-            offset: entry.offset,
-            len: entry.len,
+            blocks: Some(blocks),
+            ..Section::unchecked(&self.source, entry)
         })
     }
 
-    /// Checks section `name` against its hash, and that its padding is zero. Reads the
-    /// whole section (in 1 MiB pieces unless the source is in memory).
+    /// The section named `name` and its place in the table of contents, when this reader knows
+    /// its codec.
+    pub(crate) fn readable(&self, name: &str) -> Result<(usize, &Entry), ContainerError> {
+        let at = self.position(name);
+        let at = at.ok_or_else(|| ContainerError::NoSuchSection(name.to_owned()))?;
+        let entry = &self.entries[at];
+        match entry.codec {
+            Codec::NONE => Ok((at, entry)),
+            codec => Err(ContainerError::UnsupportedCodec {
+                name: entry.name.to_string(),
+                codec,
+            }),
+        }
+    }
+
+    /// The content of section `name`, as [`section`](Self::section); `None` when the file has
+    /// none that this reader can read.
     ///
     /// # Errors
     ///
-    /// [`ContainerError::Damaged`] when it does not match; [`ContainerError::NoSuchSection`];
+    /// [`ReadError::Damaged`]; the errors of the source.
+    pub fn find(&self, name: &str) -> Result<Option<Section<'_, S>>, ReadError> {
+        match self.readable(name) {
+            Ok((at, entry)) => self.checked(at, entry).map(Some),
+            Err(_) => Ok(None),
+        }
+    }
+
+    /// [`section`](Self::section) with no check of its blocks: for a reader that has read the
+    /// whole of it before, as `verify` does.
+    pub(crate) fn unchecked(&self, name: &str) -> Result<Section<'_, S>, ContainerError> {
+        let (_, entry) = self.readable(name)?;
+        Ok(Section::unchecked(&self.source, entry))
+    }
+
+    /// Reads the whole of section `name`: whether its bytes match their hash, the values of its
+    /// blocks are theirs, and the padding is zero.
+    ///
+    /// # Errors
+    ///
+    /// [`ReadError::Damaged`] when one does not; [`ContainerError::NoSuchSection`]; the other
     /// [`ContainerError::Read`] when the source fails or is too short.
     pub fn verify(&self, name: &str) -> Result<(), ContainerError> {
         let entry = self.entry(name)?;
-        let damaged = || ContainerError::Damaged {
-            name: entry.name.to_string(),
-        };
-        if hash_range(&self.source, entry.offset, entry.len, HASH_CHUNK)? != entry.hash {
-            return Err(damaged());
+        match check_section(&self.source, entry, HASH_CHUNK, |_, _| {
+            Ok::<_, ReadError>(())
+        })? {
+            None => Ok(()),
+            Some(_) => Err(ReadError::Damaged {
+                section: Arc::clone(&entry.name),
+            }
+            .into()),
         }
-        let end = entry.offset + entry.len;
-        let mut pad = vec![0u8; small(padded(entry.offset, entry.len) - end)];
-        self.source.read_at(end, &mut pad)?;
-        if pad.iter().any(|&b| b != 0) {
-            return Err(damaged());
-        }
-        Ok(())
     }
 
     /// [`verify`](Self::verify) for every section, in offset order; then that the
@@ -369,6 +449,8 @@ impl<S: ByteSource> Container<S> {
             source,
             header: self.header,
             entries: self.entries,
+            blocks: self.blocks,
+            held: self.held,
             recovered_from: self.recovered_from,
             unreadable_block: self.unreadable_block,
             identity: self.identity,
@@ -392,7 +474,7 @@ impl<S: ByteSource> Container<S> {
         let sections: u64 = self
             .entries
             .iter()
-            .map(|e| padded(e.offset, e.len) - e.offset)
+            .filter_map(|e| Some(layout::section_end(e.offset, e.len)? - e.offset))
             .sum();
         HEADER_BYTES + sections + (self.committed_len() - self.header.toc_offset)
     }
@@ -439,7 +521,7 @@ fn read_toc<S: ByteSource>(source: &S, header: &Header) -> Result<Vec<Entry>, Co
     Ok(entries)
 }
 
-/// Decodes the provenance record `entry` of `source`, checked against its hash.
+/// Decodes the provenance record `entry` of `source`, checked ([`Entry::check`]).
 pub(super) fn read_record<S: ByteSource>(
     source: &S,
     entry: &Entry,
@@ -460,53 +542,83 @@ pub(super) fn read_record<S: ByteSource>(
     }
     let mut bytes = vec![0u8; small(entry.len)];
     source.read_at(entry.offset, &mut bytes)?;
-    if *blake3::hash(&bytes).as_bytes() != entry.hash {
-        return Err(ContainerError::Damaged {
-            name: entry.name.to_string(),
-        });
-    }
+    entry.check(&bytes)?;
     Provenance::decode(&bytes)
 }
 
-/// BLAKE3 of `len` bytes of `source` at `offset`.
-pub(crate) fn hash_range<S: ByteSource + ?Sized>(
+/// What is wrong with the bytes of the section `entry` of `source`, and with what follows them,
+/// if anything. It reads them all once, in order, `piece` bytes at a time, and gives each piece
+/// to `each`, with its place from the start of the section.
+pub(crate) fn check_section<S: ByteSource + ?Sized, E: From<ReadError>>(
     source: &S,
-    offset: u64,
-    len: u64,
+    entry: &Entry,
     piece: usize,
-) -> Result<[u8; 32], ReadError> {
-    let mut hasher = blake3::Hasher::new();
-    if let Some(bytes) = source.slice(offset..offset.saturating_add(len)) {
-        hasher.update(bytes);
-    } else {
-        let mut buf = vec![0u8; small(len.min(piece as u64))];
-        let mut at = 0;
-        while at < len {
-            let n = small((len - at).min(piece as u64));
-            source.read_at(offset + at, &mut buf[..n])?;
-            hasher.update(&buf[..n]);
-            at += n as u64;
-        }
+    mut each: impl FnMut(u64, &[u8]) -> Result<(), E>,
+) -> Result<Option<&'static str>, E> {
+    let len = entry.len;
+    let start = layout::values_start(entry.offset, len) - entry.offset;
+    let checks = start..start + checks_bytes(len);
+    let end = layout::section_end(entry.offset, len).map_or(checks.end, |end| end - entry.offset);
+    let (mut hash, mut check, mut zeros) = (blake3::Hasher::new(), WholeCheck::default(), true);
+    let mut buf = Vec::new();
+    let mut at = 0;
+    while at < end {
+        let next = end.min(at + piece as u64);
+        let range = entry.offset + at..entry.offset + next;
+        let bytes = match source.slice(range.clone()) {
+            Some(bytes) => bytes,
+            None => {
+                buf.resize(small(next - at), 0);
+                source.read_at(range.start, &mut buf)?;
+                &buf
+            }
+        };
+        let part = |of: Range<u64>| {
+            let [from, to] = [of.start, of.end].map(|i| small(i.clamp(at, next) - at));
+            &bytes[from..to]
+        };
+        hash.update(part(0..len));
+        check.section(part(0..len));
+        check.checks(len, at.saturating_sub(checks.start), part(checks.clone()));
+        let padding = [part(len..checks.start), part(checks.end..end)];
+        zeros &= padding.into_iter().flatten().all(|&b| b == 0);
+        each(at, bytes)?;
+        at = next;
     }
-    Ok(*hasher.finalize().as_bytes())
+    Ok(
+        if *hash.finalize().as_bytes() != entry.hash || !check.end_section(entry) {
+            Some(DAMAGED)
+        } else if !check.end(entry) {
+            Some("the values of its blocks are not those that were written")
+        } else {
+            (!zeros).then_some("its padding is not zero")
+        },
+    )
 }
 
 /// The content of one section: a [`ByteSource`] of its own, positioned at the
 /// section's first byte. Zero-copy when the container's source is in memory or mapped.
+///
+/// It gives only bytes of blocks that were checked, now or before ([`BLOCK`](super::BLOCK)). A
+/// slice of it checks all its blocks at once; a reader of a large part here and there takes
+/// [`data_part`](Self::data_part).
 #[derive(Debug)]
 pub struct Section<'a, S> {
     source: &'a S,
     offset: u64,
     len: u64,
+    /// `None` for one that its writer reads again before it is committed.
+    blocks: Option<&'a Blocks>,
 }
 
-impl<'a, S> Section<'a, S> {
-    /// The bytes of `entry` in `source`.
-    pub(crate) fn of(source: &'a S, entry: &Entry) -> Self {
+impl<'a, S: ByteSource> Section<'a, S> {
+    /// The bytes of `entry` in `source`, unchecked: of what a writer has just written.
+    pub(crate) fn unchecked(source: &'a S, entry: &Entry) -> Self {
         Self {
             source,
             offset: entry.offset,
             len: entry.len,
+            blocks: None,
         }
     }
 
@@ -514,6 +626,50 @@ impl<'a, S> Section<'a, S> {
     #[must_use]
     pub fn offset(&self) -> u64 {
         self.offset
+    }
+
+    /// The bytes of the section in the source, when it holds them in memory, unchecked.
+    fn raw(&self, range: Range<u64>) -> Option<&'a [u8]> {
+        self.source
+            .slice(self.offset + range.start..self.offset + range.end)
+    }
+
+    /// The bytes of the section, checked, when the source holds them in memory.
+    ///
+    /// # Errors
+    ///
+    /// [`ReadError::Damaged`].
+    pub fn in_memory(&self) -> Result<Option<&'a [u8]>, ReadError> {
+        self.lent(0..self.len)
+    }
+
+    fn lent(&self, range: Range<u64>) -> Result<Option<&'a [u8]>, ReadError> {
+        if let Some(blocks) = self.blocks {
+            let start = range.start / BLOCK * BLOCK;
+            let end = range.end.next_multiple_of(BLOCK).min(self.len);
+            let Some(whole) = self.raw(start..end) else {
+                return Ok(None);
+            };
+            blocks.check(self.source, start, whole, &range)?;
+        }
+        Ok(self.raw(range))
+    }
+
+    /// The section as the data part of an adjacency, whose reader checks the blocks of the
+    /// lists that it reads.
+    #[must_use]
+    pub fn data_part(&'a self) -> DataPart<'a>
+    where
+        S: Sync,
+    {
+        DataPart::new(
+            self,
+            self.raw(0..self.len),
+            self.blocks.map(|blocks| Checks {
+                blocks,
+                file: self.source,
+            }),
+        )
     }
 }
 
@@ -523,27 +679,27 @@ impl<S: ByteSource> ByteSource for Section<'_, S> {
     }
 
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), ReadError> {
-        let out_of_bounds = || ReadError::OutOfBounds {
-            offset,
-            len: buf.len() as u64,
-            source_len: self.len,
-        };
-        match offset.checked_add(buf.len() as u64) {
-            Some(end) if end <= self.len => self.source.read_at(self.offset + offset, buf),
-            _ => Err(out_of_bounds()),
+        let len = buf.len() as u64;
+        if offset.checked_add(len).is_none_or(|end| end > self.len) {
+            return Err(ReadError::OutOfBounds {
+                offset,
+                len,
+                source_len: self.len,
+            });
+        }
+        match self.blocks {
+            Some(blocks) => blocks.read(self.source, self.offset, offset, buf),
+            None => self.source.read_at(self.offset + offset, buf),
         }
     }
 
     fn as_slice(&self) -> Option<&[u8]> {
-        self.source.slice(self.offset..self.offset + self.len)
+        self.slice(0..self.len)
     }
 
     fn slice(&self, range: Range<u64>) -> Option<&[u8]> {
-        if range.start > range.end || range.end > self.len {
-            return None;
-        }
-        self.source
-            .slice(self.offset + range.start..self.offset + range.end)
+        let inside = range.start <= range.end && range.end <= self.len;
+        inside.then(|| self.lent(range).ok())??
     }
 
     fn advise(&self, range: Range<u64>, hint: AccessHint) {

@@ -5,6 +5,7 @@
 
 mod budgets;
 mod commands;
+mod damage;
 mod disk;
 mod export;
 mod ingest;

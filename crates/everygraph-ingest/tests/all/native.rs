@@ -224,10 +224,12 @@ fn a_build_counts_the_page_tables_of_the_dictionary_it_maps() {
         let files = counted.files.into_inner().unwrap();
         let (heap, mut mapped) = (Arc::new(Budget::new(u64::MAX)), 0);
         let dictionary = Dictionary::open(&*heap, |name| {
-            let section = graph.section(name).ok()?;
-            assert_eq!(files.get(name), Some(&section.len()), "{case}: {name}");
-            mapped += section.len();
-            Some(section)
+            let section = graph.find(name)?;
+            if let Some(section) = &section {
+                assert_eq!(files.get(name), Some(&section.len()), "{case}: {name}");
+                mapped += section.len();
+            }
+            Ok(section)
         });
         let expected = heap.used() + page_tables(mapped);
         drop(dictionary.unwrap());

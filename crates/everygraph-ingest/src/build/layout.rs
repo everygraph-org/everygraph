@@ -104,6 +104,8 @@ pub(super) struct CutMemory {
     /// the in-adjacency's; then, the most the digest of one of its columns holds after
     /// it (`columns::Layouts::digest`).
     pub(super) identity: Option<u64>,
+    /// What the copy of the dictionary holds once the lists are written (`copy_bytes`).
+    pub(super) copy: u64,
     /// How the budget's pages round a buffer.
     pub(super) rounding: Rounding,
 }
@@ -621,6 +623,7 @@ impl Sizing {
             ("the .events section", events_section),
             ("the graph identity", identity),
             ("a column digest", work.identity.unwrap_or(0)),
+            ("dictionary copy", work.copy),
         ];
         let mut refused = steps
             .iter()
@@ -945,6 +948,7 @@ mod tests {
                 batches: widen(self.threads) << 12,
                 lists: 1 << 16,
                 identity: Some(0),
+                copy: 0,
                 rounding: self.rounding,
             };
             let uncut = Uncut {
@@ -1153,6 +1157,7 @@ mod tests {
         let counts = counted(&[1; 4]);
         let cut = |after| {
             let work = CutMemory {
+                copy: 0,
                 reading: 1 << 30,
                 after,
                 batches: 0,

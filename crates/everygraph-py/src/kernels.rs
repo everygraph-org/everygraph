@@ -26,7 +26,7 @@ use everygraph_engine::run::{self, Call, Column, Follow, RunError, Session, Tabl
 use everygraph_format::container::Container;
 use everygraph_host::message;
 use everygraph_host::render::Surface;
-use everygraph_host::{DataParts, PartsError, PlanError};
+use everygraph_host::{DataParts, PlanError};
 use everygraph_ingest::graph::OpenError;
 use everygraph_io::CallClock;
 use everygraph_kernels::operation::REGIMES;
@@ -128,11 +128,9 @@ pub(crate) fn parts<'a>(g: &'a Shared, op: &Call) -> Result<DataParts<'a, Bytes>
         .reread()
         .and_then(|s| Container::open(Bytes::Read(s)).ok());
     DataParts::of(g.opened(), results, op, g.memory()).map_err(|e| match e {
-        PartsError::Events(OpenError::Budget(refused)) => error::budget(&refused, g.budget_bytes()),
-        PartsError::Events(other) => Failure::new("CorruptFile").text("why", other),
-        PartsError::Section(name, e) => Failure::new("CorruptFile")
-            .text("section", name)
-            .text("why", e),
+        OpenError::Budget(refused) => error::budget(&refused, g.budget_bytes()),
+        OpenError::Read(e) => error::stored(g.path(), e.into()),
+        other => error::corrupt(g.path(), other),
     })
 }
 
@@ -288,13 +286,11 @@ fn failure(op: &Call, e: RunError, budget: u64, path: Option<&Path>) -> Failure 
             }
             f
         }
-        RunError::Kernel(e) => error::kernel(op.name(), e, budget),
+        RunError::Kernel(e) => error::kernel(op.name(), path, e, budget),
         RunError::Unsupported(why) => Failure::new("Unsupported")
             .text("operation", op.name())
             .text("reason", message::cannot(why)),
-        RunError::Stored(e) => Failure::new("CorruptFile")
-            .text("section", "results")
-            .text("why", e),
+        RunError::Stored(e) => error::stored(path, e),
         RunError::Refused(r) => refused(&r, message::PythonCall::Call(op), 0),
         RunError::Threads(e) => Failure::new("EverygraphError")
             .text("message", format!("Cannot start the threads: {e}.")),

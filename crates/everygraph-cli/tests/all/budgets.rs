@@ -289,18 +289,13 @@ fn commands_of(dir: &Path) -> Vec<(Vec<String>, bool)> {
             .lines()
             .find_map(|line| line.trim().strip_prefix(&usage));
         let usage = usage.unwrap_or_else(|| panic!("{name}: {help}"));
-        let (must, may): (Vec<&str>, Vec<&str>) = usage
-            .split_whitespace()
-            .partition(|word| !word.contains(['[', ']']));
-        let must: Vec<String> = [name]
-            .iter()
-            .chain(&must)
-            .map(|w| (*w).to_owned())
-            .collect();
-        let flags = may
-            .iter()
-            .filter_map(|word| word.strip_prefix('[')?.strip_suffix(']'));
-        for flag in flags.filter(|flag| flag.starts_with("--") && *flag != "--json") {
+        let (must, may) = usage.split_at(usage.find('[').unwrap_or(usage.len()));
+        let must = std::iter::once(name).chain(must.split_whitespace());
+        let must: Vec<String> = must.map(str::to_owned).collect();
+        // `[--quick | --deep]`: one flag or the other. An option with a value is no flag.
+        let may = may.split(['[', ']', '|']).map(str::trim);
+        let flags = may.filter(|flag| flag.starts_with("--") && !flag.contains(' '));
+        for flag in flags.filter(|flag| *flag != "--json") {
             commands.push(([&must[..], &[flag.to_owned()]].concat(), variable));
         }
         commands.push((must, variable));
@@ -595,7 +590,7 @@ fn an_ingest_from_a_compressed_or_a_columnar_file_completes_at_the_budgets_that_
 #[cfg(target_os = "linux")]
 #[test]
 fn an_ingest_with_its_scratch_in_memory_completes_at_the_budgets_that_are_named() {
-    use Checkpoint::{Copied, Cut, Reading};
+    use Checkpoint::{Copied, Cut, Identifiers, Reading};
     let Some(scratch) = InMemory::new("budgets") else {
         return;
     };
@@ -603,7 +598,7 @@ fn an_ingest_with_its_scratch_in_memory_completes_at_the_budgets_that_are_named(
         ("wide.txt", &["--threads", "8"], &[Cut]),
         ("wide.txt.gz", &["--threads", "1"], &[]),
         ("wide.txt.zst", &["--threads", "1"], &[Copied]),
-        ("names.csv", &["--threads", "4"], &[]),
+        ("names.csv", &["--threads", "4"], &[Identifiers]),
         (
             "between.txt",
             &["--directed", "--threads", "1"],
@@ -797,8 +792,9 @@ fn the_smallest_budget_holds_the_open_graph_and_the_printed_rows() {
     std::fs::write(dir.join("g.txt"), text).unwrap();
     let out = run(&dir, &["ingest", "g.txt", "--undirected"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    // What the open graph holds of its budget, opened as the command opens it.
-    let (indexes, held) = {
+    // What the open graph holds of its budget, opened as the command opens it: before its
+    // identifiers, and with them. A result that the file keeps adds what checks its blocks.
+    let holds = || {
         let path = dir.join("g.eg");
         let budget = Arc::new(Budget::new(u64::MAX));
         let memory = Memory::from(Arc::clone(&budget));
@@ -852,6 +848,7 @@ fn the_smallest_budget_holds_the_open_graph_and_the_printed_rows() {
             // serves, its table as text: each at the smallest budget of its own plan.
             for computed in [true, false] {
                 let what = format!("{what}, computed: {computed}");
+                let (indexes, held) = holds();
                 let refused = refused_open(|budget| given(budget, &["--json"]));
                 let smallest = refused["smallest_budget_bytes"]
                     .as_u64()

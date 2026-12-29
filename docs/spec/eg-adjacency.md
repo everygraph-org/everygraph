@@ -371,10 +371,10 @@ names the node. A reader is not required to detect a record whose words wrap pas
 its list does not increase, nor a target of `n` or more, which is the graph's rule and not the
 codec's (§ 8).
 
-**What the data can hide.** Only `everygraph verify --deep` reads the hash of the data. The part of the
-changed bits of the data that a read does not see, but gives as a wrong list, is 68 to 78 % on
-five graphs (exploratory, ADR 0004). `verify` also refuses a short list that is wider than it must
-be: such a list reads well, but no writer makes it.
+**What the form of a list can hide.** Of the changed bits of the data, 68 to 78 % give a wrong list
+that has the right form, on five graphs (exploratory, ADR 0004). So a reader checks each block of
+the data before it reads a list of it (`eg-container.md` § 7). `verify --deep` also refuses a short
+list that is wider than it must be: such a list reads well, but no writer makes it.
 
 **The events,** when flag bit 1 is set (a `.events` section without the flag, and the flag
 without a `.events` section, are errors). On opening: the magic, version and flags; `entries`

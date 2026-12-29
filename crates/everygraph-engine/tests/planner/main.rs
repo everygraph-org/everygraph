@@ -396,9 +396,9 @@ impl Stored {
         FileAdjacency {
             file: &self.file,
             index: &self.out.index,
-            data: self.out.data(mapped),
+            data: self.out.data(mapped).into(),
             stream: Some(&self.out.part),
-            inn: self.inn.as_ref().map(|i| (&i.index, i.data(mapped))),
+            inn: self.inn.as_ref().map(|i| (&i.index, i.data(mapped).into())),
             events: [0, 1].map(|i| self.events[i].as_ref().map(|e| &e.parsed)),
             pairs: None,
             directed: self.directed,

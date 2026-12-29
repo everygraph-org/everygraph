@@ -24,8 +24,8 @@ same results with their form, descriptor and facts (§ 6):
 - the newest table re-hashed after breaking a rule (kind 0), and after giving a name
   bytes that are not UTF-8: both fall back to commit 1;
 
-and, with the Python reader alone, that one flipped bit in a section is reported as
-that section and nothing else.
+and, with the Python reader alone, that one flipped bit in a section, in the values of its
+blocks or in those of their pages is reported as that section and nothing else.
 
 Usage: python3 tools/check_container_python.py
        (from anywhere; needs cargo and python3, nothing else)
@@ -115,12 +115,14 @@ def main():
     print(python_reader("verify", sample).stdout.strip())
 
     target = next(s for s in rust["sections"] if s["name"] == "x.many-chunks")
-    path = fixture(sample, "damaged-section.eg", lambda d: d.__setitem__(target["offset"] + 40_000, d[target["offset"] + 40_000] ^ 1))
-    out = python_reader("verify", path, ok=(1,)).stdout
-    if "DAMAGED x.many-chunks" not in out or out.count("DAMAGED") != 1:
-        print(out)
-        raise SystemExit("FAILED: the damaged section was not the one reported")
-    print("ok: one flipped bit in x.many-chunks is reported, and only that section")
+    values, pages, _, _ = eg.checks(target["offset"], target["length"])
+    for name, at in (("section", target["offset"] + 40_000), ("block-value", values + 3), ("page-value", pages + 3)):
+        path = fixture(sample, f"damaged-{name}.eg", lambda d: d.__setitem__(at, d[at] ^ 1))
+        out = python_reader("verify", path, ok=(1,)).stdout
+        if "DAMAGED x.many-chunks" not in out or out.count("DAMAGED") != 1:
+            print(out)
+            raise SystemExit("FAILED: the damaged section was not the one reported")
+    print("ok: one flipped bit in x.many-chunks or its values is reported, and only that section")
 
     toc_offset = struct.unpack_from("<Q", sample.read_bytes(), 4096 + 48)[0]
     path = fixture(sample, "damaged-toc.eg", lambda d: d.__setitem__(toc_offset + 40, d[toc_offset + 40] ^ 1))

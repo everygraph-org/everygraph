@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import base64
 import gzip
+import io
 import pathlib
 import random
 import re
@@ -268,6 +269,97 @@ def test_a_damaged_file_is_corrupt(tmp_path):
         eg.open(tmp_path / "text.eg")
 
 
+# Each public attribute of `Graph`, as a test calls it: `n` is an identifier.
+GRAPH = {
+    "bfs": lambda g, n: g.bfs(n, progress=False),
+    "communities": lambda g, n: g.communities(progress=False),
+    "components": lambda g, n: g.components(strong=True, progress=False),
+    "degrees": lambda g, n: g.degrees([n], progress=False),
+    "directed": lambda g, n: g.directed,
+    "explain": lambda g, n: g.explain("bfs", source=n).operation,
+    "file": lambda g, n: g.file,
+    "kcore": lambda g, n: g.kcore(progress=False),
+    "nodes": lambda g, n: g.nodes(),
+    "num_edges": lambda g, n: g.num_edges,
+    "num_nodes": lambda g, n: g.num_nodes,
+    "pagerank": lambda g, n: g.pagerank(personalize=[n], progress=False),
+    "top": lambda g, n: g.top("degree", progress=False),
+    "triangles": lambda g, n: g.triangles(progress=False),
+}
+
+
+@pytest.mark.parametrize("name", [lambda i: i * 7919, lambda i: f"node-{i}"], ids=["integers", "texts"])
+def test_each_method_on_a_damaged_file_gives_its_value_or_the_name_of_the_section(name, tmp_path, validate):
+    """With a bit changed in each block of a section, for each section of a graph file: each
+    method of `Graph` gives, and its table shows, what it does on the whole file, or
+    `CorruptFile` with the path and the section, as often as it is called; a call that
+    fails keeps nothing in the file. No section is one that no method checks."""
+    sys.path.insert(0, str(ROOT / "tools"))
+    from eg_container import open_container
+
+    assert set(GRAPH) == {n for n in dir(eg.Graph) if not n.startswith("_")}, "a new method is called here too"
+    rng = random.Random(1141)
+    rows = [(name(i % 5000), f"{name(rng.randrange(5000))},{rng.randrange(1, 9)}") for i in range(20_000)]
+    path = write_edges(tmp_path / "e.csv", rows, header="a,b,weight")
+    eg.read(path, out=tmp_path / "e.eg", directed=True, progress=False)
+    whole = (tmp_path / "e.eg").read_bytes()
+    damaged = tmp_path / "damaged.eg"
+
+    def opened(data: bytes) -> eg.Graph:
+        # A new file each time: a graph of the one before may still map its bytes.
+        damaged.unlink(missing_ok=True)
+        damaged.write_bytes(data)
+        return eg.open(damaged)
+
+    values = {method: repr(call(opened(whole), name(4321))) for method, call in GRAPH.items()}
+    for section, _, _, offset, length, *_ in open_container(io.BytesIO(whole))[3]:
+        data = bytearray(whole)
+        for at in range(offset, offset + length, 4096):
+            data[at] ^= 1
+        found = 0
+        for method, call in GRAPH.items():
+            errors = []
+            for _ in range(2):
+                value = None
+                try:
+                    value = call(eg.open(damaged) if errors else opened(data), name(4321))
+                    assert repr(value) == values[method], (section, method)
+                    break
+                except eg.CorruptFile as e:
+                    errors.append(e)
+                    # A result whose identifiers cannot be shown is right, and is kept.
+                    assert value is not None or damaged.read_bytes() == data, (section, method)
+            assert len(errors) != 1, (section, method)
+            for error in errors:
+                document = error.to_dict()
+                assert (document["path"], document["section"]) == (str(damaged), section), method
+                assert "are not those that were written" in " ".join(str(error).split())
+                validate(document, "urn:everygraph:schema:error:1")
+            found += bool(errors)
+        assert found, f"no method reads the section {section}"
+
+
+def test_a_table_whose_identifiers_are_damaged_names_the_section_and_writes_no_file(tmp_path):
+    """A table reads its identifiers when it is shown or written, long after its call."""
+    sys.path.insert(0, str(ROOT / "tools"))
+    from eg_container import open_container
+
+    path = write_edges(tmp_path / "e.csv", [(f"n{i}", f"n{i + 1}") for i in range(100)])
+    eg.read(path, out=tmp_path / "e.eg", progress=False)
+    data = bytearray((tmp_path / "e.eg").read_bytes())
+    at = next(offset for name, _, _, offset, *_ in open_container(io.BytesIO(bytes(data)))[3] if name == "ids.keys")
+    data[at] ^= 1
+    (tmp_path / "bad.eg").write_bytes(data)
+    table = eg.open(tmp_path / "bad.eg").nodes()
+    before = sorted(tmp_path.iterdir())
+    for call in (repr, lambda table: table.write(tmp_path / "nodes.csv")):
+        with pytest.raises(eg.CorruptFile) as refused:
+            call(table)
+        assert (refused.value.path, refused.value.section) == (str(tmp_path / "bad.eg"), "ids.keys")
+    assert str(refused.value).endswith("Nothing was written.")
+    assert sorted(tmp_path.iterdir()) == before
+
+
 def test_a_file_of_another_version_is_refused_with_both_numbers(tmp_path, validate):
     """A graph file of another number of the format, earlier or later, is not called
     damaged: the error has both numbers and says to build it again."""
@@ -291,7 +383,7 @@ def test_a_file_of_another_version_is_refused_with_both_numbers(tmp_path, valida
         text = str(refused.value)
         assert f"{wrote} version of Everygraph wrote it." in text
         assert "has format {}.{}".format(*other) in text and f"reads format {major}.{minor} only" in text
-        assert "build it again" in text and "damaged" not in text
+        assert "build it again" in text and "is damaged" not in text
         validate(refused.value.to_dict(), "urn:everygraph:schema:error:1")
 
 
@@ -623,8 +715,8 @@ def test_a_reservation_refused_during_a_read_is_a_refusal_at_a_checkpoint(tmp_pa
     fields = {"step": "item counts", "needs_bytes": 4_000_000, "available_bytes": 1_000_000,
               "budget_bytes": 40_000_000, "kind": "overrun", "operation": "ingest"}
     with pytest.raises(eg.InsufficientBudget) as e:
-        _errors.raise_native(_native.NativeError("InsufficientBudget", fields), "read", 'eg.read("e.csv")',
-                             written=True)
+        with _errors.translated("read", 'eg.read("e.csv")', written=True):
+            raise _native.NativeError("InsufficientBudget", fields)
     document = e.value.to_dict()
     validate(document, "urn:everygraph:schema:error:1")
     assert e.value.when == document["when"] == "checkpoint"

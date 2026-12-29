@@ -358,7 +358,7 @@ fn open_bytes<'a>(
     budget: &'a Budget,
 ) -> Result<Dictionary<'a, MemorySource<Vec<u8>>>, DictionaryError> {
     Dictionary::open(budget, |name| {
-        bytes.get(name).map(|b| MemorySource::new(b.clone()))
+        Ok(bytes.get(name).map(|b| MemorySource::new(b.clone())))
     })
 }
 
@@ -820,8 +820,8 @@ fn a_failed_read_is_of_the_scratch_or_of_a_section() {
     loop {
         let faults = Faults::new(FaultPlan::at(reads));
         let section = |name: &str| {
-            let bytes = MemorySource::new(sections.get(name)?.clone());
-            Some(Faulty::sharing(bytes, Arc::clone(&faults)))
+            let bytes = sections.get(name).map(|b| MemorySource::new(b.clone()));
+            Ok(bytes.map(|bytes| Faulty::sharing(bytes, Arc::clone(&faults))))
         };
         let looked = Dictionary::open(&budget, section).and_then(|dict| {
             let id = dict.lookup(keys[0].key())?.expect("a key of the input");
@@ -2563,7 +2563,8 @@ proptest! {
         let source = Told::new((0..2 * n).map(name).collect(), |_| false);
         build_dictionary(&source, &options, &Budget::unlimited(), &MemoryScratch).unwrap();
         let collected = source.first();
-        let least = collected.needs(pages.rounding()).1.building.max(hashed_least(&KeyLengths::default()).collecting);
+        let building = collected.needs(pages.rounding()).1.building;
+        let least = building.max(hashed_least(&KeyLengths::default()).collecting);
         for room in [least, least + above] {
             source.told.lock().unwrap().clear();
             let budget = Budget::new(room).with_pages(pages);
@@ -2605,7 +2606,9 @@ proptest! {
         };
         let options = BuildOptions::default().with_kind(KeyKind::Bytes);
         let source = Told::new((0..n + n / 2).map(name).collect(), |_| false);
-        let before = build::hashed_least(&lengths_of(&source.keys.keys), build::Sampled::Unknown, false, pages.rounding());
+        let lengths = lengths_of(&source.keys.keys);
+        let unknown = build::Sampled::Unknown;
+        let before = build::hashed_least(&lengths, unknown, false, pages.rounding());
         let mut rooms = vec![before.collecting.max(before.building)];
         for i in 0..4 {
             if i == 1 {
