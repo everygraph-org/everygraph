@@ -289,8 +289,21 @@ Bytes read by the first pass, from the drive, for either hash:
   Core numbers, triangles and degrees read the out-list and the in-list of each node one by
   one, to merge them. There the test of the block takes some 45 instructions a list, beside the
   230 to find and read it, until all the blocks are checked. A file is 0.2 % longer.
-- **The times are not measured.** `lab/blocks/times.sh` of the same commit takes them in paired
-  rounds, in memory and from the drive, at 1 and at 16 threads.
+- **The times of the first pass say the same of the two hashes,** in memory, at one thread. Five
+  paired rounds, exploratory; the geometric mean of the six graphs, over no check:
+
+  | Hash and block | PageRank, one iteration | Components | 16 searches | 10,000 look-ups of a list |
+  |---|--:|--:|--:|--:|
+  | **XXH3-64, 4 KiB** | +3 % | +5 % | +12 % | 3.5 times |
+  | XXH3-64, 16 KiB | +1 % | +2 % | +12 % | 4.2 times |
+  | XXH3-64, 64 KiB | −2 % | +1 % | +12 % | 3.4 times |
+  | XXH3-64, 256 KiB | +0 % | +3 % | +11 % | 3.1 times |
+  | BLAKE3, 16 to 256 KiB | +12 to 13 % | +20 to 22 % | +45 to 55 % | 11 to 17 times |
+
+  The host had other work. On the second pass of PageRank, where a check runs the same
+  instructions as no check, one graph moves by −7 to +11 % and the mean by −2 to +2 %: the four
+  sizes with XXH3-64 are too near to be told apart on the full passes. The 10,000 look-ups take
+  0.2 to 10 ms without a check. At 16 threads the noise was larger than the cost (#100).
 
 ## Communities: order, sub-rounds, refinement
 
