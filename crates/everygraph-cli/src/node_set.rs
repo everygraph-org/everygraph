@@ -13,6 +13,7 @@ use std::path::Path;
 use everygraph_core::{ByteSource, Memory, MemoryError};
 use everygraph_host::message;
 use everygraph_host::table::Nodes;
+use everygraph_host::text::python_string;
 use everygraph_ingest::ids::{Dictionary, DictionaryError, Found, Key};
 use everygraph_ingest::text::{ProblemKind, fields, record_end};
 use everygraph_kernels::operation::{NodeList, NodeSetBuilder};
@@ -146,7 +147,7 @@ pub(crate) fn python(path: &Path, names: &Names) -> (String, Option<&'static str
     // The types of a graph: Python finds an integer in its text too.
     let types = names
         .types()
-        .map(|name| format!("\"{name}\""))
+        .map(python_string)
         .collect::<Vec<_>>()
         .join(", ");
     let has_types = !types.is_empty();
@@ -184,15 +185,28 @@ pub(crate) fn python(path: &Path, names: &Names) -> (String, Option<&'static str
     };
     let rows = format!("csv.DictReader({}{tabs})", open(", newline=\"\""));
     let escaped = table.is_piped() && !integers && has_escapes(path);
+    let turned = |cell: &str| {
+        let back = r#"lambda m: dict(t="\t", n="\n", r="\r").get(m[1], "\\")"#;
+        format!(r#"re.sub(r"\\([\\tnr])", {back}, {cell})"#)
+    };
     let node = match escaped {
-        true => r#"re.sub(r"\\([\\tnr])", lambda m: dict(t="\t", n="\n", r="\r").get(m[1], "\\"), row["node"])"#.to_owned(),
+        true => turned("row[\"node\"]"),
         false => of("row[\"node\"]"),
     };
+    let escaped_types = table.is_piped() && names.types().any(|name| name.contains('\\'));
+    let of_type = match escaped_types {
+        true => turned("row[\"node_type\"]"),
+        false => "row[\"node_type\"]".to_owned(),
+    };
     let node = match has_types && table.types_at.is_some() {
-        true => format!("(row[\"node_type\"], {node})"),
+        true => format!("({of_type}, {node})"),
         false => node,
     };
-    let modules = if escaped { "csv, re" } else { "csv" };
+    let modules = if escaped || escaped_types {
+        "csv, re"
+    } else {
+        "csv"
+    };
     (format!("[{node} for row in {rows}]"), Some(modules))
 }
 
@@ -299,6 +313,7 @@ impl Table {
                     is_unclear: !is_whole,
                 });
             }
+            of_type = of_type.map(|name| unescaped(&name).0);
         }
         let node = Given {
             of_type,
@@ -571,5 +586,14 @@ mod tests {
         ] {
             assert_eq!(read(text, &types), (expected.to_owned(), module), "{text}");
         }
+        // The name of a type is any text: here one with quotes, and one that a pipe escapes.
+        let types = [r#"the "best""#, r"a\b"].map(|name| (Some(name.to_owned()), false));
+        let types = Names(types.into());
+        let lines = r#"[(a, c) if b and a in ("the \"best\"", "a\\b") else line for line in"#;
+        assert!(read("a\\b:1\n", &types).0.starts_with(lines));
+        let table = r#"[(re.sub(r"\\([\\tnr])", lambda m: dict(t="\t", n="\n", r="\r").get(m[1], "\\"), row["node_type"]), "#;
+        let (python, module) = read("node_type\tnode\na\\\\b\t1\n", &types);
+        assert!(python.starts_with(table), "{python}");
+        assert_eq!(module, Some("csv, re"));
     }
 }

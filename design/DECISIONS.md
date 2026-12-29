@@ -312,6 +312,9 @@ the opposite. The page is D11 of `preview/own-data.md`.
   and to show it. Not `--bipartite`: it says what the graph is, not what the identifiers mean, and
   has no place for the names. Not `--source-ids` and `--target-ids`: two options where one is
   enough. Not `--kinds`: `kind` is already what a region of a map is.
+- **A name is any text but `:` and `,`,** `Film noir` and `Città` too: these two part it from an
+  identifier and from the other name. A shell needs quotes for a blank, and a command that is printed
+  has them.
 - **One set is the default, and the summary says so,** with the option in its words. Two types are
   never guessed, but where the file declares them (`% bip`).
 - **`film:1` where the type is needed, `1` where it is not.** `user:alice` where only `alice` exists

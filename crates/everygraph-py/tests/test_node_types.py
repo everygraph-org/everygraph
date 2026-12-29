@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import ast
 import gzip
 import random
 
@@ -56,6 +57,22 @@ def test_an_identifier_of_two_types_is_refused_with_both(tmp_path):
     assert rows(films) == rows(g.pagerank(personalize=[("film", "1"), ("film", "2")], progress=False))
 
 
+@pytest.mark.parametrize("types", [("Film noir", "user"), ("Città", "电影"), ('the "best"', "a\\b")])
+def test_a_type_has_any_name(tmp_path, types):
+    csv = write_edges(tmp_path / "ratings.csv", RATINGS, header="user,film")
+    parquet = tmp_path / "ratings.parquet"
+    pq.write_table(pa.table({"user": [u for u, _ in RATINGS], "film": [f for _, f in RATINGS]}), parquet)
+    for path in (csv, parquet):
+        g = eg.read(path, node_types=types, progress=False)
+        assert [row[0] for row in rows(g.nodes())] == [types[0]] * 3 + [types[1]] * 2
+        # Each way of the refusal names a node.
+        with pytest.raises(ValueError) as e:
+            g.bfs(1, progress=False)
+        ways = [ast.literal_eval(way.python) for way in e.value.ways_forward]
+        assert ways == [(types[0], 1), (types[1], 1)]
+        assert [g.bfs(way, progress=False).num_rows for way in ways] == [5, 5]
+
+
 def test_two_types_keep_identifiers_of_their_own_type(tmp_path):
     # In a text and in Parquet: numbers and names.
     text = write_edges(tmp_path / "mixed.csv", [(1, "007"), (2, "7"), (1, "7")], header="user,film")
@@ -69,7 +86,8 @@ def test_two_types_keep_identifiers_of_their_own_type(tmp_path):
 
 def test_the_names_and_the_columns_are_checked_before_the_read(tmp_path):
     path = write_edges(tmp_path / "ratings.csv", RATINGS, header="user,film")
-    for names in (("user", "user"), ("us er", "film"), ("a:b", "film"), ("", "film")):
+    for names in (("user", "user"), ("user", " film"), ("a:b", "film"), ("a,b", "film"), ("", "film"),
+                  ("user", "é" * 128)):
         with pytest.raises(ValueError, match="node_types="):
             eg.read(path, node_types=names, progress=False)
     for names in ("user", ("user",), ("user", 1)):

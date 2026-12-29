@@ -165,7 +165,8 @@ def _node_types(value: Any) -> tuple[str, str]:
     if len(names) != 2 or not all(isinstance(name, str) for name in names):
         raise TypeError(f"node_types takes two names, of the nodes of the source and of the target, not {value!r}")
     if not _native.are_node_types(*names):
-        raise ValueError(f"node_types={names!r}: two names that differ, each of letters, digits, _ and -")
+        raise ValueError(f"node_types={names!r}: two names that differ, each of 1 to 255 bytes, no , or :, and no "
+                         "blank at its ends")
     return names
 
 

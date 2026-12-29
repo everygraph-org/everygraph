@@ -39,8 +39,8 @@ edges.csv | 1.2 kB | 40 rows
 - The two options name columns, as `--source` and `--weight` do. With the header of an export they
   are not needed: `source_type` before `source` is a type.
 - The types are the values of the two columns, in the order of their names, and one value in both
-  columns is one type. More than 64 of them are refused: such a column is a column of the nodes.
-- A value that cannot name a type (`Film noir`) is refused, with the first line that has it.
+  columns is one type. A column with too many of them is refused: it is a column of the nodes.
+- A value that cannot name a type (`film:noir`) is refused, with the first line that has it.
 - Beside `--node-types` it is an error of use: the names come from one place.
 
 The files of `neo4j-admin` name a type in the header of an end, `:START_ID(User)`. They need no

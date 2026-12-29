@@ -215,7 +215,7 @@ fn node_types(text: &str) -> Result<[String; 2], String> {
         .map(|names| names.map(str::to_owned))
         .ok_or_else(|| {
             "two names, of the nodes of the source and of the target, as user,film; a name has \
-             letters, digits, _ and -"
+             1 to 255 bytes, no : and no blank at its ends"
                 .to_owned()
         })
 }

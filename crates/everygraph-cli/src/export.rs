@@ -336,7 +336,7 @@ fn read_again<S: ByteSource + Sync>(
     let types: Option<[String; 2]> = types.try_into().ok();
     let of_types = types
         .as_ref()
-        .map(|types| format!("--node-types {}", types.join(",")));
+        .map(|types| option("node-types", &types.join(",")));
     let read = TextOptions {
         node_types: types,
         ..TextOptions::default()

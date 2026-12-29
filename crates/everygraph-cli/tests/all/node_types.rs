@@ -18,7 +18,7 @@ use flate2::Compression;
 use flate2::write::GzEncoder;
 use serde_json::{Value, json};
 
-use crate::support::{dir, document, run, stderr, stdout};
+use crate::support::{dir, document, quoted, run, stderr, stdout};
 
 const RATINGS: &str = "user,film\n1,1\n1,2\n2,2\n3,1\n";
 const TYPES: [&str; 2] = ["--node-types", "user,film"];
@@ -299,6 +299,86 @@ fn an_identifier_with_a_backslash_comes_back_with_its_type() {
             .count(),
         6
     );
+}
+
+/// The names of two types are any text without a control character, `:` and `,`: every line and
+/// every table has them as they are, each way that is printed can be followed in a shell, and
+/// they name the same nodes when they come back.
+#[test]
+fn a_type_has_any_name() {
+    let longest = "\u{e9}".repeat(127) + "x";
+    let pairs = [
+        ["Film noir", "user"],
+        ["Citt\u{e0}", "\u{96fb}\u{5f71}"],
+        [r#"the "best" of $HOME"#, r"it's c\n"],
+        ["-n", &longest],
+    ];
+    for (at, [source, target]) in pairs.into_iter().enumerate() {
+        let names = format!("{source},{target}");
+        let option = format!("--node-types={names}");
+        let dir = graph(&format!("any-name-{at}"), RATINGS, &[&option]);
+        let info = document(&run(&dir, &["info", "g.eg", "--json"]));
+        let types = &info["graph"]["node_types"];
+        assert_eq!(types[0]["name"], source);
+        assert_eq!(types[1]["name"], target);
+        let text = stdout(&run(&dir, &["info", "g.eg"]));
+        assert!(text.contains(&format!("3 {source}, 2 {target}")), "{text}");
+        // The refusal of a node of both gives a command for each.
+        let bfs = |node: &str, more: &[&str]| {
+            let args = [&["run", "bfs", "g.eg", node], more].concat();
+            run(&dir, &args)
+        };
+        let out = bfs("1", &[]);
+        let said = stderr(&out);
+        assert_eq!(out.status.code(), Some(2), "{said}");
+        for name in [source, target] {
+            let start = format!("{name}:1");
+            let way = format!("    everygraph run bfs g.eg {}", quoted(&start));
+            assert!(said.contains(&way), "{way}\n{said}");
+        }
+        // The nodes of a walk come back from each form of its table.
+        let start = format!("{target}:1");
+        let out = bfs(&start, &["--out", "walk.csv"]);
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+        fs::write(dir.join("walk.tsv"), stdout(&bfs(&start, &[]))).unwrap();
+        fs::write(
+            dir.join("walk.txt"),
+            format!("{source}:1\n{source}:2\n{source}:3\n{target}:1\n{target}:2\n"),
+        )
+        .unwrap();
+        let ranks = |set: &str| {
+            let args = ["run", "pagerank", "g.eg", "--personalize", set, "--json"];
+            let out = run(&dir, &args);
+            assert_eq!(out.status.code(), Some(0), "{set}: {}", stderr(&out));
+            document(&out)["rows"].clone()
+        };
+        let expected = ranks("walk.txt");
+        assert_eq!(ranks("walk.csv"), expected);
+        assert_eq!(ranks("walk.tsv"), expected);
+    }
+}
+
+/// What cannot name a type is refused before the table is read.
+#[test]
+fn a_name_that_parts_from_nothing_is_refused() {
+    let dir = dir("node-types", "no-name");
+    fs::write(dir.join("t.csv"), RATINGS).unwrap();
+    let long = format!("user,{}", "x".repeat(256));
+    for names in [
+        "user",
+        "user,",
+        "a,b,c",
+        "user,user",
+        "a:b,film",
+        "user, film",
+        "a\tb,film",
+        &long,
+    ] {
+        let out = run(&dir, &["ingest", "t.csv", "--node-types", names]);
+        let said = stderr(&out);
+        assert_eq!(out.status.code(), Some(2), "{names:?}: {said}");
+        assert!(said.contains("two names, of the nodes"), "{said}");
+    }
 }
 
 /// A check reads the sets of both types, and names the section that is damaged.

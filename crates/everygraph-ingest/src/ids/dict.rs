@@ -4,6 +4,7 @@
 //! (`docs/spec/eg-ids.md`).
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::fmt;
 use std::io::Write;
 
@@ -22,28 +23,34 @@ pub const SETS: &str = "ids.sets";
 const MAGIC: &[u8; 8] = b"EGIDSETS";
 const VERSION: u32 = 1;
 const HEADER_BYTES: usize = 16;
-/// A set in [`SETS`]: its first id, its number of ids, and its name after this length, with
-/// zeros to the end.
-const ROW_BYTES: usize = 8 + 8 + 8 + MAX_NAME;
+/// A set in [`SETS`]: its first id, its number of ids and the length of its name. The names
+/// follow the last one.
+const ROW_BYTES: usize = 8 + 8 + 8;
 /// The most bytes of the name of a type of node.
-pub const MAX_NAME: usize = 64;
+pub const MAX_NAME: usize = 255;
+/// The most sets of a dictionary: with eight sections each they leave room in the table of
+/// contents of a container for the rest of the graph.
+pub const MAX_SETS: usize = 16_384;
 /// What the sets of an open dictionary are held as.
 const HELD: &str = "identifier sets";
 
-/// Whether `name` can name a type of node: letters, digits, `_` and `-` alone, so that it is a
-/// word of a command line, and `type:identifier` has one meaning.
+/// Whether `name` can name a type of node: a text of 1 to [`MAX_NAME`] bytes without a control
+/// character, a `:`, which parts it from an identifier in `type:identifier`, and a `,`, which
+/// parts it from another name.
 #[must_use]
 pub fn is_type_name(name: &str) -> bool {
-    let allowed = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-');
-    (1..=MAX_NAME).contains(&name.len()) && name.bytes().all(allowed)
+    let refused = |c: char| c.is_control() || matches!(c, ':' | ',');
+    (1..=MAX_NAME).contains(&name.len()) && !name.contains(refused)
 }
 
-/// Whether `names` can name the types of two ends of the edges: each is a name
-/// ([`is_type_name`]), and they are not one.
+/// Whether `names`, as a user gives them, can name the types of two ends of the edges: each is a
+/// name ([`is_type_name`]) without a blank at its start or end, as in `user, film`, and they are
+/// not one.
 #[must_use]
 pub fn are_types(names: &[impl AsRef<str>; 2]) -> bool {
-    let [source, target] = names.each_ref().map(AsRef::as_ref);
-    is_type_name(source) && is_type_name(target) && source != target
+    let names = names.each_ref().map(AsRef::as_ref);
+    let is_given = |name: &str| is_type_name(name) && name.trim() == name;
+    names.into_iter().all(is_given) && names[0] != names[1]
 }
 
 /// The identifiers of the nodes of one type, and which nodes these are.
@@ -146,10 +153,12 @@ fn section_of(at: usize, name: &str) -> String {
 ///
 /// # Panics
 ///
-/// A name is none ([`is_type_name`]).
+/// A name is none ([`is_type_name`]), or there are more than [`MAX_SETS`].
 pub(crate) fn index_of(sets: &[(&str, u32)]) -> Result<Vec<u8>, DictionaryError> {
+    assert!(sets.len() <= MAX_SETS, "{} types of node", sets.len());
     let count = u32::try_from(sets.len()).expect("few sets");
-    let mut bytes = Vec::with_capacity(HEADER_BYTES + sets.len() * ROW_BYTES);
+    let names: usize = sets.iter().map(|(name, _)| name.len()).sum();
+    let mut bytes = Vec::with_capacity(HEADER_BYTES + sets.len() * ROW_BYTES + names);
     bytes.extend_from_slice(MAGIC);
     bytes.extend_from_slice(&VERSION.to_le_bytes());
     bytes.extend_from_slice(&count.to_le_bytes());
@@ -159,20 +168,18 @@ pub(crate) fn index_of(sets: &[(&str, u32)]) -> Result<Vec<u8>, DictionaryError>
         bytes.extend_from_slice(&first.to_le_bytes());
         bytes.extend_from_slice(&u64::from(ids).to_le_bytes());
         bytes.extend_from_slice(&widen(name.len()).to_le_bytes());
-        let end = bytes.len() + MAX_NAME;
-        bytes.extend_from_slice(name.as_bytes());
-        bytes.resize(end, 0);
         first += u64::from(ids);
     }
+    bytes.extend(sets.iter().flat_map(|(name, _)| name.bytes()));
     check_node_count(first)?;
     Ok(bytes)
 }
 
 /// A set in the section [`SETS`]: its name, its first id and its number of ids.
-type Row = (String, u32, u32);
+pub(super) type Row = (String, u32, u32);
 
-/// The sets that the section [`SETS`] has.
-fn read_index(bytes: &[u8]) -> Result<Vec<Row>, DictionaryError> {
+/// The number of sets that the section [`SETS`] says it has.
+fn count_of(bytes: &[u8]) -> Result<usize, DictionaryError> {
     let bad = |what| Err(DictionaryError::Corrupt(what));
     if bytes.len() < HEADER_BYTES || &bytes[..8] != MAGIC {
         return bad("ids.sets is no list of sets");
@@ -180,23 +187,32 @@ fn read_index(bytes: &[u8]) -> Result<Vec<Row>, DictionaryError> {
     if u32_at(bytes, 8) != VERSION {
         return bad("unknown version of ids.sets");
     }
-    let (rows, rest) = bytes[HEADER_BYTES..].as_chunks::<ROW_BYTES>();
-    if !rest.is_empty() || rows.is_empty() || rows.len() != usize_of(u32_at(bytes, 12)) {
-        return bad("ids.sets has the wrong size");
+    match usize_of(u32_at(bytes, 12)) {
+        0 => bad("ids.sets has no set"),
+        count if count > MAX_SETS => bad("ids.sets has too many sets"),
+        count => Ok(count),
     }
-    let mut sets: Vec<Row> = Vec::with_capacity(rows.len());
+}
+
+/// The sets that the section [`SETS`] has.
+pub(super) fn read_index(bytes: &[u8]) -> Result<Vec<Row>, DictionaryError> {
+    const SIZE: DictionaryError = DictionaryError::Corrupt("ids.sets has the wrong size");
+    let bad = |what| Err(DictionaryError::Corrupt(what));
+    let count = count_of(bytes)?;
+    let rows = bytes[HEADER_BYTES..].split_at_checked(count * ROW_BYTES);
+    let (rows, mut names) = rows.ok_or(SIZE)?;
+    let mut sets: Vec<Row> = Vec::with_capacity(count);
+    let mut known = HashSet::with_capacity(count);
     let mut next = 0;
-    for row in rows {
+    for row in rows.as_chunks::<ROW_BYTES>().0 {
         let (first, ids, len) = (u64_at(row, 0), u64_at(row, 8), u64_at(row, 16));
-        let (name, zeros) = match usize::try_from(len) {
-            Ok(len) if len <= MAX_NAME => row[24..].split_at(len),
-            _ => return bad("a set has a name of the wrong length"),
-        };
-        let name = std::str::from_utf8(name).unwrap_or_default();
-        if !is_type_name(name) || zeros.iter().any(|&b| b != 0) {
+        let len = usize::try_from(len).map_err(|_| SIZE)?;
+        let (name, others) = names.split_at_checked(len).ok_or(SIZE)?;
+        names = others;
+        let Some(name) = str::from_utf8(name).ok().filter(|name| is_type_name(name)) else {
             return bad("a set has no name of a type");
-        }
-        if sets.iter().any(|(other, ..)| other == name) {
+        };
+        if !known.insert(name) {
             return bad("two sets have one name");
         }
         let (Ok(id), Ok(ids)) = (u32::try_from(first), u32::try_from(ids)) else {
@@ -209,20 +225,10 @@ fn read_index(bytes: &[u8]) -> Result<Vec<Row>, DictionaryError> {
         check_node_count(next)?;
         sets.push((name.to_owned(), id, ids));
     }
-    Ok(sets)
-}
-
-/// The rows of the section [`SETS`] that `section` gives; `None` where there is none.
-fn sets_of<S: ByteSource>(
-    accountant: &dyn MemoryAccountant,
-    section: &mut dyn FnMut(&str) -> Result<Option<S>, ReadError>,
-) -> Result<Option<(Vec<Row>, S)>, DictionaryError> {
-    let Some(index) = section(SETS)? else {
-        return Ok(None);
-    };
-    let _read = Reservation::new(accountant, HELD, index.len())?;
-    let bytes = read_range(&index, 0, index.len())?;
-    Ok(Some((read_index(&bytes)?, index)))
+    match names {
+        [] => Ok(sets),
+        _ => Err(SIZE),
+    }
 }
 
 /// What the list of `sets` sets with names holds, beside the sets.
@@ -297,10 +303,14 @@ impl<'a, S: ByteSource> Dictionary<'a, S> {
         accountant: &'a dyn MemoryAccountant,
         mut section: impl FnMut(&str) -> Result<Option<S>, ReadError>,
     ) -> Result<Self, DictionaryError> {
-        let Some((rows, index)) = sets_of(accountant, &mut section)? else {
+        let Some(index) = section(SETS)? else {
             return Ok(Set::open(accountant, section)?.into());
         };
-        let held = Reservation::new(accountant, HELD, held_by(rows.len()))?;
+        let read = Reservation::new(accountant, HELD, index.len())?;
+        let bytes = read_range(&index, 0, index.len())?;
+        let held = Reservation::new(accountant, HELD, held_by(count_of(&bytes)?))?;
+        let rows = read_index(&bytes)?;
+        drop((bytes, read));
         let mut sets = Vec::with_capacity(rows.len());
         for (at, (name, first, ids)) in rows.into_iter().enumerate() {
             let set = Set::open(accountant, |part| section(&section_of(at, part)))?;
@@ -357,7 +367,7 @@ impl<'a, S: ByteSource> Dictionary<'a, S> {
         let len = index.len();
         let sets = read_index(&read_range(&index, 0, len).ok()?).ok()?.len();
         let list = held_by(sets);
-        let (mut most, mut held) = (len.max(list), list);
+        let (mut most, mut held) = (len + list, list);
         for at in 0..sets {
             let (opening, kept) = Set::opening(|part| section(&section_of(at, part)))?;
             most = most.max(held + opening);

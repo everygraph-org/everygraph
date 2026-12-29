@@ -41,7 +41,7 @@ const HASHES: [(&str, &str); 5] = [
     ),
     (
         "typed",
-        "520db2f76f11a27686e8e10dea4848e47ae68e8c6389d2d0252156d76d709ddf",
+        "1fc79c777b23b54b559c6798e2cba6f7a030a241350921c35e203a5b59453709",
     ),
 ];
 

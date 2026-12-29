@@ -30,6 +30,7 @@ use everygraph_host::budget::{self, NO_LIMIT};
 use everygraph_host::explain::explain;
 use everygraph_host::message::{self, Way};
 use everygraph_host::render::Surface;
+use everygraph_host::text::python_string;
 use everygraph_host::{FileError, GraphFile, MapError};
 use everygraph_ingest::graph::Graph as Opened;
 use everygraph_ingest::ids::{Dictionary, DictionaryError, Found, IdColumnType, Key, OwnedKey};
@@ -343,7 +344,7 @@ impl Shared {
             Found::Several(types) => {
                 let (node, literal) = (key.str()?.to_string(), key.repr()?.to_string());
                 let ways = types.iter().map(|of_type| {
-                    let python = format!("(\"{of_type}\", {literal})");
+                    let python = format!("({}, {literal})", python_string(of_type));
                     Way::new(&format!("{of_type}:{node}"), &python, "")
                 });
                 let file = self.path().and_then(Path::file_name);

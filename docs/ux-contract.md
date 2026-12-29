@@ -1238,7 +1238,7 @@ this contract (plan, error, event, stop, file) and for the result document of
           "properties": {
             "types": {
               "type": ["array", "null"],
-              "items": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$"},
+              "items": {"type": "string", "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f:,]{1,255}$"},
               "minItems": 2,
               "maxItems": 2
             },

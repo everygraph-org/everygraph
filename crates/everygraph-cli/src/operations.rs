@@ -19,6 +19,7 @@ use clap::{Arg, ArgAction, ArgMatches, Command};
 use everygraph_core::ByteSource;
 use everygraph_engine::planner::Keep;
 use everygraph_engine::{Listed, WEIGHT_COLUMN};
+use everygraph_host::text::python_string;
 use everygraph_ingest::ids::{Dictionary, KeyKind};
 use everygraph_kernels::operation::{Literal, Param, Type, Value};
 use serde_json::{Value as Json, json};
@@ -329,7 +330,7 @@ impl Names {
     pub(crate) fn python(&self, text: &str) -> String {
         match self.parts(text) {
             (None, node) => node.to_string(),
-            (Some(name), node) => format!("(\"{name}\", {node})"),
+            (Some(name), node) => format!("({}, {node})", python_string(name)),
         }
     }
 }

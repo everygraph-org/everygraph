@@ -238,9 +238,10 @@ fn form_options(text: &TextOptions) -> Vec<(String, String)> {
 /// The option that names the types of node of the sources and of the targets, as Python takes it
 /// and as the command does.
 pub(crate) fn types_option([source, target]: &[String; 2]) -> (String, String) {
+    let of = |name| python_string(name);
     (
-        format!("node_types=(\"{source}\", \"{target}\")"),
-        format!("--node-types {source},{target}"),
+        format!("node_types=({}, {})", of(source), of(target)),
+        option("node-types", &format!("{source},{target}")),
     )
 }
 

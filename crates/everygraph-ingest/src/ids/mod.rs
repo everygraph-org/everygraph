@@ -134,7 +134,9 @@ pub use build::{
 pub(crate) use build::{Stored, Working, bitmap_limit};
 pub(crate) use dense::SetBytes;
 pub(crate) use dict::held_by;
-pub use dict::{Dictionary, Found, MAX_NAME, Named, NodeType, SETS, are_types, is_type_name};
+pub use dict::{
+    Dictionary, Found, MAX_NAME, MAX_SETS, Named, NodeType, SETS, are_types, is_type_name,
+};
 pub(crate) use kind::{Detector, UUID_TEXT, check_stored, write_uuid};
 pub use kind::{IdColumnType, Key, KeyKind, Keys, MAX_KEY_BYTES, OwnedKey, SAMPLE_SIZE};
 pub(crate) use lengths::KeyLengths;

@@ -21,26 +21,33 @@ section `ids.sets`. The node of an identifier is its id in the set.
 those of set `K`, from 0, have the names of § 2 with `K.` after `ids.`, as `ids.0.header`,
 `ids.1.keys`. So a reader that knows one set only finds no `ids.header`, and refuses the file.
 
-`ids.sets` is 16 bytes, then 88 for each set:
+`ids.sets` is 16 bytes, then 24 for each set, then the names of their types, one after the other in
+the order of the sets, with nothing between them:
 
 | Bytes | Field |
 |---|---|
 | 8 | the magic `EGIDSETS` |
 | 4 | the version, `u32` = 1 |
-| 4 | the number of sets, `u32`, 1 or more |
+| 4 | the number of sets, `u32`, from 1 to 16,384 |
 | for each set: 8 | its first node, `u64` |
 | 8 | its number of identifiers, `u64` |
-| 8 | the length of the name of its type in bytes, `u64`, from 1 to 64 |
-| 64 | that name, then zeros |
+| 8 | the length of the name of its type in bytes, `u64`, from 1 to 255 |
 
 - The nodes of a set are consecutive: the node of an identifier is the first node of the set and
   its id in the set. The first set begins at 0, and each other where the one before ends.
-- A name has ASCII letters, digits, `_` and `-` alone. No two sets have one name.
+- A name is UTF-8 without a control character, a `:` and a `,`: these two part a name from an
+  identifier, as in `film:1`, and from another name. Names are compared byte for byte, and no two
+  sets have one name.
 - The number of identifiers of a set is that of its header. All of them are fewer than 2^32.
 - Two sets are independent: the same identifier in two of them is two nodes, and each set has its
   own kind, column type, order and hash function.
 - Each row has its first node, though the ones before it say it: an append to a graph (#111) gives
   a set more nodes after those of the last set, and may then give it a second row.
+- The number of sets has its limit from the table of contents of the file, which is 16 MiB at the
+  most (`eg-container.md` § 7). A set has eight sections at the most, of about 100 bytes each in
+  that table, so 16,384 sets leave a fifth of it for the rest of the graph. Each set also takes a
+  block of 4 KiB of the file for each of its sections, however few its nodes are, and a reader looks
+  for an identifier without a type in every set.
 
 A reader refuses an `ids.sets` that breaks one of these rules, and one of another size.
 

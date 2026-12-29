@@ -15,6 +15,7 @@ use everygraph_core::{
 use everygraph_io::faults::{FaultPlan, Faults, Faulty};
 use proptest::prelude::*;
 
+use super::dict::{index_of, read_index};
 use super::kind::MAX_FIXED_WIDTH;
 use super::*;
 use everygraph_core::Budget;
@@ -1345,6 +1346,48 @@ fn three_sets_that_share_their_numbers_are_written_and_read() {
     assert_eq!(before - budget.available(), held);
 }
 
+/// A name of a type is any text of 1 to 255 bytes without a control character, `:` and `,`.
+#[test]
+fn a_type_is_named_with_any_text() {
+    let longest = "\u{e9}".repeat(127) + "x";
+    for name in [
+        "Film noir",
+        "Citt\u{e0}",
+        "\u{96fb}\u{5f71}",
+        "a\\b",
+        " ",
+        "\"",
+        &longest,
+    ] {
+        assert!(is_type_name(name), "{name:?}");
+    }
+    let longer = "\u{e9}".repeat(128);
+    for name in ["", "a:b", "a,b", "a\tb", "a\u{7f}", "\u{85}", &longer] {
+        assert!(!is_type_name(name), "{name:?}");
+    }
+    // Of a user: `user, film` is two names and a blank that nobody sees.
+    assert!(are_types(&["Film noir", "user"]));
+    assert!(!are_types(&["user", " film"]));
+    assert!(!are_types(&["user\u{a0}", "film"]));
+}
+
+/// The list of sets holds the most that there may be, and one more is refused.
+#[test]
+fn a_list_of_sets_has_its_limit() {
+    let names: Vec<String> = (0..MAX_SETS).map(|at| format!("type {at}")).collect();
+    let rows: Vec<(&str, u32)> = names.iter().map(|name| (&**name, 2)).collect();
+    let mut bytes = index_of(&rows).unwrap();
+    let read = read_index(&bytes).unwrap();
+    let count = u32::try_from(MAX_SETS).unwrap();
+    let last = (names[MAX_SETS - 1].clone(), 2 * (count - 1), 2);
+    assert_eq!((read.len(), read.last()), (MAX_SETS, Some(&last)));
+    bytes[12..16].copy_from_slice(&(count + 1).to_le_bytes());
+    assert!(matches!(
+        read_index(&bytes),
+        Err(DictionaryError::Corrupt("ids.sets has too many sets"))
+    ));
+}
+
 /// A set damaged beside sound ones, and a list of sets that says what they are not, are refused
 /// when they are opened or by `verify`; the sound ones stand.
 #[test]
@@ -1384,15 +1427,16 @@ fn a_damaged_set_of_several_is_found() {
         };
         *b = b.iter().map(|(name, s)| (other(name), s.clone())).collect();
     });
-    // Any byte of the list but those of the names.
-    let len = bytes[SETS].len();
-    let row = (len - 16) / 3;
-    for at in (0..len).filter(|at| *at < 16 || (at - 16) % row != 24) {
+    // Any byte of the list but those of the names, which end it.
+    let names = bytes[SETS].len() - "abc".len();
+    for at in 0..names {
         refused(&|b| b.get_mut(SETS).unwrap()[at] ^= 0x80);
     }
-    // One name for two sets, and none.
-    refused(&|b| b.get_mut(SETS).unwrap()[16 + 24] = b'b');
-    refused(&|b| b.get_mut(SETS).unwrap()[16 + 24] = b':');
+    // One name for two sets, none, and a byte more.
+    refused(&|b| b.get_mut(SETS).unwrap()[names] = b'b');
+    refused(&|b| b.get_mut(SETS).unwrap()[names] = b':');
+    refused(&|b| b.get_mut(SETS).unwrap().push(b'd'));
+    refused(&|b| b.get_mut(SETS).unwrap().truncate(names - 1));
     refused(&|b| b.get_mut(SETS).unwrap().truncate(16));
 }
 
