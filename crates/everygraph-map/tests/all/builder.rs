@@ -210,6 +210,27 @@ fn a_map_is_what_the_specification_gives() {
     assert!(seen.iter().all(|&n| n > 0), "{seen:?}");
 }
 
+/// A graph file whose build added up the repeated pairs, their number a column, has the map of
+/// the one that keeps each event: only what names the graph is not the same.
+#[test]
+fn a_graph_of_summed_pairs_has_the_map_of_its_events() {
+    for directed in [false, true] {
+        let graph = || Graph::new(120, directed, &random(120, 400, 2));
+        assert!(graph().pairs.iter().any(|p| p.events > 1));
+        let m = Mapped::new(graph().summed(), None, &small());
+        for which in [&[1][..], &[3, 2, 1]] {
+            let (file, left) = m.map(which, &Memory::unlimited());
+            assert!(left.is_empty(), "{left:?}");
+            let counted = if which == [1] {
+                &[1, 2][..]
+            } else {
+                &[3, 2, 1]
+            };
+            same("summed", &file, &m.expected(&file, counted));
+        }
+    }
+}
+
 /// A map says which graph it is of, all of it, and which stored tree its regions are. A field of
 /// another graph, or a key that no result has, fails here.
 #[test]
@@ -620,6 +641,17 @@ fn a_build_stays_within_its_plan_and_its_budget() {
                     let tight = budget < u64::MAX;
                     assert_eq!([plan.ranges > 1, scratch.len() > 0], [tight; 2], "{what}");
                     assert!(scratch.len() <= plan.scratch, "{}: {what}", scratch.len());
+                    // And no plan asks for much more than the build takes.
+                    assert!(
+                        2 * plan.peak() <= 3 * ledger.peak(),
+                        "{}: {what}",
+                        ledger.peak()
+                    );
+                    assert!(
+                        6 * plan.scratch <= 7 * scratch.len(),
+                        "{}: {what}",
+                        scratch.len()
+                    );
                     assert!(sink.into_inner() == whole, "{what}");
                 }
             });

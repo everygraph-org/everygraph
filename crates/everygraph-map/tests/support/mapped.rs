@@ -30,6 +30,8 @@ pub struct Graph {
     pub n: u32,
     directed: bool,
     pub pairs: Vec<Pair>,
+    /// Whether the build added up the repeated pairs: their number is a column then.
+    summed: bool,
 }
 
 impl Graph {
@@ -57,6 +59,15 @@ impl Graph {
             n,
             directed,
             pairs: pairs.into_values().collect(),
+            summed: false,
+        }
+    }
+
+    /// The same, whose build added up the repeated pairs.
+    pub fn summed(self) -> Self {
+        Self {
+            summed: true,
+            ..self
         }
     }
 
@@ -87,7 +98,7 @@ impl Graph {
             index.push(row, &mut data).unwrap();
         }
         let events: u64 = lists.values().map(|p| p.events as u64).sum();
-        let repeated = events > lists.len() as u64;
+        let repeated = !self.summed && events > lists.len() as u64;
         let mut w = Writer::create(MemorySource::new(Vec::new())).unwrap();
         let mut section = |name: &str, kind, bytes: &[u8]| {
             let name = format!("adjacency.out.{name}");
@@ -129,6 +140,13 @@ impl Graph {
             };
             write_column(&mut w, "adjacency.out.pair", &spec, values, None).unwrap();
         }
+        if self.summed {
+            let values: Vec<_> = lists.values().map(|p| p.events as u64).collect();
+            let spec = ColumnSpec::new("edges", ColumnType::UInt64, values.len() as u64);
+            let values = columns::Values::U64(&values);
+            write_column(&mut w, "adjacency.out.pair", &spec, values, None).unwrap();
+        }
+        let duplicates = if self.summed { "sum" } else { "events" };
         let stored: i64 = self.pairs.iter().map(|p| p.events).sum();
         let record = Provenance {
             engine: "everygraph test".into(),
@@ -136,7 +154,7 @@ impl Graph {
             parameters: [
                 ("directed", self.directed.to_string()),
                 ("self_loops", "keep".into()),
-                ("duplicates", "events".into()),
+                ("duplicates", duplicates.into()),
                 ("counts.edges", stored.to_string()),
             ]
             .map(|(k, v)| (k.to_owned(), v))
