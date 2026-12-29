@@ -9,10 +9,11 @@
 #![allow(clippy::disallowed_methods, clippy::cast_possible_truncation)]
 
 use std::num::NonZeroUsize;
+use std::sync::Arc;
 
-use everygraph_core::{Memory, par};
+use everygraph_core::{Budget, Memory, par};
 use everygraph_kernels::edge_map::{EdgeMap, Error, Raw, Settings};
-use everygraph_kernels::operation::{Column, EntryValues, KernelInput, Value};
+use everygraph_kernels::operation::{Call, Column, Counts, EntryValues, KernelInput, Value};
 use everygraph_oracle::projection::{Adjacency, Projection};
 use everygraph_oracle::strategies::arb_graph;
 use proptest::prelude::*;
@@ -70,18 +71,28 @@ type Columns = Vec<(&'static str, Vec<u64>)>;
 /// The columns of `degrees` on `out`, the lists of an undirected graph, or of a directed one
 /// with its in-lists `inn`, with the `weights` of its entries or not, and their number of
 /// edges or not.
-fn run(
+fn run(out: &Lists, inn: Option<&Lists>, reads: (bool, bool), threads: usize) -> Columns {
+    run_in(&Memory::unlimited(), out, inn, reads, threads)
+}
+
+/// The call of `degrees`, with the `weights` of a column or not.
+fn call(weights: bool) -> Call {
+    let entry = (everygraph_kernels::operations().into_iter())
+        .find(|e| e.name == "degrees")
+        .unwrap();
+    let weight = weights.then(|| ("weight", Value::Text("w".into())));
+    entry.call(weight).unwrap()
+}
+
+/// [`run`] within `memory`.
+fn run_in(
+    memory: &Memory,
     out: &Lists,
     inn: Option<&Lists>,
     (weights, edges): (bool, bool),
     threads: usize,
 ) -> Columns {
-    let entry = (everygraph_kernels::operations().into_iter())
-        .find(|e| e.name == "degrees")
-        .unwrap();
-    let weight = weights.then(|| ("weight", Value::Text("w".into())));
-    let call = entry.call(weight).unwrap();
-    let memory = Memory::unlimited();
+    let call = call(weights);
     let settings = Settings {
         chunk_entries: 8,
         ..Settings::default()
@@ -98,16 +109,16 @@ fn run(
         held.map(|held| held as &dyn EntryValues<u64>)
     });
     let output = par::with_threads(NonZeroUsize::new(threads).unwrap(), || match inn {
-        None => EdgeMap::with(&raw(out), &memory, settings, |plan| {
+        None => EdgeMap::with(&raw(out), memory, settings, |plan| {
             let lanes = KernelInput::out(&plan, false);
-            call.run(&lanes.valued(values).counted(counts), &memory)
+            call.run(&lanes.valued(values).counted(counts), memory)
         }),
-        Some(inn) => EdgeMap::with_pair(&raw(out), &raw(inn), &memory, settings, |o, i| {
+        Some(inn) => EdgeMap::with_pair(&raw(out), &raw(inn), memory, settings, |o, i| {
             let lanes = KernelInput {
                 inn: Some(&i),
                 ..KernelInput::out(&o, true)
             };
-            call.run(&lanes.valued(values).counted(counts), &memory)
+            call.run(&lanes.valued(values).counted(counts), memory)
         })
         .unwrap(),
     });
@@ -144,6 +155,51 @@ fn a_long_list_is_summed_over_every_read() {
     assert_eq!(at(1), ("edges", sum + u64::from(n) + 5_001));
     assert_eq!(at(2), ("degree", u64::from(n) + 1));
     assert_eq!(columns[1].1.iter().sum::<u64>(), at(1).1);
+}
+
+/// What the workers read ahead of the lists is reserved, for the columns that are read alone,
+/// and the plan counts it for each worker.
+///
+/// It fails when the workers hold the values outside the budget.
+#[test]
+fn the_plan_counts_what_each_worker_reads_ahead() {
+    const AHEAD: &str = "values read ahead";
+    let n = 4_000_u32;
+    let lists = Lists {
+        offsets: (0..=u64::from(n)).collect(),
+        targets: (0..n).collect(),
+        weights: vec![1.0; n as usize],
+        edges: vec![2; n as usize],
+    };
+    for (weights, edges) in [(false, false), (true, false), (false, true), (true, true)] {
+        for threads in [1, 4, 16] {
+            let budget = Arc::new(Budget::new(1 << 30));
+            let memory = Memory::from(Arc::clone(&budget));
+            run_in(&memory, &lists, None, (weights, edges), threads);
+            let report = budget.report();
+            let of = report.purposes.iter().filter(|u| u.purpose == AHEAD);
+            let held: u64 = of.map(|u| u.peak).sum();
+            let counts = Counts {
+                nodes: n,
+                entries: n.into(),
+                max_degree: 1,
+                directed: false,
+                in_lists: false,
+                weighted: false,
+                repeats: edges,
+                workers: threads as u64,
+            };
+            let work = call(weights).work(&counts);
+            let of = work.holders().filter(|h| h.name == AHEAD);
+            let planned: u64 = of.map(|h| h.most(&counts).unwrap()).sum();
+            let columns = u64::from(weights) + u64::from(edges);
+            let what = format!("weights {weights}, edges {edges}, {threads} threads");
+            assert_eq!(planned, 8 * 1024 * columns * threads as u64, "{what}");
+            assert!(held <= planned, "{what}: {held} of {planned}");
+            // One worker at the least reads each column.
+            assert!(held >= 8 * 1024 * columns, "{what}: {held}");
+        }
+    }
 }
 
 /// The number of edges of a damaged file does not come back as a small one.

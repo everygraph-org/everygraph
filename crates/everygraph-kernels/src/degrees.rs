@@ -18,9 +18,9 @@
 
 use std::ops::{ControlFlow, Range};
 
-use everygraph_core::{Memory, NodeArray, index, to_f64 as exact, usize_of};
+use everygraph_core::{Memory, NodeArray, SegVec, index, to_f64 as exact, usize_of};
 
-use crate::edge_map::{EdgeMap, Error, Node, Row, Source, all, one_segment_mut};
+use crate::edge_map::{EdgeMap, Error, Node, Row, Source, all, one_segment, one_segment_mut};
 use crate::operation::EntryValues;
 
 mod entry;
@@ -124,7 +124,12 @@ fn totals<S: Source>(
             weight.as_mut().map(one_segment_mut).transpose()?,
         ),
     );
-    let ahead = || (ReadAhead::new(entries), ReadAhead::new(entries));
+    let ahead = || {
+        (
+            ReadAhead::new(memory, entries),
+            ReadAhead::new(memory, entries),
+        )
+    };
     plan.scan_with(columns, all, ahead, |(): &mut (), out, i, row, worker| {
         let (degree, (edges, weight)) = out;
         let twice = (own == Loop::Twice).then_some(row.node);
@@ -153,12 +158,15 @@ fn totals<S: Source>(
     })
 }
 
-/// The values read at a time: the scratch of a scan has room for as many of both columns.
-const READ_AHEAD: usize = 1000;
+/// The values of a column that a worker reads at a time, and what they are reserved for.
+const READ_AHEAD: usize = 1 << 10;
+const AHEAD: &str = "values read ahead";
 
 /// Values of entries that a worker read ahead of the lists of its task.
-struct ReadAhead<T> {
-    read: [T; READ_AHEAD],
+struct ReadAhead<T: Copy> {
+    /// [`READ_AHEAD`] of them; none before the first read, so a column that is not read
+    /// holds nothing.
+    read: SegVec<T>,
     /// Whose they are, from the first of `read` on.
     held: Range<u64>,
     /// The entries of the lists.
@@ -166,9 +174,9 @@ struct ReadAhead<T> {
 }
 
 impl<T: Copy + Default> ReadAhead<T> {
-    fn new(entries: u64) -> Self {
+    fn new(memory: &Memory, entries: u64) -> Self {
         Self {
-            read: [T::default(); READ_AHEAD],
+            read: SegVec::new(memory, AHEAD),
             held: 0..0,
             entries,
         }
@@ -178,10 +186,12 @@ impl<T: Copy + Default> ReadAhead<T> {
     fn from(&mut self, at: u64, values: &dyn EntryValues<T>) -> Result<&[T], Error> {
         if !self.held.contains(&at) {
             let end = self.entries.min(at + READ_AHEAD as u64);
-            values.read(at, &mut self.read[..index(end - at)])?;
+            self.read.try_resize(READ_AHEAD, T::default())?;
+            values.read(at, &mut one_segment_mut(&mut self.read)?[..index(end - at)])?;
             self.held = at..end;
         }
-        Ok(&self.read[index(at - self.held.start)..index(self.held.end - self.held.start)])
+        let read = one_segment(&self.read)?;
+        Ok(&read[index(at - self.held.start)..index(self.held.end - self.held.start)])
     }
 
     /// The `values` of the entries of `row` added by `add` in their order, that of the entry

@@ -4,7 +4,7 @@
 
 use everygraph_core::Memory;
 
-use super::{Loop, Reads, Totals, totals};
+use super::{AHEAD, Loop, READ_AHEAD, Reads, Totals, totals};
 use crate::edge_map::{Error, Source};
 use crate::operation::{
     Args, Bytes, Capabilities, Category, Column, ColumnSpec, Counts, Entry, First, Holder, Kernel,
@@ -161,8 +161,8 @@ fn result(args: &Args, shape: Shape) -> Schema {
 
 /// The columns of [`result`]. Degrees alone of one direction of a directed graph come from
 /// the index. Every other column reads the lists: for the loops of an undirected graph, for
-/// the number of edges and the weight of their entries, and for the degrees in the
-/// projection.
+/// the number of edges and the weight of their entries, which each worker reads ahead, and
+/// for the degrees in the projection.
 fn work(args: &Args, c: &Counts) -> Work {
     let weighted = u64::from(args.column().is_some());
     let repeats = u64::from(c.repeats);
@@ -185,6 +185,13 @@ fn work(args: &Args, c: &Counts) -> Work {
             "weight sums",
             Bytes::nodes(8 * directions),
             &["weight sums"],
+        ));
+    }
+    let read = repeats + weighted;
+    if read > 0 {
+        holders.push(Holder::upper(
+            AHEAD,
+            Bytes::ZERO.and_workers(8 * READ_AHEAD as u64 * read),
         ));
     }
     let scans = u64::from(!c.directed).max(weighted).max(repeats);
