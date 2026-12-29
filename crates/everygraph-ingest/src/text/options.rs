@@ -5,6 +5,8 @@
 use std::fmt;
 use std::iter::repeat;
 
+use everygraph_format::columns::MAX_NAME_BYTES;
+
 #[cfg(doc)]
 use super::{Batch, Remarks, TextReader};
 use crate::ids::IdColumnType;
@@ -441,7 +443,7 @@ impl Layout {
     }
 
     /// The name of a column in messages and in the graph: its header name, else
-    /// `column N` (from 1).
+    /// `column N` (from 1), as where that is longer than the name of a column of a graph.
     #[must_use]
     pub fn column_name(&self, index: usize) -> String {
         column_name(self.header.as_deref(), index)
@@ -449,9 +451,9 @@ impl Layout {
 }
 
 /// [`Layout::column_name`] of a text with the names `header`.
-pub(super) fn column_name(header: Option<&[String]>, index: usize) -> String {
+pub(crate) fn column_name(header: Option<&[String]>, index: usize) -> String {
     match header.and_then(|names| names.get(index)) {
-        Some(name) if !has_no_name(name) => name.clone(),
+        Some(name) if !has_no_name(name) && name.len() <= MAX_NAME_BYTES => name.clone(),
         _ => format!("column {}", index + 1),
     }
 }

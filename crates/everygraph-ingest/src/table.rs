@@ -15,7 +15,9 @@ use everygraph_core::Memory;
 
 use crate::build::BuildError;
 use crate::ids::{KeyKind, Keys};
-use crate::text::{IdType, Layout, OnInvalid, ReaderBytes, Remarks, Times, grow_within};
+use crate::text::{
+    IdType, Layout, OnInvalid, ReaderBytes, Remarks, Times, column_name, grow_within,
+};
 #[cfg(doc)]
 use crate::{parquet::ParquetTable, text::TextReader};
 
@@ -72,7 +74,7 @@ impl From<&Layout> for Columns {
             time: layout.time.map(column),
             node: layout.nodes.as_ref().map(|nodes| Column {
                 position: nodes.id,
-                name: nodes.columns[nodes.id].clone(),
+                name: column_name(Some(&nodes.columns), nodes.id),
             }),
             times: layout.times,
             header: layout.header.is_some(),

@@ -121,7 +121,7 @@ pub use options::{
     Comments, Compression, Delimiter, Direction, Header, IdType, Layout, NodesLayout, OnInvalid,
     TextOptions, TimeUnit, Times,
 };
-pub(crate) use options::{column_at, source_and_target};
+pub(crate) use options::{column_at, column_name, source_and_target};
 pub use output::{
     Batch, LeadingZeros, Problem, ProblemKind, Remarks, Summary, TextError, TextOutput,
 };

@@ -25,7 +25,10 @@ use everygraph_ingest::hooks::{
 };
 use everygraph_ingest::ids::{IdColumnType, KeyKind, MemoryScratch};
 use everygraph_ingest::parquet::{Files, ParquetError, ParquetOptions, ParquetTable};
-use everygraph_ingest::text::{Delimiter, IdType, Remarks, TextError, TextOptions, TextReader};
+use everygraph_ingest::table::EdgeTable as _;
+use everygraph_ingest::text::{
+    Delimiter, Header, IdType, Remarks, TextError, TextOptions, TextReader,
+};
 use everygraph_oracle::corpus::{Tier, specs};
 use everygraph_oracle::generators::generate;
 use everygraph_oracle::graph::{self as oracle_graph, Graph};
@@ -730,6 +733,54 @@ fn the_plan_counts_what_opened_its_input() {
             "{name}: {first} B"
         );
     }
+}
+
+/// A column whose name is longer than that of a column of a graph is named by its position, as one
+/// without a name: the graph is written, and its record has the name of 512 bytes. The source of
+/// truth is the rule of `graph-semantics.md` § 2.1. It kills a name that the build refuses once all
+/// its work is done.
+#[test]
+fn a_column_with_a_name_longer_than_a_graph_holds_is_named_by_its_position() {
+    let of = |byte: &str, bytes: usize| byte.repeat(bytes);
+    let names = [of("s", 40_000), of("t", 40_000), of("w", 512), of("h", 513)];
+    let text = format!("{}\n1,2,0.5,7\n2,3,1.5,8\n", names.join(","));
+    let options = TextOptions {
+        header: Header::Present,
+        weight: Some("3".into()),
+        time: Some(names[3].clone()),
+        ..TextOptions::default()
+    };
+    let memory = Memory::unlimited();
+    let source = MemorySource::new(text.as_bytes());
+    let reader = TextReader::open_within(source, &options, &memory).unwrap();
+    let options = BuildOptions::new(GraphOptions::default(), NonZeroUsize::MIN);
+    let sink = MemorySource::new(Vec::new());
+    let built = build(&reader, &options, &memory, &MemoryScratch, sink, &Silent).unwrap();
+    let (sink, _) = built.commit(Provenance::default()).unwrap();
+    let file = Container::open(sink).unwrap();
+    let record = file.provenance(OUT_INDEX).unwrap().unwrap();
+    for (role, name) in [
+        ("source", "column 1"),
+        ("target", "column 2"),
+        ("weight", &*names[2]),
+        ("time", "column 4"),
+    ] {
+        assert!(record.parameters[role] == name, "{role}");
+    }
+
+    let nodes = columns(
+        &format!("message m {{ required int64 {}; }}", names[3]),
+        &[Values::Int64(vec![1, 2])],
+    );
+    let ids = [Values::Int64(vec![1]), Values::Int64(vec![2])];
+    let edges = columns("message m { required int64 a; required int64 b; }", &ids);
+    let options = ParquetOptions {
+        node_files: 1,
+        ..ParquetOptions::default()
+    };
+    let files = [nodes, edges].map(MemorySource::new).to_vec();
+    let table = ParquetTable::open(files, &options, &memory).unwrap();
+    assert_eq!(table.columns().node.unwrap().name, "column 1");
 }
 
 /// A first row longer than the bytes the reader looks at to settle the layout (64 KiB)
