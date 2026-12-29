@@ -9,8 +9,8 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use everygraph_core::MemorySource;
-use everygraph_format::container::Container;
+use everygraph_core::{ByteSource, MemorySource};
+use everygraph_format::container::{Container, Kind, Writer};
 use everygraph_ingest::build::TYPE_COLUMNS;
 use everygraph_kernels::operation::{Shape, Type};
 use everygraph_kernels::result::{Domain, ResultColumnType};
@@ -482,6 +482,75 @@ fn a_check_reads_the_identifiers_of_each_type() {
         assert!(said.contains(&format!("  {section}: ")), "{said}");
         let out = run(&dir, &["run", "bfs", "g.eg", "film:a"]);
         assert_eq!(out.status.code(), Some(5), "{section}: {}", stderr(&out));
+    }
+}
+
+/// A deep check reads the identifiers of each type as a graph without types has them read: a
+/// section that says what is not so, written with the hash of its bytes, is found, whichever it is.
+#[test]
+fn a_deep_check_finds_wrong_identifiers_whose_hashes_are_right() {
+    let mut rows = String::from("user,film\n");
+    // Users of names of several lengths, and enough of them for two buckets of their hash.
+    for i in 1..=6 {
+        rows += &format!("{},{i}\n", "ana".repeat(i));
+    }
+    let dir = graph("forged", &rows, &TYPES);
+    let whole = fs::read(dir.join("g.eg")).unwrap();
+    let file = Container::open(MemorySource::new(whole.clone())).unwrap();
+    // The outcome of a check of the file with the bytes of `section` as `edit` leaves them.
+    let check = |section: &str, edit: &dyn Fn(&mut [u8])| {
+        let source = file.section(section).unwrap();
+        let mut bytes = vec![0; usize::try_from(source.len()).unwrap()];
+        source.read_at(0, &mut bytes).unwrap();
+        edit(&mut bytes);
+        let mut forged = Writer::update(MemorySource::new(whole.clone())).unwrap();
+        forged.remove(section).unwrap();
+        forged
+            .add_section(section, Kind::ID_DICTIONARY, &bytes, None)
+            .unwrap();
+        forged.commit().unwrap();
+        fs::write(dir.join("f.eg"), forged.into_sink().into_inner()).unwrap();
+        let out = run(&dir, &["verify", "f.eg", "--deep"]);
+        (out.status.code().unwrap(), stdout(&out))
+    };
+    let exchanged = |bytes: &mut [u8]| {
+        let (first, second) = bytes.split_at_mut(4);
+        first.swap_with_slice(&mut second[..4]);
+    };
+    let inverted = |bytes: &mut [u8]| bytes.iter_mut().for_each(|byte| *byte = !*byte);
+    let sections: Vec<&str> = (file.entries().iter())
+        .map(|entry| &*entry.name)
+        .filter(|name| name.starts_with("ids."))
+        .collect();
+    for section in [
+        "ids.sets",
+        "ids.0.header",
+        "ids.0.parts",
+        "ids.0.pilots",
+        "ids.0.remap",
+        "ids.0.slot_to_id",
+        "ids.0.keys",
+        "ids.0.key_offsets",
+        "ids.1.header",
+        "ids.1.dense",
+    ] {
+        assert!(sections.contains(&section), "{sections:?}");
+    }
+    for section in sections {
+        assert_eq!(check(section, &|_| ()).0, 0, "{section}");
+        let (status, said) = check(section, &inverted);
+        assert_eq!(status, 5, "{section}: {said}");
+        assert!(said.contains("  ids.sets: "), "{section}: {said}");
+    }
+    // What opens, and is not so: two ids, a byte of a name, and a number of ids; and no list.
+    for (section, edit) in [
+        ("ids.0.slot_to_id", &exchanged as &dyn Fn(&mut [u8])),
+        ("ids.0.keys", &|bytes| bytes[1] = b'x'),
+        ("ids.sets", &|bytes| bytes[24] += 1),
+        ("ids.sets", &|bytes| bytes[0] = b'x'),
+    ] {
+        let (status, said) = check(section, edit);
+        assert_eq!(status, 5, "{section}: {said}");
     }
 }
 

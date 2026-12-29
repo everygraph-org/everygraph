@@ -22,7 +22,7 @@ use everygraph_host::MapError;
 use everygraph_host::message;
 use everygraph_host::text::command;
 use everygraph_ingest::graph::Opening;
-use everygraph_ingest::ids::{Dictionary, DictionaryError, SETS};
+use everygraph_ingest::ids::{Dictionary, DictionaryError};
 use everygraph_io::MmapSource;
 use everygraph_map::layout;
 use serde_json::{Value, json};
@@ -209,29 +209,27 @@ fn check_dictionary(
     memory: &Memory,
     report: &mut Report,
 ) -> Result<(), Stop> {
-    if file.get("ids.header").is_none() {
+    let of_ids = |name: &str| name.starts_with("ids.");
+    if !file.entries().iter().any(|entry| of_ids(&entry.name)) {
         return Ok(());
     }
     if report
         .problems
         .iter()
-        .any(|p| p.section.as_deref().is_none_or(|s| s.starts_with("ids.")))
+        .any(|p| p.section.as_deref().is_none_or(of_ids))
     {
         report
             .unchecked
             .push("ids: the dictionary (a part it depends on is damaged)".to_owned());
         return Ok(());
     }
-    let first = if file.find(SETS).is_ok_and(|sets| sets.is_some()) {
-        SETS
-    } else {
-        "ids.header"
-    };
+    let first = Dictionary::entry(|name| file.find(name));
+    let first = first.ok().flatten().map(|(name, _)| name);
     let damaged = |report: &mut Report, e: DictionaryError| match e {
         DictionaryError::Budget(e) => Err(Stop::Memory(e)),
         DictionaryError::Read(e @ ReadError::Backend(_)) => Err(Stop::Io(io::Error::other(e))),
         e => {
-            report.problem(Some(first), e.to_string());
+            report.problem(first, e.to_string());
             Ok(())
         }
     };
@@ -255,7 +253,7 @@ fn check_dictionary(
         })
         .collect();
     for what in mismatched {
-        report.problem(Some(first), what);
+        report.problem(first, what);
     }
     Ok(())
 }
