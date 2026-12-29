@@ -59,8 +59,8 @@ const OPENING_LEAST: u64 = 32 << 20;
 
 /// The budget in which the input of a call of `budget` bytes is opened and sampled, before
 /// its plan: all it has beside the process's part of the reserve. Where that does not hold
-/// this, it is done in what any text takes ([`OPENING_LEAST`]), for a refusal that names the
-/// least it needs, which counts it.
+/// this, it is done in what any text takes, 32 MiB, for a refusal that names the least it
+/// needs, which counts it.
 #[must_use]
 pub fn opening(budget: u64) -> u64 {
     budget.saturating_sub(PROCESS_RESERVE)
