@@ -615,10 +615,23 @@ jobs:
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    permissions:
+      actions: read
     steps:
       - name: A job failed or was cancelled
         if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
         run: exit 1
+      # The result of a matrix is not that when one of its jobs never got a machine: a red one
+      # beside it is seen only here. The job that got none ran no step, and says nothing.
+      - name: No job of a matrix failed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          red=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" --jq '
+            .jobs[] | select(.name | test("^gate( /|$)") | not)
+            | select(.conclusion == "failure" or .conclusion == "timed_out"
+              or (.conclusion == "cancelled" and (.steps | length) > 0)) | .name')
+          [ -z "$red" ] || { echo "::error::red: ${red//$'\n'/, }"; exit 1; }
 
   # A failed run on dev (push, nightly, or by hand) opens an issue per failed job, or
   # comments on the open one, with the commits since `main` (the suspects) and the
