@@ -255,10 +255,6 @@ fn a_result_is_not_kept_without_its_graph_file() {
     keep(&file, &op, &output, None, &Memory::unlimited()).unwrap();
 }
 
-/// The memory of a keep refused at each place that asks for some, once the first section is
-/// written, that of the record, too: the file has its bytes of before. On Windows, which does
-/// not shorten a file that is mapped, as the open graph does, more may follow them, and the next
-/// keep writes over it.
 /// The plans of a session count what its open graph holds of the budget by the facts of the
 /// file: all that it holds, with the values of its blocks. It kills the facts without them, whose
 /// runs would pass their budget by that much.
@@ -284,6 +280,10 @@ fn the_facts_of_an_open_graph_count_all_that_it_holds() {
     }
 }
 
+/// The memory of a keep refused at each place that asks for some, once the first section is
+/// written, that of the record, too: the file has its bytes of before. On Windows, which does
+/// not shorten a file that is mapped, as the open graph does, more may follow them, and the next
+/// keep writes over it.
 #[test]
 fn a_keep_that_memory_refuses_between_two_sections_leaves_the_file_as_it_was() {
     // The bitmap of a nullable column holds more than the values of the blocks before it.

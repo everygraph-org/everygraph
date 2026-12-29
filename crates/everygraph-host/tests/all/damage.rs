@@ -395,6 +395,44 @@ impl Subject {
     }
 }
 
+/// Fails if the lists that a run reads from the drive, or from memory, are not compared: a run
+/// over all of them then gives another number, or an error that names no section.
+#[test]
+fn a_changed_bit_in_the_lists_ends_a_run_from_memory_and_from_the_drive() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("one-changed-list");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let subject = subject(
+        &dir,
+        0,
+        Family::Gnm {
+            n: 5_000,
+            m: 15_000,
+        },
+    );
+    let call = everygraph_engine::operation("components", []).unwrap();
+    let call = call.call([]).unwrap();
+    let lists = |s: &&(String, Range<u64>)| s.0 == "adjacency.out.data";
+    let bytes = &subject.sections.iter().find(lists).unwrap().1;
+    // Among the lists of the nodes in the middle.
+    let at = bytes.start.midpoint(bytes.end);
+    let run = |way, mode| {
+        let file = open(&subject.path).unwrap();
+        answer(&file, &call, way, mode)
+    };
+    for mode in [ReadMode::Direct, ReadMode::Buffered] {
+        for way in WAYS {
+            run(way, mode).unwrap();
+            subject.flip(at, 3);
+            let damaged = run(way, mode).map_or_else(Failure::answer, Answer::Rows);
+            let named = Answer::Damaged("adjacency.out.data".to_owned());
+            assert_eq!(damaged, named, "{way:?}, {mode:?}");
+            subject.flip(at, 3);
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Fails if one place of the reads gives the bytes of a block before the value of the block
 /// was compared, or compares it with less than the block, and if one error of a read is
 /// taken for something else than the damage of the file.

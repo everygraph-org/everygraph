@@ -372,3 +372,27 @@ fn document(path: &str, depth: Depth, report: &Report) -> Value {
         "unchecked": report.unchecked,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use everygraph_core::Budget;
+
+    use super::*;
+    use crate::table::tests::{Scratch, cycle};
+
+    /// The values of the blocks of the file are the first that the deep check holds beyond the
+    /// report: a budget of no byte refuses them by their name, before any section is read.
+    #[test]
+    fn the_deep_check_holds_the_values_of_the_blocks_in_its_budget() {
+        let dir = Scratch::new("verify");
+        let path = cycle(&dir, "g", (3, false), |i| i.to_string());
+        let nothing = Memory::new(Arc::new(Budget::new(0)));
+        match check(&path, Depth::Deep, &nothing) {
+            Err(Stop::Memory(refused)) => assert_eq!(refused.purpose, "the values of the blocks"),
+            Err(Stop::Io(e)) => panic!("{e}"),
+            Ok(report) => panic!("{report:?}"),
+        }
+    }
+}

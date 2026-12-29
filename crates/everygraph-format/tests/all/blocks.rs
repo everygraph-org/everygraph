@@ -15,9 +15,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use everygraph_core::{
-    Budget, ByteSink, ByteSource, Memory, MemorySource, NodeId, ReadError, WriteError,
+    Budget, ByteSink, ByteSource, Memory, MemoryKind, MemorySource, NodeId, ReadError, Reservation,
+    WriteError,
 };
-use everygraph_format::adjacency::{Adjacency, Batch, DecodeError, encode};
+use everygraph_format::adjacency::{Adjacency, Batch, DecodeError, ListError, encode};
 use everygraph_format::columns::{ColumnSpec, ColumnType, write_column};
 use everygraph_format::container::{
     BLOCK, Container, ContainerError, Kind, Writer, compact, writing_bytes,
@@ -216,6 +217,88 @@ fn a_section_is_written_with_its_values_in_one_pass_and_a_few_pages_of_memory() 
     );
     let copy = Container::open(copy.inner).unwrap();
     copy.verify_all().unwrap();
+}
+
+/// Each way to read the list of `v` of `lists`, with nothing checked before: a search that needs
+/// its first entries, the list alone, a run of lists, and lists here and there, near or far from
+/// each other. It gives the first entries of the list, or the error.
+fn read_list(lists: &Adjacency<'_>, way: usize, v: u32) -> Result<Vec<u32>, DecodeError> {
+    let (id, mut batch) = (NodeId::new(v), Batch::default());
+    let nodes = lists.nodes().end;
+    let mut far: Vec<u32> = (0..16).map(|i| (v + i * (nodes / 16)) % nodes).collect();
+    far.sort_unstable();
+    let mut buf = Vec::new();
+    let mut held = Reservation::empty(&Memory::unlimited(), "test", MemoryKind::Anonymous);
+    match way {
+        0 => match lists.neighbors_prefix(id, 2, &mut buf, &mut held) {
+            Ok(list) => return Ok(list.to_vec()),
+            Err(ListError::Decode(e)) => return Err(e),
+            Err(e) => panic!("{e}"),
+        },
+        1 => return Ok(lists.decode_list(id, &mut batch)?.targets[..2].to_vec()),
+        2 => lists.decode_nodes(v..v + 1, 1, &mut batch).map(|_| ())?,
+        3 => lists
+            .decode_picked(&[v], 2, usize::MAX, &mut batch)
+            .map(|_| ())?,
+        _ => lists
+            .decode_picked(&far, 2, usize::MAX, &mut batch)
+            .map(|_| ())?,
+    }
+    let list = batch.iter().find(|list| list.node == id).unwrap();
+    Ok(list.targets[..2].to_vec())
+}
+
+/// Fails if one way to read a list gives entries of a block that was not compared, of a long
+/// list also when the damage is after what is asked for, and if the lists that are far from each
+/// other are read without. The adjacency is larger than what a reader takes for near.
+#[test]
+fn each_way_to_read_a_list_checks_the_blocks_of_the_whole_list() {
+    let nodes = 250_000_u32;
+    let hub = 100_000;
+    let (mut offsets, mut targets) = (vec![0_u64], Vec::new());
+    for v in 0..nodes {
+        match v == hub {
+            true => targets.extend((0..nodes).step_by(9)),
+            false => targets.extend([v / 2, v / 2 + 1 + v % 1000]),
+        }
+        offsets.push(targets.len() as u64);
+    }
+    let encoded = encode(&offsets, &targets).unwrap();
+    assert!(encoded.index.as_bytes().len() + encoded.data.len() > 1 << 19);
+    let mut w = Writer::create(MemorySource::new(Vec::new())).unwrap();
+    let entry = (w.add_section("s", Kind::PRIVATE, &encoded.data, None)).unwrap();
+    w.commit().unwrap();
+    let whole = w.into_sink().into_inner();
+    let place = |v: u32| {
+        let ranges = encoded.index.data_ranges(v..v + 1);
+        ranges.into_iter().find(|r| !r.is_empty()).unwrap()
+    };
+    assert!(place(hub).end - place(hub).start > 4 * BLOCK, "a long list");
+    for (v, at) in [
+        (hub, place(hub).end - 1),
+        (hub, place(hub).start),
+        (50_000, place(50_000).start),
+        (nodes - 1, encoded.data.len() as u64 - 1),
+    ] {
+        let mut changed = whole.clone();
+        changed[(entry.offset + at) as usize] ^= 1;
+        for way in 0..5 {
+            for (bytes, damaged) in [(&whole, false), (&changed, true)] {
+                let file = Container::open(MemorySource::new(&bytes[..])).unwrap();
+                let section = file.section("s").unwrap();
+                let lists = Adjacency::of(&encoded.index, section.data_part()).unwrap();
+                let read = read_list(&lists, way, v);
+                let from = offsets[v as usize] as usize;
+                match damaged {
+                    true => assert!(
+                        matches!(&read, Err(DecodeError::Damaged { section }) if **section == *"s"),
+                        "way {way}, node {v}, byte {at}: {read:?}"
+                    ),
+                    false => assert_eq!(read.unwrap(), targets[from..from + 2], "way {way}"),
+                }
+            }
+        }
+    }
 }
 
 /// Fails if a block that threads check at the same moment is counted for each of them: the

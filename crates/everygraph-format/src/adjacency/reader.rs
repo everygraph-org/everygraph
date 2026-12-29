@@ -666,8 +666,9 @@ impl<'a> Adjacency<'a> {
     /// Entries `from..to` of the list of `v`, decoded into the buffer of `batch`, which is empty
     /// after it, without the entries before or after them: the later pieces of a list that a
     /// reader decodes until it has what it needs. `prev` is entry `from − 1` as an
-    /// earlier decode returned it; `from` is a multiple of four with `4 ≤ from < to`, and
-    /// `to` is at most the degree. A wrong `prev` gives wrong targets.
+    /// earlier decode returned it, which checked the blocks of the whole list; `from` is a
+    /// multiple of four with `4 ≤ from < to`, and `to` is at most the degree. A wrong `prev` gives
+    /// wrong targets.
     ///
     /// # Errors
     ///
@@ -692,7 +693,6 @@ impl<'a> Adjacency<'a> {
                 from.is_multiple_of(4) && 4 <= from && from < to && to <= d,
                 "entries {from}..{to} of a list of {d}"
             );
-            self.check(&place)?;
             if place.code != LONG {
                 batch.grow(d);
                 place.read(kernel, &head, &mut batch.targets)?;

@@ -195,6 +195,30 @@ fn refuses_what_is_not_a_whole_graph() {
     );
 }
 
+/// Fails if the counts of a `.stats` section are read without a check of their blocks: a plan
+/// would then count with another number.
+#[test]
+fn changed_statistics_are_named_and_give_no_count() {
+    let memory = Memory::unlimited();
+    let whole = built("1 2\n2 3\n3 1\n", true);
+    for name in [OUT_STATS, IN_STATS] {
+        let mut bytes = whole.clone();
+        let file = Container::open(MemorySource::new(&bytes[..])).expect("a container");
+        let offset = file.get(name).expect("a section").offset;
+        // `gap_bits` (docs/spec/eg-adjacency.md § 3.3), which no other field contradicts.
+        bytes[usize::try_from(offset).expect("small") + 80] ^= 1;
+        let g = Graph::open(MemorySource::new(&bytes[..]), &memory).expect("a graph");
+        let read = match name {
+            OUT_STATS => g.stats(&memory).map(|_| ()),
+            _ => g.in_stats(&memory).map(|_| ()),
+        };
+        assert!(
+            matches!(&read, Err(OpenError::Read(ReadError::Damaged { section })) if **section == *name),
+            "{read:?}"
+        );
+    }
+}
+
 /// A file without `.stats` sections reads the degree counts that the sections
 /// hold, counted from the index, and without the list counts; the sections are the
 /// only bytes the statistics add to the file.

@@ -492,7 +492,8 @@ impl<S: ByteSink> Writer<S> {
 /// node ids `uint32` or `uint64`, below the node count by its statistics; one row per
 /// node in a `nodes` result, one row in a `one` result, as many rows in every column;
 /// no null among the node ids and group keys of a `rows` result. `adjacencies` are the
-/// facts of the adjacencies checked before.
+/// facts of the adjacencies checked before. It reads a layout and the statistics of a
+/// column: what checks their blocks is less than their entries in the table of contents.
 ///
 /// # Errors
 ///
