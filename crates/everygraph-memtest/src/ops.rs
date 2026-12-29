@@ -891,9 +891,12 @@ impl Op {
                 built
             }
             Self::Dictionary => {
-                // As the reader of a text gives integers: text is never taken for them.
+                // The reader of a text says that its identifiers are integers: a dictionary takes
+                // no text for them.
+                let text = input.text.as_slice().unwrap_or_default();
+                let are_integers = text.first().is_some_and(u8::is_ascii_digit);
                 let mut options = everygraph_ingest::ids::BuildOptions::default();
-                options.kind = Some(everygraph_ingest::ids::KeyKind::Integers);
+                options.kind = are_integers.then_some(everygraph_ingest::ids::KeyKind::Integers);
                 let job = JobScratch::create(scratch, "dictionary").map_err(other)?;
                 match build_dictionary(&Ends { input }, &options, memory.accountant(), &job) {
                     Ok(built) if !built.dictionary.is_empty() => Ok(()),
