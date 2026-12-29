@@ -184,6 +184,23 @@ fn two_types_keep_identifiers_of_their_own_type() {
     assert!(rows.iter().all(|row| row["node"].is_string()), "{rows:?}");
 }
 
+/// One address in two cases is one node of a type whose identifiers are all addresses, and two of
+/// a type that has a name beside them.
+#[test]
+fn each_type_decides_the_case_of_its_addresses() {
+    let upper = format!("0x{}", "AB12CD34".repeat(5));
+    let lower = upper.to_lowercase();
+    let text = format!("user,film\n{upper},{upper}\n{lower},{lower}\n{lower},Mint\n");
+    let dir = graph("case", &text, &TYPES);
+    let mut expected = [
+        format!("user,{lower},film,{upper}"),
+        format!("user,{lower},film,{lower}"),
+        format!("user,{lower},film,Mint"),
+    ];
+    expected.sort();
+    assert_eq!(edges(&dir), expected);
+}
+
 /// Every operation of the registry gives each of its columns of nodes the types of these nodes
 /// before it, and none in a graph without types; and no column of the input may take such a
 /// name.
