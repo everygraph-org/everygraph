@@ -35,8 +35,10 @@ comparisons once, at the end (#100).
     its design is `scratch/lane298/disk-design.txt`; part of it is written, and a page of
     `design/preview/` shows what a person sees), then the open boxes of #298.
   - *Text and identifiers* (`everygraph-ingest`): #984 in three pull requests. #1190, how tables are
-    read, takes 3 must-fixes of the check (a header one name short: one decision from all its signs, and a
-    property test with the forms that R, pandas and sheets write). It enters first. #1191, draft: the
+    read, takes 2 must-fixes of its second check. The rule of a column without a name was corrected twice,
+    and each time the check found usual tables that give a wrong graph in silence, so Fable writes it now,
+    from a principle: such a column is never an end, nor passed over, by a guess; and the property test
+    makes the tables by their form. It enters first. #1191, to its review without that point: the
     types of node, the sets of the dictionary, format 0.3; the name of a type is any UTF-8 text without
     `:` and `,`. The third: a column that gives the type of each row, the headers of `neo4j-admin`,
     `--top N --node-type T` (approved from `design/preview/node-types.md`), and lines such as `0 -> 1`.
