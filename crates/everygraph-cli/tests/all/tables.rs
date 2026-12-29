@@ -85,3 +85,70 @@ fn a_table_as_a_program_saves_it_gives_its_graph_or_the_option_that_reads_it() {
         );
     }
 }
+
+/// Where the marks of a title are none of its table, a refusal offers the table below it, and no
+/// mark of the title alone: each way that is offered reads the file.
+#[test]
+fn a_title_with_a_mark_of_its_own_is_passed_over_by_the_option_that_is_offered() {
+    let bank = "Mittente;Destinatario;Importo;Causale\nanna;bruno;1,50;a\nbruno;carla;2,00;b, c\n\
+                carla;dan;3,00;d\n";
+    let names = "Socio;Amico\nRossi, Anna;Bianchi, B\nBianchi, B;Verdi, C\n";
+    let tags = "user,friend,tags\nanna,bruno,a;b\nbruno,carla,c;d\ncarla,dan,e;f\n";
+    let [skip, by] = ["--skip-lines 1".to_owned(), quoted(";")];
+    let edges = "anna bruno/bruno carla/carla dan";
+    for (n, (text, way, edges)) in [
+        (
+            format!("Movimenti, dicembre 2026;;;\n{bank}"),
+            skip.clone(),
+            edges,
+        ),
+        (
+            format!("Movimenti, dicembre 2026\n{bank}"),
+            skip.clone(),
+            edges,
+        ),
+        (
+            format!("Soci, elenco\n{names}"),
+            format!("{skip} --separator {by}"),
+            "Bianchi, B Verdi, C/Rossi, Anna Bianchi, B",
+        ),
+        (format!("Report December\n{tags}"), skip.clone(), edges),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let dir = dir("titles", &n.to_string());
+        fs::write(dir.join("table.csv"), &text).unwrap();
+        let args = ["ingest", "table.csv", "--out", "g.eg"];
+        let out = run(&dir, &args);
+        let said = stderr(&out);
+        assert_eq!(out.status.code(), Some(3), "{text}: {said}");
+        let ways: Vec<_> = (said.lines())
+            .filter_map(|line| line.strip_prefix("    ")?.split_once("  "))
+            .map(|(way, _)| way)
+            .collect();
+        assert_eq!(ways, [way], "{text}: {said}");
+        let mut args = args.to_vec();
+        args.extend(["--skip-lines", "1"]);
+        if n == 2 {
+            args.extend(["--separator", ";"]);
+        }
+        let out = run(&dir, &args);
+        assert_eq!(out.status.code(), Some(0), "{text}: {}", stderr(&out));
+        let out = run(&dir, &["export", "g.eg", "--out", "again.json"]);
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+        let rows: Vec<Value> =
+            serde_json::from_slice(&fs::read(dir.join("again.json")).unwrap()).unwrap();
+        let mut found: Vec<_> = (rows.iter())
+            .map(|row| {
+                let mut ends = ["source", "target"].map(|end| row[end].as_str().unwrap());
+                if n != 2 {
+                    ends.sort_unstable();
+                }
+                ends.join(" ")
+            })
+            .collect();
+        found.sort();
+        assert_eq!(found.join("/"), edges, "{text}");
+    }
+}

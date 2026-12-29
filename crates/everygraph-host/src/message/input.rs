@@ -319,26 +319,45 @@ impl<'a> Read<'a> {
         Some((asked, then))
     }
 
-    /// The way past the title above a table. Rows of figures under a line of words are a table
-    /// where the file was read to its end (`to_its_end`): lines that are only not valid are no
-    /// title.
-    fn below_title(&self, to_its_end: bool) -> Option<Way> {
+    /// The way past the title above a table, and its lines. Rows of figures under a line of words
+    /// are a table where the file was read to its end (`to_its_end`): lines that are only not
+    /// valid are no title. With a `mark` the table is one by it, and the first line alone may be the title of
+    /// rows without a header, when all of these are valid.
+    fn below_title(&self, to_its_end: bool, mark: Option<Delimiter>) -> Option<(u64, Way)> {
         const TITLE: u64 = 40;
-        let below = |lines| {
-            let (asked, then) = self.table_of(|asked| asked.text.skip_lines = lines)?;
-            let sure = then.layout.first_line != FirstLine::Guessed || !to_its_end;
-            (then.layout.header.is_some() && sure).then_some((lines, asked, then.layout.header))
-        };
         let from = self.asked.text.skip_lines + 1;
+        let below = |lines| {
+            let (asked, then) = self.table_of(|asked| {
+                asked.text.skip_lines = lines;
+                asked.text.delimiter = mark.unwrap_or(asked.text.delimiter);
+            })?;
+            let sure = then.layout.first_line != FirstLine::Guessed || !to_its_end;
+            let has_rows_only = mark.is_some() && lines == from && then.invalid() == 0;
+            (then.layout.header.is_some() && sure || has_rows_only).then_some((
+                lines,
+                asked,
+                then.layout.header,
+            ))
+        };
         let mut found = (from..from + TITLE).find_map(below)?;
         // The empty lines between the title and the table are of the title.
         while let Some(next) = below(found.0 + 1).filter(|next| next.2 == found.2) {
             found = next;
         }
-        let (lines, asked, _) = found;
+        let (lines, mut asked, _) = found;
         let note = format!("its table starts on line {}", lines + 1);
-        let command = format!("--skip-lines {lines}");
-        Some(Way::new(&command, &asked.again(), &note))
+        let mut command = format!("--skip-lines {lines}");
+        if let Some(mark) = mark {
+            // Below the title the mark may be clear without its option.
+            let alone = self.table_of(|asked| asked.text.skip_lines = lines);
+            match alone.filter(|(_, then)| then.layout.delimiter == mark) {
+                Some((alone, _)) => asked = alone,
+                None => {
+                    command = format!("{command} {}", text_option("separator", &mark.name()?).1);
+                }
+            }
+        }
+        Some((lines, Way::new(&command, &asked.again(), &note)))
     }
 
     /// The ways that make a table of a file whose first rows are of none: past the title above
@@ -348,7 +367,7 @@ impl<'a> Read<'a> {
         if self.is_table {
             return Vec::new();
         }
-        if let Some(way) = self.below_title(to_its_end) {
+        if let Some((_, way)) = self.below_title(to_its_end, None) {
             return vec![way];
         }
         let by = |name: &&str| {
@@ -419,8 +438,27 @@ impl<'a> Read<'a> {
         )
     }
 
-    /// The way that separates the columns by `mark`, and what these then are.
-    fn separated(&self, mark: Delimiter) -> Option<Way> {
+    /// The ways that separate the columns by one of `marks`, for a file that does not say which:
+    /// by itself, or below a title that has no column by it. A mark that finds the table further
+    /// down than another reads a header as a title too, and one that leaves rows that are not
+    /// valid is of the title and not of the table.
+    fn separators(&self, marks: &[Delimiter]) -> Vec<Way> {
+        let (mut ways, mut below) = (Vec::new(), Vec::new());
+        for &mark in marks {
+            match self.separated(mark) {
+                Some(way) => ways.push(way),
+                None => below.extend(self.below_title(false, Some(mark))),
+            }
+        }
+        let first = below.iter().map(|&(lines, _)| lines).min();
+        ways.retain(|&(invalid, _)| invalid == 0 || first.is_none());
+        below.retain(|&(lines, _)| Some(lines) == first);
+        ways.into_iter().chain(below).map(|(_, way)| way).collect()
+    }
+
+    /// The way that separates the columns by `mark`, with what these then are; and the first rows
+    /// that are not valid so.
+    fn separated(&self, mark: Delimiter) -> Option<(u64, Way)> {
         let name = mark.name()?;
         let (asked, then) = self.table_of(|asked| asked.text.delimiter = mark)?;
         let columns = counted(then.layout.columns as u64, "column", "columns");
@@ -430,11 +468,8 @@ impl<'a> Read<'a> {
             None => columns,
         };
         let (_, command) = text_option("separator", &name);
-        Some(Way::new(
-            &command,
-            &asked.again(),
-            &cut(&printable(&note), 52),
-        ))
+        let way = Way::new(&command, &asked.again(), &cut(&printable(&note), 52));
+        Some((then.invalid(), way))
     }
 
     /// The option that asks for the identifiers as `ids`, and what it does.
@@ -607,12 +642,12 @@ impl<'a> Read<'a> {
                     .ways(vec![as_integers(column)])
             }
             TextError::UnclearSeparator(marks) => {
-                let ways = marks.iter().filter_map(|&mark| self.separated(mark));
-                let mut ways: Vec<_> = ways.collect();
-                // By one of them the first line may be a title.
-                if ways.len() < marks.len() {
-                    ways.extend(self.below_title(false));
-                }
+                let by_hand = Way::new(
+                    "--separator MARK",
+                    "separator=\"MARK\"",
+                    "the mark between its columns",
+                );
+                let ways = or(self.separators(marks), by_hand);
                 self.cannot(e).key("reason", e.to_string()).ways(ways)
             }
             TextError::Title { .. } => {
