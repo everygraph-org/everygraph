@@ -323,6 +323,7 @@ fn layout(edges: &Opened, options: &ParquetOptions) -> Layout {
         target: picked.target,
         weight: picked.weight,
         numbers: None,
+        empty: Vec::new(),
         time: picked.time,
         times: picked.times,
         kind: None,

@@ -108,6 +108,7 @@ mod fast;
 mod format;
 mod head;
 mod header;
+mod nameless;
 mod number;
 mod options;
 mod output;
@@ -133,16 +134,17 @@ use everygraph_core::{
 
 pub use format::Format;
 pub(crate) use header::source_and_target;
+pub use nameless::{Nameless, Reading};
 pub use number::{Decimal, Numbers, Unclear};
 pub use options::{
     Comments, Compression, Delimiter, Direction, FirstLine, Header, IdType, IdsRead, Layout,
     NodeTypes, NodesLayout, OnInvalid, TextOptions, TimeUnit, Times,
 };
-pub(crate) use options::{column_at, column_name};
+pub(crate) use options::{column_at, column_name, has_no_name};
 pub use output::{
     Batch, LeadingZeros, Problem, ProblemKind, Remarks, Summary, TextError, TextOutput,
 };
-pub(crate) use output::{beyond_columns, no_column_left, same_column};
+pub(crate) use output::{beyond_columns, nameless, no_column_left, same_column};
 pub(crate) use parse::is_rounded;
 pub use parse::{Ids, Strings};
 #[cfg(feature = "native")]

@@ -3,7 +3,9 @@
 //! What the first line of a table is taken for, and the direction that its names say.
 
 use everygraph_core::{Memory, MemorySource};
-use everygraph_ingest::text::{FirstLine, Header, TextError, TextOptions, TextReader};
+use everygraph_ingest::text::{
+    FirstLine, Header, Nameless, ProblemKind, TextError, TextOptions, TextReader,
+};
 
 use crate::text::{assert_same_everywhere, read};
 
@@ -226,49 +228,84 @@ fn a_column_asked_for_finds_the_other_of_its_pair() {
     assert_eq!(ends(Some("to_30"), None), (70, 30));
 }
 
-/// Where each row has one field more than the first line has names, the first field is the number
-/// of the row where these count up by one, and an empty last one is after a mark that ends the
-/// row. Any other table is refused, and only one whose first fields all differ says that they may
-/// be the names of the rows. The source of truth is the rule of `read.table` in R.
-#[test]
-fn a_column_that_the_names_leave_out_is_the_number_of_the_row_or_is_asked_for() {
-    let columns = |text: &str| {
-        let source = MemorySource::new(text.as_bytes());
-        match TextReader::open_within(source, &TextOptions::default(), &Memory::unlimited()) {
-            Ok(reader) => {
-                let layout = reader.layout();
-                Ok(layout
-                    .header
-                    .as_ref()
-                    .map(|_| [layout.source, layout.target]))
-            }
-            Err(TextError::NameLeftOut { may_be_rows, .. }) => Err(may_be_rows),
-            Err(error) => panic!("{text}: {error:?}"),
+/// What a table is by its first line: the source and the target, `None` where it has no header; or,
+/// of one that is refused, what the column without a name may be, with the two ends by each.
+type Read = Result<Option<[usize; 2]>, Vec<(Nameless, [usize; 2])>>;
+
+fn read_by_names(text: &str, options: &TextOptions) -> Read {
+    let source = MemorySource::new(text.as_bytes());
+    match TextReader::open_within(source, options, &Memory::unlimited()) {
+        Ok(reader) => {
+            let layout = reader.layout();
+            let header = layout.header.as_ref();
+            Ok(header.map(|_| [layout.source, layout.target]))
         }
-    };
+        Err(TextError::Nameless { readings, .. }) => Err((readings.into_iter())
+            .map(|reading| (reading.nameless, [reading.source, reading.target]))
+            .collect()),
+        Err(error) => panic!("{text}: {error:?}"),
+    }
+}
+
+/// Where each row has one field more than the first line has names, all the signs together say
+/// which column has none: the table is read where one answer is left, and refused with those that
+/// are left where there are more. The source of truth is the table of
+/// `docs/spec/graph-semantics.md` § 2.3.
+#[test]
+fn a_column_that_the_names_leave_out_is_the_one_that_all_the_signs_say() {
+    use Nameless::{Last, LastOrTitle, Rows, Title};
+    let rows = (Rows, [1, 2]);
+    let of = |nameless| (nameless, [0, 1]);
     for (text, expected) in [
+        // The rows are numbered, and only the columns after their numbers are alike.
         ("who whom\n1 a b\n2 b c\n", Ok(Some([1, 2]))),
-        ("who whom\n0 7 5\n1 5 3\n", Ok(Some([1, 2]))),
         ("from,to,w\n1,7,5,0.5\n2,5,3,1\n", Ok(Some([1, 2]))),
         // Without names, pandas numbers the columns from 0, as the rows.
         ("0 1\n0 a b\n1 b c\n", Ok(Some([1, 2]))),
+        // R puts both the names and the numbers of the rows in quotes. An empty text of its last
+        // column is no mark.
+        ("\"V1\" \"V2\"\n\"3\" 7 5\n\"8\" 5 3\n", Ok(Some([1, 2]))),
+        (
+            "\"a\" \"b\" \"note\"\n\"1\" \"x\" \"y\" \"\"\n\"2\" \"y\" \"z\" \"\"\n",
+            Ok(Some([1, 2])),
+        ),
+        // The columns are aligned at their ends.
+        ("  V1 V2\n3  7  5\n8  5  3\n", Ok(Some([1, 2]))),
+        // A mark ends each row.
         ("a;b\n7;2;\n8;3;\n", Ok(Some([0, 1]))),
-        ("a;b\n1;2;\n2;3;\n", Ok(Some([0, 1]))),
-        // Nothing counts, or one row alone cannot show it.
-        ("who whom\nx a b\ny b c\n", Err(true)),
-        ("who whom\n1 a b\n", Err(true)),
-        ("who whom\n2 a b\n3 b c\n", Err(true)),
-        ("who,whom\nRome,a,b\nRome,b,c\n", Err(false)),
-        ("who whom\nRome a b\nRome b c\n", Err(false)),
-        // The last column is a weight or a day, and no end of an edge: it is that which has no name.
-        ("from to\n1 2 0.5\n2 3 0.7\n", Err(false)),
-        ("from,to\n1,2,2026-01-05\n2,3,2026-01-06\n", Err(false)),
-        ("from,to\na,b,2026-01-05\nb,c,2026-01-06\n", Err(false)),
+        ("a;b;n\n7;2;x;\n7;3;y;\n", Ok(Some([0, 1]))),
+        // Numbers of rows whose last column is empty, or edges with a mark after them.
+        ("a;b\n1;2;\n2;3;\n", Err(vec![rows, of(Last)])),
+        ("a;b;n\n1;x;y;\n2;y;z;\n", Err(vec![rows, of(Last)])),
+        // A title over edges with a weight.
+        ("My network\n1 2 5\n2 3 4\n", Err(vec![rows, of(Title)])),
+        ("who whom\n0 7 5\n1 5 3\n", Err(vec![rows, of(Title)])),
+        (
+            "My network\nanna bruno 1\nbruno carla 2\n",
+            Err(vec![rows, of(LastOrTitle)]),
+        ),
+        // One row does not count.
+        ("who whom\n1 a b\n", Err(vec![rows, of(LastOrTitle)])),
+        ("who whom\nx a b\ny b c\n", Err(vec![rows, of(LastOrTitle)])),
+        // No two rows have one name.
+        ("who,whom\nRome,a,b\nRome,b,c\n", Err(vec![of(LastOrTitle)])),
+        // A word is a name. The name of the last column is missing: it is a weight, a day, or what
+        // no column after a number of a row would be.
+        ("from,to\n1,anna,5\n2,bruno,7\n", Err(vec![rows, of(Last)])),
+        ("from to\n1 2 0.5\n2 3 0.7\n", Err(vec![of(Last)])),
+        (
+            "from,to\na,b,2026-01-05\nb,c,2026-01-06\n",
+            Err(vec![of(Last)]),
+        ),
         // A row that is as long as the names shows that they leave out none.
         ("from,to\n1,2\n2,3,x\n", Ok(Some([0, 1]))),
         ("7,8\n1,2,3\n2,3,4\n", Ok(None)),
     ] {
-        assert_eq!(columns(text), expected, "{text}");
+        assert_eq!(
+            read_by_names(text, &TextOptions::default()),
+            expected,
+            "{text}"
+        );
     }
     let absent = TextOptions {
         header: Header::Absent,
@@ -279,23 +316,70 @@ fn a_column_that_the_names_leave_out_is_the_number_of_the_row_or_is_asked_for() 
     assert_same_everywhere(b"who whom\n1 a b\n2 b c\n", &TextOptions::default());
 }
 
-/// pandas calls a column `Unnamed: 0` that had no name when it was read: it is no end of an edge
-/// unless it is asked for.
+/// A cell of the header that is blank, or `Unnamed: 0` as pandas calls it, names the rows where it
+/// is before all names and its values are the numbers of rows; else it is a column like any other.
+/// The source of truth is the table of `docs/spec/graph-semantics.md` § 2.3.
 #[test]
-fn a_column_that_pandas_calls_unnamed_has_no_name() {
-    let ends = |header: &str, source: Option<&str>| {
-        let options = TextOptions {
-            source: source.map(str::to_owned),
-            ..TextOptions::default()
-        };
-        let fields = header.split(',').count();
-        let text = format!("{header}\n{}\n", vec!["a"; fields].join(","));
-        let (layout, ..) = read(text.as_bytes(), &options);
-        (layout.source, layout.target)
+fn a_column_with_a_blank_name_names_the_rows_only_where_its_values_do() {
+    use Nameless::{End, Rows};
+    let auto = TextOptions::default();
+    for (text, expected) in [
+        ("Unnamed: 0,who,whom\n0,a,b\n1,b,c\n", Ok([1, 2])),
+        ("Unnamed: 0,who,whom\n1,7,5\n2,5,3\n", Ok([1, 2])),
+        ("Unnamed: 0,who,whom\n3,a,b\n7,b,c\n", Ok([1, 2])),
+        (
+            "Unnamed: 0.1,Unnamed: 0,who,whom\n0,0,a,b\n1,1,b,c\n",
+            Ok([2, 3]),
+        ),
+        (
+            "\"\",\"who\",\"whom\"\n\"x\",\"a\",\"b\"\n\"y\",\"b\",\"c\"\n",
+            Ok([1, 2]),
+        ),
+        // Nodes under a blank or a merged cell.
+        ("Name,Unnamed: 1,Amount\nanna,bruno,3\n", Ok([0, 1])),
+        ("Name,,Amount\nanna,bruno,3\n", Ok([0, 1])),
+        ("Unnamed: 0,friend,count\nanna,bruno,3\n", Ok([0, 1])),
+        ("Unnamed: 0,friend\nanna,bruno\n", Ok([0, 1])),
+        ("Unnamed: x,who,whom\na,b,c\n", Ok([0, 1])),
+        // A column without a value is between the two ends, or before them.
+        ("who,,whom\na,,b\n", Ok([0, 2])),
+        (",who,whom\n,a,b\n", Ok([1, 2])),
+        // Whole numbers that are out of order, and names, may be either. So may a column of
+        // numbers that has one column after it.
+        (
+            ",who,whom\n9,7,5\n4,5,3\n",
+            Err(vec![(Rows, [1, 2]), (End(0), [0, 1])]),
+        ),
+        (
+            ",who,whom\nx,a,b\ny,b,c\n",
+            Err(vec![(Rows, [1, 2]), (End(0), [0, 1])]),
+        ),
+        ("Unnamed: 0,friend\n0,a\n1,b\n", Err(vec![(End(0), [0, 1])])),
+    ] {
+        assert_eq!(read_by_names(text, &auto), expected.map(Some), "{text}");
+    }
+    let asked = TextOptions {
+        source: Some("Unnamed: 0".to_owned()),
+        ..auto
     };
-    assert_eq!(ends("Unnamed: 0,who,whom", None), (1, 2));
-    assert_eq!(ends("Unnamed: 0.1,Unnamed: 0,who,whom", None), (2, 3));
-    assert_eq!(ends("Unnamed: 0,who,whom", Some("Unnamed: 0")), (0, 1));
-    assert_eq!(ends("Unnamed: x,who,whom", None), (0, 1));
-    assert_eq!(ends("Unnamed,who,whom", None), (0, 1));
+    let text = "Unnamed: 0,who,whom\n0,a,b\n1,b,c\n";
+    assert_eq!(read_by_names(text, &asked), Ok(Some([0, 1])));
+}
+
+/// A column without a name that is empty in the first rows, and passed over for that, is empty in
+/// every row: one with a value there is not valid, wherever it is.
+#[test]
+fn a_column_that_is_passed_over_for_it_has_no_value_is_empty_to_the_end() {
+    for (names, rows, last) in [
+        ("who,,whom", "a,,b\n", "a,c,b\n"),
+        (",who,whom", ",a,b\n", "c,a,b\n"),
+        ("who,whom", "a,b,\n", "a,b,c\n"),
+    ] {
+        let text = format!("{names}\n{}{last}{rows}", rows.repeat(300));
+        let (layout, edges, summary) = read(text.as_bytes(), &TextOptions::default());
+        assert_eq!((layout.empty.len(), edges.len()), (1, 301), "{names}");
+        let problems: Vec<_> = summary.problems.iter().map(|p| (p.line, p.kind)).collect();
+        assert_eq!(problems, [(302, ProblemKind::NoName)], "{names}");
+        assert_same_everywhere(text.as_bytes(), &TextOptions::default());
+    }
 }

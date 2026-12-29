@@ -14,8 +14,9 @@ use everygraph_ingest::build::{BuildError, Duplicates};
 use everygraph_ingest::ids::{DictionaryError, InvalidKeys, MAX_KEY_BYTES};
 use everygraph_ingest::parquet::{self, ParquetError};
 use everygraph_ingest::text::{
-    Compression, Decimal, Delimiter, FirstLine, Format, Header, IdType, Layout, OnInvalid, Problem,
-    ProblemKind, Summary, TextError, TextOptions, TimeFormat, TimeUnit, Unclear, integer_of,
+    Compression, Decimal, Delimiter, FirstLine, Format, Header, IdType, Layout, Nameless,
+    OnInvalid, Problem, ProblemKind, Reading as TableReading, Summary, TextError, TextOptions,
+    TimeFormat, TimeUnit, Unclear, integer_of,
 };
 use everygraph_kernels::operation::{Call, Literal, Value as Arg};
 use everygraph_kernels::result::{Fact, FactSpec};
@@ -207,6 +208,9 @@ fn of_another_version(path: &str, file: FormatVersion, reads: FormatVersion) -> 
         .why(vec![why])
         .ways(ways)
 }
+
+/// The way past a column without a name.
+const NAME_EACH: &str = "give each column a name";
 
 /// The two forms of "run the same command again", after `what`.
 fn again(what: &str) -> Way {
@@ -408,32 +412,57 @@ impl<'a> Read<'a> {
         Some((lines, Way::new(&command, &asked.again(), &note)))
     }
 
-    /// The way that reads the rows under a header without it, by the positions that the columns
-    /// have in `layout`: the first field of each row is its name.
-    fn by_position(&self, layout: &Layout) -> Option<Way> {
-        let lines = self.asked.text.skip_lines + 1;
+    /// The options that read a table by one of the answers to what its column without a name is. The
+    /// two ends are given by their positions. Where the first line, at `short`, has one name fewer
+    /// than each row has fields, no name says its column: then the rows are read without it, and
+    /// what it says of the direction is an option.
+    fn as_reading(&self, reading: &TableReading, short: Option<u64>) -> Option<Way> {
         let place = |at: usize| Some((at + 1).to_string());
-        let (asked, _) = self.table_of(|asked| {
+        let ends = [place(reading.source), place(reading.target)];
+        let mut asked = self.asked.clone();
+        [asked.text.source, asked.text.target] = ends;
+        if let Some(line) = short {
             let text = &mut asked.text;
-            (text.skip_lines, text.header) = (lines, Header::Absent);
-            (text.source, text.target) = (place(layout.source), place(layout.target));
-            text.weight = layout.weight.and_then(place);
-            text.time = layout.time.and_then(place);
-        })?;
-        let columns = [
-            ("source", &asked.text.source),
-            ("target", &asked.text.target),
-            ("weight", &asked.text.weight),
-            ("time", &asked.text.time),
-        ];
-        let columns = columns
-            .into_iter()
-            .filter_map(|(name, at)| Some(column_option(name, at.as_ref()?).1));
-        let header = header_option(false, Surface::Command).to_owned();
-        let options = [format!("--skip-lines {lines}"), header];
-        let command: Vec<_> = options.into_iter().chain(columns).collect();
-        let note = "if the first field of each row is its name";
+            (text.skip_lines, text.header) = (line, Header::Absent);
+            text.weight = reading.weight.and_then(place);
+            text.time = reading.time.and_then(place);
+            asked.directed = asked.directed.or(reading.directed);
+        }
+        settled(&asked, self.budget).filter(Settled::may_be_table)?;
+        let Asked { text, directed, .. } = &asked;
+        let mut command = Vec::new();
+        if let Some(line) = short {
+            command.push(format!("--skip-lines {line}"));
+            command.push(header_option(false, Surface::Command).to_owned());
+        }
+        let ends = [("source", &text.source), ("target", &text.target)];
+        let others = [("weight", &text.weight), ("time", &text.time)];
+        let others = others.into_iter().filter(|_| short.is_some());
+        command.extend(
+            (ends.into_iter().chain(others))
+                .filter_map(|(name, at)| Some(column_option(name, at.as_ref()?).1)),
+        );
+        if self.asked.directed.is_none() {
+            command
+                .extend(directed.map(|is| if is { "--directed" } else { "--undirected" }.into()));
+        }
+        let note = match reading.nameless {
+            Nameless::Rows => "if the first field of each row is its name",
+            Nameless::Last => "if the last column has no name",
+            Nameless::Title => "if the first line is a title",
+            Nameless::LastOrTitle => "if it is a title, or the last column has no name",
+            Nameless::End(at) => &format!("if column {} has nodes", at + 1),
+        };
         Some(Way::new(&command.join(" "), &asked.again(), note))
+    }
+
+    /// The first line leaves a column without a name: the options of each of `readings`.
+    fn nameless(&self, e: &dyn Display, readings: &[TableReading], short: Option<u64>) -> Message {
+        let name = Way::phrase(NAME_EACH, "");
+        let ways = readings
+            .iter()
+            .filter_map(|reading| self.as_reading(reading, short));
+        (self.cannot(e).key("reason", e.to_string())).ways(ways.chain([name]).collect())
     }
 
     /// The ways past a first line that is a title of rows: one where what is under it says whether
@@ -786,8 +815,14 @@ impl<'a> Read<'a> {
                         ),
                     ])
             }
-            TextError::Title { .. } => {
-                let mut ways = self.other_table(false);
+            TextError::Title { line, .. } => {
+                let above = line - 1;
+                let below = self.table_of(|asked| asked.text.skip_lines = above);
+                let below = below.map(|(asked, _)| {
+                    let note = format!("its table starts on line {line}");
+                    Way::new(&format!("--skip-lines {above}"), &asked.again(), &note)
+                });
+                let mut ways: Vec<_> = below.into_iter().collect();
                 ways.extend(self.header(true, "if the first line names the columns"));
                 ways.extend(self.header(false, "if the first line is an edge"));
                 if ways.is_empty() {
@@ -795,15 +830,12 @@ impl<'a> Read<'a> {
                 }
                 self.cannot(e).key("reason", e.to_string()).ways(ways)
             }
-            TextError::NameLeftOut {
-                may_be_rows,
-                layout,
-            } => {
-                let rows = may_be_rows.then(|| self.by_position(layout)).flatten();
-                let name = Way::phrase("give each column a name in the first line", "");
-                (self.cannot(e).key("reason", e.to_string()))
-                    .ways(rows.into_iter().chain([name]).collect())
-            }
+            TextError::Nameless {
+                names,
+                line,
+                readings,
+                ..
+            } => self.nameless(e, readings, names.map(|_| *line)),
             TextError::UnitOfDates { column } => {
                 let unit = self.asked.text.time_unit.map(unit_option);
                 let left = unit.map(|(python, command)| leave_out(&command, &python));
@@ -926,6 +958,7 @@ impl<'a> Read<'a> {
                 position: *position,
                 columns: *columns,
             },
+            ParquetError::Nameless(readings) => return self.nameless(e, readings, None),
             ParquetError::NoColumnLeft(columns) => TextError::NoColumnLeft(*columns),
             ParquetError::SameColumn(name) => TextError::SameColumn(name.clone()),
             ParquetError::UnitOfDates(column) => TextError::UnitOfDates {
@@ -1158,6 +1191,15 @@ impl<'a> Read<'a> {
                 format!("correct those {} lines", count(n)),
             ),
         };
+        // The column may be an end of the edges: no row is left out for it.
+        if summary
+            .problems
+            .iter()
+            .any(|p| p.kind == ProblemKind::NoName)
+        {
+            let name = Way::phrase(NAME_EACH, "");
+            return self.rows(self.cannot(what).why(why).ways(vec![name]), summary);
+        }
         let mut ways = vec![Way {
             note: self.forms(summary),
             ..again(&fix)

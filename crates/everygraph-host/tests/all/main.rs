@@ -8,6 +8,7 @@ mod counts;
 mod damage;
 mod explain;
 mod graph;
+mod headers;
 mod progress;
 mod render;
 mod text;

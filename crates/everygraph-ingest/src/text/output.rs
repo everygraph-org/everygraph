@@ -10,7 +10,8 @@ use everygraph_core::{InsufficientBudget, ReadError};
 
 use super::parse::EXCERPT;
 use super::{
-    Comments, Compression, Delimiter, Format, Ids, Layout, Strings, TimeFormat, Unclear, digits,
+    Comments, Compression, Delimiter, Format, Ids, Layout, Reading, Strings, TimeFormat, Unclear,
+    digits,
 };
 #[cfg(doc)]
 use super::{IdType, OnInvalid, TextOptions, TextReader};
@@ -92,6 +93,9 @@ pub enum ProblemKind {
     /// The field is a decimal integer that starts with a zero (`00100`, `-01`, not `0` or
     /// `-0`), in a column of integers: `100` is another identifier.
     LeadingZero,
+    /// The field has a value, in a column without a name that had none in the first lines
+    /// ([`Layout::empty`]): that column may be an end of an edge.
+    NoName,
     /// The field is not a hexadecimal integer.
     NotHex,
     /// The integer does not fit in 64 bits.
@@ -177,6 +181,10 @@ impl fmt::Display for Problem {
                 let id = self.span.clone().and_then(|span| self.excerpt.get(span));
                 f.write_str(&leading_zero(id))
             }
+            ProblemKind::NoName => write!(
+                f,
+                "{column} has a value, and it has no name and is empty in the first lines"
+            ),
             ProblemKind::NotHex => write!(f, "{column} is not a hexadecimal integer"),
             ProblemKind::TooLarge => write!(f, "{column} is larger than {}", u64::MAX),
             ProblemKind::OutsideI64 | ProblemKind::TimeOutsideI64 => {
@@ -225,6 +233,16 @@ pub(crate) fn lost_digits(column: &str) -> String {
 pub(crate) fn beyond_columns(position: usize, columns: usize) -> String {
     let s = if columns == 1 { "" } else { "s" };
     format!("it has {columns} column{s}, so there is no column {position}")
+}
+
+/// What is said of a table of `columns` whose first line has so many `names`, or a blank one.
+pub(crate) fn nameless(names: Option<usize>, columns: usize) -> String {
+    match names {
+        Some(names) => {
+            format!("its first line names {names} columns, and each row has {columns} fields")
+        }
+        None => "a column without a name may name the rows, or be an end of each edge".to_owned(),
+    }
 }
 
 /// What is said of a table of `columns` that has fewer than two for its ends.
@@ -459,12 +477,17 @@ pub enum TextError {
         /// The line that names them all, from 1.
         line: u64,
     },
-    /// The first line names one column fewer than each row has fields: the one that is left out
-    /// is the first, whose fields are then the names of the rows, or it is another.
-    NameLeftOut {
-        /// Whether it may be the first.
-        may_be_rows: bool,
-        /// How the text is read when it is the first, which has an empty name there.
+    /// The first line leaves a column without a name, and the table is one of two or more by what
+    /// that column is.
+    Nameless {
+        /// The names of the first line, where it has one fewer than each row has fields; `None`
+        /// where it leaves the name of a column empty.
+        names: Option<usize>,
+        /// The first line, from 1.
+        line: u64,
+        /// The tables that it may be.
+        readings: Vec<Reading>,
+        /// How the text is read by the first of them.
         layout: Box<Layout>,
     },
     /// Fewer than two of so many columns are left for the source and the target: the others
@@ -545,12 +568,7 @@ impl fmt::Display for TextError {
                 f,
                 "its first line names {named} of {columns} columns, and line {line} all of them"
             ),
-            Self::NameLeftOut { layout, .. } => write!(
-                f,
-                "its first line names {} columns, and each row has {} fields",
-                layout.columns - 1,
-                layout.columns
-            ),
+            Self::Nameless { names, layout, .. } => f.write_str(&nameless(*names, layout.columns)),
             Self::NoColumnLeft(columns) => f.write_str(&no_column_left(*columns)),
             Self::SameColumn(name) => f.write_str(&same_column(name)),
             Self::InvalidRows(summary) => match summary.invalid_rows {

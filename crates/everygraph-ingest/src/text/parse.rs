@@ -159,8 +159,12 @@ pub(super) struct Field {
 impl Field {
     /// The place after it in `line`, and after the quote that closes a cell.
     pub(super) fn past(self, line: &[u8]) -> usize {
-        let is_cell = self.start > 0 && line[self.start - 1] == b'"';
-        self.end + usize::from(is_cell)
+        self.end + usize::from(self.is_cell(line))
+    }
+
+    /// Whether it is between quotes in `line`.
+    pub(super) fn is_cell(self, line: &[u8]) -> bool {
+        self.start > 0 && line[self.start - 1] == b'"'
     }
 
     /// The bytes of the field; `""` stands for `"` in one that is [`escaped`](Self::escaped).
@@ -624,6 +628,8 @@ pub(super) struct CompiledLayout {
     time: Option<usize>,
     kind: Option<usize>,
     extra: Vec<usize>,
+    /// [`Layout::empty`].
+    empty: Vec<usize>,
     /// The columns `0..=` the highest used: the fields of a line kept.
     kept: usize,
     /// Message names of the columns used, by position.
@@ -644,7 +650,7 @@ impl CompiledLayout {
             .chain(layout.weight)
             .chain(layout.time)
             .chain(layout.kind)
-            .chain(layout.extra.iter().copied());
+            .chain(layout.extra.iter().chain(&layout.empty).copied());
         let ids = layout.ids.each_ref().map(|ids| ids.read);
         let highest = used.clone().max().unwrap_or(0);
         let delimiter = match layout.delimiter {
@@ -671,6 +677,7 @@ impl CompiledLayout {
             time: layout.time,
             kind: layout.kind,
             extra: layout.extra.clone(),
+            empty: layout.empty.clone(),
             kept: highest + 1,
             names: used.map(|i| (i, layout.column_name(i))).collect(),
             max_problems: options.max_problems,
@@ -1006,6 +1013,11 @@ impl CompiledLayout {
             let field = fields[column];
             (kind, Some(column), Some(field.start..field.end))
         };
+        for &c in &self.empty {
+            if !fields[c].value(line).is_empty() {
+                return Err(at(c, ProblemKind::NoName));
+            }
+        }
         let ends = [
             (self.source, &mut batch.source),
             (self.target, &mut batch.target),

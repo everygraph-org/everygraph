@@ -127,10 +127,8 @@ Every other kind of identifier is in the order in which the input first names it
 **The source and the target column** are the ones asked for, by name or by position from 1.
 
 - When neither is asked for, they are the first pair of the list of § 2.2 that the names hold, the
-  whole names before those that go on; else the first two that have a name. A column without a name,
-  as the index that `to_csv()` of pandas writes first, or `Unnamed: 0`, as pandas calls it when it
-  writes that table again, is an end only when it is asked for. In a table without a header every
-  column counts.
+  whole names before those that go on; else the first two that do not name the rows (§ 2.3, "A column
+  without a name"). In a table without a header every column counts.
 - A column asked for in another role (the weight, the time, the edge type, one to keep) is left
   out of these: with `user,time,item`, `--time time` reads `user` and `item`.
 - When only one of the two is asked for, the other is its counterpart in the pair of names that
@@ -182,19 +180,43 @@ hold. A title is no header and no row: where the first line has one name for sev
 leaves two or more without one, and a later line names every one, the file is refused with the N
 that reads it. A line `sep=;`, which Excel writes for itself, says the separator and is no row.
 
-**A header with one name fewer than the fields of every row**, by the first 100 lines, follows the
-rule of `read.table` in R: the first field of a row is its name. A column without a name is then
-put before those of the header:
+**A column without a name.** Programs leave out the name of the column that names the rows, a mark may
+end each row and not the names, and a person leaves a cell of the header blank or writes a title. The
+same bytes may be of two of these, and are then of two graphs. So one decision takes all the signs in
+the first 100 lines together (`text/nameless.rs`), and the table is read only where one answer is left.
+Else it is refused, with an option for each answer that is left. The option says the columns by their
+positions, and keeps what the names say of the weight, the time and the direction.
 
-- the first fields count up by one from 0 or from 1, over two rows or more: they are the numbers of
-  the rows, as `write.table` of R and `to_string()` of pandas write them. Without names of its own
-  pandas numbers the columns, `0 1`, which is a header where the rows count from 0;
-- the last field of every row is empty: a mark ends each row, and the column without a name is the
-  last;
-- in every other case the file is refused, and so is one of the first form where an end is then a
-  number with a fraction or a date, `from to` over `1 2 0.5`: the name of the weight is the one that
-  is missing. Where no two first fields are the same, `"Mazda RX4"`, the options that read the
-  columns after them are offered. No other option that passes over the names is.
+Where the first line has one name fewer than each row has fields, the answers are:
+
+| The answer | It may be true where |
+|---|---|
+| the first field of each row is its name | the first fields count up by one from 0 or 1 over two rows or more; or no two are the same, as `read.table` of R asks; or a program wrote the names. No end is then a number with a fraction or a date, and none is empty in every row, but where the rows count |
+| the last column has no name | a mark ends each row, with not even `""` after it: this alone is read. Or its name is missing, which is never read, since a weight would be left out in silence: no program wrote the names, and it is not so that the rows count and the two ends after their numbers are alike |
+| the first line is a title | no program wrote the names, no word of it is a name (case 1 above), no mark ends each row, and it is not so that the rows count and only the ends after their numbers are alike |
+
+A program wrote the names where each is in quotes and so is each first field, as `write.table` of R has
+them, or where every line is as long as the first, which starts with blanks: `to_string()` of pandas and
+`print()` of R align the columns so. Two ends are alike where both have integers, or both have text. So
+`who whom` over `1 anna bruno` has numbered rows. `My network` over `1 2 5`, `2 3 4` may be a title, and
+`from,to` over `1,anna,5` may lack the name of a weight. Without names pandas numbers the columns, `0 1`,
+which is such a first line where the rows count from 0.
+
+Where the header has a name for each column, one that is empty, or `Unnamed: 0`, as pandas calls a blank
+cell when it writes the table again, is of a column like any other. But one before all the names may
+have the names of the rows:
+
+| The answer | It may be true where |
+|---|---|
+| it names the rows | it has whole numbers, or its name is empty. No end is then a number with a fraction or a date, or is empty in every row |
+| it is an end of an edge | the same of the ends; and it does not count from 0 or 1, R did not write it (an empty name, and every value, in quotes), and it is not of whole numbers that grow, `3 7 9`, as the rows that were chosen of a table have, before two ends that alone are alike |
+
+A column without a name that no first row has a value in is passed over: it is between two columns, or
+before them. Any later row with a value there, or after the mark that ends each row, is not valid, and
+the refusal has no option that leaves such rows out. One name alone among two blank cells or more is a title.
+In Parquet the types are the signs, since no value is read before the plan: such a first column names
+the rows where it has integers and only the two ends after it have one type. It is an end where it has
+no integers. Else the table is refused, with each option that the types allow.
 
 **The fields of a line** are separated by the mark that the caller gives (`separator=` /
 `--separator`: a character, `tab` or `space`), else by the one of tab, comma, semicolon and `|`
@@ -215,7 +237,8 @@ looked at first:
 
 1. The first line names both ends by it: a whole pair of case 1 (`from,to,note`), or the two names
    that `source=` and `target=` ask for.
-2. It is a tab, and every one of the first lines has as many fields: text has few tabs. Not where
+2. It is a tab, and every one of the first lines has as many fields, or the first line one fewer:
+   text has few tabs. Not where
    each has another mark before its first tab: `Verdi, Inc.,<tab>Bianchi` may be three columns.
 3. It is blanks, against the comma alone, and in every line both ends are integers and another
    field follows: `1 2 a,b`. Where a line has only digits before its first comma, this is a weak

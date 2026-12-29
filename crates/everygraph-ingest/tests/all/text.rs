@@ -337,13 +337,14 @@ fn source_and_target_default_to_named_columns() {
 /// end unless it is asked for by its position; a table that has fewer than two others is
 /// refused. Its name in messages is its position.
 #[test]
-fn a_column_without_a_name_is_an_end_only_when_asked_for() {
-    let left = "it has 2 columns, and fewer than two are left for the source and the target";
+fn a_first_column_without_a_name_that_counts_is_an_end_only_when_asked_for() {
+    let left = "it has 3 columns, and fewer than two are left for the source and the target";
+    let blank = "a column without a name may name the rows, or be an end of each edge";
     for (header, source, target, found) in [
         (",a,b", None, None, Ok([1, 2])),
         ("\"\",a,b", None, None, Ok([1, 2])),
         (" ,a,b", None, None, Ok([1, 2])),
-        ("a,,b", None, None, Ok([0, 2])),
+        ("a,,b", None, None, Ok([0, 1])),
         (",,a,b", None, None, Ok([2, 3])),
         (",from,to", None, None, Ok([1, 2])),
         (",a,b", Some("1"), None, Ok([0, 1])),
@@ -351,8 +352,10 @@ fn a_column_without_a_name_is_an_end_only_when_asked_for() {
         (",a,b", Some("1"), Some("3"), Ok([0, 2])),
         (",a,b", Some("b"), None, Ok([2, 1])),
         (",a", Some("1"), None, Ok([0, 1])),
-        (",a", None, None, Err(left)),
-        ("a,", None, None, Err(left)),
+        (",a", None, None, Err(blank)),
+        ("a,", None, None, Ok([0, 1])),
+        ("a,,", None, None, Err(left)),
+        ("a,,", Some("a"), Some("2"), Ok([0, 1])),
     ] {
         let row = vec!["1"; header.split(',').count()].join(",");
         let text = format!("{header}\n{row}\n");

@@ -136,6 +136,8 @@ enum Role {
     Kind,
     /// This one of [`Batch::extra`].
     Extra(usize),
+    /// None: it has no value ([`Layout::empty`]).
+    Empty,
 }
 
 /// The columns of a [`Batch`] that hold no identifier.
@@ -190,10 +192,12 @@ impl FastRow {
         let (source, target) = (layout.source, layout.target);
         let mut roles = vec![None; layout.columns];
         let extra = layout.extra.iter().enumerate();
+        let empty = layout.empty.iter().map(|&c| (c, Role::Empty));
         let read = (layout.weight.map(|c| (c, Role::Weight)).into_iter())
             .chain(layout.time.map(|c| (c, Role::Time)))
             .chain(layout.kind.map(|c| (c, Role::Kind)))
-            .chain(extra.map(|(k, &c)| (c, Role::Extra(k))));
+            .chain(extra.map(|(k, &c)| (c, Role::Extra(k))))
+            .chain(empty);
         for (column, role) in read {
             if column == source || column == target || roles[column].replace(role).is_some() {
                 return None;
@@ -362,6 +366,8 @@ impl FastRow {
             }
             Role::Kind => push(values.kind.as_mut()?, written)?,
             Role::Extra(k) => push(&mut values.extra[k], written)?,
+            Role::Empty if written.is_empty() => {}
+            Role::Empty => return None,
         }
         Some(field.end)
     }
