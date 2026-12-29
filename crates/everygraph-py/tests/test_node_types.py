@@ -69,6 +69,25 @@ def test_the_types_are_those_of_the_columns_of_their_names(tmp_path, form):
         assert nodes(*way, **ends)[-1] == ("user", 7)
 
 
+def test_the_first_rows_are_those_of_one_type(tmp_path):
+    g = eg.read(write_edges(tmp_path / "ratings.csv", RATINGS, header="user,film"), node_types=TYPES, progress=False)
+    pr = g.pagerank(progress=False)
+    films = [row[:3] for row in rows(pr.top(5)) if row[0] == "film"]
+    assert rows(pr.top(10, node_type="film")) == [(*row, at) for at, row in enumerate(films, 1)]
+    assert rows(g.top("pagerank", 1, node_type="film")) == rows(pr.top(1, node_type="film"))
+    # Of a table whose rows are some of the nodes, in an order of their own.
+    assert rows(pr.top(4).top(9, node_type="film")) == rows(pr.top(4, node_type="film"))
+    assert "of film" in repr(pr.top(1, node_type="film"))
+    for table, name in [(pr, "films"), (g.components(progress=False), "film")]:
+        with pytest.raises(ValueError):
+            table.top(node_type=name)
+    with pytest.raises(TypeError):
+        pr.top(node_type=("film",))
+    plain = eg.read(tmp_path / "ratings.csv", out=tmp_path / "plain.eg", progress=False)
+    with pytest.raises(ValueError, match="node_types="):
+        plain.pagerank(progress=False).top(node_type="film")
+
+
 def test_an_identifier_of_two_types_is_refused_with_both(tmp_path):
     path = write_edges(tmp_path / "ratings.csv", RATINGS, header="user,film")
     g = eg.read(path, node_types=TYPES, progress=False)

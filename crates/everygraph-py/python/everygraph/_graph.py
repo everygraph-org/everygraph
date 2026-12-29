@@ -546,17 +546,17 @@ class Graph(Operations):
 
     # --- questions about the whole graph ---------------------------------------
 
-    def top(self, by: str, n: int = 10, **run: Any) -> Table:
+    def top(self, by: str, n: int = 10, *, node_type: str | None = None, **run: Any) -> Table:
         """The `n` nodes with the highest value of a per-node measure (`"degree"`,
         `"edges"`, `"weight"`, on a directed graph also each with `in_` and `out_`,
         `"pagerank"`, `"core"`, `"triangles"`, `"clustering"`), largest first, ties in graph
-        order, with `rank`; in a graph with types of node, of every type together. The same
+        order, with `rank`; of the nodes of the type `node_type` where that is given. The same
         as `g.pagerank().top(n)` and so on::
 
             >>> g.top("degree", 100)
         """
         _choice("by", by, tuple(_MEASURES))
-        return getattr(self, _MEASURES[by])(**run).top(n, by=by)
+        return getattr(self, _MEASURES[by])(**run).top(n, by=by, node_type=node_type)
 
     def explain(self, operation: str, /, **parameters: Any) -> Plan:
         """How `operation` would run, with these parameters: the same as calling it with

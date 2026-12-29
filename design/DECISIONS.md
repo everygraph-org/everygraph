@@ -329,6 +329,8 @@ the opposite. The page is D11 of `preview/own-data.md`.
   `film:1`: it joins with nothing. Not a column for each type: the columns of a result would change
   with the graph.
 - **What goes out can come back.** The column `node_type` of a table is read with its column `node`.
+- **`--top 10 --node-type film` shows the rows of one type.** The calculation is of the whole graph, and
+  `--out` writes all of it. Not `--top film:10`: it looks like the name of a node.
 
 ---
 

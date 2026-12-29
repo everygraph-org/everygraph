@@ -913,7 +913,7 @@ class Graph:
                 **run: Unpack[Run]) -> Table: ...
     def bfs(self, source: Node, *, direction: Direction = "out",
             max_hops: int | None = None, **run: Unpack[Run]) -> Table: ...
-    def top(self, by: Measure, n: int = 10,
+    def top(self, by: Measure, n: int = 10, *, node_type: str | None = None,
             **run: Unpack[Run]) -> Table: ...
     def communities(self, *, method: Literal["leiden"] = "leiden",
                     resolution: float = 1.0,
@@ -1139,7 +1139,8 @@ class Table:
     meta: Mapping[str, object]
 
     def head(self, n: int = 5) -> Table: ...
-    def top(self, n: int = 10, *, by: str | None = None) -> Table: ...
+    def top(self, n: int = 10, *, by: str | None = None,
+            node_type: str | None = None) -> Table: ...
     def sizes(self) -> Table: ...
     def to_arrow(self) -> "pyarrow.Table": ...
     def to_pandas(self) -> "pandas.DataFrame": ...
@@ -1730,6 +1731,7 @@ An option means on every command what § 2.4 says of its parameter.
 | `--events` | `progress=f` | the commands that show progress (planned #247): each event as one JSON line on standard error |
 | `--top N` | `.top(n)` | `run`, `explain` |
 | `--by COLUMN` | `by=` of `.top()` | `run`, `explain`: what ranks the rows printed |
+| `--node-type TYPE` | `node_type=` of `.top()` | `run`, `explain`: the type of node whose rows are printed |
 | `--weight NAME`, `--no-weight` | `weight=` | `run` and `explain` of `pagerank`, `communities`, `degrees`; on `ingest`, `--weight` names the weight column |
 | `--deterministic`, `--fast`, `--seed N` | `deterministic=`, `seed=` | `run communities`; `map` (planned #722) |
 | `--temp-dir DIR` | `temp_dir=` | `ingest`; `run`, `export` (planned #247); `map` (planned #722) |
@@ -1805,8 +1807,10 @@ shows the first `N` of them, with a column `rank`: `docs/ux-contract.md` § 6.6.
 shows the first ten without it. `--by COLUMN` ranks by another column, the highest first; in a
 pipe without `--top` it gives every row that has a value, in that order. `components`
 and `communities` print a row for each group, the largest first, with and without `--top`:
-the group of each node leaves through `--out`. In a graph with two types of node the rows of
-`--top` mix them.
+the group of each node leaves through `--out`. In a graph with types of node, `--node-type TYPE`
+shows the rows of one type, and `rank` counts these; without it the types are together. The
+calculation is of the whole graph, and `--out` writes every row. A result whose rows are groups
+has no type.
 
 **The result document** holds the summary and the first rows, never the whole table. Its
 schema is closed, under the rules of compatibility of `docs/ux-contract.md` § 3.6. The
@@ -2363,6 +2367,7 @@ stubs of § 3 and against `everygraph --json-usage`.
 | `deterministic=`, `seed=`; `--deterministic`, `--fast`, `--seed` | yes | — |
 | `use_direction=`, `--use-direction` | on `triangles`, yes; on `communities`, planned #1036 | — |
 | `by=` of `Table.top()`; `--by` | yes | — |
+| `node_type=` of `top()`; `--node-type` | yes | — |
 | `keep=`, `--no-keep`; `recompute=`, `--recompute`; `--drop-results`, `--drop-lost` | yes | — |
 | `k=`, `limit=`, `timeout=`; `--k`, `--limit`, `--timeout` | planned #840 | 3, 7 |
 | `avoid=`; `--avoid-hubs` | planned #1043; planned #91 | 3 |

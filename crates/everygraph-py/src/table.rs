@@ -506,6 +506,29 @@ fn values(chunks: &[ArrayRef]) -> PyResult<Read<'_, f64>> {
     })
 }
 
+/// Whether the node of a row is of a type.
+type IsOfType<'t> = Box<dyn Fn(usize) -> bool + Sync + 't>;
+
+impl Table {
+    /// Whether the `node` of a row is of the type `asked` for; any row where none is.
+    fn of_type(&self, py: Python<'_>, asked: Option<&str>) -> PyResult<IsOfType<'_>> {
+        let Some(asked) = asked else {
+            return Ok(Box::new(|_| true));
+        };
+        let node = self.names.iter().position(|name| name == "node");
+        let ids = node.and_then(|at| match &self.columns[at] {
+            Column::Ids(ids, _) => Some(ids),
+            _ => None,
+        });
+        let nodes = self.graph.of_type(asked, ids.is_some());
+        let nodes = nodes.map_err(|refused| refused.into_err(py))?;
+        Ok(match ids {
+            Some(Ids::Some(ids)) => Box::new(move |row| nodes.contains(&ids[row])),
+            _ => Box::new(move |row| nodes.contains(&self::row(row))),
+        })
+    }
+}
+
 #[pymethods]
 impl Table {
     /// Rows.
@@ -535,11 +558,23 @@ impl Table {
 
     /// The `n` rows with the largest value of `by`, or the smallest with `lowest`, in
     /// that order, ties in table order, rows whose value is null left out, with a column
-    /// `rank` from 1, in place of the one that the table has.
-    fn top(&self, py: Python<'_>, n: usize, by: &str, lowest: bool) -> PyResult<Self> {
+    /// `rank` from 1, in place of the one that the table has. With `node_type` they are of
+    /// the rows whose `node` is of that type.
+    fn top(
+        &self,
+        py: Python<'_>,
+        n: usize,
+        by: &str,
+        lowest: bool,
+        node_type: Option<&str>,
+    ) -> PyResult<Self> {
         let value = values(self.values(by)?)?;
         let sign = if lowest { -1.0 } else { 1.0 };
-        let value = |i| value(i).map(|x| sign * x);
+        let is_of_type = self.of_type(py, node_type)?;
+        let value = |i| {
+            let number = || value(i).map(|x| sign * x);
+            is_of_type(i).then(number).flatten()
+        };
         let memory = self.graph.memory();
         let ranked = py
             .detach(|| everygraph_kernels::result::top(self.rows, n, value, memory))

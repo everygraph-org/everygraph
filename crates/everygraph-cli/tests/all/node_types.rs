@@ -261,6 +261,67 @@ fn each_type_decides_the_case_of_its_addresses() {
     assert_eq!(edges(&dir), expected);
 }
 
+/// `--node-type` shows the first rows of one type: the scores of the whole graph, with a rank of
+/// their own, and in a document how many rows the type has. Groups have no type.
+#[test]
+fn the_first_rows_are_those_of_one_type() {
+    let dir = graph("one-type", RATINGS, &TYPES);
+    let rows = |options: &[&str]| {
+        let args = [&["run", "pagerank", "g.eg", "--json"], options].concat();
+        let out = run(&dir, &args);
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+        document(&out)
+    };
+    let all = rows(&["--top", "5"]);
+    let films: Vec<&Value> = (all["rows"].as_array().unwrap().iter())
+        .filter(|row| row[0] == "film")
+        .collect();
+    let of_film = rows(&["--top", "10", "--node-type", "film"]);
+    assert_eq!(of_film["rows_total"], 2);
+    let shown = of_film["rows"].as_array().unwrap();
+    assert_eq!((films.len(), shown.len()), (2, 2));
+    for (at, (row, film)) in shown.iter().zip(films).enumerate() {
+        // Its type, its name, its score and its rank.
+        assert_eq!((0..3).find(|&column| row[column] != film[column]), None);
+        assert_eq!(row[3], at + 1);
+    }
+    assert_eq!(
+        rows(&["--top", "1", "--node-type", "user"])["rows"][0][0],
+        "user"
+    );
+    // A pipe without `--top` has the rows of the type in graph order.
+    let out = run(&dir, &["run", "degrees", "g.eg", "--node-type", "film"]);
+    assert_eq!(stdout(&out).lines().count(), 3, "{}", stdout(&out));
+    assert!(
+        stdout(&out)
+            .lines()
+            .nth(1)
+            .unwrap()
+            .starts_with("film\t1\t")
+    );
+    let plain = graph("no-type", RATINGS, &[]);
+    for (dir, operation, name, said) in [
+        (&dir, "pagerank", "films", "--node-type user"),
+        (&dir, "components", "film", "leave out --node-type film"),
+        (
+            &plain,
+            "pagerank",
+            "film",
+            "read its table again with --node-types NAME,NAME",
+        ),
+    ] {
+        for verb in ["run", "explain"] {
+            let out = run(dir, &[verb, operation, "g.eg", "--node-type", name]);
+            assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+            assert!(
+                stderr(&out).contains(&format!("    {said}\n")),
+                "{}",
+                stderr(&out)
+            );
+        }
+    }
+}
+
 /// Every operation of the registry gives each of its columns of nodes the types of these nodes
 /// before it, and none in a graph without types; and no column of the input may take such a
 /// name.

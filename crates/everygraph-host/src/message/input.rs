@@ -30,7 +30,7 @@ use crate::build::{
 use crate::reading::header_option;
 use crate::render::Surface;
 use crate::text::{
-    self, WIDTH, command, converted, count, counted, cut, listed, phrases, printable,
+    self, WIDTH, command, converted, count, counted, cut, listed, option, phrases, printable,
     python_string, shell_word,
 };
 
@@ -1852,6 +1852,44 @@ pub fn no_order(operation: &str, by: &str, columns: &[&str]) -> Message {
         )
     });
     Message::new("UsageError", what).ways(ways.into_iter().collect())
+}
+
+/// The types of a graph that a refusal gives an option for.
+const TYPES_SHOWN: usize = 8;
+
+/// The refusal of `--node-type` with the type `asked`: `types` are those of the graph, and `None` where
+/// a row of the result is no node.
+#[must_use]
+pub fn no_node_type(asked: &str, types: Option<&[&str]>) -> Message {
+    let asked = printable(asked);
+    let (what, ways) = match types {
+        None => (
+            "The rows of this result are no nodes, and have no type.".to_owned(),
+            vec![Way::new(
+                &format!("leave out {}", option("node-type", &asked)),
+                &format!("leave out node_type={}", python_string(&asked)),
+                "",
+            )],
+        ),
+        Some([]) => (
+            "This graph has no types of node.".to_owned(),
+            vec![Way::new(
+                "read its table again with --node-types NAME,NAME",
+                "read its table again with node_types=(NAME, NAME)",
+                "",
+            )],
+        ),
+        Some(types) => (
+            format!("This graph has no type of node {asked}."),
+            (types.iter().take(TYPES_SHOWN))
+                .map(|name| {
+                    let python = format!("node_type={}", python_string(name));
+                    Way::new(&option("node-type", name), &python, "")
+                })
+                .collect(),
+        ),
+    };
+    Message::new("UsageError", what).ways(ways)
 }
 
 /// What an identifier of a file with `\\`, `\t`, `\n` or `\r` in it is, where the file is read by
