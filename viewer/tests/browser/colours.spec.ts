@@ -171,9 +171,9 @@ for (const theme of ["dark", "light"] as const) {
       const seen = await seenColours(viewer, points);
       // A name of a region has the ink, and a count and the name of a node the softer one.
       expect(Math.min(...seen.flatMap((behind) => [contrast(ink, behind), contrast(soft, behind)])), stand).toBeGreaterThanOrEqual(4.5);
-      const behind = new Set(seen.map(String));
-      if (stand === "outline") expect([...behind], "the outline opens for its name").toEqual([String(token("--map-bg", theme))]);
-      else expect(behind.size, "each hue is behind one").toBeGreaterThan(9);
+      // Firefox rounds the edge of the letters over the box by a level or two.
+      if (stand === "outline") expect(Math.max(...seen.map((behind) => away(behind, token("--map-bg", theme)))), "the outline opens for its name").toBeLessThan(3);
+      else expect(new Set(seen.map(String)).size, "each hue is behind one").toBeGreaterThan(9);
     }
   });
 }
