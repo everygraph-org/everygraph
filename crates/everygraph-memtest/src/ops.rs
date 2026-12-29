@@ -891,7 +891,9 @@ impl Op {
                 built
             }
             Self::Dictionary => {
-                let options = everygraph_ingest::ids::BuildOptions::default();
+                // As the reader of a text gives integers: text is never taken for them.
+                let mut options = everygraph_ingest::ids::BuildOptions::default();
+                options.kind = Some(everygraph_ingest::ids::KeyKind::Integers);
                 let job = JobScratch::create(scratch, "dictionary").map_err(other)?;
                 match build_dictionary(&Ends { input }, &options, memory.accountant(), &job) {
                     Ok(built) if !built.dictionary.is_empty() => Ok(()),
