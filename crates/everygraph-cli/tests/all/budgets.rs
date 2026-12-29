@@ -347,7 +347,15 @@ fn every_command_on_a_graph_completes_at_the_budget_that_its_refusal_names() {
                 args.push("--overwrite".to_owned());
             }
             let name = format!("{}{output}-{graph}", words.join(""));
-            case(&dir, &name, (args, variable), graph).completes(2);
+            let case = case(&dir, &name, (args, variable), graph);
+            let refusals = case.completes(2);
+            // It says all that it says in any budget: the identifiers of the graph too.
+            if words[0] == "info" {
+                let named = named(&refusals[0], variable).swap_remove(0).words;
+                let any = ["--memory".to_owned(), "1GB".to_owned()];
+                let [said, whole] = [&named[..], &any].map(|budget| case.at(budget, &[]).stdout);
+                assert!(said == whole && !said.is_empty(), "{case}");
+            }
         }
         seen.insert(words[0].clone());
     }

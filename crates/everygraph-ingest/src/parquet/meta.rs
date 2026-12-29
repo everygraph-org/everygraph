@@ -176,7 +176,9 @@ pub(super) struct Footer {
     /// The leaves read, as indices into `fields`.
     pub(super) read: Vec<usize>,
     /// The ledger's count of the vectors above.
-    _held: Reservation,
+    pub(super) held: Reservation,
+    /// The most that reading it held, with its bytes.
+    pub(super) most: u64,
 }
 
 impl Footer {
@@ -193,16 +195,37 @@ impl Footer {
     }
 }
 
-/// Grows `v` by one element within `held`: room for more elements is reserved before
+/// The ledger's count of the lists of a footer, and the most that they took at once.
+struct Lists {
+    held: Reservation,
+    most: u64,
+}
+
+impl Lists {
+    fn new(memory: &Memory) -> Self {
+        Self {
+            held: Reservation::empty(memory, "Parquet footer", MemoryKind::Anonymous),
+            most: 0,
+        }
+    }
+
+    fn try_grow(&mut self, bytes: u64) -> Result<(), InsufficientBudget> {
+        self.held.try_grow(bytes)?;
+        self.most = self.most.max(self.held.bytes());
+        Ok(())
+    }
+}
+
+/// Grows `v` by one element within `lists`: room for more elements is reserved before
 /// the vector takes it, beside what it moves its elements from.
-fn push<T>(held: &mut Reservation, v: &mut Vec<T>, x: T) -> Result<(), InsufficientBudget> {
+fn push<T>(lists: &mut Lists, v: &mut Vec<T>, x: T) -> Result<(), InsufficientBudget> {
     if v.len() == v.capacity() {
         let more = v.capacity().max(4);
         let bytes = |elements: usize| widen(elements * size_of::<T>());
         let before = v.capacity();
-        held.try_grow(bytes(before + more))?;
+        lists.try_grow(bytes(before + more))?;
         v.reserve_exact(more);
-        held.shrink(bytes(before));
+        lists.held.shrink(bytes(before));
     }
     v.push(x);
     Ok(())
@@ -250,7 +273,7 @@ fn footer_bytes(
 }
 
 /// The columns at the top of the schema (`FileMetaData.schema`, a tree in pre-order).
-fn schema(input: &mut Input<'_>, held: &mut Reservation) -> Result<Vec<Field>, ParquetError> {
+fn schema(input: &mut Input<'_>, lists: &mut Lists) -> Result<Vec<Field>, ParquetError> {
     let mut fields = Vec::new();
     // Children left to read in each open group, the root's first.
     let mut open: Vec<u64> = Vec::new();
@@ -267,12 +290,12 @@ fn schema(input: &mut Input<'_>, held: &mut Reservation) -> Result<Vec<Field>, P
                 if leaves > 0 || e.children == 0 {
                     return Err(invalid("the schema is not a tree of columns"));
                 }
-                return Ok(push(held, &mut open, e.children)?);
+                return Ok(push(lists, &mut open, e.children)?);
             };
             *left -= 1;
             let top = open.len() == 1;
             let leaf = if e.children > 0 {
-                push(held, &mut open, e.children)?;
+                push(lists, &mut open, e.children)?;
                 None
             } else {
                 let physical = e
@@ -288,8 +311,8 @@ fn schema(input: &mut Input<'_>, held: &mut Reservation) -> Result<Vec<Field>, P
                 })
             };
             if top {
-                let name = name(held, e.name)?;
-                push(held, &mut fields, Field { name, leaf })?;
+                let name = name(lists, e.name)?;
+                push(lists, &mut fields, Field { name, leaf })?;
             }
             while open.last() == Some(&0) {
                 open.pop();
@@ -304,7 +327,7 @@ fn schema(input: &mut Input<'_>, held: &mut Reservation) -> Result<Vec<Field>, P
 }
 
 /// A column's name, each sequence of `bytes` that is not UTF-8 replaced with U+FFFD.
-fn name(held: &mut Reservation, bytes: &[u8]) -> Result<String, InsufficientBudget> {
+fn name(lists: &mut Lists, bytes: &[u8]) -> Result<String, InsufficientBudget> {
     let replaced = |c: &std::str::Utf8Chunk<'_>| {
         if c.invalid().is_empty() {
             ""
@@ -316,7 +339,7 @@ fn name(held: &mut Reservation, bytes: &[u8]) -> Result<String, InsufficientBudg
         .utf8_chunks()
         .map(|c| c.valid().len() + replaced(&c).len())
         .sum();
-    held.try_grow(widen(len))?;
+    lists.try_grow(widen(len))?;
     let mut name = String::with_capacity(len);
     for c in bytes.utf8_chunks() {
         name.push_str(c.valid());
@@ -452,22 +475,22 @@ pub(super) fn footer<S: ByteSource, T>(
     memory: &Memory,
     select: impl FnOnce(&[Field]) -> Result<(T, Vec<usize>), ParquetError>,
 ) -> Result<(Footer, T), ParquetError> {
-    let mut held = Reservation::empty(memory, "parquet footer", MemoryKind::Anonymous);
-    let mut buffer = Reservation::empty(memory, "parquet footer bytes", MemoryKind::Anonymous);
+    let mut lists = Lists::new(memory);
+    let mut buffer = Reservation::empty(memory, "Parquet footer", MemoryKind::Anonymous);
     let (bytes, data_end) = footer_bytes(source, &mut buffer)?;
-    let fields = schema(&mut Input::new(&bytes), &mut held)?;
+    let fields = schema(&mut Input::new(&bytes), &mut lists)?;
     let (selection, selected) = select(&fields)?;
     let mut read = Vec::new();
     let mut leaves = Vec::new();
     let mut found = Vec::new();
     for &field in &selected {
-        push(&mut held, &mut read, field)?;
+        push(&mut lists, &mut read, field)?;
         push(
-            &mut held,
+            &mut lists,
             &mut leaves,
             fields[field].leaf.expect("a leaf is selected"),
         )?;
-        push(&mut held, &mut found, None)?;
+        push(&mut lists, &mut found, None)?;
     }
     let all_leaves = fields.iter().filter(|f| f.leaf.is_some()).count();
     let mut row_groups = Vec::new();
@@ -498,13 +521,13 @@ pub(super) fn footer<S: ByteSource, T>(
                         chunk.values, group.rows
                     )));
                 }
-                push(&mut held, &mut chunks, chunk)?;
+                push(&mut lists, &mut chunks, chunk)?;
             }
             rows = rows
                 .checked_add(group.rows)
                 .ok_or_else(|| invalid("the row groups hold more than 2^64 rows"))?;
             let rows = group.rows;
-            Ok(push(&mut held, &mut row_groups, RowGroup { rows })?)
+            Ok(push(&mut lists, &mut row_groups, RowGroup { rows })?)
         })
     })?;
     if !seen {
@@ -520,23 +543,26 @@ pub(super) fn footer<S: ByteSource, T>(
         }
         Some(Ok(_)) => {}
     }
+    let Lists { mut held, most } = lists;
     held.shrink(widen(found.capacity() * size_of::<Option<Chunk>>()));
     drop(found);
-    disjoint(&chunks, memory)?;
+    let ranges = disjoint(&chunks, memory)?;
     let footer = Footer {
         fields,
         row_groups,
         chunks,
         read,
-        _held: held,
+        most: buffer.bytes() + most.max(held.bytes() + ranges),
+        held,
     };
     Ok((footer, selection))
 }
 
-/// Refuses column chunks that overlap, so that each byte of the file is decoded once.
-fn disjoint(chunks: &[Chunk], memory: &Memory) -> Result<(), ParquetError> {
-    let mut held = Reservation::empty(memory, "parquet chunk ranges", MemoryKind::Anonymous);
-    held.try_grow(widen(chunks.len()).saturating_mul(widen(size_of::<(u64, u64)>())))?;
+/// Refuses column chunks that overlap, so that each byte of the file is decoded once, and gives
+/// the bytes that this took.
+fn disjoint(chunks: &[Chunk], memory: &Memory) -> Result<u64, ParquetError> {
+    let bytes = widen(chunks.len()).saturating_mul(widen(size_of::<(u64, u64)>()));
+    let _held = memory.reserve("Parquet footer", MemoryKind::Anonymous, bytes)?;
     let mut ranges = Vec::with_capacity(chunks.len());
     ranges.extend(
         chunks
@@ -548,7 +574,7 @@ fn disjoint(chunks: &[Chunk], memory: &Memory) -> Result<(), ParquetError> {
     if ranges.windows(2).any(|w| w[1].0 < w[0].1) {
         return Err(invalid("two column chunks overlap"));
     }
-    Ok(())
+    Ok(bytes)
 }
 
 /// What [`row_group`] read of a `RowGroup` beside its chunks.
@@ -724,10 +750,10 @@ mod tests {
             b"\xe2\x82",
             b"\xf0\x9f\x98\x80!",
         ] {
-            let mut held = Reservation::empty(&memory, "test", MemoryKind::Anonymous);
-            let kept = name(&mut held, bytes).unwrap();
+            let mut lists = Lists::new(&memory);
+            let kept = name(&mut lists, bytes).unwrap();
             assert_eq!(kept, String::from_utf8_lossy(bytes));
-            assert_eq!(held.bytes(), widen(kept.capacity()));
+            assert_eq!(lists.held.bytes(), widen(kept.capacity()));
         }
     }
 }

@@ -29,7 +29,7 @@ use crate::ids::{
     bitmap_tried, resident_least, working_for,
 };
 use crate::table::{BlockSizes, Column, EdgeTable, Edges, SAMPLED_ROWS, Say};
-use crate::text::{IdType, ReaderBytes, SCRATCH_IN_MEMORY, sampled_blocks};
+use crate::text::{IdType, ReaderBytes, SAMPLED, SCRATCH_IN_MEMORY, sampled_blocks};
 
 /// The input as sampled before the build.
 #[derive(Clone, Copy, Debug)]
@@ -66,9 +66,9 @@ pub struct Sample {
     /// What the reader holds beside the build: the names of the input's header, and the
     /// plain copy of a compressed one where that is held in memory.
     pub(crate) reader: ReaderBytes,
-    /// What was held before the build, which its budget holds too: the sample's own buffers
-    /// ([`within`](Self::within)), or what writes the plain copy of a compressed input,
-    /// where that is still to be written.
+    /// What was held before the build, which its budget holds too: what opened the input, or
+    /// what writes the plain copy of a compressed one, or the sample's own buffers
+    /// ([`within`](Self::within)) where these take more.
     pub(crate) before: BuildNeed,
     /// Bytes the build's set of integer identifiers holds with the ones sampled that it
     /// can hold, which it reads until one it cannot hold ends it. None for text
@@ -86,6 +86,7 @@ impl Sample {
         let columns = table.columns();
         let name = |column: Option<Column>| column.map(|column| column.name.len());
         let reader = table.holds();
+        let (opening, bytes) = table.opening();
         Self {
             rows,
             node_rows: 0,
@@ -100,7 +101,7 @@ impl Sample {
             nodes: 0,
             largest: None,
             reader,
-            before: BuildNeed::exact(COPYING, table.copying_bytes() + reader.header),
+            before: BuildNeed::exact(opening, bytes.saturating_add(reader.header)),
             bitmap: SetBytes::default(),
             lengths: KeyLengths::default(),
         }
@@ -113,13 +114,13 @@ impl Sample {
     #[must_use]
     pub fn scratch_in_memory(mut self) -> Self {
         self.reader.scratch.get_or_insert(0);
-        if self.before.name == COPYING {
+        if self.guess {
             let block = self.block;
             let parts = 2 * block.pages;
             // An identifier of 8 bytes for each two bytes of a block.
             let sample = block.memory + block.problems + 4 * block.pages;
             let copying = self.before.least.max(self.reader.header + sample);
-            self.before = BuildNeed::exact(COPYING, copying + parts);
+            self.before = BuildNeed::exact(self.before.name, copying + parts);
         }
         self
     }
@@ -487,12 +488,6 @@ fn often(sorted: &[u64]) -> (Vec<u64>, u64) {
     (often, widen(rest))
 }
 
-/// What [`Sample::within`] reserves: the buffers of a block and the identifiers of the first.
-const SAMPLED: &str = "first rows, read for the plan";
-
-/// The holder of what writes the plain copy of a compressed input.
-const COPYING: &str = "decompression";
-
 /// How often the values of `sorted` are seen; `each` is called with every distinct value.
 fn frequencies(sorted: &[u64], mut each: impl FnMut(u64)) -> Frequencies {
     let mut seen = Frequencies::default();
@@ -692,6 +687,8 @@ pub(super) struct Shape {
     /// What reading a block holds.
     pub(super) block: BlockSizes,
     pub(super) rows: u64,
+    /// Rows of the table of nodes: each names one that may have no edge.
+    pub(super) node_rows: u64,
     /// How the budget's pages round a buffer the build reserves whole pages for.
     pub(super) rounding: Rounding,
     /// Whether the build may keep the mapped rows (`Tuning::cache_rows`).
@@ -1028,6 +1025,7 @@ fn staged_in(
         blocks: sample.blocks,
         block: sample.block,
         rows: sample.rows,
+        node_rows: sample.node_rows,
         rounding,
         cache_rows: TUNING.cache_rows,
     };
@@ -1537,11 +1535,11 @@ impl Cut<'_> {
 
     /// The least pairs of a directed graph that its items make, and the least that the
     /// longest list of them has: every node is an end of one, but those whose rows are all
-    /// loops, dropped, and a node with an item is the source of one.
+    /// loops, dropped, or of the table of nodes, and a node with an item is the source of one.
     pub(super) fn least_pairs(&self) -> (u64, u64) {
         let items = self.lengths.items();
         let loops = self.shape.rows.saturating_sub(items);
-        let ends = u64::from(self.nodes).saturating_sub(loops);
+        let ends = u64::from(self.nodes).saturating_sub(loops + self.shape.node_rows);
         let sources = match self.lengths {
             Lengths::Counted(counts) => widen(values(counts).filter(|&d| d > 0).count()),
             Lengths::Known(_) | Lengths::Least(_) => ends.div_ceil(2),

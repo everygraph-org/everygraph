@@ -1212,14 +1212,20 @@ where
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
+    use std::sync::Arc;
 
     use everygraph_core::{InsufficientBudget, MemorySource, ReadError, WriteError};
     use everygraph_format::adjacency::ListWriter;
+    use parquet::data_type::Int64Type;
+    use parquet::file::writer::SerializedFileWriter;
+    use parquet::schema::parser::parse_message_type;
 
     use super::*;
     use crate::build::layout::Bounds;
     use crate::build::{BuildOptions, Cut, MappedRows, build};
     use crate::ids::MemoryScratch;
+    use crate::parquet::{ParquetOptions, ParquetTable};
+    use crate::table::EdgeTable;
     use crate::text::{TextOptions, TextReader};
 
     /// A graph file that lends no slice, as a file on disk.
@@ -1302,6 +1308,45 @@ mod tests {
         }
     }
 
+    impl Certain {
+        /// The least ledger that the transposition of a directed build of `table` fits as its
+        /// first cut plans it, and once it is counted.
+        fn of(table: &impl EdgeTable, duplicates: Duplicates, threads: NonZeroUsize) -> (u64, u64) {
+            let graph = GraphOptions {
+                directed: true,
+                duplicates,
+                ..GraphOptions::default()
+            };
+            let certain = Self {
+                threads: threads.get(),
+                least: Mutex::default(),
+                ahead: Mutex::default(),
+                fits: Mutex::default(),
+            };
+            let (options, memory) = (BuildOptions::new(graph, threads), Memory::unlimited());
+            let sink = OnDisk(MemorySource::new(Vec::new()));
+            build(table, &options, &memory, &MemoryScratch, sink, &certain).unwrap();
+            certain.fits.into_inner().unwrap()
+        }
+    }
+
+    /// The rows `rows` as a file in Parquet.
+    fn parquet(rows: impl Iterator<Item = (i64, i64)>) -> MemorySource<Vec<u8>> {
+        let schema = "message rows { required int64 source; required int64 target; }";
+        let schema = Arc::new(parse_message_type(schema).unwrap());
+        let mut file = SerializedFileWriter::new(Vec::new(), schema, Arc::default()).unwrap();
+        let mut group = file.next_row_group().unwrap();
+        let (sources, targets): (Vec<_>, Vec<_>) = rows.unzip();
+        for ids in [sources, targets] {
+            let mut column = group.next_column().unwrap().unwrap();
+            let values = column.typed::<Int64Type>();
+            values.write_batch(&ids, None, None).unwrap();
+            column.close().unwrap();
+        }
+        group.close().unwrap();
+        MemorySource::new(file.into_inner().unwrap())
+    }
+
     /// Where every event is kept, a block of out-lists is planned to hold any part of them that is
     /// read at a time, and no more than that: the second part of these lists starts at the last
     /// node of a line whose short lists, of 15 words of 4 bytes, are all read with it, and its own
@@ -1348,9 +1393,10 @@ mod tests {
 
     /// Where pairs are collapsed or summed, the first cut refuses no budget that holds the
     /// transposition once its pairs are counted: random rows with few repeats or many, a
-    /// path, one node's rows as its source or as its target, and nodes with a dropped loop
-    /// only. It counts what they all hold: of one row, repeated or not, all there is, and
-    /// of the others no less; and never more pairs, nor a longer list, than there are.
+    /// path, one node's rows as its source or as its target, nodes with a dropped loop only, and
+    /// nodes of a table of nodes that have no edge. It counts what they all hold: of one row,
+    /// repeated or not, all there is, and of the others no less; and never more pairs, nor a
+    /// longer list, than there are.
     #[test]
     fn a_transposition_of_pairs_not_counted_is_planned_at_the_least() {
         let random = |n: u64, nodes: u64| -> Vec<(u64, u64)> {
@@ -1387,23 +1433,8 @@ mod tests {
                     .unwrap();
             for duplicates in [Duplicates::Collapse, Duplicates::Sum] {
                 for threads in [1, 4, 16] {
-                    let graph = GraphOptions {
-                        directed: true,
-                        duplicates,
-                        ..GraphOptions::default()
-                    };
                     let threads = NonZeroUsize::new(threads).unwrap();
-                    let options = BuildOptions::new(graph, threads);
-                    let certain = Certain {
-                        threads: threads.get(),
-                        least: Mutex::default(),
-                        ahead: Mutex::default(),
-                        fits: Mutex::default(),
-                    };
-                    let memory = Memory::unlimited();
-                    let sink = OnDisk(MemorySource::new(Vec::new()));
-                    build(&reader, &options, &memory, &MemoryScratch, sink, &certain).unwrap();
-                    let (ahead, counted) = *certain.fits.lock().unwrap();
+                    let (ahead, counted) = Certain::of(&reader, duplicates, threads);
                     let what = format!("{name}, {duplicates:?}, {threads} threads");
                     let of_one = of_one_row.entry((duplicates == Duplicates::Sum, threads));
                     let of_one = *of_one.or_insert(counted);
@@ -1414,6 +1445,19 @@ mod tests {
                     );
                 }
             }
+        }
+        let files = vec![
+            parquet((0..200_000).map(|i| (i, i))),
+            parquet((0..200_000).map(|_| (1, 2))),
+        ];
+        let options = ParquetOptions {
+            node_files: 1,
+            ..ParquetOptions::default()
+        };
+        let table = ParquetTable::open(files, &options, &Memory::unlimited()).unwrap();
+        for duplicates in [Duplicates::Collapse, Duplicates::Sum] {
+            let (ahead, counted) = Certain::of(&table, duplicates, NonZeroUsize::MIN);
+            assert!(0 < ahead && ahead <= counted, "{ahead} of {counted}");
         }
     }
 }

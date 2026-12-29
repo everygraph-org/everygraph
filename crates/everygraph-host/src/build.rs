@@ -58,12 +58,28 @@ const MODEL_LINE_BYTES: u64 = 15;
 const OPENING_LEAST: u64 = 32 << 20;
 
 /// The budget in which the input of a call of `budget` bytes is opened and sampled, before
-/// its plan: all it has beside the process's part of the reserve. A smaller one does not
-/// hold what its plan needs: the input is then sampled in what any text takes, for a
-/// refusal that names the least it needs, which counts the sample.
+/// its plan: all it has beside the process's part of the reserve. Where that does not hold
+/// this, it is done in what any text takes ([`OPENING_LEAST`]), for a refusal that names the
+/// least it needs, which counts it.
 #[must_use]
 pub fn opening(budget: u64) -> u64 {
-    budget.saturating_sub(PROCESS_RESERVE).max(OPENING_LEAST)
+    budget.saturating_sub(PROCESS_RESERVE)
+}
+
+/// What `open` gives in `memory`, a budget of [`opening`] bytes; where `refused` says that it
+/// does not hold that, what it gives in one of [`OPENING_LEAST`] bytes at the least.
+fn opened<T, E>(
+    memory: &Memory,
+    open: impl Fn() -> Result<T, E>,
+    refused: impl Fn(&E) -> bool,
+) -> Result<T, E> {
+    match open() {
+        Err(e) if refused(&e) => {
+            memory.accountant().raise_to(OPENING_LEAST);
+            open()
+        }
+        opened => opened,
+    }
 }
 
 /// The refusal of a read for `refused`: what opens and samples its input, in the budget `opened`
@@ -263,7 +279,7 @@ pub(crate) fn unit_option(unit: TimeUnit) -> (String, String) {
 /// its first lines; `None` when they refuse it. What that holds is given back before it
 /// returns.
 pub(crate) fn settled(asked: &Asked, budget: u64) -> Option<Layout> {
-    let memory = Memory::from(Arc::new(Budget::new(opening(budget))));
+    let memory = Memory::from(Arc::new(Budget::new(opening(budget).max(OPENING_LEAST))));
     if Place::of(&asked.path).is_some() {
         return Some(dataset(asked, &memory).ok()?.layout().clone());
     }
@@ -432,10 +448,9 @@ fn dataset(asked: &Asked, memory: &Memory) -> Result<ParquetTable<Dataset>, Prep
         on_invalid: text.on_invalid,
         max_problems: text.max_problems,
     };
-    let table = ParquetTable::open(files, &options, memory)?;
     // The table counts the list of its files in what it holds.
     drop(held);
-    Ok(table)
+    Ok(ParquetTable::open(files, &options, memory)?)
 }
 
 /// Opens the input that is `asked` for and reads its first lines, or its footers: their layout
@@ -448,6 +463,15 @@ fn dataset(asked: &Asked, memory: &Memory) -> Result<ParquetTable<Dataset>, Prep
 /// for one that is no table of edges; [`PrepareError::Refused`] for a table of nodes with a
 /// text, and for a folder or a pattern without a Parquet file.
 pub fn prepare(asked: &Asked, memory: &Memory) -> Result<Prepared, PrepareError> {
+    opened(
+        memory,
+        || prepared(asked, memory),
+        |e| matches!(e, PrepareError::Read(BuildError::Budget(_))),
+    )
+}
+
+/// [`prepare`], in `memory` as it is.
+fn prepared(asked: &Asked, memory: &Memory) -> Result<Prepared, PrepareError> {
     let open = |path: &Path| {
         (crate::no_file(path).and_then(|()| native::open_input(path)))
             .map_err(|e| PrepareError::Open(path.to_path_buf(), e))
@@ -570,9 +594,21 @@ impl Prepared {
         memory: &Memory,
         progress: &dyn Progress,
     ) -> Result<(Sample, bool), BuildError> {
+        opened(
+            memory,
+            || self.sampled(memory, progress),
+            |e| matches!(e, BuildError::Budget(_)),
+        )
+    }
+
+    /// [`sample`](Self::sample), in `memory` as it is.
+    fn sampled(
+        &self,
+        memory: &Memory,
+        progress: &dyn Progress,
+    ) -> Result<(Sample, bool), BuildError> {
         let text = match &self.reader {
             Reader::Text(text) => text,
-            // Every budget that it is opened in holds the least.
             Reader::Parquet(table) => {
                 return Ok((table.sample(OPENING_LEAST, memory, progress)?, true));
             }
@@ -684,7 +720,7 @@ impl Prepared {
             Copied::Whole(copy) => {
                 self.reader.text().read_copy(copy);
                 reserve_only(0);
-                match self.sample(&memory, progress) {
+                match self.sampled(&memory, progress) {
                     Err(BuildError::Budget(_)) => {}
                     taken => return Ok(taken?.0),
                 }

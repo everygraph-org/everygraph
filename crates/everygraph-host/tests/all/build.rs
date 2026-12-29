@@ -8,10 +8,10 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use everygraph_core::{Budget, Memory, MemoryKind, Pages};
+use everygraph_core::{Budget, Memory, MemoryKind, Pages, Rounding};
 use everygraph_engine::planner::{Origin, Request, process_ledger};
 use everygraph_host::build::{Asked, Prepared, opening, plan, prepare};
-use everygraph_ingest::build::Silent;
+use everygraph_ingest::build::{Silent, needs};
 use everygraph_ingest::native::Job;
 use everygraph_ingest::text::{Header, TextOptions};
 
@@ -33,8 +33,10 @@ fn prepared(path: &Path, text: &TextOptions, memory: &Memory) -> Prepared {
     prepare(&asked, memory).unwrap()
 }
 
-/// The least [`opening`] holds the samples of the texts that take the most: blocks of the
-/// shortest rows, whose identifiers it keeps, and a header and rows of the longest line.
+/// The least that an input is opened in, whatever its budget, holds the samples of the texts that
+/// take the most: blocks of the shortest rows, whose identifiers it keeps, and a header and rows
+/// of the longest line. The plan counts all of it: each is opened and sampled again in what its
+/// first stage has, and takes no more.
 #[test]
 fn the_least_opening_holds_the_sample_of_any_text() {
     let wide = {
@@ -44,18 +46,30 @@ fn the_least_opening_holds_the_sample_of_any_text() {
     };
     let short = "1 2\n".repeat(3 << 20);
     let many_names = "a,".repeat(1 << 18) + "b\n" + &("1,".repeat(1 << 18) + "2\n").repeat(24);
-    for (name, text) in [("short", &short), ("wide", &wide), ("names", &many_names)] {
-        let ledger = Arc::new(Budget::new(opening(0)));
-        let memory = Memory::from(Arc::clone(&ledger));
-        let input = prepared(
-            &file(name, text.as_bytes()),
-            &TextOptions::default(),
-            &memory,
-        );
-        let (sample, exact) = input
-            .sample(&memory, &Silent)
-            .unwrap_or_else(|e| panic!("{name}: {e}"));
-        assert!(!exact && sample.rows > 0, "{name}");
+    for (name, text) in [
+        ("short", short.as_bytes()),
+        ("wide", wide.as_bytes()),
+        ("names", many_names.as_bytes()),
+        ("compressed", &zstd(&wide)),
+    ] {
+        let path = file(name, text);
+        let opened = |budget| {
+            let ledger = Arc::new(Budget::new(budget));
+            let memory = Memory::from(Arc::clone(&ledger));
+            let input = prepared(&path, &TextOptions::default(), &memory);
+            let sampled = input.sample(&memory, &Silent);
+            let (sample, exact) = sampled.unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert!(!exact && sample.rows > 0, "{name}");
+            let options = input.options(NonZeroUsize::MIN);
+            let stages = needs(&sample, &options, 0, Rounding::NONE).stages;
+            let first = stages[0].needs.iter().map(|need| need.least).sum::<u64>();
+            (ledger.limit(), first)
+        };
+        let (least, first) = opened(opening(0));
+        assert_eq!(least, 32 << 20, "{name}");
+        // With what the process holds beside it.
+        let budget = first + (16 << 20);
+        assert_eq!(opened(opening(budget)), (first, first), "{name}");
     }
 }
 

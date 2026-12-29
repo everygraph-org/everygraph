@@ -191,8 +191,8 @@ impl Dataset {
     /// the pattern says it. A link to a folder is followed, unless it leads to a folder that it is
     /// in, or to one that is read without it. A link to a file is a file of its own.
     ///
-    /// The list is reserved in `memory` until the reservation is dropped: then it is of what
-    /// the table that is opened on it holds.
+    /// The list is reserved in `memory` until the reservation is dropped: the table that is
+    /// opened on it reserves it from its start.
     ///
     /// # Errors
     ///

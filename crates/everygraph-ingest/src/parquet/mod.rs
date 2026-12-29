@@ -315,6 +315,8 @@ pub struct ParquetTable<F> {
     named: Named,
     /// The ledger's count of what is kept, until [`release`](Self::release).
     held: Reservation,
+    /// The most that opening it takes beside what is kept.
+    opening: u64,
     on_invalid: OnInvalid,
     max_problems: usize,
     step: usize,
@@ -765,6 +767,11 @@ impl<F: Files> EdgeTable for ParquetTable<F> {
             header: self.kept_bytes(),
             scratch: None,
         }
+    }
+
+    /// The footer of a file and the walk over its pages, its files one after the other.
+    fn opening(&self) -> (&'static str, u64) {
+        ("Parquet footer", self.opening)
     }
 
     fn ids_at_most(&self) -> u64 {

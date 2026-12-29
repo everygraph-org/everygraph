@@ -884,7 +884,7 @@ and 9.5 MB for the rest; the budget is 28.0 MB.
 
 ```text
 InsufficientBudget: read() needs at least 19.0 MB to open its input: 65.5 kB for
-the text layout sample and 18.9 MB for the memory outside the ledger; 16.8 MB
+the first rows of the input and 18.9 MB for the memory outside the ledger; 16.8 MB
 are left for it. Other graphs and calls of this process hold 133 MB of its
 budget of 150 MB.
 

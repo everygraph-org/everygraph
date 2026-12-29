@@ -159,8 +159,8 @@ The graphs and calls of a process share its budget. A call that they leave too l
 with the budget that it needs alone, which is refused again. Issue #1027.
 
 ```text
-read() needs at least 19.0 MB to open its input: 65.5 kB for the text layout
-sample and 18.9 MB for the memory outside the ledger; 16.8 MB are left for it.
+read() needs at least 19.0 MB to open its input: 65.5 kB for the first rows
+of the input and 18.9 MB for the memory outside the ledger; 16.8 MB are left for it.
 Other graphs and calls of this process hold 133 MB of its budget of 150 MB.
 
   Ways forward:

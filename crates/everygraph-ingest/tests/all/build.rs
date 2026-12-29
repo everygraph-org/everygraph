@@ -12,7 +12,7 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use everygraph_core::{Budget, ByteSink, ByteSource, Memory, MemorySource, Rounding};
+use everygraph_core::{Budget, ByteSink, ByteSource, Memory, MemorySource, Rounding, par};
 use everygraph_format::adjacency::AdjacencyIndex;
 use everygraph_format::container::{
     Container, GraphIdentity, Provenance, ResultKey, Writer, compact,
@@ -24,6 +24,7 @@ use everygraph_ingest::hooks::{
     open_with_chunk, transpose_blocks,
 };
 use everygraph_ingest::ids::{IdColumnType, KeyKind, MemoryScratch};
+use everygraph_ingest::parquet::{ParquetOptions, ParquetTable};
 use everygraph_ingest::text::{Delimiter, IdType, Remarks, TextError, TextOptions, TextReader};
 use everygraph_oracle::corpus::{Tier, specs};
 use everygraph_oracle::generators::generate;
@@ -33,6 +34,7 @@ use everygraph_oracle::tier::tier;
 use support::build::{
     FailingSink, SMALL, SPILLING, all_options, read_back, section_of, transposed,
 };
+use support::parquet::{Ids, Table, Values, Writing, columns};
 use support::{Changing, text_of};
 
 /// How one test build runs.
@@ -546,10 +548,10 @@ fn the_tallies_of_the_first_pass_are_reserved_as_planned() {
     }
 }
 
-/// The plan counts what its budget holds before the build and beside it: the sample it
-/// was made on, or what writes the plain copy of a compressed input, in the stage of the
-/// identifiers, and the names of the header in every stage. The source of truth is the
-/// ledger they were reserved in.
+/// The plan counts what its budget holds before the build and beside it: the first lines, the
+/// sample it was made on, or what writes the plain copy of a compressed input, the most of them
+/// in the stage of the identifiers, and the names of the header in every stage. The source of
+/// truth is the ledger they were reserved in.
 #[test]
 fn the_plan_counts_the_sample_the_plain_copy_and_the_header() {
     let names = "n".repeat(300_000);
@@ -575,16 +577,20 @@ fn the_plan_counts_the_sample_the_plain_copy_and_the_header() {
         let reader = TextReader::open_within(source, &TextOptions::default(), &memory).unwrap();
         let header = reader.holds().header;
         assert!(header > 300_000 && budget.used() == header, "{name}");
-        let before = Arc::new(Budget::new(1 << 30));
-        let sample = Sample::within(&reader, &Memory::from(Arc::clone(&before)), &Silent).unwrap();
+        let sample = Sample::within(&reader, &memory, &Silent).unwrap();
         let sample = sample.unwrap_or_else(|| {
-            let (memory, none) = (Memory::from(Arc::clone(&before)), |_: &[u8]| Ok(()));
+            let none = |_: &[u8]| Ok(());
             (reader.decompress_into::<TextError>(&memory, false, none)).unwrap();
             Sample::new(&reader, 1, 1)
         });
         let stages = needs(&sample, &options, 0, Rounding::NONE).stages;
         let held = |stage: &BuildStage| stage.needs.iter().map(|n| n.least).sum::<u64>();
-        assert_eq!(held(&stages[0]), before.peak() + header, "{name}");
+        assert_eq!(held(&stages[0]), budget.peak(), "{name}");
+        // Of scratch in memory a sampled text has nothing yet; a plain copy is taken from its
+        // parts where it does not fit.
+        let in_memory = needs(&sample.scratch_in_memory(), &options, 0, Rounding::NONE);
+        let more = held(&in_memory.stages[0]) > budget.peak();
+        assert_eq!(more, name == "the plain copy", "{name}");
         for stage in &stages[1..] {
             let digests = stage.needs.iter().find(|n| n.name == "block digests");
             let blocks = 8 * sample.blocks;
@@ -608,6 +614,73 @@ fn the_plan_counts_the_sample_the_plain_copy_and_the_header() {
     let purposes = budget.report().purposes;
     let held = purposes.iter().find(|p| p.purpose == "column names");
     assert_eq!(held.map(|p| p.peak), Some(reader.holds().header));
+}
+
+/// The plan counts what opening its input takes too, where that is more than its sample: the
+/// footers of Parquet files of many columns or row groups, of nodes and of edges, and the walk
+/// over their pages. The source of truth is the input, opened and sampled on one thread in the
+/// budget that the plan counts for it, and refused in a twentieth less.
+#[test]
+fn the_plan_counts_what_opened_its_input() {
+    // A row group for each row.
+    let table = |rows: i64| {
+        let ids = |of: i64| (0..rows).map(|row| Some(row * of)).collect::<Vec<_>>();
+        let table = Table {
+            ids: Ids::Int64(ids(1), ids(7)),
+            weight: None,
+            time: None,
+            kind: Some(vec![Some(b"kind".to_vec()); usize::try_from(rows).unwrap()]),
+            optional: false,
+        };
+        let of_one = Writing {
+            rows_per_group: 1,
+            ..Writing::default()
+        };
+        table.write(&of_one)
+    };
+    let nodes = ParquetOptions {
+        node_files: 2,
+        node_id: Some("src".into()),
+        ..ParquetOptions::default()
+    };
+    let wide: String = (0..30_000)
+        .map(|i| format!("required int32 c{i}; "))
+        .collect();
+    let one_row: Vec<_> = (0..30_000).map(|i| Values::Int32(vec![i])).collect();
+    let wide = columns(&format!("message m {{ {wide} }}"), &one_row);
+    let of_groups = |rows: &[i64]| rows.iter().map(|&rows| table(rows)).collect();
+    let any = ParquetOptions::default();
+    for (name, files, options) in [
+        ("many columns", vec![wide], any.clone()),
+        ("many row groups", of_groups(&[10_000, 20_000]), any),
+        (
+            "nodes, then edges",
+            of_groups(&[1_000, 20_000, 10_000, 1_000]),
+            nodes,
+        ),
+    ] {
+        let files: Vec<_> = files.into_iter().map(MemorySource::new).collect();
+        let sampled = |budget| {
+            let memory = Memory::from(Arc::new(Budget::new(budget)));
+            par::with_threads(NonZeroUsize::MIN, || {
+                let table = ParquetTable::open(files.clone(), &options, &memory)?;
+                table.sample(32 << 20, &memory, &Silent)
+            })
+            .unwrap()
+        };
+        let sample = sampled(1 << 30).unwrap();
+        let options = BuildOptions::new(GraphOptions::default(), NonZeroUsize::MIN);
+        let stages = needs(&sample, &options, 0, Rounding::NONE).stages;
+        let first = stages[0].needs.iter().map(|need| need.least).sum::<u64>();
+        if let Err(e) = sampled(first) {
+            panic!("{name}: {e} in the {first} B of its plan");
+        }
+        let less = sampled(first - first / 20);
+        assert!(
+            matches!(less, Err(BuildError::Budget(_))),
+            "{name}: {first} B"
+        );
+    }
 }
 
 /// A first row longer than the bytes the reader looks at to settle the layout (64 KiB)
