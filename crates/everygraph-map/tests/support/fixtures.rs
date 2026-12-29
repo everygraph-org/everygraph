@@ -322,6 +322,21 @@ pub fn meeting() -> Map {
     map_of(&Tree::of(&regions, &nodes), &once(&pairs), Shape::default())
 }
 
+/// 300 communities of one node: those after the 256th have no hue (§ 3.2).
+fn tops() -> Map {
+    let disc = |i: usize, r| {
+        (
+            0.12 + 0.04 * (i % 20) as f32,
+            0.2 + 0.04 * (i / 20) as f32,
+            r,
+        )
+    };
+    let mut regions = vec![(0, KIND[0], ROOT)];
+    regions.extend((0..300).map(|i| (0, KIND[1], disc(i, 0.01))));
+    let nodes: Vec<_> = (0..300).map(|i| (i + 1, disc(i, 0.005), "node")).collect();
+    map_of(&Tree::of(&regions, &nodes), &[], Shape::default())
+}
+
 /// Three communities. The names of all stand in the middle before what they hold is seen. Then that of
 /// the first goes to its outline. That of the second has no room there, for a node of the third is
 /// right above it: it goes to the top. The third is small.
@@ -518,6 +533,7 @@ pub fn fixtures() -> Vec<(&'static str, Vec<u8>)> {
         ("beside", beside().write(64)),
         ("touching", touching().write(64)),
         ("outlines", outlines().write(64)),
+        ("tops", tops().write(64)),
         ("uneven", uneven().write(64)),
         ("crowd", crowd(65_536).write(1 << 14)),
         ("grid", grid().write(256)),
@@ -2055,6 +2071,36 @@ fn drawn(raw: Take<'_>, small: &Raw) {
     }
     let other = Raw::of(&other, 64);
     raw("region-of-another-name", "says another name", other);
+    // A name that nothing in the file gives: of a region without a main member, and in a summary
+    // map, which has none.
+    let given = |mut map: Map, what: &dyn Fn(&str) -> bool| {
+        let mut count = 0;
+        for t in &mut map.tiles {
+            let name = t.strings.len() as u32;
+            for g in &mut t.regions {
+                if g.z_on.is_some() && g.merged == 0 && what(&t.strings[g.name as usize]) {
+                    g.name = name;
+                    count += 1;
+                }
+            }
+            if t.regions.iter().any(|g| g.name == name) {
+                t.strings.push("ann@example.org".into());
+                sort_strings(t);
+            }
+        }
+        assert!(count > 0);
+        Raw::of(&map, 64)
+    };
+    raw(
+        "name-without-a-main-node",
+        "says another name",
+        given(uneven(), &str::is_empty),
+    );
+    raw(
+        "name-in-a-summary",
+        "says another name",
+        given(summary(directed(), 3), &|_| true),
+    );
     let mut named = |name: &str, what, tiles: usize, edit: &dyn Fn(&mut Region)| {
         raw(name, what, of(named)(tiles, edit));
     };

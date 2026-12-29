@@ -119,14 +119,15 @@ impl<S: ByteSource> MapReader<S> {
     /// Reads every tile. Sets the bit of each map position whose node a tile has, and gives
     /// the sum of the digests of these nodes, as [`check_nodes`](Self::check_nodes) takes it.
     pub(super) fn check_tiles(&self, dense: &mut Dense) -> Result<u64, EgmapError> {
-        if let Some(mut main) = self.optional("regions.main") {
-            for g in 0..dense.room.len() {
-                let first = main.id(widen(MOST * g))?;
-                dense.room[g][0] = first.into();
-                let r = &mut dense.regions[g];
-                if first == NONE && r.says == 0 {
-                    r.says = says("", 0);
-                }
+        // A region without a name of its own has that of its main node. A summary map has no main
+        // nodes (§ 7).
+        let mut main = self.optional("regions.main");
+        for g in 0..dense.room.len() {
+            let first = (main.as_mut()).map_or(Ok(NONE), |main| main.id(widen(MOST * g)))?;
+            dense.room[g][0] = first.into();
+            let r = &mut dense.regions[g];
+            if first == NONE && r.says == 0 {
+                r.says = says("", 0);
             }
         }
         let metadata = self.metadata();
@@ -342,6 +343,7 @@ impl Rules {
         }
         Ok(())
     }
+
     /// That the quarter from which a label is somewhere is one that a view reaches.
     fn label(&self, what: &str, id: u32, from: Option<u8>) -> Result<(), EgmapError> {
         if from.is_some_and(|q| q > self.closest) {
