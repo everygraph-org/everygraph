@@ -187,7 +187,6 @@ function at a time, each for any graph.
 | What a user gets | Issues |
 |---|---|
 | A small graph that looks like what it is | #1047 |
-| A map that says what was not computed; neighbours with two colours, and one name for each group | #1124 |
 | `map` and `open` on the command line | #722 |
 | Selection and panel: a node, a region, buttons and keys | #72 |
 | The whole map planned as one, proved on Friendster | #1034 |
@@ -288,7 +287,6 @@ The blocks before the trial of the package (#450), beside the queues below:
 | Block | Boxes of |
 |---|---|
 | A budget that is named always works; then the disk | #298, #874, #1022, #1027 |
-| Results and options | #1178 |
 | Text and identifiers | #1142, #984 |
 | Columns and values | #839, and the bug of U+FFFD in #837 |
 | Data in memory, in Python | #1025 |
@@ -301,13 +299,13 @@ The blocks before the trial of the package (#450), beside the queues below:
 | Entry points of the map | the same crates, between two themes of the queue above | #722 · #1033 · #1039 · #76 |
 | Ingest | `everygraph-ingest` | #1022 · #1142 · #1025 · #984 · #839 · #439 · #752 · #1029 · #1112. When Python is free: #83, #85 |
 | Groups | `everygraph-community`; the oracle | the early end of a level (the bug of #455) · #1134 in the long queue · #302 · #1059 · #281 · #259 and #1052 · #60. Beside them, on the oracle: #61 and #455 · #456 |
-| Map | `everygraph-map` | #1047 · #1124 · #1034 · #1031 and #1126 · #70 and #459 · #75 and #196 · #1062 |
+| Map | `everygraph-map` | #1047 · #1034 · #1031 and #1126 · #70 and #459 · #75 and #196 · #1062 |
 | Viewer | `viewer/` | #72 · #1032 · #1129 · #1145 · #1061 · #1127 · #197 and #77 · #78 |
 | Proof and release | `bench/`, the workflows, `docs/` | #450 and #852 · #1045 · #525 · #720 · #621 and #442 · #53 and #54 · #1125 · #99 · #467 · #100 · #1064 and #101 · #105 |
 
 **The longest chains to 0.1:**
 
-- the map: #1047, #1124 and #302 ─► #722 ─► #1033, with #1031 ─► #75, with #1032 and
+- the map: #1047 and #302 ─► #722 ─► #1033, with #1031 ─► #75, with #1032 and
   #196 ─► #462;
 - a person's own data: #1025 ─► #450 ─► #1131;
 - groups larger than the memory: #434, with #1134 ─► #60 ─► #457;
