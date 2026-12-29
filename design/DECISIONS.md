@@ -240,6 +240,50 @@ each run. Papers and scripts have no browser. Its page in `preview/` comes first
 
 ---
 
+# How a table is read
+
+What the file decides is said, and what it does not decide is refused or said with the option for
+the opposite. The page is D11 of `preview/own-data.md`.
+
+- **The summary always has a line `header`.** A first line read as a row, or a first row read as
+  names, is one node less or two more, and no figure shows it. The option for the opposite is
+  under it only where the words of the file do not decide: a note that is always there is not
+  read.
+- **An end of the first line that is an end again makes it a row, before its other columns are
+  looked at.** In `anna,bruno,12 / bruno,carla,7` the ends say more than a third column.
+- **A weight written `1.500` in every row is refused, and not read as one of the two.** A sum
+  that is 1,000 times too small looks like a sum. One value that decides, `1.234,56` or `12.5`,
+  decides for the column.
+- **A date in the form of a country is refused with the formats that read it,** both when both
+  do. The engine never takes the more frequent one.
+- **Where two marks can separate a table, one is taken only by a sign that it alone has, and else
+  the file is refused with every one of them,** and what the columns are by each. A program that
+  separates with semicolons writes `Surname, Name` and `Date, Time` without quotes, and by the comma
+  the graph has as many rows, of halves of names. So one name of a pair, or `time`, is no sign, nor
+  that one mark gives every line as many columns: one malformed row would choose it. A refusal
+  costs one more command, a wrong graph the trust of its reader.
+- **The signs have two strengths.** Two of a kind that disagree are a refusal, and a weak one never
+  speaks against a strong one. That a first line has one mark alone is weak: a title has a comma
+  too, and `anna bruno 1,50` has one in its amount. Without it, though, a list of payments with a
+  comma in one note was refused, and that is what a bank writes most.
+- **No mark separates inside a bracket that is open where an end of an edge would close.** NetworkX
+  writes `1 2 {'weight': 3, 'year': 2020}`, whose commas are as regular as those of a table. A
+  bracket decides it for names as for integers, and for a `;` in the text of an attribute.
+- **`10.0` is 10 in both columns or in none.** The source and the target name the same nodes, and
+  the decision of one column alone made two nodes of one.
+- **A title is refused, and not passed over.** Whether the lines above a table matter is for its
+  owner to say; the refusal has the number of them.
+- **The result shows the sum and the range of the weight.** They are what a person knows of such a
+  table before it is read. The mark that the numbers were read by is not enough: who does not
+  doubt it does not look.
+- **The graph says how it was read, not only the summary.** A script prints no summary, and the
+  graph is what stays.
+- **Names that say a direction are in English.** In another language two words are as often the
+  two sides of one tie; the line of the direction has the option.
+- **`--header yes|no`, one option with a value,** and not `--no-header`: the opposite has a name.
+
+---
+
 # What `degrees` counts
 
 The preview is [`preview/operations.md`](preview/operations.md) O9.

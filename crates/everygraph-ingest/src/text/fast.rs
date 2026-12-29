@@ -12,7 +12,7 @@
 use std::ops::Range;
 
 use super::parse::{float, hex, is_blank, rounds, signed_of};
-use super::{Batch, Delimiter, IdType, Ids, Layout, Strings, Times, time};
+use super::{Batch, Decimal, Delimiter, IdType, Ids, Layout, Strings, Times, time};
 
 /// A byte in each of the 8 places of a word.
 const fn all(byte: u8) -> u64 {
@@ -159,16 +159,24 @@ pub(super) struct FastRow {
     target_first: bool,
     id: IdType,
     times: Times,
+    /// Whether a mark in a number is for the general parser: the first rows did not say what it
+    /// is.
+    unmarked: bool,
     /// What each column becomes; `None` for one that is not read, and for an identifier.
     roles: Vec<Option<Role>>,
 }
 
 impl FastRow {
     /// The rows of `layout`; `None` where the general parser reads every row: a column has two
-    /// roles, the two kinds of node are told apart, the delimiter may be in a number, or there
-    /// are more than [`COLUMNS`].
+    /// roles, the two kinds of node are told apart, the delimiter may be in a number, the
+    /// numbers have a decimal comma, the identifiers a fraction, or there are more than
+    /// [`COLUMNS`].
     pub(super) fn new(layout: &Layout) -> Option<Self> {
-        if layout.columns > COLUMNS {
+        let decimal = layout.numbers.as_ref().map(|numbers| numbers.decimal);
+        if layout.columns > COLUMNS
+            || layout.decimal_id.is_some()
+            || decimal == Some(Some(Decimal::Comma))
+        {
             return None;
         }
         let delimiter = match layout.delimiter {
@@ -196,6 +204,7 @@ impl FastRow {
             target_first: target < source,
             id: layout.ids,
             times: layout.times.unwrap_or(Times::Numbers),
+            unmarked: decimal == Some(None),
             roles,
         })
     }
@@ -331,7 +340,10 @@ impl FastRow {
         at: usize,
         values: &mut Values<'_>,
     ) -> Option<usize> {
-        if let (Some(Role::Time), Times::Numbers) = (role, self.times) {
+        let Some(role) = role else {
+            return Some(at + self.field_len(&text[at..])?);
+        };
+        if let (Role::Time, Times::Numbers) = (role, self.times) {
             let (time, end) = signed(text, at)?;
             values.time.as_mut()?.push(time);
             return Some(end);
@@ -339,36 +351,33 @@ impl FastRow {
         let field = self.field(text, at)?;
         let written = &text[field.clone()];
         match role {
-            None => {}
-            Some(Role::Weight) => {
-                let weight = float(written).ok().filter(|&w| !rounds(written, w))?;
-                values.weight.as_mut()?.push(weight);
-            }
-            Some(Role::Time) => {
+            Role::Weight => values.weight.as_mut()?.push(self.weight(written)?),
+            Role::Time => {
                 let time = time::parse(written, self.times).ok()?;
                 if time::is_truncated(written, self.times) {
                     return None;
                 }
                 values.time.as_mut()?.push(time);
             }
-            Some(Role::Kind) => push(values.kind.as_mut()?, written)?,
-            Some(Role::Extra(k)) => push(&mut values.extra[k], written)?,
+            Role::Kind => push(values.kind.as_mut()?, written)?,
+            Role::Extra(k) => push(&mut values.extra[k], written)?,
         }
         Some(field.end)
+    }
+
+    /// The weight that `written` is.
+    fn weight(&self, written: &[u8]) -> Option<f64> {
+        if self.unmarked && written.contains(&b'.') {
+            return None;
+        }
+        float(written).ok().filter(|&w| !rounds(written, w))
     }
 
     /// The field at `at`, without the blanks after it, when no quote starts it.
     #[inline(always)]
     fn field(&self, text: &[u8], at: usize) -> Option<Range<usize>> {
         let rest = &text[at..];
-        if rest.first() == Some(&b'"') {
-            return None;
-        }
-        let end = match self.delimiter {
-            Some(delimiter) => find_any([delimiter, b'\n'], rest),
-            None => find_any(*b" \t\n", rest),
-        };
-        let mut field = &rest[..end?];
+        let mut field = &rest[..self.field_len(rest)?];
         if rest[field.len()] == b'\n' {
             field = field.strip_suffix(b"\r").unwrap_or(field);
         }
@@ -378,6 +387,21 @@ impl FastRow {
             field = before;
         }
         Some(at..at + field.len())
+    }
+
+    /// The bytes before the delimiter or the line end that is after the field at the start of
+    /// `rest`, when no quote starts it, and no brace between blanks.
+    #[inline(always)]
+    fn field_len(&self, rest: &[u8]) -> Option<usize> {
+        match rest.first() {
+            Some(b'"') => return None,
+            Some(b'{') if self.delimiter.is_none() => return None,
+            _ => {}
+        }
+        match self.delimiter {
+            Some(delimiter) => find_any([delimiter, b'\n'], rest),
+            None => find_any(*b" \t\n", rest),
+        }
     }
 
     /// Where the blanks from `at` end; a tab between fields is none.

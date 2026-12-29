@@ -3,8 +3,11 @@
 //! What a text reader is asked for ([`TextOptions`]) and what it settles ([`Layout`]).
 
 use std::fmt;
-use std::iter::repeat;
 
+use super::header::say_direction;
+use super::integer_of;
+use super::number::{Decimal, Numbers};
+use super::time_format::TimeFormat;
 #[cfg(doc)]
 use super::{Batch, Remarks, TextReader};
 use crate::ids::IdColumnType;
@@ -12,10 +15,9 @@ use crate::ids::IdColumnType;
 /// How fields are separated.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Delimiter {
-    /// Detect it from the first lines: the first of tab, comma, semicolon and `|` that
-    /// gives the first line two fields or more, and more than half of the lines as many;
-    /// else whitespace. Where whitespace leaves the first line one field, more than half of
-    /// the lines need only two fields or more, as those of a list of neighbours have.
+    /// Detect it from the first lines: the one of tab, comma, semicolon and `|` that gives more
+    /// than half of the lines two fields or more, else whitespace. Of two of them the lines prove
+    /// which it is (`detect::settle_delimiter`), or the text is refused.
     #[default]
     Auto,
     /// Runs of spaces and tabs (SNAP and most edge lists).
@@ -24,14 +26,60 @@ pub enum Delimiter {
     Byte(u8),
 }
 
+impl Delimiter {
+    /// The separator that a caller asks for as `name`: one character that is no letter, digit
+    /// or quote, or `tab` or `space`, which a shell makes hard to type.
+    #[must_use]
+    pub fn named(name: &str) -> Option<Self> {
+        match (name, name.as_bytes()) {
+            ("tab" | "\\t", _) => Some(Self::Byte(b'\t')),
+            ("space" | " ", _) => Some(Self::Whitespace),
+            (_, &[b]) if b == b'\t' || b.is_ascii_punctuation() && b != b'"' => Some(Self::Byte(b)),
+            _ => None,
+        }
+    }
+
+    /// Its name, as a caller asks for it; `None` when it was not settled.
+    #[must_use]
+    pub fn name(self) -> Option<String> {
+        match self {
+            Self::Auto => None,
+            Self::Whitespace => Some("space".to_owned()),
+            Self::Byte(b'\t') => Some("tab".to_owned()),
+            Self::Byte(b) => Some(char::from(b).to_string()),
+        }
+    }
+}
+
+/// How it is known whether the first line of a text is a header.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FirstLine {
+    /// The caller said it, or what is read has one form.
+    #[default]
+    Asked,
+    /// Its words, or the figures of the rows, say it.
+    Sure,
+    /// Nothing says it: it was taken for one of the two.
+    Guessed,
+}
+
+impl FirstLine {
+    /// Its name, in a document and in the record of a graph.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Asked => "caller",
+            Self::Sure => "words",
+            Self::Guessed => "guess",
+        }
+    }
+}
+
 /// Whether the first line after the comments names the columns.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Header {
-    /// A header if the line has a field named `from`, `to`, `source`, `target`, `src`,
-    /// `dst`, `weight` or `time` (in any case); if a column is asked for by name and the
-    /// line is not a row of numbers; or if no field of it holds a digit while every
-    /// following line looked at has one. The only line of a text is a header only when it
-    /// holds one of these names, or one that is asked for.
+    /// As the first lines say (module `header` has the table of cases), and where they do not,
+    /// a header but where blanks separate the fields: [`Layout::first_line`].
     #[default]
     Auto,
     /// The first line is a header.
@@ -68,47 +116,8 @@ pub(super) fn position(asked: &str) -> Option<usize> {
     asked.parse().ok().filter(|&p| digits && p > 0)
 }
 
-/// The names, in any case, of a source and a target column that say a direction.
-const DIRECTIONS: [(&str, &str); 3] = [("from", "to"), ("source", "target"), ("src", "dst")];
-
-/// Where the source and the target columns are, `asked` being those asked for: at a pair of
-/// [`DIRECTIONS`] among `names`, the one that holds a column asked for before another, else
-/// the first two that have a name. A column that was not asked for is never the one that was:
-/// it is then the other of the pair. Nor is it one that `has_other_role`, or one that a header
-/// leaves without a name, as pandas does with the index that it writes first. An end for which
-/// no column is left is past the last column, and the opening is refused.
-pub(crate) fn source_and_target<'n>(
-    asked: [Option<usize>; 2],
-    has_other_role: impl Fn(usize) -> bool,
-    names: impl Iterator<Item = &'n str> + Clone,
-) -> [usize; 2] {
-    let is_asked = |at: &usize| asked.contains(&Some(*at));
-    let free = |at: &usize| is_asked(at) || !has_other_role(*at);
-    let named = |name: &str| names.clone().position(|n| n.eq_ignore_ascii_case(name));
-    let mut pairs = DIRECTIONS
-        .into_iter()
-        .filter_map(|(s, t)| Some([named(s)?, named(t)?]))
-        .filter(|pair| pair.iter().all(free));
-    let [source, target] = (pairs.clone().find(|pair| pair.iter().any(is_asked)))
-        .or_else(|| pairs.next())
-        .unwrap_or_else(|| {
-            let nameless = names.clone().map(has_no_name).chain(repeat(false));
-            let mut columns = (0..)
-                .zip(nameless)
-                .filter(|(at, nameless)| is_asked(at) || !nameless && free(at));
-            std::array::from_fn(|_| columns.next().expect("the columns are without end").0)
-        });
-    let or = |asked: Option<usize>, own, other, taken| {
-        asked.unwrap_or(if taken == Some(own) { other } else { own })
-    };
-    [
-        or(asked[0], source, target, asked[1]),
-        or(asked[1], target, source, asked[0]),
-    ]
-}
-
 /// Whether a header's `name` names nothing.
-fn has_no_name(name: &str) -> bool {
+pub(super) fn has_no_name(name: &str) -> bool {
     name.trim().is_empty()
 }
 
@@ -234,6 +243,8 @@ pub enum Times {
     /// (`2024-03-02`, `2024-03-02T11:04:35Z`, `2024-03-02 11:04:35.25+01:00`), a type of
     /// dates or times in a table.
     Dates,
+    /// Dates and times in the form that the caller gave, made as [`Times::Dates`].
+    As(TimeFormat),
 }
 
 /// What to do with a row that cannot be read.
@@ -274,19 +285,22 @@ impl fmt::Display for Compression {
 pub struct TextOptions {
     /// How fields are separated.
     pub delimiter: Delimiter,
+    /// The lines at the start of the text that are passed over, whatever they are: a title
+    /// above the table.
+    pub skip_lines: u64,
     /// Whether there is a header line.
     pub header: Header,
     /// Whether the lines at the head of the text that start with `#` or `%`, after any
     /// blanks, are comments. Without it they are rows, as they are everywhere else.
     pub comments: bool,
     /// The source column: its name in the header, or its position from 1. Default: of the
-    /// columns without another role, the one named `from`, `source` or `src` if they have the
-    /// pair `from`/`to`, `source`/`target` or `src`/`dst`, else the first that a header does
-    /// not leave without a name; or the other of the two when this one is the target that was
-    /// asked for.
+    /// columns without another role, the first of a pair whose names say a direction (`from`
+    /// and `to`, `payer` and `payee`; module `header` has the list), else the first that a
+    /// header does not leave without a name; or the other of the two when this one is the
+    /// target that was asked for.
     pub source: Option<String>,
-    /// The target column. Default: `to`, `target` or `dst` as for the source, else the
-    /// second that a header does not leave without a name.
+    /// The target column. Default: the second of the pair as for the source, else the second
+    /// that a header does not leave without a name.
     pub target: Option<String>,
     /// A weight column, read as a 64-bit float.
     pub weight: Option<String>,
@@ -301,16 +315,40 @@ pub struct TextOptions {
     /// The unit of a time column of numbers. Without it whole numbers are kept as they are
     /// written, and one with a fraction is refused.
     pub time_unit: Option<TimeUnit>,
+    /// The form of a time column of dates that is not ISO 8601.
+    pub time_format: Option<TimeFormat>,
+    /// The mark before the decimals of the weight, where its numbers do not say it.
+    pub decimal: Option<Decimal>,
     /// What to do with invalid rows.
     pub on_invalid: OnInvalid,
     /// How many problems to keep for the report; all are counted.
     pub max_problems: usize,
 }
 
+impl TextOptions {
+    /// The separator, the lines passed over and the decimal mark that the caller asks for:
+    /// with others, the same text is another table with the same columns.
+    pub(crate) fn form(&self) -> Option<String> {
+        let separator = match self.delimiter {
+            Delimiter::Auto => None,
+            Delimiter::Whitespace => Some("separator blanks".to_owned()),
+            Delimiter::Byte(byte) => Some(format!("separator {}", byte.escape_ascii())),
+        };
+        let skipped = (self.skip_lines > 0).then(|| format!("skip {}", self.skip_lines));
+        let decimal = self.decimal.map(|mark| format!("decimal {mark:?}"));
+        let said: Vec<String> = [separator, skipped, decimal]
+            .into_iter()
+            .flatten()
+            .collect();
+        (!said.is_empty()).then(|| said.join(", "))
+    }
+}
+
 impl Default for TextOptions {
     fn default() -> Self {
         Self {
             delimiter: Delimiter::Auto,
+            skip_lines: 0,
             header: Header::Auto,
             comments: true,
             source: None,
@@ -321,6 +359,8 @@ impl Default for TextOptions {
             extra: Vec::new(),
             ids: IdType::Auto,
             time_unit: None,
+            time_format: None,
+            decimal: None,
             on_invalid: OnInvalid::Refuse,
             max_problems: 10,
         }
@@ -356,12 +396,20 @@ pub struct Layout {
     pub compression: Compression,
     /// [`Delimiter::Whitespace`] or [`Delimiter::Byte`].
     pub delimiter: Delimiter,
+    /// The lines passed over because the caller said so.
+    pub skipped: u64,
+    /// What the caller said of the form of the text (`TextOptions::form`).
+    pub(crate) form: Option<String>,
     /// The comments before the header or the first row.
     pub comments: Comments,
     /// What they say of the graph's direction.
     pub direction: Option<Direction>,
     /// The names in the header, if there is one.
     pub header: Option<Vec<String>>,
+    /// How it is known whether the first line is one.
+    pub first_line: FirstLine,
+    /// The start of the first row of a text without a header, its fields with `, ` between them.
+    pub first_row: Option<String>,
     /// The fields that every row has: those of the header, else of the first row.
     pub columns: usize,
     /// Position of the source column.
@@ -370,6 +418,8 @@ pub struct Layout {
     pub target: usize,
     /// Position of the weight column.
     pub weight: Option<usize>,
+    /// How the numbers of the weight column are written, when a text has one.
+    pub numbers: Option<Numbers>,
     /// Position of the time column.
     pub time: Option<usize>,
     /// How the time column is read, when there is one.
@@ -385,6 +435,11 @@ pub struct Layout {
     /// Why [`IdType::Auto`] chose [`IdType::String`] for columns of decimal integers.
     /// The dictionary then keeps every key as text, so that none is an invalid row.
     pub(crate) ids_note: Option<String>,
+    /// The first integer that a program wrote as a decimal, `10.0`, when every value of the
+    /// source or of the target is one: in both columns each is then read as the integer, since
+    /// they name the same nodes. pandas writes a column of integers so when a value of it is
+    /// missing.
+    pub decimal_id: Option<String>,
     /// Whether the source and the target may be nodes of two types that were read as one
     /// set, and the user should know: the names of the two columns say no direction, and
     /// the identifiers are integers or text, which two types may share. Two types never
@@ -411,10 +466,22 @@ pub struct NodesLayout {
 }
 
 impl Layout {
-    /// Why the identifiers are read as they are, when the summary must say it.
+    /// Why the identifiers are text, when each is a decimal integer.
     #[must_use]
     pub fn ids_note(&self) -> Option<&str> {
         self.ids_note.as_deref()
+    }
+
+    /// What the summary must say of how the identifiers are read: [`ids_note`](Self::ids_note),
+    /// and what one written as a decimal is.
+    #[must_use]
+    pub fn ids_said(&self) -> Option<String> {
+        let decimal = self.decimal_id.as_ref().map(|id| {
+            let integer = integer_of(id).unwrap_or(id);
+            format!("{id} is read as {integer}")
+        });
+        let said: Vec<String> = self.ids_note.clone().into_iter().chain(decimal).collect();
+        (!said.is_empty()).then(|| said.join("; "))
     }
 
     /// Whether identifiers that start with a zero are read as the integers without it.
@@ -422,15 +489,13 @@ impl Layout {
         self.ids_asked && matches!(self.ids, IdType::Integer | IdType::Signed)
     }
 
-    /// Whether the source and target columns are named like a direction (`from`/`to`,
-    /// `source`/`target`, `src`/`dst`, in any case).
+    /// Whether the names of the source and the target column say a direction (`from` and `to`,
+    /// `payer` and `payee`; module `header` has the list).
     #[must_use]
     pub fn names_direction(&self) -> bool {
         let name = |at: usize| self.header.as_ref()?.get(at);
-        let same = |at, word: &str| name(at).is_some_and(|n| n.eq_ignore_ascii_case(word));
-        DIRECTIONS
-            .iter()
-            .any(|(s, t)| same(self.source, s) && same(self.target, t))
+        let names = name(self.source).zip(name(self.target));
+        names.is_some_and(|(source, target)| say_direction(source, target))
     }
 
     /// Whether the header leaves the column at `index` without a name.

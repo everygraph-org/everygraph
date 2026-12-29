@@ -153,13 +153,7 @@ impl PairColumns {
         for name in names(file) {
             let sides = PAIRS.map(|scope| SectionNames::new(scope, name));
             kept += sides.iter().map(|names| framed(file, names)).sum::<u64>();
-            // The bytes of the section. No reader has framed a column yet: the count of nulls of
-            // each batch fits where that goes.
-            let beside = |section: &str| match section_bytes(file, section) {
-                0 => 0,
-                bytes => bytes + widen(SEGMENT_ALIGN) - 1,
-            };
-            let either = |names: &SectionNames| beside(&names.layout).max(beside(&names.stats));
+            let either = |names: &SectionNames| parsing_of(file, names);
             // Of the events, the statistics alone are kept: their layout is given back.
             let events = SectionNames::new(EVENTS, name);
             let events = framed(file, &events) + either(&events);
@@ -201,6 +195,17 @@ fn names<S: ByteSource>(file: &Container<S>) -> impl Iterator<Item = &str> {
 fn section_bytes<S: ByteSource>(file: &Container<S>, section: &str) -> u64 {
     let bytes = file.get(section).map_or(0, |entry| entry.len);
     if bytes > MAX_LAYOUT_BYTES { 0 } else { bytes }
+}
+
+/// The most bytes that parsing the layout and the statistics of the column of these `names`
+/// takes beside what they become: one of the two sections at a time. No reader has framed a
+/// column yet: the count of nulls of each batch fits where that goes.
+fn parsing_of<S: ByteSource>(file: &Container<S>, names: &SectionNames) -> u64 {
+    let of = |section: &str| match section_bytes(file, section) {
+        0 => 0,
+        bytes => bytes + widen(SEGMENT_ALIGN) - 1,
+    };
+    of(&names.layout).max(of(&names.stats))
 }
 
 /// The bytes that the layout of the column of these `names` holds, with what a reader of the
@@ -260,12 +265,66 @@ impl Stated {
     }
 }
 
+/// The weights of a graph in figures, by which a person sees that a mark in them was read
+/// wrongly.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Total {
+    /// The name of their column.
+    pub name: String,
+    /// Their sum, each edge once; `None` on an undirected graph that kept its loops, whose column
+    /// holds the other edges twice.
+    pub sum: Option<f64>,
+    /// The smallest and the largest: of an edge, or of the edges summed into a pair.
+    pub range: (f64, f64),
+}
+
+impl Total {
+    /// Those of the weight column of the graph `file`, its layout and statistics read within
+    /// `memory`; `None` without one, and for a graph without an edge.
+    ///
+    /// # Errors
+    ///
+    /// The source fails, a section is damaged, or `memory` does not hold what is read.
+    pub fn of<S: ByteSource>(
+        file: &Container<S>,
+        memory: &Memory,
+    ) -> Result<Option<Self>, RunError> {
+        let mut record = file.graph_record()?.parameters;
+        let Some(name) = record.remove("weight") else {
+            return Ok(None);
+        };
+        let is = |key: &str, value: &str| record.get(key).is_some_and(|v| v == value);
+        let scopes = [EVENTS, PAIRS[0]].map(|scope| SectionNames::new(scope, &name));
+        let [events, pairs] = &scopes;
+        let names = file.get(&events.layout).map_or(pairs, |_| events);
+        if file.get(&names.layout).is_none() {
+            return Ok(None);
+        }
+        let most = framed(file, names) + parsing_of(file, names);
+        let held = memory.reserve(LAYOUTS, MemoryKind::Anonymous, most);
+        let _held = held.map_err(MemoryError::from)?;
+        let layout = layout(file, names)?;
+        let found = Statistics::of(file, names, &layout)?;
+        let edges = match (is("directed", "true"), is("counts.self_loops", "0")) {
+            (true, _) => Some(1.0),
+            (false, true) => Some(2.0),
+            (false, false) => None,
+        };
+        Ok((layout.rows() > 0).then(|| Self {
+            name,
+            sum: edges.map(|edges| found.sum / edges),
+            range: (found.min, found.max),
+        }))
+    }
+}
+
 /// The values of a column, by its statistics.
 struct Statistics {
     /// Whether each is 1.
     ones: bool,
     min: f64,
     max: f64,
+    sum: f64,
     /// The most that some of the values can add up to, or down to, in any order.
     most: f64,
     nan: bool,
@@ -292,6 +351,7 @@ impl Statistics {
             ones: numbers && range.is_none_or(|r| r == (1.0, 1.0)),
             min,
             max,
+            sum: stats.sum,
             most,
             nan: stats.nan_count > 0,
         })

@@ -15,7 +15,7 @@ fn a_batch_gives_its_columns_back() {
         ..TextOptions::default()
     };
     let reader = TextReader::open_within(
-        MemorySource::new(&b"a,b,x\nc,d,\"y\"\"z\"\n"[..]),
+        MemorySource::new(&b"from,to,x\na,b,x\nc,d,\"y\"\"z\"\n"[..]),
         &options,
         &Memory::unlimited(),
     )

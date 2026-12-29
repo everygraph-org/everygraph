@@ -105,9 +105,14 @@ fn the_layout_sample_of_a_text_stays_within_its_ledger() {
         let header = format!("from,{}to\n", "a,".repeat(499_998));
         let line = |field: &str| format!("{}{field}\n", format!("{field},").repeat(499_999));
         let wide = [header, line("7"), line("7")].concat();
+        // The header has no name that says it: the columns of the rows do.
+        let words = format!("{}a\n", "a,".repeat(999));
+        let line = |field: &str| format!("{}{field}\n", format!("{field},").repeat(999));
+        let guessed = [words, line("7").repeat(200)].concat();
         let two_windows = [raw_frame(0x00, b"1 2\n"), raw_frame(0x68, long.as_bytes())].concat();
         let cases = [
             ("a header of many columns", wide.into_bytes(), 0),
+            ("a header by its rows", guessed.into_bytes(), 0),
             ("short lines", short.clone().into_bytes(), (64 << 10) + 1),
             ("long lines", long.clone().into_bytes(), (3 << 20) + 2),
             // One row in the sample at its largest, after 3 Mi empty lines: the layout
@@ -147,7 +152,7 @@ fn the_layout_sample_of_a_text_stays_within_its_ledger() {
             };
             let (opened, peak, phases, kept) = open(None);
             opened.unwrap();
-            assert_eq!(kept > 0, name == "a header of many columns", "{name}");
+            assert_eq!(kept > 0, name.starts_with("a header"), "{name}");
             #[expect(clippy::print_stderr, reason = "the bytes are the test's report")]
             {
                 eprintln!(
@@ -163,11 +168,8 @@ fn the_layout_sample_of_a_text_stays_within_its_ledger() {
             // The rows of the sample are checked beside it: a row, up to twice its line, and
             // the first problems.
             if sample > 0 {
-                let line = if name == "long lines" {
-                    1 << 20
-                } else {
-                    4 << 10
-                };
+                let row = if name == "long lines" { 1 << 20 } else { 0 };
+                let line = row + (4 << 10);
                 assert!((sample..sample + line).contains(&peak), "{name}: {peak} B");
             }
             assert!(open(Some(peak)).0.is_ok(), "{name}");

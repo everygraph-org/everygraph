@@ -47,6 +47,8 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(graph::process_budget, m)?)?;
     m.add_function(wrap_pyfunction!(read::read, m)?)?;
     m.add_function(wrap_pyfunction!(read::inspect, m)?)?;
+    m.add_function(wrap_pyfunction!(read::is_separator, m)?)?;
+    m.add_function(wrap_pyfunction!(read::is_time_format, m)?)?;
     m.add_function(wrap_pyfunction!(machine_memory, m)?)?;
     m.add_function(wrap_pyfunction!(default_threads, m)?)?;
     m.add_function(wrap_pyfunction!(job_id, m)?)?;

@@ -398,10 +398,18 @@ impl Table {
             Some(Column::Ids(..)) => {
                 Err(PyValueError::new_err(format!("{name} holds identifiers")))
             }
-            None => Err(PyValueError::new_err(format!(
-                "this table has no column {name}: its columns are {}",
-                self.names.join(", ")
-            ))),
+            None => {
+                let columns = self.names.join(", ");
+                // A table of a directed graph has these.
+                let of_direction = ["in_degree", "out_degree"].contains(&name);
+                Err(PyValueError::new_err(match of_direction {
+                    true if !self.graph.file().directed() => format!(
+                        "this graph is undirected, so there is no {name}: its columns are \
+                         {columns}. Read it again with directed=True"
+                    ),
+                    _ => format!("this table has no column {name}: its columns are {columns}"),
+                }))
+            }
         }
     }
 }

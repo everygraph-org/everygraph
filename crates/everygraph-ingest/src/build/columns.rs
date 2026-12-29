@@ -437,7 +437,9 @@ pub(super) fn outputs(columns: &Columns, duplicates: Duplicates) -> Vec<Out> {
         Some(Times::Since1970(text::TimeUnit::Nanoseconds)) => {
             ColumnType::Timestamp(TimeUnit::Nanosecond)
         }
-        Some(Times::Since1970(_) | Times::Dates) => ColumnType::Timestamp(TimeUnit::Microsecond),
+        Some(Times::Since1970(_) | Times::Dates | Times::As(_)) => {
+            ColumnType::Timestamp(TimeUnit::Microsecond)
+        }
     };
     kinds(weight.is_some(), time.is_some(), duplicates)
         .into_iter()

@@ -3,8 +3,8 @@
 //! The plan document of a build (`docs/ux-contract.md` § 3.6).
 
 use everygraph_format::adjacency::list_bytes_bound;
-use everygraph_ingest::build::{self, DirectedFrom, Duplicates, Sample, SelfLoops};
-use everygraph_ingest::text::{Compression, IdType, Layout, TimeUnit, Times};
+use everygraph_ingest::build::{self, Duplicates, Sample, SelfLoops};
+use everygraph_ingest::text::{Compression, Decimal, IdType, Layout, TimeUnit, Times};
 use serde_json::{Value, json};
 
 use super::{BuildPlan, BuildSite, INGEST, PHASES};
@@ -21,14 +21,30 @@ fn read(sample: &Sample) -> bool {
 /// (§ 3.6), so a figure of an input that was not read claims no more than 0 and this.
 const NO_BOUND: u64 = u64::MAX;
 
+/// What the first line of a text read as `layout` was taken for, with the first of its names;
+/// null for what `is_text` is not.
+fn header(layout: &Layout, is_text: bool) -> Option<Value> {
+    let names = layout.header.as_ref();
+    is_text.then(|| {
+        json!({
+            "names": names.map(|names| &names[..names.len().min(OTHERS)]),
+            "first_row": layout.first_row,
+            "from": layout.first_line.name(),
+        })
+    })
+}
+
+/// The most columns that are not read of which the document has the names: a table of very many
+/// makes no document of them.
+const OTHERS: usize = 100;
+
 /// The columns of the input that is read as `layout`: those that are read, then the first of
-/// the others, so that a table of very many does not make a document of them.
+/// the others.
 fn columns(layout: &Layout) -> Vec<Value> {
-    const OTHERS: usize = 100;
     let time = layout.times.map(|times| match times {
         Times::Numbers => "int64",
         Times::Since1970(TimeUnit::Nanoseconds) => "timestamp[ns]",
-        Times::Since1970(_) | Times::Dates => "timestamp[us]",
+        Times::Since1970(_) | Times::Dates | Times::As(_) => "timestamp[us]",
     });
     let read = [
         ("source", Some(layout.source), None),
@@ -246,24 +262,20 @@ impl BuildPlan {
             "input": input,
             "graph": null,
             "detected": {
+                "header": header(layout, site.parquet_files.is_none()),
                 "ids": {
                     "kind": match layout.ids {
                         IdType::String => "text",
                         IdType::Hex => "hex",
                         _ => "integer",
                     },
-                    "note": layout.ids_note(),
+                    "note": layout.ids_said(),
                     "distinct": distinct(sample, site.parquet_files.is_some()),
                 },
                 "nodes": nodes,
                 "edges": {
                     "directed": graph.directed,
-                    "directed_from": match site.directed_from {
-                        DirectedFrom::Caller => "caller",
-                        DirectedFrom::Comment(_) => "comment",
-                        DirectedFrom::ColumnNames => "column names",
-                        DirectedFrom::Default => "default",
-                    },
+                    "directed_from": site.directed_from.name(),
                     "duplicates": match graph.duplicates {
                         Duplicates::Events => "kept as events",
                         Duplicates::Collapse => "collapsed",
@@ -275,6 +287,10 @@ impl BuildPlan {
                     },
                 },
                 "columns": columns(layout),
+                "numbers": layout.numbers.as_ref().map(|numbers| json!({
+                    "decimal": numbers.decimal.map(Decimal::name),
+                    "currency": numbers.currency,
+                })),
                 "comments": {
                     "lines": layout.comments.lines,
                     "first": layout.comments.first,

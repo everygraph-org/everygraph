@@ -12,8 +12,8 @@
 //! `ByteSource` is re-readable.
 //!
 //! - **Plain text** is cut into 4 MiB chunks at page-aligned offsets. A chunk owns the
-//!   lines that start in it: it skips to the first line start and reads past its end up
-//!   to the end of its last line. Chunk boundaries depend on the offsets only, so the
+//!   records that start in it: it skips to the first of them and reads past its end up
+//!   to the end of its last one. Chunk boundaries depend on the offsets only, so the
 //!   batches are the same at any thread count.
 //! - **gzip** (also several members, as `bgzip` writes) is inflated on one core, which
 //!   is the bottleneck: inflate is many times slower than parallel parsing
@@ -28,7 +28,7 @@
 //!   `zstd` command writes (also with `-T`): about half the speed of gzip with the
 //!   pure-Rust decoder.
 //!
-//! Decompressed text is parsed in 32 MiB windows, each cut at line ends into 4 MiB
+//! Decompressed text is parsed in 32 MiB windows, each cut where records end into 4 MiB
 //! pieces that are parsed in parallel. The rows are the same as from the plain file;
 //! the batch boundaries are not.
 //!
@@ -41,9 +41,10 @@
 //! ([`Direction`]). After the head only empty lines are skipped: a line that starts with `#`
 //! is a row.
 //!
-//! A record cannot span lines: a quoted field with a line break in it is reported as an
-//! unclosed quote. A line longer than 1 MiB is an invalid row. Line numbers count from 1 and
-//! include the head and the header, as `docs/ux-contract.md` § 6.1 asks.
+//! A record is a line, or several where a quoted field holds line breaks (module `records` has
+//! the rule). A quote that nothing closes costs its own line, not those after it. A record
+//! longer than 1 MiB is an invalid row. Line numbers count from 1 and include the head and the
+//! header, as `docs/ux-contract.md` § 6.1 asks.
 //!
 //! # Other files
 //!
@@ -64,6 +65,10 @@
 //! ([`Remarks::leading_zeros`]): in the first lines it makes the column text
 //! ([`IdType::Auto`]), and after them its row is invalid ([`ProblemKind::LeadingZero`]).
 //!
+//! A column of `10.0` is one of integers: pandas writes them so when a value of the column is
+//! missing. Each is read as the integer ([`Layout::decimal_id`]), but from 2^53, where its last
+//! digits are lost: the opening is refused ([`TextError::LostDigits`]).
+//!
 //! # Fields
 //!
 //! Every row has as many fields as the header, or else as the first row: another number makes
@@ -72,16 +77,23 @@
 //! a field are not part of it.
 //!
 //! A field that starts with `"` is quoted, as RFC 4180 has it: `""` inside it is one `"`, and
-//! the delimiter may appear in it. Where tabs or blanks separate the fields, whose files are
-//! often written without quotes, it is quoted only when its closing quote ends it too, and
-//! any other field is read as it is written: Wikipedia's clickstream has titles that start
-//! with `"`.
+//! the delimiter and line breaks may appear in it. Where tabs or blanks separate the fields,
+//! whose files are often written without quotes, it is quoted only when its closing quote ends
+//! it too and it holds no delimiter beside a line break, and any other field is read as it is
+//! written: Wikipedia's clickstream has titles that start with `"`.
 //!
 //! # Times
 //!
 //! Whole numbers are kept as they are written, unless the caller gives their unit; dates are
-//! ISO 8601 ([`Times`]). The first rows say which of the two a column has, and a time of the
-//! other form makes its row invalid.
+//! ISO 8601, or in the format that the caller gives ([`TimeFormat`]). The first rows say which
+//! of the two a column has, and a time of the other form makes its row invalid.
+//!
+//! # Numbers
+//!
+//! A weight has the marks of its country, `1.234,56` or `1,234.56`, and a currency sign beside
+//! it is no part of it. The first rows say the form of the column ([`Numbers`]). Where they do
+//! not, `1.500` is never read as one of its two numbers: the opening is refused when it is among
+//! them ([`TextError::UnclearNumbers`]), and its row is invalid after them.
 //!
 //! # Invalid rows
 //!
@@ -97,12 +109,16 @@ mod detect;
 mod fast;
 mod format;
 mod head;
+mod header;
+mod number;
 mod options;
 mod output;
 mod parse;
 #[cfg(feature = "native")]
 mod parts;
+mod records;
 mod time;
+mod time_format;
 pub(crate) mod tuning;
 
 use std::alloc::Allocator;
@@ -111,17 +127,20 @@ use std::io::Read;
 use std::num::NonZeroUsize;
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use everygraph_core::{
     ByteSource, Memory, MemoryKind, Pages, ReadError, Reservation, index, par, widen,
 };
 
 pub use format::Format;
+pub(crate) use header::source_and_target;
+pub use number::{Decimal, Numbers, Unclear};
+pub(crate) use options::column_at;
 pub use options::{
-    Comments, Compression, Delimiter, Direction, Header, IdType, Layout, NodesLayout, OnInvalid,
-    TextOptions, TimeUnit, Times,
+    Comments, Compression, Delimiter, Direction, FirstLine, Header, IdType, Layout, NodesLayout,
+    OnInvalid, TextOptions, TimeUnit, Times,
 };
-pub(crate) use options::{column_at, source_and_target};
 pub use output::{
     Batch, LeadingZeros, Problem, ProblemKind, Remarks, Summary, TextError, TextOutput,
 };
@@ -133,15 +152,17 @@ pub use parts::Parts;
 #[cfg(feature = "native")]
 use parts::{Ended, Part};
 pub(crate) use time::of_float;
+pub use time_format::TimeFormat;
 
 use crate::build::BuildError;
 use crate::ids::Buf;
 use crate::table::{BlockSizes, Columns, Counts as TableCounts, EdgeTable, Edges, Say, Tallies};
 use head::Head;
 use parse::Counts;
+use records::{End, Next, Records};
 use tuning::{TUNING, Tuning};
 
-/// Gives each field of `line`, a line without its end whose fields `delimiter` separates, to
+/// Gives each field of `line`, a record without its line end whose fields `delimiter` separates, to
 /// `visit`, in order and without its quotes: [the rule](self#fields) of every row of a text.
 ///
 /// # Errors
@@ -160,7 +181,34 @@ pub fn fields<'a>(
             Cow::Borrowed(field.value(line))
         });
     };
-    parse::each_field(line, Some(delimiter), each).map_err(|(kind, _)| kind)
+    match parse::each_field(line, Some(delimiter), each) {
+        Ok(_) => Ok(()),
+        Err((kind, _)) => Err(kind),
+    }
+}
+
+/// Where the record at the start of `text` ends, after its line break, its fields separated by
+/// `delimiter`: [the rule](self#lines) of every row of a text, but for records of at most
+/// `longest` bytes. `None` when it is longer, or when `text`, which goes to the end of the input
+/// when it is `whole`, does not hold those bytes and does not say it.
+#[must_use]
+pub fn record_end(text: &[u8], delimiter: u8, longest: usize, whole: bool) -> Option<usize> {
+    let records = Records {
+        limit: longest,
+        ..Records::of_lines(Some(delimiter))
+    };
+    match records.end(text, whole) {
+        End::At(end) if text[..end].trim_suffix(b"\n").len() <= longest => Some(end),
+        _ => None,
+    }
+}
+
+/// The integer that the identifier `id` is when a program wrote it as a decimal, `10` of `10.0`;
+/// `None` for another, and from 2^53, where its last digits are lost.
+#[must_use]
+pub fn integer_of(id: &str) -> Option<&str> {
+    let decimal = parse::decimal_id(id.as_bytes()).filter(|decimal| !decimal.is_lost)?;
+    id.get(..decimal.digits)
 }
 
 /// The weight that the text `b` gives, as a field of a weight column does.
@@ -212,6 +260,7 @@ pub struct TextReader<S> {
     data_start: u64,
     /// Lines before it.
     lines_before: u64,
+    first_rows: [u64; 2],
     max_problems: usize,
     tuning: Tuning,
     /// The budget the reader was opened within.
@@ -226,6 +275,7 @@ pub struct TextReader<S> {
     decoder: AtomicU64,
     /// The plain text of a compressed source, once it was written.
     copy: Option<PlainCopy<S>>,
+    starts: Mutex<Starts>,
 }
 
 /// What a [`TextReader`] holds for as long as it lives: a build reserves it in its own
@@ -405,7 +455,7 @@ impl<S: ByteSource + Sync> TextReader<S> {
             // As much of the text as without the mark.
             complete = more(&mut reader, &mut sample, start, want)?;
         }
-        let mut head = Head::new(options.comments, options.delimiter, compression);
+        let mut head = Head::new(options, compression);
         // Past `SAMPLE` until it holds a header and a row whole, up to two of the longest
         // lines.
         let most = SAMPLE.max(2 * tuning.max_line);
@@ -418,7 +468,7 @@ impl<S: ByteSource + Sync> TextReader<S> {
                 break;
             }
             if passed == 0 {
-                if want == most || detect::holds_a_row(&sample[..want]) {
+                if want == most || detect::holds_a_row(&sample[..want], head.delimiter, &tuning) {
                     break;
                 }
                 want = (2 * want).min(most);
@@ -434,9 +484,15 @@ impl<S: ByteSource + Sync> TextReader<S> {
         sample.truncate(want);
         let decoder = AtomicU64::new(reader.map_or(0, |reader| reader.held()));
         let mut names = reserve(0)?;
-        let found = detect::detect(&sample, complete, two_kinds, head, options, &mut |bytes| {
-            names.try_resize(bytes).map_err(TextError::Budget)
-        })?;
+        let found = detect::detect(
+            &sample,
+            complete,
+            two_kinds,
+            head,
+            options,
+            &tuning,
+            &mut |bytes| names.try_resize(bytes).map_err(TextError::Budget),
+        )?;
         let layout = found.layout;
         // Of the most that the names could hold, what they hold stays reserved.
         if let Some(header) = &layout.header {
@@ -444,7 +500,7 @@ impl<S: ByteSource + Sync> TextReader<S> {
             let kept = header.capacity() * size_of::<String>() + text;
             names.try_resize(widen(kept)).map_err(TextError::Budget)?;
         }
-        let plan = parse::CompiledLayout::new(&layout, options, tuning.max_line);
+        let plan = parse::CompiledLayout::new(&layout, options, &tuning);
         let rows = &sample[found.data..found.rows_end];
         let checked = reserve(plan.checking_bytes(rows))?;
         let (valid, counts) = plan.check(rows);
@@ -461,6 +517,7 @@ impl<S: ByteSource + Sync> TextReader<S> {
                 layout: Box::new(layout),
             });
         }
+        let first_rows = [valid, counts.invalid];
         drop((sample, held, checked));
         Ok(Self {
             source,
@@ -468,6 +525,7 @@ impl<S: ByteSource + Sync> TextReader<S> {
             plan,
             data_start: start + widen(found.data),
             lines_before: found.lines_before,
+            first_rows,
             max_problems: options.max_problems,
             tuning,
             memory: memory.clone(),
@@ -475,6 +533,7 @@ impl<S: ByteSource + Sync> TextReader<S> {
             names,
             decoder,
             copy: None,
+            starts: Mutex::new(Starts::new(start + widen(found.data))),
         })
     }
 
@@ -537,6 +596,12 @@ impl<S: ByteSource + Sync> TextReader<S> {
     #[must_use]
     pub const fn layout(&self) -> &Layout {
         &self.layout
+    }
+
+    /// Of the first rows, those that are valid and those that are not.
+    #[must_use]
+    pub const fn first_rows(&self) -> [u64; 2] {
+        self.first_rows
     }
 
     /// The source.
@@ -667,7 +732,7 @@ impl<S: ByteSource + Sync> TextReader<S> {
         parts
     }
 
-    /// Reads the text of chunk `block` into `buf`, as [`chunk_lines`](Self::chunk_lines)
+    /// Reads the text of chunk `block` into `buf`, as [`chunk_records`](Self::chunk_records)
     /// does.
     fn block_text<A: Allocator>(
         &self,
@@ -675,22 +740,22 @@ impl<S: ByteSource + Sync> TextReader<S> {
         buf: &mut Vec<u8, A>,
     ) -> Result<(Range<usize>, Option<Range<usize>>), ReadError> {
         let Range { start, end } = self.chunk_range(block);
-        self.chunk_lines(start, end, buf)
+        self.chunk_records(block, start..end, buf)
     }
 
-    /// The bytes of the text whose lines chunk `block` of it holds.
+    /// The bytes of the text whose records chunk `block` of it holds: those that start there.
     pub(crate) fn chunk_range(&self, block: usize) -> Range<u64> {
         self.chunk_of(self.text_len(), block)
     }
 
-    /// The bytes whose lines chunk `block` of a text of `len` bytes holds.
+    /// The bytes whose records chunk `block` of a text of `len` bytes holds.
     fn chunk_of(&self, len: u64, block: usize) -> Range<u64> {
         let chunk = widen(self.tuning.chunk);
         let k = self.data_start / chunk + widen(block);
         (k * chunk).max(self.data_start)..((k + 1) * chunk).min(len)
     }
 
-    /// What [`chunk_lines`](Self::chunk_lines) reads of the chunks that a plan samples
+    /// What [`chunk_records`](Self::chunk_records) reads of the chunks that a plan samples
     /// ([`sampled_blocks`]) of the source's text, `len` bytes long: a copy of these parts
     /// alone, for a text whose copy `in_memory` does not fit `memory`, which holds the parts
     /// until [`release`](Self::release). The source is decompressed up to the last of them;
@@ -738,7 +803,7 @@ impl<S: ByteSource + Sync> TextReader<S> {
         }))
     }
 
-    /// The most bytes [`chunk_lines`](Self::chunk_lines) reads: a chunk and the byte
+    /// The most bytes [`chunk_records`](Self::chunk_records) reads: a chunk and the byte
     /// before it, then the rest of its last line in steps, up to the longest line.
     pub(crate) const fn text_bytes(&self) -> usize {
         self.tuning.chunk + 1 + self.tuning.max_line + self.tuning.step
@@ -917,49 +982,129 @@ impl<S: ByteSource + Sync> TextReader<S> {
         }
     }
 
-    /// Reads the lines that start in `start..end` into `buf`. Returns the range of
-    /// `buf` holding whole lines, and the start of a last line too long to read whole.
-    fn chunk_lines<A: Allocator>(
+    /// Reads the records that start in `start..end`, which is chunk `block`, into `buf`. Returns
+    /// the range of `buf` that holds whole records, and the start of a last one too long to
+    /// read whole.
+    fn chunk_records<A: Allocator>(
         &self,
-        start: u64,
-        end: u64,
+        block: usize,
+        Range { start, end }: Range<u64>,
         buf: &mut Vec<u8, A>,
     ) -> Result<(Range<usize>, Option<Range<usize>>), ReadError> {
         let text = self.text();
         let len = text.len();
+        let records = self.records();
         let lead = u64::from(start > self.data_start);
         read_into(text, start - lead, end, buf)?;
-        let first = if lead == 0 {
-            0
-        } else if buf[0] == b'\n' {
-            1
-        } else {
-            match find(b'\n', &buf[1..]) {
-                Some(k) => k + 2,
-                None => return Ok((0..0, None)),
+        let mut first = 0;
+        if lead > 0 {
+            match find(b'\n', buf) {
+                Some(k) if k + 1 < buf.len() => first = k + 1,
+                _ => return Ok((0..0, None)),
             }
-        };
-        if end == len || buf.last() == Some(&b'\n') || first == buf.len() {
+            if !records.is_start(buf, first, end == len) {
+                let at = self.first_record(block, buf)?;
+                if at >= end {
+                    return Ok((0..0, None));
+                }
+                read_into(text, at, end, buf)?;
+                first = 0;
+            }
+        }
+        if end == len {
             return Ok((first..buf.len(), None));
         }
-        let tail = rfind(b'\n', &buf[first..]).map_or(first, |k| first + k + 1);
-        let mut at = end;
+        let (mut last, mut at, upto) = (first, end, buf.len());
         loop {
-            if buf.len() - tail > self.tuning.max_line {
-                return Ok((first..tail, Some(tail..buf.len())));
+            match records.next(buf, last, upto, at == len) {
+                Next::Start(next) => return Ok((first..next, None)),
+                Next::AfterLong(long) => return Ok((first..long, Some(long..buf.len()))),
+                Next::After(record) => last = record,
             }
             let next = (at + widen(self.tuning.step)).min(len);
-            let old = buf.len();
             extend_from(text, at, next, buf)?;
             at = next;
-            if let Some(k) = find(b'\n', &buf[old..]) {
-                buf.truncate(old + k + 1);
-                return Ok((first..buf.len(), None));
-            }
-            if at == len {
-                return Ok((first..buf.len(), None));
+        }
+    }
+
+    /// The rule that ends the records of the text. A copy of parts of it has no byte before
+    /// them and few after, and is only sampled: there each line is a record.
+    fn records(&self) -> Records {
+        Records {
+            quoted: self.copy.as_ref().is_none_or(|copy| copy.whole),
+            ..self.plan.records
+        }
+    }
+
+    /// Where the first record that starts in chunk `block` or after it is, by the text before
+    /// it, which is read into `buf`. A place past the end of the chunk may be before that of
+    /// the record.
+    fn first_record<A: Allocator>(
+        &self,
+        block: usize,
+        buf: &mut Vec<u8, A>,
+    ) -> Result<u64, ReadError> {
+        let Range { start, end } = self.chunk_range(block);
+        for window in [self.tuning.step, self.tuning.chunk] {
+            let from = start.saturating_sub(widen(window)).max(self.data_start);
+            let whole = self.read_around(from, start, buf)?;
+            let known = (from == self.data_start).then_some(0);
+            let sure = (self.records()).sure_start(buf, index(start - from), whole);
+            if let Some(sure) = sure.or(known) {
+                return self.follow(from, sure, start, end, buf);
             }
         }
+        let mut starts = self.starts.lock().unwrap_or_else(PoisonError::into_inner);
+        starts.of(block, |block, from| {
+            let start = self.chunk_range(block).start;
+            if from >= start {
+                return Ok(from);
+            }
+            self.read_around(from, start, buf)?;
+            self.follow(from, 0, start, self.text_len(), buf)
+        })
+    }
+
+    /// Reads the text into `buf` from `from` until the longest record that starts before `to`
+    /// is there; whether that is to its end.
+    fn read_around<A: Allocator>(
+        &self,
+        from: u64,
+        to: u64,
+        buf: &mut Vec<u8, A>,
+    ) -> Result<bool, ReadError> {
+        let len = self.text_len();
+        let end = len.min(to + widen(self.tuning.max_line) + 1);
+        read_into(self.text(), from, end, buf)?;
+        Ok(end == len)
+    }
+
+    /// Where the first record at `at` or after it starts, from the one at `record` of `buf`,
+    /// which holds the text from `from` as [`read_around`](Self::read_around) left it; `upto`
+    /// when that is before the end of a record that is too long.
+    fn follow<A: Allocator>(
+        &self,
+        from: u64,
+        record: usize,
+        at: u64,
+        upto: u64,
+        buf: &mut Vec<u8, A>,
+    ) -> Result<u64, ReadError> {
+        let len = self.text_len();
+        let mut end = from + widen(buf.len());
+        let next = (self.records()).next(buf, record, index(at - from), end == len);
+        if let Next::Start(start) = next {
+            return Ok(from + widen(start));
+        }
+        while end < upto {
+            let next = (end + widen(self.tuning.chunk)).min(upto);
+            read_into(self.text(), end, next, buf)?;
+            if let Some(k) = find(b'\n', buf) {
+                return Ok(end + widen(k) + 1);
+            }
+            end = next;
+        }
+        Ok(upto)
     }
 
     fn read_stream<T, F>(
@@ -998,10 +1143,10 @@ impl<S: ByteSource + Sync> TextReader<S> {
                     }
                 }
             }
-            let cut = if eof {
-                buf.len()
-            } else {
-                rfind(b'\n', &buf).map_or(0, |k| k + 1)
+            let records = self.plan.records;
+            let cut = match records.next(&buf, 0, buf.len(), eof) {
+                Next::Start(end) => end,
+                Next::AfterLong(record) | Next::After(record) => record,
             };
             if cut == 0 {
                 if eof {
@@ -1016,7 +1161,7 @@ impl<S: ByteSource + Sync> TextReader<S> {
                 }
                 continue;
             }
-            let pieces = split_lines(&buf[..cut], tuning.piece);
+            let pieces = split_records(&buf[..cut], records, tuning.piece);
             let parts = par::map_ranges(pieces.len() - 1, ONE, |range| {
                 self.parse(&buf[pieces[range.start]..pieces[range.start + 1]], None, f)
             });
@@ -1031,21 +1176,61 @@ impl<S: ByteSource + Sync> TextReader<S> {
     }
 }
 
-/// Boundaries of pieces of about `size` bytes that end at line ends; `text` ends at a
-/// line end or at the end of the input.
-fn split_lines(text: &[u8], size: usize) -> Vec<usize> {
+/// Boundaries of pieces of about `size` bytes that end where a record of `text`, whole
+/// records, does.
+fn split_records(text: &[u8], records: Records, size: usize) -> Vec<usize> {
     let mut bounds = vec![0];
     let mut at = 0;
     while at < text.len() {
-        let from = at + size.min(text.len() - at);
-        at = if from >= text.len() {
-            text.len()
-        } else {
-            find(b'\n', &text[from - 1..]).map_or(text.len(), |k| from + k)
+        at = match records.next(text, at, text.len().min(at + size), true) {
+            Next::Start(next) => next,
+            Next::AfterLong(_) | Next::After(_) => text.len(),
         };
         bounds.push(at);
     }
     bounds
+}
+
+/// Where the first record of the last chunks asked for starts, in a text that says it nowhere
+/// but at its start ([`records`]): each from the one before, so that the text is followed once
+/// for a whole read, whatever the threads that ask.
+#[derive(Debug)]
+struct Starts {
+    /// That of the first chunk.
+    first: u64,
+    last: usize,
+    /// That of chunk `k` is at `k % Self::KEPT`.
+    at: [u64; Self::KEPT],
+}
+
+impl Starts {
+    /// More than the threads that read the chunks of a text at once.
+    const KEPT: usize = 256;
+
+    const fn new(data_start: u64) -> Self {
+        Self {
+            first: data_start,
+            last: 0,
+            at: [data_start; Self::KEPT],
+        }
+    }
+
+    /// That of chunk `block`; `next` gives that of a chunk from that of the one before.
+    fn of(
+        &mut self,
+        block: usize,
+        mut next: impl FnMut(usize, u64) -> Result<u64, ReadError>,
+    ) -> Result<u64, ReadError> {
+        if block + Self::KEPT <= self.last {
+            (self.last, self.at[0]) = (0, self.first);
+        }
+        while self.last < block {
+            let start = next(self.last + 1, self.at[self.last % Self::KEPT])?;
+            self.last += 1;
+            self.at[self.last % Self::KEPT] = start;
+        }
+        Ok(self.at[block % Self::KEPT])
+    }
 }
 
 /// The memory one block is read in ([`TextReader::read_block_into`]): its text and the
@@ -1376,8 +1561,4 @@ fn drop_first<A: Allocator>(buf: &mut Vec<u8, A>, n: usize) {
 
 fn find(byte: u8, haystack: &[u8]) -> Option<usize> {
     fast::find_any([byte], haystack)
-}
-
-fn rfind(byte: u8, haystack: &[u8]) -> Option<usize> {
-    haystack.iter().rposition(|&b| b == byte)
 }

@@ -126,6 +126,7 @@ dependencies = [
  "everygraph-core",
  "everygraph-format",
  "flate2",
+ "memchr",
  "ruzstd",
  "snap",
  "xxhash-rust",

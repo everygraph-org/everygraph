@@ -2,9 +2,9 @@
 
 //! The head of a text: the lines before its header or its first row.
 
-use super::format::konect;
+use super::format::{is_konect, konect};
 use super::parse::{EXCERPT, each_field, is_blank, is_empty};
-use super::{Comments, Compression, Delimiter, Direction, find};
+use super::{Comments, Compression, Delimiter, Direction, TextOptions, find};
 
 /// The delimiters that a text is looked at for, in order; blanks are the last.
 pub(super) const DELIMITERS: [Option<u8>; 5] =
@@ -15,10 +15,13 @@ pub(super) const DELIMITERS: [Option<u8>; 5] =
 pub(super) struct Head {
     /// The compression of the text that they were read from.
     pub(super) compression: Compression,
+    /// The lines to pass over, whatever they are.
+    skip: u64,
     /// Whether lines that start with `#` or `%` are comments.
     comments: bool,
-    /// The separator that was asked for.
-    asked: Option<Option<u8>>,
+    /// The separator: the one asked for, else the one that the first line says, of Excel or of
+    /// KONECT.
+    pub(super) delimiter: Delimiter,
     /// Whether the start of the text is inside a comment, longer than all that is looked at.
     within: bool,
     /// Whether a comment has no end but has a `\r` in it: the lines of the text end so.
@@ -30,20 +33,17 @@ pub(super) struct Head {
     first: Option<String>,
     pub(super) direction: Option<Direction>,
     /// The numbers of fields, as bits, of the comments that have no blank after their first
-    /// byte: with the separator asked for, else with each of [`DELIMITERS`].
+    /// byte: with the separator, where that is known, else with each of [`DELIMITERS`].
     fields: [u64; DELIMITERS.len()],
 }
 
 impl Head {
-    pub(super) fn new(comments: bool, delimiter: Delimiter, compression: Compression) -> Self {
+    pub(super) fn new(options: &TextOptions, compression: Compression) -> Self {
         Self {
             compression,
-            comments,
-            asked: match delimiter {
-                Delimiter::Auto => None,
-                Delimiter::Whitespace => Some(None),
-                Delimiter::Byte(d) => Some(Some(d)),
-            },
+            skip: options.skip_lines,
+            comments: options.comments,
+            delimiter: options.delimiter,
             within: false,
             carriage_returns: false,
             lines: 0,
@@ -54,8 +54,8 @@ impl Head {
         }
     }
 
-    /// Passes over the comments and the empty lines at the start of `text`, whose last line
-    /// may go on unless `complete`. Returns the bytes of the lines passed over. When `text`
+    /// Passes over the lines to skip, then the comments and the empty lines, at the start of
+    /// `text`, whose last line may go on unless `complete`. Returns the bytes of the lines passed over. When `text`
     /// is the `most` that is looked at, it passes over the part of a comment that fills it.
     pub(super) fn pass(&mut self, text: &[u8], complete: bool, most: bool) -> usize {
         let mut at = 0;
@@ -63,18 +63,24 @@ impl Head {
             let rest = &text[at..];
             let end = find(b'\n', rest);
             let start = rest.iter().find(|&&b| !is_blank(b));
-            let comment = self.comments && matches!(start, Some(b'#' | b'%'));
+            let skipped = self.lines < self.skip;
+            let comment = skipped || self.comments && matches!(start, Some(b'#' | b'%'));
             let next = match end {
                 Some(k) => k + 1,
                 None if complete || self.within || most && at == 0 && comment => rest.len(),
                 None => return at,
             };
             let line = rest[..next].trim_ascii_end();
-            if !self.within && !is_empty(line, None) {
-                if !comment {
+            if !self.within && !skipped && !is_empty(line, None) {
+                if comment {
+                    self.comment(line);
+                } else if let Some(separator) = of_excel(line).filter(|_| self.lines == 0) {
+                    if self.delimiter == Delimiter::Auto {
+                        self.delimiter = Delimiter::Byte(separator);
+                    }
+                } else {
                     return at;
                 }
-                self.comment(line);
             }
             if comment || self.within {
                 self.carriage_returns = end.is_none() && line.contains(&b'\r');
@@ -91,7 +97,11 @@ impl Head {
             let start = &line[..line.len().min(EXCERPT)];
             self.first = Some(String::from_utf8_lossy(start).into_owned());
         }
-        // KONECT says it on the first line of a file.
+        // KONECT writes blanks and tabs in one row: both separate its fields.
+        if self.lines == 0 && self.delimiter == Delimiter::Auto && is_konect(line) {
+            self.delimiter = Delimiter::Whitespace;
+        }
+        // It says the direction on the first line of a file too.
         self.direction = (self.direction)
             .or_else(|| (self.lines == 0).then(|| of_konect(line)).flatten())
             .or_else(|| of_snap(line));
@@ -104,7 +114,12 @@ impl Head {
             return;
         }
         for (fields, delimiter) in self.fields.iter_mut().zip(DELIMITERS) {
-            if let Some(count) = count(line, self.asked.unwrap_or(delimiter)) {
+            let delimiter = match self.delimiter {
+                Delimiter::Auto => delimiter,
+                Delimiter::Whitespace => None,
+                Delimiter::Byte(d) => Some(d),
+            };
+            if let Some(count) = count(line, delimiter) {
                 *fields |= 1 << count.min(63);
             }
         }
@@ -118,13 +133,25 @@ impl Head {
             // Two fields or more.
             None => fields > 0b11,
         };
-        let same = |d: Option<u8>| columns.is_none() || self.asked.is_some() || d == delimiter;
+        let asked = self.delimiter != Delimiter::Auto;
+        let same = |d: Option<u8>| columns.is_none() || asked || d == delimiter;
         let may_be_rows = (self.fields.into_iter().zip(DELIMITERS)).any(|(f, d)| same(d) && of(f));
         Comments {
             lines: self.passed,
             first: self.first,
             may_be_rows,
         }
+    }
+}
+
+/// The separator that a first line `sep=;` tells Excel, which other programs write for it.
+fn of_excel(line: &[u8]) -> Option<u8> {
+    let line = line
+        .strip_prefix(b"\"")
+        .map_or(line, |line| line.trim_suffix(b"\""));
+    match line.split_at_checked(4)? {
+        (word, &[separator]) if word.eq_ignore_ascii_case(b"sep=") => Some(separator),
+        _ => None,
     }
 }
 
