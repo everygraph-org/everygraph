@@ -11,7 +11,7 @@ use everygraph_kernels::operation::{Access, Call, Needs, Regime, Representation,
 use super::cost::{self, HeldRep};
 use super::read_mode::{ReadWhy, Resident, files, in_place, page_cache, read_mode};
 use super::{
-    Estimate, GraphFacts, Machine, OPENING, Origin, Phase, Plan, PlanHolder, RESULT, Request,
+    Estimate, GraphFacts, Keep, Machine, OPENING, Origin, Phase, Plan, PlanHolder, RESULT, Request,
     RunCounts, Stage, Tier, advice, total,
 };
 use crate::represent::{self, Derived};
@@ -253,7 +253,7 @@ fn planned(c: &Choice<'_>) -> Plan {
         .into_iter()
         .map(|(name, holders)| Stage::new(name, holders, threads.get(), files))
         .collect();
-    let stored = call.result(shape(graph)).stored;
+    let stored = call.result(shape(graph)).stored && request.keep != Keep::Apart;
     Plan {
         call: call.clone(),
         needs: c.needs,
@@ -479,15 +479,18 @@ impl<'a> Choice<'a> {
         (beside, drops)
     }
 
-    /// Adds to each of the run's `stages` what they all hold: the open file's indexes and
-    /// what the session keeps `beside` the run.
+    /// Adds to each of the run's `stages` what they all hold: the open file's indexes, the
+    /// nodes that the call was given, and what the session keeps `beside` the run.
     fn hold_in_every_stage(&self, stages: &mut Stages, beside: &[PlanHolder]) {
-        let indexes = PlanHolder {
+        let nodes = self.call.args().nodes_bytes();
+        let holder = |name, bytes| PlanHolder {
             before: true,
-            ..PlanHolder::exact("graph indexes", self.graph.held)
+            ..PlanHolder::exact(name, bytes)
         };
+        let indexes = holder("graph indexes", self.graph.held.saturating_sub(nodes));
+        let nodes = (nodes > 0).then(|| holder("nodes given", nodes));
         for (_, s) in stages.iter_mut() {
-            s.insert(0, indexes);
+            s.splice(0..0, std::iter::once(indexes).chain(nodes));
             s.extend(beside);
         }
     }

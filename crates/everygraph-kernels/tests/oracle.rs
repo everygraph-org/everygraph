@@ -47,7 +47,7 @@ use everygraph_kernels::edge_map::{
     Buckets, Compressed, EdgeMap, Raw, Settings, Source, View, set_tasks_bytes,
 };
 use everygraph_kernels::operation::{
-    Call, Counts, Entry, KernelInput, KernelSource, Representation, Value,
+    Call, Counts, Entry, KernelInput, KernelSource, NodeList, Representation, Value,
 };
 use everygraph_kernels::pagerank::{self, Eigenvector, PullLists};
 use everygraph_kernels::result::{Column, Fact, Output as RunOutput, is_valid};
@@ -184,7 +184,12 @@ fn registered(k: &Kernel) -> Option<(Call, Part)> {
                 ("max_iter", Value::Count(PAGERANK_ITERATIONS)),
             ];
             if !personalize.is_empty() {
-                given.push(("personalize", Value::Nodes(personalize.clone())));
+                given.push((
+                    "personalize",
+                    Value::Nodes(
+                        NodeList::new(personalize.iter().copied(), &Memory::unlimited()).unwrap(),
+                    ),
+                ));
             }
             if *weighted {
                 given.push(("weight", Value::Choice("edges")));

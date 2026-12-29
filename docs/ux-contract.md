@@ -2666,7 +2666,8 @@ Three patterns, and no others.
   part fits, else between words, and goes on under itself. A command, here and in every other
   text, can be pasted: a name is one word of the shell, quoted where it needs it; a path that
   starts with `-` is `./-…`, a value that does is `--weight=-w`; and a name with a control
-  character is `$'…'`, which bash, zsh and ksh read.
+  character is `$'…'`, which bash, zsh and ksh read. On Windows the quotes are double, which
+  PowerShell and `cmd.exe` both read, and a control character is left out.
 - **M-3** In Python the same error is an exception. The class name stands where the headline
   stands, the ways forward are calls, and `str()` of the exception is the whole text, so a
   log or a traceback carries everything:
@@ -3358,6 +3359,10 @@ Plain sentences with no symbol, each fixed:
 | Dry run | `Dry run: nothing was written.` |
 | A file was up to date | `transfers.eg is up to date with transfers.csv: opened, not rebuilt.` |
 | A result came from the file | `full result: transfers.eg (cached) · export with --out pagerank.parquet` (dim, under a table on a terminal) |
+| A result is printed that no file keeps | `not kept in transfers.eg: the next call computes it again`, and after `--no-keep` or `keep=False` `not kept in transfers.eg, as asked` (dim, under a table) |
+| Components or communities are printed, a row for each | `each node's component: --out components.parquet` (dim, under a table on a terminal) |
+| Nodes given to a call are not in the graph, and their rows are empty (Python) | `2 given not in the graph` (in the footer of the table) |
+| A copy without results | `✓ to-share.eg · 7.6 GB · the graph alone: 3 results left out · 38 s` |
 | The process peaked above its budget only by pages of the graph file | `the process peaked at 9.4 GB resident: the run held 3.9 GB, within its 4.0 GB budget; the rest are pages of lj.eg that the system can drop` (dim, on standard error, without `--json`). It is said only where it is known to be true: on Linux, not for a graph file held in memory, whose pages the system cannot drop, and not in Python, where the interpreter's memory is outside the ledger |
 | Serving the map: `planned #722` | `Serving on http://127.0.0.1:7461 (this computer only) — opening your browser.` then `Ctrl-C to stop.` (dim) |
 
@@ -3386,6 +3391,27 @@ typing error. With `--json`, every outcome also puts exactly one document on sta
 - **T-8** One word, one meaning: "budget" is memory; "limit" is a count of nodes or rows that
   a query returns, never memory or time; "timeout" is seconds; "scratch" is temporary disk;
   "kept" is finished work that will not be repeated; "cut short" is a partial answer.
+
+### 6.6 The first rows
+
+A person who asks for the first rows of a result asks what it is about. So each operation
+declares them, with no default, and `--top N` and Python's `.top(N)` follow:
+
+| Operation | First rows |
+|---|---|
+| `pagerank` | the highest score |
+| `kcore` | the highest core |
+| `degrees` | the highest `degree`, also with a weight column; the highest `out_degree` where the file has no lists of incoming edges |
+| `triangles` | the most `triangles`; with `use_direction`, the highest `clustering` |
+| `components`, `communities` | a row for each group, with its number and its `nodes`, the largest first |
+| `bfs` | the nearest to the source, the source first |
+
+- A tie keeps the order of the graph, and of groups the order of their numbers. A row without a
+  value is not among them.
+- `components` and `communities` print their groups without `--top` too. The first nodes of the
+  largest one all say 0, which answers nothing. The group of each node leaves through `--out`,
+  and in Python the table has it.
+- `by=` in Python takes any column, the largest first.
 
 ---
 

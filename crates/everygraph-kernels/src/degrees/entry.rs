@@ -7,7 +7,7 @@ use everygraph_core::{Memory, NodeArray, usize_of};
 use super::{Loop, degrees, weighted_degrees};
 use crate::edge_map::{Error, Source};
 use crate::operation::{
-    Args, Bytes, Capabilities, Category, Column, ColumnSpec, Counts, Entry, Holder, Kernel,
+    Args, Bytes, Capabilities, Category, Column, ColumnSpec, Counts, Entry, First, Holder, Kernel,
     KernelInput, Needs, Output, Param, Pass, Representation, ResultColumnType, Returns, Schema,
     Shape, Times, Usage, Work,
 };
@@ -37,7 +37,6 @@ pub(crate) static ENTRY: Entry = Entry::new(
 )
 .params(&PARAMS)
 .rows("nodes")
-.ranked_by(Representation::DEGREE)
 .sheet(Capabilities::STABLE)
 .needs(|args, _| {
     let needs = Needs::OUT
@@ -84,13 +83,13 @@ fn result(args: &Args, shape: Shape) -> Schema {
         WEIGHTED,
     ];
     let weighted = usize::from(args.column().is_some());
-    let columns: &'static [ColumnSpec] = match (shape.directed, shape.in_lists) {
-        (false, _) => &UNDIRECTED[..1 + weighted],
-        (true, false) => &OUT,
-        (true, true) => &BOTH[..3 + weighted],
+    let (columns, first): (&'static [ColumnSpec], _) = match (shape.directed, shape.in_lists) {
+        (false, _) => (&UNDIRECTED[..1 + weighted], Representation::DEGREE),
+        (true, false) => (&OUT, OUT_DEGREE.name),
+        (true, true) => (&BOTH[..3 + weighted], Representation::DEGREE),
     };
     // A directed graph's columns depend on the lists its file holds.
-    let schema = Schema::nodes(columns);
+    let schema = Schema::nodes(columns, First::Highest(first));
     if shape.directed {
         schema.unstored()
     } else {

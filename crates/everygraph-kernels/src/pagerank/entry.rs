@@ -8,8 +8,8 @@ use super::{PageRank, PullLists, pagerank, strength};
 use crate::edge_map::{Error, Source, one_segment};
 use crate::operation::{
     Arg, Args, Bytes, Capabilities, Category, Column, ColumnSpec, Counts, Entry, Fact, FactSpec,
-    FactType, Holder, Kernel, KernelInput, Lists, Literal, Needs, Output, Param, Pass, Range,
-    Representation, ResultColumnType, Returns, Schema, Shape, Times, Usage, Work, kind,
+    FactType, First, Holder, Kernel, KernelInput, Lists, Literal, Needs, Output, Param, Pass,
+    Range, Representation, ResultColumnType, Returns, Schema, Shape, Times, Usage, Work, kind,
 };
 
 static PARAMS: [Param; 6] = [
@@ -80,7 +80,11 @@ fn result(args: &Args, _: Shape) -> Schema {
             "whether the change fell below tol",
         ),
     ];
-    let schema = Schema::nodes(if low(args) { &LOW } else { &FULL }).facts(&FACTS);
+    let schema = Schema::nodes(
+        if low(args) { &LOW } else { &FULL },
+        First::Highest("pagerank"),
+    )
+    .facts(&FACTS);
     // A personalized result is one per seed set.
     if args.get(PERSONALIZE).is_none() {
         schema

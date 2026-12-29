@@ -18,6 +18,7 @@ import pytest
 from conftest import write_edges
 
 import everygraph as eg
+from everygraph import _operations
 
 
 def by_node(table, column):
@@ -357,6 +358,53 @@ def test_degrees_of_unknown_identifiers_are_null_rows(small):
     assert rows[0] == rows[2] == {"node": known, "degree": g_nx.degree(known)}
     assert rows[1] == {"node": None, "degree": None}
     assert t.meta["unknown"] == 1
+    assert repr(t).endswith("3 rows · in the order of the nodes given · 1 given not in the graph")
+    known_only = g.degrees([known], progress=False)
+    assert known_only.meta["unknown"] == 0 and "not in the graph" not in repr(known_only)
+    assert len(g.degrees([], progress=False)) == 0
+
+
+def test_a_set_with_an_unknown_node_stops_the_call(small):
+    """The scores for other nodes than the ones asked for would be another result. A plan
+    says that a set was given, and not the numbers that the graph has for its nodes."""
+    g_nx, path = small
+    g = eg.read(path, progress=False)
+    known = sorted(g_nx.nodes())[0]
+    with pytest.raises(eg.UnknownNode, match="2 of the 3 given") as e:
+        g.pagerank(personalize=["zz", known, "yy"], progress=False)
+    assert e.value.node == "zz"
+    assert g.pagerank(personalize=[known], dry_run=True).to_dict()["parameters"]["personalize"] is True
+
+
+def test_a_set_of_nodes_is_held_once(tmp_path):
+    """The run holds no more beyond its ledger with a set of every node, each given twice,
+    than with one node, and the ranks are those of the set."""
+    n = 400_000
+    (tmp_path / "g.csv").write_text("a,b\n" + "".join(f"{v},{v + 1}\n" for v in range(0, n, 2)))
+    g = eg.read(tmp_path / "g.csv", directed=False, progress=False, threads=1)
+
+    def ranks(nodes):
+        t = g.pagerank(personalize=nodes, tol=1e-12, max_iter=1000, progress=False, threads=1)
+        return pa.table(t)["pagerank"].to_pylist(), t.meta["run"]["untracked_peak_bytes"]
+
+    (_, one), (every, all_) = ranks([7]), ranks([*range(n), *range(n)])
+    assert all(abs(score - 1 / n) < 1e-12 for score in every)
+    assert all_ <= one + 512 * 1024 < one + 4 * n / 2, (one, all_)
+    plan = g.pagerank(personalize=range(n), dry_run=True, threads=1).to_dict()
+    assert "nodes given" in json.dumps(plan)
+    few, _ = ranks(range(1000, 3000))
+    assert [round(score * 2000, 8) for score in few] == [float(1000 <= v < 3000) for v in range(n)]
+
+
+def test_weights_of_a_node_set_are_refused(small):
+    """`personalize={node: weight}` asks for shares that no operation takes: it is refused
+    before any work, and never read as the nodes alone."""
+    g_nx, path = small
+    g = eg.read(path, progress=False)
+    weights = dict.fromkeys(sorted(g_nx.nodes())[:2], 0.5)
+    with pytest.raises(TypeError, match="takes no weights"):
+        g.pagerank(personalize=weights, progress=False)
+    assert len(g.pagerank(personalize=list(weights), progress=False)) == len(g_nx)
 
 
 def test_negative_integers_are_found_as_integers(tmp_path):
@@ -366,10 +414,19 @@ def test_negative_integers_are_found_as_integers(tmp_path):
     assert len(g.bfs(5, progress=False)) == 3
 
 
-def test_top_of_a_bfs_ranks_by_distance(small):
+def test_top_of_a_bfs_is_the_nearest_nodes(small):
+    """The source first, and without `by` only: `by` ranks the largest first."""
     g_nx, path = small
-    t = eg.read(path, progress=False).bfs(min(g_nx.nodes()), progress=False).top(1)
-    assert t.columns == ["node", "distance", "parent", "rank"]
+    source = min(g_nx.nodes())
+    t = eg.read(path, progress=False).bfs(source, progress=False)
+    near = t.top(3)
+    assert near.columns == ["node", "distance", "parent", "rank"]
+    distance = nx.single_source_shortest_path_length(g_nx, source)
+    assert pa.table(near)["node"][0].as_py() == source
+    assert pa.table(near)["distance"].to_pylist() == sorted(distance.values())[:3]
+    assert "by distance, the smallest first" in repr(near)
+    far = pa.table(t.top(1, by="distance"))["distance"].to_pylist()
+    assert far == [max(distance.values())]
 
 
 def test_kernel_events_follow_the_event_schema(small, validate):
@@ -444,7 +501,7 @@ def test_a_plan_says_where_its_budget_was_set_and_the_node_as_given(tmp_path, sm
     assert fits(eg.open(tmp_path / "g.eg").explain("pagerank")).endswith(" of 2.0 GB budget (EVERYGRAPH_MEMORY)")
     # A node whose number in the graph is not its identifier.
     first = next(iter(nx_graph.nodes()))
-    source = next((n for n in nx_graph.nodes() if opened._native.lookup([n])[0] != n), first)
+    source = next((n for n in nx_graph.nodes() if opened._native.lookup(n) != n), first)
     plan = opened.explain("bfs", source=source)
     assert repr(plan).splitlines()[0] == f"Plan for bfs() on g.eg — source {source}"
     assert plan.to_dict()["parameters"]["source"] == source
@@ -673,6 +730,9 @@ def test_components_match_networkx_and_are_numbered_by_size(small):
     sizes = pa.table(wcc.sizes())
     assert sizes.column_names == ["component", "nodes"]
     assert sizes["nodes"].to_pylist() == [len(p) for p in parts]
+    first = pa.table(wcc.top(2))
+    assert first.column_names == ["component", "nodes", "rank"]
+    assert first["nodes"].to_pylist() == [len(p) for p in parts][:2]
     assert wcc.meta["components"] == len(parts)
     with pytest.raises(eg.Unsupported) as e:
         g.components(strong=True, progress=False)
@@ -1181,3 +1241,34 @@ def test_the_result_event_compares_the_peak_with_what_the_plan_counted_for_it(tm
         assert again.meta["run"] == run, name
         whole = plan["estimate"]["peak_memory_bytes"]["value"] - events[-1]["peak_memory_bytes"]
         assert 0 <= served["absolute"] < whole, name
+
+
+def test_a_call_that_keeps_nothing_leaves_the_file_as_it_is(tmp_path):
+    """`keep=False` neither reads nor writes a kept result; `recompute=True` computes the one
+    that the file has again."""
+    path = write_edges(tmp_path / "k.csv", [(0, 1), (1, 2), (2, 0), (2, 3)], header=None)
+    g = eg.read(path, out=tmp_path / "k.eg", progress=False)
+    kept = [op for op in _operations.LISTING.values() if op["kept"][0]]
+    assert len(kept) >= 5
+    for op in kept:
+        call = getattr(g, op["name"])
+        computed = []
+        for _ in ("without the result", "with it"):
+            before = g.file.read_bytes()
+            table = call(keep=False, progress=False)
+            assert table.meta["cached"] is False
+            assert repr(table).endswith("not kept in k.eg, as asked")
+            assert g.file.read_bytes() == before
+            computed.append(pa.table(table).to_pydict())
+            assert call(progress=False).meta["cached"] is (g.file.read_bytes() == before)
+        assert computed[0] == computed[1]
+        assert call(progress=False).meta["cached"] is True
+        before = g.file.read_bytes()
+        again = call(recompute=True, progress=False)
+        assert again.meta["cached"] is False and "not kept" not in repr(again)
+        assert g.file.read_bytes() != before
+        assert pa.table(again).to_pydict() == computed[0]
+    with pytest.raises(ValueError, match="not both"):
+        g.kcore(keep=False, recompute=True)
+    with pytest.raises(TypeError):
+        g.bfs(0, keep=False)

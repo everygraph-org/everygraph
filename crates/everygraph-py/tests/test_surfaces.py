@@ -189,6 +189,28 @@ def test_every_operation_gives_the_same_plan_and_bits_on_both_surfaces(tmp_path,
 
 
 @pytest.mark.parametrize("directed", [False, True], ids=["undirected", "directed"])
+def test_a_table_writes_the_file_that_run_writes(tmp_path, directed):
+    """`Table.write` of each call of each operation, in each format, on names that a format has
+    to quote: byte for byte the file of `run --out`."""
+    (tmp_path / "g.csv").write_text('from,to,w\n"a, b",a,1.5\na,c,2\nc,"a, b",0.25\nd,"\u00e9 ""q""",3\nh,h,1\n')
+    built = command(tmp_path, "ingest", "g.csv", "--weight", "w", "--directed" if directed else "--undirected")
+    assert built.returncode == 0, built.stderr.decode()
+    g = eg.open(tmp_path / "g.eg")
+    written = 0
+    for name, words, keywords in calls(json.loads(command(tmp_path, "--json-usage").stdout)):
+        if command(tmp_path, "explain", name, "g.eg", *words).returncode != 0:
+            continue
+        table = getattr(g, name)(**keywords, progress=False)
+        for ending in ("csv", "json", "arrow", "parquet"):
+            ran = command(tmp_path, "run", name, "g.eg", *words, "--out", f"by-command.{ending}", "--overwrite")
+            assert ran.returncode == 0, ran.stderr.decode()
+            path = table.write(tmp_path / f"by-python.{ending}", overwrite=True)
+            assert path.read_bytes() == (tmp_path / f"by-command.{ending}").read_bytes(), (name, words, ending)
+            written += 1
+    assert written >= 4 * 6
+
+
+@pytest.mark.parametrize("directed", [False, True], ids=["undirected", "directed"])
 def test_a_larger_graph_plans_the_same_threads_and_regime_on_both_surfaces(tmp_path, directed):
     """On 200,000 edges the plans take the 2 threads given, which the 8 nodes above do
     not: a surface that hands the planner other threads than its own is caught."""

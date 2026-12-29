@@ -43,10 +43,11 @@
     clippy::disallowed_macros
 )]
 
+use everygraph_core::Memory;
 use everygraph_kernels::operation::{
-    ArgError, Call, ColumnSpec, Entry, Literal, Range, Shape, Type, Value,
+    ArgError, Call, ColumnSpec, Entry, Literal, NodeList, Range, Shape, Type, Value,
 };
-use everygraph_kernels::result::{Domain, FactSpec};
+use everygraph_kernels::result::{Domain, FactSpec, First};
 use serde_json::{Value as Json, json};
 
 pub mod hints;
@@ -154,6 +155,11 @@ pub struct Listed {
     pub directed: &'static [ColumnSpec],
     /// What the rows of its result are.
     pub domain: Domain,
+    /// What a person sees first of its result.
+    pub first: First,
+    /// Whether a graph file keeps its result: that of an undirected graph, and that of a
+    /// directed one (`docs/api-sketch.md` § 2.8).
+    pub kept: [bool; 2],
     /// The facts its run measures.
     pub facts: &'static [FactSpec],
 }
@@ -164,7 +170,9 @@ impl Listed {
     /// `choice`, `property`), `choices`, `column` (whether it takes the name of a column of
     /// the edges too), `required`, `default`, `doc`, `range` (its two
     /// ends, `null` for an end at infinity, or `null`) and `range_text`; `rows`, the
-    /// parameter that selects the rows of its result, or `null`; `flags`, each
+    /// parameter that selects the rows of its result, or `null`; `first`, `[end, column]` of what
+    /// a person sees first ([`First`]), an end `highest`, `lowest` or `groups`; `kept`,
+    /// whether a file keeps the result of an undirected graph, and of a directed one; `flags`, each
     /// `[flag, the entry it selects, listed the same way]`; `columns` and
     /// `directed_columns`, each `[name, doc]`; and `facts`, each `[name, doc]`.
     #[must_use]
@@ -218,7 +226,8 @@ impl Listed {
             "domain": self.domain.name(),
             "params": params,
             "rows": entry.rows,
-            "ranked_by": entry.ranked_by,
+            "first": [self.first.name(), self.first.column()],
+            "kept": self.kept,
             "flags": self
                 .flags
                 .iter()
@@ -290,6 +299,8 @@ fn listed(entry: &'static Entry, flags: Vec<(&'static str, Listed)>) -> Listed {
         undirected: undirected.columns,
         directed: schema(true).columns,
         domain: undirected.domain,
+        first: undirected.first,
+        kept: [false, true].map(|directed| schema(directed).stored),
         facts: undirected.facts,
     }
 }
@@ -308,7 +319,9 @@ fn placeholder(ty: Type, range: Option<Range>) -> Value {
             _ => 0.0,
         }),
         Type::Node => Value::Node(0),
-        Type::Nodes => Value::Nodes(Vec::new()),
+        Type::Nodes => Value::Nodes(
+            NodeList::new([], &Memory::unlimited()).expect("no bytes are never refused"),
+        ),
         Type::Choice(choices) => Value::Choice(choices.first().copied().unwrap_or("")),
         Type::Property => Value::Text(String::new()),
     }

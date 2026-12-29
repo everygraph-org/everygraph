@@ -33,7 +33,8 @@ use crate::machine::{Limits, Machine};
 use crate::output;
 use crate::progress::{self, Lines, Phase};
 use crate::render::{counted, size};
-use crate::table::{self, Nodes};
+use crate::table;
+use everygraph_host::table::Nodes;
 use everygraph_ingest::native;
 
 const HELP: &str = "\
@@ -137,17 +138,19 @@ fn run(path: &Path, common: &Common, topology: bool) -> Result<u8, Failure> {
         ("target", nodes.file_type(false)),
     ];
     let refused = |e: &InsufficientBudget| failure::memory("The export", limits, e);
-    let written = table::write(out, (&memory, &refused), &schema, |writer, failed| {
-        rows = edges(
-            (&adjacency, events.as_ref().map(|(events, _)| events)),
-            graph.directed(),
-            &nodes,
-            (&memory, limits),
-            (writer, format, failed),
-            (path, &lines),
-        )?;
-        Ok(())
-    })?;
+    let failed = table::not_written(out, &refused);
+    let written =
+        everygraph_host::table::write((out, format), (&memory, &failed), &schema, |writer| {
+            rows = edges(
+                (&adjacency, events.as_ref().map(|(events, _)| events)),
+                graph.directed(),
+                &nodes,
+                (&memory, limits),
+                (writer, format, &failed),
+                (path, &lines),
+            )?;
+            Ok(())
+        })?;
     lines.done("writing", &counted(rows, "row", "rows"));
 
     let built = |key: &str| record.parameters.get(key).and_then(|n| n.parse().ok());
@@ -449,14 +452,14 @@ mod tests {
 
     use everygraph_core::{Memory, untracked, widen};
     use everygraph_format::adjacency::{Adjacency, Batch};
-    use everygraph_io::table::Format;
+    use everygraph_io::table::{Format, TableError};
     use serde_json::Value;
 
     use crate::args::{self, Command};
     use crate::progress::tests::{PIPED, done};
     use crate::progress::{Lines, Phase};
     use crate::table::tests::{RESOLUTION, Scratch, cycle, ingested, long};
-    use crate::table::{self, Nodes};
+    use everygraph_host::table::{self, Nodes};
 
     /// What the export of `graph` to `out` in a budget of `budget` bytes on `threads` is asked.
     fn asked(graph: &Path, out: &Path, budget: u64, threads: usize) -> super::Args {
@@ -554,19 +557,19 @@ mod tests {
             let lines = Lines::new(PIPED, false);
             lines.start(Phase::told("writing", "rows", Some(total)));
             let id = nodes.file_type(false);
-            let refused = |e: &_| panic!("{e:?}");
+            let failed = |e: TableError| -> crate::failure::Failure { panic!("{e:?}") };
             let mut rows = 0;
             table::write(
-                &dir.join("g.csv"),
-                (&memory, &refused),
+                (&dir.join("g.csv"), Format::Csv),
+                (&memory, &failed),
                 &[("source", id), ("target", id)],
-                |writer, failed| {
+                |writer| {
                     rows = super::edges(
                         (&adjacency, None),
                         directed,
                         &nodes,
                         (&memory, limits),
-                        (writer, Format::Csv, failed),
+                        (writer, Format::Csv, &failed),
                         (&path, &lines),
                     )?;
                     Ok(())
