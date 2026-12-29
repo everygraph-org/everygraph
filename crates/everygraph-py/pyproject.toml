@@ -42,6 +42,8 @@ before-all = [
     "rustup toolchain install",
     "python3 tools/wheel_inputs.py",
 ]
+# The time of each file in the wheel (`tools/check_reproducible.sh`).
+environment-pass = ["SOURCE_DATE_EPOCH"]
 inherit.environment = "append"
 environment = { PATH = "$HOME/.cargo/bin:$PATH" }
 

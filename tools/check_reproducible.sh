@@ -1,51 +1,49 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 #
-# The double-build check of a release: two clean builds of the command line
-# and of the Python wheel must give the same bytes. Run each build in a clean checkout at
-# the same path, as a verifier rebuilding a release would; a different path ends up in
-# the binary (paths of dependency sources in panic messages).
+# The double-build check of a release: two clean builds of a wheel, and so of the
+# `everygraph` command in it, give the same bytes. The archives to download hold that same
+# command (tools/programs.py). The build is that of `.github/workflows/wheels.yml`, so
+# whoever checks out the commit of a release makes its bytes again with `build`: on Linux
+# in the container that cibuildwheel pins (it needs Docker), on macOS and Windows with the
+# linker of the same version.
 #
-#   tools/check_reproducible.sh build OUT      a clean release build; artifacts into OUT
-#   tools/check_reproducible.sh compare A B    the artifacts of two builds, byte for byte
+#   tools/check_reproducible.sh build PLATFORM OUT   the wheel of PLATFORM, such as
+#                                                    manylinux_x86_64, into OUT; run it in
+#                                                    a checkout that is thrown away
+#   tools/check_reproducible.sh compare A B          two such directories
 #
-# The build uses a fresh target directory ($CARGO_TARGET_DIR, default target/repro),
-# which it deletes first, and no compiler wrapper: a cache hit would hide a difference.
-# SOURCE_DATE_EPOCH is the time of the last commit, so the wheel's timestamps are fixed.
+# It uses no compiler wrapper: a cache hit would hide a difference. SOURCE_DATE_EPOCH, the
+# time of the last commit, is the time of each file in the wheel.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 build() {
-  local out=$1
-  export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$PWD/target/repro}
-  export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct)}
+  local platform=$1 out=$2
+  export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct)} CIBW_TEST_SKIP='*'
   unset RUSTC_WRAPPER CARGO_BUILD_RUSTC_WRAPPER
-  rm -rf "$CARGO_TARGET_DIR" "$out"
-  mkdir -p "$out"
-  cargo build --release --locked -p everygraph-cli
-  cp "$CARGO_TARGET_DIR/release/everygraph" "$out/"
-  uvx --from maturin==1.16.0 maturin build --release --locked -q \
-    -m crates/everygraph-py/Cargo.toml -o "$out"
-  rustc --version > "$out/toolchain.txt"
-  (cd "$out" && sha256sum everygraph ./*.whl)
+  if [ -e target ] || [ -e "$out" ]; then
+    echo "target/ or $out exists: this is no clean build" >&2
+    exit 2
+  fi
+  uvx cibuildwheel==4.4.0 crates/everygraph-py --only "cp310-$platform" --output-dir "$out"
 }
 
 compare() {
-  local a=$1 b=$2 status=0
-  diff "$a/toolchain.txt" "$b/toolchain.txt" || { echo "FAILED: the two builds used different compilers" >&2; exit 1; }
-  for f in everygraph "$(cd "$a" && ls ./*.whl)"; do
-    if cmp -s "$a/$f" "$b/$f"; then
-      echo "same: $f $(sha256sum < "$a/$f" | cut -d' ' -f1)"
-    else
-      echo "FAILED: $f differs between the two builds; diffoscope $a/$f $b/$f shows where" >&2
-      status=1
-    fi
-  done
-  return $status
+  local a b
+  a=$(ls "$1"/*.whl) b=$(ls "$2"/*.whl)
+  echo "the command: $(unzip -p "$a" '*.data/scripts/*' | sha256sum | cut -d' ' -f1)"
+  if cmp "$a" "$b"; then
+    echo "same: $(sha256sum "$a")"
+  else
+    echo "FAILED: the two builds differ; the files of each that the other has not:" >&2
+    diff <(unzip -v "$a") <(unzip -v "$b") >&2 || true
+    return 1
+  fi
 }
 
 case ${1:-} in
-  build) build "${2:?output directory}" ;;
+  build) build "${2:?platform}" "${3:?output directory}" ;;
   compare) compare "${2:?first build}" "${3:?second build}" ;;
-  *) echo "usage: $0 build OUT | compare A B" >&2; exit 2 ;;
+  *) echo "usage: $0 build PLATFORM OUT | compare A B" >&2; exit 2 ;;
 esac

@@ -27,7 +27,7 @@ header of each script says exactly what it proves.
 | Weekly | `matrix validation` on the shape `host`; `tier release` | Host, queue |
 | Weekly | Every job of `ci.yml`, with Miri and TSan; `matrix.yml`; the fuzz canary; the Miri run of the `adjacency` corpus | GitHub |
 | The end of a milestone | The whole validation matrix, the mutants of every crate, line coverage | Host |
-| A release | Every check on the tag; `matrix validation`; the double build (`reproducible.yml`); the wheels (`wheels.yml`). One workflow for all of it is #105 | GitHub |
+| A release | Every check on the tag; `matrix validation`; the double build (`reproducible.yml`, `-f platforms=manylinux,musllinux,win,macosx`); the wheels and the programs to download (`wheels.yml`). One workflow for all of it is #105 | GitHub |
 
 A branch goes to GitHub only for what no gate of this host runs before the merge:
 `gh workflow run ci.yml --ref BRANCH`, with `-f only=GROUP` (`ready`, `platforms`, `linux`,

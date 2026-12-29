@@ -15,8 +15,13 @@ took the GIL back, or when the command links more than the system's C library.
 `compare`, once: reads the logs of every platform and fails unless each platform and
 Python named has each result, with the hash of the first platform.
 
+`table` writes that small file, for a machine without Python. `program` prints the lines
+of `run`, with the Python `program`, for the tables that the command wrote there.
+
 Usage: python3 tools/check_wheel.py run [--no-command]
        python3 tools/check_wheel.py compare --platforms P,... --pythons V,... LOG...
+       python3 tools/check_wheel.py table FILE
+       python3 tools/check_wheel.py program PLATFORM DIRECTORY
 """
 
 import concurrent.futures
@@ -70,6 +75,12 @@ def digest(rows) -> str:
     """The hash of a result: every node with its value, a float by its bits."""
     text = "".join(f"{n} {v.hex() if isinstance(v, float) else v}\n" for n, v in rows)
     return hashlib.sha256(text.encode()).hexdigest()
+
+
+def table_digest(file: pathlib.Path, value: type) -> str:
+    """The hash of a result that the command wrote as CSV."""
+    with file.open(newline="") as lines:
+        return digest((node, value(v)) for node, v in list(csv.reader(lines))[1:])
 
 
 def rows(table) -> list:
@@ -145,8 +156,7 @@ def check_command(file: pathlib.Path, hashes: dict[str, str]) -> None:
     for op, value in OPERATIONS.items():
         out = file.with_name(f"{op}.csv")
         run("run", op, file.with_suffix(".eg"), "--out", out)
-        with out.open(newline="") as lines:
-            found = digest((node, value(v)) for node, v in list(csv.reader(lines))[1:])
+        found = table_digest(out, value)
         if found != hashes[op]:
             sys.exit(f"FAILED: {op}: the command gave {found}, the package {hashes[op]}")
     print("the command gives the hashes of the package")
@@ -193,6 +203,11 @@ def main() -> None:
             run(command=False)
         case ["compare", "--platforms", platforms, "--pythons", pythons, *logs] if logs:
             compare(platforms.split(","), pythons.split(","), logs)
+        case ["table", file]:
+            graph_file(pathlib.Path(file))
+        case ["program", label, directory]:
+            for op, value in OPERATIONS.items():
+                print(f"wheel-hash {label} program {op} {table_digest(pathlib.Path(directory) / f'{op}.csv', value)}")
         case _:
             sys.exit(__doc__)
 

@@ -1,20 +1,28 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 #
-# The double-build check: two clean builds of the command line and of the
-# Python wheel, on two runners, must give the same bytes (tools/check_reproducible.sh).
-# The release workflow calls it before it publishes; by hand:
-#   gh workflow run reproducible.yml --ref <branch>
-# Also runs on a pull request that changes it or the script.
+# The double-build check: two clean builds of a wheel and of the command in it, on two
+# machines, must give the same bytes (tools/check_reproducible.sh). The release workflow
+# calls it before it publishes. By hand, on the platforms whose names start with one of
+# these:
+#   gh workflow run reproducible.yml --ref <branch> [-f platforms=manylinux,win]
+# Also runs on a pull request that changes the build of the command, for Linux x86-64.
 
 name: Reproducible build
 
 on:
   workflow_call:
+    inputs: &inputs
+      platforms:
+        description: "The platforms whose names start with one of these"
+        type: string
+        default: manylinux_x86_64
   workflow_dispatch:
+    inputs: *inputs
   pull_request:
     paths:
       - ".github/workflows/reproducible.yml"
       - "tools/check_reproducible.sh"
+      - "tools/wheel_inputs.py"
 
 permissions:
   contents: read
@@ -28,48 +36,76 @@ env:
   CARGO_INCREMENTAL: "0"
 
 jobs:
-  # No Rust cache: each build starts from nothing.
-  build:
-    name: Clean build ${{ matrix.copy }}
+  plan:
+    name: The platforms
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    strategy:
-      matrix:
-        copy: [a, b]
+    timeout-minutes: 10
+    outputs:
+      matrix: ${{ steps.platforms.outputs.matrix }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - id: platforms
+        env:
+          PLATFORMS: ${{ inputs.platforms || 'manylinux_x86_64' }}
+        run: echo "matrix=$(python3 tools/programs.py matrix "$PLATFORMS")" >> "$GITHUB_OUTPUT"
+
+  # No Rust cache: each build starts from nothing.
+  build:
+    name: Clean build ${{ matrix.copy }} of ${{ matrix.build.platform }}
+    needs: plan
+    runs-on: ${{ matrix.build.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        copy: [a, b]
+        build: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # In a container on Linux (pyproject.toml).
       - name: Install Rust
+        if: runner.os != 'Linux'
         run: |
           rustup toolchain install
           rustc --version
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: "0.13.13"
-      - name: Fetch the dependencies and maturin
-        run: |
-          fetch() { cargo fetch --locked && uvx --from maturin==1.16.0 maturin --version; }
-          fetch || { sleep 10; fetch; }
       - name: Build
-        run: tools/check_reproducible.sh build "$RUNNER_TEMP/build-${{ matrix.copy }}"
+        run: tools/check_reproducible.sh build "${{ matrix.build.platform }}" "build-${{ matrix.copy }}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: build-${{ matrix.copy }}
-          path: ${{ runner.temp }}/build-${{ matrix.copy }}/
+          name: ${{ matrix.build.platform }}-${{ matrix.copy }}
+          path: build-${{ matrix.copy }}/
 
   compare:
     name: Compare the two builds
-    needs: build
+    needs: [plan, build]
+    # Also when one platform failed: the others are compared.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: build-*
-          path: ${{ runner.temp }}
+          path: builds
       - name: Compare
-        run: tools/check_reproducible.sh compare "$RUNNER_TEMP/build-a" "$RUNNER_TEMP/build-b"
+        env:
+          MATRIX: ${{ needs.plan.outputs.matrix }}
+        run: |
+          status=0
+          for platform in $(jq -r '.[].platform' <<< "$MATRIX"); do
+            echo "== $platform"
+            tools/check_reproducible.sh compare "builds/$platform-a" "builds/$platform-b" || status=1
+          done
+          exit $status
