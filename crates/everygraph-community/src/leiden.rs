@@ -86,6 +86,8 @@ pub enum Refinement {
     /// The best positive gain (#455).
     #[default]
     Greedy,
+    /// The best gain among the refined communities well connected to the rest of theirs.
+    Connected,
     /// A draw among the gains of at least zero, with probability proportional to
     /// `exp(gain / theta)`, the gain in units of edge weight (Traag et al. 2019; igraph
     /// takes `theta = 0.01`). The draws come from the seed.
@@ -130,6 +132,25 @@ pub enum SplitAt {
     EveryLevel,
 }
 
+/// When local moving ends on a level.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Stop {
+    /// A sweep gains at most this times the fixed table.
+    Fixed(f64),
+    /// A sweep gains at most this share of the first sweep of the level.
+    First(f64),
+    /// A sweep gains at most this share of the modularity at the start of the level.
+    Quality(f64),
+    /// A sweep gains at most this share of what the sweeps of the level gained together.
+    Sum(f64),
+}
+
+impl Default for Stop {
+    fn default() -> Self {
+        Self::Fixed(1.0)
+    }
+}
+
 /// The variants of a run that open issues compare against the default
 /// (#455, #259) and that no interface exposes. Only
 /// the `arms` feature, for tests and benchmarks, lets a caller set them; elsewhere every
@@ -145,11 +166,25 @@ pub struct Arms {
     /// the communities found above (prolongation, as `NetworKit`'s PLMR). Keeps every
     /// level's quotient graph in memory.
     pub prolong: bool,
+    /// Prolongation in the last iteration only.
+    pub prolong_last: bool,
+    /// Prolongation on level 0 only.
+    pub flat: bool,
     /// After the last level by default.
     pub split: SplitAt,
     /// Stop after the refinement of level 0 and return its communities: all that a run
     /// reads of its graph but the first quotient graph's lists.
     pub refined: bool,
+    /// The rule that ends local moving.
+    pub stop: Stop,
+    /// The most sweeps of a level; 0 for the default.
+    pub sweeps: u32,
+    /// The most levels; 0 for the default.
+    pub levels: u32,
+    /// The share in percent of its nodes above which a level ends; 0 for the default.
+    pub keep: u32,
+    /// A level where no node moved makes its communities the nodes of the next.
+    pub whole: bool,
 }
 
 /// The steps that the runs of this process began: each sweep of local moving, each
@@ -226,6 +261,8 @@ impl Options {
 /// What one level of one iteration did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LevelStats {
+    /// The gain of the sweeps, in units of 2^-50.
+    pub gain: u64,
     /// The iteration, from 0; prolongation counts as part of its iteration.
     pub iteration: u32,
     /// The level, from 0.
@@ -380,9 +417,10 @@ fn level<S: Source>(
     let g = LevelGraph::new(plan, w, k);
     let schedule = Schedule::moving(g, &ranks, memory, ctx)?;
     let mut st = Moving::new(plan, memory, k, &ranks, bound, ctx)?;
-    let tol = TOLERANCE[(ctx.iteration + ctx.level).min(11) as usize];
+    let tol = tolerance(ctx);
     let moved = local_move(g, memory, &st, &schedule, tables, ctx, tol)?;
     (stats.sweeps, stats.moves) = (moved.sweeps, moved.moves);
+    stats.gain = moved.gain;
     (stats.parallel_rounds, stats.serial_rounds) = (moved.parallel_rounds, moved.serial_rounds);
     stats.heavy = moved.heavy;
     if ctx.options.arms().split == SplitAt::EveryLevel {
@@ -390,6 +428,7 @@ fn level<S: Source>(
         st.relabel(plan, k, parts)?;
     }
     st.end(memory, ctx)?;
+    let whole = ctx.options.arms().whole && stats.moves == 0 && ctx.level > 0;
     let schedule = match schedule {
         Schedule::Rounds { .. } => {
             drop(schedule);
@@ -399,7 +438,11 @@ fn level<S: Source>(
     };
     // Of the refinement only its communities outlive it, and so of local moving.
     step();
-    let rcomm = refine(g, memory, &st, &schedule, tables, ctx)?;
+    let rcomm = if whole {
+        split(plan, memory, w, &st.comm)?
+    } else {
+        refine(g, memory, &st, &schedule, tables, ctx)?
+    };
     step();
     drop(schedule);
     let comm = st.into_communities();
@@ -480,6 +523,15 @@ fn next_bound<'g, S: Source>(
     Ok(bound)
 }
 
+/// The rule that ends local moving on this level.
+fn tolerance(ctx: &Ctx<'_>) -> Stop {
+    match ctx.options.arms().stop {
+        Stop::Fixed(x) => Stop::Fixed(x * TOLERANCE[(ctx.iteration + ctx.level).min(11) as usize]),
+        Stop::Quality(x) => Stop::Fixed(x * ctx.q.max(0.0)),
+        other => other,
+    }
+}
+
 /// Local moving on a level from the communities `start`, and the split of the result:
 /// one step of prolongation.
 fn polish<S: Source>(
@@ -496,7 +548,7 @@ fn polish<S: Source>(
     let g = LevelGraph::new(plan, w, k);
     let schedule = Schedule::moving(g, &ranks, memory, ctx)?;
     let st = Moving::new(plan, memory, k, &ranks, Some(start), ctx)?;
-    let tol = TOLERANCE[(ctx.iteration + ctx.level).min(11) as usize];
+    let tol = tolerance(ctx);
     let moved = local_move(g, memory, &st, &schedule, tables, ctx, tol)?;
     let comm = st.into_communities();
     let parts = if ctx.level == 0 {
@@ -511,6 +563,7 @@ fn polish<S: Source>(
         nodes: n,
         entries: plan.source().entries(),
         sweeps: moved.sweeps,
+        gain: moved.gain,
         moves: moved.moves,
         parallel_rounds: moved.parallel_rounds,
         serial_rounds: moved.serial_rounds,
@@ -629,6 +682,14 @@ pub(crate) fn leiden_with<S: Source>(
         rounded_to_zero,
     } = scaled(source, weights)?;
     check(options, w0)?;
+    let mut coarsening = coarsening;
+    if options.arms().levels > 0 {
+        coarsening.levels = options.arms().levels;
+    }
+    if options.arms().keep > 0 {
+        coarsening.keep = (options.arms().keep.into(), 100);
+    }
+    let mut q_now = 0.0;
     let (memory, outer) = (ledger.memory, ledger.outer);
     let (n, entries) = (source.nodes(), source.entries());
     let k0 = EdgeMap::with(source, outer, settings, |plan| {
@@ -663,6 +724,8 @@ pub(crate) fn leiden_with<S: Source>(
     let arms = options.arms();
     let tables = Tables::new(memory, n, entries)?;
     for iteration in 0..options.iterations.get() {
+        let prolong =
+            arms.prolong || arms.prolong_last && iteration + 1 == options.iterations.get();
         result.iterations += 1;
         result.levels.clear();
         // A later iteration starts from the communities of the one before.
@@ -680,12 +743,14 @@ pub(crate) fn leiden_with<S: Source>(
             iteration,
             stage: 0,
             coarsening,
+            q: q_now,
         };
         let mut out = EdgeMap::with(source, outer, settings, |plan| {
             level(&plan, memory, &tables, (w0, &k0), bound, &ctx, Some(ledger))
         })?;
         loop {
             result.stats.push(out.stats);
+            ctx.q += out.stats.gain as f64 / 1_125_899_906_842_624.0;
             if let Some(map) = out.map.take() {
                 par::for_each_chunk_mut(membership.whole_mut(), GRAIN, |first, chunk| {
                     for (v, c) in (first..).zip(chunk) {
@@ -714,13 +779,13 @@ pub(crate) fn leiden_with<S: Source>(
                     ledger,
                 )
             })?;
-            if arms.prolong {
+            if prolong {
                 above.push((q, kq));
             }
         }
         result.count = out.stats.communities;
         (result.modularity, result.quality) = out.score;
-        if arms.prolong {
+        if prolong {
             ctx.stage = 1;
             let top = above.len();
             let mut labels = match (result.levels.get(top), above.last()) {
@@ -731,6 +796,10 @@ pub(crate) fn leiden_with<S: Source>(
                 (None, None) => unreachable!("level 0 always keeps its map"),
             };
             for at in (1..=top).rev() {
+                if arms.flat {
+                    labels = project(memory, result.levels[at - 1].whole(), labels.whole())?;
+                    continue;
+                }
                 ctx.level = u32::try_from(at).expect("a level");
                 let (q, kq) = &above[at - 1];
                 let csr = q.csr()?;
@@ -762,6 +831,7 @@ pub(crate) fn leiden_with<S: Source>(
                     Ok::<_, Error>((d.count, score(&table, options)))
                 })?;
         }
+        q_now = result.modularity;
         if arms.converge && bound == Some(membership.whole()) {
             break;
         }

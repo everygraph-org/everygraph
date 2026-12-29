@@ -170,6 +170,7 @@ pub(crate) fn refine<'g, S: Source>(
 ) -> Result<NodeCells<'g>, Error> {
     let theta = match ctx.options.arms().refinement {
         Refinement::Greedy => None,
+        Refinement::Connected => Some(0.0),
         Refinement::Randomized { theta } => Some(theta),
     };
     let r = Refining::new(g, memory, st, theta.is_some())?;
@@ -482,6 +483,9 @@ impl<'g, S: Source> By<'_, '_, 'g, S> {
         // order and in no memory.
         let unit = ctx.weight_unit();
         let drawn = |value: f64, d: u32| {
+            if theta == 0.0 {
+                return value;
+            }
             let of = [salt, salts[d as usize], 0, 0];
             let x = unit_f64(draw(ctx.options.seed, Purpose::LEIDEN_REFINE, of));
             value * unit / theta - math::ln(-math::ln(x))

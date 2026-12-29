@@ -81,7 +81,7 @@ use std::time::Instant;
 
 use everygraph_community::hierarchy::{self, Hierarchy, PairWeight};
 use everygraph_community::{
-    Communities, EdgeWeights, Mode, Objective, Options, Refinement, STEPS, SplitAt,
+    Communities, EdgeWeights, Mode, Objective, Options, Refinement, STEPS, SplitAt, Stop,
     leiden_weighted, weighted_table,
 };
 use everygraph_core::{AccessHint, Budget, ByteSource, Memory, MemorySource, ReadError, par};
@@ -137,9 +137,28 @@ fn options(a: &Args) -> Options {
         let theta = a.get("theta").map_or(0.01, |t| t.parse().expect("--theta"));
         o.arms.refinement = Refinement::Randomized { theta };
     }
+    if a.get("refine").is_some_and(|r| r == "connected") {
+        o.arms.refinement = Refinement::Connected;
+    }
+    o.arms.flat = a.get("flat").is_some();
+    o.arms.prolong_last = a.get("prolong").is_some_and(|p| p == "last");
     o.arms.prolong = a.get("prolong").is_some_and(|p| p == "1");
     if a.get("split").is_some_and(|s| s == "every") {
         o.arms.split = SplitAt::EveryLevel;
+    }
+    let number = |k: &str| a.get(k).map_or(0, |x| x.parse::<u32>().expect("a count"));
+    (o.arms.sweeps, o.arms.levels, o.arms.keep) =
+        (number("sweeps"), number("levels"), number("keep"));
+    o.arms.whole = number("whole") == 1;
+    if let Some((rule, x)) = a.get("stop").map(|s| s.split_once(':').expect("RULE:X")) {
+        let x = x.parse().expect("--stop");
+        o.arms.stop = match rule {
+            "fixed" => Stop::Fixed(x),
+            "first" => Stop::First(x),
+            "quality" => Stop::Quality(x),
+            "sum" => Stop::Sum(x),
+            other => panic!("--stop {other}"),
+        };
     }
     o.arms.refined = a.get("refined").is_some_and(|r| r == "1");
     o.use_direction = a.get("directed").is_some_and(|d| d == "1");
@@ -315,7 +334,29 @@ fn time<S: Source>(source: &S, a: &Args, settings: Settings) -> (String, Communi
     let memory = Memory::new(budget.clone());
     let reps: usize = a.get("reps").map_or(1, |s| s.parse().expect("--reps"));
     let o = options(a);
-    let weights = a.get("weights").map(|kind| pair_weights(source, kind));
+    let weights = a.get("weights").map(|kind| match kind.as_str() {
+        "file" => read_words(
+            &Path::new(&a["graph"]).join("weights.f64"),
+            f64::from_le_bytes,
+        ),
+        kind => pair_weights(source, kind),
+    });
+    // `perf stat --control fifo:CTL,ACK -D -1` counts between the two.
+    let counting = |on: &str| {
+        if let Some(ctl) = a.get("ctl") {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(ctl)
+                .expect("ctl")
+                .write_all(on.as_bytes())
+                .expect("ctl");
+            let mut ack = [0; 5];
+            std::fs::File::open(format!("{ctl}.ack"))
+                .expect("ack")
+                .read_exact(&mut ack)
+                .expect("ack");
+        }
+    };
     let arcs = o.use_direction.then(|| {
         let arcs = std::fs::read(Path::new(&a["graph"]).join("arcs.u8")).expect("arcs.u8");
         let of = |bit| arcs.iter().map(|x| f64::from((x >> bit) & 1_u8)).collect();
@@ -333,7 +374,9 @@ fn time<S: Source>(source: &S, a: &Args, settings: Settings) -> (String, Communi
     for _ in 0..reps {
         drop(last.take());
         let t = Instant::now();
+        counting("enable\n");
         let c = leiden_weighted(source, w, &memory, settings, &o).expect("leiden");
+        counting("disable\n");
         secs.push(t.elapsed().as_secs_f64());
         last = Some(c);
     }
@@ -344,6 +387,9 @@ fn time<S: Source>(source: &S, a: &Args, settings: Settings) -> (String, Communi
         .iter()
         .fold(0xCBF2_9CE4_8422_2325, |h, l| fnv(h, l.iter().copied()));
     let flat = fnv(0xCBF2_9CE4_8422_2325, c.membership.iter().copied());
+    let mut of = vec![0_u32; c.count as usize];
+    c.membership.iter().for_each(|&x| of[x as usize] += 1);
+    let small = of.iter().filter(|&&x| x < 10).count();
     let sizes: Vec<String> = c.levels.iter().map(|l| l.len().to_string()).collect();
     let stats: Vec<String> = c
         .stats
@@ -397,7 +443,7 @@ fn time<S: Source>(source: &S, a: &Args, settings: Settings) -> (String, Communi
     });
     let all: Vec<String> = secs.iter().map(f64::to_string).collect();
     let row = format!(
-        "\"mode\": \"{:?}\", \"iterations\": \"{}{}\", \"iterations_run\": {}, \"seed\": {}, \
+        "\"small\": {small}, \"mode\": \"{:?}\", \"iterations\": \"{}{}\", \"iterations_run\": {}, \"seed\": {}, \
          \"refinement\": \"{:?}\", \"prolong\": {}, \"split\": \"{:?}\", \
          \"seconds_all\": [{}], \"modularity\": {}, \"quality\": {}, \"weight_scale\": {}, \
          \"communities\": {}, \"level_sizes\": [{}], \

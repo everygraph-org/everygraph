@@ -141,7 +141,7 @@ pub(crate) fn leiden_key(
         options.iterations.to_string()
     };
     let refinement = match arms.refinement {
-        Refinement::Greedy => "greedy".to_owned(),
+        Refinement::Greedy | Refinement::Connected => "greedy".to_owned(),
         Refinement::Randomized { theta } => format!("randomized {theta}"),
     };
     let split = match arms.split {

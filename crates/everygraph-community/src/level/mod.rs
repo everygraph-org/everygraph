@@ -285,6 +285,8 @@ pub(crate) struct Ctx<'o> {
     /// 0 for the passes of an iteration, 1 for its prolongation.
     pub(crate) stage: u32,
     pub(crate) coarsening: crate::leiden::Coarsening,
+    /// The modularity at the start of the level, by the gains.
+    pub(crate) q: f64,
 }
 
 impl Ctx<'_> {
