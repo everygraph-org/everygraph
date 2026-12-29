@@ -24,13 +24,13 @@ tests of a lane take twice as long, below 12 GB of free memory, or with `cpu som
 25 %. The owner sees no partial measurement: the work of the plan comes first, and the full
 comparisons once, at the end (#100).
 
-**From 29 December, 13:30: what is open is finished, and no new theme starts,** while the owner orders
-some choices of the product again (the monitor session). To finish and merge: #1190, #1191 and the third
-part of #984, the memory of a Parquet file with very many row groups, the disk of #1022 after it, #1189,
-#1194 (words of a test; it goes with the next merge). Reviews and checks as always, and bugs go first. Not
-started: #839, #1025, #450, #722, the rest of #438, and any other theme. A lane that ends stays free. The
-issues, the ROADMAP and the ADRs stay as they are until the choices come: the first work is then the
-clean-up of the plan.
+**From 29 December: the plan in a new order, approved by the owner** (the text:
+`scratch/monitor-newuser/plan-2912/CHANGES.md`). In this order: #1190, #1191, #1196 and the third part
+of #984 end, with the memory of a Parquet file with very many row groups and the disk of #1022; the text
+goes into the issues at once, and into the ROADMAP and the ADRs in one pull request; then the cleaning of
+the checks (#621, #866, #525, each test read against the rule "How strict"); then the blocks of the trial
+version, #840, #722, the default of #455, #450, #1045. **No new theme starts before the documents are in
+`dev`.** Reviews and checks as always, and bugs go first.
 
 ## In flight
 
@@ -44,14 +44,15 @@ clean-up of the plan.
     all but the checks of an ingest (design: `scratch/lane298/disk-design2.txt`; the page for a person:
     `design/preview/disk.md` there). Then the open boxes of #298.
   - *Text and identifiers* (`everygraph-ingest`): #984 in three pull requests. #1190, how tables are
-    read, takes 2 must-fixes of its second check. The rule of a column without a name was corrected twice,
-    and each time the check found usual tables that give a wrong graph in silence, so Fable writes it now,
-    from a principle: such a column is never an end, nor passed over, by a guess; and the property test
-    makes the tables by their form. It enters first. #1191, to its review without that point: the
-    types of node, the sets of the dictionary, format 0.3; the name of a type is any UTF-8 text without
-    `:` and `,`. The third: a column that gives the type of each row, the headers of `neo4j-admin`,
-    `--top N --node-type T` (approved from `design/preview/node-types.md`), and lines such as `0 -> 1`.
-    The files of `data/` are built again once, after #839.
+    read, takes 2 must-fixes of its third check, both from the principle that it was given. The principle
+    now: a column with a name is never passed over by a sign; with fewer than two named columns, the
+    first pair is read only when exactly two columns are left, else the table is refused with the pairs.
+    Fable writes it, because the checks found twice usual tables that give a wrong graph in silence; a test
+    adds nameless columns to a table, and the graph never changes in silence. #1191 is approved (364cf55a6:
+    the types of node, the sets of the dictionary, format 0.3); it takes the final #1190, with the types in
+    the rule, and enters after it. The third: a column that gives the type of each row, the headers of
+    `neo4j-admin`, `--top N --node-type T` (approved from `design/preview/node-types.md`), and then lines
+    such as `0 -> 1`, with the boxes of the verdicts. The files of `data/` are built again once, after #839.
   - *Results and options* is done (#1024, #1178).
   - *The trial on three systems*: the default budget is in (#852). #450 is last.
   - Then *columns and values* (#839, U+FFFD of #837) and *data in memory* (#1025): both wait for
@@ -63,8 +64,11 @@ clean-up of the plan.
   of the check of the blocks on a quiet host are a box of #100: the branch `measure-blocks` and
   `scratch/blocks-data` stay for it.
 - **#1047** is open for its box of mutants only. The two bugs of the map are in (#1124; map format 0.3).
-- **#1125** (the command line to download) is PR #1189, still in work: nothing of it publishes, and the
-  upload and the attestation stay off.
+- **#1125** (the command line to download): the archives and their check are in (#1189, ADR 0045), and
+  nothing publishes. Two boxes are left: the attestation, and the words of macOS and of Windows, which a
+  person must see.
+- **#1196** (closes #1195): the nightly comparison takes a cost that a decision accepted. Approved; it
+  enters with #1190.
 - **#838** is open for one time only (strong components), a `time` job of the queue.
 - **#866:** the slow tests, which set the length of every gate, when their crates are free.
 - **#1134** (its rule is in `dev`): com-friendster at three budgets is measured
@@ -83,7 +87,7 @@ clean-up of the plan.
   `results.txt`): `sizes` and three `time` jobs. On 28 December `matrix validation` (875
   cells), `sizes` and the planner's builds were green, and `sizes` again on the 29th. The mutants of the
   map are done: 433 missed of 5,806, in a comment of #1047.
-- **Red:** nothing. `main` is at #1192. GitHub gives the macOS job no machine now and then.
+- **Red:** nothing on `dev`; the nightly comparison is red on #1195 until #1196 is in. `main` is at #1193. GitHub gives the macOS job no machine now and then.
 
 ## What a session must know
 
