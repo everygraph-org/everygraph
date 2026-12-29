@@ -863,8 +863,8 @@ Byte and fault counts do not depend on the load. Record, with the tables of each
 - **macOS answers `host_statistics64` from a cache.** After a few calls in a second, of any
   processes together, the kernel gives the figures of an earlier call. While a program took 840
   MB, 17 commands in a row, each a new process, stated the same free memory, at the end 440 MB
-  too much. The counters of `sysctl` moved at each read, and were within 4 MB of `vm_stat` on a
-  quiet machine. Hence the probe reads those.
+  too much (run 52435419251 of `matrix.yml`, macOS 26). The counters of `sysctl` moved at each
+  read, and were within 4 MB of `vm_stat` on a quiet machine. Hence the probe reads those.
 - **A system swaps before nothing is available:** the figures of three systems, and of Linux in
   five sizes, are in [ADR 0031](adr/0031-planner-v2.md), "Why".
 

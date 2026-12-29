@@ -466,8 +466,8 @@ a `,` or a `;` and goes on under its value.
   default is at most what the other graphs and calls leave. So a default is never above
   what is free now. This is the one setting that a user may give.
   - *The share:* four fifths of the memory that the process may use (the limit of the
-    container or the job if one is set, else the physical memory). It decides on an idle
-    machine.
+    container or the job if one is set, else the physical memory). It decides only when
+    more than this share and 1 GiB is available.
   - *The room of the other programs:* what the machine has available, less 1 GiB, or less
     half of it when that is smaller. On Windows what is available is at most the commit
     charge left. A system swaps the memory of other programs before nothing is available:

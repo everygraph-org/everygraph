@@ -535,16 +535,20 @@ Windows. For each graph, operation, thread cap and machine shape of the subset:
 7. **A subset of kind `default`** shows what happens when a run uses all of its default
    budget. No run of the product does that by chance, so a stand-in does it: beside another
    process, which holds a share of the memory (`held`), it takes the default budget of
-   `everygraph explain`, and as much as leaves each figure of `left`, in rising order, for 4
-   seconds at each. What both hold is noise, because a system compresses memory of one
+   `everygraph explain`, and as much as leaves each figure of `left`, in rising order, for
+   4 seconds at each. What both hold is noise, because a system compresses memory of one
    value to nothing. A row (`kind` `default`) has, at each level, what the system says is
-   available and what it has swapped out since its start; and of the other process, what it
-   held, what of it stayed in memory, and what came back from the drive when it read all of
-   it again. With `--whole-machine` the two take the memory of the machine; without it, that
-   of a limit (`limits`), on Linux and Windows. The product then runs each operation at its
-   default, beside a process that leaves about what the operation needs (`leave`), and at
-   multiples (`times`) of its smallest budget under a hard limit equal to its budget. The
-   report judges the last kind of row alone.
+   available and what it has swapped out since it booted (`beside.start` has the same at
+   the start of the run); and of the other process, what it held, what of it stayed in
+   memory, and what came back from the drive when it read all of it again. With
+   `--whole-machine` the two take the memory of the machine; without it, that of a limit
+   (`limits`), on Windows. On Linux the limit is full to its last MiB instead, with swap
+   and without, while the other process grows (`grow`): beside a stand-in and beside a
+   build (`crowd`), each with all that the limit leaves and with that less a reserve
+   (`less`). The product then runs each operation at its default, beside a process that
+   leaves about what the operation needs (`leave`), and at multiples (`times`) of its
+   smallest budget under a hard limit equal to its budget. The report judges the last kind
+   of row alone.
 
 `--cell "NAME"` runs one cell alone, by the name that the report prints
 (`[MACHINE] SHAPE GRAPH OP t=THREADS READ BUDGET [ROLE]`), then the report: a finding is

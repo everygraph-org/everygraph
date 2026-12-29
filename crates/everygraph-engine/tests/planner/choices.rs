@@ -624,7 +624,8 @@ fn a_budget_above_the_machine_is_a_usage_error_and_above_free_memory_is_honoured
         json(&plan.to_json())["budget"]["above_free"],
         Value::Bool(true)
     );
-    // The default follows what is free, less the 1 GiB of the other processes (P-11): the share of the machine is more.
+    // The default follows what is free, less the 1 GiB of the other processes (P-11): the
+    // share of the machine is more.
     let default = planner::plan(&op, &s.graph(), &m, &Request::default()).unwrap();
     assert_eq!(default.threads(), plan.threads());
     assert_eq!(default.budget(), 16_300_000_000 - (1 << 30));
@@ -872,9 +873,9 @@ fn a_plan_counts_the_pages_its_arrays_are_rounded_to() {
 /// machine's), but no more than what the limit leaves, nor than what the machine has
 /// available (on Windows the commit charge left at most) less 1 GiB for the others, or
 /// less half of it. It is 0 when less is free than the reserve of the 16 threads the call
-/// takes, 16 MiB and 2 MiB a thread; on 4 threads that is less. Where the system reports no figure, the default is the
-/// smallest budget that fits the plan on its threads: for a graph in memory, the peak of
-/// its plan with no limit.
+/// takes, 16 MiB and 2 MiB a thread; on 4 threads that is less. Where the system reports
+/// no figure, the default is the smallest budget that fits the plan on its threads: for a
+/// graph in memory, the peak of its plan with no limit.
 #[test]
 fn the_default_budget_of_a_plan_follows_the_figures_of_the_system() {
     const MIB: u64 = 1 << 20;
