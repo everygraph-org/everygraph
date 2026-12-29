@@ -253,11 +253,13 @@ def test_an_address_or_a_uuid_in_two_cases_is_one_node(tmp_path, capsys, form):
         reached = pa.table(g.bfs(mixed[3], progress=False)).to_pylist()
         assert [row["node"] for row in reached if row["distance"] == 0] == [lower[3]]
         assert eg.read(read, ids="string", progress=False).num_nodes == 24
-    # One name beside them, and each is as it is written: none is refused.
-    g = eg.read(write_edges(tmp_path / "named.csv", [*edges, ("Exchange", lower[0])]))
-    assert note not in capsys.readouterr().err
-    assert g.num_nodes == 25
-    assert {*mixed, *lower, "Exchange"} == set(pa.table(g.nodes())["node"].to_pylist())
+    # One name in one column, and the other says that all are addresses. With one in each, every
+    # identifier is as it is written. None is refused.
+    names = [("Exchange", lower[0]), (lower[0], "Exchange")]
+    for named, is_joined, nodes in [(names[:1], True, {*lower}), (names, False, {*mixed, *lower})]:
+        g = eg.read(write_edges(tmp_path / f"named_{len(named)}.csv", [*edges, *named]))
+        assert (note in capsys.readouterr().err) == is_joined
+        assert {*nodes, "Exchange"} == set(pa.table(g.nodes())["node"].to_pylist())
 
 
 def test_an_identifier_that_starts_with_a_zero_is_text_or_refused(tmp_path, capsys, validate):
