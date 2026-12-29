@@ -130,9 +130,9 @@ def net_meta(meta: dict) -> dict:
     return meta
 
 
-def both_surfaces(tmp_path: pathlib.Path, edges: str, directed: bool, budget: str) -> list[dict]:
-    """Every call of every operation on both surfaces: the same plan, and for each
-    admitted call the same result, bit for bit, and the same `meta`. Returns the plans."""
+def plans_of_both(tmp_path: pathlib.Path, edges: str, directed: bool, budget: str) -> tuple[eg.Graph, list, list]:
+    """The graph of `edges`, open; every call of every operation, whose plan is the same on both
+    surfaces, as (name, words, keywords, plan); and how a call runs, for each surface."""
     weighted = edges is WEIGHTED
     given = "g.csv" if weighted else "g.txt"
     (tmp_path / given).write_text(edges)
@@ -145,9 +145,8 @@ def both_surfaces(tmp_path: pathlib.Path, edges: str, directed: bool, budget: st
     usage = json.loads(command(tmp_path, "--json-usage").stdout)
     settings = ["--memory", budget, "--threads", str(THREADS)]
     run = {"memory": budget, "threads": THREADS, "progress": False}
-    # Every plan first, while neither file keeps a result: a kept result changes the size
-    # of the file the plan reads. A call the graph cannot take has a refused plan.
-    plans, admitted = [], []
+    # A call the graph cannot take has a refused plan.
+    planned = []
     for name, words, keywords in calls(usage):
         what = f"{name} {words}"
         explained = command(tmp_path, "explain", name, "g.eg", *words, *settings, "--json")
@@ -157,10 +156,17 @@ def both_surfaces(tmp_path: pathlib.Path, edges: str, directed: bool, budget: st
         assert explained.returncode == status, f"{what}: {explained.stderr.decode()}"
         by_python = getattr(g, name)(**keywords, **run, dry_run=True).to_dict()
         assert net(by_command) == net(by_python), what
-        plans.append(by_command)
-        if by_command["refusal"] is None:
-            admitted.append((name, words, keywords))
+        planned.append((name, words, keywords, by_command))
+    return g, planned, [settings, run]
 
+
+def both_surfaces(tmp_path: pathlib.Path, edges: str, directed: bool, budget: str) -> list[dict]:
+    """Every call of every operation on both surfaces: the same plan, and for each
+    admitted call the same result, bit for bit, and the same `meta`. Returns the plans."""
+    # Every plan first, while neither file keeps a result: a kept result changes the size
+    # of the file the plan reads.
+    g, planned, (settings, run) = plans_of_both(tmp_path, edges, directed, budget)
+    admitted = [call for *call, plan in planned if plan["refusal"] is None]
     for i, (name, words, keywords) in enumerate(admitted):
         what, out = f"{name} {words}", f"{i}.arrow"
         ran = command(tmp_path, "run", name, "g.eg", *words, *settings, "--out", out, "--json")
@@ -176,7 +182,7 @@ def both_surfaces(tmp_path: pathlib.Path, edges: str, directed: bool, budget: st
         meta = json.loads(ran.stdout)["meta"]
         # The weight, the parameters, the regime and the threads the run took, among others.
         assert net_meta(meta) == net_meta(dict(result.meta)), what
-    return plans
+    return [plan for *_, plan in planned]
 
 
 @pytest.mark.parametrize("edges", [EDGES, REPEATED, WEIGHTED], ids=["pairs", "repeated", "weighted"])
@@ -221,14 +227,14 @@ def test_a_larger_graph_plans_the_same_threads_and_regime_on_both_surfaces(tmp_p
 
 @pytest.mark.parametrize("directed", [False, True], ids=["undirected", "directed"])
 def test_a_small_budget_plans_the_same_regime_on_both_surfaces(tmp_path, directed):
-    """A budget below what every call needs on either surface: the plans read the edges
-    from the file's map, not in memory, on the 2 threads given, the same on both. Where
-    the system has more memory free than the graph, a plan that fits is always in
-    memory, so a plan out of memory is a refused one; between this budget and the
-    least that fits, the command's own holders make the two surfaces differ."""
-    plans = both_surfaces(tmp_path, big(directed), directed, "18MB")
-    assert all(p["refusal"] is not None for p in plans)
-    budget = [p for p in plans if p["refusal"]["error"] == "InsufficientBudget"]
+    """A budget that opens the graph, and is below what every call but `degrees` needs on either
+    surface: the plans read the edges from the file's map, not in memory, on the 2 threads
+    given, the same on both. Where the system has more memory free than the graph, a plan that
+    fits is always in memory, so a plan out of memory is a refused one; between this budget and
+    the least that fits, the command's own holders make the two surfaces differ."""
+    plans = [plan for *_, plan in plans_of_both(tmp_path, big(directed), directed, "19.2MB")[1]]
+    assert {p["operation"] for p in plans if p["refusal"] is None} <= {"degrees"}
+    budget = [p for p in plans if p["refusal"] and p["refusal"]["error"] == "InsufficientBudget"]
     assert budget and all(p["regime"]["name"] != "in_memory" for p in budget), \
         [(p["operation"], p["regime"]["name"]) for p in plans]
     assert all(p["budget"]["threads"] == THREADS for p in budget)
