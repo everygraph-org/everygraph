@@ -18,6 +18,8 @@
 //! product scales exactly), so weights that are all 1.0 give the bits of an unweighted
 //! run.
 
+use std::ops::RangeInclusive;
+
 use everygraph_core::{ExactSum, par};
 use everygraph_kernels::edge_map::{Error, Source};
 
@@ -48,14 +50,12 @@ pub enum EdgeWeights<'a> {
     },
 }
 
-/// The smallest scale: below it, `2^-s` is not a normal float.
-const MIN_SCALE: i32 = -1022;
-/// The largest scale, for the same reason.
-const MAX_SCALE: i32 = 1022;
+/// The scales: past them `2^s` or `2^-s` is not a normal float.
+pub(crate) const SCALES: RangeInclusive<i32> = -1022..=1022;
 
 /// `2^s`, for a scale in range.
 pub(crate) fn power_of_two(s: i32) -> f64 {
-    debug_assert!((MIN_SCALE..=MAX_SCALE).contains(&s));
+    debug_assert!(SCALES.contains(&s));
     let biased = u64::try_from(s + 1023).expect("a scale in range");
     f64::from_bits(biased << 52)
 }
@@ -72,6 +72,29 @@ pub(crate) fn quantize(w: f64, unit: f64) -> u64 {
     let t = x as u64;
     // Exact: `t` is the integer part of a float, so it is one.
     t + u64::from(x - t as f64 >= 0.5)
+}
+
+/// The scale of weights whose exact total is `total`: the largest `s` with
+/// `total·2^s < 2^60`.
+///
+/// # Errors
+///
+/// [`Error::Invalid`] for a total that is infinite or below 2^-963.
+pub(crate) fn scale_of(total: f64) -> Result<i32, Error> {
+    if !total.is_finite() {
+        return Err(Error::Invalid("weights: a total above the largest float"));
+    }
+    if total == 0.0 {
+        return Ok(0);
+    }
+    // The exponent field: floor(log2 T) for a normal T, so 2^e ≤ T < 2^(e + 1).
+    let e = i32::try_from((total.to_bits() >> 52) & 0x7ff).expect("11 bits") - 1023;
+    let s = 59 - e;
+    if SCALES.contains(&s) {
+        Ok(s)
+    } else {
+        Err(Error::Invalid("weights: a total below 2^-963"))
+    }
 }
 
 /// The integer weights of a graph.
@@ -131,20 +154,7 @@ pub(crate) fn scaled<'a, S: Source>(
             total.merge(&sum);
         }
     }
-    let t = total.value();
-    if !t.is_finite() {
-        return Err(Error::Invalid("weights: a total above the largest float"));
-    }
-    let s = if t == 0.0 {
-        0
-    } else {
-        // The exponent field: floor(log2 T) for a normal T, so 2^e ≤ T < 2^(e + 1).
-        let e = i32::try_from((t.to_bits() >> 52) & 0x7ff).expect("11 bits") - 1023;
-        59 - e
-    };
-    if s > MAX_SCALE {
-        return Err(Error::Invalid("weights: a total below 2^-963"));
-    }
+    let s = scale_of(total.value())?;
     let unit = power_of_two(s);
     let rounded_to_zero = columns
         .iter()

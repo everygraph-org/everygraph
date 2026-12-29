@@ -299,6 +299,14 @@ pub fn about() -> Provenance {
     }
 }
 
+/// What `record`, that of a stored result, says beside the key: to write the result again.
+pub fn facts(record: &Provenance) -> Provenance {
+    let mut facts = record.clone();
+    facts.operation.clear();
+    facts.parameters.retain(|name, _| name.starts_with("run."));
+    facts
+}
+
 /// What the strictest readers find in `bytes`.
 pub fn checked(bytes: &[u8]) -> Report {
     let source = MemorySource::new(bytes);

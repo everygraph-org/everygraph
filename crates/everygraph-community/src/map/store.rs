@@ -14,10 +14,13 @@ use everygraph_format::container::{
 use everygraph_kernels::edge_map::{EdgeMap, Error, Settings, Source};
 
 use super::{Children, Kind, MapOptions, MapTree, SuperLevel};
+use crate::EdgeWeights;
 use crate::aggregate::{DenseRef, Quotient, quotient};
 use crate::array::{GRAIN, Whole, array};
-use crate::hierarchy::{HierarchyError, leiden_key};
+use crate::hierarchy::write::weighed;
+use crate::hierarchy::{HierarchyError, PairWeight, WEIGHT, beyond, leiden_key};
 use crate::level::{Strengths, Weights};
+use crate::weights::scaled;
 
 /// The operation of the result (`results/map/<key>`).
 pub const OPERATION: &str = "map";
@@ -50,6 +53,19 @@ pub fn key(graph: GraphIdentity, options: &MapOptions) -> Result<ResultKey, Cont
         .with("leaf", &options.leaf.to_string())?
         .with("region_objective", options.region_objective.name())?
         .with("super", upper)
+}
+
+/// [`key`] for a tree where a pair weighs `weight`.
+///
+/// # Errors
+///
+/// None in practice: the names are valid.
+pub fn weighted_key(
+    graph: GraphIdentity,
+    options: &MapOptions,
+    weight: PairWeight<'_>,
+) -> Result<ResultKey, ContainerError> {
+    key(graph, options)?.with(WEIGHT, &weight.to_string())
 }
 
 /// The code of a kind in the file.
@@ -160,8 +176,8 @@ fn numbered(memory: &Memory, tree: &MapTree) -> Result<Numbered, HierarchyError>
 struct Counts {
     internal: NodeArray<u64>,
     volume: NodeArray<u64>,
-    /// `(a, b, w)`: `w` pairs of nodes between the siblings `a` and `b`, both ways,
-    /// sorted.
+    /// `(a, b, w)`: pairs of nodes that weigh `w`, 0 or more, between the siblings `a` and
+    /// `b`, both ways, sorted.
     siblings: SegVec<(u32, u32, u64)>,
 }
 
@@ -206,7 +222,7 @@ fn stage<S: Source>(
 /// the loop), its volume, and its entries to its siblings; then each region at depth
 /// `d` is merged into its parent. One stage's quotient and the next are held at a time.
 fn counts<S: Source>(
-    source: &S,
+    (source, w): (&S, Weights<'_>),
     memory: &Memory,
     settings: Settings,
     t: &Numbered,
@@ -229,7 +245,7 @@ fn counts<S: Source>(
             map: map.whole(),
             count: count(&of),
         };
-        let (mut q, mut k) = stage(source, memory, settings, Weights::Unit, parts)?;
+        let (mut q, mut k) = stage(source, memory, settings, w, parts)?;
         for d in (1..=top).rev() {
             for u in 0..of.len() {
                 let x = of[u] as usize;
@@ -358,11 +374,37 @@ pub fn store<G: Source, K: ByteSink>(
     settings: Settings,
     tree: &MapTree,
 ) -> Result<(), HierarchyError> {
+    let graph = (source, EdgeWeights::Unit);
+    store_weighted(writer, key, about, graph, memory, settings, tree)
+}
+
+/// [`store`] of a tree that [`build_weighted`](super::build_weighted) made with `weights`,
+/// as the result of `key` ([`weighted_key`]); `weights` and `about` as in
+/// [`hierarchy::store_weighted`](crate::hierarchy::store_weighted).
+///
+/// # Errors
+///
+/// As [`store`]; [`HierarchyError::Argument`] for a `key` or an `about` that does not name
+/// `weights`; [`HierarchyError::Invalid`] for a tree of other weights.
+pub fn store_weighted<G: Source, K: ByteSink>(
+    writer: &mut Writer<K>,
+    key: &ResultKey,
+    about: &Provenance,
+    (source, weights): (&G, EdgeWeights<'_>),
+    memory: &Memory,
+    settings: Settings,
+    tree: &MapTree,
+) -> Result<(), HierarchyError> {
     if tree.leaf.len() != source.nodes() as usize {
         return Err(invalid("a tree of another graph"));
     }
+    let w = scaled(source, weights)?;
+    if w.scale != tree.weight_scale {
+        return Err(invalid("a tree of other weights"));
+    }
+    let about = &weighed(writer, key, about, &w)?;
     let t = numbered(memory, tree)?;
-    let mut c = counts(source, memory, settings, &t)?;
+    let mut c = counts((source, w.w), memory, settings, &t)?;
     let children = children_of(memory, t.parent.whole())?;
     let between = between(
         memory,
@@ -426,7 +468,8 @@ fn write<K: ByteSink>(
         at += len;
     }
     let entries = siblings.len() as u64;
-    let events: u64 = siblings.iter().map(|e| e.2).sum();
+    let beyond = beyond(key.parameters());
+    let events = siblings.iter().map(|e| e.2).sum::<u64>() + beyond * entries;
     let index = lists.finish(events > entries, &mut written)?;
     data.write(&written)?;
     data.finish()?;
@@ -447,7 +490,7 @@ fn write<K: ByteSink>(
         Some(encode_events(
             entries,
             events,
-            siblings.iter().map(|e| e.2),
+            siblings.iter().map(|e| e.2 + beyond),
         )?)
     } else {
         _events_held = None;

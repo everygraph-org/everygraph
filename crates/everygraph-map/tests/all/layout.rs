@@ -25,9 +25,9 @@ use std::num::NonZeroUsize;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 
-use everygraph_community::hierarchy::HierarchyError;
+use everygraph_community::hierarchy::{HierarchyError, PairWeight};
 use everygraph_community::map::{self, MapOptions, StoredMap};
-use everygraph_community::{Options, leiden};
+use everygraph_community::{EdgeWeights, Options, leiden};
 use everygraph_core::{
     Budget, ByteSink, ByteSource, InsufficientBudget, Memory, MemoryAccountant, MemoryError,
     MemoryKind, MemorySource, Pages, Rounding, par,
@@ -900,6 +900,25 @@ fn a_region_of_too_many_children_is_refused() {
     assert!(plan(8_190).is_ok());
     let refused = plan(8_191).unwrap_err().to_string();
     assert!(refused.contains("layout room"), "{refused}");
+}
+
+/// The counts of a tree with weights are no bound on the room for the pairs of its leaves.
+#[test]
+fn a_tree_with_weights_is_refused() {
+    let m = linked_cliques();
+    let (memory, settings, o) = (Memory::unlimited(), Settings::default(), small());
+    let csr = m.lists.csr();
+    let weights = vec![0.5; m.lists.targets.len()];
+    let graph = (&csr, EdgeWeights::Pairs(&weights));
+    let t = map::build_weighted(graph, &memory, settings, &[0; 70], &o).unwrap();
+    let mut w = Writer::update(MemorySource::new(m.bytes.clone())).unwrap();
+    let key = map::weighted_key(m.tree.graph(), &o, PairWeight::Edges).unwrap();
+    map::store_weighted(&mut w, &key, &about(), graph, &memory, settings, &t).unwrap();
+    w.commit().unwrap();
+    let file = Container::open(w.into_sink()).unwrap();
+    let tree = StoredMap::find(&file, &key).unwrap().unwrap();
+    let refused = Plan::new(&tree, &memory, 1, 0, WINDOW).unwrap_err();
+    assert!(refused.to_string().contains("with weights"), "{refused}");
 }
 
 /// The direction of a pair is ignored, and a loop is no pair: lists that hold each pair in

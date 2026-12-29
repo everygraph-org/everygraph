@@ -574,9 +574,10 @@ The build writes on the record of an adjacency's sections:
 - `multiplicity.max` (`eg-columns.md` § 6), and the options and the counts of the reading
   (`graph-semantics.md` § 2).
 
-An operation writes `seed`, the seed of a randomized run. Reserved, and written by nothing yet,
-are `numerics` and `libm`, the versions of the rules and of the maths library of `numerics.md`
-(#451), and `weight_scale`, the exponent of a fixed-point weight (#302).
+An operation writes `seed`, the seed of a randomized run, and the fact `run.weight_scale`, the
+exponent of its fixed-point weights (`eg-communities.md` § 1). Reserved, and written by nothing
+yet, are `numerics` and `libm`, the versions of the rules and of the maths library of
+`numerics.md` (#451).
 
 Counts and seeds are written in decimal. A floating-point value is the shortest decimal that reads
 back to the same bits (Rust's `{}`), never one with a fixed number of digits.
@@ -585,7 +586,8 @@ A set of nodes in a result's key (`personalize` of PageRank) is written as its c
 `nodes`, and the first 16 bytes of the BLAKE3 hash of its node numbers in order, each 4 bytes
 little-endian, in lowercase hexadecimal (32 digits). Two sets of one count have two keys.
 
-The parameter `weight` is `pairs` when each pair weighs 1, `edges` when it weighs its number of
+The parameter `weight` is `pairs` when each pair weighs 1 (the keys of `eg-communities.md` leave
+it out then), `edges` when it weighs its number of
 edges, or for a column of the edges the word `column`, a space and the column's name, so that a
 column named `edges` has a key of its own. A result that depends on a column of the pairs (the
 one that `weight` names, or with `edges` the column `edges` of a graph read with

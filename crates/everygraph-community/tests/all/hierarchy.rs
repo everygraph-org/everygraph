@@ -31,28 +31,28 @@ use std::num::NonZeroUsize;
 
 use everygraph_community::hierarchy::{self, Hierarchy, HierarchyError, store, store_levels};
 use everygraph_community::{Communities, Options, leiden};
-use everygraph_core::{
-    Budget, ByteSink, ByteSource, Memory, MemoryKind, MemorySource, Reservation, par,
-};
+use everygraph_core::{Budget, ByteSink, ByteSource, Memory, MemorySource, par};
 use everygraph_fixtures::encoded;
 use everygraph_fixtures::file;
 use everygraph_format::adjacency::encode_events;
 use everygraph_format::container::{
-    Container, ContainerError, Kind, Provenance, ResultKey, Writer,
+    Container, ContainerError, GraphIdentity, Kind, Provenance, ResultKey, Writer,
 };
 use everygraph_format::verify::{Depth, Report, verify};
 use everygraph_io::faults::{FaultPlan, Faulty};
-use everygraph_kernels::edge_map::{Raw, Settings};
+use everygraph_kernels::edge_map::{Raw, Settings, Source};
 use everygraph_oracle::corpus::{Tier, entries};
 use everygraph_oracle::kernel::Output;
 use everygraph_oracle::projection::Projection;
 use everygraph_oracle::reference;
 use std::sync::Arc;
 
-use crate::support::of_version;
+use crate::support::{facts, of_version};
+
+type File = Writer<MemorySource<Vec<u8>>>;
 
 /// The entries of a quotient graph, `(a, b, weight)` with `a <= b`.
-type Edges = Vec<(u32, u32, u64)>;
+pub type Edges = Vec<(u32, u32, u64)>;
 
 /// Lists of an undirected graph: each pair in both lists, a kept loop once.
 struct Lists {
@@ -136,29 +136,20 @@ fn checked(bytes: &[u8]) -> Report {
 }
 
 /// The entries of a stored quotient graph, `(a, b, weight)` with `a <= b`, sorted.
-fn edges<S: everygraph_core::ByteSource>(h: &Hierarchy<'_, S>, level: u32) -> Edges {
-    let q = h.quotient(level).unwrap();
-    let events = q.events().unwrap();
-    let adjacency = q.adjacency().unwrap();
+pub fn edges<S: ByteSource + Sync>(h: &Hierarchy<'_, S>, level: u32) -> Edges {
+    let memory = Memory::unlimited();
     let mut out = Vec::new();
-    let mut buf = Vec::new();
-    let mut held = Reservation::empty(&Memory::unlimited(), "list", MemoryKind::Anonymous);
-    let mut entry = 0;
-    for a in 0..q.index().nodes() {
-        for &b in adjacency
-            .neighbors(everygraph_core::NodeId::new(a), &mut buf, &mut held)
-            .unwrap()
-        {
-            let w = events.map_or(1, |e| {
-                let r = e.event_range(entry).unwrap();
-                r.end - r.start
-            });
-            if a <= b {
-                out.push((a, b, w));
-            }
-            entry += 1;
+    h.read_quotient(level, &memory, 0, |lists, weights| {
+        let mut reader = lists.reader(&memory, 1, 1)?;
+        for a in 0..lists.nodes() {
+            let (first, list) = lists.list(&mut reader, a)?;
+            let weights = weights.starting_at(first)?;
+            let row = list.iter().zip(weights).filter(|(b, _)| a <= **b);
+            out.extend(row.map(|(&b, w)| (a, b, w)));
         }
-    }
+        Ok(())
+    })
+    .unwrap();
     out
 }
 
@@ -487,7 +478,11 @@ fn communities_that_are_not_nested_partitions_are_refused() {
 
 /// A copy of the result of `key` in `bytes` with the parts of `replace` (name, kind,
 /// bytes) written instead of the stored ones; a part with no bytes is left out.
-fn replaced(bytes: &[u8], key: &ResultKey, replace: &[(String, Kind, Option<Vec<u8>>)]) -> Vec<u8> {
+pub fn replaced(
+    bytes: &[u8],
+    key: &ResultKey,
+    replace: &[(String, Kind, Option<Vec<u8>>)],
+) -> Vec<u8> {
     let source = MemorySource::new(bytes.to_vec());
     let file = Container::open(&source).unwrap();
     let root = file.find_result(key).unwrap().unwrap();
@@ -508,7 +503,7 @@ fn replaced(bytes: &[u8], key: &ResultKey, replace: &[(String, Kind, Option<Vec<
         parts.insert(name.clone(), (*kind, bytes.clone()));
     }
     let mut w = Writer::update(MemorySource::new(bytes.to_vec())).unwrap();
-    w.add_result(key, &about(), &top).unwrap();
+    w.add_result(key, &facts(root.provenance()), &top).unwrap();
     for (part, (kind, bytes)) in parts {
         if let Some(bytes) = bytes {
             let mut s = w.begin_result_part(key, &part, kind).unwrap();
@@ -530,7 +525,7 @@ fn typed(values: &[u64]) -> Vec<u8> {
 }
 
 /// A copy of the result of `key` in `bytes` with part `name` holding `values` instead.
-fn forged(bytes: &[u8], key: &ResultKey, name: &str, values: &[u64]) -> Vec<u8> {
+pub fn forged(bytes: &[u8], key: &ResultKey, name: &str, values: &[u64]) -> Vec<u8> {
     replaced(
         bytes,
         key,
@@ -539,7 +534,7 @@ fn forged(bytes: &[u8], key: &ResultKey, name: &str, values: &[u64]) -> Vec<u8> 
 }
 
 /// The quotient parts of `level` holding the graph of `edges` (`a <= b`) on `nodes`.
-fn quotient_parts(
+pub fn quotient_parts(
     level: u32,
     nodes: u32,
     edges: &BTreeMap<(u32, u32), u64>,
@@ -645,7 +640,8 @@ fn a_quotient_part_of_another_kind_is_refused() {
         let bad = replaced(&bytes, &key, &[(name.clone(), Kind::RESULT, Some(part))]);
         let bad = Container::open(MemorySource::new(&bad[..])).unwrap();
         let h = Hierarchy::find(&bad, &key).unwrap().unwrap();
-        let refused = h.quotient(1).map(|_| ()).unwrap_err().to_string();
+        let refused = h.read_quotient(1, &Memory::unlimited(), 0, |_, _| Ok(()));
+        let refused = refused.unwrap_err().to_string();
         let said = format!("{name} is of kind {}", Kind::RESULT.code());
         assert!(refused.contains(&said), "{refused}");
     }
@@ -795,6 +791,47 @@ fn check_finds_a_table_that_does_not_add_up() {
         }
     }
     assert!(checked(&forged(&bytes, &key, "none", &[])).is_intact());
+}
+
+/// A result of another operation has no check here, and one of the graph that the file held
+/// before has nothing to be compared with, a wrong one too.
+#[test]
+fn check_reads_the_results_of_its_operations_on_this_graph_alone() {
+    let (n, pairs) = planted(50, 5);
+    let lists = Lists::from_pairs(n, &pairs);
+    let o = Options::default();
+    let memory = Memory::unlimited();
+    let c = leiden(&lists.csr(), &memory, Settings::default(), &o).unwrap();
+    let (bytes, key) = stored(&lists, &c, &o);
+    let found = |bytes: &[u8]| {
+        let mut report = Report::default();
+        let file = Container::open(MemorySource::new(bytes)).unwrap();
+        hierarchy::check(&file, &memory, &mut report).unwrap();
+        (report.problems.len(), report.unchecked.len())
+    };
+    let updated = |bytes: &[u8], change: &dyn Fn(&mut File)| {
+        let mut w = Writer::update(MemorySource::new(bytes.to_vec())).unwrap();
+        change(&mut w);
+        w.commit().unwrap();
+        w.into_sink().into_inner()
+    };
+    let with_other = updated(&bytes, &|w| {
+        let other = ResultKey::new(w.graph_identity().unwrap(), "degree", 1, true).unwrap();
+        w.add_result(&other, &about(), &[0_u64]).unwrap();
+    });
+    assert_eq!(found(&with_other), (0, 0));
+    let wrong = forged(&with_other, &key, "1/volume", &[0; 1]);
+    assert_eq!(found(&wrong), (1, 0));
+    let file = Container::open(MemorySource::new(&wrong[..])).unwrap();
+    let mut record = file.provenance("adjacency.out.index").unwrap().unwrap();
+    let another = GraphIdentity::from_bytes([7; 32]).to_string();
+    record.parameters.insert("graph".into(), another).unwrap();
+    let of_another = updated(&wrong, &|w| {
+        w.add_provenance("provenance/another", &record).unwrap();
+        w.set_provenance("adjacency.out.index", Some("provenance/another"))
+            .unwrap();
+    });
+    assert_eq!(found(&of_another), (0, 0));
 }
 
 /// The graph file, then the hierarchy stored and committed through `sink`.
