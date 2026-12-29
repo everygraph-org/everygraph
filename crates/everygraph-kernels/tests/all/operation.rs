@@ -12,8 +12,8 @@ use everygraph_core::{InsufficientBudget, Memory};
 use everygraph_kernels::edge_map::{EdgeMap, Error, Raw, Settings, Source};
 use everygraph_kernels::operation::{
     Access, ArgError, Args, Building, BuiltValue, Bytes, Checkpoint, Counting, Counts, Derived,
-    Entry, Holder, Holds, Kernel, KernelInput, Needs, Param, Range, Representation, SUM, Times,
-    Type, Usage, Value,
+    Entry, Holder, Holds, Kernel, KernelInput, Needs, NodeList, Param, Range, Representation, SUM,
+    Times, Type, Usage, Value,
 };
 use proptest::prelude::*;
 
@@ -194,9 +194,13 @@ fn a_call_takes_only_the_values_of_its_parameters() {
             }
         }
         let with_rows = |call: everygraph_kernels::operation::Call| {
-            let rows = entry
-                .rows
-                .map(|r| call.with(r, Value::Nodes(vec![0, 1])).unwrap());
+            let rows = entry.rows.map(|r| {
+                call.with(
+                    r,
+                    Value::Nodes(NodeList::new([0, 1], &Memory::unlimited()).unwrap()),
+                )
+                .unwrap()
+            });
             [Some(call), rows].into_iter().flatten()
         };
         for call in entry.variants(0).into_iter().flat_map(with_rows) {

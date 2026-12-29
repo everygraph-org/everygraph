@@ -311,6 +311,7 @@ fn compact_keeps_the_communities() {
     let copy = compact(
         &Container::open(&held).unwrap(),
         MemorySource::new(Vec::new()),
+        |_| true,
     )
     .unwrap()
     .into_inner();

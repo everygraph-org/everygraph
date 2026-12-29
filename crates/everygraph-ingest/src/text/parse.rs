@@ -157,6 +157,11 @@ impl Field {
         &line[self.start..self.end]
     }
 
+    /// Whether it is quoted with `""` inside.
+    pub(super) const fn is_escaped(self) -> bool {
+        self.escaped
+    }
+
     /// The text of the field, `""` made `"` when it is quoted.
     pub(super) fn unescaped(self, line: &[u8]) -> impl Iterator<Item = u8> {
         let mut quote = false;

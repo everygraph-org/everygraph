@@ -24,7 +24,7 @@ everygraph-engine = { path = "../everygraph-engine" }
 everygraph-format = { path = "../everygraph-format" }
 everygraph-host = { path = "../everygraph-host" }
 everygraph-ingest = { path = "../everygraph-ingest", features = ["native"] }
-everygraph-io = { path = "../everygraph-io", features = ["tables"] }
+everygraph-io = { path = "../everygraph-io" }
 everygraph-kernels = { path = "../everygraph-kernels" }
 everygraph-map = { path = "../everygraph-map" }
 # The JSON documents of `docs/ux-contract.md`, keys in the order the schemas list them.

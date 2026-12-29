@@ -12,12 +12,14 @@
 //! - The executor adds what it measured of the run ([`RunFacts`]). The facts never enter
 //!   the key of a stored result; they are stored beside it (`docs/spec/eg-container.md`
 //!   § 6), and [`Table::record`] and [`Table::recorded`] write and read them.
-//! - Ranking and top-k ([`Table::top`]) are written once, here.
+//! - Ranking and top-k ([`Table::top`]), the rows that a person sees first ([`First`]) and
+//!   the sizes of groups ([`Table::groups`]) are written once, here.
 //!
 //! A column is held in memory as one array of its type, one value per row. Which rows of
 //! a nullable column hold a value is its [`Validity`], a bitmap, in memory and when it is
 //! stored: no value of a type stands for a null.
 
+use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -28,7 +30,7 @@ use everygraph_core::{
 use everygraph_format::container::ColumnDigest;
 pub use everygraph_format::container::{Domain, Role};
 
-use crate::edge_map::Error;
+use crate::edge_map::{Error, one_segment_mut};
 use crate::operation::{REGIMES, Regime};
 
 /// The type of a result column.
@@ -115,6 +117,49 @@ impl ColumnSpec {
             (true, _) => Role::Group,
             (false, ResultColumnType::Node) => Role::Node,
             _ => Role::Value,
+        }
+    }
+
+    /// The columns of the table of groups that this column of group numbers makes: the
+    /// number, and the nodes of the group.
+    #[must_use]
+    pub const fn groups(self) -> [Self; 2] {
+        [
+            self.group(),
+            Self::new("nodes", ResultColumnType::U32, "the nodes of the group"),
+        ]
+    }
+}
+
+/// What a person sees first of a result. A tie is in the order of the nodes in the graph.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum First {
+    /// The rows with the highest value of this column.
+    Highest(&'static str),
+    /// The rows with the lowest value of this column.
+    Lowest(&'static str),
+    /// The groups with the most nodes, a row for each group ([`Table::groups`]), of these
+    /// columns ([`ColumnSpec::groups`]).
+    Groups(&'static [ColumnSpec; 2]),
+}
+
+impl First {
+    /// The column that it reads of the result.
+    #[must_use]
+    pub const fn column(self) -> &'static str {
+        match self {
+            Self::Highest(column) | Self::Lowest(column) => column,
+            Self::Groups(columns) => columns[0].name,
+        }
+    }
+
+    /// Its name in the listing of the operations: `highest`, `lowest` or `groups`.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Highest(_) => "highest",
+            Self::Lowest(_) => "lowest",
+            Self::Groups(_) => "groups",
         }
     }
 }
@@ -224,14 +269,17 @@ impl fmt::Display for Fact {
     }
 }
 
-/// The result of a call before it runs: its domain, its columns and the facts its run
-/// measures, and whether a result on the whole graph is kept in the graph file.
+/// The result of a call before it runs: its domain, its columns, what a person sees first
+/// and the facts its run measures, and whether a result on the whole graph is kept in the
+/// graph file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Schema {
     /// What its rows are.
     pub domain: Domain,
     /// The columns, in order.
     pub columns: &'static [ColumnSpec],
+    /// What a person sees first.
+    pub first: First,
     /// The facts, in order.
     pub facts: &'static [FactSpec],
     /// Whether it is kept in the graph file (`docs/api-sketch.md` § 2.8).
@@ -239,12 +287,14 @@ pub struct Schema {
 }
 
 impl Schema {
-    /// One row per node, of `columns`, kept in the graph file, with no fact.
+    /// One row per node, of `columns`, a person seeing `first` first, kept in the graph
+    /// file, with no fact.
     #[must_use]
-    pub const fn nodes(columns: &'static [ColumnSpec]) -> Self {
+    pub const fn nodes(columns: &'static [ColumnSpec], first: First) -> Self {
         Self {
             domain: Domain::Nodes,
             columns,
+            first,
             facts: &[],
             stored: true,
         }
@@ -902,11 +952,101 @@ impl Table {
         let (column, valid) = (&self.columns[by], self.valid[by].as_ref());
         top(column.len(), n, |i| column.number(i, valid), memory)
     }
+
+    /// The `n` rows that a person sees first, by its schema's [`First`]; of a result of
+    /// groups, the rows of [`groups`](Self::groups) are those to show, not these.
+    ///
+    /// # Errors
+    ///
+    /// The array of every row does not fit the budget.
+    pub fn first(&self, n: usize, memory: &Memory) -> Result<Ranked, InsufficientBudget> {
+        let first = self.schema.first;
+        let by = self.position(first.column());
+        let (column, valid) = (&self.columns[by], self.valid[by].as_ref());
+        let sign = if matches!(first, First::Lowest(_)) {
+            -1.0
+        } else {
+            1.0
+        };
+        let value = |i| column.number(i, valid).map(|x| sign * x);
+        top(column.len(), n, value, memory)
+    }
+
+    /// The position of its column `name`, which its schema declares.
+    fn position(&self, name: &str) -> usize {
+        self.schema
+            .columns
+            .iter()
+            .position(|c| c.name == name)
+            .expect("a schema's first rows are by one of its columns")
+    }
+
+    /// A row for each group of a result whose rows a person sees by group
+    /// ([`First::Groups`]), as [`sizes`] orders them; `None` for another result.
+    ///
+    /// # Errors
+    ///
+    /// The table does not fit the budget.
+    pub fn groups(&self, memory: &Memory) -> Result<Option<Self>, Error> {
+        let First::Groups(columns) = self.schema.first else {
+            return Ok(None);
+        };
+        let Column::U32(group) = &self.columns[self.position(columns[0].name)] else {
+            return Err(Error::Invalid("groups that are not numbered by u32"));
+        };
+        let (number, nodes) = sizes(|| group.iter().copied(), memory)?;
+        let schema = Schema {
+            domain: Domain::Rows,
+            columns,
+            first: First::Highest(columns[1].name),
+            facts: &[],
+            stored: false,
+        };
+        let columns = vec![
+            (columns[0].name, Column::U32(number)),
+            (columns[1].name, Column::U32(nodes)),
+        ];
+        Self::new(schema, Output::columns(columns), 0).map(Some)
+    }
+}
+
+/// The groups that `numbers`, one for each node, puts the nodes in: the number of each group
+/// that has a node, and its nodes, the most first, a tie by number. The numbers are dense
+/// from 0: two arrays of 4 bytes for each number up to the greatest, and one more where a
+/// number has no node.
+///
+/// # Errors
+///
+/// The arrays do not fit the budget.
+pub fn sizes<I: Iterator<Item = u32>>(
+    numbers: impl Fn() -> I,
+    memory: &Memory,
+) -> Result<(NodeArray<u32>, NodeArray<u32>), Error> {
+    let len = numbers().max().map_or(0, |g| g as usize + 1);
+    let mut nodes = NodeArray::try_from_fn(memory, "sizes of groups", len, |_| 0_u32)?;
+    for g in numbers() {
+        nodes[g as usize] += 1;
+    }
+    let filled = || (0_u32..).zip(nodes.iter()).filter(|(_, n)| **n > 0);
+    let groups = filled().count();
+    let mut order = NodeArray::try_from_fn(memory, "order of groups", groups, |_| 0_u32)?;
+    let slots = one_segment_mut(&mut order)?;
+    for (slot, (g, _)) in slots.iter_mut().zip(filled()) {
+        *slot = g;
+    }
+    slots.sort_unstable_by_key(|&g| (Reverse(nodes[g as usize]), g));
+    // The sizes in the order of their groups are the sizes in falling order.
+    one_segment_mut(&mut nodes)?.sort_unstable_by_key(|&n| Reverse(n));
+    if groups < len {
+        nodes = NodeArray::try_from_fn(memory, "sizes of groups", groups, |i| nodes[i])?;
+    }
+    Ok((order, nodes))
 }
 
 /// The `n` of `rows` rows with the largest `value`, largest first, ties in row order,
 /// rows without a value left out (`docs/api-sketch.md` § 2.12): a selection and a sort
-/// of the `n`, in an array of the budget.
+/// of the `n`, in an array of the budget. The order is `f64::total_cmp`: a NaN ranks
+/// above +inf, and a NaN with the sign bit set below -inf.
 ///
 /// # Errors
 ///

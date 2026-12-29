@@ -23,7 +23,8 @@ use std::sync::Arc;
 
 use arrow_array::builder::StringBuilder;
 use arrow_array::{
-    ArrayRef, Float32Array, Float64Array, Int64Array, RecordBatch, UInt32Array, UInt64Array,
+    ArrayRef, BooleanArray, Float32Array, Float64Array, Int64Array, RecordBatch, UInt32Array,
+    UInt64Array,
 };
 use arrow_schema::{ArrowError, DataType, Field, Schema};
 use everygraph_core::{InsufficientBudget, Memory, MemoryKind, Reservation, widen};
@@ -81,8 +82,9 @@ impl Format {
                 Type::Text(_) => (4 + text, text),
                 Type::I64(_) | Type::U64(_) => (8, text),
                 Type::U32(_) => (4, text),
-                Type::F64 => (8, 26),
-                Type::F32 => (4, 17),
+                Type::F64(_) => (8, 26),
+                Type::F32(_) => (4, 17),
+                Type::Bool(_) => (1, 5),
             };
             match self {
                 // The metadata of a batch, for each column, stays below 1 KiB.
@@ -159,9 +161,11 @@ pub enum Type {
     /// Unsigned 32-bit integers.
     U32(bool),
     /// IEEE 754 binary64.
-    F64,
+    F64(bool),
     /// IEEE 754 binary32.
-    F32,
+    F32(bool),
+    /// `true` or `false`.
+    Bool(bool),
 }
 
 /// The values of one column in one batch; `None` is a null.
@@ -173,12 +177,14 @@ pub enum Values<'a> {
     I64(&'a [Option<i64>]),
     /// Unsigned integers.
     U64(&'a [Option<u64>]),
-    /// Unsigned 32-bit integers, with which rows hold a value (`None`: every row).
-    U32(&'a [u32], Option<&'a [bool]>),
+    /// Unsigned 32-bit integers.
+    U32(&'a [Option<u32>]),
     /// binary64.
-    F64(&'a [f64]),
+    F64(&'a [Option<f64>]),
     /// binary32.
-    F32(&'a [f32]),
+    F32(&'a [Option<f32>]),
+    /// `true` or `false`.
+    Bool(&'a [Option<bool>]),
 }
 
 impl Values<'_> {
@@ -187,21 +193,10 @@ impl Values<'_> {
             Self::Text(v) => v.len(),
             Self::I64(v) => v.len(),
             Self::U64(v) => v.len(),
-            Self::U32(v, _) => v.len(),
+            Self::U32(v) => v.len(),
             Self::F64(v) => v.len(),
             Self::F32(v) => v.len(),
-        }
-    }
-
-    /// Its type, as the table's columns name it.
-    const fn ty(&self) -> Type {
-        match *self {
-            Self::Text(_) => Type::Text(true),
-            Self::I64(_) => Type::I64(true),
-            Self::U64(_) => Type::U64(true),
-            Self::U32(_, valid) => Type::U32(valid.is_some()),
-            Self::F64(_) => Type::F64,
-            Self::F32(_) => Type::F32,
+            Self::Bool(v) => v.len(),
         }
     }
 
@@ -225,76 +220,50 @@ impl Values<'_> {
             }
             Self::I64(v) => Arc::new(v.iter().copied().collect::<Int64Array>()),
             Self::U64(v) => Arc::new(v.iter().copied().collect::<UInt64Array>()),
-            Self::U32(v, None) => Arc::new(UInt32Array::from_iter_values(v.iter().copied())),
-            Self::U32(v, Some(valid)) => Arc::new(
-                v.iter()
-                    .zip(valid)
-                    .map(|(&x, &ok)| ok.then_some(x))
-                    .collect::<UInt32Array>(),
-            ),
-            Self::F64(v) => Arc::new(Float64Array::from_iter_values(v.iter().copied())),
-            Self::F32(v) => Arc::new(Float32Array::from_iter_values(v.iter().copied())),
+            Self::U32(v) => Arc::new(v.iter().copied().collect::<UInt32Array>()),
+            Self::F64(v) => Arc::new(v.iter().copied().collect::<Float64Array>()),
+            Self::F32(v) => Arc::new(v.iter().copied().collect::<Float32Array>()),
+            Self::Bool(v) => Arc::new(v.iter().copied().collect::<BooleanArray>()),
         }
     }
 
     /// Value `i` as CSV (`json` false) or JSON text.
     fn text(&self, i: usize, json: bool, out: &mut String) {
-        let null = if json { "null" } else { "" };
-        let _ = match *self {
-            Self::Text(v) => {
-                match &v[i] {
-                    None => out.push_str(null),
-                    Some(t) if json => json_string(t, out),
-                    Some(t) => csv_field(t, out),
-                }
-                Ok(())
-            }
-            Self::I64(v) => match v[i] {
-                Some(x) => write!(out, "{x}"),
-                None => {
-                    out.push_str(null);
-                    Ok(())
-                }
+        fn show(value: Option<impl fmt::Display>, json: bool, out: &mut String) {
+            let _ = match value {
+                Some(value) => write!(out, "{value}"),
+                None => out.write_str(if json { "null" } else { "" }),
+            };
+        }
+        match *self {
+            Self::Text(v) => match &v[i] {
+                Some(text) if json => json_string(text, out),
+                Some(text) => csv_field(text, out),
+                None => show(None::<&str>, json, out),
             },
-            Self::U64(v) => match v[i] {
-                Some(x) => write!(out, "{x}"),
-                None => {
-                    out.push_str(null);
-                    Ok(())
-                }
-            },
-            Self::U32(_, Some(valid)) if !valid[i] => {
-                out.push_str(null);
-                Ok(())
-            }
-            Self::U32(v, _) => write!(out, "{}", v[i]),
-            Self::F64(v) if json && !v[i].is_finite() => {
-                out.push_str("null");
-                Ok(())
-            }
-            Self::F64(v) => write!(out, "{}", v[i]),
-            Self::F32(v) if json && !v[i].is_finite() => {
-                out.push_str("null");
-                Ok(())
-            }
-            Self::F32(v) => write!(out, "{}", v[i]),
-        };
+            Self::I64(v) => show(v[i], json, out),
+            Self::U64(v) => show(v[i], json, out),
+            Self::U32(v) => show(v[i], json, out),
+            // JSON has no number that is not finite.
+            Self::F64(v) => show(v[i].filter(|x| !json || x.is_finite()), json, out),
+            Self::F32(v) => show(v[i].filter(|x| !json || x.is_finite()), json, out),
+            Self::Bool(v) => show(v[i], json, out),
+        }
     }
 }
 
 impl Type {
     /// Bytes of the Arrow array of `rows` values with `text` bytes of text in all:
-    /// arrow-rs sizes each buffer to a multiple of 64 bytes, and builds a validity for
-    /// the values of 64 bits from their nulls.
+    /// arrow-rs sizes each buffer to a multiple of 64 bytes, and builds a validity from the
+    /// nulls.
     fn array_bytes(self, rows: u64, text: u64) -> u64 {
         let buffer = |bytes: u64| bytes.next_multiple_of(64);
         let valid = buffer(rows.div_ceil(8));
         match self {
             Self::Text(_) => buffer(4 * (rows + 1)) + buffer(text) + valid,
-            Self::I64(_) | Self::U64(_) => buffer(8 * rows) + valid,
-            Self::U32(nullable) => buffer(4 * rows) + if nullable { valid } else { 0 },
-            Self::F64 => buffer(8 * rows),
-            Self::F32 => buffer(4 * rows),
+            Self::I64(_) | Self::U64(_) | Self::F64(_) => buffer(8 * rows) + valid,
+            Self::U32(_) | Self::F32(_) => buffer(4 * rows) + valid,
+            Self::Bool(_) => 2 * valid,
         }
     }
 
@@ -318,16 +287,19 @@ impl Type {
         // The rows that a page has at the most: it is looked at every 1,024.
         const ROWS: u64 = PAGE_ROWS + 1024;
         // The bytes of a value in a page, at the most, and in the vector of the dictionary.
-        let (width, slot) = match self {
-            Self::Text(_) => (4 + longest, 16),
-            Self::I64(_) | Self::U64(_) | Self::F64 => (8, 8),
-            Self::U32(_) | Self::F32 => (4, 4),
+        let (width, slot, nullable) = match self {
+            Self::Text(nullable) => (4 + longest, 16, nullable),
+            Self::I64(nullable) | Self::U64(nullable) | Self::F64(nullable) => (8, 8, nullable),
+            Self::U32(nullable) | Self::F32(nullable) => (4, 4, nullable),
+            Self::Bool(nullable) => (1, 0, nullable),
         };
-        let (is_text, level) = match self {
-            Self::Text(nullable) => (true, nullable),
-            Self::I64(nullable) | Self::U64(nullable) | Self::U32(nullable) => (false, nullable),
-            Self::F64 | Self::F32 => (false, false),
-        };
+        let levels = rows * if nullable { 10 } else { 8 };
+        if let Self::Bool(_) = self {
+            // Bits have no dictionary: their pages, the buffer that fills one, and beside them
+            // a copy of the values that are not null, of a byte each.
+            return (2 * rows.div_ceil(8), levels + rows);
+        }
+        let is_text = matches!(self, Self::Text(_));
         let plain = if is_text {
             4 * rows + text
         } else {
@@ -353,7 +325,6 @@ impl Type {
             let pages = page.max(2 * text_page) + distinct * key_bits / 8 + rest;
             held = held.max(pages + filled);
         }
-        let levels = rows * if level { 10 } else { 8 };
         (held, levels + filled.max(growing.saturating_sub(held)))
     }
 }
@@ -443,7 +414,7 @@ enum Sink {
 /// A table being written to a file.
 pub struct TableWriter {
     sink: Sink,
-    names: Vec<String>,
+    columns: Vec<(String, Type)>,
     schema: Arc<Schema>,
     /// The file's buffer, and what the writer keeps of each batch.
     held: Reservation,
@@ -452,7 +423,7 @@ pub struct TableWriter {
 impl std::fmt::Debug for TableWriter {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TableWriter")
-            .field("names", &self.names)
+            .field("columns", &self.columns)
             .finish_non_exhaustive()
     }
 }
@@ -513,14 +484,15 @@ impl TableWriter {
                     Type::I64(nullable) => (DataType::Int64, nullable),
                     Type::U64(nullable) => (DataType::UInt64, nullable),
                     Type::U32(nullable) => (DataType::UInt32, nullable),
-                    Type::F64 => (DataType::Float64, false),
-                    Type::F32 => (DataType::Float32, false),
+                    Type::F64(nullable) => (DataType::Float64, nullable),
+                    Type::F32(nullable) => (DataType::Float32, nullable),
+                    Type::Bool(nullable) => (DataType::Boolean, nullable),
                 };
                 Field::new(name, data, nullable)
             })
             .collect();
         let schema = Arc::new(Schema::new(fields));
-        let names: Vec<String> = columns.iter().map(|(n, _)| (*n).to_owned()).collect();
+        let columns: Vec<_> = columns.iter().map(|&(n, ty)| (n.to_owned(), ty)).collect();
         let mut out = AppendSink::from_file(file)?;
         let sink = match format {
             Format::Parquet => Sink::Parquet(
@@ -535,7 +507,7 @@ impl TableWriter {
                     out.write_all(b"[")?;
                 } else {
                     let mut header = String::new();
-                    for (i, name) in names.iter().enumerate() {
+                    for (i, (name, _)) in columns.iter().enumerate() {
                         if i > 0 {
                             header.push(',');
                         }
@@ -549,7 +521,7 @@ impl TableWriter {
         };
         Ok(Self {
             sink,
-            names,
+            columns,
             schema,
             held,
         })
@@ -566,7 +538,7 @@ impl TableWriter {
     /// writing to the file failed.
     pub fn write(&mut self, columns: &[Values<'_>]) -> Result<(), TableError> {
         let rows = columns.first().map_or(0, Values::len);
-        if columns.len() != self.names.len() || columns.iter().any(|c| c.len() != rows) {
+        if columns.len() != self.columns.len() || columns.iter().any(|c| c.len() != rows) {
             return Err(TableError::Io(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "a batch whose columns are not those of the table",
@@ -577,9 +549,9 @@ impl TableWriter {
             Sink::Arrow(_) => Format::Arrow,
             Sink::Text { .. } => Format::Csv,
         };
-        let (holds, kept) = format.batch_bytes(columns.iter().map(|c| {
+        let (holds, kept) = format.batch_bytes(self.columns.iter().zip(columns).map(|(of, c)| {
             let (text, longest) = c.text_size();
-            (c.ty(), widen(rows), widen(text), widen(longest))
+            (of.1, widen(rows), widen(text), widen(longest))
         }));
         self.held.try_grow(kept).map_err(TableError::Memory)?;
         let _batch = self
@@ -609,7 +581,8 @@ impl TableWriter {
                     line.clear();
                     if *json {
                         line.push_str(if *written == 0 { "\n{" } else { ",\n{" });
-                        for (k, (name, values)) in self.names.iter().zip(columns).enumerate() {
+                        for (k, ((name, _), values)) in self.columns.iter().zip(columns).enumerate()
+                        {
                             if k > 0 {
                                 line.push(',');
                             }
@@ -670,11 +643,23 @@ mod tests {
         text: Vec<Option<String>>,
         signed: Vec<Option<i64>>,
         unsigned: Vec<Option<u64>>,
-        ids: Vec<u32>,
-        valid: Vec<bool>,
-        reals: Vec<f64>,
-        small: Vec<f32>,
+        ids: Vec<Option<u32>>,
+        few: Vec<Option<u32>>,
+        reals: Vec<Option<f64>>,
+        small: Vec<Option<f32>>,
+        flags: Vec<Option<bool>>,
     }
+
+    const COLUMNS: [Type; 8] = [
+        Type::Text(true),
+        Type::I64(true),
+        Type::U64(true),
+        Type::U32(true),
+        Type::U32(false),
+        Type::F64(false),
+        Type::F32(false),
+        Type::Bool(false),
+    ];
 
     impl Columns {
         fn new(first: u32, rows: u32, spread: u32, url: bool) -> Self {
@@ -692,22 +677,27 @@ mod tests {
                 unsigned: (0..rows)
                     .map(|i| (i % 3 != 0).then_some(u64::from(value(i))))
                     .collect(),
-                ids: (0..rows).map(value).collect(),
-                valid: (0..rows).map(|i| i % 5 != 0).collect(),
-                reals: (0..rows).map(|i| f64::from(value(i)) * 0.37).collect(),
-                small: (0..rows).map(|i| (value(i) % 1000) as f32).collect(),
+                ids: (0..rows).map(|i| Some(value(i))).collect(),
+                few: (0..rows).map(|i| (i % 5 != 0).then(|| value(i))).collect(),
+                reals: (0..rows)
+                    .map(|i| Some(f64::from(value(i)) * 0.37))
+                    .collect(),
+                small: (0..rows).map(|i| Some((value(i) % 1000) as f32)).collect(),
+                flags: (0..rows).map(|i| Some(value(i) % 3 == 0)).collect(),
             }
         }
 
-        fn all(&self) -> [Values<'_>; 7] {
+        /// One of each type, `COLUMNS`.
+        fn all(&self) -> [Values<'_>; 8] {
             [
                 Values::Text(&self.text),
                 Values::I64(&self.signed),
                 Values::U64(&self.unsigned),
-                Values::U32(&self.ids, Some(&self.valid)),
-                Values::U32(&self.ids, None),
+                Values::U32(&self.few),
+                Values::U32(&self.ids),
                 Values::F64(&self.reals),
                 Values::F32(&self.small),
+                Values::Bool(&self.flags),
             ]
         }
     }
@@ -724,9 +714,7 @@ mod tests {
             for (k, values) in columns.all().into_iter().enumerate() {
                 let case = format!("column {k}, {rows} rows, spread {spread}, url {url}");
                 let array = values.array();
-                let ours = values
-                    .ty()
-                    .array_bytes(rows.into(), widen(values.text_size().0));
+                let ours = COLUMNS[k].array_bytes(rows.into(), widen(values.text_size().0));
                 // Each of its at most three buffers is rounded up to 64 bytes, and
                 // arrow-rs drops the validity of a column without a null.
                 let arrow = array.get_buffer_memory_size() as u64;
@@ -761,9 +749,9 @@ mod tests {
         json_string("a\"\n\u{1}", &mut out);
         assert_eq!(out, r#""a\"\n\u0001""#);
         out.clear();
-        Values::F64(&[f64::NAN]).text(0, true, &mut out);
-        Values::U32(&[7, u32::MAX], Some(&[true, false])).text(1, true, &mut out);
-        Values::U32(&[7, u32::MAX], Some(&[true, false])).text(0, false, &mut out);
+        Values::F64(&[Some(f64::NAN)]).text(0, true, &mut out);
+        Values::U32(&[Some(7), None]).text(1, true, &mut out);
+        Values::U32(&[Some(7), None]).text(0, false, &mut out);
         assert_eq!(out, "nullnull7");
     }
 }

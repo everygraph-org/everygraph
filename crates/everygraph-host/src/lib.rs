@@ -17,6 +17,7 @@
 //!   computed on.
 //! - [`build`]: the build of a text edge list, in the steps both surfaces call in their
 //!   own order; [`budget`]: the budget where the user gave none.
+//! - [`table`]: a table written to a file, for `--out` and Python's `Table.write`.
 //! - [`text`], [`message`], [`document`], [`render`] and [`explain`]: the text both
 //!   surfaces print, from one renderer (`docs/ux-contract.md` H-0): numbers, sizes and
 //!   symbols, errors and their ways forward, the words of the plan and error documents,
@@ -32,6 +33,7 @@ pub mod explain;
 pub mod message;
 pub mod progress;
 pub mod render;
+pub mod table;
 pub mod text;
 
 use std::fs::File;
@@ -52,7 +54,7 @@ use everygraph_kernels::edge_map::Error as KernelError;
 use everygraph_kernels::operation::Representation;
 
 use everygraph_engine::hints::Hints;
-use everygraph_engine::planner::{self, Fixed, Machine, Plan, Refusal, Request};
+use everygraph_engine::planner::{self, Fixed, Keep, Machine, Plan, Refusal, Request};
 use everygraph_engine::run::{self, Call, FileAdjacency, RunError, Session, Table};
 use everygraph_engine::weights::PairColumns;
 
@@ -208,6 +210,8 @@ pub struct Opens {
     pub calls: bool,
     /// The identifiers of its nodes ([`Graph::dictionary`]).
     pub identifiers: bool,
+    /// The most bytes that the sets of nodes of its call take while they are read.
+    pub sets: u64,
     /// The number of events of its entries ([`Graph::events`]).
     pub events: bool,
 }
@@ -223,6 +227,7 @@ impl Opens {
         if self.identifiers {
             opening = opening.identifiers(file);
         }
+        opening = opening.with("set of nodes", self.sets, self.sets);
         if self.events {
             opening = opening.events(file);
         }
@@ -552,8 +557,8 @@ impl<'a, S: ByteSource + Sync> DataParts<'a, S> {
     }
 
     /// The plan of `op` as `request` asks, for `session`, the graph's session, inside
-    /// `root`, the process's ledger, which holds `own` bytes for the graph and the
-    /// session already, on `machine`; with what the run that made the result it serves
+    /// `root`, the process's ledger, which holds `own` bytes for the graph, the session and
+    /// the nodes of `op` already, on `machine`; with what the run that made the result it serves
     /// measured.
     ///
     /// # Errors
@@ -583,10 +588,13 @@ impl<'a, S: ByteSource + Sync> DataParts<'a, S> {
                 facts.held = budget.used();
                 request.after = after;
             }
-            None => facts.held += self.held(),
+            None => facts.held += self.held() + op.args().nodes_bytes(),
         }
-        let kept =
-            run::kept(lists.file, op, graph.directed(), graph.nodes()).map_err(PlanError::Run)?;
+        let kept = match request.keep {
+            Keep::Keep => run::kept(lists.file, op, graph.directed(), graph.nodes())
+                .map_err(PlanError::Run)?,
+            Keep::Apart | Keep::Again => None,
+        };
         facts.kept = kept.is_some();
         facts.read_only = self.file.path().is_some_and(read_only);
         facts.table_bytes = lists.file.table_bytes();

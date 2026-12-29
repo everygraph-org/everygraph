@@ -82,8 +82,9 @@ top 3 of 8 rows by pagerank
 8 rows · in graph order
 ```
 
-`.to_pandas()` and `.to_arrow()` give a result to other tools. `eg.open("messages.eg")`
-opens the graph file that the command line wrote.
+`.write("ranks.parquet")` writes a result to a file, and `.to_pandas()` and `.to_arrow()`
+give it to other tools. `eg.open("messages.eg")` opens the graph file that the command line
+wrote.
 
 Your own file goes in the place of `messages.csv`: text with a row for each edge (CSV, TSV
 or separated by spaces), plain or as `.gz` or `.zst`, or Parquet. `everygraph run --help` lists the

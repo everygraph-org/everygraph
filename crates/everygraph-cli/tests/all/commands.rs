@@ -15,8 +15,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::Command;
 
+use everygraph_core::MemorySource;
+use everygraph_format::container::Container;
 use serde_json::Value;
-use support::{dir, document, run, run_with, schema, stderr, stdout};
+use support::{dir, document, quoted, run, run_with, schema, stderr, stdout};
 
 /// An undirected graph: the triangle a b c with i hanging from c, the path d e f, and
 /// h, whose only row is a loop (dropped, so h has no edge).
@@ -53,14 +55,34 @@ fn rows(dir: &Path, args: &[&str]) -> BTreeMap<String, Vec<Value>> {
         .collect()
 }
 
+/// The component of each node of `graph`, as `--out` writes them: what is printed is a row
+/// for each component.
+fn components(dir: &Path, graph: &str) -> BTreeMap<String, Value> {
+    let out = run(
+        dir,
+        &["run", "components", graph, "--out", "c.csv", "--overwrite"],
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let text = std::fs::read_to_string(dir.join("c.csv")).unwrap();
+    let mut lines = text.lines();
+    assert_eq!(lines.next(), Some("node,component"));
+    lines
+        .map(|line| {
+            let (node, component) = line.split_once(',').unwrap();
+            (node.to_owned(), component.parse::<u64>().unwrap().into())
+        })
+        .collect()
+}
+
 fn first(rows: BTreeMap<String, Vec<Value>>) -> BTreeMap<String, Value> {
     rows.into_iter().map(|(k, v)| (k, v[0].clone())).collect()
 }
 
 /// `PageRank` by power iteration on the undirected `edges`, dangling rank spread
-/// evenly: the oracle of `run pagerank`.
-fn pagerank(edges: &[(&str, &str)], nodes: &[&str]) -> BTreeMap<String, f64> {
+/// over `seeds`, where it restarts: the oracle of `run pagerank`.
+fn pagerank(edges: &[(&str, &str)], nodes: &[&str], seeds: &[&str]) -> BTreeMap<String, f64> {
     let n = nodes.len() as f64;
+    let restart = |v: &str| f64::from(u8::from(seeds.contains(&v))) / seeds.len() as f64;
     let mut adj: BTreeMap<&str, Vec<&str>> = nodes.iter().map(|&v| (v, Vec::new())).collect();
     for &(u, v) in edges {
         adj.get_mut(u).unwrap().push(v);
@@ -77,7 +99,10 @@ fn pagerank(edges: &[(&str, &str)], nodes: &[&str]) -> BTreeMap<String, f64> {
             .iter()
             .map(|&v| {
                 let pulled: f64 = adj[v].iter().map(|u| x[u] / adj[u].len() as f64).sum();
-                (v, 0.15 / n + 0.85 * (pulled + dangling / n))
+                (
+                    v,
+                    0.15 * restart(v) + 0.85 * (pulled + dangling * restart(v)),
+                )
             })
             .collect();
         x = next;
@@ -88,7 +113,7 @@ fn pagerank(edges: &[(&str, &str)], nodes: &[&str]) -> BTreeMap<String, f64> {
 #[test]
 fn whole_graph_results_equal_an_independent_computation() {
     let dir = graph("commands", "oracle");
-    let component = first(rows(&dir, &["components", "g.eg"]));
+    let component = components(&dir, "g.eg");
     // Numbered by decreasing size: {a b c i}, {d e f}, {h}.
     for (v, c) in [
         ("a", 0),
@@ -102,6 +127,10 @@ fn whole_graph_results_equal_an_independent_computation() {
     ] {
         assert_eq!(component[v], c, "{v}");
     }
+    let out = document(&run(&dir, &["run", "components", "g.eg", "--json"]));
+    assert_eq!(out["columns"], serde_json::json!(["component", "nodes"]));
+    assert_eq!(out["rows"], serde_json::json!([[0, 4], [1, 3], [2, 1]]));
+    assert_eq!(out["rows_total"], 3);
     let core = first(rows(&dir, &["kcore", "g.eg"]));
     for (v, k) in [
         ("a", 2),
@@ -149,7 +178,7 @@ fn whole_graph_results_equal_an_independent_computation() {
         ("e", "f"),
     ];
     let nodes = ["a", "b", "c", "d", "e", "f", "h", "i"];
-    let oracle = pagerank(&edges, &nodes);
+    let oracle = pagerank(&edges, &nodes, &nodes);
     let got = first(rows(
         &dir,
         &["pagerank", "g.eg", "--tol", "0", "--max-iter", "1000"],
@@ -262,7 +291,12 @@ fn results_do_not_depend_on_the_order_or_the_names_of_the_input() {
     std::fs::write(dir.join("r.txt"), RELABELLED).unwrap();
     let out = run(&dir, &["ingest", "r.txt", "--undirected"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    for name in ["pagerank", "components", "kcore", "degrees"] {
+    // Component numbers are by size; sizes are distinct here.
+    let renamed = components(&dir, "r.eg");
+    for (v, component) in components(&dir, "g.eg") {
+        assert_eq!(component, renamed[&format!("x{v}")], "{v}");
+    }
+    for name in ["pagerank", "kcore", "degrees"] {
         let a = rows(&dir, &[name, "g.eg"]);
         let b = rows(&dir, &[name, "r.eg"]);
         for (v, values) in &a {
@@ -273,9 +307,53 @@ fn results_do_not_depend_on_the_order_or_the_names_of_the_input() {
                     let (p, q) = (values[0].as_f64().unwrap(), x[0].as_f64().unwrap());
                     assert!((p - q).abs() < 1e-12, "{name} {v}: {p} {q}");
                 }
-                // Component numbers are by size; sizes are distinct here.
                 _ => assert_eq!(values[0], x[0], "{name} {v}"),
             }
+        }
+    }
+}
+
+/// The help of `run` says of each operation whether its result is kept, and what a call does
+/// is that: on an undirected and on a directed graph, its document says where the result is,
+/// and the same call again is served from there or not. A result that nothing keeps leaves
+/// whole by the command that its document names.
+#[test]
+fn the_help_says_which_results_are_kept() {
+    let dir = graph("commands", "help-kept");
+    let read = run(&dir, &["ingest", "g.txt", "--directed", "--out", "d.eg"]);
+    assert_eq!(read.status.code(), Some(0), "{}", stderr(&read));
+    let help = stdout(&run(&dir, &["run", "--help"]));
+    let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
+    let sentences: Vec<&str> = help.split(". ").collect();
+    for listed in everygraph_engine::listing() {
+        let name = listed.entry.name;
+        let of = |s: &&&str| s.contains(" of ") && s.split([' ', ',']).any(|word| word == name);
+        let said = sentences.iter().find(of);
+        let said = *said.unwrap_or_else(|| panic!("the help says nothing of {name}: {help}"));
+        for (graph, directed) in [("g.eg", false), ("d.eg", true)] {
+            let kept = if said.contains("is kept of an undirected") {
+                !directed
+            } else {
+                said.contains("is kept in GRAPH")
+            };
+            let node = listed.entry.params.iter().any(|p| p.default.is_none());
+            let call: Vec<&str> = ["run", name, graph]
+                .into_iter()
+                .chain(node.then_some("a"))
+                .chain(["--json"])
+                .collect();
+            let first = document(&run(&dir, &call));
+            schema::check("result", &first).unwrap_or_else(|e| panic!("{e}: {first}"));
+            let stored = if kept { graph.into() } else { Value::Null };
+            assert_eq!(first["stored_in"], stored, "{call:?}: {said}");
+            let again = document(&run(&dir, &call));
+            assert_eq!(again["cached"], kept, "{call:?}: {said}");
+            assert_eq!(first["whole"]["rows"], 8, "{first}");
+            let whole = first["whole"]["command"].as_str().unwrap();
+            let words: Vec<&str> = whole.split(' ').skip(1).chain(["--overwrite"]).collect();
+            let out = run(&dir, &words);
+            assert_eq!(out.status.code(), Some(0), "{whole}: {}", stderr(&out));
+            assert!(dir.join(format!("{name}.parquet")).is_file(), "{whole}");
         }
     }
 }
@@ -421,6 +499,213 @@ fn compact_reclaims_what_replaced_commits_left_and_keeps_every_result() {
     }
     let out = run(&dir, &["run", "kcore", "g.eg", "--json"]);
     assert_eq!(document(&out)["cached"], true);
+}
+
+/// The names of `listed` that keep a result of an undirected graph.
+fn keeping() -> Vec<&'static str> {
+    let listing = everygraph_engine::listing().into_iter();
+    listing
+        .filter(|l| l.kept[0])
+        .map(|l| l.entry.name)
+        .collect()
+}
+
+/// `compact --drop-results` writes the graph alone: no result, no byte of one, and every
+/// operation on it gives what it gives on the file, computed. In place, the same.
+#[test]
+fn a_copy_without_results_is_the_graph_alone() {
+    let dir = graph("commands", "drop-results");
+    let answer = |name: &str, file: &str| {
+        let mut call = vec!["run", name, file, "--json"];
+        if keeping().contains(&name) {
+            call.push("--no-keep");
+        }
+        if name == "bfs" {
+            call.push("a");
+        }
+        let out = run(&dir, &call);
+        assert_eq!(out.status.code(), Some(0), "{name}: {}", stderr(&out));
+        let doc = document(&out);
+        (doc["rows"].clone(), doc["summary"].clone())
+    };
+    for name in keeping() {
+        assert_eq!(run(&dir, &["run", name, "g.eg"]).status.code(), Some(0));
+    }
+    let results = keeping().len();
+    let original = std::fs::read(dir.join("g.eg")).unwrap();
+    let out = run(
+        &dir,
+        &["compact", "g.eg", "--drop-results", "--out", "share.eg"],
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let said = format!("| the graph alone: {results} results left out |");
+    assert!(stderr(&out).contains(&said), "{}", stderr(&out));
+    assert_eq!(std::fs::read(dir.join("g.eg")).unwrap(), original);
+    let in_place = ["compact", "g.eg", "--drop-results", "--json"];
+    let doc = document(&run(&dir, &in_place));
+    schema::check("file", &doc).unwrap();
+    assert_eq!(doc["dropped"], serde_json::json!({"results": results}));
+
+    std::fs::write(dir.join("with.eg"), &original).unwrap();
+    let whole = Container::open(MemorySource::new(original.clone())).unwrap();
+    for file in ["share.eg", "g.eg"] {
+        let info = document(&run(&dir, &["info", file, "--json"]));
+        assert_eq!(info["results"], serde_json::json!([]), "{file}");
+        assert_eq!(info["reclaimable_bytes"], 0, "{file}");
+        let deep = run(&dir, &["verify", file, "--deep"]);
+        assert_eq!(deep.status.code(), Some(0), "{}", stdout(&deep));
+        let copy = std::fs::read(dir.join(file)).unwrap();
+        let mut left_out = 0;
+        for e in (whole.entries().iter()).filter(|e| e.name.starts_with("results/")) {
+            let at = usize::try_from(e.offset).unwrap();
+            let bytes = &original[at..at + usize::try_from(e.len).unwrap()];
+            // Fewer bytes, or zeros alone, can be any other section's.
+            if bytes.len() >= 32 && bytes.iter().any(|&b| b != 0) {
+                assert!(!copy.windows(bytes.len()).any(|w| w == bytes), "{}", e.name);
+                left_out += 1;
+            }
+        }
+        assert!(left_out >= results, "{left_out}");
+        for operation in everygraph_engine::operations() {
+            let name = operation.name;
+            assert_eq!(answer(name, file), answer(name, "with.eg"), "{name} {file}");
+        }
+    }
+}
+
+/// `compact FILE --drop-results` that is killed while it writes leaves FILE as it was: the
+/// copy takes its place only once it is whole.
+#[test]
+#[cfg(unix)]
+fn a_stop_while_results_are_dropped_leaves_the_file_as_it_was() {
+    let dir = dir("commands", "drop-stopped");
+    let text: String = (0..100_000_u32)
+        .map(|i| format!("{i} {}\n", i.wrapping_mul(7_919) % 100_000))
+        .collect();
+    std::fs::write(dir.join("g.txt"), text).unwrap();
+    let ingest = ["ingest", "g.txt", "--undirected"];
+    assert_eq!(run(&dir, &ingest).status.code(), Some(0));
+    let kept = run(&dir, &["run", "pagerank", "g.eg"]);
+    assert_eq!(kept.status.code(), Some(0));
+    let (file, partial) = (dir.join("g.eg"), dir.join("g.eg.partial"));
+    let original = std::fs::read(&file).unwrap();
+    // The kill may come once the copy is in place: the file is then put back, and it is
+    // tried again.
+    let stopped = (0..50).any(|_| {
+        let mut compact = spawn(&dir, &["compact", "g.eg", "--drop-results"]);
+        while !partial.exists() && compact.try_wait().unwrap().is_none() {
+            std::hint::spin_loop();
+        }
+        compact.kill().unwrap();
+        compact.wait().unwrap();
+        let stopped = partial.exists();
+        if stopped {
+            assert!(std::fs::read(&file).unwrap() == original);
+        } else {
+            std::fs::write(&file, &original).unwrap();
+        }
+        stopped
+    });
+    assert!(stopped, "no kill came before the end");
+    let again = run(&dir, &["compact", "g.eg", "--drop-results"]);
+    assert_eq!(again.status.code(), Some(0), "{}", stderr(&again));
+    assert!(!partial.exists() && std::fs::read(&file).unwrap() != original);
+}
+
+/// `--no-keep` leaves the file as it is, byte for byte, and computes, whether the file holds
+/// the result or not; its document says that nothing is kept, and nothing else does. On a
+/// file that cannot be written it has nothing to warn of.
+#[test]
+fn a_call_that_keeps_nothing_leaves_the_file_as_it_is() {
+    let dir = graph("commands", "no-keep");
+    let path = dir.join("g.eg");
+    assert!(keeping().len() >= 5);
+    for name in keeping() {
+        let mut computed = Vec::new();
+        for holds in [false, true] {
+            let before = std::fs::read(&path).unwrap();
+            let out = run(&dir, &["run", name, "g.eg", "--no-keep", "--json"]);
+            assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+            assert_eq!(stderr(&out), "", "{name}");
+            let doc = document(&out);
+            let kept = (&doc["cached"], &doc["stored_in"], &doc["meta"]["cached"]);
+            assert_eq!(kept, (&false.into(), &Value::Null, &false.into()), "{name}");
+            computed.push(doc["rows"].clone());
+            let file = [
+                "run",
+                name,
+                "g.eg",
+                "--no-keep",
+                "--out",
+                "o.csv",
+                "--overwrite",
+            ];
+            let out = run(&dir, &file);
+            let said = stderr(&out);
+            assert!(said.contains("o.csv") && !said.contains("kept"), "{said}");
+            assert_eq!(std::fs::read(&path).unwrap(), before, "{name}, {holds}");
+            if !holds {
+                let kept = document(&run(&dir, &["run", name, "g.eg", "--json"]));
+                assert_eq!(kept["stored_in"], "g.eg");
+                assert_ne!(std::fs::read(&path).unwrap(), before);
+            }
+        }
+        assert_eq!(computed[0], computed[1]);
+    }
+    let mut permissions = std::fs::metadata(&path).unwrap().permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(&path, permissions).unwrap();
+    let out = run(&dir, &["run", "kcore", "g.eg", "--no-keep"]);
+    assert_eq!((out.status.code(), &*stderr(&out)), (Some(0), ""));
+    // What keeps nothing anyway has no such option.
+    let out = run(&dir, &["run", "bfs", "g.eg", "a", "--no-keep"]);
+    assert_eq!(out.status.code(), Some(2));
+}
+
+/// `--recompute` computes a kept result and puts it in place of the one there is: the file
+/// has one result still, of a new record and the same values.
+#[test]
+fn a_kept_result_is_computed_again_and_replaced() {
+    let dir = graph("commands", "recompute");
+    let call = ["run", "pagerank", "g.eg", "--recompute", "--json"];
+    // The sections of the results, with where each is and its hash.
+    let results = || {
+        let bytes = std::fs::read(dir.join("g.eg")).unwrap();
+        let file = Container::open(MemorySource::new(bytes)).unwrap();
+        let of = |e: &everygraph_format::container::Entry| (e.offset, e.hash);
+        let results = file
+            .entries()
+            .iter()
+            .filter(|e| e.name.starts_with("results/"));
+        results
+            .map(|e| (e.name.to_string(), of(e)))
+            .collect::<BTreeMap<_, _>>()
+    };
+    let mut before: Option<BTreeMap<_, _>> = None;
+    // Where the file has no result, it is a call as every other.
+    for _ in 0..3 {
+        let doc = document(&run(&dir, &call));
+        assert_eq!(doc["cached"], false);
+        assert_eq!(doc["stored_in"], "g.eg");
+        let after = results();
+        if let Some(before) = before {
+            assert!(before.keys().eq(after.keys()));
+            for (name, (offset, hash)) in &after {
+                let (was_at, was) = &before[name];
+                assert_ne!(offset, was_at, "{name}");
+                let record = name.ends_with(".provenance");
+                assert_eq!(hash == was, !record, "{name}");
+            }
+        }
+        before = Some(after);
+    }
+    let served = document(&run(&dir, &["run", "pagerank", "g.eg", "--json"]));
+    assert_eq!(served["cached"], true);
+    let both = run(
+        &dir,
+        &["run", "pagerank", "g.eg", "--recompute", "--no-keep"],
+    );
+    assert_eq!(both.status.code(), Some(2));
 }
 
 #[test]
@@ -697,6 +982,292 @@ fn every_failure_has_its_exit_status_and_one_document() {
     }
 }
 
+/// `--personalize FILE` restarts at the nodes that FILE names, in each form that it takes.
+/// The scores are those of an independent computation.
+#[test]
+fn a_set_of_nodes_comes_from_a_file() {
+    let dir = graph("commands", "personalize");
+    let edges = [
+        ("a", "b"),
+        ("b", "c"),
+        ("c", "a"),
+        ("c", "i"),
+        ("d", "e"),
+        ("e", "f"),
+    ];
+    let nodes = ["a", "b", "c", "d", "e", "f", "h", "i"];
+    let expected = pagerank(&edges, &nodes, &["a", "h"]);
+    for (name, text) in [
+        ("lines.txt", "a\nh\n"),
+        ("windows.txt", "\u{feff}h\r\n\r\na\r\nh"),
+        ("table.csv", "score,node\n\"1,\"\"\n2\",a\n3,\"h\"\n"),
+        ("table.tsv", "node\tscore\n a \t\"1\nh\t2\n"),
+        ("column.csv", "\"node\"\nh\na\n"),
+    ] {
+        std::fs::write(dir.join(name), text).unwrap();
+        let before = std::fs::read(dir.join("g.eg")).unwrap();
+        let of = [
+            "pagerank",
+            "g.eg",
+            "--personalize",
+            name,
+            "--tol",
+            "1e-14",
+            "--max-iter",
+            "1000",
+        ];
+        let got = first(rows(&dir, &of));
+        assert_eq!(got.len(), nodes.len());
+        for (node, score) in &expected {
+            let got = got[node].as_f64().unwrap();
+            assert!(
+                (got - score).abs() < 1e-12,
+                "{name}, {node}: {got}, not {score}"
+            );
+        }
+        // It is one result of many of the graph: none is kept.
+        assert_eq!(std::fs::read(dir.join("g.eg")).unwrap(), before);
+    }
+    // A plan and a result say that a set was given, and no number that the graph has for a
+    // node; a command to type again has the file.
+    let call = ["pagerank", "g.eg", "--personalize", "lines.txt", "--json"];
+    let plan = document(&run(&dir, &[&["explain"], &call[..]].concat()));
+    assert_eq!(plan["parameters"]["personalize"], true, "{plan}");
+    let done = document(&run(&dir, &[&["run"], &call[..]].concat()));
+    assert_eq!(done["meta"]["parameters"]["personalize"], true);
+    let whole = done["whole"]["command"].as_str().unwrap();
+    assert!(whole.contains("--personalize=lines.txt"), "{whole}");
+}
+
+/// A name with a separator or a quote in it is the name of the row, in a table and in a
+/// list, and never the part of it that is another node: each file gives the bytes of the
+/// list that has the names one on each line.
+#[test]
+fn a_name_in_a_table_of_nodes_is_read_whole() {
+    let dir = dir("commands", "personalize-names");
+    let names = ["Doe, John", "Doe", "\"q", "Doe\tJohn", "say \"hi\"", "b"];
+    let quoted = |name: &str| format!("\"{}\"", name.replace('"', "\"\""));
+    let edges: String = (names.windows(2))
+        .map(|w| format!("{},{}\n", quoted(w[0]), quoted(w[1])))
+        .collect();
+    std::fs::write(dir.join("h.csv"), format!("from,to\n{edges}")).unwrap();
+    let made = run(&dir, &["ingest", "h.csv", "--undirected"]);
+    assert!(made.status.success(), "{}", stderr(&made));
+    let of = |file: &str, text: &str| {
+        std::fs::write(dir.join(file), text).unwrap();
+        run(&dir, &["run", "pagerank", "h.eg", "--personalize", file])
+    };
+    let edges: Vec<(&str, &str)> = names.windows(2).map(|w| (w[0], w[1])).collect();
+    for name in names {
+        let list = of("list.txt", &format!("{name}\n"));
+        let scores: BTreeMap<String, f64> = (stdout(&list).lines().skip(1))
+            .map(|row| {
+                let (node, score) = row.split_once('\t').unwrap();
+                (node.replace("\\t", "\t"), score.parse().unwrap())
+            })
+            .collect();
+        for (node, score) in pagerank(&edges, &names, &[name]) {
+            let got = scores[&node];
+            assert!(
+                (got - score).abs() < 1e-5,
+                "{name}, {node}: {got}, not {score}"
+            );
+        }
+        let field = quoted(name);
+        let mut files = vec![
+            ("one.csv", format!("node\n{field}\n")),
+            ("first.csv", format!("node,score\n{field},1\n")),
+            ("last.csv", format!("score,node\n1,{field}\n")),
+            ("last.tsv", format!("score\tnode\n1\t{field}\n")),
+            ("bare.csv", format!("node\n{name}\n")),
+        ];
+        // A tab separates the fields of a row of tabs.
+        if !name.contains('\t') {
+            files.push(("bare.tsv", format!("node\tscore\n{name}\t1\n")));
+        }
+        for (file, text) in files {
+            let table = of(file, &text);
+            assert!(
+                stdout(&table) == stdout(&list),
+                "{file}: {text}{}",
+                stderr(&table)
+            );
+        }
+    }
+    // The command that a person writes: the nearest nodes of one, then the ranks around them.
+    let near = run(&dir, &["run", "bfs", "h.eg", "Doe, John", "--top", "1"]);
+    let seeds: String = (stdout(&near).lines())
+        .map(|row| format!("{}\n", row.split('\t').next().unwrap()))
+        .collect();
+    assert_eq!(seeds, "node\nDoe, John\n");
+    assert!(stdout(&of("seeds.txt", &seeds)) == stdout(&of("list.txt", "Doe, John\n")));
+}
+
+/// A large set is read whole, each name of it once, and held once: the run holds no more
+/// beyond its ledger than with a set of one node, and the plan names what the set takes. A
+/// budget that opens the graph holds the reading of the set too: the next refusal is that of
+/// the plan, before any work.
+#[test]
+fn a_large_set_of_nodes_is_held_once() {
+    // The set is larger than what the ledger keeps for the threads of a call, 2 MiB for one.
+    const NODES: u32 = 600_000;
+    let dir = dir("commands", "personalize-large");
+    // A name with quotes in it, then the numbers.
+    let name = |v: u32| match v {
+        0 => "\"say \"\"0\"\"\"".to_owned(),
+        v => v.to_string(),
+    };
+    let edges: String = (0..NODES / 2)
+        .map(|v| format!("{},{}\n", name(2 * v), name(2 * v + 1)))
+        .collect();
+    std::fs::write(dir.join("g.csv"), format!("a,b\n{edges}")).unwrap();
+    assert!(
+        run(&dir, &["ingest", "g.csv", "--undirected"])
+            .status
+            .success()
+    );
+    let ask = |verb: &str, more: &[&str]| {
+        let call = [verb, "pagerank", "g.eg", "--threads", "1", "--json"];
+        let out = run(&dir, &[&call[..], more].concat());
+        assert!(out.status.success(), "{}", stderr(&out));
+        document(&out)
+    };
+    // Each of the pairs is alone: the ranks of a set that has both nodes of some are the
+    // same for each of those, and 0 for the others.
+    let few = 5_000;
+    let names = |of: u32| -> String { (0..of).map(|v| name(v) + ",1\n").collect() };
+    std::fs::write(dir.join("few.csv"), format!("node,x\n{}", names(few))).unwrap();
+    let ranks = run(
+        &dir,
+        &["run", "pagerank", "g.eg", "--personalize", "few.csv"],
+    );
+    let ranks = stdout(&ranks);
+    let mut ranked = 0;
+    for row in ranks.lines().skip(1) {
+        let (node, score) = row.split_once('\t').unwrap();
+        let score: f64 = score.parse().unwrap();
+        let given = node == "say \"0\"" || node.parse::<u32>().is_ok_and(|v| v < few);
+        let expected = if given { 1.0 / f64::from(few) } else { 0.0 };
+        assert!((score - expected).abs() < 1e-9, "{node}: {score}");
+        ranked += u32::from(given);
+    }
+    assert_eq!(ranked, few);
+    std::fs::write(dir.join("one.txt"), "7\n").unwrap();
+    let all = names(NODES);
+    std::fs::write(dir.join("all.csv"), format!("node,x\n{all}{all}")).unwrap();
+    let untracked = |file: &str| {
+        let done = ask("run", &["--personalize", file]);
+        done["meta"]["run"]["untracked_peak_bytes"]
+            .as_u64()
+            .unwrap()
+    };
+    let (one, all) = (untracked("one.txt"), untracked("all.csv"));
+    let set = u64::from(4 * NODES);
+    // What the allocator counts by, on this thread and on that of the run.
+    let slack = 4 * everygraph_io::LARGE_BLOCK as u64;
+    assert!(
+        all <= one + slack && slack < set / 2,
+        "{all} bytes, {one} for one node"
+    );
+    let plan = ask("explain", &["--personalize", "all.csv"]).to_string();
+    assert!(plan.contains("\"nodes given\""), "{plan}");
+    assert!(!ask("explain", &[]).to_string().contains("nodes given"));
+    let at = |budget: &str| {
+        let call = ["run", "pagerank", "g.eg", "--personalize", "all.csv"];
+        document(&run(
+            &dir,
+            &[&call[..], &["--memory", budget, "--json"]].concat(),
+        ))
+    };
+    let opening = at("1MB");
+    assert_eq!(opening["smallest_budget_bytes"], Value::Null, "{opening}");
+    let planned = at(&format!("{}B", opening["needs_bytes"]));
+    assert!(planned["smallest_budget_bytes"].is_u64(), "{planned}");
+}
+
+/// A file with an identifier that is not in the graph stops the call before any work, and
+/// says how many there are and where the first is; so does one that is no set of nodes.
+#[test]
+fn a_file_that_names_no_set_of_nodes_is_refused() {
+    let dir = graph("commands", "personalize-refused");
+    let refused = |file: &[u8]| {
+        std::fs::write(dir.join("s.txt"), file).unwrap();
+        let call = ["run", "pagerank", "g.eg", "--personalize", "s.txt"];
+        let said = run(&dir, &call);
+        assert!(said.stdout.is_empty());
+        let out = run(&dir, &[&call[..], &["--json"]].concat());
+        assert_eq!(out.status, said.status);
+        let doc = document(&out);
+        schema::check("error", &doc).unwrap_or_else(|e| panic!("{e}: {doc}"));
+        assert_eq!(doc["changed"], false);
+        (out.status.code().unwrap(), stderr(&said), doc)
+    };
+    let (status, said, doc) = refused(b"a\n\n900001\nb\nzz\n");
+    assert_eq!((status, &doc["error"]), (6, &"UnknownNode".into()));
+    assert_eq!(doc["node"], "900001");
+    assert_eq!(
+        said,
+        "error: 2 of the 4 identifiers in s.txt are not in g.eg.\n\n  \
+         The first is 900001, on line 3.\n\n  Ways forward:\n    \
+         check the identifiers: they are matched as the input wrote them\n\n\
+         Nothing was changed.\n"
+    );
+    let (status, said, _) = refused(b"zz");
+    assert!(status == 6 && said.contains("zz, on line 1 of s.txt, is not in g.eg."));
+    let long = vec![b'a'; (1 << 16) + 1];
+    for (file, reason) in [
+        (&b""[..], "it names no node"),
+        (b"node,score\n", "it names no node"),
+        (b"score,node\n1,a\n2,\n", "line 3 has no node"),
+        (
+            b"score,node\n1,a\n2\n",
+            "line 3 has 1 field, and the header has 2",
+        ),
+        (
+            b"score,node\n1,a, b\n",
+            "line 2 has 3 fields, and the header has 2",
+        ),
+        (
+            b"node\tscore\na\tb\t1\n",
+            "line 2 has 3 fields, and the header has 2",
+        ),
+        (
+            b"node,score\na,1\n\"b,2\n",
+            "line 3 opens quotes that are not closed",
+        ),
+        (
+            b"node,score\n\"a\"b,1\n",
+            "line 2 has text after a closing quote",
+        ),
+        (b"PAR1\x15\0\x15", "it is not a text file"),
+        (b"\x1F\x8B\x08a", "it is not a text file"),
+        (&long, "line 1 is longer than 64 KiB"),
+    ] {
+        let (status, said, doc) = refused(file);
+        assert_eq!(
+            (status, &doc["error"]),
+            (3, &"InvalidInput".into()),
+            "{said}"
+        );
+        assert_eq!(doc["reason"], reason);
+        assert!(
+            said.starts_with(&format!("error: Cannot read s.txt: {reason}.\n")),
+            "{said}"
+        );
+    }
+    let call = ["run", "pagerank", "g.eg", "--personalize"];
+    let missing = run(&dir, &[&call[..], &["none.txt"]].concat());
+    assert_eq!(missing.status.code(), Some(1));
+    // A result is not written over the file that names the nodes.
+    std::fs::write(dir.join("s.csv"), "node\na\n").unwrap();
+    let over = run(
+        &dir,
+        &[&call[..], &["s.csv", "--out", "s.csv", "--overwrite"]].concat(),
+    );
+    assert_eq!(over.status.code(), Some(1), "{}", stderr(&over));
+    assert_eq!(std::fs::read(dir.join("s.csv")).unwrap(), b"node\na\n");
+}
+
 /// A node typed before the graph is the usage error that says the order, with the
 /// command to type: the two words swapped, every other word where it was. A node that is
 /// not a file either is still a graph that cannot be read.
@@ -878,7 +1449,7 @@ fn a_file_of_another_version_is_refused_with_both_numbers_and_the_way() {
 #[test]
 fn a_file_without_a_column_that_its_record_names_is_damaged() {
     use everygraph_core::MemorySource;
-    use everygraph_format::container::{Container, Writer};
+    use everygraph_format::container::Writer;
 
     let dir = dir("commands", "missing-column");
     let text = "from,to,amount,at\na,b,2,7\nb,c,3,9\n";
@@ -959,7 +1530,7 @@ fn a_file_with_kept_results_holds_no_folder() {
 #[test]
 fn a_file_that_is_not_a_graph_is_named_with_the_way_that_fits() {
     use everygraph_core::MemorySource;
-    use everygraph_format::container::{Container, Kind, Writer};
+    use everygraph_format::container::{Kind, Writer};
 
     let dir = graph("commands", "not-a-graph");
     std::fs::write(dir.join("my edges.txt"), EDGES).unwrap();
@@ -980,16 +1551,26 @@ fn a_file_that_is_not_a_graph_is_named_with_the_way_that_fits() {
             "my edges.txt",
             5,
             "my edges.txt is not a graph file.",
-            "everygraph ingest 'my edges.txt'",
+            format!("everygraph ingest {}", quoted("my edges.txt")),
         ),
         (
             "my notes.eg",
             5,
             "my notes.eg is not a graph file.",
-            "read the input again",
+            "read the input again".to_owned(),
         ),
-        ("my empty.eg", 5, "", "everygraph verify 'my empty.eg'"),
-        ("my cut.eg", 5, "", "everygraph verify 'my cut.eg'"),
+        (
+            "my empty.eg",
+            5,
+            "",
+            format!("everygraph verify {}", quoted("my empty.eg")),
+        ),
+        (
+            "my cut.eg",
+            5,
+            "",
+            format!("everygraph verify {}", quoted("my cut.eg")),
+        ),
     ];
     for (file, status, message, way) in cases {
         for command in [
@@ -1349,7 +1930,7 @@ fn a_weight_column_is_the_weight_until_no_weight() {
         (&["--no-weight"], &bare, Value::Null, false.into()),
     ] {
         let doc = result(&[&["pagerank", "g.eg"], option].concat());
-        let want = pagerank(edges, &nodes);
+        let want = pagerank(edges, &nodes, &nodes);
         for row in doc["rows"].as_array().unwrap() {
             let (got, want) = (row[1].as_f64().unwrap(), want[row[0].as_str().unwrap()]);
             assert!((got - want).abs() < 1e-6, "{option:?} {row}: {want}");
@@ -1462,10 +2043,13 @@ fn a_column_name_in_a_way_forward_does_not_control_the_terminal() {
     let out = run(&dir, &["run", "pagerank", "g.eg", "--weight", "zzz"]);
     assert_eq!(out.status.code(), Some(2));
     let text = stderr(&out);
-    for said in [
-        r"--weight $'my \x1b[31mcol\x07\'s'",
-        r"it has my \u{1b}[31mcol\u{7}'s.",
-    ] {
+    // No form of a control character is read by both shells of Windows: there it is left out.
+    let word = if cfg!(windows) {
+        r#"--weight "my [31mcol's""#
+    } else {
+        r"--weight $'my \x1b[31mcol\x07\'s'"
+    };
+    for said in [word, r"it has my \u{1b}[31mcol\u{7}'s."] {
         assert!(flat(&text).contains(said), "{text}");
     }
     let odd = |c: char| c.is_control() && c != '\n';
@@ -1498,7 +2082,7 @@ fn info_lists_a_stored_hierarchy_as_current() {
 
 #[test]
 fn a_stored_result_without_one_value_per_node_is_not_served() {
-    use everygraph_format::container::{Container, Provenance, Writer};
+    use everygraph_format::container::{Provenance, Writer};
     let dir = graph("commands", "length");
     let path = dir.join("g.eg");
     // A result of the right key but of 3 values, where the graph has 8 nodes: what a
@@ -2021,6 +2605,8 @@ fn golden_transcripts() {
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let sessions: &[&[&str]] = &[
         &["run", "components", "g.eg"],
+        &["run", "components", "g.eg", "--top", "2"],
+        &["run", "triangles", "g.eg", "--top", "4"],
         &["run", "pagerank", "g.eg", "--top", "3"],
         &["run", "pagerank", "g.eg", "--top", "3"],
         &["run", "kcore", "g.eg", "--out", "core.csv"],
@@ -2031,6 +2617,7 @@ fn golden_transcripts() {
         &["compact", "g.eg"],
         &["run", "pagerank", "g.eg", "--max-hops", "3"],
         &["explain", "components", "g.eg", "--memory", "1GB"],
+        &["explain", "communities", "g.eg", "--memory", "1GB"],
         // The bare name is the default call, also beside no other result.
         &["run", "pagerank", "w.eg", "--top", "3", "--no-weight"],
         &["info", "w.eg"],
@@ -2051,6 +2638,8 @@ fn golden_transcripts() {
     // On a terminal, with TERM=dumb: no colour, Unicode, aligned tables (§ 5.3).
     let terminal: &[&[&str]] = &[
         &["run", "pagerank", "g.eg", "--top", "3"],
+        &["run", "components", "g.eg", "--top", "2"],
+        &["run", "bfs", "g.eg", "a", "--top", "4"],
         &["run", "bfs", "g.eg", "a"],
         // A result that is never kept, weighed by a column.
         &["run", "communities", "w.eg", "--top", "3"],
@@ -2337,7 +2926,7 @@ fn a_run_stops_at_each_stage_with_its_block() {
 
     // Printing the rows into a pipe nobody reads: they are cut short, with no block. The
     // pipe stays full, so the call is still printing when its watch sees the signal.
-    let mut child = spawn(&dir, &["run", "components", "p.eg"]);
+    let mut child = spawn(&dir, &["run", "kcore", "p.eg"]);
     let mut first = [0_u8; 1];
     child
         .stdout

@@ -226,6 +226,20 @@ each run. Papers and scripts have no browser. Its page in `preview/` comes first
 
 ---
 
+# What a call does to the graph's file
+
+- **A result is kept in the graph's file, and that is the default.** Who asks twice waits once.
+  `--no-keep` (`keep=False`) is for a file that must not change because somebody asked a
+  question. Not a setting of the graph or of the environment: a file would then change or not by
+  something that the command does not show.
+- **`--recompute` (`recompute=True`) computes a kept result again** and puts it in the place of
+  the one there. The word says what happens. Not `--force`, which says nothing of what it forces,
+  and not `--no-cache`: the result is part of the file and no cache.
+- **`compact --drop-results` makes the graph alone,** to give away. It is an option of `compact`,
+  which writes a copy already, and not of `export`, whose output is a table of edges.
+
+---
+
 # How the product is checked
 
 ## Checks that need people or hardware

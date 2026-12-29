@@ -167,7 +167,9 @@ pub use refusal::{
     Breakdown, CannotRun, Cause, Change, Part, Refusal, RefusedAt, Shortfall, StillNeeds, Way,
     WayNote,
 };
-pub use request::{Force, GraphFacts, Held, Machine, Origin, Request, RunCounts, Stored, Tier};
+pub use request::{
+    Force, GraphFacts, Held, Keep, Machine, Origin, Request, RunCounts, Stored, Tier,
+};
 pub use stage::{Estimate, Phase, PlanHolder, Stage};
 use stage::{OPENING, RESULT, total};
 pub use view::{ViewForm, materialized_bytes, view_form};

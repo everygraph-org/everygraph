@@ -1646,7 +1646,7 @@ fn one_graph_has_one_identity_however_it_is_stored() {
     for run in runs.into_iter().flatten() {
         let (bytes, _) = run.bytes(&text).unwrap();
         let file = Container::open(MemorySource::new(&bytes[..])).unwrap();
-        let copy = compact(&file, MemorySource::new(Vec::new())).unwrap();
+        let copy = compact(&file, MemorySource::new(Vec::new()), |_| true).unwrap();
         for file in [
             file,
             Container::open(MemorySource::new(&copy.into_inner()[..])).unwrap(),

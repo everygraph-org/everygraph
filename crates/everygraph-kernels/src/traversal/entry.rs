@@ -8,7 +8,7 @@ use super::{Bfs, UNREACHED, bfs};
 use crate::edge_map::{Error, Source, traversal_tasks};
 use crate::operation::{
     Arg, Args, Bytes, Capabilities, Category, Column, ColumnSpec, Counts, Entry, Fact, FactSpec,
-    FactType, Holder, Kernel, KernelInput, Needs, Output, Param, Pass, Representation,
+    FactType, First, Holder, Kernel, KernelInput, Needs, Output, Param, Pass, Representation,
     ResultColumnType, Returns, Schema, Times, Unsupported, Usage, Work, kind,
 };
 use crate::result::Validity;
@@ -49,7 +49,7 @@ pub(crate) static ENTRY: Entry = Entry::new(
                  and where unreachable",
             )
             .nullable(),
-        ])
+        ], First::Lowest("distance"))
         .facts(&[
             FactSpec::new("reached", FactType::Count, "the nodes reached")
                 .phrase("{} node reached", "{} nodes reached")
