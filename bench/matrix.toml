@@ -14,14 +14,16 @@
 #                thresholds that the sweep finds: one byte below each smallest budget
 #                (of the chosen plan and of each regime forced), refused; at each
 #                threshold, run; each thread count after the first once, at the
-#                largest threshold of the first (bench/README.md, "A run")
+#                largest threshold of the first (bench/README.md, "A run");
+#                "default": what the default budget leaves to the rest of the machine
 #   graphs       registry names (datasets/datasets.toml); the run reads
 #                <data>/<name>/<name>.eg, and with --ingest makes it from the registry's
 #                files with the options under [graphs.<name>]
 #   ops          pagerank (f64; 2 iterations in a thresholds subset, else 20), wcc, kcore,
 #                degrees, communities; build: the graph built from its registry file as a
 #                cell, at the smallest budget that a bisection of runs finds it accepts
-#                (bench/README.md, "A run")
+#                (bench/README.md, "A run"); communities-fast: `communities --fast` of
+#                the command line, in the same way
 #   threads      "default" (the planner's choice) or a thread cap
 #   budgets      measured budgets from each sweep: the smallest that fits, one byte
 #                below it, the chosen plan's thresholds, the in-memory need and twice it,
@@ -35,6 +37,11 @@
 #                this share of the limit at the start
 #   shapes       machine shapes, below
 #   shape_graphs for a shape named here, the graphs it runs; the others run every graph
+#   held         of kind "default": the shares of the memory that the other process holds
+#   left         of kind "default": what the stand-in leaves available, at each level
+#   limits       of kind "default": the hard limits that it runs under as well
+#   leave        of kind "default": what the other process leaves to each operation
+#   times        of kind "default": the budgets of each operation, over its smallest
 #   unavailable  why the subset cannot run yet
 
 schema = 1

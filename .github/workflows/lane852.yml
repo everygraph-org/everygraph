@@ -1,0 +1,72 @@
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+#
+# Temporary (#852): where Linux starts to swap, on machines of other sizes. A hosted machine
+# takes memory blocks offline until it has `gb`, or takes the watermarks of a larger one.
+name: lane852
+on:
+  push:
+    branches: ["852-the-default-budget-holds-on-measured"]
+    paths: [".github/workflows/lane852.yml"]
+permissions:
+  contents: read
+jobs:
+  shape:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: 2G, gb: 2 }
+          - { name: 4G, gb: 4 }
+          - { name: 8G, gb: 8 }
+          # min_free_kbytes and the scale of a machine of 64 GB and of 1 TB, over 16 GB
+          - { name: watermarks-of-64G, min: 67584, scale: 40 }
+          - { name: watermarks-of-1T, min: 131072, scale: 640 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          rustup toolchain install
+          cargo build --release --locked -p everygraph-cli -p everygraph-bench
+      - name: the subset, the stand-in alone
+        run: |
+          python3 -I - <<'P'
+          import re
+          s = open("bench/matrix.toml").read()
+          a, b = s.index('name = "default"'), s.index('name = "timing"')
+          t = s[a:b]
+          t = re.sub(r'ops = .*', 'ops = []', t)
+          t = re.sub(r'leave = .*', 'leave = {}', t)
+          t = re.sub(r'limits = .*', 'limits = []', t)
+          t = re.sub(r'left = .*', 'left = ["6G", "4G", "3G", "2G", "1536M", "1G", "768M", "512M", "384M", "256M", "192M", "128M", "64M"]', t)
+          open("bench/matrix.toml", "w").write(s[:a] + t + s[b:])
+          P
+      - name: the graph, before the memory goes
+        run: python3 -I tools/matrix.py run default --ingest --data data --out ingest.jsonl
+      - name: the size
+        run: |
+          show() { free -m; cat /proc/sys/vm/min_free_kbytes /proc/sys/vm/watermark_scale_factor /proc/sys/vm/swappiness; awk '$1=="min"{m+=$2} $1=="low"{l+=$2} $1=="high"{h+=$2} END{print "watermarks MB: min",m*4/1024,"low",l*4/1024,"high",h*4/1024}' /proc/zoneinfo; }
+          show
+          sudo systemctl stop docker containerd || true
+          sync; echo 3 | sudo tee /proc/sys/vm/drop_caches > /dev/null
+          if [ -n "${{ matrix.gb }}" ]; then
+            want=$(( ${{ matrix.gb || 0 }} * 1024 * 1024 ))
+            for m in $(ls -d /sys/devices/system/memory/memory* | sort -t y -k 6 -V -r); do
+              [ "$(awk '/MemTotal/{print $2}' /proc/meminfo)" -le "$want" ] && break
+              echo offline | sudo tee "$m/state" > /dev/null 2>&1 || true
+            done
+          else
+            echo ${{ matrix.min }} | sudo tee /proc/sys/vm/min_free_kbytes
+            echo ${{ matrix.scale }} | sudo tee /proc/sys/vm/watermark_scale_factor
+          fi
+          show
+      - name: tools/matrix.py run default
+        run: python3 -I tools/matrix.py run default --whole-machine --data data --out "shape-${{ matrix.name }}.jsonl" --timeout 900
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: shape-${{ matrix.name }}
+          path: shape-${{ matrix.name }}.jsonl
