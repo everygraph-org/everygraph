@@ -2707,6 +2707,7 @@ Nothing was changed.
   | `smallest_budget_bytes` | The exact smallest budget that would work (P-14), also when it is more than this machine has. Null when it is not known. |
   | `machine_memory_bytes`, `available_bytes` | The machine's memory in all; the free disk (`InsufficientDisk`) or the free memory of the machine. |
   | `holds` | For `OutputExists`, what the file in the way holds: `other graph`; `not ours`; `the input`, the file that the call reads, which no option replaces; or `a file` in the way of a result, whose contents are not looked at. |
+  | `path` | For an error about a file, its path as the command had it: the file that is damaged, that has not what was asked for, or that is in the way. |
   | `column` | For an `InvalidInput` or an `Unsupported` about a column, its name. |
   | `problems` | The first rows that are not valid, each with its `file` and, from 1, its `line` in a text or its `row` in a Parquet file. |
   | `ways_forward` | Each way has the same three keys: `command` (what the command line shows: an option, a command or a phrase), `python` (the same for Python) and `note` (its consequence, possibly empty). It may carry `needs_bytes`. In Python `ways_forward` is a list of objects with these fields. |
@@ -3082,14 +3083,14 @@ The headline of each kind of error, and its exception (the classes are in
 |---|---|
 | `InsufficientBudget` | `Not enough memory for this step.`, or at a checkpoint `Not enough memory to go on.` |
 | `InsufficientDisk` | `Not enough disk space for this step.` |
-| `InvalidInput` | `Cannot read FILE: N lines are not valid rows.`, or the one thing that is wrong: `it is a zip archive`, `it is empty: there is no header and no row to read`, `it does not look like a table of edges: 97 of its first 100 lines are not valid rows`, `it has 3 columns, so there is no column 7`, `when has numbers with a fraction, and no unit`. For Parquet also `its pages are compressed with LZ4, which is not read`, `from is DOUBLE, which cannot be a source`, `it has more than one column named x`; the FILE is then the one of the folder that is wrong. For a weight column: `Cannot use COLUMN as a weight: it has negative values.` (or `NaN values`, `infinite values`, `a total too large to sum`, `a total too small to sum`, `values too far apart`) |
+| `InvalidInput` | `Cannot read FILE: N lines are not valid rows.`, or the one thing that is wrong: `it is a zip archive`, `it is not a Parquet file` (of one in a folder), `it is empty: there is no header and no row to read`, `it does not look like a table of edges: 97 of its first 100 lines are not valid rows`, `it has 3 columns, so there is no column 7`, `when has numbers with a fraction, and no unit`. For Parquet also `its pages are compressed with LZ4, which is not read`, `from is DOUBLE, which cannot be a source`, `it has more than one column named x`; the FILE is then the one of the folder that is wrong. For a weight column: `Cannot use COLUMN as a weight: it has negative values.` (or `NaN values`, `infinite values`, `a total too large to sum`, `a total too small to sum`, `values too far apart`) |
 | `InvalidExpression`: `planned #1037` | `Cannot understand the filter.` |
 | `UnknownNode` | `ID is not in FILE.` |
 | `Unsupported` | `OPERATION cannot be done on FILE.` |
 | `OutputExists` | `FILE exists and holds another graph.` or `FILE exists and was not written by Everygraph.`; for a result, `FILE exists.`; for an output that is the file that the call reads, by any path or link, `Cannot write FILE: it is the same file as the input, INPUT.`, or `Cannot write FILE: it is first written as FILE.partial, the same file as the input, INPUT.` |
-| `CorruptFile` | `FILE is damaged: REASON.`; for one that was cut, `FILE is damaged: it ends at 1.0 MB, and its contents need 37.0 MB.`; for one that is none, `FILE is not a graph file.`; for one of another format, `Cannot read FILE: an earlier version of Everygraph wrote it.` (or `a later version`) |
+| `CorruptFile` | `FILE is damaged: REASON.`; for an input, `Cannot read FILE: the gzip data is damaged (REASON).` or `it is not a valid Parquet file (REASON)`; for one that was cut, `FILE is damaged: it ends at 1.0 MB, and its contents need 37.0 MB.`; for one that is none, `FILE is not a graph file.`; for one of another format, `Cannot read FILE: an earlier version of Everygraph wrote it.` (or `a later version`); of `compact`, for one that lost its newest commit, `FILE has lost its newest commit, generation 3: the copy would hold nothing of it.` |
 | `IoError` (command line only; in Python the operating system's own `OSError` subclass, with its own text) | `Cannot read FILE: REASON.` or `Cannot write FILE: REASON.`, the reason as the operating system gives it, or `it is a directory`, or `it is a pipe, and only a file can be read` |
-| `UsageError` (command line only; in Python the same case is a `TypeError` or a `ValueError`) | the one thing that is wrong: `Unknown option --memroy: did you mean --memory?` (the same for an algorithm and a command; without the question when no name is within one edit for each three characters), `The memory budget is more than this machine has.` (P-16), `EVERYGRAPH_MEMORY=X is not a size, such as 8GB.`, `run bfs takes the GRAPH first, then the NODE.` |
+| `UsageError` (command line only; in Python the same case is a `TypeError` or a `ValueError`) | the one thing that is wrong: `Unknown option --memroy: did you mean --memory?` (the same for an algorithm and a command; without the question when no name is within one edit for each three characters), `Cannot read FILE: x is asked for as the source and as the target.`, `The memory budget is more than this machine has.` (P-16), `EVERYGRAPH_MEMORY=X is not a size, such as 8GB.`, `run bfs takes the GRAPH first, then the NODE.` |
 | `EverygraphError` (no more specific class) | one sentence of what, for example `Another run of this job is in progress.` |
 
 **A graph file of another version.** A version reads one format. The message has both numbers and
@@ -3173,7 +3174,8 @@ Nothing was changed.
 A file can be whole and still have lost its newest commit, such as a result that was kept: the
 part that leads to it is damaged, or the file was cut short. At each depth that is an error
 (status 5), which says what was lost and what is left. `compact` is not a way there: it would
-remove what is left of the commit.
+remove what is left of the commit. `info` has the same line `lost`, and `compact` refuses the file
+until `--drop-lost` asks for what is left alone.
 
 ```text
 ✗ transfers.eg has lost its newest commit, generation 3: generation 2 is
@@ -3192,7 +3194,22 @@ remove what is left of the commit.
 Nothing was changed.
 ```
 
-It `may have lost its newest commit` where the damaged part does not say if there was one. After
+While another program writes to the file, nobody knows of its newest commit: what a commit leaves
+before its end is what a lost one leaves. That is no error (status 0), no way forward follows, and
+`info` has the same line. `compact --out` makes the copy, and says `without what another program
+may be writing`.
+
+```text
+✓ Generation 2 of transfers.eg is whole.
+
+  checked   every byte of its 12 sections; --deep also checks that they agree
+  read      464 MB
+  not read  32.0 MB that no section holds
+  commit    generation 2
+  unchecked the newest commit (another program may be writing to the file)
+```
+
+It `may have lost its newest commit` where nothing in the file says if there was one. After
 `--quick` the first line ends with `it reads as generation 2`, for its data was not read.
 
 The usual check reads every byte, because who asks if a copy is good wants that answer. Not
@@ -3356,12 +3373,12 @@ comes after the result, also when the result is read from the file, and with `--
 
 ```console
 $ everygraph run pagerank three.eg --damping 1
-node   pagerank
-1         0.333
-2         0.333
-3         0.333
+node   pagerank   rank
+1         0.333      1
+2         0.333      2
+3         0.333      3
 
-3 of 3 rows shown
+3 of 3 rows shown, the highest pagerank first
 full result: three.eg · export with --out pagerank.parquet
 ! pagerank: 100 iterations, not converged.
 
@@ -3402,7 +3419,8 @@ nodes or rows that it returns; for `path`, of the nodes that its search visits) 
 says where it stopped and how to go further.
 
 - **M-10** "Cut short" means that the answer is partial. It is never used for a table of
-  which only some rows are displayed: that is said as `3 of 10,000 rows shown`.
+  which only some rows are displayed: that is said as `3 of 10,000 rows shown`, and what puts
+  these first is said after it: `3 of 40,000 rows shown, the highest in_weight first`.
 - **M-11** A result that is cut short is still a success: exit status 0, and `"truncated"` in
   the JSON document.
 - **M-12** In Python the warning is `warnings.warn(text, eg.TruncatedWarning)`, a
@@ -3457,6 +3475,8 @@ Plain sentences with no symbol, each fixed:
 | A file was up to date | `transfers.eg is up to date with transfers.csv: opened, not rebuilt.` |
 | A result came from the file | `full result: transfers.eg (cached) · export with --out pagerank.parquet` (dim, under a table on a terminal) |
 | A result is printed that no file keeps | `not kept in transfers.eg: the next call computes it again`, and after `--no-keep` or `keep=False` `not kept in transfers.eg, as asked` (dim, under a table) |
+| The columns of a result count things that a person can take for one another | `degree: distinct neighbours · edges: each edge · weight: the sum of amount` (dim, under a table on a terminal): the words that are in the names of its columns, which its help and its docstring say too |
+| A table has more columns than fit a terminal | `not shown: out_degree, degree · all with --out degrees.parquet` (dim, under it) |
 | Components or communities are printed, a row for each | `each node's component: --out components.parquet` (dim, under a table on a terminal) |
 | Nodes given to a call are not in the graph, and their rows are empty (Python) | `2 given not in the graph` (in the footer of the table) |
 | A copy without results | `✓ to-share.eg · 7.6 GB · the graph alone: 3 results left out · 38 s` |
@@ -3468,7 +3488,20 @@ Plain sentences with no symbol, each fixed:
 The table is `docs/api-sketch.md` § 5.4. A refusal (4), an invalid input (3) and a missing
 node (6) have statuses of their own, because a script must tell them apart from a crash or a
 typing error. With `--json`, every outcome also puts exactly one document on standard output
-(S-2).
+(S-2). The help of `ingest` and of `run` ends with them, one line each:
+
+```text
+Exit status
+  0                     done, or a plan that fits
+  1                     a file cannot be read or written, or is in the way
+  2                     the command is wrong, or is not for this graph
+  3                     the input is not valid: its rows, columns or weights
+  4                     not enough memory or disk, or a plan that does not fit
+  5                     a file is damaged, or is no graph file
+  6                     no such node
+  130                   stopped by Ctrl-C
+  143                   stopped by SIGTERM
+```
 
 ### 6.5 Tone
 
@@ -3492,23 +3525,36 @@ typing error. With `--json`, every outcome also puts exactly one document on sta
 ### 6.6 The first rows
 
 A person who asks for the first rows of a result asks what it is about. So each operation
-declares them, with no default, and `--top N` and Python's `.top(N)` follow:
+declares them, with no default. A terminal, `--top N` and Python's `.top(N)` show them:
 
 | Operation | First rows |
 |---|---|
 | `pagerank` | the highest score |
 | `kcore` | the highest core |
-| `degrees` | the highest `degree`, also with a weight column; the highest `out_degree` where the file has no lists of incoming edges |
+| `degrees` | the most that comes in: the highest `in_weight`; without a weight `in_edges`; where no edges repeat `in_degree`. On an undirected graph `weight`, `edges`, `degree`, and `out_` in place of `in_` where the file has no lists of incoming edges |
 | `triangles` | the most `triangles`; with `use_direction`, the highest `clustering` |
 | `components`, `communities` | a row for each group, with its number and its `nodes`, the largest first |
 | `bfs` | the nearest to the source, the source first |
 
 - A tie keeps the order of the graph, and of groups the order of their numbers. A row without a
   value is not among them.
-- `components` and `communities` print their groups without `--top` too. The first nodes of the
-  largest one all say 0, which answers nothing. The group of each node leaves through `--out`,
-  and in Python the table has it.
-- `by=` in Python takes any column, the largest first.
+- The nodes that happen to be first in the graph answer nothing. A pipe and `--out`, which give
+  every row, have the order of the graph.
+- `components` and `communities` print their groups in a pipe too. The first nodes of the
+  largest one all say 0. The group of each node leaves through `--out`, and in Python the table
+  has it.
+- `--by COLUMN`, and `by=` in Python, take any other column of numbers, the largest first. On a
+  terminal it then stands first. A name that is no such column is refused before any work:
+
+```console
+✗ degrees has no column amount to rank by.
+
+  Ways forward:
+    --by in_weight          or in_edges, in_degree, out_weight, out_edges,
+                            out_degree, degree
+
+Nothing was changed.
+```
 
 ---
 

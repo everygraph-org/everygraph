@@ -78,7 +78,7 @@ would change it. This index is the only list of the decisions.
 | [0012](0012-edge-map-framework.md) | **A kernel is written once,** over one framework that reads lists from memory, a map, a stream or a view | accepted | #434 |
 | [0034](0034-per-node-array.md) | **One type for every array of one value for each node,** reserved before it is allocated, with its placement | accepted | #114, #309, #613 |
 | [0011](0011-execution-regimes.md) | **Three ways to run a graph:** in memory, streamed, mapped; the choice follows from bytes and never changes a result | accepted | #448, #434, #60, #585, #525 |
-| [0013](0013-threads-per-kernel.md) | **A run takes the physical cores that the process may use,** and fewer on a small graph or a small budget | accepted | #1054, #22, #259 |
+| [0013](0013-threads-per-kernel.md) | **A run takes the physical cores that the process may use,** and fewer on a small graph or a small budget | accepted | #1054, #438, #259 |
 | [0010](0010-views-mask-or-materialize.md) | **A view is a mask or a graph of its own.** The planner chooses, and both give the same bits | accepted | #1037, #93 |
 
 ### Operations and results

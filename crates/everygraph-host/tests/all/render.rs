@@ -243,6 +243,7 @@ fn refused_parquet() -> Vec<BuildError> {
     let errors = || {
         [
             ParquetError::Changed,
+            ParquetError::NotParquet,
             ParquetError::InvalidInput("a page is cut short".to_owned()),
             ParquetError::Unsupported("encryption".to_owned()),
             ParquetError::Codec("LZ4_RAW"),

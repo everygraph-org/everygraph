@@ -40,7 +40,7 @@ class Operations:
         """
 
     def communities(self, *, method: Literal["leiden"] = "leiden", resolution: float = 1.0, objective: Literal["modularity", "cpm"] = "modularity", iterations: int = 1, weight: bool | str = True, deterministic: bool = True, seed: int = 0, memory: Size | None = None, threads: int | None = None, dry_run: bool = False, progress: ProgressArg = True) -> Table | Plan:
-        """The community of each node, by Leiden.
+        """The community of each node, by Leiden, direction ignored.
 
         Columns: `node`, `community`.
             community: the number of the node's community, from 0 in the order of each community's smallest node
@@ -59,7 +59,7 @@ class Operations:
             objective: what is maximized: modularity, or the Constant Potts Model
             iterations: iterations of Leiden; at least 1
             weight: a column of the edges, whose sum over a connected pair is its weight. True: the weight column that the graph was read with, or without one its number of edges. False: every connected pair counts 1
-            deterministic: the same communities at any thread count; false is faster and changes from run to run
+            deterministic: the same communities at any thread count, for the same rows in the same order where the identifiers are text; false is faster and changes from run to run
             seed: seeds the visiting order, the sub-rounds and the ties; at least 0
 
         The file of the graph does not keep the result: the next call computes it again.
@@ -128,24 +128,30 @@ class Operations:
         With `memory`, `threads`, `dry_run` and `progress` as every planned call.
         """
 
-    def degrees(self, nodes: Nodes | None = None, *, weight: bool | str = True, memory: Size | None = None, threads: int | None = None, dry_run: bool = False, progress: ProgressArg = True, keep: bool = True, recompute: bool = False) -> Table | Plan:
-        """The distinct neighbours of each node, a kept loop counted twice; on a directed graph out of it, into it and either way.
+    def degrees(self, nodes: Nodes | None = None, *, weight: bool | str = True, memory: Size | None = None, threads: int | None = None, dry_run: bool = False, progress: ProgressArg = True) -> Table | Plan:
+        """What is at each node: its distinct neighbours, its edges, and the sum of their weight; on a directed graph what comes in and what goes out.
 
-        Columns: `node`, `degree`, `weighted`.
-        On a directed graph: `node`, `in_degree`, `out_degree`, `degree`, `weighted`.
+        Columns: `node`, `weight`, `edges`, `degree`.
+        On a directed graph: `node`, `in_weight`, `in_edges`, `in_degree`, `out_weight`, `out_edges`, `out_degree`, `degree`.
+            weight: with a weight column, its sum over the edges at the node, a kept loop counted twice
+            edges: where the edges of a pair repeat, the edges at the node, a kept loop counted twice
             degree: the distinct neighbours of the node, in either direction
-            weighted: with a weight column, its sum over the edges at the node, a kept loop counted twice
+            in_weight: with a weight column, its sum over the edges into the node
+            in_edges: where the edges of a pair repeat, the edges into the node
             in_degree: the distinct neighbours that have an edge to the node, when the file holds the in-lists
+            out_weight: with a weight column, its sum over the edges out of the node
+            out_edges: where the edges of a pair repeat, the edges out of the node
             out_degree: the distinct neighbours that the node has an edge to
+        What the words in these names count:
+            degree: distinct neighbours
+            edges: each edge
+            weight: the sum of the weight column
 
         Parameters:
             nodes: the nodes given, in that order; every node when left out
-            weight: a column of the edges, whose sum at each node is the column `weighted`. True: the weight column that the graph was read with, if it has one. False: no column is read
+            weight: a column of the edges, whose sum at each node is a column of the result. True: the weight column that the graph was read with, if it has one. False: no column is read
 
-        The file of the graph keeps the result, and the same call reads it from there. With
-        `keep=False` it is neither read nor kept; with `recompute=True` it is computed again,
-        and takes the place of the one that is there.
-        The result on a directed graph is not kept.
+        The file of the graph does not keep the result: the next call computes it again.
 
         With `memory`, `threads`, `dry_run` and `progress` as every planned call.
         """

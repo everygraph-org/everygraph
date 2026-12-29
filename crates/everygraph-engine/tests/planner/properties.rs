@@ -190,11 +190,7 @@ impl Site {
 
 /// The bytes of the columns of the result of `op` on `g`, as its schema declares them.
 fn result_bytes(op: &Call, g: &GraphFacts) -> u64 {
-    let shape = Shape {
-        directed: g.directed,
-        in_lists: g.directed && g.inn.is_some(),
-    };
-    op.result(shape).bytes(g.nodes)
+    op.result(g.shape()).bytes(g.nodes)
 }
 
 /// Sweeps the budget of `op` on `g` and `m`, asked as `ask` says, from 1 byte to well
