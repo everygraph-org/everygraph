@@ -1234,7 +1234,10 @@ class Runner(Graphs):
         cache = evict(source) if self.cold else None
         p = self.execute(lane, argv, budget + self.args.slack, timed=True)
         out = p.pop("output") or {}
-        self.write({"kind": "cell", "role": "chosen", "round": 1, "machine": lane.machine,
+        # The refusal of an operation that counts what it needs names no smallest budget
+        # to check: such a cell is no `chosen` one for the report.
+        role = "chosen" if op == "build" else "command"
+        self.write({"kind": "cell", "role": role, "round": 1, "machine": lane.machine,
                     "matrix": {**base, "budget": str(budget), "budget_bound": True, "cold": self.cold,
                                "slack_bytes": self.args.slack if self.scoped else None},
                     "cell": command_record(op, out, budget, cache), "process": p})
