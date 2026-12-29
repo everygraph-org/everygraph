@@ -61,6 +61,7 @@ import concurrent.futures
 import contextlib
 import dataclasses
 import hashlib
+import itertools
 import json
 import mmap
 import os
@@ -379,9 +380,10 @@ def windows_counters(handle: int):
     return c
 
 
-def run_scoped(argv: list[str], limit: int, timeout: float, work: Path, cpu_quota: str | None) -> dict:
+def run_scoped(argv: list[str], limit: int, timeout: float, work: Path, cpu_quota: str | None, swap: bool) -> dict:
     """Runs `argv` under `MemoryMax` = `limit` through `everygraph-bench measure`.
-    The measured command's cgroup has the limit; `measure` itself runs beside it."""
+    The measured command's cgroup has the limit; `measure` itself runs beside it. The
+    command has no swap; with `swap` the scope lets it take some (`hold --swap`)."""
     report = work / "measure.json"
     report.unlink(missing_ok=True)
     # The kernel rounds memory.max down to a page; rounding up keeps the limit at the
@@ -390,7 +392,8 @@ def run_scoped(argv: list[str], limit: int, timeout: float, work: Path, cpu_quot
     limit = -(-limit // page) * page
     # In the slice that holds every run of the host under one cap (tools/bound.sh).
     wrapper = ["systemd-run", "--user", "--scope", "--quiet", "--collect", "--slice=everygraph.slice",
-               "-p", f"MemoryMax={limit + HELPER_RESERVE}", "-p", "MemorySwapMax=0", "-p", "OOMPolicy=continue", "-p", "Delegate=yes"]
+               "-p", f"MemoryMax={limit + HELPER_RESERVE}", "-p", f"MemorySwapMax={'infinity' if swap else 0}",
+               "-p", "OOMPolicy=continue", "-p", "Delegate=yes"]
     if weight := os.environ.get("EVERYGRAPH_CPU_WEIGHT"):  # of the job that runs this (tools/bound.sh)
         wrapper += ["-p", f"CPUWeight={weight}"]
     if cpu_quota:
@@ -437,8 +440,9 @@ def finish(record: dict, out: bytes, err: bytes) -> dict:
 # --------------------------------------------------------------------- what is free, and who takes it
 
 def figures() -> dict:
-    """What the system says of its memory now, in bytes: what is `available`, as the
-    product's probe reads it (`everygraph_io::SystemMemoryProbe`), and since the machine
+    """What the system says of its memory now, in bytes: what is `available`, to the machine
+    and in the limit of this process's control group, as the product's probe reads it
+    (`everygraph_io::SystemMemoryProbe`), and since the machine
     started what went out to the swap (`swapped_out`) and came back (`swapped_in`). On
     macOS also what the compressor took and gave back, and the kernel's level of pressure
     (1 is normal); on Windows the commit charge left."""
@@ -470,9 +474,20 @@ def figures() -> dict:
         kib = {line.split(":")[0]: int(line.split()[1]) for line in f}
     with open("/proc/vmstat") as f:
         counts = {k: int(v) for k, v in (line.split() for line in f)}
-    page = os.sysconf("SC_PAGE_SIZE")
-    return {"available": kib["MemAvailable"] * 1024, "swapped_out": counts["pswpout"] * page,
+    page, available = os.sysconf("SC_PAGE_SIZE"), kib["MemAvailable"] * 1024
+    group = own_group()
+    if (group / "memory.max").exists() and (limit := (group / "memory.max").read_text().strip()) != "max":
+        stat = dict(line.split() for line in (group / "memory.stat").read_text().splitlines())
+        used = int((group / "memory.current").read_text()) - int(stat["active_file"]) - int(stat["inactive_file"])
+        available = min(available, max(int(limit) - used, 0))
+    return {"available": available, "swapped_out": counts["pswpout"] * page,
             "swapped_in": counts["pswpin"] * page}
+
+
+def own_group() -> Path:
+    """The control group (version 2) of this process."""
+    line = next(x for x in Path("/proc/self/cgroup").read_text().splitlines() if x.startswith("0::"))
+    return Path("/sys/fs/cgroup") / line[3:].lstrip("/")
 
 
 def mac_sysctl(name: str) -> int:
@@ -527,10 +542,14 @@ class Ballast:
             zlib.crc32(block)
 
 
-def hold(argv: list[str], nbytes: int, leave: int | None) -> None:
+def hold(argv: list[str], work: Path, nbytes: int, leave: int | None, grow: int, after: float, swap: bool) -> None:
     """Holds `nbytes` of memory, or all but `leave` of what is available, while `argv`
-    runs: the other process of a cell at the default budget. Prints the child's
-    measurement and, as `beside`, what the run did to this process and to the system."""
+    runs, and takes `grow` more after `after` seconds of it: the other process of a
+    cell at the default budget. With `swap` its control group may use the swap. Prints the
+    child's measurement and, as `beside`, what the run did to this process and to the
+    system."""
+    if swap:
+        (own_group() / "memory.swap.max").write_text("max")
     ballast = Ballast()
     if leave is not None:
         nbytes = max(figures()["available"] - leave, 0)
@@ -539,7 +558,6 @@ def hold(argv: list[str], nbytes: int, leave: int | None) -> None:
         for _ in range(4):
             ballast.add(figures()["available"] - leave)
     time.sleep(2)  # the system settles
-    work = Path.cwd() / f"hold-{os.getpid()}"
     work.mkdir(exist_ok=True)
     start, own = figures(), own_memory()
     least, most, ended = dict(start), dict(start), threading.Event()
@@ -549,18 +567,30 @@ def hold(argv: list[str], nbytes: int, leave: int | None) -> None:
             for k, v in figures().items():
                 least[k], most[k] = min(least[k], v), max(most[k], v)
 
-    sampler = threading.Thread(target=sample)
-    sampler.start()
+    grown = 0
+
+    def more() -> None:
+        nonlocal grown
+        if ended.wait(after):
+            return
+        while grown < grow and not ended.is_set():
+            ballast.add(1 << 20)
+            grown += 1 << 20
+
+    threads = [threading.Thread(target=sample), threading.Thread(target=more)]
+    for t in threads:
+        t.start()
     try:
         record = run_direct(argv, 3600, work)
     finally:
         ended.set()
-        sampler.join()
+        for t in threads:
+            t.join()
     end, after = figures(), own_memory()
     ballast.read()
     again = figures()
     record["beside"] = {
-        "held_bytes": own["held"],
+        "held_bytes": own["held"], "grown_bytes": grown, "start": start,
         "resident_bytes": {"start": own["resident"], "end": after["resident"]},
         "available_bytes": {"start": start["available"], "least": least["available"], "end": end["available"]},
         # While the run went, and while this process then read all that it holds.
@@ -572,21 +602,31 @@ def hold(argv: list[str], nbytes: int, leave: int | None) -> None:
     shutil.rmtree(work, ignore_errors=True)
 
 
-def fill(plan: list[str], left: list[int]) -> None:
+def fill(plan: list[str], left: list[int], less: int | None) -> None:
     """A run that takes all of a budget, whatever a run of today takes of it. Asks the
     product for its default budget and for what is available (`plan`, a command that
     prints a plan), then takes memory until this process holds each of these budgets, the
-    smallest first: the default, all that is available, and that less each of `left`. It
+    smallest first: the default, all that is available, and that less each of `left`. With
+    `less` it takes one budget instead: all that is available but that, to the last MiB. It
     reads what it holds for some seconds at each, as a kernel reads its arrays pass after
     pass, and prints what the system then said."""
     doc = json.loads(subprocess.run(plan, capture_output=True, text=True, check=True).stdout)
     machine_, default = doc["machine"], doc["budget"]["memory_bytes"]
     free = machine_["memory_free_bytes"]
     ballast, levels, blocks = Ballast(), [], 0
-    for budget in sorted({default, free, *(free - n for n in left if n < free)}):
-        while (missing := budget - own_memory()["held"]) >= 1 << 20:
+    seconds = 4
+    if less is not None:
+        for _ in range(4):
+            # The two processes take about 2 MiB more while they run.
+            ballast.add(figures()["available"] - less - (3 << 20))
+            time.sleep(0.25)  # the kernel counts in batches
+        budgets, seconds = [free - less], 8
+    else:
+        budgets = sorted({default, free, *(free - n for n in left if n < free)})
+    for budget in budgets:
+        while less is None and (missing := budget - own_memory()["held"]) >= 1 << 20:
             ballast.add(min(missing, Ballast.STEP))
-        until, least = time.monotonic() + 4, figures()
+        until, least = time.monotonic() + seconds, figures()
         while ballast.blocks and time.monotonic() < until:
             zlib.crc32(ballast.blocks[blocks % len(ballast.blocks)])
             blocks += 1
@@ -1102,7 +1142,7 @@ class Runner(Graphs):
         held = int(subset["default"] * self.limit)
         cold = cold_cell(lane.shape, "default", False) and self.cold
         argv = self.cell_argv(lane, base, op, cap, None, None, reps, cold)
-        p = self.execute(lane, tool("hold", "--bytes", held, "--", *argv), self.limit, timed=True)
+        p = self.execute(lane, tool("hold", "--work", lane.dir / "hold", "--bytes", held, "--", *argv), self.limit, timed=True)
         cell, process, beside = self.held_cell(p)
         self.write({"kind": "cell", "role": "default", "round": 1, "machine": lane.machine,
                     "matrix": {**base, "budget": "default", "budget_bound": False, "held_bytes": held, "cold": cold},
@@ -1119,8 +1159,8 @@ class Runner(Graphs):
                                     "timed_out"))}}
         if p.get("peak_kind", "").startswith("cgroup"):
             process.update(peak_kind="cgroup memory.peak, both processes", peak_bytes=p.get("peak_bytes"))
-        if inner.get("exit_code") is None and p.get("exit_code"):  # the holder ended without a word
-            process.update({k: p[k] for k in ("exit_code", "error") if k in p})
+        if not inner:  # the holder ended without a word
+            process.update({k: p[k] for k in ("exit_code", "signal", "error") if k in p})
         return cell, process, beside
 
     def default_budget(self, subset: dict, lane: Lane, ops: list[str]) -> None:
@@ -1128,7 +1168,8 @@ class Runner(Graphs):
         of the machine with --whole-machine, and under each hard limit of `limits` where the
         system can set one: a stand-in that takes all of its default budget beside a process
         that holds a share of the memory (`held`). On the memory of the machine also the runs
-        of `leave`, beside a process that leaves them about what they need. Then the runs of
+        of `leave`, beside a process that leaves them about what they need. A control group
+        has the cells of `crowded` instead. Then the runs of
         `ops` at budgets from their smallest, for what a process holds beyond its ledger."""
         plan = [str(CLI), "run", "pagerank", str(lane.source), "--dry-run", "--json"]
         limits = [size(b) for b in subset["limits"]] if self.scoped or os.name == "nt" else []
@@ -1136,6 +1177,9 @@ class Runner(Graphs):
             lane.whole = True
             for limit in [None] * self.args.whole_machine + limits:
                 for round_ in range(1, subset["rounds"] + 1):
+                    if limit and self.scoped:
+                        self.crowded(subset, lane, round_, limit, plan)
+                        continue
                     for share in subset["held"]:
                         held = int(share * (limit or figures()["available"]))
                         self.beside(subset, lane, "fill", round_, limit, {"bytes": held},
@@ -1148,12 +1192,28 @@ class Runner(Graphs):
         for op in ops:
             self.smallest(subset, lane, op)
 
+    def crowded(self, subset: dict, lane: Lane, round_: int, limit: int, plan: list[str]) -> None:
+        """A limit that is full while the other process grows (`grow`), with swap and
+        without: beside a stand-in that takes all that the limit leaves, and that less a
+        reserve (`less`); and beside a build at those two budgets."""
+        for swap, grow, less in itertools.product((False, True), map(size, subset["grow"]), map(size, subset["less"])):
+            more = {"grow": grow, "less": less, "swap": swap}
+            # The stand-in has filled a limit of 2 GB after 4 seconds.
+            self.beside(subset, lane, "fill", round_, limit, {"bytes": limit // 2, "after": 4, **more},
+                        tool("fill", "--less", less, "--", *plan))
+            leave = size(subset["crowd"])
+            build = self.command(lane, "build", self.source(lane.name, lane.dir))
+            self.beside(subset, lane, "build", round_, limit, {"leave": leave, "after": 1, **more},
+                        build + (["--memory", str(leave - less)] if less else []))
+
     def beside(self, subset: dict, lane: Lane, op: str, round_: int, limit: int | None,
                holder: dict, argv: list[str]) -> None:
         """One run at the default budget beside a holder, on the memory of the machine or
         under a hard limit on the two together; a row of kind `default`."""
-        argv = tool("hold", *(w for k, v in holder.items() for w in (f"--{k}", v)), "--", *argv)
-        p = self.execute(lane, argv, limit, timed=True) if limit else run_direct(argv, self.args.timeout, lane.dir)
+        swap = holder.get("swap", False)
+        argv = tool("hold", "--work", lane.dir / "hold", *(w for k, v in holder.items() if k != "less" and k != "swap" for w in (f"--{k}", v)),
+                    *["--swap"] * swap, "--", *argv)
+        p = self.execute(lane, argv, limit, timed=True, swap=swap) if limit else run_direct(argv, self.args.timeout, lane.dir)
         cell, process, beside = self.held_cell(p)
         if op != "fill":
             cell = command_record(op, cell or {}, None, None)
@@ -1262,7 +1322,8 @@ class Runner(Graphs):
             self.cell(lane, base, n["op"], cap, n["budget"], n["role"], 1, 1,
                       cold=cold_cell(lane.shape, n["role"], True))
 
-    def execute(self, lane: Lane, argv: list[str], limit: int, timed: bool = False, pooled: bool = True) -> dict:
+    def execute(self, lane: Lane, argv: list[str], limit: int, timed: bool = False, pooled: bool = True,
+                swap: bool = False) -> dict:
         """Runs `argv` under `limit`, once the pool has room for it (`pooled`). A cell
         (`timed`) may run --timeout seconds, or --timeout-per-gib for each GiB of the
         graph's file when that is longer: a cell at its smallest budget reads its file
@@ -1277,7 +1338,7 @@ class Runner(Graphs):
             if self.pool.stopped:
                 raise Stopped
             if self.scoped:
-                p = run_scoped(argv, limit, timeout, lane.dir, lane.shape.get("cpu_quota"))
+                p = run_scoped(argv, limit, timeout, lane.dir, lane.shape.get("cpu_quota"), swap)
             else:
                 p = run_direct(argv, timeout, lane.dir, limit)
         if self.pool.stopped:
@@ -1323,13 +1384,15 @@ def room(row: dict) -> str:
     peak = p.get("footprint_peak_bytes") or (cell.get("process") or {}).get("peak_bytes") or p.get("peak_bytes")
     free = b.get("available_bytes") or {}
     pairs = lambda d: " ".join(f"{k} {mb(v)}" for k, v in d.items() if v)
+    start = b.get("start") or {}
     levels = "".join(f"\n    left {mb(v['left_bytes'])}{' (the default)' if v['default'] else ''}: available {mb(v['available_least'])}, "
-                     f"swapped out {mb(v.get('swapped_out', 0) - cell['levels'][0].get('swapped_out', 0))}, "
-                     f"compressed {mb(v.get('compressed', 0) - cell['levels'][0].get('compressed', 0))}, pressure {v.get('pressure')}"
+                     f"swapped out {mb(v.get('swapped_out', 0) - start.get('swapped_out', 0))}, "
+                     f"compressed {mb(v.get('compressed', 0) - start.get('compressed', 0))}, pressure {v.get('pressure')}"
                      for v in cell.get("levels", []))
-    return (f"{m['op']} limit {mb(m['limit_bytes'])} round {row['round']}: beside {mb(b.get('held_bytes'))}, "
+    crowd = "".join(f" {k} {mb(m[k])}" for k in ("grow", "less") if k in m) + (" with swap" if m.get("swap") else "")
+    return (f"{m['op']} limit {mb(m['limit_bytes'])}{crowd} round {row['round']}: beside {mb(b.get('held_bytes'))}, "
             f"{cell.get('status')} budget {mb(cell.get('budget_bytes'))} peak {mb(peak)} ledger {mb(cell.get('ledger_peak_bytes'))} "
-            f"exit {p.get('exit_code')} kills {p.get('oom_kills', 0)}; available {mb(free.get('start'))} least {mb(free.get('least'))}; "
+            f"exit {p.get('exit_code')} kills {p.get('oom_kills', 0)} at the limit {p.get('max_events', 0)}; available {mb(free.get('start'))} least {mb(free.get('least'))}; "
             f"moved: {pairs(moved) or 'nothing'}; read back: {pairs(back) or 'nothing'}; pressure {b.get('pressure_most')} (MB){levels}")
 
 
@@ -1488,18 +1551,23 @@ def main() -> int:
     r.add_argument("--work", default=str(REPO / "bench" / "work" / "rebuild"), help="where a converted input goes")
     r.add_argument("--only", nargs="*", help="these graphs only")
     h = sub.add_parser("hold")
+    h.add_argument("--work", type=Path, required=True)
     h.add_argument("--bytes", type=int, default=0)
     h.add_argument("--leave", type=int)
+    h.add_argument("--grow", type=int, default=0)
+    h.add_argument("--after", type=float, default=0)
+    h.add_argument("--swap", action="store_true")
     f = sub.add_parser("fill")
     f.add_argument("--left", type=int, nargs="*", default=[])
+    f.add_argument("--less", type=int)
     for c in (h, f):
         c.add_argument("argv", nargs="+")
     a = p.parse_args()
     if a.command == "hold":
-        hold(a.argv, a.bytes, a.leave)
+        hold(a.argv, a.work, a.bytes, a.leave, a.grow, a.after, a.swap)
         return 0
     if a.command == "fill":
-        fill(a.argv, a.left)
+        fill(a.argv, a.left, a.less)
         return 0
     binaries(a.bin)
     if a.command == "rebuild":

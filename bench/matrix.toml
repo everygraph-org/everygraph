@@ -40,6 +40,9 @@
 #   held         of kind "default": the shares of the memory that the other process holds
 #   left         of kind "default": what the stand-in leaves available, at each level
 #   limits       of kind "default": the hard limits that it runs under as well
+#   grow         of kind "default": what the other process takes more in a full limit
+#   less         of kind "default": what the stand-in and a build then leave of the limit
+#   crowd        of kind "default": what the other process leaves of the limit to that build
 #   leave        of kind "default": what the other process leaves to each operation
 #   times        of kind "default": the budgets of each operation, over its smallest
 #   unavailable  why the subset cannot run yet
@@ -121,6 +124,9 @@ threads = ["default"]
 held = [0, 0.25, 0.5, 0.75]
 left = ["2G", "1G", "768M", "512M", "384M", "256M", "192M", "128M", "64M"]
 limits = ["2G"]
+grow = ["0", "16M", "64M"]
+less = ["0", "24M"]
+crowd = "128M"
 leave = { build = "400M", communities-fast = "1G" }
 times = [1.25, 1.5, 2, 3]
 rounds = 3
