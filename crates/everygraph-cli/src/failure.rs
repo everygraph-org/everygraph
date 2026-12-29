@@ -296,11 +296,10 @@ pub(crate) fn build(asked: &Asked, limits: Limits, in_memory: bool, e: BuildErro
         Err(e) => e,
     };
     match e {
-        BuildError::Budget(refused)
-        | BuildError::Text(TextError::Budget(refused))
-        | BuildError::Memory(MemoryError::Budget(refused)) => {
+        BuildError::Budget(refused) | BuildError::Text(TextError::Budget(refused)) => {
             overrun("ingest", limits, &refused, None, in_memory)
         }
+        BuildError::Memory(e) => memory("ingest", limits, &e, None, in_memory),
         BuildError::Threads(e) => threads(&e),
         BuildError::Scratch(e) => io("write", Path::new("the scratch files"), &e),
         BuildError::ScratchRead(e) => io("read", Path::new("the scratch files"), &e),
@@ -316,6 +315,25 @@ pub(crate) fn internal(what: &str) -> Failure {
 /// The threads of a call could not be started.
 pub(crate) fn threads(e: &ThreadsError) -> Failure {
     internal(&format!("Cannot start the threads: {e}."))
+}
+
+/// Memory that the run of `operation` did not get within `limits`: from the ledger, past its
+/// plan ([`overrun`]), or from the system.
+pub(crate) fn memory(
+    operation: &str,
+    limits: Limits,
+    e: &MemoryError,
+    on: Option<(&Plan, &Path)>,
+    in_memory: bool,
+) -> Failure {
+    let (purpose, bytes) = match e {
+        MemoryError::Budget(refused) => return overrun(operation, limits, refused, on, in_memory),
+        MemoryError::AllocationFailed { purpose, bytes } => (purpose, *bytes),
+        e => return internal(&format!("{operation} failed: {e}.")),
+    };
+    let asked = (operation, operation);
+    let message = message::not_given(Surface::Command, asked, (purpose, bytes), limits.0);
+    Failure::of(message, NO_MEMORY)
 }
 
 /// A reservation that the ledger refused during the run of `operation`, within the

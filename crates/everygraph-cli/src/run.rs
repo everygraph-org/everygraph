@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use clap::{ArgMatches, Command, FromArgMatches};
-use everygraph_core::{Budget, ByteSource, Memory, MemoryError, untracked};
+use everygraph_core::{Budget, ByteSource, Memory, untracked};
 use everygraph_engine::CallError;
 use everygraph_engine::planner::{self, Fixed, Machine, Origin, Plan, Refusal, Request};
 use everygraph_engine::run::{self, Call, Follow, RunError, Table};
@@ -395,7 +395,7 @@ fn carry_out(
         clock,
     } = call;
     let common = &args.common;
-    let corrupt = |e: DictionaryError| failure::corrupt(&args.graph, &e);
+    let corrupt = |e: DictionaryError| graph::unread(&args.graph, limits, e);
     let integers = nodes.dictionary().kind() == KeyKind::Integers;
     lock(&at.at).integers = Some(integers);
     let no_room =
@@ -971,7 +971,7 @@ fn parts_failure(e: PartsError, path: &Path, limits: Limits) -> Failure {
 
 /// What a kernel's failure means for the person who ran it within `limits`: in the run
 /// of `plan`, a reservation the ledger refused is a run that needs more than its plan
-/// counted (P-22).
+/// counted (P-22), and what the system refused is said as such.
 fn kernel_failure(
     e: RunError,
     op: &Call,
@@ -991,11 +991,10 @@ fn kernel_failure(
         // Nothing asks for it: a signal ends the process.
         RunError::Stopped => failure::internal("The run was stopped."),
         RunError::Refused(r) => refused(&r, op, graph),
-        RunError::Kernel(Error::Memory(MemoryError::Budget(refused))) => match plan {
-            Some(plan) => failure::overrun(op.name(), limits, &refused, Some((plan, graph)), false),
-            None => failure::overrun(op.name(), limits, &refused, None, false),
+        RunError::Kernel(Error::Memory(e)) => {
+            let on = plan.map(|plan| (plan, graph));
+            failure::memory(op.name(), limits, &e, on, false).on_existing_file()
         }
-        .on_existing_file(),
         RunError::Kernel(Error::Argument(why)) => Failure::new(
             "UsageError",
             format!("{} cannot use its parameters ({why}).", op.name()),

@@ -33,7 +33,7 @@ pub(crate) static ENTRY: Entry = Entry::new(
     &Strong,
 )
 .flag("strong")
-.sheet(Capabilities::EXPERIMENTAL)
+.sheet(Capabilities::STABLE)
 .needs(|_, directed| {
     if directed {
         Ok(Needs::OUT.with(Representation::InLists, Usage::Needs))

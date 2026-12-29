@@ -988,3 +988,53 @@ fn the_smallest_budget_holds_the_open_graph_and_the_printed_rows() {
         }
     }
 }
+
+/// A run that the system gives no memory within its budget says so, with the bytes that it asked
+/// for and the exit status of memory, and never that the graph file is damaged. The limit of the
+/// address space rises until the run ends well: below the first that starts it the runtime has no
+/// memory of its own, and ends the process.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_run_that_the_system_gives_no_memory_says_so() {
+    let dir = dir("commands", "address-space");
+    let text: String = (0..250_000)
+        .map(|i| format!("{i} {}\n", i + 1_000_000))
+        .collect();
+    std::fs::write(dir.join("g.txt"), text).unwrap();
+    let out = run(&dir, &["ingest", "g.txt", "--undirected"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let limited = |kib: u64| {
+        std::process::Command::new("sh")
+            .args(["-c", "ulimit -v $0 && exec \"$@\"", &kib.to_string()])
+            .arg(env!("CARGO_BIN_EXE_everygraph"))
+            .args(["run", "pagerank", "g.eg", "--threads", "1"])
+            .args(["--memory", "500MB", "--json"])
+            .current_dir(&dir)
+            .output()
+            .unwrap()
+    };
+    let mut refused = 0;
+    for kib in (1..=1_000).map(|step| step << 12) {
+        let out = limited(kib);
+        let Some(status) = out.status.code() else {
+            continue;
+        };
+        let done = document(&out);
+        if status == 0 {
+            break;
+        }
+        assert_ne!(done["error"], "CorruptFile", "{kib} KiB: {done}");
+        if done["error"] == "InsufficientBudget" {
+            refused += 1;
+            assert_eq!(status, 4, "{done}");
+            let asked = done["needs_bytes"].as_u64().unwrap();
+            let said = format!("asked for {} for", everygraph_host::text::size(asked));
+            assert!(done["why"].as_str().unwrap().contains(&said), "{done}");
+            assert_eq!(schema::check("error", &done), Ok(()));
+        }
+    }
+    assert!(
+        refused > 0,
+        "no limit that the graph opens in and the run does not"
+    );
+}

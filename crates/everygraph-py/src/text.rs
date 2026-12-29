@@ -270,6 +270,11 @@ pub(crate) fn message(
             f["path"].as_str(),
             &call,
         ),
+        ("InsufficientBudget", Some("not_given")) => {
+            let step = f["operation"].as_str().unwrap_or(operation);
+            let asked = (shortfall.step, shortfall.needs);
+            catalogue::not_given(Surface::Python, (&subject, step), asked, shortfall.budget)
+        }
         ("InsufficientBudget", _) => catalogue::budget(Surface::Python, &shortfall, &call),
         ("CorruptFile", _) => {
             let path = f["path"].as_str().unwrap_or("the graph");

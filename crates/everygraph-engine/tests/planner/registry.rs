@@ -8,9 +8,9 @@ mod toy {
     use everygraph_core::{Memory, NodeArray};
     use everygraph_kernels::edge_map::{Error, Source, all, one_segment, one_segment_mut};
     use everygraph_kernels::operation::{
-        Arg, Args, Bytes, Category, Column, ColumnSpec, Counts, Entry, Holder,
-        Kernel, KernelInput, Needs, Output, Param, Pass, Range, Representation, ResultColumnType,
-        Returns, Schema, Times, Usage, Work, kind,
+        Arg, Args, Bytes, Category, Column, ColumnSpec, Counts, Entry, Holder, Kernel, KernelInput,
+        Needs, Output, Param, Pass, Range, Representation, ResultColumnType, Returns, Schema,
+        Times, Usage, Work, kind,
     };
 
     /// Bytes the toy declares per worker.

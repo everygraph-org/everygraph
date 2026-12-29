@@ -8,7 +8,7 @@ use std::fs::File;
 use std::path::Path;
 use std::sync::Arc;
 
-use everygraph_core::{Budget, InsufficientBudget, Memory, ReadError};
+use everygraph_core::{Budget, InsufficientBudget, Memory, MemoryError, ReadError};
 use everygraph_engine::planner::Fixed;
 use everygraph_format::container::{Container, ContainerError, Section};
 use everygraph_host::text::command;
@@ -107,10 +107,22 @@ pub(crate) fn dictionary<'g>(
     memory: &'g Memory,
     limits: Limits,
 ) -> Result<Dictionary<'g, Section<'g, MmapSource>>, Failure> {
-    graph.dictionary(memory).map_err(|e| match e {
-        DictionaryError::Budget(refused) => past_opening(limits, &refused),
-        e => failure::corrupt(path, &e),
-    })
+    let unread = |e| unread(path, limits, e);
+    graph.dictionary(memory).map_err(unread)
+}
+
+/// The failure of the identifiers of the graph file at `path`, which the opening of the graph
+/// counted within `limits`.
+pub(crate) fn unread(path: &Path, limits: Limits, e: DictionaryError) -> Failure {
+    let e = match e {
+        DictionaryError::Budget(refused) => MemoryError::Budget(refused),
+        DictionaryError::AllocationFailed { bytes } => MemoryError::AllocationFailed {
+            purpose: "the identifiers",
+            bytes,
+        },
+        e => return failure::corrupt(path, &e),
+    };
+    failure::memory("The opening of the graph", limits, &e, None, false).on_existing_file()
 }
 
 /// The failure for a container that cannot be opened or read.

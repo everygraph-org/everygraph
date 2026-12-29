@@ -231,6 +231,12 @@ impl From<DictionaryError> for BuildError {
             DictionaryError::Read(e) | DictionaryError::ScratchRead(e) => Self::scratch_read(e),
             DictionaryError::Scratch(e) => e.into(),
             DictionaryError::Threads(e) => e.into(),
+            DictionaryError::AllocationFailed { bytes } => {
+                Self::Memory(MemoryError::AllocationFailed {
+                    purpose: "the identifiers",
+                    bytes,
+                })
+            }
             DictionaryError::Input(inner) => match inner.downcast::<Self>() {
                 Ok(build) => *build,
                 Err(other) => Self::Dictionary(DictionaryError::Input(other)),

@@ -813,6 +813,22 @@ user's files.
 Nothing was changed.
 ```
 
+  *Memory that the system does not give.* Within its budget a run can still be refused by the
+  system: other programs took the memory, or a limit of the process is below the budget. The
+  document is the same, with the bytes that the run asked for in `needs_bytes`:
+
+```console
+✗ Not enough memory to go on.
+
+  pagerank asked for 1.2 GB for scores, within its budget of 8.0 GB, and the
+  system did not give it.
+
+  Ways forward:
+    free some memory, or give a smaller budget
+
+Nothing was changed.
+```
+
   *A compressed input.* Its read is planned on a guess of its plain text. When the plain copy
   is written, the build is planned again on a sample of the copy, and a refusal there is at
   a checkpoint. When the copy holds more than the guess, the refusal says so first, and

@@ -263,6 +263,37 @@ pub fn overrun(
         .key("when", "checkpoint")
 }
 
+/// Memory that the system did not give a run within its budget (P-22), on `surface`: `bytes`
+/// that `subject`, the operation `step`, asked for, for `purpose`. What it would give is not
+/// known, so the way names no budget.
+#[must_use]
+pub fn not_given(
+    surface: Surface,
+    (subject, step): (&str, &str),
+    (purpose, bytes): (&str, u64),
+    budget: u64,
+) -> Message {
+    let what = format!(
+        "{subject} asked for {} for {purpose}, within its budget of {}, and the system did not \
+         give it.",
+        size(bytes),
+        size(budget)
+    );
+    let (headline, why) = match surface {
+        Surface::Command => ("Not enough memory to go on.".to_owned(), vec![what]),
+        Surface::Python => (what, Vec::new()),
+    };
+    let way = "free some memory, or give a smaller budget";
+    Message::new("InsufficientBudget", headline)
+        .why(why)
+        .ways(vec![Way::phrase(way, "")])
+        .key("step", step)
+        .key("needs_bytes", bytes)
+        .key("budget_bytes", budget)
+        .key("smallest_budget_bytes", Value::Null)
+        .key("when", "checkpoint")
+}
+
 /// A budget larger than the machine's memory in all (P-16), given as `given`
 /// (`--memory 80GB`, `memory='80GB'`, `EVERYGRAPH_MEMORY=80GB`): a usage error before
 /// any plan. Its ways change the setting that gave the budget: the option, or the

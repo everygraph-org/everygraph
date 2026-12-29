@@ -120,7 +120,7 @@ fn run(path: &Path, common: &Common, topology: bool) -> Result<u8, Failure> {
     let nodes = Nodes::new(graph::dictionary(&graph, path, &memory, limits)?);
     let record =
         (graph.container().graph_record()).map_err(|e| graph::container_error(path, &e))?;
-    names_come_back(&graph, &nodes, &record, (path, format))?;
+    names_come_back(&graph, &nodes, &record, (path, format, limits))?;
     if topology {
         let _ = writeln!(
             io::stderr(),
@@ -141,7 +141,7 @@ fn run(path: &Path, common: &Common, topology: bool) -> Result<u8, Failure> {
     };
     let events = events.as_ref().map(|(events, _)| events);
     let lists = Lists::of(&adjacency, events, &nodes, format);
-    let unread = |e: DictionaryError| failure::corrupt(path, &e);
+    let unread = |e| graph::unread(path, limits, e);
     let least = lists.batch(0).map_err(unread)?;
     let batch = lists.batch(memory.available()).map_err(unread)?;
     // All that the export holds beside its open graph is counted before a row is written.
@@ -242,7 +242,7 @@ fn names_come_back<S: ByteSource + Sync>(
     graph: &Graph<S>,
     nodes: &Nodes<'_, Section<'_, S>>,
     record: &Provenance,
-    (path, format): (&Path, Format),
+    (path, format, limits): (&Path, Format, Limits),
 ) -> Result<(), Failure> {
     let dictionary = nodes.dictionary();
     // The names of the other kinds are written in digits and letters.
@@ -255,7 +255,7 @@ fn names_come_back<S: ByteSource + Sync>(
     let (mut name, mut not_text, mut with_nul) = (Vec::new(), (0, None), (0, None));
     for id in 0..graph.nodes() {
         (dictionary.normalized_key(NodeId::new(id), &mut name))
-            .map_err(|e| failure::corrupt(path, &e))?;
+            .map_err(|e| graph::unread(path, limits, e))?;
         let (count, first) = if !are_text && std::str::from_utf8(&name).is_err() {
             &mut not_text
         } else if csv && name.contains(&0) {
@@ -346,7 +346,7 @@ fn edges<S: ByteSource>(
 ) -> Result<u64, Failure> {
     let index = adjacency.index();
     let n = index.nodes();
-    let corrupt = |e| failure::corrupt(graph, &e);
+    let unread = |e| graph::unread(graph, limits, e);
     let (most, capacity) = (sizes.lists, sizes.rows);
     // Declared first, the reservation is released after what it covers is freed.
     let _held = memory
@@ -357,8 +357,8 @@ fn edges<S: ByteSource>(
     let (mut sources, mut targets) = (Vec::with_capacity(capacity), Vec::with_capacity(capacity));
     let mut rows = 0;
     let mut flush = |sources: &mut Vec<Option<u32>>, targets: &mut Vec<Option<u32>>| {
-        let s = nodes.ids(sources.iter().copied()).map_err(corrupt)?;
-        let t = nodes.ids(targets.iter().copied()).map_err(corrupt)?;
+        let s = nodes.ids(sources.iter().copied()).map_err(unread)?;
+        let t = nodes.ids(targets.iter().copied()).map_err(unread)?;
         writer.write(&[s.values(), t.values()]).map_err(failed)?;
         rows += sources.len() as u64;
         lines.advance(sources.len() as u64);
@@ -636,7 +636,12 @@ mod tests {
             assert!(record.parameters.remove(*key).is_some(), "{key}");
         }
         (record.parameters).insert("ids".to_owned(), "integer".to_owned());
-        let named = super::names_come_back(&graph_file, &nodes, &record, (graph, Format::Csv));
+        let named = super::names_come_back(
+            &graph_file,
+            &nodes,
+            &record,
+            (graph, Format::Csv, (0, None)),
+        );
         let ids = nodes.dictionary().column();
         let again = super::read_again(&graph_file, ids, &record, (out, Format::Csv, &memory));
         (named.is_ok(), again)

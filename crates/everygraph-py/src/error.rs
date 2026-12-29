@@ -142,6 +142,12 @@ pub(crate) fn budget(refused: &InsufficientBudget, budget: u64) -> Failure {
 fn memory(e: MemoryError, budget_bytes: u64) -> Failure {
     match e {
         MemoryError::Budget(refused) => budget(&refused, budget_bytes),
+        // Within the budget, by the system.
+        MemoryError::AllocationFailed { purpose, bytes } => Failure::new("InsufficientBudget")
+            .text("kind", "not_given")
+            .text("step", purpose)
+            .count("needs_bytes", bytes)
+            .count("budget_bytes", budget_bytes),
         other => Failure::new("EverygraphError").text("message", other),
     }
 }
@@ -211,7 +217,7 @@ fn build(asked: &Asked, budget_bytes: u64, in_memory: bool, e: BuildError) -> Fa
         .text("operation", "ingest")
         .count("scratch_in_memory", in_memory.into())
         .into(),
-        BuildError::Memory(e) => memory(e, budget_bytes).into(),
+        BuildError::Memory(e) => memory(e, budget_bytes).text("operation", "ingest").into(),
         BuildError::Scratch(e) | BuildError::ScratchRead(e) => {
             Fail::Os(e, "the scratch files".into())
         }
@@ -248,6 +254,13 @@ pub(crate) fn open(path: &Path, e: OpenError, budget_bytes: u64) -> Fail {
 pub(crate) fn dictionary(e: DictionaryError, budget_bytes: u64) -> Failure {
     match e {
         DictionaryError::Budget(refused) => budget(&refused, budget_bytes),
+        DictionaryError::AllocationFailed { bytes } => memory(
+            MemoryError::AllocationFailed {
+                purpose: "the identifiers",
+                bytes,
+            },
+            budget_bytes,
+        ),
         other => Failure::new("CorruptFile")
             .text("section", "ids")
             .text("why", other),
@@ -306,6 +319,15 @@ mod tests {
                 build(BuildError::Memory(MemoryError::Budget(refused))),
                 "kind",
                 Some("overrun"),
+            ),
+            // The system's, within the budget.
+            (
+                build(BuildError::Memory(MemoryError::AllocationFailed {
+                    purpose: "read buffers",
+                    bytes: 1 << 20,
+                })),
+                "kind",
+                Some("not_given"),
             ),
         ] {
             let Fail::Engine(failure) = fail else {

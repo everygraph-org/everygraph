@@ -82,6 +82,12 @@ fn messages() -> Vec<message::Message> {
         ));
         let in_memory = shortfall(Some(61_000_000_000), true);
         out.push(message::overrun(surface, &in_memory, None, None, &call));
+        out.push(message::not_given(
+            surface,
+            ("pagerank", "pagerank"),
+            ("scores", 1_200_000_000),
+            8_000_000_000,
+        ));
         out.push(message::budget(
             surface,
             &shortfall(Some(1_000_000_000), false),
@@ -1285,6 +1291,33 @@ Nothing was changed.
         ["kcore needs at least 300.02 MB. The budget is 300.00 MB."]
     );
     assert_eq!(unbounded.ways.len(), 1);
+    // What the system does not give within the budget is said as such.
+    let not_given = |surface, subject| {
+        let asked = ("scores", 1_200_000_000);
+        message::not_given(surface, (subject, "pagerank"), asked, 8_000_000_000)
+    };
+    assert_eq!(
+        plain(
+            &not_given(Surface::Command, "pagerank"),
+            Surface::Command,
+            80
+        ),
+        "✗ Not enough memory to go on.
+
+  pagerank asked for 1.2 GB for scores, within its budget of 8.0 GB, and the
+  system did not give it.
+
+  Ways forward:
+    free some memory, or give a smaller budget
+
+Nothing was changed.
+"
+    );
+    assert_eq!(
+        not_given(Surface::Python, "pagerank()").headline,
+        "pagerank() asked for 1.2 GB for scores, within its budget of 8.0 GB, and the system \
+         did not give it."
+    );
     // What a run still writes to scratch held in memory would pass any budget it names
     // (P-18).
     let in_memory = Shortfall {

@@ -79,3 +79,25 @@ Issue #1022.
                             the per-node state needs more, by the input
     --memory 68MB           the least for all 16 threads
 ```
+
+## R9. Memory that the system does not give
+
+A budget can be larger than what the system gives: other programs took the memory since the plan,
+or a limit of the process is below the budget. The run said that the graph file was damaged. Issue
+#874.
+
+```text
+✗ Not enough memory to go on.
+
+  pagerank asked for 1.2 GB for scores, within its budget of 8.0 GB, and the
+  system did not give it.
+
+  Ways forward:
+    free some memory, or give a smaller budget
+
+Nothing was changed.
+```
+
+- Not a figure for the smaller budget: what the system would give is not known, and what it says is
+  free did not hold a moment ago.
+- The same words for an ingest, which asked for a bug report.
