@@ -22,10 +22,10 @@ pub use engine::{
     refused_document, refused_read, threads_note, unsupported,
 };
 pub use input::{
-    busy, corrupt, internal, invalid_input, names_not_utf8, names_with_nul, no_files, no_format,
-    no_order, nodes_of_text, not_converged, not_opened, one_text_column, output_exists, over_input,
-    result_exists, several_in_file, several_nodes, tolerance, unkept, unknown_in_file,
-    unknown_node, unreadable,
+    OtherName, busy, corrupt, internal, invalid_input, names_not_utf8, names_with_nul, no_files,
+    no_format, no_order, nodes_of_text, not_converged, not_opened, one_text_column, output_exists,
+    over_input, result_exists, several_in_file, several_nodes, tolerance, two_names_in_file,
+    unkept, unknown_in_file, unknown_node, unreadable,
 };
 pub use memory::{Shortfall, budget, budget_above_machine, memory_note, overrun, process};
 pub(crate) use plan::{read_because, regime_because, work};

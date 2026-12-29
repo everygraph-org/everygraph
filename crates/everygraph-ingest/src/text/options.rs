@@ -456,7 +456,8 @@ pub struct Layout {
 pub struct IdsRead {
     /// [`IdType::Integer`], [`IdType::Signed`], [`IdType::Hex`] or [`IdType::String`].
     pub read: IdType,
-    /// Why [`IdType::Auto`] chose [`IdType::String`] for a column of decimal integers.
+    /// Why [`IdType::Auto`] chose [`IdType::String`] for a column of decimal integers, or of
+    /// lists of them.
     /// The dictionary then keeps every key as text, so that none is an invalid row.
     pub(crate) note: Option<String>,
     /// The first integer that a program wrote as a decimal, `10.0`, when every value of the

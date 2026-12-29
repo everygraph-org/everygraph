@@ -31,9 +31,9 @@ const DIRECTIONS: [(&str, &str); 11] = [
 const PREFIXES: usize = 3;
 
 /// How many columns of a longer name, `from_account`, the other of the pair is looked for: a
-/// table with more of them that have none has no pair, and the time stays that of one read of
-/// the names.
-const LONGER: usize = 16;
+/// table with more of them that have none has no pair, so that the time grows with the names and
+/// not with their square.
+const LONGER: usize = 128;
 
 /// What `name` has after `word`, both in any case: nothing, or a rest that starts with a mark
 /// between two words.
@@ -341,7 +341,7 @@ mod tests {
                     [0, 1]
                 };
                 assert_eq!(ends, expected);
-                assert!(looked_at.get() <= 100 * columns, "{}", looked_at.get());
+                assert!(looked_at.get() <= 1_000 * columns, "{}", looked_at.get());
             }
         }
     }

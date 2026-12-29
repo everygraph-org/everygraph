@@ -187,6 +187,13 @@ fn the_names_of_two_columns_say_the_direction() {
     ] {
         assert_eq!(of(&format!("{names},day")), (0, 1, false), "{names}");
     }
+    // The one of many that has its other.
+    let many: Vec<String> = (0..20).map(|k| format!("from_{k}")).collect();
+    let header = format!("{},to_19\n", many.join(","));
+    let row = format!("{}\n", ["1"; 21].join(","));
+    let (layout, ..) = read((header + &row).as_bytes(), &TextOptions::default());
+    assert_eq!((layout.source, layout.target), (19, 20));
+    assert!(layout.names_direction());
     // Exact names come first.
     assert_eq!(of("from_id,to_id,src"), (0, 1, true));
     assert_eq!(of("source,from_id,to_id"), (1, 2, true));

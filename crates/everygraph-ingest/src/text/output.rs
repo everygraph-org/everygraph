@@ -443,6 +443,13 @@ pub enum TextError {
     /// Each of these, two or more, can separate the columns of the text, and nothing in it proves
     /// which one does.
     UnclearSeparator(Vec<Delimiter>),
+    /// What may separate the columns is inside brackets, as Python prints a pair: `(1, 2)`.
+    InBrackets {
+        /// The first such line of the text, from 1.
+        line: u64,
+        /// The start of it.
+        row: String,
+    },
     /// The first line names few of its columns, and `line` every one: a title is above the table.
     Title {
         /// The columns that the first line names.
@@ -514,8 +521,12 @@ impl fmt::Display for TextError {
             Self::UnclearSeparator(marks) => {
                 let marks: Vec<_> = marks.iter().filter_map(|mark| mark.name()).collect();
                 let (last, others) = marks.split_last().ok_or(fmt::Error)?;
-                write!(f, "{} or {last} may separate its columns", others.join(" "))
+                if !others.is_empty() {
+                    write!(f, "{} or ", others.join(" "))?;
+                }
+                write!(f, "{last} may separate its columns")
             }
+            Self::InBrackets { .. } => f.write_str("what separates its columns is inside brackets"),
             Self::Title {
                 named,
                 columns,

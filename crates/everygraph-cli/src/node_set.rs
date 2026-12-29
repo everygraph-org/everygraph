@@ -66,37 +66,53 @@ pub(crate) fn read<S: ByteSource>(
     };
     let mut lines = Lines::open(path)?;
     let mut set = NodeSetBuilder::new(nodes.dictionary().len(), memory).map_err(refused)?;
-    // The first unknown identifier, its line, and how many there are.
-    let mut unknown: Option<(String, u64, u64)> = None;
-    let mut given = 0;
-    while let Some((line, of_type, name)) = lines.next()? {
-        given += 1;
+    let find = |of_type: Option<&[u8]>, name: &[u8]| {
         let found = find(nodes.dictionary(), of_type, name);
-        let text = || String::from_utf8_lossy(name).into_owned();
-        match (
-            found.map_err(|e| graph::dictionary_error(graph_at, &e))?,
-            &mut unknown,
-        ) {
-            (Found::Node(id), _) => set.insert(id.get()),
+        found.map_err(|e| graph::dictionary_error(graph_at, &e))
+    };
+    let (file, graph) = (path.display().to_string(), graph_at.display().to_string());
+    // The first unknown identifier, what it is by the other rule, its line, and how many there are.
+    let mut unknown: Option<(String, Option<message::OtherName>, u64, u64)> = None;
+    let mut given = 0;
+    while let Some((line, node)) = lines.next()? {
+        given += 1;
+        let (of_type, name) = (node.of_type.as_deref(), &*node.name);
+        let text = |name: &[u8]| {
+            let name = String::from_utf8_lossy(name);
+            match of_type {
+                Some(of_type) => format!("{}:{name}", String::from_utf8_lossy(of_type)),
+                None => name.into_owned(),
+            }
+        };
+        let other = |other: &Escaped| message::OtherName {
+            name: text(&other.name),
+            is_as_written: other.is_as_written,
+        };
+        match (find(of_type, name)?, &mut unknown) {
+            (Found::Node(id), _) => {
+                if let Some(two) = node.escaped.as_ref().filter(|escaped| escaped.is_unclear)
+                    && !matches!(find(of_type, &two.name)?, Found::Unknown)
+                {
+                    let message =
+                        message::two_names_in_file(&text(name), &other(two), (&file, line), &graph);
+                    return Err((Failure::of_class(message).about(path)).on_existing_file());
+                }
+                set.insert(id.get());
+            }
             (Found::Several(types), _) => {
-                let (file, graph) = (path.display().to_string(), graph_at.display().to_string());
-                let several = message::several_in_file(&text(), (&file, line), &graph, &types);
+                let several = message::several_in_file(&text(name), (&file, line), &graph, &types);
                 return Err(Failure::of(several, failure::USAGE).on_existing_file());
             }
-            (Found::Unknown, Some((_, _, more))) => *more += 1,
+            (Found::Unknown, Some((_, _, _, more))) => *more += 1,
             (Found::Unknown, unknown) => {
-                let text = match of_type {
-                    Some(name) => format!("{}:{}", String::from_utf8_lossy(name), text()),
-                    None => text(),
-                };
-                *unknown = Some((text, line, 1));
+                *unknown = Some((text(name), node.escaped.as_ref().map(other), line, 1));
             }
         }
     }
     drop(lines);
-    if let Some((first, line, unknown)) = unknown {
-        let (file, graph) = (path.display().to_string(), graph_at.display().to_string());
-        let message = message::unknown_in_file(&first, (&file, line), &graph, (unknown, given));
+    if let Some((first, other, line, unknown)) = unknown {
+        let first = (&*first, other.as_ref());
+        let message = message::unknown_in_file(first, (&file, line), &graph, (unknown, given));
         return Err((Failure::of_class(message).about(path)).on_existing_file());
     }
     if given == 0 {
@@ -242,25 +258,54 @@ impl Table {
         })
     }
 
-    /// The type and the identifier of the row `line`, and how many fields the row has.
-    fn node(self, line: &[u8]) -> Result<(Named, usize), ProblemKind> {
-        let (mut of_type, mut node, mut count) = (None, Vec::new(), 0);
+    /// The node of the row `line`, and how many fields the row has.
+    fn node(self, line: &[u8]) -> Result<(Given, usize), ProblemKind> {
+        let (mut of_type, mut name, mut count) = (None, Vec::new(), 0);
         let read = fields(line, self.separator, |field| {
             if count == self.at {
-                node = field.into_owned();
+                name = field.into_owned();
             } else if self.types_at == Some(count) {
                 of_type = Some(field.into_owned()).filter(|name| !name.is_empty());
             }
             count += 1;
         });
         // The row of one column is its identifier, as it is unless it is a field in quotes.
-        if self.columns == 1 && (read.is_err() || count > 1 || !line.starts_with(b"\"")) {
-            return Ok(((None, line.to_vec()), 1));
+        if self.columns == 1 {
+            if read.is_err() || count > 1 || !line.starts_with(b"\"") {
+                (name, count) = (line.to_vec(), 1);
+            }
+            // It may be the first column of what a pipe got, which `cut` leaves.
+            let (turned, is_whole) = unescaped(&name);
+            let escaped = (is_whole && turned != name).then_some(Escaped {
+                name: turned,
+                is_as_written: false,
+                is_unclear: true,
+            });
+            let node = Given {
+                of_type,
+                name,
+                escaped,
+            };
+            return Ok((node, count));
         }
+        read?;
+        let mut escaped = None;
         if self.is_piped() {
-            unescape(&mut node);
+            let (turned, is_whole) = unescaped(&name);
+            if turned != name {
+                escaped = Some(Escaped {
+                    name: std::mem::replace(&mut name, turned),
+                    is_as_written: true,
+                    is_unclear: !is_whole,
+                });
+            }
         }
-        read.map(|()| ((of_type, node), count))
+        let node = Given {
+            of_type,
+            name,
+            escaped,
+        };
+        Ok((node, count))
     }
 
     /// Whether it has the form that a pipe gets, in which an identifier has escapes.
@@ -269,10 +314,21 @@ impl Table {
     }
 }
 
-/// Turns back what a piped table writes for a tab, a line end and a backslash (`table::escape`):
-/// `\t`, `\n`, `\r` and `\\`. Any other backslash is one.
-fn unescape(name: &mut Vec<u8>) {
-    let (mut from, mut to) = (0, 0);
+/// What an identifier with escapes is by the rule that its table is not read by.
+struct Escaped {
+    name: Vec<u8>,
+    /// Whether that is as it is written; else with its escapes turned back.
+    is_as_written: bool,
+    /// Whether nothing says which rule its writer had, so that a graph with both names has two
+    /// nodes for it: the escapes of a whole column of a piped table are clear.
+    is_unclear: bool,
+}
+
+/// `name` with what a piped table writes for a tab, a line end and a backslash turned back
+/// (`table::escape`): `\t`, `\n`, `\r` and `\\`. Any other backslash is one, and then a piped
+/// table did not write the name: `false`.
+fn unescaped(name: &[u8]) -> (Vec<u8>, bool) {
+    let (mut turned, mut from, mut is_whole) = (Vec::with_capacity(name.len()), 0, true);
     while from < name.len() {
         let escaped = match name.get(from..from + 2) {
             Some(b"\\t") => Some(b'\t'),
@@ -281,18 +337,21 @@ fn unescape(name: &mut Vec<u8>) {
             Some(b"\\\\") => Some(b'\\'),
             _ => None,
         };
-        name[to] = escaped.unwrap_or(name[from]);
+        is_whole &= escaped.is_some() || name[from] != b'\\';
+        turned.push(escaped.unwrap_or(name[from]));
         from += if escaped.is_some() { 2 } else { 1 };
-        to += 1;
     }
-    name.truncate(to);
+    (turned, is_whole)
 }
 
-/// The type of a node, where a row gives one, and its identifier.
-type Named = (Option<Vec<u8>>, Vec<u8>);
-
-/// A row of a file: its line, its type where it has one, and its identifier.
-type Row<'a> = (u64, Option<&'a [u8]>, &'a [u8]);
+/// A node that a file gives.
+#[derive(Default)]
+struct Given {
+    /// Its type, where the row has one.
+    of_type: Option<Vec<u8>>,
+    name: Vec<u8>,
+    escaped: Option<Escaped>,
+}
 
 /// The identifiers of a file, in its order.
 struct Lines<'p> {
@@ -306,7 +365,7 @@ struct Lines<'p> {
     /// Lines read.
     line: u64,
     table: Option<Table>,
-    named: Named,
+    given: Given,
 }
 
 impl<'p> Lines<'p> {
@@ -323,7 +382,7 @@ impl<'p> Lines<'p> {
             whole: false,
             line: 0,
             table: None,
-            named: (None, Vec::new()),
+            given: Given::default(),
         };
         lines.fill()?;
         let start = lines.text.as_slice();
@@ -347,18 +406,19 @@ impl<'p> Lines<'p> {
         Ok(lines)
     }
 
-    /// The line where the next row starts, the type that it gives, and its identifier; `None` at
-    /// the end.
-    fn next(&mut self) -> Result<Option<Row<'_>>, Failure> {
+    /// The line where the next row starts, and its node; `None` at the end.
+    fn next(&mut self) -> Result<Option<(u64, &Given)>, Failure> {
         let Some((line, row)) = self.record(self.table.map(|table| table.separator))? else {
             return Ok(None);
         };
         let row = &self.text[row];
         let Some(table) = self.table else {
-            return Ok(Some((line, None, row)));
+            self.given.name.clear();
+            self.given.name.extend_from_slice(row);
+            return Ok(Some((line, &self.given)));
         };
         let refused = |why: String| Err(invalid(self.path, &format!("line {line} {why}")));
-        let (named, count) = match table.node(row) {
+        let (given, count) = match table.node(row) {
             Ok(read) => read,
             Err(ProblemKind::UnclosedQuote) => {
                 return refused("opens quotes that are not closed within 64 KiB".to_owned());
@@ -372,12 +432,11 @@ impl<'p> Lines<'p> {
                 table.columns
             ));
         }
-        if named.1.is_empty() {
+        if given.name.is_empty() {
             return refused("has no node".to_owned());
         }
-        self.named = named;
-        let (of_type, name) = &self.named;
-        Ok(Some((line, of_type.as_deref(), name)))
+        self.given = given;
+        Ok(Some((line, &self.given)))
     }
 
     /// The next record that is not empty, its fields separated by `separator`, or the next line
