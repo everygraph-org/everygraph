@@ -44,11 +44,15 @@ record says what was chosen and why.
 8. **The tile says from which quarter a label is there,** and where. A reader places all labels
    from the records, with no rule of its own.
 9. **Names go on for 4 zooms past the last tiles,** where the room grows and no new disc comes.
-10. **The colour is one of the file.** Two regions of the top level that touch never have one hue:
-    those with less than the radius of the smaller one between them. All in a region has its hue. The builder chooses the nine hues from the discs, in whole
-    numbers, so every machine writes the same ones and a checker can compute them again. What an
-    aggregate or the nodes without a group hold is grey at any depth. A tile says the colour of
-    each thing, because a deep one has only the deepest region that covers it.
+10. **The colour is one of the file.** Two regions of the top level touch when less than the radius
+    of the smaller one is between them, and the builder keeps their hues apart. That nine hues are
+    enough at this distance is measured, not proved: no two that touch share one on five real maps
+    and on 60 random packings. Where nine were not enough, as few pairs as it can would. The
+    builder chooses from the discs, in whole numbers, so every machine writes the same hues and a
+    checker can compute them again. All in a region has its hue. What an aggregate or the nodes
+    without a group hold is grey at any depth, and so are the regions of the top level after the
+    256 largest. A tile says the colour of each thing, because a deep one has only the deepest
+    region that covers it.
 
 ## Why
 

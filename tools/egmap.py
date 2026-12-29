@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0 OR MIT
-"""Independent reader of the `.egmap` map file, format 0.2.
+"""Independent reader of the `.egmap` map file, format 0.3.
 
 This reader is written from `docs/spec/egmap.md` (and the public PMTiles v3
 specification) alone, without the Rust code. It shows that a third party can implement

@@ -381,8 +381,8 @@ impl<K: ByteSink> MapWriter<K> {
         result
     }
 
-    /// Appends the tiles that `make` gives for `0..count`, in this order. They are made, encoded and compressed in parallel and wait for one
-    /// another: the caller bounds what `count` of them take.
+    /// Appends the tiles that `make` gives for `0..count`, in this order. They are made, encoded and
+    /// compressed in parallel and wait for one another: the caller bounds what `count` of them take.
     ///
     /// # Errors
     ///

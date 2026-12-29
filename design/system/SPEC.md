@@ -200,11 +200,12 @@ shown, and none when it covers the view: nested tints would colour the canvas.
   same colour as "related", so it has to be true.
 - The name, the outline and the count say which region it is; the hue does not. An aggregate
   is grey, and so is what has no group: colour does not name what has no name.
-- **Nine hues, `--d1` to `--d9`, so that two regions that touch never look alike:** a colouring
+- **Nine hues, `--d1` to `--d9`, so that two regions that touch do not look alike:** a colouring
   of the regions that touch, the most bound one first. It keeps the closest touching pair as far
   apart as it can, for the reader and the theme that part it worst, by ΔE 15 for normal vision and
   8 under each simulated deficiency where the map allows it. Two touch when less than the
   radius of the smaller one is between them: no third one of half its size has room there.
+  That nine are enough is measured on five real maps and on random ones, not proved (ADR 0043).
   `pages/assets/region-family.js` is the reference; the builder writes its choice in the map
   (`docs/spec/egmap.md` § 3.2).
 - **A region inside has the hue of its top region,** 7 % nearer to the dark canvas at each depth,

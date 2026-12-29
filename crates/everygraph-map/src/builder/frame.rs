@@ -59,7 +59,8 @@ fn tiles_of(px: f64) -> u64 {
     across.saturating_add(2).saturating_pow(2)
 }
 
-/// The most tiles in which a region begins or, in a leaf, one of its `nodes` nodes, which have the radius `radius` in its disc (§ 3.5).
+/// The most tiles in which a region begins or, in a leaf, one of its `nodes` nodes, which have the
+/// radius `radius` in its disc (§ 3.5).
 ///
 /// - The region and a node have less than twice the pixels of their threshold where they begin,
 ///   or lie in a region that opens there, which has less than twice [`ZoomRule::open_px`].
