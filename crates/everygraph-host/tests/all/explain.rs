@@ -429,7 +429,7 @@ fn a_plan_in_memory_at_the_default_budget() {
         masked(&text(&p, Surface::Python)),
         "\
 Plan for ranking() on com-orkut.eg
-  fits     peak # of 39.9 GB budget (default)
+  fits     peak # of 38.9 GB budget (default)
   plan     in memory — the graph fits the memory budget
 
   1  keep per-node state  memory  98.5 MB
@@ -458,7 +458,7 @@ Plan for ranking() on com-orkut.eg
         shape(
             "\
 Plan for pagerank() on com-orkut.eg
-  fits     peak 172 MB of 39.9 GB budget (default)
+  fits     peak 172 MB of 38.9 GB budget (default)
   plan     in memory — the graph fits the memory budget
 
   1  keep per-node state              memory            98.9 MB
@@ -614,7 +614,7 @@ fn a_plan_that_builds_the_in_lists_lists_both_stages() {
         masked(&text(&p, Surface::Python)),
         "\
 Plan for ranking() on twitter-2010.eg
-  fits     peak 13.1 GB of 39.9 GB budget (default)
+  fits     peak 13.1 GB of 38.9 GB budget (default)
   plan     in memory — the graph fits the memory budget
 
   1  keep per-node state              memory  1.3 GB
@@ -649,7 +649,7 @@ Plan for ranking() on twitter-2010.eg
         shape(
             "\
 Plan for pagerank() on twitter-2010.eg
-  fits     peak 13.1 GB of 39.9 GB budget (default)
+  fits     peak 13.1 GB of 38.9 GB budget (default)
   plan     in memory — the graph fits the memory budget
 
   1  keep per-node state              memory             1.3 GB
@@ -905,7 +905,7 @@ fn a_state_that_grows_with_the_entries_is_counted_per_holder() {
         masked(&text(&p, Surface::Python)),
         "\
 Plan for grouping() on com-orkut.eg
-  fits     peak # of 39.9 GB budget (default)
+  fits     peak # of 38.9 GB budget (default)
   plan     in memory — the graph fits the memory budget
 
   1  keep per-node state  memory  9.1 GB
@@ -941,7 +941,7 @@ fn the_plan_of_communities_bounds_only_its_quotient_graphs() {
         shape(
             "\
 Plan for communities() on com-orkut.eg
-  fits     peak 4.3 GB of 39.9 GB budget (default)
+  fits     peak 4.3 GB of 38.9 GB budget (default)
   plan     in memory — the graph fits the memory budget
 
   1  keep per-node state  memory  4.2 GB

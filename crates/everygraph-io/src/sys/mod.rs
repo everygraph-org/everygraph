@@ -16,7 +16,7 @@
 //! pointers to two local structures of the layout it is told, `mincore` the address
 //! of a live raw map, whose bytes nothing reads, and a local array of a byte per page,
 //! and `clock_gettime` a local `timespec`. The Windows calls of [`windows_memory`] and
-//! the macOS calls of [`mach_memory`] and the process's peaks of [`windows_peak_commit`]
+//! the macOS calls of [`macos_memory`] and the process's peaks of [`windows_peak_commit`]
 //! and [`mach_peak_resident`] pass a pointer to a local structure of the size they are
 //! told, and `GetThreadTimes` pointers to four local `FILETIME`s. That of [`same_path`]
 //! passes the handle of a live `File` and a pointer to a local structure. `malloc_trim`
@@ -68,7 +68,7 @@ pub(crate) use lock::{
     is_sharing_violation, is_user_mapped, lock_holder, lock_options, same_file, try_lock, unlock,
 };
 #[cfg(target_os = "macos")]
-pub(crate) use process::{mach_memory, mach_peak_resident};
+pub(crate) use process::{mach_peak_resident, macos_memory};
 pub(crate) use process::{thread_cpu_ns, trim_heap};
 #[cfg(windows)]
 pub(crate) use process::{windows_memory, windows_peak_commit};

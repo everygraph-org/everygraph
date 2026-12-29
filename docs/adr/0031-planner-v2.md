@@ -31,10 +31,14 @@ something must decide how the graph is read, on how many threads, and if the run
   call took the memory since the plan was made, the call is planned again in what is left, or
   refused. An admitted call is never refused because of another call. No arbiter moves memory
   between running calls.
-- **The default budget** is the smaller of four fifths of the memory that the process may use
-  and what is available now less the reserve. The memory that it may use is the limit of its
-  control group or job object, else that of the machine. On Windows what is available is at most
-  the commit charge that is left.
+- **The default budget** is the smallest of three figures:
+  1. *the share:* four fifths of the memory that the process may use, which is the limit of its
+     control group or job object, else the memory of the machine;
+  2. *the room of the others:* what the machine has available now, less 1 GiB, or less half of it
+     when that is smaller. On Windows what is available is at most the commit charge that is left;
+  3. *the limit:* what the limit of the process leaves. Nothing comes off it, because the peak of
+     every plan has its reserve already.
+  - It is 0 when less than the reserve is available.
   - The figures are questions to the operating system, never a probe of the hardware. On Windows
     a limit that is set only on an outer job object is not seen.
   - Where the system gives no figure, the default is the smallest budget that fits the plan.
@@ -150,7 +154,31 @@ default is wrong, is off by default, is always shown by `explain`, and changes n
   the peak.
 - **Engines in production enforce at allocation.** DuckDB, Velox, ClickHouse and Spark all do,
   and none trusts a figure made before the run. Neo4j GDS estimates a range, and refuses only
-  what certainly does not fit. DuckDB's default is also 80 % of the memory.
+  what certainly does not fit.
+- **The room of the others is 1 GiB.** A stand-in took a budget level by level, down to nothing
+  left, beside a process that held 0 to 75 % of the memory: 12 runs on each machine
+  (`bench/results/matrix/exploratory/20261229T*-default-*`).
+
+  | Machine | Left with nothing swapped out | One level down |
+  |---|---|---|
+  | macOS on arm64, 7.5 GB | 1,074 MB | 805 MB: 63 MB out in 1 of 12 runs. 537 MB: up to 582 MB in 8 |
+  | Windows Server 2025, 17 GB | 537 MB, but for 85 to 138 MB in the first run | 403 MB: 626 MB out in 1 of 12 runs. 268 MB: up to 1.6 GB in 12 |
+  | Linux on x86-64 and arm64, 17 GB | 268 MB, but for 6 MB in the first run | 201 MB: up to 107 MB out in 3 of 24 runs |
+  | Linux on x86-64, 5.2, 6.2 and 8.6 GB | 134 MB | 67 MB: up to 125 MB out in 23 of 36 runs |
+
+  - With 21 to 25 MB left, the reserve, the system swapped out up to 3.0 GB on Linux, 2.6 GB on
+    Windows and 1.3 GB on macOS. It killed no process.
+  - *One figure for every size,* because on Linux the part that grows with the machine is already
+    off: `MemAvailable` leaves out the watermarks of the kernel. With the watermarks of a machine
+    of 64 GB, and of one of 1 TB, set on one of 17 GB, nothing was swapped out with 134 MB left.
+  - *One figure for the three systems:* that of the system that needs most.
+  - *Half of what is available,* when less than 2 GiB is: a machine of 2 GB with 700 MB free gets
+    350 MB, and not a refusal of every run. There the system can still swap.
+- **Nothing comes off a limit.** In a control group and in a job object of 2 GB, shared with a
+  process that held 0 to 75 % of it, a stand-in took all that was left: 12 runs on each of three
+  machines, none killed and nothing swapped out.
+- **The share** is four fifths, the default of DuckDB. It decides on an idle machine: a fifth is
+  more than the room above 5 GiB.
 - **The checkpoint** is there because some sizes are known only after a pass. A refusal on the
   upper bound refused runs that fit: the named budget of communities was up to 3.95 times their
   peak.
@@ -191,8 +219,9 @@ All exploratory.
 - Most runs that go to a checkpoint are refused there, or the pass that counts is a large part
   of the run: then the band in between is refused before any work.
 - Calls fail during a run because another call took their memory: then an arbiter enters.
-- A run at the default budget ends out of memory or swaps, or leaves other programs too little:
-  then the share falls or the reserve grows.
+- The subset `default` of the matrix finds a machine that swaps with 1 GiB left: then the room
+  grows, or becomes a share of the memory if it grows with the machine. No macOS above 7.5 GB and
+  no Windows above 17 GB was measured.
 - Short runs lose too much because the first pass is spent on measuring: then a stored profile of
   the measured rates enters, for each machine and drive, and goes when they change.
 - To fill all the budget that is left is as good as the rule of the measured rates: then that

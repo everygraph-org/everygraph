@@ -461,19 +461,19 @@ a `,` or a `;` and goes on under its value.
 
 - **P-10** The summary states rules and estimates, never a count that needs the whole
   file (N-1). Exact counts of what was dropped are in the result block (§ 4.4).
-- **P-11** The default memory budget is the smaller of a share of the memory that the
-  process may use (the limit of the container or the job if one is set, else the physical
-  memory) and what the process can take when the run starts, less a reserve. The budget is
-  the process's: every graph and every call share it. A call's default is read when the
-  call starts, and is at most what the other graphs and calls leave. So a default is never
-  above what is free now. This is the one setting that a user may give.
-  - *The share* is four fifths, a *placeholder*: it stays if no run at the default runs
-    out of memory on the systems of P-21 (#852).
-  - *What the process can take* is the least of the machine's available memory, what a
-    limit leaves, and on Windows the commit charge left.
-  - *The reserve* is `16 MiB + t × 2 MiB`, that of P-21 with no file mapped. It stays free
-    beside the process, because the system's figure of what is available is an estimate.
-    Whether it is enough for the other processes is for #852 too.
+- **P-11** The default memory budget is the smallest of three figures, read when the call
+  starts. The budget is the process's: every graph and every call share it, and a call's
+  default is at most what the other graphs and calls leave. So a default is never above
+  what is free now. This is the one setting that a user may give.
+  - *The share:* four fifths of the memory that the process may use (the limit of the
+    container or the job if one is set, else the physical memory). It decides on an idle
+    machine.
+  - *The room of the other programs:* what the machine has available, less 1 GiB, or less
+    half of it when that is smaller. On Windows what is available is at most the commit
+    charge left. A system swaps the memory of other programs before nothing is available:
+    macOS from about 0.8 GB, Windows from 0.4 GB, Linux from 0.2 GB (ADR 0031).
+  - *The limit:* what the limit of the container or the job leaves. Nothing comes off it: the
+    peak of a plan has its reserve already (P-21).
   - *Too little free.* When less than the reserve is free, the default is 0, and both the
     `budget` line and the refusal say why: `Everygraph needs 50.3 MB for the process's
     reserve on 16 threads. The default budget is 0 B: the 19 MB free now is less than the

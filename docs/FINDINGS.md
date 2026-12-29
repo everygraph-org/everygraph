@@ -851,6 +851,23 @@ Byte and fault counts do not depend on the load. Record, with the tables of each
   with `PAGES`. The test allows 8 MiB. It reads the excess after the build and not at its peak:
   the ledger counts a block when it is reserved, the kernel a page when it is first written.
 
+- **Windows keeps nothing beyond the ledger that matters.** An ingest and the fast mode of the
+  communities of rmat-20-a570 (16.8 M rows), each under a job limit equal to its budget, from
+  the smallest budget to three times it: every run ended, and the peak commit charge was at most
+  2.2 MB above the peak of the ledger, where the reserve is 23 to 25 MB. So no size class below a
+  page is needed there. Rows:
+  `bench/results/matrix/exploratory/20261229T021145Z-default-levels-windows-latest.jsonl.xz`.
+
+### What the system calls available
+
+- **macOS answers `host_statistics64` from a cache.** After a few calls in a second, of any
+  processes together, the kernel gives the figures of an earlier call. While a program took 840
+  MB, 17 commands in a row, each a new process, stated the same free memory, at the end 440 MB
+  too much. The counters of `sysctl` moved at each read, and were within 4 MB of `vm_stat` on a
+  quiet machine. Hence the probe reads those.
+- **A system swaps before nothing is available:** the figures of three systems, and of Linux in
+  five sizes, are in [ADR 0031](adr/0031-planner-v2.md), "Why".
+
 ### The reserve
 
 The reserve is the memory that the process holds and no ledger counts

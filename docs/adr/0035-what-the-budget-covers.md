@@ -4,7 +4,6 @@
 - **Open:** #1028, a run that stops with its cause when the system is about to kill it
 - **Open:** #298, what a kernel holds that its registry entry does not count yet
 - **Open:** #525, the validation matrix on graphs of 2^29 nodes and on a slow drive
-- **Open:** #852, the default budget, measured on Linux, macOS and Windows
 
 ## Context
 

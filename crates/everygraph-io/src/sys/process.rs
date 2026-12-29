@@ -172,132 +172,60 @@ pub(crate) fn windows_peak_commit() -> io::Result<u64> {
     Ok(counters.PeakPagefileUsage as u64)
 }
 
-/// The virtual-memory counts of a Mach host, in pages (`vm_statistics64` of
-/// `mach/vm_statistics.h`, through its first revision: every macOS since 10.9 fills it,
-/// and a later system fills no more than the count it is given).
+/// What macOS states: the physical memory and what is available now, from the counters of
+/// the kernel: the free pages, and the pages the system can drop at once, those of files
+/// (the page cache) and the purgeable ones. That is the physical memory less what Activity
+/// Monitor shows as used (application memory, wired and compressed), and it counts the page
+/// cache the system can reclaim once, as Linux's `MemAvailable` does. The speculative
+/// pages are file pages and are not in `vm.page_free_count`. `host_statistics64` has the
+/// same counts, but after a few calls in a second, of any processes together, the kernel
+/// answers it with old ones. macOS has no memory limit of a process to read.
 #[cfg(target_os = "macos")]
-#[repr(C)]
-#[derive(Default)]
-struct VmStatistics64 {
-    free_count: u32,
-    active_count: u32,
-    inactive_count: u32,
-    wire_count: u32,
-    zero_fill_count: u64,
-    reactivations: u64,
-    pageins: u64,
-    pageouts: u64,
-    faults: u64,
-    cow_faults: u64,
-    lookups: u64,
-    hits: u64,
-    purges: u64,
-    purgeable_count: u32,
-    speculative_count: u32,
-    decompressions: u64,
-    compressions: u64,
-    swapins: u64,
-    swapouts: u64,
-    compressor_page_count: u32,
-    throttled_count: u32,
-    external_page_count: u32,
-    internal_page_count: u32,
-    total_uncompressed_pages_in_compressor: u64,
+pub(crate) fn macos_memory() -> io::Result<everygraph_core::SystemMemory> {
+    let total = u64::from_ne_bytes(sysctl(c"hw.memsize")?);
+    let mut pages = 0;
+    for name in [
+        c"vm.page_free_count",
+        c"vm.page_pageable_external_count",
+        c"vm.page_purgeable_count",
+    ] {
+        pages += u64::from(u32::from_ne_bytes(sysctl(name)?));
+    }
+    let page = everygraph_core::widen(crate::pages::page_size());
+    let available = pages.saturating_mul(page).min(total);
+    Ok(everygraph_core::SystemMemory::new(
+        total, available, None, None,
+    ))
 }
 
-// `HOST_VM_INFO64_REV1_COUNT`: 38 integers of 4 bytes.
+/// A number of `N` bytes that the kernel of macOS states by its name.
 #[cfg(target_os = "macos")]
-const _: () = assert!(size_of::<VmStatistics64>() == 38 * 4);
-
-// The Mach calls of `mach_memory`, declared here: the `libc` crate marks its own
-// declarations of them as deprecated.
-#[cfg(target_os = "macos")]
-unsafe extern "C" {
-    static mach_task_self_: u32;
-    fn mach_host_self() -> u32;
-    fn mach_port_deallocate(task: u32, name: u32) -> i32;
-    fn host_page_size(host: u32, size: *mut usize) -> i32;
-    fn host_statistics64(host: u32, flavor: i32, info: *mut i32, count: *mut u32) -> i32;
-}
-
-/// What macOS states: the physical memory (`sysctl hw.memsize`) and what is available
-/// now, from the counts of `host_statistics64`: the free pages, and the pages the
-/// system can drop at once, those of files (`external_page_count`, the page cache) and
-/// the purgeable ones. That is the physical memory less what Activity Monitor shows as
-/// used (application memory, wired and compressed), and it counts the page cache the
-/// system can reclaim once, as Linux's `MemAvailable` does. The speculative pages are
-/// file pages that `free_count` holds too, so they come off. macOS has no memory limit
-/// of a process to read.
-#[cfg(target_os = "macos")]
-pub(crate) fn mach_memory() -> io::Result<everygraph_core::SystemMemory> {
-    /// `HOST_VM_INFO64` of `mach/host_info.h`.
-    const HOST_VM_INFO64: i32 = 4;
-    let failed = |call: &str, code: i32| io::Error::other(format!("{call}: Mach error {code}"));
-
-    let mut total: u64 = 0;
-    let mut len = size_of::<u64>();
-    // SAFETY: the name is a C string; `total` is live and `len` is its size in bytes;
-    // no new value is set.
+fn sysctl<const N: usize>(name: &std::ffi::CStr) -> io::Result<[u8; N]> {
+    let mut value = [0; N];
+    let mut len = N;
+    // SAFETY: `name` is a C string; `value` is a live array of `len` bytes, which the call
+    // writes at most; no new value is set.
     let read = unsafe {
         libc::sysctlbyname(
-            c"hw.memsize".as_ptr(),
-            (&raw mut total).cast(),
+            name.as_ptr(),
+            value.as_mut_ptr().cast(),
             &raw mut len,
             std::ptr::null_mut(),
             0,
         )
     };
+    let error = io::Error::last_os_error();
+    let name = name.to_string_lossy();
     if read != 0 {
-        return Err(io::Error::last_os_error());
+        return Err(io::Error::new(error.kind(), format!("{name}: {error}")));
     }
-    if len != size_of::<u64>() {
+    if len != N {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            format!("hw.memsize: {len} bytes, not 8"),
+            format!("{name}: {len} bytes, not {N}"),
         ));
     }
-
-    let mut stats = VmStatistics64::default();
-    let mut count =
-        u32::try_from(size_of::<VmStatistics64>() / size_of::<i32>()).expect("a small structure");
-    let asked = count;
-    let mut page: usize = 0;
-    // SAFETY: no argument; the port it returns is given back below.
-    let host = unsafe { mach_host_self() };
-    // SAFETY: `host` is the live host port; `stats` is a live structure of `count`
-    // integers, which the call fills at most.
-    let read = unsafe {
-        host_statistics64(
-            host,
-            HOST_VM_INFO64,
-            (&raw mut stats).cast(),
-            &raw mut count,
-        )
-    };
-    // SAFETY: `host` is the live host port and `page` a live integer to write.
-    let sized = unsafe { host_page_size(host, &raw mut page) };
-    // SAFETY: the task port of this process is a static of the C library, set before
-    // `main`; `host` is the port taken above, given back once.
-    unsafe { mach_port_deallocate(mach_task_self_, host) };
-    if read != 0 {
-        return Err(failed("host_statistics64", read));
-    }
-    if sized != 0 {
-        return Err(failed("host_page_size", sized));
-    }
-    if count < asked {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("host_statistics64: {count} of {asked} counts"),
-        ));
-    }
-    let pages = u64::from(stats.free_count.saturating_sub(stats.speculative_count))
-        + u64::from(stats.external_page_count)
-        + u64::from(stats.purgeable_count);
-    let available = pages.saturating_mul(page as u64).min(total);
-    Ok(everygraph_core::SystemMemory::new(
-        total, available, None, None,
-    ))
+    Ok(value)
 }
 
 /// The first revision of a task's virtual-memory counts (`task_vm_info` of
@@ -338,6 +266,7 @@ pub(crate) fn mach_peak_resident() -> io::Result<u64> {
     /// `TASK_VM_INFO` of `mach/task_info.h`.
     const TASK_VM_INFO: u32 = 22;
     unsafe extern "C" {
+        static mach_task_self_: u32;
         fn task_info(task: u32, flavor: u32, info: *mut i32, count: *mut u32) -> i32;
     }
     let mut info = TaskVmInfo::default();
