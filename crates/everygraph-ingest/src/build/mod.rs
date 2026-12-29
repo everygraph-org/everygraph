@@ -406,7 +406,7 @@ where
         progress.end(BuildPhase::Reading, 0);
         progress.begin(BuildPhase::Identifiers, None);
     }
-    let (threads, loops) = (keys.threads(), keys.loops());
+    let (threads, loops, lowered) = (keys.threads(), keys.loops(), built.lowered);
     let summary = keys.summarize()?;
     if built.invalid.count > 0 {
         return Err(BuildError::InvalidKeys(built.invalid));
@@ -424,7 +424,10 @@ where
             invalid_rows: summary.invalid_rows,
             invalid_nodes: summary.invalid_nodes,
             loops,
-            remarks: summary.remarks,
+            remarks: Remarks {
+                lowered,
+                ..summary.remarks
+            },
         },
         threads,
     })
@@ -614,6 +617,9 @@ where
     put("isolated_kept", report.isolates.to_string());
     put("multiplicity.max", report.multiplicity_max.to_string());
     put("isolated_dropped", "0".into());
+    if keys.counts.remarks.lowered {
+        put("ids_lowered", "true".into());
+    }
     Ok(Unfinished {
         writer,
         report,

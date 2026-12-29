@@ -236,14 +236,15 @@ chooses one from the sources and targets of the first 100 lines (`docs/api-sketc
 | decimal integers, some negative and some above 2^63 − 1 | text | `Utf8`; the bytes of the text. The summary says why |
 | decimal integers, some of whose digits start with a zero (`00100`, `00`, `-01`; not `0` or `-0`) | text | `Utf8`; the bytes of the text. The summary says why, with the first of them |
 | in one of the two columns, only decimal integers with a fraction of zeros (`10.0`, `10,0`; not `1.000`, which may be a thousand), as pandas writes a column of integers with a missing value | that of the values, with each of these as its integer | as theirs: `10.0` is 10 in both columns, which name the same nodes, also beside a word or `2.5` in the other; the summary says so. One of 2^53 or more may have lost its last digits: the file is refused |
-| anything else | text | `Utf8`; the kind the dictionary detects (integers, hexadecimal, UUIDs, base58, …) |
+| anything else | text | `Utf8`; the kind that every identifier of the file has: hexadecimal with one number of digits, in lowercase; UUIDs, in lowercase; base58; else the bytes of the text. The first 4,096 say which one, and a later one of another form makes it the bytes, for all of them: the file is read again |
 
 A value after the first lines that does not fit the chosen type is an invalid row (step 1).
 `00100` does not fit an integer type: `00100` and `100` are two identifiers, and one would
 disappear. A Parquet column has a type: its integers have no zeros to lose, and its text
 stays text. An empty identifier makes its row one that cannot be read, in a text and in a
 table. The columns of the two ends, and that of a table of nodes, have one type: else 1 and `1`
-would be two nodes, or one. The caller cannot ask for another.
+would be two nodes, or one. The caller cannot ask for another. A UUID column, of 16 bytes, is
+read as the text of its UUIDs.
 
 Of a text the caller can give the type instead (`ids=` / `--ids`: `uint64`, `int64`, `string`). Every
 value is checked against it. An integer type that was given reads `00100` as 100, because the

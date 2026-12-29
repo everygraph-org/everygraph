@@ -406,6 +406,7 @@ pub(super) fn describe(leaf: Leaf) -> String {
         Logical::Timestamp(Unit::Micros) => " (timestamp in us)",
         Logical::Timestamp(Unit::Nanos) => " (timestamp in ns)",
         Logical::Date => " (date)",
+        Logical::Uuid => " (UUID)",
         Logical::Bytes | Logical::Other => " (with a logical type)",
     };
     format!("{}{logical}", leaf.physical.name())

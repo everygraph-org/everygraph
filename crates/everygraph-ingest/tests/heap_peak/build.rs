@@ -649,7 +649,7 @@ fn a_build_at_the_least_of_its_cut_holds_no_heap_beyond_its_ledger() {
                 let mut options = BuildOptions::new(graph, pool);
                 options.in_adjacency = false;
                 if text_keys {
-                    options.ids = options.ids.with_kind(KeyKind::Bytes);
+                    options.ids.kind = Some(KeyKind::Bytes);
                 }
                 let budget = std::sync::Arc::new(ledger::Ledger::new(ledger, Pages::HEAP, None));
                 let memory = Memory::from(budget);

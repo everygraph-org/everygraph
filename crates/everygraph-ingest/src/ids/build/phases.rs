@@ -52,6 +52,8 @@ pub struct Distinct<'a, Sc: Scratch> {
     pub(super) sketch: (KeySketch, Reservation<'a>),
     pub(super) dense: Option<Settled<'a>>,
     pub(super) invalid: InvalidKeys,
+    /// [`Built::lowered`](super::Built::lowered).
+    pub(super) lowered: bool,
 }
 
 impl<Sc: Scratch> std::fmt::Debug for Distinct<'_, Sc> {

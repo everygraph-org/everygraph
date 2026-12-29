@@ -16,12 +16,12 @@
 //! # Keys
 //!
 //! The kind of the keys is chosen from the first [`SAMPLE_SIZE`] keys of the input
-//! ([`KeyKind::detect`]: a kind that fits 99 % of them) or given
+//! ([`KeyKind::detect`]: one that fits each of them) or given
 //! ([`BuildOptions::kind`]; `ids="string"` is [`KeyKind::Bytes`]). A key that does not
-//! fit is an invalid row — left out and reported with its position
-//! ([`InvalidKeys`]) — never a reason to read the column another way
-//! (`docs/spec/graph-semantics.md` § 2.3). Integers are stored as 8 bytes, hexadecimal
-//! text, UUIDs and base58 as their decoded bytes, fixed-size binary values as they are,
+//! fit is an invalid row, left out and reported with its position
+//! ([`InvalidKeys`], `docs/spec/graph-semantics.md` § 2.3); but where the kind of text was not
+//! given, it makes every key be kept as it is written ([`KeyKind::Bytes`]). Integers are stored
+//! as 8 bytes, hexadecimal text, UUIDs and base58 as their decoded bytes, fixed-size binary values as they are,
 //! all at a fixed width with no offsets; anything else as bytes (at most
 //! [`MAX_KEY_BYTES`]) with offsets. A fixed width is 1 to 64 bytes (1 to 128
 //! hexadecimal digits): a column type or a given kind outside that is refused before a
@@ -194,7 +194,7 @@ pub(crate) use build::{Stored, Working, bitmap_limit};
 pub(crate) use dense::SetBytes;
 pub(crate) use dict::{CHECK, bitmap_tried, resident_least, working_for};
 pub use dict::{Dictionary, SECTION_NAMES};
-pub(crate) use kind::{Detector, check_stored};
+pub(crate) use kind::{Detector, UUID_TEXT, check_stored, write_uuid};
 pub use kind::{IdColumnType, Key, KeyKind, Keys, MAX_KEY_BYTES, OwnedKey, SAMPLE_SIZE};
 pub(crate) use lengths::KeyLengths;
 pub(crate) use scratch::{Buf, buf};

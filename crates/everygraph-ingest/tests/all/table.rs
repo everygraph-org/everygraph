@@ -569,7 +569,7 @@ fn nothing_is_remarked_of_a_row_left_out_of_whole_columns() {
     let source = MemorySource::new(bytes);
     let reader = ParquetTable::open(vec![source], &asked, &Memory::unlimited()).unwrap();
     let mut options = BuildOptions::new(GraphOptions::default(), NonZeroUsize::MIN);
-    options.ids = options.ids.with_kind(KeyKind::Integers);
+    options.ids.kind = Some(KeyKind::Integers);
     let (_, report) = built(&reader, &options, (&BUILD_TUNING, 1 << 30), &Silent).unwrap();
     // Four are sources, and four targets.
     assert_eq!((report.rejected, report.remarks.rounded_weights), (8, 992));
@@ -610,7 +610,7 @@ fn invalid_rows_of_a_parquet_file_are_refused_or_left_out() {
     }
     let report = build(OnInvalid::Skip, &options).unwrap();
     assert_eq!((report.rows, report.rejected, report.nodes), (5, 1, 5));
-    options.ids = options.ids.with_kind(KeyKind::Integers);
+    options.ids.kind = Some(KeyKind::Integers);
     let report = build(OnInvalid::Skip, &options).unwrap();
     assert_eq!((report.rows, report.rejected, report.nodes), (5, 2, 4));
 }

@@ -25,8 +25,8 @@ use super::{
     Tuning, copy_bytes,
 };
 use crate::ids::{
-    Collected, Key, KeyKind, KeyLengths, Keys, SetBytes, Stored, Working, bitmap_limit,
-    bitmap_tried, resident_least, working_for,
+    Collected, Detector, Key, KeyKind, KeyLengths, Keys, SAMPLE_SIZE, SetBytes, Stored, Working,
+    bitmap_limit, bitmap_tried, resident_least, working_for,
 };
 use crate::table::{BlockSizes, Column, EdgeTable, Edges, SAMPLED_ROWS, Say};
 use crate::text::{IdType, ReaderBytes, SCRATCH_IN_MEMORY, sampled_blocks};
@@ -232,7 +232,13 @@ impl Sample {
         held.try_resize(sampled)?;
         let mut keys = Vec::with_capacity(usize::try_from(2 * seen).unwrap_or(0));
         let mut loops = 0;
+        let columns = table.columns();
+        let mut detector = Detector::new(columns.ids.column());
         read(first, &mut |edges| {
+            for row in 0..edges.len().min(SAMPLE_SIZE) {
+                detector.add(edges.source.key(row));
+                detector.add(edges.target.key(row));
+            }
             each_row(edges, |source, target| {
                 keys.extend([source, target]);
                 loops += u64::from(source == target);
@@ -275,10 +281,14 @@ impl Sample {
         // counts.
         let limit = bitmap_limit(Some(table.ids_at_most())).min(1 << 32);
         let integers = |distinct: Frequencies| KeyLengths::uniform(distinct.distinct, 8);
-        let (distinct, largest, bitmap, lengths) = match table.columns().ids {
+        let (distinct, largest, bitmap, lengths) = match columns.ids {
             IdType::String => {
                 let mut lengths = KeyLengths::default();
                 let distinct = frequencies(&keys, |h| lengths.add(h & LENGTH));
+                let kind = columns.kind.unwrap_or_else(|| detector.kind());
+                if let Some(width) = kind.width() {
+                    lengths = KeyLengths::uniform(distinct.distinct, widen(width));
+                }
                 (distinct, None, SetBytes::default(), lengths)
             }
             IdType::Signed => {
@@ -907,13 +917,12 @@ impl Identifiers {
     }
 }
 
-/// The lengths of the identifiers of `sample`, normalized: text identifiers may be found
-/// to be integers, of 8 bytes.
+/// The lengths of the identifiers of `sample`, normalized: those of the kind that `options`
+/// give, where it has one length.
 fn lengths(sample: &Sample, options: &BuildOptions) -> KeyLengths {
-    if options.ids.kind == Some(KeyKind::Bytes) {
-        sample.lengths
-    } else {
-        sample.lengths.at_least(8)
+    match options.ids.kind.and_then(KeyKind::width) {
+        Some(width) => KeyLengths::uniform(sample.lengths.keys(), widen(width)),
+        None => sample.lengths,
     }
 }
 
@@ -992,8 +1001,7 @@ fn staged_in(
         cache_rows: TUNING.cache_rows,
     };
     let nodes = sample.nodes;
-    let integers = options.ids.kind != Some(KeyKind::Bytes);
-    let largest = sample.largest.filter(|_| integers);
+    let largest = sample.largest;
     // Before the read, the holders that grow with the nodes have no bound.
     let per_node = match found {
         Some(_) => BuildNeed::exact,
@@ -1030,12 +1038,6 @@ fn staged_in(
     } else {
         0
     };
-    // Only integer identifiers are first collected in a bitmap.
-    let tried = if integers {
-        sample.bitmap
-    } else {
-        SetBytes::default()
-    };
     let read = shape.sets(threads).saturating_mul(shape.set(0));
     let (read, working) = match found {
         // The blocks read are given back. The dictionary's working set is no less than
@@ -1048,7 +1050,7 @@ fn staged_in(
         None => {
             let lengths = lengths(sample, options);
             let all = sample.whole;
-            let built = working_for(&lengths, largest, tried, all, rounding);
+            let built = working_for(&lengths, largest, sample.bitmap, all, rounding);
             (
                 read,
                 built.collecting.max(built.building.saturating_sub(read)),

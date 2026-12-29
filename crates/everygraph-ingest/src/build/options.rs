@@ -10,7 +10,7 @@ use super::PARAMETERS;
 use super::{keys, lists};
 use crate::ids;
 use crate::table::{Column, Columns};
-use crate::text::{Layout as TextLayout, OnInvalid, Times};
+use crate::text::{IdType, Layout as TextLayout, OnInvalid, Times};
 
 /// What happens to a row from a node to itself (`docs/spec/graph-semantics.md` § 2.3).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -160,8 +160,12 @@ pub fn parameters(graph: &GraphOptions, columns: impl Into<Columns>) -> BTreeMap
         Some(graph.directed.to_string()),
         Some(self_loops.into()),
         Some(duplicates.into()),
-        // The reader has settled which: never `auto`.
-        Some(columns.ids.name().into()),
+        // The reader has settled which: never `auto`. Text whose addresses and UUIDs are joined
+        // in any case is another one than text kept as it is written.
+        Some(match (columns.ids, columns.kind) {
+            (IdType::String, Some(_)) => "as_written".into(),
+            (ids, _) => ids.name().into(),
+        }),
         source,
         target,
         weight,

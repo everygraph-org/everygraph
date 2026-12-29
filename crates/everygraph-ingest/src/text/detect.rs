@@ -408,7 +408,7 @@ impl<'a> Rows<'a> {
             IdType::String => {
                 let mut detector = Detector::new(IdColumnType::Utf8);
                 self.each(ids, |_, id| detector.add(Key::Bytes(id)));
-                matches!(detector.kind(), KeyKind::Integers | KeyKind::Bytes)
+                detector.kind() == KeyKind::Bytes
             }
             _ => true,
         }

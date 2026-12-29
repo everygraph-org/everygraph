@@ -17,7 +17,7 @@ use super::{
 };
 use crate::table::EdgeTable as _;
 use crate::text::{
-    Comments, Compression, Delimiter, FirstLine, Layout, NodesLayout, time_of, weight_of,
+    Comments, Compression, Delimiter, FirstLine, IdType, Layout, NodesLayout, time_of, weight_of,
 };
 
 const ONE: NonZeroUsize = NonZeroUsize::MIN;
@@ -301,7 +301,7 @@ fn layout(edges: &Opened, options: &ParquetOptions) -> Layout {
         kind: None,
         extra: Vec::new(),
         ids: picked.ids,
-        ids_asked: false,
+        ids_asked: options.ids == IdType::String,
         ids_note: None,
         decimal_id: None,
         one_set: false,
