@@ -65,9 +65,9 @@ impl Mapped {
             let found = leiden(&lists.csr(), &memory, settings, &Options::default()).unwrap();
             found.membership.iter().copied().collect()
         });
+        let t = map::build(&lists.csr(), &memory, settings, &partition, o).unwrap();
         let mut w = file::undirected(&lists.offsets, &lists.targets);
         let tree = map::key(w.graph_identity().unwrap(), o).unwrap();
-        let t = map::build(&lists.csr(), &memory, settings, &partition, o).unwrap();
         map::store(&mut w, &tree, &about(), &lists.csr(), &memory, settings, &t).unwrap();
         w.commit().unwrap();
         Self {
