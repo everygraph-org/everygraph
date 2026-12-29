@@ -12,9 +12,9 @@ const PX: u32 = 12;
 /// The parts of a pixel that a width counts.
 pub(super) const PARTS: u32 = 16;
 
-/// The count of a region: digits, with a comma before each group of three.
-pub(super) fn count(nodes: u64) -> String {
-    let digits = nodes.to_string();
+/// The number `n`: digits, with a comma before each group of three.
+pub(super) fn count(n: u32) -> String {
+    let digits = n.to_string();
     let mut out = String::new();
     for (i, digit) in digits.chars().enumerate() {
         if i > 0 && (digits.len() - i).is_multiple_of(3) {
@@ -25,20 +25,9 @@ pub(super) fn count(nodes: u64) -> String {
     out
 }
 
-/// How many nodes a region has, in words.
-pub(super) fn nodes(count: u64) -> String {
-    counted(count, "node")
-}
-
-/// How many small regions an aggregate stands for: in short, and as the viewer says it where it
-/// has room for that.
-pub(super) fn groups(merged: u32) -> [String; 2] {
-    ["group", "small group"].map(|what| counted(merged.into(), what))
-}
-
-fn counted(n: u64, what: &str) -> String {
-    let many = if n == 1 { "" } else { "s" };
-    format!("{} {what}{many}", count(n))
+/// The word for `n` of what is called `one`.
+pub(super) fn many(n: u32, one: &str) -> String {
+    format!("{one}{}", if n == 1 { "" } else { "s" })
 }
 
 /// The width of the line `text`, of at most 24 characters of a name, in sixteenths of a pixel,

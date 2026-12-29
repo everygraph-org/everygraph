@@ -399,12 +399,21 @@ impl Labels {
             for (v, &[on, below]) in all.nodes.iter().enumerate() {
                 names.extend(on.map(|_| (v, below.is_none())));
             }
-            // What the label of region `g` takes at a place, if it fits there and is free.
-            let fits = |rects: &[(usize, Rect)], names: &[(usize, bool)], g, stand, is_full| {
-                let name = |&(v, on_box): &(usize, bool)| name(v, on_box, q);
-                of(g, stand, is_full).filter(|&r| {
+            // Whether the label of region `g` and the name of node `v`, each where it is now, meet
+            // at this quarter or at a later one at which the label is on.
+            let meet = |g: usize, stand, is_full, (v, on_box): (usize, bool), off: Option<u8>| {
+                (q..=closest.min(off.map_or(u8::MAX, |off| off - 1))).any(|q| {
+                    let px = |d: f64| pixels(d, q);
+                    let label = boxed(tree.regions[g].disc, &px, &texts.regions[g], stand, is_full);
+                    overlap(label.unwrap(), name(v, on_box, q))
+                })
+            };
+            // What the label of region `g`, which ends at `off`, takes at a place, if it fits there
+            // and is free.
+            let fits = |rects: &[(usize, Rect)], names: &[(usize, bool)], (g, off), stand, full| {
+                of(g, stand, full).filter(|&r| {
                     rects.iter().all(|&(o, b)| o == g || !overlap(b, r))
-                        && names.iter().all(|o| !overlap(name(o), r))
+                        && names.iter().all(|&o| !meet(g, stand, full, o, off))
                 })
             };
             let put = |rects: &mut Vec<(usize, Rect)>, g, rect| {
@@ -412,8 +421,7 @@ impl Labels {
                 rects.push((g, rect));
             };
             // Whether the name of node `v` may be there, now and later.
-            let may = |rects: &[(usize, Rect)], names: &[(usize, bool)], v, on_box| {
-                let r = name(v, on_box, q);
+            let may = |labels: &[Label], names: &[(usize, bool)], v, on_box| {
                 let apart = |&(o, its): &(usize, bool)| {
                     let places = |q| [(v, on_box), (o, its)].map(|(v, b)| name(v, b, q));
                     let meet = |q| {
@@ -424,7 +432,10 @@ impl Labels {
                     o == v || !(q..=closest).any(meet)
                 };
                 first[v][usize::from(on_box)] <= q
-                    && rects.iter().all(|&(_, b)| !overlap(b, r))
+                    && labels.iter().enumerate().all(|(g, label)| {
+                        let at = label.at(q);
+                        at.is_none_or(|(stand, full)| !meet(g, stand, full, (v, on_box), label.off))
+                    })
                     && names.iter().all(apart)
             };
             let is_middle = |label: &Label| label.at(q).is_some_and(|at| at.0 == Stand::Middle);
@@ -432,7 +443,7 @@ impl Labels {
             for &v in nodes.iter().filter(|&&v| is_main(v)) {
                 let on_box = all.nodes[v][0].is_some() && all.nodes[v][1].is_none();
                 let middle = is_middle(&all.regions[tree.nodes[v].home]);
-                if on_box && !middle && may(&rects, &names, v, false) {
+                if on_box && !middle && may(&all.regions, &names, v, false) {
                     all.nodes[v][1] = Some(q);
                     names.push((v, false));
                 }
@@ -451,7 +462,7 @@ impl Labels {
                     let label = &mut all.regions[g];
                     let is_full = label.full.is_some();
                     if is_middle(label)
-                        && let Some(r) = fits(&rects, &names, g, Stand::Top, is_full)
+                        && let Some(r) = fits(&rects, &names, (g, label.off), Stand::Top, is_full)
                     {
                         label.top = Some(q);
                         put(&mut rects, g, r);
@@ -468,9 +479,13 @@ impl Labels {
                     if !may_come(label, g) {
                         continue;
                     }
-                    let top = fits(&rects, &names, g, Stand::Top, false).filter(|_| opens(g));
-                    let middle = || fits(&rects, &names, g, Stand::Middle, false);
-                    if let Some(r) = top.or_else(middle) {
+                    let top = fits(&rects, &names, (g, label.off), Stand::Top, false)
+                        .filter(|_| opens(g));
+                    // The name of its main node says it already.
+                    let is_said = main[g].is_some_and(|v| all.nodes[v][0].is_some());
+                    let off = label.off;
+                    let middle = || fits(&rects, &names, (g, off), Stand::Middle, false);
+                    if let Some(r) = top.or_else(|| middle().filter(|_| !is_said)) {
                         (label.on, label.top) = (Some(q), top.map(|_| q));
                         put(&mut rects, g, r);
                     }
@@ -479,7 +494,7 @@ impl Labels {
                     let label = &mut all.regions[g];
                     let moves = label.at(q).is_some_and(|at| at.0 != Stand::Edge);
                     if (moves || may_come(label, g))
-                        && let Some(r) = fits(&rects, &names, g, Stand::Edge, false)
+                        && let Some(r) = fits(&rects, &names, (g, label.off), Stand::Edge, false)
                     {
                         label.on = label.on.or(Some(q));
                         label.edge = Some(q);
@@ -499,7 +514,8 @@ impl Labels {
                         continue;
                     }
                     let mut ways = [false, true].into_iter();
-                    if let Some(on_box) = ways.find(|&on_box| may(&rects, &names, v, on_box)) {
+                    if let Some(on_box) = ways.find(|&on_box| may(&all.regions, &names, v, on_box))
+                    {
                         all.nodes[v] = [Some(q), (!on_box).then_some(q)];
                         names.push((v, on_box));
                     }
@@ -517,7 +533,7 @@ impl Labels {
                     let Some((stand, false)) = at else {
                         continue;
                     };
-                    if let Some(r) = fits(&rects, &names, g, stand, true) {
+                    if let Some(r) = fits(&rects, &names, (g, label.off), stand, true) {
                         label.full = Some(q);
                         put(&mut rects, g, r);
                     }

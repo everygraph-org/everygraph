@@ -354,7 +354,18 @@ impl Mapped {
 
     /// Its map with the measures `which`, with all in memory.
     pub fn map(&self, which: &[usize], memory: &Memory) -> (Vec<u8>, Vec<LeftOut>) {
+        self.map_by(&self.counted[WEIGHT], which, memory)
+    }
+
+    /// The same where the grouping used `weight`.
+    pub fn map_by(
+        &self,
+        weight: &Counted,
+        which: &[usize],
+        memory: &Memory,
+    ) -> (Vec<u8>, Vec<LeftOut>) {
         self.asked(which, |request| {
+            let request = &Request { weight, ..*request };
             let plan = Plan::new(request, memory, 1).unwrap();
             let mut sink = Mem::new(Vec::new());
             let left = build(request, memory, &plan, &mut sink, None::<&mut Mem>).unwrap();

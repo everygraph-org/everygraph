@@ -4,9 +4,9 @@
 //! nodes have theirs.
 //!
 //! The rule is a greedy one over an order of all entities, quarter after quarter: the regions with
-//! a name, the main nodes, the other regions, the other nodes. The regions are few and go one by one. The nodes go in waves: the
-//! threads drop those whose box overlaps one that is there, and what is left goes one by one. So
-//! the labels are those of one thread.
+//! a name, the main nodes, the other regions, the other nodes. The regions are few and go one by
+//! one. The nodes go in waves: the threads drop those whose box overlaps one that is there, and
+//! what is left goes one by one. So the labels are those of one thread.
 //!
 //! Two names that overlap at one quarter do so until one at which they are apart, and from then
 //! on they do not; and so do a name and a disc. So a node whose name meets others is looked at
@@ -15,8 +15,9 @@
 //! on a box or on the outline of its region.
 //!
 //! A disc grows with the zoom to 14 pixels and stays so, and the name below it goes up on the map
-//! from there on. So a name may come over a disc, or under a box, that it was apart from. What is
-//! asked of such a pair is the last quarter at which the two meet, up to the closest view.
+//! from there on. So a name may come over a disc, or under a box or the label of a region, that it
+//! was apart from. What is asked of such a pair is the last quarter at which the two meet, up to
+//! the closest view.
 //!
 //! The box that a name leaves at a quarter counts as there until the next. So what a wave finds
 //! free depends on what comes at the quarter, and never on what goes.
@@ -35,7 +36,7 @@ use super::frame::{Places, Regions, id};
 use super::links::Degrees;
 use super::runs::locked;
 use super::shown::{RULE, Shown};
-use super::text::{self, PARTS, count_width, width};
+use super::text::{PARTS, count, count_width, many, width};
 use super::{BuildError, Name, Stop, go_on};
 use crate::array::{array, whole, whole_mut};
 use crate::egmap::geometry::{Disc, LAST_QUARTER, NEVER, pixels, quarter};
@@ -172,35 +173,8 @@ impl Content<'_> {
 
     /// How wide the label of region `g` is.
     fn says(&self, g: usize) -> Result<Says, BuildError> {
-        let regions = self.regions;
-        let all = u64::from(regions.nodes[g]);
-        let (number, nodes) = (text::count(all), text::nodes(all));
-        // Each of two rows, or of two parts in one.
-        let two = |short: [&str; 2], full: &str, edge: &str, is_named| Says {
-            short: width(short[0]).max(count_width(short[1])),
-            full: width(full).max(count_width(&nodes)),
-            edge: width(edge) + small(BESIDE * PARTS) + count_width(&number),
-            rows: 2,
-            is_named,
-        };
-        let merged = regions.merged[g];
-        if merged > 0 {
-            let [groups, small_groups] = text::groups(merged);
-            let short = groups.split_once(' ').expect("a number and a word");
-            return Ok(two(short.into(), &small_groups, &groups, false));
-        }
-        let name = self.region_name(g)?;
-        if name.is_empty() {
-            let wide = width(&nodes);
-            return Ok(Says {
-                short: wide,
-                full: wide,
-                edge: wide,
-                rows: 1,
-                is_named: false,
-            });
-        }
-        Ok(two([&name, &number], &name, &name, true))
+        let (merged, nodes) = (self.regions.merged[g], self.regions.nodes[g]);
+        Ok(Says::of(&self.region_name(g)?, merged, nodes))
     }
 
     /// The main node of region `g`: the first of its main members, if it holds nodes itself, and
@@ -427,6 +401,41 @@ struct Says {
     is_named: bool,
 }
 
+impl Says {
+    /// That of a region of `nodes` nodes, which has the short name `name`, or which stands for
+    /// `merged` small regions (§ 3.4, "What a label says").
+    fn of(name: &str, merged: u32, nodes: u32) -> Self {
+        let (number, all) = (
+            count(nodes),
+            format!("{} {}", count(nodes), many(nodes, "node")),
+        );
+        // Two rows; on the outline, two parts of one.
+        let two = |[short, below]: [&str; 2], full: &str, edge: &str| Self {
+            short: width(short).max(count_width(below)),
+            full: width(full).max(count_width(&all)),
+            edge: width(edge) + small(BESIDE * PARTS) + count_width(&number),
+            rows: 2,
+            is_named: !name.is_empty(),
+        };
+        if merged > 0 {
+            let (n, groups) = (count(merged), many(merged, "group"));
+            let [full, edge] = ["small ", ""].map(|size| format!("{n} {size}{groups}"));
+            two([&n, &groups], &full, &edge)
+        } else if name.is_empty() {
+            let wide = width(&all);
+            Self {
+                short: wide,
+                full: wide,
+                edge: wide,
+                rows: 1,
+                is_named: false,
+            }
+        } else {
+            two([name, &number], name, name)
+        }
+    }
+}
+
 /// A width that a few characters have.
 fn small(parts: u32) -> u16 {
     u16::try_from(parts).unwrap_or(u16::MAX)
@@ -465,9 +474,9 @@ fn point(rect: Rect) -> (f64, f64) {
 }
 
 impl Choice<'_> {
-    /// What the label of region `g` takes at `stand`, in its long form if `is_full`, if it fits
-    /// there.
-    fn boxed(&self, g: usize, stand: Stand, is_full: bool) -> Option<Rect> {
+    /// What the label of region `g` takes at `stand`, in its long form if `is_full`, at quarter `q`,
+    /// if it fits there; then it does later too.
+    fn boxed(&self, g: usize, (stand, is_full): (Stand, bool), q: u8) -> Option<Rect> {
         let says = &self.says[g];
         let (wide, rows) = match stand {
             Stand::Edge => (says.edge, 1),
@@ -477,17 +486,17 @@ impl Choice<'_> {
         let (half, high) = (half(wide), LINE * f64::from(rows));
         let (x, y, r) = self.content.discs[g];
         let (y, r) = (f64::from(y), f64::from(r));
-        let [x, radius] = [x.into(), r].map(|d| pixels(d, self.q));
+        let [x, radius] = [x.into(), r].map(|d| pixels(d, q));
         let (fits, y0) = match stand {
             Stand::Middle => {
                 // With what the viewer draws around it.
                 let [dx, dy] = [half, high / 2.0].map(|d| d + MARGIN);
                 let fits = dx * dx + dy * dy <= radius * radius;
-                (fits, pixels(y, self.q) - high / 2.0)
+                (fits, pixels(y, q) - high / 2.0)
             }
-            Stand::Top => (half <= 0.625 * radius, pixels(y - r, self.q) + ABOVE),
+            Stand::Top => (half <= 0.625 * radius, pixels(y - r, q) + ABOVE),
             // Never before the circle is as wide ([`Self::may_open`]).
-            Stand::Edge => (true, pixels(y - r, self.q) - high / 2.0),
+            Stand::Edge => (true, pixels(y - r, q) - high / 2.0),
         };
         let half = half + AROUND;
         fits.then_some([x - half, x + half, y0 - AROUND, y0 + high + AROUND])
@@ -501,10 +510,14 @@ impl Choice<'_> {
 
     /// What the label of region `g` takes, if one is on.
     fn region(&self, g: usize) -> Option<Rect> {
+        self.is_on(g).then(|| self.region_at(g, self.q)).flatten()
+    }
+
+    /// What that label takes at quarter `q`, this one or a later one, where it is now, until it ends.
+    fn region_at(&self, g: usize, q: u8) -> Option<Rect> {
         let label = &self.labels.regions[g];
-        self.is_on(g)
-            .then(|| self.boxed(g, label.stand(), label.full < OFF))
-            .flatten()
+        let form = (label.stand(), label.full < OFF);
+        (q < label.off).then(|| self.boxed(g, form, q)).flatten()
     }
 
     /// Whether the label of region `g` is in the middle, over its nodes: none of them has its name
@@ -569,16 +582,23 @@ impl Choice<'_> {
         (x - half < rect[1] && rect[0] < x + half).then(|| self.below(p))
     }
 
-    /// Whether `rect`, what a label of region `own` takes, overlaps no other. One that does not
-    /// at a quarter, does not later.
-    fn free(&self, rect: Rect, own: usize) -> bool {
-        let region = |g| g != own && self.region(g).is_some_and(|other| overlap(rect, other));
-        let node = |p| {
-            let name = self.beside(p, rect);
-            name.is_some_and(|name| overlap(rect, name.at(self.q)))
+    /// Whether the label of region `g` fits in the place and in the form `form`, and overlaps no
+    /// label: no name below its node later too, for that can go up under it.
+    fn fits(&self, g: usize, form: (Stand, bool)) -> bool {
+        let Some(rect) = self.boxed(g, form, self.q) else {
+            return false;
         };
-        let main = |g| {
-            let name = self.boxed_main(g);
+        let region = |o| o != g && self.region(o).is_some_and(|other| overlap(rect, other));
+        let node = |p| {
+            let end = self.labels.regions[g].off.min(self.closest + 1);
+            let meets = |name: Place| {
+                let own = |q| self.boxed(g, form, q);
+                (self.q..end).any(|q| own(q).is_some_and(|own| overlap(own, name.at(q))))
+            };
+            self.beside(p, rect).is_some_and(meets)
+        };
+        let main = |o| {
+            let name = self.boxed_main(o);
             name.is_some_and(|(name, _)| overlap(rect, name.at(self.q)))
         };
         !self.of_regions.any(rect, region)
@@ -608,9 +628,12 @@ impl Choice<'_> {
             }
             false
         });
-        let rect = name.at(self.q);
-        let region = |g| self.region(g).is_some_and(|other| overlap(rect, other));
-        from + u8::from(from == self.q && self.of_regions.any(rect, region))
+        // The label of a region can move: this name asks again at the next quarter.
+        let region = |g| {
+            let meets = |q| self.region_at(g, q).is_some_and(|r| overlap(r, name.at(q)));
+            self.is_on(g) && (self.q..=self.closest).any(meets)
+        };
+        from + u8::from(from == self.q && self.of_regions.any(name.at(self.q), region))
     }
 
     /// The first quarter from this one on at which the node at map position `p`, which is no main
@@ -798,12 +821,6 @@ impl Choice<'_> {
         self.q >= 4 * self.content.shown.open[g] && radius >= OPEN
     }
 
-    /// Whether the label of region `g` fits at `stand`, and overlaps no label.
-    fn fits(&self, g: usize, stand: Stand, is_full: bool) -> bool {
-        self.boxed(g, stand, is_full)
-            .is_some_and(|r| self.free(r, g))
-    }
-
     /// Those of the entities `order` for which `may`, which asks for the state of no other one
     /// of them, is true.
     fn some(&self, order: &[u32], may: impl Fn(&Self, usize) -> bool + Sync) -> Vec<u32> {
@@ -838,7 +855,7 @@ impl Choice<'_> {
 
     fn rise(&mut self, g: usize) {
         let mut label = self.labels.regions[g];
-        if self.fits(g, Stand::Top, label.full < OFF) {
+        if self.fits(g, (Stand::Top, label.full < OFF)) {
             label.top = self.q;
             self.change(g, label);
         }
@@ -852,16 +869,22 @@ impl Choice<'_> {
 
     /// Rule 3: whether region `g` may get a label inside its disc.
     fn starts(&self, g: usize) -> bool {
-        let fits = |stand| self.boxed(g, stand, false).is_some();
+        let fits = |stand| self.boxed(g, (stand, false), self.q).is_some();
         self.waits(g) && (fits(Stand::Middle) || self.is_open(g) && fits(Stand::Top))
+    }
+
+    /// Whether the main node of region `g` has its name, which a label in the middle would say again.
+    fn says_main(&self, g: usize) -> bool {
+        let main = self.content.main_node(g);
+        main.is_some_and(|p| self.labels.node(p).is_some())
     }
 
     fn start(&mut self, g: usize) {
         let mut label = self.labels.regions[g];
         label.on = self.q;
-        if self.is_open(g) && self.fits(g, Stand::Top, false) {
+        if self.is_open(g) && self.fits(g, (Stand::Top, false)) {
             label.top = self.q;
-        } else if !self.fits(g, Stand::Middle, false) {
+        } else if self.says_main(g) || !self.fits(g, (Stand::Middle, false)) {
             return;
         }
         self.set(g, label);
@@ -874,7 +897,7 @@ impl Choice<'_> {
     }
 
     fn open(&mut self, g: usize) {
-        if !self.fits(g, Stand::Edge, false) {
+        if !self.fits(g, (Stand::Edge, false)) {
             return;
         }
         let mut label = self.labels.regions[g];
@@ -896,13 +919,13 @@ impl Choice<'_> {
             && self.says[g].rows > 1
             && label.stand() != Stand::Edge
             && self.is_on(g)
-            && self.boxed(g, label.stand(), true).is_some()
+            && self.boxed(g, (label.stand(), true), self.q).is_some()
     }
 
     /// Rule 4: the long form for the label of region `g`.
     fn lengthen(&mut self, g: usize) {
         let mut label = self.labels.regions[g];
-        if self.fits(g, label.stand(), true) {
+        if self.fits(g, (label.stand(), true)) {
             label.full = self.q;
             self.change(g, label);
         }
@@ -1198,4 +1221,44 @@ fn node_order(content: &Content<'_>, memory: &Memory) -> Result<NodeArray<u32>, 
         },
     );
     Ok(order)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The table of § 3.4: 8 pixels are between the parts on the outline.
+    #[test]
+    fn a_label_is_as_wide_as_its_words() {
+        let of = |short, full, edge: [&str; 2]| {
+            let beside = width(edge[0]) + 128 + count_width(edge[1]);
+            [short, full, beside]
+        };
+        let own = |says: Says| [says.short, says.full, says.edge];
+        let name = "web.example.org";
+        let edge = [name, "54,831"];
+        assert_eq!(
+            own(Says::of(name, 0, 54_831)),
+            of(width(name), width(name), edge)
+        );
+        assert_eq!(
+            own(Says::of("ann", 0, 54_831)),
+            of(
+                count_width("54,831"),
+                count_width("54,831 nodes"),
+                ["ann", "54,831"]
+            )
+        );
+        let edge = ["2,731 groups", "17,625"];
+        assert_eq!(
+            own(Says::of("", 2731, 17_625)),
+            of(count_width("groups"), width("2,731 small groups"), edge)
+        );
+        assert_eq!(own(Says::of("", 0, 48_391)), [width("48,391 nodes"); 3]);
+        let edge = ["1 group", "1"];
+        assert_eq!(
+            own(Says::of("", 1, 1)),
+            of(count_width("group"), width("1 small group"), edge)
+        );
+    }
 }

@@ -110,6 +110,50 @@ impl View {
         count
     }
 
+    /// Asserts that no name below its node goes up into the label of a region, from the quarter on at
+    /// which the two are first there, as if that label stayed where it is until it ends: in the view
+    /// of the deepest tiles, which has all of both. Gives how many pairs are near enough to meet.
+    pub fn check_rises(&self, closest: u8, map: &str) -> usize {
+        let mut near = 0;
+        for (g, name) in self.regions.values() {
+            let (label, says) = (Label::of(g), Says::of(name, g.merged, g.nodes));
+            let disc = (g.x, g.y, g.r);
+            let mut starts =
+                [label.on, label.full, label.top, label.edge].map(|q| q.unwrap_or(255));
+            starts.sort_unstable();
+            let ends = starts[1..].iter().copied().chain([255]);
+            for (start, end) in starts.into_iter().zip(ends) {
+                let Some((stand, is_full)) = label.at(start) else {
+                    continue;
+                };
+                let label_at = |q| boxed(disc, &|d| pixels(d, q), &says, stand, is_full).unwrap();
+                let last = closest.min(label.off.map_or(255, |off| off - 1));
+                for (v, text) in self.nodes.values() {
+                    let first = start.max(v.z_below.unwrap_or(255));
+                    if first >= end.min(last) {
+                        continue;
+                    }
+                    let own = label_at(first);
+                    let name = |q| less(labels::name_from((v.x, v.y, v.r), q, &short(text), false));
+                    let there = name(first);
+                    if there[0] >= own[1] || own[0] >= there[1] || (there[2] - own[3]).abs() > 14.0
+                    {
+                        continue;
+                    }
+                    near += 1;
+                    let meet = (first..=last).find(|&q| overlap(label_at(q), name(q)));
+                    assert!(
+                        meet.is_none(),
+                        "{map}: the name of {} is in the label of region {} at {meet:?}",
+                        v.id,
+                        g.id
+                    );
+                }
+            }
+        }
+        near
+    }
+
     /// The nodes that are drawn at quarter `q`, each after where it is, from the left.
     fn drawn(&self, q: u8, px: &dyn Fn(f64) -> f64) -> Vec<(f64, Node)> {
         let drawn = self.nodes.values().filter(|(v, _)| 4 * v.zmin <= q);

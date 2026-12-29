@@ -616,9 +616,11 @@ the next one never less than `min(r, 11.75)` below the centre, since 11.75 is le
 2^¼. So at quarter `q` it takes what is from there to `min(r, 14) + 14` below the centre.
 
 Two labels that do not overlap at a quarter in what they take do not overlap later, but for a name
-below its node and a box: the name can go up under the box. So can it over a disc that it was
+below its node, which can go up: under a box, into the label of a region (one row, in the middle or
+on the outline: its text ends nearer to its point than the name begins), and over a disc that it was
 apart from. Such a pair is held against each other at every later quarter up to the closest view,
-as if both stayed where they are.
+as if both stayed where they are; the label of a region counts until it ends. That label can move, so
+a name that it keeps away asks again at each quarter.
 
 **What a name covers.** On the screen the disc of a node has a radius of `min(r, 14)` pixels. What
 a name takes comes nearer to the centre of a disc than `p` when `dx·dx + dy·dy < p·p`, where `dx`
@@ -634,8 +636,9 @@ disc when it comes nearer than the radius.
   often in the middle of the others: if its name could cover none of them, the most important
   node of the region would be the one without a name.
 - **No node of a region has its name before the main node of the region,** and that one has none
-  while the label of the region is in the middle, over its nodes: the label says that name. Once the
-  label is at the top or on the outline, or has ended, the node shows whose name it was.
+  while the label of the region is in the middle, over its nodes: the label says that name. Nor does
+  the label come to the middle once the main node has its name. When the label is at the top or on
+  the outline, or has ended, the node shows whose name it was.
 - **A label on the outline covers no node outside its region,** neither where it comes there nor
   deeper. It may cross the outline of a region beside it, and so may its edge cover what is inside.
 - **A name goes below its node as soon as it may,** and at once where it may from the start. A
@@ -669,7 +672,7 @@ lower id first. At each quarter, no label overlaps another:
      and overlaps none;
    - each region that may have a label and has none gets it in the short form, at the top when the
      region is open for it and the label fits there and overlaps none, else in the middle, where it
-     fits and overlaps none;
+     fits and overlaps none and the main node of the region has no name;
    - each region that is open for its label, whether it has one or only may, gets it on the outline,
      where it may stand there, fits and overlaps none. What it got at this quarter it then never
      had.

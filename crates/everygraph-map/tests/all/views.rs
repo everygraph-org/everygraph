@@ -10,7 +10,7 @@ use everygraph_core::Memory;
 use everygraph_map::egmap::{LayoutKind, Node, Region, Tile};
 use everygraph_oracle::tier::tier;
 
-use crate::builder::graphs;
+use crate::builder::{graphs, rising};
 use crate::mapped::{Graph, Mapped, random, tiles};
 use crate::support::fixtures::{fixtures, meeting, middle, outlines};
 use crate::support::labels::{self, covers, overlap, pixels};
@@ -50,9 +50,10 @@ fn views(tiles: Vec<Tile>, nested: bool) -> Vec<View> {
     out
 }
 
-/// Asserts the rules of § 6 in every view of the map, and gives how many labels of regions and
-/// of nodes were in one view, how many nodes lay under names, and how many labels were on an outline, at the most.
-fn check(name: &str, file: Vec<u8>) -> [usize; 4] {
+/// Asserts the rules of § 6 in every view of the map. Gives how many labels of regions and of nodes
+/// were in one view, how many nodes lay under names, and how many labels were on an outline, at the
+/// most; and how many names were near below the label of a region.
+fn check(name: &str, file: Vec<u8>) -> [usize; 5] {
     let reader = open(file).unwrap();
     let nested = reader.metadata().source.layout == LayoutKind::NestedDiscs;
     let views = views(tiles(&reader), nested);
@@ -65,7 +66,8 @@ fn check(name: &str, file: Vec<u8>) -> [usize; 4] {
             && pair[0].nodes.keys().all(|v| pair[1].nodes.contains_key(v));
         assert!(stay, "{name}: an entity of zoom {z} is not at the next");
     }
-    // No node has its name before the main one of its region.
+    // No node has its name before the main one of its region, and that one has none while the label
+    // of the region, which says it, is in the middle.
     let last = &views[deepest].nodes;
     let from = |v: &Node| v.z_on.unwrap_or(u8::MAX);
     let words = |name: &str| -> Vec<u32> {
@@ -85,31 +87,47 @@ fn check(name: &str, file: Vec<u8>) -> [usize; 4] {
                 "{name}: node {} has its name before the main one",
                 v.id
             );
+            // One that fills the region around it is not drawn.
+            let Some((g, _)) = views[deepest].regions.get(&v.region) else {
+                continue;
+            };
+            let is_main = first.is_some_and(|(main, _)| main.id == v.id) && g.nodes > 1;
+            let away = [g.z_top, g.z_edge, g.z_off].into_iter().flatten().min();
+            let away = away.unwrap_or(u8::MAX);
+            assert!(
+                !is_main || g.z_on.is_none_or(|on| on >= away) || from(v) >= away,
+                "{name}: region {} says the name of node {} beside it",
+                g.id,
+                v.id
+            );
         }
     }
     let parents = words("regions.parent");
-    let mut most = [0; 4];
-    for q in 0..=4 * (deepest as u8 + CLOSER) {
+    let closest = 4 * (deepest as u8 + CLOSER);
+    let near = views[deepest].check_rises(closest, name);
+    let mut most = [0, 0, 0, 0, near];
+    for q in 0..=closest {
         // A view draws the tiles of the nearest zoom: those of the next from half a zoom on.
         let view = &views[usize::from((q + 2) / 4).min(deepest)];
         // The last is as near to the next quarter as a view can be.
         for after in [0.0, 0.5, 1.0 - f64::EPSILON] {
             let [regions, nodes, covered] = view.check(q, after, name);
             let outlines = view.check_outlines(q, after, name, &parents);
-            let found = [regions, nodes, covered, outlines];
-            most = [0, 1, 2, 3].map(|i| most[i].max(found[i]));
+            let found = [regions, nodes, covered, outlines, near];
+            most = [0, 1, 2, 3, 4].map(|i| most[i].max(found[i]));
         }
     }
     most
 }
 
 /// The labels of a builder that rounds a quarter to its zoom, that places the name of a node
-/// without a look at the regions or at the nodes drawn later, or that lets a node have its name
-/// before the main one of its region, break a rule in one of these.
+/// without a look at the regions or at the nodes drawn later, that lets it go up into the label of a
+/// region, that lets a node have its name before the main one of its region, or that says the name of
+/// that one twice, break a rule in one of these.
 #[test]
 fn no_label_of_a_view_covers_what_it_should_not() {
-    let mut most = [0; 4];
-    let mut add = |found: [usize; 4]| most = [0, 1, 2, 3].map(|i| most[i].max(found[i]));
+    let mut most = [0; 5];
+    let mut add = |found: [usize; 5]| most = [0, 1, 2, 3, 4].map(|i| most[i].max(found[i]));
     for (name, file) in fixtures() {
         add(check(name, file));
     }
@@ -118,12 +136,18 @@ fn no_label_of_a_view_covers_what_it_should_not() {
             add(check(&name, m.map(&[1], &Memory::unlimited()).0));
         }
     }
+    for m in rising() {
+        add(check(
+            "a name that rises",
+            m.map(&[1], &Memory::unlimited()).0,
+        ));
+    }
     let n = tier().pick(3_000, 20_000, 200_000);
     let rows = random(n, 3 * n, 69);
     let m = Mapped::new(Graph::new(n, false, &rows), None, &Default::default());
     add(check("generated", m.map(&[1], &Memory::unlimited()).0));
-    let least = [20, 1_000, 50, 10];
-    assert!((0..4).all(|i| most[i] > least[i]), "{most:?}");
+    let least = [20, 1_000, 50, 10, 0];
+    assert!((0..5).all(|i| most[i] > least[i]), "{most:?}");
 }
 
 /// What the two maps of names are there for. In one the name of the main node, in the middle of its

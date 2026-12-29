@@ -301,6 +301,16 @@ mod tests {
         }
     }
 
+    /// At the radius of the smaller one two discs do not touch; a step nearer they do.
+    #[test]
+    fn two_discs_touch_when_less_than_the_smaller_radius_is_between_them() {
+        let from = (0.125, 0.5, 0.125);
+        for (x, near) in [(0.375_f32, false), (0.375_f32.next_down(), true)] {
+            assert_eq!(touch(from, (x, 0.5, 0.0625)), near);
+            assert_eq!(touch((x, 0.5, 0.0625), from), near);
+        }
+    }
+
     /// Discs that are packed as close as chance puts them, of one size up to three hundred to one.
     #[test]
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // Places and sizes in 0..1.
