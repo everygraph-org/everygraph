@@ -137,12 +137,10 @@ fn find<S: ByteSource>(
     let Some(of_type) = of_type.filter(|_| dictionary.has_types()) else {
         return dictionary.find_text(name);
     };
-    let of_type = std::str::from_utf8(of_type).ok();
-    let node = match of_type.and_then(|of_type| dictionary.of_type(of_type)) {
-        Some(set) => set.lookup(Key::from(name))?,
-        None => None,
-    };
-    Ok(node.map_or(Found::Unknown, Found::Node))
+    match std::str::from_utf8(of_type) {
+        Ok(of_type) => dictionary.find_in(Some(of_type), Key::from(name)),
+        Err(_) => Ok(Found::Unknown),
+    }
 }
 
 /// The Python expression for the identifiers in the file at `path`, as `names` says of the

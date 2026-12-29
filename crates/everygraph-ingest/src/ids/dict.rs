@@ -7,6 +7,7 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt;
 use std::io::Write;
+use std::ops::Deref;
 
 use everygraph_core::le::{u32_at, u64_at};
 use everygraph_core::{ByteSource, MemoryAccountant, NodeId, ReadError, Rounding, usize_of, widen};
@@ -14,7 +15,7 @@ use everygraph_core::{ByteSource, MemoryAccountant, NodeId, ReadError, Rounding,
 use super::build::Working;
 use super::kind::{IdColumnType, Key, KeyKind, OwnedKey};
 use super::scratch::{Reservation, Scratch, read_range};
-use super::set::{KeyForm, Set, longest};
+use super::set::{KeyForm, SECTION_NAMES, Set, longest};
 use super::{DictionaryError, check_node_count};
 
 /// The section that says which sets a dictionary of several has.
@@ -31,6 +32,9 @@ pub const MAX_NAME: usize = 255;
 /// The most sets of a dictionary: with eight sections each they leave room in the table of
 /// contents of a container for the rest of the graph.
 pub const MAX_SETS: usize = 16_384;
+/// The most bytes that a set with a name takes, whatever its source: what a plan counts before it
+/// is known where the sections of a build go.
+const NAMED: usize = 2048;
 /// What the sets of an open dictionary are held as.
 const HELD: &str = "identifier sets";
 
@@ -112,7 +116,22 @@ pub enum Found {
     Several(Vec<String>),
 }
 
-/// A type of node of a graph file ([`Dictionary::types_of`]).
+/// The types of node of a graph file ([`Dictionary::types_of`]), and what holds them.
+#[derive(Debug)]
+pub struct NodeTypes<'a> {
+    types: Vec<NodeType>,
+    _held: Option<Reservation<'a>>,
+}
+
+impl Deref for NodeTypes<'_> {
+    type Target = [NodeType];
+
+    fn deref(&self) -> &[NodeType] {
+        &self.types
+    }
+}
+
+/// A type of node of a graph file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NodeType {
     /// Its name; `None` for the nodes of a graph without types.
@@ -231,10 +250,62 @@ pub(super) fn read_index(bytes: &[u8]) -> Result<Vec<Row>, DictionaryError> {
     }
 }
 
-/// What the list of `sets` sets with names holds, beside the sets.
+/// The most that a list of `sets` sets with names holds, beside what each set does.
 pub(crate) const fn held_by(sets: usize) -> u64 {
-    // A set takes less than 512 bytes, whatever its source.
-    widen(sets).saturating_mul(512 + widen(MAX_NAME))
+    widen(sets).saturating_mul(widen(NAMED + MAX_NAME))
+}
+
+/// What the head of the section [`SETS`] says: how many sets it has, in a length that it can have.
+struct Index {
+    sets: usize,
+    len: u64,
+}
+
+impl Index {
+    /// That of the section `source`, of which nothing else is read.
+    fn of(source: &impl ByteSource) -> Result<Self, DictionaryError> {
+        let len = source.len();
+        let mut head = [0; HEADER_BYTES];
+        let held = &mut head[..HEADER_BYTES.min(usize::try_from(len).unwrap_or(HEADER_BYTES))];
+        source.read_at(0, held)?;
+        let index = Self {
+            sets: count_of(held)?,
+            len,
+        };
+        let names = 0..=widen(index.sets * MAX_NAME);
+        let least = widen(HEADER_BYTES + index.sets * ROW_BYTES);
+        match len.checked_sub(least) {
+            Some(bytes) if names.contains(&bytes) => Ok(index),
+            _ => Err(DictionaryError::Corrupt("ids.sets has the wrong size")),
+        }
+    }
+
+    /// The bytes of the names.
+    const fn names(&self) -> u64 {
+        self.len - widen(HEADER_BYTES + self.sets * ROW_BYTES)
+    }
+
+    /// What a list of them holds, `T` for each and its name.
+    const fn list<T>(&self) -> u64 {
+        widen(self.sets * size_of::<T>()) + self.names()
+    }
+
+    /// What its read takes: the bytes, the sets that they say, and the table of their names, which
+    /// has at most 40 bytes for each and at least 128.
+    const fn reading(&self) -> u64 {
+        self.len + self.list::<Row>() + 128 + 40 * widen(self.sets)
+    }
+
+    /// The sets of the section `source`, with what they are held in until it is dropped.
+    fn read<'a>(
+        &self,
+        source: &impl ByteSource,
+        accountant: &'a dyn MemoryAccountant,
+    ) -> Result<(Vec<Row>, Reservation<'a>), DictionaryError> {
+        let held = Reservation::new(accountant, HELD, self.reading())?;
+        let rows = read_index(&read_range(source, 0, self.len)?)?;
+        Ok((rows, held))
+    }
 }
 
 impl<'a, S> From<Set<'a, S>> for Dictionary<'a, S> {
@@ -264,7 +335,10 @@ impl<'a, S: ByteSource> Dictionary<'a, S> {
         if names.is_empty() {
             return Ok(sets.pop().expect("one set").into());
         }
-        let held = Reservation::new(accountant, HELD, held_by(names.len()))?;
+        const { assert!(size_of::<Named<'_, S>>() <= NAMED) }
+        let bytes = names.iter().map(String::len).sum::<usize>();
+        let bytes = widen(names.len() * size_of::<Named<'_, S>>() + bytes);
+        let held = Reservation::new(accountant, HELD, bytes)?;
         let lengths = names
             .iter()
             .zip(&sets)
@@ -290,6 +364,23 @@ impl<'a, S: ByteSource> Dictionary<'a, S> {
         })
     }
 
+    /// The section that says what the identifiers of a graph file are, by its name: [`SETS`], or
+    /// the header of the only set; `None` where the file has none.
+    ///
+    /// # Errors
+    ///
+    /// Those of `section`.
+    pub fn entry(
+        mut section: impl FnMut(&str) -> Result<Option<S>, ReadError>,
+    ) -> Result<Option<(&'static str, S)>, ReadError> {
+        for name in [SETS, SECTION_NAMES[0]] {
+            if let Some(source) = section(name)? {
+                return Ok(Some((name, source)));
+            }
+        }
+        Ok(None)
+    }
+
     /// Opens a dictionary from its sections, as listed by [`sections`](Self::sections).
     /// `section` gives the source of a section by name, or `None` if it is absent. What finds
     /// the keys is read into memory and reserved against `accountant` ([`Set::open`]); the
@@ -303,14 +394,12 @@ impl<'a, S: ByteSource> Dictionary<'a, S> {
         accountant: &'a dyn MemoryAccountant,
         mut section: impl FnMut(&str) -> Result<Option<S>, ReadError>,
     ) -> Result<Self, DictionaryError> {
-        let Some(index) = section(SETS)? else {
+        let Some((SETS, source)) = Self::entry(&mut section)? else {
             return Ok(Set::open(accountant, section)?.into());
         };
-        let read = Reservation::new(accountant, HELD, index.len())?;
-        let bytes = read_range(&index, 0, index.len())?;
-        let held = Reservation::new(accountant, HELD, held_by(count_of(&bytes)?))?;
-        let rows = read_index(&bytes)?;
-        drop((bytes, read));
+        let index = Index::of(&source)?;
+        let (rows, _reading) = index.read(&source, accountant)?;
+        let held = Reservation::new(accountant, HELD, index.list::<Named<'_, S>>())?;
         let mut sets = Vec::with_capacity(rows.len());
         for (at, (name, first, ids)) in rows.into_iter().enumerate() {
             let set = Set::open(accountant, |part| section(&section_of(at, part)))?;
@@ -323,64 +412,87 @@ impl<'a, S: ByteSource> Dictionary<'a, S> {
         }
         Ok(Self {
             sets,
-            index: Some(index),
+            index: Some(source),
             held: Some(held),
         })
     }
 
     /// The types of node of the dictionary of these sections, from the headers of its sets and the
-    /// sizes of their sections alone: one without a name for a graph without types; none where no dictionary opens.
+    /// sizes of their sections alone, held under `accountant`: one without a name for a graph
+    /// without types; none where no dictionary opens.
     ///
     /// # Errors
     ///
-    /// Those of the reads.
+    /// Those of the reads, and [`DictionaryError::Budget`].
     pub fn types_of(
+        accountant: &'a dyn MemoryAccountant,
         section: impl Fn(&str) -> Result<Option<S>, ReadError>,
-    ) -> Result<Vec<NodeType>, ReadError> {
+    ) -> Result<NodeTypes<'a>, DictionaryError> {
         let of = |name: Option<String>, (nodes, form)| NodeType { name, nodes, form };
-        let Some(index) = section(SETS)? else {
+        let Some((SETS, source)) = Self::entry(&section)? else {
             let form = Set::form_of(section)?;
-            return Ok(form.into_iter().map(|form| of(None, form)).collect());
+            return Ok(NodeTypes {
+                types: form.into_iter().map(|form| of(None, form)).collect(),
+                _held: None,
+            });
         };
-        let index = match read_range(&index, 0, index.len()) {
-            Ok(bytes) => read_index(&bytes).unwrap_or_default(),
-            Err(DictionaryError::Read(e)) => return Err(e),
-            Err(_) => Vec::new(),
+        let none = NodeTypes {
+            types: Vec::new(),
+            _held: None,
         };
-        let mut types = Vec::with_capacity(index.len());
-        for (at, (name, ..)) in index.into_iter().enumerate() {
+        let read = Index::of(&source).and_then(|index| {
+            let read = index.read(&source, accountant)?;
+            let held = Reservation::new(accountant, HELD, index.list::<NodeType>())?;
+            Ok((read, held))
+        });
+        let ((rows, _reading), held) = match read {
+            Ok(read) => read,
+            Err(DictionaryError::Corrupt(_)) => return Ok(none),
+            Err(e) => return Err(e),
+        };
+        let mut types = Vec::with_capacity(rows.len());
+        for (at, (name, ..)) in rows.into_iter().enumerate() {
             match Set::form_of(|part| section(&section_of(at, part)))? {
                 Some(form) => types.push(of(Some(name), form)),
-                None => return Ok(Vec::new()),
+                None => return Ok(none),
             }
         }
-        Ok(types)
+        Ok(NodeTypes {
+            types,
+            _held: Some(held),
+        })
     }
 
     /// The most bytes that opening the dictionary of these sections takes, and what it then
     /// holds, from the headers and the sizes of its sections alone; `None` where it has none
     /// that opens.
     pub fn opening(section: impl Fn(&str) -> Result<Option<S>, ReadError>) -> Option<(u64, u64)> {
-        let Some(index) = section(SETS).ok()? else {
+        let (SETS, source) = Self::entry(&section).ok()?? else {
             return Set::opening(section);
         };
-        let len = index.len();
-        let sets = read_index(&read_range(&index, 0, len).ok()?).ok()?.len();
-        let list = held_by(sets);
-        let (mut most, mut held) = (len + list, list);
-        for at in 0..sets {
+        let index = Index::of(&source).ok()?;
+        let mut held = index.list::<Named<'_, S>>();
+        let mut most = held;
+        for at in 0..index.sets {
             let (opening, kept) = Set::opening(|part| section(&section_of(at, part)))?;
             most = most.max(held + opening);
             held += kept;
         }
-        Some((most, held))
+        Some((index.reading() + most, held))
     }
 
     /// The bytes that [`verify`](Self::verify) takes on one thread for a dictionary of these
     /// sections: a buffer of its longest key.
     pub fn checking(section: impl Fn(&str) -> Result<Option<S>, ReadError>) -> Option<u64> {
-        let types = Self::types_of(section).ok()?;
-        types.iter().map(|of| widen(longest(of.form.kind))).max()
+        let of_set = |form: Option<(u32, KeyForm)>| Some(widen(longest(form?.1.kind)));
+        let (SETS, source) = Self::entry(&section).ok()?? else {
+            return of_set(Set::form_of(section).ok()?);
+        };
+        let sets = 0..Index::of(&source).ok()?.sets;
+        let forms = sets.map(|at| Set::form_of(|part| section(&section_of(at, part))).ok());
+        forms
+            .map(|form| of_set(form?))
+            .try_fold(0, |most, bytes| Some(most.max(bytes?)))
     }
 
     /// The sets, in the order of their nodes.
@@ -516,6 +628,23 @@ impl<'a, S: ByteSource> Dictionary<'a, S> {
         })
     }
 
+    /// The node that `key` names among those of the type `of_type`; without one, as
+    /// [`find`](Self::find). It is the rule of every surface.
+    ///
+    /// # Errors
+    ///
+    /// As [`Set::lookup`].
+    pub fn find_in(&self, of_type: Option<&str>, key: Key<'_>) -> Result<Found, DictionaryError> {
+        let Some(of_type) = of_type else {
+            return self.find(key);
+        };
+        let node = match self.of_type(of_type) {
+            Some(set) => set.lookup(key)?,
+            None => None,
+        };
+        Ok(node.map_or(Found::Unknown, Found::Node))
+    }
+
     /// The nodes that `text` names on a command line and in a file of identifiers: in a graph
     /// with types, `type:identifier` where what is before the first `:` is one of them; else an
     /// identifier, of any type.
@@ -530,15 +659,10 @@ impl<'a, S: ByteSource> Dictionary<'a, S> {
             .filter(|_| self.has_types());
         let of_type = at.and_then(|at| {
             let name = std::str::from_utf8(&text[..at]).ok()?;
-            Some((self.of_type(name)?, &text[at + 1..]))
+            self.of_type(name).map(|_| (name, &text[at + 1..]))
         });
-        match of_type {
-            Some((set, id)) => Ok(match set.lookup(Key::Bytes(id))? {
-                Some(node) => Found::Node(node),
-                None => Found::Unknown,
-            }),
-            None => self.find(Key::Bytes(text)),
-        }
+        let (of_type, id) = of_type.map_or((None, text), |(name, id)| (Some(name), id));
+        self.find_in(of_type, Key::Bytes(id))
     }
 
     /// The sections to store, by name.

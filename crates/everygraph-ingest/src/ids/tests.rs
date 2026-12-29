@@ -10,12 +10,12 @@ use std::sync::{Arc, Mutex};
 
 use everygraph_core::{
     ByteSource, InsufficientBudget, MemoryAccountant, MemoryKind, MemorySource, NodeId, Pages,
-    Rounding, widen,
+    ReadError, Rounding, widen,
 };
 use everygraph_io::faults::{FaultPlan, Faults, Faulty};
 use proptest::prelude::*;
 
-use super::dict::{index_of, read_index};
+use super::dict::{held_by, index_of, read_index};
 use super::kind::MAX_FIXED_WIDTH;
 use super::*;
 use everygraph_core::Budget;
@@ -1280,7 +1280,11 @@ fn three_sets(budget: &Budget) -> Named {
         of(IdColumnType::Utf8, &texts),
     ];
     let names = ["a", "b", "c"].map(str::to_owned);
+    let before = budget.used();
     let dict = Dictionary::of_sets(&names, sets, budget, &MemoryScratch).unwrap();
+    // What a plan counts for them, beside the sets.
+    let held = budget.used() - before;
+    assert!((1..=held_by(3)).contains(&held), "{held}");
     let bytes = |s: &MemorySource<Vec<u8>>| {
         let mut b = vec![0; usize::try_from(s.len()).unwrap()];
         s.read_at(0, &mut b).unwrap();
@@ -1340,10 +1344,64 @@ fn three_sets_that_share_their_numbers_are_written_and_read() {
     ));
     dict.verify().unwrap();
     // What it is planned to take is what it takes.
-    let (_, held) =
-        Dictionary::opening(|name| Ok(bytes.get(name).map(|b| MemorySource::new(b.clone()))))
-            .unwrap();
+    let section = |name: &str| Ok(bytes.get(name).map(|b| MemorySource::new(b.clone())));
+    let (_, held) = Dictionary::opening(section).unwrap();
     assert_eq!(before - budget.available(), held);
+}
+
+/// A section longer than any list of sets, or than one of the number of sets that it says, is
+/// refused by its length: no reader takes a byte of the budget for it, nor reads past its head.
+#[test]
+fn a_list_of_sets_is_as_long_as_its_sets() {
+    /// The head of a list of this many sets, and then bytes that nobody may read.
+    struct Long(u32, u64);
+
+    impl ByteSource for Long {
+        fn len(&self) -> u64 {
+            self.1
+        }
+
+        fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), ReadError> {
+            assert_eq!((offset, buf.len()), (0, 16), "past the head");
+            let mut head = index_of(&[("a", 1)]).unwrap();
+            head[12..16].copy_from_slice(&self.0.to_le_bytes());
+            buf.copy_from_slice(&head[..16]);
+            Ok(())
+        }
+    }
+
+    let most = u32::try_from(MAX_SETS).unwrap();
+    let longest = |sets: u32| 16 + u64::from(sets) * (24 + 255);
+    for (sets, len) in [
+        (1, longest(1) + 1),
+        (1, 39),
+        (2, 3 << 30),
+        (most, longest(most) + 1),
+        (most + 1, longest(most + 1)),
+    ] {
+        let budget = Budget::new(0);
+        let section = |name: &str| Ok((name == "ids.sets").then_some(Long(sets, len)));
+        let opened = Dictionary::open(&budget, section);
+        assert!(
+            matches!(opened, Err(DictionaryError::Corrupt(_))),
+            "{sets} {len}: {opened:?}"
+        );
+        let types = Dictionary::types_of(&budget, section).unwrap();
+        assert!(types.is_empty(), "{sets} {len}");
+        assert_eq!(Dictionary::opening(section), None);
+        assert_eq!(Dictionary::checking(section), None);
+    }
+    // One that can be so long is refused by the budget, before it is read.
+    let budget = Budget::new(longest(most));
+    let section = |name: &str| Ok((name == "ids.sets").then_some(Long(most, longest(most))));
+    assert!(matches!(
+        Dictionary::open(&budget, section),
+        Err(DictionaryError::Budget(_))
+    ));
+    assert!(matches!(
+        Dictionary::types_of(&budget, section),
+        Err(DictionaryError::Budget(_))
+    ));
 }
 
 /// A name of a type is any text of 1 to 255 bytes without a control character, `:` and `,`.

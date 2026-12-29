@@ -312,7 +312,7 @@ fn a_column_of_uuids_is_the_same_as_their_text() {
     }
     let kind = |bytes: &[u8]| {
         let file = Container::open(MemorySource::new(bytes)).unwrap();
-        Dictionary::types_of(|name| file.find(name)).unwrap()[0]
+        Dictionary::types_of(&Budget::new(1 << 20), |name| file.find(name)).unwrap()[0]
             .form
             .kind
     };

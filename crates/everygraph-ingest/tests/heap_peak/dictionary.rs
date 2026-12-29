@@ -9,7 +9,7 @@ use everygraph_core::widen;
 use everygraph_core::{Budget, ByteSource, Pages, Rounding};
 use everygraph_ingest::ids::{
     Batches, BuildOptions, DictionaryError, IdColumnType, IdOrder, KeySource, Keys, MAX_KEY_BYTES,
-    Set, build_set,
+    MemoryScratch, Set, build_set,
 };
 
 use crate::counting::peak_of;
@@ -458,6 +458,71 @@ fn opening_a_dictionary_holds_its_part_table_inside_its_ledger() {
             reserved <= kept + kept / 8,
             "{reserved} B reserved to keep {kept}"
         );
+    });
+}
+
+/// The dictionary of a graph with the most types of node, each with the longest name, is inside its
+/// ledger, for each of its readers: the one that opens it, which takes and holds what is said
+/// before, and the one that reads the types alone.
+#[test]
+fn the_sets_of_many_types_are_held_inside_the_ledger() {
+    let _alone = alone();
+    use everygraph_core::MemorySource;
+    use everygraph_ingest::ids::Dictionary;
+
+    if cfg!(miri) {
+        return;
+    }
+    let memory = Budget::unlimited();
+    let built = scope(|| {
+        let source = Each { n: 1, width: 8 };
+        build_set(&source, &BuildOptions::default(), &memory, &MemoryScratch).unwrap()
+    });
+    let bytes_of = |s: &MemorySource<Vec<u8>>| {
+        let mut bytes = vec![0; usize::try_from(s.len()).unwrap()];
+        s.read_at(0, &mut bytes).unwrap();
+        bytes
+    };
+    let one: BTreeMap<_, _> = (built.set.sections())
+        .map(|(name, s)| (name.trim_start_matches("ids."), bytes_of(s)))
+        .collect();
+    let mut sets = b"EGIDSETS".to_vec();
+    sets.extend([1_u32, 16_384].into_iter().flat_map(u32::to_le_bytes));
+    for at in 0..16_384_u64 {
+        sets.extend([at, 1, 255].into_iter().flat_map(u64::to_le_bytes));
+    }
+    for at in 0..16_384 {
+        sets.extend(format!("{at:0>255}").into_bytes());
+    }
+    // Each set has the sections of the one built.
+    let section = |name: &str| {
+        let part = name.trim_start_matches("ids.").split_once('.');
+        let bytes = match part {
+            Some((_, part)) => one.get(part),
+            None => (name == "ids.sets").then_some(&sets),
+        };
+        Ok(bytes.map(|bytes| MemorySource::new(&bytes[..])))
+    };
+    scope(|| {
+        let new = || ledger::Ledger::new(None, Pages::HEAP, None);
+        let checked = |ledger: &ledger::Ledger, start: isize| {
+            assert_eq!(counting::untracked_by_phase(), []);
+            let kept = u64::try_from(counting::live() - start).unwrap();
+            assert_eq!(kept, ledger.budget().used());
+        };
+        let ledger = new();
+        let start = counting::start();
+        let types = Dictionary::types_of(&ledger, section).unwrap();
+        checked(&ledger, start);
+        assert_eq!(types.len(), 16_384);
+        let (opening, heap) = counting::peak_of(|| Dictionary::opening(section).unwrap());
+        assert!(heap < 1 << 10, "{heap} B to plan");
+        let ledger = new();
+        let start = counting::start();
+        let dictionary = Dictionary::open(&ledger, section).unwrap();
+        checked(&ledger, start);
+        assert_eq!(dictionary.len(), 16_384);
+        assert_eq!(opening, (ledger.budget().peak(), ledger.budget().used()));
     });
 }
 

@@ -71,8 +71,8 @@ const LENGTHS_PIECE: usize = WRITE_BUFFER;
 const RENUMBERING: &str = "id dictionary renumbering";
 /// What the key buffers of [`Set::verify`] are held as.
 pub(crate) const CHECK: &str = "id dictionary check";
-// The header codes of the order, the layout and the representation (module
-// documentation, "Sections"). Decoding searches the values for the code, so each code
+// The header codes of the order, the layout and the representation (`docs/spec/eg-ids.md`).
+// Decoding searches the values for the code, so each code
 // is written once. The order of a built dictionary is never `Natural`.
 const fn order_code(order: IdOrder) -> u8 {
     match order {
@@ -178,8 +178,7 @@ impl Header {
 }
 
 /// The sections of a set, by name. Which are present depends on the
-/// representation and whether the dictionary was renumbered (module documentation,
-/// "Sections").
+/// representation and whether the dictionary was renumbered (`docs/spec/eg-ids.md`).
 pub const SECTION_NAMES: [&str; 11] = [
     "ids.header",
     "ids.parts",
@@ -234,7 +233,7 @@ enum Want {
     Len(u64),
 }
 
-/// The table of the module documentation ("Sections"): what `h` requires of `sec`.
+/// The table of `docs/spec/eg-ids.md`: what `h` requires of `sec`.
 fn wanted(h: &Header, sec: Sec) -> Want {
     let n = h.n;
     let hashed = h.repr == Repr::Hashed;

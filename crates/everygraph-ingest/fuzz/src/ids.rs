@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The identifier dictionary on untrusted sections (`docs/spec/eg-ids.md`): opening them,
-//! checking them and every look-up end in a value or an error, never in a panic, and a node found
-//! is one of the graph.
+//! The identifier dictionary on untrusted sections (`docs/spec/eg-ids.md`): reading their types,
+//! planning to open them, opening them, checking them and every look-up end in a value or an error,
+//! never in a panic, and a node found is one of the graph. What is planned is what opening them
+//! takes of the ledger and holds of it, and the types read alone are those of the open dictionary.
 //!
 //! The first byte says how many types of node there are, 0 to 4, where 0 is a graph without types,
 //! and what follows describes a valid dictionary, which is then damaged:
@@ -12,7 +13,6 @@
 //! The sets share their numbers, and the dictionary opens intact before it is damaged.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use everygraph_core::{Budget, ByteSource, MemorySource, NodeId};
 use everygraph_fuzz_harness::{Linear, Outcome, Target};
@@ -120,12 +120,28 @@ fn sections(shapes: &[u8], typed: bool) -> Sections {
         .collect()
 }
 
-/// Opens `sections`, checks them, and reads every node and finds it again.
+/// Reads the types of `sections`, opens these as is planned, checks them, and reads every node and
+/// finds it again.
 fn read(sections: &Sections, seen: &mut Outcome) -> Result<(), DictionaryError> {
-    let ledger = Arc::new(Budget::new(LEDGER));
+    let ledger = Budget::new(LEDGER);
     let section = |name: &str| Ok(sections.get(name).map(|b| MemorySource::new(&b[..])));
-    let dict = Dictionary::open(&*ledger, section)?;
+    let types = Dictionary::types_of(&ledger, section).expect("few types");
     seen.counted(ledger.peak());
+    seen.see(&&*types);
+    let types: Vec<_> = types.iter().map(|of| (of.name.clone(), of.nodes)).collect();
+    let opening = Dictionary::opening(section);
+    seen.see(&opening);
+    let ledger = Budget::new(LEDGER);
+    let dict = Dictionary::open(&ledger, section);
+    seen.counted(ledger.peak());
+    if let Some((most, _)) = opening {
+        assert!(ledger.peak() <= most, "{} of {most}", ledger.peak());
+    }
+    let dict = dict?;
+    assert_eq!(opening, Some((ledger.peak(), ledger.used())));
+    let sets = dict.sets().iter();
+    let sets = sets.map(|set| (set.name().map(str::to_owned), set.set().len()));
+    assert_eq!(types, sets.collect::<Vec<_>>());
     let verified = dict.verify();
     seen.see(&(dict.len(), dict.types().collect::<Vec<_>>(), &verified));
     for set in dict.sets().iter().map(Named::set) {

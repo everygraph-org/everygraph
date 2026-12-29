@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use everygraph_core::ByteSource;
+use everygraph_core::{ByteSource, Memory};
 use everygraph_format::container::{BLOCK, FACTS, FORMAT, Form, Kind, ListedResult, Provenance};
 use everygraph_host::Opens;
 use everygraph_host::explain::shown_parameter;
@@ -18,7 +18,7 @@ use everygraph_host::render::Surface;
 use everygraph_host::render::dropped;
 use everygraph_host::text::{FORMAT_NOTE, command, format_of_file, phrases};
 use everygraph_ingest::graph::Graph;
-use everygraph_ingest::ids::{KeyKind, NodeType};
+use everygraph_ingest::ids::{KeyKind, NodeType, NodeTypes};
 use everygraph_io::MmapSource;
 use everygraph_kernels::operation::Shape;
 use everygraph_kernels::result::{Fact, FactSpec, RunFacts};
@@ -63,11 +63,13 @@ fn run(path: &Path, json: bool) -> Result<u8, Failure> {
     let given = crate::args::environment()?;
     let asked = Machine::probe().budget(given.as_ref());
     let opened = asked.and_then(|asked| {
-        graph::open(path, &asked, |file| {
+        let opened = graph::open(path, &asked, |file| {
             Opens::default().planned(file, "info", false)
-        })
+        })?;
+        Ok((opened, asked.limits()))
     });
-    let (graph, _budget) = opened.map_err(Failure::by_variable)?;
+    let ((graph, budget), limits) = opened.map_err(Failure::by_variable)?;
+    let memory = Memory::from(budget);
     let record = graph
         .container()
         .graph_record()
@@ -76,7 +78,8 @@ fn run(path: &Path, json: bool) -> Result<u8, Failure> {
         .container()
         .results()
         .map_err(|e| graph::container_error(path, &e))?;
-    let types = (graph.node_types()).map_err(|e| graph::read_error(path, &e))?;
+    let types = graph.node_types(&memory);
+    let types = types.map_err(|e| graph::unread(path, limits, e))?;
     let info = Info {
         path,
         graph: &graph,
@@ -169,7 +172,7 @@ struct Info<'a> {
     /// The record of the build.
     record: &'a Provenance,
     /// The types of its nodes.
-    types: Vec<NodeType>,
+    types: NodeTypes<'a>,
     results: &'a [ListedResult],
     newest: Newest,
     now: Option<i64>,

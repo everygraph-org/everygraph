@@ -49,7 +49,9 @@ the order of the sets, with nothing between them:
   block of 4 KiB of the file for each of its sections, however few its nodes are, and a reader looks
   for an identifier without a type in every set.
 
-A reader refuses an `ids.sets` that breaks one of these rules, and one of another size.
+A reader refuses an `ids.sets` that breaks one of these rules, and one of another size. Its first
+16 bytes say how many sets it has, `s`, so how long it may be: `16 + 24 · s` bytes, and `255 · s` more
+at the most, 4,571,152 bytes for the most sets. A reader looks at this before it reads the rest.
 
 ## 2. The sections of a set
 

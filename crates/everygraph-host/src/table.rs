@@ -12,7 +12,7 @@ use std::cell::OnceCell;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
-use everygraph_core::{ByteSource, Memory, MemoryKind, NodeArray, NodeId};
+use everygraph_core::{Budget, ByteSource, Memory, MemoryKind, NodeArray, NodeId};
 use everygraph_engine::planner::Refusal;
 use everygraph_engine::run::{self, Validity};
 use everygraph_format::container::Container;
@@ -20,6 +20,8 @@ use everygraph_ingest::ids::{Dictionary, DictionaryError, IdColumnType, KeyKind,
 use everygraph_io::table::{Format, TableError, TableWriter, Type, Values};
 use everygraph_kernels::result::{ColumnSpec, Domain, ResultColumnType, is_valid};
 use serde_json::Value;
+
+use crate::opening::AHEAD;
 
 /// Rows per batch.
 pub const BATCH: usize = 1 << 14;
@@ -169,9 +171,11 @@ const LONGEST: u64 = 10;
 
 impl IdForm {
     /// About the form of those of the graph of `file`, before any of them is read; `None` where it
-    /// has no dictionary.
+    /// has no dictionary, or more types than what is held before the plan has room for: a
+    /// thousand, with the longest names.
     pub fn about<S: ByteSource>(file: &Container<S>) -> Option<Self> {
-        let types = Dictionary::types_of(|name| file.find(name)).ok()?;
+        let ahead = Budget::new(AHEAD);
+        let types = Dictionary::types_of(&ahead, |name| file.find(name)).ok()?;
         let nodes: u64 = types.iter().map(|of| u64::from(of.nodes)).sum();
         let bytes: u64 = (types.iter())
             .map(|of| u64::from(of.nodes) * of.form.average)
