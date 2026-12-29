@@ -198,7 +198,8 @@ pub(crate) fn macos_memory() -> io::Result<everygraph_core::SystemMemory> {
     ))
 }
 
-/// A number that the kernel of macOS states by its name, in 4 bytes or in 8.
+/// A number that the kernel of macOS states by its name, in 4 bytes or in 8: the size of
+/// one name changes between versions of macOS.
 #[cfg(target_os = "macos")]
 fn sysctl(name: &std::ffi::CStr) -> io::Result<u64> {
     let mut value = [0; 8];

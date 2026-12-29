@@ -158,15 +158,16 @@ default is wrong, is off by default, is always shown by `explain`, and changes n
   and none trusts a figure made before the run. Neo4j GDS estimates a range, and refuses only
   what certainly does not fit.
 - **The room of the others is 1 GiB.** A stand-in took a budget level by level, down to nothing
-  left, beside a process that held 0 to 75 % of the memory: 12 runs on each machine
-  (`bench/results/matrix/exploratory/20261229T*-default-*`).
+  left, beside a process that held 0 to 75 % of the memory
+  (`bench/results/matrix/exploratory/20261229T*-default-*`). What was swapped out, but for less
+  than 1 MB:
 
-  | Machine | Left with nothing swapped out | One level down |
-  |---|---|---|
-  | macOS on arm64, 7.5 GB | 1,074 MB | 805 MB: 63 MB out in 1 of 12 runs. 537 MB: up to 582 MB in 8 |
-  | Windows Server 2025, 17 GB | 537 MB, but for 85 to 138 MB in the first run | 403 MB: 626 MB out in 1 of 12 runs. 268 MB: up to 1.6 GB in 12 |
-  | Linux on x86-64 and arm64, 17 GB | 268 MB, but for 6 MB in the first run | 201 MB: up to 107 MB out in 3 of 24 runs |
-  | Linux on x86-64, 5.2, 6.2 and 8.6 GB | 134 MB | 67 MB: up to 125 MB out in 23 of 36 runs |
+  | Machine | Runs | Nothing out with | One level down |
+  |---|---|---|---|
+  | macOS on arm64, 7.5 GB | 24 | 1,074 MB left | 805 MB: up to 230 MB in 3 runs. 537 MB: up to 856 MB in 17 |
+  | Windows Server 2025, 17 GB | 24 | 537 MB left, but for up to 138 MB in the first run of each machine | 403 MB: up to 626 MB in 5 more. 268 MB: up to 1.6 GB in all |
+  | Linux on x86-64 and arm64, 17 GB | 48 | 403 MB left, but for 6 MB in the first run of one machine | 268 MB: up to 75 MB in 2 more |
+  | Linux on x86-64, 5.2, 6.2 and 8.6 GB | 36 | 134 MB left | 67 MB: up to 125 MB in 20 |
 
   - With 21 to 25 MB left, the reserve, the system swapped out up to 3.0 GB on Linux, 2.6 GB on
     Windows and 1.3 GB on macOS. It killed no process.
@@ -175,10 +176,11 @@ default is wrong, is off by default, is always shown by `explain`, and changes n
     of 64 GB, and of one of 1 TB, set on one of 17 GB, nothing was swapped out with 134 MB left.
   - *One figure for the three systems:* that of the system that needs most.
   - *Half of what is available,* when less than 2 GiB is: a machine of 2 GB with 700 MB free gets
-    350 MB, and not a refusal of every run. There the system can still swap.
+    350 MB, and not a refusal of every run. There the system can still swap: up to 0.8 GB went out
+    in 10 of 12 builds that started with 0.4 to 1.6 GB available, and all ended.
 - **Nothing comes off a limit.** In a control group and in a job object of 2 GB, shared with a
-  process that held 0 to 75 % of it, a stand-in took all that was left: 12 runs on each of three
-  machines, none killed and nothing swapped out.
+  process that held 0 to 75 % of it, a stand-in took all that was left: 24 runs on Windows and on
+  each of the two Linux machines, none killed and nothing swapped out.
 - **The share** is four fifths, the default of DuckDB. It decides on an idle machine: a fifth is
   more than the room above 5 GiB.
 - **The checkpoint** is there because some sizes are known only after a pass. A refusal on the

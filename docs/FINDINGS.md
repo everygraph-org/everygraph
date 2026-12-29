@@ -853,10 +853,10 @@ Byte and fault counts do not depend on the load. Record, with the tables of each
 
 - **Windows keeps nothing beyond the ledger that matters.** An ingest and the fast mode of the
   communities of rmat-20-a570 (16.8 M rows), each under a job limit equal to its budget, from
-  the smallest budget to three times it: every run ended, and the peak commit charge was at most
-  2.2 MB above the peak of the ledger, where the reserve is 23 to 25 MB. So no size class below a
-  page is needed there. Rows:
-  `bench/results/matrix/exploratory/20261229T021145Z-default-levels-windows-latest.jsonl.xz`.
+  the smallest budget to three times it: the 29 runs that were not refused all ended, and the
+  peak commit charge was at most 2.4 MB above the peak of the ledger, where the reserve is 21 to
+  25 MB. So no size class below a page is needed there. Rows:
+  `bench/results/matrix/exploratory/20261229T*-default-*-windows-latest.jsonl.xz`.
 
 ### What the system calls available
 

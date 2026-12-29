@@ -471,7 +471,7 @@ a `,` or a `;` and goes on under its value.
   - *The room of the other programs:* what the machine has available, less 1 GiB, or less
     half of it when that is smaller. On Windows what is available is at most the commit
     charge left. A system swaps the memory of other programs before nothing is available:
-    macOS from about 0.8 GB, Windows from 0.4 GB, Linux from 0.2 GB (ADR 0031).
+    macOS with about 0.8 GB left, Windows with 0.4 GB, Linux with 0.3 GB (ADR 0031).
   - *The limit:* what the limit of the container or the job leaves. Nothing comes off it: the
     peak of a plan has its reserve already (P-21).
   - *Too little free.* When less than the reserve is free, the default is 0, and both the
