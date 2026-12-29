@@ -4,24 +4,22 @@
 
 use super::format::Format;
 use super::head::{DELIMITERS, Head, count};
-use super::options::{column_at, column_name, position, source_and_target};
+use super::header::{first_line, source_and_target};
+use super::options::{column_at, column_name, position};
 use super::output::leading_zero;
 use super::parse::{
-    Field, each_field, is_digits, is_empty, lines_of, signed, starts_with_zero, unsigned,
+    EXCERPT, Field, each_field, is_digits, is_empty, lines_of, signed, starts_with_zero, unsigned,
 };
 use super::records::{End, Records};
 use super::time::{Written, written};
 use super::tuning::Tuning;
-use super::{Delimiter, Header, IdType, Layout, TextError, TextOptions, TimeUnit, Times, widen};
+use super::{
+    Delimiter, FirstLine, Header, IdType, Layout, TextError, TextOptions, TimeUnit, Times, widen,
+};
 use crate::ids::{Detector, IdColumnType, Key, KeyKind};
 
 /// Rows looked at for the layout, and to see whether the text is a table of edges.
 const ROWS: usize = 100;
-
-/// Header names that make the first line a header.
-const KNOWN: [&str; 8] = [
-    "from", "to", "source", "target", "src", "dst", "weight", "time",
-];
 
 pub(super) struct Detected {
     pub(super) layout: Layout,
@@ -124,13 +122,17 @@ pub(super) fn detect(
             limit: sample.len() - 1,
         });
     }
-    let only = complete && lines.len() == 1;
-    let has_header = !lines.is_empty()
-        && match options.header {
-            Header::Present => true,
-            Header::Absent => false,
-            Header::Auto => is_header(&lines, delimiter, only, options),
-        };
+    let (has_header, first_line) = match options.header {
+        _ if lines.is_empty() => (false, FirstLine::Asked),
+        Header::Present => (true, FirstLine::Asked),
+        Header::Absent => (false, FirstLine::Asked),
+        // KONECT, whose files declare two kinds, writes no header.
+        Header::Auto if two_kinds => (false, FirstLine::Sure),
+        Header::Auto => {
+            let only = complete && lines.len() == 1;
+            of_first_line(&lines, delimiter, only, options)
+        }
+    };
     let header = has_header
         .then(|| names(lines[0].text, delimiter, hold))
         .transpose()?;
@@ -199,7 +201,10 @@ pub(super) fn detect(
         delimiter: delimiter.map_or(Delimiter::Whitespace, Delimiter::Byte),
         comments: head.comments(delimiter, (!rows.lines.is_empty()).then_some(columns)),
         direction,
+        first_row: (header.is_none().then_some(rows.lines.first()).flatten())
+            .map(|line| shown(line.text, delimiter)),
         header,
+        first_line,
         columns,
         source: ids_at[0],
         target: ids_at[1],
@@ -385,7 +390,9 @@ fn names(
     ))?;
     let mut names = Vec::with_capacity(count);
     fields(line, delimiter, |f| {
-        let text: Vec<u8> = f.unescaped(line).collect();
+        // A name goes in one line of the summary.
+        let in_line = |b| if matches!(b, b'\n' | b'\r') { b' ' } else { b };
+        let text: Vec<u8> = f.unescaped(line).map(in_line).collect();
         let mut name = String::from_utf8_lossy(&text).into_owned();
         name.shrink_to_fit();
         names.push(name);
@@ -428,55 +435,49 @@ fn settle_delimiter<'a>(
     any.unwrap_or((None, blanks))
 }
 
-/// Whether the first of `lines` is a header, as [`Header::Auto`] says; `only` when it is the
-/// only line of the text.
-fn is_header(lines: &[Line<'_>], delimiter: Option<u8>, only: bool, options: &TextOptions) -> bool {
-    let first = lines[0].text;
-    let any = |test: &dyn Fn(&[u8]) -> bool| {
-        let mut any = false;
-        fields(first, delimiter, |f| any |= test(f.value(first)));
-        any
-    };
-    let same = |value: &[u8], name: &str| value.eq_ignore_ascii_case(name.as_bytes());
-    let holds = |name: &str| any(&|value| same(value, name));
-    if KNOWN.into_iter().any(holds) {
-        return true;
-    }
+/// What the first of `lines` is ([`first_line`]), `only` when it is the only line of the text.
+fn of_first_line(
+    lines: &[Line<'_>],
+    delimiter: Option<u8>,
+    only: bool,
+    options: &TextOptions,
+) -> (bool, FirstLine) {
     // A position names no column.
-    let columns = count(first, delimiter).unwrap_or(usize::MAX);
-    let asked = [
-        &options.source,
-        &options.target,
-        &options.weight,
-        &options.time,
-        &options.kind,
-    ];
-    let mut named = (asked.into_iter().flatten().chain(&options.extra))
+    let columns = count(lines[0].text, delimiter).unwrap_or(usize::MAX);
+    let place = |asked: &Option<String>| position(asked.as_ref()?).filter(|&p| p <= columns);
+    let place = |asked: &Option<String>| place(asked).map(|p| p - 1);
+    let others = [&options.weight, &options.time, &options.kind];
+    let named: Vec<&str> = [&options.source, &options.target]
+        .into_iter()
+        .chain(others)
+        .filter(|asked| place(asked).is_none())
+        .flatten()
+        .chain((options.extra.iter()).filter(|name| position(name).is_none_or(|p| p > columns)))
         .map(String::as_str)
-        .filter(|name| position(name).is_none_or(|p| p > columns));
-    if only {
-        return named.any(holds);
-    }
-    // Its fields are exactly the names asked for, or one of them is not a number. Any other
-    // line of numbers is a row, as in a text without a header; a line of words may be
-    // either, and is taken as a header so that a name it lacks is refused with the names it
-    // has.
-    let exactly =
-        || named.clone().all(holds) && !any(&|value| !named.clone().any(|name| same(value, name)));
-    if named.clone().next().is_some() && (any(&|value| !is_number(value)) || exactly()) {
-        return true;
-    }
-    let digit = |line: &[u8]| line.iter().any(u8::is_ascii_digit);
-    !digit(first) && lines.len() > 1 && lines[1..].iter().all(|line| digit(line.text))
+        .collect();
+    let ends = source_and_target(
+        [place(&options.source), place(&options.target)],
+        |at| others.iter().any(|asked| place(asked) == Some(at)),
+        std::iter::empty(),
+    );
+    let lines: Vec<&[u8]> = lines.iter().map(|line| line.text).collect();
+    first_line(&lines, delimiter, only, &named, ends)
 }
 
-/// Whether a field is a number, or a hexadecimal one after `0x`.
-fn is_number(field: &[u8]) -> bool {
-    let hex = field
-        .strip_prefix(b"0x")
-        .or_else(|| field.strip_prefix(b"0X"))
-        .is_some_and(|h| !h.is_empty() && h.iter().all(u8::is_ascii_hexdigit));
-    hex || std::str::from_utf8(field).is_ok_and(|t| t.trim().parse::<f64>().is_ok())
+/// The start of the row `line` as a line of text shows it: its fields with `, ` between them,
+/// up to [`EXCERPT`] bytes of each and of all.
+fn shown(line: &[u8], delimiter: Option<u8>) -> String {
+    let mut text = Vec::with_capacity(2 * EXCERPT + 2);
+    let mut first = true;
+    fields(line, delimiter, |field| {
+        if text.len() < EXCERPT {
+            text.extend_from_slice(if first { &b""[..] } else { b", " });
+            text.extend(field.unescaped(line).take(EXCERPT));
+        }
+        first = false;
+    });
+    text.truncate(EXCERPT);
+    String::from_utf8_lossy(&text).into_owned()
 }
 
 /// The column that `asked` names, in a text of `columns` columns.

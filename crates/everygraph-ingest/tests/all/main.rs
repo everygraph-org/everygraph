@@ -18,6 +18,7 @@ mod dataset;
 mod faults;
 mod golden;
 mod graph;
+mod header;
 mod native;
 mod parquet;
 mod read_back;

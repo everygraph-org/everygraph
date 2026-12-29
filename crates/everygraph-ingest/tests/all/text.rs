@@ -377,8 +377,8 @@ fn a_column_without_a_name_is_an_end_only_when_asked_for() {
     }
 }
 
-/// The first line is a header when it holds a known name, or no digit where every
-/// other line has one, or when the options say so; then a column can be named.
+/// The first line is a header by its words or when the options say so ([the
+/// cases](super::header)); then a column can be named.
 #[test]
 fn a_first_line_is_a_header_when_it_names_the_columns() {
     let names = |n: &[&str]| Some(n.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>());
@@ -398,7 +398,6 @@ fn a_first_line_is_a_header_when_it_names_the_columns() {
             TextOptions::default(),
             names(&["a", "b"]),
         ),
-        (b"alice,bob\ncarol,dave\n", TextOptions::default(), None),
         (b"1 2\n", TextOptions::default(), None),
         (b"x y\n1 2\n", header(Header::Present), names(&["x", "y"])),
         (b"from to\n1 2\n", header(Header::Absent), None),

@@ -3,8 +3,8 @@
 //! What a text reader is asked for ([`TextOptions`]) and what it settles ([`Layout`]).
 
 use std::fmt;
-use std::iter::repeat;
 
+use super::header::say_direction;
 #[cfg(doc)]
 use super::{Batch, Remarks, TextReader};
 use crate::ids::IdColumnType;
@@ -24,14 +24,23 @@ pub enum Delimiter {
     Byte(u8),
 }
 
+/// How it is known whether the first line of a text is a header.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FirstLine {
+    /// The caller said it, or what is read has one form.
+    #[default]
+    Asked,
+    /// Its words, or the figures of the rows, say it.
+    Sure,
+    /// Nothing says it: it was taken for one of the two.
+    Guessed,
+}
+
 /// Whether the first line after the comments names the columns.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Header {
-    /// A header if the line has a field named `from`, `to`, `source`, `target`, `src`,
-    /// `dst`, `weight` or `time` (in any case); if a column is asked for by name and the
-    /// line is not a row of numbers; or if no field of it holds a digit while every
-    /// following line looked at has one. The only line of a text is a header only when it
-    /// holds one of these names, or one that is asked for.
+    /// As the first lines say (module `header` has the table of cases), and where they do not,
+    /// a header but where blanks separate the fields: [`Layout::first_line`].
     #[default]
     Auto,
     /// The first line is a header.
@@ -68,47 +77,8 @@ pub(super) fn position(asked: &str) -> Option<usize> {
     asked.parse().ok().filter(|&p| digits && p > 0)
 }
 
-/// The names, in any case, of a source and a target column that say a direction.
-const DIRECTIONS: [(&str, &str); 3] = [("from", "to"), ("source", "target"), ("src", "dst")];
-
-/// Where the source and the target columns are, `asked` being those asked for: at a pair of
-/// [`DIRECTIONS`] among `names`, the one that holds a column asked for before another, else
-/// the first two that have a name. A column that was not asked for is never the one that was:
-/// it is then the other of the pair. Nor is it one that `has_other_role`, or one that a header
-/// leaves without a name, as pandas does with the index that it writes first. An end for which
-/// no column is left is past the last column, and the opening is refused.
-pub(crate) fn source_and_target<'n>(
-    asked: [Option<usize>; 2],
-    has_other_role: impl Fn(usize) -> bool,
-    names: impl Iterator<Item = &'n str> + Clone,
-) -> [usize; 2] {
-    let is_asked = |at: &usize| asked.contains(&Some(*at));
-    let free = |at: &usize| is_asked(at) || !has_other_role(*at);
-    let named = |name: &str| names.clone().position(|n| n.eq_ignore_ascii_case(name));
-    let mut pairs = DIRECTIONS
-        .into_iter()
-        .filter_map(|(s, t)| Some([named(s)?, named(t)?]))
-        .filter(|pair| pair.iter().all(free));
-    let [source, target] = (pairs.clone().find(|pair| pair.iter().any(is_asked)))
-        .or_else(|| pairs.next())
-        .unwrap_or_else(|| {
-            let nameless = names.clone().map(has_no_name).chain(repeat(false));
-            let mut columns = (0..)
-                .zip(nameless)
-                .filter(|(at, nameless)| is_asked(at) || !nameless && free(at));
-            std::array::from_fn(|_| columns.next().expect("the columns are without end").0)
-        });
-    let or = |asked: Option<usize>, own, other, taken| {
-        asked.unwrap_or(if taken == Some(own) { other } else { own })
-    };
-    [
-        or(asked[0], source, target, asked[1]),
-        or(asked[1], target, source, asked[0]),
-    ]
-}
-
 /// Whether a header's `name` names nothing.
-fn has_no_name(name: &str) -> bool {
+pub(super) fn has_no_name(name: &str) -> bool {
     name.trim().is_empty()
 }
 
@@ -280,13 +250,13 @@ pub struct TextOptions {
     /// blanks, are comments. Without it they are rows, as they are everywhere else.
     pub comments: bool,
     /// The source column: its name in the header, or its position from 1. Default: of the
-    /// columns without another role, the one named `from`, `source` or `src` if they have the
-    /// pair `from`/`to`, `source`/`target` or `src`/`dst`, else the first that a header does
-    /// not leave without a name; or the other of the two when this one is the target that was
-    /// asked for.
+    /// columns without another role, the first of a pair whose names say a direction (`from`
+    /// and `to`, `payer` and `payee`; module `header` has the list), else the first that a
+    /// header does not leave without a name; or the other of the two when this one is the
+    /// target that was asked for.
     pub source: Option<String>,
-    /// The target column. Default: `to`, `target` or `dst` as for the source, else the
-    /// second that a header does not leave without a name.
+    /// The target column. Default: the second of the pair as for the source, else the second
+    /// that a header does not leave without a name.
     pub target: Option<String>,
     /// A weight column, read as a 64-bit float.
     pub weight: Option<String>,
@@ -362,6 +332,10 @@ pub struct Layout {
     pub direction: Option<Direction>,
     /// The names in the header, if there is one.
     pub header: Option<Vec<String>>,
+    /// How it is known whether the first line is one.
+    pub first_line: FirstLine,
+    /// The start of the first row of a text without a header, its fields with `, ` between them.
+    pub first_row: Option<String>,
     /// The fields that every row has: those of the header, else of the first row.
     pub columns: usize,
     /// Position of the source column.
@@ -422,15 +396,13 @@ impl Layout {
         self.ids_asked && matches!(self.ids, IdType::Integer | IdType::Signed)
     }
 
-    /// Whether the source and target columns are named like a direction (`from`/`to`,
-    /// `source`/`target`, `src`/`dst`, in any case).
+    /// Whether the names of the source and the target column say a direction (`from` and `to`,
+    /// `payer` and `payee`; module `header` has the list).
     #[must_use]
     pub fn names_direction(&self) -> bool {
         let name = |at: usize| self.header.as_ref()?.get(at);
-        let same = |at, word: &str| name(at).is_some_and(|n| n.eq_ignore_ascii_case(word));
-        DIRECTIONS
-            .iter()
-            .any(|(s, t)| same(self.source, s) && same(self.target, t))
+        let names = name(self.source).zip(name(self.target));
+        names.is_some_and(|(source, target)| say_direction(source, target))
     }
 
     /// Whether the header leaves the column at `index` without a name.

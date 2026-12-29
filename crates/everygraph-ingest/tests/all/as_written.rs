@@ -61,7 +61,7 @@ fn a_comment_is_only_at_the_head_of_a_text_and_is_counted() {
             0,
             0,
         ),
-        // Tags that are the header are a comment, unless the options say otherwise.
+        // Tags at the head are a comment, unless the options say otherwise.
         (
             "#ai,#ml\n1,2\n#ml,3\n".to_owned(),
             &default,
@@ -72,7 +72,7 @@ fn a_comment_is_only_at_the_head_of_a_text_and_is_counted() {
         (
             "#ai,#ml\n1,2\n#ml,3\n".to_owned(),
             &no_comments,
-            &["1>2", "#ml>3"],
+            &["#ai>#ml", "1>2", "#ml>3"],
             0,
             0,
         ),
@@ -415,7 +415,10 @@ fn a_quoted_field_of_tabs_or_blanks_is_whole_between_its_quotes() {
         }
     }
     // A delimiter inside the quotes is of the field; one that a quote only starts is not.
-    let (found, layout, _) = edges(b"\"a\tb\"\tc\n\"d\te\nf\t\"g\n", &TextOptions::default());
+    let (found, layout, _) = edges(
+        b"\"a\tb\"\tc\n\"d\te\nf\t\"g\n",
+        &with(|o| o.header = Header::Absent),
+    );
     assert_eq!(found, ["a\tb>c", "\"d>e", "f>\"g"]);
     assert_eq!(layout.delimiter, Delimiter::Byte(b'\t'));
     let (found, ..) = edges(b"\"a b\" c\n\"d e\n", &TextOptions::default());

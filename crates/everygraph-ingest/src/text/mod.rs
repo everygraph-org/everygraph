@@ -98,6 +98,7 @@ mod detect;
 mod fast;
 mod format;
 mod head;
+mod header;
 mod options;
 mod output;
 mod parse;
@@ -120,11 +121,12 @@ use everygraph_core::{
 };
 
 pub use format::Format;
+pub(crate) use header::source_and_target;
+pub(crate) use options::column_at;
 pub use options::{
-    Comments, Compression, Delimiter, Direction, Header, IdType, Layout, NodesLayout, OnInvalid,
-    TextOptions, TimeUnit, Times,
+    Comments, Compression, Delimiter, Direction, FirstLine, Header, IdType, Layout, NodesLayout,
+    OnInvalid, TextOptions, TimeUnit, Times,
 };
-pub(crate) use options::{column_at, source_and_target};
 pub use output::{
     Batch, LeadingZeros, Problem, ProblemKind, Remarks, Summary, TextError, TextOutput,
 };
