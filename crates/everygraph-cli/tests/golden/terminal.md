@@ -78,7 +78,7 @@ each node's community: --out communities.parquet
 
 ```console
 $ everygraph info g.eg
-g.eg · 156 kB · created <date> from g.txt
+g.eg · 156 kB · created <date> UTC from g.txt
 
   nodes     8
   edges     6 · undirected · duplicates kept as events · self-loops dropped
@@ -88,7 +88,7 @@ g.eg · 156 kB · created <date> from g.txt
   format    0.2: a later version may not open this file; keep your data
   checked   each block of 4.1 kB, when a run first reads it
 
-  computed so far
+  computed so far, dates in UTC
     components  <kept> · 3 components · <time> · <date> · <age>
     kcore       <kept> · largest core 2 · <time> · <date> · <age>
     pagerank    <kept> · 76 iterations · <time> · <date> · <age>

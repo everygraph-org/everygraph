@@ -43,7 +43,8 @@ static PARAMS: [Param; 7] = [
     Param::flag(
         DETERMINISTIC,
         true,
-        "the same communities at any thread count; false is faster and changes from run to run",
+        "the same communities at any thread count, for the same rows in the same order where \
+         the identifiers are text; false is faster and changes from run to run",
     ),
     Param::int(
         "seed",
@@ -106,7 +107,7 @@ pub(crate) static ENTRY: Entry = Entry {
     ..Entry::new(
         "communities",
         Category::Community,
-        "the community of each node, by Leiden",
+        "the community of each node, by Leiden, direction ignored",
         // The communities of a graph file are kept as its hierarchy
         // (`docs/spec/eg-communities.md`), not as a column.
         Returns::Fixed(

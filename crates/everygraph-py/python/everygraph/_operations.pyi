@@ -40,7 +40,7 @@ class Operations:
         """
 
     def communities(self, *, method: Literal["leiden"] = "leiden", resolution: float = 1.0, objective: Literal["modularity", "cpm"] = "modularity", iterations: int = 1, weight: bool | str = True, deterministic: bool = True, seed: int = 0, memory: Size | None = None, threads: int | None = None, dry_run: bool = False, progress: ProgressArg = True) -> Table | Plan:
-        """The community of each node, by Leiden.
+        """The community of each node, by Leiden, direction ignored.
 
         Columns: `node`, `community`.
             community: the number of the node's community, from 0 in the order of each community's smallest node
@@ -59,7 +59,7 @@ class Operations:
             objective: what is maximized: modularity, or the Constant Potts Model
             iterations: iterations of Leiden; at least 1
             weight: a column of the edges, whose sum over a connected pair is its weight. True: the weight column that the graph was read with, or without one its number of edges. False: every connected pair counts 1
-            deterministic: the same communities at any thread count; false is faster and changes from run to run
+            deterministic: the same communities at any thread count, for the same rows in the same order where the identifiers are text; false is faster and changes from run to run
             seed: seeds the visiting order, the sub-rounds and the ties; at least 0
 
         The file of the graph does not keep the result: the next call computes it again.

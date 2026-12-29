@@ -253,7 +253,7 @@ impl Info<'_> {
             .map_or_else(String::new, |n| printable(&n.to_string_lossy()));
         let mut t = format!("{}{dot}{}", style.bold(&name), size(file.source().len()));
         if let Some(created) = self.record.finished {
-            let _ = write!(t, "{dot}created {}", date(created));
+            let _ = write!(t, "{dot}created {} UTC", date(created));
             if let Some(input) = self.input_name() {
                 let _ = write!(t, " from {input}");
             }
@@ -328,10 +328,12 @@ impl Info<'_> {
             "\n  {}each block of {block}, when a run first reads it",
             label("checked")
         );
-        t.push_str("\n\n  computed so far\n");
-        if self.results.is_empty() {
-            t.push_str("    nothing yet\n");
-        }
+        t.push_str("\n\n  computed so far");
+        t.push_str(if self.results.is_empty() {
+            "\n    nothing yet\n"
+        } else {
+            ", dates in UTC\n"
+        });
         let labels: Vec<String> = self.results.iter().map(|r| self.label(r)).collect();
         let width = labels.iter().map(|l| l.chars().count()).max().unwrap_or(0) + 2;
         for (r, label) in self.results.iter().zip(&labels) {
