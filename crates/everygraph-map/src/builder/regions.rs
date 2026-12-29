@@ -18,16 +18,15 @@ use super::links::{Degrees, VALUES, chunk};
 use super::{BuildError, Request, invalid};
 use crate::array::{array, whole, whole_mut};
 use crate::egmap::geometry::Disc;
+use crate::egmap::hues::{COLOURED, Top, colour, hues};
 use crate::egmap::members::{MOST, Member, NONE, Standing};
-use crate::egmap::{Element, Ends, GREY, Level, MapWriter, RegionKind, Values, Wide};
+use crate::egmap::{Element, Ends, Level, MapWriter, RegionKind, Values, Wide};
 
 /// Ranks fit 16 bits: a parent of more children has no matrix (§ 5.3).
 const MAX_RANKS: usize = 65_535;
 /// Entries of the sibling graph that a reader decodes at once, about, and lists of a call.
 pub(super) const SIBLING_BATCH: usize = 4096;
 const LISTS: u32 = 64;
-/// The colours of the map (§ 3.2).
-const COLOURS: usize = 5;
 /// Leaves of which a task finds the main members.
 const LEAVES: NonZeroUsize = NonZeroUsize::new(256).expect("not zero");
 
@@ -51,17 +50,24 @@ where
 }
 
 impl Regions {
-    /// The colour of region `g`: grey in one that stands for what is left over, else that of the
-    /// child of the root around it, the next one for each, so that the largest, the first,
-    /// differ.
-    pub(super) fn colour(&self, mut g: usize) -> u8 {
-        while self.kind[g] != RegionKind::Aggregate {
-            if self.parent[g] == 0 {
-                return u8::try_from(g % COLOURS).unwrap_or(0);
-            }
-            g = self.parent[g] as usize;
+    /// The colour of each region (§ 3.2).
+    pub(super) fn colours(
+        &self,
+        discs: &NodeArray<Disc>,
+        memory: &Memory,
+    ) -> Result<NodeArray<u8>, BuildError> {
+        let tops = self.children(0).take(COLOURED).map(|g| Top {
+            disc: discs[g],
+            nodes: self.nodes[g].into(),
+            neutral: self.kind[g].is_left_over(),
+        });
+        let hues = hues(&tops.collect::<Vec<_>>());
+        let mut colours = array(memory, "map colours", self.count(), |_| 0_u8)?;
+        for g in 0..self.count() {
+            let parent = self.parent[g];
+            colours[g] = colour(g, self.kind[g], parent, colours[parent as usize], &hues);
         }
-        GREY
+        Ok(colours)
     }
 
     /// The levels of `tree` from the top: the modularity of each, whose partition is the regions
@@ -88,7 +94,8 @@ impl Regions {
             Level {
                 modularity: Some(if all > 0.0 { modularity } else { 0.0 }),
                 baseline: None,
-                weak: false,
+                // Nothing computes it yet (#456).
+                weak: None,
             }
         };
         Ok((1..=deepest).map(level).collect())

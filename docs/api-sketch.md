@@ -359,8 +359,9 @@ Each is written once and holds everywhere. § 3 says only what is particular to 
     An empty line is skipped. The fields of a table are read as those of an edge list:
     a row with another number of fields than the header stops the call, with its
     line. Where `node` is the only column, a row is one identifier, whole, also with a comma
-    in it. A `\t` or `\\` that a pipe wrote for a tab or a backslash is not turned back:
-    `--out FILE.csv` keeps both.
+    in it, unless it is in quotes. In a table whose columns tabs separate, `\t`, `\n`,
+    `\r` and `\\` are turned back into what a pipe wrote them for: every node that `run`
+    prints is the same node again.
 - **Unknown identifiers.** A call about one node raises `UnknownNode`. A call about many
   returns a row of nulls for each unknown one and counts them in `meta["unknown"]`. A set
   that is the input of a calculation (`personalize=`, and the sources of `reach`, planned
@@ -409,7 +410,7 @@ at its first instant, `t <= '2024-03-31'` ends at its last, and `t == d` is insi
 
 | Parameter | Command line | Default | Taken by | Meaning |
 |---|---|---|---|---|
-| `memory` | `--memory SIZE` | the smaller of four fifths of the memory that the process may use (its cgroup or job limit, else the machine's) and what is free less a reserve (`docs/ux-contract.md` P-11) | everything that is planned | The most memory that the engine may own. One call's value limits that call. It does not count what the program around the engine allocates, nor the pages of the graph file that the system maps from disk and can drop at any moment. An operation that cannot fit is refused before it starts, and one that starts stays inside. The nodes that a call is given are held in its budget, and an open graph in that of the process. A budget above all the memory of the machine is an error; one above what is free is honoured, and the plan says so (P-16, P-17). It changes how an operation runs, never its result. |
+| `memory` | `--memory SIZE` | the smallest of four fifths of the memory that the process may use (its cgroup or job limit, else the machine's), what the machine has free less 1 GiB for the other programs, and what the limit leaves (`docs/ux-contract.md` P-11) | everything that is planned | The most memory that the engine may own. One call's value limits that call. It does not count what the program around the engine allocates, nor the pages of the graph file that the system maps from disk and can drop at any moment. An operation that cannot fit is refused before it starts, and one that starts stays inside. The nodes that a call is given are held in its budget, and an open graph in that of the process. A budget above all the memory of the machine is an error; one above what is free is honoured, and the plan says so (P-16, P-17). It changes how an operation runs, never its result. |
 | `threads` | `--threads N` | the physical cores that the process may use | everything that is planned | The most threads. The planner may use fewer: a small graph, or a budget that does not hold them all. It never uses the second hardware thread of a core by itself (ADR 0013). It never changes a deterministic result. |
 | `temp_dir` | `--temp-dir DIR` | the directory of the output file; for an operation that writes no file, the directory of the graph; for a graph in memory, the temporary directory of the system | `eg.read`, `eg.open`, `ingest`; `run` and `export` (planned #247) | The scratch root: where a job makes its hidden directory `.everygraph-ID`. In Python a graph keeps the one that it was read or opened with. Scratch on a file system in memory counts against the budget (P-18). |
 | `dry_run` | `--dry-run` | `False` | the whole-graph algorithms, `ingest`; `eg.read` (planned #464) | Return the `Plan` (§ 3.9), or print it. Run nothing, write nothing. |
@@ -745,6 +746,11 @@ def read(
     weight: str | int | None = None,
     time: str | int | None = None,
     time_unit: Literal["s", "ms", "us", "ns"] | None = None,
+    time_format: str | None = None,
+    header: bool | None = None,
+    skip_lines: int = 0,
+    separator: str | None = None,
+    decimal: Literal[".", ","] | None = None,
     directed: bool | None = None,
     self_loops: Literal["drop", "keep"] = "drop",
     duplicates: Literal["events", "collapse", "sum"] = "events",
@@ -797,10 +803,15 @@ understood, and the plan and the progress when the read is long.
 |---|---|
 | `data` | The path of a text: CSV, TSV or fields separated by spaces, plain, `.gz` or `.zst`. Or Parquet: a file, a folder of files, or a pattern of their names (§ 3.1.1). GraphML, GEXF, Matrix Market (planned #85); a table in memory (planned #1025). A `.eg` file is refused here: `eg.open` opens it. |
 | `nodes`, `node_id` | A table of nodes in Parquet, named in the same way, and the column of its identifiers, by name or position. Each identifier is a node, also with no edge. Left out, `node_id` is `id`, else `node`, else the first column. The other columns are ignored, and listed (their values: planned #839). |
-| `source`, `target` | The columns of the two ends, by the name in the header or the position from 1 (a header name that is a number comes first). Left out: `from`/`to`, `source`/`target` or `src`/`dst`, else the first two that have a name. |
+| `source`, `target` | The columns of the two ends, by the name in the header or the position from 1 (a header name that is a number comes first). Left out: a pair of names that says a direction (`from`/`to`, `payer`/`payee`; the list is in `docs/spec/graph-semantics.md` § 2.2), else the first two that have a name. |
 | `weight`, `time` | Optional columns, named in the same way. They become the weight and the time of the graph. The other columns are ignored, and listed (all of them: planned #839). |
 | `time_unit` | What the numbers of the time column count since 1970. Without it whole numbers stay as they are written, and a number with a fraction is refused. ISO 8601 dates take no unit. |
-| `directed` | `None`: what a comment at the head says (`# Directed graph`, KONECT's `% asym`), else directed when the columns are named like a direction (the names above), else undirected. The summary says which and why. |
+| `time_format` | How dates that are not ISO 8601 are written: `"%d/%m/%Y"`, with `%d %m %b %B %Y %y %H %I %p %M %S %f %z` of `strptime`, the months in English. Without it such a column is refused, with each format that reads it. |
+| `header` | Whether the first line has the names of the columns. `None`: by its words, and the summary says which, with the option for the opposite where they do not decide. |
+| `skip_lines` | The lines above the table that are passed over: a title. |
+| `separator` | The character between the columns, or `"tab"` or `"space"`. `None`: tab, comma, semicolon or `\|`, whichever makes a table, else blanks; where two may, the file is refused with each of them. |
+| `decimal` | The mark before the decimals of the weight, `"."` or `","`. `None`: as its numbers say; where they do not, `1.500`, the file is refused with both readings. |
+| `directed` | `None`: what a comment at the head says (`# Directed graph`, KONECT's `% asym`), else directed when the columns are named like a direction (the names above), else undirected. The summary and the graph say which, why, and the option for the opposite. |
 | `self_loops` | `"drop"` leaves out the edges from a node to itself and counts them. `"keep"` keeps them. |
 | `duplicates` | What to do with several edges between one pair (on an undirected graph `a,b` and `b,a` are one pair). `"events"` keeps each one, and the algorithms read the pair once with its weight. `"collapse"` keeps the first in input order, with its columns, and counts the others as dropped. `"sum"` keeps one edge with the sum of the weights, the number of edges (`edges`) and the first and last time. |
 | `ids` | How identifiers are read. `"auto"` chooses from the first rows (§ 2.2); a value that does not fit is an invalid row, reported with its line. `"uint64"` and `"int64"` read decimal integers, and count those that lose a zero at the start. `"string"` keeps each one as it is written. |
@@ -980,11 +991,15 @@ A graph prints its headline and its kind:
 ```text
 >>> eg.open("transfers.eg")
 transfers.eg · 9.3 GB · 212,418,907 nodes · 1,830,397,917 edges
-  edges     directed
+  header    from, to, value, block_time, gas, nonce, input
+  edges     directed (from the column names)
+            to change: read it again with directed=False
   format    0.2: a later version may not open this file; keep your data
 >>> eg.read("friends.csv")
 Graph in memory · 68,304 nodes · 999,962 edges
-  edges     undirected
+  header    user, friend
+  edges     undirected (nothing says a direction)
+            to change: read it again with directed=True
 ```
 
 **What it prints.** `everygraph info` prints the text below, and `g.info()` will print the
@@ -1709,7 +1724,7 @@ An option means on every command what § 2.4 says of its parameter.
 
 | Command | Its own options |
 |---|---|
-| `ingest` | `--nodes FILE`, `--node-id COLUMN`: a table of nodes. `--source`, `--target`, `--weight`, `--time COLUMN`: each a name in the header or a position from 1. `--time-unit s\|ms\|us\|ns`, `--directed`, `--undirected`, `--self-loops drop\|keep`, `--duplicates events\|collapse\|sum`, `--ids auto\|uint64\|int64\|string`, `--no-comments`, `--skip-invalid` |
+| `ingest` | `--nodes FILE`, `--node-id COLUMN`: a table of nodes. `--source`, `--target`, `--weight`, `--time COLUMN`: each a name in the header or a position from 1. `--time-unit s\|ms\|us\|ns`, `--time-format FORMAT`, `--header yes\|no`, `--skip-lines N`, `--separator C`, `--decimal .\|,`, `--directed`, `--undirected`, `--self-loops drop\|keep`, `--duplicates events\|collapse\|sum`, `--ids auto\|uint64\|int64\|string`, `--no-comments`, `--skip-invalid` |
 | `run pagerank` | `--damping X`, `--tol X`, `--max-iter N`, `--precision full\|low`; `--personalize FILE`, a set of nodes (§ 2.2) |
 | `run components` | `--strong` |
 | `run bfs` | `--direction out\|in\|both`, `--max-hops N` |
@@ -1750,7 +1765,9 @@ One result has three forms, chosen as `docs/ux-contract.md` § 2.2 says:
 - **Piped**: every row, separated by tabs, with a header row, plain numbers, full
   identifiers and no footer. With `--top N`, those rows. A tab, a newline, a carriage
   return or a backslash inside a value is written `\t`, `\n`, `\r` or `\\`, as
-  PostgreSQL's `COPY` does, so that each row is one line.
+  PostgreSQL's `COPY` does, so that each row is one line. A value that starts or ends with a
+  blank, or starts with a `"`, is in quotes, with `""` for each quote in it, so that the file
+  gives the same nodes back (§ 2.2).
 - **`--json`**: exactly one JSON document in every outcome (S-2). `run` and `query` give
   the result document below. `ingest`, `export`, `compact` and `map`, which make a file,
   give the file document of `docs/ux-contract.md` § 4.7. `--dry-run` and `explain` give
@@ -2054,7 +2071,8 @@ when there is none. Times are ISO 8601 in UTC.
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "engine", "finished", "seconds", "inputs", "counts", "dropped"
+        "engine", "finished", "seconds", "inputs", "read", "counts",
+        "dropped"
       ],
       "properties": {
         "engine": {"type": "string"},
@@ -2071,6 +2089,12 @@ when there is none. Times are ISO 8601 in UTC.
               "bytes": {"$ref": "#/$defs/count"}
             }
           }
+        },
+        "read": {
+          "oneOf": [
+            {"type": "null"},
+            {"$ref": "urn:everygraph:schema:file:1#/properties/read"}
+          ]
         },
         "counts": {"$ref": "#/$defs/counts"},
         "dropped": {"$ref": "#/$defs/counts"}
@@ -2155,6 +2179,8 @@ After `run pagerank`, with the sections of the dictionary left out:
     "finished": "2026-11-26T06:57:04Z",
     "seconds": 4.2,
     "inputs": [{"name": "com-lj.ungraph.txt.gz", "bytes": 123969047}],
+    "read": {"header": null, "first_row": "0, 1", "header_from": "words",
+             "directed": false, "directed_from": "comment"},
     "counts": {"nodes": 3997962, "edges": 34681189, "rows": 34681189},
     "dropped": {"self_loops": 0}
   },
@@ -2291,6 +2317,7 @@ stubs of § 3 and against `everygraph --json-usage`.
 | `overwrite=`, `--overwrite` | yes | — |
 | `out=`, `--out` | yes | 1, 6 |
 | `source=`, `target=`, `time=`, `time_unit=`, `directed=`, `comments=`, `skip_invalid=`; `--source`, `--target`, `--time`, `--time-unit`, `--directed`, `--undirected`, `--no-comments`, `--skip-invalid` | yes | 2 |
+| `time_format=`, `header=`, `skip_lines=`, `separator=`, `decimal=`; `--time-format`, `--header`, `--skip-lines`, `--separator`, `--decimal` | yes | — |
 | `self_loops=`, `duplicates=`, `ids=`; `--self-loops`, `--duplicates`, `--ids` | yes | — |
 | `weight=`, `--weight`, `--no-weight` | yes | 2 |
 | `node_types=`, `--node-types`; `node_type=` of `top()`, `--node-type` | planned #984 | — |

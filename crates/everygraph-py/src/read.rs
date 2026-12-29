@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use everygraph_core::{Budget, ByteSource, Memory, par};
 use everygraph_engine::planner::{self, Origin, RefusedAt, Request};
+use everygraph_engine::weights::Total;
 use everygraph_format::container::Provenance;
 use everygraph_host::build::{self, Asked, AskedRun, NotAdmitted, PrepareError, Prepared};
 use everygraph_host::message::{self, PythonCall};
@@ -21,7 +22,9 @@ use everygraph_ingest::build::{BuildError, BuildPhase, Duplicates, Report, Sampl
 use everygraph_ingest::native::{
     self, Call, Held, Leftover, Output, ResumePoint, Spec, WriteError, Written,
 };
-use everygraph_ingest::text::{IdType, OnInvalid, TextOptions, TimeUnit};
+use everygraph_ingest::text::{
+    Decimal, Delimiter, Header, IdType, OnInvalid, TextOptions, TimeFormat, TimeUnit,
+};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
@@ -79,6 +82,11 @@ pub(crate) struct Arguments {
     self_loops: String,
     duplicates: String,
     ids: String,
+    time_format: Option<String>,
+    header: Option<bool>,
+    skip_lines: u64,
+    separator: Option<String>,
+    decimal: Option<String>,
     comments: bool,
     skip_invalid: bool,
     threads: Option<NonZeroUsize>,
@@ -101,6 +109,16 @@ impl Arguments {
                 weight: self.weight,
                 time: self.time,
                 time_unit: self.time_unit.as_deref().and_then(TimeUnit::named),
+                time_format: self.time_format.as_deref().and_then(TimeFormat::new),
+                header: match self.header {
+                    None => Header::Auto,
+                    Some(true) => Header::Present,
+                    Some(false) => Header::Absent,
+                },
+                skip_lines: self.skip_lines,
+                delimiter: (self.separator.as_deref().and_then(Delimiter::named))
+                    .unwrap_or_default(),
+                decimal: self.decimal.as_deref().and_then(Decimal::named),
                 ids: IdType::named(&self.ids).unwrap_or_default(),
                 comments: self.comments,
                 on_invalid: match self.skip_invalid {
@@ -128,6 +146,18 @@ impl Arguments {
         };
         read.into()
     }
+}
+
+/// Whether `eg.read` takes `name` as a separator.
+#[pyfunction]
+pub(crate) fn is_separator(name: &str) -> bool {
+    Delimiter::named(name).is_some()
+}
+
+/// Whether `eg.read` takes `text` as a format of times.
+#[pyfunction]
+pub(crate) fn is_time_format(text: &str) -> bool {
+    TimeFormat::new(text).is_some()
 }
 
 /// Where the graph goes.
@@ -586,11 +616,7 @@ fn make(
         admitted = build.copy(&job, input, admitted, &opening.memory)?;
     }
     let (written, report) = build.write(&job, input, admitted, target)?;
-    let made = Made {
-        written: native::written(&job.wrote(), report.edges).to_string(),
-        changes: render::changes(&report, input.reader.layout(), &ask.read.path),
-        report,
-    };
+    let phases = native::written(&job.wrote(), report.edges).to_string();
     drop(job);
     let opener = run.opener(&ask.again, RefusedAt::Checkpoint);
     let graph = match written {
@@ -598,6 +624,16 @@ fn make(
         Written::Memory(bytes) => graph::in_memory(bytes, opener),
     }
     .map_err(Fail::begun)?;
+    // What cannot be read of the graph now is not said.
+    let weights = Total::of(graph.file().container(), graph.memory())
+        .ok()
+        .flatten();
+    let (layout, path) = (input.reader.layout(), &ask.read.path);
+    let made = Made {
+        written: phases,
+        changes: render::changes(&report, layout, path, weights.as_ref()),
+        report,
+    };
     Ok((graph, Some(made)))
 }
 

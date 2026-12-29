@@ -102,7 +102,7 @@ fn an_export_names_the_command_that_reads_it_as_the_same_graph() {
         );
         // The summary of an ingest without options says why it has a direction.
         let plan = run(&dir, &["ingest", "again.csv", "--dry-run"]);
-        let edges = "  edges     directed (from the column names)";
+        let edges = "  edges     directed (from the column names; ";
         assert!(stdout(&plan).contains(edges), "{}", stdout(&plan));
         let command = next.unwrap_or("everygraph ingest again.csv");
         ok(&dir, &command.split(' ').skip(1).collect::<Vec<_>>());

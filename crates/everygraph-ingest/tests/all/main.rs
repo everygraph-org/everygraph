@@ -18,11 +18,15 @@ mod dataset;
 mod faults;
 mod golden;
 mod graph;
+mod header;
 mod native;
 mod parquet;
 mod read_back;
+mod records;
 mod resume;
 mod retention;
+mod separators;
+mod spreadsheet;
 #[path = "../support/mod.rs"]
 mod support;
 mod table;

@@ -209,6 +209,7 @@ fn names_to_come_are_left_out_and_said() {
             "view: unit days",
             "view: step sample",
             "hierarchy: origin federation",
+            "weight: kind product",
             "layout: kind hyperbolic",
             "measure m1: kind median, type decimal256",
             "measure m4: kind sum, type decimal512",

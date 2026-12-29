@@ -7,20 +7,17 @@
 //! where it belongs is a sum over the file: of the marks of what begins in the tiles, less those
 //! of the tiles in which it should.
 
-use std::collections::hash_map::DefaultHasher;
-use std::hash::Hasher;
-
 use everygraph_core::{ByteSource, NodeArray, usize_of, widen};
 
 use super::super::geometry::{
     Disc, LAST_QUARTER, NEVER, apart, covers, inside, near, pixels, placed, size,
 };
-use super::super::members::MOST;
+use super::super::members::{MOST, NONE};
 use super::super::metadata::{LayoutKind, ZoomRule};
 use super::super::pmtiles::Entry;
 use super::super::read::MapReader;
-use super::super::{CLOSER, EgmapError, GREY, Line, MAX_ZOOM, Node, Tile, malformed, tile_id};
-use super::{Dense, Region, UNKNOWN, digest};
+use super::super::{CLOSER, EgmapError, MAX_ZOOM, Node, Tile, malformed, tile_id};
+use super::{Dense, Region, UNKNOWN, digest, says};
 
 /// What a tile must be.
 struct Rules {
@@ -39,20 +36,16 @@ type Place = (u8, u32, u32);
 /// What is kept of a tile for those below it.
 struct Above {
     at: Place,
-    /// Its regions, the covering one too, each with the number of its lines.
-    regions: Vec<(u32, u8)>,
+    /// Its regions, the covering one too.
+    regions: Vec<u32>,
     nodes: Vec<(u32, Disc)>,
 }
 
 impl Above {
     fn new(t: &Tile) -> Self {
-        let mut regions: Vec<(u32, u8)> = t.regions.iter().map(|g| (g.id, 0)).collect();
-        for line in &t.lines {
-            regions[usize_of(line.region)].1 += 1;
-        }
         Self {
             at: (t.z, t.x, t.y),
-            regions,
+            regions: t.regions.iter().map(|g| g.id).collect(),
             nodes: t.nodes.iter().map(|v| (v.id, v.disc())).collect(),
         }
     }
@@ -63,21 +56,16 @@ impl Above {
     }
 }
 
-/// What begins in a tile (§ 3.5): a region, a node, or a line of a region.
+/// What begins in a tile (§ 3.5).
 #[derive(Clone, Copy)]
 enum What {
     Region,
     Node,
-    Line(usize),
 }
 
 /// The mark of `what` of entity `id` in tile `at`.
 fn mark(what: What, id: u32, (z, x, y): Place) -> u64 {
-    let what = match what {
-        What::Region => 0,
-        What::Node => 1,
-        What::Line(line) => 2 + widen(line),
-    };
+    let what = u64::from(matches!(what, What::Node));
     let tile = u64::from(x) << 32 | u64::from(y);
     digest(&[what << 40 | u64::from(z) << 32 | u64::from(id), tile])
 }
@@ -131,9 +119,15 @@ impl<S: ByteSource> MapReader<S> {
     /// Reads every tile. Sets the bit of each map position whose node a tile has, and gives
     /// the sum of the digests of these nodes, as [`check_nodes`](Self::check_nodes) takes it.
     pub(super) fn check_tiles(&self, dense: &mut Dense) -> Result<u64, EgmapError> {
-        if let Some(mut main) = self.optional("regions.main") {
-            for g in 0..dense.room.len() {
-                dense.room[g][0] = main.get(widen(MOST * g))?;
+        // A region without a name of its own has that of its main node. A summary map has no main
+        // nodes (§ 7).
+        let mut main = self.optional("regions.main");
+        for g in 0..dense.room.len() {
+            let first = (main.as_mut()).map_or(Ok(NONE), |main| main.id(widen(MOST * g)))?;
+            dense.room[g][0] = first.into();
+            let r = &mut dense.regions[g];
+            if first == NONE && r.says == 0 {
+                r.says = says("", 0);
             }
         }
         let metadata = self.metadata();
@@ -167,7 +161,7 @@ impl<S: ByteSource> MapReader<S> {
                 let p = dense.position[usize_of(v.id)].into();
                 let g = &mut dense.regions[usize_of(v.region)];
                 let placed = !rules.nested || inside(v.disc(), g.disc);
-                if !g.own().contains(&p) || !paint(g, v.colour) || !placed {
+                if !g.own().contains(&p) || v.colour != g.colour || !placed {
                     return Err(malformed(format!(
                         "node {} disagrees with its region (map position, colour or disc)",
                         v.id
@@ -185,9 +179,6 @@ impl<S: ByteSource> MapReader<S> {
                         "the name of node {} is on a box, and it is not the main node of its region",
                         v.id
                     )));
-                }
-                if let Some(q) = v.z_on.filter(|_| main) {
-                    g.ends = g.ends.min(q);
                 }
                 rules.label("node", v.id, v.z_on)?;
                 rules.label("node", v.id, v.z_below)?;
@@ -245,13 +236,7 @@ impl<S: ByteSource> MapReader<S> {
 fn beginnings(t: &Tile) -> impl Iterator<Item = (What, u32)> + '_ {
     let regions = t.regions.iter().filter(|g| g.zmin == t.z);
     let nodes = t.nodes.iter().filter(|v| v.zmin == t.z);
-    let lines = t.lines.chunk_by(|a, b| a.region == b.region);
-    let lines = lines.flat_map(|of| (0..).zip(of));
-    let lines = lines.filter(|(_, l)| Line::begins(l.z_on) == t.z);
-    let lines = lines.map(|(i, l)| (What::Line(i), t.regions[usize_of(l.region)].id));
-    (regions.map(|g| (What::Region, g.id)))
-        .chain(nodes.map(|v| (What::Node, v.id)))
-        .chain(lines)
+    (regions.map(|g| (What::Region, g.id))).chain(nodes.map(|v| (What::Node, v.id)))
 }
 
 /// The digest of a node at map position `p`, as a tile has it and as the arrays do.
@@ -275,19 +260,13 @@ fn fingerprint(v: &Node, name: &str) -> u64 {
             0,
             0,
         ]),
-        text(name),
+        says(name, 0),
     ])
 }
 
 /// A quarter that may never come, as the check keeps it.
 fn quarter_of(q: Option<u8>) -> u8 {
     q.unwrap_or(UNKNOWN)
-}
-
-fn text(s: &str) -> u64 {
-    let mut h = DefaultHasher::new();
-    h.write(s.as_bytes());
-    h.finish()
 }
 
 fn two_records(what: &str, id: u32) -> EgmapError {
@@ -298,14 +277,6 @@ fn two_records(what: &str, id: u32) -> EgmapError {
 
 fn placed_at(disc: Disc, (z, x, y): Place) -> bool {
     placed(disc, z, x, y)
-}
-
-/// Takes `colour` as that of `r`, which is grey or not; whether no other was.
-fn paint(r: &mut Region, colour: u8) -> bool {
-    if r.colour == UNKNOWN {
-        r.colour = colour;
-    }
-    r.colour == colour && r.grey == (colour == GREY)
 }
 
 /// Whether a region in region `g`, drawn at the zoom of the tile `at`, covers that.
@@ -325,7 +296,7 @@ impl Rules {
         for g in &t.regions {
             let r = &mut regions[usize_of(g.id)];
             let row = (r.disc, u64::from(r.nodes), r.kind, r.depth);
-            if (g.disc(), g.nodes, g.kind.code(), g.depth) != row || !paint(r, g.colour) {
+            if (g.disc(), g.nodes, g.kind.code(), g.depth) != row || g.colour != r.colour {
                 return Err(malformed(format!(
                     "region {} has another disc, count, kind, depth or colour in a tile",
                     g.id
@@ -337,28 +308,36 @@ impl Rules {
                     g.id
                 )));
             }
-            self.label("region", g.id, g.z_top)?;
-            let [z_nodes, z_top, z_off] = [g.z_nodes, g.z_top, g.z_off].map(quarter_of);
-            let own = (g.zmin, z_nodes, z_top, z_off);
+            let places = [g.z_on, g.z_full, g.z_top, g.z_edge];
+            for from in places {
+                self.label("region", g.id, from)?;
+            }
+            let end = Some(g.end(&self.zoom, self.nodes)).filter(|&q| q <= LAST_QUARTER);
+            if g.z_off != end {
+                return Err(malformed(format!(
+                    "the label of region {} does not end at its z_off",
+                    g.id
+                )));
+            }
+            let own = (g.zmin, quarter_of(g.z_nodes), places.map(quarter_of));
             if !r.seen {
-                (r.zmin, r.z_nodes, r.z_top, r.z_off) = own;
-                r.ends = r.ends.min(g.end(&self.zoom, self.nodes));
+                (r.zmin, r.z_nodes, r.label) = own;
                 r.seen = true;
             }
-            if (r.zmin, r.z_nodes, r.z_top, r.z_off) != own {
+            if (r.zmin, r.z_nodes, r.label) != own {
                 return Err(two_records("region", g.id));
             }
-        }
-        for lines in t.lines.chunk_by(|a, b| a.region == b.region) {
-            let id = t.regions[usize_of(lines[0].region)].id;
-            let r = &mut regions[usize_of(id)];
-            for (i, line) in lines.iter().enumerate() {
-                let own = (line.z_on, text(&t.strings[usize_of(line.text)]));
-                if r.lines[i] == UNKNOWN {
-                    (r.lines[i], r.texts[i]) = own;
+            if g.z_on.is_some() || g.merged > 0 {
+                let own = says(&t.strings[usize_of(g.name)], g.merged);
+                if r.says == 0 {
+                    r.says = own;
                 }
-                if (r.lines[i], r.texts[i]) != own {
-                    return Err(two_records("a line of region", id));
+                if r.says != own {
+                    return Err(malformed(format!(
+                        "region {} says another name or count of small regions than the arrays, \
+                         or than another tile",
+                        g.id
+                    )));
                 }
             }
         }
@@ -395,10 +374,10 @@ impl Rules {
             return bad("has a covering region, and the layout is not of nested discs".into());
         }
         let deepest = regions[usize_of(t.cover)].depth;
-        for &(g, _) in old {
+        for &g in old {
             let r = &regions[usize_of(g)];
             if placed_at(r.disc, at) {
-                if own.regions.binary_search_by_key(&g, |&(id, _)| id).is_err() {
+                if own.regions.binary_search(&g).is_err() {
                     return bad(format!(
                         "lacks region {g}, which the one above it has there"
                     ));
@@ -420,23 +399,9 @@ impl Rules {
                 return bad(format!("has node {}, and the one above it has not", v.id));
             }
         }
-        let mut lines = &t.lines[..];
-        for (record, &(g, count)) in t.regions.iter().zip(&own.regions) {
-            let before = old.binary_search_by_key(&g, |&(id, _)| id).ok();
-            if before.is_none() && record.zmin < t.z {
-                return bad(format!("has region {g}, and the one above it has not"));
-            }
-            let off = record.z_off.is_some_and(|off| off + 2 <= 4 * t.z);
-            let (its, rest) = lines.split_at(usize::from(count));
-            lines = rest;
-            let kept = if off {
-                0
-            } else {
-                before.map_or(0, |i| usize::from(old[i].1))
-            };
-            let new = its.get(kept..).map(|new| new.iter());
-            if new.is_none_or(|mut new| new.any(|l| Line::begins(l.z_on) != t.z)) {
-                return bad(format!("has not the lines of region {g} that are on"));
+        for g in t.regions.iter().filter(|g| g.zmin < t.z) {
+            if old.binary_search(&g.id).is_err() {
+                return bad(format!("has region {}, and the one above it has not", g.id));
             }
         }
         Ok(())
@@ -493,7 +458,7 @@ impl Rules {
         const LARGE: f64 = 1024.0;
         if z > 0 && pixels(disc.2.into(), 4 * z) >= LARGE {
             return Err(malformed(format!(
-                "{what} {id} has {LARGE} pixels or more where it, or a line of it, begins"
+                "{what} {id} has {LARGE} pixels or more where it begins"
             )));
         }
         let rows = near(disc.1, disc.2, z);
@@ -501,7 +466,7 @@ impl Rules {
         Ok(columns.flat_map(move |x| rows.clone().map(move |y| (z, x, y))))
     }
 
-    /// The sum of the marks of region `g` and of its lines, in the tiles in which they begin.
+    /// The sum of the marks of region `g` in the tiles in which it begins.
     fn should_begin(&self, g: usize, regions: &NodeArray<Region>) -> Result<u64, EgmapError> {
         let r = &regions[g];
         let mut sum = 0_u64;
@@ -509,25 +474,20 @@ impl Rules {
             return Ok(sum);
         }
         let id = u32::try_from(g).unwrap_or(u32::MAX);
-        let lines = r.lines.iter().take_while(|&&q| q != UNKNOWN).enumerate();
-        let lines = lines.map(|(i, &q)| (What::Line(i), Line::begins(q)));
-        for (what, z) in std::iter::once((What::Region, r.zmin)).chain(lines) {
-            for at in self.around("region", id, r.disc, z)? {
-                let holds = placed_at(r.disc, at)
-                    || self.nested
-                        && covers(r.disc, at.0, at.1, at.2)
-                        && !covered_within(regions, g, at);
-                if holds {
-                    sum = sum.wrapping_add(mark(what, id, at));
-                }
+        for at in self.around("region", id, r.disc, r.zmin)? {
+            let holds = placed_at(r.disc, at)
+                || self.nested
+                    && covers(r.disc, at.0, at.1, at.2)
+                    && !covered_within(regions, g, at);
+            if holds {
+                sum = sum.wrapping_add(mark(What::Region, id, at));
             }
         }
         Ok(sum)
     }
 
-    /// What all the tiles together say of the regions: that each is drawn, the colour of those
-    /// in one child of the root, and from which zoom the nodes of each are drawn. Each region
-    /// gives its own to its parent, which has a lower id.
+    /// What all the tiles together say of the regions: that each is drawn, and from which zoom the
+    /// nodes of each are drawn. Each region gives its own to its parent, which has a lower id.
     fn whole(&self, regions: &mut NodeArray<Region>) -> Result<(), EgmapError> {
         for i in (1..regions.len()).rev() {
             let r = regions[i];
@@ -539,25 +499,8 @@ impl Rules {
                     "the first zoom of the nodes of region {i} is not its z_nodes"
                 )));
             }
-            if r.seen
-                && r.z_off
-                    != Some(r.ends)
-                        .filter(|&q| q <= LAST_QUARTER)
-                        .unwrap_or(UNKNOWN)
-            {
-                return Err(malformed(format!(
-                    "the label of region {i} does not end at its z_off"
-                )));
-            }
             let parent = &mut regions[usize_of(r.parent)];
             parent.z_first = parent.z_first.min(r.z_first);
-            let same = r.parent == 0 || r.grey || r.colour == UNKNOWN || paint(parent, r.colour);
-            if !same {
-                return Err(malformed(format!(
-                    "the regions in region {} have two colours",
-                    r.parent
-                )));
-            }
         }
         Ok(())
     }

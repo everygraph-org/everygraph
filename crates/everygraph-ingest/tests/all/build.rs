@@ -802,6 +802,7 @@ fn a_first_row_longer_than_the_layout_sample_builds() {
                 MemorySource::new(text.as_bytes()),
                 &TextOptions {
                     delimiter: Delimiter::Byte(b'\t'),
+                    header: Header::Absent,
                     ..TextOptions::default()
                 },
                 1 << 22,
@@ -1539,7 +1540,7 @@ fn a_row_left_out_makes_no_node() {
 /// other rules.
 #[test]
 fn the_parameters_name_each_rule_that_makes_another_graph() {
-    use everygraph_ingest::text::{Header, IdType::*, OnInvalid, TimeUnit::*};
+    use everygraph_ingest::text::{IdType::*, OnInvalid, TimeUnit::*};
     let base = TextOptions {
         time: Some("3".into()),
         on_invalid: OnInvalid::Skip,
@@ -1649,7 +1650,7 @@ fn direction_is_inferred_from_a_comment_and_the_column_names() {
         (true, DirectedFrom::Caller)
     );
     assert_eq!(
-        infer_direction(&layout("% asym\na,b"), None),
+        infer_direction(&layout("% asym\n3 4"), None),
         (true, DirectedFrom::Comment("% asym"))
     );
 }

@@ -5,7 +5,7 @@
 import axe from "axe-core";
 import { expect, type Locator, type Page } from "@playwright/test";
 import type { Camera, Entity } from "../../src/view/view.ts";
-import { BAR, PANEL, percent, written } from "../../src/words.ts";
+import { BAR, ofSplit, PANEL, percent, written } from "../../src/words.ts";
 import { graphFile, type Names } from "../graph-file.ts";
 import { answerRange, type Server } from "../server.ts";
 import { counted, dumpOf } from "../unit/expected.ts";
@@ -17,6 +17,9 @@ const serves = async (server: Server, graph: Graph, names?: Names): Promise<void
   const map = await graphFile(graph, undefined, names);
   server.answer = (request, response) => answerRange(request, response, map);
 };
+/** What is said of the splits of a map without their strength, and of one of `full`, whose fixture has these numbers. */
+const NOT_COMPUTED = " The strength of the groups and of their splits was not computed.";
+const splitOfFull = (id: number): string => ` ${ofSplit({ isWeak: id % 2 === 1, bits: [1000.5 + id, 1200.25 - id] }, id === 0)}`;
 const open = { hasOwnLines: true, hasPanel: true, width: 1440, height: 900 } as const;
 const camera = (viewer: Page): Promise<Camera> => viewer.evaluate(() => window.map.state.camera);
 const selection = (viewer: Page): Promise<Entity | null> => viewer.evaluate(() => window.map.state.selection);
@@ -90,7 +93,7 @@ test("what is inside the groups, in the circle of the small ones and between add
   // The two links between two small groups are in the circle, and in no group.
   expect(await parts()).toEqual([["Inside the groups drawn one by one", 3 * RING], ["In the circle of small groups", 7], ["Between what is drawn", 25]]);
   expect(TOWN.links.length).toBe(3 * RING + 7 + 25);
-  await expect(viewer.locator(".panel .said")).toHaveText("53 % of the links stay inside the groups that are drawn one by one.");
+  await expect(viewer.locator(".panel .said")).toHaveText(`53 % of the links stay inside the groups that are drawn one by one.${NOT_COMPUTED}`);
   server.answer = answerRange;
   await drawn(viewer, server, "meeting", open);
   expect(await parts()).toEqual([["Inside the groups", 13], ["Between them", 1]]);
@@ -231,13 +234,16 @@ test("the sentences are right for a graph with directions, without them, with a 
     const by = name === "grouped" ? ", by events" : "";
     const { held: [inside, all], groups, strongest } = maps.get(`${name}.egmap`)!.overview;
     await drawn(viewer, server, name, open);
-    await expect(whole, name).toHaveText(`${part(inside, all)} of the links stay inside a group${by}.`);
+    await expect(whole, name).toHaveText(`${part(inside, all)} of the links stay inside a group${by}.${name === "full" ? splitOfFull(0) : NOT_COMPUTED}`);
     const nodes = await viewer.evaluate(() => window.map.source.about.nodes);
     for (const [i, [group, size]] of groups.entries()) {
-      await select(viewer, { kind: "region", id: Number(group.split(" ")[1]) });
+      const id = Number(group.split(" ")[1]);
+      await select(viewer, { kind: "region", id });
       const [most, out, ends] = strongest[i]!;
       const said = await whole.innerText();
-      expect(said, `${name}: ${group}`).toMatch(/^[\d,]+ nodes, \d+ % of the graph\. Most joined to the group .+: .+ of its links to the outside( each)?(, by events)?\.$/);
+      // Each group of the first level of `full` is split.
+      expect(/ Its split .*/.exec(said)?.[0], `${name}: ${group}`).toBe(name === "full" ? splitOfFull(id) : undefined);
+      expect(said.replace(/ Its split .*/, ""), `${name}: ${group}`).toMatch(/^[\d,]+ nodes, \d+ % of the graph\. Most joined to the group .+: .+ of its links to the outside( each)?(, by events)?\.$/);
       expect(said).toContain(`${size} nodes, ${part(size, nodes)} of the graph`);
       expect(said, `${name}: ${group}`).toContain(`: ${part(most, out)} of its links to the outside${ends > 1 ? " each" : ""}${by}.`);
     }
@@ -245,7 +251,7 @@ test("the sentences are right for a graph with directions, without them, with a 
   for (const [name, title, said] of [
     ["no-edge", "1 group", "All its nodes are in one group. It has no links."], ["one-node", "1 group", "All its nodes are in one group. It has no links."],
     ["two-nodes", "1 group", "All its nodes are in one group."], ["empty", "0 nodes", "This graph has no nodes."],
-    ["summary", "3 groups", "A summary: it has the groups, and no single node or link."],
+    ["summary", "3 groups", `A summary: it has the groups, and no single node or link.${splitOfFull(0)}`],
   ] as const) {
     await drawn(viewer, server, name, open);
     await expect(viewer.locator(".panel h2"), name).toHaveText(title);
@@ -369,7 +375,7 @@ test("a sum of 0 is no graph without links, and no share is made of what may be 
   await serves(server, row([2, 2], none, { hasAmounts: true }));
   await drawn(viewer, server, "meeting", open);
   await expect(viewer.locator(".top .title span")).toHaveText("4 nodes · 4 links");
-  await expect(saidIn(viewer)).toHaveText("50 % of the links stay inside a group.");
+  await expect(saidIn(viewer)).toHaveText(`50 % of the links stay inside a group.${NOT_COMPUTED}`);
   expect(await parts()).toEqual(["Inside the groups | 2 | 50 %", "Between them | 2 | 50 %"]);
   await select(viewer, { kind: "node", id: 0 });
   await expect(saidIn(viewer)).toHaveText(/Most joined to .+: 50 % of its links/);
@@ -380,7 +386,7 @@ test("a sum of 0 is no graph without links, and no share is made of what may be 
   for (const loop of [-20, -3]) {
     await serves(server, row([2, 2, 1], [[0, 1, 5.5], [2, 3, 2], [1, 2, 1], [3, 4, 1], [0, 0, loop]], { hasAmounts: true }));
     await drawn(viewer, server, "meeting", open);
-    await expect(saidIn(viewer), `${loop}`).toHaveText("60 % of the links stay inside a group.");
+    await expect(saidIn(viewer), `${loop}`).toHaveText(`60 % of the links stay inside a group.${NOT_COMPUTED}`);
     expect(await parts(), `${loop}`).toEqual(["Inside the groups | 3 | 60 %", "Between them | 2 | 40 %"]);
   }
 });
@@ -411,13 +417,13 @@ test("the amounts of a column have its name and its decimals, and the nodes in n
   const graph = row([2, 2, 2], links, { hasAmounts: true, scale: 2 });
   await serves(server, graph);
   await drawn(viewer, server, "meeting", open);
-  await expect(saidIn(viewer)).toHaveText("80 % of the links stay inside a group, by value.");
+  await expect(saidIn(viewer)).toHaveText(`80 % of the links stay inside a group, by value.${NOT_COMPUTED}`);
   const pairs = section(viewer, PANEL.pairs("value"));
   await expect(pairs.locator(".amount")).toHaveText(["5.00"]);
   await expect(pairs.locator("h3 span")).toHaveText("value");
   await serves(server, { ...graph, regions: graph.regions.map((region, i) => (i === 2 ? { ...region, kind: 7 } : region)) });
   await drawn(viewer, server, "meeting", open);
-  await expect(saidIn(viewer)).toHaveText("60 % of the links stay inside a group, by value.");
+  await expect(saidIn(viewer)).toHaveText(`60 % of the links stay inside a group, by value.${NOT_COMPUTED}`);
   expect(await statsIn(viewer, PANEL.holding)).toEqual(["Inside the groups | 15.00 | 60 %", "Among the nodes in no group | 5.00 | 20 %", "Between what is drawn | 5.00 | 20 %"]);
 });
 
@@ -454,7 +460,7 @@ test("a summary says how many groups there are and where one is, and what one of
   await atRest(viewer);
   await expect(viewer.locator(".top [aria-current]")).toHaveText(name);
   await expect(viewer.locator(".panel h2")).toHaveText(name);
-  await expect(saidIn(viewer)).toHaveText(new RegExp(`^${overview.groups[0]!.nodes} nodes, \\d+ % of the graph\\.$`));
+  await expect(saidIn(viewer)).toHaveText(new RegExp(`^${overview.groups[0]!.nodes} nodes, \\d+ % of the graph\\.${splitOfFull(overview.groups[0]!.name.id)}$`));
   await viewer.locator(".panel .clear").click();
   await expect(viewer.locator(".panel .kind")).toHaveText(PANEL.overview);
 });

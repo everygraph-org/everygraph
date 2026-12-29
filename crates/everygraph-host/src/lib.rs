@@ -17,6 +17,8 @@
 //!   computed on.
 //! - [`build`]: the build of a text edge list, in the steps both surfaces call in their
 //!   own order; [`budget`]: the budget where the user gave none.
+//! - [`reading`]: how a table was read where its file may say otherwise, which its graph says
+//!   too.
 //! - [`table`]: a table written to a file, for `--out` and Python's `Table.write`.
 //! - [`text`], [`message`], [`document`], [`render`] and [`explain`]: the text both
 //!   surfaces print, from one renderer (`docs/ux-contract.md` H-0): numbers, sizes and
@@ -33,6 +35,7 @@ pub mod explain;
 pub mod message;
 mod opening;
 pub mod progress;
+pub mod reading;
 pub mod render;
 pub mod table;
 pub mod text;

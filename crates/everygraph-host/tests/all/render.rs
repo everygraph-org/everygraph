@@ -18,6 +18,7 @@ use everygraph_engine::planner::{
 };
 use everygraph_host::build::{Asked, AskedRun, prepare};
 use everygraph_host::message::{self, Call, LastLine, Shortfall, Way};
+use everygraph_host::reading::Reading;
 use everygraph_host::render::{Event, Input, MadeReport, NodeTable, Surface, left_out, render};
 #[cfg(unix)]
 use everygraph_host::text::command;
@@ -26,8 +27,8 @@ use everygraph_ingest::build::{BuildError, Duplicates, SelfLoops};
 use everygraph_ingest::ids::{DictionaryError, InvalidKeys};
 use everygraph_ingest::parquet::{self, ParquetError};
 use everygraph_ingest::text::{
-    Comments, Compression, IdType, Layout, LeadingZeros, OnInvalid, Problem, ProblemKind, Summary,
-    TextError, TextOptions, TimeUnit, Times,
+    Comments, Compression, Decimal, Delimiter, Header, IdType, Layout, LeadingZeros, OnInvalid,
+    Problem, ProblemKind, Summary, TextError, TextOptions, TimeFormat, TimeUnit, Times, Unclear,
 };
 use everygraph_io::{PeakKind, ProcessPeak};
 use serde_json::{Value, json};
@@ -385,6 +386,30 @@ fn refused_inputs() -> Vec<BuildError> {
         TextError::UnitOfDates {
             column: name.clone(),
         },
+        TextError::OtherDates {
+            column: name.clone(),
+            line: 2,
+            value: "03/04/2026".to_owned(),
+            formats: vec![(TimeFormat::new("%d/%m/%Y").unwrap(), 0)],
+            layout: layout(),
+        },
+        TextError::UnclearNumbers {
+            column: name.clone(),
+            line: 2,
+            number: Box::new(Unclear::of(b"1.500").unwrap()),
+            layout: layout(),
+        },
+        TextError::LostDigits {
+            column: "it's \u{1b}[31m".to_owned(),
+            line: 2,
+            value: "9007199254740992.0".to_owned(),
+        },
+        TextError::UnclearSeparator(vec![Delimiter::Byte(b','), Delimiter::Byte(b';')]),
+        TextError::Title {
+            named: 1,
+            columns: 4,
+            line: 2,
+        },
         TextError::UnknownColumn {
             name: name.clone(),
             header: (0..100).map(|i| format!("column\u{7}{i}")).collect(),
@@ -440,6 +465,13 @@ fn visible(line: &str) -> usize {
     n
 }
 
+/// The reading of a table with a header that the record `kept` of its graph has.
+fn reading<const N: usize>(kept: [(&str, &str); N]) -> Reading {
+    let kept = kept.into_iter().chain([("header", "true")]);
+    let parameters = kept.map(|(key, value)| (key.to_owned(), value.to_owned()));
+    Reading::recorded(&parameters.collect()).unwrap()
+}
+
 /// A table that is said with every line there is.
 fn input() -> Input {
     Input {
@@ -455,7 +487,18 @@ fn input() -> Input {
         rows: (1_830_402_118, false),
         ids: "text".to_owned(),
         nodes: Some("one set: user 1 and film 1 are the same node".to_owned()),
-        direction: "undirected (the column names give no direction)".to_owned(),
+        reading: reading([
+            (
+                "read.header",
+                "from, to, gas, nonce, and more columns than a line of a terminal has",
+            ),
+            ("read.header_from", "guess"),
+            ("read.directed_from", "default"),
+        ]),
+        numbers: Some(vec![
+            "1.234,56 is 1234.56".to_owned(),
+            "CHF is left out".to_owned(),
+        ]),
         duplicates: "kept as events",
         self_loops: "dropped",
         columns: vec![("from".to_owned(), "source"), ("to".to_owned(), "target")],
@@ -499,7 +542,7 @@ fn every_rendering_keeps_its_rules() {
         dropped: vec!["4,201 self-loops".to_owned()],
         left_out: left_out(&["amount", "a\u{1b}[2J long name", "when"], 3, 8),
         notes: vec![
-            "names: 12 are not UTF-8, the first at line 48; to convert: iconv -f LATIN1 -t UTF-8 \
+            "names: 12 are not UTF-8, the first at line 48; to convert: iconv -f CP1252 -t UTF-8 \
              transfers.csv > NEW"
                 .to_owned(),
         ],
@@ -645,6 +688,11 @@ fn the_options_of_a_read_are_written_as_each_surface_takes_them() {
             weight: Some("4".to_owned()),
             time: Some("-when".to_owned()),
             time_unit: Some(TimeUnit::Nanoseconds),
+            time_format: TimeFormat::new("%d/%m/%Y %H:%M"),
+            header: Header::Absent,
+            skip_lines: 3,
+            delimiter: Delimiter::Byte(b'\t'),
+            decimal: Some(Decimal::Comma),
             ids: IdType::Signed,
             comments: false,
             on_invalid: OnInvalid::Skip,
@@ -659,17 +707,21 @@ fn the_options_of_a_read_are_written_as_each_surface_takes_them() {
         asked.command(),
         format!(
             "everygraph ingest a.csv --nodes {} --node-id 2 --source {} \
-             --target 03 --weight 4 --time=-when --time-unit ns --undirected --self-loops keep \
+             --target 03 --weight 4 --time=-when --header no --skip-lines 3 --separator tab \
+             --decimal {} --time-unit ns --time-format {} --undirected --self-loops keep \
              --duplicates sum --ids int64 --no-comments --skip-invalid --out {}",
             shell_word("my nodes"),
             shell_word("the \"from\""),
+            shell_word(","),
+            shell_word("%d/%m/%Y %H:%M"),
             shell_word("b c.eg")
         )
     );
     assert_eq!(
         asked.python(),
         "eg.read(\"a.csv\", nodes=\"my nodes\", node_id=2, source=\"the \\\"from\\\"\", \
-         target=\"03\", weight=4, time=\"-when\", time_unit=\"ns\", directed=False, self_loops=\"keep\", duplicates=\"sum\", ids=\"int64\", \
+         target=\"03\", weight=4, time=\"-when\", header=False, skip_lines=3, separator=\"tab\", \
+         decimal=\",\", time_unit=\"ns\", time_format=\"%d/%m/%Y %H:%M\", directed=False, self_loops=\"keep\", duplicates=\"sum\", ids=\"int64\", \
          comments=False, skip_invalid=True, out=\"b c.eg\")"
     );
     let plain = Asked {

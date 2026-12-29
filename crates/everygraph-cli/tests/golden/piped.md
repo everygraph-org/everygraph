@@ -94,6 +94,8 @@ g.eg | 172 kB | created <date> UTC from g.txt
 
   nodes     8
   edges     6 | undirected | duplicates kept as events | self-loops dropped
+  header    none: the first row is a, b
+            if this names the columns: read it again with --header yes
   ids       text
   dropped   1 self-loop
   file      generation 5 | 30 sections | 16.4 kB reclaimable
@@ -225,6 +227,7 @@ w.eg | 115 kB | created <date> UTC from w.csv
 
   nodes     5
   edges     5 | undirected | duplicates kept as events | self-loops dropped
+  header    from, to, amount
   ids       text
   columns   amount (weight)
   file      generation 2 | 21 sections | 4.1 kB reclaimable
@@ -253,6 +256,7 @@ w.eg | 139 kB | created <date> UTC from w.csv
 
   nodes     5
   edges     5 | undirected | duplicates kept as events | self-loops dropped
+  header    from, to, amount
   ids       text
   columns   amount (weight)
   file      generation 3 | 25 sections | 8.2 kB reclaimable

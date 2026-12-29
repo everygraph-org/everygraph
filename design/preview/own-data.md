@@ -1,8 +1,8 @@
-# Idea: a table in memory, a dataset in Parquet
+# Idea: a table in memory, a dataset in Parquet, a table of a spreadsheet
 
-Two things that a person meets with their own data. A direction, not an obligation; the figures
-are invented. The structure of an error is M-1 of `docs/ux-contract.md`. The numbers D8 and D10
-are those that the issues cite.
+Three things that a person meets with their own data. A direction, not an obligation; the figures
+are invented. The structure of an error is M-1 of `docs/ux-contract.md`. The numbers D8, D10
+and D11 are those that the issues cite.
 
 ## D8. Data in memory, in Python
 
@@ -117,3 +117,116 @@ The memory that the pages are read in is `Parquet pages in flight`, where a text
 ```text
   ingest needs 197 MB on 16 threads: 85.3 MB for the Parquet pages in flight, …
 ```
+
+## D11. A table that a spreadsheet saved
+
+Excel, LibreOffice, Google Sheets, Numbers and the export of a bank save the same table in many
+forms: another separator, another decimal mark, a title above it, notes of several lines. The
+summary says how the file was read, and gives the option for the opposite wherever the file does
+not decide. Issue #1142.
+
+```text
+$ everygraph ingest payments.csv
+payments.csv · 1.2 MB · ~21,000 rows
+
+  header    payer, payee, amount, note
+  ids       text
+  edges     directed (from the column names; to change: --undirected)
+            duplicates kept as events · self-loops dropped
+  columns   payer → source · payee → target · ignored: amount, note
+```
+
+The first line, when it is words and so are the others:
+
+```text
+  header    station, line
+            if this is a row: --header no
+```
+
+```text
+  header    none: the first row is anna, bruno
+            if this names the columns: --header yes
+```
+
+What the numbers of a weight are written like, when they are not plain:
+
+```text
+  numbers   1.234,56 € is 1234.56 · € is left out
+```
+
+Identifiers that were integers until a program wrote a column with a missing value:
+
+```text
+  ids       integers (10.0 is read as 10)
+```
+
+The result has the weight in figures, so that a mark read wrongly is seen:
+
+```text
+✓ payments.eg · 1.1 MB · 4,120 nodes · 21,034 edges · 0.4 s
+  weight amount: sum 12,840,113.2, from 0.01 to 98,000
+```
+
+The graph says the same later, in `everygraph info` and where Python shows it, with
+`progress=False` too:
+
+```text
+>>> g
+Graph in memory · 3 nodes · 2 edges
+  header    none: the first row is anna, bruno
+            if this names the columns: read it again with header=True
+  edges     undirected (nothing says a direction)
+            to change: read it again with directed=True
+```
+
+What the file does not say is refused, with both answers:
+
+```text
+error: Cannot read sales.csv: amount has 1.500, which is 1500 or 1.5.
+
+  Ways forward:
+    --decimal ,             1.500 is 1500
+    --decimal .             1.500 is 1.5
+
+Nothing was written.
+```
+
+```text
+error: Cannot read calls.csv: day has 03/04/2026, which is no date of ISO 8601.
+
+  Ways forward:
+    --time-format %d/%m/%Y  03/04/2026 is 2026-04-03
+    --time-format %m/%d/%Y  03/04/2026 is 2026-03-04
+    leave out --time day
+
+Nothing was written.
+```
+
+```text
+error: Cannot read report.csv: its first line names 1 of 4 columns, and line 4 all of them.
+
+  Ways forward:
+    --skip-lines 3          its table starts on line 4
+
+Nothing was written.
+```
+
+Two marks of which each makes a table, where no name says which one it is:
+
+```text
+error: Cannot read clienti.csv: , or ; may separate its columns.
+
+  Ways forward:
+    --separator ,           3 columns: Cognome | Nome;Cliente | Nome;Importo
+    --separator ';'         3 columns: Cognome, Nome | Cliente, Nome | Importo
+
+Nothing was written.
+```
+
+- The options, on the command line and in Python: `--header yes|no` (`header=True`),
+  `--skip-lines N` (`skip_lines=N`), `--separator ;` (`separator=";"`), `--decimal ,`
+  (`decimal=","`), `--time-format %d/%m/%Y` (`time_format="%d/%m/%Y"`).
+- Names not taken: `--no-header`, which leaves no name for the opposite; `--skip-rows`, since a
+  title is no row; `--sep` and `--delimiter`, which are two words for what a person calls the
+  separator; `--thousands`, which the decimal mark decides; `--date-format`, since the column has
+  the role `time`.

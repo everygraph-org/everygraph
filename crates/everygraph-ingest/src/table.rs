@@ -51,6 +51,8 @@ pub struct Columns {
     pub times: Option<Times>,
     /// Whether the names are those of a header.
     pub header: bool,
+    /// The separator, the lines passed over and the decimal mark, where the caller said them.
+    pub form: Option<String>,
     /// Whether lines at the head of the table were passed over as comments.
     pub comments: bool,
     /// Whether the zeros at the start of an integer are dropped.
@@ -78,6 +80,7 @@ impl From<&Layout> for Columns {
             }),
             times: layout.times,
             header: layout.header.is_some(),
+            form: layout.form.clone(),
             comments: layout.comments.lines > 0,
             drops_zeros: layout.reads_zeros(),
             on_invalid: layout.on_invalid,

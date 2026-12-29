@@ -27,8 +27,8 @@ const V1_UNLIMITED: u64 = 1 << 62;
 ///   the process's control group, below.
 /// - **macOS:** the physical memory (`sysctl hw.memsize`) and, as what is available, the
 ///   free pages and the pages the system can drop at once: those of files and the
-///   purgeable ones (`host_statistics64`). That is the installed memory less what
-///   Activity Monitor shows as used. macOS sets no memory limit on a process.
+///   purgeable ones (the counters `vm.page_…` of `sysctl`). That is the installed memory
+///   less what Activity Monitor shows as used. macOS sets no memory limit on a process.
 /// - **Windows:** the physical memory in all and available, the commit charge the
 ///   system has left (`GlobalMemoryStatusEx`), and the memory limits of the process's
 ///   innermost job object: a limit on each process less what this process has
@@ -105,7 +105,7 @@ impl MemoryProbe for SystemMemoryProbe {
 
     #[cfg(target_os = "macos")]
     fn probe(&self) -> io::Result<SystemMemory> {
-        crate::sys::mach_memory()
+        crate::sys::macos_memory()
     }
 
     #[cfg(any(target_os = "linux", target_os = "android"))]

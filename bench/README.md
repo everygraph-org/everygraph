@@ -471,6 +471,7 @@ reason in the commit.
 | `calibration` | What a constant or a rule is fitted on |
 | `validation` | Where it is judged: the guarantees at the thresholds of the planner, one run per cell, and the build of each graph. A milestone closes on it |
 | `communities` | The guarantees of an operation that takes its plan at a checkpoint |
+| `default` | What the default budget leaves to the rest of the machine. It takes the free memory of the machine that it runs on, so it runs by hand, on a machine with no other work |
 | `timing` | The regret and the steps, on a quiet machine |
 | `scale` | Generated graphs of 2^29 node ids, 10 to 80 GB of text each |
 
@@ -529,7 +530,25 @@ Windows. For each graph, operation, thread cap and machine shape of the subset:
    under a limit equal to its budget, with its input out of the page cache. A refusal of a
    build names the least it needs, not a smallest budget, so a bisection of runs finds the
    smallest budget that the build accepts, within 1 %. Each run is a row. A graph that the
-   run cannot build says why (`unbuilt`) in a `skipped` row.
+   run cannot build says why (`unbuilt`) in a `skipped` row. `communities-fast` runs
+   `everygraph communities --fast` and finds its smallest budget in the same way.
+7. **A subset of kind `default`** shows what happens when a run uses all of its default
+   budget. No run of the product does that by chance, so a stand-in does it: beside another
+   process, which holds a share of the memory (`held`), it takes the default budget of
+   `everygraph explain`, and as much as leaves each figure of `left`, in rising order, for
+   4 seconds at each. What both hold is noise, because a system compresses memory of one
+   value to nothing. A row (`kind` `default`) has, at each level, what the system says is
+   available and what it has swapped out since it booted (`beside.start` has the same at
+   the start of the run); and of the other process, what it held, what of it stayed in
+   memory, and what came back from the drive when it read all of it again. With
+   `--whole-machine` the two take the memory of the machine; without it, that of a limit
+   (`limits`), on Windows. On Linux the limit is full to its last MiB instead, with swap
+   and without, while the other process grows (`grow`): beside a stand-in and beside a
+   build (`crowd`), each with all that the limit leaves and with that less a reserve
+   (`less`). The product then runs each operation at its default, beside a process that
+   leaves about what the operation needs (`leave`), and at multiples (`times`) of its
+   smallest budget under a hard limit equal to its budget. The report judges the last kind
+   of row alone.
 
 `--cell "NAME"` runs one cell alone, by the name that the report prints
 (`[MACHINE] SHAPE GRAPH OP t=THREADS READ BUDGET [ROLE]`), then the report: a finding is
@@ -605,7 +624,7 @@ kernel's figures are for the reader of a failed run: the report checks none of t
 
 One JSON object per line, in `exploratory/matrix/` unless `--out` says otherwise:
 
-- `kind`: `sweep`, `cell`, `skipped` or `absent`;
+- `kind`: `sweep`, `cell`, `default`, `skipped` or `absent`;
 - `machine`: an id hashed from the host name, the processor and the memory; the system, the
   architecture, the page size, the shape;
 - `matrix`: the subset and its kind, the shape, graph, family, operation, iterations, `jobs`,
@@ -614,6 +633,7 @@ One JSON object per line, in `exploratory/matrix/` unless `--out` says otherwise
   (`refused` or `runs`) and the plan that the sweep found;
 - `role`: `chosen`, `forced:<regime>`, `default` or `tight`; and `round`;
 - `cell` or `sweep`: what the command printed;
+- `beside`, in a row of kind `default`: the other process;
 - `process`: the peak and its kind, the kills, the exit.
 
 ### The report of a run

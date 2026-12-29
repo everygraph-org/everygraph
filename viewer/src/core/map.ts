@@ -10,7 +10,7 @@ import { CLOSER } from "../format/directory.ts";
 import type { Tile } from "../format/tile.ts";
 import { INK, LIT_INK, type Area, type Drawn, type Far, type Line, type LineLayer, type LineRule, type Lit, type Overview, type Placed } from "../links/line.ts";
 import { add, restOf } from "../links/amounts.ts";
-import type { Main } from "../links/names.ts";
+import type { Main, Split } from "../links/names.ts";
 import type { Amount } from "../links/rule.ts";
 import type { Sums } from "../links/sums.ts";
 import { Loader } from "../load/loader.ts";
@@ -101,6 +101,8 @@ export interface MapHandle {
   homeOf(node: number): number | undefined;
   /** The main nodes of a region. */
   mains(region: number): readonly Main[] | undefined;
+  /** How strong the split of a region into smaller ones is, 0 for the whole map; null where nobody computed it. */
+  split(region: number): Split | null | undefined;
   /** What is seen at a point of the map, in pixels from its top left. */
   at(x: number, y: number): Entity | Line | null;
 }
@@ -364,6 +366,10 @@ class DrawnMap implements MapHandle {
 
   mains(region: number): readonly Main[] | undefined {
     return this.#links?.mains(region);
+  }
+
+  split(region: number): Split | null | undefined {
+    return this.#links?.split(region);
   }
 
   called(entity: Entity): Called | undefined {
@@ -633,7 +639,7 @@ function lookOf(place: HTMLElement): { colours: Colours; style: LabelStyle; dura
   };
   return {
     colours: {
-      canvas: rgb("--map-bg"), ink: rgb("--map-ink"), regions: ["--d1", "--d2", "--d3", "--d4", "--d5", "--d10"].map(rgb),
+      canvas: rgb("--map-bg"), ink: rgb("--map-ink"), regions: Array.from({ length: 10 }, (_, i) => rgb(`--d${i + 1}`)),
       deepen: isDark ? 0.07 : 0,
     },
     style: {

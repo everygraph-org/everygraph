@@ -37,6 +37,10 @@ function rules(
   row("regions.disc", "f32", 3 * regions, "required");
   row("regions.main", "u32", 3 * regions, requiredIf(isMapped));
   row("regions.first", "u64", regions, requiredIf(isMapped));
+  row("regions.split.weak", "u8", regions, "optional");
+  const hasSplits = count("regions.split.weak") !== undefined;
+  row("regions.split.with", "f64", regions, requiredIf(hasSplits));
+  row("regions.split.without", "f64", regions, requiredIf(hasSplits));
   row("order.map", "u32", nodes, requiredIf(isMapped));
   row("order.inverse", "u32", nodes, requiredIf(isMapped));
   row("nodes.graph", "u32", nodes, requiredIf(isFull && view !== null));

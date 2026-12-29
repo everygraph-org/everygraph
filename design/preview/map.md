@@ -7,7 +7,7 @@ leave open. A direction, not an obligation; the figures are invented.
 
 ## M1. Names from a column
 
-A region takes its name from its main members (ADR 0043). `--label COLUMN`, in Python
+A region takes its name from its main node (ADR 0043). `--label COLUMN`, in Python
 `g.map(label="COLUMN")`, names it from a column of the nodes instead: the most common value
 among its members. A region whose most common value is missing keeps the name from its members.
 The panel lists the top values with their exact counts. Issues #1031, #1033.

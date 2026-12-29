@@ -87,8 +87,9 @@ export interface MadeRegion {
   readonly kind: number; readonly depth: number;
   /** 0 without it, as the colour and the first zoom. */
   readonly parent?: number; readonly colour?: number; readonly zmin?: number;
-  /** Of its label, each from this quarter of a zoom on. */
-  readonly lines?: readonly { readonly text: string; readonly on: number }[];
+  /** Of its label: the name, how many small regions it says, and the quarters of a zoom, each never without it. */
+  readonly name?: string; readonly merged?: number;
+  readonly zOn?: number; readonly zFull?: number; readonly zTop?: number; readonly zEdge?: number; readonly zOff?: number;
 }
 export interface MadeNode {
   readonly id: number; readonly region: number; readonly x: number; readonly y: number; readonly r: number;
@@ -136,7 +137,7 @@ function tilePayload(
 ): Uint8Array {
   const parts: Buffer[] = [Buffer.alloc(24)];
   parts[0]!.write("EGMT");
-  parts[0]!.writeUInt16LE(2, 6);
+  parts[0]!.writeUInt16LE(3, 6);
   parts[0]!.writeUInt8(z, 8);
   for (const [i, value] of [x, y, cover].entries()) parts[0]!.writeUInt32LE(value, 12 + 4 * i);
   const block = (number: number, rows: number, ...columns: Buffer[]): void => {
@@ -148,21 +149,21 @@ function tilePayload(
     head.writeBigUInt64LE(BigInt(body.length), 8);
     parts.push(head, body);
   };
-  const lines = regions.flatMap(({ lines = [] }, row) => lines.map(({ text, on }) => ({ row, text, on })));
-  const strings = [...new Set([...nodes.map(({ name = "" }) => name), ...lines.map(({ text }) => text)])]
+  const strings = [...new Set([...nodes, ...regions].map(({ name = "" }) => name))]
     .map((text) => Buffer.from(text)).sort(Buffer.compare);
   const place = (text = ""): number => strings.findIndex((one) => one.equals(Buffer.from(text)));
   const never = 255;
-  block(1, regions.length, u32(regions, ({ id }) => id), ...discs(regions), column(8, regions, ({ nodes }) => nodes),
+  block(1, regions.length, u32(regions, ({ id }) => id), ...discs(regions), u32(regions, ({ name }) => place(name)),
+    u32(regions, ({ kind, merged = kind === 2 || kind === 3 ? 1 : 0 }) => merged), column(8, regions, ({ nodes }) => nodes),
     u8(regions, ({ kind }) => kind), u8(regions, ({ colour = 0 }) => colour), u8(regions, ({ depth }) => depth),
-    u8(regions, ({ zmin = 0 }) => zmin), u8(regions, ({ id }) => first.get(id) ?? never), u8(regions, () => never), u8(regions, () => never));
+    u8(regions, ({ zmin = 0 }) => zmin), u8(regions, ({ id }) => first.get(id) ?? never),
+    ...(["zOn", "zFull", "zTop", "zEdge", "zOff"] as const).map((of) => u8(regions, (region) => region[of] ?? never)));
   block(2, nodes.length, u32(nodes, ({ id }) => id), u32(nodes, ({ region }) => region), ...discs(nodes),
     u32(nodes, ({ name }) => place(name)), column(8, nodes, ({ degree }) => degree), u8(nodes, ({ colour = 0 }) => colour),
     u8(nodes, ({ zmin = 0 }) => zmin), u8(nodes, ({ zOn = never }) => zOn), u8(nodes, ({ zOn = never, zBelow = zOn }) => zBelow));
-  block(3, lines.length, u32(lines, ({ row }) => row), u32(lines, ({ text }) => place(text)), u8(lines, ({ on }) => on));
   let end = 0;
   const ends = u32(strings, ({ length }) => (end += length));
-  block(4, strings.length, ends, column(1, [...Buffer.concat(strings)], (byte) => byte));
+  block(3, strings.length, ends, column(1, [...Buffer.concat(strings)], (byte) => byte));
   return new Uint8Array(Buffer.concat(parts));
 }
 

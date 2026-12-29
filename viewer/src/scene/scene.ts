@@ -3,10 +3,10 @@
 // it, so a pan or a zoom changes no list; what comes and goes with the zoom has its zooms here,
 // and the GPU does the rest.
 
-import { NEVER, type Tile } from "../format/tile.ts";
+import { NEVER, type Regions, type Tile } from "../format/tile.ts";
 import { ABOVE, type Drawn, type End, type Line, type Mark } from "../links/line.ts";
 import type { Disc, Entity, Pointed } from "../view/view.ts";
-import { NODES, short, SMALL_FORMS, written } from "../words.ts";
+import { GROUPS, NODES, short, SMALL, written } from "../words.ts";
 
 /** The figures of a map that its drawing needs. */
 export interface MapFigures {
@@ -58,27 +58,23 @@ export interface Rings {
   readonly form: Float32Array<ArrayBuffer>;
 }
 
-/** A name, and below it the number of nodes of a region, written out. */
-export interface Form {
-  readonly name: string | null;
+/** Where a label stands: over the middle of its disc, inside it at the top, on its highest point, or below it. */
+export type Stand = "middle" | "top" | "outline" | "below";
+
+/** What a label is from a quarter of a zoom on, up to the next one. */
+export interface Look {
+  readonly from: number;
+  readonly stand: Stand;
+  readonly name: string;
+  /** The number of nodes of a region: below the name, or beside it on the outline. */
   readonly count: string | null;
 }
 
-/** When it changes is in quarters of a zoom, but for the last one. */
 export interface Label extends Entity, Disc {
-  /** What it may say, the first that has room. The file has made it for the last one. */
-  readonly forms: readonly Form[];
-  /** From this quarter on it is there. */
-  readonly on: number;
-  /**
-   * From this quarter it is at the edge of its disc: that of a region inside, at the top, and
-   * that of a node below. Before, it is at the centre: that of a node on a filled box.
-   */
-  readonly atEdge: number;
+  /** In the order of their quarters, one at least. */
+  readonly looks: readonly Look[];
   /** From this quarter on it is not there. */
   readonly off: number;
-  /** Up to this zoom its disc is hatched. */
-  readonly hatched: number;
 }
 
 /** One draw call for each kind of thing: the discs of a depth, then the lines above them. */
@@ -104,7 +100,7 @@ const AGGREGATE = 2;
 const OTHER = 3;
 const UNGROUPED = 7;
 
-interface Region extends Disc {
+interface Placed extends Disc {
   readonly tile: Tile;
   readonly row: number;
   readonly id: number;
@@ -135,7 +131,6 @@ export function sceneOf(
 
   const discs = emptyDiscs(regions.length);
   const labels: Label[] = [];
-  const said = linesOf(tiles);
   for (const [i, region] of regions.entries()) {
     const { tile, row, id, x, y, r, kind, depth, zmin } = region;
     const { from, holdsNodes, hasEdges } = contents[i]!;
@@ -150,12 +145,9 @@ export function sceneOf(
       tile.regions.colour[row]!,
       (kind === SUBCOMMUNITY ? DASHED : 0) | (isHatched ? HATCHED : 0), depth, outline,
     ], 4 * i);
-    const first = said.get(id);
-    if (first === undefined) continue;
-    labels.push({
-      kind: "region", id, x, y, r, forms: formsOf(first.text, region), on: first.on, atEdge: tile.regions.zTop[row]!,
-      off: tile.regions.zOff[row]!, hatched: isHatched ? open : 0,
-    });
+    if (tile.regions.zOn[row] === NEVER) continue;
+    const name = tile.strings[tile.regions.name[row]!]!;
+    labels.push({ kind: "region", id, x, y, r, looks: looksOf(tile.regions, row, name), off: tile.regions.zOff[row]! });
   }
 
   const order = nodes.map((_, i) => i).sort((a, b) => {
@@ -174,10 +166,10 @@ export function sceneOf(
     dots.zooms.set([zmin, NEVER, NEVER], 4 * at);
     dots.look.set([from.colour[row]!, 0, regions[home]?.depth ?? 1, 0], 4 * at);
     if (on !== NEVER) {
-      labels.push({
-        kind: "node", id, x, y, r, forms: [{ name: short(tile.strings[from.name[row]!]!), count: null }], on,
-        atEdge: from.zBelow[row]!, off: NEVER, hatched: 0,
-      });
+      const [name, below] = [short(tile.strings[from.name[row]!]!), from.zBelow[row]!];
+      const looks: Look[] = [{ from: on, stand: below <= on ? "below" : "middle", name, count: null }];
+      if (below > on && below !== NEVER) looks.push({ from: below, stand: "below", name, count: null });
+      labels.push({ kind: "node", id, x, y, r, looks, off: NEVER });
     }
   }
   return { regions: discs, nodes: dots, lines: linesFor(lines, inkOf), loops, layers: layersOf(discs, lines), labels };
@@ -188,7 +180,7 @@ export function sceneOf(
  * It is never before the first node, which then says what is there; nor before `bandsEnd`,
  * where a line would end at nothing. One node is there itself.
  */
-function endOf({ tile, row, nodes, kind }: Region, map: MapFigures, bandsEnd: number): number {
+function endOf({ tile, row, nodes, kind }: Placed, map: MapFigures, bandsEnd: number): number {
   const from = tile.regions.zNodes[row]!;
   if (nodes === 1n || nodes === BigInt(map.nodes)) return from;
   return kind === SUBCOMMUNITY ? Math.max(from, bandsEnd) : NEVER;
@@ -200,8 +192,8 @@ const emptyDiscs = (count: number): Discs => ({
 });
 
 /** Each region once, from the deepest tile that has it, by id: so by depth too, and after what is around it (§ 3.2). */
-function joinRegions(byZoom: readonly Tile[]): Region[] {
-  const found = new Map<number, Region>();
+function joinRegions(byZoom: readonly Tile[]): Placed[] {
+  const found = new Map<number, Placed>();
   for (const tile of byZoom) {
     const { id, x, y, r, nodes, kind, depth, zmin } = tile.regions;
     for (let row = 0; row < id.length; row++) {
@@ -240,7 +232,7 @@ function joinNodes(tiles: readonly Tile[]): { tile: Tile; row: number }[] {
 }
 
 function contentsOf(
-  regions: readonly Region[], parents: readonly number[], nodes: readonly { tile: Tile; row: number }[],
+  regions: readonly Placed[], parents: readonly number[], nodes: readonly { tile: Tile; row: number }[],
   homes: readonly number[],
 ): Contents[] {
   const all = regions.map(({ tile, row }): Contents => ({ from: tile.regions.zNodes[row]!, holdsNodes: false, hasEdges: false }));
@@ -260,35 +252,21 @@ function contentsOf(
   return all;
 }
 
-interface Said {
-  readonly text: string;
-  readonly on: number;
-}
-/** The first line that the file has for each region: its name, or that of its first main node, or its key. */
-function linesOf(tiles: readonly Tile[]): Map<number, Said> {
-  const all = new Map<number, Said>();
-  for (const { regions, lines, strings } of tiles) {
-    for (const [i, row] of lines.region.entries()) {
-      const id = regions.id[row]!;
-      if (!all.has(id)) all.set(id, { text: strings[lines.text[i]!]!, on: lines.zOn[i]! });
+/** The looks of the label of a region, in the words of docs/spec/egmap.md § 3.4. */
+function looksOf(regions: Regions, row: number, name: string): Look[] {
+  const [merged, all] = [regions.merged[row]!, regions.nodes[row]!];
+  const [full, top, edge] = [regions.zFull[row]!, regions.zTop[row]!, regions.zEdge[row]!];
+  const quarters = [regions.zOn[row]!, full, top, edge].filter((quarter) => quarter !== NEVER);
+  return [...new Set(quarters)].sort((a, b) => a - b).map((from) => {
+    const stand = edge <= from ? "outline" : top <= from ? "top" : "middle";
+    if (merged === 0 && name === "") return { from, stand, name: NODES(all), count: null };
+    const isLong = full <= from && stand !== "outline";
+    if (merged > 0 && !isLong && stand !== "outline") {
+      const [number, word] = GROUPS(merged).split(" ") as [string, string];
+      return { from, stand, name: number, count: word };
     }
-  }
-  return all;
-}
-
-/** A key as the file writes it (docs/spec/egmap.md § 3.4), a rank or how many regions are merged. No reader can use it. */
-const KEY = /^([#+])(\d+)$/;
-function formsOf(text: string, { id, kind, depth, nodes }: Region): Form[] {
-  // The number alone could be a name: it says what it counts where there is room.
-  const counts = [NODES(nodes), written(nodes)];
-  const [, sign, digits] = KEY.exec(text) ?? [];
-  const n = Number(digits);
-  if (sign === "+" && (kind === AGGREGATE || kind === OTHER)) {
-    return [...SMALL_FORMS(n), null].flatMap((name) => counts.map((count) => ({ name, count })));
-  }
-  // A node can have such a name too: the rank of a region is at most its id, and at the top it is that.
-  if (sign === "#" && (depth === 1 ? n === id : n <= id)) return [{ name: NODES(nodes), count: null }, { name: null, count: written(nodes) }];
-  return counts.map((count) => ({ name: text, count }));
+    return { from, stand, name: merged === 0 ? name : isLong ? SMALL(merged) : GROUPS(merged), count: isLong ? NODES(all) : written(all) };
+  });
 }
 
 /** The ink that a line has here, by the one that it says. */

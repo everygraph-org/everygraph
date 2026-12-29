@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { isolated, linkCount, nameOf, ofGroup, ofNode, ofWhole, PANEL, said, titleOf, type Called, type WholeSaid } from "../../src/words.ts";
+import { isolated, linkCount, nameOf, ofGroup, ofNode, ofSplit, ofWhole, PANEL, said, titleOf, type Called, type WholeSaid } from "../../src/words.ts";
 
 const called = (more: Partial<Called> = {}): Called => ({ kind: "group", id: 1, name: "ann", isGiven: false, groups: 0, nodes: 40, ...more });
 const most = { called: called(), part: "12 %", others: 0, column: null };
@@ -51,6 +51,16 @@ test("the sentence of the whole map is right for each kind of graph", () => {
   assert.equal(whole({ groups: 0 }), "This graph has nodes, and none of them is in a group.");
   assert.equal(whole({ links: null }), "A summary: it has the groups, and no single node or link.");
   assert.equal(whole({ nodes: 0, groups: 0 }), "This graph has no nodes.");
+});
+
+test("a split says how strong it is, or that nobody computed it, and what is not split says nothing", () => {
+  assert.equal(ofSplit(null, true), "The strength of the groups and of their splits was not computed.");
+  assert.equal(ofSplit(null, false), "");
+  assert.equal(ofSplit({ isWeak: true, bits: [1234567.4, 1230000] }, false),
+    "Its split into smaller groups is weak: 1,234,567 bits describe the links with it, and 1,230,000 without it.");
+  assert.equal(ofSplit({ isWeak: false, bits: [1000.5, 1200.25] }, true),
+    "The split into these groups is not weak: 1,001 bits describe the links with it, and 1,200 without it.");
+  assert.equal(ofSplit({ isWeak: false, bits: [0, 0] }, false), "");
 });
 
 test("the sentence of a group says how large it is and what it is joined to most", () => {

@@ -59,12 +59,31 @@ The caller gives it. When `directed=None`, the first of these that speaks decide
 
 1. a comment at the head of a text file (§ 2.3): `# Directed graph` or `# Undirected graph`
    (SNAP), or `% asym` or `% sym` on the first line (KONECT);
-2. the names of the source and target columns: the graph is directed if they are `from`/`to`,
-   `source`/`target` or `src`/`dst`, in any case;
+2. the names of the source and target columns: the graph is directed if they are a pair of the
+   list below, in this order and in any case;
 3. else the graph is undirected.
 
-The summary says which and why (`directed (from the comment # Directed graph)`,
-`directed (from the column names)`, `undirected (the column names give no direction)`).
+| Source | Target | |
+|---|---|---|
+| `from` | `to` | |
+| `source` | `target` | |
+| `src` | `dst` | |
+| `sender` | `receiver` | |
+| `payer` | `payee` | |
+| `buyer` | `seller` | The money goes so |
+| `citing` | `cited` | |
+| `origin` | `destination` | |
+| `follower` | `followed` | |
+| `caller` | `callee` | |
+| `parent` | `child` | |
+
+A name of the first three pairs may go on after a blank, `_`, `-` or `.`, both in the same way:
+`from_account` and `to_account`. The same list finds the two columns and the header (§ 2.3).
+
+The summary says which and why, with the option for the opposite unless the caller gave the
+direction: `directed (from the comment # Directed graph; to change: --undirected)`, `directed (from
+the column names; …)`, `undirected (nothing says a direction; to change: --directed)`. The graph
+keeps this, and says it wherever it is shown (`docs/ux-contract.md` § 3.2).
 `eg.from_edges` defaults to `directed=False` and `eg.from_scipy` to "directed unless the matrix
 is symmetric" (`docs/api-sketch.md` § 3.1).
 
@@ -107,8 +126,8 @@ Every other kind of identifier is in the order in which the input first names it
 
 **The source and the target column** are the ones asked for, by name or by position from 1.
 
-- When neither is asked for, they are the columns named `from` and `to`, `source` and `target`,
-  or `src` and `dst`, in any case; else the first two that have a name. A column without a name,
+- When neither is asked for, they are the first pair of the list of § 2.2 that the names hold, the
+  whole names before those that go on; else the first two that have a name. A column without a name,
   as the index that `to_csv()` of pandas writes first, is an end only when it is asked for by
   its position. In a table without a header every column counts.
 - A column asked for in another role (the weight, the time, the edge type, one to keep) is left
@@ -128,26 +147,80 @@ lines that start with `#` or `%` after any blanks, up to the header or the first
 it every line that is not empty is a row, also one that starts with `#`. The comments are
 counted (§ 2.8); `comments=False` / `--no-comments` reads them as rows.
 
-**The header.** The first line is a header when one of these holds:
+**The header.** The caller says whether there is one (`header=` / `--header yes`, `no`). Else the
+first of these cases that holds decides what the first line is, by the first 100 lines:
 
-- one of its fields is `from`, `to`, `source`, `target`, `src`, `dst`, `weight` or `time`, in any
-  case;
-- a column is asked for by its name, and a field of the line is not a number, or its fields are
-  exactly the names asked for. A number is decimal, with an exponent too (`1e5`), or `nan` or
-  `inf`, or hexadecimal after `0x`;
-- it has no digit, and each of the other lines looked at has one.
+| | The first line | It is | Known by |
+|---|---|---|---|
+| 1 | has `weight`, `time`, a name of the first three pairs of § 2.2, or a whole pair of that list; or a column is asked for by its name, and a field of the line is not a number, or its fields are exactly the names asked for | a header | its words |
+| 2 | has a figure, a number, a date or an amount, and no word | a row | its words |
+| 3 | is the only line, or has a quote out of its place, or a figure at an end, the source or the target | a row | a guess |
+| 4 | has at an end what an end of another line is | a row | a guess |
+| 5 | has a word over a column of figures, or no digit where every other line has one | a header | its words; a guess when it has a figure too, as the year in `who;whom;amount;2025` |
+| 6 | has a digit at an end where that end of another line has one (`user1`) | a row | a guess |
+| 7 | has a figure | a row | a guess |
+| 8 | is words over words | a header where a mark separates the fields, which is what a program writes; a row where blanks do, which is what a person writes | a guess |
 
-Any other first line is data: else the first row would be lost. The only line of a file has a rule
-of its own, among the files refused below.
+A number is decimal, with an exponent too (`1e5`), or `nan` or `inf`, or hexadecimal after `0x`. What
+a program writes for a value that is missing (`NA`, `null`, `-`, `n.d.`) is no word. The
+summary always says what the first line was taken for, and after a guess the option for the
+opposite. The only line of a file has a rule of its own, among the files refused below.
 
-**The fields of a line** are separated by the first of tab, comma, semicolon and `|` that gives
-the first line at least two fields and more than half of the first lines as many; else by runs
-of blanks, and then those at the ends of a line are no field. Where blanks would leave the first
-line one field, more than half of the first lines need only two fields or more, as those of a
-list of neighbours have (`a,b,c`, `b,c`): its rows are then of different lengths, and refused
-for that. Every row has as many fields as the header, or without one as the first row.
+**Before the table.** `skip_lines=` / `--skip-lines N` passes over the first N lines, whatever they
+hold. A title is no header and no row: where the first line has one name for several columns, or
+leaves two or more without one, and a later line names every one, the file is refused with the N
+that reads it. A line `sep=;`, which Excel writes for itself, says the separator and is no row.
 
-A field between two quotes is what is between them, with `""` for a quote and any separator. In
+**The fields of a line** are separated by the mark that the caller gives (`separator=` /
+`--separator`: a character, `tab` or `space`), else by the one of tab, comma, semicolon and `|`
+that can separate them: it gives more than half of the first lines two fields or more, and none of
+the first two ends inside a bracket that is closed after it. Where none can, they are separated by
+runs of blanks, and then those at the ends of a line are no field. A file whose first line is one
+of KONECT (`% sym`, `% asym`, `% bip`) is separated by blanks and tabs, whatever else it holds.
+
+Where two marks or more can, or a mark and blanks, one is taken only by a sign, and else the file
+is refused, with every one of them: a refusal costs one more command, and the wrong mark makes a
+wrong graph with nothing said. A sign decides when it holds for one mark alone. The strong ones are
+looked at first:
+
+1. The first line names both ends by it: a whole pair of case 1 (`from,to,note`), or the two names
+   that `source=` and `target=` ask for.
+2. It is a tab, and every one of the first lines has as many fields: text has few tabs.
+3. It is blanks, against the comma alone, and in every line both ends are integers and another
+   field follows: `1 2 a,b`. Where a line has only digits before its first comma, this is a weak
+   sign: `333 123 4567,347 765 4321` may be two phone numbers. Against `;` and `|` it is a reason
+   to refuse.
+4. It is no comma, every comma is in a number by it, and none is in one of the two ends, but that
+   of an integer with a fraction of zeros (`10,0`): `anna;bruno;1,50`. `1,5;2,5` shows nothing.
+
+The weak ones decide only where no mark has a strong one:
+
+5. It is the only mark in the first line, and more than half of the lines have as many fields by it
+   as the first: `Payer;Payee;Note` over notes with commas. It does not count where the first line
+   may be a title, `Payments, December 2026`: it has two fields, or another number than the second
+   line, and another mark gives more than half of the lines after it one number of fields.
+6. It is blanks, and sign 4 holds for them: `anna bruno 1,50`. `Via Roma 12,45` has the same form,
+   so a file with this sign for blanks and sign 5 for the comma is refused.
+
+The name of one end is no sign, nor `weight` or `time`: `Date, Time` may be the name of one
+column. Nor is it one that a mark gives every line as many fields: one malformed row of the other
+would then choose it. Blanks are in names too, so they count beside a mark only where the first
+line and more than half of the lines have one number of fields between them, and no tab does the
+same: with a sign, or where no mark does that.
+
+Two forms are read wrongly, with nothing said but the first row in the summary: `anna bruno a,b`
+in every row without a header is split at the comma, and a tab after another mark (`1,<tab>2`) is
+the one that is taken, so that the mark stays in the name. `separator=` reads both.
+
+Between blanks, a last field that starts with `{` goes on to the `}` that ends its line: NetworkX
+writes the attributes of an edge so (`1 2 {'weight': 3, 'year': 2020}`), as many as that edge has.
+
+Every row has as many fields as the header, or without one as the first row; a list of neighbours
+(`a,b,c`, `b,c`) has rows of different lengths, and is refused for that.
+
+A field between two quotes is what is between them, with `""` for a quote, any separator and any
+line end: a note of several lines is one field of one row, wherever the file is divided for the
+threads. A row above 1 MiB cannot be read. In
 a file separated by commas, semicolons or `|`, a quote that starts a field and does not end it
 makes the row one that cannot be read (RFC 4180). In a file separated by tabs or blanks such a
 field is read as it is written, quote included: programs write names that start with a quote
@@ -162,6 +235,7 @@ chooses one from the sources and targets of the first 100 lines (`docs/api-sketc
 | decimal integers, some negative, all in `int64` | `int64` | `Int { bits: 64 }`; the value with its sign bit flipped as 8 bytes, big-endian, so that the bytes sort as the values |
 | decimal integers, some negative and some above 2^63 − 1 | text | `Utf8`; the bytes of the text. The summary says why |
 | decimal integers, some of whose digits start with a zero (`00100`, `00`, `-01`; not `0` or `-0`) | text | `Utf8`; the bytes of the text. The summary says why, with the first of them |
+| in one of the two columns, only decimal integers with a fraction of zeros (`10.0`, `10,0`; not `1.000`, which may be a thousand), as pandas writes a column of integers with a missing value | that of the values, with each of these as its integer | as theirs: `10.0` is 10 in both columns, which name the same nodes, also beside a word or `2.5` in the other; the summary says so. One of 2^53 or more may have lost its last digits: the file is refused |
 | anything else | text | `Utf8`; the kind the dictionary detects (integers, hexadecimal, UUIDs, base58, …) |
 
 A value after the first lines that does not fit the chosen type is an invalid row (step 1).
@@ -191,8 +265,8 @@ with `skip_invalid=True`:
 - one whose header, or first row, is longer than what is looked at for the columns (2 MiB). A
   comment may have any length; any other line above 1 MiB is a row that cannot be read;
 - one without a header or a row: no byte, or comments alone. A header alone is an empty graph.
-  The only line of a file is a header when it holds a name that a header has (`from`, `to`,
-  `source`, `target`, `src`, `dst`, `weight`, `time`) or one that was asked for;
+  The only line of a file is a header when it holds a name that a header has (case 1 above) or
+  one that was asked for;
 - one of whose first 100 rows, when there are at least 10, fewer than 1 in 10 can be read;
 - a KONECT file of two kinds of node (`% bip`, then at most the kind of its weights; #984),
   whose two kinds both count from 1. It is read when a prefix on the identifiers of one column
@@ -260,9 +334,19 @@ ordered by graph position, not by storage order; the two differ only after a ren
 | Role | Accepted Arrow types | Stored as | Notes |
 |---|---|---|---|
 | source, target | integers; text; byte arrays. Of a Parquet file, the byte arrays with no logical type, or with STRING, ENUM, JSON, BSON or UUID | an identifier of the dictionary (ADR 0008) | An identifier is compared by its integer or by its bytes, so equal values must have equal bytes. A decimal, a float, an interval or a time is refused as a column of the wrong type: `0x0001` and `0x01` are both the decimal 1. |
-| weight | `float32`, `float64`; `int8`–`int64`, `uint8`–`uint64`; `decimal128(p, s)`, `decimal256(p, s)` | the input type, exactly; until #839 always `float64` | Integers and decimals are kept exact: a token amount with 18 decimals does not fit in `float64`. Until #839 a weight is stored as `float64`, and the integers that it cannot hold are counted (§ 2.8). Text in a weight column is `InvalidInput` (3). |
-| time | Arrow `timestamp` (any unit; a zone is converted to UTC, a naive time is UTC), `date32`/`date64` (stored as the day's first instant), any integer type (compared in its own unit: block number, epoch count) | timestamp in UTC, or the integer type | In a text file, whole numbers are an integer type, `int64`, and a date is ISO 8601, stored as `timestamp[us]`; the first time in the first 100 rows says which of the two the column has, and a value of the other is an invalid row. A unit that the caller gives (`time_unit=` / `--time-unit`: `s`, `ms`, `us`, `ns`) makes the numbers of a text or of an integer column times since 1970 in UTC: `ns` is stored as `timestamp[ns]`, the others as `timestamp[us]`. What is kept is a microsecond, or a nanosecond with the unit that asks for it (and of a Parquet timestamp in nanoseconds): a time with a digit beyond that, other than zero, loses it and is counted (§ 2.8), and so does an `INT96`. A floating-point time that is a whole number is that number. One with a fraction is read as the shortest decimal number that gives it, in 32 or in 64 bits as its column has it, which is what a text file has for it. The unit is never guessed: a number with a fraction and no unit is refused, and so is a unit for a column of dates. Windows and filters on it: `docs/api-sketch.md` § 2.3 ("Time windows"). |
+| weight | in a text, a number as programs of several countries write it, below; `float32`, `float64`; `int8`–`int64`, `uint8`–`uint64`; `decimal128(p, s)`, `decimal256(p, s)` | the input type, exactly; until #839 always `float64` | Integers and decimals are kept exact: a token amount with 18 decimals does not fit in `float64`. Until #839 a weight is stored as `float64`, and the integers that it cannot hold are counted (§ 2.8). Text in a weight column is `InvalidInput` (3). |
+| time | Arrow `timestamp` (any unit; a zone is converted to UTC, a naive time is UTC), `date32`/`date64` (stored as the day's first instant), any integer type (compared in its own unit: block number, epoch count) | timestamp in UTC, or the integer type | In a text file, whole numbers are an integer type, `int64`, and a date is ISO 8601, or in the format that the caller gives (`time_format=` / `--time-format %d/%m/%Y`), stored as `timestamp[us]`; a column of dates in another form is refused, with each format that reads its first lines; the first time in the first 100 rows says which of the two the column has, and a value of the other is an invalid row. A unit that the caller gives (`time_unit=` / `--time-unit`: `s`, `ms`, `us`, `ns`) makes the numbers of a text or of an integer column times since 1970 in UTC: `ns` is stored as `timestamp[ns]`, the others as `timestamp[us]`. What is kept is a microsecond, or a nanosecond with the unit that asks for it (and of a Parquet timestamp in nanoseconds): a time with a digit beyond that, other than zero, loses it and is counted (§ 2.8), and so does an `INT96`. A floating-point time that is a whole number is that number. One with a fraction is read as the shortest decimal number that gives it, in 32 or in 64 bits as its column has it, which is what a text file has for it. The unit is never guessed: a number with a fraction and no unit is refused, and so is a unit for a column of dates. Windows and filters on it: `docs/api-sketch.md` § 2.3 ("Time windows"). |
 | edge type | a dictionary-encoded or text column with few distinct values | dictionary-encoded, `uint8` codes up to 256 values, `uint16` up to 65,536, otherwise `uint32` (`eg-columns.md` § 6) | A small categorical column, for filters (`g.filter(edges="kind == 'swap'")`). No kernel treats it specially. Not read yet (§ 9). |
+
+**The numbers of a weight in a text.** The mark before the decimals is one for the whole column. The
+caller gives it (`decimal=` / `--decimal`: `.` or `,`), else the numbers of the first 100 lines say
+it: `1.234,56`, `12,5` and `1.234.567` have a decimal comma, `1,234.56`, `12.5` and `0.500` a decimal
+point. The other mark, a blank or an apostrophe is then between the thousands, in groups of three.
+Where every mark could be either, as in a column of `1.500`, the file is refused with both
+readings. A number in the other form, or of a later line that is the first to need the mark, is an
+invalid row. A currency sign or code (`€ 5`, `5 CHF`) is left out, and one of another currency makes
+the row invalid; a minus sign may be after the number. The summary shows the first number that is
+not written as it is read. The result shows the sum and the range of the column.
 
 **Parquet.** The pages may be plain or compressed with Snappy, gzip or zstd. Those with LZ4,
 Brotli or LZO are refused with `InvalidInput`, which says how to write the file again. No writer

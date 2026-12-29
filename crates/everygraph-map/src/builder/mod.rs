@@ -47,7 +47,7 @@ use crate::array::{array, whole};
 use crate::egmap::members::{MOST, NONE};
 use crate::egmap::{
     EgmapError, Ends, Extent, LayoutKind, Level, MapInfo, MapWriter, Measure, Metadata, Origin,
-    Source, Values,
+    Source, Values, Weight,
 };
 use crate::layout::{self, StoredLayout};
 use amounts::Amounts;
@@ -79,6 +79,9 @@ pub struct Request<'a, S> {
     /// What the map counts, the main measure first. The pairs are always counted, and the
     /// events where a pair repeats.
     pub counted: &'a [Counted],
+    /// What a pair counted in the communities of the tree. The metadata names it, whether or not
+    /// the map counts it too.
+    pub weight: &'a Counted,
     /// The names of the nodes.
     pub names: &'a Name<'a>,
     /// The graph's name.
@@ -426,6 +429,7 @@ impl<S: ByteSource + Sync> Build<'_, S> {
         let content = Content {
             regions,
             discs: &discs,
+            colours: &regions.colours(&discs, memory)?,
             places: &places,
             shown: &shown,
             order,
@@ -481,6 +485,11 @@ impl<S: ByteSource + Sync> Build<'_, S> {
                     column: None,
                     key: Some(digits(request.tree)?),
                 },
+                weight: Some(match request.weight {
+                    Counted::Pairs => Weight::Pairs,
+                    Counted::Events => Weight::Events,
+                    Counted::Sum(column) => Weight::Sum(column.clone()),
+                }),
                 layout: LayoutKind::NestedDiscs,
                 engine: request.engine.to_owned(),
                 seed: request.seed.into(),

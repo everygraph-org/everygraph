@@ -76,7 +76,7 @@ impl Part {
             if self.start + widen(self.bytes.len()) < self.end {
                 return Ok(false);
             }
-            // As `TextReader::chunk_lines` reads: in steps, up to the end of the line.
+            // As `TextReader::chunk_records` reads: in steps, up to the end of the line.
             let step = widen(self.bytes.len()).min(widen(tuning.step));
             let last = &self.bytes[self.bytes.len() - usize::try_from(step).unwrap_or(0)..];
             let ended = if self.end == self.chunk {

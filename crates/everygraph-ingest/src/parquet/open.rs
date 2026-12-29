@@ -16,7 +16,9 @@ use super::{
     TUNING, Tuning, Value, invalid, unsupported,
 };
 use crate::table::EdgeTable as _;
-use crate::text::{Comments, Compression, Delimiter, Layout, NodesLayout, time_of, weight_of};
+use crate::text::{
+    Comments, Compression, Delimiter, FirstLine, Layout, NodesLayout, time_of, weight_of,
+};
 
 const ONE: NonZeroUsize = NonZeroUsize::MIN;
 
@@ -307,13 +309,18 @@ fn layout(edges: &Opened, options: &ParquetOptions) -> Layout {
     let mut layout = Layout {
         compression: Compression::None,
         delimiter: Delimiter::Auto,
+        skipped: 0,
+        form: None,
         comments: Comments::default(),
         direction: None,
         header: Some(edges.names.clone()),
+        first_line: FirstLine::Asked,
+        first_row: None,
         columns: edges.names.len(),
         source: picked.source,
         target: picked.target,
         weight: picked.weight,
+        numbers: None,
         time: picked.time,
         times: picked.times,
         kind: None,
@@ -321,6 +328,7 @@ fn layout(edges: &Opened, options: &ParquetOptions) -> Layout {
         ids: picked.ids,
         ids_asked: false,
         ids_note: None,
+        decimal_id: None,
         one_set: false,
         digits: None,
         on_invalid: options.on_invalid,

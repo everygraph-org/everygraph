@@ -274,8 +274,8 @@ NATIVE = {"NativeError", "Graph", "Table", "open", "operations", "process_budget
           "plan_text", "long", "phase_line", "running", "redrawn", "stop_text", "error_text", "disk_read", "made_text", "counted", "size", "format_of_file",
           "weighted_by",
           "duration", "parse_size", "message", "unkept",
-          "budget_above_machine", "budget_on_machine", "nearest"}
-NATIVE_GRAPH = {"num_nodes", "num_edges", "directed", "file", "pages", "bytes", "nodes", "run"}
+          "budget_above_machine", "budget_on_machine", "nearest", "is_separator", "is_time_format"}
+NATIVE_GRAPH = {"num_nodes", "num_edges", "directed", "file", "pages", "bytes", "nodes", "run", "reading"}
 GRAPH = {"num_nodes", "num_edges", "directed", "file", "nodes", "top", "explain"}
 
 

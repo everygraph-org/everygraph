@@ -7,10 +7,12 @@ use std::io;
 
 use super::{FileBytes, reserve};
 
-/// The most of the memory a process may use that its default budget takes: four fifths,
-/// the default of `DuckDB`'s `memory_limit` (P-11); unchecked on some cells of the
-/// validation matrix (ADR 0030).
+/// The most of the memory a process may use that its default budget takes: four fifths
+/// (P-11).
 const SHARE: (u64, u64) = (4, 5);
+
+/// What the default budget leaves available to the rest of the machine (P-11).
+const ROOM: u64 = 1 << 30;
 
 /// What the operating system states about memory, as read by a [`MemoryProbe`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,36 +116,42 @@ impl SystemMemory {
     }
 
     /// The default budget of a process that works on `threads` threads (P-11): the
-    /// smaller of a share of the memory the process may use ([`total`](Self::total)) and
-    /// the memory it can take now ([`available`](Self::available)) less the
-    /// [`reserve`] of the process and its threads. The budget is the process's, and
-    /// every plan's peak holds its own reserve inside it (P-21); the reserve taken off
-    /// here stays free beside the process, because the system's figure of what is
-    /// available is an estimate. So the default is never above what is free when it is
-    /// taken, nor on Windows above the commit charge left. It is 0 when less than the
-    /// reserve is free.
+    /// smallest of
+    ///
+    /// - a share of the memory the process may use ([`total`](Self::total));
+    /// - what the machine has available, of physical memory and of commit charge, less the
+    ///   room of the other processes: 1 GiB, but at most half of what is available. A
+    ///   system starts to swap before nothing is available;
+    /// - what the process's limit leaves, all of it: the peak of every plan holds its own
+    ///   [`reserve`] (P-21), which no run measured under a limit spent (ADR 0031).
+    ///
+    /// So the default is never above what is available when it is taken. It is 0 when that
+    /// is less than the reserve.
     ///
     /// ```
-    /// use everygraph_core::{FileBytes, SystemMemory, reserve};
+    /// use everygraph_core::SystemMemory;
     ///
     /// let gib = 1 << 30;
-    /// // An idle machine: the share of its memory.
+    /// // Nearly all of the memory is available: the share of it.
     /// let idle = SystemMemory::new(64 * gib, 60 * gib, None, None);
     /// assert_eq!(idle.default_budget(8), 64 * gib / 5 * 4);
-    /// // A busy one: what is available, less the reserve.
+    /// // A busy one: what is available, less the room of the others.
     /// let busy = SystemMemory::new(64 * gib, 20 * gib, None, None);
-    /// assert_eq!(busy.default_budget(8), 20 * gib - reserve(8, FileBytes::NONE, 0));
+    /// assert_eq!(busy.default_budget(8), 19 * gib);
     /// ```
     #[must_use]
     pub fn default_budget(&self, threads: usize) -> u64 {
+        if self.available() < reserve(threads, FileBytes::NONE, 0) {
+            return 0;
+        }
         let share = u128::from(self.total()) * u128::from(SHARE.0) / u128::from(SHARE.1);
         let share = u64::try_from(share).unwrap_or(u64::MAX);
-        // The reserve is taken off what is available, so that the other processes keep
-        // what they hold; unchecked on some cells of the validation matrix (ADR 0030).
-        share.min(
-            self.available()
-                .saturating_sub(reserve(threads, FileBytes::NONE, 0)),
-        )
+        let machine = self
+            .commit_available
+            .map_or(self.machine_available, |c| c.min(self.machine_available));
+        share
+            .min(machine - ROOM.min(machine / 2))
+            .min(self.available())
     }
 }
 

@@ -52,15 +52,28 @@ pub enum DirectedFrom {
     Caller,
     /// A comment at the head of the file says it, in these words (`# Directed graph`).
     Comment(&'static str),
-    /// The source and target columns are named `from`/`to`, `source`/`target` or `src`/`dst`.
+    /// The names of the source and the target column say it (`TextLayout::names_direction`).
     ColumnNames,
     /// Nothing said: undirected.
     Default,
 }
 
+impl DirectedFrom {
+    /// Its name, in a document and in the record of a graph.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Caller => "caller",
+            Self::Comment(_) => "comment",
+            Self::ColumnNames => "column names",
+            Self::Default => "default",
+        }
+    }
+}
+
 /// The direction of a graph read with `layout`: what the caller asked; else what a comment
-/// at the head of the file says; else directed exactly when the source and target columns
-/// are named like a direction (`from`/`to`, `source`/`target`, `src`/`dst`, in any case).
+/// at the head of the file says; else directed exactly when the names of the source and
+/// the target column say a direction (`TextLayout::names_direction`).
 #[must_use]
 pub fn infer_direction(layout: &TextLayout, asked: Option<bool>) -> (bool, DirectedFrom) {
     match (asked, layout.direction) {
@@ -106,11 +119,11 @@ impl BuildOptions {
 /// direction, self-loops, duplicates, the identifier type, the source and target
 /// columns, the weight and time columns when there are, the column of the identifiers of a
 /// table of nodes, whether these are names of a header and their positions, since two columns
-/// may have one name, how the times are read, and the rules that change which rows and
-/// identifiers there are: comments passed over, invalid rows skipped, and zeros at the start
-/// of an integer dropped. Two builds with the same
-/// parameters from the same input make the same graph, so a file whose provenance holds
-/// these is the cache of that build (`docs/api-sketch.md` § 2.7).
+/// may have one name, how the times are read, what the caller said of the form of a text, and
+/// the rules that change which rows and identifiers there are: comments passed over, invalid
+/// rows skipped, and zeros at the start of an integer dropped. Two builds with the same
+/// parameters from the same input make the same graph, so a file whose provenance holds these
+/// is the cache of that build (`docs/api-sketch.md` § 2.7).
 #[must_use]
 pub fn parameters(graph: &GraphOptions, columns: impl Into<Columns>) -> BTreeMap<String, String> {
     let columns = columns.into();
@@ -124,9 +137,10 @@ pub fn parameters(graph: &GraphOptions, columns: impl Into<Columns>) -> BTreeMap
         Duplicates::Sum => "sum",
     };
     let times = columns.times.map(|times| match times {
-        Times::Numbers => "as written",
-        Times::Dates => "dates",
-        Times::Since1970(unit) => unit.name(),
+        Times::Numbers => "as written".to_owned(),
+        Times::Dates => "dates".to_owned(),
+        Times::As(format) => format.to_string(),
+        Times::Since1970(unit) => unit.name().to_owned(),
     });
     let read = [
         Some(columns.source),
@@ -154,11 +168,12 @@ pub fn parameters(graph: &GraphOptions, columns: impl Into<Columns>) -> BTreeMap
         time,
         Some(columns.header.to_string()),
         Some(positions),
-        times.map(str::to_owned),
+        times,
         Some(columns.comments.to_string()),
         Some((columns.on_invalid == OnInvalid::Skip).to_string()),
         Some(columns.drops_zeros.to_string()),
         columns.node.map(|column| column.name),
+        columns.form,
     ];
     PARAMETERS
         .into_iter()
