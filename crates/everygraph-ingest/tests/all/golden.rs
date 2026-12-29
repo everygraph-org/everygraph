@@ -19,25 +19,25 @@ use everygraph_ingest::text::TextOptions;
 use everygraph_oracle::rng::SplitMix64;
 
 /// The number of the format of [`HASHES`].
-const NUMBER: FormatVersion = FormatVersion { major: 0, minor: 1 };
+const NUMBER: FormatVersion = FormatVersion { major: 0, minor: 2 };
 
 /// BLAKE3 of each file of [`files`].
 const HASHES: [(&str, &str); 4] = [
     (
         "events",
-        "968923a896d02a06d1d636756b786b5b6d149a44247a61879a22803106009b1d",
+        "db70d47010e0e822ece683ab5796850f57c12b05a1eacc5000302debc7577859",
     ),
     (
         "summed",
-        "3a63b1a6d77de3bc74c8aaa233ba124ddddb0d8023711f6943e332f3f4277b73",
+        "eebdd6354f75ebfac07971e42bb3f573db16591a120ef97001f30c556c5ed07a",
     ),
     (
         "collapsed",
-        "3d4f1ab5c9445d848bef04ef6e53ad2dfe35b302b1a5d20c29bec2c9b611995a",
+        "5addceec67394f94861dc51fd2fa3118a4fb0217573ac4f00c1d7d5abd9d5560",
     ),
     (
         "undirected",
-        "dccbcd32eba773c8caf1d9998b8f5e50d98b2f73ae361f9190fdb18c843d6e6d",
+        "8b8f665da1dbadc13d74a7f4515468c553e9f1e0348699ea538c355434c187f1",
     ),
 ];
 

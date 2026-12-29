@@ -53,6 +53,7 @@
 //! ```
 
 mod batch;
+mod data;
 mod ef;
 mod encode;
 mod events;
@@ -68,10 +69,12 @@ mod writer;
 
 use std::error::Error;
 use std::fmt;
+use std::sync::Arc;
 
-use everygraph_core::{InsufficientBudget, MemoryError};
+use everygraph_core::{InsufficientBudget, MemoryError, ReadError};
 
 pub use batch::{Batch, List, SLACK};
+pub use data::DataPart;
 pub use encode::{Encoded, encode, encode_within, encoder_bytes};
 pub use events::{AdjacencyEvents, encode_events, events_section_bytes};
 pub use index::{
@@ -194,30 +197,42 @@ impl From<MemoryError> for EncodeError {
     }
 }
 
-/// Records that do not decode to what the index says: the data part is corrupt, or
-/// does not belong to this index.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct DecodeError {
-    /// First node of the range in which the problem was found.
-    pub first: u32,
-    /// One past its last node.
-    pub end: u32,
+/// Why lists were not decoded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DecodeError {
+    /// Records that do not decode to what the index says: the data part is corrupt, or
+    /// does not belong to this index.
+    Corrupt {
+        /// First node of the range in which the problem was found.
+        first: u32,
+        /// One past its last node.
+        end: u32,
+    },
+    /// The bytes of the lists are not those that were written to the graph file.
+    Damaged {
+        /// The section of the file that holds them.
+        section: Arc<str>,
+    },
 }
 
 impl fmt::Display for DecodeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "corrupt adjacency records in nodes {}..{}",
-            self.first, self.end
-        )
+        match self {
+            Self::Corrupt { first, end } => {
+                write!(f, "corrupt adjacency records in nodes {first}..{end}")
+            }
+            Self::Damaged { section } => {
+                let section = Arc::clone(section);
+                ReadError::Damaged { section }.fmt(f)
+            }
+        }
     }
 }
 
 impl Error for DecodeError {}
 
 /// Why [`Adjacency::neighbors`] gave no list.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ListError {
     /// The record of the node is corrupt.
     Decode(DecodeError),

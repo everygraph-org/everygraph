@@ -36,7 +36,7 @@ use everygraph_core::{
     AccessHint, Budget, ByteSource, Clock, FileBytes, InsufficientBudget, Memory, MemoryError,
     MemoryKind, ReadMode, ReadModes, Reservation,
 };
-use everygraph_format::adjacency::{Adjacency, AdjacencyEvents, AdjacencyIndex};
+use everygraph_format::adjacency::{Adjacency, AdjacencyEvents, AdjacencyIndex, DataPart};
 use everygraph_format::columns::ColumnError;
 use everygraph_format::container::{Container, ContainerError, GraphIdentity};
 use everygraph_ingest::build::OUT_INDEX;
@@ -128,7 +128,7 @@ pub(crate) fn unsupported(call: &Call, directed: bool) -> Option<Unsupported> {
 /// The adjacency of a graph file, as [`execute`] reads it.
 #[expect(
     missing_debug_implementations,
-    reason = "a set of borrows; the data parts have no `Debug`"
+    reason = "a set of borrows; a stream has no `Debug`"
 )]
 pub struct FileAdjacency<'a, S: ByteSource> {
     /// The graph file: its identity, and its kept results.
@@ -136,14 +136,14 @@ pub struct FileAdjacency<'a, S: ByteSource> {
     /// The index of its out-adjacency.
     pub index: &'a AdjacencyIndex,
     /// The data part, held in memory: a memory map or a buffer.
-    pub data: &'a (dyn ByteSource + Sync),
+    pub data: DataPart<'a>,
     /// The data part in its file, which a streamed plan reads in the plan's read mode
     /// ([`planner::Plan::read_mode`]); `None` for a graph in memory, which a streamed
     /// plan reads from `data`.
     pub stream: Option<&'a dyn ReadModes>,
     /// The index and data part of the in-adjacency of a directed graph, when the file
     /// holds one, held in memory: the streamed regime reads the out-lists only.
-    pub inn: Option<(&'a AdjacencyIndex, &'a (dyn ByteSource + Sync))>,
+    pub inn: Option<(&'a AdjacencyIndex, DataPart<'a>)>,
     /// The events of the entries of the out- and of the in-adjacency, when some pair
     /// repeats: a call that weighs a pair by its number of edges counts them. `None`: no
     /// pair repeats, or the caller runs no such call.
@@ -162,7 +162,7 @@ impl<S: ByteSource> FileAdjacency<'_, S> {
         &self,
         plan: &planner::Plan,
         rep: Representation,
-    ) -> Option<(&AdjacencyIndex, &(dyn ByteSource + Sync))> {
+    ) -> Option<(&AdjacencyIndex, DataPart<'_>)> {
         let held = match rep {
             Representation::InLists => self.inn,
             _ => None,
@@ -903,12 +903,10 @@ fn compute<S: ByteSource + Sync>(
 ) -> Result<Ran, RunError> {
     let call = plan.call();
     let advise = |hint| {
-        lists.data.advise(0..lists.data.len(), hint);
-        for (_, data) in Representation::ALL
-            .iter()
-            .filter_map(|&rep| lists.supplied(plan, rep))
-        {
-            data.advise(0..data.len(), hint);
+        let supplied = |&rep| Some(lists.supplied(plan, rep)?.1);
+        let beside = Representation::ALL.iter().filter_map(supplied);
+        for data in std::iter::once(lists.data).chain(beside) {
+            data.source().advise(0..data.len(), hint);
         }
     };
     let mut phases = plan.phases().iter();
@@ -935,7 +933,7 @@ fn compute<S: ByteSource + Sync>(
         Some(part) if streams && plan.read_mode() != ReadMode::Mapped => {
             part.stream(plan.read_mode())
         }
-        _ => (lists.data, ReadMode::Mapped),
+        _ => (lists.data.source(), ReadMode::Mapped),
     };
     let timed = clock
         .filter(|_| mode != ReadMode::Mapped)
@@ -946,9 +944,11 @@ fn compute<S: ByteSource + Sync>(
         file: lists,
         out: match plan.tier() {
             Tier::Raw => None,
-            Tier::Compressed if streams => {
-                Some(Compressed::streamed(lists.index, data, plan.window())?)
-            }
+            Tier::Compressed if streams => Some(Compressed::streamed(
+                lists.index,
+                lists.data.through(data),
+                plan.window(),
+            )?),
             Tier::Compressed => Some(Compressed::mapped(lists.index, lists.data)?),
         },
         memory,
@@ -1026,14 +1026,11 @@ fn compute<S: ByteSource + Sync>(
 }
 
 /// The adjacency of `index` over `data`, held in memory.
-fn adjacency<'a>(
-    index: &'a AdjacencyIndex,
-    data: &'a (dyn ByteSource + Sync),
-) -> Result<Adjacency<'a>, Error> {
-    let bytes = data
-        .as_slice()
-        .ok_or(Error::Invalid("the data part is not in memory"))?;
-    Adjacency::new(index, bytes).map_err(Error::Format)
+fn adjacency<'a>(index: &'a AdjacencyIndex, data: DataPart<'a>) -> Result<Adjacency<'a>, Error> {
+    if !data.in_memory() {
+        return Err(Error::Invalid("the data part is not in memory"));
+    }
+    Adjacency::of(index, data).map_err(Error::Format)
 }
 
 /// Runs `call` on `lanes` within `memory`, through its entry's kernel. On a directed

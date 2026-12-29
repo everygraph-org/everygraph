@@ -190,9 +190,33 @@ fn refuses_what_is_not_a_whole_graph() {
     bytes[at] ^= 0xFF;
     let damaged = Graph::open(MemorySource::new(&bytes[..]), &memory);
     assert!(
-        matches!(&damaged, Err(OpenError::Corrupt { section: Some(s), .. }) if s == OUT_INDEX),
+        matches!(&damaged, Err(OpenError::Read(ReadError::Damaged { section })) if **section == *OUT_INDEX),
         "{damaged:?}"
     );
+}
+
+/// Fails if the counts of a `.stats` section are read without a check of their blocks: a plan
+/// would then count with another number.
+#[test]
+fn changed_statistics_are_named_and_give_no_count() {
+    let memory = Memory::unlimited();
+    let whole = built("1 2\n2 3\n3 1\n", true);
+    for name in [OUT_STATS, IN_STATS] {
+        let mut bytes = whole.clone();
+        let file = Container::open(MemorySource::new(&bytes[..])).expect("a container");
+        let offset = file.get(name).expect("a section").offset;
+        // `gap_bits` (docs/spec/eg-adjacency.md § 3.3), which no other field contradicts.
+        bytes[usize::try_from(offset).expect("small") + 80] ^= 1;
+        let g = Graph::open(MemorySource::new(&bytes[..]), &memory).expect("a graph");
+        let read = match name {
+            OUT_STATS => g.stats(&memory).map(|_| ()),
+            _ => g.in_stats(&memory).map(|_| ()),
+        };
+        assert!(
+            matches!(&read, Err(OpenError::Read(ReadError::Damaged { section })) if **section == *name),
+            "{read:?}"
+        );
+    }
 }
 
 /// A file without `.stats` sections reads the degree counts that the sections
@@ -478,7 +502,7 @@ fn a_file_without_a_column_that_its_record_names_is_refused() {
                     w.commit().unwrap();
                     let without = w.into_sink().into_inner();
                     let source = MemorySource::new(&without[..]);
-                    for depth in [Depth::Fast, Depth::Deep] {
+                    for depth in [Depth::Bytes, Depth::Deep] {
                         let found = verify(&source, depth, &memory).unwrap().problems;
                         let named = found.iter().any(|p| {
                             p.section.as_deref() == Some(&index)
@@ -532,7 +556,7 @@ fn the_columns_of_a_graph_are_those_of_the_record_of_its_index() {
     let none = referring(None, "/w");
     let what = "it refers to no provenance record";
     let found = (Some(OUT_INDEX.to_owned()), what.to_owned());
-    for depth in [Depth::Fast, Depth::Deep] {
+    for depth in [Depth::Bytes, Depth::Deep] {
         assert!(problems(&none, depth).any(|p| p == found), "{depth:?}");
     }
     let refused = Graph::open(MemorySource::new(&none[..]), &memory).unwrap_err();

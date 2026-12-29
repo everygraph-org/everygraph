@@ -49,7 +49,7 @@ fn a_read_or_write_failure_is_the_source_of_the_error() {
 #[test]
 fn an_error_message_names_what_it_carries_and_no_two_read_alike() {
     let budget = || InsufficientBudget::new("a test buffer", 7_001, 7_002);
-    let decode = DecodeError {
+    let decode = || DecodeError::Corrupt {
         first: 7_003,
         end: 7_004,
     };
@@ -81,8 +81,11 @@ fn an_error_message_names_what_it_carries_and_no_two_read_alike() {
         ),
         (ContainerError::Corrupt("rule 7").to_string(), &["rule 7"]),
         (
-            ContainerError::Damaged { name: named() }.to_string(),
-            &["sec7", "hash"],
+            ContainerError::Read(ReadError::Damaged {
+                section: named().into(),
+            })
+            .to_string(),
+            &["sec7", "not those that were written"],
         ),
         (
             ContainerError::UnsupportedCodec {
@@ -170,7 +173,7 @@ fn an_error_message_names_what_it_carries_and_no_two_read_alike() {
             EncodeError::OutOfMemory { bytes: 7_014 }.to_string(),
             &["7014 bytes", "encode"],
         ),
-        (decode.to_string(), &["corrupt", "7003..7004"]),
+        (decode().to_string(), &["corrupt", "7003..7004"]),
         (
             ListError::OutOfMemory { bytes: 7_015 }.to_string(),
             &["7015 bytes", "list"],
@@ -215,8 +218,14 @@ fn an_error_message_names_what_it_carries_and_no_two_read_alike() {
             EncodeError::Budget(budget()).to_string(),
             budget().to_string(),
         ),
-        (EncodeError::Decode(decode).to_string(), decode.to_string()),
-        (ListError::Decode(decode).to_string(), decode.to_string()),
+        (
+            EncodeError::Decode(decode()).to_string(),
+            decode().to_string(),
+        ),
+        (
+            ListError::Decode(decode()).to_string(),
+            decode().to_string(),
+        ),
         (
             ListError::Budget(budget()).to_string(),
             budget().to_string(),

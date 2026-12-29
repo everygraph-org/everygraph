@@ -38,6 +38,33 @@ proptest! {
     }
 }
 
+/// Each tile, chunk and directory is a gzip member, which ends with a checksum of what it
+/// holds. A reader that did not read to the end of a member would give other tiles.
+#[test]
+fn a_tile_of_a_file_with_a_changed_bit_is_the_one_written_or_an_error() {
+    let map = small();
+    let mut rng = SplitMix64::new(9);
+    let mut refused = 0;
+    for _ in 0..1000 {
+        let mut bytes = SMALL.clone();
+        // Not in the header, which no member holds: the deepest zoom that it says is believed
+        // (#722).
+        let bit = 8 * 127 + rng.below(8 * (bytes.len() as u64 - 127));
+        bytes[bit as usize / 8] ^= 1 << (bit % 8);
+        let Ok(reader) = open(bytes) else {
+            refused += 1;
+            continue;
+        };
+        for t in &map.tiles {
+            match reader.tile(t.z, t.x, t.y) {
+                Ok(read) => assert_eq!(read.as_ref(), Some(t), "bit {bit}"),
+                Err(_) => refused += 1,
+            }
+        }
+    }
+    assert!(refused > 0);
+}
+
 #[test]
 fn many_tiles_go_through_leaf_directories() {
     let map = corners(100, 10);

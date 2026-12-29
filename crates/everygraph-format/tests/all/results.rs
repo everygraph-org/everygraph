@@ -11,7 +11,7 @@
 #![forbid(unsafe_code)]
 #![cfg(not(miri))]
 
-use everygraph_core::MemorySource;
+use everygraph_core::{MemorySource, ReadError};
 use everygraph_format::container::{
     ColumnDigest, Container, ContainerError, GraphIdentity, Input, Kind, Provenance, ResultKey,
     SECTION_INPUT, Value, ValueType, Writer,
@@ -664,28 +664,37 @@ fn what_cannot_be_a_result_key_or_record_is_refused() {
 }
 
 #[test]
-fn a_damaged_result_is_found_but_fails_its_check() {
+fn a_damaged_result_gives_no_value_of_a_damaged_block() {
     let mut w = graph();
     let key = ResultKey::new(w.graph_identity().unwrap(), "degrees", 1, true).unwrap();
-    w.add_result(&key, &about(), &[1_u32; 1000]).unwrap();
+    w.add_result(&key, &about(), &[1_u32; 3000]).unwrap();
     w.commit().unwrap();
     let file = reopen(w);
-    let stored = file.find_result(&key).unwrap().unwrap();
-    file.verify(stored.name()).unwrap();
     let offset = file
         .entries()
         .iter()
         .find(|e| e.kind == Kind::RESULT)
         .unwrap()
         .offset;
-    let mut image = file.source().clone().into_inner();
-    image[usize::try_from(offset).unwrap() + 100] ^= 1;
-    let file = Container::open(Mem::new(image)).unwrap();
-    // Found without reading the values (spec § 12), refused by the check.
-    let stored = file.find_result(&key).unwrap().unwrap();
+    let damaged = |at: usize| {
+        let mut image = file.source().clone().into_inner();
+        image[usize::try_from(offset).unwrap() + at] ^= 1;
+        Container::open(Mem::new(image)).unwrap()
+    };
+    // In the block of its header: it is not found.
     assert!(matches!(
-        file.verify(stored.name()),
-        Err(ContainerError::Damaged { .. })
+        damaged(100).find_result(&key),
+        Err(ContainerError::Read(ReadError::Damaged { .. }))
+    ));
+    // In another, which the look-up does not read: refused when that block is read.
+    let file = damaged(9000);
+    let stored = file.find_result(&key).unwrap().unwrap();
+    let mut values = [0_u32; 1000];
+    stored.read(0, &mut values).unwrap();
+    assert_eq!(values, [1; 1000]);
+    assert!(matches!(
+        stored.read(2000, &mut values),
+        Err(ContainerError::Read(ReadError::Damaged { .. }))
     ));
 }
 

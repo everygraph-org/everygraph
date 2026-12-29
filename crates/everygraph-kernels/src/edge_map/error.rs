@@ -16,7 +16,7 @@ pub enum Error {
     Decode(DecodeError),
     /// A data part that does not belong to its index.
     Format(FormatError),
-    /// A stream could not be read.
+    /// The lists could not be read, or are not those that were written to the graph file.
     Read(ReadError),
     /// The list of `node` names `target`, which is not a node of the graph: the input is
     /// corrupt.
@@ -96,7 +96,10 @@ impl StdError for Error {
 
 impl From<DecodeError> for Error {
     fn from(e: DecodeError) -> Self {
-        Self::Decode(e)
+        match e {
+            DecodeError::Damaged { section } => Self::Read(ReadError::Damaged { section }),
+            corrupt @ DecodeError::Corrupt { .. } => Self::Decode(corrupt),
+        }
     }
 }
 

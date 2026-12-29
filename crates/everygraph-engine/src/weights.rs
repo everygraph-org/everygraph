@@ -91,20 +91,20 @@ const LARGEST: f64 = f64::from_bits((1023 + 1022) << 52);
 #[derive(Debug)]
 pub struct PairColumns {
     columns: Arc<[PairColumn]>,
-    /// Of each column, by the entries of the out- and of the in-lists; `None` for one that
-    /// is damaged, or that the file does not hold.
-    layouts: Vec<[Option<ColumnLayout>; 2]>,
+    /// Of each column, by the entries of the out-lists, and of the in-lists where the file has
+    /// them.
+    layouts: Vec<(ColumnLayout, Option<ColumnLayout>)>,
     held: Reservation,
 }
 
 impl PairColumns {
     /// Those of `file`, held in `memory`. Reads their layouts and statistics, not their
-    /// values. A damaged one is listed with nothing known of it: a run that weighs by it
-    /// fails.
+    /// values.
     ///
     /// # Errors
     ///
-    /// [`ContainerError::Read`] when the source fails; [`MemoryError`] when they do not fit.
+    /// [`RunError::Stored`] when the source fails, or a layout or statistics are damaged;
+    /// [`MemoryError`] when they do not fit.
     pub fn of<S: ByteSource>(file: &Container<S>, memory: &Memory) -> Result<Self, RunError> {
         let mut held = Reservation::empty(memory, LAYOUTS, MemoryKind::Anonymous);
         let mut columns = Vec::new();
@@ -118,21 +118,16 @@ impl PairColumns {
         let read_with = read_with.unwrap_or_default();
         for name in names {
             let before = held.bytes();
-            let sides = PAIRS.map(|scope| SectionNames::new(scope, name));
-            let [out, inn] = sides.each_ref().map(|names| layout(file, names, &mut held));
-            let (out, inn) = (sound(out)?, sound(inn)?);
-            if out
-                .as_ref()
-                .is_some_and(|out| number(out.ty(), &[0; 32]).is_none())
-            {
+            let [out, inn] = PAIRS.map(|scope| SectionNames::new(scope, name));
+            let out = layout(file, &out, &mut held)?;
+            if number(out.ty(), &[0; 32]).is_none() {
                 held.try_resize(before).map_err(MemoryError::from)?;
                 continue;
             }
+            let inn = file.get(&inn.layout).map(|_| layout(file, &inn, &mut held));
+            let inn = inn.transpose()?;
             let layouts_held = held.bytes();
-            let stated = out
-                .as_ref()
-                .map(|out| Stated::of(file, name, out, &mut held));
-            let stated = stated.map_or(Ok(None), sound)?.unwrap_or_default();
+            let stated = Stated::of(file, name, &out, &mut held)?;
             held.try_resize(layouts_held).map_err(MemoryError::from)?;
             columns.push(PairColumn {
                 name: name.to_owned(),
@@ -141,7 +136,7 @@ impl PairColumns {
                 ones: stated.ones,
                 refused: stated.refused,
             });
-            layouts.push([out, inn]);
+            layouts.push((out, inn));
         }
         Ok(Self {
             columns: columns.into(),
@@ -166,22 +161,12 @@ impl PairColumns {
     /// the in-lists.
     fn layout(&self, name: &str, inn: bool) -> Option<&ColumnLayout> {
         let at = self.columns.iter().position(|c| c.name == name)?;
-        self.layouts[at][usize::from(inn)].as_ref()
+        let (out, in_lists) = &self.layouts[at];
+        if inn { in_lists.as_ref() } else { Some(out) }
     }
 }
 
-/// `read`, or `None` for a damaged section: only a source that fails, and memory that runs
-/// out, are errors.
-fn sound<T>(read: Result<T, RunError>) -> Result<Option<T>, RunError> {
-    match read {
-        Ok(value) => Ok(Some(value)),
-        Err(e @ (RunError::Stored(ContainerError::Read(_)) | RunError::Kernel(_))) => Err(e),
-        Err(_) => Ok(None),
-    }
-}
-
-/// How a graph was read, as the record of its out-adjacency says; a record that does not
-/// decode says nothing.
+/// How a graph was read, as the record of its out-adjacency says.
 #[derive(Default)]
 struct ReadWith {
     /// With `duplicates="sum"`.
@@ -192,19 +177,15 @@ struct ReadWith {
 
 impl ReadWith {
     fn of<S: ByteSource>(file: &Container<S>) -> Result<Self, ContainerError> {
-        match file.provenance("adjacency.out.index") {
-            Ok(Some(mut p)) => Ok(Self {
-                sums: p.parameters.get("duplicates").is_some_and(|d| d == "sum"),
-                weight: p.parameters.remove("weight"),
-            }),
-            Err(e @ ContainerError::Read(_)) => Err(e),
-            Ok(None) | Err(_) => Ok(Self::default()),
-        }
+        let mut record = file.provenance("adjacency.out.index")?.unwrap_or_default();
+        Ok(Self {
+            sums: (record.parameters.get("duplicates")).is_some_and(|d| d == "sum"),
+            weight: record.parameters.remove("weight"),
+        })
     }
 }
 
 /// What the statistics of a column of the pairs say.
-#[derive(Default)]
 struct Stated {
     ones: bool,
     refused: Option<BadWeights>,
@@ -551,8 +532,8 @@ impl<'a, S: ByteSource + Sync> Weights<'a, S> {
             Weighs::Column(name) => {
                 let names = SectionNames::new(PAIRS[at], name);
                 let section = self.lists.file.section(&names.column)?;
-                let layout = self.lists.pairs.ok_or(missing)?.layout(name, inn);
-                let layout = layout.ok_or(ContainerError::Damaged { name: names.layout })?;
+                let layout = self.lists.pairs.and_then(|pairs| pairs.layout(name, inn));
+                let layout = layout.ok_or(missing)?;
                 let column = ColumnReader::open(layout, section)?;
                 (Side::Column(layout.ty(), column), layout.rows())
             }

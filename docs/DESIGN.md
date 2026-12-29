@@ -130,6 +130,16 @@ cut by counts of the graph alone and sums do not depend on their order
 - **A graph is one file** ([ADR 0007](adr/0007-eg-container.md)): lists, identifiers, columns and
   the results computed on it, each with what it was computed from. A crash never damages
   what the file held.
+- **A damaged file gives an error, and never a number** ([ADR 0004](adr/0004-compressed-adjacency-default.md),
+  [spec/eg-container.md](spec/eg-container.md) § 7). Each block of 4 KiB is checked the first
+  time that a run reads it, against the value written with it. The run then ends, names the part
+  that is damaged and keeps nothing.
+  - *It finds* every change since the block was written, by a disk, a network, a copy or another
+    program, whatever its size, but for a chance of 2^-64 for each changed block.
+  - *It does not find* a change before the block was written, in the input or in the scratch files
+    of a build; a change after the check, in memory, in a mapped file that another program writes,
+    or on a drive that the run reads again; and a file that someone changed on purpose, with its
+    values.
 - **The map is made by the same engine:** communities, regions inside regions, a place for each
   region and node, and one file that any static host serves
   ([ADR 0016](adr/0016-two-community-outputs.md), [ADR 0018](adr/0018-data-tiles.md),

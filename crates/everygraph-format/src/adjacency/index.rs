@@ -395,12 +395,10 @@ impl Header {
 /// Why [`AdjacencyIndex::open`] gave no index.
 #[derive(Debug)]
 pub enum IndexError {
-    /// The source failed.
+    /// The source failed, or the bytes are not those that were written.
     Read(ReadError),
     /// The bytes break the format.
     Format(FormatError),
-    /// The bytes keep the format, but do not have the hash of their section.
-    Damaged,
     /// The budget or the allocator has no room for them.
     Memory(MemoryError),
 }
@@ -410,7 +408,6 @@ impl std::fmt::Display for IndexError {
         match self {
             Self::Read(e) => e.fmt(f),
             Self::Format(e) => e.fmt(f),
-            Self::Damaged => f.write_str("the adjacency index does not match its hash"),
             Self::Memory(e) => e.fmt(f),
         }
     }
@@ -456,8 +453,8 @@ impl Eq for AdjacencyIndex {}
 
 impl AdjacencyIndex {
     /// The index in the section `entry` of `source`. The bytes are read once into `memory`, and
-    /// both the format and the hash of the section are checked on that copy: what another
-    /// process writes to the file afterwards changes nothing.
+    /// both the format and that they are what was written are checked on that copy: what
+    /// another process writes to the file afterwards changes nothing.
     ///
     /// Everything that later calls rely on is checked here (`docs/spec/eg-adjacency.md` § 5), so
     /// that they cannot fail: each degree is one that its line can hold, and each list is inside
@@ -471,13 +468,10 @@ impl AdjacencyIndex {
         entry: &Entry,
         memory: &Memory,
     ) -> Result<Self, IndexError> {
-        let index = Self::load(entry.len, memory, |bytes| {
-            source.read_at(entry.offset, bytes)
-        })?;
-        if blake3::hash(index.as_bytes()).as_bytes() != &entry.hash {
-            return Err(IndexError::Damaged);
-        }
-        Ok(index)
+        Self::load(entry.len, memory, |bytes| {
+            source.read_at(entry.offset, bytes)?;
+            entry.check(bytes)
+        })
     }
 
     /// Reads and checks the bytes of an index, without a budget.
@@ -487,8 +481,8 @@ impl AdjacencyIndex {
     /// A [`FormatError`] naming the first problem found.
     pub fn parse(bytes: &[u8]) -> Result<Self, FormatError> {
         let copy = |out: &mut [u8]| {
-            out.copy_from_slice(&bytes[..out.len()]);
-            Ok::<_, IndexError>(())
+            out.copy_from_slice(bytes);
+            Ok(())
         };
         Self::load(widen(bytes.len()), &Memory::unlimited(), copy).map_err(|e| match e {
             IndexError::Format(e) => e,
@@ -496,27 +490,19 @@ impl AdjacencyIndex {
         })
     }
 
-    /// The index of `len` bytes that `read` gives, from the first on: the header alone, then all
-    /// of it into the memory that the header says it takes.
-    fn load<E>(
+    /// The index of `len` bytes that `read` gives.
+    fn load(
         len: u64,
         memory: &Memory,
-        read: impl Fn(&mut [u8]) -> Result<(), E>,
-    ) -> Result<Self, IndexError>
-    where
-        IndexError: From<E>,
-    {
-        if len < widen(BYTES) {
-            return Err(FormatError::Truncated.into());
-        }
-        let mut head = [0; BYTES];
-        read(&mut head)?;
-        let header = Header::read(&head, len)?;
+        read: impl FnOnce(&mut [u8]) -> Result<(), ReadError>,
+    ) -> Result<Self, IndexError> {
         let (mut bytes, held) = buffer(len, memory)?;
         read(bytes.as_mut_slice())?;
-        if bytes.as_slice()[..BYTES] != head {
-            return Err(IndexError::Damaged);
-        }
+        let head = bytes
+            .as_slice()
+            .first_chunk()
+            .ok_or(FormatError::Truncated)?;
+        let header = Header::read(head, len)?;
         let index = Self {
             header,
             bytes: Held::new(bytes, held),

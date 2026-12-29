@@ -375,7 +375,7 @@ fn opening_a_dictionary_holds_its_part_table_inside_its_ledger() {
         let memory = Memory::from(ledger.clone());
         let start = counting::start();
         let opened = Dictionary::open(memory.accountant(), |name| {
-            sections.get(name).map(|b| MemorySource::new(b.as_slice()))
+            Ok(sections.get(name).map(|b| MemorySource::new(b.as_slice())))
         });
         let phases = counting::untracked_by_phase();
         let opened = opened.unwrap();
@@ -545,7 +545,7 @@ fn a_check_of_a_dictionary_holds_no_heap_per_range() {
 fn prefix_index_peaks(built: &Dictionary<'_, Sealed>, prefix: &[u8], budget: u64) -> (u64, u64) {
     let sections: BTreeMap<&str, &Sealed> = built.sections().collect();
     let ledger = Budget::new(budget);
-    let dict = Dictionary::open(&ledger, |name| sections.get(name).copied()).unwrap();
+    let dict = Dictionary::open(&ledger, |name| Ok(sections.get(name).copied())).unwrap();
     let opened = ledger.used();
     let table = sections.get("ids.parts").map_or(0, ByteSource::len);
     assert_eq!(

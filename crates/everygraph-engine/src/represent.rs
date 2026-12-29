@@ -466,7 +466,7 @@ pub(crate) fn encode_error(e: EncodeError) -> Error {
             purpose: "derived lists",
             bytes,
         }),
-        EncodeError::Decode(e) => Error::Decode(e),
+        EncodeError::Decode(e) => e.into(),
         EncodeError::Offsets(what) => Error::Invalid(what),
         EncodeError::NotIncreasing { .. } => Error::Invalid("a list that does not increase"),
         _ => Error::Invalid("the in-adjacency is not of the same graph"),

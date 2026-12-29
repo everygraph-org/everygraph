@@ -25,6 +25,9 @@ serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
 # The `par` facade on rayon's pools, as the command line and Python build it.
 everygraph-core = { path = "../everygraph-core" }
 everygraph-fixtures = { path = "../everygraph-fixtures", features = ["schema"] }
+# `build::build`, the build of a graph with no job around it.
+everygraph-ingest = { path = "../everygraph-ingest", features = ["test-hooks"] }
+everygraph-oracle = { path = "../everygraph-oracle" }
 
 [lints]
 workspace = true

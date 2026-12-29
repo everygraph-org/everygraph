@@ -5,6 +5,7 @@
 
 mod build;
 mod counts;
+mod damage;
 mod explain;
 mod graph;
 mod progress;

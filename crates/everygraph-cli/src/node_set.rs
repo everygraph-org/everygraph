@@ -15,6 +15,7 @@ use everygraph_ingest::text::{ProblemKind, fields};
 use everygraph_kernels::operation::{NodeList, NodeSetBuilder};
 
 use crate::failure::{self, Failure};
+use crate::graph;
 use crate::machine::Limits;
 use crate::render::counted;
 
@@ -62,7 +63,7 @@ pub(crate) fn read<S: ByteSource>(
         given += 1;
         let found = nodes.dictionary().lookup(Key::from(name));
         match (
-            found.map_err(|e| failure::corrupt(graph, &e))?,
+            found.map_err(|e| graph::dictionary_error(graph, &e))?,
             &mut unknown,
         ) {
             (Some(id), _) => set.insert(id.get()).map_err(refused)?,

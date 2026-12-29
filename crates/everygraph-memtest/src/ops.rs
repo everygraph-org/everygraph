@@ -925,8 +925,8 @@ impl Op {
     }
 }
 
-/// A graph file opened under a budget, as the command line opens it: its indexes and
-/// their statistics held in the budget, and what the planner reads of it.
+/// A graph file opened under a budget, as the command line opens it: its indexes, their
+/// statistics and what checks its blocks held in the budget, and what the planner reads of it.
 struct Opened<'a> {
     graph: Graph<&'a MmapSource>,
     facts: planner::GraphFacts,
@@ -953,6 +953,7 @@ impl<'a> Opened<'a> {
         if let (Some(inn), Some(s)) = (graph.in_index(), &in_stats) {
             facts = facts.with_in(inn, &s.profile);
         }
+        facts.held += graph.container().held_bytes();
         Ok(Self {
             graph,
             facts,
@@ -1044,12 +1045,12 @@ fn run_call(
     let lists = FileAdjacency {
         file: graph.container(),
         index: graph.index(),
-        data: &data,
+        data: data.data_part(),
         stream: Some(&file.part),
         inn: graph
             .in_index()
             .zip(inn.as_ref())
-            .map(|(i, d)| (i, d as &(dyn ByteSource + Sync))),
+            .map(|(i, d)| (i, d.data_part())),
         events: [0, 1].map(|i| events[i].as_ref().map(|(e, _)| e)),
         pairs: None,
         directed: graph.directed(),
