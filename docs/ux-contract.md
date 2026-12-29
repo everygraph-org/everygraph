@@ -3427,8 +3427,13 @@ Nothing was written.
   Where a column has no name, each answer that is left has its option, with the direction that the
   names say: `--skip-lines 1 --header no --source 2 --target 3 --directed`, `if the first field of
   each row is its name`; the same with `--source 1 --target 2`, `if the last column has no name`,
-  `if the first line is a title`, or both; where only a cell of the header is blank, `--source 1
-  --target 2`, `if column 1 has nodes`. The last way is `give each column a name`.
+  `if the first line is a title`, or both. Where a cell of the header is blank, the pairs of
+  columns that may be the ends, four at most: `--source 1 --target 2`, `if column 1 has nodes`, and
+  `--source 2 --target 3`, `if the first field of each row is its name`, or, for a column after a
+  name, `--source 1 --target 3`, `if column 2 has no nodes`. Where two cells are blank, the condition
+  says both columns, so that an option whose condition is true gives the graph: `if columns 1 and 2
+  have no nodes`, `if column 2 has nodes and column 1 has none`. The last way is `give each column a
+  name`.
 
 ```text
 error: Cannot read sales.csv: amount has 1.500, which is 1500 or 1.5.

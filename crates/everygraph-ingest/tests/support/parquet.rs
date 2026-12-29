@@ -10,13 +10,15 @@ use everygraph_core::{Memory, MemoryKind, MemorySource, widen};
 use everygraph_ingest::build::BuildError;
 use everygraph_ingest::parquet::{Files, ParquetError, ParquetOptions, ParquetTable, Summary};
 use everygraph_ingest::table::{EdgeTable, Edges, Say};
-use parquet::basic::{Compression, Encoding, GzipLevel};
+use parquet::basic::{
+    Compression, Encoding, GzipLevel, LogicalType, Repetition, Type as PhysicalType,
+};
 use parquet::column::writer::ColumnWriter;
 use parquet::data_type::{ByteArray, FixedLenByteArray, Int96};
 use parquet::file::properties::{WriterProperties, WriterVersion};
 use parquet::file::writer::SerializedFileWriter;
 use parquet::schema::parser::parse_message_type;
-use parquet::schema::types::ColumnPath;
+use parquet::schema::types::{ColumnPath, Type};
 
 /// Files that a test holds in memory.
 pub type InMemory = Vec<MemorySource<Vec<u8>>>;
@@ -435,6 +437,22 @@ pub fn columns(schema: &str, columns: &[Values]) -> Vec<u8> {
 /// A file of no rows whose schema is the message `schema`.
 pub fn empty(schema: &str) -> Vec<u8> {
     columns(schema, &[])
+}
+
+/// A file of no rows whose required columns have these names, of any text, and these types.
+pub fn empty_of(columns: &[(&str, PhysicalType, Option<LogicalType>)]) -> Vec<u8> {
+    let field = |(name, physical, logical): &(&str, PhysicalType, Option<LogicalType>)| {
+        let field = Type::primitive_type_builder(name, *physical)
+            .with_repetition(Repetition::REQUIRED)
+            .with_logical_type(logical.clone());
+        Arc::new(field.build().unwrap())
+    };
+    let fields = columns.iter().map(field).collect();
+    let schema = Type::group_type_builder("m").with_fields(fields);
+    let props = Arc::new(WriterProperties::builder().build());
+    let schema = Arc::new(schema.build().unwrap());
+    let writer = SerializedFileWriter::new(Vec::new(), schema, props).unwrap();
+    writer.into_inner().unwrap()
 }
 
 /// A gzip level for [`Writing::compression`].

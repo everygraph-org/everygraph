@@ -6,7 +6,7 @@ use super::format::Format;
 use super::head::{DELIMITERS, Head, count};
 use super::header::{
     COLUMNS, ends_of_types, first_line, is_of_names, is_short, names_ends, of_nodes, say_direction,
-    source_and_target, types_before, types_by_role, types_of_ends, under_title,
+    source_and_target, types_before, types_by_role, types_in_order, types_of_ends, under_title,
 };
 use super::nameless::{self, Nameless, Reading};
 use super::number::{Numbers, Unclear};
@@ -188,6 +188,7 @@ pub(super) fn detect(
         line,
         rows: first_rows,
         delimiter,
+        two_types: declares_types || options.node_types.is_some() || options.types.is_some(),
     };
     let mut header = has_header
         .then(|| names(line, delimiter, usize::from(is_short), hold))
@@ -267,16 +268,20 @@ pub(super) fn detect(
     }
     let node_types = match &options.node_types {
         _ if types.is_some() => None,
-        Some(given) => Some(NodeTypes {
-            names: types_of_ends(
-                given,
-                (ids_at, [weight, time]),
-                names.iter().map(String::as_str),
-                is_asked,
-            )
-            .map_err(TextError::CrossedType)?,
-            from: TypesFrom::Caller,
-        }),
+        Some(given) => {
+            let (columns, given_names) =
+                ((ids_at, [weight, time]), names.iter().map(String::as_str));
+            let names = match &others {
+                // The refusal has the types in the order of each pair of ends.
+                Some(_) => types_in_order(given, columns, given_names, is_asked),
+                None => types_of_ends(given, columns, given_names, is_asked)
+                    .map_err(TextError::CrossedType)?,
+            };
+            Some(NodeTypes {
+                names,
+                from: TypesFrom::Caller,
+            })
+        }
         None if declares_types => Some(NodeTypes {
             names: ["left", "right"].map(str::to_owned),
             from: TypesFrom::Comment,
@@ -1125,9 +1130,9 @@ fn short_header(
     let last = places(Some(Nameless::Last), &[columns - 1]);
     let ends = [&rows, &last].map(|places| Some(places.as_ref().ok()?.ends));
     let (left, is_read) = nameless::of_short(head, is_header, ends);
-    let of = |&at: &Nameless| {
-        let places = if at == Nameless::Rows { &rows } else { &last };
-        Some(places.as_ref().ok()?.reading(at, direction))
+    let of = |at: &Nameless| {
+        let places = if *at == Nameless::Rows { &rows } else { &last };
+        Some(places.as_ref().ok()?.reading(at.clone(), direction))
     };
     let others = (!is_read).then(|| left.iter().filter_map(of).collect());
     let is_last = match left.first() {
@@ -1150,51 +1155,54 @@ fn short_header(
     })
 }
 
-/// The answer of a header with these `names`, one for each column, or of a text without one.
+/// The answer of a header with these `names`, one for each column, or of a text without one, as
+/// [`nameless::of_whole`] says it.
 fn whole_header(
     head: nameless::Head<'_>,
     names: &[String],
     direction: Option<Direction>,
     places: &FindPlaces<'_>,
 ) -> Result<Answer, TextError> {
-    let is_nameless = |at: usize| names.get(at).is_some_and(|name| has_no_name(name));
+    let all = places(None, &[])?;
     let looked_at = names.len().min(COLUMNS);
-    let mut passed = Vec::new();
-    let mut is_empty = Vec::new();
-    if (0..looked_at).any(is_nameless) {
-        is_empty = head.empty_columns(looked_at);
-        passed.extend((0..looked_at).filter(|&at| is_nameless(at) && is_empty[at]));
+    let is_nameless = |at: &usize| has_no_name(&names[*at]);
+    let before_names = (0..looked_at).take_while(is_nameless).count();
+    let nameless: Vec<usize> = (0..looked_at)
+        .filter(|at| is_nameless(at) && !all.asks_for(*at))
+        .collect();
+    if nameless.is_empty() {
+        return Ok(Answer {
+            places: all,
+            others: None,
+            nameless: None,
+            empty: Vec::new(),
+        });
     }
-    let mut now = places(None, &passed);
-    // The columns that name the rows are before all that have a name. Where one may be an end too,
-    // that is an answer, and the others are those of the columns after it.
-    let mut others = Vec::new();
-    let mut is_end = false;
-    for at in (0..looked_at).take_while(|&at| is_nameless(at)) {
-        let Some(with) = now.as_ref().ok().filter(|now| now.finds(at)) else {
-            continue;
-        };
-        passed.push(at);
-        let after = places(None, &passed);
-        let ends = [after.as_ref().ok(), Some(with)].map(|places| Some(places?.ends));
-        let is_called = !names[at].trim().is_empty();
-        let may_be = nameless::of_blank(head, at, is_called, ends);
-        is_end = !may_be.rows;
-        if is_end && may_be.end && others.is_empty() {
-            break;
-        }
-        if is_end || may_be.end {
-            others.push(with.reading(Nameless::End(at), direction));
-        }
-        if is_end {
-            break;
-        }
-        now = after;
-    }
-    let places = now?;
-    if !others.is_empty() && !is_end {
-        others.insert(0, places.reading(Nameless::Rows, direction));
-    }
+    let columns = head.columns(looked_at);
+    let column = |at: usize| {
+        columns
+            .get(at)
+            .map_or_else(|| head.column(at), |column| *column)
+    };
+    let mut empty = nameless.clone();
+    empty.retain(|&at| columns[at].has_no_value());
+    let mut out = nameless.clone();
+    out.retain(|at| columns[*at].has_measures() || empty.contains(at));
+    let named = places(None, &nameless).ok();
+    let named = named.map(|named| named.ends.map(column));
+    let numbers_rows = |at: &usize| {
+        let is_called = !names[*at].trim().is_empty();
+        *at < before_names && !out.contains(at) && head.numbers_rows(columns[*at], is_called, named)
+    };
+    let mut numbers = nameless.clone();
+    numbers.retain(numbers_rows);
+    let passing = |passed: &[usize]| places(None, passed);
+    let (mut tables, is_read) =
+        nameless::of_whole(&nameless, [&out, &numbers], passing, |places| places.ends)?;
+    let reading =
+        |(nameless, places): &(Nameless, Places)| places.reading(nameless.clone(), direction);
+    let others = (!is_read).then(|| tables.iter().map(reading).collect());
+    let (_, places) = tables.swap_remove(0);
     // One name alone, before or among blank cells, is a title of more columns.
     let is_blank = |at: usize| names.get(at).is_some_and(|name| name.trim().is_empty());
     let blanks = (0..names.len()).filter(|&at| is_blank(at)).count();
@@ -1206,12 +1214,12 @@ fn whole_header(
         return Err(TextError::NoColumnLeft(names.len()));
     }
     let last = places.ends.into_iter().max().unwrap_or_default();
-    passed.retain(|&at| is_empty[at] && at < last && !places.is_used(at));
+    empty.retain(|&at| at < last && !places.is_used(at));
     Ok(Answer {
         places,
-        others: (!others.is_empty()).then_some(others),
+        others,
         nameless: None,
-        empty: passed,
+        empty,
     })
 }
 
@@ -1226,6 +1234,8 @@ struct Places {
     extra: Vec<usize>,
     /// Whether the names of the ends say a direction.
     name_direction: bool,
+    /// [`Reading::node_types`].
+    node_types: Option<[String; 2]>,
 }
 
 impl Places {
@@ -1268,8 +1278,18 @@ impl Places {
             let found = types_before(ends, given.clone()).filter(|_| options.node_types.is_none());
             found.filter(|types| !types.iter().any(|&at| is_other(at)))
         });
-        let [source, target] = ends.map(|at| given.clone().nth(at));
-        let names = source.zip(target);
+        let of_ends = ends.map(|at| given.clone().nth(at));
+        let is_asked = options.source.is_some() || options.target.is_some();
+        let node_types = match &options.node_types {
+            Some(names) => Some(types_in_order(
+                names,
+                (ends, [weight, time]),
+                given.clone(),
+                is_asked,
+            )),
+            None => types_by_role(of_ends.map(Option::unwrap_or_default)),
+        };
+        let names = of_ends[0].zip(of_ends[1]);
         Ok(Self {
             ends,
             asked,
@@ -1278,6 +1298,7 @@ impl Places {
             types,
             extra,
             name_direction: names.is_some_and(|(source, target)| say_direction(source, target)),
+            node_types,
         })
     }
 
@@ -1296,13 +1317,20 @@ impl Places {
             weight: self.weight,
             time: self.time,
             directed: directed.or(self.name_direction.then_some(true)),
+            node_types: self.node_types.clone(),
+            types: self.types,
         }
     }
 
+    /// Whether the caller asked for the column `at`, as an end or as what else it holds.
+    fn asks_for(&self, at: usize) -> bool {
+        let asked = [self.asked[0], self.asked[1], self.weight, self.time];
+        let is_of_types = self.types.is_some_and(|types| types.contains(&at));
+        asked.contains(&Some(at)) || is_of_types || self.extra.contains(&at)
+    }
+
     fn is_used(&self, at: usize) -> bool {
-        let others = [self.weight, self.time];
-        (self.ends.contains(&at) || others.contains(&Some(at)) || self.extra.contains(&at))
-            || self.types.is_some_and(|types| types.contains(&at))
+        self.ends.contains(&at) || self.asks_for(at)
     }
 }
 
@@ -1324,4 +1352,60 @@ fn resolve<'n>(
             name: asked.to_owned(),
         },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Line;
+    use super::nameless::{Head, Nameless, of_short};
+
+    /// Where the two ends are of two types of node, that they are alike is no sign, for an answer
+    /// or against one: whole numbers that count from 0 or 1 still number the rows, and whole numbers
+    /// without order, or names in quotes, do not. The source of truth is the rule as
+    /// `docs/spec/graph-semantics.md` § 2.3 says it.
+    #[test]
+    fn the_rows_are_numbered_by_a_count_alone_where_two_ends_alike_are_no_sign() {
+        fn lines(text: &str) -> Vec<Line<'_>> {
+            let lines = text.lines().map(str::as_bytes);
+            let line = |text| Line {
+                index: 0,
+                text,
+                end: 0,
+            };
+            lines.map(line).collect()
+        }
+        for two_types in [false, true] {
+            let numbers_rows = |text: &str| {
+                let lines = lines(text);
+                let head = Head {
+                    line: lines[0].text,
+                    rows: &lines[1..],
+                    delimiter: Some(b','),
+                    two_types,
+                };
+                let columns = head.columns(3);
+                head.numbers_rows(columns[0], false, Some([columns[1], columns[2]]))
+            };
+            assert!(numbers_rows(",who,whom\n0,a,b\n1,b,c"));
+            assert_eq!(numbers_rows(",who,whom\n12,a,b\n7,b,c"), !two_types);
+            assert!(!numbers_rows(",who,whom\n12,a,5\n7,b,6"));
+
+            let short = |text: &str| {
+                let lines = lines(text);
+                let head = Head {
+                    line: lines[0].text,
+                    rows: &lines[1..],
+                    delimiter: None,
+                    two_types,
+                };
+                of_short(head, false, [Some([1, 2]), Some([0, 1])])
+            };
+            let rows = (vec![Nameless::Rows], true);
+            let either = (vec![Nameless::Rows, Nameless::Last], false);
+            let by_count = "\"who\" \"whom\"\n\"1\" \"a\" \"b\"\n\"2\" \"b\" \"c\"";
+            assert_eq!(short(by_count), rows);
+            let by_name = "\"who\" \"whom\"\n\"x\" \"a\" \"b\"\n\"y\" \"b\" \"c\"";
+            assert_eq!(short(by_name), if two_types { either } else { rows });
+        }
+    }
 }
