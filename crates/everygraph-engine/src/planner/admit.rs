@@ -350,8 +350,9 @@ impl Plan {
     }
 
     /// The plan of the run at its checkpoint with its `counts`, beside what its session keeps,
-    /// `held`, on these `threads` or on any. It reads the file as before: what it read through
-    /// the page cache left an index there, which a direct read would not lose.
+    /// `held`, on these `threads` or on any, in the budget that it was admitted with: where that is
+    /// what other calls leave, its refusal is for what they hold. It reads the file as before: what
+    /// it read through the page cache left an index there, which a direct read would not lose.
     fn counted_as(
         &self,
         counts: RunCounts,
@@ -360,7 +361,6 @@ impl Plan {
     ) -> Self {
         let request = Request {
             memory: Some((self.budget, self.budget_from)),
-            room: None,
             held,
             counted: Some(counts),
             force: Force {
