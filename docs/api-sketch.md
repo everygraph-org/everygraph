@@ -352,7 +352,8 @@ Each is written once and holds everywhere. § 3 says only what is particular to 
   identifiers. A name is any text of 1 to 255 bytes, such as `Film noir` or `Città`, without a
   control character, `:`, `,` or a blank at its ends. Where both are names of columns, these are the
   ends. Without the option the two columns are one
-  set, and the summary says so, with the option. In a graph with types:
+  set, and the summary says so, with the option. A header of `neo4j-admin` with two groups of
+  identifiers, `:START_ID(User)` and `:END_ID(Film)`, needs no option. In a graph with types:
   - a node is `("film", 1)`, or `film:1` on the command line and in a file of nodes. The type
     may be left out where only one type has the identifier. Where two have it, the call is
     refused with both (exit status 2). `film:1` is split at the first `:`, and only where the
@@ -820,8 +821,8 @@ understood, and the plan and the progress when the read is long.
 | Parameter | Meaning |
 |---|---|
 | `data` | The path of a text: CSV, TSV or fields separated by spaces, plain, `.gz` or `.zst`. Or Parquet: a file, a folder of files, or a pattern of their names (§ 3.1.1). GraphML, GEXF, Matrix Market (planned #85); a table in memory (planned #1025). A `.eg` file is refused here: `eg.open` opens it. |
-| `nodes`, `node_id` | A table of nodes in Parquet, named in the same way, and the column of its identifiers, by name or position. Each identifier is a node, also with no edge. Left out, `node_id` is `id`, else `node`, else the first column. The other columns are ignored, and listed (their values: planned #839). |
-| `source`, `target` | The columns of the two ends, by the name in the header or the position from 1 (a header name that is a number comes first). Left out: a pair of names that says a direction (`from`/`to`, `payer`/`payee`; the list is in `docs/spec/graph-semantics.md` § 2.2), else the first two that have a name. |
+| `nodes`, `node_id` | A table of nodes in Parquet, named in the same way, and the column of its identifiers, by name or position. Each identifier is a node, also with no edge. Left out, `node_id` is `id`, else `node`, else `:ID`, else the first column. The other columns are ignored, and listed (their values: planned #839). |
+| `source`, `target` | The columns of the two ends, by the name in the header or the position from 1 (a header name that is a number comes first). Left out: a pair of names that says a direction (`from`/`to`, `payer`/`payee`, `:START_ID`/`:END_ID`; the list is in `docs/spec/graph-semantics.md` § 2.2), else the first two that have a name. |
 | `weight`, `time` | Optional columns, named in the same way. They become the weight and the time of the graph. The other columns are ignored, and listed (all of them: planned #839). |
 | `time_unit` | What the numbers of the time column count since 1970. Without it whole numbers stay as they are written, and a number with a fraction is refused. ISO 8601 dates take no unit. |
 | `time_format` | How dates that are not ISO 8601 are written: `"%d/%m/%Y"`, with `%d %m %b %B %Y %y %H %I %p %M %S %f %z` of `strptime`, the months in English. Without it such a column is refused, with each format that reads it. |

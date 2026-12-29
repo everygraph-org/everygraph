@@ -12,7 +12,7 @@ use everygraph_engine::weights::Total;
 use everygraph_ingest::build::{Duplicates, Report, SelfLoops};
 use everygraph_ingest::ids;
 use everygraph_ingest::parquet::Place;
-use everygraph_ingest::text::{Comments, IdType, Layout, TimeUnit, Times};
+use everygraph_ingest::text::{Comments, IdType, Layout, TimeUnit, Times, TypesFrom};
 use serde_json::Value;
 
 use crate::build::{Asked, Prepared, types_option};
@@ -160,9 +160,10 @@ impl Input {
         });
         let two_types = types.map(|types| {
             let [source, target] = &types.names;
-            let declared = match types.declared {
-                true => " (the first line of the file says bip)",
-                false => "",
+            let declared = match types.from {
+                TypesFrom::Comment => " (the first line of the file says bip)",
+                TypesFrom::Header => " (from the column names)",
+                TypesFrom::Caller => "",
             };
             format!("two types: {source} and {target}{declared}")
         });

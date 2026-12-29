@@ -244,6 +244,64 @@ fn the_types_are_those_of_the_columns_of_their_names() {
     }
 }
 
+/// The headers of `neo4j-admin`: the ends are the columns of their roles, before a pair of names and
+/// in any order, and two groups of identifiers are two types. A file of nodes is no table of edges.
+#[test]
+fn the_groups_of_a_header_of_neo4j_admin_are_types() {
+    for (name, header, expected) in [
+        (
+            "groups",
+            ":START_ID(User),since:int,:END_ID(Film),:TYPE",
+            "User,1,Film,2",
+        ),
+        (
+            "one-group",
+            "a:START_ID(User),n,b:END_ID(User),:TYPE",
+            "1,2",
+        ),
+        ("no-group", ":START_ID,n,:END_ID,:TYPE", "1,2"),
+        (
+            "no-first",
+            ":START_ID,n,:END_ID(Film),:TYPE",
+            "START_ID,1,Film,2",
+        ),
+        (
+            "no-names",
+            ":START_ID(a:b),n,:END_ID(),:TYPE",
+            "START_ID,1,END_ID,2",
+        ),
+        (
+            "options",
+            ":start_id(User){label:User},from,:end_id(Film space){label:Film},to",
+            "User,1,Film space,2",
+        ),
+        (
+            "swapped",
+            ":END_ID(Film),n,:START_ID(User),:TYPE",
+            "User,2,Film,1",
+        ),
+    ] {
+        let dir = graph(name, &format!("{header}\n1,7,2,9\n"), &[]);
+        assert_eq!(edges(&dir), [expected], "{header}");
+        let info = document(&run(&dir, &["info", "g.eg", "--json"]));
+        assert_eq!(info["graph"]["directed"], true, "{header}");
+    }
+    let header = ":START_ID(User),:END_ID(Film)";
+    let options = ["--node-types", "person,item"];
+    let dir = graph("renamed", &format!("{header}\n1,2\n"), &options);
+    assert_eq!(edges(&dir), ["person,1,item,2"]);
+
+    let nodes = "userId:ID(User){label:User},name\n1,Ann\n2,Bo\n";
+    fs::write(dir.join("nodes.csv"), nodes).unwrap();
+    let args = ["ingest", "nodes.csv", "--out", "n.eg"];
+    let out = run(&dir, &args);
+    let said = stderr(&out);
+    assert_eq!(out.status.code(), Some(3), "{said}");
+    assert!(said.contains("it is a table of nodes"), "{said}");
+    let asked = [&args[..], &["--source", "1", "--target", "2"]].concat();
+    assert_eq!(run(&dir, &asked).status.code(), Some(0));
+}
+
 /// One address in two cases is one node of a type whose identifiers are all addresses, and two of
 /// a type that has a name beside them.
 #[test]

@@ -512,9 +512,19 @@ impl IdsRead {
 pub struct NodeTypes {
     /// Their names, of the source and of the target.
     pub names: [String; 2],
-    /// Whether the first line of the file says that they are two (`% bip`), and the caller did
-    /// not.
-    pub declared: bool,
+    /// Who says that they are two.
+    pub from: TypesFrom,
+}
+
+/// Who says that the nodes of the two ends are of two types.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TypesFrom {
+    /// The caller, with their names.
+    Caller,
+    /// The first line of the file, `% bip`.
+    Comment,
+    /// The names of the two columns, `:START_ID(User)` and `:END_ID(Film)`.
+    Header,
 }
 
 /// The table of nodes that is read with the edges.

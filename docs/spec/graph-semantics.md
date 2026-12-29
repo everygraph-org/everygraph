@@ -78,7 +78,9 @@ The caller gives it. When `directed=None`, the first of these that speaks decide
 | `parent` | `child` | |
 
 A name of the first three pairs may go on after a blank, `_`, `-` or `.`, both in the same way:
-`from_account` and `to_account`. The same list finds the two columns and the header (§ 2.3).
+`from_account` and `to_account`. The same list finds the two columns and the header (§ 2.3). Before
+all of them come `:START_ID` and `:END_ID`, the ends of an edge in the headers of `neo4j-admin`,
+alone or after a name (`buyer:START_ID(User)`).
 
 The summary says which and why, with the option for the opposite unless the caller gave the
 direction: `directed (from the comment # Directed graph; to change: --undirected)`, `directed (from
@@ -139,7 +141,8 @@ Every other kind of identifier is in the order in which the input first names it
 - One column asked for as both is refused with `InvalidInput`, because every row would be a
   self-loop, and so is a table whose other roles leave fewer than two columns.
 
-A text and a table follow one rule.
+A text and a table follow one rule. A header with `:ID` and without `:START_ID` and `:END_ID` is that
+of a table of nodes, in which no edge is read unless an end is asked for.
 
 **Two types of node.** By default the source and the target are one set of nodes: the same
 identifier in the two columns is one node. `node_types=("user", "film")` / `--node-types user,film`
@@ -151,8 +154,11 @@ that one. A type with the name of the column of the other end is refused. The no
 source come first in graph order. Each type has its own kind of identifier, chosen from its column
 alone. The rest of this document does not depend on it: a type changes no calculation. The first
 line `% bip` of a KONECT file says that its columns are two types: they are `left` and `right`,
-where the caller gives no names. A table of nodes does not say the type of each, so it is refused
-beside two types.
+where the caller gives no names. So does a header of `neo4j-admin` that gives the ends two groups of
+identifiers, `:START_ID(User)` and `:END_ID(Film)`: the types have the names of the groups. An end
+without a group, or whose group cannot be the name of a type, is of the type `START_ID` or `END_ID`.
+One group for both, or none, is one set. A table of nodes does not say the type of each, so it is
+refused beside two types.
 
 **The lines of a text file.** The head of the file is its empty lines and its comments, the
 lines that start with `#` or `%` after any blanks, up to the header or the first row. After
@@ -164,7 +170,7 @@ first of these cases that holds decides what the first line is, by the first 100
 
 | | The first line | It is | Known by |
 |---|---|---|---|
-| 1 | has `weight`, `time`, a name of the first three pairs of § 2.2, or a whole pair of that list; or a column is asked for by its name, and a field of the line is not a number, or its fields are exactly the names asked for | a header | its words |
+| 1 | has `weight`, `time`, a name of the first three pairs of § 2.2, `:START_ID`, `:END_ID`, `:ID`, or a whole pair of that list; or a column is asked for by its name, and a field of the line is not a number, or its fields are exactly the names asked for | a header | its words |
 | 2 | has a figure, a number, a date or an amount, and no word | a row | its words |
 | 3 | is the only line, or has a quote out of its place, or a figure at an end, the source or the target | a row | a guess |
 | 4 | has at an end what an end of another line is | a row | a guess |

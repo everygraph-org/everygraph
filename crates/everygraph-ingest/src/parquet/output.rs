@@ -12,7 +12,9 @@ use super::{ParquetOptions, ParquetTable};
 use crate::table;
 #[cfg(doc)]
 use crate::text::OnInvalid;
-use crate::text::{CrossedType, Reading, beyond_columns, nameless, no_column_left, same_column};
+use crate::text::{
+    CrossedType, Reading, beyond_columns, nameless, no_column_left, same_column, table_of_nodes,
+};
 
 /// Why a row is not valid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -180,6 +182,11 @@ pub enum ParquetError {
     SameColumn(String),
     /// A type of node has the name of the column of the other end.
     CrossedType(CrossedType),
+    /// The names of the two ends give nodes of two types, and a table of nodes, which does not say
+    /// the type of each, is read with the edges.
+    TypesAndNodes,
+    /// This column has the identifiers of a table of nodes, `:ID`, and none has the ends of an edge.
+    OfNodes(String),
     /// No unit was given for this time column of floating-point numbers.
     FractionOfTime(String),
     /// A unit was given for this column, whose type of times has its own.
@@ -254,6 +261,11 @@ impl fmt::Display for ParquetError {
             Self::Nameless(_) => f.write_str(&nameless(None, 0)),
             Self::SameColumn(name) => f.write_str(&same_column(name)),
             Self::CrossedType(crossed) => crossed.fmt(f),
+            Self::TypesAndNodes => f.write_str(
+                "the names of its columns give two types of node, and a table of nodes does not say \
+                 the type of each",
+            ),
+            Self::OfNodes(column) => f.write_str(&table_of_nodes(column)),
             Self::FractionOfTime(column) => {
                 write!(f, "{column} has numbers with a fraction, and no unit")
             }

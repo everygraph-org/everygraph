@@ -69,6 +69,34 @@ def test_the_types_are_those_of_the_columns_of_their_names(tmp_path, form):
         assert nodes(*way, **ends)[-1] == ("user", 7)
 
 
+@pytest.mark.parametrize("form", ["csv", "parquet"])
+def test_the_groups_of_a_header_of_neo4j_admin_are_types(tmp_path, form):
+    def write(name, table):
+        path = tmp_path / f"{name}.{form}"
+        if form == "parquet":
+            pq.write_table(pa.table(table), path)
+        else:
+            path.write_text("\n".join(",".join(map(str, row)) for row in [table, *zip(*table.values(), strict=True)]))
+        return path
+
+    # The two groups may have two kinds of identifier.
+    users = write("rated", {":START_ID(User)": [1, 2], "stars:int": [5, 4], ":END_ID(Film)": ["a", "b"]})
+    g = eg.read(users, progress=False)
+    assert g.directed
+    assert [row[:2] for row in rows(g.nodes())] == [("User", "1"), ("User", "2"), ("Film", "a"), ("Film", "b")]
+    knows = write("knows", {":END_ID(User)": [1, 2], ":START_ID(User)": [2, 3]})
+    assert {row[:2] for row in rows(eg.read(knows, progress=False).bfs(3, progress=False))} == {(3, 0), (2, 1), (1, 2)}
+    nodes = write("users", {"name": ["Ann", "Bo", "Cy", "Di"], "key:ID(User)": [1, 2, 3, 4]})
+    with pytest.raises(eg.InvalidInput, match="it is a table of nodes"):
+        eg.read(nodes, progress=False)
+    if form == "parquet":
+        assert eg.read(knows, nodes=nodes, progress=False).num_nodes == 4
+        with pytest.raises(eg.InvalidInput) as e:
+            eg.read(users, nodes=nodes, progress=False)
+        said = " ".join(str(e.value).split())
+        assert "does not say the type of each" in said and "nodes=" in said
+
+
 def test_the_first_rows_are_those_of_one_type(tmp_path):
     g = eg.read(write_edges(tmp_path / "ratings.csv", RATINGS, header="user,film"), node_types=TYPES, progress=False)
     pr = g.pagerank(progress=False)

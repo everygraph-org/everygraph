@@ -25,6 +25,3 @@ edges.csv | 1.2 kB | 40 rows
   columns is one type. A column with too many of them is refused: it is a column of the nodes.
 - A value that cannot name a type (`film:noir`) is refused, with the first line that has it.
 - Beside `--node-types` it is an error of use: the names come from one place.
-
-The files of `neo4j-admin` name a type in the header of an end, `:START_ID(User)`. They need no
-option: the plan says `three types (from the headers)`.

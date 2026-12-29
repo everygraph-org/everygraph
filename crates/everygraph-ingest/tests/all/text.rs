@@ -898,7 +898,7 @@ fn a_first_line_says_another_format_or_two_types_of_node() {
                             assert_eq!(rows, 4, "{first:?}");
                             let types = reader.layout().node_types.as_ref();
                             types.map(|types| {
-                                assert!(types.declared);
+                                assert_eq!(types.from, TypesFrom::Comment);
                                 assert_eq!(types.names, ["left", "right"]);
                                 "types"
                             })

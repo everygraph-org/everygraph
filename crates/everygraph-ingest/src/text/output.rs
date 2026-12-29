@@ -256,6 +256,11 @@ pub(crate) fn same_column(name: &str) -> String {
     format!("{name} is asked for as the source and as the target")
 }
 
+/// What is said of a table whose `column` has the identifiers of nodes.
+pub(crate) fn table_of_nodes(column: &str) -> String {
+    format!("it is a table of nodes, as its column {column} says")
+}
+
 /// What is said of `id`, an identifier whose digits start with a zero, when it is known
 /// and not longer than an excerpt.
 pub(super) fn leading_zero(id: Option<&[u8]>) -> String {
@@ -499,6 +504,8 @@ pub enum TextError {
     SameColumn(String),
     /// A type of node has the name of the column of the other end.
     CrossedType(CrossedType),
+    /// This column has the identifiers of a table of nodes, `:ID`, and none has the ends of an edge.
+    OfNodes(String),
     /// Rows were invalid and [`OnInvalid::Refuse`] was in force.
     InvalidRows(Box<Summary>),
     /// The budget does not hold the sample the layout is settled from
@@ -575,6 +582,7 @@ impl fmt::Display for TextError {
             Self::NoColumnLeft(columns) => f.write_str(&no_column_left(*columns)),
             Self::SameColumn(name) => f.write_str(&same_column(name)),
             Self::CrossedType(crossed) => crossed.fmt(f),
+            Self::OfNodes(column) => f.write_str(&table_of_nodes(column)),
             Self::InvalidRows(summary) => match summary.invalid_rows {
                 1 => f.write_str("1 line is not a valid row"),
                 n => write!(f, "{n} lines are not valid rows"),

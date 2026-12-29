@@ -6,8 +6,8 @@
 use super::meta::{Field, Leaf, Logical, Physical, Unit};
 use super::{ParquetError, ParquetOptions, Part, Plan, Role, Time, Value};
 use crate::text::{
-    IdType, Nameless, Reading, TimeUnit, Times, column_at, ends_of_types, has_no_name,
-    source_and_target,
+    IdType, Nameless, Reading, TimeUnit, Times, column_at, column_of_nodes, ends_of_types,
+    has_no_name, source_and_target, types_by_role,
 };
 
 /// What was picked in the columns of a file: how they are read, and where each one is among
@@ -327,6 +327,11 @@ pub(super) fn edges(
     {
         asked = ends.map(Some);
     }
+    if asked == [None; 2]
+        && let Some(column) = column_of_nodes(table.names().take(of_fields))
+    {
+        return Err(ParquetError::OfNodes(column.to_owned()));
+    }
     let [source, target] = table.ends(asked, [weight, time])?;
     if let Some(at) = [source, target]
         .into_iter()
@@ -351,7 +356,9 @@ pub(super) fn edges(
     ];
     // The identifiers of two types of node are each of their own type.
     let is_one_type = roles[0] == roles[1] && leaves[0].is_of_type(leaves[1]);
-    if options.node_types.is_none() && !is_one_type {
+    let has_types = options.node_types.is_some()
+        || types_by_role([&table.name(source), &table.name(target)]).is_some();
+    if !has_types && !is_one_type {
         let [of_source, of_target] = leaves.map(describe);
         return Err(ParquetError::TwoTypes([
             (table.name(source), of_source),
@@ -424,15 +431,18 @@ pub(super) fn edges(
 const IDENTIFIERS: [&str; 2] = ["id", "node"];
 
 /// The column of `table`, of nodes, that has their identifiers: the one `asked` for, else the
-/// one named for them, else the first.
+/// one named for them, or `:ID`, else the first.
 pub(super) fn nodes(
     table: Table<'_>,
     asked: Option<&Ask>,
 ) -> Result<(Picked, Vec<usize>), ParquetError> {
     let named = |name: &&str| table.names().position(|n| n.eq_ignore_ascii_case(name));
+    let of_role = || column_of_nodes(table.names()).as_ref().and_then(named);
     let at = match asked {
         Some(asked) => table.find(asked)?,
-        None => IDENTIFIERS.iter().find_map(named).unwrap_or(0),
+        None => (IDENTIFIERS.iter().find_map(named))
+            .or_else(of_role)
+            .unwrap_or(0),
     };
     let role = table.id(at, "the identifier of a node")?;
     let picked = Picked {

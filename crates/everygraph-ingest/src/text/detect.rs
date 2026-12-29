@@ -5,8 +5,8 @@
 use super::format::Format;
 use super::head::{DELIMITERS, Head, count};
 use super::header::{
-    COLUMNS, ends_of_types, first_line, is_of_names, is_short, names_ends, say_direction,
-    source_and_target, types_of_ends, under_title,
+    COLUMNS, ends_of_types, first_line, is_of_names, is_short, names_ends, of_nodes, say_direction,
+    source_and_target, types_by_role, types_of_ends, under_title,
 };
 use super::nameless::{self, Nameless, Reading};
 use super::number::{Numbers, Unclear};
@@ -22,7 +22,7 @@ use super::time_format::TimeFormat;
 use super::tuning::Tuning;
 use super::{
     Delimiter, Direction, FirstLine, Header, IdType, IdsRead, Layout, NodeTypes, TextError,
-    TextOptions, TimeUnit, Times, find, widen,
+    TextOptions, TimeUnit, Times, TypesFrom, find, widen,
 };
 use crate::ids::{Detector, IdColumnType, Key, KeyKind};
 
@@ -259,19 +259,24 @@ pub(super) fn detect(
             ids_at[0],
         )));
     }
+    let names = header.as_deref().unwrap_or_default();
+    let ends = ids_at.map(|at| names.get(at).map_or("", String::as_str));
+    let is_asked = options.source.is_some() || options.target.is_some();
+    if let Some(column) = of_nodes(names.iter().map(String::as_str)).filter(|_| !is_asked) {
+        return Err(TextError::OfNodes(column.to_owned()));
+    }
     let node_types = match &options.node_types {
-        Some(names) => {
-            let header = header.as_deref().unwrap_or_default();
-            let ends = ids_at.map(|at| header.get(at).map_or("", String::as_str));
-            let asked = options.source.is_some() || options.target.is_some();
-            Some(NodeTypes {
-                names: types_of_ends(names, ends, asked).map_err(TextError::CrossedType)?,
-                declared: false,
-            })
-        }
-        None => declares_types.then(|| NodeTypes {
+        Some(names) => Some(NodeTypes {
+            names: types_of_ends(names, ends, is_asked).map_err(TextError::CrossedType)?,
+            from: TypesFrom::Caller,
+        }),
+        None if declares_types => Some(NodeTypes {
             names: ["left", "right"].map(str::to_owned),
-            declared: true,
+            from: TypesFrom::Comment,
+        }),
+        None => types_by_role(ends).map(|names| NodeTypes {
+            names,
+            from: TypesFrom::Header,
         }),
     };
     let read = |at: &[usize]| -> Result<IdsRead, TextError> {

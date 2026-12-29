@@ -894,6 +894,17 @@ impl<'a> Read<'a> {
                     .key("column", crossed.column.as_str())
                     .ways(ways.into_iter().collect())
             }
+            TextError::OfNodes(column) => self.cannot(e).key("column", column.as_str()).ways(vec![
+                Way::phrase(
+                    "give the table of the edges, whose header has :START_ID and :END_ID",
+                    "",
+                ),
+                Way::new(
+                    "name the two columns of an edge with --source and --target",
+                    "name the two columns of an edge with source= and target=",
+                    "",
+                ),
+            ]),
             TextError::NoColumnLeft(columns) => {
                 // Of more than two columns none can be left out that is known to be an end.
                 let ends = Way::new(
@@ -974,6 +985,7 @@ impl<'a> Read<'a> {
             ParquetError::Nameless(readings) => return self.nameless(e, readings, None),
             ParquetError::NoColumnLeft(columns) => TextError::NoColumnLeft(*columns),
             ParquetError::SameColumn(name) => TextError::SameColumn(name.clone()),
+            ParquetError::OfNodes(column) => TextError::OfNodes(column.clone()),
             ParquetError::CrossedType(crossed) => TextError::CrossedType(crossed.clone()),
             ParquetError::UnitOfDates(column) => TextError::UnitOfDates {
                 column: column.clone(),
@@ -1055,6 +1067,16 @@ impl<'a> Read<'a> {
                     "write it as Parquet, with DuckDB, pandas or Polars",
                     "",
                 )],
+                ParquetError::TypesAndNodes => self
+                    .asked
+                    .nodes
+                    .iter()
+                    .map(|nodes| {
+                        let nodes = nodes.to_string_lossy();
+                        let python = format!("nodes={}", python_string(&nodes));
+                        leave_out(&format!("--nodes {}", shell_word(&nodes)), &python)
+                    })
+                    .collect(),
                 ParquetError::TwoTypes(_) => vec![Way::phrase(
                     "write the two columns with one type: integers, or text",
                     "",
