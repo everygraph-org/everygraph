@@ -288,6 +288,7 @@ The blocks before the trial of the package (#450), beside the queues below:
 | Block | Boxes of |
 |---|---|
 | A budget that is named always works; then the disk | #298, #874, #1022, #1027 |
+| Results and options | #1178 |
 | Text and identifiers | #1142, #984 |
 | Columns and values | #839, and the bug of U+FFFD in #837 |
 | Data in memory, in Python | #1025 |
