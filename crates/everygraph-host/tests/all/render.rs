@@ -1652,30 +1652,54 @@ fn the_words_of_a_refusal_come_from_its_cause() {
         "ingest needs 2.5 GB on 1 thread: 2.3 GB for the identifier dictionary and 200 MB \
          for the rest. The budget is 2.0 GB."
     );
-    // Once the copy shows more text than the plan guessed, the refusal says so first,
-    // then P-13's sentence of the plan made on the copy, on both surfaces.
-    sampled["cause"]["copy"] =
-        json!({"input": "e.txt.gz", "bytes": 1_200_000_000_u64, "guessed_bytes": 400_000_000_u64});
-    let copied = message::refusal(&sampled, message::PythonCall::Read("eg.read(\"e.txt.gz\")"));
-    assert_eq!(copied["message"], "Not enough memory to go on.");
-    assert_eq!(
-        copied["why"],
-        "The plain copy of e.txt.gz holds 1.2 GB, more than the 400 MB its plan guessed. \
-         ingest needs 2.5 GB on 1 thread: 2.3 GB for the identifier dictionary and 200 MB \
-         for the rest. The budget is 2.0 GB."
-    );
-    let refused = message::Refused {
-        document: &copied,
-        held_elsewhere: None,
-        operation: "read",
-        graph: "e.txt.gz",
-    };
-    assert_eq!(
-        message::refused(Surface::Python, &refused).headline,
-        "read() cannot go on: the plain copy of e.txt.gz holds 1.2 GB, more than the 400 MB \
-         its plan guessed, so it needs 2.5 GB on 1 thread: 2.3 GB for the identifier \
-         dictionary and 200 MB for the rest; the budget is 2.0 GB."
-    );
+    // Of a plan made on the plain copy, the refusal first says what the copy shows, then
+    // P-13's sentence, on both surfaces: its bytes or its rows where the first plan guessed
+    // fewer, and else that it is of the copy. Figures that read alike are not compared.
+    for (bytes, rows, command, python) in [
+        (
+            1_200_000_000_u64,
+            30_000_000,
+            "The plain copy of e.txt.gz holds 1.2 GB, more than the 400 MB its plan guessed. ingest",
+            "the plain copy of e.txt.gz holds 1.2 GB, more than the 400 MB its plan guessed, so it",
+        ),
+        (
+            400_000_001,
+            60_000_000,
+            "The plain copy of e.txt.gz holds 400 MB in ~60.0 M rows, more than the ~26.7 M its \
+             plan guessed. ingest",
+            "the plain copy of e.txt.gz holds 400 MB in ~60.0 M rows, more than the ~26.7 M its \
+             plan guessed, so it",
+        ),
+        (
+            390_000_000,
+            26_666_670,
+            "On the plain copy of e.txt.gz, which holds 390 MB, ingest",
+            "on the plain copy of e.txt.gz, which holds 390 MB, it",
+        ),
+    ] {
+        sampled["cause"]["copy"] = json!({
+            "input": "e.txt.gz", "bytes": bytes, "guessed_bytes": 400_000_000_u64,
+            "rows": rows, "guessed_rows": 26_666_666_u64,
+        });
+        let copied = message::refusal(&sampled, message::PythonCall::Read("eg.read(\"e.txt.gz\")"));
+        assert_eq!(copied["message"], "Not enough memory to go on.");
+        let needs = "needs 2.5 GB on 1 thread: 2.3 GB for the identifier dictionary and 200 MB \
+                     for the rest";
+        assert_eq!(
+            copied["why"],
+            format!("{command} {needs}. The budget is 2.0 GB.")
+        );
+        let refused = message::Refused {
+            document: &copied,
+            held_elsewhere: None,
+            operation: "read",
+            graph: "e.txt.gz",
+        };
+        assert_eq!(
+            message::refused(Surface::Python, &refused).headline,
+            format!("read() cannot go on: {python} {needs}; the budget is 2.0 GB.")
+        );
+    }
     let got: Vec<[&str; 3]> = doc["ways_forward"]
         .as_array()
         .unwrap()

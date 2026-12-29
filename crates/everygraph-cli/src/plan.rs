@@ -176,11 +176,17 @@ impl IngestPlan {
     }
 }
 
-/// The last lines of a dry run (§ 3.4): the notice, and the way to run it only when the
-/// plan `fits`; a plan that does not fit is followed by its refusal instead.
-pub(crate) fn dry_run_end(fits: bool, run_it: &str) -> String {
+/// The last lines of a dry run (§ 3.4): the notice, and the way to `run_it` where the plan
+/// fits, else its refusal follows. Of a compressed input the plan is a `guess`, which says so.
+pub(crate) fn dry_run_end(run_it: Option<&str>, guess: bool) -> String {
     let mut text = String::from("Dry run: nothing was written.\n");
-    if fits {
+    if let Some(run_it) = run_it {
+        if guess {
+            text.push_str(
+                "  only a guess: the run decompresses the input first, and may then need more\n  \
+                 memory. It says how much, and keeps the decompressed text\n",
+            );
+        }
         text.push_str(&format!("  to run it: {run_it}\n"));
     }
     text

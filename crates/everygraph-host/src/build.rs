@@ -319,6 +319,8 @@ pub struct Prepared {
     /// The parameters its build records (`build::parameters`): the cache's key, with the
     /// input's identity.
     pub parameters: BTreeMap<String, String>,
+    /// What the plain copy of a compressed input showed ([`copied`](Self::copied)).
+    copy: Option<PlainCopy>,
 }
 
 /// Why the input of a build could not be prepared.
@@ -457,6 +459,7 @@ pub fn prepare(asked: &Asked, memory: &Memory) -> Result<Prepared, PrepareError>
         graph,
         from,
         parameters,
+        copy: None,
     })
 }
 
@@ -472,12 +475,16 @@ impl Prepared {
     #[must_use]
     pub fn plain_bytes(&self) -> u64 {
         match &self.reader {
-            Reader::Text(text) if text.compressed() => {
-                (self.identity.bytes).saturating_mul(MODEL_COMPRESSION_RATIO)
-            }
+            Reader::Text(text) if text.compressed() => self.guess().0,
             Reader::Text(text) => text.text_len(),
             Reader::Parquet(_) => self.identity.bytes,
         }
+    }
+
+    /// The bytes and the rows of its plain text, as they are guessed of a compressed input.
+    const fn guess(&self) -> (u64, u64) {
+        let bytes = (self.identity.bytes).saturating_mul(MODEL_COMPRESSION_RATIO);
+        (bytes, bytes / MODEL_LINE_BYTES)
     }
 
     /// The bytes of the input as it is on disk, without those of its table of nodes.
@@ -527,11 +534,8 @@ impl Prepared {
             return Ok((sample, exact));
         }
         let block = u64::try_from(text.block_bytes()).unwrap_or(u64::MAX);
-        let (rows, blocks) = (
-            self.plain_bytes() / MODEL_LINE_BYTES,
-            self.plain_bytes().div_ceil(block),
-        );
-        Ok((Sample::new(&**text, rows, blocks), false))
+        let (bytes, rows) = self.guess();
+        Ok((Sample::new(&**text, rows, bytes.div_ceil(block)), false))
     }
 
     /// Takes the budget of `plan` from `ledger` in one reservation (ADR 0031, "The guarantee of
@@ -601,6 +605,24 @@ impl Prepared {
         opening: &Memory,
         progress: &dyn Progress,
     ) -> Result<Sample, WriteError> {
+        let (guessed_bytes, guessed_rows) = self.guess();
+        let sample = self.copy_sampled(job, admitted, opening, progress)?;
+        self.copy = Some(PlainCopy {
+            bytes: self.reader.text().text_len(),
+            guessed_bytes,
+            rows: sample.rows,
+            guessed_rows,
+        });
+        Ok(sample)
+    }
+
+    fn copy_sampled(
+        &mut self,
+        job: &Job,
+        admitted: &Admitted,
+        opening: &Memory,
+        progress: &dyn Progress,
+    ) -> Result<Sample, WriteError> {
         let Admitted { plan, budget, .. } = admitted;
         let memory = Memory::from(Arc::clone(budget));
         // No thread of the build works yet: what the claim's reserve has for them is the
@@ -638,29 +660,26 @@ impl Prepared {
     }
 
     /// The refusal of the build of `input`, which has its plain text, for a call asked as
-    /// `asked`: at a checkpoint (`docs/ux-contract.md` P-22). Its document says what the copy
-    /// of a compressed input showed when that is more than was `guessed`.
+    /// `asked`: at a checkpoint (`docs/ux-contract.md` P-22). Its document says what the plain
+    /// copy of a compressed input showed, when the plan was made on a sample of that.
     #[must_use]
     pub fn refused(
         &self,
         refusal: Refusal,
         asked: PythonCall<'_>,
         input: &Path,
-        guessed: Option<u64>,
     ) -> (Refusal, Value) {
         let refusal = Refusal {
             when: RefusedAt::Checkpoint,
             ..refusal
         };
-        let input = input.display().to_string();
-        let copy = match (&self.reader, guessed) {
-            (Reader::Text(text), Some(guessed)) if text.text_len() > guessed => Some(PlainCopy {
-                input: &input,
-                bytes: text.text_len(),
-                guessed,
-            }),
-            _ => None,
-        };
+        // The plan of a sample names the parts of what it needs, and one of what was read none.
+        let sampled = refusal
+            .shortfall
+            .as_ref()
+            .is_some_and(|s| s.parts.is_some());
+        let copy = self.copy.filter(|_| sampled);
+        let copy = copy.map(|copy| (input.display().to_string(), copy));
         let document = message::refused_read(&refusal, asked, copy);
         (refusal, document)
     }

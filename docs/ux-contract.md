@@ -838,9 +838,10 @@ Nothing was changed.
 
   *A compressed input.* Its read is planned on a guess of its plain text. When the plain copy
   is written, the build is planned again on a sample of the copy, and a refusal there is at
-  a checkpoint. When the copy holds more than the guess, the refusal says so first, and
-  `cause.copy` has the input, the copy's `bytes` and the `guessed_bytes` (what it says of a
-  copy that is not larger is `planned #1027`):
+  a checkpoint. A dry run does not decompress its input, and says that its plan is only a
+  guess. When the copy holds more bytes than the guess, or more rows, the refusal says so
+  first; else it begins with `on the plain copy of edges.csv.gz, which holds 680 kB,`.
+  `cause.copy` has the input, the copy's `bytes` and `rows`, and those guessed:
 
 ```text
 InsufficientBudget: read() cannot go on: the plain copy of edges.csv.gz holds
@@ -2942,11 +2943,13 @@ Nothing was changed.
         "copy": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["input", "bytes", "guessed_bytes"],
+          "required": ["input", "bytes", "guessed_bytes", "rows", "guessed_rows"],
           "properties": {
             "input": {"type": "string"},
             "bytes": {"$ref": "#/$defs/count"},
-            "guessed_bytes": {"$ref": "#/$defs/count"}
+            "guessed_bytes": {"$ref": "#/$defs/count"},
+            "rows": {"$ref": "#/$defs/count"},
+            "guessed_rows": {"$ref": "#/$defs/count"}
           }
         },
         "asked_bytes": {"$ref": "#/$defs/count"},

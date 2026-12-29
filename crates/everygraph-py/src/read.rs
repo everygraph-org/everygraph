@@ -688,7 +688,6 @@ impl Build<'_> {
         admitted: Admitted<'_>,
         opening: &Memory,
     ) -> Result<Admitted<'_>, Fail> {
-        let guessed = input.plain_bytes();
         let sample = par::with_threads(admitted.build.plan.threads(), || {
             input.copied(job, &admitted.build, opening, self.events)
         })
@@ -701,23 +700,22 @@ impl Build<'_> {
         let plan = self.plan(input, &sample)?;
         self.admit(input, &plan).map_err(|refused| {
             let NotAdmitted { refusal, held, .. } = *refused;
-            self.refused(job, input, refusal, (held, Some(guessed)))
+            self.refused(job, input, refusal, held)
         })
     }
 
-    /// Ends `job` after `refusal`, of the build of `input` once it has its plain text, which
-    /// was `guessed` before: at a checkpoint, with the work kept for the same call again
-    /// (C-8). The process's ledger held `held` bytes before the build.
+    /// Ends `job` after `refusal`, of the build of `input` once it has its plain text: at a
+    /// checkpoint, with the work kept for the same call again (C-8). The process's ledger held
+    /// `held` bytes before the build.
     fn refused(
         &self,
         job: &native::Job,
         input: &Prepared,
         refusal: planner::Refusal,
-        (held, guessed): (u64, Option<u64>),
+        held: u64,
     ) -> Fail {
         let kept = build::kept_line(&job.fail(true), Surface::Python);
-        let (refusal, document) =
-            input.refused(refusal, self.asked(), &self.ask.read.path, guessed);
+        let (refusal, document) = input.refused(refusal, self.asked(), &self.ask.read.path);
         Fail::from(crate::kernels::refusal(
             &refusal,
             &document,
@@ -832,7 +830,7 @@ impl Build<'_> {
         // budget it was admitted in (P-9).
         self.run.build.counted(checkpoint.run_bytes());
         built.map_err(|e| match checkpoint.refusal() {
-            Some(refusal) => self.refused(job, input, refusal.clone(), (*held, None)),
+            Some(refusal) => self.refused(job, input, refusal.clone(), *held),
             None => self.end(job, e),
         })
     }

@@ -461,7 +461,10 @@ fn dry_run(args: &Args, input: &Prepared, plan: &IngestPlan, output: &Path) -> R
             style.dim("phases"),
             style.dim("result"),
             output.display(),
-            crate::plan::dry_run_end(refusal.is_none(), "the same command without --dry-run"),
+            crate::plan::dry_run_end(
+                refusal.is_none().then_some("the same command without --dry-run"),
+                input.compressed(),
+            ),
         ));
         output::print(&text)?;
         if let Some(refusal) = &refusal {
@@ -512,7 +515,6 @@ impl Run<'_> {
         if !self.job.kept(BuildPhase::Reading) {
             self.lines.begin(BuildPhase::Reading, None);
         }
-        let guessed = prepared.plain_bytes();
         let sample = in_pool(admitted.plan.threads(), || {
             prepared.copied(self.job, &admitted, opening, &self.lines)
         });
@@ -522,16 +524,14 @@ impl Run<'_> {
         drop(admitted);
         let sample = sample.map_err(|e| self.end(e, self.plan.budget()))?;
         let again = self.plan.again(self.args, prepared, sample)?;
-        (prepared.admit(&again, ledger))
-            .map_err(|refused| self.refused(prepared, refused.refusal, Some(guessed)))
+        (prepared.admit(&again, ledger)).map_err(|refused| self.refused(prepared, refused.refusal))
     }
 
-    /// Ends the job after `refusal`, of its build once it has its plain text, which was
-    /// `guessed` before.
-    fn refused(&self, prepared: &Prepared, refusal: Refusal, guessed: Option<u64>) -> Failure {
+    /// Ends the job after `refusal`, of its build once it has its plain text.
+    fn refused(&self, prepared: &Prepared, refusal: Refusal) -> Failure {
         let (input, python) = (&self.args.input, self.args.asked().again());
         let asked = PythonCall::Read(&python);
-        let (refusal, document) = prepared.refused(refusal, asked, input, guessed);
+        let (refusal, document) = prepared.refused(refusal, asked, input);
         self.failed(failure::refusal(&refusal, &document, input), true)
     }
 
@@ -618,7 +618,7 @@ impl Run<'_> {
             )
         });
         let (written, report) = written.map_err(|e| match checkpoint.refusal() {
-            Some(refusal) => self.refused(prepared, refusal.clone(), None),
+            Some(refusal) => self.refused(prepared, refusal.clone()),
             None => self.end(e, checkpoint.last().budget()),
         })?;
         let bytes = match written {

@@ -1003,7 +1003,7 @@ fn dry_run(
         let shown = explain(&document, Surface::Command, style.unicode, None);
         let text = format!(
             "{shown}\n{}",
-            crate::plan::dry_run_end(refusal.is_none(), hint)
+            crate::plan::dry_run_end(refusal.is_none().then_some(hint), false)
         );
         output::print(&style.symbols(&text))?;
         if let Some(failure) = &refusal {

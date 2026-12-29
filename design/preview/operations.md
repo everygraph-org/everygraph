@@ -160,10 +160,10 @@ of a refusal before any work. The lead says what the plan now rests on (#1027):
 ```text
 ✗ Not enough memory to go on.
 
-  The plain copy of edges.csv.gz holds 680 kB in about 97,000 rows, more rows
-  than the 41,000 its plan guessed. ingest needs 31.8 MB on 1 thread: 8.2 MB for
-  the text blocks in flight, 14.1 MB for the memory outside the ledger and
-  9.5 MB for the rest. The budget is 28.0 MB.
+  The plain copy of edges.csv.gz holds 680 kB in ~97.0k rows, more than the
+  ~41.0k its plan guessed. ingest needs 31.8 MB on 1 thread: 8.2 MB for the text
+  blocks in flight, 14.1 MB for the memory outside the ledger and 9.5 MB for the
+  rest. The budget is 28.0 MB.
 
   Ways forward:
     --memory 32MB           the least it needs (1 thread)
@@ -171,8 +171,8 @@ of a refusal before any work. The lead says what the plan now rests on (#1027):
 Nothing was written.
 ```
 
-When neither the bytes nor the rows are above the guess, the lead is `The plan was made again on
-the plain copy of edges.csv.gz.`
+When neither the bytes nor the rows are above the guess: `On the plain copy of edges.csv.gz, which
+holds 680 kB, ingest needs 31.8 MB on 1 thread: …`
 
 ## O8. A run on fewer threads than asked
 
@@ -184,3 +184,18 @@ error, only when the budget is the reason. Issue #837.
 
 When another cause lowers the threads, the plan says both numbers and the cause: `1 of 16 · the
 input is small`. The run says nothing.
+
+## O9. The dry run of a compressed input
+
+A dry run does not decompress its input: it counts four bytes of text for each compressed one, and
+15 for each row. The dry run of com-orkut fits in 60 MB, and the run is refused there. It ends with
+that (#1022):
+
+```text
+Dry run: nothing was written.
+  only a guess: the run decompresses the input first, and may then need more
+  memory. It says how much, and keeps the decompressed text
+  to run it: the same command without --dry-run
+```
+
+`--json` says it as today: the `basis` of the figures is `model`.

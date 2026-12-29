@@ -15,8 +15,8 @@ use super::memory::held_elsewhere;
 use super::{Message, Way, class};
 use crate::render::Surface;
 use crate::text::{
-    count, counted, parse_size, printable, python_string, rough_size, size, size_up, times, to_f64,
-    typed,
+    count, counted, parse_size, printable, python_string, rough_count, rough_size, size, size_up,
+    times, to_f64, typed,
 };
 
 /// `reason` as a sentence: its first letter capitalized, and a full stop.
@@ -122,32 +122,40 @@ pub fn refused_document(r: &Refusal, asked: PythonCall<'_>) -> Value {
     refusal(&document, asked)
 }
 
-/// The plain copy of a compressed input, larger than its plan guessed.
+/// What the plain copy of a compressed input showed, on which its build is planned again.
 #[derive(Clone, Copy, Debug)]
-pub struct PlainCopy<'a> {
-    /// The compressed input, as the call named it.
-    pub input: &'a str,
-    /// Bytes of the plain copy.
+pub struct PlainCopy {
+    /// Its bytes.
     pub bytes: u64,
-    /// Bytes of plain text the first plan guessed.
-    pub guessed: u64,
+    /// The bytes that the first plan guessed.
+    pub guessed_bytes: u64,
+    /// Its rows, by the sample of it.
+    pub rows: u64,
+    /// The rows that the first plan guessed.
+    pub guessed_rows: u64,
 }
 
 /// The error document of the refusal `r` of a read asked as `asked`: its `cause` says what
-/// the `copy` of its input showed, if that is why.
+/// the `copy` of its input, as the call names it, showed, if that is why.
 ///
 /// # Panics
 ///
 /// Never: the engine's error document is JSON.
 #[must_use]
-pub fn refused_read(r: &Refusal, asked: PythonCall<'_>, copy: Option<PlainCopy<'_>>) -> Value {
+pub fn refused_read(
+    r: &Refusal,
+    asked: PythonCall<'_>,
+    copy: Option<(String, PlainCopy)>,
+) -> Value {
     let mut document: Value =
         serde_json::from_str(&r.to_json()).expect("a refusal document is JSON");
-    if let Some(copy) = copy {
+    if let Some((input, copy)) = copy {
         document["cause"]["copy"] = json!({
-            "input": copy.input,
+            "input": input,
             "bytes": copy.bytes,
-            "guessed_bytes": copy.guessed,
+            "guessed_bytes": copy.guessed_bytes,
+            "rows": copy.rows,
+            "guessed_rows": copy.guessed_rows,
         });
     }
     refusal(&document, asked)
@@ -215,17 +223,15 @@ fn words(d: &Value) -> (String, String) {
     match cause["code"].as_str().unwrap_or_default() {
         "budget" => {
             let counted = at_count(d);
-            let copy = copy(d);
-            let headline = if counted || copy.is_some() {
+            let copied = copy(d, ". ", operation);
+            let headline = if counted || copied.is_some() {
                 "Not enough memory to go on."
             } else {
                 "Not enough memory for this step."
             };
             let (needs, budget) = needs(d);
-            let mut why = match copy {
-                Some(copy) => format!("{}. {operation} {needs}.", capital(&copy)),
-                None => format!("{operation} {needs}."),
-            };
+            let subject = copied.map_or_else(|| operation.to_owned(), |copied| capital(&copied));
+            let mut why = format!("{subject} {needs}.");
             if let Some(later) = later(d) {
                 why.push_str(&format!(" {later}"));
             }
@@ -317,16 +323,28 @@ fn at_count(d: &Value) -> bool {
     d["when"] == "checkpoint" && d["cause"]["parts"].is_null()
 }
 
-/// What the plain copy of the read refused as `d` showed, in words: `the plain copy of
-/// edges.csv.gz holds 1.2 GB, more than the 400 MB its plan guessed`.
-fn copy(d: &Value) -> Option<String> {
+/// What the plain copy of the read refused as `d` showed, in words that end with `subject`,
+/// whose need follows: `the plain copy of edges.csv.gz holds 1.2 GB, more than the 400 MB its
+/// plan guessed`, then `so`, where it holds more than the first plan guessed.
+fn copy(d: &Value, so: &str, subject: &str) -> Option<String> {
     let copy = d["cause"]["copy"].as_object()?;
-    Some(format!(
-        "the plain copy of {} holds {}, more than the {} its plan guessed",
-        copy["input"].as_str().unwrap_or_default(),
-        size(figure(&copy["bytes"])),
-        size(figure(&copy["guessed_bytes"]))
-    ))
+    let more = |figure_of: &str, words: fn(u64) -> String| {
+        let [is, guessed] =
+            [figure_of, &format!("guessed_{figure_of}")].map(|key| copy.get(key).map_or(0, figure));
+        let more = is > guessed && words(is) != words(guessed);
+        more.then(|| format!("more than the {} its plan guessed", words(guessed)))
+    };
+    let input = copy["input"].as_str().unwrap_or_default();
+    let bytes = size(figure(&copy["bytes"]));
+    let rows = |n| format!("~{}", rough_count(n));
+    Some(if let Some(more) = more("bytes", size) {
+        format!("the plain copy of {input} holds {bytes}, {more}{so}{subject}")
+    } else if let Some(more) = more("rows", rows) {
+        let rows = rows(figure(&copy["rows"]));
+        format!("the plain copy of {input} holds {bytes} in {rows} rows, {more}{so}{subject}")
+    } else {
+        format!("on the plain copy of {input}, which holds {bytes}, {subject}")
+    })
 }
 
 /// `text` with its first letter in capitals.
@@ -833,8 +851,8 @@ pub fn refused(surface: Surface, r: &Refused<'_>) -> Message {
             let cause = &d["cause"];
             let machine = d["machine_memory_bytes"].as_u64();
             let counted = at_count(d);
-            let lead = if let Some(seen) = copy(d) {
-                format!("{}() cannot go on: {seen}, so it", r.operation)
+            let lead = if let Some(seen) = copy(d, ", so ", "it") {
+                format!("{}() cannot go on: {seen}", r.operation)
             } else if counted {
                 format!("{}() cannot go on: it", r.operation)
             } else {

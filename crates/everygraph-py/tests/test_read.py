@@ -921,9 +921,9 @@ def test_every_read_sends_its_plan_first_and_one_final_event(tmp_path, validate)
     assert error["when"] == "checkpoint" and error["needs_bytes"] > least == error["budget_bytes"]
     # Its plan is of a sample of the copy, with its parts: what the copy showed against the
     # model's guess, then the words of P-13.
-    copy = error["cause"]["copy"]
+    copy, guessed = error["cause"]["copy"], 4 * keys.stat().st_size
     assert copy == {"input": str(keys), "bytes": len(gzip.decompress(keys.read_bytes())),
-                    "guessed_bytes": 4 * keys.stat().st_size}, copy
+                    "guessed_bytes": guessed, "rows": 3000, "guessed_rows": guessed // 15}, copy
     assert error["message"].startswith(f"read() cannot go on: the plain copy of {keys} holds "), error["message"]
     assert ", so it needs " in error["message"] and error["cause"]["parts"]["holders"]
     assert error == refused.to_dict() and not (tmp_path / "k.eg").exists()
