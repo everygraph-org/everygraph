@@ -18,14 +18,12 @@ use std::alloc::System;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::time::Duration;
 
-use everygraph_core::{Budget, Claim, PROCESS_RESERVE, untracked, widen};
+use everygraph_core::{untracked, widen};
 
 use crate::counting;
-use crate::ledger::Ledger;
 use crate::ops::{Failure, Input, Op};
 
 /// The variables that make a test binary the child, and say what it runs.
@@ -381,19 +379,8 @@ pub fn child() -> bool {
         "no memory.stat in {}",
         group.display()
     );
-    // The budget is the scope's: the ledger gets it less the reserve. The operation runs
-    // as every call does, inside the process's root, on a claim of its whole ledger and of
-    // its part of the reserve, so that its reservations take the claim's path
-    // (`Budget::within`).
-    let ledger_limit = limit.map_or(u64::MAX, |b: u64| input.ledger_within(b, op));
-    let claim = limit.map_or(Claim::from(0), |b| Claim {
-        ledger: ledger_limit,
-        reserve: b.saturating_sub(PROCESS_RESERVE + ledger_limit),
-    });
-    let room = limit.map_or(u64::MAX, |_| claim.ledger + claim.reserve);
-    let root = Arc::new(Budget::new(room).with_pages(everygraph_io::PAGES));
-    let call = Budget::within(&root, ledger_limit, claim).expect("the root holds the claim");
-    let ledger = Arc::new(Ledger::over(call));
+    // The budget is the scope's.
+    let (_root, ledger) = input.admit(op, limit);
     // The process's own anonymous memory (`RssAnon`), not the group's `memory.stat`:
     // the kernel flushes the group's counters lazily, so they lag by up to a few MiB and
     // read an allocation of 2 MiB as no growth for up to 2 s. The

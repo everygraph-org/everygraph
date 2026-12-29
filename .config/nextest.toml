@@ -77,13 +77,14 @@ small-disk = { max-threads = 1 }
 filter = "test(/^(enospc::|disk::)/)"
 test-group = "small-disk"
 
-# The planner's corpus check runs four calls at once, and its build property four runs of
-# cases at once: each takes four test threads. At tier `release` the property builds each
+# The planner's corpus check runs four calls at once, and the two tests of its builds four
+# builds at once: each takes four test threads. At tier `release` the property builds each
 # of its 240 inputs at every thread count that its budgets give: about seven minutes.
 [[profile.default.overrides]]
 filter = """
 test(=bits::every_choice_gives_the_bits_of_the_in_memory_run_on_the_corpus)
 | test(=builds::a_build_is_decided_at_its_cut_with_the_exact_smallest_budget)
+| test(=builds::the_budgets_a_build_names_complete_where_each_part_of_it_decides)
 """
 threads-required = 4
 slow-timeout = { period = "60s", terminate-after = 15 }

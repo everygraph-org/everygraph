@@ -449,7 +449,7 @@ transfers.csv · 240 GB · ~1.83 B rows
 | `columns` | each used column `name → role` · `ignored:` the rest | more than three ignored columns are counted: `ignored: 12 columns`. Without a header the names are `column 3`; a column with an empty name is `column 1 (it has no name)`. A time that is a number has its unit, `when → time (milliseconds)`, or `when → time (whole numbers, as written; a unit: --time-unit ms)`. As many as fit on a line, the next under the first. Then `to choose: --source NAME --target NAME`, when the names of a header are no known pair (`from`/`to`, `source`/`target`, `src`/`dst`), neither end was asked for, and a column with a name is left |
 | `comments` | `4 lines at the head, the first: ` and the start of that line, cut with `…` | only when lines at the head were passed over; a second line, `if they are rows: --no-comments`, when one of them has as many fields as the first row and no blank after its `#` or `%` |
 | `machine` | physical cores · memory installed (free) · free disk where the output goes | a figure that the platform does not report is left out, never shown as 0 |
-| `budget` | size `memory` (where it came from) | `(default)`, `(--memory)`, `(memory=)`, `(EVERYGRAPH_MEMORY)`, `(set when the graph was opened)`. A second line, aligned with the value: `more than the 16 GB free now: the system may swap` (P-17); `the smallest that fits: the system reports no memory figure`; `the 30 MB free now is less than the process's reserve` (P-11) |
+| `budget` | size `memory` (where it came from) | `(default)`, `(--memory)`, `(memory=)`, `(EVERYGRAPH_MEMORY)`, `(set when the graph was opened)`. A second line, aligned with the value: `more than the 16 GB free now: the system may swap` (P-17); `the smallest that fits: the system reports no memory figure`, for an ingest `what it is found to need: the system reports no memory figure`; `the 30 MB free now is less than the process's reserve` (P-11) |
 | `threads` | `12 of 16 · all 16 need 118 MB` | only when an ingest takes fewer than asked for (P-14) |
 | `plan` | regime `—` reason | § 3.2 |
 | `needs` | `peak` memory · scratch · `result` size; never a time (P-19) | `no scratch` when none; `result 1.7 GB in transfers.eg` when the graph file keeps the result; `result 1.7 GB, not kept` when it cannot (P-5) |
@@ -475,26 +475,28 @@ a `,` or a `;` and goes on under its value.
     beside the process, because the system's figure of what is available is an estimate.
     Whether it is enough for the other processes is for #852 too.
   - *Too little free.* When less than the reserve is free, the default is 0, and both the
-    `budget` line and the refusal say why: `Everygraph needs 50.3 MB for the process's
-    reserve on 16 threads. The default budget is 0 B: the 19 MB free now is less than the
-    process's reserve.` The refusal of `run` and `explain` then names the smallest budget
-    of the call in one step, from a plan made in what is free now.
+    `budget` line and the refusal say why: `info needs 20.6 MB on 1 thread: … The default
+    budget is 0 B: the 17 MB free now is less than the process's reserve.` The document has
+    the free memory in `cause.free_bytes`.
   - *The least that a way offers.* A budget that is only a lower bound is offered from 100
     MB, with `at least this; the whole run may need more`. On a machine with less, it is the
     reserve of the process and one thread (`--memory 19MB`), and below that the way is
-    `a machine with at least 100 MB of memory`. A budget that does not hold the process
-    itself is offered that reserve and 1 MiB, which opens a small graph: `--memory 20MB`.
-  - *Commands that do not plan.* `info`, `export` and `verify` check their reserve first:
-    the process, their threads, and what the system holds for the mapped file. Below it
-    they are refused with that figure as a lower bound, and `smallest_budget_bytes` is
-    null. On several threads the first way is one thread (`--memory 19MB --threads 1`).
+    `a machine with at least 100 MB of memory`.
+  - *The opening of a graph* is refused before any of its pieces is read, for all of them
+    together: `pagerank needs at least 20.8 MB to open the graph: …`. The run is planned once
+    its graph is open and may need more, so the way is `opens the graph; the run may need
+    more`, `cause.named` is `opening` and `smallest_budget_bytes` is null.
+  - *Commands that run no operation.* `info`, `export` and `verify` work on one thread, and
+    what they hold is known before their work: their refusal names the smallest budget that
+    works. What a check of `verify` cannot hold beside is in its report (`unchecked`).
     A command that takes no `--memory` (`info`, `verify`) is offered the variable:
-    `EVERYGRAPH_MEMORY=20MB`.
+    `EVERYGRAPH_MEMORY=21MB`.
   - *No memory figure.* Linux, macOS and Windows report these figures. On a system that
     reports none, the default is the smallest budget that fits the plan on its threads, the
-    `budget` line says so, and a graph file's edges stay on disk. A read does not know its
-    smallest budget before its input is read: `eg.read` asks for a budget there, `ingest`
-    takes 8 GB, and `info`, `export` and `verify` take no limit.
+    `budget` line says so, and a graph file's edges stay on disk. `ingest` finds what it needs
+    as it goes: at each checkpoint it takes the least that all its threads need from there, so
+    no budget refuses it. `eg.read` asks for a budget there, and `info`, `export` and `verify`
+    take no limit.
 - **P-21** The budget bounds the process, and the ledger gets the budget less a
   **reserve** for the memory that no ledger counts. A plan's `peak` and its smallest
   budget include the reserve, so a run at its smallest budget fits under a hard limit equal
@@ -516,12 +518,14 @@ a `,` or a `;` and goes on under its value.
     written counts in the page tables alone. In a process that keeps a graph open, a plan
     counts at least what the earlier calls on that graph left held, so its smallest budget
     can be larger there than in a new process.
+    A build maps only the dictionary of its identifiers: the ledger holds its page tables with
+    it, and its index has no term, because the kernel drops it under a limit.
   - *What `m` misses.* The index of a file that the same process read under an earlier open;
-    what an export or a query read through the map outside a call; the page tables of the
-    dictionary that a build maps (#298). A direct stream on a file system that takes a
-    direct open and serves it through the page cache: ext4 with `data=journal`, fs-verity,
-    inline data, or fscrypt without inline encryption; btrfs for compressed extents; f2fs for
-    compressed, verity or inline-data files and fscrypt without inline encryption.
+    what an export or a query read through the map outside a call. A direct stream on a file
+    system that takes a direct open and serves it through the page cache: ext4 with
+    `data=journal`, fs-verity, inline data, or fscrypt without inline encryption; btrfs for
+    compressed extents; f2fs for compressed, verity or inline-data files and fscrypt without
+    inline encryption.
   - *What gets no term.* Everything else that the system holds for the process: the fixed part
     is its margin. A kind of the kernel's memory gets a term only when it grows with the data
     and has killed a run under a hard limit (ADR 0035, decision 2).
@@ -786,9 +790,11 @@ user's files.
   | its identifiers are read: it knows its nodes | `identifiers` | `ingest needs at least 34 MB, now its identifiers are read. The size of the largest lists is known only after them. The budget is 28 MB.` | completes, or reaches the cut: `smallest_budget_bytes` is null |
   | its cut: it knows the length of each list | `exact` | `ingest needs 55 MB, now counted exactly. The budget is 34 MB.` | completes: `smallest_budget_bytes` is it |
 
-  Where the ingest stores an in-adjacency, the cut names the least of its out-adjacency
-  (`out_adjacency`), and the in-adjacency has a cut of its own, which names the exact
-  budget. A run that goes on after a refusal uses again the plain copy and the finished
+  Where the ingest stores an in-adjacency, its cut has counted the lists of both directions,
+  and its budget is exact too. Only with repeated edges made one (`--duplicates collapse` or
+  `sum`) are the in-lists shorter than the rows that it counted: the cut then names the least of
+  its out-adjacency (`out_adjacency`), and the in-adjacency has a cut of its own, which names
+  the exact budget. A run that goes on after a refusal uses again the plain copy and the finished
   phases (C-8). With the scratch held in memory (P-18) no sample bounds what the read
   writes there, so an ingest may also be refused in the middle of its read. It then names no
   budget: its way forward is a disk (`--temp-dir DIR`).
@@ -2710,14 +2716,15 @@ Nothing was changed.
 
   | `cause.code` | What it carries |
   |---|---|
-  | `budget` | The `threads` that need `needs_bytes`; what that is made of as `parts`; what a budget named at a count promises as `named`, for a run with a count ahead what it counts there as `checkpoint` and what is enough as `at_most_bytes` (P-22); `on_disk`; `beyond_machine`; `copy`, what the plain copy showed (P-22); `scratch_in_memory` (P-18). |
+  | `budget` | The `threads` that need `needs_bytes`; what that is made of as `parts`; what a budget named at a count promises as `named`, for a run with a count ahead what it counts there as `checkpoint` and what is enough as `at_most_bytes` (P-22); `on_disk`; `beyond_machine`; `copy`, what the plain copy showed (P-22). |
   | `above_machine` | P-16: `asked_bytes`, `free_bytes`, `default_bytes`. |
   | `cannot` | For `Unsupported`, the entry's own `reason` (`declared`) or the engine's reason by name; with `no_property`, the graph's `columns` that the call could read instead, the nearest name first. For `InvalidInput`, what the weight column holds that no weight may be (`docs/spec/graph-semantics.md` § 2.7). |
   | `not_kept` | The kept result that the plan was made for is not in the file. |
 
   Its `ways` are the ways forward in the order of `ways_forward`: what each `change`s (a
-  budget, threads or both, a machine, the default, a parameter's lighter value, other
-  parameters), what it gives (`note`) and what the run may still need beyond it (`then`).
+  budget, threads or both, a machine, the default, the scratch on a disk (P-18), a
+  parameter's lighter value, other parameters), what it gives (`note`) and what the run may
+  still need beyond it (`then`).
 
 ```json
 {
@@ -2907,6 +2914,7 @@ Nothing was changed.
         "named": {
           "enum": [
             "exact",
+            "opening",
             "out_adjacency",
             "identifiers",
             "first_count",
@@ -2925,7 +2933,6 @@ Nothing was changed.
             "guessed_bytes": {"$ref": "#/$defs/count"}
           }
         },
-        "scratch_in_memory": {"type": "boolean"},
         "asked_bytes": {"$ref": "#/$defs/count"},
         "free_bytes": {"$ref": "#/$defs/count"},
         "default_bytes": {"$ref": "#/$defs/count"},
@@ -2954,7 +2961,10 @@ Nothing was changed.
           "required": ["kind"],
           "properties": {
             "kind": {
-              "enum": ["budget", "machine", "default", "lighter", "parameters"]
+              "enum": [
+                "budget", "machine", "default", "scratch_on_disk", "lighter",
+                "parameters"
+              ]
             },
             "memory_bytes": {"$ref": "#/$defs/count"},
             "threads": {"type": "integer", "minimum": 1},
@@ -2971,7 +2981,7 @@ Nothing was changed.
             "kind": {
               "enum": [
                 "none", "free", "default", "least", "least_for_all",
-                "smallest", "enough", "at_least", "for_all", "gives"
+                "smallest", "opens", "enough", "at_least", "for_all", "gives"
               ]
             },
             "bytes": {"$ref": "#/$defs/count"},

@@ -55,6 +55,8 @@ const HEADER_BYTES: usize = 64;
 /// least one beside its resident part, so that the build has it free there.
 const LENGTHS_PIECE: usize = WRITE_BUFFER;
 const RENUMBERING: &str = "id dictionary renumbering";
+/// What the key buffers of [`Dictionary::verify`] are held as.
+pub(crate) const CHECK: &str = "id dictionary check";
 // The header codes of the order, the layout and the representation (module
 // documentation, "Sections"). Decoding searches the values for the code, so each code
 // is written once. The order of a built dictionary is never `Natural`.
@@ -94,6 +96,19 @@ impl Header {
         h[40..44].copy_from_slice(&self.part_bits.to_le_bytes());
         h[44..48].copy_from_slice(&self.parts.to_le_bytes());
         h
+    }
+
+    /// That of the dictionary of these sections; `None` where it has none that is valid.
+    fn of<S: ByteSource>(
+        section: impl Fn(&str) -> Result<Option<S>, ReadError>,
+    ) -> Result<Option<Self>, ReadError> {
+        let source = section(SECTION_NAMES[Sec::Header as usize])?;
+        let mut header = [0; HEADER_BYTES];
+        let Some(source) = source.filter(|s| s.len() == widen(HEADER_BYTES)) else {
+            return Ok(None);
+        };
+        source.read_at(0, &mut header)?;
+        Ok(Self::decode(&header).ok())
     }
 
     fn decode(h: &[u8]) -> Result<Self, DictionaryError> {
@@ -222,7 +237,7 @@ pub(crate) struct SectionWriters<'a, W: std::io::Write> {
     pub(crate) key_offsets: Option<Spill<W>>,
     /// What phase D fills.
     pub(crate) slot_to_id: Option<Spill<W>>,
-    /// The write buffers of the writers above and of the ones `finish` makes.
+    /// The write buffers of the writers above.
     _buffers: Option<Reservation<'a>>,
 }
 
@@ -232,10 +247,11 @@ impl<'a, W: std::io::Write + Send> SectionWriters<'a, W> {
         accountant: &'a dyn MemoryAccountant,
         width: Option<usize>,
     ) -> Result<Self, DictionaryError> {
+        let writers = 2 + usize::from(width.is_none());
         let buffers = Reservation::new(
             accountant,
             "id dictionary write buffers",
-            widen(4 * WRITE_BUFFER),
+            widen(writers * WRITE_BUFFER),
         )?;
         let spill = || Spill::new(scratch, "id dictionary section");
         let mut w = Self {
@@ -391,7 +407,7 @@ pub(crate) fn bitmap_tried(sorted: &[u64]) -> SetBytes {
 /// a set first, which holds `tried` with the keys counted: the dense form, where the
 /// dense rule keeps it; else the hashed form, built while the set is still held. When a
 /// key the set cannot hold ends it, it is given back before the hashed form is
-/// collected. The blocks of phase D are rounded as `rounding` says.
+/// collected. The blocks of the passes are rounded as `rounding` says.
 pub(crate) fn working_for(
     lengths: &KeyLengths,
     largest: Option<u64>,
@@ -454,6 +470,50 @@ impl<'a, S: ByteSource> Dictionary<'a, S> {
         mut section: impl FnMut(&str) -> Result<Option<S>, ReadError>,
     ) -> Result<Self, DictionaryError> {
         Self::open_sections(accountant, &mut section)
+    }
+
+    /// What the identifiers of the dictionary of these sections are, from its header alone.
+    ///
+    /// # Errors
+    ///
+    /// Those of the read of the header.
+    pub fn kind_of(
+        section: impl Fn(&str) -> Result<Option<S>, ReadError>,
+    ) -> Result<Option<KeyKind>, ReadError> {
+        Ok(Header::of(section)?.map(|header| header.kind))
+    }
+
+    /// The most bytes that opening the dictionary of these sections takes, and what it then
+    /// holds, from its header and the sizes of its sections alone; `None` where it has none
+    /// that opens.
+    pub fn opening(section: impl Fn(&str) -> Result<Option<S>, ReadError>) -> Option<(u64, u64)> {
+        let of = |sec: Sec| section(SECTION_NAMES[sec as usize]).ok().flatten();
+        let len_of = |sec: Sec| of(sec).map_or(0, |s| s.len());
+        let header = Header::of(&section).ok()??;
+        Some(match header.repr {
+            Repr::Hashed => {
+                let held = u64::from(header.parts) * (widen(size_of::<Part>()) + 4);
+                let held = held + len_of(Sec::Pilots) + len_of(Sec::Remap);
+                (held + len_of(Sec::Parts), held)
+            }
+            Repr::Dense => {
+                let source = of(Sec::Dense)?;
+                let held = RankBitmap::bytes(index((source.len() / 8).min(1 << 26)));
+                // Of no bytes, so that a source in memory reads none to say that it is.
+                let read = match source.slice(0..0) {
+                    Some(_) => 0,
+                    None => widen(READ_PIECE),
+                };
+                (held + read, held)
+            }
+        })
+    }
+
+    /// The bytes that [`verify`](Self::verify) takes on one thread for a dictionary of these
+    /// sections: a buffer of its longest key.
+    pub fn checking(section: impl Fn(&str) -> Result<Option<S>, ReadError>) -> Option<u64> {
+        let width = Self::kind_of(section).ok()??.width();
+        Some(widen(width.unwrap_or(MAX_KEY_BYTES)))
     }
 
     fn open_sections(
@@ -699,7 +759,26 @@ impl<'a, S: ByteSource> Dictionary<'a, S> {
         self.header.order
     }
 
-    /// Bytes reserved for what it holds in memory.
+    /// The dictionary with the page tables of its mapped sections reserved as a part of what
+    /// it holds: a build looks its identifiers up all over them. A graph file's are its map's
+    /// (`everygraph_core::reserve`).
+    ///
+    /// # Errors
+    ///
+    /// [`DictionaryError::Budget`] when the accountant does not have them.
+    #[cfg(feature = "native")]
+    pub(crate) fn mapped(mut self) -> Result<Self, DictionaryError>
+    where
+        S: ByteSource,
+    {
+        let mapped = self.sections().filter(|(_, s)| s.as_slice().is_some());
+        let bytes = mapped.map(|(_, s)| s.len()).sum();
+        self.resident.grow(everygraph_core::page_tables(bytes))?;
+        Ok(self)
+    }
+
+    /// Bytes reserved for what it holds: in memory, and in the page tables of what it maps
+    /// ([`mapped`](Self::mapped)).
     pub(crate) fn reserved_bytes(&self) -> u64 {
         self.resident.bytes()
     }
@@ -820,7 +899,7 @@ impl<'a, S: ByteSource> Dictionary<'a, S> {
     /// What building this dictionary needed at the least ([`bitmap_least`],
     /// [`hashed_least`]). Integer keys in sorted order were collected in a bitmap first,
     /// held while a hash function was built: at the most that their count and the
-    /// largest give it, the largest of all where it cannot be read. The blocks of phase D
+    /// largest give it, the largest of all where it cannot be read. The blocks of the passes
     /// are rounded as `rounding` says.
     ///
     /// # Errors
@@ -978,7 +1057,7 @@ impl<'a, S: ByteSource> Dictionary<'a, S> {
         let threads = everygraph_core::par::sum_over_threads(|| Some(1)).unwrap_or(1);
         let _held = Reservation::new(
             self.accountant,
-            "id dictionary check",
+            CHECK,
             widen(longest) * threads.min(widen(ranges)),
         )?;
         // The first id of the first range that failed, and its error: a range past it
@@ -1093,8 +1172,13 @@ impl<'a, S: ByteSource> Dictionary<'a, S> {
         if widen(permutation.len()) != n {
             return Err(DictionaryError::InvalidPermutation);
         }
+        // A buffer of `bytes` bytes, as its pages hold it.
+        let held = |bytes: usize| {
+            let bytes = accountant.pages().rounding().block(widen(bytes));
+            Reservation::new(accountant, RENUMBERING, bytes)
+        };
         {
-            let _seen_memory = Reservation::new(accountant, RENUMBERING, n.div_ceil(8))?;
+            let _seen_memory = held(8 * index(n.div_ceil(64)))?;
             let mut seen = filled(accountant.pages(), index(n.div_ceil(64)), 0_u64)?;
             for &p in permutation {
                 let p = index(u64::from(p));
@@ -1109,7 +1193,6 @@ impl<'a, S: ByteSource> Dictionary<'a, S> {
         // reserves itself, and each scatter its write buffers.
         let _sections = Reservation::new(accountant, RENUMBERING, widen(2 * WRITE_BUFFER))?;
         let longest = self.header.kind.width().unwrap_or(MAX_KEY_BYTES);
-        let held = |bytes: usize| Reservation::new(accountant, RENUMBERING, widen(bytes));
         let task_bytes = (accountant.available() / 8).clamp(1 << 20, 1 << 30);
         let mut sections: [Option<Sc::Source>; 11] = Default::default();
         let copy = |src: &S| -> Result<Sc::Source, DictionaryError> {

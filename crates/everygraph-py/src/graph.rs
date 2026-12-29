@@ -700,13 +700,13 @@ impl Graph {
             failed?;
             list
         } else {
-            let mut set = NodeSetBuilder::new(&memory);
+            let mut set = NodeSetBuilder::new(dictionary.len(), &memory).map_err(refused)?;
             for key in keys.iter().enumerate() {
                 if let Some(id) = find(key)? {
-                    set.insert(id).map_err(refused)?;
+                    set.insert(id);
                 }
             }
-            set.finish()
+            set.finish().map_err(refused)?
         };
         Ok((Nodes(nodes), unknown, first))
     }

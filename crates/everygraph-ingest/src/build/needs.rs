@@ -7,8 +7,9 @@
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 use std::num::NonZeroUsize;
 
-use everygraph_core::{InsufficientBudget, Memory, MemoryKind, Rounding, usize_of, widen};
-use everygraph_format::identity;
+use everygraph_core::{
+    InsufficientBudget, Memory, MemoryKind, Rounding, page_tables, usize_of, widen,
+};
 
 use super::columns::{FromRow, Layouts, Tagged};
 use super::fill::SPILL_BUFFER;
@@ -24,8 +25,8 @@ use super::{
     Tuning, copy_bytes,
 };
 use crate::ids::{
-    Collected, Key, KeyKind, KeyLengths, Keys, PLACING_BLOCKS, SetBytes, Stored, Working,
-    bitmap_limit, bitmap_tried, resident_least, working_for,
+    Collected, Key, KeyKind, KeyLengths, Keys, SetBytes, Stored, Working, bitmap_limit,
+    bitmap_tried, resident_least, working_for,
 };
 use crate::table::{BlockSizes, Column, EdgeTable, Edges, SAMPLED_ROWS, Say};
 use crate::text::{IdType, ReaderBytes, SCRATCH_IN_MEMORY, sampled_blocks};
@@ -121,6 +122,12 @@ impl Sample {
             self.before = BuildNeed::exact(COPYING, copying + parts);
         }
         self
+    }
+
+    /// Whether the build's scratch is [held in memory](Self::scratch_in_memory).
+    #[must_use]
+    pub fn holds_scratch(&self) -> bool {
+        self.reader.scratch.is_some()
     }
 
     /// What a build of `table`, whose headers declare `rows` rows of edges, is planned on without
@@ -737,15 +744,6 @@ impl Shape {
         self.rows.saturating_mul(if directed { 1 } else { 2 })
     }
 
-    /// `arrays` for the pages to round, unless each holder's bytes count its own pages.
-    fn unrounded(&self, arrays: u64) -> u64 {
-        if self.rounding == Rounding::NONE {
-            arrays
-        } else {
-            0
-        }
-    }
-
     /// The most batches the blocks are read in.
     pub(super) fn pieces(&self) -> u64 {
         self.block.most_batches(self.rows, self.blocks)
@@ -773,10 +771,16 @@ impl Shape {
 /// as the cut plans it, from the items of the rows and the longest list the sample shows:
 /// only the cut knows a longer one. Where the in-adjacency of a directed graph follows and
 /// its transposition holds more than one of the last two stages, that stage is the
-/// transposition's (`Transposition::ahead`).
+/// transposition's (`Transposition::ahead`). The blocks of its buffers are those of pages that
+/// round them as `rounding` says.
 #[must_use]
-pub fn needs(sample: &Sample, options: &BuildOptions, ledger: u64) -> BuildNeeds {
-    staged(sample, options, ledger, None)
+pub fn needs(
+    sample: &Sample,
+    options: &BuildOptions,
+    ledger: u64,
+    rounding: Rounding,
+) -> BuildNeeds {
+    staged(sample, options, (ledger, rounding), None)
 }
 
 /// The distinct identifiers of an input at the first checkpoint of its build.
@@ -859,9 +863,9 @@ impl Identifiers {
                 } else {
                     keys
                 };
-                // The planner rounds the arrays of each stage.
-                let (resident, working) = keys.needs(Rounding::NONE);
+                let (resident, working) = keys.needs(self.rounding);
                 let stored = keys.stored_again(widen(options.threads.get()));
+                let resident = resident + page_tables(stored.built);
                 (keys.keys(), resident, working, stored)
             }
             Known::Kept {
@@ -898,9 +902,8 @@ impl Identifiers {
             resident,
             working,
             stored,
-            rounding: self.rounding,
         };
-        staged(&read, options, ledger, Some(found))
+        staged(&read, options, (ledger, self.rounding), Some(found))
     }
 }
 
@@ -914,14 +917,13 @@ fn lengths(sample: &Sample, options: &BuildOptions) -> KeyLengths {
     }
 }
 
-/// What the dictionary of an input that was read holds once built, and what building it
-/// needs at the least.
+/// What the dictionary of an input that was read holds once built, the page tables of its
+/// mapped sections with it, and what building it needs at the least.
 #[derive(Clone, Copy, Debug)]
 struct Found {
     resident: u64,
     working: Working,
     stored: Stored,
-    rounding: Rounding,
 }
 
 /// [`needs`], before the read, or with what it `found`. In the least ledger that holds the
@@ -931,11 +933,10 @@ struct Found {
 fn staged(
     sample: &Sample,
     options: &BuildOptions,
-    ledger: u64,
+    (ledger, rounding): (u64, Rounding),
     found: Option<Found>,
 ) -> BuildNeeds {
-    let rounding = found.map_or(Rounding::NONE, |f| f.rounding);
-    let given_back = |ledger| staged_in(sample, options, ledger, false, found);
+    let given_back = |ledger| staged_in(sample, options, (ledger, rounding), false, found);
     let fits = |needs: &BuildNeeds, ledger| needs.most_held(rounding) <= ledger;
     let (mut below, mut least) = (0, 1);
     while !fits(&given_back(least), least) {
@@ -949,7 +950,7 @@ fn staged(
             below = ledger;
         }
     }
-    let mut needs = Some(staged_in(sample, options, ledger, true, found))
+    let mut needs = Some(staged_in(sample, options, (ledger, rounding), true, found))
         .filter(|kept| ledger > least && fits(kept, ledger))
         .unwrap_or_else(|| given_back(least));
     let filling = &mut needs.stages[FILLING];
@@ -969,7 +970,7 @@ const FILLING: usize = 2;
 fn staged_in(
     sample: &Sample,
     options: &BuildOptions,
-    ledger: u64,
+    (ledger, rounding): (u64, Rounding),
     keep: bool,
     found: Option<Found>,
 ) -> BuildNeeds {
@@ -987,8 +988,7 @@ fn staged_in(
         blocks: sample.blocks,
         block: sample.block,
         rows: sample.rows,
-        // Before the read the planner rounds every array of the plan.
-        rounding: found.map_or(Rounding::NONE, |f| f.rounding),
+        rounding,
         cache_rows: TUNING.cache_rows,
     };
     let nodes = sample.nodes;
@@ -999,9 +999,17 @@ fn staged_in(
         Some(_) => BuildNeed::exact,
         None => BuildNeed::per_node,
     };
+    let stored = found.map_or_else(
+        || {
+            let keys = (sample.rows.saturating_mul(2)).saturating_add(sample.node_rows);
+            let reading = (keys, widen(threads));
+            Stored::ahead(&lengths(sample, options), largest, reading)
+        },
+        |f| f.stored,
+    );
     // The sample is the input when it is the only block.
     let resident = found.map_or_else(
-        || resident_least(nodes, largest, sample.whole),
+        || resident_least(nodes, largest, sample.whole) + page_tables(stored.built),
         |f| f.resident,
     );
     let dictionary = per_node(RESIDENT, resident);
@@ -1010,15 +1018,8 @@ fn staged_in(
     // where they are held in memory.
     let own = sample.blocks.saturating_mul(8);
     let copy = sample.reader.scratch.unwrap_or(0);
-    let sections = found.map_or_else(
-        || {
-            let keys = (sample.rows.saturating_mul(2)).saturating_add(sample.node_rows);
-            let reading = (keys, widen(threads));
-            Stored::ahead(&lengths(sample, options), largest, reading)
-        },
-        |f| f.stored,
-    );
-    let scratch = (sample.reader.scratch).map(|copy| copy + sections.built + own);
+    let [building, scratch] = [stored.building, stored.built + own]
+        .map(|files| sample.reader.scratch.map(|copy| copy + files));
     let digests = own.saturating_add(sample.reader.header);
     let (own, digests) = (digests, digests.saturating_add(scratch.unwrap_or(0)));
     let ends = Ends::of(graph.directed, options.in_adjacency, events);
@@ -1047,7 +1048,7 @@ fn staged_in(
         None => {
             let lengths = lengths(sample, options);
             let all = sample.whole;
-            let built = working_for(&lengths, largest, tried, all, shape.rounding);
+            let built = working_for(&lengths, largest, tried, all, rounding);
             (
                 read,
                 built.collecting.max(built.building.saturating_sub(read)),
@@ -1066,10 +1067,7 @@ fn staged_in(
         threads,
         Through {
             digests: own,
-            scratch: match scratch {
-                Some(built) => [copy + sections.building, built],
-                None => [0; 2],
-            },
+            scratch: [building, scratch].map(Option::unwrap_or_default),
             read,
             working,
             dictionary,
@@ -1078,7 +1076,7 @@ fn staged_in(
     );
     // The budget that admits the build held the sample or the plain copy first.
     let before = sample.before.least.saturating_add(copy);
-    if found.is_none() && before > identifiers.held(shape.rounding) {
+    if found.is_none() && before > identifiers.held(rounding) {
         identifiers.needs = [sample.before].into_iter().chain(in_memory(copy)).collect();
         identifiers.arrays = 0;
     }
@@ -1129,7 +1127,7 @@ fn staged_in(
             scratch,
             tallies: 0,
             dictionary: resident,
-            copy: copy_bytes(sections.built),
+            copy: copy_bytes(stored.built),
             counts,
             available: 0,
         },
@@ -1162,20 +1160,11 @@ fn staged_in(
     filling.needs.extend(of_filling.into_iter().map(planned));
     writing.needs.extend(of_writing.into_iter().map(planned));
     filling.arrays += FILLING_ARRAYS;
-    let of_tasks = shape.unrounded(identity::TASK_ARRAYS * widen(threads));
-    writing.arrays += of_tasks;
     let mut next = cut.transposition(threads, ledger);
     for stage in &mut next {
-        // Those of the identity's tasks, or as many for the out-lists in flight, and the item
-        // counts.
-        stage.arrays += of_tasks + shape.unrounded(1);
         stage.needs = stage.needs.iter().copied().map(planned).collect();
     }
-    let stages = with_transposition(
-        [identifiers, counting, filling, writing],
-        next,
-        shape.rounding,
-    );
+    let stages = with_transposition([identifiers, counting, filling, writing], next, rounding);
     BuildNeeds {
         stages: stages.into(),
         working_bytes,
@@ -1245,7 +1234,8 @@ struct Through {
 }
 
 /// The stages of a build of `shape` on `threads` threads with what it holds `through`
-/// them; each of the last three to be completed with the holders of the items.
+/// them; each of the last three to be completed with the holders of the items. The arrays
+/// that no holder rounds to pages are the digests and those of the dictionary.
 fn before(shape: &Shape, sizes: Sizes, threads: usize, through: Through) -> [BuildStage; 4] {
     let Through {
         digests,
@@ -1258,12 +1248,6 @@ fn before(shape: &Shape, sizes: Sizes, threads: usize, through: Through) -> [Bui
     let sets = shape.sets(threads);
     let digests = BuildNeed::exact(DIGESTS, digests);
     let reading = BuildNeed::exact(shape.block.name, shape.reading(threads, sizes));
-    // The text and the mapped rows of each block in flight, a block of mapped rows for each
-    // piece (`Rows::new`), the digests and the
-    // dictionary, and the blocks of a range the dictionary places: the arrays a page
-    // backend rounds.
-    let maps = |mapped| shape.unrounded(if mapped > 0 { shape.pieces() } else { 0 });
-    let in_flight = shape.unrounded(2 * sets);
     let [building, built] = scratch;
     let stage = |name, scratch, mut needs: Vec<BuildNeed>, arrays| {
         needs.extend(in_memory(scratch));
@@ -1284,7 +1268,7 @@ fn before(shape: &Shape, sizes: Sizes, threads: usize, through: Through) -> [Bui
                 BuildNeed::exact(TALLIES, tallies_bytes(shape.blocks, sets, &shape.block)),
                 working,
             ],
-            in_flight + 1 + widen(PLACING_BLOCKS),
+            1,
         ),
         stage(
             "counting",
@@ -1295,7 +1279,7 @@ fn before(shape: &Shape, sizes: Sizes, threads: usize, through: Through) -> [Bui
                 dictionary,
                 BuildNeed::exact(MAPPED, counted),
             ],
-            in_flight + maps(counted) + 3,
+            3,
         ),
         stage(
             "filling",
@@ -1306,7 +1290,7 @@ fn before(shape: &Shape, sizes: Sizes, threads: usize, through: Through) -> [Bui
                 dictionary,
                 BuildNeed::exact(MAPPED, filled),
             ],
-            in_flight + maps(filled) + 1,
+            1,
         ),
         stage("writing", built, vec![digests, dictionary], 1),
     ]
@@ -1386,6 +1370,14 @@ impl Cut<'_> {
     #[must_use]
     pub fn in_adjacency(&self) -> bool {
         self.directed && self.in_adjacency
+    }
+
+    /// Whether all that the build holds from here is counted: no in-adjacency follows, or
+    /// its items are those that ended at each node when the rows were counted. Else its pairs
+    /// are fewer than its rows, and only the out-adjacency tells how many.
+    #[must_use]
+    pub fn counts_all(&self) -> bool {
+        !self.in_adjacency() || self.in_lengths.is_some()
     }
 
     /// What the build ran on until here.
@@ -1697,7 +1689,7 @@ mod tests {
             };
             let mut options = BuildOptions::new(GraphOptions::default(), threads);
             options.ids.kind = Some(KeyKind::Bytes);
-            let plan = staged_in(&sample, &options, 1 << 40, false, None);
+            let plan = staged_in(&sample, &options, (1 << 40, Rounding::NONE), false, None);
             let mut needs = plan.stages[0].needs.iter();
             let scratch = needs.find(|need| need.name == SCRATCH_IN_MEMORY);
             scratch.unwrap().least

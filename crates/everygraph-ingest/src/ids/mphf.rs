@@ -13,8 +13,8 @@
 
 use std::collections::BinaryHeap;
 
-use everygraph_core::Pages;
 use everygraph_core::le::u32_at;
+use everygraph_core::{Pages, Rounding};
 
 use super::hash::{KeyHash, bucket, index, pilot_hash, slot, top_bits};
 use super::scratch::{Buf, NoMemory, buf, filled};
@@ -507,18 +507,22 @@ impl Part {
             + u64::try_from(std::mem::size_of::<Self>()).expect("small")
     }
 
-    /// Working memory of [`build_part`] for `n` keys, at most: the sorted copy (16 B
-    /// per key), bucket numbers (4), low halves (8), slot owners (4 per slot), the
-    /// used-slot bitset, and per bucket its start, fill, pilot, size list and heap
-    /// entry (4 + 4 + 1 + 4 + 8).
-    pub(crate) fn solver_bytes(n: u32) -> u64 {
+    /// Working memory of [`build_part`] for `n` keys, at most, which it holds as the search
+    /// begins: the sorted copy (16 B per key), bucket numbers (4), low halves (8), slot
+    /// owners (4 per slot), the used-slot bitset, and per bucket its start, fill and pilot
+    /// (4 + 4 + 1). The first four are blocks that `rounding` counts. The size lists and the
+    /// heap of the search are less than the bucket numbers and fills, whose place they take.
+    pub(crate) fn solver_bytes(n: u32, rounding: Rounding) -> u64 {
         let (slots, buckets) = part_shape(n);
         let n = u64::from(n);
         let (slots, buckets) = (u64::from(slots), u64::from(buckets));
-        n * (16 + 4 + 8)
-            + slots * 4
+        let blocks = [n * 16, n * 4, n * 8, slots * 4];
+        blocks
+            .map(|bytes| rounding.block(bytes))
+            .iter()
+            .sum::<u64>()
             + slots.div_ceil(64) * 8
-            + (buckets + 1) * (4 + 4 + 1 + 4 + 8)
+            + (buckets + 1) * (4 + 4 + 1)
             + (1 << 12)
     }
 }
@@ -614,7 +618,7 @@ mod tests {
             + 4 * u64::from(slots)
             + u64::from(slots).div_ceil(64) * 8
             + (u64::from(buckets) + 1) * 9;
-        assert!(Part::solver_bytes(n) >= measured);
+        assert!(Part::solver_bytes(n, Rounding::NONE) >= measured);
         let part = build_part(&hashes(0..u64::from(n), 5), Pages::HEAP).unwrap();
         assert_eq!(part.bytes(), Part::bytes_for(n));
     }

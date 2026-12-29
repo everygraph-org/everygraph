@@ -21,6 +21,9 @@ use crate::adjacency::DataPart;
 /// memory: the buffer that [`Container::verify`] holds.
 pub const HASH_CHUNK: usize = 1 << 20;
 
+/// What the values that check the blocks of a file are held as ([`Container::within`]).
+pub const CHECKS: &str = "the values of the blocks";
+
 /// An opened `.eg` container: the committed table of contents of a [`ByteSource`].
 ///
 /// Opening reads the two header blocks (one read of their first 4,224 bytes) and the table
@@ -193,15 +196,17 @@ impl<S: ByteSource> Container<S> {
     ///
     /// [`ContainerError::Memory`] when they do not fit.
     pub fn within(mut self, memory: &Memory) -> Result<Self, ContainerError> {
-        let len = self.source.len();
-        let bytes = self.entries.iter().map(|e| held_bytes(e.len.min(len)));
-        let held = memory.reserve(
-            "the values of the blocks",
-            MemoryKind::Anonymous,
-            bytes.sum(),
-        );
+        let held = memory.reserve(CHECKS, MemoryKind::Anonymous, self.checks_bytes());
         self.held = Some(held.map_err(MemoryError::Budget)?);
         Ok(self)
+    }
+
+    /// Bytes that [`within`](Self::within) takes, as [`CHECKS`].
+    #[must_use]
+    pub fn checks_bytes(&self) -> u64 {
+        let len = self.source.len();
+        let sections = self.entries.iter();
+        sections.map(|e| held_bytes(e.len.min(len))).sum()
     }
 
     /// Bytes that its memory holds for it ([`within`](Self::within)).

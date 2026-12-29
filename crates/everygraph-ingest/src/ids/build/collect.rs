@@ -643,12 +643,12 @@ impl<'a, Sc: Scratch> Collector<'a, Sc> {
         }
         drop(window);
         let key_bytes: usize = table.entries().iter().map(|e| table.key(e).len()).sum();
+        let pages = self.accountant.pages();
         let sample_memory = Reservation::new(
             self.accountant,
             "id dictionary sample",
-            sample_bytes(widen(table.len()), widen(key_bytes)),
+            sample_bytes(widen(table.len()), widen(key_bytes), pages.rounding()),
         )?;
-        let pages = self.accountant.pages();
         let mut sample = Sample {
             items: buf(pages, table.len())?,
             arena: buf(pages, key_bytes)?,
