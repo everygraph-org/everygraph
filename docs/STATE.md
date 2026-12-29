@@ -31,10 +31,11 @@ comparisons once, at the end (#100).
   - *A budget that is named always works* (#298, #874, #1022, #1027). What a plan counts is in (#1182),
     and one refusal for an opening (#1187, #874 closed). Next, when `everygraph-ingest` is free: the
     memory of a Parquet file with very many row groups that no reservation counts (a bug box of #1022, a
-    broken guarantee: first), then the disk (#1022; its design is `scratch/lane298/disk-design.txt`),
-    then the three boxes of #298 on Python and `verify`.
+    broken guarantee: first; its patch is ready in `scratch/wt-1022-try`), with the 30 KB beyond the
+    ledger that two heap tests of `everygraph-ingest` found on a busy host (#866). Then the disk (#1022;
+    its design is `scratch/lane298/disk-design.txt`), then the open boxes of #298.
   - *Text and identifiers* (`everygraph-ingest`): #984 in three pull requests. #1190, how tables are
-    read, takes its fixes (1 must-fix: the tables of R and pandas with row numbers). #1191, draft: the
+    read, has its fixes, which the reviewer checks (it waits for its `only=ready` run). #1191, draft: the
     types of node, the sets of the dictionary, format 0.3; the name of a type is any UTF-8 text without
     `:` and `,`. The third: a column that gives the type of each row, the headers of `neo4j-admin`,
     `--top N --node-type T` (approved from `design/preview/node-types.md`), and lines such as `0 -> 1`.
@@ -43,7 +44,9 @@ comparisons once, at the end (#100).
   - *The trial on three systems*: the default budget is in (#852). #450 is last.
   - Then *columns and values* (#839, U+FFFD of #837) and *data in memory* (#1025): both wait for
     `everygraph-ingest`, which #984 holds.
-- **#302** (communities with weights kept in the file, part of format 0.3) is PR #1192, in review.
+- **#302** (communities with weights kept in the file, part of format 0.3) is PR #1192, which takes
+  its fixes (1 must-fix: the deep check of a map tree). At its merge the text of #722 changes: the splits
+  below a community read the weights.
 - **The format is 0.2** (#1170), and the files of `data/` are all in it. The next time that the format
   changes: `scratch/window/again5.sh`, with the program of before in `scratch/rebuild-old`. The times
   of the check of the blocks on a quiet host are a box of #100: the branch `measure-blocks` and
@@ -58,8 +61,11 @@ comparisons once, at the end (#100).
   memory). The times are not: the host was busy, so they run again alone. twitter-2010 holds 29 GB
   and is stopped after 22 runs. Both are `time` jobs of the queue (`scratch/lane1134/again/`), which
   start by themselves when nobody works.
-- **Kernels, map and groups** (#670, #438, #1034, #455) start only when those blocks cannot use the
-  place, but for a bug.
+- **#438**, the first two boxes only (`everygraph-bench`; no kernel changes): the nightly check of how
+  the work grows, and the limit of the memory, whose times are a `time` job. It runs because the blocks
+  above all wait for `everygraph-ingest`. After it the leaner scans, then #455 and #259.
+- **Kernels, map and groups** (#670, #1034, #455) start only when those blocks cannot use the place,
+  but for a bug. When `everygraph-ingest` is free, the blocks go first.
 - **The graph files of `scratch/lane1134/data-old`** have the format before #1154, for the two `time`
   jobs of #1134.
 - **The long queue** (`tools/longrun.sh`, the unit `everygraph-queue`; `scratch/longrun/queue` and
