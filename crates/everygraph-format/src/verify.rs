@@ -141,22 +141,28 @@ pub struct Report {
     /// trace of a commit that was cut short, which no reader can tell apart. What the file reads
     /// as is whole beside it.
     pub notes: Vec<Problem>,
+    /// Whether another program may be writing to the file, so that nobody knows whether its
+    /// newest commit is lost: what the caller finds, who knows the file and not its bytes alone.
+    pub being_written: bool,
     /// Checks that could not be made, each one sentence without a full stop.
     pub unchecked: Vec<String>,
 }
 
 impl Report {
-    /// Whether the file is what was written: `None` when nothing was found and some section
-    /// was not read, so that nobody knows.
+    /// Whether the file is what was written: `None` when nothing was found and nobody knows,
+    /// since some section was not read or another program may be writing to the file.
     #[must_use]
     pub fn intact(&self) -> Option<bool> {
         match self.problems.is_empty() && self.notes.is_empty() {
-            true => (self.generation.is_some() && self.bytes_unread == 0).then_some(true),
+            true => {
+                let known = self.generation.is_some() && self.bytes_unread == 0;
+                (known && !self.being_written).then_some(true)
+            }
             false => Some(false),
         }
     }
 
-    /// Whether every byte of the sections was read, and nothing was found.
+    /// Whether every byte of the sections was read, nothing was found, and nobody writes to it.
     #[must_use]
     pub fn is_intact(&self) -> bool {
         self.intact() == Some(true)

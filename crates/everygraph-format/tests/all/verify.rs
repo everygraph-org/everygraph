@@ -13,7 +13,9 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use everygraph_core::{Budget, ByteSource, Memory, MemorySource, ReadError, par};
+use everygraph_core::{
+    Budget, ByteSink, ByteSource, Memory, MemorySource, ReadError, WriteError, par,
+};
 use everygraph_format::adjacency::encode_events;
 use everygraph_format::adjacency::{
     AdjacencyStats, DegreeProfile, InListsCounter, ListCounts, MAX_SECTION_BYTES, STATS_HEAP_BYTES,
@@ -283,6 +285,15 @@ fn a_file_cut_before_its_newest_commit_or_with_an_empty_block_is_not_intact() {
     // The write of the block of generation 3 was lost: what it replaces is still there.
     let mut older = file.clone();
     older[..4096].copy_from_slice(&commits(1).0[..4096]);
+    // The table of a commit that only removes a section starts where the commit before ends.
+    let mut w = Writer::update(MemorySource::new(commits(2).0)).unwrap();
+    w.remove("a").unwrap();
+    w.commit().unwrap();
+    let mut removed = w.into_sink().into_inner();
+    removed[..4096].copy_from_slice(&commits(1).0[..4096]);
+    // Its header block is empty, and it was cut in the padding of its table: of 192 bytes.
+    let mut in_padding = two_empty.clone();
+    in_padding.truncate(two_empty.len() - 4096 + 200);
     for (what, file, generation, lost) in [
         ("cut after generation 2", cut(ends[1]), 2, Some(3)),
         ("cut in generation 3", cut(ends[1] + 4096), 2, Some(3)),
@@ -290,6 +301,8 @@ fn a_file_cut_before_its_newest_commit_or_with_an_empty_block_is_not_intact() {
         ("block 1 is empty", empty(1), 3, None),
         ("block 1 of two commits is empty", two_empty, 1, Some(2)),
         ("block 0 is that of generation 1", older, 2, Some(3)),
+        ("the lost commit only removed", removed, 2, Some(3)),
+        ("cut in the padding of a table", in_padding, 1, Some(2)),
     ] {
         for depth in [Depth::Quick, Depth::Bytes, Depth::Deep] {
             let report = check(&file, depth);
@@ -302,6 +315,99 @@ fn a_file_cut_before_its_newest_commit_or_with_an_empty_block_is_not_intact() {
                 "{what}"
             );
         }
+    }
+}
+
+/// A file that nobody can shorten, as Windows has them while another process maps the file
+/// (`docs/spec/eg-container.md` § 11), and whose header blocks cannot be written while `refused`.
+struct Uncut {
+    file: Mem,
+    refused: bool,
+}
+
+impl ByteSource for Uncut {
+    fn len(&self) -> u64 {
+        self.file.len()
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), ReadError> {
+        self.file.read_at(offset, buf)
+    }
+}
+
+impl ByteSink for Uncut {
+    fn write_at(&mut self, offset: u64, data: &[u8]) -> Result<(), WriteError> {
+        if self.refused && offset < 8192 {
+            return Err(WriteError::Backend("the disk is gone".into()));
+        }
+        self.file.write_at(offset, data)
+    }
+
+    fn set_len(&mut self, len: u64) -> Result<(), WriteError> {
+        self.file.set_len(len.max(self.file.len()))
+    }
+
+    fn sync(&mut self) -> Result<(), WriteError> {
+        self.file.sync()
+    }
+}
+
+/// A commit that failed after its table leaves the table in a file that is not cut, and a
+/// shorter commit after it leaves the older table past its end: that is no lost commit, whether
+/// the two have sections in common or not. A commit that is lost after that is found, in front
+/// of the older table.
+///
+/// It fails when each whole table past the end is taken for a later one, and when the search
+/// ends at the first table.
+#[test]
+fn a_table_that_an_older_write_left_past_the_end_is_no_lost_commit() {
+    for (long, short) in [(["a", "b", "c", "d"], "a"), (["b", "c", "d", "e"], "a")] {
+        let mut w = Writer::create(Mem::default()).unwrap();
+        w.add_section("first", Kind::PRIVATE, b"first", None)
+            .unwrap();
+        w.commit().unwrap();
+        let file = w.into_sink();
+        let mut w = Writer::update(Uncut {
+            file,
+            refused: true,
+        })
+        .unwrap();
+        for name in long {
+            w.add_section(name, Kind::PRIVATE, name.as_bytes(), None)
+                .unwrap();
+        }
+        w.commit().unwrap_err();
+        let mut sink = w.into_sink();
+        assert_eq!(
+            check(&sink.file.clone().into_inner(), Depth::Quick).lost_generation,
+            Some(2),
+            "what the cut commit left is a later table"
+        );
+        sink.refused = false;
+        let mut w = Writer::update(sink).unwrap();
+        w.add_section(short, Kind::PRIVATE, short.as_bytes(), None)
+            .unwrap();
+        w.commit().unwrap();
+        let end = w.sink().len();
+        let shorter = w.into_sink().file.into_inner();
+        let read = Container::open(MemorySource::new(&shorter)).unwrap();
+        assert!(
+            read.committed_len() < end,
+            "the older table is past the end"
+        );
+        let report = check(&shorter, Depth::Deep);
+        assert!(report.is_intact(), "{long:?}, {short}: {report:?}");
+
+        // The next section and its table take less room than what is left before the older one.
+        let mut w = Writer::update(Uncut {
+            file: MemorySource::new(shorter),
+            refused: true,
+        })
+        .unwrap();
+        w.add_section("next", Kind::PRIVATE, b"next", None).unwrap();
+        w.commit().unwrap_err();
+        let report = check(&w.into_sink().file.into_inner(), Depth::Quick);
+        assert_eq!(report.lost_generation, Some(3), "{report:?}");
     }
 }
 
@@ -892,7 +998,8 @@ fn a_file_that_reads_as_an_older_commit_names_the_lost_one() {
 }
 
 /// A table of contents that no header block points to is looked for in at most 4,097 blocks,
-/// and one table at most is read, whatever the bytes after the committed end claim. Bytes that
+/// and the tables read are together no longer than one can be, whatever the bytes after the
+/// committed end claim. Bytes that
 /// hold no table are those of a write that no commit acknowledged: the file lost nothing.
 #[test]
 fn the_search_for_a_lost_table_is_bounded_and_names_no_table_that_is_not_whole() {
@@ -924,7 +1031,7 @@ fn the_search_for_a_lost_table_is_bounded_and_names_no_table_that_is_not_whole()
         assert!(report.notes.is_empty(), "{what}: {report:?}");
         let (reads, bytes) = source.counts();
         assert!(
-            reads < 4_200 && bytes < 1 << 20,
+            reads < 8_300 && bytes < MAX_TOC_BYTES + (1 << 20),
             "{what}: {reads}, {bytes} bytes"
         );
     }
