@@ -25,9 +25,7 @@ use everygraph_format::columns::{
 use everygraph_format::container::{
     ColumnDigest, Container, GraphIdentity, Kind, Provenance, Writer, compact,
 };
-use everygraph_format::identity::{
-    DigestError, Digests, GROUP, TASK_ARRAYS, compute, pass_bytes, seal,
-};
+use everygraph_format::identity::{DigestError, Digests, GROUP, compute, pass_bytes, seal};
 use everygraph_format::verify::{Depth, verify};
 use everygraph_oracle::rng::SplitMix64;
 use proptest::prelude::*;
@@ -271,10 +269,10 @@ fn the_bound_counts_the_short_lists_before_a_group() {
     }
 }
 
-/// A plan made before the pages are known adds a page for each of the [`TASK_ARRAYS`] of a task:
-/// no less than its buffers are rounded up by, whatever the longest list, and not a page more.
+/// Two buffers of a task are blocks of whole pages, the bytes of a group and the entries that
+/// it decodes at a time: the bound rounds up both, whatever the longest list, and no other.
 #[test]
-fn the_arrays_of_a_task_are_those_of_whole_pages() {
+fn the_buffers_of_a_task_are_whole_pages() {
     let pages = WHOLE_PAGES.rounding();
     let bound = |longest, rounding| {
         let (nodes, entries, data) = (1 << 20, 1 << 26, 1 << 28);
@@ -283,7 +281,7 @@ fn the_arrays_of_a_task_are_those_of_whole_pages() {
     let added = (40_000..40_000 + 2 * pages.page)
         .map(|longest| bound(longest, pages) - bound(longest, Rounding::NONE))
         .max();
-    let (least, most) = (pages.most(TASK_ARRAYS - 1), pages.most(TASK_ARRAYS));
+    let (least, most) = (pages.most(1), pages.most(2));
     assert!((least + 1..=most).contains(&added.unwrap()), "{added:?}");
 }
 

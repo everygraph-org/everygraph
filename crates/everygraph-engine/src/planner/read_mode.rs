@@ -195,7 +195,7 @@ pub(super) fn files(graph: &GraphFacts, mode: ReadMode, result: u64) -> FileByte
 
 /// The bytes of a graph file of `bytes` bytes that its opening holds through the system: all
 /// but its data part of `data` bytes, which no opening reads. No plan of a run on the graph
-/// holds less ([`files`]), so a budget that holds the run holds its opening. Of a graph that
+/// holds less (`files`), so a budget that holds the run holds its opening. Of a graph that
 /// is held `in_memory`, page tables alone.
 #[must_use]
 pub fn opened_files(bytes: u64, data: u64, in_memory: bool) -> FileBytes {
