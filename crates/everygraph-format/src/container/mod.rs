@@ -70,7 +70,7 @@ use everygraph_core::{MemoryError, ReadError, WriteError};
 
 pub use blocks::{BLOCK, writing_bytes};
 pub use provenance::{Input, Provenance};
-pub use read::{Container, HASH_CHUNK, Section};
+pub use read::{CHECKS, Container, HASH_CHUNK, Section};
 pub use result::{
     ColumnDigest, Form, GraphIdentity, ListedResult, ResultKey, SECTION_INPUT, StoredResult, Value,
     ValueType,

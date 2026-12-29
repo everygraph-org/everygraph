@@ -124,6 +124,128 @@ fn a_job_maps_only_the_files_it_looks_records_up_in() {
     assert_eq!(section.as_slice(), Some(&b"kept"[..]));
 }
 
+/// A build counts the page tables of the dictionary that it maps, and no index of its files
+/// (`docs/ux-contract.md` P-21): once its identifiers are read, its plan has room for them,
+/// and at its cut it counts what the dictionary of the graph holds in memory and the page
+/// tables of the files that the job kept, to a byte. Integers of a bitmap, whose one section
+/// is a small file, and text and integers far apart, whose sections are 12 bytes and more an
+/// identifier.
+#[test]
+fn a_build_counts_the_page_tables_of_the_dictionary_it_maps() {
+    use std::sync::{Arc, Mutex};
+
+    use everygraph_core::{Budget, InsufficientBudget, page_tables};
+    use everygraph_format::container::Container;
+    use everygraph_ingest::build::{
+        BuildNeeds, Cut, Identifiers, MappedRows, Progress, Resources, Sample,
+    };
+    use everygraph_ingest::ids::Dictionary;
+
+    /// What the plan of a build counts for its dictionary while the items are counted, once
+    /// the identifiers are read and at the cut, and the files kept then.
+    struct Counted<'a> {
+        sample: Sample,
+        options: BuildOptions,
+        job: &'a Path,
+        dictionary: Mutex<Vec<u64>>,
+        files: Mutex<BTreeMap<String, u64>>,
+    }
+    impl Counted<'_> {
+        fn take(&self, needs: &BuildNeeds) {
+            let counting = needs.stages.iter().find(|s| s.name == "counting").unwrap();
+            let mut holders = counting.needs.iter();
+            let dictionary = holders.find(|n| n.name == "identifier dictionary").unwrap();
+            self.dictionary.lock().unwrap().push(dictionary.least);
+        }
+    }
+    impl Progress for Counted<'_> {
+        fn identifiers(&self, read: &Identifiers) -> Result<NonZeroUsize, InsufficientBudget> {
+            self.take(&read.needs(&self.sample, &self.options, u64::MAX));
+            Ok(self.options.threads)
+        }
+
+        fn checkpoint(&self, cut: &Cut<'_>) -> Result<(Resources, MappedRows), InsufficientBudget> {
+            self.take(&cut.needs(1, u64::MAX, MappedRows::GiveBack));
+            *self.files.lock().unwrap() = std::fs::read_dir(self.job)
+                .unwrap()
+                .map(|file| file.unwrap())
+                .map(|file| {
+                    let name = file.file_name().into_string().unwrap();
+                    (name, file.metadata().unwrap().len())
+                })
+                .collect();
+            Ok((cut.resources(), MappedRows::Keep))
+        }
+    }
+
+    let dir = dir("mapped-dictionary");
+    let rows = |name: &str, step: u64| -> String {
+        (0..60_000_u64)
+            .map(|i| format!("{name}{} {name}{}\n", i * step, (i + 1) * step))
+            .collect()
+    };
+    for (case, text, least) in [
+        ("a bitmap", rows("", 1), 1),
+        ("text", rows("account-", 1), 2_000),
+        ("integers far apart", rows("", 100_000), 1_400),
+    ] {
+        let reader = TextReader::open_within(
+            MemorySource::new(text.as_bytes()),
+            &TextOptions::default(),
+            &Memory::unlimited(),
+        )
+        .unwrap();
+        let options = BuildOptions::new(GraphOptions::default(), NonZeroUsize::MIN);
+        let sample = Sample::within(&reader, &Memory::unlimited(), &Silent);
+        let job = Job::open(dir.path(), &spec(case), &Silent).unwrap();
+        let counted = Counted {
+            sample: sample.unwrap().unwrap(),
+            options,
+            job: job.dir(),
+            dictionary: Mutex::default(),
+            files: Mutex::default(),
+        };
+        let written = write(
+            &reader,
+            &options,
+            &Memory::unlimited(),
+            job.scratch(),
+            &job,
+            Output::Memory,
+            Provenance::default(),
+            &counted,
+            &|| true,
+        );
+        let (Written::Memory(graph), ..) = written.unwrap() else {
+            panic!("in memory")
+        };
+        let graph = Container::open(MemorySource::new(graph)).unwrap();
+        // What the job mapped: the files kept of the sections that the dictionary opens.
+        let files = counted.files.into_inner().unwrap();
+        let (heap, mut mapped) = (Arc::new(Budget::new(u64::MAX)), 0);
+        let dictionary = Dictionary::open(&*heap, |name| {
+            let section = graph.find(name)?;
+            if let Some(section) = &section {
+                assert_eq!(files.get(name), Some(&section.len()), "{case}: {name}");
+                mapped += section.len();
+            }
+            Ok(section)
+        });
+        let expected = heap.used() + page_tables(mapped);
+        drop(dictionary.unwrap());
+        assert!(
+            page_tables(mapped) >= least,
+            "{case}: {mapped} bytes mapped"
+        );
+        let counts = counted.dictionary.into_inner().unwrap();
+        let [read, cut] = counts[..] else {
+            panic!("{case}: {counts:?}")
+        };
+        assert_eq!(cut, expected, "{case}");
+        assert!(read >= cut, "{case}: {read} once read, {cut} at the cut");
+    }
+}
+
 /// A killed run can leave a scratch file under the first name the next run makes.
 #[test]
 fn a_scratch_file_left_by_a_stopped_run_is_skipped() {

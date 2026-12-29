@@ -6,7 +6,7 @@
 use std::io::Write;
 
 use everygraph_core::le::{u32_at, u64_at};
-use everygraph_core::{ByteSource, usize_of, widen};
+use everygraph_core::{ByteSource, Rounding, usize_of, widen};
 
 use super::phases::Splitter;
 use crate::ids::hash::{FINE, KeyHash, index};
@@ -110,9 +110,10 @@ impl Sample {
     }
 }
 
-/// Bytes a sample of `items` entries and `arena` key bytes holds.
-pub(super) fn sample_bytes(items: u64, arena: u64) -> u64 {
-    items * widen(size_of::<(KeyHash, u64, usize, usize)>()) + arena
+/// Bytes a sample of `items` entries and `arena` key bytes holds, its two blocks as
+/// `rounding` counts them.
+pub(super) fn sample_bytes(items: u64, arena: u64, rounding: Rounding) -> u64 {
+    rounding.block(items * widen(size_of::<(KeyHash, u64, usize, usize)>())) + rounding.block(arena)
 }
 
 /// Calls `f` with the hash, position and key of every record of `source` in

@@ -724,14 +724,12 @@ impl Prepared {
         Ok(self.sample(opening, progress)?.0)
     }
 
-    /// The refusal of the build of `input` in `job`, which has its plain text, for a call
-    /// asked as `asked`: at a checkpoint (`docs/ux-contract.md` P-22). Its document says what
-    /// the copy of a compressed input showed when that is more than was `guessed`; and where
-    /// the scratch is held in memory, a disk is the first way forward (P-18).
+    /// The refusal of the build of `input`, which has its plain text, for a call asked as
+    /// `asked`: at a checkpoint (`docs/ux-contract.md` P-22). Its document says what the copy
+    /// of a compressed input showed when that is more than was `guessed`.
     #[must_use]
     pub fn refused(
         &self,
-        job: &Job,
         refusal: Refusal,
         asked: PythonCall<'_>,
         input: &Path,
@@ -750,7 +748,7 @@ impl Prepared {
             }),
             _ => None,
         };
-        let document = message::refused_read(&refusal, asked, copy, job.in_memory());
+        let document = message::refused_read(&refusal, asked, copy);
         (refusal, document)
     }
 
@@ -839,14 +837,6 @@ pub fn with_scratch(sample: Sample, root: &Path) -> Sample {
     } else {
         sample
     }
-}
-
-/// The error document of `refusal`, of a build asked as `asked` before any work of it: where
-/// its scratch root `root` is held in memory, a disk is the first way forward
-/// (`docs/ux-contract.md` P-18).
-#[must_use]
-pub fn refused(refusal: &Refusal, asked: PythonCall<'_>, root: &Path) -> Value {
-    message::refused_read(refusal, asked, None, everygraph_io::memory_backed(root))
 }
 
 /// The plan of the build with `options` of the plain text sampled as `sample`, on

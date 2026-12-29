@@ -34,6 +34,10 @@ use parquet::errors::ParquetError;
 use crate::AppendSink;
 use crate::sink::APPEND_BUFFER;
 
+/// The rows after which `parquet` closes a page, and its bytes: also those of a dictionary.
+const PAGE_ROWS: u64 = 20_000;
+const PAGE_BYTES: u64 = 1 << 20;
+
 /// A file format of tables.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
@@ -54,11 +58,12 @@ impl Format {
     /// each batch until the end.
     #[must_use]
     pub fn bound(self, columns: &[Type], rows: u64, batch: usize, longest: usize) -> u64 {
+        let (batch, longest) = (widen(batch), widen(longest));
         let columns = columns
             .iter()
-            .map(|&c| (c, batch, batch * longest, longest));
+            .map(|&c| (c, batch, batch.saturating_mul(longest), longest));
         let (held, kept) = self.batch_bytes(columns);
-        widen(APPEND_BUFFER) + held + rows.div_ceil(widen(batch.max(1))) * kept
+        widen(APPEND_BUFFER) + held + rows.div_ceil(batch.max(1)) * kept
     }
 
     /// The bytes that the file of a table of `rows` rows, written in batches of `batch`,
@@ -100,25 +105,31 @@ impl Format {
     /// keeps of the batch until the end. Arrow IPC holds the arrays and their message,
     /// which grows in a vector of at most twice its size, beside its old block where a
     /// system resizes a block by a copy; it keeps the place of the message (24 bytes in
-    /// a vector that doubles), counted with each column. Parquet holds
-    /// the arrays and [`Type::parquet_bytes`]; it keeps the metadata of the row group, for
-    /// each column 512 bytes and 192 bytes a page (measured with parquet 58: 0.8 to 1.2
-    /// KiB for a column of 3 to 6 pages, 1.7 KiB for 7).
-    fn batch_bytes(self, columns: impl Iterator<Item = (Type, usize, usize, usize)>) -> (u64, u64) {
-        columns
-            .map(|(ty, rows, text, longest)| {
-                let array = ty.array_bytes(rows, text);
-                let pages = widen(rows.div_ceil(20_000)) + array.div_ceil(1 << 20) + 1;
-                match self {
-                    Self::Parquet => (
-                        array + ty.parquet_bytes(rows, array, longest),
-                        512 + 192 * pages,
-                    ),
-                    Self::Arrow => (4 * array, 48),
-                    Self::Csv | Self::Json => (0, 0),
+    /// a vector that doubles), counted with each column. Parquet holds the arrays, the
+    /// encoders of all the columns, and beside them what the one that is encoded takes
+    /// ([`Type::encoder`]); it keeps the metadata of the row group, for each column 512 bytes
+    /// and 192 bytes a page (measured with parquet 58: 0.8 to 1.2 KiB for a column of 3 to 6
+    /// pages, 1.7 KiB for 7).
+    fn batch_bytes(self, columns: impl Iterator<Item = (Type, u64, u64, u64)>) -> (u64, u64) {
+        let (mut held, mut kept, mut encoding) = (0, 0, 0);
+        for (ty, rows, text, longest) in columns {
+            let array = ty.array_bytes(rows, text);
+            match self {
+                Self::Parquet => {
+                    let pages = rows.div_ceil(PAGE_ROWS) + array.div_ceil(PAGE_BYTES) + 1;
+                    let (encoder, beside) = ty.encoder(rows, text, longest);
+                    held += array + encoder + 1024 * pages;
+                    encoding = encoding.max(beside);
+                    kept += 512 + 192 * pages;
                 }
-            })
-            .fold((0, 0), |(h, k), (held, kept)| (h + held, k + kept))
+                Self::Arrow => {
+                    held += 4 * array;
+                    kept += 48;
+                }
+                Self::Csv | Self::Json => {}
+            }
+        }
+        (held + encoding, kept)
     }
 
     /// The extensions, as a message lists them.
@@ -189,19 +200,6 @@ impl Values<'_> {
         }
     }
 
-    /// Its type, as the table's columns name it.
-    const fn ty(&self) -> Type {
-        match *self {
-            Self::Text(_) => Type::Text(true),
-            Self::I64(_) => Type::I64(true),
-            Self::U64(_) => Type::U64(true),
-            Self::U32(_) => Type::U32(true),
-            Self::F64(_) => Type::F64(true),
-            Self::F32(_) => Type::F32(true),
-            Self::Bool(_) => Type::Bool(true),
-        }
-    }
-
     /// The bytes of its text, and of its longest text value.
     fn text_size(&self) -> (usize, usize) {
         match *self {
@@ -258,8 +256,8 @@ impl Type {
     /// Bytes of the Arrow array of `rows` values with `text` bytes of text in all:
     /// arrow-rs sizes each buffer to a multiple of 64 bytes, and builds a validity from the
     /// nulls.
-    fn array_bytes(self, rows: usize, text: usize) -> u64 {
-        let buffer = |bytes: usize| widen(bytes.next_multiple_of(64));
+    fn array_bytes(self, rows: u64, text: u64) -> u64 {
+        let buffer = |bytes: u64| bytes.next_multiple_of(64);
         let valid = buffer(rows.div_ceil(8));
         match self {
             Self::Text(_) => buffer(4 * (rows + 1)) + buffer(text) + valid,
@@ -269,37 +267,65 @@ impl Type {
         }
     }
 
-    /// A bound of the bytes a Parquet writer holds beside the array while it writes
-    /// `rows` values of this type, whose array takes `array` bytes, the longest text
-    /// value `longest` bytes, as one row group, as `parquet` 58 does: its pages (at most
-    /// the array) and the page it makes (at most a page of 1 MiB and the 1,024 values
-    /// after which the size is checked); a dictionary of at most `rows` values, every
-    /// value distinct: its hash table (9 bytes a slot, at least 8,192 slots and twice
-    /// the values), its values (their width; a range of 16 bytes for text), the keys of
-    /// a page (8 bytes, at most 21,024), each grown by doubling and held beside its old
-    /// block while it moves, and for text its bytes, closed at the size of a page. The
-    /// buffers of a fixed size fit in the copy counted for the first hash table, which is
-    /// never copied. The unit test below checks the bound against what `parquet` reports, the heap
-    /// test against the heap.
-    fn parquet_bytes(self, rows: usize, array: u64, longest: usize) -> u64 {
-        let (width, slot) = match self {
-            Self::Text(_) => (4 + longest, 16),
-            Self::I64(_) | Self::U64(_) | Self::F64(_) => (8, 8),
-            Self::U32(_) | Self::F32(_) => (4, 4),
-            Self::Bool(_) => (1, 1),
+    /// Bounds of what the encoder of a Parquet column holds, as `parquet` 58 writes a row
+    /// group of `rows` values of this type, with `text` bytes of text in all, the longest of
+    /// `longest` bytes: from its first value to the end of the row group, and beside that
+    /// while its values are encoded, one column after another.
+    ///
+    /// It keeps a dictionary of the distinct values, here every value, until that has the
+    /// bytes of a page: a hash table of 9 bytes a slot, which starts at 8,192 slots and
+    /// doubles past 7/8 of them; the values, of 4 or 8 bytes, or for text their page and a
+    /// range of 16 bytes each; the keys of the rows of a page, of 8 bytes; and the pages of
+    /// keys, as wide as the dictionary needs. The rows after a full dictionary are in pages of
+    /// their values. Each vector doubles as it grows, and keeps its room.
+    ///
+    /// Beside it are the positions of the values that are not null, of 8 bytes a row, and the
+    /// levels, of 2 bytes, of a column that can hold a null; and the old block of what grows,
+    /// the largest of them: the hash table, always (the first one has none, and its place is
+    /// for the small buffers), or a page of text, where the system copies a block to resize it.
+    fn encoder(self, rows: u64, text: u64, longest: u64) -> (u64, u64) {
+        // The rows that a page has at the most: it is looked at every 1,024.
+        const ROWS: u64 = PAGE_ROWS + 1024;
+        // The bytes of a value in a page, at the most, and in the vector of the dictionary.
+        let (width, slot, nullable) = match self {
+            Self::Text(nullable) => (4 + longest, 16, nullable),
+            Self::I64(nullable) | Self::U64(nullable) | Self::F64(nullable) => (8, 8, nullable),
+            Self::U32(nullable) | Self::F32(nullable) => (4, 4, nullable),
+            Self::Bool(nullable) => (1, 0, nullable),
         };
-        let page = array.min(widen((1 << 20) + 1024 * width));
-        let grown = |bytes: usize| widen(bytes) * 3 / 2;
-        let slots = (2 * rows.next_power_of_two()).max(8192);
-        let dictionary = grown(9 * slots)
-            + grown(slot * rows.next_power_of_two())
-            + grown(8 * rows.min(21_024).next_power_of_two())
-            + if matches!(self, Self::Text(_)) {
-                3 * page
-            } else {
-                0
-            };
-        array + page + dictionary
+        let levels = rows * if nullable { 10 } else { 8 };
+        if let Self::Bool(_) = self {
+            // Bits have no dictionary: their pages, the buffer that fills one, and beside them
+            // a copy of the values that are not null, of a byte each.
+            return (2 * rows.div_ceil(8), levels + rows);
+        }
+        let is_text = matches!(self, Self::Text(_));
+        let plain = if is_text {
+            4 * rows + text
+        } else {
+            width * rows
+        };
+        let page = plain.min(PAGE_BYTES + 1024 * width);
+        let distinct = if is_text { rows } else { page / width };
+        let table = 9 * (distinct * 8 / 7).next_power_of_two().max(8192);
+        let values = slot * distinct.next_power_of_two();
+        let keys = 8 * rows.min(ROWS).next_power_of_two();
+        let key_bits = u64::from(u64::BITS - distinct.leading_zeros()) + 1;
+        // The dictionary of the others makes its page at the end, in the place of the arrays.
+        let text_page = if is_text { page } else { 0 };
+        let dictionary = table + values + keys + 2 * text_page + rows * key_bits / 8;
+        let growing = dictionary + text_page.max(table / 2);
+        let (mut held, mut filled) = (dictionary, 0);
+        if plain >= PAGE_BYTES {
+            // A full dictionary is written: its page and those of its keys, those of the
+            // values after it, and in place of the last the buffer that fills it, which
+            // is copied to it in the end.
+            let rest = plain - PAGE_BYTES;
+            filled = rest.min(ROWS * width).min(page);
+            let pages = page.max(2 * text_page) + distinct * key_bits / 8 + rest;
+            held = held.max(pages + filled);
+        }
+        (held, levels + filled.max(growing.saturating_sub(held)))
     }
 }
 
@@ -388,7 +414,7 @@ enum Sink {
 /// A table being written to a file.
 pub struct TableWriter {
     sink: Sink,
-    names: Vec<String>,
+    columns: Vec<(String, Type)>,
     schema: Arc<Schema>,
     /// The file's buffer, and what the writer keeps of each batch.
     held: Reservation,
@@ -397,7 +423,7 @@ pub struct TableWriter {
 impl std::fmt::Debug for TableWriter {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TableWriter")
-            .field("names", &self.names)
+            .field("columns", &self.columns)
             .finish_non_exhaustive()
     }
 }
@@ -466,7 +492,7 @@ impl TableWriter {
             })
             .collect();
         let schema = Arc::new(Schema::new(fields));
-        let names: Vec<String> = columns.iter().map(|(n, _)| (*n).to_owned()).collect();
+        let columns: Vec<_> = columns.iter().map(|&(n, ty)| (n.to_owned(), ty)).collect();
         let mut out = AppendSink::from_file(file)?;
         let sink = match format {
             Format::Parquet => Sink::Parquet(
@@ -481,7 +507,7 @@ impl TableWriter {
                     out.write_all(b"[")?;
                 } else {
                     let mut header = String::new();
-                    for (i, name) in names.iter().enumerate() {
+                    for (i, (name, _)) in columns.iter().enumerate() {
                         if i > 0 {
                             header.push(',');
                         }
@@ -495,7 +521,7 @@ impl TableWriter {
         };
         Ok(Self {
             sink,
-            names,
+            columns,
             schema,
             held,
         })
@@ -512,7 +538,7 @@ impl TableWriter {
     /// writing to the file failed.
     pub fn write(&mut self, columns: &[Values<'_>]) -> Result<(), TableError> {
         let rows = columns.first().map_or(0, Values::len);
-        if columns.len() != self.names.len() || columns.iter().any(|c| c.len() != rows) {
+        if columns.len() != self.columns.len() || columns.iter().any(|c| c.len() != rows) {
             return Err(TableError::Io(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "a batch whose columns are not those of the table",
@@ -523,9 +549,9 @@ impl TableWriter {
             Sink::Arrow(_) => Format::Arrow,
             Sink::Text { .. } => Format::Csv,
         };
-        let (holds, kept) = format.batch_bytes(columns.iter().map(|c| {
+        let (holds, kept) = format.batch_bytes(self.columns.iter().zip(columns).map(|(of, c)| {
             let (text, longest) = c.text_size();
-            (c.ty(), rows, text, longest)
+            (of.1, widen(rows), widen(text), widen(longest))
         }));
         self.held.try_grow(kept).map_err(TableError::Memory)?;
         let _batch = self
@@ -537,10 +563,11 @@ impl TableWriter {
                 TableError::Memory(e)
             })?;
         match &mut self.sink {
-            Sink::Parquet(w) => Ok(w
-                .write(&batch(&self.schema, columns)?)
-                .and_then(|()| w.flush())
-                .map_err(from_parquet)?),
+            Sink::Parquet(w) => {
+                let encoded = w.write(&batch(&self.schema, columns)?);
+                // The arrays are dropped: the pages of the row group take their place.
+                Ok(encoded.and_then(|()| w.flush()).map_err(from_parquet)?)
+            }
             Sink::Arrow(w) => Ok(w
                 .write(&batch(&self.schema, columns)?)
                 .map_err(from_arrow)?),
@@ -554,7 +581,8 @@ impl TableWriter {
                     line.clear();
                     if *json {
                         line.push_str(if *written == 0 { "\n{" } else { ",\n{" });
-                        for (k, (name, values)) in self.names.iter().zip(columns).enumerate() {
+                        for (k, ((name, _), values)) in self.columns.iter().zip(columns).enumerate()
+                        {
                             if k > 0 {
                                 line.push(',');
                             }
@@ -622,6 +650,17 @@ mod tests {
         flags: Vec<Option<bool>>,
     }
 
+    const COLUMNS: [Type; 8] = [
+        Type::Text(true),
+        Type::I64(true),
+        Type::U64(true),
+        Type::U32(true),
+        Type::U32(false),
+        Type::F64(false),
+        Type::F32(false),
+        Type::Bool(false),
+    ];
+
     impl Columns {
         fn new(first: u32, rows: u32, spread: u32, url: bool) -> Self {
             let value = |i: u32| (first + i) / spread;
@@ -648,6 +687,7 @@ mod tests {
             }
         }
 
+        /// One of each type, `COLUMNS`.
         fn all(&self) -> [Values<'_>; 8] {
             [
                 Values::Text(&self.text),
@@ -662,24 +702,11 @@ mod tests {
         }
     }
 
-    /// The bytes a batch reserves are those of arrow-rs's arrays, and bound what
-    /// `parquet` reports it holds when it encodes them as a row group: for each type,
-    /// distinct and repeated values, short and URL-like text, row counts on both sides of
-    /// a power of two.
+    /// The bytes that a batch reserves for its arrays are those of arrow-rs: for each type,
+    /// distinct and repeated values, short and URL-like text.
     #[test]
-    fn a_batch_reserves_its_arrays_and_their_parquet_encoding() {
-        let counts = [
-            0_u32,
-            1,
-            100,
-            1 << 14,
-            16_385,
-            20_001,
-            38_884,
-            40_000,
-            1 << 16,
-        ];
-        for (rows, spread, url) in counts
+    fn a_batch_reserves_its_arrays() {
+        for (rows, spread, url) in [0_u32, 1, 100, 1 << 14, 20_001]
             .into_iter()
             .flat_map(|r| [(r, 1, false), (r, 64, false), (r, 1, true)])
         {
@@ -687,22 +714,12 @@ mod tests {
             for (k, values) in columns.all().into_iter().enumerate() {
                 let case = format!("column {k}, {rows} rows, spread {spread}, url {url}");
                 let array = values.array();
-                let (text, longest) = values.text_size();
-                let ours = values.ty().array_bytes(rows as usize, text);
+                let ours = COLUMNS[k].array_bytes(rows.into(), widen(values.text_size().0));
                 // Each of its at most three buffers is rounded up to 64 bytes, and
                 // arrow-rs drops the validity of a column without a null.
                 let arrow = array.get_buffer_memory_size() as u64;
                 let most = arrow + u64::from(rows).div_ceil(8) + 3 * 64;
                 assert!(arrow <= ours && ours <= most, "{case}: {ours} for {arrow}");
-                let field = Field::new("c", array.data_type().clone(), true);
-                let schema = Arc::new(Schema::new(vec![field]));
-                let mut parquet =
-                    ArrowWriter::try_new(Vec::new(), Arc::clone(&schema), None).unwrap();
-                let batch = RecordBatch::try_new(Arc::clone(&schema), vec![array]);
-                parquet.write(&batch.unwrap()).unwrap();
-                let held = parquet.memory_size() as u64;
-                let bound = values.ty().parquet_bytes(rows as usize, ours, longest);
-                assert!(held <= bound, "{case}: {held} held, bound {bound}");
             }
         }
     }

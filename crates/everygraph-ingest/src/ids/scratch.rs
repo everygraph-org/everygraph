@@ -532,14 +532,11 @@ impl<'a, Sc: Scratch> Scatter<'a, Sc> {
     }
 }
 
-/// The blocks [`placing`] counts.
-pub(crate) const PLACING_BLOCKS: usize = 4;
-
 /// What [`Scatter::finish`] holds to place one range of `targets` targets from its
 /// `records` bytes of records, whose payloads are `width` bytes or of any length: the
 /// records read, and what [`place`] makes of them, each block as `rounding` counts it.
 pub(crate) fn placing(width: Option<usize>, records: u64, targets: u64, rounding: Rounding) -> u64 {
-    let placed: [u64; PLACING_BLOCKS - 1] = match width {
+    let placed = match width {
         Some(w) => [targets * widen(w), targets, 0],
         // A record has a head of 8 bytes before its payload.
         None => [

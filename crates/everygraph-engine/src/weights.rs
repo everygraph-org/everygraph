@@ -18,7 +18,8 @@ use std::ops::Range;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use everygraph_core::{
-    ByteSource, Memory, MemoryError, MemoryKind, NodeArray, NodeId, Reservation, index, par, widen,
+    AlignedBuf, ByteSource, Memory, MemoryError, MemoryKind, NodeArray, NodeId, Reservation,
+    SEGMENT_ALIGN, index, par, widen,
 };
 use everygraph_format::adjacency::{Adjacency, AdjacencyEvents, AdjacencyIndex};
 use everygraph_format::columns::{
@@ -106,29 +107,26 @@ impl PairColumns {
     /// [`RunError::Stored`] when the source fails, or a layout or statistics are damaged;
     /// [`MemoryError`] when they do not fit.
     pub fn of<S: ByteSource>(file: &Container<S>, memory: &Memory) -> Result<Self, RunError> {
-        let mut held = Reservation::empty(memory, LAYOUTS, MemoryKind::Anonymous);
+        let (most, _) = Self::opening(file);
+        let held = memory.reserve(LAYOUTS, MemoryKind::Anonymous, most);
+        let mut held = held.map_err(MemoryError::from)?;
+        let mut kept = 0;
         let mut columns = Vec::new();
         let mut layouts = Vec::new();
-        let prefix = SectionNames::new(PAIRS[0], "").layout;
-        let names = file.entries().iter();
-        let mut names = names
-            .filter_map(|e| e.name.strip_prefix(&*prefix))
-            .peekable();
+        let mut names = names(file).peekable();
         let read_with = names.peek().map(|_| ReadWith::of(file)).transpose()?;
         let read_with = read_with.unwrap_or_default();
         for name in names {
-            let before = held.bytes();
             let [out, inn] = PAIRS.map(|scope| SectionNames::new(scope, name));
-            let out = layout(file, &out, &mut held)?;
+            let bytes = framed(file, &out) + framed(file, &inn);
+            let out = layout(file, &out)?;
             if number(out.ty(), &[0; 32]).is_none() {
-                held.try_resize(before).map_err(MemoryError::from)?;
                 continue;
             }
-            let inn = file.get(&inn.layout).map(|_| layout(file, &inn, &mut held));
+            let inn = file.get(&inn.layout).map(|_| layout(file, &inn));
             let inn = inn.transpose()?;
-            let layouts_held = held.bytes();
-            let stated = Stated::of(file, name, &out, &mut held)?;
-            held.try_resize(layouts_held).map_err(MemoryError::from)?;
+            kept += bytes;
+            let stated = Stated::of(file, name, &out)?;
             columns.push(PairColumn {
                 name: name.to_owned(),
                 counts: read_with.sums && name == COUNTS,
@@ -138,11 +136,30 @@ impl PairColumns {
             });
             layouts.push((out, inn));
         }
+        held.shrink(most - kept);
         Ok(Self {
             columns: columns.into(),
             layouts,
             held,
         })
+    }
+
+    /// The most bytes that reading the columns of `file` takes, and what they then hold at the
+    /// most, from the sizes of their sections alone: the layouts, and beside them one section at
+    /// a time while it is parsed.
+    #[must_use]
+    pub fn opening<S: ByteSource>(file: &Container<S>) -> (u64, u64) {
+        let (mut parsing, mut kept) = (0, 0);
+        for name in names(file) {
+            let sides = PAIRS.map(|scope| SectionNames::new(scope, name));
+            kept += sides.iter().map(|names| framed(file, names)).sum::<u64>();
+            let either = |names: &SectionNames| parsing_of(file, names);
+            // Of the events, the statistics alone are kept: their layout is given back.
+            let events = SectionNames::new(EVENTS, name);
+            let events = framed(file, &events) + either(&events);
+            parsing = sides.iter().map(either).fold(events.max(parsing), u64::max);
+        }
+        (kept + parsing, kept)
     }
 
     /// What the planner reads of each.
@@ -163,6 +180,40 @@ impl PairColumns {
         let at = self.columns.iter().position(|c| c.name == name)?;
         let (out, in_lists) = &self.layouts[at];
         if inn { in_lists.as_ref() } else { Some(out) }
+    }
+}
+
+/// The names of the columns of `file` with a value per pair.
+fn names<S: ByteSource>(file: &Container<S>) -> impl Iterator<Item = &str> {
+    let prefix = SectionNames::new(PAIRS[0], "").layout;
+    let entries = file.entries().iter();
+    entries.filter_map(move |e| e.name.strip_prefix(&*prefix))
+}
+
+/// The bytes of `section` of `file` that are read whole; 0 for one that it does not hold, or
+/// that is too large to be read.
+fn section_bytes<S: ByteSource>(file: &Container<S>, section: &str) -> u64 {
+    let bytes = file.get(section).map_or(0, |entry| entry.len);
+    if bytes > MAX_LAYOUT_BYTES { 0 } else { bytes }
+}
+
+/// The most bytes that parsing the layout and the statistics of the column of these `names`
+/// takes beside what they become: one of the two sections at a time. No reader has framed a
+/// column yet: the count of nulls of each batch fits where that goes.
+fn parsing_of<S: ByteSource>(file: &Container<S>, names: &SectionNames) -> u64 {
+    let of = |section: &str| match section_bytes(file, section) {
+        0 => 0,
+        bytes => bytes + widen(SEGMENT_ALIGN) - 1,
+    };
+    of(&names.layout).max(of(&names.stats))
+}
+
+/// The bytes that the layout of the column of these `names` holds, with what a reader of the
+/// column frames it with: at most the length of its section each.
+fn framed<S: ByteSource>(file: &Container<S>, names: &SectionNames) -> u64 {
+    match section_bytes(file, &names.layout) {
+        0 => 0,
+        bytes => 2 * bytes + widen(size_of::<ColumnLayout>()),
     }
 }
 
@@ -198,15 +249,14 @@ impl Stated {
         file: &Container<S>,
         name: &str,
         pairs: &ColumnLayout,
-        held: &mut Reservation,
     ) -> Result<Self, RunError> {
-        let sums = Statistics::of(file, &SectionNames::new(PAIRS[0], name), pairs, held)?;
+        let sums = Statistics::of(file, &SectionNames::new(PAIRS[0], name), pairs)?;
         let ones = sums.ones;
         let events = SectionNames::new(EVENTS, name);
         let values = match file.get(&events.layout) {
             Some(_) => {
-                let layout = layout(file, &events, held)?;
-                Statistics::of(file, &events, &layout, held)?
+                let layout = layout(file, &events)?;
+                Statistics::of(file, &events, &layout)?
             }
             None => sums,
         };
@@ -229,12 +279,12 @@ pub struct Total {
 }
 
 impl Total {
-    /// Those of the weight column of the graph `file`, read within `memory`; `None` without one,
-    /// and for a graph without an edge.
+    /// Those of the weight column of the graph `file`, its layout and statistics read within
+    /// `memory`; `None` without one, and for a graph without an edge.
     ///
     /// # Errors
     ///
-    /// The source fails, a section is damaged, or `memory` does not hold the column's layout.
+    /// The source fails, a section is damaged, or `memory` does not hold what is read.
     pub fn of<S: ByteSource>(
         file: &Container<S>,
         memory: &Memory,
@@ -244,15 +294,17 @@ impl Total {
             return Ok(None);
         };
         let is = |key: &str, value: &str| record.get(key).is_some_and(|v| v == value);
-        let mut held = Reservation::empty(memory, LAYOUTS, MemoryKind::Anonymous);
         let scopes = [EVENTS, PAIRS[0]].map(|scope| SectionNames::new(scope, &name));
         let [events, pairs] = &scopes;
         let names = file.get(&events.layout).map_or(pairs, |_| events);
         if file.get(&names.layout).is_none() {
             return Ok(None);
         }
-        let layout = layout(file, names, &mut held)?;
-        let found = Statistics::of(file, names, &layout, &mut held)?;
+        let most = framed(file, names) + parsing_of(file, names);
+        let held = memory.reserve(LAYOUTS, MemoryKind::Anonymous, most);
+        let _held = held.map_err(MemoryError::from)?;
+        let layout = layout(file, names)?;
+        let found = Statistics::of(file, names, &layout)?;
         let edges = match (is("directed", "true"), is("counts.self_loops", "0")) {
             (true, _) => Some(1.0),
             (false, true) => Some(2.0),
@@ -282,9 +334,8 @@ impl Statistics {
         file: &Container<S>,
         names: &SectionNames,
         layout: &ColumnLayout,
-        held: &mut Reservation,
     ) -> Result<Self, RunError> {
-        let stats = parsed(file, &names.stats, held, |b| ColumnStats::parse(b, layout))?;
+        let stats = parsed(file, &names.stats, |b| ColumnStats::parse(b, layout))?;
         let at = |bytes: [u8; 32]| number(layout.ty(), &bytes).unwrap_or(f64::NAN);
         let range = stats.range.map(|(min, max)| (at(min), at(max)));
         let (min, max) = range.unwrap_or_default();
@@ -317,46 +368,32 @@ impl Statistics {
 }
 
 /// What `parse` makes of section `name` of `file`, a layout (a few numbers for each batch
-/// of 2^26 rows or fewer) or statistics (112 bytes), read whole within `held`.
+/// of 2^26 rows or fewer) or statistics (112 bytes), read whole.
 fn parsed<S: ByteSource, T>(
     file: &Container<S>,
     name: &str,
-    held: &mut Reservation,
     parse: impl FnOnce(&[u8]) -> Result<T, ColumnError>,
 ) -> Result<T, RunError> {
     let section = file.section(name)?;
     if section.len() > MAX_LAYOUT_BYTES {
         return Err(ColumnError::TooLarge("a layout over 16 MiB").into());
     }
-    let before = held.bytes();
-    let parsing = before + PARSE * section.len();
-    held.try_resize(parsing).map_err(MemoryError::from)?;
-    let mut bytes = NodeArray::try_from_fn(held.memory(), LAYOUTS, index(section.len()), |_| 0)?;
-    let bytes = one_segment_mut(&mut bytes)?;
-    let parsed = match section.read_at(0, bytes) {
-        Ok(()) => parse(bytes),
-        Err(e) => Err(e.into()),
-    };
-    held.try_resize(before).map_err(MemoryError::from)?;
-    Ok(parsed?)
+    let mut buffer = AlignedBuf::try_zeroed(index(section.len())).map_err(|_| {
+        MemoryError::AllocationFailed {
+            purpose: LAYOUTS,
+            bytes: section.len(),
+        }
+    })?;
+    (section.read_at(0, buffer.as_mut_slice())).map_err(ContainerError::from)?;
+    Ok(parse(buffer.as_slice())?)
 }
 
-/// The most that parsing a layout holds beside its bytes, in lengths of its section: what
-/// it is parsed to, and what the column's framing takes beside it.
-const PARSE: u64 = 3;
-
-/// The layout of the column of these `names`, held in `held` with what a reader of the
-/// column frames it with: at most the length of its section each.
+/// The layout of the column of these `names`.
 fn layout<S: ByteSource>(
     file: &Container<S>,
     names: &SectionNames,
-    held: &mut Reservation,
 ) -> Result<ColumnLayout, RunError> {
-    let layout = parsed(file, &names.layout, held, ColumnLayout::parse)?;
-    let bytes = 2 * file.section(&names.layout)?.len() + widen(size_of::<ColumnLayout>());
-    held.try_resize(held.bytes() + bytes)
-        .map_err(MemoryError::from)?;
-    Ok(layout)
+    parsed(file, &names.layout, ColumnLayout::parse)
 }
 
 /// The number that starts `bytes`, as a column of type `ty` stores it; `None` for a type

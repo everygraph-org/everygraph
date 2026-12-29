@@ -80,7 +80,9 @@ something must decide how the graph is read, on how many threads, and if the run
 - *Threads* are those of [ADR 0013](0013-threads-per-kernel.md). A plan takes fewer only while
   what it holds until its checkpoint, or its peak when it has none, is above the budget. So a
   bound that the count will lower takes no thread away, the plan at a checkpoint is that of the
-  threads that run, and a refusal names the smallest budget over all thread counts.
+  threads that run, and a refusal names the smallest budget over all thread counts. A run
+  goes to its checkpoint only on more threads than a plan that ends whatever it counts, so a
+  larger budget never gives fewer threads.
 
 **Step 2. The obvious choice.** With `S` the bytes of the graph's lists in the file, and `M` the
 memory that the system could give its page cache beside this run (what is available, less what

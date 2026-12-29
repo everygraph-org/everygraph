@@ -142,7 +142,7 @@ pub fn own_anon() -> Option<u64> {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         let status = std::fs::read_to_string("/proc/self/status").ok()?;
-        crate::memory_probe::kib_field(&status, "/proc/self/status", "RssAnon").ok()
+        crate::memory_probe::anonymous(&status).ok()
     }
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
     {

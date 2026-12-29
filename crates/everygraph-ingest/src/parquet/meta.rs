@@ -194,12 +194,15 @@ impl Footer {
 }
 
 /// Grows `v` by one element within `held`: room for more elements is reserved before
-/// the vector takes it.
+/// the vector takes it, beside what it moves its elements from.
 fn push<T>(held: &mut Reservation, v: &mut Vec<T>, x: T) -> Result<(), InsufficientBudget> {
     if v.len() == v.capacity() {
         let more = v.capacity().max(4);
-        held.try_grow(widen(more * size_of::<T>()))?;
+        let bytes = |elements: usize| widen(elements * size_of::<T>());
+        let before = v.capacity();
+        held.try_grow(bytes(before + more))?;
         v.reserve_exact(more);
+        held.shrink(bytes(before));
     }
     v.push(x);
     Ok(())

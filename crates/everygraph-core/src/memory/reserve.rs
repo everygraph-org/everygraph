@@ -143,22 +143,38 @@ pub fn reserve(threads: usize, files: FileBytes, ledger: u64) -> u64 {
         .saturating_add(files.cached.div_ceil(PAGE_INDEX_SHARE))
 }
 
-/// The most a ledger can hold within `budget`, beside the reserve of a call on `threads`
-/// threads that holds `files`: the largest `ledger` with
-/// `ledger + reserve(threads, files, ledger) <= budget`, or 0.
+/// The smallest budget of a call that holds `ledger` bytes in its ledger, on `threads`
+/// threads that hold `files`: those bytes and the [`reserve`] beside them.
 ///
 /// ```
-/// use everygraph_core::{FileBytes, ledger_within, reserve};
+/// use everygraph_core::{FileBytes, budget_for, ledger_within};
+///
+/// let files = FileBytes::mapped(1 << 28);
+/// let budget = budget_for(1 << 20, 4, files);
+/// assert!(ledger_within(budget, 4, files) >= 1 << 20);
+/// assert!(ledger_within(budget - 1, 4, files) < 1 << 20);
+/// ```
+#[must_use]
+pub fn budget_for(ledger: u64, threads: usize, files: FileBytes) -> u64 {
+    ledger.saturating_add(reserve(threads, files, ledger))
+}
+
+/// The most a ledger can hold within `budget`, beside the reserve of a call on `threads`
+/// threads that holds `files`: the largest `ledger` whose [`budget_for`] is not above it,
+/// or 0.
+///
+/// ```
+/// use everygraph_core::{FileBytes, budget_for, ledger_within};
 ///
 /// let (budget, files) = (1 << 30, FileBytes::mapped(1 << 28));
 /// let ledger = ledger_within(budget, 4, files);
-/// assert!(ledger + reserve(4, files, ledger) <= budget);
-/// assert!(ledger + 1 + reserve(4, files, ledger + 1) > budget);
+/// assert!(budget_for(ledger, 4, files) <= budget);
+/// assert!(budget_for(ledger + 1, 4, files) > budget);
 /// assert_eq!(ledger_within(1 << 20, 4, FileBytes::NONE), 0);
 /// ```
 #[must_use]
 pub fn ledger_within(budget: u64, threads: usize, files: FileBytes) -> u64 {
-    let fits = |ledger: u64| ledger.saturating_add(reserve(threads, files, ledger)) <= budget;
+    let fits = |ledger: u64| budget_for(ledger, threads, files) <= budget;
     if !fits(0) {
         return 0;
     }

@@ -328,7 +328,7 @@ fn a_build_from_parquet_holds_no_heap_beyond_its_ledger() {
                         ledger.budget().peak()
                     );
                 }
-                let most = crate::build::unreserved(threads.get());
+                let most = crate::build::UNRESERVED;
                 let beyond = phases.iter().filter(|p| p.1 > most);
                 failures.extend(beyond.map(|p| format!("{name}, {threads} threads: {p:?}")));
             });
@@ -387,7 +387,7 @@ fn the_problems_of_a_build_stay_within_its_ledger() {
             let sink = MemorySource::new(Vec::with_capacity(8 << 20));
             build(&memory, sink);
             let phases = counting::untracked_by_phase();
-            let beyond = (phases.iter()).filter(|p| p.1 > crate::build::unreserved(threads.get()));
+            let beyond = (phases.iter()).filter(|p| p.1 > crate::build::UNRESERVED);
             failures.extend(beyond.map(|p| format!("{name}: {p:?}")));
         });
     };
@@ -418,8 +418,9 @@ fn the_problems_of_a_build_stay_within_its_ledger() {
                 ..TextOptions::default()
             };
             let source = MemorySource::new(text.as_bytes());
-            counting::start();
+            // It is opened in no budget: what it holds from there is the build's.
             let reader = everygraph_ingest::hooks::open_with_chunk(source, &asked, chunk).unwrap();
+            counting::start();
             build(&reader, &options, memory, &scratch, sink, &Silent).unwrap();
         });
     }

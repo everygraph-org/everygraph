@@ -717,9 +717,8 @@ def test_progress_events_follow_the_event_schema(tmp_path, validate):
 
 def test_a_read_refused_at_its_cut_ends_its_events_with_the_refusal(tmp_path, validate):
     """P-22, G-16: a budget that admits a read, and cannot hold what the read counted at its
-    cut, ends its events with the refusal at the checkpoint: the exact smallest budget of an
-    undirected graph, which works, and none for a directed one, whose in-adjacency is
-    counted once its out-adjacency is written."""
+    cut, ends its events with the refusal at the checkpoint, which has the exact smallest
+    budget, of a directed graph too: the cut counted both directions. That budget works."""
     # The first rows show no node with many edges, and 1,500,000 rows of node 0 follow:
     # only the cut knows its list, the longest.
     rows = [(i % 100_000, (i * 7_919 + 1) % 100_000) for i in range(250_000)]
@@ -747,11 +746,8 @@ def test_a_read_refused_at_its_cut_ends_its_events_with_the_refusal(tmp_path, va
         assert events[0]["plan"]["fits"] is True
         error = events[-1]["error"]
         assert error == refused.to_dict() and error["when"] == "checkpoint"
-        if directed:
-            assert error["smallest_budget_bytes"] is None
-        else:
-            assert error["smallest_budget_bytes"] == error["needs_bytes"] > budget
-            assert read(error["smallest_budget_bytes"])[0] is None
+        assert error["smallest_budget_bytes"] == error["needs_bytes"] > budget
+        assert read(error["smallest_budget_bytes"])[0] is None
 
 
 def test_a_reservation_refused_during_a_read_is_a_refusal_at_a_checkpoint(tmp_path, validate):

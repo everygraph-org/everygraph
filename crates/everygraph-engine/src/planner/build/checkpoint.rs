@@ -162,7 +162,7 @@ impl Progress for Checkpoint<'_> {
     }
 
     fn fewer_threads(&self, threads: NonZeroUsize) -> bool {
-        self.go_on_with(threads);
+        self.go_on_with(self.last().budget, threads);
         true
     }
 
@@ -240,19 +240,18 @@ impl Checkpoint<'_> {
     /// refused there.
     fn decided(&self, plan: &BuildPlan) -> Result<(), InsufficientBudget> {
         if plan.fits() {
-            self.go_on_with(plan.threads);
+            self.go_on_with(plan.budget, plan.threads);
             return Ok(());
         }
         Err(self.short(plan))
     }
 
-    /// The build goes on with `threads` threads, no more than before: what the others held
-    /// beside its budget is its budget's.
-    fn go_on_with(&self, threads: NonZeroUsize) {
-        let ledger =
-            everygraph_core::ledger_within(self.plan.budget, threads.get(), FileBytes::NONE);
+    /// The build goes on within `granted` bytes on `threads` threads, no more than before:
+    /// what the others held beside its budget is its budget's.
+    fn go_on_with(&self, granted: u64, threads: NonZeroUsize) {
+        let ledger = everygraph_core::ledger_within(granted, threads.get(), FileBytes::NONE);
         if ledger > self.budget.limit() {
-            self.budget.trim_claim(claim(self.plan.budget, threads));
+            self.budget.trim_claim(claim(granted, threads));
             self.budget.raise_to(ledger);
         }
     }

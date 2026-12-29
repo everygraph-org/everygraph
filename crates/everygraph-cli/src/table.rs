@@ -154,7 +154,7 @@ impl Shown<'_> {
                 MemoryKind::Anonymous,
                 printing_bytes(self.rows.len(), text, aligned),
             )
-            .map_err(|e| failure::memory("Printing the rows", self.limits, &e).on_existing_file())
+            .map_err(|e| past_rows(self.limits, &e))
     }
 
     /// Calls `f` on the rows, a batch at a time, under a reservation of `memory`.
@@ -564,6 +564,11 @@ fn shorten(text: &str, room: usize, style: Style) -> String {
     format!("{head}{ellipsis}{tail}")
 }
 
+/// The refusal of a batch of rows within `limits`: the plan of the call counts it.
+fn past_rows(limits: Limits, e: &InsufficientBudget) -> Failure {
+    failure::overrun("Printing the rows", limits, e, None, false).on_existing_file()
+}
+
 /// Writes the whole result `table`, a row for each node, to `path`, held in `memory`, within
 /// `limits`; `lines` hears of the rows as they are written. Returns the bytes written.
 ///
@@ -579,8 +584,7 @@ pub(crate) fn write_result<S: ByteSource>(
     lines: &Lines,
     corrupt: &dyn Fn(DictionaryError) -> Failure,
 ) -> Result<u64, Failure> {
-    let refused =
-        |e: &InsufficientBudget| failure::memory("Printing the rows", limits, e).on_existing_file();
+    let refused = |e: &InsufficientBudget| past_rows(limits, e);
     let columns = everygraph_host::table::of_result(table, nodes);
     let file = (path, format_of(path)?);
     let written = write_rows(file, nodes, memory, (&columns, table.rows()), |rows| {
@@ -776,7 +780,7 @@ pub(crate) mod tests {
         let opened = Memory::unlimited();
         for (name, n, id) in graphs {
             let path = cycle(&dir, name, (n as usize, false), id);
-            let graph = crate::graph::open(&path, &opened, (u64::MAX, None)).unwrap();
+            let graph = crate::graph::tests::opened(&path);
             let nodes = Nodes::new(graph.dictionary(&opened).unwrap());
             // The groups are made where rows are printed: a file alone takes the same for
             // `components` as for the one column of `kcore`.

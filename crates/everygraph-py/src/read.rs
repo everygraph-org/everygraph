@@ -557,8 +557,11 @@ fn make(
     let mut admitted = build.admit(input, &plan).map_err(|refused| {
         // Before any work: the plan refused is sent first (G-16).
         build.send(input, &refused.plan, &target, None);
-        let document = build::refused(&refused.refusal, build.asked(), &root);
-        crate::kernels::refusal(&refused.refusal, &document, build.elsewhere(refused.held))
+        crate::kernels::refused(
+            &refused.refusal,
+            build.asked(),
+            build.elsewhere(refused.held),
+        )
     })?;
     if let Target::File(out) = &output {
         everygraph_io::can_create(out).map_err(|e| Fail::Os(e, out.display().to_string()))?;
@@ -749,7 +752,7 @@ impl Build<'_> {
     ) -> Fail {
         let kept = build::kept_line(&job.fail(true), Surface::Python);
         let (refusal, document) =
-            input.refused(job, refusal, self.asked(), &self.ask.read.path, guessed);
+            input.refused(refusal, self.asked(), &self.ask.read.path, guessed);
         Fail::from(crate::kernels::refusal(
             &refusal,
             &document,

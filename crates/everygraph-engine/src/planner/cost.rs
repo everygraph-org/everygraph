@@ -30,7 +30,8 @@ use everygraph_kernels::edge_map::{
     blocks,
 };
 use everygraph_kernels::operation::{
-    Access, Call, Counts, Holder, Holds, Lists, Needs, Pass, Representation, Shape, Stage, Times,
+    Access, Call, Counts, Holder, Holds, Lists, Needs, Pass, Representation, SUM, Shape, Stage,
+    Times,
 };
 
 use super::choose::Supplies;
@@ -251,7 +252,7 @@ impl Cost {
             let words = (s.name.unwrap_or(call.name()), s.step);
             let left = s.left_of_own.iter().filter(|_| alone);
             let holders: Vec<Holder> = s.holders.iter().chain(left).copied().collect();
-            let mut stage = reader.stage(words, &holders, plan, s.readers, &s.passes);
+            let mut stage = reader.stage(words, &holders, plan, (s.readers, s.adds), &s.passes);
             stage.hold((held.iter()).filter(|h| h.kept || s.left_of_own.is_none()));
             stage
         };
@@ -397,7 +398,8 @@ impl Made {
                 let reader = Reader::of(&d.from, on, supplies);
                 let work = (own.work)(&reader.counts);
                 let plan = |h: &Holder| PlanHolder::of(h, &reader.counts, false);
-                let stage = reader.stage(words, &work.holders, plan, work.readers, &work.passes);
+                let drives = (work.readers, work.adds);
+                let stage = reader.stage(words, &work.holders, plan, drives, &work.passes);
                 Self {
                     reads: reader.reads(&work.passes),
                     stage,
@@ -521,13 +523,14 @@ impl<'a> Reader<'a> {
     }
 
     /// The stage of this reader, of these `words`, its name and its step: `holders`, each
-    /// planned by `plan`, with `readers` readers a worker on each list, in `passes`.
+    /// planned by `plan`, with `readers` readers a worker on each list, in `passes` whose
+    /// bodies add up values of at most `adds` bytes.
     fn stage(
         &self,
         words: (&'static str, &'static str),
         holders: &[Holder],
         plan: impl Fn(&Holder) -> PlanHolder,
-        readers: u64,
+        (readers, adds): (u64, u64),
         passes: &[Pass],
     ) -> StageCost {
         let (graph, threads) = (&*self.graph, self.on.threads.get() as u64);
@@ -553,14 +556,13 @@ impl<'a> Reader<'a> {
             }
             Tier::Raw => 0,
         };
-        // Each driver call holds one partial value per reduction block; the planner counts
-        // 8 bytes per block, a count or a float sum. SCC's accumulator is 16 bytes, so its
-        // partial values are counted at half their size.
-        // `PageRank` keeps its exact sums per worker (`Plan::scan_keep`). Each plan, of the
-        // out-lists and of the in-lists, holds the start of each block (4 bytes) and the end.
+        // Each driver call holds one partial value per reduction block, of at most `adds`
+        // bytes. `PageRank` keeps its exact sums per worker (`Plan::scan_keep`). Each plan,
+        // of the out-lists and of the in-lists, holds the start of each block (4 bytes) and
+        // the end.
         let plans = 1 + u64::from(self.inn.is_some());
         let blocks = u64::from(blocks(graph.nodes));
-        let mut partials = blocks * 8 + plans * (blocks + 1) * 4;
+        let mut partials = blocks * adds + plans * (blocks + 1) * 4;
         // A frontier driver holds, per group, its result, and for a group that waits for
         // the waves its index, its count of runs and where its runs start; per run, its
         // range, its end while it is cut and the index of a long list (`Plan::drive`,
@@ -578,9 +580,10 @@ impl<'a> Reader<'a> {
         if access == Access::Mixed {
             let result = size_of::<Option<(u64, Done)>>()
                 .max(size_of::<Option<Result<(u64, Done), Error>>>());
-            let run = 2 * result + size_of::<Range<usize>>() + 4 + 8;
-            let group = result + 3 * size_of::<usize>();
-            partials += runs * run as u64 + groups * group as u64;
+            let result = result as u64 + (adds - SUM);
+            let run = 2 * result + (size_of::<Range<usize>>() + 4 + 8) as u64;
+            let group = result + 3 * size_of::<usize>() as u64;
+            partials += runs * run + groups * group;
         }
         let mut state: Vec<PlanHolder> = holders.iter().map(plan).collect();
         state.push(PlanHolder::upper("partial values", partials));

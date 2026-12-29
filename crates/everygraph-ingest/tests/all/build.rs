@@ -12,7 +12,7 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use everygraph_core::{Budget, ByteSink, ByteSource, Memory, MemoryError, MemorySource};
+use everygraph_core::{Budget, ByteSink, ByteSource, Memory, MemoryError, MemorySource, Rounding};
 use everygraph_format::adjacency::AdjacencyIndex;
 use everygraph_format::container::{
     Container, GraphIdentity, Provenance, ResultKey, Writer, compact,
@@ -522,7 +522,7 @@ fn the_tallies_of_the_first_pass_are_reserved_as_planned() {
     for threads in [1, 4] {
         let options =
             BuildOptions::new(GraphOptions::default(), NonZeroUsize::new(threads).unwrap());
-        let planned = needs(&sample, &options, u64::MAX).stages[0]
+        let planned = needs(&sample, &options, u64::MAX, Rounding::NONE).stages[0]
             .needs
             .iter()
             .find(|n| n.name == "block tallies")
@@ -584,7 +584,7 @@ fn the_plan_counts_the_sample_the_plain_copy_and_the_header() {
             (reader.decompress_into::<TextError>(&memory, false, none)).unwrap();
             Sample::new(&reader, 1, 1)
         });
-        let stages = needs(&sample, &options, 0).stages;
+        let stages = needs(&sample, &options, 0, Rounding::NONE).stages;
         let held = |stage: &BuildStage| stage.needs.iter().map(|n| n.least).sum::<u64>();
         assert_eq!(held(&stages[0]), before.peak() + header, "{name}");
         for stage in &stages[1..] {
@@ -1070,7 +1070,10 @@ fn the_plan_counts_a_longest_list_seen_across_the_input() {
             .unwrap()
             .unwrap();
         let options = BuildOptions::new(graph, NonZeroUsize::MIN);
-        (sample.blocks, finishing(&needs(&sample, &options, 0)))
+        (
+            sample.blocks,
+            finishing(&needs(&sample, &options, 0, Rounding::NONE)),
+        )
     };
     let row = |i: u64| {
         let source = if i % 20 < 9 { 5_000 } else { i % 1_013 };
@@ -1118,7 +1121,7 @@ fn the_plan_in_a_larger_ledger_holds_no_less_than_the_least() {
         .unwrap()
         .unwrap();
     let held = |ledger| {
-        let needs = needs(&sample, &options, ledger);
+        let needs = needs(&sample, &options, ledger, Rounding::NONE);
         let stage = |s: &BuildStage| s.needs.iter().map(|n| n.least).sum::<u64>();
         needs.stages.iter().map(stage).max().unwrap()
     };
@@ -1202,7 +1205,7 @@ fn the_plan_of_an_input_read_counts_no_hub_of_its_sample() {
             .unwrap()
     });
     let options = BuildOptions::new(graph, NonZeroUsize::MIN);
-    let before = samples.map(|sample| finishing(&needs(&sample, &options, 0)));
+    let before = samples.map(|sample| finishing(&needs(&sample, &options, 0, Rounding::NONE)));
     assert!(before[0] < before[1], "{before:?}");
     let plans = planned_once_read(&even, graph, &samples);
     assert_eq!(plans[0], plans[1]);
@@ -1482,7 +1485,7 @@ fn direction_is_inferred_from_a_comment_and_the_column_names() {
 /// least of its largest stage, the items it sorts, and those it spills, as the engine's
 /// plan of a build counts them (`everygraph_engine::planner::BuildPlan`).
 fn planned(sample: &Sample, options: &BuildOptions, budget: u64) -> (u64, u64, u64) {
-    let needs = needs(sample, options, budget);
+    let needs = needs(sample, options, budget, Rounding::NONE);
     let least = |stage: &BuildStage| stage.needs.iter().map(|n| n.least).sum::<u64>();
     let smallest = needs.stages.iter().map(least).max().unwrap();
     let sorting = |s: &&BuildStage| s.needs.iter().any(|n| n.name == ITEMS);
@@ -1524,8 +1527,16 @@ fn the_needs_spill_no_sooner_than_the_build() {
     };
     let mut without = options(directed(Duplicates::Events), 1);
     without.in_adjacency = false;
-    let with = needs(&sample, &options(directed(Duplicates::Events), 1), 1 << 30);
-    assert_eq!(with.entries, 2 * needs(&sample, &without, 1 << 30).entries);
+    let with = needs(
+        &sample,
+        &options(directed(Duplicates::Events), 1),
+        1 << 30,
+        Rounding::NONE,
+    );
+    assert_eq!(
+        with.entries,
+        2 * needs(&sample, &without, 1 << 30, Rounding::NONE).entries
+    );
     let twice = input(800_000);
     let graphs = [
         undirected,
@@ -1919,7 +1930,7 @@ fn the_sample_of_one_block_counts_its_identifiers() {
     // The identifiers in the plan of a build on one thread: the dictionary's working set.
     let identifiers = |sample: &Sample| {
         let options = BuildOptions::new(GraphOptions::default(), NonZeroUsize::MIN);
-        let needs = needs(sample, &options, u64::MAX);
+        let needs = needs(sample, &options, u64::MAX, Rounding::NONE);
         let stage = &needs.stages[0];
         assert_eq!(stage.name, "identifiers");
         stage.needs.iter().map(|n| n.least).sum::<u64>()
@@ -2038,17 +2049,18 @@ fn the_cut_counts_the_in_lists_of_a_directed_graph_with_its_in_adjacency_alone()
 /// The cut counts what the ledger held up to it: the dictionary was built in the room
 /// the first pass left beside the digests and the tallies, and the cut's first stage
 /// counts that room, no less, so that it holds at least the ledger's peak until then.
-/// From the least budget that reaches the cut up, where the room caps the dictionary.
-/// A cap tighter than the room (`digests + 4 × tallies`) fails here; one looser than it
-/// fails the planner's build tests (`everygraph-engine`, `tests/planner/builds.rs`).
+/// From the least budget that reaches the cut up, where the room caps the dictionary, to
+/// those with room for all its passes need, which is then what the stage counts: a lone
+/// task of theirs takes what is left, and needs no more. A cap tighter than the room
+/// (`digests + 4 × tallies`) fails here; one looser than it fails the planner's build tests
+/// (`everygraph-engine`, `tests/planner/builds.rs`).
 #[test]
 fn the_cut_counts_what_the_ledger_held_before_it() {
-    /// The first stage of the cut's plan, the dictionary's working set in it, and the
-    /// ledger's peak at the cut.
+    /// The first stage of the cut's plan, and the ledger's peak at the cut.
     struct AtCut {
         budget: Arc<Budget>,
         threads: usize,
-        seen: std::sync::OnceLock<(u64, u64, u64)>,
+        seen: std::sync::OnceLock<(u64, u64)>,
     }
 
     impl Progress for AtCut {
@@ -2058,12 +2070,8 @@ fn the_cut_counts_what_the_ledger_held_before_it() {
         ) -> Result<(Resources, MappedRows), everygraph_core::InsufficientBudget> {
             let needs = cut.needs(self.threads, self.budget.limit(), MappedRows::GiveBack);
             let first = &needs.stages[0].needs;
-            let working = first.iter().find(|n| n.name == "identifier dictionary");
-            let _ = self.seen.set((
-                first.iter().map(|n| n.least).sum(),
-                working.map_or(0, |n| n.least),
-                self.budget.peak(),
-            ));
+            let counted = first.iter().map(|n| n.least).sum();
+            let _ = self.seen.set((counted, self.budget.peak()));
             Ok((cut.resources(), MappedRows::GiveBack))
         }
     }
@@ -2119,14 +2127,14 @@ fn the_cut_counts_what_the_ledger_held_before_it() {
         let seen: Vec<_> = (0..32)
             .filter_map(|i| at_cut(high + i * 4_000).map(|s| (high + i * 4_000, s)))
             .collect();
-        let most = seen.iter().map(|(_, (_, w, _))| *w).max().unwrap_or(0);
+        let all = seen.iter().map(|(_, (first, _))| *first).max().unwrap();
         assert!(
-            seen.iter().any(|(_, (_, w, _))| *w < most),
-            "{threads} threads: the room never caps the dictionary: {seen:?}"
+            seen.iter().any(|(_, (first, _))| *first < all) && all < seen[31].0,
+            "{threads} threads: the room caps the dictionary at some budgets: {seen:?}"
         );
-        for (ledger, (first, _, peak)) in seen {
+        for (ledger, (first, peak)) in seen {
             assert!(
-                first >= peak,
+                first >= peak.min(all),
                 "{threads} threads, ledger {ledger}: the cut counts {first}, the ledger held {peak}"
             );
         }

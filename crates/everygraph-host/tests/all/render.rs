@@ -13,6 +13,7 @@ use std::process::Command;
 use std::sync::Once;
 
 use everygraph_core::{FileBytes, Memory, SystemMemory, reserve};
+use everygraph_engine::planner::{Fixed, Origin};
 use everygraph_host::build::{Asked, AskedRun, prepare};
 use everygraph_host::message::{self, Call, LastLine, Shortfall, Way};
 use everygraph_host::reading::Reading;
@@ -67,7 +68,6 @@ fn shortfall(machine: Option<u64>, scratch_in_memory: bool) -> Shortfall<'static
         scratch_in_memory,
         held_elsewhere: Some((2_000_000_000, 8_000_000_000)),
         when: Some("checkpoint"),
-        default: None,
     }
 }
 
@@ -1053,197 +1053,105 @@ fn a_long_plan_line_breaks_at_its_clause() {
     }
 }
 
-/// A default budget of 0 says why in the refusal's sentence, with the figures of P-11's
-/// rule (`SystemMemory::default_budget`); its way forward is never a budget above the
-/// machine, a usage error (P-16): a budget the container has, or, in a container below
-/// the reserve of the process and one thread, the machine the budget needs. A command
-/// whose budget only the variable sets types the variable.
+/// Where the system reports no memory figure, the plan says what its default budget is: of a
+/// run the smallest that fits, and of an ingest what it is found to need as it reads (P-11).
 #[test]
-fn a_default_of_0_says_why_in_its_refusal() {
-    let mib = 1 << 20;
-    let refusal = |container: u64, free: u64| {
-        // Less is free than the reserve of 16 threads.
-        let memory = SystemMemory::new(64 << 30, 40 << 30, Some(container), Some(free));
-        assert_eq!(memory.default_budget(16), 0);
-        let why = message::default_zero(&memory, 16).unwrap();
-        let shortfall = Shortfall {
-            subject: "Everygraph",
-            step: "the process itself",
-            needs: everygraph_core::PROCESS_RESERVE,
-            available: 0,
-            budget: 0,
-            machine: Some(memory.total()),
-            scratch_in_memory: false,
-            held_elsewhere: None,
-            when: None,
-            default: Some(&why),
+fn a_default_budget_without_a_memory_figure_says_what_it_is() {
+    for (operation, note) in [
+        ("ingest", "what it is found to need"),
+        ("pagerank", "the smallest that fits"),
+    ] {
+        let plan = json!({
+            "operation": operation,
+            "machine": {"cores": 16},
+            "budget": {"memory_bytes": 29_700_000_u64, "memory_from": "default"},
+        });
+        let event = Event::Plan {
+            document: &plan,
+            long: true,
         };
-        message::budget(Surface::Command, &shortfall, &Call::default())
-    };
-    assert_eq!(
-        plain(&refusal(19 * mib, 18 * mib), Surface::Command, 80),
-        "✗ Not enough memory for this step.
-
-  Everygraph needs 50.3 MB for the process's reserve on 16 threads. The default
-  budget is 0 B: the 19 MB free now is less than the process's reserve.
-
-  Ways forward:
-    --memory 19MB           at least this; the whole run may need more
-
-Nothing was changed.
-"
-    );
-    let by_variable = refusal(19 * mib, 18 * mib).by_variable();
-    let text = plain(&by_variable, Surface::Command, 80);
-    let way = "\n    EVERYGRAPH_MEMORY=19MB  at least this; the whole run may need more\n";
-    assert!(text.contains(way) && !text.contains("--memory"), "{text}");
-    assert_eq!(
-        plain(&refusal(17 * mib, 16 * mib), Surface::Command, 80),
-        "✗ Not enough memory for this step.
-
-  Everygraph needs 50.3 MB for the process's reserve on 16 threads. The default
-  budget is 0 B: the 17 MB free now is less than the process's reserve.
-
-  Ways forward:
-    a machine with at least 100 MB of memory
-
-Nothing was changed.
-"
-    );
-    let some = SystemMemory::new(64 << 30, 40 << 30, None, None);
-    assert_eq!(message::default_zero(&some, 16), None);
-    // A machine that holds the budget as typed gets it as its way.
-    let within = Shortfall {
-        subject: "Everygraph",
-        step: "the process itself",
-        needs: everygraph_core::PROCESS_RESERVE,
-        available: 0,
-        budget: 0,
-        machine: Some(100_000_000),
-        scratch_in_memory: false,
-        held_elsewhere: None,
-        when: None,
-        default: None,
-    };
-    let text = plain(
-        &message::budget(Surface::Command, &within, &Call::default()),
-        Surface::Command,
-        80,
-    );
-    assert!(text.contains("--memory 100MB "), "{text}");
+        let text = render(&[event], Surface::Command, Style::PLAIN, 80);
+        let said = format!(
+            "\n  budget    29.7 MB memory (default)
+            {note}: the system reports no memory figure\n"
+        );
+        assert!(text.contains(&said), "{text}");
+    }
 }
 
-/// A command that does not plan (`info`, `export`, `verify`) and whose budget cannot hold
-/// its reserve says the reserve, a lower bound: on one thread as the process's own, on
-/// more with their count, never as the process's own. On several threads one thread is
-/// the first way forward, with its budget where the budget is below its reserve and
-/// alone where it holds it; then the budget for all of them, where the machine has it;
-/// below the reserve of one thread, the machine it needs. A default of 0 says why. No
-/// refusal names a smallest budget.
+/// A budget that does not open a graph is refused for all that its opening takes. For a run,
+/// which is planned once the graph is open, the way says so, and no budget is called the
+/// smallest; a command that runs no operation has nothing more to plan, and its budget is.
+/// A default of 0 says why (P-11). A machine without that memory is told the one it needs
+/// (P-16).
 #[test]
-fn a_command_below_its_reserve_says_the_reserve_of_its_threads() {
-    /// Threads, the container in MiB, the budget given, then the first line of why and
-    /// each way forward: what it types, its note and the bytes it needs.
-    type Case<'a> = (
-        usize,
-        u64,
-        Option<u64>,
-        &'a str,
-        &'a [(&'a str, &'a str, Option<u64>)],
-    );
+fn a_budget_that_does_not_open_a_graph_is_refused_for_its_whole_opening() {
     let mib = 1_u64 << 20;
-    let (one, all) = (
-        reserve(1, FileBytes::NONE, 0),
-        reserve(16, FileBytes::NONE, 0),
-    );
-    let at_least = "at least this; the whole run may need more";
-    // A container of `limit` MiB with all of it free; the budget given, else the default.
-    let refused = |threads: usize, limit: u64, given: Option<u64>| {
-        let memory = SystemMemory::new(64 << 30, 60 << 30, Some(limit * mib), Some(limit * mib));
-        let default = given
-            .is_none()
-            .then(|| message::default_zero(&memory, threads))
-            .flatten();
-        message::below_reserve(&message::Reserve {
-            needs: reserve(threads, FileBytes::NONE, 0),
-            on_one: one,
-            threads,
-            budget: given.unwrap_or_else(|| memory.default_budget(threads)),
-            machine: Some(memory.total()),
-            default: default.as_deref(),
-        })
+    let holds = |opens| Fixed {
+        operation: if opens { "pagerank" } else { "info" },
+        holds: vec![
+            ("adjacency index", 1_700_000),
+            ("degree statistics", 4_400),
+            ("identifiers", 154_000),
+        ],
+        files: FileBytes::NONE,
+        opens,
     };
-    let cases: [Case<'_>; 6] = [
-        (
-            1,
-            16,
-            None,
-            "Everygraph needs 18.9 MB for the process's reserve on 1 thread. The default \
-             budget is 0 B: the 17 MB free now is less than the process's reserve.",
-            &[("a machine with at least 20 MB of memory", "", None)],
-        ),
-        (
-            1,
-            45,
-            Some(17_000_000),
-            "Everygraph needs 18.9 MB for the process itself.",
-            &[("--memory 20MB", at_least, Some(one))],
-        ),
-        (
-            16,
-            60,
-            None,
-            "Everygraph needs 50.3 MB for the process's reserve on 16 threads. The budget \
-             is 12.6 MB.",
-            &[
-                ("--memory 20MB --threads 1", at_least, Some(one)),
-                ("--memory 52MB", at_least, Some(all)),
-            ],
-        ),
-        (
-            16,
-            30,
-            None,
-            "Everygraph needs 50.3 MB for the process's reserve on 16 threads. The default \
-             budget is 0 B: the 31 MB free now is less than the process's reserve.",
-            &[("--memory 20MB --threads 1", at_least, Some(one))],
-        ),
-        (
-            16,
-            200,
-            Some(30_000_000),
-            "Everygraph needs 50.3 MB for the process's reserve on 16 threads. The budget \
-             is 30.0 MB.",
-            &[
-                (
-                    "--threads 1",
-                    "the least it needs on 1 thread is 18.9 MB",
-                    Some(one),
-                ),
-                ("--memory 52MB", at_least, Some(all)),
-            ],
-        ),
-        (
-            16,
-            17,
-            None,
-            "Everygraph needs 50.3 MB for the process's reserve on 16 threads. The default \
-             budget is 0 B: the 18 MB free now is less than the process's reserve.",
-            &[("a machine with at least 20 MB of memory", "", None)],
-        ),
-    ];
-    for (threads, limit, given, why, ways) in cases {
-        let message = refused(threads, limit, given);
-        let case = format!("{threads} threads in {limit} MiB, given {given:?}");
-        assert_eq!(message.why[0], why, "{case}");
-        let said: Vec<_> = message
-            .ways
-            .iter()
-            .map(|w| (w.command.as_str(), w.note.as_str(), w.needs_bytes))
-            .collect();
-        assert_eq!(said, ways, "{case}");
-        assert!(message.keys["smallest_budget_bytes"].is_null(), "{case}");
-    }
+    let refused = |opens, budget, limit: u64| {
+        let machine = SystemMemory::new(64 << 30, 60 << 30, Some(limit), Some(limit));
+        let refusal = holds(opens).refusal(budget, Some(machine)).unwrap();
+        let engine = serde_json::from_str(&refusal.to_json()).unwrap();
+        let document = message::refusal(&engine, message::PythonCall::Read(""));
+        let refused = message::Refused {
+            document: &document,
+            held_elsewhere: None,
+            operation: refusal.operation,
+            graph: "g.eg",
+        };
+        let message = message::refused(Surface::Command, &refused);
+        (plain(&message, Surface::Command, 80), document)
+    };
+    let (text, document) = refused(true, (17_000_000, Origin::Argument), 1 << 30);
+    assert_eq!(
+        text,
+        "✗ Not enough memory for this step.
+
+  pagerank needs at least 20.7 MB to open the graph: 1.7 MB for the adjacency
+  index, 154 kB for the identifiers, 18.9 MB for the memory outside the ledger
+  and 4.4 kB for the rest. The budget is 17.0 MB.
+
+  Ways forward:
+    --memory 21MB           opens the graph; the run may need more
+
+Nothing was changed.
+"
+    );
+    assert_eq!(document["cause"]["named"], "opening");
+    assert!(document["smallest_budget_bytes"].is_null());
+
+    let (text, document) = refused(false, (0, Origin::Default), 21 * mib);
+    assert_eq!(
+        text,
+        "✗ Not enough memory for this step.
+
+  info needs 20.7 MB on 1 thread: 1.7 MB for the adjacency index, 154 kB for the
+  identifiers, 18.9 MB for the memory outside the ledger and 4.4 kB for the
+  rest. The default budget is 0 B: the 22 MB free now is less than the process's
+  reserve.
+
+  Ways forward:
+    --memory 21MB           the smallest budget that works
+
+Nothing was changed.
+"
+    );
+    assert_eq!(document["smallest_budget_bytes"], holds(false).smallest());
+
+    let (text, _) = refused(true, (17_000_000, Origin::Argument), 19 * mib);
+    assert!(
+        text.contains("\n    a machine with at least 21 MB of memory"),
+        "{text}"
+    );
 }
 
 /// P-16: the budget and the memory of the machine never read alike, nor with the smaller
@@ -1377,7 +1285,6 @@ fn a_run_that_passes_its_plan_says_by_how_much() {
         scratch_in_memory: false,
         held_elsewhere: None,
         when: None,
-        default: None,
     };
     let command = message::overrun(
         Surface::Command,
@@ -1495,7 +1402,6 @@ fn no_way_forward_offers_a_budget_above_the_machine() {
                 scratch_in_memory: false,
                 held_elsewhere: None,
                 when: None,
-                default: None,
             };
             let message = message::budget(Surface::Command, &refused, &Call::default());
             let text = plain(&message, Surface::Command, 80);
@@ -1561,7 +1467,6 @@ fn no_way_forward_offers_a_budget_above_the_machine() {
             scratch_in_memory: false,
             held_elsewhere: None,
             when: None,
-            default: None,
         };
         let message = message::budget(Surface::Command, &refused, &Call::default());
         assert_eq!(message.ways[0].command, format!("--memory {typed}"));
@@ -1713,6 +1618,11 @@ fn the_words_of_a_refusal_come_from_its_cause() {
             json!({"kind": "free"}),
             None,
         ),
+        way(
+            json!({"kind": "scratch_on_disk"}),
+            json!({"kind": "none"}),
+            None,
+        ),
     ];
     let engine = json!({
         "schema": 1, "error": "InsufficientBudget", "step": "ingest",
@@ -1730,6 +1640,14 @@ fn the_words_of_a_refusal_come_from_its_cause() {
         doc["why"],
         "ingest needs at least 2.5 GB for its out-adjacency, now counted exactly. The \
          in-adjacency is counted once that is written. The budget is 2.0 GB."
+    );
+    let mut identified = engine.clone();
+    identified["cause"]["named"] = "identifiers".into();
+    let identified = message::refusal(&identified, message::PythonCall::Read("eg.read(\"e.txt\")"));
+    assert_eq!(
+        identified["why"],
+        "ingest needs at least 2.5 GB, now its identifiers are read. The size of the largest \
+         lists is known only after them. The budget is 2.0 GB."
     );
     // A refusal at a checkpoint that names the parts of what it needs counted nothing:
     // a read admitted again once its plain copy is written. Its words are those of a
@@ -1831,6 +1749,11 @@ fn the_words_of_a_refusal_come_from_its_cause() {
                 "--memory 110MB",
                 "eg.read(\"e.txt\", memory=\"110MB\")",
                 "what is free now"
+            ],
+            [
+                "--temp-dir DIR",
+                "eg.read(\"e.txt\", temp_dir=\"DIR\")",
+                "scratch on a disk, not in memory",
             ],
         ]
     );

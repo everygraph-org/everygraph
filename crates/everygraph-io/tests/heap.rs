@@ -207,6 +207,7 @@ fn the_heap_counts_its_blocks_and_gives_large_ones_back() {
     table_batches_are_reserved(&memory, 1 << 14, 32, 8, 16);
     table_batches_are_reserved(&memory, 997, 3000, 40, 0);
     export_batches_are_reserved(&memory);
+    a_parquet_batch_takes_what_it_reserves();
 
     // Freed large blocks go back to the system, also once a large block was freed:
     // glibc alone raises its mmap threshold to that block's size, and its heap then
@@ -316,6 +317,7 @@ fn table_batches_are_reserved(
         ("n", Type::U32(false)),
         ("x", Type::F64(false)),
         ("y", Type::F32(false)),
+        ("b", Type::Bool(true)),
     ];
     let formats: &[Format] = match batches {
         ..=4 => &[Format::Parquet, Format::Arrow, Format::Csv],
@@ -343,6 +345,9 @@ fn table_batches_are_reserved(
                 .map(|i| Some(f64::from(value(i)) * 0.37))
                 .collect();
             let small: Vec<_> = (0..rows).map(|i| Some((value(i) % 100) as f32)).collect();
+            let flags: Vec<_> = (0..rows)
+                .map(|i| (i % 5 != 0).then_some(i % 3 == 0))
+                .collect();
             let batch = [
                 Values::Text(&text),
                 Values::I64(&signed),
@@ -351,6 +356,7 @@ fn table_batches_are_reserved(
                 Values::U32(&ids),
                 Values::F64(&reals),
                 Values::F32(&small),
+                Values::Bool(&flags),
             ];
             let before = now();
             let first = *first.get_or_insert(before);
@@ -404,6 +410,107 @@ fn export_batches_are_reserved(memory: &Memory) {
     }
     table.finish().unwrap();
     std::fs::remove_file(path).unwrap();
+}
+
+/// A batch of one column, `rows` rows of the type `ty`, and its bytes of text: each value is
+/// new, or one of `among`.
+struct Column {
+    ty: Type,
+    text: Vec<Option<String>>,
+    wide: Vec<Option<u64>>,
+    narrow: Vec<Option<u32>>,
+    reals: Vec<Option<f64>>,
+    flags: Vec<Option<bool>>,
+}
+
+impl Column {
+    fn new(ty: Type, rows: u32, long: usize, among: u32) -> Self {
+        // No value repeats its neighbour's bits.
+        let value = |i: u32| (i % among).wrapping_mul(2_654_435_761);
+        let nullable = !matches!(ty, Type::U32(false) | Type::F64(false) | Type::Bool(false));
+        let valid = |i: u32| !nullable || i % 64 != 0;
+        let of = |is: bool| 0..if is { rows } else { 0 };
+        Self {
+            ty,
+            text: of(matches!(ty, Type::Text(_)))
+                .map(|i| valid(i).then(|| format!("{:0>long$}", value(i))))
+                .collect(),
+            wide: of(matches!(ty, Type::U64(_)))
+                .map(|i| valid(i).then(|| u64::from(value(i)) << 20))
+                .collect(),
+            narrow: of(matches!(ty, Type::U32(_)))
+                .map(|i| valid(i).then(|| value(i)))
+                .collect(),
+            reals: of(matches!(ty, Type::F64(_)))
+                .map(|i| valid(i).then(|| f64::from(value(i)) * 0.37))
+                .collect(),
+            flags: of(matches!(ty, Type::Bool(_)))
+                .map(|i| valid(i).then(|| value(i) % 3 == 0))
+                .collect(),
+        }
+    }
+
+    fn values(&self) -> Values<'_> {
+        match self.ty {
+            Type::Text(_) => Values::Text(&self.text),
+            Type::U64(_) => Values::U64(&self.wide),
+            Type::U32(_) => Values::U32(&self.narrow),
+            Type::Bool(_) => Values::Bool(&self.flags),
+            _ => Values::F64(&self.reals),
+        }
+    }
+}
+
+/// A Parquet batch takes the heap that it reserves, and not much less: every value of its
+/// columns distinct, one column or two, on both sides of the sizes where its hash table and its
+/// keys double, its dictionary is full, and the buffer of its last page is. The reservation is
+/// at most `percent` of the heap: more for text, for what doubles is reserved at the most that
+/// it can grow to, and a page beside, for a system that copies a block to resize it. Where most
+/// values repeat it stays enough.
+fn a_parquet_batch_takes_what_it_reserves() {
+    // Heap outside the ledger, so that what the batch does not take of its own is seen.
+    let ballast = std::hint::black_box(vec![1_u8; 64 * MIB]);
+    let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("heap-batch-{}", std::process::id()));
+    for (ty, rows, long, percent) in [
+        (Type::U32(false), 1 << 14, 0, 105),
+        (Type::U32(false), 1 << 16, 0, 103),
+        (Type::U32(true), 1 << 18, 0, 103),
+        (Type::U64(true), 57_000, 0, 112),
+        (Type::U64(true), 1 << 16, 0, 103),
+        (Type::F64(false), 1 << 16, 0, 103),
+        (Type::F64(false), 101 * 10_240, 0, 103),
+        (Type::Bool(false), 1 << 14, 0, 110),
+        (Type::Bool(true), 101 * 10_240, 0, 103),
+        (Type::Text(true), 17_000, 40, 130),
+        (Type::Text(true), 4 * 17_408, 58, 110),
+        (Type::Text(true), 1 << 16, 100, 124),
+        (Type::Text(true), 1 << 14, 1000, 122),
+    ] {
+        for (columns, among) in [(1, u32::MAX), (2, u32::MAX), (2, 1000)] {
+            let column = Column::new(ty, rows, long, among);
+            let budget = Arc::new(Budget::new(u64::MAX));
+            let memory = Memory::from(Arc::clone(&budget));
+            let file = std::fs::File::create(&path).unwrap();
+            let names = &[("a", ty), ("b", ty)][..columns];
+            let mut table = TableWriter::create(file, Format::Parquet, names, &memory).unwrap();
+            let (before, held) = (now(), budget.used());
+            let measure = untracked::Measure::start();
+            table.write(&[column.values(); 2][..columns]).unwrap();
+            let peak = measure.peak().unwrap();
+            drop(measure);
+            table.finish().unwrap();
+            let reserved = budget.peak() - held;
+            let heap = (reserved + peak).checked_sub(before).unwrap();
+            let what = format!("{columns} of {rows} {ty:?}, {long}: {heap} of heap, {reserved}");
+            assert!(heap <= reserved + LARGE_BLOCK as u64, "{what}");
+            let about =
+                among < u32::MAX || 100 * reserved <= percent * heap + 100 * LARGE_BLOCK as u64;
+            assert!(about, "{what}");
+        }
+    }
+    std::fs::remove_file(path).unwrap();
+    drop(ballast);
 }
 
 /// `RssAnon` of this process, in bytes.

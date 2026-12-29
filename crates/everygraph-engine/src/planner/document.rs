@@ -340,6 +340,7 @@ pub(super) fn refusal(
                 && represent::derived(h.rep).is_some_and(|d| matches!(d.read, Read::Lists(_)))
         }),
         budget_bytes: full.budget,
+        free_bytes: free_for_none(full.machine.memory, full.budget, full.budget_from),
         smallest_budget_bytes: smallest,
         beyond_machine: !fits_machine(least_bytes),
         nodes: cost.nodes,
@@ -358,6 +359,17 @@ pub(super) fn refusal(
             RefusedAt::Before
         },
     )
+}
+
+/// The memory free on a machine of `memory`, when a `budget` that comes `from` the default is
+/// 0: less is free than the reserve of the process (P-11).
+pub(super) fn free_for_none(
+    memory: Option<SystemMemory>,
+    budget: u64,
+    from: Origin,
+) -> Option<u64> {
+    let none = budget == 0 && from == Origin::Default;
+    memory.filter(|_| none).map(|m| m.available())
 }
 
 /// The value of a parameter, as a way forward holds it.
@@ -397,6 +409,7 @@ impl Way {
             }
             Change::Machine(bytes) => kind("machine", &[("memory_bytes", json!(bytes))]),
             Change::Default => kind("default", &[]),
+            Change::ScratchOnDisk => kind("scratch_on_disk", &[]),
             Change::Lighter(name, lighter) => kind(
                 "lighter",
                 &[
@@ -428,6 +441,7 @@ impl Way {
                 keys.extend(threads.map(|t| ("threads", json!(t))));
                 kind("smallest", &keys)
             }
+            WayNote::Opens => kind("opens", &[]),
             WayNote::Enough(left) => kind("enough", &[("then", json!(left))]),
             WayNote::AtLeast(left) => kind("at_least", &[("then", json!(left))]),
             WayNote::ForAll(t) => kind("for_all", &[("threads", json!(t))]),
@@ -547,6 +561,7 @@ impl Refusal {
                     }
                     if let Some(named) = s.named {
                         cause["named"] = json!(match named {
+                            NamedBudget::Opening => "opening",
                             NamedBudget::Exact => "exact",
                             NamedBudget::OutAdjacency => "out_adjacency",
                             NamedBudget::Identifiers => "identifiers",
@@ -559,6 +574,9 @@ impl Refusal {
                     }
                     if let Some(counting) = &s.counting {
                         cause["checkpoint"] = counting_json(counting);
+                    }
+                    if let Some(free) = s.free_bytes {
+                        cause["free_bytes"] = json!(free);
                     }
                     cause["on_disk"] = json!(s.on_disk);
                     cause["beyond_machine"] = json!(s.beyond_machine);

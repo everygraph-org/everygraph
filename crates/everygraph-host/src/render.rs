@@ -664,10 +664,14 @@ fn plan_text(
             "the {} free now is less than the process's reserve",
             rough_size(f)
         )),
-        // A read has no default there: it asks for a budget, or takes the command line's.
-        None if from == "default" && doc["operation"] != "ingest" => {
-            Some("the smallest that fits: the system reports no memory figure".to_owned())
-        }
+        // A build finds what it needs as it reads its input.
+        None if from == "default" => Some(format!(
+            "{}: the system reports no memory figure",
+            match doc["operation"].as_str() {
+                Some("ingest") => "what it is found to need",
+                _ => "the smallest that fits",
+            }
+        )),
         _ => None,
     };
     if let Some(note) = note {
