@@ -3467,7 +3467,7 @@ Exit status
   0                     done, or a plan that fits
   1                     a file cannot be read or written, or is in the way
   2                     the command is wrong, or is not for this graph
-  3                     the input is not valid: its rows, its columns, its weights
+  3                     the input is not valid: its rows, columns or weights
   4                     not enough memory or disk, or a plan that does not fit
   5                     a file is damaged, or is no graph file
   6                     no such node
