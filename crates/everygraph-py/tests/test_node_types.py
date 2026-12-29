@@ -53,7 +53,7 @@ def test_an_identifier_of_two_types_is_refused_with_both(tmp_path):
         with pytest.raises(eg.UnknownNode):
             g.bfs(unknown, progress=False)
     films = g.pagerank(personalize=[("film", 1), ("film", 2)], progress=False)
-    assert rows(films) == rows(g.pagerank(personalize=["film:1", "film:2"], progress=False))
+    assert rows(films) == rows(g.pagerank(personalize=[("film", "1"), ("film", "2")], progress=False))
 
 
 def test_two_types_keep_identifiers_of_their_own_type(tmp_path):

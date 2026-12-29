@@ -142,6 +142,16 @@ Every other kind of identifier is in the order in which the input first names it
 
 A text and a table follow one rule.
 
+**Two types of node.** By default the source and the target are one set of nodes: the same
+identifier in the two columns is one node. `node_types=("user", "film")` / `--node-types user,film`
+names the nodes of the source and those of the target, and then each type has a set of its own
+(`eg-ids.md` § 1): user 1 and film 1 are two nodes, and no row is a self-loop. The nodes of the
+source come first in graph order. Each type has its own kind of identifier, chosen from its column
+alone. The rest of this document does not depend on it: a type changes no calculation. The first
+line `% bip` of a KONECT file says that its columns are two types: they are `left` and `right`,
+where the caller gives no names. A table of nodes does not say the type of each, so it is refused
+beside two types.
+
 **The lines of a text file.** The head of the file is its empty lines and its comments, the
 lines that start with `#` or `%` after any blanks, up to the header or the first row. After
 it every line that is not empty is a row, also one that starts with `#`. The comments are
@@ -284,12 +294,7 @@ with `skip_invalid=True`:
 - one without a header or a row: no byte, or comments alone. A header alone is an empty graph.
   The only line of a file is a header when it holds a name that a header has (case 1 above) or
   one that was asked for;
-- one of whose first 100 rows, when there are at least 10, fewer than 1 in 10 can be read;
-- a KONECT file of two kinds of node (`% bip`, then at most the kind of its weights; #984),
-  whose two kinds both count from 1. It is read when a prefix on the identifiers of one column
-  tells the two kinds apart: in the first 100 lines one column has only digits, and no
-  identifier of the other has only digits. A later row that breaks this is an invalid row
-  (step 1). Its identifiers are text, also where the prefix is `-`: `0` and `-0` are two nodes.
+- one of whose first 100 rows, when there are at least 10, fewer than 1 in 10 can be read.
 
 **Ids are never reused** (ADR 0003). A node id, once given, names the same identifier for the
 life of the file. The same holds for edge ids (`eg-columns.md` § 6). A graph of today does not

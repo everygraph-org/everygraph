@@ -344,11 +344,21 @@ Each is written once and holds everywhere. § 3 says only what is particular to 
   of Parquet, of 16 bytes, is the same as its text. One identifier of another form leaves all
   of them as they are written, and so does `ids="string"`. A table of the user's with the same
   addresses in mixed case (EIP-55) must be put in lowercase before a join.
-- **Two types of node in one table** (planned #984, ADR 0038), such as users and films that
-  both count from 1. `node_types=("user", "film")`, `--node-types user,film`: each column
-  has its own identifiers. A node is then `("film", 1)`, or `film:1` on the command line,
-  and each column of identifiers `X` in a result comes after a column `X_type`. Today the
-  two columns are one set, and the `nodes` line of the summary says so.
+- **Two types of node in one table** (ADR 0038), such as users and films that both count
+  from 1. `node_types=("user", "film")`, `--node-types user,film`: each column has its own
+  identifiers. A name has letters, digits, `_` and `-`. Without the option the two columns are
+  one set, and the summary says so, with the option. In a graph with types:
+  - a node is `("film", 1)`, or `film:1` on the command line and in a file of nodes. The type
+    may be left out where only one type has the identifier. Where two have it, the call is
+    refused with both (exit status 2). `film:1` is split at the first `:`, and only where the
+    part before it is one of the types;
+  - each column of identifiers `X` of a table comes after a column `X_type`: `node_type`,
+    `parent_type`, `source_type`. `node` has the values of the user's own column. Where one
+    type has integers and the other text, it is text. A table with a column `node` that is
+    given as a set of nodes is read with its column `node_type`, where it has one: so what
+    `--out` or a pipe wrote names the same nodes;
+  - a weight or a time that would be stored under the name of a column of types is refused
+    before the read.
 - **Node sets** (`Nodes` in the signatures), wherever a set of nodes is expected:
   - one identifier, a Python sequence or set of identifiers, or a NumPy array;
   - an Arrow or Polars array (planned #840);
@@ -1789,8 +1799,8 @@ shows the first `N` of them, with a column `rank`: `docs/ux-contract.md` § 6.6.
 shows the first ten without it. `--by COLUMN` ranks by another column, the highest first; in a
 pipe without `--top` it gives every row that has a value, in that order. `components`
 and `communities` print a row for each group, the largest first, with and without `--top`:
-the group of each node leaves through `--out`. `--node-type film`, the first rows of one
-type, is planned #984.
+the group of each node leaves through `--out`. In a graph with two types of node the rows of
+`--top` mix them.
 
 **The result document** holds the summary and the first rows, never the whole table. Its
 schema is closed, under the rules of compatibility of `docs/ux-contract.md` § 3.6. The
@@ -2066,6 +2076,20 @@ when there is none. Times are ISO 8601 in UTC.
         "self_loops": {"enum": ["drop", "keep", null]},
         "duplicates": {"enum": ["events", "collapse", "sum", null]},
         "ids": {"type": "string"},
+        "node_types": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "nodes", "ids"],
+            "properties": {
+              "name": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$"},
+              "nodes": {"$ref": "#/$defs/count"},
+              "ids": {"type": "string"}
+            }
+          }
+        },
         "weight": {"type": ["string", "null"]},
         "time": {"type": ["string", "null"]}
       }
@@ -2323,7 +2347,7 @@ stubs of § 3 and against `everygraph --json-usage`.
 | `time_format=`, `header=`, `skip_lines=`, `separator=`, `decimal=`; `--time-format`, `--header`, `--skip-lines`, `--separator`, `--decimal` | yes | — |
 | `self_loops=`, `duplicates=`, `ids=`; `--self-loops`, `--duplicates`, `--ids` | yes | — |
 | `weight=`, `--weight`, `--no-weight` | yes | 2 |
-| `node_types=`, `--node-types`; `node_type=` of `top()`, `--node-type` | planned #984 | — |
+| `node_types=`, `--node-types` | yes | — |
 | `sources=`, `--sources` of `reach` | planned #440 | — |
 | `damping=`, `tol=`, `max_iter=`, `precision=`; `--damping`, `--tol`, `--max-iter`, `--precision` | yes | — |
 | `personalize=`; `--personalize` | yes | — |
