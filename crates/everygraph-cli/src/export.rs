@@ -326,6 +326,11 @@ fn read_again<S: ByteSource + Sync>(
         _ => IdType::String,
     });
     let ids: Vec<IdType> = ids.collect();
+    // One option for the identifiers of every type.
+    let of_all = match ids.iter().all(|of| *of == ids[0]) {
+        true => ids[0],
+        false => IdType::String,
+    };
     // The sources of the edges are of the first type, and the targets of the other.
     let types: Vec<String> = dictionary.types().map(str::to_owned).collect();
     let types: Option<[String; 2]> = types.try_into().ok();
@@ -348,7 +353,7 @@ fn read_again<S: ByteSource + Sync>(
         of_types,
         (!graph.directed()).then(|| "--undirected".to_owned()),
         (keep && loops.is_none_or(|l| l.loops > 0)).then(|| "--self-loops keep".to_owned()),
-        (!understood).then(|| option("ids", ids[0].name())),
+        (!understood).then(|| option("ids", of_all.name())),
         free_output(out).map(|free| option("out", &free.display().to_string())),
     ];
     let options: Vec<&str> = options.iter().flatten().map(String::as_str).collect();
