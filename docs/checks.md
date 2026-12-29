@@ -48,10 +48,11 @@ run. `tools/status.py` shows which job is due.
 - **At any time:** `growth`, how the work of each operation grows with the graph
   (`bench/README.md`, "The check of growth"): two to four minutes, and here because a hosted
   runner has no counter of instructions; `gate merge --only oracle-seeded`; the planner's
-  builds, which the tier `pr` runs on fewer cases, `tier nightly -E
-  package(=everygraph-engine)&test(/^builds::/)`; `sizes`; and, after a merge that changes the
-  planner, memory accounting or a kernel, `matrix validation --shapes host --limit 32G --ops
-  OP…` on the operations that it reaches. One queued job covers every merge before it starts.
+  builds, which the tier `pr` runs on fewer cases,
+  `tier nightly -E package(=everygraph-engine)&test(/^builds::/)`; `sizes`; and, after a merge
+  that changes the planner, memory accounting or a kernel, `matrix validation --shapes host
+  --limit 32G --ops OP…` on the operations that it reaches. One queued job covers every merge
+  before it starts.
 - **Mutants** run at the end of a milestone, with the seeded bugs of `docs/close.md` step 8, and
   else when no other job waits. They cost hours. No pull request waits for them.
 - **`fuzz`** only reproduces a find of `fuzz.yml`.
