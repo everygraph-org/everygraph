@@ -240,6 +240,26 @@ each run. Papers and scripts have no browser. Its page in `preview/` comes first
 
 ---
 
+# How a table is read
+
+What the file decides is said, and what it does not decide is refused or said with the option for
+the opposite. The page is D11 of `preview/own-data.md`.
+
+- **The summary always has a line `header`.** A first line read as a row, or a first row read as
+  names, is one node less or two more, and no figure shows it. The option for the opposite is
+  under it only where the words of the file do not decide: a note that is always there is not
+  read.
+- **An end of the first line that is an end again makes it a row, before its other columns are
+  looked at.** In `anna,bruno,12 / bruno,carla,7` the ends say more than a third column.
+- **A weight written `1.500` in every row is refused, and not read as one of the two.** A sum
+  that is 1,000 times too small looks like a sum. One value that decides, `1.234,56` or `12.5`,
+  decides for the column.
+- **A date in the form of a country is refused with the formats that read it,** both when both
+  do. The engine never takes the more frequent one.
+- **`--header yes|no`, one option with a value,** and not `--no-header`: the opposite has a name.
+
+---
+
 # How the product is checked
 
 ## Checks that need people or hardware
