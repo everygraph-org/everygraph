@@ -326,7 +326,7 @@ fn up_to_date(
     let asked = Machine::probe().budget(args.common.memory.as_ref());
     let asked = asked.map_err(Failure::on_existing_file)?;
     let (graph, _budget) = crate::graph::open(output, &asked, |file| {
-        Opens::default().planned(file, ("ingest", false), false)
+        Opens::default().planned(file, "ingest", false)
     })?;
     let name = |p: &Path| {
         p.file_name()
@@ -378,7 +378,7 @@ pub(crate) fn call(args: &Args) -> Call {
 /// The failure of `refusal`, of the build of `args` before any work of it.
 pub(crate) fn refused(args: &Args, refusal: &Refusal) -> Failure {
     let python = args.asked().again();
-    failure::refused(refusal, PythonCall::Read(&python), &args.input)
+    failure::refused(refusal, PythonCall::Written(&python), &args.input)
 }
 
 /// The detail of a kept phase's line: what it made.
@@ -532,7 +532,7 @@ impl Run<'_> {
     /// Ends the job after `refusal`, of its build once it has its plain text.
     fn refused(&self, prepared: &Prepared, refusal: Refusal) -> Failure {
         let (input, python) = (&self.args.input, self.args.asked().again());
-        let asked = PythonCall::Read(&python);
+        let asked = PythonCall::Written(&python);
         let (refusal, document) = prepared.refused(refusal, asked, input);
         self.failed(failure::refusal(&refusal, &document, input), true)
     }

@@ -147,7 +147,7 @@ fn run(path: &Path, drop_results: bool, common: &Common) -> Result<u8, Failure> 
         None => Some(FileSink::open(path).map_err(busy)?),
         Some(_) => None,
     };
-    let file = graph::container(path)?;
+    let (_, file) = graph::map(path)?;
     let destination = out.cloned().unwrap_or_else(|| path.to_path_buf());
     let partial = everygraph_io::partial(&destination);
     let sink = FileSink::create(&partial).map_err(|e| failure::io("write", &partial, &e))?;
@@ -234,7 +234,7 @@ mod tests {
     fn a_copy_counts_the_bytes_that_it_writes() {
         let dir = Scratch::new("compact-bytes");
         let path = cycle(&dir, "g", (1_000, true), |i| i.to_string());
-        let file = graph::container(&path).unwrap();
+        let (_, file) = graph::map(&path).unwrap();
         let sections: u64 = file.entries().iter().map(|e| e.len).sum();
         let lines = Lines::new(PIPED, false);
         lines.start(Phase::told("copying", "bytes", Some(sections)));

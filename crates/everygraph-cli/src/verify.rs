@@ -90,14 +90,13 @@ fn run(path: &Path, options: &Args) -> u8 {
     };
     let shown = path.display().to_string();
     // What the other commands say of a file that they cannot open.
-    let (map, unopened) = match everygraph_host::map(path) {
+    let (file, unopened) = match everygraph_host::map(path) {
         Err(MapError::Io(e)) => {
             return (failure::io("read", path, &e).on_existing_file()).report(options.json);
         }
         Err(MapError::Container(e)) => (None, message::not_opened(&shown, &e)),
-        Ok((_, map)) => (Some(map), None),
+        Ok((_, file)) => (Some(file), None),
     };
-    let file = map.as_ref().and_then(|map| Container::open(map).ok());
     // The budget of the process, on one thread: `EVERYGRAPH_MEMORY`, else the default (P-11);
     // one above the machine is a usage error (P-16), as for the other commands.
     let given = crate::args::environment();
@@ -149,7 +148,7 @@ fn run(path: &Path, options: &Args) -> u8 {
 /// What the check of the file at `path` takes at `depth`: the deep one, what checks the blocks
 /// of `file`, its graph, and the check of its identifiers. The other checks take what the budget
 /// leaves them, and the report names the ones that it does not hold.
-fn needs(path: &Path, file: Option<&Container<&MmapSource>>, depth: Depth) -> Fixed {
+fn needs(path: &Path, file: Option<&Container<MmapSource>>, depth: Depth) -> Fixed {
     let checked = file
         .filter(|_| depth == Depth::Deep)
         .map(|file| Opening::default().checks(file).checked_identifiers(file));
@@ -157,7 +156,7 @@ fn needs(path: &Path, file: Option<&Container<&MmapSource>>, depth: Depth) -> Fi
         operation: "verify",
         holds: checked.map_or(Vec::new(), |checked| checked.most().to_vec()),
         files: FileBytes::mapped(path.metadata().map_or(0, |file| file.len())),
-        opens: false,
+        before: None,
     }
 }
 

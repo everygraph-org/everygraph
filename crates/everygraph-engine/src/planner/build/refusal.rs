@@ -35,6 +35,7 @@ pub(super) fn refusal(
         Some(
             NamedBudget::Exact
             | NamedBudget::Opening
+            | NamedBudget::Nodes
             | NamedBudget::FirstCount
             | NamedBudget::ThisRun,
         ) => StillNeeds::Nothing,

@@ -318,7 +318,7 @@ fn case(dir: &Path, name: &str, (args, variable): (Vec<String>, bool), graph: &s
 
 /// `info`, `export` to each format, `verify`, shallow and deep, `compact`: each command that
 /// works on a graph and runs no operation completes at the second try, for what it takes is
-/// known before it starts.
+/// known before it starts: of an export, from the statistics and the dictionary of its graph.
 #[test]
 fn every_command_on_a_graph_completes_at_the_budget_that_its_refusal_names() {
     let dir = support::dir("budgets", "commands");
@@ -347,7 +347,7 @@ fn every_command_on_a_graph_completes_at_the_budget_that_its_refusal_names() {
                 args.push("--overwrite".to_owned());
             }
             let name = format!("{}{output}-{graph}", words.join(""));
-            case(&dir, &name, (args, variable), graph).completes(3);
+            case(&dir, &name, (args, variable), graph).completes(2);
         }
         seen.insert(words[0].clone());
     }
@@ -356,8 +356,8 @@ fn every_command_on_a_graph_completes_at_the_budget_that_its_refusal_names() {
 
 /// Every call of the registry on `graph`, whose node `node` it takes, with each of its flags
 /// and with a set of nodes for the option that reads one, its rows in a document and, one kind
-/// a call, ranked or in a file: it completes at the budgets that its refusals name, and is
-/// refused before its work.
+/// a call, ranked or in a file: it completes at the budgets that its refusals name, at the first
+/// of them in one try, and is refused before its work.
 fn every_operation(name: &str, graph: &str, node: &str) {
     let dir = support::dir("budgets", name);
     graphs(&dir);
@@ -396,7 +396,9 @@ fn every_operation(name: &str, graph: &str, node: &str) {
                 continue;
             }
             for case in [plain, of(outputs[ran % outputs.len()])] {
-                let refusals = case.completes(5);
+                let refusals = case.completes(4);
+                let first = named(&refusals[0], false).swap_remove(0);
+                assert!(case.refused(&first.words).is_none(), "{case}: {first:?}");
                 // Only the lists of the next level are not known before the run.
                 let before = refusals.iter().all(|refusal| refusal["when"].is_null());
                 assert!(before || args[1] == "communities", "{case}: {refusals:?}");
@@ -777,6 +779,7 @@ fn the_smallest_budget_holds_the_open_graph_and_the_printed_rows() {
 
     use everygraph_core::{Budget, Memory};
     use everygraph_host::GraphFile;
+    use everygraph_io::MmapSource;
 
     // What the process may allocate beyond its ledger: the counted allocator's resolution,
     // a block below `LARGE_BLOCK` that each thread of the run, and the calling thread,
@@ -798,8 +801,8 @@ fn the_smallest_budget_holds_the_open_graph_and_the_printed_rows() {
         let path = dir.join("g.eg");
         let budget = Arc::new(Budget::new(u64::MAX));
         let memory = Memory::from(Arc::clone(&budget));
-        let (handle, map) = everygraph_host::map(&path).unwrap();
-        let file = GraphFile::open(map, Some((path, handle)), &memory).unwrap();
+        let (on, file) = everygraph_host::map::<MmapSource>(&path).unwrap();
+        let file = GraphFile::open(file, Some((path, on)), &memory).unwrap();
         let indexes = budget.used();
         let _dictionary = file.graph().dictionary(&memory).unwrap();
         (indexes, budget.used())

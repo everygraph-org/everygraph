@@ -57,8 +57,8 @@ pub enum PythonCall<'a> {
     /// An operation: its ways name the parameters every call gives and the flags it
     /// sets (`g.bfs(source, memory="6GB")`).
     Call(&'a Operation),
-    /// A read, as it was asked in Python: `eg.read("edges.csv")`.
-    Read(&'a str),
+    /// A read or an opening, as it was written in Python: `eg.read("edges.csv")`.
+    Written(&'a str),
 }
 
 impl PythonCall<'_> {
@@ -67,7 +67,7 @@ impl PythonCall<'_> {
     pub fn text(self) -> String {
         match self {
             Self::Call(call) => format!("g.{}({})", call.name(), python(call, &[]).join(", ")),
-            Self::Read(read) => read.to_owned(),
+            Self::Written(call) => call.to_owned(),
         }
     }
 
@@ -435,6 +435,10 @@ fn needs(d: &Value) -> (String, String) {
             "needs at least {needs} to open the graph: {}",
             parts_words(&cause["parts"], d)
         ),
+        "nodes" => format!(
+            "needs at least {needs} for the nodes that it was given: {}",
+            parts_words(&cause["parts"], d)
+        ),
         "out_adjacency" => {
             format!("needs at least {needs} for its out-adjacency, now counted exactly")
         }
@@ -763,7 +767,15 @@ fn note(n: &Value) -> String {
             }
             text
         }
-        "opens" => "opens the graph; the run may need more".to_owned(),
+        "opens" => {
+            let run = match n["run_needs"].as_str() {
+                Some("this") => "the run needs about this",
+                Some("less") => "about enough for the run",
+                _ => "the run may need more",
+            };
+            format!("opens the graph; {run}")
+        }
+        "holds_nodes" => "holds the nodes; the run may need more".to_owned(),
         "enough" => match n["then"].as_str() {
             Some(left) => format!("enough, whatever the size of {left}"),
             None => "enough for sure".to_owned(),

@@ -159,16 +159,16 @@ pub use choose::Supply;
 use choose::{Supplies, choose, out_lists_alone, reads_kept};
 pub use cost::advice;
 pub use document::{rounded, rounded_down};
-pub use fixed::Fixed;
+pub use fixed::{Before, Fixed};
 pub use read_mode::{Passes, ReadAgain, opened_files};
 use read_mode::{ReadWhy, Resident};
 use refusal::NamedBudget;
 pub use refusal::{
-    Breakdown, CannotRun, Cause, Change, Part, Refusal, RefusedAt, Shortfall, StillNeeds, Way,
-    WayNote,
+    Breakdown, CannotRun, Cause, Change, Part, Refusal, RefusedAt, RunNeeds, Shortfall, StillNeeds,
+    Way, WayNote,
 };
 pub use request::{
-    Force, GraphFacts, Held, Keep, Machine, Origin, Request, RunCounts, Stored, Tier,
+    Force, GraphFacts, Held, IndexFacts, Keep, Machine, Origin, Request, RunCounts, Stored, Tier,
 };
 pub use stage::{Estimate, Phase, PlanHolder, Stage};
 use stage::{OPENING, RESULT, total};

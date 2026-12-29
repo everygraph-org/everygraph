@@ -332,9 +332,9 @@ def open(  # noqa: A001 - the approved name (docs/api-sketch.md § 3.1)
         >>> g = eg.open("friends.eg")
     """
     _threads(threads)
-    budget = _memory(memory)[0]
-    with _errors.translated("open", f"eg.open({str(path)!r})"):
-        native = _native.open(pathlib.Path(path), budget)
+    call = f"eg.open({json.dumps(str(path))})"
+    with _errors.translated("open", call):
+        native = _native.open(pathlib.Path(path), _memory(memory), call)
     return Graph(native, memory=memory, threads=threads, temp_dir=temp_dir, given_in="eg.open")
 
 
@@ -449,14 +449,15 @@ class Graph(Operations):
         """What a call of the extension for `operation` runs in."""
         return _errors.translated(operation, f"g.{operation}()", self._where(), tell=tell)
 
-    def _nodes(self, nodes: Node | Iterable[Node], operation: str, name: str, *,
+    def _nodes(self, nodes: Node | Iterable[Node], operation: str, name: str, memory: Size | None, *,
                rows: bool = False) -> tuple[_native.Nodes, int]:
-        """The nodes `nodes`, the parameter `name` of `operation`, as the engine takes them, and how many of them
-        are not in the graph: with `rows` each is a row of the result; else they are a set,
-        in which an unknown one raises."""
+        """The nodes `nodes`, the parameter `name` of `operation`, as the engine takes them within the `memory` of
+        the call, and how many of them are not in the graph: with `rows` each is a row of the
+        result; else they are a set, in which an unknown one raises."""
         keys = _keys(nodes, operation)
+        budget = self._budget(memory)
         with self._calling(operation):
-            found, unknown, first = self._native.node_list(keys, rows)
+            found, unknown, first = self._native.node_list(keys, rows, operation, budget)
         if first is not None and not rows:
             fields = {"node": str(keys[first]), "unknown": unknown, "given": len(keys)}
             raise _errors.native("UnknownNode", fields, operation, f"g.{operation}()", self._where())
@@ -479,18 +480,24 @@ class Graph(Operations):
         if force is not None and not isinstance(force, dict):
             raise TypeError("_force must be a dict of the choices to force")
 
-        def pick(argument: Any, given: Any, variable: str, parse: Callable[[Any], int]) -> tuple[int | None, str]:
-            for value, origin in ((argument, "argument"), (given, self._given_in),
-                                  (os.environ.get(variable), "environment")):
-                if value is not None:
-                    return parse(value), origin
-            return None, "default"
-
-        _process()
-        budget = pick(run["memory"], self._memory, "EVERYGRAPH_MEMORY", _parse_size)
-        pool = pick(run["threads"], self._threads, "EVERYGRAPH_THREADS", _thread_count)
+        budget = self._budget(run["memory"])
+        pool = self._pick(run["threads"], self._threads, "EVERYGRAPH_THREADS", _thread_count)
         forced = None if force is None else {str(k): str(v) for k, v in force.items()}
         return (*budget, *pool, run["dry_run"], run["keep"], run["recompute"], forced)
+
+    def _pick(self, argument: Any, given: Any, variable: str, parse: Callable[[Any], int]) -> tuple[int | None, str]:
+        """A setting of a call and where it came from: the `argument`, what the graph was `given` when
+        it was obtained, the environment, or `None` for the planner's default."""
+        for value, origin in ((argument, "argument"), (given, self._given_in),
+                              (os.environ.get(variable), "environment")):
+            if value is not None:
+                return parse(value), origin
+        return None, "default"
+
+    def _budget(self, memory: Size | None) -> tuple[int | None, str]:
+        """The budget of a call given `memory`."""
+        _process()
+        return self._pick(memory, self._memory, "EVERYGRAPH_MEMORY", _parse_size)
 
     def _meta(self, operation: str, parameters: dict[str, Any], took: float, peak: int, projection: bool = False,
               weight: str | None = None, **more: Any) -> dict[str, Any]:
@@ -534,9 +541,10 @@ class Graph(Operations):
             value = values[param["name"]]
             if param["name"] == op["rows"] and value is not None:
                 parameters[param["name"]] = True
-                native[param["name"]], more["unknown"] = self._nodes(value, name, param["name"], rows=True)
+                native[param["name"]], more["unknown"] = \
+                    self._nodes(value, name, param["name"], run["memory"], rows=True)
             else:
-                parameters[param["name"]], native[param["name"]] = self._value(name, param, value)
+                parameters[param["name"]], native[param["name"]] = self._value(name, param, value, run["memory"])
         for flag, _ in op["flags"]:
             if not isinstance(values[flag], bool):
                 raise TypeError(f"{flag} must be True or False")
@@ -553,15 +561,15 @@ class Graph(Operations):
                           lambda settings, events: self._native.run(name, native, settings, events, typed),
                           order, **more)
 
-    def _value(self, operation: str, param: dict[str, Any], value: Any) -> tuple[Any, Any]:
+    def _value(self, operation: str, param: dict[str, Any], value: Any, memory: Size | None) -> tuple[Any, Any]:
         """The value of `param` as the result records it, and as the engine takes it: a
-        node by its dense id, a node set by theirs. Checks it against the parameter's type
-        and range."""
+        node by its dense id, a node set by theirs, within the `memory` of the call. Checks it
+        against the parameter's type and range."""
         name, kind = param["name"], param["type"]
         if param["column"]:
             return value, value
         if kind == "nodes":
-            return value is not None, None if value is None else self._nodes(value, operation, name)[0]
+            return value is not None, None if value is None else self._nodes(value, operation, name, memory)[0]
         if value is None and not param["required"] and param["default"] is None:
             return None, None
         if kind == "choice":

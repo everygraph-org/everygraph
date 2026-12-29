@@ -31,6 +31,7 @@ pub mod build;
 pub mod document;
 pub mod explain;
 pub mod message;
+mod opening;
 pub mod progress;
 pub mod render;
 pub mod table;
@@ -47,16 +48,20 @@ use everygraph_core::{
 };
 use everygraph_format::adjacency::AdjacencyEvents;
 use everygraph_format::container::{Container, ContainerError, Provenance, Section, Writer};
-use everygraph_ingest::build::OUT_DATA;
-use everygraph_ingest::graph::{Graph, OpenError, Opening, Stats};
+use everygraph_ingest::graph::{Graph, OpenError, Recorded, Stats};
 use everygraph_io::{FileRange, FileSink, FileSource, MmapSource};
 use everygraph_kernels::edge_map::Error as KernelError;
 use everygraph_kernels::operation::Representation;
 
 use everygraph_engine::hints::Hints;
-use everygraph_engine::planner::{self, Fixed, Keep, Machine, Plan, Refusal, Request};
+use everygraph_engine::planner::{
+    self, GraphFacts, IndexFacts, Keep, Machine, Plan, Refusal, Request,
+};
 use everygraph_engine::run::{self, Call, FileAdjacency, RunError, Session, Table};
 use everygraph_engine::weights::PairColumns;
+use everygraph_format::adjacency::{DegreeProfile, InLists};
+
+pub use opening::{Opens, refused_ahead};
 
 /// Why the file at a path could not be mapped.
 #[derive(Debug)]
@@ -108,15 +113,19 @@ fn stream_of(_: std::fs::FileType) -> Option<&'static str> {
     None
 }
 
-/// The file at `path`, held open, and its committed part, mapped: the range a probe of
-/// its header and table of contents gives.
+/// The file at `path`, held open, and the commit that it is now, on a map of its committed
+/// part: its header and its table of contents are read here once, so that a commit by
+/// another writer changes nothing of what is read of it from here on.
 ///
 /// # Errors
 ///
 /// [`MapError::Io`] for a file that cannot be read (a directory and a pipe included);
 /// [`MapError::Container`] for one that is not a committed container, and for one that ends
 /// before its committed part does: [`ReadError::OutOfBounds`].
-pub fn map(path: &Path) -> Result<(File, MmapSource), MapError> {
+pub fn map<S>(path: &Path) -> Result<(File, Container<S>), MapError>
+where
+    S: ByteSource + From<MmapSource>,
+{
     let file = no_file(path)
         .and_then(|()| File::open(path))
         .map_err(MapError::Io)?;
@@ -125,9 +134,8 @@ pub fn map(path: &Path) -> Result<(File, MmapSource), MapError> {
         .and_then(FileSource::from_file)
         .map_err(MapError::Io)?;
     let source_len = probe.len();
-    let range = Container::open(probe)
-        .map_err(MapError::Container)?
-        .stable_range();
+    let commit = Container::open(probe).map_err(MapError::Container)?;
+    let range = commit.stable_range();
     if range.end > source_len {
         let cut = ReadError::OutOfBounds {
             offset: range.start,
@@ -137,7 +145,8 @@ pub fn map(path: &Path) -> Result<(File, MmapSource), MapError> {
         return Err(MapError::Container(ContainerError::Read(cut)));
     }
     let map = MmapSource::from_file_range(&file, range).map_err(MapError::Io)?;
-    Ok((file, map))
+    let commit = commit.with_source(map.into());
+    Ok((file, commit.map_err(MapError::Container)?))
 }
 
 /// The variable that makes [`machine`] plan for pages of its size in bytes, as a Unix
@@ -203,57 +212,6 @@ fn test_page(text: &str, real: everygraph_core::Rounding) -> Option<everygraph_c
         .then_some(everygraph_core::Rounding { from: large, page })
 }
 
-/// What a command opens of a graph file, beside the index of each adjacency.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Opens {
-    /// What its calls are planned from ([`GraphFile::open`]).
-    pub calls: bool,
-    /// The identifiers of its nodes ([`Graph::dictionary`]).
-    pub identifiers: bool,
-    /// The most bytes that the sets of nodes of its call take while they are read, and those
-    /// that they then hold.
-    pub sets: (u64, u64),
-    /// The number of events of its entries ([`Graph::events`]).
-    pub events: bool,
-}
-
-impl Opens {
-    /// What opening `file` takes, in the order that the commands open it.
-    pub fn opening<S: ByteSource>(self, file: &Container<S>) -> Opening {
-        let mut opening = Opening::default().graph(file);
-        if self.calls {
-            let (most, kept) = PairColumns::opening(file);
-            opening = opening.stats(file).with("weight columns", most, kept);
-        }
-        if self.identifiers {
-            opening = opening.identifiers(file);
-        }
-        opening = opening.with("set of nodes", self.sets.0, self.sets.1);
-        if self.events {
-            opening = opening.events(file);
-        }
-        opening
-    }
-
-    /// The opening of `file` as the planner refuses it: for `operation`, what asks for it, a
-    /// file or a graph `in_memory`. With `run`, the operation is planned once the graph is
-    /// open, and may need more.
-    pub fn planned<S: ByteSource>(
-        self,
-        file: &Container<S>,
-        (operation, run): (&'static str, bool),
-        in_memory: bool,
-    ) -> Fixed {
-        let data = file.get(OUT_DATA).map_or(0, |entry| entry.len);
-        Fixed {
-            operation,
-            holds: self.opening(file).most().to_vec(),
-            files: planner::opened_files(file.source().len(), data, in_memory),
-            opens: run,
-        }
-    }
-}
-
 /// A graph opened for calls: the graph of a `.eg` file, or of bytes in memory.
 #[expect(
     missing_debug_implementations,
@@ -267,7 +225,7 @@ pub struct GraphFile<S: ByteSource> {
     pairs: PairColumns,
     /// What the planner reads of it, but whether it keeps a result and what the page
     /// cache holds.
-    facts: planner::GraphFacts,
+    facts: GraphFacts,
     path: Option<PathBuf>,
     /// The file, held open, and its data part for the streams of a plan; `None` for a
     /// graph in memory.
@@ -290,19 +248,19 @@ impl From<OpenError> for FileError {
 }
 
 impl<S: ByteSource + Sync> GraphFile<S> {
-    /// Opens the graph of `source` under `memory`: the file at `path`, open as `file`,
-    /// or a graph in memory.
+    /// Opens the graph of `file` under `memory`: that of the file `disk`, its path and the
+    /// file held open ([`map`]), or a graph in memory.
     ///
     /// # Errors
     ///
-    /// [`FileError::Open`] as [`Graph::open`] and [`Graph::stats`];
+    /// [`FileError::Open`] as [`Graph::of`] and [`Graph::stats`];
     /// [`FileError::Io`] when the data part cannot be read from the file.
     pub fn open(
-        source: S,
+        file: Container<S>,
         disk: Option<(PathBuf, File)>,
         memory: &Memory,
     ) -> Result<Self, FileError> {
-        let graph = Graph::open(source, memory)?;
+        let graph = Graph::of(file, memory)?;
         // A file without statistics counts its degrees in one parallel pass.
         let (stats, in_stats) =
             par::in_call(|| Ok::<_, OpenError>((graph.stats(memory)?, graph.in_stats(memory)?)))
@@ -312,18 +270,15 @@ impl<S: ByteSource + Sync> GraphFile<S> {
             RunError::Stored(e) => e.into(),
             e => OpenError::Read(ReadError::Backend(e.to_string().into())),
         })?;
-        let shown = disk.as_ref().map(|(p, _)| p.display().to_string());
-        let bytes = graph.container().source().len();
-        let mut facts = planner::GraphFacts {
-            directed: graph.directed(),
-            in_memory: disk.is_none(),
-            ..planner::GraphFacts::of(graph.index(), &stats.profile, shown, bytes, graph.edges())
-        }
-        .with_in_size(stats.in_lists);
-        if let (Some(inn), Some(in_stats)) = (graph.in_index(), &in_stats) {
-            facts = facts.with_in(inn, &in_stats.profile);
-        }
-        facts = facts.with_pairs(&pairs);
+        let inn = graph.in_index().zip(in_stats.as_ref());
+        let mut facts = facts_of(
+            graph.container(),
+            (graph.directed(), graph.edges()),
+            disk.as_ref().map(|(path, _)| path.as_path()),
+            (graph.index().into(), &stats.profile, stats.in_lists),
+            inn.map(|(index, stats)| (index.into(), &stats.profile)),
+        )
+        .with_pairs(&pairs);
         facts.held += graph.container().held_bytes();
         let (path, disk) = match disk {
             Some((path, file)) => {
@@ -356,7 +311,7 @@ impl<S: ByteSource + Sync> GraphFile<S> {
     }
 
     /// What the planner reads of the graph.
-    pub fn facts(&self) -> &planner::GraphFacts {
+    pub fn facts(&self) -> &GraphFacts {
         &self.facts
     }
 
@@ -383,6 +338,56 @@ impl<S: ByteSource + Sync> GraphFile<S> {
         }
         mapped_resident(file)
     }
+}
+
+/// What the planner reads of the graph of `file`, `directed` or not and of so many edges: the file
+/// at `path`, or a graph in memory; from the index and the degree counts of its out-adjacency, with
+/// the size of its in-lists where they say it, and of its in-adjacency where it has one.
+fn facts_of<S: ByteSource>(
+    file: &Container<S>,
+    (directed, edges): (bool, u64),
+    path: Option<&Path>,
+    (out, degrees, in_lists): (IndexFacts, &DegreeProfile, Option<InLists>),
+    inn: Option<(IndexFacts, &DegreeProfile)>,
+) -> GraphFacts {
+    let shown = path.map(|path| path.display().to_string());
+    let facts = GraphFacts {
+        directed,
+        in_memory: path.is_none(),
+        ..GraphFacts::of(out, degrees, shown, file.source().len(), edges)
+    }
+    .with_in_size(in_lists);
+    match inn {
+        Some((index, degrees)) => facts.with_in(index, degrees),
+        None => facts,
+    }
+}
+
+/// The plan of `op` on `machine` as `request` asks, from `facts` and from what `file`, the graph
+/// at `path` or in memory, says of its results now; its data part offers `stream`.
+fn plan_of<S: ByteSource>(
+    file: &Container<S>,
+    mut facts: GraphFacts,
+    (path, stream): (Option<&Path>, Option<&FileRange>),
+    (op, request): (&Call, &Request),
+    machine: &Machine,
+) -> Result<Plan, PlanError> {
+    let (directed, nodes) = (facts.directed, facts.nodes);
+    facts.stored = stream.map(|stream| planner::Stored::of(stream));
+    facts.hints = Hints {
+        pairs: std::mem::take(&mut facts.hints.pairs),
+        ..Hints::of(file, directed, nodes).map_err(|e| PlanError::Run(RunError::Stored(e)))?
+    };
+    let kept = match request.keep {
+        Keep::Keep => run::kept(file, op, directed, nodes).map_err(PlanError::Run)?,
+        Keep::Apart | Keep::Again => None,
+    };
+    facts.kept = kept.is_some();
+    facts.read_only = path.is_some_and(read_only);
+    facts.table_bytes = file.table_bytes();
+    planner::plan(op, &facts, machine, request)
+        .map(|plan| plan.with_measured(kept))
+        .map_err(PlanError::Refused)
 }
 
 /// [`GraphFile::resident`] of `file`, from `/proc/self/smaps`: the maps of its device and
@@ -448,9 +453,8 @@ type Opened<'a> = (AdjacencyEvents<'a>, Reservation);
 )]
 pub struct DataParts<'a, S: ByteSource> {
     file: &'a GraphFile<S>,
-    /// The budget of a graph opened for this one call, and the bytes the caller takes
-    /// after the run.
-    call: Option<(&'a Budget, u64)>,
+    /// The budget of a graph opened for this one call.
+    call: Option<&'a Budget>,
     results: Option<Container<S>>,
     out: Section<'a, S>,
     inn: Option<Section<'a, S>>,
@@ -501,15 +505,12 @@ impl<'a, S: ByteSource + Sync> DataParts<'a, S> {
 
     /// The same parts, of a graph opened for this one call in `budget`: its plan counts
     /// the most `budget` held so far, the opening of the graph included
-    /// ([`planner::GraphFacts::opened`]), as held for the whole call
-    /// ([`planner::GraphFacts::held`]) all it holds now, the graph's and what the caller holds
-    /// beside it, and in a stage after the run ([`Request::after`]) `after` bytes more
-    /// that the caller takes in the same ledger once the run is done and its grant is
-    /// dropped (the rows it prints).
+    /// ([`GraphFacts::opened`]), and as held for the whole call ([`GraphFacts::held`]) all it
+    /// holds now, the graph's and what the caller holds beside it.
     #[must_use]
-    pub fn one_call(self, budget: &'a Budget, after: u64) -> Self {
+    pub fn one_call(self, budget: &'a Budget) -> Self {
         Self {
-            call: Some((budget, after)),
+            call: Some(budget),
             ..self
         }
     }
@@ -553,42 +554,25 @@ impl<'a, S: ByteSource + Sync> DataParts<'a, S> {
         &self,
         op: &Call,
         session: &Session,
-        mut request: Request,
+        request: Request,
         (root, own): (&Budget, u64),
         machine: &Machine,
     ) -> Result<Plan, PlanError> {
-        let graph = &self.file.graph;
         let lists = self.lists();
         let mut facts = self.file.facts.clone();
-        facts.stored = self.file.stream().map(|s| planner::Stored::of(s));
-        facts.hints = Hints {
-            pairs: std::mem::take(&mut facts.hints.pairs),
-            ..Hints::of(lists.file, graph.directed(), graph.nodes())
-                .map_err(|e| PlanError::Run(RunError::Stored(e)))?
-        };
         match self.call {
-            Some((budget, after)) => {
+            Some(budget) => {
                 facts.opened = budget.peak();
                 facts.held = budget.used();
-                request.after = after;
             }
             None => facts.held += self.held() + op.args().nodes_bytes(),
         }
-        let kept = match request.keep {
-            Keep::Keep => run::kept(lists.file, op, graph.directed(), graph.nodes())
-                .map_err(PlanError::Run)?,
-            Keep::Apart | Keep::Again => None,
-        };
-        facts.kept = kept.is_some();
-        facts.read_only = self.file.path().is_some_and(read_only);
-        facts.table_bytes = lists.file.table_bytes();
         // A call plans against what the process's ledger has left, beside what this graph
         // and its session hold already, which the plan counts (ADR 0031, "The guarantee of
         // memory").
         let request = session.request(&lists, request).within(root, own);
-        planner::plan(op, &facts, machine, &request)
-            .map(|p| p.with_measured(kept))
-            .map_err(PlanError::Refused)
+        let on = (self.file.path(), self.file.stream());
+        plan_of(lists.file, facts, on, (op, &request), machine)
     }
 }
 

@@ -270,8 +270,10 @@ offset  size  field
                            keys unique and in increasing byte order
 ```
 
-The record ends exactly at the section's end. A reader refuses a record longer than 16 MiB
-before reading it. The operation that writes a record chooses the values, which are text. For
+The record ends exactly at the section's end. A reader refuses a record longer than 64 KiB
+before reading it, and no writer writes one: a name of a column is a part of the name of a
+section, and a build of many files has one input for all of them (below). So a record is read in
+a fixed amount of memory. The operation that writes a record chooses the values, which are text. For
 its input file the build writes the algorithm `xxh3-128-first-last-1MiB`: XXH3-128 of the first
 and the last MiB of the file, or of the whole file up to 2 MiB, least significant byte first.
 
@@ -681,7 +683,7 @@ field refers to, and every bound is checked before the allocation or the read: t
 header read is fixed (4,224 bytes); the TOC is read only once a valid header points to
 it and is at most 16 MiB; entries and names are counted against the TOC's own length
 (§ 4), so what a reader holds after opening is linear in the TOC; a provenance record is at
-most 16 MiB and at most its section; sections are hashed and copied in bounded pieces,
+most 64 KiB and at most its section; sections are hashed and copied in bounded pieces,
 never read whole for the container's sake; the values of its blocks are held only for a
 section that lies inside the file, 1/32,768 of it (§ 3.1); and no pointer is followed
 from a section to another section, so nothing is read twice or recursively.

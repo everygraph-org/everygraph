@@ -15,7 +15,7 @@ use std::path::Path;
 use everygraph_core::{ByteSource, InsufficientBudget, Memory, MemoryKind, NodeArray, Reservation};
 use everygraph_engine::run::{Column, Table, Validity};
 use everygraph_host::message;
-use everygraph_host::table::{BATCH, Ids, Nodes, WriteError, write_rows};
+use everygraph_host::table::{BATCH, IdForm, Ids, Nodes, WriteError, write_rows};
 use everygraph_ingest::ids::DictionaryError;
 use everygraph_io::table::{Format, TableError, Type};
 use everygraph_kernels::operation::{Call, Shape};
@@ -147,7 +147,7 @@ impl Shown<'_> {
                 .columns()
                 .filter(|(_, c, _)| matches!(c, Column::Node(_)))
                 .count();
-        let text = ids * nodes.longest().map_err(corrupt)?;
+        let text = ids * nodes.form().map_err(corrupt)?.longest;
         memory
             .reserve(
                 "a batch of rows",
@@ -436,26 +436,22 @@ fn printing_bytes(rows: usize, text: usize, aligned: bool) -> u64 {
 /// rows are `printed`, the table of the groups, which has at most a group for each node
 /// ([`Table::groups`]), or with `ranked` the order of every row that `Table::first` sorts,
 /// where each is a node. A name of no format is refused before the plan.
-///
-/// # Errors
-///
-/// The keys of the identifiers could not be read.
-pub(crate) fn rows_bytes<S: ByteSource>(
-    nodes: &Nodes<'_, S>,
+pub(crate) fn rows_bytes(
+    ids: &IdForm,
     call: &Call,
     (rows, directed): (usize, bool),
     (shown, printed, ranked, aligned): (usize, bool, bool, bool),
     out: Option<&Path>,
-) -> Result<u64, DictionaryError> {
-    let longest = nodes.longest()?;
-    let batch = [false, true]
+) -> u64 {
+    let longest = ids.longest;
+    [false, true]
         .into_iter()
         .map(|in_lists| {
             let schema = call.result(Shape { directed, in_lists });
-            let columns: Vec<Type> = std::iter::once(nodes.file_type(false))
-                .chain(schema.columns.iter().map(|c| nodes.column_type(c)))
+            let columns: Vec<Type> = std::iter::once(ids.file_type(false))
+                .chain(schema.columns.iter().map(|c| ids.column_type(c)))
                 .collect();
-            let ids = 1 + schema
+            let named = 1 + schema
                 .columns
                 .iter()
                 .filter(|c| c.ty == ResultColumnType::Node)
@@ -469,41 +465,36 @@ pub(crate) fn rows_bytes<S: ByteSource>(
                 _ if ranked => size_of::<u64>() as u64,
                 _ => 0,
             };
-            printing_bytes(shown, ids * longest, aligned) + writer + rows as u64 * order
+            printing_bytes(shown, named * longest, aligned) + writer + rows as u64 * order
         })
         .max()
-        .unwrap_or(0);
-    Ok(batch)
+        .unwrap_or(0)
 }
 
 /// The bytes that `out` takes with the result of `call` on a graph of `rows` nodes and
 /// `edges` edges, `directed` or not, as its format estimates them before any value is known
 /// (`Format::file_bytes`): an integer has no more digits than the number of edges.
-///
-/// # Errors
-///
-/// The keys of the identifiers could not be read.
-pub(crate) fn file_bytes<S: ByteSource>(
+pub(crate) fn file_bytes(
     out: &Path,
-    nodes: &Nodes<'_, S>,
+    ids: &IdForm,
     call: &Call,
     (rows, edges, directed): (u64, u64, bool),
-) -> Result<u64, DictionaryError> {
-    let identifier = nodes.average()?;
+) -> u64 {
+    let identifier = ids.average;
     let digits = |n: u64| u64::from(n.max(1).ilog10()) + 1;
     let most = [false, true].into_iter().filter_map(|in_lists| {
         let schema = call.result(Shape { directed, in_lists });
-        let mut columns = vec![("node", nodes.file_type(false), identifier)];
+        let mut columns = vec![("node", ids.file_type(false), identifier)];
         columns.extend(schema.columns.iter().map(|c| {
             let characters = match c.ty {
                 ResultColumnType::Node => identifier,
                 _ => digits(rows.max(edges)),
             };
-            (c.name, nodes.column_type(c), characters)
+            (c.name, ids.column_type(c), characters)
         }));
         Some(Format::of(out)?.file_bytes(&columns, rows, BATCH as u64))
     });
-    Ok(most.max().unwrap_or(0))
+    most.max().unwrap_or(0)
 }
 
 /// The decimals of a floating-point column among the rows `rows` shows, 0 for another
@@ -772,13 +763,14 @@ pub(crate) mod tests {
             let path = cycle(&dir, name, (n as usize, false), id);
             let graph = crate::graph::tests::opened(&path);
             let nodes = Nodes::new(graph.dictionary(&opened).unwrap());
+            let ids = nodes.form().unwrap();
             // The groups are made where rows are printed: a file alone takes the same for
             // `components` as for the one column of `kcore`.
             let bytes = |operation, printed| {
                 let call = everygraph_engine::call(operation, []).unwrap();
                 let shown = (n as usize, printed, false, false);
                 let out = Some(Path::new("c.csv"));
-                rows_bytes(&nodes, &call, (n as usize, false), shown, out).unwrap()
+                rows_bytes(&ids, &call, (n as usize, false), shown, out)
             };
             assert_eq!(bytes("components", false), bytes("kcore", false));
             let groups = 2 * u64::from(n) * 4;
@@ -825,13 +817,12 @@ pub(crate) mod tests {
                     for ranked in [false, true] {
                         let what = format!("{name} {:?} {form} ranked: {ranked}", call.name());
                         let counted = rows_bytes(
-                            &nodes,
+                            &ids,
                             call,
                             (n as usize, false),
                             (n as usize, true, ranked, aligned),
                             None,
-                        )
-                        .unwrap();
+                        );
                         let budget = std::sync::Arc::new(Budget::new(counted));
                         let memory = Memory::from(std::sync::Arc::clone(&budget));
                         let rows = if ranked {

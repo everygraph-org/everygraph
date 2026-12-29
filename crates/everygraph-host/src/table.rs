@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 use everygraph_core::{ByteSource, Memory, MemoryKind, NodeArray, NodeId};
 use everygraph_engine::run::{self, Validity};
+use everygraph_format::container::Container;
 use everygraph_ingest::ids::{Dictionary, DictionaryError, IdColumnType, KeyKind};
 use everygraph_io::table::{Format, TableError, TableWriter, Type, Values};
 use everygraph_kernels::result::{ColumnSpec, Domain, ResultColumnType, is_valid};
@@ -27,6 +28,38 @@ enum Kind {
     Unsigned,
     Signed,
     Text,
+}
+
+impl Kind {
+    /// That of the identifiers whose keys are `keys`, read from a column of type `column`.
+    const fn of(keys: KeyKind, column: IdColumnType) -> Self {
+        match (keys, column) {
+            (KeyKind::Integers, IdColumnType::Int { .. }) => Self::Signed,
+            (KeyKind::Integers, _) => Self::Unsigned,
+            _ => Self::Text,
+        }
+    }
+
+    const fn file_type(self, nullable: bool) -> Type {
+        match self {
+            Self::Unsigned => Type::U64(nullable),
+            Self::Signed => Type::I64(nullable),
+            Self::Text => Type::Text(nullable),
+        }
+    }
+
+    const fn column_type(self, spec: &ColumnSpec) -> Type {
+        let nullable = spec.nullable;
+        match spec.ty {
+            ResultColumnType::Node => self.file_type(nullable),
+            ResultColumnType::U32 => Type::U32(nullable),
+            ResultColumnType::U64 => Type::U64(nullable),
+            ResultColumnType::I64 => Type::I64(nullable),
+            ResultColumnType::F32 => Type::F32(nullable),
+            ResultColumnType::F64 => Type::F64(nullable),
+            ResultColumnType::Bool => Type::Bool(nullable),
+        }
+    }
 }
 
 /// A batch of identifiers; `None` where there is no node.
@@ -72,29 +105,76 @@ impl Ids {
     }
 }
 
+/// How the identifiers of a graph are written: what sizes the rows that hold them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IdForm {
+    kind: Kind,
+    /// The bytes that the longest one takes as text, as [`Nodes::ids`] holds it; 0 for integers,
+    /// held as numbers.
+    pub longest: usize,
+    /// The characters of an average one as text, rounded up; of integers, the most of a sample.
+    pub average: u64,
+}
+
+/// How many times the average identifier the longest one is taken for, before any is read.
+const LONGEST: u64 = 4;
+
+impl IdForm {
+    /// About the form of those of the graph of `file`, before any of them is read; `None` where it
+    /// has no dictionary.
+    pub fn about<S: ByteSource>(file: &Container<S>) -> Option<Self> {
+        let keys = Dictionary::form_of(|name| file.find(name)).ok()??;
+        let kind = Kind::of(keys.kind, keys.column);
+        let longest = match kind {
+            Kind::Text => usize::try_from(LONGEST * keys.average).ok()?,
+            Kind::Unsigned | Kind::Signed => 0,
+        };
+        Some(Self {
+            kind,
+            longest,
+            average: keys.average,
+        })
+    }
+
+    /// The file type of a column of identifiers.
+    #[must_use]
+    pub fn file_type(&self, nullable: bool) -> Type {
+        self.kind.file_type(nullable)
+    }
+
+    /// The file type of the result column `spec`.
+    #[must_use]
+    pub fn column_type(&self, spec: &ColumnSpec) -> Type {
+        self.kind.column_type(spec)
+    }
+
+    /// Bytes [`Nodes::ids`] holds for `rows` rows at most.
+    #[must_use]
+    pub fn ids_bytes(&self, rows: usize) -> u64 {
+        let row = match self.kind {
+            Kind::Text => size_of::<Option<String>>() + self.longest,
+            Kind::Unsigned | Kind::Signed => size_of::<Option<u64>>(),
+        };
+        rows as u64 * row as u64
+    }
+}
+
 /// The identifiers of a graph's nodes.
 #[derive(Debug)]
 pub struct Nodes<'a, S> {
     dictionary: Dictionary<'a, S>,
     kind: Kind,
-    /// The bytes of the longest identifier as text, and of an average one, rounded up;
-    /// for integers, held as numbers, 0 and the longest of a sample.
-    text: OnceCell<(usize, u64)>,
+    form: OnceCell<IdForm>,
 }
 
 impl<'a, S: ByteSource> Nodes<'a, S> {
     /// Those of `dictionary`.
     #[must_use]
     pub fn new(dictionary: Dictionary<'a, S>) -> Self {
-        let kind = match (dictionary.kind(), dictionary.column()) {
-            (KeyKind::Integers, IdColumnType::Int { .. }) => Kind::Signed,
-            (KeyKind::Integers, _) => Kind::Unsigned,
-            _ => Kind::Text,
-        };
         Self {
+            kind: Kind::of(dictionary.kind(), dictionary.column()),
             dictionary,
-            kind,
-            text: OnceCell::new(),
+            form: OnceCell::new(),
         }
     }
 
@@ -107,51 +187,23 @@ impl<'a, S: ByteSource> Nodes<'a, S> {
     /// The file type of a column of identifiers.
     #[must_use]
     pub fn file_type(&self, nullable: bool) -> Type {
-        match self.kind {
-            Kind::Unsigned => Type::U64(nullable),
-            Kind::Signed => Type::I64(nullable),
-            Kind::Text => Type::Text(nullable),
-        }
+        self.kind.file_type(nullable)
     }
 
     /// The file type of the result column `spec`.
     #[must_use]
     pub fn column_type(&self, spec: &ColumnSpec) -> Type {
-        let nullable = spec.nullable;
-        match spec.ty {
-            ResultColumnType::Node => self.file_type(nullable),
-            ResultColumnType::U32 => Type::U32(nullable),
-            ResultColumnType::U64 => Type::U64(nullable),
-            ResultColumnType::I64 => Type::I64(nullable),
-            ResultColumnType::F32 => Type::F32(nullable),
-            ResultColumnType::F64 => Type::F64(nullable),
-            ResultColumnType::Bool => Type::Bool(nullable),
-        }
+        self.kind.column_type(spec)
     }
 
-    /// The bytes the longest identifier takes as text, as [`ids`](Self::ids) holds it;
-    /// 0 for integers, held as numbers. Every key is read, once.
+    /// The form of the identifiers. Every key that is text is read, once.
     ///
     /// # Errors
     ///
     /// A key could not be read.
-    pub fn longest(&self) -> Result<usize, DictionaryError> {
-        Ok(self.sizes()?.0)
-    }
-
-    /// The characters of an average identifier as text, rounded up; of integers, the most of
-    /// a sample.
-    ///
-    /// # Errors
-    ///
-    /// As [`longest`](Self::longest).
-    pub fn average(&self) -> Result<u64, DictionaryError> {
-        Ok(self.sizes()?.1)
-    }
-
-    fn sizes(&self) -> Result<(usize, u64), DictionaryError> {
-        if let Some(&sizes) = self.text.get() {
-            return Ok(sizes);
+    pub fn form(&self) -> Result<IdForm, DictionaryError> {
+        if let Some(&form) = self.form.get() {
+            return Ok(form);
         }
         let nodes = self.dictionary.len();
         let (mut longest, mut average) = (0, 0);
@@ -168,7 +220,11 @@ impl<'a, S: ByteSource> Nodes<'a, S> {
                 average = average.max(self.text(id)?.len() as u64);
             }
         }
-        Ok(*self.text.get_or_init(|| (longest, average)))
+        Ok(*self.form.get_or_init(|| IdForm {
+            kind: self.kind,
+            longest,
+            average,
+        }))
     }
 
     /// The identifier of `id`, as text.
@@ -180,7 +236,7 @@ impl<'a, S: ByteSource> Nodes<'a, S> {
     ///
     /// # Errors
     ///
-    /// As [`longest`](Self::longest).
+    /// As [`form`](Self::form).
     pub fn ids(&self, ids: impl Iterator<Item = Option<u32>>) -> Result<Ids, DictionaryError> {
         let mut buf = Vec::new();
         let mut integer = |id: u32| -> Result<u64, DictionaryError> {
@@ -197,19 +253,6 @@ impl<'a, S: ByteSource> Nodes<'a, S> {
             Kind::Signed => Ids::Signed(each(ids, |id| Ok((integer(id)? ^ SIGN).cast_signed()))?),
             Kind::Text => Ids::Text(each(ids, |id| self.text(id))?),
         })
-    }
-
-    /// Bytes [`ids`](Self::ids) holds for `rows` rows at most.
-    ///
-    /// # Errors
-    ///
-    /// As [`longest`](Self::longest).
-    pub fn ids_bytes(&self, rows: usize) -> Result<u64, DictionaryError> {
-        let row = match self.kind {
-            Kind::Text => size_of::<Option<String>>() + self.longest()?,
-            Kind::Unsigned | Kind::Signed => size_of::<Option<u64>>(),
-        };
-        Ok(rows as u64 * row as u64)
     }
 }
 
@@ -322,7 +365,7 @@ pub fn write_rows<S: ByteSource>(
     let mut bytes = 0;
     for (_, _, cells) in columns {
         bytes += match cells {
-            Cells::Node(_) => nodes.ids_bytes(most)?,
+            Cells::Node(_) => nodes.form()?.ids_bytes(most),
             _ => (most * size_of::<Option<u64>>()) as u64,
         };
     }

@@ -136,9 +136,32 @@ impl Stored {
     }
 }
 
-/// Bytes the open file holds for the index and the statistics of one adjacency.
-fn held_for(index: &AdjacencyIndex, degrees: &DegreeProfile) -> u64 {
-    index.heap_bytes() + widen(degrees.heap_bytes())
+/// What a plan reads of the index of an adjacency.
+#[derive(Clone, Copy, Debug)]
+pub struct IndexFacts {
+    /// Bytes of the lists.
+    pub data_bytes: u64,
+    /// Whether the entries have events.
+    pub events: bool,
+    /// Bytes that the index holds.
+    pub held: u64,
+}
+
+impl From<&AdjacencyIndex> for IndexFacts {
+    fn from(index: &AdjacencyIndex) -> Self {
+        Self {
+            data_bytes: index.data_bytes(),
+            events: index.has_events(),
+            held: index.heap_bytes(),
+        }
+    }
+}
+
+impl IndexFacts {
+    /// Bytes the open file holds for the index and the statistics of its adjacency.
+    fn held_with(self, degrees: &DegreeProfile) -> u64 {
+        self.held + widen(degrees.heap_bytes())
+    }
 }
 
 impl GraphFacts {
@@ -147,24 +170,25 @@ impl GraphFacts {
     /// without them counts from the index (`everygraph_ingest::graph::Graph::stats`).
     #[must_use]
     pub fn of(
-        index: &AdjacencyIndex,
+        index: impl Into<IndexFacts>,
         degrees: &DegreeProfile,
         path: Option<String>,
         bytes: u64,
         edges: u64,
     ) -> Self {
+        let index = index.into();
         Self {
             path,
             bytes,
             nodes: degrees.nodes(),
             edges,
             entries: degrees.entries(),
-            data_bytes: index.data_bytes(),
+            data_bytes: index.data_bytes,
             max_degree: degrees.max_degree(),
             directed: false,
-            repeats: index.has_events(),
+            repeats: index.events,
             kept: false,
-            held: held_for(index, degrees),
+            held: index.held_with(degrees),
             opened: 0,
             inn: None,
             in_size: in_lists_bound(degrees.nodes(), degrees.entries()),
@@ -198,14 +222,15 @@ impl GraphFacts {
     /// The same graph, with `index` as its in-adjacency, of the degree counts
     /// `degrees`, which the open file holds too.
     #[must_use]
-    pub fn with_in(self, index: &AdjacencyIndex, degrees: &DegreeProfile) -> Self {
+    pub fn with_in(self, index: impl Into<IndexFacts>, degrees: &DegreeProfile) -> Self {
+        let index = index.into();
         Self {
             inn: Some(InLists {
-                data_bytes: index.data_bytes(),
+                data_bytes: index.data_bytes,
                 max_degree: degrees.max_degree(),
             }),
             union_growth: self.union_growth.min(union_growth(degrees)),
-            held: self.held.saturating_add(held_for(index, degrees)),
+            held: self.held.saturating_add(index.held_with(degrees)),
             ..self
         }
     }

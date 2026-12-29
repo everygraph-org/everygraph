@@ -13,7 +13,9 @@ use std::process::Command;
 use std::sync::Once;
 
 use everygraph_core::{FileBytes, Memory, SystemMemory, reserve};
-use everygraph_engine::planner::{Fixed, Origin};
+use everygraph_engine::planner::{
+    self, Before, Change, Fixed, Origin, Refusal, StillNeeds, WayNote,
+};
 use everygraph_host::build::{Asked, AskedRun, prepare};
 use everygraph_host::message::{self, Call, LastLine, Shortfall, Way};
 use everygraph_host::render::{Event, Input, MadeReport, NodeTable, Surface, left_out, render};
@@ -1002,7 +1004,7 @@ fn a_long_plan_line_breaks_at_its_clause() {
         engine["regime"] = json!({"name": name, "ratio": ratio, "because": {"code": because}});
         let worded = everygraph_host::document::worded(
             engine,
-            message::PythonCall::Read("eg.read(\"transfers.parquet\")"),
+            message::PythonCall::Written("eg.read(\"transfers.parquet\")"),
         );
         let event = Event::Plan {
             document: &worded,
@@ -1040,28 +1042,28 @@ fn a_default_budget_without_a_memory_figure_says_what_it_is() {
 }
 
 /// A budget that does not open a graph is refused for all that its opening takes. For a run,
-/// which is planned once the graph is open, the way says so, and no budget is called the
-/// smallest; a command that runs no operation has nothing more to plan, and its budget is.
-/// A default of 0 says why (P-11). A machine without that memory is told the one it needs
-/// (P-16).
+/// which is planned once the graph is open, its ways say what the run needs as the refusal of the
+/// run tells it, and no budget is called the smallest; so are the nodes of a call. A command that
+/// runs no operation has nothing more to plan, and its budget is the smallest. A default of 0 says
+/// why (P-11). A machine without that memory is told the one it needs (P-16).
 #[test]
 fn a_budget_that_does_not_open_a_graph_is_refused_for_its_whole_opening() {
     let mib = 1_u64 << 20;
-    let holds = |opens| Fixed {
-        operation: if opens { "pagerank" } else { "info" },
+    let holds = |before: Option<Before>| Fixed {
+        operation: if before.is_some() { "pagerank" } else { "info" },
         holds: vec![
             ("adjacency index", 1_700_000),
             ("degree statistics", 4_400),
             ("identifiers", 154_000),
         ],
         files: FileBytes::NONE,
-        opens,
+        before,
     };
-    let refused = |opens, budget, limit: u64| {
+    let refused = |before, budget, limit: u64| {
         let machine = SystemMemory::new(64 << 30, 60 << 30, Some(limit), Some(limit));
-        let refusal = holds(opens).refusal(budget, Some(machine)).unwrap();
+        let refusal = holds(before).refusal(budget, Some(machine)).unwrap();
         let engine = serde_json::from_str(&refusal.to_json()).unwrap();
-        let document = message::refusal(&engine, message::PythonCall::Read(""));
+        let document = message::refusal(&engine, message::PythonCall::Written(""));
         let refused = message::Refused {
             document: &document,
             held_elsewhere: None,
@@ -1071,7 +1073,9 @@ fn a_budget_that_does_not_open_a_graph_is_refused_for_its_whole_opening() {
         let message = message::refused(Surface::Command, &refused);
         (plain(&message, Surface::Command, 80), document)
     };
-    let (text, document) = refused(true, (17_000_000, Origin::Argument), 1 << 30);
+    let argument = (17_000_000, Origin::Argument);
+    let opening = |ahead| Some(Before::Opening(ahead));
+    let (text, document) = refused(opening(None), argument, 1 << 30);
     assert_eq!(
         text,
         "✗ Not enough memory for this step.
@@ -1089,7 +1093,63 @@ Nothing was changed.
     assert_eq!(document["cause"]["named"], "opening");
     assert!(document["smallest_budget_bytes"].is_null());
 
-    let (text, document) = refused(false, (0, Origin::Default), 21 * mib);
+    // What the run needs, in the words of its own refusal: here that of the same work with more
+    // to hold, and one that counts what it needs.
+    let mut run = holds(None);
+    run.holds.push(("ranks", 40_000_000));
+    let run = run.refusal(argument, None).unwrap();
+    let (text, document) = refused(opening(Some(run.clone())), argument, 1 << 30);
+    assert!(
+        text.contains("pagerank needs at least 20.7 MB to open"),
+        "{text}"
+    );
+    let ways = "
+  Ways forward:
+    --memory 61MB           opens the graph; the run needs about this
+";
+    assert!(text.contains(ways), "{text}");
+    assert!(document["smallest_budget_bytes"].is_null());
+    let way = |bytes, note| planner::Way {
+        change: Change::Budget {
+            memory: Some(bytes),
+            threads: None,
+        },
+        note,
+        then: StillNeeds::Nothing,
+        needs_bytes: Some(bytes),
+    };
+    let counts = Refusal {
+        ways_forward: vec![
+            way(90_000_000, WayNote::Enough(None)),
+            way(19_000_000, WayNote::AtLeast(None)),
+            way(70_000_000, WayNote::ForAll(8)),
+        ],
+        ..run
+    };
+    // A budget that would not open the graph is none for the run.
+    let (text, _) = refused(opening(Some(counts)), argument, 1 << 30);
+    let ways = "
+  Ways forward:
+    --memory 90MB           opens the graph; about enough for the run
+    --memory 21MB           opens the graph; the run may need more
+
+";
+    assert!(text.contains(ways), "{text}");
+
+    let (text, document) = refused(Some(Before::Nodes), argument, 1 << 30);
+    assert!(
+        text.contains(
+            "pagerank needs at least 20.7 MB for the nodes that it was given: 1.7 MB for"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("--memory 21MB           holds the nodes; the run may need more\n"),
+        "{text}"
+    );
+    assert_eq!(document["cause"]["named"], "nodes");
+
+    let (text, document) = refused(None, (0, Origin::Default), 21 * mib);
     assert_eq!(
         text,
         "✗ Not enough memory for this step.
@@ -1105,9 +1165,9 @@ Nothing was changed.
 Nothing was changed.
 "
     );
-    assert_eq!(document["smallest_budget_bytes"], holds(false).smallest());
+    assert_eq!(document["smallest_budget_bytes"], holds(None).smallest());
 
-    let (text, _) = refused(true, (17_000_000, Origin::Argument), 19 * mib);
+    let (text, _) = refused(opening(None), argument, 19 * mib);
     assert!(
         text.contains("\n    a machine with at least 21 MB of memory"),
         "{text}"
@@ -1621,7 +1681,7 @@ fn the_words_of_a_refusal_come_from_its_cause() {
                   "on_disk": false, "beyond_machine": false, "ways": ways},
         "changed": false,
     });
-    let doc = message::refusal(&engine, message::PythonCall::Read("eg.read(\"e.txt\")"));
+    let doc = message::refusal(&engine, message::PythonCall::Written("eg.read(\"e.txt\")"));
     assert_eq!(doc["message"], "Not enough memory to go on.");
     assert_eq!(
         doc["why"],
@@ -1630,7 +1690,10 @@ fn the_words_of_a_refusal_come_from_its_cause() {
     );
     let mut identified = engine.clone();
     identified["cause"]["named"] = "identifiers".into();
-    let identified = message::refusal(&identified, message::PythonCall::Read("eg.read(\"e.txt\")"));
+    let identified = message::refusal(
+        &identified,
+        message::PythonCall::Written("eg.read(\"e.txt\")"),
+    );
     assert_eq!(
         identified["why"],
         "ingest needs at least 2.5 GB, now its identifiers are read. The size of the largest \
@@ -1644,7 +1707,10 @@ fn the_words_of_a_refusal_come_from_its_cause() {
         "code": "budget", "threads": 1, "on_disk": false, "beyond_machine": false, "ways": [],
         "parts": {"holders": [{"name": "identifier dictionary", "bytes": 2_300_000_000_u64}]},
     });
-    let again = message::refusal(&sampled, message::PythonCall::Read("eg.read(\"e.txt.gz\")"));
+    let again = message::refusal(
+        &sampled,
+        message::PythonCall::Written("eg.read(\"e.txt.gz\")"),
+    );
     assert_eq!(again["when"], "checkpoint");
     assert_eq!(again["message"], "Not enough memory for this step.");
     assert_eq!(
@@ -1681,7 +1747,10 @@ fn the_words_of_a_refusal_come_from_its_cause() {
             "input": "e.txt.gz", "bytes": bytes, "guessed_bytes": 400_000_000_u64,
             "rows": rows, "guessed_rows": 26_666_666_u64,
         });
-        let copied = message::refusal(&sampled, message::PythonCall::Read("eg.read(\"e.txt.gz\")"));
+        let copied = message::refusal(
+            &sampled,
+            message::PythonCall::Written("eg.read(\"e.txt.gz\")"),
+        );
         assert_eq!(copied["message"], "Not enough memory to go on.");
         let needs = "needs 2.5 GB on 1 thread: 2.3 GB for the identifier dictionary and 200 MB \
                      for the rest";
@@ -1885,7 +1954,7 @@ fn the_words_of_a_refusal_come_from_its_cause() {
                       "on_disk": false, "beyond_machine": false, "ways": []},
             "changed": false,
         });
-        let doc = message::refusal(&engine, message::PythonCall::Read("eg.read(\"e.txt\")"));
+        let doc = message::refusal(&engine, message::PythonCall::Written("eg.read(\"e.txt\")"));
         doc["why"].as_str().unwrap().to_owned()
     };
     assert_eq!(
@@ -1969,7 +2038,7 @@ fn the_sizes_of_a_refusal_round_as_every_size_the_product_prints() {
                       "beyond_machine": false, "ways": []},
             "changed": false,
         });
-        let doc = message::refusal(&exact, message::PythonCall::Read("eg.read(\"e.txt\")"));
+        let doc = message::refusal(&exact, message::PythonCall::Written("eg.read(\"e.txt\")"));
         assert_eq!(
             doc["why"],
             format!(

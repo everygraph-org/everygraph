@@ -20,23 +20,17 @@ use everygraph_io::MmapSource;
 use crate::failure::{self, Failure};
 use crate::machine::{Budgeted, Limits};
 
-/// The file at `path`, held open, and its committed part, mapped
+/// The file at `path`, held open, and the commit that it is now, mapped
 /// (`everygraph_host::map`).
-pub(crate) fn map(path: &Path) -> Result<(File, MmapSource), Failure> {
-    everygraph_host::map(path).map_err(|e| match e {
-        MapError::Io(e) => failure::io("read", path, &e).on_existing_file(),
-        MapError::Container(e) => container_error(path, &e),
-    })
-}
-
-/// The container of the file at `path`, on a map of its committed part.
 ///
 /// # Errors
 ///
 /// `IoError` when the file cannot be read; `CorruptFile` when it is not a container.
-pub(crate) fn container(path: &Path) -> Result<Container<MmapSource>, Failure> {
-    let (_, map) = map(path)?;
-    Container::open(map).map_err(|e| container_error(path, &e))
+pub(crate) fn map(path: &Path) -> Result<(File, Container<MmapSource>), Failure> {
+    everygraph_host::map(path).map_err(|e| match e {
+        MapError::Io(e) => failure::io("read", path, &e).on_existing_file(),
+        MapError::Container(e) => container_error(path, &e),
+    })
 }
 
 /// The graph file at `path` for a command that runs no operation, in the budget `asked`:
@@ -44,34 +38,34 @@ pub(crate) fn container(path: &Path) -> Result<Container<MmapSource>, Failure> {
 ///
 /// # Errors
 ///
-/// As [`container`]; `CorruptFile` when the graph's sections are not valid;
+/// As [`map`]; `CorruptFile` when the graph's sections are not valid;
 /// `InsufficientBudget` before anything is opened.
 pub(crate) fn open(
     path: &Path,
     asked: &Budgeted,
-    work: impl FnOnce(&Container<&MmapSource>) -> Fixed,
+    work: impl FnOnce(&Container<MmapSource>) -> Fixed,
 ) -> Result<(Graph<MmapSource>, Arc<Budget>), Failure> {
-    let (_, map) = map(path)?;
-    let file = Container::open(&map).map_err(|e| container_error(path, &e))?;
+    let (_, file) = map(path)?;
     let budget = asked.admit(&work(&file), path)?;
-    let graph = Graph::open(map, &Memory::from(Arc::clone(&budget)))
+    let graph = Graph::of(file, &Memory::from(Arc::clone(&budget)))
         .map_err(|e| open_error(path, e, asked.limits()))?;
     Ok((graph, budget))
 }
 
-/// The graph file at `path`, held open as `file` for the streams of a plan and mapped as
-/// `map`, opened for a call under `memory`, which holds its opening, with its statistics.
+/// The graph file at `path`, held open as `on` for the streams of a plan and mapped as
+/// `file` ([`map`]), opened for a call under `memory`, which holds its opening, with its
+/// statistics.
 ///
 /// # Errors
 ///
 /// As [`open`].
 pub(crate) fn for_call(
     path: &Path,
-    (file, map): (File, MmapSource),
+    (on, file): (File, Container<MmapSource>),
     memory: &Memory,
     limits: Limits,
 ) -> Result<GraphFile<MmapSource>, Failure> {
-    GraphFile::open(map, Some((path.to_path_buf(), file)), memory).map_err(|e| match e {
+    GraphFile::open(file, Some((path.to_path_buf(), on)), memory).map_err(|e| match e {
         FileError::Open(e) => open_error(path, e, limits),
         FileError::Io(e) => failure::io("read", path, &e).on_existing_file(),
     })
@@ -165,6 +159,6 @@ pub(crate) mod tests {
 
     /// The graph file at `path`, open in memory without a limit.
     pub(crate) fn opened(path: &Path) -> Graph<MmapSource> {
-        Graph::open(super::map(path).unwrap().1, &Memory::unlimited()).unwrap()
+        Graph::of(super::map(path).unwrap().1, &Memory::unlimited()).unwrap()
     }
 }

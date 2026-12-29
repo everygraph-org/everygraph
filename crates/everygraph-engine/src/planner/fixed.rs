@@ -8,9 +8,46 @@ use everygraph_core::{FileBytes, SystemMemory};
 
 use super::document::{free_for_none, largest};
 use super::{
-    Breakdown, Cause, NamedBudget, Origin, PlanHolder, Refusal, RefusedAt, Shortfall, Stage, Way,
-    WayNote,
+    Breakdown, Cause, Change, NamedBudget, Origin, PlanHolder, Refusal, RefusedAt, RunNeeds,
+    Shortfall, Stage, Way, WayNote,
 };
+
+/// What work whose memory is known goes before: a run, which is planned once the work is done and
+/// may need more.
+#[derive(Clone, Debug)]
+pub enum Before {
+    /// The graph is opened for it. The refusal of the run, as the file tells what it needs
+    /// before it is open; `None` where it does not.
+    Opening(Option<Refusal>),
+    /// The nodes that it is given are read.
+    Nodes,
+}
+
+/// The budgets that open a graph, which takes `needs` bytes, for a run that `ahead` refuses: those
+/// that it names, for the graph and the run, else what the opening needs.
+fn opening(needs: u64, ahead: Option<&Refusal>) -> Vec<Way> {
+    let named = ahead.map_or(&[][..], |ahead| &ahead.ways_forward);
+    let budgets = named.iter().filter_map(|way| {
+        let Change::Budget {
+            memory: Some(run), ..
+        } = way.change
+        else {
+            return None;
+        };
+        let run_needs = match way.note {
+            WayNote::Smallest { .. } => RunNeeds::This,
+            WayNote::Enough(_) => RunNeeds::Less,
+            WayNote::AtLeast(_) => RunNeeds::More,
+            _ => return None,
+        };
+        Some(Way::budget(run.max(needs), WayNote::Opens(run_needs)))
+    });
+    let mut ways: Vec<Way> = budgets.collect();
+    if ways.is_empty() {
+        ways.push(Way::budget(needs, WayNote::Opens(RunNeeds::More)));
+    }
+    ways
+}
 
 /// Work whose memory is known before it starts.
 #[derive(Clone, Debug)]
@@ -21,9 +58,8 @@ pub struct Fixed {
     pub holds: Vec<(&'static str, u64)>,
     /// What it holds of its files through the system.
     pub files: FileBytes,
-    /// Whether it opens the graph for work that is planned once it is open, which may need
-    /// more.
-    pub opens: bool,
+    /// The run that it is done for, if it is for one.
+    pub before: Option<Before>,
 }
 
 impl Fixed {
@@ -55,30 +91,31 @@ impl Fixed {
         }
         let machine = memory.map(|m| m.total());
         let beyond_machine = machine.is_some_and(|m| needs > m);
-        let note = if self.opens {
-            WayNote::Opens
-        } else {
-            WayNote::Smallest {
-                counted: false,
-                threads: None,
-            }
+        let smallest = WayNote::Smallest {
+            counted: false,
+            threads: None,
         };
-        let way = if beyond_machine {
-            Way::machine(needs, WayNote::None)
-        } else {
-            Way::budget(needs, note)
+        let ways = match &self.before {
+            _ if beyond_machine => vec![Way::machine(needs, WayNote::None)],
+            None => vec![Way::budget(needs, smallest)],
+            Some(Before::Opening(ahead)) => opening(needs, ahead.as_ref()),
+            Some(Before::Nodes) => vec![Way::budget(needs, WayNote::HoldsNodes)],
         };
+        let named = self.before.as_ref().map(|before| match before {
+            Before::Opening(_) => NamedBudget::Opening,
+            Before::Nodes => NamedBudget::Nodes,
+        });
         let shortfall = Shortfall {
             needs_bytes: needs,
             at_most_bytes: None,
             threads: 1,
             parts: Some(Breakdown::Holders(largest(&stage, true))),
-            named: self.opens.then_some(NamedBudget::Opening),
+            named,
             counting: None,
             on_disk: false,
             budget_bytes: budget,
             free_bytes: free_for_none(memory, budget, from),
-            smallest_budget_bytes: (!self.opens).then_some(needs),
+            smallest_budget_bytes: self.before.is_none().then_some(needs),
             beyond_machine,
             nodes: 0,
             bytes_each: 0,
@@ -89,7 +126,7 @@ impl Fixed {
             Cause::Budget,
             Some(shortfall),
             machine,
-            vec![way],
+            ways,
             RefusedAt::Before,
         ))
     }

@@ -484,11 +484,17 @@ a `,` or a `;` and goes on under its value.
     `a machine with at least 100 MB of memory`.
   - *The opening of a graph* is refused before any of its pieces is read, for all of them
     together: `pagerank needs at least 20.8 MB to open the graph: …`. The run is planned once
-    its graph is open and may need more, so the way is `opens the graph; the run may need
-    more`, `cause.named` is `opening` and `smallest_budget_bytes` is null.
+    its graph is open, so `cause.named` is `opening` and `smallest_budget_bytes` is null. The
+    way has what the run needs too, as the statistics of the file tell it before it is open:
+    `opens the graph; the run needs about this`. A run that counts what it needs has two:
+    `opens the graph; about enough for the run`, and the least, `opens the graph; the run may
+    need more`. That is also the way of a file without statistics, with what the opening needs.
+    In Python the nodes that a call is given come before its plan, on an open graph: `degrees()
+    needs at least 23.0 MB for the nodes that it was given: …`, `cause.named` `nodes`, with the
+    way `holds the nodes; the run may need more`.
   - *Commands that run no operation.* `info`, `export` and `verify` work on one thread, and
     what they hold is known before their work: their refusal names the smallest budget that
-    works. What a check of `verify` cannot hold beside is in its report (`unchecked`).
+    works. An `export` that cannot open its graph is refused as a run is. What a check of `verify` cannot hold beside is in its report (`unchecked`).
     A command that takes no `--memory` (`info`, `verify`) is offered the variable:
     `EVERYGRAPH_MEMORY=21MB`.
   - *No memory figure.* Linux, macOS and Windows report these figures. On a system that
@@ -2934,6 +2940,7 @@ Nothing was changed.
           "enum": [
             "exact",
             "opening",
+            "nodes",
             "out_adjacency",
             "identifiers",
             "first_count",
@@ -3004,12 +3011,14 @@ Nothing was changed.
             "kind": {
               "enum": [
                 "none", "free", "default", "least", "least_for_all",
-                "smallest", "opens", "enough", "at_least", "for_all", "gives"
+                "smallest", "opens", "holds_nodes", "enough", "at_least", "for_all",
+                "gives"
               ]
             },
             "bytes": {"$ref": "#/$defs/count"},
             "threads": {"type": "integer", "minimum": 1},
             "counted": {"type": "boolean"},
+            "run_needs": {"enum": ["more", "this", "less"]},
             "then": {"type": ["string", "null"]},
             "words": {"type": "string"}
           }

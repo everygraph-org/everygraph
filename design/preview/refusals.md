@@ -22,7 +22,8 @@ scratch and its result against their own drive. Issue #1027.
 
 A run is planned once its graph is open. A budget that does not hold the pieces of the opening
 is refused for their sum, not for the first that does not fit: else each try names the next
-piece. Issue #874.
+piece. The way has what the run needs too, as far as the file tells it before it is open: else the
+second try is refused for the run. Issue #874.
 
 ```text
 ✗ Not enough memory for this step.
@@ -32,14 +33,37 @@ piece. Issue #874.
   and 4.4 kB for the rest. The budget is 17.0 MB.
 
   Ways forward:
-    --memory 21MB           opens the graph; the run may need more
+    --memory 48MB           opens the graph; the run needs about this
 
 Nothing was changed.
 ```
 
-- Not `the smallest budget that works`: the run has its own needs, which this step does not know.
-- A command that runs no operation (`info`, `export`, `verify`) has nothing more to plan. Its
-  refusal says what the whole command needs, and the way is `the smallest budget that works`:
+- Not `the smallest budget that works`: a run is planned again once its graph is open. The longest
+  of the identifiers that are text, for one, is not known before.
+- Where the file says too little of the graph, such as one without statistics, the way is what the
+  opening needs: `--memory 21MB           opens the graph; the run may need more`.
+- A run that counts what it needs has two ways, as in its own refusal:
+
+```text
+  Ways forward:
+    --memory 99MB           opens the graph; about enough for the run
+    --memory 48MB           opens the graph; the run may need more
+```
+
+- In Python the graph is open already, and the nodes that a call is given come before its plan:
+
+```text
+degrees() needs at least 23.0 MB for the nodes that it was given: 4.0 MB for the
+nodes given, 74.5 kB for the open graph and 18.9 MB for the memory outside the
+ledger; the budget is 20.0 MB.
+
+  Ways forward:
+    g.degrees(memory="23MB")          holds the nodes; the run may need more
+```
+
+- A command that runs no operation (`info`, `verify`) has nothing more to plan. Its refusal says
+  what the whole command needs, and the way is `the smallest budget that works`. So does an
+  `export` whose graph is open:
 
 ```text
   export needs 36.3 MB on 1 thread: 10.4 MB for the output's writer, 5.0 MB for

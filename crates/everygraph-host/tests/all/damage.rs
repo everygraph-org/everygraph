@@ -283,9 +283,9 @@ fn subject(dir: &Path, i: usize, family: Family) -> Subject {
 }
 
 fn open(path: &Path) -> Result<GraphFile<MmapSource>, FileError> {
-    let (handle, map) = map(path).unwrap_or_else(|e: MapError| panic!("{e:?}"));
-    let disk = Some((path.to_path_buf(), handle));
-    GraphFile::open(map, disk, &Memory::unlimited())
+    let (on, file) = map(path).unwrap_or_else(|e: MapError| panic!("{e:?}"));
+    let disk = Some((path.to_path_buf(), on));
+    GraphFile::open(file, disk, &Memory::unlimited())
 }
 
 fn computed(

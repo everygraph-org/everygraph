@@ -17,15 +17,15 @@ use std::time::Instant;
 use everygraph_core::{
     Budget, ByteSource, FileBytes, InsufficientBudget, Memory, MemoryKind, NodeId, ReadError, widen,
 };
-use everygraph_engine::planner::Fixed;
+use everygraph_engine::planner::{Before, Fixed};
 use everygraph_format::adjacency::{Adjacency, AdjacencyEvents, Batch, DecodeError, FormatError};
 use everygraph_format::container::{Container, Provenance, Section};
 use everygraph_host::Opens;
 use everygraph_host::message;
 use everygraph_host::render::{MadeReport, left_out};
 use everygraph_host::text::{command, option};
-use everygraph_ingest::graph::{Graph, OpenError};
-use everygraph_ingest::ids::{DictionaryError, IdColumnType, KeyKind};
+use everygraph_ingest::graph::{Graph, OpenError, Recorded, stated};
+use everygraph_ingest::ids::{IdColumnType, KeyKind};
 use everygraph_ingest::text::{IdType, TextOptions, TextReader};
 use everygraph_io::table::{Format, TableError, TableWriter};
 use everygraph_io::{FileSource, MmapSource};
@@ -39,7 +39,7 @@ use crate::output;
 use crate::progress::{self, Lines, Phase};
 use crate::render::{counted, size};
 use crate::table;
-use everygraph_host::table::Nodes;
+use everygraph_host::table::{IdForm, Nodes};
 use everygraph_ingest::native;
 
 const HELP: &str = "\
@@ -108,7 +108,7 @@ fn run(path: &Path, common: &Common, topology: bool) -> Result<u8, Failure> {
     let asked = Machine::probe().budget(common.memory.as_ref());
     let asked = asked.map_err(Failure::on_existing_file)?;
     let limits = asked.limits();
-    let (graph, budget) = open(path, &asked, topology)?;
+    let (graph, budget) = open(path, &asked, (topology, format))?;
     let memory = Memory::from(Arc::clone(&budget));
     let nodes = Nodes::new(graph::dictionary(&graph, path, &memory, limits)?);
     let record =
@@ -133,21 +133,11 @@ fn run(path: &Path, common: &Common, topology: bool) -> Result<u8, Failure> {
         })?
     };
     let events = events.as_ref().map(|(events, _)| events);
-    let lists = Lists::of(&adjacency, events, &nodes, format);
-    let unread = |e| graph::unread(path, limits, e);
-    let least = lists.batch(0).map_err(unread)?;
-    let batch = lists.batch(memory.available()).map_err(unread)?;
+    let ids = nodes.form().map_err(|e| graph::unread(path, limits, e))?;
+    let lists = Lists::of(&adjacency, events, ids, format);
+    let batch = lists.batch(memory.available());
     // All that the export holds beside its open graph is counted before a row is written.
-    let needs = Fixed {
-        operation: "export",
-        holds: vec![
-            ("graph indexes", budget.used()),
-            ("export batch", least.held),
-            ("output's writer", least.writer),
-        ],
-        files: files(graph.container()),
-        opens: false,
-    };
+    let needs = lists.needs(budget.used(), graph.container());
     if let Some(refused) = asked.refusal(&needs, path) {
         return Err(refused);
     }
@@ -230,21 +220,28 @@ fn files<S: ByteSource>(file: &Container<S>) -> FileBytes {
     FileBytes::mapped(file.source().len())
 }
 
-/// The graph file at `path` opened in the budget `asked`, for an export with its events or of
-/// its `topology`; with the accountant, whose limit is what the whole export may hold there.
+/// The graph file at `path` opened in the budget `asked`, for an export to a table in `format`,
+/// with its events or of its `topology`; with the accountant, whose limit is what the whole
+/// export may hold there.
 fn open(
     path: &Path,
     asked: &Budgeted,
-    topology: bool,
+    (topology, format): (bool, Format),
 ) -> Result<(Graph<MmapSource>, Arc<Budget>), Failure> {
     let opens = Opens {
         identifiers: true,
         events: !topology,
         ..Opens::default()
     };
-    graph::open(path, asked, |file| Fixed {
-        files: files(file),
-        ..opens.planned(file, ("export", true), false)
+    graph::open(path, asked, |file| {
+        let ahead = Lists::about(file, topology, format)
+            .map(|lists| lists.needs(opens.opening(file).kept(), file))
+            .and_then(|needs| needs.refusal((asked.bytes, asked.from), asked.memory));
+        Fixed {
+            files: files(file),
+            before: Some(Before::Opening(ahead)),
+            ..opens.planned(file, "export", false)
+        }
     })
 }
 
@@ -446,8 +443,8 @@ fn pairs_of<S: ByteSource + Sync>(graph: &Graph<S>, memory: &Memory) -> u64 {
 
 /// The lists that an export writes to a table in `format`: what the size of its batches
 /// follows.
-struct Lists<'n, 'd, S> {
-    nodes: &'n Nodes<'d, S>,
+struct Lists {
+    ids: IdForm,
     format: Format,
     /// The rows of the lists. Every edge of an undirected graph counts as one, though it writes
     /// about half of them: how many, its loops alone say, which only a decode finds.
@@ -469,17 +466,37 @@ struct Sizes {
     writer: u64,
 }
 
-impl<'n, 'd, S: ByteSource> Lists<'n, 'd, S> {
+impl Lists {
+    /// About those of the graph of `file`, with their events or only the `topology`, before it is
+    /// open; `None` where its statistics do not say.
+    fn about<S: ByteSource>(file: &Container<S>, topology: bool, format: Format) -> Option<Self> {
+        let recorded = Recorded::of(file).ok()?;
+        let [out, _] = stated(file).ok()?;
+        let (out, ids) = (out?, IdForm::about(file)?);
+        let sides = if recorded.directed { 1 } else { 2 };
+        let entries = out.degrees().entries();
+        Some(Self {
+            ids,
+            format,
+            rows: if topology {
+                entries
+            } else {
+                entries.max(sides * recorded.edges)
+            },
+            largest: out.degrees().max_degree() as usize,
+        })
+    }
+
     fn of(
         adjacency: &Adjacency<'_>,
         events: Option<&AdjacencyEvents<'_>>,
-        nodes: &'n Nodes<'d, S>,
+        ids: IdForm,
         format: Format,
     ) -> Self {
         let index = adjacency.index();
         let largest = index.degrees(0..index.nodes()).max();
         Self {
-            nodes,
+            ids,
             format,
             rows: events.map_or(index.entries(), AdjacencyEvents::events),
             largest: largest.map_or(0, |d| d as usize),
@@ -492,11 +509,11 @@ impl<'n, 'd, S: ByteSource> Lists<'n, 'd, S> {
     /// depend on the identifiers' type and the longest of them alone. A CSV or JSON file is the
     /// same at any batch, so there it is also halved, down to [`LEAST_ENTRIES`], while it does
     /// not fit in `room`.
-    fn batch(&self, room: u64) -> Result<Sizes, DictionaryError> {
-        let longest = self.nodes.longest()?;
+    fn batch(&self, room: u64) -> Sizes {
+        let longest = self.ids.longest;
         let all = usize::try_from(self.rows).unwrap_or(usize::MAX);
-        let row = 2 * widen(size_of::<Option<u32>>()) + 2 * self.nodes.ids_bytes(1)?;
-        let columns = [self.nodes.file_type(false); 2];
+        let row = 2 * widen(size_of::<Option<u32>>()) + 2 * self.ids.ids_bytes(1);
+        let columns = [self.ids.file_type(false); 2];
         let sizes = |lists: usize| {
             let entries = Batch::entries_for(lists.max(self.largest));
             let rows = lists.min(all);
@@ -522,7 +539,23 @@ impl<'n, 'd, S: ByteSource> Lists<'n, 'd, S> {
                 lists /= 2;
             }
         }
-        Ok(sizes(lists))
+        sizes(lists)
+    }
+
+    /// The least that an export of them holds, on the open graph of `file` that takes `graph`
+    /// bytes.
+    fn needs<S: ByteSource>(&self, graph: u64, file: &Container<S>) -> Fixed {
+        let least = self.batch(0);
+        Fixed {
+            operation: "export",
+            holds: vec![
+                ("graph indexes", graph),
+                ("export batch", least.held),
+                ("output's writer", least.writer),
+            ],
+            files: files(file),
+            before: None,
+        }
     }
 }
 
@@ -626,8 +659,8 @@ mod tests {
             lines.start(Phase::told("writing", "rows", Some(total)));
             let id = nodes.file_type(false);
             let failed = |e: TableError| -> crate::failure::Failure { panic!("{e:?}") };
-            let lists = super::Lists::of(&adjacency, None, &nodes, Format::Csv);
-            let batch = lists.batch(u64::MAX).unwrap();
+            let ids = nodes.form().unwrap();
+            let batch = super::Lists::of(&adjacency, None, ids, Format::Csv).batch(u64::MAX);
             let mut rows = 0;
             table::write(
                 (&dir.join("g.csv"), Format::Csv),
@@ -734,6 +767,7 @@ mod tests {
         let graph = opened(&cycle(&dir, "ring", (3_000, true), long));
         let memory = Memory::unlimited();
         let nodes = Nodes::new(graph.dictionary(&memory).unwrap());
+        let ids = nodes.form().unwrap();
         for (rows, largest, format) in [
             (0, 0, Format::Csv),
             (3_000, 1, Format::Arrow),
@@ -741,15 +775,15 @@ mod tests {
             (1 << 30, 1 << 20, Format::Parquet),
         ] {
             let lists = super::Lists {
-                nodes: &nodes,
+                ids,
                 format,
                 rows,
                 largest,
             };
-            for sizes in [0, u64::MAX].map(|room| lists.batch(room).unwrap()) {
+            for sizes in [0, u64::MAX].map(|room| lists.batch(room)) {
                 let mut batch = Batch::default();
                 batch.reserve(sizes.entries, sizes.lists);
-                let row = 2 * widen(size_of::<Option<u32>>()) + 2 * nodes.ids_bytes(1).unwrap();
+                let row = 2 * widen(size_of::<Option<u32>>()) + 2 * ids.ids_bytes(1);
                 let rows = widen(sizes.lists).min(rows);
                 assert_eq!(widen(sizes.rows), rows);
                 assert_eq!(sizes.held, widen(batch.heap_bytes()) + rows * row);
@@ -777,14 +811,15 @@ mod tests {
                 from: Origin::Argument,
                 memory: None,
             };
-            let (graph, budget) = super::open(&path, &asked, false).unwrap();
+            let (graph, budget) = super::open(&path, &asked, (false, Format::Csv)).unwrap();
             let memory = Memory::from(Arc::clone(&budget));
             let nodes = Nodes::new(graph.dictionary(&memory).unwrap());
             let data = graph.data().unwrap();
             let adjacency = Adjacency::new(graph.index(), data.as_slice().unwrap()).unwrap();
             let events = graph.events(&memory).unwrap().map(|(events, _)| events);
-            let lists = super::Lists::of(&adjacency, events.as_ref(), &nodes, Format::Csv);
-            let batch = lists.batch(memory.available()).unwrap();
+            let ids = nodes.form().unwrap();
+            let lists = super::Lists::of(&adjacency, events.as_ref(), ids, Format::Csv);
+            let batch = lists.batch(memory.available());
             (budget.used(), batch.held + batch.writer, batch.lists)
         };
         let (mut bytes, mut seen) = (1 << 30, 0);
@@ -827,27 +862,28 @@ mod tests {
             let memory = Memory::unlimited();
             let file = opened(&graph);
             let nodes = Nodes::new(file.dictionary(&memory).unwrap());
-            let columns = [nodes.file_type(false); 2];
-            let longest = nodes.longest().unwrap();
-            let row = 2 * widen(size_of::<Option<u32>>()) + 2 * nodes.ids_bytes(1).unwrap();
+            let ids = nodes.form().unwrap();
+            let columns = [ids.file_type(false); 2];
+            let longest = ids.longest;
+            let row = 2 * widen(size_of::<Option<u32>>()) + 2 * ids.ids_bytes(1);
             for format in [Format::Csv, Format::Json, Format::Arrow, Format::Parquet] {
                 let bytes = |rows: usize| {
                     let writer = format.bound(&columns, widen(rows), rows, longest);
                     widen(rows) * row + writer - Format::Csv.bound(&[], 0, 0, 0)
                 };
                 let lists = super::Lists {
-                    nodes: &nodes,
+                    ids,
                     format,
                     rows: 1 << 40,
                     largest,
                 };
-                let most = lists.batch(u64::MAX).unwrap().lists;
+                let most = lists.batch(u64::MAX).lists;
                 assert!(
                     most >= 1 << 10 && bytes(most) <= super::BATCH_BYTES,
                     "{format:?}: {most}"
                 );
                 assert!(bytes(2 * most) > super::BATCH_BYTES, "{format:?}: {most}");
-                let tight = lists.batch(0).unwrap().lists;
+                let tight = lists.batch(0).lists;
                 let shaped = matches!(format, Format::Arrow | Format::Parquet);
                 let least = if shaped { most } else { super::LEAST_ENTRIES };
                 assert_eq!(tight, least, "{format:?}");

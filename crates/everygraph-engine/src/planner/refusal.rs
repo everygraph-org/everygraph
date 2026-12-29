@@ -95,8 +95,10 @@ pub enum WayNote {
         /// The threads.
         threads: Option<usize>,
     },
-    /// The smallest budget that opens the graph, for a run that is planned once it is open.
-    Opens,
+    /// The budget opens the graph for a run that is planned once it is open.
+    Opens(RunNeeds),
+    /// The smallest budget that holds the nodes that a call is given, which is planned then.
+    HoldsNodes,
     /// Enough whatever is still to be counted: `None` before the run counts anything, else
     /// what is left to count, in the words of its entry (`the second`).
     Enough(Option<&'static str>),
@@ -107,6 +109,17 @@ pub enum WayNote {
     ForAll(usize),
     /// What the entry says the change gives.
     Gives(&'static str),
+}
+
+/// What a run needs, beside a budget that opens its graph, as the file tells it before.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunNeeds {
+    /// More, it may be.
+    More,
+    /// About this.
+    This,
+    /// About this or less: it counts what it needs.
+    Less,
 }
 
 /// What a run may still need beyond a way forward, or count after it.
@@ -330,6 +343,8 @@ pub struct Part {
 pub(crate) enum NamedBudget {
     /// The exact smallest that opens the graph for a run that is planned once it is open.
     Opening,
+    /// The exact smallest that holds the nodes of a call beside the open graph.
+    Nodes,
     /// The exact smallest that works: every stage of the build is counted.
     Exact,
     /// The least the out-adjacency needs, at the first cut of a build whose

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! A graph file as both surfaces open it: [`map`] holds the committed part, so a later
-//! commit changes no mapped byte; [`GraphFile`] knows its path, its data part and the
+//! A graph file as both surfaces open it: [`map`] holds the commit that it read first, so a
+//! later commit changes no mapped byte and nothing of what is opened; [`GraphFile`] knows its path, its data part and the
 //! file for the results committed after it was mapped; [`keep`] commits a result under
 //! the identity of the graph it was computed on, and refuses a file that holds another
 //! graph or another writer, at once. The source of truth is the container read again
@@ -14,6 +14,7 @@ use everygraph_engine::planner::{self, Request};
 use everygraph_engine::run::{self, Call, Session, Table};
 use everygraph_format::container::{Container, Kind, RESULTS, Writer};
 use everygraph_host::{DataParts, GraphFile, MapError, keep, map};
+use everygraph_ingest::build::OUT_INDEX;
 use everygraph_io::{FileSink, MmapSource, memory_backed};
 use everygraph_kernels::operation::Value as ArgValue;
 
@@ -45,18 +46,17 @@ fn ring_file(test: &str, n: u32) -> PathBuf {
 
 /// The graph file at `path`, opened for calls.
 fn open(path: &Path) -> GraphFile<MmapSource> {
-    let (handle, map) = map(path).unwrap();
-    GraphFile::open(
-        map,
-        Some((path.to_path_buf(), handle)),
-        &Memory::unlimited(),
-    )
-    .unwrap()
+    let (on, file) = map(path).unwrap();
+    GraphFile::open(file, Some((path.to_path_buf(), on)), &Memory::unlimited()).unwrap()
 }
 
-/// Commits a section `name` of `bytes` to the file at `path`, as another writer would.
-fn commit_section(path: &Path, name: &str, bytes: &[u8]) {
+/// Commits a section `name` of `bytes` to the file at `path`, without the sections `removed`, as
+/// another writer would.
+fn commit_section(path: &Path, name: &str, bytes: &[u8], removed: &[&str]) {
     let mut w = Writer::update(FileSink::open(path).unwrap()).unwrap();
+    for section in removed {
+        w.remove(section).unwrap();
+    }
     w.add_section(name, Kind::RESULT, bytes, None).unwrap();
     w.commit().unwrap();
 }
@@ -83,10 +83,14 @@ fn computed<S: ByteSource + Sync>(file: &GraphFile<S>, op: &Call) -> Table {
     .unwrap()
 }
 
+/// A file that another process commits to while it is opened is read as at the first reading of
+/// its header, whole: the later commit here removes the graph. It kills an opening that reads the
+/// header again through the map.
 #[test]
 fn a_map_holds_the_committed_part_and_a_later_commit_changes_none_of_it() {
     let path = ring_file("map", 64);
-    let (_, mapped) = map(&path).unwrap();
+    let (on, file) = map::<MmapSource>(&path).unwrap();
+    let mapped = file.source();
     let before = mapped.mapped().to_vec();
     let bytes = std::fs::read(&path).unwrap();
     let range = Container::open(MemorySource::new(bytes.clone()))
@@ -94,15 +98,18 @@ fn a_map_holds_the_committed_part_and_a_later_commit_changes_none_of_it() {
         .stable_range();
     let range = usize::try_from(range.start).unwrap()..usize::try_from(range.end).unwrap();
     assert_eq!(before, bytes[range], "the map holds the stable range");
-    commit_section(&path, "test/later", &[7; 4096]);
+    commit_section(&path, "test/later", &[7; 4096], &[OUT_INDEX]);
     assert_eq!(mapped.mapped(), before, "a mapped byte changed");
-    let (_, again) = map(&path).unwrap();
+    let (_, again) = map::<MmapSource>(&path).unwrap();
     assert!(
-        again.mapped().len() > before.len(),
+        again.source().mapped().len() > before.len(),
         "the new commit is mapped"
     );
-    let container = Container::open(again).unwrap();
-    assert!(container.entries().iter().any(|e| &*e.name == "test/later"));
+    assert!(again.get("test/later").is_some() && again.get(OUT_INDEX).is_none());
+    let opened = GraphFile::open(file, Some((path, on)), &Memory::unlimited()).unwrap();
+    let at = opened.graph().container();
+    assert_eq!((at.generation(), opened.facts().nodes), (1, 64));
+    assert!(at.get("test/later").is_none());
 }
 
 /// Whether a map error is the one a case expects.
@@ -126,7 +133,7 @@ fn what_is_not_a_committed_container_is_not_mapped() {
         (&text, |e| matches!(e, MapError::Container(_))),
     ];
     for (path, expected) in cases {
-        let e = map(path).err().unwrap();
+        let e = map::<MmapSource>(path).err().unwrap();
         assert!(expected(&e), "{}: {e:?}", path.display());
     }
 }
@@ -171,11 +178,11 @@ fn a_graph_file_knows_its_path_its_data_part_its_resident_pages_and_reads_later_
         std::fs::remove_file(&held).unwrap();
         assert_eq!(resident, None);
     }
-    commit_section(&path, "test/later", &[1; 16]);
+    commit_section(&path, "test/later", &[1; 16], &[]);
     let reread = Container::open(file.reread().unwrap()).unwrap();
     assert!(reread.entries().iter().any(|e| &*e.name == "test/later"));
     // A graph in memory has no file.
-    let bytes = MemorySource::new(ring(100));
+    let bytes = Container::open(MemorySource::new(ring(100))).unwrap();
     let memory = GraphFile::open(bytes, None, &Memory::unlimited()).unwrap();
     assert_eq!(memory.path(), None);
     assert!(memory.stream().is_none() && memory.reread().is_none());
@@ -190,7 +197,7 @@ fn a_kept_result_is_found_again_under_its_graph_with_this_engine_named() {
     let op = everygraph_engine::call("pagerank", []).unwrap();
     let output = computed(&file, &op);
     keep(&file, &op, &output, Some(1), &Memory::unlimited()).unwrap();
-    let kept = Container::open(map(&path).unwrap().1).unwrap();
+    let (_, kept) = map::<MmapSource>(&path).unwrap();
     assert!(
         run::kept(&kept, &op, false, 50).unwrap().is_some(),
         "the result is served"
@@ -213,7 +220,8 @@ fn a_kept_result_is_found_again_under_its_graph_with_this_engine_named() {
 fn a_result_is_not_kept_without_its_graph_file() {
     let op = everygraph_engine::call("pagerank", []).unwrap();
     // A graph in memory.
-    let memory = GraphFile::open(MemorySource::new(ring(10)), None, &Memory::unlimited());
+    let bytes = Container::open(MemorySource::new(ring(10))).unwrap();
+    let memory = GraphFile::open(bytes, None, &Memory::unlimited());
     let memory = memory.unwrap();
     let output = computed(&memory, &op);
     let refused = keep(&memory, &op, &output, None, &Memory::unlimited());
@@ -235,7 +243,7 @@ fn a_result_is_not_kept_without_its_graph_file() {
                 path.display()
             )
         );
-        let unchanged = Container::open(map(&path).unwrap().1).unwrap();
+        let (_, unchanged) = map::<MmapSource>(&path).unwrap();
         assert!(
             !unchanged
                 .entries()
@@ -264,7 +272,8 @@ fn the_facts_of_an_open_graph_count_all_that_it_holds() {
         let bytes = crate::damage::written(i, family);
         let budget = std::sync::Arc::new(Budget::new(u64::MAX));
         let memory = Memory::from(std::sync::Arc::clone(&budget));
-        let file = GraphFile::open(MemorySource::new(&bytes[..]), None, &memory).unwrap();
+        let file = Container::open(MemorySource::new(&bytes[..])).unwrap();
+        let file = GraphFile::open(file, None, &memory).unwrap();
         assert_eq!(file.facts().held, budget.used(), "family {i}");
         // What a call opens of the results that the file has now, and of the events.
         for op in ["degrees", "components"] {

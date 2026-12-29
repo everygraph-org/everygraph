@@ -23,7 +23,7 @@ use everygraph_format::adjacency::{
     MAX_SECTION_BYTES, STATS_HEAP_BYTES,
 };
 use everygraph_format::container::{self, Container, ContainerError, Entry, Kind, Section};
-use everygraph_format::verify::{Depth, verify};
+use everygraph_format::verify::{self, Depth};
 
 use crate::build::{
     BuildError, IN_DATA, IN_EVENTS, IN_INDEX, IN_STATS, OUT_DATA, OUT_EVENTS, OUT_INDEX, OUT_STATS,
@@ -87,6 +87,12 @@ impl Opening {
         sum(&self.most)
     }
 
+    /// The bytes that it keeps for the open graph.
+    #[must_use]
+    pub fn kept(&self) -> u64 {
+        sum(&self.kept)
+    }
+
     /// With what checks the blocks of `file`: what [`Container::within`] takes.
     #[must_use]
     pub fn checks<S: ByteSource>(self, file: &Container<S>) -> Self {
@@ -110,8 +116,7 @@ impl Opening {
     /// [`Graph::in_stats`] take.
     #[must_use]
     pub fn stats<S: ByteSource>(self, file: &Container<S>) -> Self {
-        let nodes = file.graph_record().ok();
-        let nodes = nodes.and_then(|r| r.parameters.get("counts.nodes")?.parse().ok());
+        let nodes = Recorded::of(file).ok().and_then(|recorded| recorded.nodes);
         // Of any number of nodes, the counts per range are few.
         let kept = widen(DegreeProfile::heap_bytes_for(nodes.unwrap_or(u32::MAX)));
         // Whether a record can be used, or its counts are made again, only its read says.
@@ -315,29 +320,63 @@ pub fn out_record<S: ByteSource>(
     record(file, index, OUT, held)
 }
 
+/// The `.stats` record of each adjacency of `file`, the out-adjacency first, before its index is
+/// read: `None` where the file holds no such adjacency, or no record of it that this reader can
+/// use. What they hold, a few kilobytes, is in no budget.
+///
+/// # Errors
+///
+/// As [`Graph::stats`].
+pub fn stated<S: ByteSource>(
+    file: &Container<S>,
+) -> Result<[Option<AdjacencyStats>; 2], OpenError> {
+    let of = |names| {
+        let Some((bytes, len, binding)) = record_bytes(file, names)? else {
+            return Ok(None);
+        };
+        AdjacencyStats::stated(&bytes[..len], &binding).map_err(|e| corrupt(names[3], e))
+    };
+    Ok([of(OUT)?, of(IN)?])
+}
+
 /// [`out_record`] of the adjacency whose sections `names` gives.
 fn record<S: ByteSource>(
     file: &Container<S>,
     index: &AdjacencyIndex,
-    [index_name, data, _, stats]: [&'static str; 4],
+    names: [&'static str; 4],
     held: &mut Reservation,
 ) -> Result<Option<AdjacencyStats>, OpenError> {
+    let Some((bytes, len, binding)) = record_bytes(file, names)? else {
+        return Ok(None);
+    };
+    // The heap a record takes is the entries per range that the profile keeps.
+    held.try_grow(widen(DegreeProfile::heap_bytes_for(index.nodes())))
+        .map_err(OpenError::Budget)?;
+    AdjacencyStats::parse(&bytes[..len], index, &binding).map_err(|e| corrupt(names[3], e))
+}
+
+/// The bytes of a `.stats` section, which are on the stack, how many they are, and what binds
+/// them to the sections that they were counted from.
+type RecordBytes = ([u8; MAX_SECTION_BYTES], usize, [u8; 32]);
+
+/// Those of the adjacency whose sections `names` gives; `None` for a section that the file does
+/// not hold, or that is of another kind or longer than any record.
+fn record_bytes<S: ByteSource>(
+    file: &Container<S>,
+    [index, data, _, stats]: [&'static str; 4],
+) -> Result<Option<RecordBytes>, OpenError> {
     let usable = |entry: &&Entry| {
         entry.kind == Kind::ADJACENCY_STATS && entry.len <= widen(MAX_SECTION_BYTES)
     };
     let Some(entry) = file.get(stats).filter(usable) else {
         return Ok(None);
     };
-    // Read on the stack: the heap a record read takes is the entries per range the profile
-    // keeps.
-    let mut buf = [0; MAX_SECTION_BYTES];
-    let bytes = &mut buf[..usize::try_from(entry.len).unwrap_or(0)];
-    file.section(stats)?.read_at(0, bytes)?;
-    held.try_grow(widen(DegreeProfile::heap_bytes_for(index.nodes())))
-        .map_err(OpenError::Budget)?;
+    let mut bytes = [0; MAX_SECTION_BYTES];
+    let len = usize::try_from(entry.len).unwrap_or(0);
+    file.section(stats)?.read_at(0, &mut bytes[..len])?;
     let hash = |name| file.get(name).map_or([0; 32], |e| e.hash);
-    let binding = AdjacencyStats::binding(&hash(index_name), &hash(data));
-    AdjacencyStats::parse(bytes, index, &binding).map_err(|e| corrupt(stats, e))
+    let binding = AdjacencyStats::binding(&hash(index), &hash(data));
+    Ok(Some((bytes, len, binding)))
 }
 
 /// The statistics of one adjacency of a graph file ([`Graph::stats`]).
@@ -355,38 +394,93 @@ pub struct Stats {
     pub held: Reservation,
 }
 
+/// What the record of a graph file says of its graph.
+#[derive(Clone, Debug, Default)]
+#[non_exhaustive]
+pub struct Recorded {
+    /// The nodes, where it counts them.
+    pub nodes: Option<u32>,
+    /// Stored edges: every event counts.
+    pub edges: u64,
+    /// Whether the graph is directed.
+    pub directed: bool,
+    /// The weight column declared when the graph was read, if one was.
+    pub weight: Option<String>,
+    /// The time column declared when the graph was read, if one was.
+    pub time: Option<String>,
+}
+
+impl Recorded {
+    /// That of the graph of `file`, before any of it is opened.
+    ///
+    /// # Errors
+    ///
+    /// [`OpenError::Corrupt`] for a file without a record of a graph; [`OpenError::Read`].
+    pub fn of<S: ByteSource>(file: &Container<S>) -> Result<Self, OpenError> {
+        let mut parameters = match file.graph_record() {
+            Ok(record) => record.parameters,
+            Err(e @ ContainerError::Read(_)) => return Err(e.into()),
+            Err(e) => return Err(corrupt(OUT_INDEX, e)),
+        };
+        let mut given = |key: &str| {
+            let missing = || corrupt(OUT_INDEX, format!("its record has no parameter {key}"));
+            parameters.remove(key).ok_or_else(missing)
+        };
+        let directed = given("directed")?
+            .parse()
+            .map_err(|_| corrupt(OUT_INDEX, "directed is not true or false in its record"))?;
+        let edges = given("counts.edges")?
+            .parse()
+            .map_err(|_| corrupt(OUT_INDEX, "counts.edges is not a count in its record"))?;
+        Ok(Self {
+            nodes: given("counts.nodes").ok().and_then(|n| n.parse().ok()),
+            edges,
+            directed,
+            weight: parameters.remove("weight"),
+            time: parameters.remove("time"),
+        })
+    }
+}
+
 /// A graph file, open.
 pub struct Graph<S> {
     file: Container<S>,
     out: Lists,
     inn: Option<Lists>,
-    directed: bool,
-    edges: u64,
-    weight: Option<String>,
-    time: Option<String>,
+    recorded: Recorded,
 }
 
 impl<S> fmt::Debug for Graph<S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Graph")
             .field("nodes", &self.out.index.nodes())
-            .field("edges", &self.edges)
-            .field("directed", &self.directed)
+            .field("edges", &self.recorded.edges)
+            .field("directed", &self.recorded.directed)
             .finish_non_exhaustive()
     }
 }
 
 impl<S: ByteSource + Sync> Graph<S> {
-    /// Opens the graph held by `source`, with the index under `memory`. Its parallel
-    /// work runs on the call's pool ([`par::in_call`]).
+    /// Opens the graph held by `source`, as [`of`](Self::of) the commit that it is now.
+    ///
+    /// # Errors
+    ///
+    /// As [`of`](Self::of), and [`OpenError::Corrupt`] for a source that is not a container.
+    pub fn open(source: S, memory: &Memory) -> Result<Self, OpenError> {
+        Self::of(Container::open(source)?, memory)
+    }
+
+    /// Opens the graph of the commit that `file` was opened at, with the index under
+    /// `memory`: a commit since then changes nothing of it. Its parallel work runs on the
+    /// call's pool ([`par::in_call`]).
     ///
     /// # Errors
     ///
     /// [`OpenError::Corrupt`] for a file that is not a graph; [`OpenError::Read`] when the
     /// source fails, or is damaged where it is read, or no thread can be started;
     /// [`OpenError::Budget`] when an index does not fit.
-    pub fn open(source: S, memory: &Memory) -> Result<Self, OpenError> {
-        let report = par::in_call(|| verify(&source, Depth::Quick, memory))
+    pub fn of(file: Container<S>, memory: &Memory) -> Result<Self, OpenError> {
+        let report = par::in_call(|| verify::check(&file, Depth::Quick, memory))
             .map_err(no_thread)?
             .map_err(OpenError::Read)?;
         if let Some(p) = report.problems.into_iter().next() {
@@ -395,23 +489,8 @@ impl<S: ByteSource + Sync> Graph<S> {
                 what: p.what,
             });
         }
-        let file = Container::open(source)?.within(memory)?;
-        let provenance = file.graph_record().map_err(|e| match e {
-            e @ ContainerError::Read(_) => e.into(),
-            other => corrupt(OUT_INDEX, other),
-        })?;
-        let parameter = |key: &str| {
-            provenance
-                .parameters
-                .get(key)
-                .ok_or_else(|| corrupt(OUT_INDEX, format!("its record has no parameter {key}")))
-        };
-        let directed = parameter("directed")?
-            .parse()
-            .map_err(|_| corrupt(OUT_INDEX, "directed is not true or false in its record"))?;
-        let edges = parameter("counts.edges")?
-            .parse()
-            .map_err(|_| corrupt(OUT_INDEX, "counts.edges is not a count in its record"))?;
+        let file = file.within(memory)?;
+        let recorded = Recorded::of(&file)?;
         let (out, inn) = par::in_call(|| {
             let out = Lists::open(&file, OUT, memory)?;
             let inn = match file.get(IN_INDEX) {
@@ -434,10 +513,7 @@ impl<S: ByteSource + Sync> Graph<S> {
             file,
             out,
             inn,
-            directed,
-            edges,
-            weight: provenance.parameters.get("weight").cloned(),
-            time: provenance.parameters.get("time").cloned(),
+            recorded,
         })
     }
 
@@ -450,19 +526,19 @@ impl<S: ByteSource + Sync> Graph<S> {
     /// Stored edges: every event counts (`docs/api-sketch.md` § 3.2, `num_edges`).
     #[must_use]
     pub fn edges(&self) -> u64 {
-        self.edges
+        self.recorded.edges
     }
 
     /// Whether the graph is directed.
     #[must_use]
     pub fn directed(&self) -> bool {
-        self.directed
+        self.recorded.directed
     }
 
     /// The weight column declared when the graph was read, if one was.
     #[must_use]
     pub fn weight(&self) -> Option<&str> {
-        self.weight.as_deref()
+        self.recorded.weight.as_deref()
     }
 
     /// The index of the out-adjacency: the lists of an undirected graph.
@@ -585,7 +661,7 @@ impl<S: ByteSource + Sync> Graph<S> {
     ///
     /// Those of the read of the header.
     pub fn identifiers(&self) -> Result<Option<KeyKind>, ReadError> {
-        Dictionary::kind_of(|name| self.file.find(name))
+        Ok(Dictionary::form_of(|name| self.file.find(name))?.map(|keys| keys.kind))
     }
 
     /// The identifier dictionary, whose resident part is held under `memory`.
@@ -612,7 +688,7 @@ impl<S: ByteSource + Sync> Graph<S> {
     /// first and last time) and the edge count of each pair are not named.
     #[must_use]
     pub fn edge_columns(&self) -> Vec<&str> {
-        let mut names: Vec<&str> = [&self.weight, &self.time]
+        let mut names: Vec<&str> = [&self.recorded.weight, &self.recorded.time]
             .into_iter()
             .filter_map(Option::as_deref)
             .collect();

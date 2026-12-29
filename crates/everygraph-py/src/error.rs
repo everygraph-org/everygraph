@@ -313,11 +313,14 @@ mod tests {
     use std::sync::Arc;
 
     use everygraph_core::{Budget, InsufficientBudget, MemoryError};
+    use everygraph_engine::planner::{Origin, RefusedAt};
+    use everygraph_host::message::PythonCall;
     use everygraph_ingest::build::BuildError;
     use everygraph_ingest::native::WriteError;
     use everygraph_ingest::text::TextError;
 
     use super::{Fail, Value};
+    use crate::graph::{Opener, test_root};
     use crate::read::open_written;
 
     /// Memory refused to a read raises `InsufficientBudget` with the read's budget. To
@@ -387,11 +390,15 @@ mod tests {
         let graph = everygraph_fixtures::file::undirected(&[0, 1, 2], &[1, 0]);
         std::fs::write(&file, graph.into_sink().into_inner()).unwrap();
         let said = "g.eg is written: open it with a larger budget.";
-        for (bytes, class, kept) in [
-            (1, "InsufficientBudget", Some(said)),
-            (1 << 30, "CorruptFile", None),
-        ] {
-            let opened = open_written(&file, Arc::new(Budget::new(bytes)), bytes);
+        let budget = Arc::new(Budget::within(test_root(), 1 << 30, 0).unwrap());
+        for (bytes, class, kept) in [(1, "Refusal", Some(said)), (1 << 30, "CorruptFile", None)] {
+            let by = Opener {
+                operation: "ingest",
+                memory: Some((bytes, Origin::Argument)),
+                call: PythonCall::Written("eg.read()"),
+                when: RefusedAt::Checkpoint,
+            };
+            let opened = open_written(&file, Arc::clone(&budget), by);
             let Err(Fail::Engine(failure)) = opened else {
                 panic!("an error of the engine");
             };

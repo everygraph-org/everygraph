@@ -11,8 +11,8 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use everygraph_core::{Budget, ByteSource, FileBytes, Memory, par};
-use everygraph_engine::planner::{self, Origin, Request};
+use everygraph_core::{Budget, ByteSource, Memory, par};
+use everygraph_engine::planner::{self, Origin, RefusedAt, Request};
 use everygraph_format::container::Provenance;
 use everygraph_host::build::{self, Asked, AskedRun, NotAdmitted, PrepareError, Prepared};
 use everygraph_host::message::{self, PythonCall};
@@ -26,7 +26,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
 use crate::error::{self, Fail, Failure};
-use crate::graph::{self, Graph, Shared};
+use crate::graph::{self, Graph, Opener, Shared};
 use crate::run::{Event, Events, run};
 
 /// Plain text at least this large is built into `NAME.eg` beside the input when `out`
@@ -228,10 +228,7 @@ pub(crate) fn read<'py>(
     on_event: Bound<'py, PyAny>,
 ) -> PyResult<(Graph, Bound<'py, PyDict>)> {
     let ask = asked.of(path);
-    // The ledger of the graph it opens, which one thread does, leaves out the reserve, which
-    // no ledger counts (P-21).
-    let ledger = everygraph_core::ledger_within(memory, 1, FileBytes::NONE);
-    let budget = graph::budget(ledger);
+    let budget = graph::budget_of_graph(memory);
     let run_on = Run {
         memory: (memory, crate::kernels::origin(memory_from)),
         budget: Arc::clone(&budget),
@@ -337,6 +334,16 @@ impl Run {
     /// The most bytes the read's budget or the build's has held.
     fn peak(&self) -> u64 {
         self.budget.peak().max(self.build.peak())
+    }
+
+    /// What opens the graph of the read that `again` writes again, before or after its work.
+    fn opener<'a>(&self, again: &'a str, when: RefusedAt) -> Opener<'a> {
+        Opener {
+            operation: "ingest",
+            memory: Some(self.memory),
+            call: PythonCall::Written(again),
+            when,
+        }
     }
 }
 
@@ -499,7 +506,11 @@ fn make(
         };
         match held {
             Held::Same => {
-                let graph = graph::open_path(out, Arc::clone(&run.budget), limit)?;
+                let graph = graph::open_path(
+                    out,
+                    Arc::clone(&run.budget),
+                    run.opener(&ask.again, RefusedAt::Before),
+                )?;
                 build.served(&opened.input, &sample, out, &graph)?;
                 return Ok((graph, None));
             }
@@ -574,9 +585,10 @@ fn make(
         report,
     };
     drop(job);
+    let opener = run.opener(&ask.again, RefusedAt::Checkpoint);
     let graph = match written {
-        Written::File(path, _) => open_written(&path, Arc::clone(&run.budget), limit),
-        Written::Memory(bytes) => graph::in_memory(bytes, Arc::clone(&run.budget), limit),
+        Written::File(path, _) => open_written(&path, Arc::clone(&run.budget), opener),
+        Written::Memory(bytes) => graph::in_memory(bytes, Arc::clone(&run.budget), opener),
     }
     .map_err(Fail::begun)?;
     Ok((graph, Some(made)))
@@ -584,11 +596,16 @@ fn make(
 
 /// Opens the graph file `out`, which the call has just written. Other calls may have taken
 /// the memory that its build gave back: a refusal then says that the file is there.
-pub(crate) fn open_written(out: &Path, budget: Arc<Budget>, limit: u64) -> Result<Shared, Fail> {
-    graph::open_path(out, budget, limit).map_err(|failed| {
+pub(crate) fn open_written(
+    out: &Path,
+    budget: Arc<Budget>,
+    by: Opener<'_>,
+) -> Result<Shared, Fail> {
+    graph::open_path(out, budget, by).map_err(|failed| {
         let file = out.file_name().unwrap_or_default().to_string_lossy();
         let line = format!("{file} is written: open it with a larger budget.");
-        let refused = matches!(&failed, Fail::Engine(f) if f.class == "InsufficientBudget");
+        let refused =
+            matches!(&failed, Fail::Engine(f) if ["InsufficientBudget", "Refusal"].contains(&f.class));
         failed.kept(refused.then_some(line))
     })
 }
@@ -751,7 +768,7 @@ impl Build<'_> {
     /// The read as it was asked in Python, which the ways forward of a refusal write
     /// again.
     fn asked(&self) -> PythonCall<'_> {
-        PythonCall::Read(&self.ask.again)
+        PythonCall::Written(&self.ask.again)
     }
 
     /// Sends the plan document of `plan`, the build of `input` into `target`, with the

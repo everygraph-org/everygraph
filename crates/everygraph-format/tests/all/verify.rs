@@ -404,7 +404,7 @@ fn a_provenance_record_is_read_once_however_many_sections_refer_to_it() {
     let mut record = built_with(UNDIRECTED);
     record
         .parameters
-        .extend((0..20_000).map(|i| (format!("key{i:05}"), "v".repeat(40))));
+        .extend((0..1_100).map(|i| (format!("key{i:05}"), "v".repeat(40))));
     let mut w = Writer::create(Mem::default()).unwrap();
     w.add_provenance("provenance/big", &record).unwrap();
     for i in 0..100 {
@@ -415,9 +415,11 @@ fn a_provenance_record_is_read_once_however_many_sections_refer_to_it() {
             Some("provenance/big"),
         );
     }
+    let big = w.get("provenance/big").unwrap().len;
     w.commit().unwrap();
     let file = w.into_sink().into_inner();
-    assert!(file.len() > 1 << 20);
+    // Read for each of them, it alone would be more than the bound below.
+    assert!(100 * big > 3 * file.len() as u64, "{big} of {}", file.len());
     let source = Counting::new(MemorySource::new(&file));
     let report = verify(&source, Depth::Deep, &Memory::unlimited()).unwrap();
     assert!(

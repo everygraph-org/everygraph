@@ -18,8 +18,8 @@ use everygraph_kernels::result::regime_name;
 
 use super::{
     Band, Breakdown, CannotRun, Cause, Change, Estimate, GraphFacts, Machine, NamedBudget, Origin,
-    Part, Plan, PlanHolder, ReadWhy, Refusal, RefusedAt, Regime, Resident, Shortfall, Stage,
-    StillNeeds, Tier, Unkept, Way, WayNote,
+    Part, Plan, PlanHolder, ReadWhy, Refusal, RefusedAt, Regime, Resident, RunNeeds, Shortfall,
+    Stage, StillNeeds, Tier, Unkept, Way, WayNote,
 };
 use crate::represent::{self, Read};
 use crate::weights::{self, BadWeights};
@@ -441,7 +441,15 @@ impl Way {
                 keys.extend(threads.map(|t| ("threads", json!(t))));
                 kind("smallest", &keys)
             }
-            WayNote::Opens => kind("opens", &[]),
+            WayNote::Opens(run) => {
+                let run = match run {
+                    RunNeeds::More => "more",
+                    RunNeeds::This => "this",
+                    RunNeeds::Less => "less",
+                };
+                kind("opens", &[("run_needs", json!(run))])
+            }
+            WayNote::HoldsNodes => kind("holds_nodes", &[]),
             WayNote::Enough(left) => kind("enough", &[("then", json!(left))]),
             WayNote::AtLeast(left) => kind("at_least", &[("then", json!(left))]),
             WayNote::ForAll(t) => kind("for_all", &[("threads", json!(t))]),
@@ -562,6 +570,7 @@ impl Refusal {
                     if let Some(named) = s.named {
                         cause["named"] = json!(match named {
                             NamedBudget::Opening => "opening",
+                            NamedBudget::Nodes => "nodes",
                             NamedBudget::Exact => "exact",
                             NamedBudget::OutAdjacency => "out_adjacency",
                             NamedBudget::Identifiers => "identifiers",
