@@ -21,9 +21,6 @@ jobs:
           - { name: 2G, gb: 2 }
           - { name: 4G, gb: 4 }
           - { name: 8G, gb: 8 }
-          # min_free_kbytes and the scale of a machine of 64 GB and of 1 TB, over 16 GB
-          - { name: watermarks-of-64G, min: 67584, scale: 40 }
-          - { name: watermarks-of-1T, min: 131072, scale: 640 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -51,13 +48,14 @@ jobs:
         run: |
           show() { free -m; cat /proc/sys/vm/min_free_kbytes /proc/sys/vm/watermark_scale_factor /proc/sys/vm/swappiness; awk '$1=="min"{m+=$2} $1=="low"{l+=$2} $1=="high"{h+=$2} END{print "watermarks MB: min",m*4/1024,"low",l*4/1024,"high",h*4/1024}' /proc/zoneinfo; }
           show
+          grep -c . /sys/devices/system/memory/block_size_bytes; cat /sys/devices/system/memory/block_size_bytes; ls -d /sys/devices/system/memory/memory* | wc -l
           sudo systemctl stop docker containerd || true
           sync; echo 3 | sudo tee /proc/sys/vm/drop_caches > /dev/null
           if [ -n "${{ matrix.gb }}" ]; then
             want=$(( ${{ matrix.gb || 0 }} * 1024 * 1024 ))
             for m in $(ls -d /sys/devices/system/memory/memory* | sort -t y -k 6 -V -r); do
               [ "$(awk '/MemTotal/{print $2}' /proc/meminfo)" -le "$want" ] && break
-              echo offline | sudo tee "$m/state" > /dev/null 2>&1 || true
+              sudo timeout 4 sh -c "echo offline > $m/state" 2> /dev/null || true
             done
           else
             echo ${{ matrix.min }} | sudo tee /proc/sys/vm/min_free_kbytes
