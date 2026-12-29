@@ -535,7 +535,9 @@ impl fmt::Display for TextError {
                 }
                 write!(f, "{last} may separate its columns")
             }
-            Self::InBrackets { .. } => f.write_str("what separates its columns is inside brackets"),
+            Self::InBrackets { .. } => {
+                f.write_str("what separates its columns is inside brackets or quotes")
+            }
             Self::Title {
                 named,
                 columns,

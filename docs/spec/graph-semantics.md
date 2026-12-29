@@ -171,14 +171,30 @@ hold. A title is no header and no row: where the first line has one name for sev
 leaves two or more without one, and a later line names every one, the file is refused with the N
 that reads it. A line `sep=;`, which Excel writes for itself, says the separator and is no row.
 
+**A header with one name fewer than the fields of every row**, by the first 100 lines, follows the
+rule of `read.table` in R: the first field of a row is its name. A column without a name is then
+put before those of the header:
+
+- the first fields count up by one from 0 or from 1, over two rows or more: they are the numbers of
+  the rows, as `write.table` of R and `to_string()` of pandas write them. Without names of its own
+  pandas numbers the columns, `0 1`, which is a header where the rows count from 0;
+- the last field of every row is empty: a mark ends each row, and the column without a name is the
+  last;
+- in every other case the file is refused, and so is one of the first form where an end is then a
+  number with a fraction or a date, `from to` over `1 2 0.5`: the name of the weight is the one that
+  is missing. Where no two first fields are the same, `"Mazda RX4"`, the options that read the
+  columns after them are offered. No other option that passes over the names is.
+
 **The fields of a line** are separated by the mark that the caller gives (`separator=` /
 `--separator`: a character, `tab` or `space`), else by the one of tab, comma, semicolon and `|`
 that can separate them: it gives more than half of the first lines two fields or more, and none of
 the first two ends inside a bracket that is closed after it, or inside a text in quotes that starts
-after a blank (`anna bruno "hello, world"`). A tab right after another mark in every line is a blank
-of that mark (`1,<tab>2`). Where none can, they are separated by runs of blanks, and then those at
-the ends of a line are no field. Where blanks are inside brackets too, the file is refused:
-`(1, 2)`, as Python prints a pair, `Boston (MA, USA),Portland (OR, USA)`. A file whose first line is
+after a blank (`anna bruno "hello, world"`). Where every line has a tab right after another mark, and
+no such mark without one, the tab is a blank of that mark (`1,<tab>2`). Where none can, they are
+separated by runs of blanks, and then those at the ends of a line are no field. Where blanks are
+inside brackets too, the file is refused: `(1, 2)`, as Python prints a pair,
+`Boston (MA, USA),Portland (OR, USA)`. So is one where a mark is inside brackets or quotes and
+outside them too, `Acme "Foo, Bar" Inc,Beta`. A file whose first line is
 one of KONECT (`% sym`, `% asym`, `% bip`) is separated by blanks and tabs, whatever else it holds.
 
 Where two marks or more can, or a mark and blanks, one is taken only by a sign, and else the file
@@ -188,7 +204,8 @@ looked at first:
 
 1. The first line names both ends by it: a whole pair of case 1 (`from,to,note`), or the two names
    that `source=` and `target=` ask for.
-2. It is a tab, and every one of the first lines has as many fields: text has few tabs.
+2. It is a tab, and every one of the first lines has as many fields: text has few tabs. Not where
+   each has another mark before its first tab: `Verdi, Inc.,<tab>Bianchi` may be three columns.
 3. It is blanks, against the comma alone, and in every line both ends are integers and another
    field follows: `1 2 a,b`. Where a line has only digits before its first comma, this is a weak
    sign: `333 123 4567,347 765 4321` may be two phone numbers. Against `;` and `|` it is a reason
