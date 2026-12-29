@@ -7,7 +7,7 @@ import type { Tile } from "../format/tile.ts";
 import type { Source } from "../source/source.ts";
 import type { Called } from "../words.ts";
 import type { Both, Ways } from "./amounts.ts";
-import type { Main } from "./names.ts";
+import type { Main, Split } from "./names.ts";
 import type { Where } from "./reach.ts";
 import type { Amount } from "./rule.ts";
 import type { Sums } from "./sums.ts";
@@ -172,6 +172,8 @@ export interface LineLayer {
   homeOf(node: number): number | undefined;
   /** The main nodes of a region. */
   mains(id: number): readonly Main[] | undefined;
+  /** Null where nobody computed it. */
+  split(id: number): Split | null | undefined;
   /** The regions around a point that have at least this radius, from the outermost one in; none that has every node or one alone. */
   way(at: Pick<Place, "x" | "y">, least: number): readonly Placed[] | undefined;
   /** Whether nothing more comes for the tiles that it was asked for last. */

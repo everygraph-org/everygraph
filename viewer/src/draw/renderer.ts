@@ -15,7 +15,7 @@ export type Rgb = readonly [red: number, green: number, blue: number];
 export interface Colours {
   readonly canvas: Rgb;
   readonly ink: Rgb;
-  /** The five of the regions, and the grey one. */
+  /** The nine hues of the regions, and the grey. */
   readonly regions: readonly Rgb[];
   /** How much nearer to the canvas each deeper region is. */
   readonly deepen: number;

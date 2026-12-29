@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 // What a region or a node is called where no tile of the view says it: at the border and in a
-// list. The words are those of the labels (docs/spec/egmap.md § 3.4).
+// list. The words are in words.ts.
 
 import { need } from "../format/bytes.ts";
 import type { Tile } from "../format/tile.ts";
@@ -73,6 +73,20 @@ async function givenName(source: Source, id: number, signal: AbortSignal): Promi
   const { count } = source.about.arrays.get("regions.name.bytes")!;
   need(from <= to && to - from <= 1024 && to <= count, `array regions.name.offsets: the name of region ${id} is at no place`);
   return from === to ? null : new TextDecoder().decode(await source.values("regions.name.bytes", from, to, signal) as Uint8Array<ArrayBuffer>);
+}
+
+/** How strong the split of a region into its children is. */
+export interface Split {
+  /** Whether the links say too little for it. */
+  readonly isWeak: boolean;
+  /** How many bits describe its links with the split, and without it: 0 and 0 for a region that is not split. */
+  readonly bits: readonly [split: number, whole: number];
+}
+/** Null where nobody computed it. */
+export async function splitOf({ about }: Source, tree: Tree, id: number): Promise<Split | null> {
+  if (!about.arrays.has("regions.split.weak")) return null;
+  const [weak, ...bits] = (await Promise.all(["weak", "with", "without"].map((name) => tree.values(`regions.split.${name}`, id, id + 1)))).flat().map(Number);
+  return { isWeak: weak === 1, bits: bits as [number, number] };
 }
 
 /** The node at a map position, from the deepest tile there. */

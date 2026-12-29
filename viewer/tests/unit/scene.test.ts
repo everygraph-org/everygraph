@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { NEVER, type Tile } from "../../src/format/tile.ts";
 import { ABOVE, type Drawn, type Line } from "../../src/links/line.ts";
-import { DASH, DASHED, HATCHED, linesFor, OUTLINE, sceneOf, type Discs, type ParentOf, type Scene } from "../../src/scene/scene.ts";
+import { DASH, DASHED, HATCHED, linesFor, OUTLINE, sceneOf, type Discs, type Label, type ParentOf, type Scene } from "../../src/scene/scene.ts";
 import type { Source } from "../../src/source/source.ts";
 import { openMap } from "../../src/source/static.ts";
 import { short, written } from "../../src/words.ts";
@@ -15,7 +15,7 @@ const NO_LINES: Drawn = { lines: [], bandsEnd: new Map(), loops: [] };
 
 type Row = [id: bigint, ...bigint[]];
 interface SaidTile {
-  z: bigint; x: bigint; y: bigint; regions: Row[]; nodes: Row[]; lines: bigint[][]; strings: string[];
+  z: bigint; x: bigint; y: bigint; regions: Row[]; nodes: Row[]; strings: string[];
 }
 
 const opened = async (name: string): Promise<Source> => openMap(await mapFile(`${name}.egmap`), 1 << 26);
@@ -54,13 +54,24 @@ const shortOf = (name: string): string => {
   return name.includes(" ") ? `${head!.trimEnd()}…` : `${/^.{6}/su.exec(name)![0]}…${tail!}`;
 };
 
-/** What the label of a region says for a line of the file and the number of its nodes; no node of the fixtures has a key as its name. */
-const formsOf = (line: string, nodes: string): string => {
-  const many = (n: string, one: string): string => `${n} ${one}${n === "1" ? "" : "s"}`;
-  const counts = [many(nodes, "node"), nodes];
-  if (/^#\d+$/.test(line)) return `${counts[0]}/null,null/${nodes}`;
-  const names = /^\+\d+$/.test(line) ? [many(line.slice(1), "small group"), many(line.slice(1), "group"), null] : [line];
-  return names.flatMap((name) => counts.map((count) => `${name}/${count}`)).join();
+/** A label at each quarter: where it is and what it says. */
+type Told = [stand: string, name: string, count: string | null] | null;
+const QUARTERS = Array.from({ length: 81 }, (_, q) => q);
+
+/** What the label of a region says at a quarter, by § 3.4, from the row of the tile. */
+const regionAt = ([, , , , , merged, nodes, , , , , , on, full, top, edge, off]: Row, name: string, q: number): Told => {
+  const many = (n: bigint, one: string): string => `${n.toLocaleString("en-US")} ${one}${n === 1n ? "" : "s"}`;
+  if (q < on! || q >= off!) return null;
+  const stand = q >= edge! ? "outline" : q >= top! ? "top" : "middle";
+  if (name === "" && merged === 0n) return [stand, many(nodes!, "node"), null];
+  const isLong = stand !== "outline" && q >= full!;
+  if (merged! > 0n && !isLong && stand !== "outline") return [stand, merged!.toLocaleString("en-US"), merged === 1n ? "group" : "groups"];
+  return [stand, merged! > 0n ? many(merged!, isLong ? "small group" : "group") : name, isLong ? many(nodes!, "node") : nodes!.toLocaleString("en-US")];
+};
+const nodeAt = (name: string, on: bigint, below: bigint, q: number): Told => (q < on ? null : [q < below ? "middle" : "below", shortOf(name), null]);
+const labelAt = ({ looks, off }: Label, q: number): Told => {
+  const look = q < off ? looks.findLast(({ from }) => from <= q) : undefined;
+  return look === undefined ? null : [look.stand, look.name, look.count];
 };
 
 test("at each zoom the lists have the regions, the nodes and the labels of its tiles, each once", async () => {
@@ -74,21 +85,17 @@ test("at each zoom the lists have the regions, the nodes and the labels of its t
       const tiles = await nearest(z, (...place) => byPlace.get(place.join()) ?? null);
       const what: string = `${line.map} at zoom ${z}`;
       const scene = await sceneAt(map, z);
-      const [zmin, zOn, zBelow] = [8, 9, 10];
+      const [zOn, zBelow] = [9, 10];
       assert.deepEqual(rowsOf(scene.regions), sorted(tiles.flatMap(({ regions }) =>
-        regions.map((row) => [row[0], row[1], row[2], row[3], row[zmin]].join(" ")))), `${what}: regions`);
+        regions.map((row) => [row[0], row[1], row[2], row[3], row[10]].join(" ")))), `${what}: regions`);
       assert.deepEqual(rowsOf(scene.nodes), sorted(tiles.flatMap(({ nodes }) =>
-        nodes.map((row) => [row[0], row[2], row[3], row[4], row[zmin]].join(" ")))), `${what}: nodes`);
-      const labels = scene.labels.map(({ kind, id, forms, on, atEdge, off }) =>
-        [kind, id, forms.map(({ name, count }) => `${name}/${count}`).join(), on, atEdge, off].join(" "));
-      const saidLabels = tiles.flatMap(({ regions, nodes, lines, strings }) => [
-        // The first line of each region.
-        ...lines.filter(([row], i) => lines.findIndex(([other]) => other === row) === i).map(([row, text, on]) => {
-          const [id, , , , count, , , , , , zTop, zOff] = regions[Number(row)]!;
-          return ["region", id, formsOf(strings[Number(text)]!, count!.toLocaleString("en-US")), on, zTop, zOff].join(" ");
-        }),
+        nodes.map((row) => [row[0], row[2], row[3], row[4], row[8]].join(" ")))), `${what}: nodes`);
+      const labels = scene.labels.map((label) => JSON.stringify([label.kind, label.id, QUARTERS.map((q) => labelAt(label, q))]));
+      const saidLabels = tiles.flatMap(({ regions, nodes, strings }) => [
+        ...regions.filter((row) => row[12] !== 255n)
+          .map((row) => JSON.stringify(["region", Number(row[0]), QUARTERS.map((q) => regionAt(row, strings[Number(row[4])]!, q))])),
         ...nodes.filter((row) => row[zOn] !== 255n)
-          .map((row) => ["node", row[0], `${shortOf(strings[Number(row[5])]!)}/null`, row[zOn], row[zBelow], NEVER].join(" ")),
+          .map((row) => JSON.stringify(["node", Number(row[0]), QUARTERS.map((q) => nodeAt(strings[Number(row[5])]!, row[zOn]!, row[zBelow]!, q))])),
       ]);
       assert.deepEqual(labels.sort(), sorted(saidLabels), `${what}: labels`);
       compared += scene.regions.count + scene.nodes.count + labels.length;
@@ -97,16 +104,12 @@ test("at each zoom the lists have the regions, the nodes and the labels of its t
   assert.ok(compared > 1000, `${compared} compared`);
 });
 
-test("tiles of several zooms together give each entity once, with every line of its label", async () => {
+test("tiles of several zooms together give each entity once", async () => {
   const map = await opened("full");
   const alone = await sceneAt(map, 3);
   const tiles = [...(await tilesAt(map, 3)), ...(await tilesAt(map, 1)), ...(await tilesAt(map, 2))];
   assert.ok(tiles.reduce((sum, { regions }) => sum + regions.id.length, 0) > 2 * alone.regions.count);
-  const { labels, ...lists } = await drawnFrom(map, tiles);
-  const { labels: own, ...ownLists } = alone;
-  assert.deepEqual(lists, ownLists);
-  // The tiles above also have lines of labels that have ended.
-  assert.deepEqual(labels.filter(({ off }) => off > 12), own.filter(({ off }) => off > 12));
+  assert.deepEqual(await drawnFrom(map, tiles), alone);
 });
 
 /** Some discs of a scene by id: zooms and look. */
@@ -203,16 +206,16 @@ function tileOf(
     z: 0, x: 0, y: 0, cover: 0, strings: ["a name"],
     regions: {
       ...place(regions), id: u32(regions, ({ id }) => id), nodes: BigUint64Array.from(regions, ({ nodes = 5 }) => BigInt(nodes)),
+      name: u32(regions, () => 0), merged: u32(regions, () => 0),
       kind: u8(regions, ({ kind = 0 }) => kind), colour: u8(regions, () => 0), depth: u8(regions, ({ depth = 1 }) => depth),
-      zmin: u8(regions, ({ zmin = 0 }) => zmin), zNodes: u8(regions, ({ zNodes = NEVER }) => zNodes), zTop: u8(regions, () => NEVER),
-      zOff: u8(regions, () => NEVER),
+      zmin: u8(regions, ({ zmin = 0 }) => zmin), zNodes: u8(regions, ({ zNodes = NEVER }) => zNodes), zOn: u8(regions, () => NEVER),
+      zFull: u8(regions, () => NEVER), zTop: u8(regions, () => NEVER), zEdge: u8(regions, () => NEVER), zOff: u8(regions, () => NEVER),
     },
     nodes: {
       ...place(nodes), id: u32(nodes, ({ id }) => id), region: u32(nodes, ({ region }) => region), name: u32(nodes, () => 0),
       degree: BigUint64Array.from(nodes, ({ degree = 1 }) => BigInt(degree)), colour: u8(nodes, () => 0), zmin: u8(nodes, () => 0),
       zOn: u8(nodes, () => NEVER), zBelow: u8(nodes, () => 0),
     },
-    lines: { region: new Uint32Array(0), text: new Uint32Array(0), zOn: new Uint8Array(0) },
   };
 }
 const FIGURES = { nodes: 1000 };

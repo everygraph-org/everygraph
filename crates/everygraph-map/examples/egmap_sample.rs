@@ -17,8 +17,7 @@
 //! (floats as their bits, integers past 64 bits as text), every tile (its records as lists
 //! of numbers in the order of the spec's columns, f32 as bits), and as `absent`, of the tiles
 //! that the file does not have, those in a tile that it has, one zoom deeper, as they are
-//! drawn (§ 3.5): the covering region, the ids of the regions and of the nodes, and the
-//! lines, each with the id of its region.
+//! drawn (§ 3.5): the covering region, and the ids of the regions and of the nodes.
 //!
 //! ```sh
 //! cargo run -p everygraph-map --example egmap_sample -- fixtures maps
@@ -48,7 +47,7 @@ use everygraph_core::{Memory, MemorySource, le};
 use everygraph_map::egmap::{EgmapError, Element, LayoutKind, MapReader, RegionKind, Tile};
 use serde_json::{Value, json};
 use support::fixtures;
-use support::labels::{Rect, boxed, name, pixels, short};
+use support::labels::{Label, Rect, Says, boxed, name, pixels, short};
 use support::tree::drawn_from;
 
 fn tile_json(t: &Tile) -> Value {
@@ -61,13 +60,18 @@ fn tile_json(t: &Tile) -> Value {
                 g.x.to_bits(),
                 g.y.to_bits(),
                 g.r.to_bits(),
+                g.name,
+                g.merged,
                 g.nodes,
                 g.kind.code(),
                 g.colour,
                 g.depth,
                 g.zmin,
                 g.z_nodes.unwrap_or(u8::MAX),
+                g.z_on.unwrap_or(u8::MAX),
+                g.z_full.unwrap_or(u8::MAX),
                 g.z_top.unwrap_or(u8::MAX),
+                g.z_edge.unwrap_or(u8::MAX),
                 g.z_off.unwrap_or(u8::MAX)
             ])
         })
@@ -91,26 +95,17 @@ fn tile_json(t: &Tile) -> Value {
             ])
         })
         .collect();
-    let lines: Vec<Value> = t
-        .lines
-        .iter()
-        .map(|a| json!([a.region, a.text, a.z_on]))
-        .collect();
     json!({
         "z": t.z, "x": t.x, "y": t.y, "cover": t.cover,
-        "regions": regions, "nodes": nodes, "lines": lines, "strings": t.strings,
+        "regions": regions, "nodes": nodes, "strings": t.strings,
     })
 }
 
 fn absent_json(t: &Tile) -> Value {
-    let id = |row: u32| t.regions[row as usize].id;
-    let lines = t.lines.iter();
-    let lines = lines.map(|l| json!([id(l.region), t.strings[l.text as usize], l.z_on]));
     json!({
         "z": t.z, "x": t.x, "y": t.y, "cover": t.cover,
         "regions": t.regions.iter().map(|g| g.id).collect::<Vec<_>>(),
         "nodes": t.nodes.iter().map(|v| v.id).collect::<Vec<_>>(),
-        "lines": lines.collect::<Vec<_>>(),
     })
 }
 
@@ -213,18 +208,11 @@ fn places(tiles: &[Tile]) -> Value {
             let at = [at[0] - x, at[1] - x, at[2] - y, at[3] - y].map(|v| (v * 1e3).round() as i64);
             rows.insert((q, what.to_owned(), id, at));
         };
-        for (i, g) in t.regions.iter().enumerate() {
-            let on = t
-                .lines
-                .iter()
-                .filter(|l| l.region as usize == i && l.z_on <= q);
-            let on: Vec<&str> = on.map(|l| &t.strings[l.text as usize][..]).collect();
-            // A tile has the lines up to half a zoom past its own.
-            let near = (q + 2) / 4 == t.z || t.z == deepest;
-            if near && !on.is_empty() && g.z_off.is_none_or(|off| q < off) {
-                let top = g.z_top.is_some_and(|top| top <= q);
-                let at = boxed((g.x, g.y, g.r), &px, &on, g.nodes, top);
-                put("region", g.id, g.x, g.y, at.expect("a label in its disc"));
+        for g in &t.regions {
+            if let Some((stand, is_full)) = Label::of(g).at(q) {
+                let says = Says::of(&t.strings[g.name as usize], g.merged, g.nodes);
+                let at = boxed((g.x, g.y, g.r), &px, &says, stand, is_full);
+                put("region", g.id, g.x, g.y, at.expect("a label in its place"));
             }
         }
         for v in t.nodes.iter().filter(|v| v.z_on.is_some_and(|on| on <= q)) {
@@ -260,6 +248,7 @@ fn main() {
                 "full": places(&fixtures::full().tiles),
                 "meeting": places(&fixtures::meeting().tiles),
                 "middle": places(&fixtures::middle().tiles),
+                "outlines": places(&fixtures::outlines().tiles),
             });
             std::fs::write(dir.join("places.json"), labels.to_string())
                 .expect("the directory can be written");

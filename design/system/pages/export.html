@@ -486,7 +486,7 @@ body.only-mode { background: var(--bg); } body.only-mode > main { display: none;
   }
   /* the connections of the region that the figures select: assets/map.js draws them, this page lists them */
   var CHOSEN = { id: 4, key: 'E', out: 88204770 };
-  function shortName(g) { return g.name || (g.main ? monoName(g.main[0]) + ', …' : '#' + (g.id + 1)); }
+  function shortName(g) { return g.name ? monoName(g.name) : fmt(g.n) + ' nodes'; }
   function positions(svg, info) {
     var pos = {}, circles = svg.querySelectorAll('circle.r');
     info.visible.forEach(function (id, i) { pos[id] = { x: +circles[i].getAttribute('cx'), y: +circles[i].getAttribute('cy'), r: +circles[i].getAttribute('r') }; });

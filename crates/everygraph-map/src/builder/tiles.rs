@@ -4,7 +4,7 @@
 //!
 //! A tile is in the map when something begins in it, so the work of a zoom follows the entities
 //! and not the tiles that a map of that depth might have. First come the tiles in which something
-//! may begin: those near each entity and each line that begins at the zoom. Then what each of
+//! may begin: those near each entity that begins at the zoom. Then what each of
 //! them holds, a list of pairs: a tile, by its place on the Hilbert curve of the zoom, and an
 //! entity in it. The curve is cut into ranges whose tiles and pairs fit the memory. The pairs of a
 //! range are one walk over the discs, which are in memory, down the tiles that a disc meets, and
@@ -18,11 +18,11 @@ use everygraph_core::{ByteSink, Memory, MemoryError, NodeArray, index, par, wide
 
 use super::frame::id;
 use super::labels::{Content, Labels};
-use super::text::cut;
 use super::{BuildError, go_on};
 use crate::array::{array, whole, whole_mut};
 use crate::egmap::geometry::{Disc, covers, near, placed};
-use crate::egmap::{Line, MAX_DECODED_BYTES, MapWriter, Node, Region, Tile, tile_id};
+use crate::egmap::names::cut;
+use crate::egmap::{MAX_DECODED_BYTES, MapWriter, Node, Tile, tile_id};
 
 /// The least and the most bytes for the tiles and the pairs of a range, for each entity of the
 /// map and beside. The least cuts a zoom of the graphs of the tests into 8 ranges or fewer, and
@@ -40,9 +40,8 @@ const COUNTS: usize = 64;
 /// The most tiles and pairs of a window: tiles that wait for one another.
 const TILES: usize = 1 << 12;
 const PAIRS: usize = 1 << 14;
-/// The most bytes that a window of tiles takes: 384 a pair, which a region with three lines of
-/// 24 characters has, or a node with a name of 128 bytes; the head of each tile; and the last
-/// tile, which may be of any size.
+/// The most bytes that a window of tiles takes: 384 a pair, which a node with a name of 120 bytes
+/// has; the head of each tile; and the last tile, which may be of any size.
 pub(super) const WINDOW: u64 = widen(384 * PAIRS + 128 * TILES + MAX_DECODED_BYTES);
 
 /// The lists of a range.
@@ -198,9 +197,9 @@ impl Tiles<'_> {
         match list {
             List::Begins => {
                 let mut last = None;
-                let mut add = |disc: Disc, held: &dyn Fn(u32, u32) -> bool| {
+                let mut add = |disc: Disc| {
                     for x in near(disc.0, disc.2, z) {
-                        for y in near(disc.1, disc.2, z).filter(|&y| held(x, y)) {
+                        for y in near(disc.1, disc.2, z).filter(|&y| placed(disc, z, x, y)) {
                             // Nodes near each other begin in one tile.
                             let place = place(z, x, y);
                             if last.replace(place) != Some(place) {
@@ -210,16 +209,14 @@ impl Tiles<'_> {
                     }
                 };
                 for g in all(regions.count()) {
-                    let mut lines = self.labels.regions[g].lines().iter();
-                    if shown.region[g] == z || lines.any(|&q| Line::begins(q) == z) {
-                        let disc = content.discs[g];
-                        add(disc, &|x, y| covers(disc, z, x, y) || placed(disc, z, x, y));
+                    if shown.region[g] == z {
+                        add(content.discs[g]);
                     }
                 }
                 let nodes = regions.homes(all(content.order.len()));
                 for (disc, zmin, _) in nodes.map(node) {
                     if zmin == z {
-                        add(disc, &|x, y| placed(disc, z, x, y));
+                        add(disc);
                     }
                 }
             }
@@ -423,15 +420,14 @@ impl Tiles<'_> {
         Ok(())
     }
 
-    /// The tile of `found`; `None` when nothing begins in it: a line of a region begins in the
-    /// tiles that the region covers but for those that a deeper one covers.
+    /// The tile of `found`.
     fn tile(
         &self,
         z: u8,
         found: &Found,
         regions: &[u64],
         nodes: &[u64],
-    ) -> Result<Option<Tile>, BuildError> {
+    ) -> Result<Tile, BuildError> {
         let content = self.content;
         let (tree, shown) = (content.regions, content.shown);
         let (x, y) = tile_at(z, found.place);
@@ -443,27 +439,17 @@ impl Tiles<'_> {
             held.push(tile.cover);
             held.sort_unstable();
         }
-        // The texts of the lines, then of the nodes, each with the row that has it.
+        // The names of the regions, then of the nodes.
         let mut texts: Vec<String> = Vec::new();
-        for (row, &region) in (0..).zip(&held) {
-            let g = region as usize;
-            let label = self.labels.regions[g];
-            let on = label.lines().iter().copied();
-            let on = on.take_while(|&q| q <= 4 * z + 1);
-            let ends = label.off().is_some_and(|off| off + 2 <= 4 * z);
-            for (line, z_on) in on.filter(|_| !ends).enumerate() {
-                texts.extend(content.line(g, line)?);
-                tile.lines.push(Line {
-                    region: row,
-                    text: 0,
-                    z_on,
-                });
-            }
-            tile.regions.push(Region {
-                z_top: label.top(),
-                z_off: label.off(),
-                ..content.record(g)
+        for g in held.into_iter().map(|g| g as usize) {
+            let mut record = content.record(g);
+            self.labels.regions[g].put(&mut record);
+            texts.push(if record.z_on.is_some() {
+                content.region_name(g)?
+            } else {
+                String::new()
             });
+            tile.regions.push(record);
         }
         for &pair in nodes {
             let p = low(pair) as usize;
@@ -476,7 +462,7 @@ impl Tiles<'_> {
                 r: content.places.radius[region as usize],
                 name: 0,
                 degree: content.degrees.degree(p),
-                colour: tree.colour(region as usize),
+                colour: content.colour(region as usize),
                 zmin: shown.nodes[region as usize],
                 z_on: self.labels.node(p),
                 z_below: if content.main_node(region as usize) == Some(p) {
@@ -485,12 +471,6 @@ impl Tiles<'_> {
                     self.labels.node(p)
                 },
             });
-        }
-        let begins = tile.regions.iter().any(|g| g.zmin == z)
-            || tile.nodes.iter().any(|v| v.zmin == z)
-            || tile.lines.iter().any(|l| Line::begins(l.z_on) == z);
-        if z > 0 && !begins {
-            return Ok(None);
         }
         tile.nodes.sort_unstable_by_key(|v| v.id);
         for v in &tile.nodes {
@@ -507,12 +487,12 @@ impl Tiles<'_> {
                 tile.strings.push(own);
             }
             let at = id(tile.strings.len() - 1);
-            match (text as usize).checked_sub(tile.lines.len()) {
-                None => tile.lines[text as usize].text = at,
+            match (text as usize).checked_sub(tile.regions.len()) {
+                None => tile.regions[text as usize].name = at,
                 Some(v) => tile.nodes[v].name = at,
             }
         }
-        Ok(Some(tile))
+        Ok(tile)
     }
 }
 

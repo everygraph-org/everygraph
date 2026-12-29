@@ -16,8 +16,8 @@ const token = (name: string, theme: "light" | "dark"): Rgb => {
   const [light, dark] = [...TOKENS.matchAll(new RegExp(`${name}: (#[0-9a-f]{6})`, "g"))].map(([, hex]) => hex!);
   return Buffer.from((theme === "light" ? light! : dark!).slice(1), "hex").toJSON().data;
 };
-/** The hue of each colour of a file: five, and the grey one. */
-const HUES = ["--d1", "--d2", "--d3", "--d4", "--d5", "--d10"];
+/** The hue of each colour of a file: nine, and the neutral one. */
+const HUES = Array.from({ length: 10 }, (_, i) => `--d${i + 1}`);
 /** The part `a` of a colour over another. */
 const over = (colour: Rgb, ground: Rgb, a: number): Rgb => colour.map((c, i) => ground[i]! + a * (c - ground[i]!));
 const away = (a: Rgb, b: Rgb): number => Math.max(...a.map((c, i) => Math.abs(c - b[i]!)));
@@ -43,32 +43,34 @@ async function made(
   return (x, y) => toScreen(camera, size, x, y);
 }
 
+/** Of regions in each other. Past the fifth the colour stays: there it has 3 to 1 on the canvas. */
+const DEPTHS = [1, 2, 4, 9] as const;
 for (const theme of ["dark", "light"] as const) {
   test(`${theme}: a region and a node have the hue of the file, and a deeper one is nearer to the dark canvas`, async ({ viewer, server }) => {
     const canvas = token("--map-bg", theme);
-    const places = HUES.map((_, i) => [0.2 + 0.3 * (i % 3), 0.3 + 0.4 * Math.floor(i / 3)] as const);
+    const places = HUES.map((_, i) => [0.1 + 0.2 * (i % 5), 0.25 + 0.5 * Math.floor(i / 5)] as const);
     // Each region has a node of another colour than its own, which no writer gives it.
-    const regions = places.map(([x, y], i) => region(i + 1, x, y, 0.12, { colour: i }));
-    const nodes = places.map(([x, y], i) => node(i, i + 1, x, y, { colour: 5 - i }));
+    const regions = places.map(([x, y], i) => region(i + 1, x, y, 0.08, { colour: i }));
+    const nodes = places.map(([x, y], i) => node(i, i + 1, x, y, { colour: 9 - i }));
     // And four regions, each in the one before it, with a node in the last. Their centre is that
     // of the view, so with these radii each has its outline in the middle of a pixel.
     const k = scaleOf(1.3);
-    const nest = [43.5, 34.5, 25.5, 16.5].map((r, i) => region(7 + i, 0.5, 0.5, r / k, { depth: i + 1, parent: i === 0 ? 0 : 6 + i }));
+    const nest = [43.5, 34.5, 25.5, 16.5].map((r, i) => region(11 + i, 0.5, 0.5, r / k, { depth: DEPTHS[i]!, parent: i === 0 ? 0 : 10 + i }));
     const at = await made(viewer, server, theme, { x: 0.5, y: 0.5, zoom: 1.3 },
-      { regions: [...regions, ...nest], nodes: [...nodes, node(9, 10, 0.5, 0.5, { r: 0.01 })] });
+      { regions: [...regions, ...nest], nodes: [...nodes, node(10, 14, 0.5, 0.5, { r: 0.01 })] });
     const seen = await colours(viewer, places.flatMap(([x, y]) => {
       const [px, py] = at(x, y);
-      return [[px, py], [px - 0.12 * k, py]] as [number, number][];
+      return [[px, py], [px - 0.08 * k, py]] as [number, number][];
     }));
     for (const [i, name] of HUES.entries()) {
       expect(away(seen[2 * i + 1]!, token(name, theme)), `the outline of a region of colour ${i}`).toBeLessThan(3);
-      expect(away(seen[2 * i]!, token(HUES[5 - i]!, theme)), `a node of colour ${5 - i}`).toBeLessThan(3);
+      expect(away(seen[2 * i]!, token(HUES[9 - i]!, theme)), `a node of colour ${9 - i}`).toBeLessThan(3);
     }
     const [x, y] = at(0.5, 0.5);
     const deep = await colours(viewer, [...nest.map(({ r }): [number, number] => [x - r * k, y]), [x, y]]);
     const step = theme === "dark" ? 0.07 : 0;
-    for (const [i, depth] of [1, 2, 3, 4, 4].entries()) {
-      const want = over(canvas, token("--d1", theme), step * (depth - 1));
+    for (const [i, depth] of [...DEPTHS, DEPTHS[3]].entries()) {
+      const want = over(canvas, token("--d1", theme), Math.min(step * (depth - 1), 0.26));
       expect(away(deep[i]!, want), `depth ${depth}: ${deep[i]} for ${want}`).toBeLessThan(3);
     }
   });
@@ -140,16 +142,41 @@ test("a region and a node come in over the half zoom before their first one", as
   }
 });
 
-test("the name of a hatched region is on a plate without stripes, and that of another on its tint", async ({ viewer, server }) => {
-  const canvas = token("--map-bg", "dark");
-  const lines = [{ text: "WWWWWW", on: 0 }];
-  for (const [kind, isOnPlate] of [[0, false], [2, true], [7, true]] as const) {
-    await made(viewer, server, "dark", { x: 0.5, y: 0.5, zoom: 1 }, { regions: [region(1, 0.5, 0.5, 0.4, { kind, lines })] });
-    const { left, top, height } = await viewer.evaluate(() => window.map.shown.labels[0]!);
-    const beside = await seenColours(viewer, Array.from({ length: height - 8 }, (_, i): [number, number] => [left - 1, top + 4 + i]));
-    expect(beside.every((colour) => away(colour, canvas) < 3), `kind ${kind}`).toBe(isOnPlate);
-  }
-});
+/** The relative luminance of WCAG 2.2, and the contrast of two colours. */
+const luminance = (colour: Rgb): number => colour.map((c) => c / 255)
+  .map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)).reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i]!, 0);
+const contrast = (a: Rgb, b: Rgb): number => {
+  const [low, high] = [luminance(a), luminance(b)].sort((a, b) => a - b) as [number, number];
+  return (high + 0.05) / (low + 0.05);
+};
+
+for (const theme of ["dark", "light"] as const) {
+  test(`${theme}: a name and a count have a contrast of 4.5 to 1 on all that is behind them, over every hue`, async ({ viewer, server }) => {
+    // Without its ink a label leaves all that is behind it, with its box and the edge of its letters.
+    await viewer.evaluate(() => { CanvasRenderingContext2D.prototype.fillText = () => {}; });
+    const places = HUES.map((_, i) => [0.1 + 0.2 * (i % 5), 0.25 + 0.5 * Math.floor(i / 5)] as const);
+    const [ink, soft] = [token("--map-ink", theme), token("--ink-2", theme)];
+    for (const [stand, look] of [["middle", {}], ["outline", { zEdge: 0 }], ["hatched", { kind: 2, merged: 12 }], ["below", null]] as const) {
+      const name = stand === "hatched" ? "" : "WWWWWW";
+      const outer = places.map(([x, y], i) => region(i + 1, x, y, 0.09, { colour: i, ...(look && { ...look, name, zOn: 0 }) }));
+      // The outline of a region of another hue crosses the name.
+      const inner = places.map(([x, y], i) => region(11 + i, x, stand === "outline" ? y - 0.09 : y, 0.028, { colour: (i + 3) % 10, parent: i + 1, depth: 2 }));
+      const nodes = places.map(([x, y], i) => node(i, i + 1, x, y, { colour: i, name: "WWWWWW", zOn: 0 }));
+      await made(viewer, server, theme, { x: 0.5, y: 0.5, zoom: 1.3 },
+        look === null ? { regions: outer, nodes } : { regions: stand === "hatched" ? outer : [...outer, ...inner] });
+      const labels = await viewer.evaluate(() => window.map.shown.labels.map(({ stand, left, top, width, height }) => ({ stand, left, top, width, height })));
+      expect(labels.map((label) => label.stand)).toEqual(places.map(() => (stand === "hatched" ? "middle" : stand)));
+      const points = labels.flatMap(({ left, top, width, height }) => Array.from({ length: Math.floor(width) * Math.floor(height) }, (_, i): [number, number] =>
+        [left + i % Math.floor(width) + 0.5, top + Math.floor(i / Math.floor(width)) + 0.5]));
+      const seen = await seenColours(viewer, points);
+      // A name of a region has the ink, and a count and the name of a node the softer one.
+      expect(Math.min(...seen.flatMap((behind) => [contrast(ink, behind), contrast(soft, behind)])), stand).toBeGreaterThanOrEqual(4.5);
+      // Firefox rounds the edge of the letters over the box by a level or two.
+      if (stand === "outline") expect(Math.max(...seen.map((behind) => away(behind, token("--map-bg", theme)))), "the outline opens for its name").toBeLessThan(3);
+      else expect(new Set(seen.map(String)).size, "each hue is behind one").toBeGreaterThan(9);
+    }
+  });
+}
 
 test("a name on a box is over the disc of its node; the pointer reaches the nodes under it, and sees them", async ({ viewer, server }) => {
   const canvas = token("--map-bg", "dark");

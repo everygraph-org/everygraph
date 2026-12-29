@@ -479,11 +479,11 @@ test("after a file that is no map another one can be chosen, and the name of a f
   await expect(page.locator("img, b")).toHaveCount(0);
   await expect(page.getByRole("button")).toHaveText(words.CHOOSE);
   await page.locator("input").setInputFiles(fileURLToPath(new URL("../out/maps/full.egmap", DIST)));
-  await expect(page.locator(".caption")).toContainText("Distance is not a measurement · 14 of 16 connected pairs drawn");
+  await expect(page.locator(".caption")).toContainText("14 of 16 connected pairs drawn");
 });
 
 test("viewer.html shows a map from its address, and opened from a disk one that the user chooses", async ({ page, server }) => {
-  const caption = "Distance is not a measurement · 14 of 16 connected pairs drawn";
+  const caption = "14 of 16 connected pairs drawn";
   await page.goto(`${server.url}/viewer.html?map=maps/full.egmap`);
   await expect(page.locator(".caption")).toContainText(caption);
   const asked: string[] = [];

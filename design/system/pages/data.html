@@ -170,8 +170,7 @@ table.t th[colspan] { text-align: left; border-bottom-width: var(--border); }
   <!-- ============================== 2 ============================== -->
   <section class="section" id="s2">
     <h2><span class="num">2</span>Colouring regions</h2>
-    <p>Each region of the top level gets a hue, and all that is in it keeps that hue: a region inside shifts a little for each sibling and moves towards the canvas with depth. So one hue means “inside the same region”, which is true. The nine anchors are <code>--d1</code> to <code>--d9</code>; regions that touch never share one. A region of leftovers (an aggregate, the nodes without a group) is grey, <code>--d10</code>: colour does not name what has no name.</p>
-    <p class="note">The viewer draws five hues by the id of the region today, and two that touch can have the same one (#1124).</p>
+    <p>Each region of the top level gets a hue, and all that is in it keeps that hue: a region inside moves towards the dark canvas with depth. So one hue means “inside the same region”, which is true. The nine anchors are <code>--d1</code> to <code>--d9</code>; regions that touch never share one. A region of leftovers (an aggregate, the nodes without a group) is grey, <code>--d10</code>: colour does not name what has no name.</p>
     <div class="sub"><h3>The sample map, both themes</h3>
       <div class="pair maps"><div data-theme="light"><div data-regionmap="family"></div></div><div data-theme="dark"><div data-regionmap="family"></div></div></div>
       <p class="note" style="margin-top:var(--space-3)"><b>Why.</b> Readers take the same colour to mean “related”. In the one study found, a point in a region of the same hue was rated 6.8 on a scale of 9 for relatedness, where 5 is neutral (48 people, 2006). A few colours used again over the whole map would tie regions that have nothing in common. <b>What it costs.</b> Past nine hued regions a hue comes back on a region that does not touch it, so a legend by colour is not possible: the name says which region it is. <b>Which anchor.</b> Of the choices that keep each touching pair above the floors, the one that uses the most anchors wins, then the one whose closest pair is furthest apart.</p></div>
@@ -279,8 +278,8 @@ table.t th[colspan] { text-align: left; border-bottom-width: var(--border); }
     <div class="two">
       <ol class="rules">
         <li><b>One size: 12&#8239;px.</b> It is also the smallest text of the product. Fewer labels, all readable: a label is never shrunk to fit, and two never overlap.</li>
-        <li><b>A region says who is in it.</b> Its label is its main members, one a line, at most three, then the count. A name that the user gives wins. A region with neither has its key, <code>#3</code>, and the count.</li>
-        <li><b>A region label stands inside its disc.</b> What does not fit is not shown, and comes with the zoom.</li>
+        <li><b>A region has one name,</b> that of its main node, and its count. A name that the user gives wins. A region with neither says its count in words: <code>48,391 nodes</code>.</li>
+        <li><b>A region label stands in the middle,</b> the count below the name, while what the region holds is not drawn; then in one line on the highest point of the outline, which opens for it. What does not fit is not shown, and comes with the zoom.</li>
         <li><b>A name comes in once and stays.</b> Going closer never takes a name away, but when its region ends.</li>
         <li><b>The size of a disc follows a count only,</b> and a label never says it with the size of its letters.</li>
         <li><b>An edge in the colour of the canvas</b> is under every letter, so that no line cuts through a word. On a fill that carries a value there is no edge: the ink changes instead.</li>
@@ -290,15 +289,15 @@ table.t th[colspan] { text-align: left; border-bottom-width: var(--border); }
           <span class="h">Kind</span><span class="h">Full</span><span class="h">On the map</span>
           <b>Identifier</b><span class="num xs" style="overflow-wrap:anywhere">0x634c0a2f9b1d77e04c3a51f2aa90d6be13c48ea3</span><span class="num">0x634c…8ea3</span>
           <b>Name with spaces</b><span>Centralised exchanges and custody desks</span><span>Centralised exchanges a…</span>
-          <b>Region without a name</b><span>none</span><span class="num">#3</span>
+          <b>Region without a name</b><span>none</span><span>48,391 nodes</span>
           <b>Number</b><span class="num">51,197,779</span><span class="num">51,197,779</span>
         </div><p class="note" style="margin-top:var(--space-3)">A name has at most 24 characters. An identifier is cut in the middle, its first 6 and last 4 characters stay: both ends are what people compare. A name with spaces is cut at the end. A number is never cut and never rounded on the map.</p></div>
         <div id="halo-demo" class="two" style="gap:var(--space-3)"></div>
       </div>
     </div>
     <div class="sub"><h3>With names, and without</h3>
-      <p class="note">Most graphs have few names or none. The map must still read as a map: outline, tint, key and exact count carry it.</p>
-      <div class="two"><div><div id="lab-counts"></div><p class="xs muted" style="margin-top:var(--space-2)">Every region has a name.</p></div><div><div id="lab-honest"></div><p class="xs muted" style="margin-top:var(--space-2)">Five names in all: the other regions have their key and their count.</p></div></div></div>
+      <p class="note">Most graphs have few names or none. The map must still read as a map: outline, tint and exact count carry it.</p>
+      <div class="two"><div><div id="lab-counts"></div><p class="xs muted" style="margin-top:var(--space-2)">Every region has a name.</p></div><div><div id="lab-honest"></div><p class="xs muted" style="margin-top:var(--space-2)">Five names in all: the other regions have their count.</p></div></div></div>
   </section>
 
   <!-- ============================== 8 ============================== -->

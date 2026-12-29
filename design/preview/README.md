@@ -10,15 +10,13 @@ that owns it.
 - **When a thing is built, it leaves this folder.** Its words are then in
   `docs/ux-contract.md`, its names in `docs/api-sketch.md`, its look in
   [`../system/`](../system/README.md).
-- **All the data is invented,** to show the shape: names, counts, sizes and times. Only the
-  picture of [`page.md`](page.md) is of a real map.
+- **All the data is invented,** to show the shape: names, counts, sizes and times.
 - The HTML pages open from the disk, in light and in dark. They read their colours and type
   from [`../system/tokens.css`](../system/tokens.css).
 
 | Page | What it sketches | Issues |
 |---|---|---|
 | [`viewer.html`](viewer.html) | the whole viewer: search, colour by a result, legend, time, share, compact density, phone | #72, #1129, #78, #79, #74, #75 |
-| [`page.md`](page.md) | one name for each group on the map, and where it stands; a picture of a try on a real map | #1124 |
 | [`map-states.html`](map-states.html) | the map for the keyboard and a screen reader; the name beside the focus; a link made on another map | #72, #197 |
 | [`overview.html`](overview.html) | the matrix: how a region's parts are connected, beside the map | #504 |
 | [`map.md`](map.md) | `map` and `open` on the command line and in Python: names, layers, summaries, the embed | #722, #1031, #1032, #1033, #75, #196 |

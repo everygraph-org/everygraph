@@ -34,12 +34,14 @@ const REGION_LINKS: u64 = 8;
 const REGION_MEASURES: u64 = 12;
 const REGION_TABLE: u64 = 20;
 /// In that of the labels: its disc (12), the radius of its nodes (4), its zooms (3), its main
-/// members (12), its place in the order and that of its main node (8), the widths of its lines
-/// (10), its label (6), and the next region in its cell of the table of the boxes and of that of
+/// members (12), its colour (1), its place in the order and that of its main node (8), the widths
+/// of what it says (8), its label (5), when that may be on its outline and when the name of its main
+/// node goes below (2), and the next region in its cell of the table of the boxes and of that of
 /// the main nodes (8).
 const REGION_LABELS: u64 = 63;
-/// In that of the tiles: its disc, the radius, the zooms, the main members and its label.
-const REGION_TILES: u64 = 37;
+/// In that of the tiles: its disc, the radius, the zooms, the main members, its colour, its
+/// label and that of its main node.
+const REGION_TILES: u64 = 38;
 
 /// Bytes a node, in eighths, that every stage holds: the leaf of every 64th.
 const NODE: u64 = 1;
