@@ -768,14 +768,46 @@ fn a_column_without_a_name_in_parquet_is_told_by_the_types() {
         ends("count.eg", between(integers(0)), &[]).unwrap_err(),
         [no_end, "give each column a name"]
     );
-    // A column of no value, or of numbers with a fraction, cannot be an end.
+    // One without a name, of no value or of numbers with a fraction, cannot be an end.
     let none: ArrayRef = Arc::new(NullArray::new(2));
-    let fractions: ArrayRef = Arc::new(Float64Array::from(vec![0.5, 1.5]));
-    for (n, of) in [none, fractions].into_iter().enumerate() {
+    let fractions = || -> ArrayRef { Arc::new(Float64Array::from(vec![0.5, 1.5])) };
+    for (n, of) in [none, fractions()].into_iter().enumerate() {
         let passed = ends(&format!("passed{n}.eg"), between(of), &[]).unwrap();
         assert_eq!(passed, "who whom");
     }
-    // No two columns that have a name are left: it is an end.
+    // One that has a name is never passed over: the file is refused for the type of `score`, as
+    // it is without the column that has no name.
+    let scored = |index: Option<ArrayRef>| {
+        let named = [
+            ("who", names(1)),
+            ("score", fractions()),
+            ("whom", names(5)),
+        ];
+        let index = index.map(|index| ("Unnamed: 0", index));
+        index.into_iter().chain(named).collect::<Vec<_>>()
+    };
+    let of_type = ends("named.eg", scored(None), &[]).unwrap_err();
+    assert!(of_type[0].contains("score"), "{of_type:?}");
+    assert_eq!(
+        ends("scored.eg", scored(Some(integers(0))), &[]).unwrap_err(),
+        of_type
+    );
+    // It is an end where the two are the only columns that are left. With one more, each pair of
+    // the three may be the ends, and each option says all that it counts on.
     let only = vec![("Unnamed: 0", names(1)), ("friend", names(3))];
     assert_eq!(ends("only.eg", only, &[]).unwrap(), "Unnamed: 0 friend");
+    let two = vec![
+        ("Unnamed: 1", integers(0)),
+        ("Unnamed: 0", integers(3)),
+        ("whom", integers(5)),
+    ];
+    assert_eq!(
+        ends("two.eg", two, &[]).unwrap_err(),
+        [
+            "--source 2 --target 3   if column 2 has nodes and column 1 has none",
+            "--source 1 --target 3   if column 1 has nodes and column 2 has none",
+            "--source 1 --target 2   if columns 1 and 2 have nodes",
+            "give each column a name",
+        ]
+    );
 }

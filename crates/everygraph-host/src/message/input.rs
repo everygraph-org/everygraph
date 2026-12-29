@@ -445,13 +445,17 @@ impl<'a> Read<'a> {
             command
                 .extend(directed.map(|is| if is { "--directed" } else { "--undirected" }.into()));
         }
-        let note = match reading.nameless {
+        let note = match &reading.nameless {
             Nameless::Rows => "if the first field of each row is its name",
             Nameless::Last => "if the last column has no name",
             Nameless::Title => "if the first line is a title",
             Nameless::LastOrTitle => "if it is a title, or the last column has no name",
-            Nameless::End(at) => &format!("if column {} has nodes", at + 1),
-            Nameless::NoEnd(at) => &format!("if column {} has no nodes", at + 1),
+            Nameless::Ends { with, without } => {
+                let none = if with.is_empty() { "no nodes" } else { "none" };
+                let conditions = [have(with, "nodes"), have(without, none)];
+                let conditions: Vec<_> = conditions.into_iter().flatten().collect();
+                &format!("if {}", conditions.join(" and "))
+            }
         };
         Some(Way::new(&command.join(" "), &asked.again(), note))
     }
@@ -1517,6 +1521,17 @@ impl Role {
 
 /// Why a column of integers has decimals.
 const MISSING: &str = "pandas writes a column of integers as decimals when one of them is missing.";
+
+/// What is true of the columns at the places `at`, from 0: `column 2 has nodes`, `columns 2 and 3
+/// have nodes`. `None` for no column.
+fn have(at: &[usize], what: &str) -> Option<String> {
+    let places: Vec<_> = at.iter().map(|at| (at + 1).to_string()).collect();
+    let (last, before) = places.split_last()?;
+    Some(match before {
+        [] => format!("column {last} has {what}"),
+        _ => format!("columns {} and {last} have {what}", before.join(", ")),
+    })
+}
 
 /// The way of a column of integers that a program wrote as decimals.
 fn as_integers(column: &str) -> Way {

@@ -177,20 +177,28 @@ an end of the edges, nor passed over, by a guess. The table is read where a sign
 leaves one answer (`text/nameless.rs`). Else it is refused, with an option for each answer that is left.
 The option says the columns by their positions, and keeps what the names say of the weight, the time and
 the direction. A pair of names of § 2.2, or the columns that the caller asks for, decide before all of
-this.
+this. Where the first line has a name or a blank for each column, a column that has a name is never
+passed over for what it holds: codes with a point (`250.00`) and dates are nodes under a name, as they
+are in a table whose columns all have one.
 
 | The first line | The column without a name | Where |
 |---|---|---|
-| has a name or a blank for each column: an empty cell, or `Unnamed: 0`, as pandas calls one when it writes the table again | cannot be an end, and is passed over | no first row has a value in it; or it has numbers with a fraction, or dates. A column that has a name and such numbers or dates is passed over too |
-| | numbers the rows, and is passed over | it is before all the names, and one sign holds: its whole numbers count by one from 0 or 1, as `to_csv()` of pandas writes its index; or they are whole numbers without a repeat, in any order, and the first two columns that have a name are both of text, as after a sort or a choice of rows; or R wrote it (`write.csv()`): an empty name, and every name and every value of it in quotes |
-| | is an end | it is one of the first two columns that are left, and no two columns that have a name are left: `Unnamed: 0,friend` over names. Where two are left only with a column that numbers the rows, the table is refused with that one pair |
-| | is an end, or is none: refused with both pairs | it is one of the first two columns that are left, and two columns that have a name are left too. Its place and its values do not matter: `who,,whom` over `anna,3,bruno`; `,who,whom` over names of rows, over whole numbers that repeat, or over whole numbers out of order before ends that are not both of text; an index of two levels |
+| has a name or a blank for each column: an empty cell, or `Unnamed: 0`, as pandas calls one when it writes the table again | cannot be an end, and is passed over | no first row has a value in it; or it has numbers with a fraction, or dates |
+| | numbers the rows, and is passed over | it is before all the names, and one sign holds: its whole numbers count by one from 0 or 1, as `to_csv()` of pandas writes its index; or they are whole numbers without a repeat, in any order, and the first two columns that have a name are both of text, as after a sort or a choice of rows; or R wrote it (`write.csv()`): an empty name, every name and every value of it in quotes, and no two values the same |
+| | is an end | it is one of the first two columns that are left, and these two are the only ones left: `Unnamed: 0,friend` over names. Where two are left only with a column that numbers the rows, the table is refused with that one pair |
+| | is an end, or is none: refused | it is one of the first two columns that are left, and another column is left. Its place and its values do not matter: `who,,whom` over `anna,3,bruno`; `,who,whom` over names of rows, over whole numbers that repeat, or over whole numbers out of order before ends that are not both of text; an index of two levels; `,Unnamed: 0,friend` over `3,anna,bruno` |
 | has one name fewer than each row has fields | is the first, and has the name of each row | the first fields count up by one from 0 or 1 over two rows or more; or no two are the same, as `read.table` of R asks; or a program wrote the names. No end is then a number with a fraction or a date, and none is empty in every row, but where the rows count |
 | | is the last | a mark ends each row, with not even `""` after it: this alone is read. Or its name is missing, which is never read, since a weight would be left out in silence. It is not missing where the rows count and the two ends after their numbers are alike, nor where a program wrote the names of the rows too |
 | | is none: the first line is a title | no program wrote the names, no word of it is a name (case 1 above), no mark ends each row, and it is not so that the rows count and only the ends after their numbers are alike |
 
-The first two columns that are left are the ends. Where one of them has no name, the other pair is that
-of the first two columns that are left and have a name. A column without a name that was passed over
+The first two columns that are left are the ends. Where one of them has no name, it may have no nodes,
+and the ends are then the first two of the other columns. So the answers of a refusal are the pairs of
+the first three columns that are left, but a pair that passes over a column with a name, and the first
+two columns that have a name: four at most, those with more names first. The condition of each names
+every column without a name that it counts on, the ones that are ends and the ones before its last end
+that are none: `if column 3 has nodes and column 2 has none`. So an option whose condition is true
+gives the graph. Where more than three columns are left, the pair may be in no option: the last way is
+always to give each column a name. A column without a name that was passed over
 for no value must be empty in every row: a later row with a value there, or after the mark that ends each
 row, is not valid, and the refusal has no option that leaves such rows out. One name alone among two blank
 cells or more is a title.
@@ -210,9 +218,12 @@ it says nothing, for an answer or against one: whole numbers that count from 0 o
 rows, and whole numbers without order do not, so that their table is refused with both pairs.
 
 In Parquet the rule is the same, and the types are its signs, since no value is read before the plan. A
-column whose type no identifier has (a number with a fraction, a date, no value) cannot be an end. One
-without a name numbers the rows where it is before all the names and has integers, and the first two
-columns that have a name are both of text. A pair of two types is no graph, and has no option.
+column without a name whose type no identifier has (a number with a fraction, a date, no value) cannot be
+an end. One numbers the rows where it is before all the names and has integers, and the first two
+columns that have a name are both of text. A pair of two types is no graph, and has no option. Where
+no answer can be a graph by its types, the file is refused for the types of the first answer, as it is
+without its columns that have no name: `Unnamed: 0`, `who`, `score` of numbers with a fraction, `whom`
+is refused for the type of `score`.
 
 **The fields of a line** are separated by the mark that the caller gives (`separator=` /
 `--separator`: a character, `tab` or `space`), else by the one of tab, comma, semicolon and `|`

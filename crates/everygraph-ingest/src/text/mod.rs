@@ -136,6 +136,7 @@ use everygraph_core::{
 
 pub use format::Format;
 pub(crate) use header::source_and_target;
+pub(crate) use nameless::of_whole;
 pub use nameless::{Nameless, Reading};
 pub use number::{Decimal, Numbers, Unclear};
 pub use options::{

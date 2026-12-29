@@ -1097,9 +1097,9 @@ fn short_header(
     let last = places(Some(Nameless::Last), &[columns - 1]);
     let ends = [&rows, &last].map(|places| Some(places.as_ref().ok()?.ends));
     let (left, is_read) = nameless::of_short(head, is_header, ends);
-    let of = |&at: &Nameless| {
-        let places = if at == Nameless::Rows { &rows } else { &last };
-        Some(places.as_ref().ok()?.reading(at, direction))
+    let of = |at: &Nameless| {
+        let places = if *at == Nameless::Rows { &rows } else { &last };
+        Some(places.as_ref().ok()?.reading(at.clone(), direction))
     };
     let others = (!is_read).then(|| left.iter().filter_map(of).collect());
     let is_last = match left.first() {
@@ -1122,25 +1122,24 @@ fn short_header(
     })
 }
 
-/// The answer of a header with these `names`, one for each column, or of a text without one.
-///
-/// Where a column has no name, those that cannot be an end are passed over first: one of numbers
-/// with a fraction or of dates, and one without a name that has no value. So is one that [numbers
-/// the rows](nameless::Head::numbers_rows). The two ends are the first two columns that are left.
-/// Where one of them has no name, and two columns that have a name are left too, nothing says
-/// which of the two pairs it is, and both are the answers.
+/// The answer of a header with these `names`, one for each column, or of a text without one, as
+/// [`nameless::of_whole`] says it.
 fn whole_header(
     head: nameless::Head<'_>,
     names: &[String],
     direction: Option<Direction>,
     places: &FindPlaces<'_>,
 ) -> Result<Answer, TextError> {
+    let all = places(None, &[])?;
     let looked_at = names.len().min(COLUMNS);
-    let is_nameless = |at: usize| at < looked_at && has_no_name(&names[at]);
-    let nameless: Vec<usize> = (0..looked_at).filter(|&at| is_nameless(at)).collect();
+    let is_nameless = |at: &usize| has_no_name(&names[*at]);
+    let before_names = (0..looked_at).take_while(is_nameless).count();
+    let nameless: Vec<usize> = (0..looked_at)
+        .filter(|at| is_nameless(at) && !all.asks_for(*at))
+        .collect();
     if nameless.is_empty() {
         return Ok(Answer {
-            places: places(None, &[])?,
+            places: all,
             others: None,
             nameless: None,
             empty: Vec::new(),
@@ -1154,44 +1153,23 @@ fn whole_header(
     };
     let mut empty = nameless.clone();
     empty.retain(|&at| columns[at].has_no_value());
-    let is_out = |at: &usize| columns[*at].has_measures() || empty.contains(at);
-    let out: Vec<usize> = (0..looked_at).filter(is_out).collect();
-    let passing = |more: &[usize]| places(None, &[&out, more].concat());
-    let named = passing(&nameless);
-    let named_ends = named.as_ref().ok().map(|named| named.ends.map(column));
-    let before_names = (0..looked_at).take_while(|&at| is_nameless(at)).count();
+    let mut out = nameless.clone();
+    out.retain(|at| columns[*at].has_measures() || empty.contains(at));
+    let named = places(None, &nameless).ok();
+    let named = named.map(|named| named.ends.map(column));
     let numbers_rows = |at: &usize| {
         let is_called = !names[*at].trim().is_empty();
-        !out.contains(at) && head.numbers_rows(columns[*at], is_called, named_ends)
+        *at < before_names && !out.contains(at) && head.numbers_rows(columns[*at], is_called, named)
     };
-    let numbers: Vec<usize> = (0..before_names).filter(numbers_rows).collect();
-    // The end that has no name, and that nobody asked for.
-    let end_of = |places: &Places| {
-        let mut ends = places.ends.into_iter();
-        ends.find(|&at| is_nameless(at) && places.finds(at))
-    };
-    let (places, others) = match (passing(&numbers), named) {
-        (Ok(with), Ok(named)) => match end_of(&with) {
-            Some(at) => {
-                let no_end = match at < before_names {
-                    true => Nameless::Rows,
-                    false => Nameless::NoEnd(at),
-                };
-                let with = with.reading(Nameless::End(at), direction);
-                let others = vec![named.reading(no_end, direction), with];
-                (named, Some(others))
-            }
-            None => (with, None),
-        },
-        (Ok(with), Err(_)) => (with, None),
-        // The numbers of the rows leave fewer than two columns: they may be an end.
-        (Err(_), _) => {
-            let only = passing(&[])?;
-            let end = end_of(&only).map(Nameless::End);
-            let others = end.map(|end| vec![only.reading(end, direction)]);
-            (only, others)
-        }
-    };
+    let mut numbers = nameless.clone();
+    numbers.retain(numbers_rows);
+    let passing = |passed: &[usize]| places(None, passed);
+    let (mut tables, is_read) =
+        nameless::of_whole(&nameless, [&out, &numbers], passing, |places| places.ends)?;
+    let reading =
+        |(nameless, places): &(Nameless, Places)| places.reading(nameless.clone(), direction);
+    let others = (!is_read).then(|| tables.iter().map(reading).collect());
+    let (_, places) = tables.swap_remove(0);
     // One name alone, before or among blank cells, is a title of more columns.
     let is_blank = |at: usize| names.get(at).is_some_and(|name| name.trim().is_empty());
     let blanks = (0..names.len()).filter(|&at| is_blank(at)).count();
@@ -1287,9 +1265,20 @@ impl Places {
         }
     }
 
+    /// Whether the caller asked for the column `at`, as an end or as what else it holds.
+    fn asks_for(&self, at: usize) -> bool {
+        let asked = [
+            self.asked[0],
+            self.asked[1],
+            self.weight,
+            self.time,
+            self.kind,
+        ];
+        asked.contains(&Some(at)) || self.extra.contains(&at)
+    }
+
     fn is_used(&self, at: usize) -> bool {
-        let others = [self.weight, self.time, self.kind];
-        self.ends.contains(&at) || others.contains(&Some(at)) || self.extra.contains(&at)
+        self.ends.contains(&at) || self.asks_for(at)
     }
 }
 
