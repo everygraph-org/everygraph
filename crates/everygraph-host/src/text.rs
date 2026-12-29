@@ -172,10 +172,20 @@ impl Style {
 
 /// A count with thousands separators: `1,830,397,917`.
 pub fn count(n: u64) -> String {
-    let digits = n.to_string();
-    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+    separated(&n.to_string())
+}
+
+/// The decimal `number` with thousands separators in its whole part: `-16,612.35`.
+#[must_use]
+pub fn separated(number: &str) -> String {
+    let start = usize::from(number.starts_with('-'));
+    let digits = number[start..]
+        .bytes()
+        .take_while(u8::is_ascii_digit)
+        .count();
+    let mut out = String::with_capacity(number.len() + digits / 3);
+    for (i, c) in number.chars().enumerate() {
+        if i > start && i < start + digits && (start + digits - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(c);
@@ -722,6 +732,22 @@ pub fn python_string(text: &str) -> String {
 #[must_use]
 pub fn wrap(first: &str, indent: usize, text: &str, width: usize) -> String {
     pack(first, indent, &words(text), width)
+}
+
+/// `parts` joined by `dot` in lines of at most `width` columns, broken between two parts,
+/// and between the words of a part that is longer than a line.
+#[must_use]
+pub fn wrap_parts(parts: &[String], dot: &str, width: usize) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    for part in parts {
+        let line = lines.pop();
+        let joined = line.as_ref().map(|line| format!("{line}{dot}{part}"));
+        match joined.filter(|line| line.chars().count() <= width) {
+            Some(joined) => lines.push(joined),
+            None => lines.extend(line.into_iter().chain([wrap("", 0, part, width)])),
+        }
+    }
+    lines.join("\n")
 }
 
 /// [`wrap`], broken between clauses, after a `,` or a `;`, when each clause fits a

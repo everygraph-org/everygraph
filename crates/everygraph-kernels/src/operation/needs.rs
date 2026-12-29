@@ -40,6 +40,11 @@ pub enum Representation {
     ///
     /// [`KernelInput::values`]: super::KernelInput::values
     Values,
+    /// The number of edges of the pair of each entry, when it is not 1 for every entry, for
+    /// a kernel that reads them in the same way: [`KernelInput::edges`].
+    ///
+    /// [`KernelInput::edges`]: super::KernelInput::edges
+    EdgeCounts,
     /// One that an entry declares ([`Needs::own`]), which only its kernels understand:
     /// [`KernelInput::own`].
     ///
@@ -49,7 +54,7 @@ pub enum Representation {
 
 impl Representation {
     /// Every representation that the engine declares.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Raw,
         Self::InLists,
         Self::Projection,
@@ -57,6 +62,7 @@ impl Representation {
         Self::Events,
         Self::Property,
         Self::Values,
+        Self::EdgeCounts,
     ];
 
     /// The column of [`Representation::Degrees`] (`docs/spec/graph-semantics.md` § 6:
@@ -73,6 +79,7 @@ impl Representation {
             Self::Events => Some(4),
             Self::Property => Some(5),
             Self::Values => Some(6),
+            Self::EdgeCounts => Some(7),
             Self::Own(_) => None,
         }
     }
@@ -189,6 +196,12 @@ impl Needs {
     #[must_use]
     pub fn reads(&self, rep: Representation) -> bool {
         self.uses(rep) || self.own.iter().any(|d| d.needs.reads(rep))
+    }
+
+    /// Whether it reads the number of edges of a pair, held or as its scan goes on.
+    #[must_use]
+    pub fn counts_edges(&self) -> bool {
+        self.reads(Representation::Events) || self.reads(Representation::EdgeCounts)
     }
 
     /// Whether a run on a directed graph reads its in-lists, or the projection made with

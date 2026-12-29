@@ -6,7 +6,7 @@ use std::num::NonZeroUsize;
 
 use everygraph_core::{AccessHint, FileBytes, ReadMode};
 use everygraph_kernels::edge_map::{Compressed, Settings};
-use everygraph_kernels::operation::{Access, Call, Needs, Regime, Representation, Shape, Usage};
+use everygraph_kernels::operation::{Access, Call, Needs, Regime, Representation, Usage};
 
 use super::cost::{self, HeldRep};
 use super::read_mode::{ReadWhy, Resident, files, in_place, page_cache, read_mode};
@@ -253,7 +253,7 @@ fn planned(c: &Choice<'_>) -> Plan {
         .into_iter()
         .map(|(name, holders)| Stage::new(name, holders, threads.get(), files))
         .collect();
-    let stored = call.result(shape(graph)).stored && request.keep != Keep::Apart;
+    let stored = call.result(graph.shape()).stored && request.keep != Keep::Apart;
     Plan {
         call: call.clone(),
         needs: c.needs,
@@ -666,16 +666,8 @@ impl<'a> Choice<'a> {
 /// held ([`Request::left`]): Linux frees the page tables of a map when the file is
 /// unmapped, and the page cache's index stays charged.
 fn holds(call: &Call, graph: &GraphFacts, request: &Request, mode: ReadMode) -> FileBytes {
-    let result = call.result(shape(graph)).bytes(graph.nodes);
+    let result = call.result(graph.shape()).bytes(graph.nodes);
     files(graph, mode, result).at_least(request.left)
-}
-
-/// The shape of `graph`, by which a call's result is declared.
-fn shape(graph: &GraphFacts) -> Shape {
-    Shape {
-        directed: graph.directed,
-        in_lists: graph.has_in(),
-    }
 }
 
 /// The bytes that the session holds of `rep`, when it keeps it of this graph.

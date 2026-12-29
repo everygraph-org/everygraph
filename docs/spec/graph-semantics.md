@@ -389,7 +389,9 @@ an integer.
 An operation on the whole graph decides from these statistics alone, before any work. A clean
 column is accepted without reading it. Any other is refused with `InvalidInput` (exit status 3),
 which names the column and, from the statistics, the kind of bad value (negative, NaN, infinite,
-or a total too large or too small to sum).
+or a total too large or too small to sum). Of a column with negative values, `sum` does not bound
+the sums on the way to it. Its total is too large when its rows times its largest magnitude are
+above `2^1022`.
 
 The statistics do not hold how far the smallest positive value is from the largest. PageRank's
 state holds weights that span a factor of about `2^2000`, or `2^240` with `precision="low"`,
@@ -460,9 +462,10 @@ the undirected degree:
     out_degree(v) = |N⁺(v) \ {v}| + [kept loop]          (directed graphs only)
     in_degree(v)  = |N⁻(v) \ {v}| + [kept loop]          (directed graphs only)
 
-With the weight of § 4.1, the `weighted` column of `degrees()` is the strength in the
-undirected projection, `s(v) = Σ_u A[v][u]`; on a directed graph that is out-strength plus
-in-strength, so a kept loop of weight `w` adds `2w` there as in the undirected case.
+`degrees()` has two more columns of each kind. `edges` is the same sum with `w = mult`, the
+number of edges at the node; `weight` is the strength `s(v) = Σ_u A[v][u]`, with the sum of the
+column that its `weight=` names. On a directed graph each direction has its own, `in_` and
+`out_`, where a kept loop of weight `w` adds `w` to each; on an undirected graph it adds `2w`.
 
 **Size.** `m` = the number of pairs, kept loops included; `W` = Σ over pairs of `w(p)`,
 each loop once. Then `Σ_v degree(v) = 2m` and `Σ_v s(v) = 2W` on the undirected
@@ -500,7 +503,7 @@ loop never shortens a path and is never a step.
   the oracle sum in row order in `float64`, and agree within the tolerances of
   `oracle/tolerances.json`.
 - Results that report a sum keep exact types (`docs/api-sketch.md` § 3.4): the
-  `weighted` column of `degrees()`, the weight column of `neighbors()`, `edges_between()`
+  columns of the weight of `degrees()`, the weight column of `neighbors()`, `edges_between()`
   and `p.edges()`, and the column stored by `"sum"` are `float64` for a floating-point
   input; `decimal128(38, 0)` for an integer input; `decimal128(38, s)` for
   `decimal128(p, s)` with p ≤ 26; `decimal256(76, s)` for a larger `decimal128` or any
@@ -513,16 +516,20 @@ loop never shortens a path and is never a step.
 
 ### 4.4 Values a weight may take
 
-| Value | Weighted PageRank, communities, a path cost | `degrees()` `weighted`, `neighbors()` and other reported sums | Unweighted operations |
-|---|---|---|---|
-| positive, finite | used | summed | ignored |
-| zero | allowed: the pair counts nothing for PageRank and communities and costs nothing on a path; it is still a pair (a neighbour, a degree). A node whose out-weights are all 0 is dangling | summed | ignored |
-| negative | `InvalidInput` (3) | summed as it is (a net amount is meaningful) | ignored |
-| NaN, ±∞ | `InvalidInput` (3) | the IEEE result (NaN, ±∞) | ignored |
-| null | skipped; all null → weight 0, or no step for a path | skipped; all null → 0 | ignored |
+| Value | Weighted PageRank, communities, a path cost | The sums of `degrees()` | `neighbors()` and other reported values | Unweighted operations |
+|---|---|---|---|---|
+| positive, finite | used | summed | summed | ignored |
+| zero | allowed: the pair counts nothing for PageRank and communities and costs nothing on a path; it is still a pair (a neighbour, a degree). A node whose out-weights are all 0 is dangling | summed | summed | ignored |
+| negative | `InvalidInput` (3) | summed as it is (a net amount is meaningful) | as in `degrees()` | ignored |
+| NaN, ±∞ | `InvalidInput` (3) | `InvalidInput` (3) | the IEEE result (NaN, ±∞) | ignored |
+| finite, with a total too large to sum (§ 2.7) | `InvalidInput` (3) | `InvalidInput` (3) | the IEEE result | ignored |
+| finite, with a total too small to sum (§ 2.7) | `InvalidInput` (3) | summed | summed | ignored |
+| null | skipped; all null → weight 0, or no step for a path | skipped; all null → 0 | skipped; all null → 0 | ignored |
 
-Reported sums never refuse: degrees describe the data, and a refusal would hide the three counts
-with them.
+`degrees()` ranks the nodes by their sums, which are always finite: a sum of NaN has no place
+among them, and an infinite one says nothing of the rest. With `False` for `weight=` it gives its
+counts. The values of one node that `neighbors()` reports are shown beside their neighbours, so
+they are never refused.
 
 ## 5. Self-loops in the kernels
 
@@ -694,7 +701,7 @@ the stored edges. Columns:
 <!-- check: kernel-table -->
 | Operation | Direction | Repeated pairs | Kept loop | Weights | Refusals |
 |---|---|---|---|---|---|
-| `g.degrees()` — `in_degree`, `out_degree`, `degree`, `weighted` | Directed: distinct out- and in-neighbours; `degree` = distinct neighbours in either direction. Undirected: `degree` only | Distinct neighbours, whatever the multiplicity. `weighted`: same under `events` and `sum`; `collapse` uses the kept rows | +1 to `in_degree` and `out_degree`, +2 to `degree`; `weighted` +2w | `weighted` present when the graph has a weight column; sums of § 4.3 with exact types; negative, NaN and ∞ are summed, never refused (§ 4.4) | none |
+| `g.degrees()` — `degree`, `edges`, `weight`, each with `in_` and `out_` | Directed: each column into the node and out of it; `degree` = distinct neighbours in either direction. Undirected: the three without `in_` and `out_` | `degree`: distinct neighbours, whatever the multiplicity. `edges`: the multiplicity, present when some pair has more than one edge. `weight`: same under `events` and `sum`; `collapse` uses the kept rows | Once in each column of a direction; twice in `degree`, and in `edges` and `weight` of an undirected graph | `weight` present when the graph has a weight column; sums of § 4.3 with exact types; negative values are summed (§ 4.4) | NaN, ∞ weight, or a total too large to sum: `InvalidInput` (3) |
 | `g.pagerank()` | Directed: out-edges. Undirected: both ways | `weight=True`: summed weight, or multiplicity (`edges` under `sum`, 1 under `collapse`); `weight=False`: 1 per pair | `A[v][v]` = 2w undirected, w directed (S1) | Zero weight: the pair counts nothing; a node with zero out-strength is dangling | Negative, NaN, ∞ weight: `InvalidInput` (3); personalize set empty: `ValueError` (2) |
 | `g.components()` | Weak: the undirected projection. `strong=True`: strongly connected components | No effect | No effect | Unweighted | `strong=True` on an undirected graph: `Unsupported` (2) |
 | `g.kcore()` | The undirected projection; `meta["direction"]` is `"ignored"` | No effect | Ignored (S2) | Unweighted | none |

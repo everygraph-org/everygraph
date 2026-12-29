@@ -297,11 +297,11 @@ def read(
     }
     # A read that fails before its input is understood has no job, and sends no event;
     # the ways forward of a later error write the call with all that its caller gave.
-    with _errors.translated("read", f"eg.read({json.dumps(str(data))})", str(path), written=True):
+    with _errors.translated("read", f"eg.read({json.dumps(str(data))})", str(path), path=str(path), written=True):
         job, call = _native.inspect(str(path), asked, memory=budget)
     events = Progress("ingest", _READ_PHASES, job, progress)
     began = _clock()
-    with (_errors.translated("read", call, str(path), written=True, tell=events.error),
+    with (_errors.translated("read", call, str(path), path=str(path), written=True, tell=events.error),
           _stopping(events, "run the same call again", "nothing: no graph was made")):
         native, info = _native.read(
             str(path),
@@ -367,7 +367,7 @@ def open(  # noqa: A001 - the approved name (docs/api-sketch.md § 3.1)
     """
     _threads(threads)
     budget = _memory(memory)[0]
-    with _errors.translated("open", f"eg.open({str(path)!r})"):
+    with _errors.translated("open", f"eg.open({str(path)!r})", path=str(path)):
         native = _native.open(pathlib.Path(path), budget)
     return Graph(native, memory=memory, threads=threads, temp_dir=temp_dir, given_in="eg.open")
 
@@ -454,9 +454,9 @@ class Graph(Operations):
 
     def top(self, by: str, n: int = 10, **run: Any) -> Table:
         """The `n` nodes with the highest value of a per-node measure (`"degree"`,
-        `"in_degree"`, `"out_degree"`, `"weighted"` with a weight column, `"pagerank"`,
-        `"core"`, `"triangles"`, `"clustering"`), largest first, ties in graph order, with `rank`. The same as
-        `g.pagerank().top(n)` and so on::
+        `"edges"`, `"weight"`, on a directed graph also each with `in_` and `out_`,
+        `"pagerank"`, `"core"`, `"triangles"`, `"clustering"`), largest first, ties in graph
+        order, with `rank`. The same as `g.pagerank().top(n)` and so on::
 
             >>> g.top("degree", 100)
         """
@@ -481,7 +481,10 @@ class Graph(Operations):
     def _calling(self, operation: str, tell: Callable[[dict[str, Any]], None] | None = None,
                  ) -> contextlib.AbstractContextManager[None]:
         """What a call of the extension for `operation` runs in."""
-        return _errors.translated(operation, f"g.{operation}()", self._where(), tell=tell)
+        return _errors.translated(operation, f"g.{operation}()", self._where(), path=self._path(), tell=tell)
+
+    def _path(self) -> str | None:
+        return str(self.file) if self.file else None
 
     def _nodes(self, nodes: Node | Iterable[Node], operation: str, name: str, *,
                rows: bool = False) -> tuple[_native.Nodes, int]:
@@ -493,7 +496,8 @@ class Graph(Operations):
             found, unknown, first = self._native.node_list(keys, rows)
         if first is not None and not rows:
             fields = {"node": str(keys[first]), "unknown": unknown, "given": len(keys)}
-            raise _errors.native("UnknownNode", fields, operation, f"g.{operation}()", self._where())
+            raise _errors.native("UnknownNode", fields, operation, f"g.{operation}()", self._where(),
+                                 path=self._path())
         if not keys and not rows:
             raise ValueError(f"{name}: an empty node set")
         return found, unknown
@@ -626,7 +630,7 @@ class Graph(Operations):
                 raise TypeError(f"{operation}() takes one node, not {_kind(value)}.") from None
             if found is None:
                 raise _errors.native("UnknownNode", {"node": str(value)}, operation, f"g.{operation}()",
-                                     self._where())
+                                     self._where(), path=self._path())
             return value, found
         if not isinstance(value, str):
             raise TypeError(f"{name} must be the name of an edge column")

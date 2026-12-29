@@ -26,7 +26,8 @@ one place: from a file of links to an answer, and from the answer to a map.
   call runs, and uses what it finds. What does not fit in memory is read from the disk. You say
   how much memory it may take, and it never takes more.
 - **The same question has the same answer,** to the last bit: on your machine or on a
-  colleague's, with any number of threads, from memory or from the disk.
+  colleague's, with any number of threads, from memory or from the disk. Where the names are
+  text, for the same rows in the same order.
 - **It is made to be fast.** The parts that all calculations share are optimized once, for all
   of them. Each calculation then follows the best method known for it. The aim is to stand
   beside the best tool of each field.
@@ -91,6 +92,11 @@ everygraph info messages.eg
 column. `run` prints a table, or writes the whole result to the file that `--out` names:
 Parquet, Arrow, CSV or JSON. The result stays in the graph file too, and the same call
 reads it from there. `info` lists what the file holds.
+
+`run degrees` says who receives most, and how much. It counts three things, each with its
+word: `degree` is the distinct neighbours of a node, `edges` is each edge, and `weight` is the
+sum of the weight column. On a directed graph `in_` is what comes to the node and `out_` what
+leaves it.
 
 In Python:
 

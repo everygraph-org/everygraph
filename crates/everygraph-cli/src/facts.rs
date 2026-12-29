@@ -57,10 +57,7 @@ mod tests {
     #[test]
     fn the_summary_of_communities_says_its_modularity() {
         let call = everygraph_engine::call("communities", []).unwrap();
-        let schema = call.result(Shape {
-            directed: false,
-            in_lists: false,
-        });
+        let schema = call.result(Shape::default());
         let community = NodeArray::try_from_fn(&Memory::unlimited(), "t", 2, |_| 0).unwrap();
         let output = Output::column("community", Column::U32(community)).with_facts(vec![
             ("communities", Fact::Count(31_960)),

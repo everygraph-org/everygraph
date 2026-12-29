@@ -134,11 +134,12 @@ fn computed(op: &Call, (offsets, targets): &(Vec<u64>, Vec<u32>)) -> Table {
         run(op, &KernelInput::out(&plan, false), &memory)
     })
     .unwrap();
-    let shape = Shape {
-        directed: false,
-        in_lists: false,
-    };
-    Table::new(op.result(shape), output, (offsets.len() - 1) as u32).unwrap()
+    Table::new(
+        op.result(Shape::default()),
+        output,
+        (offsets.len() - 1) as u32,
+    )
+    .unwrap()
 }
 
 /// A count fact of `table`.
@@ -222,10 +223,10 @@ fn bfs(source: u32, max_hops: Option<u32>) -> Call {
 fn without_kept_results_both_counts_are_unknown() {
     let (n, edges) = grid(12, 9, 3);
     let road = lists(n, &edges);
-    // Results the hints do not read: degrees, core numbers, strong components.
+    // Results the hints do not read: core numbers, triangles.
     for ops in [
         vec![],
-        vec![call("degrees", []).unwrap(), call("kcore", []).unwrap()],
+        vec![call("kcore", []).unwrap(), call("triangles", []).unwrap()],
     ] {
         let (file, _) = kept(&road, &ops);
         let hints = Hints::of(&file, false, n).unwrap();

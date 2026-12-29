@@ -316,6 +316,7 @@ Each is written once and holds everywhere. § 3 says only what is particular to 
 | A part of a graph is a "view". | `g.filter()`, `g.window()`, `g.subgraph()` |
 | "budget" means memory and nothing else. A cap on a query is `limit` (a count of nodes or rows) or `timeout` (seconds). | `memory="8GB"`, `limit=10_000`, `timeout=10` |
 | The degrees of a node are `in_degree`, `out_degree` and `degree`: in tables, in `top()` and in filters. (`in` is a word of the filters and of Python.) | `g.top("degree", 100)` |
+| At a node, `degree` is its distinct neighbours, `edges` each edge, and `weight` the sum of the weight column; `in_` before one is what comes to the node, `out_` what leaves it. | `in_edges`, `out_weight` |
 | A repeatable result is "deterministic", in every name and every printed line. | `deterministic=True` |
 | `directed` says what the input is. `use_direction` asks an algorithm to use the direction. | `eg.read(…, directed=True)`, `g.triangles(use_direction=True)` |
 | Files: `.eg` is a graph, `.egmap` is a map. | `transfers.eg`, `transfers.egmap` |
@@ -420,7 +421,7 @@ at its first instant, `t <= '2024-03-31'` ends at its last, and `t == d` is insi
 | `deterministic` | `--deterministic`, `--fast` | `True` | `communities`; `map` (planned #1033) | `True`: repeatable, as § 2.11 promises. `False` is faster, as good on average, and not repeatable. Its result is labelled `fast`, and is never given in place of a deterministic one. Every other operation is always deterministic. |
 | `seed` | `--seed N` | `0` | `communities`; `map` (planned #1033) | Selects one of the equally valid answers. The same seed gives the same answer. |
 | `precision` | `--precision full\|low` | `"full"` | `pagerank` | `"low"` keeps 32 bits per value and not 64: half the state, a little less accurate. The result says `precision low` and has its own key. The planner never chooses it: a refusal offers it. |
-| `weight` | `--weight NAME`, `--no-weight` | `True` | `pagerank`, `communities`, `degrees` | How much each pair of connected nodes counts. `True`: the sum of the weight column that the graph was read with, or without one the number of edges of the pair. A name: the sum of that numeric column. `False`: 1. `meta["weight"]` says which: the column's name, `"edges"` or `None`. `pagerank` and `communities` need weights that are finite and not negative (§ 2.13); `degrees` reports the sums as they are. |
+| `weight` | `--weight NAME`, `--no-weight` | `True` | `pagerank`, `communities`, `degrees` | How much each pair of connected nodes counts. `True`: the sum of the weight column that the graph was read with, or without one the number of edges of the pair. A name: the sum of that numeric column. `False`: 1. `meta["weight"]` says which: the column's name, `"edges"` or `None`. `pagerank` and `communities` need weights that are finite and not negative (§ 2.13); `degrees` needs finite ones whose total fits in a `float64`, and sums the negative. |
 | `limit` | `--limit N` | § 3.2 | the queries on nodes (planned #840) | The most rows, or for a path the most nodes that the search visits. The result is then partial and says so (§ 2.5). |
 | `timeout` | `--timeout SECONDS` | § 3.2 | `khop` (planned #840), `path` (planned #1043) | The most time a traversal may take. A result cut by time is not repeatable. |
 
@@ -485,12 +486,12 @@ forward as code to copy, and what state things are in. Its attributes hold the s
 |---|---|---|---|---|
 | `InsufficientBudget` | | An operation does not fit the memory budget: before any work, or at a checkpoint of the run (`when` is then `"checkpoint"`, `docs/ux-contract.md` P-22). | `step`, `needs_bytes`, `budget_bytes`, `smallest_budget_bytes` (`None` when it is not known, as before the last count of `communities`), `when` | 4 |
 | `InsufficientDisk` | | The scratch or output directory lacks room for the plan, or the disk fills during a run. | `step`, `needs_bytes`, `available_bytes`, `path` | 4 |
-| `InvalidInput` | | The input cannot be read as described: a row with the wrong number of fields, a value that is not of its column's type, a missing column, a file with no bytes. Or a weight is negative, NaN or infinite where an operation needs weights (§ 2.13). | `problems` (each with `file`, `line`, `problem`, `column`, `excerpt`), `invalid_rows`, `rows_checked`; for a weight, `column` | 3 |
+| `InvalidInput` | | The input cannot be read as described: a row with the wrong number of fields, a value that is not of its column's type, a missing column, a file with no bytes. A damaged input is a `CorruptFile`. Or a weight is negative, NaN or infinite where an operation needs weights (§ 2.13). | `problems` (each with `file`, `line`, `problem`, `column`, `excerpt`), `invalid_rows`, `rows_checked`; for a column, `column`; `path` | 3 |
 | `InvalidExpression` | `ValueError` | A filter does not parse, or names a column that the graph lacks. `g.filter()` itself raises it (planned #1037). | `expression`, `position` | 2 |
 | `UnknownNode` | `LookupError` | A call about one node names an identifier that is not in the graph or the view. | `node` | 6 |
 | `Unsupported` | | The operation is not defined for this graph (`strong=True` or `use_direction=True` on an undirected graph, a weight column that it lacks, a window without a time column), the file is of a kind that is not read, or a size guard stops a conversion. | `operation`, `reason` | 2 |
 | `OutputExists` | `FileExistsError` | The output path holds a file that is not to be replaced (below). Before any work. | `path`, `holds` (`"other graph"`, `"not ours"` or `"the input"`) | 1 |
-| `CorruptFile` | | A graph file is damaged where a call reads it, is no graph file, or has a format that this version does not read. Each block of the file is checked at its first read, so the error comes at any point of a call, and no number of a damaged block is given. | `path`, `section` | 5 |
+| `CorruptFile` | | An input is damaged: compressed data that ends early, a Parquet file that is not valid. Or a graph file is damaged where a call reads it, is no graph file, or has a format that this version does not read. Each block of the file is checked at its first read, so the error comes at any point of a call, and no number of a damaged block is given. | `path`, `section` | 5 |
 
 A second writer on a graph file, or a second run of the same job, is refused with an
 `EverygraphError` of no more specific class, exit status 1. It becomes `ResourceBusy`,
@@ -508,6 +509,13 @@ nothing was written); `kept` (the phases that a failure keeps, with `path` and `
 `None`); and `machine_memory_bytes`. `smallest_budget_bytes` is the smallest budget that
 works, also when this machine has less, or `None` where it is not known: `ways_forward` then
 has a budget that is enough and the least to try.
+
+**An error about a file has its `path`:** `CorruptFile`, `InvalidInput`, `OutputExists` and
+`InsufficientDisk`, an `Unsupported` or an `UnknownNode` about a graph in a file, and an error of
+the operating system. The class says whose fault it is: a file that is damaged is a `CorruptFile`;
+one that can be read, and has not the rows, the columns or the weights that the call needs, is an
+`InvalidInput`; and what no file could satisfy, such as one column as the source and as the target,
+is a wrong argument, a `ValueError`.
 
 **Files that exist.** No file is replaced without `overwrite=True` or `--overwrite`:
 
@@ -544,9 +552,9 @@ written (C-1).
 | What | Where | For how long |
 |---|---|---|
 | The graph | `NAME.eg`: always from `ingest`; from `eg.read`, when the input has 100 MB or more (a compressed one counts as 4 times its size) or `out=` is given. Otherwise in memory; above 100 MB in a hidden `.eg` in scratch (planned #1025) | until it is deleted |
-| PageRank, components, core numbers, triangles and, of an undirected graph, degrees, all of the whole graph of a file, with the parameters asked for | inside the graph file, with a record of what produced them (ADR 0027, `docs/spec/eg-container.md` § 8) | until the result is replaced (`compact` then reclaims its bytes) or the file is deleted |
+| PageRank, components, core numbers and triangles, all of the whole graph of a file, with the parameters asked for | inside the graph file, with a record of what produced them (ADR 0027, `docs/spec/eg-container.md` § 8) | until the result is replaced (`compact` then reclaims its bytes) or the file is deleted |
 | Communities with their levels (planned #281); the hierarchy and the layout of the map (planned #1033) | inside the graph file | the same |
-| `bfs()`, `pagerank(personalize=…)`, `degrees()` of a directed graph, and today `communities()` | nowhere: the next call computes them again. For the session in the process (planned #464) | |
+| `bfs()`, `pagerank(personalize=…)`, `degrees()`, and today `communities()` | nowhere: the next call computes them again. For the session in the process (planned #464) | |
 | Results on a view | nowhere; for the session (planned #464) | |
 | Results of a graph in memory | in memory | while the graph lives |
 | The working map | `NAME.egmap` beside the graph; for a view or a graph in memory, in scratch until exported (planned #1033) | until it is deleted |
@@ -683,7 +691,7 @@ the same set of rows. Ties are broken by graph order (§ 2.2).
 | `khop()` whose nodes are exactly `limit` (planned #840) | Whole, not `truncated`: a node beyond its rows must exist |
 | An empty node set | `personalize=`: `ValueError`. `subgraph()`: an empty view (planned #1037). `avoid=`: no effect (planned #1043). `highlight()`: clears (planned #76) |
 | `top(n)` with `n` above the number of rows; `n=0` | All the rows; no rows |
-| A self-loop kept with `self_loops="keep"` | The node is its own neighbour once. It adds 1 to `in_degree` and `out_degree` and 2 to `degree`. What each algorithm does with it: `docs/spec/graph-semantics.md` § 6 |
+| A self-loop kept with `self_loops="keep"` | The node is its own neighbour once. It adds 1 to `in_degree` and `out_degree` and 2 to `degree`, and so do its edges and their weight to theirs. What each algorithm does with it: `docs/spec/graph-semantics.md` § 6 |
 | `a & b` with views of two graphs (planned #1037) | `ValueError` |
 
 ---
@@ -697,8 +705,10 @@ Nodes     = ...                              # any node set of § 2.2
 Size      = str | int                        # "8GB", or bytes (§ 2.3)
 Time      = str | int | datetime.date | datetime.datetime | numpy.datetime64
 Direction = Literal["out", "in", "both"]
-Measure   = Literal["degree", "in_degree", "out_degree", "weighted", "pagerank", "core",
-                    "triangles", "clustering"]
+Measure   = Literal["degree", "edges", "weight",                # of an undirected graph
+                    "in_degree", "in_edges", "in_weight",       # of a directed one, and degree
+                    "out_degree", "out_edges", "out_weight",
+                    "pagerank", "core", "triangles", "clustering"]
 TableLike = ...   # anything with the Arrow PyCapsule stream interface:
                   # pyarrow, Polars, pandas, a DuckDB relation, an eg.Table
 
@@ -940,7 +950,7 @@ file most results are kept in the file (§ 2.8).
 | `components()` | `node`, `component` | Weakly connected components; `strong=True` for the strong ones of a directed graph. `meta` has `components` and `largest`. |
 | `kcore()` | `node`, `core` | The core number, direction ignored. `meta["largest_core"]`. |
 | `triangles()` | `node`, `triangles`, `clustering` | The triangles through each node and its clustering coefficient, direction ignored. `meta` has `triangles_total` and `transitivity`. `use_direction=True` gives `node`, `clustering` only: the coefficient of LDBC Graphalytics, by the arcs among the neighbours in either direction. |
-| `degrees(nodes=None)` | `node`, `in_degree`, `out_degree`, `degree`, `weighted` | Of every node, or of those given. Each degree counts **distinct neighbours**, however many edges join a pair, so `degree` can be less than `in_degree + out_degree`. An undirected graph has `degree` only. `weighted`, when the graph has a weight: the sum of the weights of its pairs. |
+| `degrees(nodes=None)` | `node`, `in_weight`, `in_edges`, `in_degree`, `out_weight`, `out_edges`, `out_degree`, `degree`; of an undirected graph `node`, `weight`, `edges`, `degree` | Of every node, or of those given. A degree counts **distinct neighbours**, however many edges join a pair, so `degree`, of both directions, can be less than `in_degree + out_degree`. The columns of edges count each edge, and are there when the edges of some pair repeat: without them they would be the degrees again. Those of the weight are its sum, and are there when the graph has a weight or `weight=` names one. |
 | `bfs(source)` | `node`, `distance`, `parent` | The hops from `source`; null where it does not reach. `max_hops` stops early. `meta` has `reached` and `hops`, the largest distance. |
 | `distances(source)` (planned #440) | `node`, `distance` | The smallest summed cost from `source`, by the graph's weight column or by `weight=`; `direction` as in `bfs`. A graph with no weight is refused, for a distance without costs is what `bfs` gives. The column `parent` is planned #91. |
 | `reach(sources)` (planned #440) | `node`, `reached_by`, `distance_sum` | How many of the `sources` reach each node, and the sum of its hops from them; `direction` and `max_hops` as in `bfs`. On the command line `--sources FILE`. |
@@ -996,7 +1006,7 @@ Graph in memory · 68,304 nodes · 999,962 edges
 same (planned #464).
 
 ```text
-transfers.eg · 9.3 GB · created 2026-12-28 from transfers.csv
+transfers.eg · 9.3 GB · created 2026-12-28 UTC from transfers.csv
 
   nodes       212,418,907
   edges     1,830,397,917 between 964,120,338 pairs · directed
@@ -1008,7 +1018,7 @@ transfers.eg · 9.3 GB · created 2026-12-28 from transfers.csv
   format    0.2: a later version may not open this file; keep your data
   checked   each block of 4.1 kB, when a run first reads it
 
-  computed so far
+  computed so far, dates in UTC
     pagerank  850 MB · 15 iterations · 41 s · 2026-12-28 · 3 min ago
 ```
 
@@ -1017,6 +1027,10 @@ transfers.eg · 9.3 GB · created 2026-12-28 from transfers.csv
   read, `damaged: everygraph verify says more`.
 - When at least a fifth of the file would be freed, `next: everygraph compact FILE`
   follows.
+- Of a file that lost its newest commit, a line says what `verify` says, `lost  it has lost its
+  newest commit, generation 3: …`, in the place of the bytes that are reclaimable, and `next:
+  everygraph verify FILE` follows. While another program may be writing to the file, that line is
+  `unchecked  the newest commit (another program may be writing to the file)`, and none follows.
 - The sections are listed only in the document of `--json` (§ 5.3).
 
 ### 3.3 `View`
@@ -1139,7 +1153,8 @@ what it needs.
 | `components()` | `node` · `component` uint32 | yes |
 | `kcore()` | `node` · `core` uint32 | yes |
 | `triangles()` | `node` · `triangles` uint64 · `clustering` float64 | yes |
-| `degrees()` | `node` · [`in_degree` uint32 · `out_degree` uint32] · `degree` uint32 · [`weighted` float64 or decimal] | yes |
+| `degrees()` of a directed graph | `node` · [`in_weight` float64 or decimal] · [`in_edges` uint64] · `in_degree` uint32 · [`out_weight` as `in_weight`] · [`out_edges` uint64] · `out_degree` uint32 · `degree` uint32 | yes |
+| `degrees()` of an undirected graph | `node` · [`weight` float64 or decimal] · [`edges` uint64] · `degree` uint32 | yes |
 | `bfs()` | `node` · `distance` uint32, nullable · `parent`, nullable | yes |
 | `communities()`, `c.nodes()` | `node` · `community` uint32 | yes |
 | `g.top()`, `t.top()` | the columns of the source table · `rank` uint32 | yes |
@@ -1650,11 +1665,11 @@ everygraph ingest FILE   [--nodes FILE [--node-id COLUMN]]
                          [--ids auto|uint64|int64|string]
                          [--no-comments] [--skip-invalid] [--out FILE]
 everygraph info GRAPH
-everygraph run NAME GRAPH [NODE]      [options of NAME] [--top N] [--out FILE]
-everygraph explain NAME GRAPH [NODE]  [options of NAME] [--top N] [--out FILE]
+everygraph run NAME GRAPH [NODE]      [options of NAME] [--top N] [--by COLUMN] [--out FILE]
+everygraph explain NAME GRAPH [NODE]  [options of NAME] [--top N] [--by COLUMN] [--out FILE]
 everygraph export GRAPH  [--topology-only] --out FILE
 everygraph verify FILE   [--quick | --deep]
-everygraph compact FILE  [--drop-results] [--out NEW]
+everygraph compact FILE  [--drop-results] [--drop-lost] [--out NEW]
 
 everygraph query NAME GRAPH NODE [NODE] [options of NAME] [--out FILE]
 everygraph map GRAPH     [--out FILE --reveal full|summary]
@@ -1671,7 +1686,7 @@ everygraph completions SHELL
 | `explain NAME GRAPH` | The plan of `run NAME GRAPH` with the same options, as `run … --dry-run` prints it. It runs and writes nothing. | `g.explain("NAME", …)` | yes |
 | `export GRAPH --out FILE` | Writes one row for each stored edge, in the format of the extension: `.parquet`, `.arrow`, `.csv` or `.json`. It says what it leaves out: today the property columns (planned #839) and the nodes without an edge. `--topology-only` writes each connected pair once and no column, to share a failing case. That output is **not anonymized**, and the command says so: the structure alone can identify people. | `g.save(path)` (planned #1025) | yes |
 | `verify FILE` | Reads every byte of a `.eg` and says whether it is what was written. With `--deep`, also whether its parts agree with each other. With `--quick`, only the header and the table of contents, and it does not say that the file is intact. A `.egmap`: planned #247. | | yes |
-| `compact FILE` | Writes a copy that holds only what the newest commit uses, and so reclaims the bytes of replaced results. Without `--out` the copy replaces `FILE` once it is complete, so a stop leaves `FILE` as it was. `info` says how much it would reclaim. With `--drop-results` it leaves out every kept result too. | | yes |
+| `compact FILE` | Writes a copy that holds only what the newest commit uses, and so reclaims the bytes of replaced results. Without `--out` the copy replaces `FILE` once it is complete, so a stop leaves `FILE` as it was. `info` says how much it would reclaim. With `--drop-results` it leaves out every kept result too. It refuses a file that lost its newest commit (`CorruptFile`), because it would remove what is left of that commit; `--drop-lost` goes on. | | yes |
 | `query NAME GRAPH NODE …` | A question about particular nodes: `neighbors`, `khop`, `path` (two nodes). | `g.NAME(…)` | planned #840; `path`, planned #1043 |
 | `map GRAPH` | Builds what is missing and writes the working map beside the graph. With `--out FILE`, a map to share, and `--reveal` is required. A map of a view needs `--out`. | `g.map()`, `m.export(…)` | planned #722; `--out`, planned #75 |
 | `open GRAPH` | Serves the map to a browser on this computer only (`127.0.0.1`), until `Ctrl-C`. | `m.show()` | planned #722 |
@@ -1695,6 +1710,7 @@ An option means on every command what § 2.4 says of its parameter.
 | `--progress plain` | none; `TERM=dumb` in the environment | `ingest`, `run`, `export`, `compact` |
 | `--events` | `progress=f` | the commands that show progress (planned #247): each event as one JSON line on standard error |
 | `--top N` | `.top(n)` | `run`, `explain` |
+| `--by COLUMN` | `by=` of `.top()` | `run`, `explain`: what ranks the rows printed |
 | `--weight NAME`, `--no-weight` | `weight=` | `run` and `explain` of `pagerank`, `communities`, `degrees`; on `ingest`, `--weight` names the weight column |
 | `--deterministic`, `--fast`, `--seed N` | `deterministic=`, `seed=` | `run communities`; `map` (planned #722) |
 | `--temp-dir DIR` | `temp_dir=` | `ingest`; `run`, `export` (planned #247); `map` (planned #722) |
@@ -1716,6 +1732,7 @@ An option means on every command what § 2.4 says of its parameter.
 | `run triangles` | `--use-direction` |
 | `export` | `--topology-only` |
 | `compact` | `--drop-results`: the graph alone, for who gives it away |
+| `compact` | `--drop-lost`: a file that lost its newest commit is refused without it |
 | `verify` | `--quick` or `--deep` |
 | `query neighbors`, `query khop` | `--direction out\|in\|both`; `--k N` for `khop` (planned #840) |
 | `query path` | `--weight NAME`, `--max-hops N` (planned #1043); `--avoid-hubs N`, which is `avoid=g.top("degree", N)` (planned #91) |
@@ -1741,9 +1758,10 @@ verbose switch; a short alias of the command.
 
 One result has three forms, chosen as `docs/ux-contract.md` § 2.2 says:
 
-- **On a terminal**: a table aligned with spaces, numbers with separators, identifiers
-  shortened only when the table would pass 80 columns, and a footer. Without `--top`, the
-  first ten rows and `10 of 212,418,907 rows shown`.
+- **On a terminal**: a table aligned with spaces, numbers with separators, and a footer.
+  Without `--top`, ten rows and `10 of 212,418,907 rows shown`. The table never passes 80
+  columns: identifiers are shortened, and the last columns that still have no room are named
+  in the footer. The column that ranks the rows always has room.
 - **Piped**: every row, separated by tabs, with a header row, plain numbers, full
   identifiers and no footer. With `--top N`, those rows. A tab, a newline, a carriage
   return or a backslash inside a value is written `\t`, `\n`, `\r` or `\\`, as
@@ -1764,7 +1782,9 @@ table: `2 components · the largest has 3 nodes`. The summary of `run communitie
 § 3.5 (planned #281).
 
 **The first rows.** Each operation declares the rows that its result is about, and `--top N`
-shows the first `N` of them, with a column `rank`: `docs/ux-contract.md` § 6.6. `components`
+shows the first `N` of them, with a column `rank`: `docs/ux-contract.md` § 6.6. A terminal
+shows the first ten without it. `--by COLUMN` ranks by another column, the highest first; in a
+pipe without `--top` it gives every row that has a value, in that order. `components`
 and `communities` print a row for each group, the largest first, with and without `--top`:
 the group of each node leaves through `--out`. `--node-type film`, the first rows of one
 type, is planned #984.
@@ -1892,7 +1912,7 @@ open places are `summary` and `meta`, whose keys depend on the operation, and th
 |---|---|
 | `result`, `graph`, `view` | The operation, the graph file, and the definition of the view or `null`. |
 | `summary` | The facts printed above the table, or `null`: `components` and `largest`; `largest_core`; `reached` and `hops`; `triangles_total`; `communities` and `modularity`. |
-| `columns`, `rows` | The first `--top N` rows (10 without it), in the order of § 2.12. |
+| `columns`, `rows` | The first `--top N` rows (10 without it), in the order of § 2.12, or by `--by`. |
 | `rows_returned`, `rows_total` | How many rows are in `rows`, and how many there are of them in all: a row for each node, or for each group. |
 | `stored_in` | Where the whole result is: the graph file, the `--out` file, or `null` when it is kept nowhere. |
 | `whole` | How many rows the result has, one for each node, and the `command` that writes them all; `null` when `--out` wrote them. |
@@ -1959,7 +1979,7 @@ graph file has the `meta` of the run that made it, without these.
 `generation` is the commit that the file reads as. `lost_generation` is a newer commit that it
 holds and cannot read. `intact` is `false` when there is a problem or a note (status 5), `true` when
 there is none and every byte of the sections was read, and `null` when nobody knows, as after
-`--quick`. `bytes_read` and `bytes_unread` are the bytes of the sections that were read and of the
+`--quick`, or while another program may be writing to the file (`unchecked` then says so). `bytes_read` and `bytes_unread` are the bytes of the sections that were read and of the
 others. `reclaimable_bytes` are those that no section holds, such as those of a result that was
 replaced: nothing reads them, this check included. The `section` of a problem is `null` for the
 header and the table of contents. `notes` say why the newest commit is lost, or may be: what the
@@ -1988,7 +2008,8 @@ one damaged section:
 ```
 
 **The info document** is what `everygraph info` prints, as data: the file, its graph, the record
-of its build, the bytes that `compact` would reclaim, those of the blocks that a run checks at
+of its build, the newest commit where the file lost it (`lost_generation` and `notes`, as in the
+verify document), the bytes that `compact` would reclaim, those of the blocks that a run checks at
 their first read, every section, and every stored result with its record. `format` has the number
 of the file's format and what to expect of it. The `parameters` of a result are its key, `facts`
 are what its operation measured, and `run` is as in `meta.run`. `stale` is `null` for a result
@@ -2005,7 +2026,8 @@ when there is none. Times are ISO 8601 in UTC.
   "type": "object",
   "additionalProperties": false,
   "required": [
-    "schema", "info", "bytes", "generation", "format", "graph", "build",
+    "schema", "info", "bytes", "generation", "lost_generation", "notes",
+    "format", "graph", "build",
     "reclaimable_bytes", "block_bytes", "sections", "results"
   ],
   "properties": {
@@ -2013,6 +2035,11 @@ when there is none. Times are ISO 8601 in UTC.
     "info": {"type": "string"},
     "bytes": {"$ref": "#/$defs/count"},
     "generation": {"type": "integer", "minimum": 1},
+    "lost_generation": {"type": ["integer", "null"], "minimum": 2},
+    "notes": {
+      "type": "array",
+      "items": {"$ref": "urn:everygraph:schema:verify:1#/$defs/finding"}
+    },
     "format": {
       "type": "object",
       "additionalProperties": false,
@@ -2136,6 +2163,8 @@ After `run pagerank`, with the sections of the dictionary left out:
   "info": "lj.eg",
   "bytes": 236478464,
   "generation": 2,
+  "lost_generation": null,
+  "notes": [],
   "format": {
     "number": "0.2",
     "note": "a later version may not open this file; keep your data"
@@ -2200,7 +2229,7 @@ puts its document on standard output.
 | 2 | Usage: the command could not be understood or cannot be honoured. An unknown command or option, a missing argument (`UsageError`), a budget larger than the machine's memory, a filter that does not parse (`InvalidExpression`), or what the graph or the file does not support (`Unsupported`). |
 | 3 | The input is not valid (`InvalidInput`): rows that cannot be read, a column that it lacks, or a weight that is negative, NaN or infinite where an operation needs weights. |
 | 4 | Refused for lack of memory or disk (`InsufficientBudget`, `InsufficientDisk`), or the disk fills during a run. Also a dry run whose plan does not fit. |
-| 5 | A graph file is damaged, is not one or has the format of another version (`CorruptFile`), or `everygraph verify` found a problem or a lost commit. |
+| 5 | A file is damaged, an input or a graph file, or a graph file is not one or has the format of another version (`CorruptFile`), or `everygraph verify` found a problem or a lost commit. |
 | 6 | No such node: an identifier that is not in the graph or the view (`UnknownNode`). |
 | 130 | Stopped by `Ctrl-C` (SIGINT). |
 | 143 | Stopped by SIGTERM. |
@@ -2300,8 +2329,8 @@ stubs of § 3 and against `everygraph --json-usage`.
 | `method=`, `resolution=`, `objective=`, `iterations=`; `--method`, `--resolution`, `--objective`, `--iterations` | yes | — |
 | `deterministic=`, `seed=`; `--deterministic`, `--fast`, `--seed` | yes | — |
 | `use_direction=`, `--use-direction` | on `triangles`, yes; on `communities`, planned #1036 | — |
-| `by=` of `Table.top()` | yes | — |
-| `keep=`, `--no-keep`; `recompute=`, `--recompute`; `--drop-results` | yes | — |
+| `by=` of `Table.top()`; `--by` | yes | — |
+| `keep=`, `--no-keep`; `recompute=`, `--recompute`; `--drop-results`, `--drop-lost` | yes | — |
 | `k=`, `limit=`, `timeout=`; `--k`, `--limit`, `--timeout` | planned #840 | 3, 7 |
 | `avoid=`; `--avoid-hubs` | planned #1043; planned #91 | 3 |
 | `edges=`, `nodes=` of `g.filter()`; `--edges`, `--nodes` | planned #1037 | 4, 7 |

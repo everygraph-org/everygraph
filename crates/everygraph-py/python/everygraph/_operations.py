@@ -100,6 +100,8 @@ def _columns(op: Op) -> list[str]:
         lines.append(f"On a directed graph: {directed}.")
     for name, doc in {**dict(op["columns"]), **dict(op["directed_columns"])}.items():
         lines.append(f"    {name}: {doc}")
+    if op["words"]:
+        lines += ["What the words in these names count:", *(f"    {name}: {counts}" for name, counts in op["words"])]
     return lines
 
 
