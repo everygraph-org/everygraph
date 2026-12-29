@@ -1051,6 +1051,42 @@ fn runs_in_memory_that_do_not_fit_are_read_again_on_fewer_threads() {
     }
 }
 
+/// The plan made on the plain copy counts the copy where it is held in memory (P-18): a copy
+/// of 40 MB of blank lines is refused, at the least that the first plan names, for its own
+/// bytes and what the same input needs with its scratch on a disk.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_plan_on_a_plain_copy_in_memory_counts_the_copy() {
+    let Some(scratch) = InMemory::new("copy-in-the-plan") else {
+        return;
+    };
+    let dir = dir("ingest", "copy-in-the-plan");
+    let blank = 40_000_000;
+    std::fs::write(dir.join("e.txt.zst"), zstd(b"1 2\n", blank)).unwrap();
+    let refused = |memory: u64, more: &[&str]| -> serde_json::Value {
+        let memory = format!("{memory}B");
+        let args = [
+            "ingest",
+            "e.txt.zst",
+            "--threads",
+            "1",
+            "--json",
+            "--memory",
+        ];
+        let out = run(&dir, &[&args[..], &[&memory], more].concat());
+        assert_eq!(out.status.code(), Some(4), "{}", stderr(&out));
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let needs = |refusal: &serde_json::Value| refusal["needs_bytes"].as_u64().unwrap();
+    let in_memory = ["--temp-dir", scratch.0.to_str().unwrap()];
+    let on_a_disk = needs(&refused(1, &[]));
+    let copied = refused(needs(&refused(1, &in_memory)), &in_memory);
+    assert_eq!(copied["when"], "checkpoint", "{copied}");
+    let blank = blank as u64;
+    let expected = on_a_disk + blank..on_a_disk + blank * 11 / 10;
+    assert!(expected.contains(&needs(&copied)), "{on_a_disk} {copied}");
+}
+
 /// A text that starts with a byte order mark, as Excel saves "CSV UTF-8", gives the graph of
 /// the same text without it, also when it is longer than the sample of its layout.
 #[test]
