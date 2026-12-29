@@ -303,7 +303,12 @@ Bytes read by the first pass, from the drive, for either hash:
   The host had other work. On the second pass of PageRank, where a check runs the same
   instructions as no check, one graph moves by −7 to +11 % and the mean by −2 to +2 %: the four
   sizes with XXH3-64 are too near to be told apart on the full passes. The 10,000 look-ups take
-  0.2 to 10 ms without a check. At 16 threads the noise was larger than the cost (#100).
+  0.2 to 10 ms without a check.
+- **From the drive, at one thread, the noise is larger than the cost of XXH3-64.** The mean of the
+  six graphs is −4 to +4 % on the first pass of PageRank and −2 to +3 % on that of components
+  (BLAKE3: −1 to +12 % and +10 to +19 %), where one graph moves by −15 to +15 % on the second
+  pass, which checks nothing. Searches and look-ups move by more, and are not in a table. At
+  16 threads the noise was larger than the cost in memory too (#100).
 
 ## Communities: order, sub-rounds, refinement
 
