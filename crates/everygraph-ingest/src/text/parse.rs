@@ -11,8 +11,8 @@ use super::fast::FastRow;
 use super::records::{End, Quote, Records};
 use super::tuning::Tuning;
 use super::{
-    Batch, Delimiter, IdType, Layout, LeadingZeros, Problem, ProblemKind, Remarks, TextOptions,
-    Times, find, time,
+    Batch, Delimiter, IdType, Layout, LeadingZeros, Numbers, Problem, ProblemKind, Remarks,
+    TextOptions, Times, find, time,
 };
 use crate::ids::Keys;
 use crate::table::Say;
@@ -164,6 +164,19 @@ impl Field {
     /// Whether it is quoted with `""` inside.
     pub(super) const fn is_escaped(self) -> bool {
         self.escaped
+    }
+
+    /// The field without the fraction of an integer that a program wrote as a decimal; as it is
+    /// when it has none.
+    fn integer(self, line: &[u8]) -> Result<Self, ProblemKind> {
+        match decimal_id(self.value(line)) {
+            None => Ok(self),
+            Some(DecimalId { is_lost: true, .. }) => Err(ProblemKind::LostDigits),
+            Some(DecimalId { digits, .. }) => Ok(Self {
+                end: self.start + digits,
+                ..self
+            }),
+        }
     }
 
     /// The text of the field, `""` made `"` when it is quoted.
@@ -327,6 +340,44 @@ pub(super) fn unsigned(b: &[u8], zeros: bool) -> Result<u64, ProblemKind> {
 /// or `-0`).
 pub(super) fn starts_with_zero(b: &[u8]) -> bool {
     signed(b, false) == Err(ProblemKind::LeadingZero)
+}
+
+/// An integer written as a decimal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct DecimalId {
+    /// The bytes of the integer.
+    pub(super) digits: usize,
+    /// Whether it is as large as the integers of which a 64-bit float holds not every one.
+    pub(super) is_lost: bool,
+}
+
+/// Whether `b` is an integer that a program wrote as a decimal: `10.0`, or `1.2e+18` as pandas
+/// has it from 10^16.
+pub(super) fn decimal_id(b: &[u8]) -> Option<DecimalId> {
+    const EXACT: u64 = 1 << 53;
+    let sign = usize::from(b.first() == Some(&b'-'));
+    let len = b[sign..].iter().take_while(|c| c.is_ascii_digit()).count();
+    let (whole, rest) = b[sign..].split_at(len);
+    let fraction = rest.strip_prefix(b".");
+    let (fraction, exponent) = match rest.iter().position(|&c| c == b'e') {
+        Some(k) => (
+            fraction.map(|_| &rest[1..k]),
+            rest[k..].strip_prefix(b"e+")?,
+        ),
+        None => (Some(fraction?), &b""[..]),
+    };
+    let is_whole = |fraction: &[u8]| fraction.iter().all(|&c| c == b'0') && !fraction.is_empty();
+    let written = len > 0 && fraction.is_none_or(is_digits);
+    let digits = sign + len;
+    if exponent.is_empty() {
+        let is_lost = decimal(whole).map_or(true, |id| id >= EXACT);
+        return (written && fraction.is_some_and(is_whole))
+            .then_some(DecimalId { digits, is_lost });
+    }
+    (written && is_digits(exponent)).then_some(DecimalId {
+        digits,
+        is_lost: true,
+    })
 }
 
 /// An identifier read as a decimal integer that fits in an `i64`, a negative one with a
@@ -494,6 +545,10 @@ pub(super) struct CompiledLayout {
     source: usize,
     target: usize,
     weight: Option<usize>,
+    /// [`Layout::numbers`]; without a weight column it is not used.
+    numbers: Numbers,
+    /// [`Layout::decimal_ids`].
+    decimal_ids: [bool; 2],
     time: Option<usize>,
     kind: Option<usize>,
     extra: Vec<usize>,
@@ -539,6 +594,8 @@ impl CompiledLayout {
             source: layout.source,
             target: layout.target,
             weight: layout.weight,
+            numbers: layout.numbers.clone().unwrap_or_default(),
+            decimal_ids: layout.decimal_ids,
             time: layout.time,
             kind: layout.kind,
             extra: layout.extra.clone(),
@@ -821,7 +878,8 @@ impl CompiledLayout {
             remarks.truncated_times += u64::from(time::is_truncated(value, self.times));
         }
         if let (Some(c), Some(&w)) = (self.weight, batch.weight.as_ref().and_then(|w| w.last())) {
-            remarks.rounded_weights += u64::from(rounds(fields[c].value(line), w));
+            let number = self.numbers.plain(fields[c].value(line));
+            remarks.rounded_weights += u64::from(number.is_ok_and(|b| rounds(&b, w)));
         }
         if self.zeros {
             remarks.leading_zeros += self.leading_zeros(line, fields);
@@ -882,12 +940,20 @@ impl CompiledLayout {
                 }
             }
         }
-        self.id(line, fields[self.source], &mut batch.source)
-            .map_err(|k| at(self.source, k))?;
-        self.id(line, fields[self.target], &mut batch.target)
-            .map_err(|k| at(self.target, k))?;
+        let ends = [
+            (self.source, &mut batch.source),
+            (self.target, &mut batch.target),
+        ];
+        for ((column, ids), is_decimal) in ends.into_iter().zip(self.decimal_ids) {
+            let field = match is_decimal {
+                true => fields[column].integer(line),
+                false => Ok(fields[column]),
+            };
+            (field.and_then(|field| self.id(line, field, ids))).map_err(|k| at(column, k))?;
+        }
         if let (Some(c), Some(out)) = (self.weight, batch.weight.as_mut()) {
-            out.push(float(fields[c].value(line)).map_err(|k| at(c, k))?);
+            let number = self.numbers.plain(fields[c].value(line));
+            out.push(number.and_then(|b| float(&b)).map_err(|k| at(c, k))?);
         }
         if let (Some(c), Some(out)) = (self.time, batch.time.as_mut()) {
             out.push(time::parse(fields[c].value(line), self.times).map_err(|k| at(c, k))?);

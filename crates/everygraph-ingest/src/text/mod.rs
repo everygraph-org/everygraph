@@ -65,6 +65,10 @@
 //! ([`Remarks::leading_zeros`]): in the first lines it makes the column text
 //! ([`IdType::Auto`]), and after them its row is invalid ([`ProblemKind::LeadingZero`]).
 //!
+//! A column of `10.0` is one of integers: pandas writes them so when a value of the column is
+//! missing. Each is read as the integer ([`Layout::decimal_id`]), but from 2^53, where its last
+//! digits are lost: the opening is refused ([`TextError::LostDigits`]).
+//!
 //! # Fields
 //!
 //! Every row has as many fields as the header, or else as the first row: another number makes
@@ -81,8 +85,15 @@
 //! # Times
 //!
 //! Whole numbers are kept as they are written, unless the caller gives their unit; dates are
-//! ISO 8601 ([`Times`]). The first rows say which of the two a column has, and a time of the
-//! other form makes its row invalid.
+//! ISO 8601, or in the format that the caller gives ([`TimeFormat`]). The first rows say which
+//! of the two a column has, and a time of the other form makes its row invalid.
+//!
+//! # Numbers
+//!
+//! A weight has the marks of its country, `1.234,56` or `1,234.56`, and a currency sign beside
+//! it is no part of it. The first rows say the form of the column ([`Numbers`]). Where they do
+//! not, `1.500` is never read as one of its two numbers: the opening is refused when it is among
+//! them ([`TextError::UnclearNumbers`]), and its row is invalid after them.
 //!
 //! # Invalid rows
 //!
@@ -99,6 +110,7 @@ mod fast;
 mod format;
 mod head;
 mod header;
+mod number;
 mod options;
 mod output;
 mod parse;
@@ -106,6 +118,7 @@ mod parse;
 mod parts;
 mod records;
 mod time;
+mod time_format;
 pub(crate) mod tuning;
 
 use std::alloc::Allocator;
@@ -122,6 +135,7 @@ use everygraph_core::{
 
 pub use format::Format;
 pub(crate) use header::source_and_target;
+pub use number::{Decimal, Numbers, Unclear};
 pub(crate) use options::column_at;
 pub use options::{
     Comments, Compression, Delimiter, Direction, FirstLine, Header, IdType, Layout, NodesLayout,
@@ -138,6 +152,7 @@ pub use parts::Parts;
 #[cfg(feature = "native")]
 use parts::{Ended, Part};
 pub(crate) use time::of_float;
+pub use time_format::TimeFormat;
 
 use crate::build::BuildError;
 use crate::ids::Buf;
@@ -431,7 +446,7 @@ impl<S: ByteSource + Sync> TextReader<S> {
             // As much of the text as without the mark.
             complete = more(&mut reader, &mut sample, start, want)?;
         }
-        let mut head = Head::new(options.comments, options.delimiter, compression);
+        let mut head = Head::new(options, compression);
         // Past `SAMPLE` until it holds a header and a row whole, up to two of the longest
         // lines.
         let most = SAMPLE.max(2 * tuning.max_line);
@@ -444,8 +459,7 @@ impl<S: ByteSource + Sync> TextReader<S> {
                 break;
             }
             if passed == 0 {
-                if want == most || detect::holds_a_row(&sample[..want], options.delimiter, &tuning)
-                {
+                if want == most || detect::holds_a_row(&sample[..want], head.delimiter, &tuning) {
                     break;
                 }
                 want = (2 * want).min(most);

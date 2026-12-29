@@ -12,7 +12,7 @@
 use std::ops::Range;
 
 use super::parse::{float, hex, is_blank, rounds, signed_of};
-use super::{Batch, Delimiter, IdType, Ids, Layout, Strings, Times, time};
+use super::{Batch, Decimal, Delimiter, IdType, Ids, Layout, Strings, Times, time};
 
 /// A byte in each of the 8 places of a word.
 const fn all(byte: u8) -> u64 {
@@ -159,16 +159,24 @@ pub(super) struct FastRow {
     target_first: bool,
     id: IdType,
     times: Times,
+    /// Whether a mark in a number is for the general parser: the first rows did not say what it
+    /// is.
+    unmarked: bool,
     /// What each column becomes; `None` for one that is not read, and for an identifier.
     roles: Vec<Option<Role>>,
 }
 
 impl FastRow {
     /// The rows of `layout`; `None` where the general parser reads every row: a column has two
-    /// roles, the two kinds of node are told apart, the delimiter may be in a number, or there
-    /// are more than [`COLUMNS`].
+    /// roles, the two kinds of node are told apart, the delimiter may be in a number, the
+    /// numbers have a decimal comma, the identifiers a fraction, or there are more than
+    /// [`COLUMNS`].
     pub(super) fn new(layout: &Layout) -> Option<Self> {
-        if layout.columns > COLUMNS {
+        let decimal = layout.numbers.as_ref().map(|numbers| numbers.decimal);
+        if layout.columns > COLUMNS
+            || layout.decimal_ids.contains(&true)
+            || decimal == Some(Some(Decimal::Comma))
+        {
             return None;
         }
         let delimiter = match layout.delimiter {
@@ -196,6 +204,7 @@ impl FastRow {
             target_first: target < source,
             id: layout.ids,
             times: layout.times.unwrap_or(Times::Numbers),
+            unmarked: decimal == Some(None),
             roles,
         })
     }
@@ -341,6 +350,9 @@ impl FastRow {
         match role {
             None => {}
             Some(Role::Weight) => {
+                if self.unmarked && written.contains(&b'.') {
+                    return None;
+                }
                 let weight = float(written).ok().filter(|&w| !rounds(written, w))?;
                 values.weight.as_mut()?.push(weight);
             }

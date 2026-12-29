@@ -215,7 +215,7 @@ fn is_named(first: &[&[u8]], only: bool, named: &[&str]) -> bool {
 
 /// Whether a value is a figure and no name: a number, a date, an amount with its mark.
 fn is_figure(value: &[u8]) -> bool {
-    let letters = value.iter().any(|b| b.is_ascii_alphabetic());
+    let letters = value.iter().any(u8::is_ascii_alphabetic);
     value.iter().any(u8::is_ascii_digit) && (!letters || is_number(value))
 }
 

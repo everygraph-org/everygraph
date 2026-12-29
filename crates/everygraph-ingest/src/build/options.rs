@@ -124,9 +124,10 @@ pub fn parameters(graph: &GraphOptions, columns: impl Into<Columns>) -> BTreeMap
         Duplicates::Sum => "sum",
     };
     let times = columns.times.map(|times| match times {
-        Times::Numbers => "as written",
-        Times::Dates => "dates",
-        Times::Since1970(unit) => unit.name(),
+        Times::Numbers => "as written".to_owned(),
+        Times::Dates => "dates".to_owned(),
+        Times::As(format) => format.to_string(),
+        Times::Since1970(unit) => unit.name().to_owned(),
     });
     let read = [
         Some(columns.source),
@@ -154,7 +155,7 @@ pub fn parameters(graph: &GraphOptions, columns: impl Into<Columns>) -> BTreeMap
         time,
         Some(columns.header.to_string()),
         Some(positions),
-        times.map(str::to_owned),
+        times,
         Some(columns.comments.to_string()),
         Some((columns.on_invalid == OnInvalid::Skip).to_string()),
         Some(columns.drops_zeros.to_string()),

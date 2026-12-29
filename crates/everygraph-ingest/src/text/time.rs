@@ -32,6 +32,9 @@ pub(super) fn parse(b: &[u8], times: Times) -> Result<i64, ProblemKind> {
     if b.is_empty() {
         return Err(ProblemKind::Empty);
     }
+    if let Times::As(format) = times {
+        return format.read(b).ok_or(ProblemKind::NotATime);
+    }
     match (number(b), times) {
         (Some(number), Times::Numbers) => {
             if number.fraction.is_some() {
@@ -48,6 +51,7 @@ pub(super) fn parse(b: &[u8], times: Times) -> Result<i64, ProblemKind> {
         (Some(number), Times::Since1970(unit)) => since_1970(number, unit),
         (Some(_), Times::Dates) => Err(ProblemKind::NumberAmongDates),
         (None, Times::Dates) => iso(b).ok_or(ProblemKind::NotATime),
+        (Some(_), Times::As(_)) => Err(ProblemKind::NotATime),
         (None, _) => Err(match iso(b) {
             Some(_) => ProblemKind::DateAmongNumbers,
             None => ProblemKind::NotATime,
@@ -60,13 +64,16 @@ pub(super) fn parse(b: &[u8], times: Times) -> Result<i64, ProblemKind> {
 const fn places(times: Times) -> usize {
     match times {
         Times::Numbers => 0,
-        Times::Dates => 6,
+        Times::Dates | Times::As(_) => 6,
         Times::Since1970(unit) => unit.scale().1,
     }
 }
 
 /// Whether `b`, a valid time of a column read as `times`, has a digit beyond those kept.
 pub(super) fn is_truncated(b: &[u8], times: Times) -> bool {
+    if let Times::As(format) = times {
+        return format.is_truncated(b);
+    }
     let point = b.iter().position(|b| matches!(b, b'.' | b','));
     point.is_some_and(|point| {
         let digits = b[point + 1..].iter().take_while(|b| b.is_ascii_digit());
@@ -199,7 +206,7 @@ fn iso(b: &[u8]) -> Option<i64> {
 }
 
 /// Seconds east of UTC of `Z`, `±hh`, `±hhmm` or `±hh:mm`; nothing means UTC.
-fn offset(b: &[u8]) -> Option<i64> {
+pub(super) fn offset(b: &[u8]) -> Option<i64> {
     let (sign, rest) = match b.split_first() {
         None => return Some(0),
         Some((b'Z' | b'z', [])) => return Some(0),
@@ -220,7 +227,7 @@ const fn is_leap(year: i64) -> bool {
     year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
 }
 
-const fn days_in_month(year: i64, month: i64) -> i64 {
+pub(super) const fn days_in_month(year: i64, month: i64) -> i64 {
     match month {
         2 if is_leap(year) => 29,
         2 => 28,
@@ -231,7 +238,7 @@ const fn days_in_month(year: i64, month: i64) -> i64 {
 
 /// Days from 1970-01-01 to a date of the proleptic Gregorian calendar (H. Hinnant,
 /// "chrono-compatible low-level date algorithms").
-const fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+pub(super) const fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     let y = if month <= 2 { year - 1 } else { year };
     let era = y.div_euclid(400);
     let yoe = y - era * 400;

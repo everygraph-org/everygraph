@@ -14,7 +14,8 @@
 //!
 //! What is left of it picks the options, a bit each: rows that start with `#`, a weight and
 //! a time column, identifiers that are integers, invalid rows left out, integers in
-//! hexadecimal, an extra column.
+//! hexadecimal, an extra column; and the form that the next byte says: lines to pass over, the
+//! separator, whether there is a header, the decimal mark, the format of the times.
 //!
 //! The rows, the refusals and their lines are the same when every row is left to the general
 //! parser, and none is read 8 bytes at a time.
@@ -27,7 +28,8 @@ use everygraph_core::{Budget, Memory, MemorySource, Pages};
 use everygraph_fuzz_harness::{Linear, Outcome, Target};
 use everygraph_ingest::hooks::without_fast_rows;
 use everygraph_ingest::text::{
-    Batch, IdType, Ids, OnInvalid, Summary, TextError, TextOptions, TextReader, TimeUnit,
+    Batch, Decimal, Delimiter, Header, IdType, Ids, OnInvalid, Summary, TextError, TextOptions,
+    TextReader, TimeFormat, TimeUnit,
 };
 
 /// The budget the reader is opened within, below which no allocation passes the 64 MiB
@@ -102,13 +104,27 @@ fn run(bytes: &[u8], seen: &mut Outcome) {
     let Some((&mode, rest)) = bytes.split_first() else {
         return;
     };
+    let bit = |k: u32| ((mode / 3) >> k) & 1 == 1;
+    let (form, rest) = match rest.split_first() {
+        Some((&form, rest)) if bit(6) => (form, rest),
+        _ => (0, rest),
+    };
     let input = match mode % 3 {
         0 => rest.to_vec(),
         1 => gzip(rest),
         _ => zstd(rest),
     };
-    let bit = |k: u32| ((mode / 3) >> k) & 1 == 1;
     let options = TextOptions {
+        skip_lines: u64::from(form % 3),
+        delimiter: [
+            Delimiter::Auto,
+            Delimiter::Whitespace,
+            Delimiter::Byte(b';'),
+        ][usize::from(form / 3 % 3)],
+        header: [Header::Auto, Header::Present, Header::Absent][usize::from(form / 9 % 3)],
+        decimal: [None, Some(Decimal::Comma), Some(Decimal::Point)][usize::from(form / 27 % 3)],
+        time_format: (form >= 81)
+            .then(|| TimeFormat::new("%d/%m/%Y").expect("a day, a month and a year")),
         comments: !bit(0),
         weight: bit(1).then(|| "3".to_owned()),
         time: bit(1).then(|| "4".to_owned()),

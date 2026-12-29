@@ -9,7 +9,9 @@ use std::ops::Range;
 use everygraph_core::{InsufficientBudget, ReadError};
 
 use super::parse::EXCERPT;
-use super::{Comments, Compression, Format, Ids, Layout, Strings, digits};
+use super::{
+    Comments, Compression, Format, Ids, Layout, Numbers, Strings, TimeFormat, Unclear, digits,
+};
 #[cfg(doc)]
 use super::{IdType, OnInvalid, TextOptions, TextReader};
 use crate::table::{Edges, Passed};
@@ -102,7 +104,14 @@ pub enum ProblemKind {
     OutsideI64,
     /// The field is not a number.
     NotANumber,
-    /// The field is neither a number nor an ISO 8601 date or time.
+    /// The field is a number of two values, `1.500`: no number of the first rows says whether
+    /// its mark is of the decimals ([`Numbers`](super::Numbers)).
+    Unclear,
+    /// The identifier is an integer from 2^53 that a program wrote as a decimal: its last digits
+    /// are lost ([`Layout::decimal_id`]).
+    LostDigits,
+    /// The field is no time of its column: no number, no ISO 8601 date or time, or none of the
+    /// format that the caller gave.
     NotATime,
     /// The field is a number with a fraction, and no unit was given
     /// ([`Times::Numbers`](super::Times::Numbers)).
@@ -183,6 +192,14 @@ impl fmt::Display for Problem {
                 write!(f, "{column} is not between {} and {}", i64::MIN, i64::MAX)
             }
             ProblemKind::NotANumber => write!(f, "{column} is not a number"),
+            ProblemKind::Unclear => {
+                let value = self.span.clone().and_then(|span| self.excerpt.get(span));
+                match value.and_then(Numbers::unclear) {
+                    Some(unclear) => f.write_str(&two_readings(column, &unclear)),
+                    None => write!(f, "{column} is one of two numbers"),
+                }
+            }
+            ProblemKind::LostDigits => f.write_str(&lost_digits(column)),
             ProblemKind::NotATime => write!(f, "{column} is not a time"),
             ProblemKind::FractionOfTime => write!(f, "{column} has a fraction, and no unit"),
             ProblemKind::DateAmongNumbers => {
@@ -199,6 +216,18 @@ impl fmt::Display for Problem {
             }
         }
     }
+}
+
+/// What is said of a number of `column` that may be two.
+fn two_readings(column: &str, unclear: &Unclear) -> String {
+    let Unclear { value, read_as } = unclear;
+    let [(_, comma), (_, point)] = read_as;
+    format!("{column} has {value}, which is {comma} or {point}")
+}
+
+/// What is said of the integers of `column` that a program wrote as decimals, from 2^53.
+pub(crate) fn lost_digits(column: &str) -> String {
+    format!("{column} has integers written as decimals, whose last digits are lost from 2^53")
 }
 
 /// What is said of a column at `position`, from 1, asked for in a table of `columns`.
@@ -360,6 +389,42 @@ pub enum TextError {
         /// The column.
         column: String,
     },
+    /// The dates of the time column are not ISO 8601, and no format was given.
+    OtherDates {
+        /// The column.
+        column: String,
+        /// The line of the first of them, from 1.
+        line: u64,
+        /// What is there.
+        value: String,
+        /// The formats that read the first rows, and that date in each, in microseconds since
+        /// 1970-01-01T00:00:00Z.
+        formats: Vec<(TimeFormat, i64)>,
+        /// How the text is read.
+        layout: Box<Layout>,
+    },
+    /// The first numbers of the weight have a mark, and none says whether it is of the decimals
+    /// or of the thousands.
+    UnclearNumbers {
+        /// The column.
+        column: String,
+        /// The line of the first of them, from 1.
+        line: u64,
+        /// The number, and what it may be.
+        number: Box<Unclear>,
+        /// How the text is read.
+        layout: Box<Layout>,
+    },
+    /// The identifiers of a column are integers that a program wrote as decimals, and one is so
+    /// large that its last digits are lost.
+    LostDigits {
+        /// The column.
+        column: String,
+        /// The line of the first of them, from 1.
+        line: u64,
+        /// What is there.
+        value: String,
+    },
     /// A column was asked for by a name the header does not have.
     UnknownColumn {
         /// The name asked for.
@@ -425,6 +490,13 @@ impl fmt::Display for TextError {
             Self::UnitOfDates { column } => {
                 write!(f, "{column} has dates, which take no unit")
             }
+            Self::OtherDates { column, value, .. } => {
+                write!(f, "{column} has {value}, which is no date of ISO 8601")
+            }
+            Self::UnclearNumbers { column, number, .. } => {
+                f.write_str(&two_readings(column, number))
+            }
+            Self::LostDigits { column, .. } => f.write_str(&lost_digits(column)),
             Self::UnknownColumn { name, .. } => write!(f, "it has no column named {name}"),
             Self::NoHeader { name } => {
                 write!(f, "it has no header, so there is no column named {name}")

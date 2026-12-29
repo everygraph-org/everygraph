@@ -427,7 +427,7 @@ fn a_quoted_field_of_tabs_or_blanks_is_whole_between_its_quotes() {
     let (found, _, summary) = edges(b"\"1\"\t2\n\"\"\t3\n", &TextOptions::default());
     assert_eq!(
         (&*found, summary.problems[0].kind),
-        (&["1>2".to_owned()][..], ProblemKind::Empty)
+        (&["#1>#2".to_owned()][..], ProblemKind::Empty)
     );
     // One node and integers, as in the same rows with a comma.
     for separator in ["\t", " ", ","] {

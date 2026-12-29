@@ -5,13 +5,16 @@
 use super::format::Format;
 use super::head::{DELIMITERS, Head, count};
 use super::header::{first_line, source_and_target};
+use super::number::Numbers;
 use super::options::{column_at, column_name, position};
 use super::output::leading_zero;
 use super::parse::{
-    EXCERPT, Field, each_field, is_digits, is_empty, lines_of, signed, starts_with_zero, unsigned,
+    EXCERPT, Field, decimal_id, each_field, is_digits, is_empty, lines_of, signed,
+    starts_with_zero, unsigned,
 };
 use super::records::{End, Records};
 use super::time::{Written, written};
+use super::time_format::TimeFormat;
 use super::tuning::Tuning;
 use super::{
     Delimiter, FirstLine, Header, IdType, Layout, TextError, TextOptions, TimeUnit, Times, widen,
@@ -113,7 +116,7 @@ pub(super) fn detect(
     if !sample.contains(&b'\n') && sample[..sample.len() - 1].contains(&b'\r') {
         return Err(TextError::Format(Format::CarriageReturns, head.compression));
     }
-    let (delimiter, lines) = settle_delimiter(separators(options.delimiter), |delimiter| {
+    let (delimiter, lines) = settle_delimiter(separators(head.delimiter), |delimiter| {
         records_of(sample, complete, delimiter, ROWS + 1, tuning)
     });
     if lines.is_empty() && !complete {
@@ -183,8 +186,21 @@ pub(super) fn detect(
     } else {
         None
     };
+    let (decimal_ids, decimal_id) = match options.ids {
+        // Text is kept as it is written.
+        IdType::String => ([false; 2], None),
+        _ if two_kinds => ([false; 2], None),
+        _ => rows.decimal_ids(ids_at).map_err(|found| {
+            let of_none = |at| column_name(header.as_deref(), at);
+            TextError::LostDigits {
+                column: of_none(found.what),
+                line: head.lines + widen(found.line) + 1,
+                value: String::from_utf8_lossy(found.value).into_owned(),
+            }
+        })?,
+    };
     let (ids, ids_note) = match options.ids {
-        IdType::Auto => match rows.guess_ids(ids_at) {
+        IdType::Auto => match rows.guess_ids(ids_at, decimal_ids) {
             // `-` is a prefix here: `-0` and `0` are two nodes.
             (IdType::Signed, _) if digits.is_some() => {
                 let note = "the file declares two kinds of node";
@@ -195,6 +211,7 @@ pub(super) fn detect(
         given => (given, None),
     };
     let head_lines = head.lines;
+    let skipped = head_lines.min(options.skip_lines);
     let direction = head.direction;
     let mut layout = Layout {
         compression: head.compression,
@@ -205,10 +222,12 @@ pub(super) fn detect(
             .map(|line| shown(line.text, delimiter)),
         header,
         first_line,
+        skipped,
         columns,
         source: ids_at[0],
         target: ids_at[1],
         weight,
+        numbers: None,
         time,
         times: None,
         kind,
@@ -216,6 +235,8 @@ pub(super) fn detect(
         ids,
         ids_asked: options.ids != IdType::Auto,
         ids_note,
+        decimal_ids,
+        decimal_id,
         one_set: false,
         digits,
         on_invalid: options.on_invalid,
@@ -223,18 +244,49 @@ pub(super) fn detect(
     };
     layout.one_set =
         !layout.names_direction() && digits.is_none() && rows.may_share_ids(ids_at, ids);
-    if let Some(at) = time {
-        let times = rows.times(at, options.time_unit);
-        layout.times = Some(times.map_err(|fault| match fault {
-            Some((index, value)) => TextError::FractionOfTime {
+    let line_of = |index: usize| head_lines + widen(index) + 1;
+    let text = |value: &[u8]| String::from_utf8_lossy(value).into_owned();
+    if let Some(at) = weight {
+        let values = rows.column(at);
+        let numbers = Numbers::settle(values.iter().map(|&(_, value)| value), options.decimal);
+        let numbers = numbers.map_err(|number| {
+            let is_it =
+                |&&(_, value): &&(usize, &[u8])| Numbers::unclear(value).as_ref() == Some(&number);
+            let line = values
+                .iter()
+                .find(is_it)
+                .map_or(0, |&(line, _)| line_of(line));
+            TextError::UnclearNumbers {
                 column: layout.column_name(at),
-                line: head_lines + widen(index) + 1,
-                value: String::from_utf8_lossy(value).into_owned(),
+                line,
+                number: Box::new(number),
                 layout: Box::new(layout.clone()),
-            },
-            None => TextError::UnitOfDates {
-                column: layout.column_name(at),
-            },
+            }
+        })?;
+        layout.numbers = Some(numbers);
+    }
+    if let Some(at) = time {
+        let times = rows.times(at, options.time_unit, options.time_format);
+        let column = || layout.column_name(at);
+        layout.times = Some(times.map_err(|fault| {
+            match fault {
+                TimeFault::Fraction(Found { line, value, .. }) => TextError::FractionOfTime {
+                    column: column(),
+                    line: line_of(line),
+                    value: text(value),
+                    layout: Box::new(layout.clone()),
+                },
+                TimeFault::UnitOfDates => TextError::UnitOfDates { column: column() },
+                TimeFault::OtherDates(Found { line, value, what }) => TextError::OtherDates {
+                    column: column(),
+                    line: line_of(line),
+                    value: text(value),
+                    formats: (what.into_iter())
+                        .filter_map(|format| Some((format, format.read(value)?)))
+                        .collect(),
+                    layout: Box::new(layout.clone()),
+                },
+            }
         })?);
     }
     Ok(Detected {
@@ -296,12 +348,18 @@ impl<'a> Rows<'a> {
             .map(|k| ids[k])
     }
 
-    /// The type of the identifiers of the columns `ids`, and why it is text when each of them
-    /// is a decimal integer.
-    fn guess_ids(self, ids: [usize; 2]) -> (IdType, Option<String>) {
+    /// The type of the identifiers of the columns `ids`, of which some may be integers written as
+    /// decimals, and why it is text when each of them is a decimal integer. An empty field says
+    /// nothing: its row is invalid.
+    fn guess_ids(self, ids: [usize; 2], are_decimal: [bool; 2]) -> (IdType, Option<String>) {
         let (mut all_unsigned, mut all_signed, mut all_integers) = (true, true, true);
         let mut zero = None;
-        self.each(ids, |_, id| {
+        self.each(ids, |k, id| {
+            if id.is_empty() {
+                return;
+            }
+            let decimal = decimal_id(id).filter(|_| are_decimal[k]);
+            let id = decimal.map_or(id, |decimal| &id[..decimal.digits]);
             let (fits_u64, fits_i64) = (unsigned(id, false).is_ok(), signed(id, false).is_ok());
             all_unsigned &= fits_u64;
             all_signed &= fits_i64;
@@ -337,35 +395,112 @@ impl<'a> Rows<'a> {
         }
     }
 
-    /// How the column `at` of times is read, by the first of them, when `unit` was given or
-    /// not.
-    ///
-    /// # Errors
-    ///
-    /// The place and the value of the first number with a fraction, which needs a unit;
-    /// `None` for dates, which take none.
-    fn times(self, at: usize, unit: Option<TimeUnit>) -> Result<Times, Option<(usize, &'a [u8])>> {
-        let (mut first, mut fraction) = (None, None);
+    /// The values of the column `at`, each with the place of its row's line.
+    fn column(self, at: usize) -> Vec<(usize, &'a [u8])> {
+        let mut values = Vec::with_capacity(self.lines.len());
         for line in self.lines {
             let one = Rows {
                 lines: std::slice::from_ref(line),
                 ..self
             };
-            one.each([at], |_, value| {
-                let form = written(value);
-                first = first.or(form);
-                if form == Some(Written::Fraction) {
-                    fraction.get_or_insert((line.index, value));
-                }
-            });
+            one.each([at], |_, value| values.push((line.index, value)));
         }
-        match (first, unit) {
-            (Some(Written::Date), None) => Ok(Times::Dates),
-            (Some(Written::Date), Some(_)) => Err(None),
-            (_, Some(unit)) => Ok(Times::Since1970(unit)),
-            (_, None) => fraction.map_or(Ok(Times::Numbers), |found| Err(Some(found))),
-        }
+        values
     }
+
+    /// Which of the columns `ids` hold only integers that a program wrote as decimals, `10.0`,
+    /// and the first of these.
+    ///
+    /// # Errors
+    ///
+    /// The column, and the place and the value of the first of these whose last digits are lost.
+    fn decimal_ids(self, ids: [usize; 2]) -> Result<([bool; 2], Option<String>), Found<'a, usize>> {
+        let mut are_decimal = [false; 2];
+        let mut first = None;
+        for (is_decimal, at) in are_decimal.iter_mut().zip(ids) {
+            let values = self.column(at).into_iter().filter(|(_, id)| !id.is_empty());
+            let found: Option<Vec<_>> = (values.clone())
+                .map(|(line, id)| Some((line, id, decimal_id(id)?)))
+                .collect();
+            let Some(found) = found.filter(|found| !found.is_empty()) else {
+                continue;
+            };
+            if let Some(&(line, value, _)) = found.iter().find(|(.., id)| id.is_lost) {
+                return Err(Found {
+                    line,
+                    value,
+                    what: at,
+                });
+            }
+            *is_decimal = true;
+            first.get_or_insert_with(|| String::from_utf8_lossy(found[0].1).into_owned());
+        }
+        Ok((are_decimal, first))
+    }
+
+    /// How the column `at` of times is read, by the first of them, when the caller gave their
+    /// `unit` or their `format`, or did not.
+    fn times(
+        self,
+        at: usize,
+        unit: Option<TimeUnit>,
+        format: Option<TimeFormat>,
+    ) -> Result<Times, TimeFault<'a>> {
+        let mut values = self.column(at);
+        values.retain(|(_, value)| !value.is_empty());
+        let has_form = |form| {
+            values
+                .iter()
+                .find(|(_, value)| written(value) == Some(form))
+        };
+        let first = values.iter().find_map(|(_, value)| written(value));
+        match (format, unit) {
+            (Some(_), Some(_)) => return Err(TimeFault::UnitOfDates),
+            (Some(format), None) => return Ok(Times::As(format)),
+            (None, Some(_)) if first == Some(Written::Date) => return Err(TimeFault::UnitOfDates),
+            (None, Some(unit)) => return Ok(Times::Since1970(unit)),
+            (None, None) => {}
+        }
+        if first == Some(Written::Date) {
+            return Ok(Times::Dates);
+        }
+        if let Some(&(line, value)) = has_form(Written::Fraction) {
+            return Err(TimeFault::Fraction(Found {
+                line,
+                value,
+                what: (),
+            }));
+        }
+        if let (None, Some(&(line, value))) = (first, values.first()) {
+            let texts: Vec<_> = values.iter().map(|&(_, value)| value).collect();
+            let formats = TimeFormat::that_read(&texts);
+            if !formats.is_empty() {
+                return Err(TimeFault::OtherDates(Found {
+                    line,
+                    value,
+                    what: formats,
+                }));
+            }
+        }
+        Ok(Times::Numbers)
+    }
+}
+
+/// A value that says something of its column, and the place of its row's line.
+struct Found<'a, T> {
+    line: usize,
+    value: &'a [u8],
+    what: T,
+}
+
+/// Why the times of a column cannot be read.
+enum TimeFault<'a> {
+    /// The first number with a fraction, which needs a unit.
+    Fraction(Found<'a, ()>),
+    /// They are dates, which take none.
+    UnitOfDates,
+    /// The first of the dates that are not ISO 8601, and the formats that read them all.
+    OtherDates(Found<'a, Vec<TimeFormat>>),
 }
 
 /// The names of the header `line`, once `hold` has taken what they hold at the most: a
@@ -403,7 +538,8 @@ fn names(
 /// The separator of a text among `separators`, and its first records with it, as `records`
 /// gives them: the only one, or the first but blanks that gives the first record that is not
 /// malformed two fields or more, and more than half of the records as many. Not all of them: a
-/// malformed row must be reported, not change the separator. Else blanks (`None`), unless
+/// malformed row must be reported, not change the separator. A comma gives way to a separator
+/// after it that leaves every comma in a number, `anna;bruno;1,50`. Else blanks (`None`), unless
 /// they give that record one field: then the first separator that gives it and more than half
 /// of the records two fields or more, whatever their numbers, as in a list of neighbours.
 fn settle_delimiter<'a>(
@@ -416,23 +552,49 @@ fn settle_delimiter<'a>(
     }
     let blanks = records(None);
     let first = |lines: &[Line<'_>], d| lines.iter().find_map(|line| count(line.text, d));
+    // Whether more than half of `lines` have a number of fields that is `such`.
+    let most = |lines: &[Line<'_>], d, such: &dyn Fn(usize) -> bool| {
+        let counts = lines.iter().filter_map(|line| count(line.text, d));
+        2 * counts.filter(|&c| such(c)).count() > lines.len()
+    };
     let one_field = first(&blanks, None).unwrap_or(0) == 1;
     let mut any = None;
-    for d in separators.filter(Option::is_some) {
+    let mut rest = separators.clone();
+    while let Some(d) = rest.next() {
         let lines = records(d);
-        let fields = first(&lines, d).unwrap_or(0);
-        let most = |such: &dyn Fn(usize) -> bool| {
-            let counts = lines.iter().filter_map(|line| count(line.text, d));
-            fields > 1 && 2 * counts.filter(|&c| such(c)).count() > lines.len()
+        let fields = first(&lines, d).filter(|&fields| fields > 1);
+        let Some(fields) = fields.filter(|_| d.is_some()) else {
+            continue;
         };
-        if most(&|c| c == fields) {
-            return (d, lines);
+        if most(&lines, d, &|c| c == fields) {
+            let other = (rest.filter(|_| d == Some(b',')))
+                .map(|other| (other, records(other)))
+                .find(|(other, lines)| {
+                    let fields = first(lines, *other).unwrap_or(0);
+                    // Two ends and a number.
+                    fields > 2
+                        && most(lines, *other, &|c| c == fields)
+                        && has_commas_in_numbers(lines, *other)
+                });
+            return other.unwrap_or((d, lines));
         }
-        if any.is_none() && one_field && most(&|c| c > 1) {
+        if any.is_none() && one_field && most(&lines, d, &|c| c > 1) {
             any = Some((d, lines));
         }
     }
     any.unwrap_or((None, blanks))
+}
+
+/// Whether each comma of `lines` is in a field that is a number.
+fn has_commas_in_numbers(lines: &[Line<'_>], delimiter: Option<u8>) -> bool {
+    lines.iter().all(|line| {
+        let mut all = true;
+        fields(line.text, delimiter, |field| {
+            let value = field.value(line.text);
+            all &= !value.contains(&b',') || Numbers::is_one(value);
+        });
+        all
+    })
 }
 
 /// What the first of `lines` is ([`first_line`]), `only` when it is the only line of the text.
