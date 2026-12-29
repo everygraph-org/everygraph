@@ -18,6 +18,7 @@ use crate::ingest::{graph_sections, zstd};
 use crate::support::{self, dir, document, run, run_with, schema, stderr, stdout};
 
 /// A command of the table: its words but the budget, typed in a directory of its own.
+#[derive(Clone)]
 struct Case {
     dir: PathBuf,
     args: Vec<String>,
@@ -148,21 +149,38 @@ impl Case {
         // What is counted at a checkpoint, a dry run does not know.
         if self.args[0] == "run" && refusal["when"].is_null() {
             for (bytes, fits) in [(smallest, true), (smallest - 1, false)] {
-                let out = self.at(&memory(bytes), &["--dry-run", "--json"]);
-                let plan = document(&out);
-                assert_eq!(plan["fits"], fits, "{self}: {plan}");
-                assert_eq!(out.status.code(), Some(if fits { 0 } else { 4 }), "{self}");
-                if fits {
-                    let done = document(&self.at(&memory(bytes), &["--json"]));
-                    let peak = done["meta"]["run"]["peak_memory_bytes"].as_u64();
-                    assert!(peak <= Some(run_bytes(&plan)), "{self}: {peak:?}, {plan}");
+                for (status, plan) in self.plans(&memory(bytes)) {
+                    assert_eq!(plan["fits"], fits, "{self}: {plan}");
+                    assert_eq!(status, Some(if fits { 0 } else { 4 }), "{self}");
                 }
             }
+            let (_, plan) = self.plans(&memory(smallest)).swap_remove(0);
+            let done = document(&self.at(&memory(smallest), &["--json"]));
+            let peak = done["meta"]["run"]["peak_memory_bytes"].as_u64();
+            assert!(peak <= Some(run_bytes(&plan)), "{self}: {peak:?}, {plan}");
         }
     }
 
+    /// The plan of the command at `budget`, with the exit status, from each command that gives
+    /// it and does nothing: a dry run, and for an operation `explain`.
+    fn plans(&self, budget: &[String]) -> Vec<(Option<i32>, Value)> {
+        let mut said = Vec::new();
+        if ["run", "ingest"].contains(&self.args[0].as_str()) {
+            said.push(self.at(budget, &["--dry-run", "--json"]));
+        }
+        if self.args[0] == "run" {
+            let mut explain = self.clone();
+            explain.args.retain(|word| word != "--overwrite");
+            explain.args[0] = "explain".to_owned();
+            said.push(explain.at(budget, &["--json"]));
+        }
+        said.iter()
+            .map(|out| (out.status.code(), document(out)))
+            .collect()
+    }
+
     /// Runs the case from a budget that holds nothing, within `tries`; returns its refusals.
-    /// A dry run there names the same ways.
+    /// Its plans there name the same ways.
     fn completes(&self, tries: usize) -> Vec<Value> {
         let nothing = Named {
             words: vec!["--memory".into(), "1B".into()],
@@ -171,10 +189,11 @@ impl Case {
         };
         let mut refusals = Vec::new();
         self.follow(&nothing, tries, &mut BTreeSet::new(), &mut refusals);
-        if ["run", "ingest"].contains(&self.args[0].as_str()) {
-            let plan = document(&self.at(&nothing.words, &["--dry-run", "--json"]));
+        for (_, plan) in self.plans(&nothing.words) {
+            // What opens no graph has no plan, only its refusal.
+            let refusal = plan.get("refusal").unwrap_or(&plan);
             for key in ["ways_forward", "smallest_budget_bytes"] {
-                assert_eq!(plan["refusal"][key], refusals[0][key], "{self}: {plan}");
+                assert_eq!(refusal[key], refusals[0][key], "{self}: {plan}");
             }
         }
         refusals
@@ -300,7 +319,7 @@ fn every_command_on_a_graph_completes_at_the_budget_that_its_refusal_names() {
     graphs(&dir);
     let mut seen = BTreeSet::new();
     for (words, variable) in commands_of(&dir) {
-        // The operations and the ingests have tables of their own.
+        // The operations, with their plans, and the ingests have tables of their own.
         if ["run", "explain", "ingest"].contains(&words[0].as_str()) {
             continue;
         }
@@ -714,6 +733,13 @@ fn communities_say_at_each_count_what_they_need() {
     }
 }
 
+/// The refusal of a run by its plan, at the budget that the refusal of its opening names.
+fn refused_open(at: impl Fn(&str) -> Output) -> Value {
+    let opening = document(&at("17MB"));
+    assert!(opening["smallest_budget_bytes"].is_null(), "{opening}");
+    document(&at(&opening["needs_bytes"].to_string()))
+}
+
 /// What a call holds beside its run, at the smallest budget its plan names, on a graph
 /// whose dictionary and printed rows are larger than the slack: the plan counts all the
 /// open graph holds, its dictionary's resident part included, and in a stage after the
@@ -792,13 +818,7 @@ fn the_smallest_budget_holds_the_open_graph_and_the_printed_rows() {
             // serves, its table as text: each at the smallest budget of its own plan.
             for computed in [true, false] {
                 let what = format!("{what}, computed: {computed}");
-                let mut refused = document(&given("17MB", &["--json"]));
-                // A budget that cannot open the identifiers names a lower bound of the
-                // budget that can.
-                if refused["smallest_budget_bytes"].is_null() {
-                    let least = refused["ways_forward"][0]["needs_bytes"].as_u64().unwrap();
-                    refused = document(&given(&least.to_string(), &["--json"]));
-                }
+                let refused = refused_open(|budget| given(budget, &["--json"]));
                 let smallest = refused["smallest_budget_bytes"]
                     .as_u64()
                     .unwrap_or_else(|| panic!("{what}: {refused}"));
@@ -887,7 +907,7 @@ fn the_smallest_budget_holds_the_open_graph_and_the_printed_rows() {
     // Piped as text, every row is shown: the plan counts a whole batch, and the smallest
     // budget its refusal types holds them.
     let piped = |budget: &str| run(&dir, &["run", "degrees", "g.eg", "--memory", budget]);
-    let refused = piped("19MB");
+    let refused = piped("20MB");
     assert_eq!(refused.status.code(), Some(4), "{}", stderr(&refused));
     let text = stderr(&refused);
     let typed = text
@@ -898,10 +918,10 @@ fn the_smallest_budget_holds_the_open_graph_and_the_printed_rows() {
     let shown = piped(typed);
     assert_eq!(shown.status.code(), Some(0), "{}", stderr(&shown));
     assert_eq!(stdout(&shown).lines().count() as u64, n + 1);
-    let in_a_document = document(&run(
-        &dir,
-        &["run", "degrees", "g.eg", "--memory", "19MB", "--json"],
-    ));
+    let in_a_document = refused_open(|budget| {
+        let degrees = ["run", "degrees", "g.eg", "--memory", budget, "--json"];
+        run(&dir, &degrees)
+    });
     let (whole, ten) = (
         everygraph_host::text::parse_size(typed).unwrap(),
         in_a_document["smallest_budget_bytes"].as_u64().unwrap(),
@@ -947,7 +967,7 @@ fn the_smallest_budget_holds_the_open_graph_and_the_printed_rows() {
                 .concat(),
             )
         };
-        let refused = document(&at("17MB"));
+        let refused = refused_open(at);
         let smallest = refused["smallest_budget_bytes"]
             .as_u64()
             .unwrap_or_else(|| panic!("computed: {computed}: {refused}"));

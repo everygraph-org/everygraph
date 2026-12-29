@@ -990,6 +990,32 @@ fn a_long_plan_line_breaks_at_its_clause() {
     }
 }
 
+/// Where the system reports no memory figure, the plan says what its default budget is: of a
+/// run the smallest that fits, and of an ingest what it is found to need as it reads (P-11).
+#[test]
+fn a_default_budget_without_a_memory_figure_says_what_it_is() {
+    for (operation, note) in [
+        ("ingest", "what it is found to need"),
+        ("pagerank", "the smallest that fits"),
+    ] {
+        let plan = json!({
+            "operation": operation,
+            "machine": {"cores": 16},
+            "budget": {"memory_bytes": 29_700_000_u64, "memory_from": "default"},
+        });
+        let event = Event::Plan {
+            document: &plan,
+            long: true,
+        };
+        let text = render(&[event], Surface::Command, Style::PLAIN, 80);
+        let said = format!(
+            "\n  budget    29.7 MB memory (default)
+            {note}: the system reports no memory figure\n"
+        );
+        assert!(text.contains(&said), "{text}");
+    }
+}
+
 /// A budget that does not open a graph is refused for all that its opening takes. For a run,
 /// which is planned once the graph is open, the way says so, and no budget is called the
 /// smallest; a command that runs no operation has nothing more to plan, and its budget is.

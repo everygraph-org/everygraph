@@ -1292,17 +1292,14 @@ mod tests {
         )
     }
 
-    /// A default budget that cannot hold the process (P-11: less is free than the
-    /// reserve on the machine's cores) is refused with the smallest budget the planner
-    /// names for the call, in one step: the same figure as the refusal of a budget that
-    /// is typed, which then runs, and one byte less does not. The sweep takes the free
-    /// memory across every threshold: below the process's part of the reserve and below
-    /// what opens the graph (the least that any budget holds), up to the
-    /// reserve of 16 threads (the smallest budget of the call), and above it (a default
-    /// that is not 0: the call runs, or its plan is refused with the same figure). On a
-    /// machine with less than that budget the way is the machine it needs.
+    /// A default budget that holds no call (P-11) is refused with the figure of a budget that
+    /// is typed: for all that the opening of the graph takes when it does not hold that, and
+    /// from there on with the smallest budget of the call, which then runs, and one byte less
+    /// does not. The sweep takes the free memory across every threshold: below the reserve of
+    /// 16 threads, where the default is 0, and up to a default that holds the call. On a
+    /// machine with less than a figure the way is the machine it needs.
     #[test]
-    fn a_default_that_holds_no_call_names_the_smallest_budget_of_the_call() {
+    fn a_default_that_holds_no_call_is_refused_as_a_budget_that_is_typed() {
         let dir = crate::table::tests::Scratch::new("run");
         let path = |name: &str| dir.join(name).display().to_string();
         // 40,000 nodes named by integers 63 apart: an open graph of some hundred kB.
@@ -1334,22 +1331,19 @@ mod tests {
         let below = call(&["--memory", &(smallest - 1).to_string()], &idle).unwrap_err();
         assert_eq!(below["smallest_budget_bytes"], smallest, "{below}");
 
+        // What opens the graph: the process's part of the reserve, and less than a megabyte.
+        let typed = call(&["--memory", "17MB"], &idle).unwrap_err();
+        assert_eq!(typed["smallest_budget_bytes"], Value::Null, "{typed}");
+        let opening = typed["needs_bytes"].as_u64().unwrap();
+        let process = reserve(1, FileBytes::NONE, 0);
+        assert!((process..process + (1 << 20)).contains(&opening), "{typed}");
+
         let all = reserve(16, FileBytes::NONE, 0);
-        let (mut least, mut named, mut ran, mut before) = (0, 0, 0, 0);
-        let mut opens = None;
+        let (mut unopened, mut named, mut ran) = (0, 0, 0);
         let mut frees: Vec<u64> = (0..=4 * all).step_by(1 << 19).collect();
-        frees.extend([
-            PROCESS_RESERVE - 1,
-            PROCESS_RESERVE,
-            all - 1,
-            all,
-            all + 1,
-            all + PROCESS_RESERVE - 1,
-            all + PROCESS_RESERVE,
-            all + smallest - 1,
-            all + smallest,
-        ]);
-        frees.sort_unstable();
+        for default in [0, 1, opening - 1, opening, smallest - 1, smallest] {
+            frees.push(all + default);
+        }
         for free in frees {
             let here = machine(8 * gib, free);
             let default = here.memory.unwrap().default_budget(16);
@@ -1374,73 +1368,47 @@ mod tests {
                 default == 0,
                 "{free} free: {refused}"
             );
-            let (typed, note) = way(&refused);
-            if note.starts_with("at least this") {
-                // What is free does not hold the open graph: the least any budget holds.
-                assert!(opens.is_none(), "{free} free after {opens:?}: {refused}");
-                assert_eq!(typed, "--memory 20MB", "{free} free: {refused}");
-                least += 1;
+            let (needs, said) = if default < opening {
+                unopened += 1;
+                assert_eq!(refused["needs_bytes"], opening, "{free} free: {refused}");
+                assert_eq!(refused["smallest_budget_bytes"], Value::Null);
+                (opening, "opens the graph")
             } else {
-                assert!(default < smallest, "{free} free: {refused}");
-                assert!(
-                    note.starts_with("the smallest budget that works"),
-                    "{refused}"
-                );
-                assert_eq!(
-                    typed,
-                    format!("--memory {}", everygraph_host::text::typed(smallest))
-                );
-                assert_eq!(refused["smallest_budget_bytes"], smallest, "{free} free");
-                opens = opens.or(Some(free));
                 named += 1;
-            }
+                assert_eq!(refused["smallest_budget_bytes"], smallest, "{free} free");
+                (smallest, "the smallest budget that works")
+            };
+            let (typed, note) = way(&refused);
+            assert!(note.starts_with(said), "{free} free: {refused}");
+            let memory = format!("--memory {}", everygraph_host::text::typed(needs));
+            assert_eq!(typed, memory, "{free} free: {refused}");
             // `explain` has no file to write: it is refused with the ways of the call
             // without `--out`, before its plan or with the plan it prints.
             let line = ["components", &graph];
             let printed = execute(&[&["run"][..], &line].concat(), &here);
             match (execute(&[&["explain"][..], &line].concat(), &here), printed) {
                 (Err(explained), Err(refused)) => {
+                    assert!(default < opening, "{free} free: {explained}");
                     assert_eq!(explained["ways_forward"], refused["ways_forward"]);
-                    before += 1;
                 }
                 (Ok(status), Err(_)) => assert_eq!(status, failure::NO_MEMORY, "{free} free"),
                 (explained, printed) => assert_eq!(explained, printed, "{free} free"),
             }
         }
         assert!(
-            least > 0 && named > 0 && ran > 0 && before > least,
-            "{least} {named} {ran} {before}"
-        );
-        // What opens the graph is the process's part of the reserve and what the open
-        // graph holds: less than a megabyte here.
-        let opens = opens.unwrap();
-        assert!(
-            (PROCESS_RESERVE..PROCESS_RESERVE + (1 << 20)).contains(&opens),
-            "{opens}"
+            unopened > 0 && named > 0 && ran > 0,
+            "{unopened} {named} {ran}"
         );
 
-        // A budget that is typed and does not open the graph: its way forward is a
-        // budget this machine has, not the 100 MB of a larger one.
-        let tight = machine(40 << 20, 38 << 20);
-        let unopened = call(&["--memory", "16800000"], &tight).unwrap_err();
-        assert_eq!(
-            way(&unopened),
-            (
-                "--memory 19MB",
-                "at least this; the whole run may need more"
-            )
-        );
-        let unopened = call(&["--memory", "16800000"], &idle).unwrap_err();
-        assert_eq!(way(&unopened).0, "--memory 100MB", "{unopened}");
-        // A container that has less than the smallest budget: the machine it needs.
+        // A container that has less than what opens the graph: the machine it needs.
         let small = machine(PROCESS_RESERVE + (2 << 20), PROCESS_RESERVE + (1 << 20));
         let refused = call(&[], &small).unwrap_err();
-        let typed = everygraph_host::text::typed(smallest);
+        let typed = everygraph_host::text::typed(opening);
         let needs = format!(
             "a machine with at least {} of memory",
             typed.replace("MB", " MB")
         );
-        assert_eq!(way(&refused), (needs.as_str(), ""), "{refused}");
+        assert_eq!(way(&refused).0, needs, "{refused}");
     }
 
     /// A call that writes its rows to a file, at the smallest budget its plan names,
