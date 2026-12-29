@@ -261,7 +261,9 @@ fn opening(
             };
             let on = (args.graph.as_path(), on);
             let opening = (&recorded, &opens.opening(file));
-            everygraph_host::refused_ahead(file, on, opening, (&op, &request), machine)
+            let refused =
+                everygraph_host::refused_ahead(file, on, opening, (&op, &request), machine)?;
+            Some(ids.ahead(refused))
         });
     Ok(Fixed {
         before: Some(Before::Opening(ahead.map(Box::new))),

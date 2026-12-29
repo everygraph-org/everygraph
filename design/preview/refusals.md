@@ -38,10 +38,12 @@ second try is refused for the run. Issue #874.
 Nothing was changed.
 ```
 
-- Not `the smallest budget that works`: a run is planned again once its graph is open. The longest
-  of the identifiers that are text, for one, is not known before.
+- Not `the smallest budget that works`: a run is planned again once its graph is open.
+- Where the identifiers are text, how long the longest one is, no one knows before the graph is
+  open. The figure is for ten times the average, and its note says that this may not do:
+  `--memory 48MB           opens the graph; the run may need more`.
 - Where the file says too little of the graph, such as one without statistics, the way is what the
-  opening needs: `--memory 21MB           opens the graph; the run may need more`.
+  opening needs, with that note too: `--memory 21MB           opens the graph; the run may need more`.
 - A run that counts what it needs has two ways, as in its own refusal:
 
 ```text

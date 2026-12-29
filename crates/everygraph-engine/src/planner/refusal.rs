@@ -184,6 +184,18 @@ pub struct Refusal {
 }
 
 impl Refusal {
+    /// The same refusal, of work that may need more than was counted: a budget that it names as the
+    /// smallest is the least that the work needs.
+    #[must_use]
+    pub fn at_least(mut self) -> Self {
+        for way in &mut self.ways_forward {
+            if let WayNote::Smallest { .. } = way.note {
+                way.note = WayNote::AtLeast(None);
+            }
+        }
+        self
+    }
+
     /// The same refusal for a call that `request` bounds by what the other graphs and calls of
     /// the process leave: it can wait for one to end, or take a budget that has room for them
     /// too, since a budget goes above that of the process

@@ -433,6 +433,54 @@ fn every_operation_on_a_directed_graph_completes_at_the_budget_that_is_named() {
     every_operation("directed", "d.eg", "n1");
 }
 
+/// How long the longest name is, no one knows before the graph is open: here one of 20,000 bytes
+/// among 1,000 short ones. A run and an export that write every name say that they may need more than
+/// the budget that opens the graph, and are refused once more there, for what then completes. Of
+/// integers the first figure is all that they need.
+#[test]
+fn a_budget_that_opens_a_graph_of_names_says_that_the_run_may_need_more() {
+    let dir = support::dir("budgets", "long-name");
+    let long = "x".repeat(20_000);
+    for (graph, name) in [("names", long.as_str()), ("numbers", "7919")] {
+        let of = |i: u64| {
+            if graph == "names" {
+                format!("n{i}")
+            } else {
+                i.to_string()
+            }
+        };
+        let rows = (0..1_000).map(|i| format!("{} {}\n", of(i), of(i + 1)));
+        let text = rows
+            .chain([format!("{} {name}\n", of(0))])
+            .collect::<String>();
+        std::fs::write(dir.join(format!("{graph}.txt")), text).unwrap();
+        let out = run(&dir, &["ingest", &format!("{graph}.txt"), "--undirected"]);
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+        for args in [
+            &[
+                "run",
+                "degrees",
+                "g.eg",
+                "--out",
+                "r.parquet",
+                "--overwrite",
+            ][..],
+            &["export", "g.eg", "--out", "e.csv", "--overwrite"],
+        ] {
+            let words = args.iter().map(|&word| word.to_owned()).collect();
+            let what = format!("{graph}-{}", args[0]);
+            let refusals = case(&dir, &what, (words, false), &format!("{graph}.eg")).completes(3);
+            let note = &refusals[0]["ways_forward"][0]["note"];
+            let (said, again) = match graph {
+                "names" => ("the run may need more", true),
+                _ => ("the run needs about this", false),
+            };
+            assert_eq!(note, &format!("opens the graph; {said}"), "{what}");
+            assert_eq!(refusals.len() > 1, again, "{what}: {refusals:?}");
+        }
+    }
+}
+
 /// What an ingest has just learned when it is refused after its plan.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Checkpoint {

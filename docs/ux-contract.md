@@ -492,7 +492,9 @@ a `,` or a `;` and goes on under its value.
     way has what the run needs too, as the statistics of the file tell it before it is open:
     `opens the graph; the run needs about this`. A run that counts what it needs has two:
     `opens the graph; about enough for the run`, and the least, `opens the graph; the run may
-    need more`. That is also the way of a file without statistics, with what the opening needs.
+    need more`. That is also the way of a file without statistics, with what the opening needs,
+    and of a graph whose identifiers are text: how long the longest one is, only the open graph
+    tells.
     In Python the nodes that a call is given come before its plan, on an open graph: `degrees()
     needs at least 23.0 MB for the nodes that it was given: …`, `cause.named` `nodes`, with the
     way `holds the nodes; the run may need more`.

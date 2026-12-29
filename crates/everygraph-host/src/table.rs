@@ -10,6 +10,7 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 
 use everygraph_core::{ByteSource, Memory, MemoryKind, NodeArray, NodeId};
+use everygraph_engine::planner::Refusal;
 use everygraph_engine::run::{self, Validity};
 use everygraph_format::container::Container;
 use everygraph_ingest::ids::{Dictionary, DictionaryError, IdColumnType, KeyKind};
@@ -116,8 +117,11 @@ pub struct IdForm {
     pub average: u64,
 }
 
-/// How many times the average identifier the longest one is taken for, before any is read.
-const LONGEST: u64 = 4;
+/// How many times the average identifier the longest one is taken for, before any is read: of the
+/// graphs of names that were measured, 4.3 times in DBLP and 9.7 in the titles of Wikipedia
+/// (`dblp-author-paper`, `wiki-clickstream`). One of 64 KiB is not foreseen, so a refusal that this
+/// decides says that the run may need more ([`IdForm::ahead`]).
+const LONGEST: u64 = 10;
 
 impl IdForm {
     /// About the form of those of the graph of `file`, before any of them is read; `None` where it
@@ -134,6 +138,16 @@ impl IdForm {
             longest,
             average: keys.average,
         })
+    }
+
+    /// `refused`, the refusal of work on identifiers of [`about`](Self::about) this form: where they
+    /// are text, its budgets are the least that it needs.
+    #[must_use]
+    pub fn ahead(&self, refused: Refusal) -> Refusal {
+        match self.kind {
+            Kind::Text => refused.at_least(),
+            Kind::Unsigned | Kind::Signed => refused,
+        }
     }
 
     /// The file type of a column of identifiers.

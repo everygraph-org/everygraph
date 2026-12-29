@@ -234,10 +234,10 @@ fn open(
         ..Opens::default()
     };
     graph::open(path, asked, |file| {
-        let ahead = Lists::about(file, topology, format)
-            .map(|lists| lists.needs(opens.opening(file).kept(), file))
-            .and_then(|needs| asked.refused(&needs))
-            .map(Box::new);
+        let ahead = Lists::about(file, topology, format).and_then(|lists| {
+            let needs = lists.needs(opens.opening(file).kept(), file);
+            Some(Box::new(lists.ids.ahead(asked.refused(&needs)?)))
+        });
         Fixed {
             files: files(file),
             before: Some(Before::Opening(ahead)),
