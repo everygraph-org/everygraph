@@ -240,7 +240,6 @@ pub(crate) fn message(
         scratch_in_memory: bytes("scratch_in_memory") != 0,
         held_elsewhere: held,
         when: f["when"].as_str(),
-        default: None,
     };
     let message = match (class, f["kind"].as_str()) {
         ("Refusal", _) => {

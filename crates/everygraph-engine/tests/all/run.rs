@@ -613,10 +613,10 @@ fn written_wide(
             nullable,
             ..StoredSpec::new(spec.name, ty, rows as u64)
         };
-        let mut bitmap = vec![0_u8; rows.div_ceil(8)];
-        for i in (0..rows).filter(|&i| is_valid(valid, i)) {
-            bitmap[i / 8] |= 1 << (i % 8);
-        }
+        let bit = |i: usize| u8::from(i < rows && is_valid(valid, i)) << (i % 8);
+        let bitmap: Vec<u8> = (0..rows.div_ceil(8))
+            .map(|byte| (8 * byte..8 * byte + 8).map(bit).sum())
+            .collect();
         let bits = [Bits {
             bytes: &bitmap,
             offset: 0,

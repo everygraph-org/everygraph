@@ -275,7 +275,11 @@ pub(crate) fn is_graph(path: &Path) -> bool {
 /// A failure of the read, before its build, of the input that was `asked` for within `limits`.
 pub(crate) fn read(asked: &Asked, limits: Limits, e: BuildError) -> Failure {
     match e {
-        BuildError::Budget(refused) => memory("The read", limits, &refused),
+        BuildError::Budget(refused) => {
+            let shortfall = shortfall("The read", limits, &refused);
+            let message = message::budget(Surface::Command, &shortfall, &Call::default());
+            Failure::of(message, NO_MEMORY)
+        }
         e => build(asked, limits, false, e),
     }
 }
@@ -314,28 +318,13 @@ pub(crate) fn threads(e: &ThreadsError) -> Failure {
     internal(&format!("Cannot start the threads: {e}."))
 }
 
-/// A step that the budget of `limits` cannot hold (P-13 to P-15). `what` is the subject
-/// of the first line of why: `The build needs …`, `pagerank needs …`. Its way forward is
-/// a budget within the machine's memory (P-16).
-pub(crate) fn memory(
-    what: &str,
-    (budget, machine): Limits,
-    refused: &InsufficientBudget,
-) -> Failure {
-    let shortfall = shortfall(what, budget, machine, refused, None);
-    Failure::of(
-        message::budget(Surface::Command, &shortfall, &Call::default()),
-        NO_MEMORY,
-    )
-}
-
 /// A reservation that the ledger refused during the run of `operation`, within the
 /// budget of `limits` (P-22): past the plan of `on`, on the graph file there; a build has
 /// neither, and its plan has no bound until its cut; `in_memory` says that its scratch is
 /// held there (P-18).
 pub(crate) fn overrun(
     operation: &str,
-    (budget, machine): Limits,
+    limits: Limits,
     refused: &InsufficientBudget,
     on: Option<(&Plan, &Path)>,
     in_memory: bool,
@@ -343,7 +332,7 @@ pub(crate) fn overrun(
     let shortfall = Shortfall {
         step: operation,
         scratch_in_memory: in_memory,
-        ..shortfall(operation, budget, machine, refused, None)
+        ..shortfall(operation, limits, refused)
     };
     let counted = on.and_then(|(plan, _)| plan.bounded().then(|| plan.peak_bytes()));
     let graph = on.map(|(_, graph)| graph.display().to_string());
@@ -357,12 +346,11 @@ pub(crate) fn overrun(
     Failure::of(message, NO_MEMORY)
 }
 
+/// What `refused` says of a step of `what` within the budget and the machine of the limits.
 fn shortfall<'a>(
     what: &'a str,
-    budget: u64,
-    machine: Option<u64>,
+    (budget, machine): Limits,
     refused: &InsufficientBudget,
-    default: Option<&'a str>,
 ) -> Shortfall<'a> {
     Shortfall {
         subject: what,
@@ -374,7 +362,6 @@ fn shortfall<'a>(
         scratch_in_memory: false,
         held_elsewhere: None,
         when: None,
-        default,
     }
 }
 

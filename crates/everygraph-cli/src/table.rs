@@ -306,7 +306,7 @@ impl Shown<'_> {
                 MemoryKind::Anonymous,
                 printing_bytes(self.rows.len(), text, aligned),
             )
-            .map_err(|e| failure::memory("Printing the rows", self.limits, &e).on_existing_file())
+            .map_err(|e| past_rows(self.limits, &e))
     }
 
     /// Calls `f` on the rows, a batch at a time, under a reservation of `memory`.
@@ -751,6 +751,11 @@ pub(crate) fn write(
     Ok(bytes)
 }
 
+/// The refusal of a batch of rows within `limits`: the plan of the call counts it.
+fn past_rows(limits: Limits, e: &InsufficientBudget) -> Failure {
+    failure::overrun("Printing the rows", limits, e, None, false).on_existing_file()
+}
+
 /// Writes the whole result (`node`, then its columns, for every node) to `path`, a
 /// batch at a time, each held in `memory`, within `limits`; `lines` hears of the rows as
 /// they are written.
@@ -783,8 +788,7 @@ pub(crate) fn write_result<S: ByteSource>(
         ranked: false,
         limits,
     };
-    let refused =
-        |e: &InsufficientBudget| failure::memory("Printing the rows", limits, e).on_existing_file();
+    let refused = |e: &InsufficientBudget| past_rows(limits, e);
     write(path, (memory, &refused), &schema, |writer, failed| {
         shown.batches(
             nodes,
