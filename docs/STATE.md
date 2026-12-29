@@ -28,20 +28,20 @@ comparisons once, at the end (#100).
 
 - **The blocks before the trial of the package** (`docs/ROADMAP.md`, "The queues"): a pull request
   takes one mechanism from every issue that has some. At least two of the four themes are of these.
-  - *A budget that is named always works* (#298, #874, #1022, #1027; `everygraph-engine`): the first
-    pull request is what a plan counts, the second the strong components, Python and #874. One heap
-    test of the ingest fails now and then: a build holds 17 to 34 KB that nothing reserved while
-    it copies the dictionary. The cause is sought there.
+  - *A budget that is named always works* (#298, #874, #1022, #1027; `everygraph-engine`). The first
+    pull request is #1182, what a plan counts: one round of fixes (2 must-fixes: an `export` to CSV or
+    JSON goes above its budget, and a test that passes without its fix). The second, on a branch
+    made from it, is the strong components, Python and #874.
   - *Text and identifiers* (#1142, then #984; `everygraph-ingest`), draft PR #1180.
-  - *Results and options*: #1024 is done. Next is #1178 (`everygraph-kernels`): `degrees` in each
-    direction, and an error that names its file.
-  - Then *columns and values* (#839, U+FFFD of #837) when #1170 is in, #1025, and #450 with #852.
-- **#1141** (`everygraph-format`), PR #1170: a damaged file never gives a number. Each block of 4 KiB has its
-  XXH3-64, checked before it is used; the format goes to 0.2, so the files of `data/` are built
-  again after the merge (`tools/matrix.py rebuild`; twitter-2010 and sk-2005 by
-  `scratch/window/again3.py`: the text of sk-2005 with its 14 lone nodes is in `window/again3`).
-  One round of fixes (2 must-fixes: `verify` calls a file that lost a commit intact, and a function of
-  Python raises an error of no public class), then the check of the fixes and one hosted run.
+  - *Results and options*: #1024 is done. #1178 (`everygraph-kernels`, `degrees/`): `degrees` in each
+    direction, an error that names its file, and two bugs of a file that lost its newest commit.
+  - *The trial on three systems*: #852 (draft PR #1183), the default budget by measurement. #450 is last.
+  - Then *columns and values* (#839, U+FFFD of #837) and #1025.
+- **#1141 is done** (#1170): the format is 0.2, and each block of 4 KiB is checked at its first read. The
+  files of `data/` are built again (`scratch/window/again5.sh`, log `again5.log`): from their own
+  edges by the program of before (`scratch/rebuild-old`), and those with columns from their first
+  files. The times of the check on a quiet host are a box of #100: the branch `measure-blocks` and
+  `scratch/blocks-data` stay for it.
 - **#1047** is open for its box of mutants only; then #1124, the two bugs of the map.
 - **#838** is open for one time only (strong components), a `time` job of the queue.
 - **#866:** the slow tests, which set the length of every gate, when their crates are free.
@@ -52,14 +52,13 @@ comparisons once, at the end (#100).
   start by themselves when nobody works.
 - **Kernels, map and groups** (#670, #438, #1124, #455) start only when those blocks cannot use the
   place, but for a bug.
-- **The graph files of `data/`** are all in the format of #1154. The old ones are in
-  `scratch/lane1134/data-old`, for the two `time` jobs of #1134.
+- **The graph files of `scratch/lane1134/data-old`** have the format before #1154, for the two `time`
+  jobs of #1134.
 - **The long queue** (`tools/longrun.sh`, the unit `everygraph-queue`; `scratch/longrun/queue` and
   `results.txt`): `sizes` and three `time` jobs. On 28 December `matrix
   validation` (875 cells), `sizes` and the planner's builds were green. The mutants of the map are
   done: 433 missed of 5,806, in a comment of #1047.
-- **Red:** nothing of ours. `main` moves after the first green run on `dev` that has #1174. GitHub gives
-  the macOS job no machine now and then (#1177).
+- **Red:** nothing. `main` is at #1174. GitHub gives the macOS job no machine now and then.
 
 ## What a session must know
 

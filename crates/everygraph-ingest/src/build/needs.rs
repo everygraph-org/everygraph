@@ -21,7 +21,7 @@ use super::rows::{Ends, ItemCounts, cache_bytes_per_row, kept_bytes};
 use super::transpose::{OutPass, Transposition};
 use super::{
     BuildError, BuildOptions, Duplicates, Progress, Resources, SLACK_SHIFT, SelfLoops, TUNING,
-    Tuning,
+    Tuning, copy_bytes,
 };
 use crate::ids::{
     Collected, Key, KeyKind, KeyLengths, Keys, PLACING_BLOCKS, SetBytes, Stored, Working,
@@ -1010,16 +1010,15 @@ fn staged_in(
     // where they are held in memory.
     let own = sample.blocks.saturating_mul(8);
     let copy = sample.reader.scratch.unwrap_or(0);
-    let stored = if sample.reader.scratch.is_none() {
-        Stored::default()
-    } else if let Some(f) = found {
-        f.stored
-    } else {
-        let keys = (sample.rows.saturating_mul(2)).saturating_add(sample.node_rows);
-        let reading = (keys, widen(threads));
-        Stored::ahead(&lengths(sample, options), largest, reading)
-    };
-    let scratch = sample.reader.scratch.map(|copy| copy + stored.built + own);
+    let sections = found.map_or_else(
+        || {
+            let keys = (sample.rows.saturating_mul(2)).saturating_add(sample.node_rows);
+            let reading = (keys, widen(threads));
+            Stored::ahead(&lengths(sample, options), largest, reading)
+        },
+        |f| f.stored,
+    );
+    let scratch = (sample.reader.scratch).map(|copy| copy + sections.built + own);
     let digests = own.saturating_add(sample.reader.header);
     let (own, digests) = (digests, digests.saturating_add(scratch.unwrap_or(0)));
     let ends = Ends::of(graph.directed, options.in_adjacency, events);
@@ -1067,7 +1066,10 @@ fn staged_in(
         threads,
         Through {
             digests: own,
-            scratch: [copy + stored.building, scratch.unwrap_or(0)],
+            scratch: match scratch {
+                Some(built) => [copy + sections.building, built],
+                None => [0; 2],
+            },
             read,
             working,
             dictionary,
@@ -1127,6 +1129,7 @@ fn staged_in(
             scratch,
             tallies: 0,
             dictionary: resident,
+            copy: copy_bytes(sections.built),
             counts,
             available: 0,
         },
@@ -1356,6 +1359,7 @@ pub(super) struct Held {
     /// What the first pass held for the tallies, given back by the cut.
     pub(super) tallies: u64,
     pub(super) dictionary: u64,
+    pub(super) copy: u64,
     pub(super) counts: u64,
     pub(super) available: u64,
 }
@@ -1521,6 +1525,7 @@ impl Cut<'_> {
             tuning: self.tuning,
             rounding: self.shape.rounding,
             held: self.held.digests + self.held.dictionary + stats_bytes(self.nodes),
+            copy: self.held.copy,
             scratch_in_memory: self.held.scratch.is_some(),
         });
         next.needs(threads, ledger).stages
@@ -1597,8 +1602,9 @@ impl Cut<'_> {
                 + sets * pages
                 + mapped,
             batches: widen(threads) * sizes.batch,
-            lists: list_buffers(sizes.columns),
+            lists: list_buffers(self.nodes, most, self.events, sizes.columns),
             identity: Some(self.columns.digest()),
+            copy: held.copy,
             rounding: shape.rounding,
         };
         let uncut = Uncut {

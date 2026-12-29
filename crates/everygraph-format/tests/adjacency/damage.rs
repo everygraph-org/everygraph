@@ -78,8 +78,9 @@ fn outcomes(adjacency: Adjacency<'_>) -> Vec<Outcome> {
     let mut offsets = vec![0; nodes.len() + 1];
     let mut targets = vec![0; to_usize(index.entries())];
     let all = adjacency.decode_all(&mut offsets, &mut targets);
+    let decoded = all.is_ok();
     assert_eq!(all.err(), first_error(0));
-    if all.is_ok() {
+    if decoded {
         assert_eq!(
             targets,
             lists

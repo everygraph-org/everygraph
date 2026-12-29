@@ -60,7 +60,7 @@ pub fn check<S: ByteSource>(
 }
 
 fn check_all<S: ByteSource>(source: S, memory: &Memory) -> Result<Checked, BuildError> {
-    let file = Container::open(source)?;
+    let file = Container::open(source)?.within(memory)?;
     {
         let _buffer = memory.reserve("checking", MemoryKind::Anonymous, widen(HASH_CHUNK))?;
         file.verify_all()?;
@@ -82,10 +82,10 @@ fn check_all<S: ByteSource>(source: S, memory: &Memory) -> Result<Checked, Build
         )
         .into());
     }
-    let dictionary = Dictionary::open(memory.accountant(), |name| file.section(name).ok())
-        .map_err(|e| match e {
+    let dictionary =
+        Dictionary::open(memory.accountant(), |name| file.find(name)).map_err(|e| match e {
             // The sections are the file's, not the scratch's.
-            DictionaryError::Read(e) => ContainerError::Read(e).into(),
+            DictionaryError::Read(e) => ContainerError::from(e).into(),
             e => BuildError::from(e),
         })?;
     if dictionary.len() != nodes {
@@ -148,8 +148,7 @@ pub(crate) fn open_index<R: ByteSource>(
 ) -> Result<AdjacencyIndex, BuildError> {
     let entry = entry.ok_or_else(|| ContainerError::NoSuchSection(name.into()))?;
     AdjacencyIndex::open(source, entry, memory).map_err(|e| match e {
-        IndexError::Read(e) => ContainerError::Read(e).into(),
-        IndexError::Damaged => ContainerError::Damaged { name: name.into() }.into(),
+        IndexError::Read(e) => ContainerError::from(e).into(),
         IndexError::Memory(e) => e.into(),
         IndexError::Format(e) => e.into(),
     })

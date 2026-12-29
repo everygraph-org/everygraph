@@ -5,6 +5,7 @@
 use std::error::Error;
 use std::fmt;
 use std::ops::Range;
+use std::sync::Arc;
 
 use crate::widen;
 
@@ -55,15 +56,17 @@ pub trait ByteSource {
     ///
     /// # Errors
     ///
-    /// [`ReadError::OutOfBounds`] if the range is not entirely inside the source, and
-    /// [`ReadError::Backend`] if the backend failed. In both cases the contents of
-    /// `buf` are unspecified.
+    /// [`ReadError::OutOfBounds`] if the range is not entirely inside the source,
+    /// [`ReadError::Backend`] if the backend failed, and [`ReadError::Damaged`] if the
+    /// source knows that the bytes are not those that were written. In each case the
+    /// contents of `buf` are unspecified.
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), ReadError>;
 
     /// The whole source as one slice, when the backend already holds it in addressable
     /// memory (an in-memory buffer, a memory map); `None` otherwise, which is the
     /// default. When it is `Some`, its length is [`len`](Self::len) and its bytes are
-    /// the ones [`read_at`](Self::read_at) returns, so a reader may use either.
+    /// the ones [`read_at`](Self::read_at) returns, so a reader may use either. A source
+    /// that finds them damaged gives `None` too, and `read_at` says why.
     fn as_slice(&self) -> Option<&[u8]> {
         None
     }
@@ -142,6 +145,12 @@ pub enum ReadError {
     },
     /// The backend could not deliver the bytes (I/O error, network failure, …).
     Backend(Box<dyn Error + Send + Sync>),
+    /// The bytes are not those that were written: a source that knows their hash says so
+    /// in place of giving them.
+    Damaged {
+        /// The part of the file that they are in.
+        section: Arc<str>,
+    },
 }
 
 impl fmt::Display for ReadError {
@@ -156,6 +165,12 @@ impl fmt::Display for ReadError {
                 "read of {len} bytes at offset {offset} is outside a source of {source_len} bytes"
             ),
             Self::Backend(cause) => cause.fmt(f),
+            Self::Damaged { section } => {
+                write!(
+                    f,
+                    "the bytes of its section {section} are not those that were written"
+                )
+            }
         }
     }
 }
@@ -163,7 +178,7 @@ impl fmt::Display for ReadError {
 impl Error for ReadError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
-            Self::OutOfBounds { .. } => None,
+            Self::OutOfBounds { .. } | Self::Damaged { .. } => None,
             Self::Backend(cause) => Some(cause.as_ref()),
         }
     }

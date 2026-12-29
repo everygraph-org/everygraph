@@ -1110,7 +1110,8 @@ fn a_stopped_run_leaves_no_layout_and_the_next_gives_the_same_bytes() {
         let mut sink = Faulty::new(start(), FaultPlan::at(k));
         let outcome = run(&mut sink);
         for bytes in [sink.durable().to_vec(), sink.into_inner().into_inner()] {
-            assert!(checked(&bytes).is_intact(), "step {k}");
+            // A commit cut short is noted, and what it was made on is whole.
+            assert_eq!(checked(&bytes).problems, [], "step {k}");
             let file = Container::open(MemorySource::new(&bytes[..])).unwrap();
             let found = StoredLayout::find(&file, &m.key()).unwrap().is_some();
             assert!(found || outcome.is_err(), "step {k}");

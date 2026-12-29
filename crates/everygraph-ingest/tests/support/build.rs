@@ -100,7 +100,7 @@ pub fn read_back(bytes: &[u8]) -> Stored {
     assert_eq!(checked.events.is_some(), events_section);
     assert_eq!(checked.in_adjacency, in_lists.is_some());
     let budget = Budget::unlimited();
-    let dictionary = Dictionary::open(&budget, |name| file.section(name).ok()).unwrap();
+    let dictionary = Dictionary::open(&budget, |name| file.find(name)).unwrap();
     let keys = (0..checked.nodes)
         .map(|v| match dictionary.key(NodeId::new(v)).unwrap() {
             OwnedKey::UInt(k) => k.to_string(),

@@ -338,14 +338,9 @@ fn calls(file: Vec<u8>, case: &Case<'_>, truthful: bool, seen: &mut Outcome) -> 
     let lists = FileAdjacency {
         file: &file,
         index: &out.index,
-        data: &out.data,
+        data: (&out.data).into(),
         stream: None,
-        inn: inn.as_ref().map(|i| {
-            (
-                &i.index,
-                &i.data as &(dyn everygraph_core::ByteSource + Sync),
-            )
-        }),
+        inn: inn.as_ref().map(|i| (&i.index, (&i.data).into())),
         events: [None, None],
         pairs: None,
         directed: case.directed,

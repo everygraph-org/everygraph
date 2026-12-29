@@ -71,7 +71,7 @@ fn same<'a>(
     prefix: usize,
     want: impl Iterator<Item = &'a Decoded> + Clone,
 ) {
-    let error = want.clone().find_map(|list| list.as_ref().err().copied());
+    let error = want.clone().find_map(|list| list.as_ref().err().cloned());
     assert_eq!(got, error);
     if error.is_none() {
         assert_eq!(batch.len(), want.clone().count());

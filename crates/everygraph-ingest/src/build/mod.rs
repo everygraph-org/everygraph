@@ -61,7 +61,7 @@ use std::fmt;
 use std::num::NonZeroUsize;
 
 use everygraph_core::{ByteSink, ByteSource, Memory, MemoryError, MemoryKind, par, widen};
-use everygraph_format::container::{Kind, Provenance, Writer};
+use everygraph_format::container::{Kind, Provenance, Writer, writing_bytes};
 use everygraph_format::identity;
 
 use crate::ids::{self, Buf, Dictionary, IdOrder, Scratch, build_dictionary};
@@ -508,6 +508,13 @@ where
                 + dictionary.reserved_bytes(),
         },
         progress,
+        copy: copy_bytes(
+            dictionary
+                .sections()
+                .map(|(_, s)| s.len())
+                .max()
+                .unwrap_or(0),
+        ),
     };
     let input = Input {
         table,
@@ -770,7 +777,7 @@ where
     let (pass, isolates, spilled_bytes) = (filled.pass, filled.isolates, filled.spilled_bytes);
     let (regime, buckets) = (filled.layout().regime(), filled.layout().buckets());
     let resources = filled.resources;
-    let mut writer = Writer::create(sink)?;
+    let mut writer = Writer::create(sink)?.within(memory);
     let written = par::with_threads(resources.threads, || {
         write_lists(filled, &mut writer, OUT, columns, cx)
     })??;
@@ -809,6 +816,11 @@ pub(crate) const PARAMETERS: [&str; 15] = [
 
 /// What [`copy_dictionary`] reserves: a piece of a section.
 const DICTIONARY_COPY: usize = 64 << 10;
+
+/// What [`copy_dictionary`] holds, of sections of at most `len` bytes.
+fn copy_bytes(len: u64) -> u64 {
+    widen(DICTIONARY_COPY) + writing_bytes(len)
+}
 
 /// Copies the sections of the dictionary into the container, a reserved piece at a time.
 fn copy_dictionary<D: ByteSource, K: ByteSink>(

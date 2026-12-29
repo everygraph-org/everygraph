@@ -12,9 +12,9 @@ use everygraph_core::{
 };
 use everygraph_format::adjacency::{
     AdjacencyStats, DegreeProfile, InLists, ListCounts, ListWriter, STATS_HEAP_BYTES,
-    encode_events, events_section_bytes,
+    encode_events, events_section_bytes, index_bytes_bound, list_bytes_bound,
 };
-use everygraph_format::container::{Kind, Writer};
+use everygraph_format::container::{Kind, Writer, writing_bytes};
 
 use super::columns::{self, FromRow, Item, Layouts, Out, Stored};
 use super::fill::{self, Resident};
@@ -46,6 +46,8 @@ pub(super) struct Context<'a, Sc> {
     pub(super) tuning: &'a Tuning,
     pub(super) resources: Resources,
     pub(super) progress: &'a dyn Progress,
+    /// What the copy of the dictionary holds, once the lists are written (`copy_bytes`).
+    pub(super) copy: u64,
 }
 
 /// The items of an adjacency in their buckets: in memory, or spilled.
@@ -119,13 +121,30 @@ pub(super) fn batch_bytes<T: Item>(threads: usize, tuning: &Tuning) -> u64 {
     widen(threads) * widen(tuning.spill_batch) * widen(size_of::<(u32, T)>())
 }
 
-/// The buffers held while the lists are finished: the multiplicities, the column files,
-/// the statistics, and the reader of a spill file.
-pub(super) fn list_buffers(columns: usize) -> u64 {
+/// The buffers held while the lists of `nodes` nodes and at most `items` items are finished,
+/// with `columns` columns beside them and every event where `events`: the multiplicities, the
+/// column files, the statistics, the reader of a spill file, and what the writer of the graph
+/// file holds for the largest of their sections.
+pub(super) fn list_buffers(nodes: u32, items: u64, events: bool, columns: usize) -> u64 {
+    // A column has 8 bytes a row, and what frames each batch is much less than a 1024th of it.
+    let values = items.saturating_mul(8);
+    let sections = [
+        list_bytes_bound(items),
+        index_bytes_bound(nodes.into(), items),
+        match events {
+            true => events_section_bytes(items, items).unwrap_or(u64::MAX),
+            false => 0,
+        },
+        match columns {
+            0 => 0,
+            _ => values.saturating_add((values >> 10) + (1 << 20)),
+        },
+    ];
     widen(super::finish::MULTIPLICITY_BUFFER)
         + widen(columns * columns::COLUMN_BUFFER)
         + widen(STATS_HEAP_BYTES)
         + widen(fill::READ_BUFFER)
+        + writing_bytes(sections.into_iter().max().unwrap_or(0))
 }
 
 /// `tuning` for items `T`: a segment of the bucket columns is one allocation.
@@ -220,8 +239,9 @@ where
             // What the reads hold is given back before the lists are finished.
             after: room.saturating_sub(index).saturating_add(items.held()),
             batches: batch_bytes::<T>(threads, tuning),
-            lists: list_buffers(columns.columns()),
+            lists: list_buffers(nodes, uncut.most, events, columns.columns()),
             identity: Some(columns.digest()),
+            copy: cx.copy,
             rounding: memory.pages().rounding(),
         };
         Sizing::of(counts.lengths(), uncut, work, tuning, threads)
@@ -249,6 +269,7 @@ where
             scratch: before.scratch,
             tallies: before.tallies,
             dictionary: before.dictionary,
+            copy: cx.copy,
             counts: counts.bytes(),
             available: memory.available(),
         },

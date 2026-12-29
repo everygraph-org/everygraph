@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 """An independent reader of the .eg container, written from docs/spec/eg-container.md
 and, for an adjacency and its statistics, docs/spec/eg-adjacency.md alone, to show
-that the specification is enough. Standard library only: BLAKE3 is not in
-hashlib, so a plain implementation of it follows the reader (the `blake3` package is used
-instead when installed).
+that the specification is enough. Standard library only: neither BLAKE3 nor XXH3 is in
+hashlib, so a plain implementation of each follows the reader (the packages `blake3` and
+`xxhash` are used instead when installed).
 
     eg_container.py list FILE [--json]   the sections of the newest usable commit, with
                                          the graph identity, the column digests, the
@@ -16,7 +16,7 @@ import struct
 import sys
 
 MAGIC, TOC_MAGIC, NONE = b"\x89EGRAPH\n", b"EGTOC\0\0\0", 0xFFFFFFFF
-FORMAT = (0, 1)  # § 10: the one number of the format that this reads
+FORMAT = (0, 2)  # § 10: the one number of the format that this reads
 
 
 class Bad(Exception):
@@ -28,8 +28,19 @@ def need(condition, what):
         raise Bad(what)
 
 
-def pad_end(offset, length):  # § 1
+def pad_end(offset, length):  # § 1: of the table of contents
     return -(-(offset + length + 16) // 4096) * 4096
+
+
+def checks(offset, length):  # § 3.1: where the values of the blocks start, those of the pages, the padded end
+    values = -(-(offset + length + 16) // 8) * 8
+    pages = values + 8 * -(-length // 4096)
+    end = pages + 8 * -(-(pages - values) // 4096)
+    return values, pages, end, -(-end // 4096) * 4096
+
+
+def values(data):  # § 3.1: the values of the blocks of `data`
+    return b"".join(xxh3(data[i:i + 4096]).to_bytes(8, "little") for i in range(0, len(data), 4096))
 
 
 def header(block, index):  # § 2: (generation, index, required, toc offset, length, hash) or None
@@ -48,24 +59,24 @@ def header(block, index):  # § 2: (generation, index, required, toc offset, len
     return generation, index, required, toc_offset, toc_len, block[64:96]
 
 
-def entries(toc, toc_offset):  # § 4: [[name, kind, codec, offset, length, hash, provenance]]
+def entries(toc, toc_offset):  # § 4: [[name, kind, codec, offset, length, hash, provenance, hash of the values]]
     need(toc[:8] == TOC_MAGIC, "TOC magic")
     n, size, names_len = struct.unpack_from("<IIQ", toc, 8)
-    need(size == 72 and len(toc) == 32 + n * size + names_len, "TOC length")
+    need(size == 80 and len(toc) == 32 + n * size + names_len, "TOC length")
     names, out, seen = toc[32 + n * size:], [], 0
     for i in range(n):
         kind, codec, _, offset, length = struct.unpack_from("<IHHQQ", toc, 32 + i * size)
         name_at, name_len, prov = struct.unpack_from("<III", toc, 32 + i * size + 56)
         need(kind and 1 <= name_len <= 1024 and name_at == seen, "entry name")
         need(not (kind == 1 and prov != NONE), "a provenance record with a provenance")
-        need(offset % 4096 == 0 and offset >= 8192 and pad_end(offset, length) <= toc_offset, "offset")
+        need(offset % 4096 == 0 and offset >= 8192 and checks(offset, length)[3] <= toc_offset, "offset")
         name, seen = names[seen:seen + name_len].decode(), seen + name_len
         need(not out or out[-1][0].encode() < name.encode(), "names unsorted")
-        out.append([name, kind, codec, offset, length, toc[32 + i * size + 24:32 + i * size + 56], prov])
+        out.append([name, kind, codec, offset, length, toc[32 + i * size + 24:32 + i * size + 56], prov, *struct.unpack_from("<Q", toc, 32 + i * size + 72)])
     need(seen == names_len, "name area")
     need(all(e[1] != 6 and not e[0].startswith("seg/") for e in out), "segments without the segments feature")
     spans = sorted((e[3], e[4]) for e in out)
-    need(all(pad_end(*a) <= b[0] for a, b in zip(spans, spans[1:])), "sections overlap")
+    need(all(checks(*a)[3] <= b[0] for a, b in zip(spans, spans[1:])), "sections overlap")
     for i, e in enumerate(out):
         if e[6] != NONE:
             need(e[6] < n and e[6] != i and out[e[6]][1] == 1, "provenance")
@@ -97,7 +108,7 @@ def open_container(f):  # § 7: two reads
 
 
 def record(f, entry):  # § 6: the parameters of a provenance record, checked against its hash
-    _, kind, codec, offset, length, h, _ = entry
+    _, kind, codec, offset, length, h, *_ = entry
     need(kind == 1 and codec == 0 and length <= 16 << 20, "a provenance record")
     f.seek(offset)
     data = f.read(length)
@@ -306,7 +317,7 @@ def counted(record, nodes, entries, sections):  # eg-adjacency.md § 3.3 and § 
 
 
 def stats(f, entry, index, data):  # eg-adjacency.md § 3.3: the counts of a `.stats` section; None to ignore it
-    _, kind, codec, offset, length, _, _ = entry
+    _, kind, codec, offset, length, *_ = entry
     need(kind == 14 and codec == 0, "a .stats section")
     f.seek(index[3])
     head = f.read(64)
@@ -334,10 +345,17 @@ def zeros(f, start, end):  # the bytes start..end exist and are zero
     return f.read(end - start) == bytes(end - start)
 
 
-def verify(f, entry):  # § 7: the hash of the stored bytes, and zero padding
-    _, _, _, offset, length, h, _ = entry
+def verify(f, entry):  # § 7: the hash of the stored bytes, the values of its blocks and of their pages, zero padding
+    _, _, _, offset, length, h, _, of_values = entry
+    blocks, pages, end, padded = checks(offset, length)
     f.seek(offset)
-    return blake3(f.read(length)) == h and zeros(f, offset + length, pad_end(offset, length))
+    data = f.read(length)
+    if blake3(data) != h or not zeros(f, offset + length, blocks) or not zeros(f, end, padded):
+        return False
+    f.seek(blocks)
+    stored = f.read(end - blocks)
+    first, second = stored[:pages - blocks], stored[pages - blocks:]
+    return first == values(data) and second == values(first) and xxh3(second) == of_values
 
 
 # BLAKE3, hash mode, 32-byte output (https://github.com/BLAKE3-team/BLAKE3-specs).
@@ -391,6 +409,98 @@ try:
         return _fast(data).digest()
 except ImportError:
     blake3 = blake3_pure
+
+
+# XXH3, 64 bits, seed 0 (https://github.com/Cyan4973/xxHash/blob/dev/doc/xxhash_spec.md).
+SECRET = bytes.fromhex(
+    "b8fe6c3923a44bbe7c01812cf721ad1cded46de9839097db7240a4a4b7b3671fcb79e64eccc0e578825ad07dccff7221"
+    "b8084674f743248ee03590e6813a264c3c2852bb91c300cb88d0658b1b532ea371644897a20df94e3819ef46a9deacd8"
+    "a8fa763fe39c343ff9dcbbc7c70b4f1d8a51e04bcdb45931c89f7ec9d9787364eac5ac8334d3ebc3c581a0fffa1363eb"
+    "170ddd51b7f0da49d316552629d4689e2b16be587d47a1fc8ff8b8d17ad031ce45cb3a8f95160428afd7fbcabb4b407e"
+)
+P32 = (0x9E3779B1, 0x85EBCA77, 0xC2B2AE3D)
+P64 = (0x9E3779B185EBCA87, 0xC2B2AE3D27D4EB4F, 0x165667B19E3779F9, 0x85EBCA77C2B2AE63, 0x27D4EB2F165667C5)
+PMX1, PMX2, M64 = 0x165667919E3779F9, 0x9FB21C651E98DF25, (1 << 64) - 1
+
+
+def u32(b, at):
+    return struct.unpack_from("<I", b, at)[0]
+
+
+def u64(b, at):
+    return struct.unpack_from("<Q", b, at)[0]
+
+
+def fold(a, b):  # the two halves of the product, xored
+    return (a * b & M64) ^ (a * b >> 64)
+
+
+def avalanche(h):
+    h = (h ^ h >> 37) * PMX1 & M64
+    return h ^ h >> 32
+
+
+def avalanche64(h):  # that of XXH64
+    h = (h ^ h >> 33) * P64[1] & M64
+    h = (h ^ h >> 29) * P64[2] & M64
+    return h ^ h >> 32
+
+
+def mix16(b, at, secret):
+    return fold(u64(b, at) ^ u64(SECRET, secret), u64(b, at + 8) ^ u64(SECRET, secret + 8))
+
+
+def accumulate(acc, b, at, secret):  # one stripe of 64 bytes
+    lanes, keys = struct.unpack_from("<8Q", b, at), struct.unpack_from("<8Q", SECRET, secret)
+    for i in range(8):
+        k = lanes[i] ^ keys[i]
+        acc[i ^ 1] += lanes[i]
+        acc[i] += (k & M) * (k >> 32)
+
+
+def xxh3_pure(b):
+    n = len(b)
+    if n == 0:
+        return avalanche64(u64(SECRET, 56) ^ u64(SECRET, 64))
+    if n <= 3:
+        c = b[0] << 16 | b[n >> 1] << 24 | b[n - 1] | n << 8
+        return avalanche64(c ^ u32(SECRET, 0) ^ u32(SECRET, 4))
+    if n <= 8:
+        x = (u32(b, n - 4) + (u32(b, 0) << 32)) ^ u64(SECRET, 8) ^ u64(SECRET, 16)
+        x ^= (x << 49 | x >> 15) & M64 ^ (x << 24 | x >> 40) & M64
+        x = x * PMX2 & M64
+        x = (x ^ (x >> 35) + n) * PMX2 & M64
+        return x ^ x >> 28
+    if n <= 16:
+        low = u64(b, 0) ^ u64(SECRET, 24) ^ u64(SECRET, 32)
+        high = u64(b, n - 8) ^ u64(SECRET, 40) ^ u64(SECRET, 48)
+        return avalanche(n + int.from_bytes(low.to_bytes(8, "big"), "little") + high + fold(low, high) & M64)
+    if n <= 128:
+        h = n * P64[0]
+        for i in range((n - 1) // 32, -1, -1):
+            h += mix16(b, 16 * i, 32 * i) + mix16(b, n - 16 * (i + 1), 32 * i + 16)
+        return avalanche(h & M64)
+    if n <= 240:
+        h = avalanche(n * P64[0] + sum(mix16(b, 16 * i, 16 * i) for i in range(8)) & M64)
+        h += sum(mix16(b, 16 * i, 16 * (i - 8) + 3) for i in range(8, n // 16)) + mix16(b, n - 16, 136 - 17)
+        return avalanche(h & M64)
+    acc = [P32[2], P64[0], P64[1], P64[2], P64[3], P32[1], P64[4], P32[0]]
+    for i in range((n - 1) // 64):
+        accumulate(acc, b, 64 * i, 8 * (i % 16))
+        if i % 16 == 15:
+            for j in range(8):
+                a = acc[j] & M64
+                acc[j] = (a ^ a >> 47 ^ u64(SECRET, 128 + 8 * j)) * P32[0] & M64
+    accumulate(acc, b, n - 64, 192 - 64 - 7)
+    acc = [a & M64 for a in acc]
+    h = n * P64[0] + sum(fold(acc[2 * j] ^ u64(SECRET, 11 + 16 * j), acc[2 * j + 1] ^ u64(SECRET, 19 + 16 * j)) for j in range(4))
+    return avalanche(h & M64)
+
+
+try:
+    from xxhash import xxh3_64_intdigest as xxh3
+except ImportError:
+    xxh3 = xxh3_pure
 
 
 def main(argv):

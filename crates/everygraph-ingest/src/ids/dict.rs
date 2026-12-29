@@ -441,7 +441,7 @@ impl<'a, S: ByteSource> Dictionary<'a, S> {
     }
 
     /// Opens a dictionary from its sections, as listed by [`Dictionary::sections`].
-    /// `section` returns the source of a section by name, or `None` if it is absent.
+    /// `section` gives the source of a section by name, or `None` if it is absent.
     /// The hash function (or the rank bitmap) is read into memory and reserved against
     /// `accountant`; the other sections are read on demand.
     ///
@@ -451,18 +451,18 @@ impl<'a, S: ByteSource> Dictionary<'a, S> {
     /// inconsistent content; budget and read errors.
     pub fn open(
         accountant: &'a dyn MemoryAccountant,
-        mut section: impl FnMut(&str) -> Option<S>,
+        mut section: impl FnMut(&str) -> Result<Option<S>, ReadError>,
     ) -> Result<Self, DictionaryError> {
         Self::open_sections(accountant, &mut section)
     }
 
     fn open_sections(
         accountant: &'a dyn MemoryAccountant,
-        section: &mut dyn FnMut(&str) -> Option<S>,
+        section: &mut dyn FnMut(&str) -> Result<Option<S>, ReadError>,
     ) -> Result<Self, DictionaryError> {
         let mut sections: [Option<S>; 11] = Default::default();
         for (slot, name) in sections.iter_mut().zip(SECTION_NAMES) {
-            *slot = section(name);
+            *slot = section(name)?;
         }
         let header_source = sections[Sec::Header as usize]
             .as_ref()

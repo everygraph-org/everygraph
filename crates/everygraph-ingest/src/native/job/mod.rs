@@ -837,9 +837,9 @@ impl<F: Store> Job<F> {
         };
         let kept = |name: &str| files.iter().any(|f| f.name == name);
         let section = |name: &str| {
-            kept(name)
+            Ok(kept(name)
                 .then(|| self.store.open_lookups(&self.dir.join(name)).ok())
-                .flatten()
+                .flatten())
         };
         let dictionary = Dictionary::open(memory.accountant(), section)
             .map_err(|e| WriteError::Build(e.into()))?;

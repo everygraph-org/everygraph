@@ -25,6 +25,9 @@ use support::{Counting, Failing, bytes};
 
 type Mem = MemorySource<Vec<u8>>;
 
+/// Bytes of an entry of the table of contents.
+const ENTRY: usize = 80;
+
 fn kind(code: u32) -> Kind {
     Kind::new(code).unwrap()
 }
@@ -485,11 +488,11 @@ fn each_limit_of_a_container_is_accepted_and_one_past_it_refused() {
 }
 
 /// A table of contents of exactly 16 MiB is written and read back; one byte more is
-/// refused when the commit encodes it. 32 header bytes, 72 an entry, and the names.
+/// refused when the commit encodes it. 32 header bytes, 80 an entry, and the names.
 #[test]
 fn a_table_of_contents_of_16_mib_is_the_largest() {
     let n = 15_400_usize;
-    let names = usize::try_from(MAX_TOC_BYTES).unwrap() - 32 - 72 * n;
+    let names = usize::try_from(MAX_TOC_BYTES).unwrap() - 32 - ENTRY * n;
     let (short, longer) = (names / n, names % n);
     for extra in [0, 1] {
         let mut w = Writer::create(Mem::default()).unwrap();
@@ -592,7 +595,7 @@ fn a_file_a_reader_must_not_read_is_refused_for_its_reason() {
         (
             "a manifest without the segments bit",
             toc(&|t| {
-                t[32 + 4 * 72..32 + 4 * 72 + 4]
+                t[32 + 4 * ENTRY..32 + 4 * ENTRY + 4]
                     .copy_from_slice(&Kind::SEGMENTS.code().to_le_bytes());
             }),
             |e| matches!(e, ContainerError::Corrupt(_)),
@@ -686,7 +689,7 @@ fn unknown_optional_features_are_kept() {
 fn a_section_with_an_unknown_codec_is_listed_verified_and_copied_but_not_read() {
     let mut file = base_file();
     // Entries are sorted by name; entry 4 is "x.unknown". Its codec is at byte 4.
-    patch_toc(&mut file, |toc| toc[32 + 4 * 72 + 4] = 9);
+    patch_toc(&mut file, |toc| toc[32 + 4 * ENTRY + 4] = 9);
     let opened = Container::open(Mem::new(file)).unwrap();
     let e = opened.get("x.unknown").unwrap();
     assert_eq!(e.codec, Codec::new(9));
@@ -714,15 +717,15 @@ fn damage_is_detected_and_never_copied() {
     let c = Container::open(Mem::new(damaged)).unwrap();
     assert!(matches!(
         c.verify("adjacency.out.data"),
-        Err(ContainerError::Damaged { .. })
+        Err(ContainerError::Read(ReadError::Damaged { .. }))
     ));
     assert!(matches!(
         c.verify_all(),
-        Err(ContainerError::Damaged { .. })
+        Err(ContainerError::Read(ReadError::Damaged { .. }))
     ));
     assert!(matches!(
         compact(&c, Mem::default(), |_| true),
-        Err(ContainerError::Damaged { .. })
+        Err(ContainerError::Read(ReadError::Damaged { .. }))
     ));
 
     // Non-zero padding is damage too.
@@ -731,7 +734,7 @@ fn damage_is_detected_and_never_copied() {
     let c = Container::open(Mem::new(damaged)).unwrap();
     assert!(matches!(
         c.verify("adjacency.out.data"),
-        Err(ContainerError::Damaged { .. })
+        Err(ContainerError::Read(ReadError::Damaged { .. }))
     ));
 
     // A damaged provenance record is refused, not misread.
@@ -741,7 +744,7 @@ fn damage_is_detected_and_never_copied() {
     let c = Container::open(Mem::new(damaged)).unwrap();
     assert!(matches!(
         c.provenance("adjacency.out.data"),
-        Err(ContainerError::Damaged { .. })
+        Err(ContainerError::Read(ReadError::Damaged { .. }))
     ));
 }
 
@@ -946,9 +949,12 @@ fn opening_costs_one_header_read_and_one_table_read() {
     let source = Counting::new(w.into_sink());
     let file = Container::open(&source).unwrap();
     assert_eq!(file.entries().len(), 55);
-    // 4,224 bytes of header, and the table: 32 + 55 × 72 bytes plus the names.
+    // 4,224 bytes of header, and the table: 32 + 55 × 80 bytes plus the names.
     let names: u64 = file.entries().iter().map(|e| e.name.len() as u64).sum();
-    assert_eq!(source.counts(), (2, 4096 + 128 + 32 + 55 * 72 + names));
+    assert_eq!(
+        source.counts(),
+        (2, 4096 + 128 + 32 + 55 * ENTRY as u64 + names)
+    );
 }
 
 /// A file of `len` bytes that holds `pieces` and zeros elsewhere, without the zeros in
@@ -999,15 +1005,17 @@ fn opening_a_15_gb_file_costs_the_same_two_reads() {
     let toc_at = usize::try_from(u64::from_le_bytes(h[48..56].try_into().unwrap())).unwrap();
     let toc_len = usize::try_from(u64::from_le_bytes(h[56..64].try_into().unwrap())).unwrap();
     let mut toc = file[toc_at..toc_at + toc_len].to_vec();
-    // Each section 5 GB, after 16 bytes of padding at least, at a block boundary.
+    // Each section 5 GB, then at least 16 zero bytes, 8 bytes for each 4096 of it, and 8 for
+    // each 4096 of those, to a multiple of 4096.
     let len = 5_000_000_000_u64;
+    let values = 8 * (1_220_704 + 2_385);
     let padded = |x: u64| x.div_ceil(4096) * 4096;
     let mut offset = 8192_u64;
     for i in 0..3 {
-        let entry = &mut toc[32 + 72 * i..];
+        let entry = &mut toc[32 + ENTRY * i..];
         entry[8..16].copy_from_slice(&offset.to_le_bytes());
         entry[16..24].copy_from_slice(&len.to_le_bytes());
-        offset = padded(offset + len + 16);
+        offset = padded(offset + len + 16 + values);
     }
     let toc_offset = offset;
     assert!(toc_offset > u64::from(u32::MAX));
@@ -1020,7 +1028,7 @@ fn opening_a_15_gb_file_costs_the_same_two_reads() {
         len: padded(toc_offset + toc_len as u64 + 16),
         pieces: vec![(0, file[..8192].to_vec()), (toc_offset, toc)],
     });
-    assert!((15_000_000_000..15_000_100_000).contains(&source.len()));
+    assert!((15_029_000_000..15_030_000_000).contains(&source.len()));
     let opened = Container::open(&source).unwrap();
     let placed: Vec<(&str, u64, u64)> = opened
         .entries()
@@ -1031,8 +1039,8 @@ fn opening_a_15_gb_file_costs_the_same_two_reads() {
         placed,
         [
             ("adjacency.out.data", 8192, len),
-            ("adjacency.out.index", 5_000_011_776, len),
-            ("ids.keys", 10_000_015_360, len)
+            ("adjacency.out.index", 5_009_793_024, len),
+            ("ids.keys", 10_019_577_856, len)
         ]
     );
     assert_eq!(source.counts().0, 2);
@@ -1131,7 +1139,8 @@ fn apply_with(image: &mut Mem, op: &Op, fate: Fate) -> bool {
         }
         (Op::Write(at, data), Fate::Prefix(n)) => {
             image.write_at(*at, &data[..n.min(data.len())]).unwrap();
-            n >= data.len()
+            // What is lost may be what was there: a hash that ends with a zero byte.
+            image.slice(*at..*at + data.len() as u64) == Some(&data[..])
         }
         (Op::Write(at, data), Fate::Sectors(mask)) => {
             let mut whole = true;
