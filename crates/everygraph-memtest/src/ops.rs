@@ -971,7 +971,7 @@ fn events<'g>(
     memory: &Memory,
 ) -> Result<[Option<(AdjacencyEvents<'g>, Reservation)>; 2], Failure> {
     let needs = called.call().needs(graph.directed());
-    if !needs.is_ok_and(|n| n.reads(Representation::Events)) {
+    if !needs.is_ok_and(|n| n.counts_edges()) {
         return Ok([None, None]);
     }
     let open =
