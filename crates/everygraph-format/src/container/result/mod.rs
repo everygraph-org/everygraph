@@ -229,9 +229,9 @@ impl<S: ByteSource> Container<S> {
     /// The result stored under `key`; `None` when there is none, when `key` is of
     /// another graph than this file's (a result is served only for the graph it was
     /// computed on), or when an input it names has changed since: a property column it
-    /// read, or a result it was computed from (spec § 6). Reads the provenance record
-    /// (checked against its hash), the records of the columns it read, and the
-    /// section's first 16 bytes, not the values, which are checked when they are read.
+    /// read, or a result it was computed from (spec § 6). Reads the provenance
+    /// record, the records of the columns it read, and the section's first 16 bytes, each
+    /// checked, and not the values, which are checked when they are read.
     ///
     /// # Errors
     ///

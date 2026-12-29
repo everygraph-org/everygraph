@@ -1,13 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! `everygraph verify FILE [--quick | --deep] [--strict] [--json]` (`docs/api-sketch.md`
-//! § 5.1). Only a file whose every byte was read is said to be intact.
+//! `everygraph verify FILE [--quick | --deep] [--json]` (`docs/api-sketch.md` § 5.1). Only
+//! a file whose every byte was read, and that lost no commit, is said to be intact.
 //!
 //! The report is the command's result, intact or not, so it goes to standard output;
-//! a damaged file exits with status 5. A file that cannot be read at all is an
-//! `IoError` on standard error, status 1. A newest commit that cannot be read is a
-//! warning on standard error, status 0, or 5 with `--strict` (`docs/api-sketch.md`
-//! § 5.3).
+//! a file that is damaged or that lost its newest commit exits with status 5. A file that
+//! cannot be read at all is an `IoError` on standard error, status 1.
 
 use std::fmt::Write as _;
 use std::io;
@@ -15,11 +13,11 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
 use everygraph_community::hierarchy;
-use everygraph_core::{InsufficientBudget, Memory, ReadError, par};
-use everygraph_format::container::Container;
+use everygraph_core::{InsufficientBudget, Memory, MemoryError, ReadError, par};
+use everygraph_format::container::{Container, ContainerError};
 use everygraph_format::verify::{Depth, Problem, Report, verify};
 use everygraph_host::MapError;
-use everygraph_host::message::{self, Warning, Way};
+use everygraph_host::message;
 use everygraph_host::text::command;
 use everygraph_ingest::ids::{Dictionary, DictionaryError};
 use everygraph_io::MmapSource;
@@ -36,7 +34,7 @@ const HELP: &str = "\
 Check that a graph file (.eg) is intact.
 
 Usage
-  everygraph verify FILE [--quick | --deep] [--strict] [--json]
+  everygraph verify FILE [--quick | --deep] [--json]
 
 Every byte is read, and compared with what was written.
 
@@ -45,14 +43,13 @@ Options
                         command does when it opens a file
   --deep                also check that the parts agree with each other: every
                         list, and every number that was counted
-  --strict              exit with status 5 also when the newest commit cannot
-                        be read and the file reads as the one before
   --json                print the report as JSON, with nothing around it
   -h, --help            this text
   --                    what follows is the file, even if it starts with -
 
-Exit status: 0 no damage was found, 5 damaged or of another version, 1 the file
-cannot be read, 2 a usage error, 4 not enough memory.
+Exit status: 0 no damage was found; 5 the file is damaged, lost its newest
+commit, or is of another version; 1 the file cannot be read; 2 a usage error;
+4 not enough memory.
 ";
 
 /// What the command was asked.
@@ -65,8 +62,6 @@ pub(crate) struct Args {
     quick: bool,
     #[arg(long)]
     deep: bool,
-    #[arg(long)]
-    strict: bool,
     #[arg(long)]
     json: bool,
 }
@@ -133,18 +128,6 @@ fn run(path: &Path, options: &Args) -> u8 {
                 .report(options.json);
         }
     };
-    if let (Some(lost), Some(generation)) = (report.lost_generation, report.generation) {
-        failure::warning(&Warning {
-            message: format!("The newest commit, generation {lost}, could not be read."),
-            why: format!(
-                "The file reads as generation {generation}, which is whole. Generation {lost} \
-                 is damaged, or its commit was cut short."
-            ),
-            ways: vec![Way::phrase("restore a copy of the file to get it back", "")],
-            continuing: "Nothing was changed.".to_owned(),
-            ..Warning::default()
-        });
-    }
     let printed = if options.json {
         output::document(&document(&shown, depth, &report))
     } else {
@@ -159,11 +142,10 @@ fn run(path: &Path, options: &Args) -> u8 {
     if let Err(failure) = printed {
         return failure.on_existing_file().report(options.json);
     }
-    let lost = options.strict && report.lost_generation.is_some();
-    if report.problems.is_empty() && !lost {
-        0
-    } else {
+    if report.intact() == Some(false) {
         failure::DAMAGED
+    } else {
+        0
     }
 }
 
@@ -172,21 +154,26 @@ fn check(path: &Path, depth: Depth, memory: &Memory) -> Result<Report, Stop> {
     let source = MmapSource::open(path).map_err(Stop::Io)?;
     let mut report = verify(&source, depth, memory).map_err(io)?;
     if depth == Depth::Deep {
-        check_dictionary(&source, memory, &mut report)?;
-        if let Ok(file) = Container::open(&source) {
-            hierarchy::check(&file, memory, &mut report).map_err(io)?;
-            layout::check(&file, memory, &mut report).map_err(io)?;
-        }
+        let file = match Container::open(&source).and_then(|file| file.within(memory)) {
+            Ok(file) => file,
+            Err(ContainerError::Memory(MemoryError::Budget(e))) => return Err(Stop::Memory(e)),
+            // The report says so.
+            Err(_) => return Ok(report),
+        };
+        check_dictionary(&file, memory, &mut report)?;
+        hierarchy::check(&file, memory, &mut report).map_err(io)?;
+        layout::check(&file, memory, &mut report).map_err(io)?;
     }
     Ok(report)
 }
 
 /// The identifier dictionary, when the file has one whose sections are undamaged: ids
 /// and keys a bijection, one key per node of every adjacency.
-fn check_dictionary(source: &MmapSource, memory: &Memory, report: &mut Report) -> Result<(), Stop> {
-    let Ok(file) = Container::open(source) else {
-        return Ok(());
-    };
+fn check_dictionary(
+    file: &Container<&MmapSource>,
+    memory: &Memory,
+    report: &mut Report,
+) -> Result<(), Stop> {
     if file.get("ids.header").is_none() {
         return Ok(());
     }
@@ -241,13 +228,15 @@ fn line(p: &Problem) -> String {
     })
 }
 
-/// The text form of a check without a problem: a headline, then labels and values.
+/// The text form of a check without a problem: a headline, then labels and values. A file that
+/// lost its newest commit has nothing wrong in what it reads as, and is not intact.
 fn right(path: &str, depth: Depth, report: &Report, style: Style) -> String {
     let label = |name: &str| style.dim(&format!("{name:<10}"));
     let (n, read) = (report.sections as u64, report.sections_read as u64);
     let path_shown = printable(path);
+    let (whole, lost) = (report.bytes_unread == 0, !report.notes.is_empty());
     let mut facts = Vec::new();
-    let headline = if report.is_intact() {
+    if whole {
         let every = format!("every byte of its {}", counted(n, "section", "sections"));
         let agree = match depth {
             Depth::Deep => ", and that they agree",
@@ -256,14 +245,16 @@ fn right(path: &str, depth: Depth, report: &Report, style: Style) -> String {
         facts.push(("checked", every + agree));
         facts.push(("read", size(report.bytes_read)));
         if report.reclaimable_bytes > 0 {
-            let left = format!(
-                "{} that no section holds, and nothing reads; {} reclaims them",
-                size(report.reclaimable_bytes),
-                command("compact", path, &[])
-            );
-            facts.push(("not read", left));
+            let left = format!("{} that no section holds", size(report.reclaimable_bytes));
+            // To make the file smaller would remove what is left of a lost commit.
+            let what = if lost {
+                ", where the lost commit may be".to_owned()
+            } else {
+                let compact = command("compact", path, &[]);
+                format!(", and nothing reads; {compact} reclaims them")
+            };
+            facts.push(("not read", left + &what));
         }
-        format!("{path_shown} is intact.")
     } else {
         let rest = format!(
             "{} in {} of its {}; {} reads them",
@@ -273,20 +264,43 @@ fn right(path: &str, depth: Depth, report: &Report, style: Style) -> String {
             command("verify", path, &[])
         );
         facts.push(("not read", rest));
-        let right = format!(
-            "The header and the table of contents of {path_shown} are right. Its data was not read."
-        );
-        wrap("", 2, &right, WIDTH - 2)
-    };
-    if let Some(generation) = report.generation {
-        facts.push(("commit", format!("generation {}", count(generation))));
     }
+    let generation = report.generation.map(count).unwrap_or_default();
+    let (mark, headline) = if lost {
+        let lost = match report.lost_generation {
+            Some(lost) => format!("has lost its newest commit, generation {}", count(lost)),
+            None => "may have lost its newest commit".to_owned(),
+        };
+        let left = match whole {
+            true => format!("generation {generation} is whole"),
+            false => format!("it reads as generation {generation}"),
+        };
+        ("error: ", format!("{path_shown} {lost}: {left}."))
+    } else if whole {
+        ("ok ", format!("{path_shown} is intact."))
+    } else {
+        let right = "are right. Its data was not read.";
+        (
+            "ok ",
+            format!("The header and the table of contents of {path_shown} {right}"),
+        )
+    };
+    facts.push(("commit", format!("generation {generation}")));
     facts.extend(report.unchecked.iter().map(|w| ("unchecked", printable(w))));
-    facts.extend(report.notes.iter().map(|note| ("note", line(note))));
-    let mut t = format!("{} {}\n\n", style.ok(), style.bold(&headline));
+    facts.extend(report.notes.iter().map(|n| ("lost", line(n))));
+    // With the room of the longer form of the mark (W-3).
+    let headline = wrap(mark, 2, &headline, WIDTH)[mark.len()..].to_owned();
+    let shown = if lost { style.error() } else { style.ok() };
+    let mut t = format!("{shown} {}\n\n", style.bold(&headline));
     for (name, what) in facts {
         let line = wrap(&format!("  {}", label(name)), 12, &what, WIDTH);
         let _ = writeln!(t, "{line}");
+    }
+    if lost {
+        t.push_str(
+            "\n  Ways forward:\n    restore a copy of the file, to get the lost commit back\n",
+        );
+        t.push_str("\nNothing was changed.\n");
     }
     t
 }

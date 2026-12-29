@@ -457,9 +457,8 @@ A reader looks a result up by that name. It serves the result only when the reco
 and parameters, its facts aside, are exactly the key that it asks for, the file's identity is
 the key's `graph`, and the result is not stale. The name alone is never trusted.
 
-A look-up reads the record (checked against its hash), the records of the columns that it read,
-and the first bytes of the result's sections, not the values: like any section, a result is
-checked against its hash when it is verified (§ 7, § 12), not on every read. Storing a result
+A look-up reads the record, the records of the columns that it read, and the first bytes of the
+result's sections, each checked as § 7 says, and not the rest of the values. Storing a result
 under a key already stored removes its old sections and record in the same commit.
 
 ### The stored form of a result
@@ -639,13 +638,14 @@ padded end, § 8), and every padding byte, after sections, after their values an
 is zero.
 Opening checks neither (it reads only the header and the TOC); verification checks
 both. Verification also checks bytes 128 to 4095 of both header blocks. The other
-block — not the one the file reads from — holds a valid header or is empty, unless a
-commit was cut short while it was being written: such a block, which no reader can
-tell from a damaged one, is reported as a note, not as damage. When the file reads as
+block — not the one the file reads from — holds a valid header, or is empty in a file of
+generation 1. Any other block is damaged, or a commit was cut short while it was being
+written, which no reader can tell apart: the newest commit may be lost. When the file reads as
 an older commit than one it holds — the newest table of contents is unusable, or the
 newest header block is not valid while the table it points to is whole and lies past the
 committed end (§ 8) of the older one — verification names the lost generation, the one
-after that of the older commit; that too is not damage of what the file reads as.
+after that of the older commit. In each of these cases what the file reads as may be whole,
+and the file is not intact: verification says both.
 
 **A block is checked at its first read.** The first time that a process reads bytes of a section,
 it checks each block that holds one of them against its value, and the page of that value against
@@ -670,8 +670,9 @@ table, and the padding. With `--deep`, the rules of each section and those betwe
 `--quick`, what opening the file reads, and nothing of the data. The bytes of the file that no
 section of the commit holds (§ 9) are part of nothing, and no reader reads them.
 
-A section read whole for something that must be right, a provenance record or a copy by
-compaction, is checked against its BLAKE3 hash.
+A section that is read whole at once, such as a provenance record, is checked against the hash of
+its values in the table, which the reader computes from the bytes of the section: it does not
+read the values. Compaction checks each section as `everygraph verify` does, its BLAKE3 hash too.
 
 **No amplification.** The table's hash and the values say that the bytes are those that
 were written, not that who wrote them followed this text. No field of a header block or

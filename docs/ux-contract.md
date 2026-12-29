@@ -3113,8 +3113,8 @@ Nothing was changed.
 The section has the name that `verify` and `info --json` give it. Nothing is repaired: a hash says
 that a block is wrong, and not what was in it.
 
-**What `verify` says.** "Intact" is said only of a file whose every byte was read, the usual
-check and `--deep`:
+**What `verify` says.** "Intact" is said only of a file whose every byte was read, by the usual
+check and by `--deep`, and that lost no commit:
 
 ```text
 ✓ transfers.eg is intact.
@@ -3150,6 +3150,31 @@ A damaged file has the same words at each depth, one line for each problem:
 
 Nothing was changed.
 ```
+
+A file can be whole and still have lost its newest commit, such as a result that was kept: the
+part that leads to it is damaged, or the file was cut short. At each depth that is an error
+(status 5), which says what was lost and what is left. `compact` is not a way there: it would
+remove what is left of the commit.
+
+```text
+✗ transfers.eg has lost its newest commit, generation 3: generation 2 is
+  whole.
+
+  checked   every byte of its 12 sections; --deep also checks that they agree
+  read      464 MB
+  not read  32.0 MB that no section holds, where the lost commit may be
+  commit    generation 2
+  lost      the table of contents of generation 3 cannot be read: it is damaged,
+            or the file was cut short
+
+  Ways forward:
+    restore a copy of the file, to get the lost commit back
+
+Nothing was changed.
+```
+
+It `may have lost its newest commit` where the damaged part does not say if there was one. After
+`--quick` the first line ends with `it reads as generation 2`, for its data was not read.
 
 The usual check reads every byte, because who asks if a copy is good wants that answer. Not
 `--deep` alone: "intact" would then be said of a file whose data nobody read. And not "intact as

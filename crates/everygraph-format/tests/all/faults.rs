@@ -55,7 +55,7 @@ fn state<S: ByteSource>(file: &Container<S>) -> State {
 }
 
 /// The state `bytes` read as, `None` for a file that is not a container yet; and that
-/// it is intact (a header block left torn by the failure is a note, not a problem).
+/// it is whole (a header block left torn by the failure is a note, not a problem).
 fn reads_as(bytes: &[u8]) -> Option<State> {
     let source = MemorySource::new(bytes);
     let file = match Container::open(&source) {
@@ -64,7 +64,10 @@ fn reads_as(bytes: &[u8]) -> Option<State> {
         Err(e) => panic!("a file left by a failure does not open: {e}"),
     };
     let report = verify(&source, Depth::Deep, &Memory::unlimited()).unwrap();
-    assert!(report.is_intact(), "{:?}", report.problems);
+    assert!(
+        report.problems.is_empty() && report.bytes_unread == 0,
+        "{report:?}"
+    );
     Some(state(&file))
 }
 

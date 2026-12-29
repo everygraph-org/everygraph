@@ -530,21 +530,18 @@ fn damaged(bytes: &[u8], seen: &mut Outcome) {
         pieces(&Container::open(copied).unwrap(), &written, 5000, seen);
     }
     if report.is_intact() {
+        // A file that lost its newest commit is not intact.
         let file = Container::open(&source).unwrap();
-        if file.generation() == generation {
-            assert_eq!(
-                contents(&file, seen),
-                written,
-                "damage that verify did not see"
-            );
-        } else {
-            // A damaged newest table or header block reads like a commit cut short: the
-            // older commit is whole, and verify names the lost one or notes the block.
-            assert!(
-                report.lost_generation.is_some() || !report.notes.is_empty(),
-                "a commit lost without a word"
-            );
-        }
+        assert_eq!(
+            file.generation(),
+            generation,
+            "a commit lost without a word"
+        );
+        assert_eq!(
+            contents(&file, seen),
+            written,
+            "damage that verify did not see"
+        );
     }
 }
 

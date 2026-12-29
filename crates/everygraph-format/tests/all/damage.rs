@@ -254,10 +254,10 @@ fn a_file_that_reads_as_an_older_commit_always_says_so() {
                 let case = format!("{damage:?} at {part:?} and {beside:?}: {report:?}");
                 assert_eq!(report.generation, Some(1), "{case}");
                 assert_eq!(report.lost_generation, named.then_some(2), "{case}");
-                let noted = usize::from(*part != table);
-                assert_eq!(report.notes.len(), noted, "{case}");
+                assert_eq!(report.notes.len(), 1, "{case}");
                 let held = beside.filter(|b| of_first.iter().any(|(name, ..)| *name == b.0));
-                assert_eq!(report.is_intact(), held.is_none(), "{case}");
+                assert_eq!(report.intact(), Some(false), "{case}");
+                assert_eq!(report.problems.is_empty(), held.is_none(), "{case}");
                 if let Some((name, ..)) = held {
                     assert!(names(&report, name), "{case}");
                 }

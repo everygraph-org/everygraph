@@ -7,9 +7,9 @@
 //! first problem: the [`Report`] lists each one with the section it is in.
 //!
 //! - [`Depth::Quick`] reads what every command reads when it opens a file: the header blocks
-//!   (bytes 128 to 4095 zero; the other block valid or empty, else a note), the table of
-//!   contents, the file's length and the table's padding, the names and kinds of the adjacency
-//!   sections, and the record of the graph, with the columns that it names.
+//!   (bytes 128 to 4095 zero; the other block valid, or empty in a file of one commit, else a
+//!   note), the table of contents, the file's length and the table's padding, the names and kinds
+//!   of the adjacency sections, and the record of the graph, with the columns that it names.
 //! - [`Depth::Bytes`] reads every byte: that each section is what was written, with the values
 //!   of its blocks and its padding.
 //! - [`Depth::Deep`] checks the structure too: of every adjacency its index, every record,
@@ -119,9 +119,7 @@ pub struct Report {
     pub generation: Option<u64>,
     /// A newer commit that the file holds but that cannot be read, so that the file
     /// reads as [`generation`](Self::generation): its table of contents is damaged, or
-    /// its header block is damaged or was cut short while it was written. No reader can
-    /// tell these from a commit that never finished, so it is not a problem
-    /// (`docs/api-sketch.md` § 5.3).
+    /// its header block is damaged or was cut short while it was written. A note says which.
     pub lost_generation: Option<u64>,
     /// Sections in the table of contents.
     pub sections: usize,
@@ -138,25 +136,26 @@ pub struct Report {
     pub adjacencies: Vec<AdjacencyFacts>,
     /// Everything that is wrong, header first, then in the order of the file.
     pub problems: Vec<Problem>,
-    /// What may be damage or the trace of a commit that was cut short, which no reader
-    /// can tell apart, and which leaves what the file holds whole.
+    /// What says that the newest commit is lost, or may be: damage of what points to it, or the
+    /// trace of a commit that was cut short, which no reader can tell apart. What the file reads
+    /// as is whole beside it.
     pub notes: Vec<Problem>,
     /// Checks that could not be made, each one sentence without a full stop.
     pub unchecked: Vec<String>,
 }
 
 impl Report {
-    /// Whether the file is what was written: `None` when no problem was found and some section
+    /// Whether the file is what was written: `None` when nothing was found and some section
     /// was not read, so that nobody knows.
     #[must_use]
     pub fn intact(&self) -> Option<bool> {
-        match self.problems.is_empty() {
+        match self.problems.is_empty() && self.notes.is_empty() {
             true => (self.generation.is_some() && self.bytes_unread == 0).then_some(true),
             false => Some(false),
         }
     }
 
-    /// Whether every byte of the sections was read, and no problem was found.
+    /// Whether every byte of the sections was read, and nothing was found.
     #[must_use]
     pub fn is_intact(&self) -> bool {
         self.intact() == Some(true)
@@ -168,6 +167,13 @@ impl Report {
         self.problems.push(Problem {
             section: section.map(str::to_owned),
             what: what.into(),
+        });
+    }
+
+    fn note(&mut self, what: String) {
+        self.notes.push(Problem {
+            section: None,
+            what,
         });
     }
 }
@@ -232,6 +238,12 @@ fn check_records<S: ByteSource>(file: &Container<S>, report: &mut Report) -> Res
 fn check_commit<S: ByteSource>(file: &Container<S>, report: &mut Report) -> Result<(), ReadError> {
     let source = file.source();
     report.lost_generation = file.recovered_from();
+    if let Some(lost) = report.lost_generation {
+        report.note(format!(
+            "the table of contents of generation {lost} cannot be read: it is damaged, or the \
+             file was cut short"
+        ));
+    }
     for index in 0..2u32 {
         if file.unreadable_block() == Some(index) {
             report.problem(None, format!("header block {index} cannot be read"));
@@ -251,18 +263,15 @@ fn check_commit<S: ByteSource>(file: &Container<S>, report: &mut Report) -> Resu
         }
         match layout::decode_header(head, index, FORMAT) {
             Block::Valid(_) => {}
-            Block::Absent if head.iter().all(|&b| b == 0) => {}
+            // The first commit leaves the other block empty, and each later one has two.
+            Block::Absent if file.generation() == 1 && head.iter().all(|&b| b == 0) => {}
             // Not the block the file reads from (that one is valid): a commit cut short
             // leaves any bytes here, and the next commit writes the block whole (§ 8).
             _ => {
-                report.notes.push(Problem {
-                    section: None,
-                    what: format!(
-                        "header block {index} holds no valid header: a commit was cut short, \
-                         or the block is damaged; the file reads as generation {}",
-                        file.generation()
-                    ),
-                });
+                report.note(format!(
+                    "header block {index} holds no valid header: it is damaged, or a commit was \
+                     cut short"
+                ));
                 if points_to_newer_table(file, head)? {
                     report.lost_generation = file.generation().checked_add(1);
                 }

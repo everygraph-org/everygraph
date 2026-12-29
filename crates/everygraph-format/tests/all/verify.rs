@@ -132,13 +132,17 @@ fn a_sound_file_is_intact_where_every_byte_was_read() {
     );
 }
 
-/// Flips every bit of `file` in turn and returns the bits whose deep report `expected`
+/// Flips every bit of `file` in turn and returns the bits whose report at `depth` `expected`
 /// rejects.
 #[expect(
     clippy::disallowed_methods,
     reason = "a test may use threads; the crate's code goes through par, sequential here"
 )]
-fn flips(file: &[u8], expected: impl Fn(usize, &Report) -> bool + Sync) -> Vec<usize> {
+fn flips(
+    file: &[u8],
+    depth: Depth,
+    expected: impl Fn(usize, &Report) -> bool + Sync,
+) -> Vec<usize> {
     let bits = file.len() * 8;
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
     std::thread::scope(|scope| {
@@ -150,7 +154,7 @@ fn flips(file: &[u8], expected: impl Fn(usize, &Report) -> bool + Sync) -> Vec<u
                     let mut missed = Vec::new();
                     for bit in (t..bits).step_by(threads) {
                         damaged[bit / 8] ^= 1 << (bit % 8);
-                        if !expected(bit, &check(&damaged, Depth::Deep)) {
+                        if !expected(bit, &check(&damaged, depth)) {
                             missed.push(bit);
                         }
                         damaged[bit / 8] ^= 1 << (bit % 8);
@@ -177,17 +181,15 @@ fn head(b: usize) -> std::ops::Range<usize> {
 /// is written once, so every byte belongs to a header block, a section, the table of
 /// contents or their padding, and each must be checked. A flip in the used bytes of
 /// header block 1, which the file does not read from, cannot be told from a commit cut
-/// short: it is a note; every other flip is a problem.
+/// short: it is a note; every other flip is a problem. Neither file is intact.
 #[test]
 fn every_single_bit_flip_is_detected() {
     let file = graph(&triangle(), UNDIRECTED);
     assert!(check(&file, Depth::Deep).is_intact());
-    let missed = flips(&file, |bit, report| {
-        if head(1).contains(&bit) {
-            report.is_intact() && report.notes.len() == 1
-        } else {
-            !report.is_intact()
-        }
+    let missed = flips(&file, Depth::Deep, |bit, report| {
+        let noted = usize::from(head(1).contains(&bit));
+        report.intact() == Some(false)
+            && (report.problems.is_empty(), report.notes.len()) == (noted == 1, noted)
     });
     assert!(
         missed.is_empty(),
@@ -196,13 +198,13 @@ fn every_single_bit_flip_is_detected() {
     );
 }
 
-/// The same on a file of two commits. A flip in the newest header block (block 1) makes
-/// the file read as generation 1: it cannot be told from a second commit cut short
-/// while its header block was written, so it is a note, and generation 2 is named as
-/// lost when the block still points to its table of contents
-/// (`docs/api-sketch.md` § 5.3). A flip in the newest table of contents makes the file
-/// read as generation 1 too, with generation 2 named as lost. A flip in the table of
-/// generation 1, which no reader of generation 2 reads, changes nothing.
+/// The same on a file of two commits, at each depth: whatever loses the newest one, no check says
+/// that the file is intact. A flip in the newest header block (block 1) makes the file read as
+/// generation 1: it cannot be told from a second commit cut short while its header block was
+/// written, so it is a note, and generation 2 is named as lost when the block still points to its
+/// table of contents. A flip in the newest table of contents makes the file read as generation 1
+/// too, with generation 2 named as lost. A flip in the table of generation 1, which no reader of
+/// generation 2 reads, changes nothing.
 #[test]
 fn every_single_bit_flip_of_a_file_of_two_commits_is_detected_or_harmless() {
     let mut w = Writer::update(Mem::new(graph(&triangle(), UNDIRECTED))).unwrap();
@@ -211,34 +213,87 @@ fn every_single_bit_flip_of_a_file_of_two_commits_is_detected_or_harmless() {
         .unwrap();
     w.commit().unwrap();
     let file = w.into_sink().into_inner();
-    assert_eq!(check(&file, Depth::Deep).generation, Some(2));
+    let toc_len = |block: usize| {
+        let at = block * 4096 + 56;
+        usize::try_from(u64::from_le_bytes(file[at..at + 8].try_into().unwrap())).unwrap()
+    };
+    // Each table is in the last block of its commit, with its padding.
     let bits =
         |end: u64| usize::try_from(end - 4096).unwrap() * 8..usize::try_from(end).unwrap() * 8;
     let (old_toc, new_toc) = (bits(old_end), bits(file.len() as u64));
-    let missed = flips(&file, |bit, report| {
-        let note = report.is_intact() && report.notes.len() == 1;
-        let lost =
-            report.is_intact() && report.generation == Some(1) && report.lost_generation == Some(2);
-        if new_toc.contains(&bit) {
-            !report.is_intact() || lost
-        } else if old_toc.contains(&bit) {
-            report.is_intact() && report.notes.is_empty()
-        } else if head(0).contains(&bit) {
-            !report.is_intact() || (note && report.generation == Some(2))
-        } else if head(1).contains(&bit) {
-            // All but the position, length and hash of the table.
-            let points = !(4096 + 48..4096 + 96).contains(&(bit / 8));
-            let lost = report.lost_generation == points.then_some(2);
-            !report.is_intact() || (note && report.generation == Some(1) && lost)
-        } else {
-            !report.is_intact()
+    let new_table = new_toc.start..new_toc.start + toc_len(1) * 8;
+    for depth in [Depth::Quick, Depth::Bytes, Depth::Deep] {
+        assert_eq!(check(&file, depth).generation, Some(2));
+        assert_ne!(check(&file, depth).intact(), Some(false));
+        let missed = flips(&file, depth, |bit, report| {
+            let noted = report.intact() == Some(false) && report.problems.is_empty();
+            let reads_as = |generation, lost| {
+                noted
+                    && report.notes.len() == 1
+                    && (report.generation, report.lost_generation) == (Some(generation), lost)
+            };
+            if new_table.contains(&bit) {
+                reads_as(1, Some(2))
+            } else if old_toc.contains(&bit) {
+                report.intact() == check(&file, depth).intact() && report.notes.is_empty()
+            } else if head(0).contains(&bit) {
+                reads_as(2, None)
+            } else if head(1).contains(&bit) {
+                // All but the position, length and hash of the table.
+                let points = !(4096 + 48..4096 + 96).contains(&(bit / 8));
+                reads_as(1, points.then_some(2))
+            } else {
+                // Of the sections, the quick check reads the record of the graph only.
+                report.intact() == Some(false) || depth == Depth::Quick && report.intact().is_none()
+            }
+        });
+        assert!(
+            missed.is_empty(),
+            "{} flips missed at {depth:?}: {missed:?}",
+            missed.len()
+        );
+    }
+}
+
+/// A commit whose header block is lost whole, or whose bytes were cut away, leaves no file that
+/// is intact: a file of more than one commit has two header blocks, and the newest one points to a
+/// table that must be there.
+#[test]
+fn a_file_cut_before_its_newest_commit_or_with_an_empty_block_is_not_intact() {
+    let mut w = Writer::create(Mem::default()).unwrap();
+    let mut ends = Vec::new();
+    for name in ["a", "b", "c"] {
+        w.add_section(name, Kind::PRIVATE, name.as_bytes(), None)
+            .unwrap();
+        w.commit().unwrap();
+        ends.push(w.sink().len());
+    }
+    let file = w.into_sink().into_inner();
+    // Generation 3 is in block 0, generation 2 in block 1.
+    let empty = |block: usize| {
+        let mut file = file.clone();
+        file[block * 4096..][..4096].fill(0);
+        file
+    };
+    let cut = |end: u64| file[..usize::try_from(end).unwrap()].to_vec();
+    for (what, file, generation, lost) in [
+        ("cut after generation 2", cut(ends[1]), 2, Some(3)),
+        ("cut in generation 3", cut(ends[1] + 4096), 2, Some(3)),
+        ("block 0 is empty", empty(0), 2, None),
+        ("block 1 is empty", empty(1), 3, None),
+    ] {
+        for depth in [Depth::Quick, Depth::Bytes, Depth::Deep] {
+            let report = check(&file, depth);
+            assert_eq!(report.intact(), Some(false), "{what}: {report:?}");
+            assert!(report.problems.is_empty(), "{what}: {report:?}");
+            assert_eq!(report.notes.len(), 1, "{what}: {report:?}");
+            assert_eq!(
+                (report.generation, report.lost_generation),
+                (Some(generation), lost),
+                "{what}"
+            );
         }
-    });
-    assert!(
-        missed.is_empty(),
-        "{} flips missed: {missed:?}",
-        missed.len()
-    );
+    }
 }
 
 /// The quick check does not say that a file is intact: of a damaged section that it does not
@@ -895,7 +950,8 @@ fn a_commit_torn_over_a_garbage_header_block_reads_as_the_older_commit() {
             "cut {cut}"
         );
         let report = check(&file, Depth::Deep);
-        assert!(report.is_intact(), "cut {cut}: {:?}", report.problems);
+        assert_eq!(report.intact(), Some(false), "cut {cut}");
+        assert!(report.problems.is_empty(), "cut {cut}: {report:?}");
         assert_eq!(report.generation, Some(1), "cut {cut}");
         assert!(
             report.notes.len() == 1 && report.notes[0].what.starts_with("header block 1 "),

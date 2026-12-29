@@ -1620,7 +1620,7 @@ everygraph info GRAPH
 everygraph run NAME GRAPH [NODE]      [options of NAME] [--top N] [--out FILE]
 everygraph explain NAME GRAPH [NODE]  [options of NAME] [--top N] [--out FILE]
 everygraph export GRAPH  [--topology-only] --out FILE
-everygraph verify FILE   [--quick | --deep] [--strict]
+everygraph verify FILE   [--quick | --deep]
 everygraph compact FILE  [--out NEW]
 
 everygraph query NAME GRAPH NODE [NODE] [options of NAME] [--out FILE]
@@ -1683,7 +1683,7 @@ An option means on every command what § 2.4 says of its parameter.
 | `run triangles` | `--use-direction` |
 | `export` | `--topology-only` |
 | `compact` | `--drop-results`: the graph alone, for who gives it away (planned #1024) |
-| `verify` | `--quick` or `--deep`; `--strict`: status 5 also when the newest commit cannot be read |
+| `verify` | `--quick` or `--deep` |
 | `query neighbors`, `query khop` | `--direction out\|in\|both`; `--k N` for `khop` (planned #840) |
 | `query path` | `--weight NAME`, `--max-hops N` (planned #1043); `--avoid-hubs N`, which is `avoid=g.top("degree", N)` (planned #91) |
 | `map` | `--reveal full\|summary`, required with `--out` (planned #75); `--layer NAME`, a result or a column to colour by, and `--label COLUMN` (planned #1033) |
@@ -1904,14 +1904,14 @@ graph file has the `meta` of the run that made it, without these.
 ```
 
 `generation` is the commit that the file reads as. `lost_generation` is a newer commit that it
-holds and cannot read: a warning, or status 5 with `--strict`. `intact` is `false` when there is a
-problem, `true` when there is none and every byte of the sections was read, and `null` when nobody
-knows, as after `--quick`. `bytes_read` and `bytes_unread` are the bytes of the sections that were
-read and of the others. `reclaimable_bytes` are those that no section holds, such as those of a
-result that was replaced: nothing reads them, this check included. The `section` of a problem is
-`null` for the header and the table of contents. `notes` are what may be damage or the trace of a
-commit cut short, which leaves the file whole. `unchecked` says which checks could not be made. A
-file with one damaged section:
+holds and cannot read. `intact` is `false` when there is a problem or a note (status 5), `true` when
+there is none and every byte of the sections was read, and `null` when nobody knows, as after
+`--quick`. `bytes_read` and `bytes_unread` are the bytes of the sections that were read and of the
+others. `reclaimable_bytes` are those that no section holds, such as those of a result that was
+replaced: nothing reads them, this check included. The `section` of a problem is `null` for the
+header and the table of contents. `notes` say why the newest commit is lost, or may be: what the
+file reads as can be whole beside it. `unchecked` says which checks could not be made. A file with
+one damaged section:
 
 ```json
 {
@@ -2137,7 +2137,7 @@ puts its document on standard output.
 | 2 | Usage: the command could not be understood or cannot be honoured. An unknown command or option, a missing argument (`UsageError`), a budget larger than the machine's memory, a filter that does not parse (`InvalidExpression`), or what the graph or the file does not support (`Unsupported`). |
 | 3 | The input is not valid (`InvalidInput`): rows that cannot be read, a column that it lacks, or a weight that is negative, NaN or infinite where an operation needs weights. |
 | 4 | Refused for lack of memory or disk (`InsufficientBudget`, `InsufficientDisk`), or the disk fills during a run. Also a dry run whose plan does not fit. |
-| 5 | A graph file is damaged, is not one or has the format of another version (`CorruptFile`), or `everygraph verify` found a problem. |
+| 5 | A graph file is damaged, is not one or has the format of another version (`CorruptFile`), or `everygraph verify` found a problem or a lost commit. |
 | 6 | No such node: an identifier that is not in the graph or the view (`UnknownNode`). |
 | 130 | Stopped by `Ctrl-C` (SIGINT). |
 | 143 | Stopped by SIGTERM. |
@@ -2255,7 +2255,7 @@ stubs of § 3 and against `everygraph --json-usage`.
 | `everygraph run` with `pagerank`, `communities`, `components`, `kcore`, `triangles`, `degrees`, `bfs` | yes | 1, 2, 4, 6, 8, 10 |
 | `run distances`, `run reach`, `run eigenvector` | planned #440 | — |
 | `everygraph explain`; `everygraph info`; `everygraph verify`; `everygraph compact`; `everygraph export` | yes | 7, 8 |
-| `--json`, `--top`, `--topology-only`, `--deep`, `--strict`, `--json-usage` | yes | 2 |
+| `--json`, `--top`, `--topology-only`, `--deep`, `--json-usage` | yes | 2 |
 | the exit statuses | yes | 8, 9 |
 | `everygraph query` with `neighbors`, `khop`; with `path` | planned #840; planned #1043 | 3 |
 | `everygraph map`, `everygraph open` | planned #722 | 5 |

@@ -516,7 +516,7 @@ fn read_toc<S: ByteSource>(source: &S, header: &Header) -> Result<Vec<Entry>, Co
     Ok(entries)
 }
 
-/// Decodes the provenance record `entry` of `source`, checked against its hash.
+/// Decodes the provenance record `entry` of `source`, checked ([`Entry::check`]).
 pub(super) fn read_record<S: ByteSource>(
     source: &S,
     entry: &Entry,
