@@ -53,6 +53,9 @@ environment = { MACOSX_DEPLOYMENT_TARGET = "11.0" }
 
 [tool.cibuildwheel.windows]
 before-all = "python tools/wheel_inputs.py"
+inherit.environment = "append"
+# The linker writes a hash of the content where it else writes the time and a random number.
+environment = { RUSTFLAGS = "-Clink-arg=/Brepro" }
 
 [[tool.cibuildwheel.overrides]]
 # abi3audit does not know `abi3t` yet (https://github.com/pypa/abi3audit/issues/215): it

@@ -4,8 +4,8 @@
 #
 #   tools/try_program.ps1 PLATFORM OUT
 #
-# The files first get the mark that a browser gives them. Only a person at a screen can see
-# the warning of SmartScreen (docs/checks.md).
+# The files first get the mark that a browser gives them. What a double click shows is not
+# tried here.
 param([string] $Platform, [string] $Out)
 $ErrorActionPreference = 'Stop'
 

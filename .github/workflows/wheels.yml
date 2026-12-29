@@ -17,8 +17,8 @@
 # so no other run makes one.
 #
 # By hand: gh workflow run wheels.yml --ref <branch> [-f platforms=manylinux,win]
-# Also runs on a pull request that changes how the files are built or checked; on a draft
-# without macOS, whose machines are few.
+# Also runs on a pull request that changes how the files are built or checked, once it is no
+# draft: a run takes many machines, and those of macOS are few.
 
 name: Wheels
 
@@ -57,6 +57,7 @@ env:
 jobs:
   plan:
     name: the platforms
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
@@ -68,7 +69,7 @@ jobs:
           persist-credentials: false
       - id: platforms
         env:
-          PLATFORMS: ${{ inputs.platforms || (github.event.pull_request.draft && 'manylinux,musllinux,win' || '') }}
+          PLATFORMS: ${{ inputs.platforms }}
         run: |
           matrix=$(python3 tools/programs.py matrix "$PLATFORMS")
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
@@ -128,6 +129,7 @@ jobs:
 
   sdist:
     name: source distribution
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -157,7 +159,7 @@ jobs:
     name: the package's tests on free-threaded CPython 3.15
     needs: build
     # Also when another platform failed or got no runner: it needs only the wheels of Linux.
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.build.result != 'skipped' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:

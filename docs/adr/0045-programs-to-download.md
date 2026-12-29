@@ -1,7 +1,7 @@
 # ADR 0045: the programs to download are those of the wheels, and they are not signed
 
 - **Status:** accepted
-- **Open:** #1125, the words about macOS and Windows on a machine with a screen
+- **Open:** #1125, the words about macOS and Windows that only a person at a screen can try
 - **Open:** #105, the release that switches the upload on
 
 ## Context
@@ -37,7 +37,7 @@ Prices of 29 December 2026, without tax.
 
 | | Price | Who can hold it | What it spares the user |
 |---|---|---|---|
-| [Apple Developer Program](https://developer.apple.com/programs/enroll/): a Developer ID and the notarization | 99 USD a year. [Free](https://developer.apple.com/support/fee-waiver/) for a recognized nonprofit, never for a person | a person, under their legal name; or a legal entity with a D-U-N-S number | the whole step on macOS: the first start asks at most for a click |
+| [Apple Developer Program](https://developer.apple.com/programs/enroll/): a Developer ID and the notarization | 99 USD a year. [Free](https://developer.apple.com/support/fee-waiver/) for a recognized nonprofit, never for a person | a person, under their legal name; or a legal entity with a D-U-N-S number | the whole step on macOS |
 | [SignPath Foundation](https://signpath.org/terms), for Windows | free | an open-source project that is already released in the form to sign. The publisher that Windows shows is SignPath Foundation | see below |
 | [Azure Artifact Signing](https://learn.microsoft.com/en-us/azure/artifact-signing/quickstart), for Windows | [from 9.99 USD a month](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation) | an organization in the USA, Canada, the EU, the UK and eight other countries; a person only in the USA or Canada | see below |
 | [Certum Open Source Code Signing](https://shop.certum.eu/code-signing.html) in the cloud, for Windows | 49 EUR for a certificate | a person, for open source | see below |

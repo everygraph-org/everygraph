@@ -40,6 +40,12 @@ xattr -d com.apple.quarantine everygraph
 ./everygraph --version
 ```
 
+`xattr` removes the mark that the browser put on the file; `No such xattr` means that there was none.
+**With the mark, macOS stops the program,** because it has no paid signature: "“everygraph” Not
+Opened. Apple could not verify “everygraph” is free of malware". There the other way is "Done", then
+System Settings, "Privacy & Security", "Open Anyway", within an hour. With `pip install everygraph`
+there is no such step.
+
 ### Windows
 
 ```powershell
@@ -57,3 +63,15 @@ no such step.
 
 Where Smart App Control of Windows 11 is on, Windows can block every program that is not signed,
 that of `pip` too, and has no way to allow one.
+
+### Where the file was built
+
+`SHA256SUMS` finds a damaged file. The attestation of GitHub says that this repository built it, from
+which commit. With the [command line of GitHub](https://cli.github.com):
+
+```sh
+gh attestation verify everygraph-VERSION-linux-x86_64.tar.gz --repo everygraph-org/everygraph
+```
+
+Anybody can build the same program again, byte for byte: `tools/check_reproducible.sh` in the source
+says how.

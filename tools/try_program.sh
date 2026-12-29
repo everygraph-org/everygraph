@@ -9,7 +9,8 @@
 #
 #   sh tools/try_program.sh PLATFORM OUT
 #
-# On macOS the archive first gets the mark that a browser gives it.
+# On macOS the files first get the mark that a browser gives them, and Gatekeeper must
+# refuse the program while it has the mark: else the page warns of nothing.
 set -eu
 platform=$1
 mkdir -p "$2"
@@ -17,6 +18,7 @@ out=$(cd "$2" && pwd)
 root=$PWD
 lines=$root/trial/$platform
 check=$(head -n 1 "$lines")
+name=$(expr "$check" : 'grep \([^ ]*\)')
 
 work=$(mktemp -d)
 cd "$work"
@@ -25,6 +27,15 @@ if [ "$(uname)" = Darwin ]; then
   for file in *; do
     xattr -w com.apple.quarantine "0083;$(printf %x "$(date +%s)");Safari;$(uuidgen)" "$file"
   done
+fi
+
+if [ "$(uname)" = Darwin ]; then
+  mkdir marked
+  tar -xzf everygraph-*-"$name".tar.gz -C marked
+  if spctl --assess --type execute -vv marked/*/everygraph; then
+    echo "FAILED: Gatekeeper takes a program that is not signed" >&2
+    exit 1
+  fi
 fi
 
 set -x

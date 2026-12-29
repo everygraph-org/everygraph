@@ -5,7 +5,8 @@
 # calls it before it publishes. By hand, on the platforms whose names start with one of
 # these:
 #   gh workflow run reproducible.yml --ref <branch> [-f platforms=manylinux,win]
-# Also runs on a pull request that changes the build of the command, for Linux x86-64.
+# Also runs on a pull request that changes the build of the command and is no draft, for
+# Linux x86-64.
 
 name: Reproducible build
 
@@ -19,6 +20,7 @@ on:
   workflow_dispatch:
     inputs: *inputs
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - ".github/workflows/reproducible.yml"
       - "tools/check_reproducible.sh"
@@ -38,6 +40,7 @@ env:
 jobs:
   plan:
     name: The platforms
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
@@ -89,7 +92,7 @@ jobs:
     name: Compare the two builds
     needs: [plan, build]
     # Also when one platform failed: the others are compared.
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.build.result != 'skipped' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
