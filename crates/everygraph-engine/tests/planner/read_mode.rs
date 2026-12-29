@@ -779,3 +779,74 @@ fn a_graph_opened_cold_streams_direct_when_the_page_cache_cannot_keep_it() {
     drop((container, file));
     std::fs::remove_file(&path).unwrap();
 }
+
+/// A plan names the bytes that are missing and by how much another reading of the memory free may
+/// be below its own, so that with these bytes free the next plan has nothing to say; and it is
+/// never silent for a byte that is missing. The first two figures are those of k-core and of
+/// `PageRank` under a limit on a runner of 4 processors: with the 41,731,815 and the 35,495,191
+/// bytes that were missing, rounded up to a MiB, a second plan found 288,487 and 72,983 more
+/// missing, and the edges were read once. The last has nothing free, on a machine of 256
+/// processors with pages of 64 KiB, whose readings are as far apart as an estimate goes. The
+/// threads that the process may use change nothing.
+#[test]
+fn with_the_memory_that_a_plan_names_free_the_next_one_finds_none_missing() {
+    const FILE: u64 = 55_173_120;
+    let edges = 46_398_684;
+    let graph = GraphFacts {
+        bytes: FILE,
+        data_bytes: edges,
+        ..counted_graph(1 << 16, 1 << 25, 2_000, false, false)
+    };
+    let force = Force {
+        regime: Some(Regime::Mapped),
+        ..Force::default()
+    };
+    let plan = |memory, hardware_threads| {
+        let machine = Machine {
+            hardware_threads: threads(hardware_threads),
+            memory,
+            ..machine()
+        };
+        planner::plan(&kcore(), &graph, &machine, &request(1 << 30, force)).unwrap()
+    };
+    let holds = plan(None, 1).peak_bytes();
+    // What a plan names where a limit leaves `free`, read up to `apart` apart from another.
+    let named = |free: u64, apart: u64| {
+        let memory = SystemMemory::new(1 << 36, 1 << 35, Some(1 << 34), Some(free));
+        let memory = memory.with_limit_apart(apart);
+        let [one, all] = [1, 32].map(|threads| plan(Some(memory), threads).read_again());
+        assert_eq!(one, all);
+        let again = one?;
+        assert_eq!((again.holds, again.edges), (holds, edges));
+        assert_eq!(again.free, free.saturating_sub(holds));
+        Some(again.missing)
+    };
+    const MIB: u64 = 1 << 20;
+    let of_4 = 4 * (64 + 63 + 64 + 31) * 4096;
+    for (missing, second, apart) in [
+        (41_731_815_u64, 288_487, of_4),
+        (35_495_191, 72_983, of_4),
+        (holds + edges, 0, 16 * MIB),
+    ] {
+        let free = holds + edges - missing;
+        let below = missing.next_multiple_of(MIB) - missing + second;
+        assert!(below < apart, "{below}");
+        let named_free = free + named(free, apart).expect("some is missing");
+        assert!(named_free > holds + edges);
+        assert_eq!(named(named_free - below, apart), None, "{missing}");
+        // The file is in the page cache by then, and its index in what is used: a node of 592
+        // bytes for each 64 pages, and the nodes above.
+        assert_eq!(
+            named(named_free - apart - FILE / 435, apart),
+            None,
+            "{missing}"
+        );
+    }
+    // A byte that is missing is said; and it is all, where the system reads what is free alone.
+    let least = holds + edges - 1;
+    assert!(named(least, of_4) > Some(of_4));
+    assert_eq!(named(least, 0), Some(1));
+    let machine_alone = SystemMemory::new(1 << 36, least, Some(1 << 34), Some(1 << 33));
+    let again = plan(Some(machine_alone.with_limit_apart(of_4)), 1).read_again();
+    assert_eq!(again.map(|again| again.missing), Some(1));
+}
