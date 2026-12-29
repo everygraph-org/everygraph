@@ -6,7 +6,8 @@
 use super::meta::{Field, Leaf, Logical, Physical, Unit};
 use super::{ParquetError, ParquetOptions, Part, Plan, Role, Time, Value};
 use crate::text::{
-    IdType, Nameless, Reading, TimeUnit, Times, column_at, has_no_name, source_and_target,
+    IdType, Nameless, Reading, TimeUnit, Times, column_at, ends_of_types, has_no_name,
+    source_and_target,
 };
 
 /// What was picked in the columns of a file: how they are read, and where each one is among
@@ -315,8 +316,17 @@ pub(super) fn edges(
     let find = |asked: &Option<Ask>| asked.as_ref().map(|asked| table.find(asked)).transpose();
     let weight = find(&asked.weight)?;
     let time = find(&asked.time)?;
-    let asked = [find(&asked.source)?, find(&asked.target)?];
     let of_fields = table.fields.len();
+    let mut asked = [find(&asked.source)?, find(&asked.target)?];
+    if let Some(types) = options.node_types.as_ref().filter(|_| asked == [None; 2])
+        && let Some(ends) = ends_of_types(
+            types,
+            |at| [weight, time].contains(&Some(at)),
+            table.names().take(of_fields),
+        )
+    {
+        asked = ends.map(Some);
+    }
     let [source, target] = table.ends(asked, [weight, time])?;
     if let Some(at) = [source, target]
         .into_iter()

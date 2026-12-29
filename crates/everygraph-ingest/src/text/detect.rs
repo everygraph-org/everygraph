@@ -5,8 +5,8 @@
 use super::format::Format;
 use super::head::{DELIMITERS, Head, count};
 use super::header::{
-    COLUMNS, first_line, is_of_names, is_short, names_ends, say_direction, source_and_target,
-    under_title,
+    COLUMNS, ends_of_types, first_line, is_of_names, is_short, names_ends, say_direction,
+    source_and_target, types_of_ends, under_title,
 };
 use super::nameless::{self, Nameless, Reading};
 use super::number::{Numbers, Unclear};
@@ -152,6 +152,15 @@ pub(super) fn detect(
         Header::Absent => (false, FirstLine::Asked),
         // KONECT, whose files declare two types, writes no header.
         Header::Auto if declares_types => (false, FirstLine::Sure),
+        // Both types have the name of a column.
+        Header::Auto
+            if options.node_types.as_ref().is_some_and(|types| {
+                let types = types.each_ref().map(|name| Some(name.as_str()));
+                names_ends(lines[0].text, delimiter, types)
+            }) =>
+        {
+            (true, FirstLine::Sure)
+        }
         Header::Auto => {
             let only = complete && lines.len() == 1;
             first_line(texts.clone(), delimiter, only, &named, first_ends)
@@ -251,10 +260,15 @@ pub(super) fn detect(
         )));
     }
     let node_types = match &options.node_types {
-        Some(names) => Some(NodeTypes {
-            names: names.clone(),
-            declared: false,
-        }),
+        Some(names) => {
+            let header = header.as_deref().unwrap_or_default();
+            let ends = ids_at.map(|at| header.get(at).map_or("", String::as_str));
+            let asked = options.source.is_some() || options.target.is_some();
+            Some(NodeTypes {
+                names: types_of_ends(names, ends, asked).map_err(TextError::CrossedType)?,
+                declared: false,
+            })
+        }
         None => declares_types.then(|| NodeTypes {
             names: ["left", "right"].map(str::to_owned),
             declared: true,
@@ -1205,17 +1219,18 @@ impl Places {
     ) -> Result<Self, TextError> {
         let resolve = |asked: &String| resolve(asked, names.clone(), columns);
         let optional = |asked: &Option<String>| asked.as_ref().map(resolve).transpose();
-        let asked = [optional(&options.source)?, optional(&options.target)?];
+        let mut asked = [optional(&options.source)?, optional(&options.target)?];
         let (weight, time) = (optional(&options.weight)?, optional(&options.time)?);
         let kind = optional(&options.kind)?;
         let extra = (options.extra.iter().map(resolve)).collect::<Result<Vec<_>, _>>()?;
         let given = names.into_iter().flatten();
-        let ends = source_and_target(
-            asked,
-            |at| [weight, time, kind].contains(&Some(at)) || extra.contains(&at),
-            passed,
-            given.clone(),
-        );
+        let has_other_role = |at| [weight, time, kind].contains(&Some(at)) || extra.contains(&at);
+        if let Some(types) = options.node_types.as_ref().filter(|_| asked == [None; 2])
+            && let Some(ends) = ends_of_types(types, has_other_role, given.clone())
+        {
+            asked = ends.map(Some);
+        }
+        let ends = source_and_target(asked, has_other_role, passed, given.clone());
         if let Some(at) = ends.into_iter().find(|&at| at >= columns) {
             return Err(match columns {
                 0 | 1 => TextError::BeyondColumns {

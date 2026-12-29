@@ -27,8 +27,9 @@ use everygraph_ingest::build::{BuildError, Duplicates, SelfLoops};
 use everygraph_ingest::ids::{DictionaryError, InvalidKeys};
 use everygraph_ingest::parquet::{self, ParquetError};
 use everygraph_ingest::text::{
-    Comments, Compression, Decimal, Delimiter, Header, IdType, Layout, LeadingZeros, OnInvalid,
-    Problem, ProblemKind, Summary, TextError, TextOptions, TimeFormat, TimeUnit, Times, Unclear,
+    Comments, Compression, CrossedType, Decimal, Delimiter, Header, IdType, Layout, LeadingZeros,
+    OnInvalid, Problem, ProblemKind, Summary, TextError, TextOptions, TimeFormat, TimeUnit, Times,
+    Unclear,
 };
 use everygraph_io::{PeakKind, ProcessPeak};
 use serde_json::{Value, json};
@@ -281,6 +282,10 @@ fn refused_parquet() -> Vec<BuildError> {
             },
             ParquetError::NoColumnLeft(2),
             ParquetError::SameColumn(column.clone()),
+            ParquetError::CrossedType(CrossedType {
+                column: column.clone(),
+                is_source: true,
+            }),
             ParquetError::FractionOfTime(column.clone()),
             ParquetError::UnitOfDates(column.clone()),
             ParquetError::IdsOfType {
@@ -441,6 +446,10 @@ fn refused_inputs() -> Vec<BuildError> {
         TextError::NoColumnLeft(2),
         TextError::NoColumnLeft(3),
         TextError::SameColumn(name.clone()),
+        TextError::CrossedType(CrossedType {
+            column: name.clone(),
+            is_source: false,
+        }),
     ]);
     let mut out: Vec<BuildError> = texts.into_iter().map(BuildError::Text).collect();
     out.extend([
@@ -661,7 +670,8 @@ fn both_surfaces_say_each_error_with_the_same_ways() {
 /// nothing that the file holds reaches the terminal as an instruction.
 #[test]
 fn a_refused_input_has_a_way_forward_that_can_be_typed() {
-    let asked = asked();
+    let mut asked = asked();
+    asked.text.node_types = Some(["user", "film"].map(str::to_owned));
     let call = "eg.read(\"my data/calls.csv\", weight=\"minutes\", time=3, ";
     let end = ", threads=2, memory=\"8GB\", temp_dir=\"tmp\", overwrite=True)";
     for e in refused_inputs() {

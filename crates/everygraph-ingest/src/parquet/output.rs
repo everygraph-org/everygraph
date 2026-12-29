@@ -12,7 +12,7 @@ use super::{ParquetOptions, ParquetTable};
 use crate::table;
 #[cfg(doc)]
 use crate::text::OnInvalid;
-use crate::text::{Reading, beyond_columns, nameless, no_column_left, same_column};
+use crate::text::{CrossedType, Reading, beyond_columns, nameless, no_column_left, same_column};
 
 /// Why a row is not valid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -178,6 +178,8 @@ pub enum ParquetError {
     /// This column was asked for as the source and as the target: every row would be a
     /// self-loop.
     SameColumn(String),
+    /// A type of node has the name of the column of the other end.
+    CrossedType(CrossedType),
     /// No unit was given for this time column of floating-point numbers.
     FractionOfTime(String),
     /// A unit was given for this column, whose type of times has its own.
@@ -251,6 +253,7 @@ impl fmt::Display for ParquetError {
             Self::NoColumnLeft(columns) => f.write_str(&no_column_left(*columns)),
             Self::Nameless(_) => f.write_str(&nameless(None, 0)),
             Self::SameColumn(name) => f.write_str(&same_column(name)),
+            Self::CrossedType(crossed) => crossed.fmt(f),
             Self::FractionOfTime(column) => {
                 write!(f, "{column} has numbers with a fraction, and no unit")
             }

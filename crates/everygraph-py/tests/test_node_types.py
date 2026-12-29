@@ -42,6 +42,33 @@ def test_two_types_that_share_their_numbers_are_two_sets_of_nodes(tmp_path, form
         ("film", 1, 0), ("user", 1, 1), ("user", 3, 1), ("film", 2, 2), ("user", 2, 3)}
 
 
+@pytest.mark.parametrize("form", ["csv", "parquet"])
+def test_the_types_are_those_of_the_columns_of_their_names(tmp_path, form):
+    header = "film,user,rating"
+    ratings = [(1, 7, 5), (2, 7, 4)]
+    path = tmp_path / f"ratings.{form}"
+    if form == "parquet":
+        pq.write_table(pa.table(dict(zip(header.split(","), map(list, zip(*ratings)), strict=True))), path)
+    else:
+        path.write_text(f"{header}\n" + "".join(f"{f},{u},{r}\n" for f, u, r in ratings))
+
+    def nodes(*types, **ends):
+        g = eg.read(path, node_types=types, progress=False, **ends)
+        return [row[:2] for row in rows(g.nodes())]
+
+    assert nodes("user", "film") == [("user", 7), ("film", 1), ("film", 2)]
+    assert nodes("film", "user") == [("film", 1), ("film", 2), ("user", 7)]
+    assert nodes("film", "person") == [("film", 1), ("film", 2), ("person", 7)]
+    assert nodes("user", "film", source="user") == nodes("user", "film")
+    for types, ends, way in [(("user", "movie"), {}, ("movie", "user")),
+                             (("user", "film"), {"source": "film"}, ("film", "user")),
+                             (("user", "film"), {"target": "user"}, ("film", "user"))]:
+        with pytest.raises(ValueError) as e:
+            nodes(*types, **ends)
+        assert f'node_types=("{way[0]}", "{way[1]}")' in str(e.value)
+        assert nodes(*way, **ends)[-1] == ("user", 7)
+
+
 def test_an_identifier_of_two_types_is_refused_with_both(tmp_path):
     path = write_edges(tmp_path / "ratings.csv", RATINGS, header="user,film")
     g = eg.read(path, node_types=TYPES, progress=False)
@@ -57,7 +84,7 @@ def test_an_identifier_of_two_types_is_refused_with_both(tmp_path):
     assert rows(films) == rows(g.pagerank(personalize=[("film", "1"), ("film", "2")], progress=False))
 
 
-@pytest.mark.parametrize("types", [("Film noir", "user"), ("Città", "电影"), ('the "best"', "a\\b")])
+@pytest.mark.parametrize("types", [("Film noir", "person"), ("Città", "电影"), ('the "best"', "a\\b")])
 def test_a_type_has_any_name(tmp_path, types):
     csv = write_edges(tmp_path / "ratings.csv", RATINGS, header="user,film")
     parquet = tmp_path / "ratings.parquet"

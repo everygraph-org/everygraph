@@ -18,7 +18,7 @@ use super::{
 use crate::table::EdgeTable as _;
 use crate::text::{
     Comments, Compression, Delimiter, FirstLine, IdType, Layout, NodeTypes, NodesLayout, time_of,
-    weight_of,
+    types_of_ends, weight_of,
 };
 
 const ONE: NonZeroUsize = NonZeroUsize::MIN;
@@ -77,7 +77,7 @@ impl<F: Files> ParquetTable<F> {
         let nodes = (of_nodes > 0)
             .then(|| open(&files, 0, &first))
             .transpose()?;
-        let mut layout = layout(&edges, options);
+        let mut layout = layout(&edges, options)?;
         layout.nodes = nodes.as_ref().map(|nodes| NodesLayout {
             columns: nodes.names.clone(),
             id: nodes.picked.source,
@@ -306,8 +306,17 @@ fn grow<T>(v: &mut Vec<T>, more: usize) {
 }
 
 /// The layout that the first file of `edges` settles, read as `options` ask.
-fn layout(edges: &Opened, options: &ParquetOptions) -> Layout {
+fn layout(edges: &Opened, options: &ParquetOptions) -> Result<Layout, ParquetError> {
     let picked = &edges.picked;
+    let node_types = options.node_types.as_ref().map(|types| {
+        let ends = [picked.source, picked.target].map(|at| edges.names[at].as_str());
+        let asked = options.source.is_some() || options.target.is_some();
+        let names = types_of_ends(types, ends, asked).map_err(ParquetError::CrossedType)?;
+        Ok::<_, ParquetError>(NodeTypes {
+            names,
+            declared: false,
+        })
+    });
     let mut layout = Layout {
         compression: Compression::None,
         delimiter: Delimiter::Auto,
@@ -330,16 +339,13 @@ fn layout(edges: &Opened, options: &ParquetOptions) -> Layout {
         extra: Vec::new(),
         ids: picked.plan.roles.map(|role| role.ids().into()),
         ids_asked: options.ids == IdType::String,
-        node_types: options.node_types.clone().map(|names| NodeTypes {
-            names,
-            declared: false,
-        }),
+        node_types: node_types.transpose()?,
         one_set: false,
         on_invalid: options.on_invalid,
         nodes: None,
     };
     layout.one_set = layout.node_types.is_none() && !layout.names_direction();
-    layout
+    Ok(layout)
 }
 
 /// What the files after the first are asked for, whose columns are `layout`.

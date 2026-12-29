@@ -262,7 +262,8 @@ Options
   --node-id COLUMN      its column of identifiers (default: id, node, else the
                         first)
   --node-types NAME,NAME    the source and the target are two types of node, as
-                        user,film: the same identifier in both is two nodes
+                        user,film: the same identifier in both is two nodes.
+                        Columns of these two names are the source and the target
   --directed            the edges have a direction
   --undirected          they do not (default unless a comment at the head says
                         directed, or the names of the two columns do)

@@ -133,7 +133,8 @@ use everygraph_core::{
 };
 
 pub use format::Format;
-pub(crate) use header::source_and_target;
+pub use header::CrossedType;
+pub(crate) use header::{ends_of_types, source_and_target, types_of_ends};
 pub use nameless::{Nameless, Reading};
 pub use number::{Decimal, Numbers, Unclear};
 pub use options::{

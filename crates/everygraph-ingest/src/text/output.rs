@@ -8,6 +8,7 @@ use std::ops::Range;
 
 use everygraph_core::{InsufficientBudget, ReadError};
 
+use super::header::CrossedType;
 use super::parse::EXCERPT;
 use super::{
     Comments, Compression, Delimiter, Format, Ids, Layout, Reading, Strings, TimeFormat, Unclear,
@@ -496,6 +497,8 @@ pub enum TextError {
     /// One column was asked for as the source and as the target: every row would be a
     /// self-loop.
     SameColumn(String),
+    /// A type of node has the name of the column of the other end.
+    CrossedType(CrossedType),
     /// Rows were invalid and [`OnInvalid::Refuse`] was in force.
     InvalidRows(Box<Summary>),
     /// The budget does not hold the sample the layout is settled from
@@ -571,6 +574,7 @@ impl fmt::Display for TextError {
             Self::Nameless { names, layout, .. } => f.write_str(&nameless(*names, layout.columns)),
             Self::NoColumnLeft(columns) => f.write_str(&no_column_left(*columns)),
             Self::SameColumn(name) => f.write_str(&same_column(name)),
+            Self::CrossedType(crossed) => crossed.fmt(f),
             Self::InvalidRows(summary) => match summary.invalid_rows {
                 1 => f.write_str("1 line is not a valid row"),
                 n => write!(f, "{n} lines are not valid rows"),

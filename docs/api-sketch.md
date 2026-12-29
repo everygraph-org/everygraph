@@ -349,7 +349,8 @@ Each is written once and holds everywhere. § 3 says only what is particular to 
 - **Two types of node in one table** (ADR 0038), such as users and films that both count
   from 1. `node_types=("user", "film")`, `--node-types user,film`: each column has its own
   identifiers. A name is any text of 1 to 255 bytes, such as `Film noir` or `Città`, without a
-  control character, `:`, `,` or a blank at its ends. Without the option the two columns are one
+  control character, `:`, `,` or a blank at its ends. Where both are names of columns, these are the
+  ends. Without the option the two columns are one
   set, and the summary says so, with the option. In a graph with types:
   - a node is `("film", 1)`, or `film:1` on the command line and in a file of nodes. The type
     may be left out where only one type has the identifier. Where two have it, the call is

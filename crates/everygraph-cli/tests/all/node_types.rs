@@ -184,6 +184,60 @@ fn two_types_keep_identifiers_of_their_own_type() {
     assert!(rows.iter().all(|row| row["node"].is_string()), "{rows:?}");
 }
 
+/// Where both names are those of columns, these are the ends, in the order of the names, also
+/// between blanks, where a line of words is else a row. A direction that the names of the header say
+/// stays. A name of the other end's column is refused, with the option that is right.
+#[test]
+fn the_types_are_those_of_the_columns_of_their_names() {
+    let ends = |name: &str, text: &str, options: &[&str]| {
+        let dir = dir("node-types", name);
+        fs::write(dir.join("t.csv"), text).unwrap();
+        let out = run(
+            &dir,
+            &[&["ingest", "t.csv", "--out", "g.eg"], options].concat(),
+        );
+        let said = stderr(&out);
+        if out.status.code() != Some(0) {
+            assert_eq!(out.status.code(), Some(2), "{said}");
+            let ways = said.split_once("Ways forward:\n").unwrap().1;
+            return Err(ways.lines().next().unwrap().trim().to_owned());
+        }
+        let is_directed = said.contains("directed (from the column names");
+        Ok((edges(&dir), is_directed))
+    };
+    let films = "film,user,rating\n1,7,5\n2,7,4\n";
+    let from_user = vec!["user,7,film,1".to_owned(), "user,7,film,2".to_owned()];
+    let from_film = vec!["film,1,user,7".to_owned(), "film,2,user,7".to_owned()];
+    let types = |names| ["--node-types", names];
+    let read = |name, text, names| ends(name, text, &types(names)).unwrap().0;
+    assert_eq!(read("columns-0", films, "user,film"), from_user);
+    assert_eq!(read("columns-1", films, "film,user"), from_film);
+    let blanks = films.replace(',', " ");
+    assert_eq!(read("columns-2", &blanks, "user,film"), from_user);
+    // Neither, or one that is of its own end: by position.
+    for (name, names) in [("columns-3", "person,item"), ("columns-4", "Film,item")] {
+        let [source, target] = names.split_once(',').map(<[_; 2]>::from).unwrap();
+        let expected = [1, 2].map(|film| format!("{source},{film},{target},7"));
+        assert_eq!(read(name, films, names), expected);
+    }
+    assert_eq!(
+        ends("columns-5", "payer,payee\n1,7\n", &types("payee,payer")).unwrap(),
+        (vec!["payer,1,payee,7".to_owned()], true)
+    );
+    let given = |names, end| [&types(names)[..], end].concat();
+    let source_film = given("film,user", &["--source", "film"]);
+    assert_eq!(ends("columns-6", films, &source_film).unwrap().0, from_film);
+    for (at, asked, way) in [
+        (7, given("user,movie", &[]), "movie,user"),
+        (8, given("movie,film", &[]), "film,movie"),
+        (9, given("user,film", &["--source", "film"]), "film,user"),
+        (10, given("user,film", &["--target", "user"]), "film,user"),
+    ] {
+        let refused = ends(&format!("columns-{at}"), films, &asked).unwrap_err();
+        assert_eq!(refused, format!("--node-types {way}"));
+    }
+}
+
 /// One address in two cases is one node of a type whose identifiers are all addresses, and two of
 /// a type that has a name beside them.
 #[test]
@@ -325,7 +379,7 @@ fn an_identifier_with_a_backslash_comes_back_with_its_type() {
 fn a_type_has_any_name() {
     let longest = "\u{e9}".repeat(127) + "x";
     let pairs = [
-        ["Film noir", "user"],
+        ["Film noir", "person"],
         ["Citt\u{e0}", "\u{96fb}\u{5f71}"],
         [r#"the "best" of $HOME"#, r"it's c\n"],
         ["-n", &longest],

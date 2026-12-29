@@ -24,7 +24,9 @@ use serde_json::{Value, json};
 
 use super::engine::apart;
 use super::{Message, Warning, Way};
-use crate::build::{Asked, Settled, column_option, settled, text_option, unit_option};
+use crate::build::{
+    Asked, Settled, column_option, settled, text_option, types_option, unit_option,
+};
 use crate::reading::header_option;
 use crate::render::Surface;
 use crate::text::{
@@ -231,12 +233,12 @@ pub fn invalid_input(e: &BuildError, asked: &Asked, budget: u64) -> Option<Messa
     let mut message = refused_input(e, asked, budget)?;
     let of_text = |e: &TextError| match e {
         TextError::Damaged { .. } => "CorruptFile",
-        TextError::SameColumn(_) => "UsageError",
+        TextError::SameColumn(_) | TextError::CrossedType(_) => "UsageError",
         _ => "InvalidInput",
     };
     let of_parquet = |e: &ParquetError| match e {
         ParquetError::InvalidInput(_) => "CorruptFile",
-        ParquetError::SameColumn(_) => "UsageError",
+        ParquetError::SameColumn(_) | ParquetError::CrossedType(_) => "UsageError",
         _ => "InvalidInput",
     };
     let (class, path) = match e {
@@ -881,6 +883,17 @@ impl<'a> Read<'a> {
                         "",
                     )])
             }
+            TextError::CrossedType(crossed) => {
+                let mut asked = self.asked.clone();
+                let ways = asked.text.node_types.as_mut().map(|types| {
+                    types.reverse();
+                    types_option(types).1
+                });
+                let ways = ways.map(|command| Way::new(&command, &asked.again(), ""));
+                self.cannot(e)
+                    .key("column", crossed.column.as_str())
+                    .ways(ways.into_iter().collect())
+            }
             TextError::NoColumnLeft(columns) => {
                 // Of more than two columns none can be left out that is known to be an end.
                 let ends = Way::new(
@@ -961,6 +974,7 @@ impl<'a> Read<'a> {
             ParquetError::Nameless(readings) => return self.nameless(e, readings, None),
             ParquetError::NoColumnLeft(columns) => TextError::NoColumnLeft(*columns),
             ParquetError::SameColumn(name) => TextError::SameColumn(name.clone()),
+            ParquetError::CrossedType(crossed) => TextError::CrossedType(crossed.clone()),
             ParquetError::UnitOfDates(column) => TextError::UnitOfDates {
                 column: column.clone(),
             },

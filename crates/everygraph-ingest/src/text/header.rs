@@ -7,6 +7,8 @@
 //! is taken for a header; the table of its cases is there and in
 //! `docs/spec/graph-semantics.md` § 2.3.
 
+use std::fmt;
+
 use super::detect::Line;
 use super::head::count;
 use super::options::FirstLine;
@@ -117,6 +119,75 @@ pub(crate) fn source_and_target<'n>(
         or(asked[0], source, target, asked[1]),
         or(asked[1], target, source, asked[0]),
     ]
+}
+
+/// The columns of these `names` that two `types` of node are called after, each the only one of its
+/// name: the source and the target in the order of the types, but where the names say the opposite
+/// direction. `None` where one of the two is not there, or is not free.
+pub(crate) fn ends_of_types<'n>(
+    types: &[String; 2],
+    has_other_role: impl Fn(usize) -> bool,
+    names: impl Iterator<Item = &'n str> + Clone,
+) -> Option<[usize; 2]> {
+    let named = |of_type: &String| {
+        let same = |(_, name): &(usize, &str)| name.eq_ignore_ascii_case(of_type);
+        let mut found = names.clone().enumerate().filter(same);
+        let one = found.next()?;
+        (found.next().is_none() && !has_other_role(one.0)).then_some(one)
+    };
+    let [(source, of_source), (target, of_target)] = [named(&types[0])?, named(&types[1])?];
+    (source != target).then(|| match say_direction(of_target, of_source) {
+        true => [target, source],
+        false => [source, target],
+    })
+}
+
+/// A type of node for one end of the edges that has the name of the column of the other end.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CrossedType {
+    /// The name of that column.
+    pub column: String,
+    /// Whether it is the source.
+    pub is_source: bool,
+}
+
+impl fmt::Display for CrossedType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let [own, other] = match self.is_source {
+            true => ["source", "target"],
+            false => ["target", "source"],
+        };
+        let name = &self.column;
+        write!(
+            f,
+            "its {own} is the column {name}, and the type of the {other} is named {name}"
+        )
+    }
+}
+
+/// The types of node of the source and of the target, which are columns of the names `ends`, `types`
+/// being those given: in that order, or in the other where no end was `asked` for and
+/// [`ends_of_types`] followed the direction of the names.
+pub(crate) fn types_of_ends(
+    types: &[String; 2],
+    ends: [&str; 2],
+    asked: bool,
+) -> Result<[String; 2], CrossedType> {
+    let is_of_other = [0, 1].map(|end| {
+        let is = |name: &str| types[end].eq_ignore_ascii_case(name);
+        is(ends[1 - end]) && !is(ends[end])
+    });
+    if is_of_other == [true; 2] && !asked {
+        let [source, target] = types.clone();
+        return Ok([target, source]);
+    }
+    match is_of_other.iter().position(|&is| is) {
+        None => Ok(types.clone()),
+        Some(end) => Err(CrossedType {
+            column: ends[1 - end].to_owned(),
+            is_source: end == 1,
+        }),
+    }
 }
 
 /// What the first of the records `lines` is, whether a header and how that is known, the fields
