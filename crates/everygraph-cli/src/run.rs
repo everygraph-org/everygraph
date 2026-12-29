@@ -40,7 +40,7 @@ use everygraph_kernels::operation::{ArgError, NodeList, Representation, Type, Va
 use everygraph_kernels::result::Domain;
 use serde_json::{Value, json};
 
-use crate::args::{Common, Planned};
+use crate::args::{Common, Planned, Threads};
 use crate::facts::{fact_json, facts_text, summary_json};
 use crate::failure::{self, Failure};
 use crate::graph;
@@ -61,6 +61,7 @@ pub(crate) struct Args {
     graph: PathBuf,
     top: Option<usize>,
     dry_run: bool,
+    on: Threads,
     common: Common,
 }
 
@@ -95,6 +96,7 @@ fn parse(matches: &ArgMatches, verb: Verb) -> Result<Args, clap::Error> {
         top: sub.try_get_one::<usize>("top").ok().flatten().copied(),
         dry_run: verb == Verb::Explain
             || sub.try_get_one::<bool>("dry-run").ok().flatten() == Some(&true),
+        on: Threads::from_arg_matches(sub)?,
         common: match verb {
             Verb::Run => Common::from_arg_matches(sub)?,
             Verb::Explain => Planned::from_arg_matches(sub)?.into(),
@@ -191,7 +193,7 @@ fn call_of(args: &Args, machine: &Machine, at: &Watched) -> Result<u8, Failure> 
     }
     // The process's ledger: the budget asked for, or the default now, or none where the
     // system reports no memory figure (P-11).
-    let cores = common.threads.unwrap_or(machine.cores).get();
+    let cores = args.on.threads.unwrap_or(machine.cores).get();
     let asked = crate::machine::within(common.memory.as_ref(), machine.memory.as_ref(), cores)
         .map_err(Failure::on_existing_file)?;
     let process =
@@ -365,7 +367,7 @@ fn planned<T>(
         .one_call(&budget, printing);
     let request = Request {
         memory: asked,
-        threads: args.common.threads.map(|t| (t, Origin::Argument)),
+        threads: args.on.threads.map(|t| (t, Origin::Argument)),
         output: out.filter(|_| shared).unwrap_or(0),
         keep: args.asked.keep,
         ..Request::default()

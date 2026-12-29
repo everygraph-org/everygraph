@@ -29,12 +29,12 @@ use crate::render::{Style, WIDTH};
 /// A budget above the machine's memory in all is a usage error (P-16).
 pub(crate) fn request(args: &Args, machine: &planner::Machine) -> Result<(Request, u64), Failure> {
     let asked = args.common.memory.as_ref();
-    let threads = args.common.threads.unwrap_or(machine.cores).get();
+    let threads = args.on.threads.unwrap_or(machine.cores).get();
     let given = crate::machine::within(asked, machine.memory.as_ref(), threads)?;
     let process = budget::given_or_default(given, machine.memory.as_ref(), threads);
     let request = Request {
         memory: given.zip(asked.map(|given| given.origin)),
-        threads: args.common.threads.map(|t| (t, Origin::Argument)),
+        threads: args.on.threads.map(|t| (t, Origin::Argument)),
         ..Request::default()
     };
     Ok((request, process.unwrap_or(budget::NO_LIMIT)))
