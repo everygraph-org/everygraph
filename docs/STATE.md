@@ -24,6 +24,14 @@ tests of a lane take twice as long, below 12 GB of free memory, or with `cpu som
 25 %. The owner sees no partial measurement: the work of the plan comes first, and the full
 comparisons once, at the end (#100).
 
+**From 29 December, 13:30: what is open is finished, and no new theme starts,** while the owner orders
+some choices of the product again (the monitor session). To finish and merge: #1190, #1191 and the third
+part of #984, the memory of a Parquet file with very many row groups, #1189, #1193. Reviews and checks as
+always, and bugs go first. Not started: #839, #1025, #450, #722, the disk of #1022 (parked on the local
+branch `1022-disk`), what follows #1193 in #438, and any other theme. A lane that ends stays free. The
+issues, the ROADMAP and the ADRs stay as they are until the choices come: the first work is then the
+clean-up of the plan.
+
 ## In flight
 
 - **The blocks before the trial of the package** (`docs/ROADMAP.md`, "The queues"): a pull request
