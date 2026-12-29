@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! Hexadecimal addresses and UUIDs in any case (`docs/api-sketch.md` § 2.2): one address in two
-//! cases is one node, from a text and from Parquet, when every identifier has that form.
+//! cases is one node, from a text and from Parquet, when every identifier of a column has that
+//! form.
 
 use std::sync::Arc;
 
@@ -156,34 +157,37 @@ fn one_address_in_two_cases_is_one_node() {
     }
 }
 
-/// One identifier of another form, wherever it is, leaves the column as it is written: no row is
-/// refused or left out for it, and an address in two cases is then two nodes. The same for a
-/// caller that asked for text.
+/// The nodes of `rows`, each in the case of `written`.
+fn nodes(rows: &[[String; 2]], written: impl Fn(&String) -> String) -> Vec<String> {
+    let nodes: std::collections::BTreeSet<_> = rows.iter().flatten().map(written).collect();
+    nodes.into_iter().collect()
+}
+
+/// One identifier of another form in each column, wherever it is, leaves the addresses as they
+/// are written: no row is refused or left out for it, and an address in two cases is then two
+/// nodes. The same for a caller that asked for text.
 #[test]
-fn one_name_among_addresses_leaves_them_as_they_are_written() {
+fn one_name_among_the_addresses_of_each_column_leaves_them_as_they_are_written() {
     let rows: Vec<_> = (0..6000_u32)
         .map(|n| [address(n), address(n + 1)])
         .collect();
-    let mut rows = mixed(&rows);
-    let addresses = as_csv(&rows);
+    let rows = mixed(&rows);
     let as_text = TextOptions {
         ids: IdType::String,
         ..TextOptions::default()
     };
-    let mut nodes = std::collections::BTreeSet::new();
-    nodes.extend(rows.iter().flatten().cloned());
-    let (bytes, report) = of_text(&addresses, &as_text);
+    let (bytes, report) = of_text(&as_csv(&rows), &as_text);
     let stored = read_back(&bytes);
     assert_eq!(stored.parameters["ids"], "as_written");
     assert_eq!(
         (stored.keys.len(), report.remarks.lowered),
-        (nodes.len(), false)
+        (nodes(&rows, String::clone).len(), false)
     );
     // Beyond the first keys, which say the form.
-    for at in [0, 5999] {
-        let last = std::mem::replace(&mut rows[at][1], "Exchange Wallet".to_owned());
-        let mut nodes = std::collections::BTreeSet::new();
-        nodes.extend(rows.iter().flatten().cloned());
+    for at in [[0, 0], [5999, 5999], [0, 5999]] {
+        let mut rows = rows.clone();
+        rows[at[0]][0] = "Exchange Wallet".to_owned();
+        rows[at[1]][1] = "Exchange Wallet".to_owned();
         for on_invalid in [OnInvalid::Refuse, OnInvalid::Skip] {
             let options = TextOptions {
                 on_invalid,
@@ -192,12 +196,78 @@ fn one_name_among_addresses_leaves_them_as_they_are_written() {
             for (bytes, report) in [of_text(&as_csv(&rows), &options), graph(&as_parquet(&rows))] {
                 let mut keys = read_back(&bytes).keys;
                 keys.sort_unstable();
-                assert!(keys.iter().eq(&nodes), "{at}");
-                assert_eq!((report.rejected, report.edges), (0, 6000));
+                assert_eq!(keys, nodes(&rows, String::clone), "{at:?}");
+                assert_eq!(report.rejected, 0);
                 assert!(!report.remarks.lowered);
             }
         }
-        rows[at][1] = last;
+    }
+}
+
+/// The form is that of a column: beside names, or addresses of another length, the addresses of a
+/// column that has nothing else are in lowercase and looked up in any case. The other column keeps
+/// its names as they are, and an address in it is the same node.
+#[test]
+fn a_column_of_addresses_is_one_beside_names_and_hashes() {
+    let hash = |n: u32| format!("0x{:064X}", u128::from(n) * 0xABCD_EF01_2345_6789);
+    let name =
+        |n: u32| ["Binance".to_owned(), "KRAKEN".to_owned(), hash(n)][n as usize % 3].clone();
+    let late = |n: u32| match n {
+        5000.. => name(n),
+        _ => address(n + 1),
+    };
+    let lower = |id: &String| match id.starts_with("0x") {
+        true => id.to_lowercase(),
+        false => id.clone(),
+    };
+    let as_is = |id: &String| match id.len() {
+        66 => id.clone(),
+        _ => lower(id),
+    };
+    type Of<'a> = &'a dyn Fn(u32) -> String;
+    let cases: [(Of<'_>, Of<'_>, &dyn Fn(&String) -> String); 5] = [
+        (&address, &name, &as_is),
+        (&name, &address, &as_is),
+        // Beyond the first keys.
+        (&address, &late, &as_is),
+        (&address, &hash, &lower),
+        (&uuid, &address, &lower),
+    ];
+    for (at, (source, target, expected)) in cases.into_iter().enumerate() {
+        let rows: Vec<_> = (0..6000_u32).map(|n| [source(n), target(n)]).collect();
+        // Names in uppercase are other names.
+        let two_cases: Vec<_> = (rows.iter().zip(mixed(&rows)))
+            .map(|(row, upper)| {
+                let of = |k: usize| match row[k].starts_with("0x") || row[k].len() == 36 {
+                    true => upper[k].clone(),
+                    false => row[k].clone(),
+                };
+                [of(0), of(1)]
+            })
+            .collect();
+        let uuids = |id: &String| match id.len() {
+            36 => id.to_lowercase(),
+            _ => expected(id),
+        };
+        for (bytes, report) in [
+            of_text(&as_csv(&two_cases), &TextOptions::default()),
+            graph(&as_parquet(&two_cases)),
+        ] {
+            let mut keys = read_back(&bytes).keys;
+            keys.sort_unstable();
+            assert_eq!(keys, nodes(&two_cases, uuids), "{at}");
+            assert!(report.remarks.lowered);
+            let file = Container::open(MemorySource::new(&bytes[..])).unwrap();
+            let budget = Budget::unlimited();
+            let ids = Dictionary::open(&budget, |name| file.find(name)).unwrap();
+            ids.verify().unwrap();
+            let of = |id: &str| ids.lookup(Key::from(id)).unwrap();
+            for [s, t] in &two_cases {
+                assert!(of(s).is_some() && of(s) == of(&uuids(s)), "{at}: {s}");
+                assert!(of(t).is_some() && of(t) == of(&uuids(t)), "{at}: {t}");
+            }
+            assert_eq!(of("BINANCE"), None);
+        }
     }
 }
 

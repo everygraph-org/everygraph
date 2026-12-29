@@ -5,6 +5,8 @@
 
 use std::fmt;
 use std::ops::Range;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use everygraph_core::usize_of;
 
@@ -381,6 +383,119 @@ impl Detector {
     }
 }
 
+/// The most bytes of the text of a hexadecimal or UUID identifier: 128 digits after `0x`.
+pub(super) const LONGEST_ADDRESS: usize = 130;
+
+/// The forms, hexadecimal or UUID, that are in lowercase in a dictionary of text, among keys of
+/// other forms: those that every key of a column of the input has. A key of such a form is an
+/// address wherever it stands.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Lowercase([Option<KeyKind>; 4]);
+
+impl Lowercase {
+    pub(crate) const BYTES: usize = 16;
+
+    pub(crate) const fn is_empty(&self) -> bool {
+        self.0[0].is_none()
+    }
+
+    /// `key`, in lowercase in `buf` where it has one of the forms.
+    pub(crate) fn key<'k>(&self, key: Key<'k>, buf: &'k mut [u8; LONGEST_ADDRESS]) -> Key<'k> {
+        let has = |form: KeyKind| form.accepts(IdColumnType::Utf8, key);
+        match key {
+            Key::Bytes(text) if self.0.into_iter().flatten().any(has) => {
+                let buf = &mut buf[..text.len()];
+                buf.copy_from_slice(text);
+                buf.make_ascii_lowercase();
+                Key::Bytes(buf)
+            }
+            _ => key,
+        }
+    }
+
+    /// Each form as a kind of keys, then zeros.
+    pub(crate) fn encode(&self) -> [u8; Self::BYTES] {
+        let mut bytes = [0; Self::BYTES];
+        for (to, form) in bytes.chunks_exact_mut(4).zip(self.0.iter().flatten()) {
+            to.copy_from_slice(&form.encode());
+        }
+        bytes
+    }
+
+    pub(crate) fn decode(bytes: &[u8]) -> Option<Self> {
+        let forms = bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|form| **form != [0; 4]);
+        let mut forms = forms.map(|form| KeyKind::decode(*form));
+        let decoded = Self(std::array::from_fn(|_| forms.next().flatten()));
+        let are_addresses = decoded.0.iter().flatten().all(|form| form.is_address());
+        (are_addresses && decoded.encode() == *bytes).then_some(decoded)
+    }
+}
+
+/// What the keys of each column of an input of text are, as they are met: the source, the
+/// target, and the column of a table of nodes.
+#[derive(Debug, Default)]
+pub(super) struct Forms {
+    /// The form of a first key of each: hexadecimal, a UUID, or none.
+    first: [OnceLock<Option<KeyKind>>; 3],
+    /// Whether another key has not that form.
+    mixed: [AtomicBool; 3],
+}
+
+impl Forms {
+    /// Those of columns whose keys are all taken for `kind`.
+    pub(super) fn of(kind: KeyKind) -> Self {
+        let forms = Self::default();
+        if kind != KeyKind::Bytes {
+            for first in &forms.first {
+                first.get_or_init(|| Some(kind).filter(|kind| kind.is_address()));
+            }
+        }
+        forms
+    }
+
+    /// The place of column `at` of a block that has `columns` of them.
+    pub(super) const fn place(at: usize, columns: usize) -> usize {
+        if columns == 1 { 2 } else { at }
+    }
+
+    /// Looks at `key`, of the column at `place`.
+    pub(super) fn see(&self, place: usize, key: Key<'_>) {
+        let form = self.first[place].get_or_init(|| {
+            let kind = KeyKind::detect(IdColumnType::Utf8, [key]);
+            Some(kind).filter(|kind| kind.is_address())
+        });
+        if form.is_some_and(|form| !form.accepts(IdColumnType::Utf8, key)) {
+            self.is_mixed(place);
+        }
+    }
+
+    /// A key of the column at `place` has not the form of the first.
+    pub(super) fn is_mixed(&self, place: usize) {
+        self.mixed[place].store(true, Ordering::Relaxed);
+    }
+
+    /// The forms that every key of a column has. They do not depend on the order in which the
+    /// keys were met.
+    pub(super) fn of_whole_columns(&self) -> Lowercase {
+        let mut whole = Lowercase::default();
+        for (first, mixed) in self.first.iter().zip(&self.mixed) {
+            let form = first.get().copied().flatten();
+            let form = form.filter(|_| !mixed.load(Ordering::Relaxed));
+            if form.is_some()
+                && !whole.0.contains(&form)
+                && let Some(free) = whole.0.iter_mut().find(|free| free.is_none())
+            {
+                *free = form;
+            }
+        }
+        whole
+    }
+}
+
 impl KeyKind {
     /// Chooses the kind of a column from a sample of its keys: the first
     /// [`SAMPLE_SIZE`] keys of the input in input order, so that the choice is the same
@@ -392,6 +507,11 @@ impl KeyKind {
             detector.add(key);
         }
         detector.kind()
+    }
+
+    /// Whether the keys are hexadecimal or UUIDs, which name the same in any case.
+    pub(crate) const fn is_address(self) -> bool {
+        matches!(self, Self::Hex { .. } | Self::Uuid)
     }
 
     /// Length of the normalized keys, or `None` for [`KeyKind::Bytes`].
