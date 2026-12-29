@@ -29,6 +29,8 @@ OTHERS = {
     "crates/everygraph-py/pyproject.toml": ({"README.md"}, "its own, a file of the package"),
     "crates/everygraph-py/tests/conftest.py":
         ({"docs", "ux-contract.md"}, "the schemas alone: a change of one runs every test"),
+    "crates/everygraph-py/tests/test_operations.py":
+        ({"docs", "api-sketch.md"}, "the measures of `top`; no test of nextest: ci.yml runs it on a push of that document"),
     "crates/everygraph-py/tests/test_quick_start.py": ({"README.md"}, "no document of `is_document`"),
     "crates/everygraph-cli/tests/all/parquet.rs": ({"README.md"}, "a file beside the data, which the test makes"),
     "crates/everygraph-bench/src/datasets/markdown.rs": ({"README.md"}, "datasets/README.md, which is none either"),
