@@ -245,10 +245,9 @@ g, other = eg.open(sys.argv[1]), eg.open(sys.argv[1])
 kept, let_go = [], []
 
 
+# A lambda that goes with its last reference: a CPython without the GIL frees a function in a
+# collection only.
 class Call:
-    """A lambda that goes with its last reference: a CPython without the GIL frees a function
-    in a collection only."""
-
     def __init__(self, run):
         self.run = run
 
