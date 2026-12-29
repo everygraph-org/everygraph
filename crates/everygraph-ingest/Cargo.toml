@@ -24,6 +24,8 @@ ruzstd = { version = "0.9.1", default-features = false, features = ["std", "hash
 xxhash-rust = { version = "0.8.21", default-features = false, features = ["xxh3"] }
 # Snappy, the codec most Parquet writers use by default. Pure Rust, no dependencies.
 snap = "1.1"
+# The search for a quote or a line break, many bytes at a time. Pure Rust, no dependencies.
+memchr = "2.8"
 # Files, maps and the atomic rename, for module `native` only: the crate itself builds
 # for wasm32 without it.
 everygraph-io = { path = "../everygraph-io", optional = true }

@@ -5,8 +5,11 @@
 use std::ops::Range;
 
 use everygraph_core::widen;
+use memchr::{memchr, memchr_iter, memrchr};
 
 use super::fast::FastRow;
+use super::records::{End, Quote, Records};
+use super::tuning::Tuning;
 use super::{
     Batch, Delimiter, IdType, Layout, LeadingZeros, Problem, ProblemKind, Remarks, TextOptions,
     Times, find, time,
@@ -125,6 +128,7 @@ impl Strings {
     }
 
     /// Appends the text of `field` of `line`.
+    #[inline]
     fn push(&mut self, line: &[u8], field: Field) {
         if field.escaped {
             self.bytes.extend(field.unescaped(line));
@@ -172,12 +176,9 @@ impl Field {
     }
 }
 
-/// The bytes of the longest line of `text`.
-fn longest_line(text: &[u8]) -> usize {
-    text.split(|&b| b == b'\n')
-        .map(<[u8]>::len)
-        .max()
-        .unwrap_or(0)
+/// The lines of a record: a quoted cell may hold line breaks.
+pub(super) fn lines_of(record: &[u8]) -> u64 {
+    1 + widen(memchr_iter(b'\n', record).count())
 }
 
 pub(super) const fn is_blank(b: u8) -> bool {
@@ -190,39 +191,56 @@ pub(super) fn is_empty(line: &[u8], delimiter: Option<u8>) -> bool {
     line.iter().all(|&b| is_blank(b) && Some(b) != delimiter)
 }
 
-/// Splits `line` into its fields (at runs of blanks when `delimiter` is `None`) and gives
-/// each to `visit`, in order.
+/// Splits `line`, a record without its line end, into its fields (at runs of blanks when
+/// `delimiter` is `None`) and gives each to `visit`, in order.
 ///
-/// Blanks around a field are not part of it. A field that starts with `"` is quoted. With
-/// tabs and with blanks it is so only when its closing quote ends it too: any other is
-/// read as it is written, and no line is malformed.
+/// Blanks around a field are not part of it. A field that starts with `"` is quoted, as
+/// [`Records::quote`] says; one that is not makes the line malformed, but with tabs and with
+/// blanks, where it is read as it is written. Returns whether there is one of these whose quote
+/// nothing closes.
 pub(super) fn each_field(
     line: &[u8],
     delimiter: Option<u8>,
     mut visit: impl FnMut(Field),
-) -> Result<(), (ProblemKind, Range<usize>)> {
-    let strict = !matches!(delimiter, None | Some(b'\t'));
+) -> Result<bool, (ProblemKind, Range<usize>)> {
+    let records = Records::of_lines(delimiter);
     let blank = |b: u8| is_blank(b) && Some(b) != delimiter;
     let n = line.len();
-    let mut i = 0;
+    let (mut i, mut open) = (0, false);
     loop {
         let mut start = i;
         while start < n && blank(line[start]) {
             start += 1;
         }
         if start == n && delimiter.is_none() {
-            return Ok(());
+            return Ok(open);
         }
-        let whole = if line.get(start) == Some(&b'"') {
-            match quoted(line, start, delimiter) {
-                Ok(found) => Some(found),
-                Err(fault) if strict => return Err(fault),
-                Err(_) => None,
+        let mut quoted = None;
+        if line.get(start) == Some(&b'"') {
+            match records.quote(line, start + 1, true, false) {
+                Quote::Cell {
+                    close,
+                    next,
+                    escaped,
+                } => {
+                    let field = Field {
+                        start: start + 1,
+                        end: close,
+                        escaped,
+                    };
+                    quoted = Some((field, next));
+                }
+                Quote::TextAfter(end) if records.is_strict() => {
+                    return Err((ProblemKind::TextAfterQuote, start..end));
+                }
+                Quote::TextAfter(_) => {}
+                Quote::Unclosed | Quote::More if records.is_strict() => {
+                    return Err((ProblemKind::UnclosedQuote, start..n));
+                }
+                Quote::Unclosed | Quote::More => open = true,
             }
-        } else {
-            None
-        };
-        let (field, next) = whole.unwrap_or_else(|| {
+        }
+        let (field, next) = quoted.unwrap_or_else(|| {
             let rest = &line[start..];
             let end = match delimiter {
                 Some(d) => find(d, rest),
@@ -242,50 +260,10 @@ pub(super) fn each_field(
         });
         visit(field);
         if next == n {
-            return Ok(());
+            return Ok(open);
         }
         i = next + usize::from(delimiter.is_some());
     }
-}
-
-/// The quoted field of `line` whose opening quote is at `start`, and where the blanks after
-/// its closing quote end: at the delimiter, at the next field or at the end of the line.
-fn quoted(
-    line: &[u8],
-    start: usize,
-    delimiter: Option<u8>,
-) -> Result<(Field, usize), (ProblemKind, Range<usize>)> {
-    let n = line.len();
-    let mut escaped = false;
-    let mut at = start + 1;
-    let close = loop {
-        match find(b'"', &line[at..]) {
-            None => return Err((ProblemKind::UnclosedQuote, start..n)),
-            Some(k) if line.get(at + k + 1) == Some(&b'"') => {
-                escaped = true;
-                at += k + 2;
-            }
-            Some(k) => break at + k,
-        }
-    };
-    let mut end = close + 1;
-    while end < n && is_blank(line[end]) && Some(line[end]) != delimiter {
-        end += 1;
-    }
-    let ended = match line.get(end) {
-        Some(_) if delimiter.is_none() => end > close + 1,
-        Some(&b) => Some(b) == delimiter,
-        None => true,
-    };
-    if !ended {
-        return Err((ProblemKind::TextAfterQuote, start..end + 1));
-    }
-    let field = Field {
-        start: start + 1,
-        end: close,
-        escaped,
-    };
-    Ok((field, end))
 }
 
 /// A decimal integer below 2^64.
@@ -465,6 +443,8 @@ pub(super) struct Partial {
     room: usize,
     /// The fields of a line up to the last column used.
     fields: Vec<Field>,
+    /// Whether the last line has a quote that nothing closes in it: its record may go on.
+    open: bool,
     pub(super) counts: Counts,
     /// What its counts say beside the number of lines and rows.
     pub(super) say: Say,
@@ -497,6 +477,8 @@ impl Partial {
 #[derive(Debug)]
 pub(super) struct CompiledLayout {
     delimiter: Option<u8>,
+    /// Where the rows end.
+    pub(super) records: Records,
     /// The fields of every row, and whether the header has them, or the first row.
     fields: usize,
     header: bool,
@@ -519,7 +501,6 @@ pub(super) struct CompiledLayout {
     kept: usize,
     /// Message names of the columns used, by position.
     names: Vec<(usize, String)>,
-    max_line: usize,
     /// Keep at most this many problems per part (all are counted).
     max_problems: usize,
     /// The rows read 8 bytes at a time.
@@ -530,7 +511,7 @@ pub(super) struct CompiledLayout {
 type Reject = (ProblemKind, Option<usize>, Option<Range<usize>>);
 
 impl CompiledLayout {
-    pub(super) fn new(layout: &Layout, options: &TextOptions, max_line: usize) -> Self {
+    pub(super) fn new(layout: &Layout, options: &TextOptions, tuning: &Tuning) -> Self {
         let used = [layout.source, layout.target]
             .into_iter()
             .chain(layout.weight)
@@ -538,11 +519,13 @@ impl CompiledLayout {
             .chain(layout.kind)
             .chain(layout.extra.iter().copied());
         let highest = used.clone().max().unwrap_or(0);
+        let delimiter = match layout.delimiter {
+            Delimiter::Byte(d) => Some(d),
+            Delimiter::Auto | Delimiter::Whitespace => None,
+        };
         Self {
-            delimiter: match layout.delimiter {
-                Delimiter::Byte(d) => Some(d),
-                Delimiter::Auto | Delimiter::Whitespace => None,
-            },
+            delimiter,
+            records: Records::new(delimiter, tuning),
             fields: layout.columns,
             header: layout.header.is_some(),
             ids: layout.ids,
@@ -561,7 +544,6 @@ impl CompiledLayout {
             extra: layout.extra.clone(),
             kept: highest + 1,
             names: used.map(|i| (i, layout.column_name(i))).collect(),
-            max_line,
             max_problems: options.max_problems,
             fast: FastRow::new(layout),
         }
@@ -612,6 +594,7 @@ impl CompiledLayout {
             batch: self.empty_batch(rows, bytes),
             room: rows,
             fields: Vec::with_capacity(self.kept),
+            open: false,
             counts: Counts::default(),
             say: Say::All(None),
         }
@@ -635,7 +618,7 @@ impl CompiledLayout {
     /// The valid rows of `text`, whole lines, and what its lines count, parsed a row at a
     /// time in [`checking_bytes`](Self::checking_bytes).
     pub(super) fn check(&self, text: &[u8]) -> (u64, Counts) {
-        let mut part = self.partial(1, longest_line(text));
+        let mut part = self.partial(1, text.len().min(self.records.limit));
         let (mut rows, mut at) = (0, 0);
         while at < text.len() {
             at += self.parse_lines(&text[at..], &mut part);
@@ -648,7 +631,8 @@ impl CompiledLayout {
     /// What [`check`](Self::check) holds.
     pub(super) fn checking_bytes(&self, text: &[u8]) -> u64 {
         let lines = widen(text.split(|&b| b == b'\n').count());
-        self.partial_bytes(1, longest_line(text)) + self.problems_bytes(lines)
+        let longest = text.len().min(self.records.limit);
+        self.partial_bytes(1, longest) + self.problems_bytes(lines)
     }
 
     /// Parses `text`, whole lines the last of which may lack its line end, then counts
@@ -698,48 +682,54 @@ impl CompiledLayout {
             if rest.is_empty() {
                 break;
             }
-            let (raw, next) = match find(b'\n', rest) {
-                Some(k) => (&rest[..k], at + k + 1),
-                None => (rest, text.len()),
-            };
+            // Where the first line ends, until a quote in it says that the record goes on.
+            let mut len = find(b'\n', rest).map_or(rest.len(), |k| k + 1);
+            let mut is_line = true;
             let line_no = part.counts.lines;
-            if raw.len() > self.max_line {
-                self.reject(
-                    part,
-                    line_no,
-                    (
-                        ProblemKind::LineTooLong {
-                            limit: self.max_line,
-                        },
-                        None,
-                        None,
-                    ),
-                    &raw[..self.max_line],
-                );
-            } else {
+            let raw = loop {
+                let raw = rest[..len].strip_suffix(b"\n").unwrap_or(&rest[..len]);
+                if raw.len() > self.records.limit {
+                    let limit = self.records.limit;
+                    let too_long = (ProblemKind::LineTooLong { limit }, None, None);
+                    self.reject(part, line_no, too_long, &raw[..limit]);
+                    break raw;
+                }
                 let line = raw.strip_suffix(b"\r").unwrap_or(raw);
-                if !is_empty(line, self.delimiter) {
-                    if !part.fits(line.len()) {
-                        return at;
-                    }
-                    let rows = part.batch.len();
-                    match self.row(line, &mut part.fields, &mut part.batch) {
-                        Ok(()) if self.remarks => self.remark(line, part),
-                        Ok(()) => {}
-                        Err(reject) => {
-                            if reject.0 == ProblemKind::LeadingZero {
-                                let zeros = &mut part.counts.leading_zeros;
-                                zeros.rows += 1;
-                                zeros.identifiers += self.leading_zeros(line, &part.fields);
-                            }
-                            truncate(&mut part.batch, rows);
-                            self.reject(part, line_no, reject, line);
-                        }
+                if is_empty(line, self.delimiter) {
+                    break raw;
+                }
+                if !part.fits(line.len()) {
+                    return at;
+                }
+                let rows = part.batch.len();
+                let row = self.row(line, part);
+                if part.open && is_line {
+                    is_line = false;
+                    if let End::At(end) = self.records.end(rest, true)
+                        && end > len
+                    {
+                        truncate(&mut part.batch, rows);
+                        len = end;
+                        continue;
                     }
                 }
-            }
-            part.counts.lines += 1;
-            at = next;
+                match row {
+                    Ok(()) if self.remarks => self.remark(line, part),
+                    Ok(()) => {}
+                    Err(reject) => {
+                        if reject.0 == ProblemKind::LeadingZero {
+                            let zeros = &mut part.counts.leading_zeros;
+                            zeros.rows += 1;
+                            zeros.identifiers += self.leading_zeros(line, &part.fields);
+                        }
+                        truncate(&mut part.batch, rows);
+                        self.reject(part, line_no, reject, line);
+                    }
+                }
+                break raw;
+            };
+            part.counts.lines += if is_line { 1 } else { lines_of(raw) };
+            at += len;
         }
         at
     }
@@ -749,32 +739,33 @@ impl CompiledLayout {
     fn fast_rows(&self, text: &[u8], part: &mut Partial) -> usize {
         let Some(fast) = &self.fast else { return 0 };
         let first = part.batch.len();
-        let within = (part.room - first, self.max_line);
+        let within = (part.room - first, self.records.limit);
         let (rows, at) = fast.rows(text, within, &mut part.batch);
         truncate(&mut part.batch, first + rows);
         part.counts.lines += widen(rows);
         at
     }
 
-    /// Counts `text` as one more line of `part`, too long to have been read whole.
+    /// Counts `text` as one more record of `part`, too long to have been read whole.
     pub(super) fn overlong(&self, part: &mut Partial, text: &[u8]) {
         let line_no = part.counts.lines;
-        part.counts.lines += 1;
+        part.counts.lines += lines_of(text);
         self.reject(
             part,
             line_no,
             (
                 ProblemKind::LineTooLong {
-                    limit: self.max_line,
+                    limit: self.records.limit,
                 },
                 None,
                 None,
             ),
-            &text[..text.len().min(self.max_line)],
+            &text[..text.len().min(self.records.limit)],
         );
     }
 
-    fn reject(&self, part: &mut Partial, line: u64, (kind, column, span): Reject, text: &[u8]) {
+    fn reject(&self, part: &mut Partial, line: u64, reject: Reject, text: &[u8]) {
+        let (kind, column, span) = reject;
         let counts = &mut part.counts;
         counts.invalid += 1;
         let most = part.say.problems(self.max_problems);
@@ -782,12 +773,16 @@ impl CompiledLayout {
             super::grow_within(&mut counts.problems, 1, most);
             let row_without = self.row_without(column, text, &part.fields);
             let named = |i| self.names.iter().find(|&&(c, _)| c == i);
+            // Of a record of several lines, the one where the fault is.
+            let (before, rest) = text.split_at(span.as_ref().map_or(0, |span| span.start));
+            let start = memrchr(b'\n', before).map_or(0, |k| k + 1);
+            let end = memchr(b'\n', rest).map_or(text.len(), |k| before.len() + k);
             counts.problems.push(Problem {
-                line,
+                line: line + lines_of(before) - 1,
                 kind,
                 column: column.and_then(named).map(|(_, n)| n.clone()),
-                span,
-                excerpt: text[..text.len().min(EXCERPT)].to_vec(),
+                span: span.map(|span| span.start - start..span.end.min(end) - start),
+                excerpt: text[start..end.min(start + EXCERPT)].to_vec(),
                 row_without,
             });
         }
@@ -841,19 +836,26 @@ impl CompiledLayout {
         }
     }
 
-    /// Appends the row of `line` to `batch`; on error, may leave part of it there.
-    fn row(&self, line: &[u8], fields: &mut Vec<Field>, batch: &mut Batch) -> Result<(), Reject> {
+    /// Appends the row of `line` to the batch of `part`; on error, may leave some of it there.
+    fn row(&self, line: &[u8], part: &mut Partial) -> Result<(), Reject> {
+        let Partial {
+            batch,
+            fields,
+            open,
+            ..
+        } = part;
         // The fields up to the highest column used, so that a line of many fields
         // holds no more: `fields` never grows past its first room.
         fields.clear();
         let mut found = 0;
-        each_field(line, self.delimiter, |field| {
+        let split = each_field(line, self.delimiter, |field| {
             if found < self.kept {
                 fields.push(field);
             }
             found += 1;
-        })
-        .map_err(|(kind, span)| (kind, None, Some(span)))?;
+        });
+        *open = !matches!(split, Ok(false));
+        split.map_err(|(kind, span)| (kind, None, Some(span)))?;
         if found != self.fields {
             let kind = if self.header {
                 ProblemKind::FieldsNotHeader {

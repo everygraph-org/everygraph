@@ -21,6 +21,7 @@ mod graph;
 mod native;
 mod parquet;
 mod read_back;
+mod records;
 mod resume;
 mod retention;
 #[path = "../support/mod.rs"]

@@ -610,6 +610,7 @@ dependencies = [
  "everygraph-io",
  "everygraph-oracle",
  "flate2",
+ "memchr",
  "parquet",
  "proptest",
  "rustix",

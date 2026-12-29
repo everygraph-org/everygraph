@@ -6,11 +6,13 @@ use super::format::Format;
 use super::head::{DELIMITERS, Head, count};
 use super::options::{column_at, column_name, position, source_and_target};
 use super::output::leading_zero;
-use super::parse::{Field, each_field, is_digits, is_empty, signed, starts_with_zero, unsigned};
-use super::time::{Written, written};
-use super::{
-    Delimiter, Header, IdType, Layout, TextError, TextOptions, TimeUnit, Times, find, widen,
+use super::parse::{
+    Field, each_field, is_digits, is_empty, lines_of, signed, starts_with_zero, unsigned,
 };
+use super::records::{End, Records};
+use super::time::{Written, written};
+use super::tuning::Tuning;
+use super::{Delimiter, Header, IdType, Layout, TextError, TextOptions, TimeUnit, Times, widen};
 use crate::ids::{Detector, IdColumnType, Key, KeyKind};
 
 /// Rows looked at for the layout, and to see whether the text is a table of edges.
@@ -31,27 +33,64 @@ pub(super) struct Detected {
     pub(super) rows_end: usize,
 }
 
-/// A line of the sample: its place there, from 0, and its text.
-type Line<'a> = (usize, &'a [u8]);
-
-/// The bytes of `sample`, the start of a text, that are whole lines: all of them when the
-/// text is `complete`.
-fn whole_lines(sample: &[u8], complete: bool) -> &[u8] {
-    let end = sample
-        .iter()
-        .rposition(|&b| b == b'\n')
-        .map_or(0, |k| k + 1);
-    &sample[..if complete { sample.len() } else { end }]
+/// A record of the sample that is not empty.
+#[derive(Clone, Copy, Debug)]
+struct Line<'a> {
+    /// The place, from 0, of the line it starts in.
+    index: usize,
+    text: &'a [u8],
+    /// Where the next record starts.
+    end: usize,
 }
 
-/// Whether `sample`, the start of a longer text after its head, holds two whole lines that
-/// may hold rows: a header and a row, or two rows.
-pub(super) fn holds_a_row(sample: &[u8]) -> bool {
-    whole_lines(sample, false)
-        .split(|&b| b == b'\n')
-        .filter(|line| !is_empty(line.trim_ascii_end(), None))
-        .nth(1)
-        .is_some()
+/// The first `most` records of `sample`, the start of a text, that are there whole and not
+/// empty, the fields separated by `delimiter`. `complete` when it is all of the text.
+fn records_of<'a>(
+    sample: &'a [u8],
+    complete: bool,
+    delimiter: Option<u8>,
+    most: usize,
+    tuning: &Tuning,
+) -> Vec<Line<'a>> {
+    let records = Records::new(delimiter, tuning);
+    let mut lines = Vec::with_capacity(most);
+    let (mut at, mut index) = (0, 0);
+    while at < sample.len() && lines.len() < most {
+        let End::At(len) = records.end(&sample[at..], complete) else {
+            break;
+        };
+        let record = &sample[at..at + len];
+        at += len;
+        let text = record.strip_suffix(b"\n").unwrap_or(record);
+        let text = text.strip_suffix(b"\r").unwrap_or(text);
+        if !is_empty(text, None) {
+            lines.push(Line {
+                index,
+                text,
+                end: at,
+            });
+        }
+        index += record.iter().filter(|&&b| b == b'\n').count();
+    }
+    lines
+}
+
+/// The separators that a text may have when `asked` is asked for.
+fn separators(asked: Delimiter) -> impl Iterator<Item = Option<u8>> + Clone {
+    DELIMITERS
+        .into_iter()
+        .filter(move |_| asked == Delimiter::Auto)
+        .chain(match asked {
+            Delimiter::Auto => None,
+            Delimiter::Whitespace => Some(None),
+            Delimiter::Byte(d) => Some(Some(d)),
+        })
+}
+
+/// Whether `sample`, the start of a longer text after its head, holds two whole records: a
+/// header and a row, or two rows.
+pub(super) fn holds_a_row(sample: &[u8], delimiter: Delimiter, tuning: &Tuning) -> bool {
+    separators(delimiter).all(|d| records_of(sample, false, d, 2, tuning).len() == 2)
 }
 
 /// Settles the layout from `sample`, the first bytes of the text after its `head`
@@ -63,6 +102,7 @@ pub(super) fn detect(
     two_kinds: bool,
     head: Head,
     options: &TextOptions,
+    tuning: &Tuning,
     hold: &mut dyn FnMut(u64) -> Result<(), TextError>,
 ) -> Result<Detected, TextError> {
     if head.carriage_returns {
@@ -75,34 +115,15 @@ pub(super) fn detect(
     if !sample.contains(&b'\n') && sample[..sample.len() - 1].contains(&b'\r') {
         return Err(TextError::Format(Format::CarriageReturns, head.compression));
     }
-    let whole = whole_lines(sample, complete);
-    if whole.is_empty() {
+    let (delimiter, lines) = settle_delimiter(separators(options.delimiter), |delimiter| {
+        records_of(sample, complete, delimiter, ROWS + 1, tuning)
+    });
+    if lines.is_empty() && !complete {
         return Err(TextError::FirstLineTooLong {
             line: head.lines + 1,
             limit: sample.len() - 1,
         });
     }
-    // The lines that hold a header or a row, and where the one after each starts.
-    let mut lines: Vec<Line<'_>> = Vec::with_capacity(ROWS + 1);
-    let mut ends = Vec::with_capacity(ROWS + 1);
-    let (mut at, mut index) = (0, 0);
-    while at < whole.len() && lines.len() <= ROWS {
-        let end = find(b'\n', &whole[at..]).map_or(whole.len(), |k| at + k);
-        let text = &whole[at..end];
-        let text = text.strip_suffix(b"\r").unwrap_or(text);
-        at = (end + 1).min(whole.len());
-        if !is_empty(text, None) {
-            lines.push((index, text));
-            ends.push(at);
-        }
-        index += 1;
-    }
-
-    let delimiter = match options.delimiter {
-        Delimiter::Auto => guess_delimiter(&lines),
-        Delimiter::Byte(d) => Some(d),
-        Delimiter::Whitespace => None,
-    };
     let only = complete && lines.len() == 1;
     let has_header = !lines.is_empty()
         && match options.header {
@@ -111,7 +132,7 @@ pub(super) fn detect(
             Header::Auto => is_header(&lines, delimiter, only, options),
         };
     let header = has_header
-        .then(|| names(lines[0].1, delimiter, hold))
+        .then(|| names(lines[0].text, delimiter, hold))
         .transpose()?;
     let end = (ROWS + usize::from(has_header)).min(lines.len());
     let rows = Rows {
@@ -121,7 +142,11 @@ pub(super) fn detect(
     // The first row that is not malformed says how many fields every row has.
     let columns = match &header {
         Some(names) => names.len(),
-        None => (rows.lines.iter().find_map(|line| count(line.1, delimiter))).unwrap_or(2),
+        None => (rows
+            .lines
+            .iter()
+            .find_map(|line| count(line.text, delimiter)))
+        .unwrap_or(2),
     };
 
     let resolve = |asked: &String| resolve(asked, header.as_deref(), columns);
@@ -209,9 +234,14 @@ pub(super) fn detect(
     }
     Ok(Detected {
         layout,
-        data: if has_header { ends[0] } else { 0 },
-        lines_before: head_lines + u64::from(has_header),
-        rows_end: if end == 0 { 0 } else { ends[end - 1] },
+        data: if has_header { lines[0].end } else { 0 },
+        lines_before: head_lines
+            + if has_header {
+                lines_of(lines[0].text)
+            } else {
+                0
+            },
+        rows_end: end.checked_sub(1).map_or(0, |last| lines[last].end),
     })
 }
 
@@ -232,7 +262,7 @@ impl<'a> Rows<'a> {
     /// Calls `visit` with each field of each row in one of `columns`: which of them, and its
     /// value.
     fn each<const N: usize>(self, columns: [usize; N], mut visit: impl FnMut(usize, &'a [u8])) {
-        for &(_, line) in self.lines {
+        for &Line { text: line, .. } in self.lines {
             let mut at = 0;
             fields(line, self.delimiter, |f| {
                 for (k, &column) in columns.iter().enumerate() {
@@ -320,7 +350,7 @@ impl<'a> Rows<'a> {
                 let form = written(value);
                 first = first.or(form);
                 if form == Some(Written::Fraction) {
-                    fraction.get_or_insert((line.0, value));
+                    fraction.get_or_insert((line.index, value));
                 }
             });
         }
@@ -363,27 +393,45 @@ fn names(
     Ok(names)
 }
 
-/// The first of tab, comma, semicolon and `|` that gives the first line that is not
-/// malformed two fields or more, and more than half of the lines as many. Not all of them: a
-/// malformed row must be reported, not change the delimiter. Else blanks (`None`), unless
-/// they give that line one field: then the first delimiter that gives it and more than half
-/// of the lines two fields or more, whatever their numbers, as in a list of neighbours.
-fn guess_delimiter(lines: &[Line<'_>]) -> Option<u8> {
-    let counts = |d| lines.iter().filter_map(move |(_, line)| count(line, d));
-    let first = |d| counts(d).next().unwrap_or(0);
-    let most = |d, such: &dyn Fn(usize) -> bool| {
-        first(d) > 1 && 2 * counts(d).filter(|&c| such(c)).count() > lines.len()
-    };
-    let mut marks = DELIMITERS.into_iter().filter(Option::is_some);
-    (marks.clone().find(|&d| most(d, &|c| c == first(d))))
-        .or_else(|| marks.find(|&d| first(None) == 1 && most(d, &|c| c > 1)))
-        .flatten()
+/// The separator of a text among `separators`, and its first records with it, as `records`
+/// gives them: the only one, or the first but blanks that gives the first record that is not
+/// malformed two fields or more, and more than half of the records as many. Not all of them: a
+/// malformed row must be reported, not change the separator. Else blanks (`None`), unless
+/// they give that record one field: then the first separator that gives it and more than half
+/// of the records two fields or more, whatever their numbers, as in a list of neighbours.
+fn settle_delimiter<'a>(
+    separators: impl Iterator<Item = Option<u8>> + Clone,
+    records: impl Fn(Option<u8>) -> Vec<Line<'a>>,
+) -> (Option<u8>, Vec<Line<'a>>) {
+    let mut one = separators.clone();
+    if let (Some(only), None) = (one.next(), one.next()) {
+        return (only, records(only));
+    }
+    let blanks = records(None);
+    let first = |lines: &[Line<'_>], d| lines.iter().find_map(|line| count(line.text, d));
+    let one_field = first(&blanks, None).unwrap_or(0) == 1;
+    let mut any = None;
+    for d in separators.filter(Option::is_some) {
+        let lines = records(d);
+        let fields = first(&lines, d).unwrap_or(0);
+        let most = |such: &dyn Fn(usize) -> bool| {
+            let counts = lines.iter().filter_map(|line| count(line.text, d));
+            fields > 1 && 2 * counts.filter(|&c| such(c)).count() > lines.len()
+        };
+        if most(&|c| c == fields) {
+            return (d, lines);
+        }
+        if any.is_none() && one_field && most(&|c| c > 1) {
+            any = Some((d, lines));
+        }
+    }
+    any.unwrap_or((None, blanks))
 }
 
 /// Whether the first of `lines` is a header, as [`Header::Auto`] says; `only` when it is the
 /// only line of the text.
 fn is_header(lines: &[Line<'_>], delimiter: Option<u8>, only: bool, options: &TextOptions) -> bool {
-    let first = lines[0].1;
+    let first = lines[0].text;
     let any = |test: &dyn Fn(&[u8]) -> bool| {
         let mut any = false;
         fields(first, delimiter, |f| any |= test(f.value(first)));
@@ -419,7 +467,7 @@ fn is_header(lines: &[Line<'_>], delimiter: Option<u8>, only: bool, options: &Te
         return true;
     }
     let digit = |line: &[u8]| line.iter().any(u8::is_ascii_digit);
-    !digit(first) && lines.len() > 1 && lines[1..].iter().all(|(_, line)| digit(line))
+    !digit(first) && lines.len() > 1 && lines[1..].iter().all(|line| digit(line.text))
 }
 
 /// Whether a field is a number, or a hexadecimal one after `0x`.
