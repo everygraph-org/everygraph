@@ -234,7 +234,7 @@ fn run(path: &Path, common: &Common, topology: bool) -> Result<u8, Failure> {
 
 /// The refusal of more than an export within `limits` counted.
 fn past_plan(limits: Limits, e: &InsufficientBudget) -> Failure {
-    failure::overrun("export", limits, e, None, false).on_existing_file()
+    failure::overrun("export", limits, e, false).on_existing_file()
 }
 
 /// Refuses, before the work, a graph with names that the file cannot give back. A table holds

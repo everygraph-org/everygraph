@@ -1072,3 +1072,77 @@ fn a_run_that_the_system_gives_no_memory_says_so() {
         "no limit that the graph opens in and the run does not"
     );
 }
+
+/// A run that needs more than its plan counted says both, and that the graph's statistics are
+/// what is wrong; `verify --deep`, which it names, finds them. The file is a star whose
+/// statistics are those of a path of as many nodes and entries: its plan counts lists of 2,
+/// and the hub's has every other node.
+#[test]
+fn a_run_that_needs_more_than_its_plan_counted_blames_the_statistics() {
+    use everygraph_core::ByteSource;
+    use everygraph_format::container::{Container, Kind, Writer};
+    use everygraph_io::{FileSink, MmapSource};
+
+    const STATISTICS: &str = "adjacency.out.stats";
+    let dir = dir("commands", "lying-statistics");
+    let ingest = |name: &str, line: &dyn Fn(u32) -> String| {
+        let text: String = (1..=300_000).map(line).collect();
+        std::fs::write(dir.join(format!("{name}.txt")), text).unwrap();
+        let out = run(&dir, &["ingest", &format!("{name}.txt"), "--undirected"]);
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+        let source = MmapSource::open(dir.join(format!("{name}.eg"))).unwrap();
+        let file = Container::open(source).unwrap();
+        let at = file.get(STATISTICS).unwrap();
+        file.source()
+            .slice(at.offset..at.offset + at.len)
+            .unwrap()
+            .to_vec()
+    };
+    let mut lie = ingest("path", &|v| format!("{} {v}\n", v - 1));
+    // The words that bind a record to the lists that it was counted from.
+    let bound = 16..48;
+    lie[bound.clone()].copy_from_slice(&ingest("star", &|v| format!("0 {v}\n"))[bound]);
+    let mut file = Writer::update(FileSink::open(dir.join("star.eg")).unwrap()).unwrap();
+    file.remove(STATISTICS).unwrap();
+    file.add_section(STATISTICS, Kind::ADJACENCY_STATS, &lie, None)
+        .unwrap();
+    file.commit().unwrap();
+    drop(file);
+    let pagerank = |memory: &str| {
+        let out = run(
+            &dir,
+            &["run", "pagerank", "star.eg", "--json", "--memory", memory],
+        );
+        let doc = document(&out);
+        assert_eq!(out.status.code(), Some(4), "{doc}");
+        assert_eq!(schema::check("error", &doc), Ok(()), "{doc}");
+        doc
+    };
+    let counted = pagerank("19.4MB")["smallest_budget_bytes"]
+        .as_u64()
+        .unwrap();
+    let beyond = pagerank(&counted.to_string());
+    let needs = beyond["needs_bytes"].as_u64().unwrap();
+    let [least, plan] = [needs, counted].map(everygraph_host::text::size);
+    let said = format!("pagerank needs at least {least}, more than its plan counted ({plan}): ");
+    assert!(needs > counted && beyond["smallest_budget_bytes"].is_null());
+    assert!(
+        beyond["why"].as_str().unwrap().starts_with(&said),
+        "{beyond}"
+    );
+    let ways = beyond["ways_forward"].as_array().unwrap();
+    let ways: Vec<&str> = ways
+        .iter()
+        .map(|w| w["command"].as_str().unwrap())
+        .collect();
+    let [memory, verify] = ways[..] else {
+        panic!("{beyond}")
+    };
+    assert!(memory.starts_with("--memory "), "{beyond}");
+    let verify: Vec<&str> = verify.split(' ').skip(1).collect();
+    assert_eq!(verify, ["verify", "star.eg", "--deep"]);
+    let out = run(&dir, &verify);
+    assert_eq!(out.status.code(), Some(5), "{}", stdout(&out));
+    let found = format!("{STATISTICS}: its longest list, ");
+    assert!(stdout(&out).contains(&found), "{}", stdout(&out));
+}

@@ -566,7 +566,7 @@ fn shorten(text: &str, room: usize, style: Style) -> String {
 
 /// The refusal of a batch of rows within `limits`: the plan of the call counts it.
 fn past_rows(limits: Limits, e: &InsufficientBudget) -> Failure {
-    failure::overrun("Printing the rows", limits, e, None, false).on_existing_file()
+    failure::overrun("Printing the rows", limits, e, false).on_existing_file()
 }
 
 /// Writes the whole result `table`, a row for each node, to `path`, held in `memory`, within

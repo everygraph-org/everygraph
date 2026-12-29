@@ -247,7 +247,7 @@ fn run(args: &Args, machine: &planner::Machine) -> Result<u8, Failure> {
     // The build takes its budget from the process's ledger in one reservation (ADR 0031,
     // "The guarantee of memory").
     let ledger = planner::process_ledger(limits.0, everygraph_io::PAGES)
-        .map_err(|e| failure::overrun("ingest", limits, &e, None, false))?;
+        .map_err(|e| failure::overrun("ingest", limits, &e, false))?;
     let long = plan.long(args, &prepared);
     let text = plan.text(args, &prepared, err, long);
     let admitted =

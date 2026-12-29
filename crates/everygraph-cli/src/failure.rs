@@ -10,7 +10,7 @@ use std::path::Path;
 
 use everygraph_core::par::ThreadsError;
 use everygraph_core::{InsufficientBudget, MemoryError};
-use everygraph_engine::planner::{Plan, Refusal};
+use everygraph_engine::planner::Refusal;
 use everygraph_format::container::Container;
 use everygraph_host::build::{Asked, unread};
 use everygraph_host::message::{
@@ -297,9 +297,9 @@ pub(crate) fn build(asked: &Asked, limits: Limits, in_memory: bool, e: BuildErro
     };
     match e {
         BuildError::Budget(refused) | BuildError::Text(TextError::Budget(refused)) => {
-            overrun("ingest", limits, &refused, None, in_memory)
+            overrun("ingest", limits, &refused, in_memory)
         }
-        BuildError::Memory(e) => memory("ingest", limits, &e, None, in_memory),
+        BuildError::Memory(e) => memory("ingest", limits, &e, in_memory),
         BuildError::Threads(e) => threads(&e),
         BuildError::Scratch(e) => io("write", Path::new("the scratch files"), &e),
         BuildError::ScratchRead(e) => io("read", Path::new("the scratch files"), &e),
@@ -319,15 +319,9 @@ pub(crate) fn threads(e: &ThreadsError) -> Failure {
 
 /// Memory that the run of `operation` did not get within `limits`: from the ledger, past its
 /// plan ([`overrun`]), or from the system.
-pub(crate) fn memory(
-    operation: &str,
-    limits: Limits,
-    e: &MemoryError,
-    on: Option<(&Plan, &Path)>,
-    in_memory: bool,
-) -> Failure {
+pub(crate) fn memory(operation: &str, limits: Limits, e: &MemoryError, in_memory: bool) -> Failure {
     let (purpose, bytes) = match e {
-        MemoryError::Budget(refused) => return overrun(operation, limits, refused, on, in_memory),
+        MemoryError::Budget(refused) => return overrun(operation, limits, refused, in_memory),
         MemoryError::AllocationFailed { purpose, bytes } => (purpose, *bytes),
         e => return internal(&format!("{operation} failed: {e}.")),
     };
@@ -337,14 +331,12 @@ pub(crate) fn memory(
 }
 
 /// A reservation that the ledger refused during the run of `operation`, within the
-/// budget of `limits` (P-22): past the plan of `on`, on the graph file there; a build has
-/// neither, and its plan has no bound until its cut; `in_memory` says that its scratch is
-/// held there (P-18).
+/// budget of `limits` (P-22), which no plan with a bound counted; `in_memory` says that its
+/// scratch is held there (P-18).
 pub(crate) fn overrun(
     operation: &str,
     limits: Limits,
     refused: &InsufficientBudget,
-    on: Option<(&Plan, &Path)>,
     in_memory: bool,
 ) -> Failure {
     let shortfall = Shortfall {
@@ -352,15 +344,26 @@ pub(crate) fn overrun(
         scratch_in_memory: in_memory,
         ..shortfall(operation, limits, refused)
     };
-    let counted = on.and_then(|(plan, _)| plan.bounded().then(|| plan.peak_bytes()));
-    let graph = on.map(|(_, graph)| graph.display().to_string());
-    let message = message::overrun(
-        Surface::Command,
-        &shortfall,
-        counted,
-        graph.as_deref(),
-        &Call::default(),
-    );
+    let message = message::overrun(Surface::Command, &shortfall, None, None, &Call::default());
+    Failure::of(message, NO_MEMORY)
+}
+
+/// [`overrun`], of a run on the file `graph` whose plan `counted` that many bytes, if it has a
+/// bound.
+pub(crate) fn beyond_plan(
+    operation: &str,
+    limits: Limits,
+    refused: &InsufficientBudget,
+    counted: Option<u64>,
+    graph: &Path,
+) -> Failure {
+    let shortfall = Shortfall {
+        step: operation,
+        ..shortfall(operation, limits, refused)
+    };
+    let graph = graph.display().to_string();
+    let (call, graph) = (Call::default(), Some(graph.as_str()));
+    let message = message::overrun(Surface::Command, &shortfall, counted, graph, &call);
     Failure::of(message, NO_MEMORY)
 }
 

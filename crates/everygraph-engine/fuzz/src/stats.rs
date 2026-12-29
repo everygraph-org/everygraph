@@ -31,7 +31,7 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use everygraph_core::{
-    Budget, Memory, MemoryAccountant, MemoryError, MemoryKind, MemorySource, Pages, Rounding,
+    Budget, Memory, MemoryAccountant, MemoryKind, MemorySource, Pages, Rounding,
 };
 use everygraph_engine::planner::{self, Machine, Origin, Request};
 use everygraph_engine::run::{self, Call, Column, FileAdjacency, RunError, Session, Table};
@@ -42,7 +42,6 @@ use everygraph_format::adjacency::{
 use everygraph_format::container::{Container, Kind, Provenance, Writer};
 use everygraph_format::identity;
 use everygraph_fuzz_harness::{Linear, Outcome, Target};
-use everygraph_kernels::edge_map::Error;
 use everygraph_kernels::operation::{Type, Value};
 
 pub const TARGET: Target = Target {
@@ -400,7 +399,7 @@ fn calls(file: Vec<u8>, case: &Case<'_>, truthful: bool, seen: &mut Outcome) -> 
         );
         match &end {
             Ok(_) => {}
-            Err(RunError::Refused(_) | RunError::Kernel(Error::Memory(MemoryError::Budget(_))))
+            Err(RunError::Refused(_) | RunError::BeyondPlan { .. })
                 if !truthful || budget > LEDGER / 2 => {}
             Err(e) => panic!("{}: {e:?}", op.name()),
         }

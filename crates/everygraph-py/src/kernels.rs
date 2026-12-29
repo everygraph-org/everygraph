@@ -20,7 +20,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use arrow_array::types::{Float32Type, Float64Type, Int64Type, UInt32Type, UInt64Type};
-use everygraph_core::{AccessHint, Budget, Memory, MemoryError, ReadMode, untracked};
+use everygraph_core::{AccessHint, Budget, Memory, ReadMode, untracked};
 use everygraph_engine::planner::{self, Force, Keep, Origin, Request, Tier};
 use everygraph_engine::run::{self, Call, Column, Follow, RunError, Session, Table};
 use everygraph_format::container::Container;
@@ -29,7 +29,6 @@ use everygraph_host::render::Surface;
 use everygraph_host::{DataParts, PartsError, PlanError};
 use everygraph_ingest::graph::OpenError;
 use everygraph_io::CallClock;
-use everygraph_kernels::edge_map::Error as KernelError;
 use everygraph_kernels::operation::REGIMES;
 use everygraph_kernels::result::{Domain, Fact, First, is_valid, regime_name};
 
@@ -164,7 +163,7 @@ pub(crate) fn plan(
     parts
         .plan(op, session, request, (graph::root(), own), &machine)
         .map_err(|e| match e {
-            PlanError::Run(e) => failure(op, e, 0, None),
+            PlanError::Run(e) => failure(op, e, 0, g.path()),
             PlanError::Refused(r) => Failure::new("UsageError").text(
                 "document",
                 message::refused_document(&r, message::PythonCall::Call(op)).to_string(),
@@ -221,7 +220,7 @@ pub(crate) fn execute(
         clock: Some(clock),
         watch: events.watch(),
     };
-    let fail = |e| failure(op, e, plan.budget(), Some((plan, g.path())));
+    let fail = |e| failure(op, e, plan.budget(), g.path());
     let lists = parts.lists();
     let finish = |mut output: Table| {
         if !plan.kept() {
@@ -276,25 +275,13 @@ pub(crate) fn refusal(
     }
 }
 
-/// The failure of `op` within a budget of `budget` bytes. A reservation that the ledger
-/// refused during the run is a refusal at a checkpoint (`docs/ux-contract.md` P-22): in
-/// the run of a plan, on the graph file at its path if any, it is a run that needs more
-/// than its plan counted, which the plan's bound and the path tell the message.
-fn failure(
-    op: &Call,
-    e: RunError,
-    budget: u64,
-    run: Option<(&planner::Plan, Option<&Path>)>,
-) -> Failure {
+/// The failure of `op` within a budget of `budget` bytes, on the graph file at `path` if any.
+fn failure(op: &Call, e: RunError, budget: u64, path: Option<&Path>) -> Failure {
     match e {
-        RunError::Kernel(KernelError::Memory(MemoryError::Budget(refused))) => {
-            let f = error::budget(&refused, budget);
-            let Some((plan, path)) = run else {
-                return f.text("when", "checkpoint");
-            };
-            let mut f = f.text("kind", "overrun");
-            if plan.bounded() {
-                f = f.count("counted_bytes", plan.peak_bytes());
+        RunError::BeyondPlan { refused, counted } => {
+            let mut f = error::budget(&refused, budget).text("kind", "overrun");
+            if let Some(counted) = counted {
+                f = f.count("counted_bytes", counted);
             }
             if let Some(path) = path {
                 f = f.text("path", path.display());

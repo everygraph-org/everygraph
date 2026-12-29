@@ -63,6 +63,15 @@ use timed::Timed;
 pub enum RunError {
     /// The kernel failed.
     Kernel(Error),
+    /// The ledger refused the run of a plan a reservation: the run needs more than its plan
+    /// counts. The file's statistics do not match its data, or the plan has no bound.
+    BeyondPlan {
+        /// What it refused.
+        refused: InsufficientBudget,
+        /// What the plan in force counts, the one of the last count of the run; `None` for a
+        /// plan without a bound.
+        counted: Option<u64>,
+    },
     /// The operation cannot run on this graph; why.
     Unsupported(CannotRun),
     /// A stored result could not be read: the file is damaged.
@@ -78,11 +87,26 @@ pub enum RunError {
     Stopped,
 }
 
+impl RunError {
+    /// The same error of the run of `plan`, which tells what the plan counts of a reservation
+    /// that the ledger refused.
+    fn beyond(self, plan: &planner::Plan) -> Self {
+        match self {
+            Self::Kernel(Error::Memory(MemoryError::Budget(refused))) => Self::BeyondPlan {
+                refused,
+                counted: plan.bounded().then(|| plan.peak_bytes()),
+            },
+            e => e,
+        }
+    }
+}
+
 /// A plain code and its data, for a log: `everygraph-host` words the error for people.
 impl fmt::Display for RunError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Kernel(e) => e.fmt(f),
+            Self::BeyondPlan { refused, .. } => refused.fmt(f),
             Self::Unsupported(c) => write!(f, "Unsupported {}", c.code()),
             Self::Stored(e) => e.fmt(f),
             Self::Refused(r) => write!(f, "{} {}", r.error, r.why),
@@ -465,7 +489,7 @@ pub fn execute_then<S: ByteSource + Sync, T>(
     };
     let mut told = Told::new(follow);
     let mut again = None;
-    let table = loop {
+    let (table, goes_on) = loop {
         let plan = again.as_ref().unwrap_or(plan);
         let gate = Gate {
             plan,
@@ -498,11 +522,12 @@ pub fn execute_then<S: ByteSource + Sync, T>(
             .map_err(RunError::Threads)?
             .map_err(|Stopped| RunError::Stopped)?;
         let e = match ran {
-            Ok(table) => break table,
+            Ok(table) => break (table, gate.next().take()),
             Err(e) => e,
         };
-        let Some(next) = gate.next().take().filter(|next| !next.goes_on()) else {
-            return Err(e);
+        let next = match gate.next().take() {
+            Some(next) if !next.goes_on() => next,
+            goes_on => return Err(e.beyond(goes_on.as_ref().unwrap_or(plan))),
         };
         // The run ended at a count, and what comes next, a run or a refusal, reads nothing
         // that it built or that its session kept beside it.
@@ -513,7 +538,8 @@ pub fn execute_then<S: ByteSource + Sync, T>(
         next.claim_again(memory, built.session.held_bytes());
         again = Some(next);
     };
-    let out = finish(table)?;
+    let plan = goes_on.as_ref().or(again.as_ref()).unwrap_or(plan);
+    let out = finish(table).map_err(|e| e.beyond(plan))?;
     built.completed = true;
     Ok(out)
 }

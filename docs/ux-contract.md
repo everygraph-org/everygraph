@@ -2943,7 +2943,9 @@ Nothing was changed.
         "copy": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["input", "bytes", "guessed_bytes", "rows", "guessed_rows"],
+          "required": [
+            "input", "bytes", "guessed_bytes", "rows", "guessed_rows"
+          ],
           "properties": {
             "input": {"type": "string"},
             "bytes": {"$ref": "#/$defs/count"},

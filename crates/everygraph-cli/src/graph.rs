@@ -92,7 +92,7 @@ fn open_error(path: &Path, e: OpenError, limits: Limits) -> Failure {
 /// The refusal of a piece of the opening of a graph within `limits`, which hold all that it
 /// counted.
 pub(crate) fn past_opening(limits: Limits, e: impl Into<MemoryError>) -> Failure {
-    failure::memory("The opening of the graph", limits, &e.into(), None, false).on_existing_file()
+    failure::memory("The opening of the graph", limits, &e.into(), false).on_existing_file()
 }
 
 /// The identifiers of `graph`, the graph file at `path`, held under `memory`, within

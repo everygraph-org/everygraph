@@ -108,7 +108,7 @@ fn run(path: &Path, options: &Args) -> u8 {
             return (failure::io("read", path, &e).on_existing_file()).report(options.json);
         }
         Ok(Err(Stop::Memory(e))) => {
-            return failure::overrun("verify", limits, &e, None, false)
+            return failure::overrun("verify", limits, &e, false)
                 .on_existing_file()
                 .report(options.json);
         }

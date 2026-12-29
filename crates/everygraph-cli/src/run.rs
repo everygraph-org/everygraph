@@ -374,7 +374,7 @@ fn planned<T>(
     let plan = parts
         .plan(&op, &session, request, (root, own), machine)
         .map_err(|e| match e {
-            PlanError::Run(e) => kernel_failure(e, &op, &args.graph, limits, None),
+            PlanError::Run(e) => kernel_failure(e, &op, &args.graph, limits),
             PlanError::Refused(r) => refused(&r, &op, &args.graph),
         })?;
     then(Opened {
@@ -484,7 +484,7 @@ fn carry_out(
     };
     let (lists, held) = (parts.lists(), grant.memory());
     let mut output = run::execute_then(plan, &lists, &held, &mut session, &follow, Ok)
-        .map_err(|e| kernel_failure(e, op, &args.graph, (plan.budget(), limits.1), Some(plan)))?;
+        .map_err(|e| kernel_failure(e, op, &args.graph, (plan.budget(), limits.1)))?;
     let mut stored_in = None;
     if cached {
         lines.kept(name, &phase_detail(op, &output));
@@ -520,7 +520,7 @@ fn carry_out(
     let groups = match args.prints() {
         true => output
             .groups(memory)
-            .map_err(|e| kernel_failure(e.into(), op, &args.graph, limits, None))?,
+            .map_err(|e| kernel_failure(e.into(), op, &args.graph, limits))?,
         false => None,
     };
     let shown = (args.prints())
@@ -1027,16 +1027,8 @@ fn parts_failure(e: PartsError, path: &Path, limits: Limits) -> Failure {
     }
 }
 
-/// What a kernel's failure means for the person who ran it within `limits`: in the run
-/// of `plan`, a reservation the ledger refused is a run that needs more than its plan
-/// counted (P-22), and what the system refused is said as such.
-fn kernel_failure(
-    e: RunError,
-    op: &Call,
-    graph: &Path,
-    limits: Limits,
-    plan: Option<&Plan>,
-) -> Failure {
+/// What a kernel's failure means for the person who ran it within `limits`.
+fn kernel_failure(e: RunError, op: &Call, graph: &Path, limits: Limits) -> Failure {
     match e {
         RunError::Unsupported(why) => {
             let graph = graph.display().to_string();
@@ -1049,9 +1041,11 @@ fn kernel_failure(
         // Nothing asks for it: a signal ends the process.
         RunError::Stopped => failure::internal("The run was stopped."),
         RunError::Refused(r) => refused(&r, op, graph),
+        RunError::BeyondPlan { refused, counted } => {
+            failure::beyond_plan(op.name(), limits, &refused, counted, graph).on_existing_file()
+        }
         RunError::Kernel(Error::Memory(e)) => {
-            let on = plan.map(|plan| (plan, graph));
-            failure::memory(op.name(), limits, &e, on, false).on_existing_file()
+            failure::memory(op.name(), limits, &e, false).on_existing_file()
         }
         RunError::Kernel(Error::Argument(why)) => Failure::new(
             "UsageError",
@@ -1087,7 +1081,7 @@ fn shown<'o>(
     let ranked = args.top.is_some();
     let rows = if ranked && table.schema().domain == Domain::Nodes {
         let ranked = table.first(n, memory);
-        Rows::Chosen(ranked.map_err(|e| failure::overrun("--top", limits, &e, None, false))?)
+        Rows::Chosen(ranked.map_err(|e| failure::overrun("--top", limits, &e, false))?)
     } else {
         Rows::First(n)
     };
