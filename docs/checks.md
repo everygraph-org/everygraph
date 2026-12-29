@@ -21,7 +21,7 @@ header of each script says exactly what it proves.
 | The same moment, when the change reaches `crates/` or `Cargo.lock` | `ci.yml` on the branch with `only=ready`: the three platforms and the 32-bit tests, the engine's when the change reaches it | GitHub |
 | A merge, of one or more pull requests | `gate.sh merge` in `tools/merge.sh`, with each half of the oracle that the batch reaches (`tools/changed_crates.py --oracle`), and, when what they read changes, the canary (`tools/check_portability_canary.py`), the viewer's checks and the tests of the tools. What has a green mark on the same tree does not run again (`tools/green_tree.sh`): the packages that `changed` tested, the steps that an earlier run passed | Host |
 | After each merge | The document checks that read the issues: `docs/tools/check_adrs.py`, `check_drift.py` and `check_api_sketch.py`, each with `--github` | Host |
-| Daily | The oracle's seeded half; the planner's builds whole, at `tier nightly`; `sizes` after a merge of memory accounting, the planner or ingest | Host, queue |
+| Daily | `growth`; the oracle's seeded half; the planner's builds whole, at `tier nightly`; `sizes` after a merge of memory accounting, the planner or ingest | Host, queue |
 | Each push to `dev` | `ci.yml`: lint, the Linux lanes, the three platforms, the 32-bit tests (the engine's when the push changes `planner/`); Miri and TSan when the push reaches `unsafe` code. `docs.yml`. `viewer.yml` when the push reaches the viewer, also on such a pull request | GitHub |
 | Nightly | `fuzz.yml`, an hour a target; `determinism.yml`, the full grid; `oracle.yml`, the nightly suite and the quality of the communities; in `ci.yml`, the no-OOM sizes, the 32-bit tests of the engine and the performance gate (`gate.yml`, `dev` against the last commit it passed) | GitHub |
 | Weekly | `matrix validation` on the shape `host`; `tier release` | Host, queue |
@@ -45,11 +45,13 @@ run. `tools/status.py` shows which job is due.
   decision waits for it: `add --now`.
 - **When nobody works on the machine:** the weekly jobs `matrix validation --shapes host --limit
   32G --jobs 8` and `tier release`, which need its memory.
-- **At any time:** `gate merge --only oracle-seeded`; the planner's builds, which the tier
-  `pr` runs on fewer cases, `tier nightly -E package(=everygraph-engine)&test(/^builds::/)`;
-  `sizes`; and, after a merge that changes the planner, memory accounting or a kernel,
-  `matrix validation --shapes host --limit 32G --ops OP…` on the operations that it reaches.
-  One queued job covers every merge before it starts.
+- **At any time:** `growth`, how the work of each operation grows with the graph
+  (`bench/README.md`, "The check of growth"): about two minutes, and here because a hosted
+  runner has no counter of instructions; `gate merge --only oracle-seeded`; the planner's
+  builds, which the tier `pr` runs on fewer cases, `tier nightly -E
+  package(=everygraph-engine)&test(/^builds::/)`; `sizes`; and, after a merge that changes the
+  planner, memory accounting or a kernel, `matrix validation --shapes host --limit 32G --ops
+  OP…` on the operations that it reaches. One queued job covers every merge before it starts.
 - **Mutants** run at the end of a milestone, with the seeded bugs of `docs/close.md` step 8, and
   else when no other job waits. They cost hours. No pull request waits for them.
 - **`fuzz`** only reproduces a find of `fuzz.yml`.

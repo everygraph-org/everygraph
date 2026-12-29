@@ -232,6 +232,16 @@ expect "the matrix job builds first" "build long none,build long none" "$(paste 
 expect "its arguments, and its rows under the queue's matrix/" "run validation --check 1" \
   "$(head -n 1 "$tmp/matrix-args") $(sed -n 2p "$tmp/matrix-args" | grep -c "^$tmp/lr/matrix/.*-validation\.jsonl$")"
 
+# growth: release builds, then the check; its last line is the evidence.
+: >"$tmp/lr/results.txt"; : >"$tmp/ran"; mkdir -p "$tmp/lr/target/release"
+printf '#!/bin/sh\n[ "$1 $2 $3" = "growth --work %s" ] || exit 2\necho "chain kcore FAILED"\necho "growth: cases=30 failed=1"\nexit 1\n' \
+  "$tmp/lr/tmp" >"$tmp/lr/target/release/everygraph-bench"
+chmod +x "$tmp/lr/target/release/everygraph-bench"
+$lr add growth >/dev/null
+$lr run >/dev/null 2>&1
+expect "growth: builds first, its cases counted; one that grows too fast fails" \
+  "build long none growth: failed cases=30 failed=1 exit=1" "$(cat "$tmp/ran") $(results)"
+
 # A mutant job's log ends with its lists.
 expect "the log of a mutant job ends with its report" "report of mutants diff last: missed, then timed out" \
   "$(tail -n 1 "$(find "$tmp/lr/logs" -name '*mutants.log' | sort | tail -n 1)")"

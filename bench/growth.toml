@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+#
+# The check of growth (`everygraph-bench growth`; bench/README.md, "The check of growth").
+
+cpu_seconds = 60
+
+[families]
+rmat = [
+  { kind = "rmat", scale = 16, edge_factor = 16, a = 570, b = 190, c = 190, seed = 20261229 },
+  { kind = "rmat", scale = 17, edge_factor = 16, a = 570, b = 190, c = 190, seed = 20261229 },
+  { kind = "rmat", scale = 19, edge_factor = 16, a = 570, b = 190, c = 190, seed = 20261229 },
+  { kind = "rmat", scale = 20, edge_factor = 16, a = 570, b = 190, c = 190, seed = 20261229 },
+]
+groups = [
+  { kind = "groups", scale = 16, edge_factor = 8, group = 64, inside = 800, seed = 20261229 },
+  { kind = "groups", scale = 17, edge_factor = 8, group = 64, inside = 800, seed = 20261229 },
+  { kind = "groups", scale = 19, edge_factor = 8, group = 64, inside = 800, seed = 20261229 },
+  { kind = "groups", scale = 20, edge_factor = 8, group = 64, inside = 800, seed = 20261229 },
+]
+chain = [
+  { kind = "path", n = 262144 },
+  { kind = "path", n = 524288 },
+  { kind = "path", n = 2097152 },
+  { kind = "path", n = 4194304 },
+]
+
+# Each limit is the measured exponent, or 1 when that is less, plus 0.05. The logarithm of the
+# size as one more factor adds 0.08 to 0.09.
+[limits]
+ingest = { rmat = 1.05, groups = 1.05, chain = 1.05 }
+pagerank = { rmat = 1.05, groups = 1.05, chain = 1.05 }
+components = { rmat = 1.05, groups = 1.05, chain = 1.05 }
+"components strong" = { rmat = 1.05, groups = 1.05, chain = 1.05 }
+kcore = { rmat = 1.05, groups = 1.05, chain = 1.05 }
+degrees = { rmat = 1.05, groups = 1.05, chain = 1.05 }
+bfs = { rmat = 1.05, groups = 1.05, chain = 1.05 }
+# The number of the triangles grows faster than the edges; 1.5 is the bound of the work.
+triangles = { rmat = 1.25, groups = 1.05, chain = 1.05 }
+"triangles use_direction" = { rmat = 1.25, groups = 1.05, chain = 1.05 }
+communities = { rmat = 1.05, groups = 1.13, chain = 1.05 }
+
+# A case above its limit that an open issue holds: it is not red until it is within it.
+[[known]]
+operation = "components strong"
+family = "chain"
+issue = 838
