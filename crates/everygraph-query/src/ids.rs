@@ -15,8 +15,8 @@ use crate::QueryError;
 ///
 /// # Errors
 ///
-/// [`QueryError::Several`] for a key that nodes of several types have; [`QueryError::Ids`] when the dictionary cannot be read; [`QueryError::Lists`] when
-/// the ids do not fit in `memory`.
+/// [`QueryError::Several`] for a key that nodes of several types have; [`QueryError::Ids`] when
+/// the dictionary cannot be read; [`QueryError::Lists`] when the ids do not fit in `memory`.
 pub fn resolve<'k, S: ByteSource>(
     dictionary: &Dictionary<'_, S>,
     keys: impl ExactSizeIterator<Item = Key<'k>>,

@@ -5,13 +5,14 @@
 
 use std::borrow::Cow;
 use std::fmt;
+use std::io::Write;
 
 use everygraph_core::le::{u32_at, u64_at};
 use everygraph_core::{ByteSource, MemoryAccountant, NodeId, ReadError, Rounding, usize_of, widen};
 
 use super::build::Working;
 use super::kind::{IdColumnType, Key, KeyKind, OwnedKey};
-use super::scratch::{Reservation, Scratch, Spill, read_range};
+use super::scratch::{Reservation, Scratch, read_range};
 use super::set::{Set, longest};
 use super::{DictionaryError, check_node_count};
 
@@ -262,9 +263,10 @@ impl<'a, S: ByteSource> Dictionary<'a, S> {
             .iter()
             .zip(&sets)
             .map(|(name, set)| (&**name, set.len()));
-        let mut writer = Spill::new(scratch, SETS)?;
-        writer.write(&index_of(&lengths.collect::<Vec<_>>())?)?;
-        let index = writer.seal(scratch)?;
+        // One write of a few bytes: no buffer, which the budget would have to hold.
+        let mut writer = scratch.create(SETS)?;
+        writer.write_all(&index_of(&lengths.collect::<Vec<_>>())?)?;
+        let index = scratch.seal(writer)?;
         let mut first = 0;
         let named = names.iter().zip(sets).map(|(name, set)| {
             let from = first;

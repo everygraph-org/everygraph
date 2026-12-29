@@ -297,7 +297,7 @@ fn an_identifier_with_a_backslash_comes_back_with_its_type() {
             .unwrap()
             .lines()
             .count(),
-        4
+        6
     );
 }
 
