@@ -2,8 +2,6 @@
 
 //! The layout of a text, from its first lines after its head.
 
-use std::cmp::Ordering;
-
 use super::format::Format;
 use super::head::{DELIMITERS, Head, count};
 use super::header::{first_line, has_names, source_and_target, under_title};
@@ -571,9 +569,9 @@ fn names(
 ///
 /// 1. the second is the one that leaves every comma in a number, `anna;bruno;1,50`, as blanks
 ///    may do too;
-/// 2. else one that gives every record as many fields, where the other does not;
-/// 3. else one that makes names of the first record, by `says_names`, where the other does not;
-/// 4. else nothing in the text says it.
+/// 2. else one that makes names of the first record, by `says_names`, where the other does not;
+/// 3. else nothing in the text says it: that one of them gives every record as many fields does
+///    not, since one malformed row of the other would then choose it.
 ///
 /// With no such mark they are blanks (`None`), unless these give the first record one field: then
 /// the first mark that gives it and more than half of the records two fields or more, whatever
@@ -584,7 +582,7 @@ fn names(
 ///
 /// # Errors
 ///
-/// The two marks of case 4.
+/// The two marks of case 3.
 fn settle_delimiter<'a>(
     separators: impl Iterator<Item = Option<u8>> + Clone,
     records: impl Fn(Option<u8>) -> Vec<Line<'a>>,
@@ -601,8 +599,8 @@ fn settle_delimiter<'a>(
         counts.filter(|&c| such(c)).count()
     };
     let one_field = first(&records(None), None).unwrap_or(0) == 1;
-    // The separator until now, its records, and whether each has as many fields.
-    let mut found: Option<(u8, Vec<Line<'a>>, bool)> = None;
+    // The separator until now, and its records.
+    let mut found: Option<(u8, Vec<Line<'a>>)> = None;
     let (mut any, mut below) = (None, None);
     for d in separators.flatten() {
         let mark = Some(d);
@@ -613,19 +611,17 @@ fn settle_delimiter<'a>(
             }
             continue;
         };
-        let same = having(&lines, mark, &|c| c == fields);
-        if 2 * same <= lines.len() {
+        if 2 * having(&lines, mark, &|c| c == fields) <= lines.len() {
             if any.is_none() && one_field && 2 * having(&lines, mark, &|c| c > 1) > lines.len() {
                 any = mark;
             }
             continue;
         }
-        let all = same == lines.len();
-        let Some((before, their, their_all)) = &found else {
+        let Some((before, their)) = &found else {
             if d == b'\t' {
                 return Ok((mark, lines));
             }
-            found = Some((d, lines, all));
+            found = Some((d, lines));
             continue;
         };
         let is_decimal = *before == b',' && has_commas_in_numbers(&lines, mark, fields);
@@ -634,21 +630,18 @@ fn settle_delimiter<'a>(
                 .first()
                 .is_some_and(|line| says_names(line.text, Some(d)))
         };
-        let is_it = match (is_decimal, all.cmp(their_all)) {
-            (true, _) | (_, Ordering::Greater) => true,
-            (_, Ordering::Less) => false,
-            _ => match (says(&lines, d), says(their, *before)) {
+        let is_it = is_decimal
+            || match (says(&lines, d), says(their, *before)) {
                 (one, other) if one == other => {
                     return Err([*before, d].map(Delimiter::Byte));
                 }
                 (one, _) => one,
-            },
-        };
+            };
         if is_it {
-            found = Some((d, lines, all));
+            found = Some((d, lines));
         }
     }
-    if let Some((d, lines, _)) = found {
+    if let Some((d, lines)) = found {
         // Blanks are in names too: only the numbers say that they separate the columns.
         if d == b',' {
             let blanks = records(None);

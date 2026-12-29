@@ -173,14 +173,16 @@ that reads it. A line `sep=;`, which Excel writes for itself, says the separator
 
 **The fields of a line** are separated by the mark that the caller gives (`separator=` /
 `--separator`: a character, `tab` or `space`), else by the one of tab, comma, semicolon and `|`
-that gives the first line at least two fields and more than half of the first lines as many. A
-tab is one before the others. Where two others are, it is the one that leaves the commas in
-numbers (`anna;bruno;1,50`), as blanks may do too; else the one that gives every line as many fields, where the other
-does not; else the one that makes of the first line a name of case 1 or a name asked for; else
-the file is refused, with the two marks. Where none is, they are separated by runs of blanks, and then those at the ends of a line are no field. Where blanks would leave the first
-line one field, more than half of the first lines need only two fields or more, as those of a
-list of neighbours have (`a,b,c`, `b,c`): its rows are then of different lengths, and refused
-for that. Every row has as many fields as the header, or without one as the first row.
+that gives the first line at least two fields and more than half of the first lines as many. A tab
+is one before the others. Where two others are, it is the one that leaves every comma in a number
+(`anna;bruno;1,50`), as blanks may do too; else the one that makes of the first line a name of case
+1 or a name asked for; else the file is refused, with the two marks. That one of the two gives
+every line as many fields does not say it: one malformed row would then choose the other mark, and
+the graph would be wrong. Where none is, they are separated by runs of blanks, and then those at
+the ends of a line are no field. Where blanks would leave the first line one field, more than half
+of the first lines need only two fields or more, as those of a list of neighbours have (`a,b,c`,
+`b,c`): its rows are then of different lengths, and refused for that. Every row has as many fields
+as the header, or without one as the first row.
 
 A field between two quotes is what is between them, with `""` for a quote, any separator and any
 line end: a note of several lines is one field of one row, wherever the file is divided for the

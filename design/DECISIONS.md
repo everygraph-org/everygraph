@@ -256,9 +256,11 @@ the opposite. The page is D11 of `preview/own-data.md`.
   decides for the column.
 - **A date in the form of a country is refused with the formats that read it,** both when both
   do. The engine never takes the more frequent one.
-- **Two marks that each make a table of every line are refused with both,** and what the columns are
-  by each. A program that separates with semicolons writes `Surname, Name` without quotes, and by
-  the comma the graph has as many rows, of halves of names.
+- **Two marks that each make a table of most lines are refused with both,** and what the columns are
+  by each, unless the numbers or the names of the header say which. A program that separates with
+  semicolons writes `Surname, Name` without quotes, and by the comma the graph has as many rows, of
+  halves of names. That one mark gives every line as many columns says nothing: one malformed row
+  would choose it, and the graph would be wrong with no word.
 - **`10.0` is 10 in both columns or in none.** The source and the target name the same nodes, and
   the decision of one column alone made two nodes of one.
 - **A title is refused, and not passed over.** Whether the lines above a table matter is for its
