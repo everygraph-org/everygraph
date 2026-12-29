@@ -51,6 +51,7 @@ everygraph-ingest = { path = ".", features = ["native", "test-hooks"] }
 # tests check that its results do not depend on how many).
 everygraph-core = { path = "../everygraph-core", features = ["parallel"] }
 everygraph-oracle = { path = "../everygraph-oracle" }
+everygraph-fixtures = { path = "../everygraph-fixtures" }
 # The page backend of native builds (the retention test)
 # and the failing scratch of the error-path sweep (tests/all/faults.rs).
 everygraph-io = { path = "../everygraph-io", features = ["faults", "tables"] }

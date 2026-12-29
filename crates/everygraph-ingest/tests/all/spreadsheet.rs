@@ -4,9 +4,10 @@
 //! separator, numbers and dates of a country, identifiers as decimals.
 
 use everygraph_core::{Memory, MemorySource};
+use everygraph_fixtures::tables::TABLES;
 use everygraph_ingest::text::{
-    Decimal, Delimiter, Header, IdType, ProblemKind, Summary, TextError, TextOptions, TextReader,
-    TimeFormat, Times,
+    Decimal, Delimiter, Header, IdType, OnInvalid, ProblemKind, Summary, TextError, TextOptions,
+    TextReader, TimeFormat, Times,
 };
 
 use crate::text::{assert_same_everywhere, read};
@@ -25,9 +26,9 @@ fn refused(text: &str, options: &TextOptions) -> TextError {
 }
 
 /// The rows of `text` as `source>target weight time`, the same from every source.
-fn rows(text: &str, options: &TextOptions) -> (Vec<String>, Summary) {
-    assert_same_everywhere(text.as_bytes(), options);
-    let (_, rows, summary) = read(text.as_bytes(), options);
+fn rows(text: impl AsRef<[u8]>, options: &TextOptions) -> (Vec<String>, Summary) {
+    assert_same_everywhere(text.as_ref(), options);
+    let (_, rows, summary) = read(text.as_ref(), options);
     let shown = rows.into_iter().map(|(source, target, weight, time, ..)| {
         let weight = weight.map_or(String::new(), |w| format!(" {}", f64::from_bits(w)));
         let time = time.map_or(String::new(), |t| format!(" @{t}"));
@@ -269,6 +270,45 @@ fn dates_of_a_country_are_read_in_the_format_that_is_given() {
     assert_eq!(layout.times, Some(Times::Numbers));
 }
 
+/// The tables that programs save ([`TABLES`]): every row has the numbers and the times that a person
+/// reads in it, from every source, with the options that a refusal names.
+#[test]
+fn the_numbers_and_the_times_of_a_table_as_a_program_saves_it() {
+    for table in TABLES {
+        let mut options = TextOptions::default();
+        let mut given = [table.asked, &table.ways.concat()].concat().into_iter();
+        while let Some(option) = given.next() {
+            let mut value = || given.next().unwrap();
+            match option {
+                "--source" => options.source = Some(value().into()),
+                "--target" => options.target = Some(value().into()),
+                "--weight" => options.weight = Some(value().into()),
+                "--time" => options.time = Some(value().into()),
+                "--time-format" => options.time_format = TimeFormat::new(value()),
+                "--separator" => options.delimiter = Delimiter::named(value()).unwrap(),
+                "--decimal" => options.decimal = Decimal::named(value()),
+                "--skip-lines" => options.skip_lines = value().parse().unwrap(),
+                "--skip-invalid" => options.on_invalid = OnInvalid::Skip,
+                "--directed" => {}
+                other => panic!("{other}"),
+            }
+        }
+        let iso = TimeFormat::new("%Y-%m-%d %H:%M:%S").unwrap();
+        let expected = table.edges.iter().map(|&(source, target, weight, time)| {
+            let weight = Some(weight).filter(|weight| !weight.is_empty());
+            let weight = weight.map_or(String::new(), |weight| format!(" {weight}"));
+            let time = iso.read(time.as_bytes());
+            let time = time.map_or(String::new(), |time| format!(" @{time}"));
+            format!("{source}>{target}{weight}{time}")
+        });
+        // `#` says that an identifier is an integer.
+        let found = rows(table.text, &options).0.into_iter();
+        let found: Vec<_> = found.map(|row| row.replace('#', "")).collect();
+        let expected: Vec<_> = expected.collect();
+        assert_eq!(found, expected, "{}", table.name);
+    }
+}
+
 /// A column of integers that a program wrote as decimals is of these integers, in every row;
 /// one with a fraction is not, and one whose last digits are lost is refused.
 #[test]
@@ -306,6 +346,9 @@ fn integers_written_as_decimals_are_these_integers() {
     );
     for (text, found) in [
         ("x,y\n-1.0,2.0\n3.0,-4.00\n", ["#-1>#2", "#3>#-4"]),
+        ("x;y\n1,0;2\n3,00;4\n", ["#1>#2", "#3>#4"]),
+        // It may be a thousand.
+        ("x;y\n1.000;2\n3.000;4\n", ["1.000>2", "3.000>4"]),
         // Beside names they are the text of the integer.
         ("x,y\n1.0,a\n2.0,b\n", ["1>a", "2>b"]),
         // One that is no integer: they are decimals, or versions.

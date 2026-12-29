@@ -605,6 +605,7 @@ version = "0.0.0"
 dependencies = [
  "blake3",
  "everygraph-core",
+ "everygraph-fixtures",
  "everygraph-format",
  "everygraph-ingest",
  "everygraph-io",

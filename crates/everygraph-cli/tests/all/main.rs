@@ -10,5 +10,6 @@ mod ingest;
 mod output;
 mod parquet;
 mod support;
+mod tables;
 mod verify;
 mod words;

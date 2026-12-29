@@ -351,14 +351,14 @@ pub(super) struct DecimalId {
     pub(super) is_lost: bool,
 }
 
-/// Whether `b` is an integer that a program wrote as a decimal: `10.0`, or `1.2e+18` as pandas
-/// has it from 10^16.
+/// Whether `b` is an integer that a program wrote as a decimal: `10.0`, `10,0` in a country with
+/// that mark, or `1.2e+18` as pandas has it from 10^16. `1.000` may be a thousand.
 pub(super) fn decimal_id(b: &[u8]) -> Option<DecimalId> {
     const EXACT: u64 = 1 << 53;
     let sign = usize::from(b.first() == Some(&b'-'));
     let len = b[sign..].iter().take_while(|c| c.is_ascii_digit()).count();
     let (whole, rest) = b[sign..].split_at(len);
-    let fraction = rest.strip_prefix(b".");
+    let fraction = rest.strip_prefix(b".").or_else(|| rest.strip_prefix(b","));
     let (fraction, exponent) = match rest.iter().position(|&c| c == b'e') {
         Some(k) => (
             fraction.map(|_| &rest[1..k]),
@@ -366,7 +366,8 @@ pub(super) fn decimal_id(b: &[u8]) -> Option<DecimalId> {
         ),
         None => (Some(fraction?), &b""[..]),
     };
-    let is_whole = |fraction: &[u8]| fraction.iter().all(|&c| c == b'0') && !fraction.is_empty();
+    let is_whole =
+        |fraction: &[u8]| fraction.iter().all(|&c| c == b'0') && !matches!(fraction.len(), 0 | 3);
     let written = len > 0 && fraction.is_none_or(is_digits);
     let digits = sign + len;
     if exponent.is_empty() {

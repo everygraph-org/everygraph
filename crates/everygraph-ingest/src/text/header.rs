@@ -175,7 +175,10 @@ pub(super) fn under_title<'a>(
     let has = |fields: &[&[u8]]| fields.iter().filter(|value| !value.is_empty()).count();
     let first = fields_of(lines.next()?, delimiter);
     let named = has(&first);
-    if has_known_name(&first) || !(named == 1 || has(first.get(1..)?) + 2 < first.len()) {
+    if first.len() < 2
+        || has_known_name(&first)
+        || !(named == 1 || has(first.get(1..)?) + 2 < first.len())
+    {
         return None;
     }
     let (at, line) = (1..).zip(lines).find(|(_, line)| {
