@@ -11,8 +11,9 @@
 //! option whose condition is not true is not followed: it is the option of another table that has
 //! the same bytes. No other graph is ever made.
 //!
-//! A form is left out only where the same bytes are the table of a program, which the rule reads:
-//! each such place has a line that says which.
+//! A form is left out where the same bytes are the table of a program, which the rule reads, and
+//! where the question is another one: which mark separates the columns, or whether the first line
+//! is a header. Each such place has a line that says which.
 
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -650,7 +651,10 @@ fn of_two_levels(rng: &mut Rng) -> (Table, String) {
 
 /// Any form of the space: the column without a name at any place, as a column of its own with
 /// values of each kind or over a column of the edges, by each name, with and without quotes,
-/// between each separator. `None` for a form that is left out.
+/// between each separator. `None` for a form that is left out. A table has one such column, or the
+/// two of an index ([`of_two_levels`], [`of_to_csv`]). With two of which one is an end, the pair
+/// that its maker meant may be neither of the two that the refusal offers: the way is then `give
+/// each column a name`, which this test cannot follow.
 fn of_any_form(rng: &mut Rng) -> Option<(Table, String)> {
     let quote = rng.once_in(3);
     let sep = rng.one_of(&[",", ",", ";", "\t", "|", " "]);
