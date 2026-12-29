@@ -12,6 +12,7 @@ pub(crate) enum Lock {
     Held,
     /// The file system, or the system, has none. Only the in-process guard then keeps writers
     /// apart.
+    #[cfg_attr(not(unix), expect(dead_code, reason = "a file that opens is locked"))]
     Missing,
 }
 
