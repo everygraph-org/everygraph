@@ -794,13 +794,13 @@ fn each_of_two_types_of_node_has_its_own_identifiers() {
         ),
         // `10.0` is 10 in its column, whatever the other says.
         (
-            "10.0,1.5\n2.0,2.5\n",
+            "10.0 1.5\n2.0 2.5\n",
             [Integer, Text],
             [None, None],
             ["#10", "1.5"],
         ),
         (
-            "1.5,10.0\n2.5,2.0\n",
+            "1.5 10.0\n2.5 2.0\n",
             [Text, Integer],
             [None, None],
             ["1.5", "#10"],

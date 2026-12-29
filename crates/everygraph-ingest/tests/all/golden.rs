@@ -25,21 +25,24 @@ const NUMBER: FormatVersion = FormatVersion { major: 0, minor: 3 };
 const HASHES: [(&str, &str); 5] = [
     (
         "events",
-        "db70d47010e0e822ece683ab5796850f57c12b05a1eacc5000302debc7577859",
+        "589601b8cfd3d1e87bb96dae8545f36a75267fa776dcdc20fa098224295f8440",
     ),
     (
         "summed",
-        "eebdd6354f75ebfac07971e42bb3f573db16591a120ef97001f30c556c5ed07a",
+        "717a7e315379ee40063847197eb7b310672a1b6f4b6a613292f77e8e741bbd64",
     ),
     (
         "collapsed",
-        "5addceec67394f94861dc51fd2fa3118a4fb0217573ac4f00c1d7d5abd9d5560",
+        "0bbcbe823a66777d43e2c7d0a1eccf0719133db23138d1e0f18c30867a26000a",
     ),
     (
         "undirected",
-        "8b8f665da1dbadc13d74a7f4515468c553e9f1e0348699ea538c355434c187f1",
+        "56d69be3a7abc4a7d1b903f12981d3c689971013cffe1768108ec004673c5ea3",
     ),
-    ("typed", ""),
+    (
+        "typed",
+        "520db2f76f11a27686e8e10dea4848e47ae68e8c6389d2d0252156d76d709ddf",
+    ),
 ];
 
 type Mem = MemorySource<Vec<u8>>;
