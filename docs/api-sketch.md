@@ -358,8 +358,8 @@ Each is written once and holds everywhere. § 3 says only what is particular to 
     An empty line is skipped. The fields of a table are read as those of an edge list:
     a row with another number of fields than the header stops the call, with its
     line. Where `node` is the only column, a row is one identifier, whole, also with a comma
-    in it. A `\t` or `\\` that a pipe wrote for a tab or a backslash is not turned back:
-    `--out FILE.csv` keeps both.
+    in it, unless it is in quotes. In a TSV file, `\t`, `\n`, `\r` and `\\` are turned back into
+    what a pipe wrote them for: every node that `run` prints is the same node again.
 - **Unknown identifiers.** A call about one node raises `UnknownNode`. A call about many
   returns a row of nulls for each unknown one and counts them in `meta["unknown"]`. A set
   that is the input of a calculation (`personalize=`, and the sources of `reach`, planned
@@ -735,6 +735,11 @@ def read(
     weight: str | int | None = None,
     time: str | int | None = None,
     time_unit: Literal["s", "ms", "us", "ns"] | None = None,
+    time_format: str | None = None,
+    header: bool | None = None,
+    skip_lines: int = 0,
+    separator: str | None = None,
+    decimal: Literal[".", ","] | None = None,
     directed: bool | None = None,
     self_loops: Literal["drop", "keep"] = "drop",
     duplicates: Literal["events", "collapse", "sum"] = "events",
@@ -787,10 +792,15 @@ understood, and the plan and the progress when the read is long.
 |---|---|
 | `data` | The path of a text: CSV, TSV or fields separated by spaces, plain, `.gz` or `.zst`. Or Parquet: a file, a folder of files, or a pattern of their names (§ 3.1.1). GraphML, GEXF, Matrix Market (planned #85); a table in memory (planned #1025). A `.eg` file is refused here: `eg.open` opens it. |
 | `nodes`, `node_id` | A table of nodes in Parquet, named in the same way, and the column of its identifiers, by name or position. Each identifier is a node, also with no edge. Left out, `node_id` is `id`, else `node`, else the first column. The other columns are ignored, and listed (their values: planned #839). |
-| `source`, `target` | The columns of the two ends, by the name in the header or the position from 1 (a header name that is a number comes first). Left out: `from`/`to`, `source`/`target` or `src`/`dst`, else the first two that have a name. |
+| `source`, `target` | The columns of the two ends, by the name in the header or the position from 1 (a header name that is a number comes first). Left out: a pair of names that says a direction (`from`/`to`, `payer`/`payee`; the list is in `docs/spec/graph-semantics.md` § 2.2), else the first two that have a name. |
 | `weight`, `time` | Optional columns, named in the same way. They become the weight and the time of the graph. The other columns are ignored, and listed (all of them: planned #839). |
 | `time_unit` | What the numbers of the time column count since 1970. Without it whole numbers stay as they are written, and a number with a fraction is refused. ISO 8601 dates take no unit. |
-| `directed` | `None`: what a comment at the head says (`# Directed graph`, KONECT's `% asym`), else directed when the columns are named like a direction (the names above), else undirected. The summary says which and why. |
+| `time_format` | How dates that are not ISO 8601 are written: `"%d/%m/%Y"`, with `%m %d %Y %y %H %M %S`. Without it such a column is refused, with each format that reads it. |
+| `header` | Whether the first line has the names of the columns. `None`: by its words, and the summary says which, with the option for the opposite where they do not decide. |
+| `skip_lines` | The lines above the table that are passed over: a title. |
+| `separator` | The character between the columns, or `"tab"` or `"space"`. `None`: tab, comma, semicolon or `\|`, whichever makes a table, else blanks. |
+| `decimal` | The mark before the decimals of the weight, `"."` or `","`. `None`: as its numbers say; where they do not, `1.500`, the file is refused with both readings. |
+| `directed` | `None`: what a comment at the head says (`# Directed graph`, KONECT's `% asym`), else directed when the columns are named like a direction (the names above), else undirected. The summary and the graph say which, why, and the option for the opposite. |
 | `self_loops` | `"drop"` leaves out the edges from a node to itself and counts them. `"keep"` keeps them. |
 | `duplicates` | What to do with several edges between one pair (on an undirected graph `a,b` and `b,a` are one pair). `"events"` keeps each one, and the algorithms read the pair once with its weight. `"collapse"` keeps the first in input order, with its columns, and counts the others as dropped. `"sum"` keeps one edge with the sum of the weights, the number of edges (`edges`) and the first and last time. |
 | `ids` | How identifiers are read. `"auto"` chooses from the first rows (§ 2.2); a value that does not fit is an invalid row, reported with its line. `"uint64"` and `"int64"` read decimal integers, and count those that lose a zero at the start. `"string"` keeps each one as it is written. |
@@ -1690,7 +1700,7 @@ An option means on every command what § 2.4 says of its parameter.
 
 | Command | Its own options |
 |---|---|
-| `ingest` | `--nodes FILE`, `--node-id COLUMN`: a table of nodes. `--source`, `--target`, `--weight`, `--time COLUMN`: each a name in the header or a position from 1. `--time-unit s\|ms\|us\|ns`, `--directed`, `--undirected`, `--self-loops drop\|keep`, `--duplicates events\|collapse\|sum`, `--ids auto\|uint64\|int64\|string`, `--no-comments`, `--skip-invalid` |
+| `ingest` | `--nodes FILE`, `--node-id COLUMN`: a table of nodes. `--source`, `--target`, `--weight`, `--time COLUMN`: each a name in the header or a position from 1. `--time-unit s\|ms\|us\|ns`, `--time-format FORMAT`, `--header yes\|no`, `--skip-lines N`, `--separator C`, `--decimal .\|,`, `--directed`, `--undirected`, `--self-loops drop\|keep`, `--duplicates events\|collapse\|sum`, `--ids auto\|uint64\|int64\|string`, `--no-comments`, `--skip-invalid` |
 | `run pagerank` | `--damping X`, `--tol X`, `--max-iter N`, `--precision full\|low`; `--personalize FILE`, a set of nodes (§ 2.2) |
 | `run components` | `--strong` |
 | `run bfs` | `--direction out\|in\|both`, `--max-hops N` |
@@ -1729,7 +1739,9 @@ One result has three forms, chosen as `docs/ux-contract.md` § 2.2 says:
 - **Piped**: every row, separated by tabs, with a header row, plain numbers, full
   identifiers and no footer. With `--top N`, those rows. A tab, a newline, a carriage
   return or a backslash inside a value is written `\t`, `\n`, `\r` or `\\`, as
-  PostgreSQL's `COPY` does, so that each row is one line.
+  PostgreSQL's `COPY` does, so that each row is one line. A value that starts or ends with a
+  blank, or starts with a `"`, is in quotes, with `""` for each quote in it, so that the file
+  gives the same nodes back (§ 2.2).
 - **`--json`**: exactly one JSON document in every outcome (S-2). `run` and `query` give
   the result document below. `ingest`, `export`, `compact` and `map`, which make a file,
   give the file document of `docs/ux-contract.md` § 4.7. `--dry-run` and `explain` give

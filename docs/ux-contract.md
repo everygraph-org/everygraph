@@ -415,8 +415,8 @@ The plan is at most four blocks, in this order, separated by one empty line.
 
 1. **Headline.** The file's name in bold, its size, its rows or its nodes and edges.
 2. **Summary**, only for an operation that reads an input (`ingest`, `eg.read`), and then
-   always (P-3): `ids`, `edges`, `columns`, and where they have something to say `nodes`
-   and `comments`.
+   always (P-3): of a text `header`; `ids`, `edges`, `columns`, and where they have something to
+   say `nodes`, `numbers` and `comments`.
 3. **Plan block**, when the operation is long, always these four lines: `machine`,
    `budget`, `plan`, `needs`.
 4. **Then** the progress lines (§ 4) for a run, or the two lines `phases` and `result`
@@ -428,8 +428,9 @@ $ everygraph ingest transfers.csv --source from --target to \
       --weight value --time block_time --memory 8GB
 transfers.csv · 240 GB · ~1.83 B rows
 
+  header    from, to, value, block_time, gas, nonce, input
   ids       text
-  edges     directed (from the column names)
+  edges     directed (from the column names; to change: --undirected)
             duplicates kept as events · self-loops dropped
   columns   from → source · to → target · value → weight · block_time → time
             ignored: gas, nonce, input
@@ -443,10 +444,12 @@ transfers.csv · 240 GB · ~1.83 B rows
 | Line | Content, in order | Variants |
 |---|---|---|
 | headline | name · size · rows | `~1.83 B rows` when the count is estimated from the sample; `no valid row` when none that was looked at is one. A Parquet file declares its rows, so they are exact. A folder or a pattern of them says how many files it has, with the size of all: `transfers · 366 Parquet files · 41 GB · 1,204,113,920 rows`. For a graph: name · size · nodes · edges |
-| `ids` | the kind of identifier | `integers`, `text`; `text (negative and above 2^63 - 1: no 64-bit integer type holds both)`; `text (00100 starts with a zero: as an integer it would be 100)` |
+| `header` | what the first line of a text was taken for | the names, `from, to, amount`, or `none: the first row is anna, bruno`. Where its words do not say which, a second line has the option for the opposite: `if this is a row: --header no`, `if this names the columns: --header yes` |
+| `ids` | the kind of identifier | `integers`, `text`; `integers (10.0 is read as 10)`; `text (negative and above 2^63 - 1: no 64-bit integer type holds both)`; `text (00100 starts with a zero: as an integer it would be 100)` |
 | `nodes` | `one set: user 1 and film 1 are the same node` | only when two columns may be two types of node: the names of the columns are no known pair of a direction, and the identifiers are integers or text. Without a header `one set: 1 in column 1 and 1 in column 2 are the same node`. With a table of nodes, the line is its rows, its name and the column of its identifiers: `68,310,442 rows of accounts.parquet · address → identifier`, then `ignored:` the rest |
-| `edges` | direction · repeated edges · self-loops | the direction, when the caller did not say it, has its origin: `directed (from the column names)`, `undirected (the column names give no direction)`, `directed (from the comment # Directed graph)`. Repeated edges: `duplicates kept as events`, `duplicates collapsed`, `duplicates summed`. `self-loops dropped` or `self-loops kept`. A second line when one does not fit |
-| `columns` | each used column `name → role` · `ignored:` the rest | more than three ignored columns are counted: `ignored: 12 columns`. Without a header the names are `column 3`; a column with an empty name is `column 1 (it has no name)`. A time that is a number has its unit, `when → time (milliseconds)`, or `when → time (whole numbers, as written; a unit: --time-unit ms)`. As many as fit on a line, the next under the first. Then `to choose: --source NAME --target NAME`, when the names of a header are no known pair (`from`/`to`, `source`/`target`, `src`/`dst`), neither end was asked for, and a column with a name is left |
+| `edges` | direction · repeated edges · self-loops | the direction, when the caller did not say it, has its origin and the option for the opposite: `directed (from the column names; to change: --undirected)`, `undirected (nothing says a direction; to change: --directed)`, `directed (from the comment # Directed graph; to change: --undirected)`. Repeated edges: `duplicates kept as events`, `duplicates collapsed`, `duplicates summed`. `self-loops dropped` or `self-loops kept`. A second line when one does not fit |
+| `columns` | each used column `name → role` · `ignored:` the rest | more than three ignored columns are counted: `ignored: 12 columns`. Without a header the names are `column 3`; a column with an empty name is `column 1 (it has no name)`. A time that is a number has its unit, `when → time (milliseconds)`, or `when → time (whole numbers, as written; a unit: --time-unit ms)`. As many as fit on a line, the next under the first. Then `to choose: --source NAME --target NAME`, when the names of a header are no known pair (`docs/spec/graph-semantics.md` § 2.2), neither end was asked for, and a column with a name is left |
+| `numbers` | how the numbers of the weight are written | only when a program does not write them so: `1.234,56 € is 1234.56 · € is left out` |
 | `comments` | `4 lines at the head, the first: ` and the start of that line, cut with `…` | only when lines at the head were passed over; a second line, `if they are rows: --no-comments`, when one of them has as many fields as the first row and no blank after its `#` or `%` |
 | `machine` | physical cores · memory installed (free) · free disk where the output goes | a figure that the platform does not report is left out, never shown as 0 |
 | `budget` | size `memory` (where it came from) | `(default)`, `(--memory)`, `(memory=)`, `(EVERYGRAPH_MEMORY)`, `(set when the graph was opened)`. A second line, aligned with the value: `more than the 16 GB free now: the system may swap` (P-17); `the smallest that fits: the system reports no memory figure`; `the 30 MB free now is less than the process's reserve` (P-11) |
@@ -568,8 +571,9 @@ $ everygraph ingest transfers.csv --source from --target to \
       --weight value --time block_time --memory 8GB --dry-run
 transfers.csv · 240 GB · ~1.83 B rows
 
+  header    from, to, value, block_time, gas, nonce, input
   ids       text
-  edges     directed (from the column names)
+  edges     directed (from the column names; to change: --undirected)
             duplicates kept as events · self-loops dropped
   columns   from → source · to → target · value → weight · block_time → time
             ignored: gas, nonce, input
@@ -1865,6 +1869,10 @@ When the last phase finishes, the result block follows after one empty line:
   merged into their pair or that `--topology-only` writes once. The file document has them
   always, as `left_out` (§ 4.7). A graph with names that are not UTF-8 is refused before the
   export writes: two such names could come out as one.
+- **G-25** `weight amount: sum 12,840,113.2, from 0.01 to 98,000` follows when the graph has a
+  weight: a mark that was read wrongly is seen in it. The figures are those of the edges as they
+  are stored, so of the sum of each pair with `--duplicates sum`. An undirected graph that kept
+  loops has the range alone. The file document has them as `weight`.
 - **G-22** What the read changed or cannot show follows, a line each, only when its count is
   not 0. Nothing is refused for it.
 
@@ -1873,7 +1881,7 @@ When the last phase finishes, the result block follows after one empty line:
   | `ids: 12 start with a zero and were read as the integers without it` (`--ids uint64` or `int64`) | `counts.leading_zeros` |
   | `weights: 1,204 of value are above 2^53 in size and were rounded to the nearest number` | `counts.rounded_weights` |
   | `times: 12 of when have a digit beyond a microsecond, which was not kept` (a nanosecond with `--time-unit ns`) | `counts.truncated_times` |
-  | `names: 12 are not UTF-8, the first at line 48; to convert: iconv -f LATIN1 -t UTF-8 FILE > NEW` (for a compressed file `gunzip -c < FILE \| iconv -f LATIN1 -t UTF-8 > NEW`, `zstd -d -c < FILE \| …`: its first bytes say so, not its name). Of Parquet, `names: 12 are not UTF-8` | `counts.not_utf8` |
+  | `names: 12 are not UTF-8, the first at line 48; to convert: iconv -f CP1252 -t UTF-8 FILE > NEW` (for a compressed file `gunzip -c < FILE \| iconv -f CP1252 -t UTF-8 > NEW`, `zstd -d -c < FILE \| …`: its first bytes say so, not its name). Of Parquet, `names: 12 are not UTF-8` | `counts.not_utf8` |
 
 - **G-13** At most two hints follow, each a label and something that can be run, the
   runnable part in bold: `next:` on the command line; in Python a call (`reopen later:
@@ -1915,8 +1923,9 @@ until it ends.
 ```text
 transfers.csv | 240 GB | ~1.83 B rows
 
+  header    from, to, value, block_time, gas, nonce, input
   ids       text
-  edges     directed (from the column names)
+  edges     directed (from the column names; to change: --undirected)
             duplicates kept as events | self-loops dropped
   columns   from -> source | to -> target | value -> weight | block_time -> time
             ignored: gas, nonce, input
@@ -2332,6 +2341,17 @@ The continued ingest of § 5.4, with `--json`:
         "columns": {"type": "array", "items": {"type": "string"}},
         "nodes": {"$ref": "#/$defs/count"},
         "rows": {"$ref": "#/$defs/count"}
+      }
+    },
+    "weight": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["name", "sum", "min", "max"],
+      "properties": {
+        "name": {"type": "string"},
+        "sum": {"type": ["number", "null"]},
+        "min": {"type": ["number", "null"]},
+        "max": {"type": ["number", "null"]}
       }
     },
     "read": {
@@ -3181,12 +3201,28 @@ Nothing was written.
   | Every invalid row has an identifier that starts with a zero | `--ids string`: the file is right, and its column is not of integers |
   | Negative integers | `--ids int64` |
   | An identifier that is no integer, or does not fit | `--ids string`; not for one longer than 65,536 bytes |
-  | A weight or a time that is none | the read without that column |
+  | A weight or a time that is none | the read without that column; before it, where every one shown has another form, the option that reads it: `--decimal ,`, `--time-format %d/%m/%Y` |
+  | Almost every row, or a line above the names of the columns | `--skip-lines N`, where a table starts below; else `--separator`, where another mark makes one |
   | A time with a fraction | `--time-unit s` |
 
   Each way is the read that was asked for with one change, and in Python the whole call,
   `memory=` and `overwrite=` included. It is offered only where that read, tried on the first
-  lines, has the same source, target and header.
+  lines, has the same source, target and header, and more valid rows where it is for them.
+  `--header`, `--skip-lines` and `--separator` make another table: each is offered where the first
+  lines are one by it.
+- **M-14** What a file leaves open is refused before the read, with an option for each answer and
+  what the first value is by it. One that has no answer among the options names the program that
+  wrote it, and what to change there.
+
+```text
+error: Cannot read sales.csv: amount has 1.500, which is 1500 or 1.5.
+
+  Ways forward:
+    --decimal ,             1.500 is 1500
+    --decimal .             1.500 is 1.5
+
+Nothing was written.
+```
 - **M-7** A way forward that changes the meaning of the data is offered only with its
   consequence stated (`line 1204877310 is then a valid edge`), and only where nothing else in
   that line is wrong.

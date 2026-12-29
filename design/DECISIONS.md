@@ -256,6 +256,15 @@ the opposite. The page is D11 of `preview/own-data.md`.
   decides for the column.
 - **A date in the form of a country is refused with the formats that read it,** both when both
   do. The engine never takes the more frequent one.
+- **A title is refused, and not passed over.** Whether the lines above a table matter is for its
+  owner to say; the refusal has the number of them.
+- **The result shows the sum and the range of the weight.** They are what a person knows of such a
+  table before it is read. The mark that the numbers were read by is not enough: who does not
+  doubt it does not look.
+- **The graph says how it was read, not only the summary.** A script prints no summary, and the
+  graph is what stays.
+- **Names that say a direction are in English.** In another language two words are as often the
+  two sides of one tie; the line of the direction has the option.
 - **`--header yes|no`, one option with a value,** and not `--no-header`: the opposite has a name.
 
 ---

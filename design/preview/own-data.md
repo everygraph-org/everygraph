@@ -131,7 +131,7 @@ payments.csv · 1.2 MB · ~21,000 rows
 
   header    payer, payee, amount, note
   ids       text
-  edges     directed (from the column names; if they give none: --undirected)
+  edges     directed (from the column names; to change: --undirected)
             duplicates kept as events · self-loops dropped
   columns   payer → source · payee → target · ignored: amount, note
 ```
@@ -151,7 +151,7 @@ The first line, when it is words and so are the others:
 What the numbers of a weight are written like, when they are not plain:
 
 ```text
-  numbers   1.234,56 is 1234.56 · € is left out
+  numbers   1.234,56 € is 1234.56 · € is left out
 ```
 
 Identifiers that were integers until a program wrote a column with a missing value:
@@ -163,7 +163,20 @@ Identifiers that were integers until a program wrote a column with a missing val
 The result has the weight in figures, so that a mark read wrongly is seen:
 
 ```text
-  weight    amount: sum 12,840,113.2 · 0.01 to 98,000
+✓ payments.eg · 1.1 MB · 4,120 nodes · 21,034 edges · 0.4 s
+  weight amount: sum 12,840,113.2, from 0.01 to 98,000
+```
+
+The graph says the same later, in `everygraph info` and where Python shows it, with
+`progress=False` too:
+
+```text
+>>> g
+Graph in memory · 3 nodes · 2 edges
+  header    none: the first row is anna, bruno
+            if this names the columns: read it again with header=True
+  edges     undirected (nothing says a direction)
+            to change: read it again with directed=True
 ```
 
 What the file does not say is refused, with both answers:
@@ -172,8 +185,8 @@ What the file does not say is refused, with both answers:
 error: Cannot read sales.csv: amount has 1.500, which is 1500 or 1.5.
 
   Ways forward:
-    everygraph ingest sales.csv --decimal ,   1.500 is 1500
-    everygraph ingest sales.csv --decimal .   1.500 is 1.5
+    --decimal ,             1.500 is 1500
+    --decimal .             1.500 is 1.5
 
 Nothing was written.
 ```
@@ -182,18 +195,18 @@ Nothing was written.
 error: Cannot read calls.csv: day has 03/04/2026, which is no date of ISO 8601.
 
   Ways forward:
-    everygraph ingest calls.csv --time-format %d/%m/%Y   03/04/2026 is 2026-04-03
-    everygraph ingest calls.csv --time-format %m/%d/%Y   03/04/2026 is 2026-03-04
+    --time-format %d/%m/%Y  03/04/2026 is 2026-04-03
+    --time-format %m/%d/%Y  03/04/2026 is 2026-03-04
+    leave out --time day
 
 Nothing was written.
 ```
 
 ```text
-error: Cannot read report.csv: it does not look like a table of edges: 11 of its first 12
-  lines are not valid rows.
+error: Cannot read report.csv: its first line names 1 of 4 columns, and line 4 all of them.
 
   Ways forward:
-    everygraph ingest report.csv --skip-lines 3   its table starts on line 4
+    --skip-lines 3          its table starts on line 4
 
 Nothing was written.
 ```
