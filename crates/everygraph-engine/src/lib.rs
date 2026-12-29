@@ -162,7 +162,7 @@ pub struct Listed {
     pub kept: [bool; 2],
     /// The facts its run measures.
     pub facts: &'static [FactSpec],
-    /// What the words in the names of its columns count ([`Schema::words`]).
+    /// What the words in the names of its columns count ([`Word`]).
     pub words: &'static [Word],
 }
 
