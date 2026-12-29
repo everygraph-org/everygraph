@@ -1238,6 +1238,155 @@ fn verify_finds_ids_and_keys_that_are_not_a_bijection() {
     assert!(matches!(swapped.verify(), Err(DictionaryError::Corrupt(_))));
 }
 
+/// The sections of a dictionary of several sets, by name.
+type Named = BTreeMap<String, Vec<u8>>;
+
+fn open_named<'a>(
+    bytes: &Named,
+    budget: &'a Budget,
+) -> Result<Dictionary<'a, MemorySource<Vec<u8>>>, DictionaryError> {
+    Dictionary::open(budget, |name| {
+        Ok(bytes.get(name).map(|b| MemorySource::new(b.clone())))
+    })
+}
+
+/// Three types whose identifiers share their numbers, one of them a text: `a`, `b` and `c`, with
+/// 40, 30 and 50 nodes.
+fn three_sets(budget: &Budget) -> Named {
+    let ints = |n| (1..=n).map(In::UInt).collect::<Vec<_>>();
+    let texts: Vec<In> = (1..=50).map(|i| text(format!("{i}"))).collect();
+    let uint = IdColumnType::UInt { bits: 64 };
+    let of = |column, keys: &[In]| {
+        build(
+            column,
+            keys,
+            BuildOptions::default(),
+            budget,
+            &MemoryScratch,
+        )
+    };
+    let sets = vec![
+        of(uint, &ints(40)),
+        of(uint, &ints(30)),
+        of(IdColumnType::Utf8, &texts),
+    ];
+    let names = ["a", "b", "c"].map(str::to_owned);
+    let dict = Dictionary::of_sets(&names, sets, budget, &MemoryScratch).unwrap();
+    let bytes = |s: &MemorySource<Vec<u8>>| {
+        let mut b = vec![0; usize::try_from(s.len()).unwrap()];
+        s.read_at(0, &mut b).unwrap();
+        b
+    };
+    dict.sections()
+        .map(|(name, s)| (name.into_owned(), bytes(s)))
+        .collect()
+}
+
+#[test]
+fn three_sets_that_share_their_numbers_are_written_and_read() {
+    let budget = Budget::new(1 << 28);
+    let bytes = three_sets(&budget);
+    let before = budget.available();
+    let dict = open_named(&bytes, &budget).unwrap();
+    assert_eq!(dict.len(), 120);
+    assert_eq!(dict.types().collect::<Vec<_>>(), ["a", "b", "c"]);
+    let number = |i: u32| In::UInt(u64::from(i));
+    for (name, first, nodes) in [("a", 0, 40), ("b", 40, 30), ("c", 70, 50)] {
+        for i in 1..=nodes {
+            let node = NodeId::new(first + i - 1);
+            let of_type = dict.of_type(name).unwrap();
+            let key = format!("{i}");
+            assert_eq!(
+                of_type.lookup(Key::Bytes(key.as_bytes())).unwrap(),
+                Some(node)
+            );
+            let typed = format!("{name}:{i}");
+            assert_eq!(dict.find_text(typed.as_bytes()).unwrap(), Found::Node(node));
+            assert_eq!(dict.type_of(node).unwrap(), Some(name));
+            let expected = match name {
+                "c" => OwnedKey::Text(key),
+                _ => OwnedKey::UInt(u64::from(i)),
+            };
+            assert_eq!(dict.key(node).unwrap(), expected);
+            assert_eq!(dict.graph_position(node).unwrap(), node.get());
+        }
+    }
+    let several = |names: &[&str]| Found::Several(names.iter().map(|&n| n.to_owned()).collect());
+    assert_eq!(dict.find_text(b"30").unwrap(), several(&["a", "b", "c"]));
+    assert_eq!(dict.find_text(b"40").unwrap(), several(&["a", "c"]));
+    assert_eq!(
+        dict.find_text(b"50").unwrap(),
+        Found::Node(NodeId::new(119))
+    );
+    assert_eq!(dict.find_text(b"51").unwrap(), Found::Unknown);
+    assert_eq!(dict.find_text(b"b:31").unwrap(), Found::Unknown);
+    assert_eq!(
+        dict.find(number(41).key()).unwrap(),
+        dict.find_text(b"41").unwrap()
+    );
+    assert!(matches!(
+        dict.key(NodeId::new(120)),
+        Err(DictionaryError::UnknownId(_))
+    ));
+    dict.verify().unwrap();
+    // What it is planned to take is what it takes.
+    let (_, held) =
+        Dictionary::opening(|name| Ok(bytes.get(name).map(|b| MemorySource::new(b.clone()))))
+            .unwrap();
+    assert_eq!(before - budget.available(), held);
+}
+
+/// A set damaged beside sound ones, and a list of sets that says what they are not, are refused
+/// when they are opened or by `verify`; the sound ones stand.
+#[test]
+fn a_damaged_set_of_several_is_found() {
+    let budget = Budget::new(1 << 28);
+    let bytes = three_sets(&budget);
+    let checked = |edit: &dyn Fn(&mut Named)| {
+        let mut b = bytes.clone();
+        edit(&mut b);
+        open_named(&b, &budget).and_then(|dict| dict.verify())
+    };
+    checked(&|_| {}).unwrap();
+    let refused = |edit: &dyn Fn(&mut Named)| {
+        let result = checked(edit);
+        assert!(
+            matches!(result, Err(DictionaryError::Corrupt(_))),
+            "{result:?}"
+        );
+    };
+    // Two identifiers of the last set in each other's place.
+    refused(&|b| {
+        let ids = b.get_mut("ids.2.slot_to_id").unwrap();
+        let (first, second) = ids.split_at_mut(4);
+        first.swap_with_slice(&mut second[..4]);
+    });
+    for at in 0..3 {
+        refused(&|b| {
+            b.remove(&format!("ids.{at}.header"));
+        });
+    }
+    // The first two sets, of 40 and of 30, in each other's place.
+    refused(&|b| {
+        let other = |name: &str| match name.split_at_checked(6) {
+            Some(("ids.0.", part)) => format!("ids.1.{part}"),
+            Some(("ids.1.", part)) => format!("ids.0.{part}"),
+            _ => name.to_owned(),
+        };
+        *b = b.iter().map(|(name, s)| (other(name), s.clone())).collect();
+    });
+    // Any byte of the list but those of the names.
+    let len = bytes[SETS].len();
+    let row = (len - 16) / 3;
+    for at in (0..len).filter(|at| *at < 16 || (at - 16) % row != 24) {
+        refused(&|b| b.get_mut(SETS).unwrap()[at] ^= 0x80);
+    }
+    // One name for two sets, and none.
+    refused(&|b| b.get_mut(SETS).unwrap()[16 + 24] = b'b');
+    refused(&|b| b.get_mut(SETS).unwrap()[16 + 24] = b':');
+    refused(&|b| b.get_mut(SETS).unwrap().truncate(16));
+}
+
 /// `verify` returns the error of the first id that fails, in id order, whatever the
 /// threads and their schedule. An id out of range in its slot and two ids each in the
 /// slot of the other fail with different errors; each case puts its first failure in an
