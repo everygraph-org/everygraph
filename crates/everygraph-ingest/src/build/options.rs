@@ -118,13 +118,13 @@ impl BuildOptions {
 /// provenance, before what the build itself finds (graph order, isolated nodes): the
 /// direction, self-loops, duplicates, the identifier type (two, where
 /// the source and the target are nodes of two types with identifiers of two types, whose names
-/// are there then), the source and target columns, the weight and time columns when there are, the column of the identifiers of a
-/// table of nodes, whether these are names of a header and their positions, since two columns
-/// may have one name, how the times are read, what the caller said of the form of a text, and
-/// the rules that change which rows and identifiers there are: comments passed over, invalid
-/// rows skipped, and zeros at the start of an integer dropped. Two builds with the same
-/// parameters from the same input make the same graph, so a file whose provenance holds these
-/// is the cache of that build (`docs/api-sketch.md` § 2.7).
+/// are there then), the source and target columns, the weight and time columns when there are, the
+/// column of the identifiers of a table of nodes, whether these are names of a header and their
+/// positions, since two columns may have one name, how the times are read, what the caller said of
+/// the form of a text, and the rules that change which rows and identifiers there are: comments
+/// passed over, invalid rows skipped, and zeros at the start of an integer dropped. Two builds with
+/// the same parameters from the same input make the same graph, so a file whose provenance holds
+/// these is the cache of that build (`docs/api-sketch.md` § 2.7).
 #[must_use]
 pub fn parameters(graph: &GraphOptions, columns: impl Into<Columns>) -> BTreeMap<String, String> {
     let columns = columns.into();

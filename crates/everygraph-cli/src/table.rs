@@ -425,8 +425,8 @@ impl Shown<'_> {
     }
 
     /// Which of the columns `names`, `widths` wide, the terminal form shows, and in which
-    /// order, with the names of the others: what a row is of, the first `of_row`, the column that ranks the
-    /// rows, the others up to the first that does not fit 80 columns, and the rank. The
+    /// order, with the names of the others: what a row is of, the first `of_row`, the column that
+    /// ranks the rows, the others up to the first that does not fit 80 columns, and the rank. The
     /// identifiers of nodes are shortened as far as the columns shown need, to no fewer than
     /// [`SHORTEST`] characters (W-4).
     fn fitting(

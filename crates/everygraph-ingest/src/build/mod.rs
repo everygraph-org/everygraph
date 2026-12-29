@@ -358,12 +358,12 @@ impl<'a, D: ByteSource> Keys<'a, D> {
 /// # Errors
 ///
 /// [`BuildError::Compressed`] for a compressed input; [`BuildError::ColumnClash`],
-/// [`BuildError::TypeColumn`], and [`BuildError::Dictionary`] for a kind of identifiers the dictionary cannot store
-/// ([`ids::BuildOptions::kind`]), before any work; [`BuildError::Text`] when the input cannot be read or has invalid rows under
-/// [`OnInvalid::Refuse`]; [`BuildError::InvalidKeys`] likewise for identifiers;
-/// [`BuildError::Budget`] when the dictionary cannot fit the budget, before it allocates;
-/// [`BuildError::Stopped`] when `progress` asked to stop; the other variants for
-/// failures of the scratch or the input.
+/// [`BuildError::TypeColumn`], and [`BuildError::Dictionary`] for a kind of identifiers the
+/// dictionary cannot store ([`ids::BuildOptions::kind`]), before any work; [`BuildError::Text`]
+/// when the input cannot be read or has invalid rows under [`OnInvalid::Refuse`];
+/// [`BuildError::InvalidKeys`] likewise for identifiers; [`BuildError::Budget`] when the dictionary
+/// cannot fit the budget, before it allocates; [`BuildError::Stopped`] when `progress` asked to
+/// stop; the other variants for failures of the scratch or the input.
 pub fn keys<'a, E, Sc>(
     table: &E,
     options: &BuildOptions,

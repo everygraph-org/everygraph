@@ -846,8 +846,8 @@ impl<'a, 'd, E: EdgeTable, D: ByteSource + Sync, T: FromRow> Rows<'a, 'd, E, D, 
 }
 
 /// Calls `each` with every row of `edges` whose two keys have a node, and these: `node` gives
-/// that of a key of the source (0) or of the target (1). A value of a dictionary is looked up once in a block, and what was found is in
-/// `looked_up`.
+/// that of a key of the source (0) or of the target (1). A value of a dictionary is looked up once
+/// in a block, and what was found is in `looked_up`.
 #[inline]
 fn map_rows(
     edges: &Edges<'_>,

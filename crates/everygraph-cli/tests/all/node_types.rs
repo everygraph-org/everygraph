@@ -235,8 +235,8 @@ fn each_column_of_nodes_has_its_types_before_it() {
     assert_eq!(run(&dir, &args).status.code(), Some(0));
 }
 
-/// A result that is written to a file, or that a pipe gets, names the same nodes when it is given back
-/// as a set.
+/// A result that is written to a file, or that a pipe gets, names the same nodes when it is given
+/// back as a set.
 #[test]
 fn a_result_given_back_as_a_set_names_the_same_nodes() {
     let dir = graph("back", RATINGS, &TYPES);

@@ -1065,10 +1065,10 @@ impl Found {
     }
 }
 
-/// [`needs`], with what is `found` or known ahead of the identifiers. In the least ledger that holds the
-/// build, and in one that does not, it is what the build holds in that least one, the
-/// mapped rows given back; in a larger one it is no less, so that what the plan holds never
-/// falls below what admits it. The items take what the other holders leave of that least.
+/// [`needs`], with what is `found` or known ahead of the identifiers. In the least ledger that
+/// holds the build, and in one that does not, it is what the build holds in that least one, the
+/// mapped rows given back; in a larger one it is no less, so that what the plan holds never falls
+/// below what admits it. The items take what the other holders leave of that least.
 fn staged(
     sample: &Sample,
     options: &BuildOptions,
