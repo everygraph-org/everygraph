@@ -39,8 +39,7 @@ NO_PACKAGE = ("design/", "viewer/")
 # The two documents that tests read, and the modules of tests that read more of them than
 # their schemas (tools/test_changed_crates.py finds one that is missing here).
 CONTRACTS = ("docs/ux-contract.md", "docs/api-sketch.md")
-READERS = ("crates/everygraph-cli/tests/all/commands.rs", "crates/everygraph-host/tests/all/render.rs",
-           "crates/everygraph-py/tests/test_operations.py")
+READERS = ("crates/everygraph-cli/tests/all/commands.rs", "crates/everygraph-host/tests/all/render.rs")
 SCHEMA_READER = "crates/everygraph-fixtures/src/schema.rs"
 # The packages each half of oracle/run-ci.sh builds or tests, and the other inputs of
 # both: the lock file, the compiler, the registry of datasets, the Python references.

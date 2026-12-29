@@ -2745,10 +2745,13 @@ fn a_column_name_in_a_way_forward_does_not_control_the_terminal() {
     let out = run(&dir, &["run", "pagerank", "g.eg", "--weight", "zzz"]);
     assert_eq!(out.status.code(), Some(2));
     let text = stderr(&out);
-    for said in [
-        r"--weight $'my \x1b[31mcol\x07\'s'",
-        r"it has my \u{1b}[31mcol\u{7}'s.",
-    ] {
+    // No form of a control character is read by both shells of Windows: there it is left out.
+    let word = if cfg!(windows) {
+        r#"--weight "my [31mcol's""#
+    } else {
+        r"--weight $'my \x1b[31mcol\x07\'s'"
+    };
+    for said in [word, r"it has my \u{1b}[31mcol\u{7}'s."] {
         assert!(flat(&text).contains(said), "{text}");
     }
     let odd = |c: char| c.is_control() && c != '\n';
