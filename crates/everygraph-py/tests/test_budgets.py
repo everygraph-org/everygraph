@@ -193,6 +193,17 @@ def test_a_read_completes_at_the_budgets_that_are_named(files, tmp_path, name, o
         assert read("1GB")._info["cached"]
 
 
+def test_a_read_of_many_row_groups_is_refused_for_its_opening_once(tmp_path):
+    """60,000 row groups of one row: their footer takes 14 MB, and with the walk over their pages 46 MB.
+    One refusal names that, and the plan is refused once more at the most. It kills a refusal for each
+    list that the opening makes."""
+    ids = pa.array(range(60_000))
+    pq.write_table(pa.table({"from": ids, "to": ids}), tmp_path / "e.parquet", row_group_size=1)
+    asked = {"out": tmp_path / "e.eg", "threads": 2, "progress": False}
+    read = lambda memory: eg.read(tmp_path / "e.parquet", **asked, memory=memory)
+    assert followed(read, "row groups") <= 2
+
+
 def test_the_nodes_of_a_call_are_held_in_the_budget_of_the_call(graph):
     """A process of 20 MB, 16.8 of them its own: 1,000,000 nodes take 4 MB. They fit a call of more,
     whatever ran before; without one they are refused, for a budget that works."""

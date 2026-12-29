@@ -24,7 +24,7 @@ use everygraph_ingest::hooks::{
     open_with_chunk, transpose_blocks,
 };
 use everygraph_ingest::ids::{IdColumnType, KeyKind, MemoryScratch};
-use everygraph_ingest::parquet::{ParquetOptions, ParquetTable};
+use everygraph_ingest::parquet::{Files, ParquetError, ParquetOptions, ParquetTable};
 use everygraph_ingest::text::{Delimiter, IdType, Remarks, TextError, TextOptions, TextReader};
 use everygraph_oracle::corpus::{Tier, specs};
 use everygraph_oracle::generators::generate;
@@ -34,7 +34,7 @@ use everygraph_oracle::tier::tier;
 use support::build::{
     FailingSink, SMALL, SPILLING, all_options, read_back, section_of, transposed,
 };
-use support::parquet::{Ids, Table, Values, Writing, columns};
+use support::parquet::{Crafted, Ids, Table, Values, Writing, columns};
 use support::{Changing, text_of};
 
 /// How one test build runs.
@@ -616,20 +616,49 @@ fn the_plan_counts_the_sample_the_plain_copy_and_the_header() {
     assert_eq!(held.map(|p| p.peak), Some(reader.holds().header));
 }
 
+/// Files that are open already, whose list holds so many bytes.
+struct Listed(Vec<MemorySource<Vec<u8>>>, u64);
+
+impl Files for Listed {
+    type Source<'a> = &'a MemorySource<Vec<u8>>;
+
+    fn count(&self) -> usize {
+        self.0.len()
+    }
+
+    fn open(&self, file: usize) -> Result<Self::Source<'_>, ParquetError> {
+        Ok(&self.0[file])
+    }
+
+    fn holds(&self) -> u64 {
+        self.1
+    }
+}
+
 /// The plan counts what opening its input takes too, where that is more than its sample: the
-/// footers of Parquet files of many columns or row groups, of nodes and of edges, and the walk
-/// over their pages. The source of truth is the input, opened and sampled on one thread in the
-/// budget that the plan counts for it, and refused in a twentieth less.
+/// list of the files, the footers of Parquet files of many columns or row groups, of nodes and of
+/// edges, and the walk over their pages. The source of truth is the input, opened and sampled on
+/// one thread in the budget that the plan counts for it, and refused in a hundredth less. It kills
+/// a count without any one of them.
 #[test]
 fn the_plan_counts_what_opened_its_input() {
-    // A row group for each row.
-    let table = |rows: i64| {
+    // A row group for each row, whose footer holds the smallest and the largest value of each of
+    // its columns.
+    let table = |rows: i64, long: bool| {
         let ids = |of: i64| (0..rows).map(|row| Some(row * of)).collect::<Vec<_>>();
+        let names = |of| {
+            let name = |id: Option<i64>| id.map(|id| format!("{id:064}").into_bytes());
+            ids(of).into_iter().map(name).collect::<Vec<_>>()
+        };
         let table = Table {
-            ids: Ids::Int64(ids(1), ids(7)),
+            ids: if long {
+                Ids::Strings(names(1), names(7))
+            } else {
+                Ids::Int64(ids(1), ids(7))
+            },
             weight: None,
             time: None,
-            kind: Some(vec![Some(b"kind".to_vec()); usize::try_from(rows).unwrap()]),
+            kind: Some(names(1)),
             optional: false,
         };
         let of_one = Writing {
@@ -638,8 +667,8 @@ fn the_plan_counts_what_opened_its_input() {
         };
         table.write(&of_one)
     };
-    let nodes = ParquetOptions {
-        node_files: 2,
+    let nodes = |node_files| ParquetOptions {
+        node_files,
         node_id: Some("src".into()),
         ..ParquetOptions::default()
     };
@@ -648,22 +677,42 @@ fn the_plan_counts_what_opened_its_input() {
         .collect();
     let one_row: Vec<_> = (0..30_000).map(|i| Values::Int32(vec![i])).collect();
     let wide = columns(&format!("message m {{ {wide} }}"), &one_row);
-    let of_groups = |rows: &[i64]| rows.iter().map(|&rows| table(rows)).collect();
+    let of_groups = |rows: &[i64]| rows.iter().map(|&rows| table(rows, false)).collect();
+    // The walk over one column takes less than these.
+    let long = vec![table(10_000, true), table(100, true)];
+    let header = Crafted {
+        header_padding: 3 << 20,
+        ..Crafted::of(&[1, 2, 3])
+    };
     let any = ParquetOptions::default();
-    for (name, files, options) in [
-        ("many columns", vec![wide], any.clone()),
-        ("many row groups", of_groups(&[10_000, 20_000]), any),
+    for (name, files, listed, options) in [
+        ("many columns", vec![wide], 0, any.clone()),
+        (
+            "many row groups",
+            of_groups(&[10_000, 20_000]),
+            0,
+            any.clone(),
+        ),
+        (
+            "a list of files",
+            of_groups(&[10_000]),
+            1 << 20,
+            any.clone(),
+        ),
+        ("a long footer", long, 0, nodes(1)),
+        ("a long page header", vec![header.bytes()], 0, any),
         (
             "nodes, then edges",
-            of_groups(&[1_000, 20_000, 10_000, 1_000]),
-            nodes,
+            of_groups(&[1_000, 20_000, 3_000, 1_000]),
+            0,
+            nodes(2),
         ),
     ] {
         let files: Vec<_> = files.into_iter().map(MemorySource::new).collect();
         let sampled = |budget| {
             let memory = Memory::from(Arc::new(Budget::new(budget)));
             par::with_threads(NonZeroUsize::MIN, || {
-                let table = ParquetTable::open(files.clone(), &options, &memory)?;
+                let table = ParquetTable::open(Listed(files.clone(), listed), &options, &memory)?;
                 table.sample(32 << 20, &memory, &Silent)
             })
             .unwrap()
@@ -675,7 +724,7 @@ fn the_plan_counts_what_opened_its_input() {
         if let Err(e) = sampled(first) {
             panic!("{name}: {e} in the {first} B of its plan");
         }
-        let less = sampled(first - first / 20);
+        let less = sampled(first - first / 100);
         assert!(
             matches!(less, Err(BuildError::Budget(_))),
             "{name}: {first} B"

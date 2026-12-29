@@ -7,7 +7,7 @@
 
 use everygraph_core::{ByteSource, InsufficientBudget, Memory, MemoryKind, Reservation, widen};
 
-use super::thrift::{Input, Malformed, ty};
+use super::thrift::{END, Input, Malformed, ty};
 use super::{ParquetError, invalid, unsupported};
 
 /// `PAR1`, at both ends of a file.
@@ -179,6 +179,8 @@ pub(super) struct Footer {
     pub(super) held: Reservation,
     /// The most that reading it held, with its bytes.
     pub(super) most: u64,
+    /// The bytes of the pages of its chunks once they are decompressed, as it declares them.
+    pub(super) decompressed: u64,
 }
 
 impl Footer {
@@ -192,6 +194,45 @@ impl Footer {
         self.fields[self.read[slot]]
             .leaf
             .expect("only leaves are read")
+    }
+}
+
+/// What a refusal counts for the small lists of a file, whose sizes are not known yet, and for the
+/// name of a column.
+const LISTS: u64 = 64 << 10;
+const NAME: u64 = 64;
+
+/// What the opening of a file takes in all, as far as is known: the refusal of a piece of it is
+/// for that, so that the budget that the second one names opens the file.
+pub(super) struct Takes<'m> {
+    memory: &'m Memory,
+    /// What the budget had left before it.
+    before: u64,
+    bytes: u64,
+}
+
+impl<'m> Takes<'m> {
+    pub(super) fn new(memory: &'m Memory) -> Self {
+        Self {
+            memory,
+            before: memory.accountant().available(),
+            bytes: 0,
+        }
+    }
+
+    /// It takes `bytes` at once.
+    pub(super) fn at_least(&mut self, bytes: u64) {
+        self.bytes = self.bytes.max(bytes);
+    }
+
+    /// The error of a piece of it that failed for `e`.
+    pub(super) fn failed(&self, e: ParquetError) -> ParquetError {
+        let ParquetError::Budget(refused) = e else {
+            return e;
+        };
+        let held = self.before.saturating_sub(refused.available);
+        let left = self.bytes.saturating_sub(held).max(refused.needed);
+        InsufficientBudget::new("Parquet footer", left, refused.available).into()
     }
 }
 
@@ -236,6 +277,7 @@ fn push<T>(lists: &mut Lists, v: &mut Vec<T>, x: T) -> Result<(), InsufficientBu
 fn footer_bytes(
     source: &impl ByteSource,
     held: &mut Reservation,
+    takes: &mut Takes<'_>,
 ) -> Result<(Vec<u8>, u64), ParquetError> {
     let len = source.len();
     // The magic at the start, then the footer, its length and the magic again.
@@ -266,6 +308,8 @@ fn footer_bytes(
     }
     let start = len - 8 - footer;
     let n = usize::try_from(footer).map_err(|_| invalid("the footer is too large"))?;
+    // The columns of its schema take little beside those of many row groups.
+    takes.at_least(footer + footer / 64 + LISTS);
     held.try_grow(footer)?;
     let mut bytes = vec![0_u8; n];
     source.read_at(start, &mut bytes)?;
@@ -273,7 +317,12 @@ fn footer_bytes(
 }
 
 /// The columns at the top of the schema (`FileMetaData.schema`, a tree in pre-order).
-fn schema(input: &mut Input<'_>, lists: &mut Lists) -> Result<Vec<Field>, ParquetError> {
+fn schema(
+    input: &mut Input<'_>,
+    lists: &mut Lists,
+    takes: &mut Takes<'_>,
+) -> Result<Vec<Field>, ParquetError> {
+    let buffer = widen(input.left());
     let mut fields = Vec::new();
     // Children left to read in each open group, the root's first.
     let mut open: Vec<u64> = Vec::new();
@@ -284,6 +333,8 @@ fn schema(input: &mut Input<'_>, lists: &mut Lists) -> Result<Vec<Field>, Parque
             return input.skip(t).map_err(ParquetError::from);
         }
         found = true;
+        let (_, columns) = input.clone().list(t)?;
+        takes.at_least(buffer + widen(columns) * (widen(size_of::<Field>()) + NAME) + LISTS);
         input.elements(t, |input, t| {
             let e = Element::read(input, t)?;
             let Some(left) = open.last_mut() else {
@@ -467,18 +518,27 @@ fn integer(input: &mut Input<'_>, t: u8) -> Result<Logical, Malformed> {
     })
 }
 
-/// Reads the footer of `source` within `memory`, and the chunks of the columns that
+/// The fewest bytes of a row group in a footer, of a file whose schema has `leaves`, of which `read`
+/// are read: its fields and its lists have headers, and a chunk that is read has five numbers.
+const fn least_of_group(leaves: usize, read: usize) -> usize {
+    5 + leaves + 12 * read
+}
+
+/// Reads the footer of `source` within the memory of `takes`, and the chunks of the columns that
 /// `select` picks among its fields (indices into them, each a leaf), with what else
-/// `select` returns.
+/// `select` returns. `walk` is what walking so many row groups takes, of so many columns each,
+/// beside the lists of the footer.
 pub(super) fn footer<S: ByteSource, T>(
     source: &S,
-    memory: &Memory,
+    takes: &mut Takes<'_>,
     select: impl FnOnce(&[Field]) -> Result<(T, Vec<usize>), ParquetError>,
+    walk: impl Fn(usize, usize) -> u64,
 ) -> Result<(Footer, T), ParquetError> {
+    let memory = takes.memory;
     let mut lists = Lists::new(memory);
     let mut buffer = Reservation::empty(memory, "Parquet footer", MemoryKind::Anonymous);
-    let (bytes, data_end) = footer_bytes(source, &mut buffer)?;
-    let fields = schema(&mut Input::new(&bytes), &mut lists)?;
+    let (bytes, data_end) = footer_bytes(source, &mut buffer, takes)?;
+    let fields = schema(&mut Input::new(&bytes), &mut lists, takes)?;
     let (selection, selected) = select(&fields)?;
     let mut read = Vec::new();
     let mut leaves = Vec::new();
@@ -495,7 +555,7 @@ pub(super) fn footer<S: ByteSource, T>(
     let all_leaves = fields.iter().filter(|f| f.leaf.is_some()).count();
     let mut row_groups = Vec::new();
     let mut chunks = Vec::new();
-    let mut rows = 0_u64;
+    let (mut rows, mut decompressed) = (0_u64, 0_u64);
     let (mut seen, mut declared) = (false, None);
     Input::new(&bytes).fields(|input, id, t| {
         if id == 3 {
@@ -506,8 +566,23 @@ pub(super) fn footer<S: ByteSource, T>(
             return input.skip(t).map_err(ParquetError::from);
         }
         seen = true;
+        // Their number is known before any of them is read: the lists have room for all.
+        let (_, groups) = input.clone().list(t)?;
+        if groups > input.left() / least_of_group(all_leaves, leaves.len()) {
+            return Err(Malformed(END).into());
+        }
+        let count = groups * leaves.len();
+        let of_groups = widen(groups) * widen(size_of::<RowGroup>());
+        let each = of_groups + widen(count) * widen(size_of::<Chunk>());
+        let with = lists.held.bytes() + each;
+        takes.at_least(buffer.bytes() + with + ranges_bytes(count));
+        takes.at_least(with + walk(groups, leaves.len()));
+        lists.try_grow(each)?;
+        row_groups.reserve_exact(groups);
+        chunks.reserve_exact(count);
         input.elements(t, |input, t| {
             let group = row_group(input, t, &leaves, data_end, &mut found)?;
+            decompressed = decompressed.saturating_add(group.decompressed);
             if group.columns < all_leaves {
                 return Err(invalid(
                     "a row group has fewer column chunks than the schema",
@@ -521,13 +596,13 @@ pub(super) fn footer<S: ByteSource, T>(
                         chunk.values, group.rows
                     )));
                 }
-                push(&mut lists, &mut chunks, chunk)?;
+                chunks.push(chunk);
             }
             rows = rows
                 .checked_add(group.rows)
                 .ok_or_else(|| invalid("the row groups hold more than 2^64 rows"))?;
-            let rows = group.rows;
-            Ok(push(&mut lists, &mut row_groups, RowGroup { rows })?)
+            row_groups.push(RowGroup { rows: group.rows });
+            Ok(())
         })
     })?;
     if !seen {
@@ -554,14 +629,20 @@ pub(super) fn footer<S: ByteSource, T>(
         read,
         most: buffer.bytes() + most.max(held.bytes() + ranges),
         held,
+        decompressed,
     };
     Ok((footer, selection))
+}
+
+/// What [`disjoint`] takes of so many `chunks`.
+fn ranges_bytes(chunks: usize) -> u64 {
+    widen(chunks).saturating_mul(widen(size_of::<(u64, u64)>()))
 }
 
 /// Refuses column chunks that overlap, so that each byte of the file is decoded once, and gives
 /// the bytes that this took.
 fn disjoint(chunks: &[Chunk], memory: &Memory) -> Result<u64, ParquetError> {
-    let bytes = widen(chunks.len()).saturating_mul(widen(size_of::<(u64, u64)>()));
+    let bytes = ranges_bytes(chunks.len());
     let _held = memory.reserve("Parquet footer", MemoryKind::Anonymous, bytes)?;
     let mut ranges = Vec::with_capacity(chunks.len());
     ranges.extend(
@@ -581,6 +662,8 @@ fn disjoint(chunks: &[Chunk], memory: &Memory) -> Result<u64, ParquetError> {
 struct GroupCounts {
     rows: u64,
     columns: usize,
+    /// What the chunks read declare that their pages take once they are decompressed.
+    decompressed: u64,
 }
 
 /// A `RowGroup`: puts the chunk of `leaves[i]` into `found[i]`.
@@ -592,7 +675,7 @@ fn row_group(
     found: &mut [Option<Chunk>],
 ) -> Result<GroupCounts, ParquetError> {
     expect_struct(t)?;
-    let (mut rows, mut columns) = (None, None);
+    let (mut rows, mut columns, mut decompressed) = (None, None, 0_u64);
     input.fields(|input, id, t| {
         match id {
             1 if columns.is_none() => {
@@ -603,7 +686,8 @@ fn row_group(
                     let Some(first) = wanted else {
                         return input.skip(t).map_err(ParquetError::from);
                     };
-                    let chunk = column_chunk(input, t, leaves[first], data_end)?;
+                    let (chunk, pages) = column_chunk(input, t, leaves[first], data_end)?;
+                    decompressed = decompressed.saturating_add(pages);
                     for (slot, leaf) in leaves.iter().enumerate() {
                         if leaf.index == index - 1 {
                             found[slot] = Some(chunk);
@@ -629,17 +713,18 @@ fn row_group(
     Ok(GroupCounts {
         rows: rows.ok_or_else(|| invalid("a row group has no number of rows"))?,
         columns: columns.ok_or_else(|| invalid("a row group has no columns"))?,
+        decompressed,
     })
 }
 
 /// A `ColumnChunk` of `leaf`, its byte range checked to lie before `data_end` (the
-/// footer's start).
+/// footer's start), and what it declares that its pages take once they are decompressed.
 fn column_chunk(
     input: &mut Input<'_>,
     t: u8,
     leaf: Leaf,
     data_end: u64,
-) -> Result<Chunk, ParquetError> {
+) -> Result<(Chunk, u64), ParquetError> {
     expect_struct(t)?;
     let mut meta = None;
     let mut external = false;
@@ -675,12 +760,13 @@ fn column_chunk(
         .map_err(|_| invalid("a column chunk has a negative number of values"))?;
     if values == 0 {
         // Nothing is read of a chunk without values, wherever it says it is.
-        return Ok(Chunk {
+        let none = Chunk {
             start: 0,
             end: 0,
             codec,
             values,
-        });
+        };
+        return Ok((none, 0));
     }
     let start = match m.dictionary_page_offset {
         Some(d) if d > 0 && d < m.data_page_offset => d,
@@ -692,12 +778,13 @@ fn column_chunk(
         .and_then(|(s, len)| Some((s, s.checked_add(len)?)))
         .filter(|&(s, e)| s >= 4 && e <= data_end)
         .ok_or_else(|| invalid("a column chunk lies outside the data of the file"))?;
-    Ok(Chunk {
+    let chunk = Chunk {
         start,
         end,
         codec,
         values,
-    })
+    };
+    Ok((chunk, u64::try_from(m.decompressed).unwrap_or(0)))
 }
 
 /// The fields of a `ColumnMetaData` this reader uses.
@@ -705,6 +792,7 @@ struct ColumnMeta {
     physical: i32,
     codec: i32,
     num_values: i64,
+    decompressed: i64,
     total_compressed_size: i64,
     data_page_offset: i64,
     dictionary_page_offset: Option<i64>,
@@ -713,12 +801,13 @@ struct ColumnMeta {
 fn column_meta(input: &mut Input<'_>, t: u8) -> Result<ColumnMeta, Malformed> {
     expect_struct(t)?;
     let (mut physical, mut codec, mut values, mut size, mut data) = (None, None, None, None, None);
-    let mut dictionary = None;
+    let (mut dictionary, mut decompressed) = (None, 0);
     input.fields(|input, id, t| {
         match id {
             1 => physical = Some(input.i32(t)?),
             4 => codec = Some(input.i32(t)?),
             5 => values = Some(input.i64(t)?),
+            6 => decompressed = input.i64(t)?,
             7 => size = Some(input.i64(t)?),
             9 => data = Some(input.i64(t)?),
             11 => dictionary = Some(input.i64(t)?),
@@ -731,6 +820,7 @@ fn column_meta(input: &mut Input<'_>, t: u8) -> Result<ColumnMeta, Malformed> {
         physical: physical.ok_or(missing)?,
         codec: codec.ok_or(missing)?,
         num_values: values.ok_or(missing)?,
+        decompressed,
         total_compressed_size: size.ok_or(missing)?,
         data_page_offset: data.ok_or(missing)?,
         dictionary_page_offset: dictionary,
