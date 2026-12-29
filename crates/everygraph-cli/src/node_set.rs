@@ -247,7 +247,7 @@ impl<'p> Lines<'p> {
         let (name, count) = match table.node(row) {
             Ok(read) => read,
             Err(ProblemKind::UnclosedQuote) => {
-                return refused("opens quotes that are not closed".to_owned());
+                return refused("opens quotes that are not closed within 64 KiB".to_owned());
             }
             Err(_) => return refused("has text after a closing quote".to_owned()),
         };

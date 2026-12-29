@@ -1270,6 +1270,7 @@ fn a_file_that_names_no_set_of_nodes_is_refused() {
     let (status, said, _) = refused(b"zz");
     assert!(status == 6 && said.contains("zz, on line 1 of s.txt, is not in g.eg."));
     let long = vec![b'a'; (1 << 16) + 1];
+    let long_cell = [b"node,score\n\"\n", &long[..], b"\",1\n"].concat();
     for (file, reason) in [
         (&b""[..], "it names no node"),
         (b"node,score\n", "it names no node"),
@@ -1288,7 +1289,7 @@ fn a_file_that_names_no_set_of_nodes_is_refused() {
         ),
         (
             b"node,score\na,1\n\"b,2\n",
-            "line 3 opens quotes that are not closed",
+            "line 3 opens quotes that are not closed within 64 KiB",
         ),
         (
             b"node,score\n\"a\"b,1\n",
@@ -1297,6 +1298,10 @@ fn a_file_that_names_no_set_of_nodes_is_refused() {
         (b"PAR1\x15\0\x15", "it is not a text file"),
         (b"\x1F\x8B\x08a", "it is not a text file"),
         (&long, "line 1 is longer than 64 KiB"),
+        (
+            &long_cell,
+            "line 2 opens quotes that are not closed within 64 KiB",
+        ),
     ] {
         let (status, said, doc) = refused(file);
         assert_eq!(
