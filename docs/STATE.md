@@ -26,9 +26,9 @@ comparisons once, at the end (#100).
 
 **From 29 December, 13:30: what is open is finished, and no new theme starts,** while the owner orders
 some choices of the product again (the monitor session). To finish and merge: #1190, #1191 and the third
-part of #984, the memory of a Parquet file with very many row groups, #1189, #1193. Reviews and checks as
-always, and bugs go first. Not started: #839, #1025, #450, #722, the disk of #1022 (parked on the local
-branch `1022-disk`), what follows #1193 in #438, and any other theme. A lane that ends stays free. The
+part of #984, the memory of a Parquet file with very many row groups, the disk of #1022 after it, #1189,
+#1194 (words of a test; it goes with the next merge). Reviews and checks as always, and bugs go first. Not
+started: #839, #1025, #450, #722, the rest of #438, and any other theme. A lane that ends stays free. The
 issues, the ROADMAP and the ADRs stay as they are until the choices come: the first work is then the
 clean-up of the plan.
 
@@ -39,9 +39,10 @@ clean-up of the plan.
   - *A budget that is named always works* (#298, #874, #1022, #1027). What a plan counts is in (#1182),
     and one refusal for an opening (#1187, #874 closed). Next, when `everygraph-ingest` is free: the
     memory of a Parquet file with very many row groups that no reservation counts (a bug box of #1022, a
-    broken guarantee: first and alone; its patch is ready in `scratch/wt-1022-try`). Then the disk (#1022;
-    its design is `scratch/lane298/disk-design.txt`; part of it is written, and a page of
-    `design/preview/` shows what a person sees), then the open boxes of #298.
+    broken guarantee: first and alone, as soon as #1190 is in; `scratch/lane298/rowgroups-on1190.patch`).
+    Then the disk (#1022), when #1191 is in too: the local branch `1022-disk` in `scratch/wt-1022-try` has
+    all but the checks of an ingest (design: `scratch/lane298/disk-design2.txt`; the page for a person:
+    `design/preview/disk.md` there). Then the open boxes of #298.
   - *Text and identifiers* (`everygraph-ingest`): #984 in three pull requests. #1190, how tables are
     read, takes 2 must-fixes of its second check. The rule of a column without a name was corrected twice,
     and each time the check found usual tables that give a wrong graph in silence, so Fable writes it now,
@@ -71,9 +72,9 @@ clean-up of the plan.
   memory). The times are not: the host was busy, so they run again alone. twitter-2010 holds 29 GB
   and is stopped after 22 runs. Both are `time` jobs of the queue (`scratch/lane1134/again/`), which
   start by themselves when nobody works.
-- **#438**, the first two boxes only (`everygraph-bench`; no kernel changes): the nightly check of how
-  the work grows, and the limit of the memory, whose times are a `time` job. It runs because the blocks
-  above all wait for `everygraph-ingest`. After it the leaner scans, then #455 and #259.
+- **#438**: the check of growth is in (#1193; the job `growth` of the queue, each day). The limit of the
+  memory is stopped, with its first counts in a comment there; the graphs in other orders are in
+  `scratch/lane438/g` (20 GB).
 - **Kernels, map and groups** (#670, #1034, #455) start only when those blocks cannot use the place,
   but for a bug. When `everygraph-ingest` is free, the blocks go first.
 - **The graph files of `scratch/lane1134/data-old`** have the format before #1154, for the two `time`
@@ -82,7 +83,7 @@ clean-up of the plan.
   `results.txt`): `sizes` and three `time` jobs. On 28 December `matrix validation` (875
   cells), `sizes` and the planner's builds were green, and `sizes` again on the 29th. The mutants of the
   map are done: 433 missed of 5,806, in a comment of #1047.
-- **Red:** nothing. `main` is at #1187. GitHub gives the macOS job no machine now and then.
+- **Red:** nothing. `main` is at #1192. GitHub gives the macOS job no machine now and then.
 
 ## What a session must know
 
