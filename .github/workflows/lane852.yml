@@ -44,6 +44,7 @@ jobs:
           t = re.sub(r'left = .*', 'left = ["6G", "4G", "3G", "2G", "1536M", "1G", "768M", "512M", "384M", "256M", "192M", "128M", "64M"]', t)
           open("bench/matrix.toml", "w").write(s[:a] + t + s[b:])
           P
+          sed -i 's/if not ops or self.pool.stopped/if self.pool.stopped/' tools/matrix.py
       - name: the graph, before the memory goes
         run: python3 -I tools/matrix.py run default --ingest --data data --out ingest.jsonl
       - name: the size
