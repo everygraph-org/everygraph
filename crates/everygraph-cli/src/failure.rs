@@ -272,18 +272,6 @@ pub(crate) fn is_graph(path: &Path) -> bool {
     path.is_file() && FileSource::open(path).is_ok_and(|s| Container::open(s).is_ok())
 }
 
-/// A failure of the read, before its build, of the input that was `asked` for within `limits`.
-pub(crate) fn read(asked: &Asked, limits: Limits, e: BuildError) -> Failure {
-    match e {
-        BuildError::Budget(refused) => {
-            let shortfall = shortfall("The read", limits, &refused);
-            let message = message::budget(Surface::Command, &shortfall, &Call::default());
-            Failure::of(message, NO_MEMORY)
-        }
-        e => build(asked, limits, false, e),
-    }
-}
-
 /// A failure of the build that was `asked` for within `limits`. A reservation that the
 /// ledger refused is a refusal at a checkpoint: the build has started (P-22). `in_memory`
 /// says that its scratch is held there (P-18).
@@ -381,7 +369,6 @@ fn shortfall<'a>(
         budget,
         machine,
         scratch_in_memory: false,
-        held_elsewhere: None,
         when: None,
     }
 }
@@ -404,7 +391,6 @@ pub(crate) fn refusal(r: &Refusal, document: &Value, graph: &Path) -> Failure {
     let graph = graph.display().to_string();
     let refused = message::Refused {
         document,
-        held_elsewhere: None,
         operation: r.operation,
         graph: &graph,
     };
@@ -421,10 +407,9 @@ mod tests {
     use super::Style;
 
     /// Memory refused to an ingest is a refusal for memory (P-13: exit 4, with a budget
-    /// that holds the step), not invalid input. To its text reader before any work it
-    /// names that step; to its build, in every error that carries it, it is the refusal at
-    /// a checkpoint of P-22: the document with `when`, the operation and what the build
-    /// held and asked for, and its words.
+    /// that holds the step), not invalid input. To its build, in every error that carries it,
+    /// it is the refusal at a checkpoint of P-22: the document with `when`, the operation and
+    /// what the build held and asked for, and its words.
     #[test]
     fn memory_refused_to_an_ingest_has_the_document_of_a_refusal() {
         let refused = InsufficientBudget::new("layout sample", 3_000_000, 1_000_000);
@@ -444,9 +429,6 @@ mod tests {
             );
             doc
         };
-        let before = checked(super::read(input, limits, BuildError::Budget(refused)));
-        assert_eq!(before["step"], "layout sample", "{before}");
-        assert!(before.get("when").is_none(), "{before}");
         for e in [
             BuildError::Budget(refused),
             BuildError::Text(TextError::Budget(refused)),

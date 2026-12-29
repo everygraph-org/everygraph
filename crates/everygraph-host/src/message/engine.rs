@@ -11,7 +11,6 @@ use everygraph_engine::run::Call as Operation;
 use everygraph_kernels::operation::{Literal, Param, Type, Value as Arg};
 use serde_json::{Map, Value, json};
 
-use super::memory::held_elsewhere;
 use super::{Message, Way, class};
 use crate::render::Surface;
 use crate::text::{
@@ -247,6 +246,9 @@ fn words(d: &Value) -> (String, String) {
                          process's reserve.",
                         rough_size(free)
                     ),
+                    None if cause["elsewhere"].is_object() => {
+                        format!(" {budget} are left for it. {}", elsewhere(cause))
+                    }
                     None => format!(" The budget is {budget}."),
                 }),
             }
@@ -406,6 +408,17 @@ fn later(d: &Value) -> Option<String> {
     })
 }
 
+/// What the other graphs and calls of the process hold, as a sentence, where the `cause` of a
+/// refusal says that they leave it its budget.
+fn elsewhere(cause: &Value) -> String {
+    let held = &cause["elsewhere"];
+    format!(
+        "Other graphs and calls of this process hold {} of its budget of {}.",
+        size(figure(&held["held_bytes"])),
+        size(figure(&held["process_budget_bytes"]))
+    )
+}
+
 /// What a refusal for a budget says the plan needs, after the operation's name
 /// (`needs 238 MB on 16 threads: …`), and its budget, as `d` names them.
 fn needs(d: &Value) -> (String, String) {
@@ -433,6 +446,10 @@ fn needs(d: &Value) -> (String, String) {
     let words = match named {
         "opening" => format!(
             "needs at least {needs} to open the graph: {}",
+            parts_words(&cause["parts"], d)
+        ),
+        "input" => format!(
+            "needs at least {needs} to open its input: {}",
             parts_words(&cause["parts"], d)
         ),
         "nodes" => format!(
@@ -656,6 +673,12 @@ fn way(w: &Value, asked: PythonCall<'_>) -> Way {
             "leave out --memory".to_owned(),
             "leave out memory=".to_owned(),
         ),
+        "later" => {
+            return Way::phrase(
+                "run it again when another call has ended, or with fewer graphs open",
+                "",
+            );
+        }
         "scratch_on_disk" => {
             return super::memory::on_disk(&asked.with(&["temp_dir=\"DIR\"".to_owned()]));
         }
@@ -776,6 +799,7 @@ fn note(n: &Value) -> String {
             format!("opens the graph; {run}")
         }
         "holds_nodes" => "holds the nodes; the run may need more".to_owned(),
+        "opens_input" => "opens the input; the read may need more".to_owned(),
         "enough" => match n["then"].as_str() {
             Some(left) => format!("enough, whatever the size of {left}"),
             None => "enough for sure".to_owned(),
@@ -816,8 +840,6 @@ fn then(t: &Value) -> Option<String> {
 pub struct Refused<'a> {
     /// The refusal's error document, with its words ([`refusal`]).
     pub document: &'a Value,
-    /// What the other graphs and calls of the process hold, of the process's budget.
-    pub held_elsewhere: Option<(u64, u64)>,
     /// The operation.
     pub operation: &'a str,
     /// The graph, as the surface names it.
@@ -870,11 +892,13 @@ pub fn refused(surface: Surface, r: &Refused<'_>) -> Message {
             } else {
                 format!("{}()", r.operation)
             };
-            message.headline = format!(
-                "{lead} {}; the budget is {}.",
-                needs(d).0,
-                size(d["budget_bytes"].as_u64().unwrap_or(0))
-            );
+            let beside = cause["elsewhere"].is_object();
+            let budget = size(figure(&d["budget_bytes"]));
+            let budget = match beside {
+                true => format!("{budget} are left for it"),
+                false => format!("the budget is {budget}"),
+            };
+            message.headline = format!("{lead} {}; {budget}.", needs(d).0);
             let mut after = Vec::from_iter(later(d));
             if let (Some(machine), true) = (machine, cause["beyond_machine"] == true) {
                 after.push(format!(
@@ -885,8 +909,8 @@ pub fn refused(surface: Surface, r: &Refused<'_>) -> Message {
             if cause["on_disk"] == true && !counted {
                 after.push("The edges stay on disk either way.".to_owned());
             }
-            if let Some(held) = held_elsewhere(r.held_elsewhere) {
-                after.push(held);
+            if beside {
+                after.push(elsewhere(cause));
             }
             message.why = if after.is_empty() {
                 Vec::new()

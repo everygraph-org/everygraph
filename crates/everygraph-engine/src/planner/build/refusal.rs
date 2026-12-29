@@ -36,6 +36,7 @@ pub(super) fn refusal(
             NamedBudget::Exact
             | NamedBudget::Opening
             | NamedBudget::Nodes
+            | NamedBudget::Input
             | NamedBudget::FirstCount
             | NamedBudget::ThisRun,
         ) => StillNeeds::Nothing,
@@ -98,6 +99,7 @@ pub(super) fn refusal(
         counting: None,
         on_disk: false,
         budget_bytes: plan.budget,
+        elsewhere_bytes: None,
         free_bytes: free_for_none(plan.machine.memory, plan.budget, plan.budget_from),
         smallest_budget_bytes: exact.then_some(least),
         beyond_machine: !fits_machine(least),

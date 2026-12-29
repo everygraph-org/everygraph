@@ -1368,7 +1368,6 @@ fn a_plan_decided_after_counting_says_what_it_counts() {
         Surface::Python,
         &message::Refused {
             document: &refused,
-            held_elsewhere: None,
             operation: "counting",
             graph: "g.eg",
         },

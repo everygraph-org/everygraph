@@ -1872,7 +1872,7 @@ fn keeping_a_result_never_waits_for_another_writer() {
     let (on, file) = everygraph_host::map::<MmapSource>(&path).unwrap();
     let file = GraphFile::open(file, Some((path.clone(), on)), &memory).unwrap();
     let op = everygraph_engine::call("degrees", []).unwrap();
-    let parts = DataParts::of(&file, None, &op, &memory).unwrap();
+    let parts = DataParts::of(&file, None, &op).unwrap();
     let root = planner::process_ledger(1 << 40, everygraph_io::PAGES).unwrap();
     let mut session = Session::new();
     let machine = everygraph_host::machine(None);

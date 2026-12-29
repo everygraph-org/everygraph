@@ -14,7 +14,7 @@ use std::sync::Once;
 
 use everygraph_core::{FileBytes, Memory, SystemMemory, reserve};
 use everygraph_engine::planner::{
-    self, Before, Change, Fixed, Origin, Refusal, StillNeeds, WayNote,
+    self, Before, Change, Fixed, Origin, Refusal, Request, StillNeeds, WayNote,
 };
 use everygraph_host::build::{Asked, AskedRun, prepare};
 use everygraph_host::message::{self, Call, LastLine, Shortfall, Way};
@@ -67,7 +67,6 @@ fn shortfall(machine: Option<u64>, scratch_in_memory: bool) -> Shortfall<'static
         budget: 6_000_000_000,
         machine,
         scratch_in_memory,
-        held_elsewhere: Some((2_000_000_000, 8_000_000_000)),
         when: Some("checkpoint"),
     }
 }
@@ -76,12 +75,11 @@ fn shortfall(machine: Option<u64>, scratch_in_memory: bool) -> Shortfall<'static
 fn messages() -> Vec<message::Message> {
     let call = Call("g.pagerank()".to_owned());
     let mut out = Vec::new();
+    for machine in [61_000_000_000, 1_000_000_000] {
+        out.push(message::budget(&shortfall(Some(machine), false), &call));
+    }
+    out.push(message::process(&shortfall(Some(61_000_000_000), false)));
     for surface in [Surface::Command, Surface::Python] {
-        out.push(message::budget(
-            surface,
-            &shortfall(Some(61_000_000_000), false),
-            &call,
-        ));
         let in_memory = shortfall(Some(61_000_000_000), true);
         out.push(message::overrun(surface, &in_memory, None, None, &call));
         out.push(message::not_given(
@@ -89,11 +87,6 @@ fn messages() -> Vec<message::Message> {
             ("pagerank", "pagerank"),
             ("scores", 1_200_000_000),
             8_000_000_000,
-        ));
-        out.push(message::budget(
-            surface,
-            &shortfall(Some(1_000_000_000), false),
-            &call,
         ));
     }
     out.extend([
@@ -142,10 +135,6 @@ fn messages() -> Vec<message::Message> {
             "g.eg",
             reason,
             ways,
-        ));
-        out.push(message::process(
-            surface,
-            &shortfall(Some(61_000_000_000), false),
         ));
     }
     let asked = asked();
@@ -1061,12 +1050,12 @@ fn a_budget_that_does_not_open_a_graph_is_refused_for_its_whole_opening() {
     };
     let refused = |before, budget, limit: u64| {
         let machine = SystemMemory::new(64 << 30, 60 << 30, Some(limit), Some(limit));
-        let refusal = holds(before).refusal(budget, Some(machine)).unwrap();
+        let refusal = holds(before).refusal(budget, &Request::default(), Some(machine));
+        let refusal = refusal.unwrap();
         let engine = serde_json::from_str(&refusal.to_json()).unwrap();
         let document = message::refusal(&engine, message::PythonCall::Written(""));
         let refused = message::Refused {
             document: &document,
-            held_elsewhere: None,
             operation: refusal.operation,
             graph: "g.eg",
         };
@@ -1074,7 +1063,7 @@ fn a_budget_that_does_not_open_a_graph_is_refused_for_its_whole_opening() {
         (plain(&message, Surface::Command, 80), document)
     };
     let argument = (17_000_000, Origin::Argument);
-    let opening = |ahead| Some(Before::Opening(ahead));
+    let opening = |ahead: Option<Refusal>| Some(Before::Opening(ahead.map(Box::new)));
     let (text, document) = refused(opening(None), argument, 1 << 30);
     assert_eq!(
         text,
@@ -1097,7 +1086,7 @@ Nothing was changed.
     // to hold, and one that counts what it needs.
     let mut run = holds(None);
     run.holds.push(("ranks", 40_000_000));
-    let run = run.refusal(argument, None).unwrap();
+    let run = run.refusal(argument, &Request::default(), None).unwrap();
     let (text, document) = refused(opening(Some(run.clone())), argument, 1 << 30);
     assert!(
         text.contains("pagerank needs at least 20.7 MB to open"),
@@ -1149,6 +1138,17 @@ Nothing was changed.
     );
     assert_eq!(document["cause"]["named"], "nodes");
 
+    let (text, document) = refused(Some(Before::Input), argument, 1 << 30);
+    assert!(
+        text.contains("pagerank needs at least 20.7 MB to open its input: 1.7 MB for"),
+        "{text}"
+    );
+    assert!(
+        text.contains("--memory 21MB           opens the input; the read may need more\n"),
+        "{text}"
+    );
+    assert_eq!(document["cause"]["named"], "input");
+
     let (text, document) = refused(None, (0, Origin::Default), 21 * mib);
     assert_eq!(
         text,
@@ -1172,6 +1172,78 @@ Nothing was changed.
         text.contains("\n    a machine with at least 21 MB of memory"),
         "{text}"
     );
+}
+
+/// What the other graphs and calls of a Python process hold is said where that leaves a call its
+/// budget, and only there: the call can wait for one to end, or take a budget that has room for
+/// them too, which is the smallest that works beside them. It kills a refusal that names what the
+/// call needs alone, which they would refuse again. A machine without that much is offered no
+/// budget, and one that no call would fit is told as such.
+#[test]
+fn a_call_that_others_leave_too_little_is_told_what_they_hold() {
+    let work = Fixed {
+        operation: "ingest",
+        holds: vec![("input", 65_500)],
+        files: FileBytes::NONE,
+        before: None,
+    };
+    let refused = |asked: u64, limit: u64| {
+        let request = Request {
+            elsewhere: 133_000_000,
+            room: Some(17_000_000),
+            ..Request::default()
+        };
+        let machine = SystemMemory::new(limit, limit, None, None);
+        let refusal = work.refusal((asked, Origin::Argument), &request, Some(machine));
+        let refusal = refusal.unwrap();
+        let asked = message::PythonCall::Written("eg.read(\"e.csv\")");
+        let document = message::refused_document(&refusal, asked);
+        let words = message::Refused {
+            document: &document,
+            operation: "read",
+            graph: "g.eg",
+        };
+        let message = message::refused(Surface::Python, &words);
+        (plain(&message, Surface::Python, 80), document)
+    };
+    let (text, document) = refused(90_000_000, 1 << 30);
+    assert_eq!(
+        text,
+        "read() needs 18.9 MB on 1 thread: 65.5 kB for the input and 18.9 MB for the
+memory outside the ledger; 17.0 MB are left for it.
+Other graphs and calls of this process hold 133 MB of its budget of 150 MB.
+
+  Ways forward:
+    run it again when another call has ended, or with fewer graphs open
+    eg.read(\"e.csv\", memory=\"160MB\")  the smallest budget that works
+
+Nothing was changed.
+"
+    );
+    let smallest = work.smallest() + 133_000_000;
+    assert_eq!(document["smallest_budget_bytes"], smallest);
+    assert_eq!(document["ways_forward"][1]["needs_bytes"], smallest);
+    assert_eq!(document["needs_bytes"], work.smallest());
+    assert_eq!(
+        document["cause"]["elsewhere"],
+        json!({"held_bytes": 133_000_000, "process_budget_bytes": 150_000_000})
+    );
+    assert!(document["why"].as_str().unwrap().contains(
+        " 17.0 MB are left for it. Other graphs and calls of this process hold 133 MB of"
+    ));
+
+    let (text, _) = refused(90_000_000, smallest - 1);
+    assert!(text.contains("fewer graphs open\n\nNothing"), "{text}");
+    let (text, _) = refused(90_000_000, 18_000_000);
+    assert!(
+        text.contains("Ways forward:\n    a machine with at least 19 MB"),
+        "{text}"
+    );
+    // Its own budget is less than what they leave.
+    let (text, document) = refused(16_000_000, 1 << 30);
+    assert!(text.contains("the budget is 16.0 MB.\n"), "{text}");
+    assert_eq!(document["smallest_budget_bytes"], work.smallest());
+    assert!(document["cause"].get("elsewhere").is_none(), "{document}");
 }
 
 /// P-16: the budget and the memory of the machine never read alike, nor with the smaller
@@ -1303,7 +1375,6 @@ fn a_run_that_passes_its_plan_says_by_how_much() {
         budget: 300_000_000,
         machine: Some(61_000_000_000),
         scratch_in_memory: false,
-        held_elsewhere: None,
         when: None,
     };
     let command = message::overrun(
@@ -1410,6 +1481,13 @@ Nothing was changed.
         ways,
         [("--temp-dir DIR", "eg.read(\"e.csv\", temp_dir=\"DIR\")")]
     );
+    assert_eq!(
+        in_memory.why,
+        [
+            "ingest keeps its scratch in memory, and at this point it needs at least 300.02 MB. \
+             What the rest of the input adds is not known. The budget is 300.00 MB."
+        ]
+    );
 }
 
 /// No way forward offers a budget above the machine, which would be a usage error
@@ -1425,13 +1503,18 @@ Nothing was changed.
 /// so.
 #[test]
 fn no_way_forward_offers_a_budget_above_the_machine() {
+    let call = Call("eg.open(\"g.eg\")".to_owned());
     let offered = |text: &str| {
         let (_, ways) = text.split_once("Ways forward:")?;
-        let way = ways
-            .lines()
-            .find(|l| l.trim_start().starts_with("--memory "))?;
-        let note = way.split_whitespace().skip(2).collect::<Vec<_>>().join(" ");
-        Some((parse_size(way.split_whitespace().nth(1)?)?, note))
+        let way = ways.lines().find_map(|l| {
+            let command = l.trim_start().strip_prefix("--memory ");
+            command.or_else(|| Some(l.split_once("memory=")?.1))
+        })?;
+        let (budget, note) = way.split_once(' ')?;
+        Some((
+            parse_size(budget.trim_matches(['"', ')']))?,
+            note.trim().to_owned(),
+        ))
     };
     let least = reserve(1, FileBytes::NONE, 0);
     // The least budget offered on a small machine, as it is typed.
@@ -1447,11 +1530,10 @@ fn no_way_forward_offers_a_budget_above_the_machine() {
                 budget: free / 2,
                 machine: Some(machine),
                 scratch_in_memory: false,
-                held_elsewhere: None,
                 when: None,
             };
-            let message = message::budget(Surface::Command, &refused, &Call::default());
-            let text = plain(&message, Surface::Command, 80);
+            let message = message::budget(&refused, &call);
+            let text = plain(&message, Surface::Python, 80);
             let small_here = small(free / 2 + refused.needs);
             match offered(&text) {
                 Some((budget, note)) => {
@@ -1512,10 +1594,9 @@ fn no_way_forward_offers_a_budget_above_the_machine() {
             budget: spent,
             machine: Some(1_000_000_000),
             scratch_in_memory: false,
-            held_elsewhere: None,
             when: None,
         };
-        let message = message::budget(Surface::Command, &refused, &Call::default());
+        let message = message::budget(&refused, &call);
         assert_eq!(message.ways[0].command, format!("--memory {typed}"));
     }
     assert!(free_now[0] > 0 && free_now[1] > 0, "{free_now:?}");
@@ -1760,7 +1841,6 @@ fn the_words_of_a_refusal_come_from_its_cause() {
         );
         let refused = message::Refused {
             document: &copied,
-            held_elsewhere: None,
             operation: "read",
             graph: "e.txt.gz",
         };
@@ -1919,7 +1999,6 @@ fn the_words_of_a_refusal_come_from_its_cause() {
     );
     let refused = message::Refused {
         document: &doc,
-        held_elsewhere: None,
         operation: "pagerank",
         graph: "web.eg",
     };
@@ -2112,7 +2191,6 @@ fn a_weight_column_that_is_not_there_is_named_with_those_that_are() {
         ] {
             let refused = message::Refused {
                 document: &document,
-                held_elsewhere: None,
                 operation: "pagerank",
                 graph: "roads.eg",
             };
@@ -2152,7 +2230,6 @@ fn a_column_that_cannot_weigh_is_named_with_what_it_holds() {
         for surface in [Surface::Command, Surface::Python] {
             let refused = message::Refused {
                 document: &document,
-                held_elsewhere: None,
                 operation: "pagerank",
                 graph: "roads.eg",
             };

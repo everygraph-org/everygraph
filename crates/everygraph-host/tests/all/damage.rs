@@ -302,8 +302,8 @@ fn computed(
         threads: Some(threads),
         ..Force::default()
     };
-    let memory = Memory::unlimited();
-    let parts = DataParts::of(file, None, call, &memory).map_err(Failure::Parts)?;
+    let mut parts = DataParts::of(file, None, call).map_err(Failure::Parts)?;
+    parts.open(&Memory::unlimited()).map_err(Failure::Parts)?;
     let root = planner::process_ledger(1 << 40, everygraph_io::PAGES).unwrap();
     let mut session = Session::new();
     static MACHINE: OnceLock<Machine> = OnceLock::new();

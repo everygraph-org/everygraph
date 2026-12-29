@@ -48,7 +48,7 @@ use everygraph_core::{
 };
 use everygraph_format::adjacency::AdjacencyEvents;
 use everygraph_format::container::{Container, ContainerError, Provenance, Section, Writer};
-use everygraph_ingest::graph::{Graph, OpenError, Recorded, Stats};
+use everygraph_ingest::graph::{Graph, OpenError, Opening, Recorded, Stats};
 use everygraph_io::{FileRange, FileSink, FileSource, MmapSource};
 use everygraph_kernels::edge_map::Error as KernelError;
 use everygraph_kernels::operation::Representation;
@@ -446,7 +446,8 @@ fn resident_in(smaps: &str, device: &str, inode: &str) -> Option<u64> {
 type Opened<'a> = (AdjacencyEvents<'a>, Reservation);
 
 /// The data parts of a graph's adjacencies, the file's results as they are now, and the
-/// events of the entries that a call counts, opened in the graph's budget.
+/// events of the entries that a call counts, which it opens once it is planned
+/// ([`open`](Self::open)).
 #[expect(
     missing_debug_implementations,
     reason = "a set of borrows; the data parts have no `Debug`"
@@ -458,24 +459,23 @@ pub struct DataParts<'a, S: ByteSource> {
     results: Option<Container<S>>,
     out: Section<'a, S>,
     inn: Option<Section<'a, S>>,
+    /// Whether the call counts the events of each entry.
+    counted: bool,
     events: [Option<Opened<'a>>; 2],
 }
 
 impl<'a, S: ByteSource + Sync> DataParts<'a, S> {
-    /// The parts of `file` that `op` reads, with its events held under `memory`, the
-    /// graph's budget. `results` is the same file read again ([`GraphFile::reread`]), for
-    /// the results committed since it was opened; another graph written over it keeps none
-    /// of this one.
+    /// The parts of `file` that `op` reads, which take no memory yet. `results` is the same
+    /// file read again ([`GraphFile::reread`]), for the results committed since it was opened;
+    /// another graph written over it keeps none of this one.
     ///
     /// # Errors
     ///
-    /// [`OpenError`] for a damaged data part, and events or the values that check the
-    /// results that are damaged or do not fit.
+    /// [`OpenError`] for a damaged data part.
     pub fn of(
         file: &'a GraphFile<S>,
         results: Option<Container<S>>,
         op: &Call,
-        memory: &Memory,
     ) -> Result<Self, OpenError> {
         let graph = &file.graph;
         let counted = op
@@ -487,20 +487,32 @@ impl<'a, S: ByteSource + Sync> DataParts<'a, S> {
                 (Ok(a), Ok(b)) if a == b
             )
         });
-        let results = results.map(|c| c.within(memory)).transpose()?;
-        let events = if counted {
-            [graph.events(memory)?, graph.in_events(memory)?]
-        } else {
-            [None, None]
-        };
         Ok(Self {
             file,
             call: None,
             results,
             out: graph.data()?,
             inn: graph.in_index().map(|_| graph.in_data()).transpose()?,
-            events,
+            counted,
+            events: [None, None],
         })
+    }
+
+    /// Opens under `memory` what the run of the call holds beside the graph, which its plan
+    /// counts ([`held`](Self::held)): the events, and what checks the results.
+    ///
+    /// # Errors
+    ///
+    /// [`OpenError`] for events that are damaged, and for what does not fit.
+    pub fn open(&mut self, memory: &Memory) -> Result<(), OpenError> {
+        if let Some(results) = self.results.take() {
+            self.results = Some(results.within(memory)?);
+        }
+        if self.counted {
+            let graph = &self.file.graph;
+            self.events = [graph.events(memory)?, graph.in_events(memory)?];
+        }
+        Ok(())
     }
 
     /// The same parts, of a graph opened for this one call in `budget`: its plan counts
@@ -515,12 +527,18 @@ impl<'a, S: ByteSource + Sync> DataParts<'a, S> {
         }
     }
 
-    /// Bytes the graph's budget holds for the events, and for what checks the results.
+    /// Bytes that [`open`](Self::open) takes.
     #[must_use]
     pub fn held(&self) -> u64 {
-        let events = self.events.iter().flatten().map(|(_, r)| r.bytes());
-        let results = self.results.as_ref().map_or(0, Container::held_bytes);
-        events.sum::<u64>() + results
+        let events = if self.counted {
+            Opening::default()
+                .events(self.file.graph.container())
+                .kept()
+        } else {
+            0
+        };
+        let results = self.results.as_ref().map_or(0, Container::checks_bytes);
+        events + results
     }
 
     /// The lists as `run::execute` reads them.

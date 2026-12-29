@@ -8,15 +8,15 @@
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
-use everygraph_core::{Memory, Storage};
+use everygraph_core::Storage;
 use everygraph_engine::planner::{self, BuildPlan, BuildSite, Origin, Request};
 use everygraph_host::budget;
 use everygraph_host::build::{self, Prepared};
 use everygraph_host::render::{Event, Input, Surface, render};
-use everygraph_ingest::build::{Sample, Silent};
+use everygraph_ingest::build::Sample;
 use serde_json::Value;
 
-use crate::failure::{self, Failure};
+use crate::failure::Failure;
 use crate::ingest::Args;
 use crate::render::{Style, WIDTH};
 
@@ -67,19 +67,15 @@ pub(crate) struct IngestPlan {
 
 impl IngestPlan {
     /// The plan of the ingest of `input` as `args` and `request` ask on `machine`, on its
-    /// sample, taken within `memory`, writing `output`, with scratch in `scratch_root`.
+    /// `sample`, writing `output`, with scratch in `scratch_root`.
     pub(crate) fn new(
         args: &Args,
         input: &Prepared,
         machine: &planner::Machine,
-        (request, process): (Request, u64),
-        memory: &Memory,
+        request: Request,
+        sample: (Sample, bool),
         (output, scratch_root): (&Path, &Path),
     ) -> Result<Self, Failure> {
-        let limits = (process, machine.memory.map(|m| m.total()));
-        // No one handles a signal yet: an interrupt ends the process.
-        let sample =
-            (input.sample(memory, &Silent)).map_err(|e| failure::read(&args.asked(), limits, e))?;
         let on = everygraph_host::build::with_scratch(sample.0, scratch_root);
         let build = planned(args, input, on, machine, &request)?;
         Ok(Self {

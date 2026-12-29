@@ -55,7 +55,8 @@ pub use checkpoint::Checkpoint;
 use refusal::refusal;
 
 /// The name of a build: its plan's `operation` and its refusal's `step`.
-const INGEST: &str = "ingest";
+/// What a build is called in its documents.
+pub const INGEST: &str = "ingest";
 
 /// The phases of a build, in order (`docs/ux-contract.md` § 4.1).
 const PHASES: [BuildPhase; 4] = [
@@ -226,7 +227,7 @@ fn decide(
         all_need: all_need.max(Some(all.budget)),
         ..on_all
     };
-    plan.refusal = Some(refusal(&plan, &all, &one, named));
+    plan.refusal = Some(refusal(&plan, &all, &one, named).beside(&plan.request));
     plan
 }
 
@@ -639,9 +640,8 @@ impl BuildPlan {
                 Ok(budget) => return Ok((plan, Arc::new(budget))),
                 Err(refused) => {
                     let room = refused.available.saturating_add(PROCESS_RESERVE);
-                    // A build's plan reads no page cache: what the ledger holds
-                    // elsewhere changes its room alone.
                     let request = Request {
+                        elsewhere: root.limit().saturating_sub(room),
                         room: Some(room.min(plan.budget.saturating_sub(1))),
                         ..plan.request.clone()
                     };

@@ -58,7 +58,8 @@ fn a_call_from_open_to_keep_never_starts_the_global_pool() {
     let (on, file) = everygraph_host::map::<MmapSource>(&path).unwrap();
     let file = GraphFile::open(file, Some((path.clone(), on)), &memory).unwrap();
     let op = everygraph_engine::call("pagerank", []).unwrap();
-    let parts = DataParts::of(&file, None, &op, &memory).unwrap();
+    let mut parts = DataParts::of(&file, None, &op).unwrap();
+    parts.open(&memory).unwrap();
     let root = planner::process_ledger(1 << 40, everygraph_io::PAGES).unwrap();
     let mut session = Session::new();
     let machine = everygraph_host::machine(None);

@@ -73,8 +73,8 @@ fn zstd(text: &str) -> Vec<u8> {
 }
 
 /// The names of a header are in the ledger from the opening to the end of the plain copy:
-/// in the budget of the opening, then in the one admitted, and nobody else's in between
-/// (`NotAdmitted::held` is what others hold); the plain copy, where the scratch is held in
+/// in the budget of the opening, then in the one admitted, and in none in between, so that no
+/// refusal takes them for what others hold; the plain copy, where the scratch is held in
 /// memory, is there too, with its sample.
 #[test]
 fn a_compressed_input_holds_its_header_and_its_copy_in_the_budget_admitted() {
@@ -105,12 +105,12 @@ fn a_compressed_input_holds_its_header_and_its_copy_in_the_budget_admitted() {
             plan(sample, options, &machine, &request).unwrap()
         };
         let refused = input.admit(&plan(1 << 20), &ledger);
-        assert_eq!((refused.unwrap_err().held, ledger.used()), (0, 0));
+        assert!(refused.is_err() && ledger.used() == 0);
 
         let mut input = prepared(&path, &text, &memory);
         let process = Arc::new(Budget::new(1 << 30));
         let admitted = input.admit(&plan(256 << 20), &process).unwrap();
-        assert_eq!((admitted.held, ledger.used()), (0, 0));
+        assert_eq!(ledger.used(), 0);
         let held = admitted.budget.used();
         assert!(held > 10_000, "{held}");
         let spec = input.spec(format!("{}/copy.eg", root.display()));

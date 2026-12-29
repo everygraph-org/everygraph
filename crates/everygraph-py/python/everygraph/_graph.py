@@ -264,7 +264,7 @@ def read(
     # A read that fails before its input is understood has no job, and sends no event;
     # the ways forward of a later error write the call with all that its caller gave.
     with _errors.translated("read", f"eg.read({json.dumps(str(data))})", str(path), written=True):
-        job, call = _native.inspect(str(path), asked, memory=budget)
+        job, call = _native.inspect(str(path), asked, memory=budget, memory_from=origin)
     events = Progress("ingest", _READ_PHASES, job, progress)
     began = _clock()
     with (_errors.translated("read", call, str(path), written=True, tell=events.error),

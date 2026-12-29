@@ -180,15 +180,6 @@ pub(crate) fn document(message: &Message) -> Fail {
         .into()
 }
 
-/// A failure of the read, before its build, of the input that was `asked` for within
-/// `budget_bytes`.
-pub(crate) fn read(asked: &Asked, budget_bytes: u64, e: BuildError) -> Fail {
-    match e {
-        BuildError::Budget(refused) => budget(&refused, budget_bytes).into(),
-        e => build(asked, budget_bytes, false, e),
-    }
-}
-
 /// A failure of the build that was `asked` for under `budget`; `in_memory` says that its
 /// scratch is held there (P-18).
 pub(crate) fn write(asked: &Asked, budget_bytes: u64, in_memory: bool, e: WriteError) -> Fail {
@@ -203,7 +194,7 @@ pub(crate) fn write(asked: &Asked, budget_bytes: u64, in_memory: bool, e: WriteE
 
 /// A reservation that the ledger refused is a refusal at a checkpoint: the build has
 /// started (`docs/ux-contract.md` P-22).
-fn build(asked: &Asked, budget_bytes: u64, in_memory: bool, e: BuildError) -> Fail {
+pub(crate) fn build(asked: &Asked, budget_bytes: u64, in_memory: bool, e: BuildError) -> Fail {
     if let Some(message) = message::invalid_input(&e, asked, budget_bytes) {
         return document(&message);
     }
@@ -323,10 +314,10 @@ mod tests {
     use crate::graph::{Opener, test_root};
     use crate::read::open_written;
 
-    /// Memory refused to a read raises `InsufficientBudget` with the read's budget. To
-    /// its text reader before any work it says nothing of when. To its build, in every
-    /// error that carries it, it is a run past its plan, of the operation `ingest`; and
-    /// to what else a read does once it has begun, a refusal at a checkpoint (P-22).
+    /// Memory refused to a read raises `InsufficientBudget` with the read's budget. To its
+    /// build, in every error that carries it, it is a run past its plan, of the operation
+    /// `ingest`; and to what else a read does once it has begun, a refusal at a checkpoint
+    /// (P-22).
     #[test]
     fn memory_refused_to_a_read_says_whether_its_work_had_begun() {
         let refused = InsufficientBudget::new("layout sample", 3_000_000, 1_000_000);
@@ -335,10 +326,10 @@ mod tests {
             ..super::Asked::default()
         };
         let build = |e| super::write(input, 20_000_000, false, WriteError::Build(e));
-        let text = || super::read(input, 20_000_000, BuildError::Budget(refused));
+        let other = || Fail::from(super::budget(&refused, 20_000_000));
         for (fail, key, value) in [
-            (text(), "when", None),
-            (text().begun(), "when", Some("checkpoint")),
+            (other(), "when", None),
+            (other().begun(), "when", Some("checkpoint")),
             (build(BuildError::Budget(refused)), "kind", Some("overrun")),
             (
                 build(BuildError::Text(TextError::Budget(refused))),

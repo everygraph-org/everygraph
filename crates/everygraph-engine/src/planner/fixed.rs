@@ -8,8 +8,8 @@ use everygraph_core::{FileBytes, SystemMemory};
 
 use super::document::{free_for_none, largest};
 use super::{
-    Breakdown, Cause, Change, NamedBudget, Origin, PlanHolder, Refusal, RefusedAt, RunNeeds,
-    Shortfall, Stage, Way, WayNote,
+    Breakdown, Cause, Change, NamedBudget, Origin, PlanHolder, Refusal, RefusedAt, Request,
+    RunNeeds, Shortfall, Stage, Way, WayNote,
 };
 
 /// What work whose memory is known goes before: a run, which is planned once the work is done and
@@ -18,9 +18,11 @@ use super::{
 pub enum Before {
     /// The graph is opened for it. The refusal of the run, as the file tells what it needs
     /// before it is open; `None` where it does not.
-    Opening(Option<Refusal>),
+    Opening(Option<Box<Refusal>>),
     /// The nodes that it is given are read.
     Nodes,
+    /// The input of a read is opened and sampled.
+    Input,
 }
 
 /// The budgets that open a graph, which takes `needs` bytes, for a run that `ahead` refuses: those
@@ -76,14 +78,17 @@ impl Fixed {
         self.stage().bytes
     }
 
-    /// Its refusal in a budget of `budget` bytes, which came `from` there, on a machine of
+    /// Its refusal in a budget of `budget` bytes, which came `from` there, within what the
+    /// ledger that `request` was planned in leaves it ([`Request::within`]), on a machine of
     /// `memory`, before any of it is taken; `None` where it fits.
     #[must_use]
     pub fn refusal(
         &self,
         (budget, from): (u64, Origin),
+        request: &Request,
         memory: Option<SystemMemory>,
     ) -> Option<Refusal> {
+        let budget = request.room.map_or(budget, |room| budget.min(room));
         let stage = self.stage();
         let needs = stage.bytes;
         if needs <= budget {
@@ -98,12 +103,14 @@ impl Fixed {
         let ways = match &self.before {
             _ if beyond_machine => vec![Way::machine(needs, WayNote::None)],
             None => vec![Way::budget(needs, smallest)],
-            Some(Before::Opening(ahead)) => opening(needs, ahead.as_ref()),
+            Some(Before::Opening(ahead)) => opening(needs, ahead.as_deref()),
             Some(Before::Nodes) => vec![Way::budget(needs, WayNote::HoldsNodes)],
+            Some(Before::Input) => vec![Way::budget(needs, WayNote::OpensInput)],
         };
         let named = self.before.as_ref().map(|before| match before {
             Before::Opening(_) => NamedBudget::Opening,
             Before::Nodes => NamedBudget::Nodes,
+            Before::Input => NamedBudget::Input,
         });
         let shortfall = Shortfall {
             needs_bytes: needs,
@@ -114,13 +121,14 @@ impl Fixed {
             counting: None,
             on_disk: false,
             budget_bytes: budget,
+            elsewhere_bytes: None,
             free_bytes: free_for_none(memory, budget, from),
             smallest_budget_bytes: self.before.is_none().then_some(needs),
             beyond_machine,
             nodes: 0,
             bytes_each: 0,
         };
-        Some(Refusal::new(
+        let refusal = Refusal::new(
             "InsufficientBudget",
             self.operation,
             Cause::Budget,
@@ -128,6 +136,7 @@ impl Fixed {
             machine,
             ways,
             RefusedAt::Before,
-        ))
+        );
+        Some(refusal.beside(request))
     }
 }

@@ -95,24 +95,24 @@ pub struct Shortfall<'a> {
     pub machine: Option<u64>,
     /// The scratch of a run is held in memory, so it counts against the budget (P-18).
     pub scratch_in_memory: bool,
-    /// What the other graphs and calls of the process hold, of the process's budget
-    /// (ADR 0031, "The guarantee of memory").
-    pub held_elsewhere: Option<(u64, u64)>,
     /// `checkpoint` when the run had started (P-22).
     pub when: Option<&'a str>,
 }
 
-/// A step that the budget cannot hold (P-13 to P-15), on `surface`; `call` is the call
-/// of its ways forward in Python.
+/// A step in Python that the budget cannot hold (P-13 to P-15); `call` is the call of its ways
+/// forward.
 ///
 /// A refused reservation does not give the smallest budget that would work: only that
 /// it is more than what was spent before this step and this step's need. So the
 /// document's `smallest_budget_bytes` is `null`, and the way forward says "at least".
 #[must_use]
-pub fn budget(surface: Surface, s: &Shortfall<'_>, call: &Call) -> Message {
+pub fn budget(s: &Shortfall<'_>, call: &Call) -> Message {
     let bytes = at_least(s);
-    let way = at_least_way(bytes, for_a_step(bytes), s.machine, call);
-    refused_step(surface, s, way)
+    let left = format!(
+        "{} of the budget was left when it was asked for.",
+        size(s.available)
+    );
+    refused_step(s, at_least_way(bytes, for_a_step(bytes), s.machine, call)).why(vec![left])
 }
 
 /// The least budget that holds the step refused in `s`: what was spent before it, its
@@ -125,55 +125,16 @@ fn at_least(s: &Shortfall<'_>) -> u64 {
     s.budget.saturating_add(more).saturating_add(tables)
 }
 
-/// [`budget`], with its way forward.
-fn refused_step(surface: Surface, s: &Shortfall<'_>, way: Way) -> Message {
-    let held = held_elsewhere(s.held_elsewhere);
-    let (headline, why) = match surface {
-        Surface::Command => (
-            "Not enough memory for this step.".to_owned(),
-            [
-                Some(format!(
-                    "{} needs {} for {}.",
-                    s.subject,
-                    size(s.needs),
-                    s.step
-                )),
-                Some(format!(
-                    "The budget is {}, and {} of it was left.",
-                    size(s.budget),
-                    size(s.available)
-                )),
-                held,
-            ]
-            .into_iter()
-            .flatten()
-            .collect(),
-        ),
-        Surface::Python => {
-            let left = format!(
-                "{} of the budget was left when it was asked for.",
-                size(s.available)
-            );
-            (
-                format!(
-                    "{} needs {} for {}; the budget is {}.",
-                    s.subject,
-                    size(s.needs),
-                    s.step,
-                    size(s.budget)
-                ),
-                vec![
-                    [Some(left), held]
-                        .into_iter()
-                        .flatten()
-                        .collect::<Vec<_>>()
-                        .join(" "),
-                ],
-            )
-        }
-    };
+/// The refusal of the step `s`, with its way forward.
+fn refused_step(s: &Shortfall<'_>, way: Way) -> Message {
+    let headline = format!(
+        "{} needs {} for {}; the budget is {}.",
+        s.subject,
+        size(s.needs),
+        s.step,
+        size(s.budget)
+    );
     let mut message = Message::new("InsufficientBudget", headline)
-        .why(why)
         .ways(vec![way])
         .key("step", s.step)
         .key("needs_bytes", s.needs)
@@ -225,7 +186,13 @@ pub fn overrun(
         Some(_) => (size(held), size(s.budget)),
         None => apart(held, s.budget),
     };
-    let mut needs = format!("{} needs at least {least}", s.subject);
+    let mut needs = match s.scratch_in_memory {
+        true => format!(
+            "{} keeps its scratch in memory, and at this point it needs at least {least}",
+            s.subject
+        ),
+        false => format!("{} needs at least {least}", s.subject),
+    };
     let mut ways = vec![if s.scratch_in_memory {
         on_disk(&call.with("temp_dir=\"DIR\""))
     } else {
@@ -246,12 +213,21 @@ pub fn overrun(
             ));
         }
     }
+    // What the read still writes there, no sample bounds.
+    let unknown = s
+        .scratch_in_memory
+        .then_some("What the rest of the input adds is not known.");
     let (headline, why) = match surface {
-        Surface::Command => (
-            "Not enough memory to go on.".to_owned(),
-            vec![format!("{needs}. The budget is {budget}.")],
+        Surface::Command => {
+            let budget = format!("The budget is {budget}.");
+            let why = [Some(&*format!("{needs}.")), unknown, Some(&budget)];
+            let why = why.into_iter().flatten().collect::<Vec<_>>().join(" ");
+            ("Not enough memory to go on.".to_owned(), vec![why])
+        }
+        Surface::Python => (
+            format!("{needs}; the budget is {budget}."),
+            unknown.map(str::to_owned).into_iter().collect(),
         ),
-        Surface::Python => (format!("{needs}; the budget is {budget}."), Vec::new()),
     };
     Message::new("InsufficientBudget", headline)
         .why(why)
@@ -349,45 +325,25 @@ fn free_now(free: u64, total: u64, variable: bool) -> Way {
     }
 }
 
-/// What the other graphs and calls of the process hold of its budget, when they hold
-/// anything (ADR 0031, "The guarantee of memory").
-pub(super) fn held_elsewhere(held: Option<(u64, u64)>) -> Option<String> {
-    held.filter(|&(held, _)| held > 0).map(|(held, process)| {
-        format!(
-            "Other graphs and calls of this process hold {} of its budget of {}.",
-            size(held),
-            size(process)
-        )
-    })
-}
-
-/// The process's own reserve that its budget cannot hold (P-21), on `surface`: the
-/// refusal of [`budget`] with `Everygraph` as its subject, whose budget Python sets
-/// with [`MEMORY_VARIABLE`]. The reserve is exact, so the smallest budget of the
-/// process is known: the reserve.
+/// The process's own reserve that the budget of a Python process cannot hold (P-21): the
+/// refusal of [`budget`] with `Everygraph` as its subject, whose budget [`MEMORY_VARIABLE`]
+/// sets. The reserve is exact, so the smallest budget of the process is known: the reserve.
 #[must_use]
-pub fn process(surface: Surface, s: &Shortfall<'_>) -> Message {
+pub fn process(s: &Shortfall<'_>) -> Message {
     let smallest = s.budget.saturating_sub(s.available).saturating_add(s.needs);
     let budgets = for_the_process(smallest);
-    let mut message = refused_step(
-        surface,
-        &Shortfall {
-            subject: "Everygraph",
-            ..*s
-        },
-        at_least_way(smallest, budgets, s.machine, &Call::default()),
-    );
+    let everygraph = Shortfall {
+        subject: "Everygraph",
+        ..*s
+    };
+    let way = at_least_way(smallest, budgets, s.machine, &Call::default());
+    let mut message = refused_step(&everygraph, way);
     for way in &mut message.ways {
         if let Some(typed) = way.command.strip_prefix("--memory ") {
             way.python = format!("{MEMORY_VARIABLE}={typed}");
         }
     }
-    // What is left of the budget says nothing here: nothing was spent before.
-    match surface {
-        Surface::Command => message.why.truncate(1),
-        Surface::Python => message.why.clear(),
-    }
     let reserve = "It is what the process itself takes, whatever it does.";
-    message.why.push(reserve.to_owned());
+    let message = message.why(vec![reserve.to_owned()]);
     message.key("smallest_budget_bytes", smallest)
 }

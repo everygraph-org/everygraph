@@ -17,9 +17,12 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use everygraph_core::{Budget, Claim, FileBytes, Memory, MemoryAccountant, PROCESS_RESERVE};
+use everygraph_core::{
+    Budget, Claim, FileBytes, InsufficientBudget, Memory, MemoryAccountant, PROCESS_RESERVE,
+    SystemMemory,
+};
 use everygraph_engine::planner::{
-    self, BuildInput, BuildPlan, Machine, Refusal, RefusedAt, Request,
+    self, Before, BuildInput, BuildPlan, Fixed, Machine, Origin, Refusal, RefusedAt, Request,
 };
 use everygraph_format::container::{Input, Provenance};
 use everygraph_ingest::build::{
@@ -61,6 +64,51 @@ const OPENING_LEAST: u64 = 32 << 20;
 #[must_use]
 pub fn opening(budget: u64) -> u64 {
     budget.saturating_sub(PROCESS_RESERVE).max(OPENING_LEAST)
+}
+
+/// The refusal of a read for `refused`: what opens and samples its input, in the budget `opened`
+/// ([`opening`]), needs that beside what it holds. `request` has the budget of the read, and
+/// `root` is the ledger of the process, when that has other calls: a budget there says what they
+/// hold, where that is why.
+///
+/// # Panics
+///
+/// Never: what `opened` did not hold is more than the budget, with the reserve.
+#[must_use]
+pub fn not_opened(
+    refused: &InsufficientBudget,
+    opened: &Budget,
+    (memory, from): (u64, Origin),
+    root: Option<&Budget>,
+    machine: Option<SystemMemory>,
+) -> Refusal {
+    // Its own budget refused it with all that this has left; else the ledger, with less.
+    let most = opened.peak();
+    let others = root.filter(|_| refused.available < opened.limit().saturating_sub(most));
+    let (held, request) = match others {
+        None => (
+            opened.limit().saturating_sub(refused.available),
+            Request::default(),
+        ),
+        Some(root) => {
+            let room = most.saturating_add(refused.available) + PROCESS_RESERVE;
+            let limit = root.limit().max(memory);
+            let request = Request {
+                elsewhere: limit.saturating_sub(room),
+                room: Some(room.min(memory)),
+                ..Request::default()
+            };
+            (most, request)
+        }
+    };
+    let work = Fixed {
+        operation: planner::INGEST,
+        holds: vec![("input", held), (refused.purpose, refused.needed)],
+        files: FileBytes::NONE,
+        before: Some(Before::Input),
+    };
+    work.refusal((memory, from), &request, machine)
+        .expect("what did not fit is more than the budget")
 }
 
 /// What a read of a file of edges is asked, as both surfaces take it.
@@ -557,17 +605,12 @@ impl Prepared {
         ledger: &Arc<Budget>,
     ) -> Result<Admitted, Box<NotAdmitted>> {
         self.reader.release();
-        let held = ledger.used();
         let (plan, budget) = plan.admit(ledger).map_err(|plan| {
             let refusal = plan
                 .refusal()
                 .expect("a plan that was not admitted")
                 .clone();
-            Box::new(NotAdmitted {
-                plan,
-                refusal,
-                held,
-            })
+            Box::new(NotAdmitted { plan, refusal })
         })?;
         if let Reader::Text(text) = &mut self.reader
             && text.compressed()
@@ -575,7 +618,7 @@ impl Prepared {
             (text.hold_in(&Memory::from(Arc::clone(&budget))))
                 .expect("a budget that holds what its plan counts");
         }
-        Ok(Admitted { plan, budget, held })
+        Ok(Admitted { plan, budget })
     }
 
     /// Makes the plain copy of the compressed input in `job`, or finds the one it kept, in
@@ -792,8 +835,6 @@ pub struct Admitted {
     pub plan: BuildPlan,
     /// Its budget, which gives the ledger back what it took when it is dropped.
     pub budget: Arc<Budget>,
-    /// What the ledger held before, of others and of the process.
-    pub held: u64,
 }
 
 /// A plan that its ledger did not admit, and its refusal.
@@ -803,8 +844,6 @@ pub struct NotAdmitted {
     pub plan: Box<BuildPlan>,
     /// Why it was not admitted.
     pub refusal: Refusal,
-    /// What the ledger held, of others and of the process.
-    pub held: u64,
 }
 
 /// What a stopped or refused build left that the same call goes on from, in the words of

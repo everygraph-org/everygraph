@@ -9,12 +9,14 @@ import gzip
 import os
 import random
 import re
+import struct
 import subprocess
 import sys
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+from conftest import ROOT
 
 import everygraph as eg
 from everygraph._operations import LISTING, keeps
@@ -114,6 +116,17 @@ def test_every_operation_completes_at_the_budget_that_its_refusal_names(graph):
     assert cannot == (set() if g.directed else undefined), cannot
 
 
+def test_a_graph_in_its_smallest_budget_runs_in_the_budget_of_the_call(files, tmp_path):
+    """The events that a call counts are of the call. It kills a run that holds them in the budget of the
+    graph, which no `memory=` of the call makes larger."""
+    path = tmp_path / "events.eg"
+    eg.read(files / "e.csv", out=path, progress=False)
+    with pytest.raises(eg.InsufficientBudget) as refusal:
+        eg.open(path, memory=1)
+    g = eg.open(path, memory=refusal.value.smallest_budget_bytes)
+    assert followed(lambda memory: g.pagerank(memory=memory, keep=False, progress=False), "pagerank") == 1
+
+
 def test_a_graph_opens_at_the_budget_that_its_refusal_names(graph):
     """Its opening is refused once, for all of its pieces together."""
     assert followed(lambda memory: eg.open(graph, memory=memory), "open") == 1
@@ -150,3 +163,163 @@ def test_the_nodes_of_a_call_are_held_in_the_budget_of_the_call(graph):
     done = subprocess.run([sys.executable, "-c", script, str(graph)], env=env, capture_output=True, text=True)
     assert done.returncode == 0, done.stderr
     assert re.fullmatch(r"\d{8} True\n1000000\n", done.stdout), done.stdout
+
+
+_BESIDE = """
+import sys
+
+import everygraph as eg
+
+graph, path, out = sys.argv[1:]
+told = []
+later = "run it again when another call has ended, or with fewer graphs open"
+
+
+def read(name, memory=None):
+    return eg.read(path, out=f"{out}/{name}.eg", memory=memory, threads=1, progress=False).num_edges
+
+
+def beside(event):
+    # The call has its memory from here to its end.
+    if event["event"] == "plan":
+        try:
+            read("none")
+        except eg.InsufficientBudget as e:
+            told.append(e)
+        tried = told[0]
+        for _ in range(4):
+            wait, *ways = tried.ways_forward
+            assert wait.command == wait.python == later, tried
+            assert "Other graphs and calls of this process hold" in " ".join(str(tried).split()), tried
+            try:
+                print(read("beside", ways[0].needs_bytes))
+                break
+            except eg.InsufficientBudget as e:
+                assert e.budget_bytes > tried.budget_bytes, e
+                tried = e
+
+
+g = eg.open(graph)
+g.communities(threads=1, progress=beside)
+# Its own budget is enough, once the other call has ended.
+print(told[0].to_dict()["cause"]["named"], read("after"))
+"""
+
+
+def test_a_read_that_other_calls_leave_too_little_is_offered_a_way_that_helps(graph, files, tmp_path):
+    """Refused while it opens its input, for what the calculation of the process holds: the budget that it
+    names works beside that, and the one it had works after. It kills a refusal for what the read needs
+    alone, and one that does not say what the others hold."""
+    plan = eg.open(graph).communities(threads=1, dry_run=True, progress=False)
+    peak = plan.estimate["peak_memory_bytes"]["value"]
+    env = {**os.environ, "EVERYGRAPH_MEMORY": str(peak + 20_000)}
+    done = subprocess.run([sys.executable, "-c", _BESIDE, str(graph), str(files / "e.csv"), str(tmp_path)],
+                          env=env, capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    edges = eg.open(graph).num_edges
+    assert done.stdout.split() == [str(edges), "input", str(edges)], done.stdout
+
+
+_FOUR_READS = """
+import sys
+import threading
+
+import everygraph as eg
+
+path, out = sys.argv[1:]
+start, refused, read = threading.Barrier(4), [], []
+later = "run it again when another call has ended, or with fewer graphs open"
+
+
+def one(name):
+    start.wait()
+    try:
+        read.append(eg.read(path, out=f"{out}/{name}.eg", memory="90MB", threads=1, progress=False).num_edges)
+    except eg.InsufficientBudget as e:
+        refused.append((name, e))
+
+
+threads = [threading.Thread(target=one, args=(name,)) for name in "abcd"]
+for thread in threads:
+    thread.start()
+for thread in threads:
+    thread.join()
+for name, e in refused:
+    said = " ".join(str(e).split())
+    assert "are left for it. Other graphs and calls of this process hold" in said, said
+    assert e.ways_forward[0].python == later, said
+    read.append(eg.read(path, out=f"{out}/{name}.eg", memory="90MB", threads=1, progress=False).num_edges)
+print(len(read), len(set(read)))
+"""
+
+
+def test_four_reads_at_once_complete_or_say_what_the_others_hold(files, tmp_path):
+    """Four reads of 90 MB in a process of 150 MB, which does not hold two of them: each completes, in
+    what the others leave, or is refused for that and completes once they have ended."""
+    env = {**os.environ, "EVERYGRAPH_MEMORY": "150MB"}
+    done = subprocess.run([sys.executable, "-c", _FOUR_READS, str(files / "e.csv"), str(tmp_path)],
+                          env=env, capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.split() == ["4", "1"], done.stdout
+
+
+def replace_section(path, name, data):
+    """Writes what `data` returns of the bytes there as the section `name` of a graph file, in its
+    place and with every hash over it (`docs/spec/eg-container.md`)."""
+    sys.path.insert(0, str(ROOT / "tools"))
+    from eg_container import blake3, checks, entries, header, values, xxh3
+
+    with open(path, "r+b") as f:
+        blocks = []
+        for at in (0, 1):
+            f.seek(4096 * at)
+            blocks.append(header(f.read(128), at))
+        _, at, _, toc_offset, toc_len, _ = max(block for block in blocks if block)
+        f.seek(toc_offset)
+        toc = bytearray(f.read(toc_len))
+        found = entries(toc, toc_offset)
+        i = [entry[0] for entry in found].index(name)
+        offset, length = found[i][3:5]
+        f.seek(offset)
+        data = data(f.read(length))
+        first = values(data)
+        start, _, end, padded = checks(offset, len(data))
+        assert padded == checks(offset, length)[3], "the section takes other pages"
+        f.seek(offset)
+        f.write(data.ljust(start - offset, b"\0") + first + values(first) + bytes(padded - end))
+        entry = 32 + 80 * i
+        struct.pack_into("<Q", toc, entry + 16, len(data))
+        toc[entry + 24:entry + 56] = blake3(data)
+        struct.pack_into("<Q", toc, entry + 72, xxh3(values(first)))
+        f.seek(toc_offset)
+        f.write(toc)
+        f.seek(4096 * at)
+        block = bytearray(f.read(128))
+        block[64:96] = blake3(bytes(toc))
+        block[96:128] = blake3(bytes(block[:96]))
+        f.seek(4096 * at)
+        f.write(block)
+
+
+def test_a_run_that_needs_more_than_its_plan_counted_blames_the_statistics(tmp_path):
+    """A star with the statistics of a path of as many nodes and edges: the plan counts lists of 2, and
+    the hub's has every other node. It kills a refusal that does not get the bytes that the plan counted."""
+    records = []
+    for name, line in [("path", "{0} {1}\n"), ("star", "0 {1}\n")]:
+        text = tmp_path / f"{name}.txt"
+        text.write_text("".join(line.format(v - 1, v) for v in range(1, 300_001)))
+        eg.read(text, out=tmp_path / f"{name}.eg", directed=False, progress=False)
+    # The words 16..48 bind a record to the lists that it was counted from.
+    replace_section(tmp_path / "path.eg", "adjacency.out.stats", lambda path: records.append(path) or path)
+    replace_section(tmp_path / "star.eg", "adjacency.out.stats",
+                    lambda star: records[0][:16] + star[16:48] + records[0][48:])
+    g = eg.open(tmp_path / "star.eg")
+    counted = refused(lambda memory: g.pagerank(memory=memory, keep=False, progress=False), 1)
+    beyond = refused(lambda memory: g.pagerank(memory=memory, keep=False, progress=False),
+                     counted.smallest_budget_bytes)
+    size = eg._native.size
+    said = f"pagerank() needs at least {size(beyond.needs_bytes)}, more than its plan counted " \
+           f"({size(counted.smallest_budget_bytes)}): the graph's statistics do not match its data;"
+    assert " ".join(str(beyond).split()).startswith(said), beyond
+    assert (beyond.when, beyond.smallest_budget_bytes) == ("checkpoint", None)
+    assert beyond.ways_forward[1].command == f"everygraph verify {tmp_path / 'star.eg'} --deep"

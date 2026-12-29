@@ -23,7 +23,9 @@ use everygraph_host::build::{self, Admitted, Asked, AskedRun, PrepareError, Prep
 use everygraph_host::message::{self, PythonCall};
 use everygraph_host::render::{Event, MadeReport, Surface, changes, render};
 use everygraph_host::text::python_string;
-use everygraph_ingest::build::{BuildError, BuildPhase, Duplicates, Progress, Report, SelfLoops};
+use everygraph_ingest::build::{
+    BuildError, BuildPhase, Duplicates, Progress, Report, SelfLoops, Silent,
+};
 use everygraph_ingest::native::{
     self, Call, Held, Job, JobError, Leftover, Spec, StaleScratch, WriteError,
 };
@@ -203,11 +205,23 @@ fn run(args: &Args, machine: &planner::Machine) -> Result<u8, Failure> {
     // The input is opened and sampled in a budget of its own, until the build is admitted.
     let asked = request(args, machine)?;
     let limits = (asked.1, machine.memory.map(|m| m.total()));
-    let opening = Budget::new(build::opening(asked.1)).with_pages(everygraph_io::PAGES);
-    let opening = Memory::from(Arc::new(opening));
+    let within = Budget::new(build::opening(asked.1)).with_pages(everygraph_io::PAGES);
+    let within = Arc::new(within);
+    let opening = Memory::from(Arc::clone(&within));
+    let unread = |e| match e {
+        BuildError::Budget(not) => {
+            let from = (asked.0.memory).map_or(Origin::Default, |(_, from)| from);
+            let budget = (asked.1, from);
+            refused(
+                args,
+                &build::not_opened(&not, &within, budget, None, machine.memory),
+            )
+        }
+        e => failure::build(&read, limits, false, e),
+    };
     let mut prepared = build::prepare(&read, &opening).map_err(|e| match e {
         PrepareError::Open(path, e) => failure::io("read", &path, &e),
-        PrepareError::Read(e) => failure::read(&read, limits, e),
+        PrepareError::Read(e) => unread(e),
         PrepareError::Refused(message) => Failure::of(*message, failure::INVALID),
     })?;
     let output = args
@@ -233,7 +247,9 @@ fn run(args: &Args, machine: &planner::Machine) -> Result<u8, Failure> {
     failure::can_create(&output)?;
     let root = build::scratch_root(args.temp_dir.as_deref(), &output);
     let ran_on = RanOn::now(&prepared.beside, Some(&root), machine.pages.page);
-    let plan = IngestPlan::new(args, &prepared, machine, asked, &opening, (&output, &root))?;
+    // No one handles a signal yet: an interrupt ends the process.
+    let sample = prepared.sample(&opening, &Silent).map_err(unread)?;
+    let plan = IngestPlan::new(args, &prepared, machine, asked.0, sample, (&output, &root))?;
     if args.dry_run {
         return dry_run(args, &prepared, &plan, &output);
     }

@@ -127,11 +127,31 @@ pub(crate) fn parts<'a>(g: &'a Shared, op: &Call) -> Result<DataParts<'a, Bytes>
         .opened()
         .reread()
         .and_then(|s| Container::open(Bytes::Read(s)).ok());
-    DataParts::of(g.opened(), results, op, g.memory()).map_err(|e| match e {
-        OpenError::Budget(refused) => error::budget(&refused, g.budget_bytes()),
+    DataParts::of(g.opened(), results, op).map_err(|e| unopened(g, e))
+}
+
+/// Opens what `parts` hold for a run that is planned with them, in the ledger of the process: the
+/// budget that the call `asked` for may be more than that of the graph.
+pub(crate) fn open_parts(
+    g: &Shared,
+    parts: &mut DataParts<'_, Bytes>,
+    asked: CallOptions,
+) -> Result<(), Failure> {
+    let root = graph::root();
+    if let Some((memory, _)) = asked.memory {
+        root.raise_to(memory);
+    }
+    let memory = Memory::from(Arc::clone(root));
+    parts.open(&memory).map_err(|e| unopened(g, e))
+}
+
+/// The error of a part of `g` that does not open.
+fn unopened(g: &Shared, e: OpenError) -> Failure {
+    match e {
+        OpenError::Budget(refused) => error::budget(&refused, graph::root().limit()),
         OpenError::Read(e) => error::stored(g.path(), e.into()),
         other => error::corrupt(g.path(), other),
-    })
+    }
 }
 
 /// The plan of `op` on `g` as `asked`, for `session`, the graph's session, with what
@@ -173,13 +193,6 @@ pub(crate) fn plan(
 /// session and the nodes that the call was given.
 fn own(g: &Shared, op: &Call, session: &Session) -> u64 {
     g.held() + session.ledger_bytes() + op.args().nodes_bytes()
-}
-
-/// Bytes the process's ledger holds for other graphs and other calls than `op` of `g`,
-/// beside the process's own part of the reserve.
-pub(crate) fn held_elsewhere(g: &Shared, op: &Call, session: &Session) -> u64 {
-    let own = own(g, op, session) + everygraph_core::PROCESS_RESERVE;
-    graph::root().used().saturating_sub(own)
 }
 
 /// Runs `plan` on `g` within `memory`, the accountant of `budget`, in `session`, sending
@@ -246,25 +259,14 @@ pub(crate) fn execute(
 
 /// The refusal of a call asked as `asked`: its error document, and for a budget the
 /// engine's verdicts on the disk and the machine, which the package writes its message
-/// from with what other graphs and calls hold (story 8 of `docs/api-sketch.md`).
-pub(crate) fn refused(
-    r: &planner::Refusal,
-    asked: message::PythonCall<'_>,
-    elsewhere: u64,
-) -> Failure {
-    refusal(r, &message::refused_document(r, asked), elsewhere)
+/// from (story 8 of `docs/api-sketch.md`).
+pub(crate) fn refused(r: &planner::Refusal, asked: message::PythonCall<'_>) -> Failure {
+    refusal(r, &message::refused_document(r, asked))
 }
 
 /// [`refused`], with the error document of `r` as given.
-pub(crate) fn refusal(
-    r: &planner::Refusal,
-    document: &serde_json::Value,
-    elsewhere: u64,
-) -> Failure {
-    let f = Failure::new("Refusal")
-        .text("document", document.to_string())
-        .count("held_elsewhere_bytes", elsewhere)
-        .count("process_budget_bytes", graph::root().limit());
+pub(crate) fn refusal(r: &planner::Refusal, document: &serde_json::Value) -> Failure {
+    let f = Failure::new("Refusal").text("document", document.to_string());
     match &r.shortfall {
         Some(s) => f
             .count("on_disk", u64::from(s.on_disk))
@@ -291,7 +293,7 @@ fn failure(op: &Call, e: RunError, budget: u64, path: Option<&Path>) -> Failure 
             .text("operation", op.name())
             .text("reason", message::cannot(why)),
         RunError::Stored(e) => error::stored(path, e),
-        RunError::Refused(r) => refused(&r, message::PythonCall::Call(op), 0),
+        RunError::Refused(r) => refused(&r, message::PythonCall::Call(op)),
         RunError::Threads(e) => Failure::new("EverygraphError")
             .text("message", format!("Cannot start the threads: {e}.")),
         // What asked for the stop is raised in its place (`crate::run::run`).

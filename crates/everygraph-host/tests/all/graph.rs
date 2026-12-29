@@ -63,8 +63,8 @@ fn commit_section(path: &Path, name: &str, bytes: &[u8], removed: &[&str]) {
 
 /// The result of `op` on `file`, computed in memory.
 fn computed<S: ByteSource + Sync>(file: &GraphFile<S>, op: &Call) -> Table {
-    let memory = Memory::unlimited();
-    let parts = DataParts::of(file, None, op, &memory).unwrap();
+    let mut parts = DataParts::of(file, None, op).unwrap();
+    parts.open(&Memory::unlimited()).unwrap();
     let root = planner::process_ledger(1 << 40, everygraph_io::PAGES).unwrap();
     let mut session = Session::new();
     let machine = everygraph_host::machine(None);
@@ -279,12 +279,10 @@ fn the_facts_of_an_open_graph_count_all_that_it_holds() {
         for op in ["degrees", "components"] {
             let op = everygraph_engine::call(op, []).unwrap();
             let results = Container::open(MemorySource::new(&bytes[..])).unwrap();
-            let parts = DataParts::of(&file, Some(results), &op, &memory).unwrap();
-            assert_eq!(
-                file.facts().held + parts.held(),
-                budget.used(),
-                "family {i}"
-            );
+            let mut parts = DataParts::of(&file, Some(results), &op).unwrap();
+            let counted = file.facts().held + parts.held();
+            parts.open(&memory).unwrap();
+            assert_eq!(counted, budget.used(), "family {i}");
         }
     }
 }
@@ -345,7 +343,7 @@ fn the_room_of_a_kept_result_holds_what_the_file_grows_by() {
     for op in calls {
         let file = open(&path);
         let output = computed(&file, &op);
-        let parts = DataParts::of(&file, None, &op, &memory).unwrap();
+        let parts = DataParts::of(&file, None, &op).unwrap();
         let root = planner::process_ledger(1 << 40, everygraph_io::PAGES).unwrap();
         let plan = parts
             .plan(

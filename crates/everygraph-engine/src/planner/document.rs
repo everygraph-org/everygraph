@@ -340,6 +340,7 @@ pub(super) fn refusal(
                 && represent::derived(h.rep).is_some_and(|d| matches!(d.read, Read::Lists(_)))
         }),
         budget_bytes: full.budget,
+        elsewhere_bytes: None,
         free_bytes: free_for_none(full.machine.memory, full.budget, full.budget_from),
         smallest_budget_bytes: smallest,
         beyond_machine: !fits_machine(least_bytes),
@@ -410,6 +411,7 @@ impl Way {
             Change::Machine(bytes) => kind("machine", &[("memory_bytes", json!(bytes))]),
             Change::Default => kind("default", &[]),
             Change::ScratchOnDisk => kind("scratch_on_disk", &[]),
+            Change::Later => kind("later", &[]),
             Change::Lighter(name, lighter) => kind(
                 "lighter",
                 &[
@@ -450,6 +452,7 @@ impl Way {
                 kind("opens", &[("run_needs", json!(run))])
             }
             WayNote::HoldsNodes => kind("holds_nodes", &[]),
+            WayNote::OpensInput => kind("opens_input", &[]),
             WayNote::Enough(left) => kind("enough", &[("then", json!(left))]),
             WayNote::AtLeast(left) => kind("at_least", &[("then", json!(left))]),
             WayNote::ForAll(t) => kind("for_all", &[("threads", json!(t))]),
@@ -571,6 +574,7 @@ impl Refusal {
                         cause["named"] = json!(match named {
                             NamedBudget::Opening => "opening",
                             NamedBudget::Nodes => "nodes",
+                            NamedBudget::Input => "input",
                             NamedBudget::Exact => "exact",
                             NamedBudget::OutAdjacency => "out_adjacency",
                             NamedBudget::Identifiers => "identifiers",
@@ -583,6 +587,12 @@ impl Refusal {
                     }
                     if let Some(counting) = &s.counting {
                         cause["checkpoint"] = counting_json(counting);
+                    }
+                    if let Some(held) = s.elsewhere_bytes {
+                        cause["elsewhere"] = json!({
+                            "held_bytes": held,
+                            "process_budget_bytes": held.saturating_add(s.budget_bytes),
+                        });
                     }
                     if let Some(free) = s.free_bytes {
                         cause["free_bytes"] = json!(free);

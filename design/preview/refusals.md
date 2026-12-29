@@ -152,3 +152,59 @@ Nothing was written.
 - Said once the input is read: no part of it shows for certain how many rows a node has in all. A
   refusal on an estimate would stop an input that fits.
 - Not a way with `--duplicates`: the rows of a pair are held before they become one.
+
+## R11. What the other calls of a Python process hold
+
+The graphs and calls of a process share its budget. A call that they leave too little was refused
+with the budget that it needs alone, which is refused again. Issue #1027.
+
+```text
+read() needs at least 19.0 MB to open its input: 65.5 kB for the text layout
+sample and 18.9 MB for the memory outside the ledger; 16.8 MB are left for it.
+Other graphs and calls of this process hold 133 MB of its budget of 150 MB.
+
+  Ways forward:
+    run it again when another call has ended, or with fewer graphs open
+    eg.read("e.csv", memory="160MB")  opens the input; the read may need more
+```
+
+- The budget of the second way has room for what the others hold too: a budget given to a call goes
+  above that of the process.
+- Not `the budget is 16.8 MB`: who gave 90 MB reads a figure that was never typed.
+- A call whose own budget is too small, whatever the others hold, says nothing of them.
+- The same words for an operation on a graph, for the opening of one, and for the nodes of a call.
+
+## R12. An ingest that opens its input in too little
+
+What opens and samples an input is known only while it is read, so its refusal comes before the
+first plan. The words had no figure of the whole. Issue #1027.
+
+```text
+✗ Not enough memory for this step.
+
+  ingest needs at least 57.4 MB to open its input: 37.5 MB for the Parquet
+  footer, 1.0 MB for the input and 18.9 MB for the memory outside the ledger.
+  The budget is 40.0 MB.
+
+  Ways forward:
+    --memory 58MB           opens the input; the read may need more
+
+Nothing was written.
+```
+
+## R13. An ingest whose scratch in memory outgrows its budget
+
+Where the scratch directory is held in memory, nothing bounds what the read writes there (R8). When
+it does not fit, no budget is known to be enough. Issue #1027.
+
+```text
+✗ Not enough memory to go on.
+
+  ingest keeps its scratch in memory, and at this point it needs at least
+  31.2 MB. What the rest of the input adds is not known. The budget is 28.0 MB.
+
+  Ways forward:
+    --temp-dir DIR          scratch on a disk, not in memory
+
+Nothing was written.
+```

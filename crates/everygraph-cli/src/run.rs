@@ -264,7 +264,7 @@ fn opening(
             everygraph_host::refused_ahead(file, on, opening, (&op, &request), machine)
         });
     Ok(Fixed {
-        before: Some(Before::Opening(ahead)),
+        before: Some(Before::Opening(ahead.map(Box::new))),
         ..opening
     })
 }
@@ -404,9 +404,11 @@ fn planned<T>(
     let (request, out) = request(args, &op, &ids, size, asked);
     let session = run::Session::new();
     let clock = CallClock::start();
-    let parts = DataParts::of(&file, None, &op, &memory)
-        .map_err(|e| graph::open_error(&args.graph, e, limits))?
-        .one_call(&budget);
+    let parts = DataParts::of(&file, None, &op).and_then(|mut parts| {
+        parts.open(&memory)?;
+        Ok(parts.one_call(&budget))
+    });
+    let parts = parts.map_err(|e| graph::open_error(&args.graph, e, limits))?;
     let own = budget.used() + session.ledger_bytes();
     let plan = parts
         .plan(&op, &session, request, (root, own), machine)

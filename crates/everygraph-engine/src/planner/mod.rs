@@ -154,7 +154,7 @@ use everygraph_kernels::operation::{Call, Needs, Representation, Stability};
 use everygraph_kernels::result::RunFacts;
 
 pub use admit::{Band, Grant, process_ledger};
-pub use build::{BuildInput, BuildPlan, BuildSite, Checkpoint, build};
+pub use build::{BuildInput, BuildPlan, BuildSite, Checkpoint, INGEST, build};
 pub use choose::Supply;
 use choose::{Supplies, choose, out_lists_alone, reads_kept};
 pub use cost::advice;
@@ -350,7 +350,7 @@ pub fn plan(
             .then(|| enough_for_any(call, graph, machine, request, fewest));
         let refusal = match cannot_run(call, graph, if counted { &plan } else { &full }) {
             Some(cannot) => document::unsupported(call, graph, cannot),
-            None => document::refusal(&full, &plan, any, &on),
+            None => document::refusal(&full, &plan, any, &on).beside(request),
         };
         let shown = if counted { plan } else { full };
         plan = Plan {

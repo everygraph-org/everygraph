@@ -6,6 +6,7 @@ use std::num::NonZeroUsize;
 
 use everygraph_kernels::operation::{Counting, Literal, Representation, Unsupported, Value};
 
+use super::Request;
 use crate::weights::BadWeights;
 
 /// A way forward of a refusal (ux-contract M-5, P-14, P-15), as data: what it changes,
@@ -68,10 +69,22 @@ pub enum Change {
     Default,
     /// The scratch on a disk, not on a file system held in memory (P-18).
     ScratchOnDisk,
+    /// Nothing: the same call when another one has ended.
+    Later,
     /// The lighter value of this parameter, which its entry declares.
     Lighter(&'static str, Literal),
     /// The call with these parameters.
     Parameters(Vec<(&'static str, Value)>),
+}
+
+impl Change {
+    /// The bytes of the budget that it gives.
+    fn budget(&self) -> Option<u64> {
+        match self {
+            Self::Budget { memory, .. } => *memory,
+            _ => None,
+        }
+    }
 }
 
 /// What a way forward gives (P-14, P-15, P-16, P-22).
@@ -99,6 +112,8 @@ pub enum WayNote {
     Opens(RunNeeds),
     /// The smallest budget that holds the nodes that a call is given, which is planned then.
     HoldsNodes,
+    /// The least that opens the input of a read, which is planned then.
+    OpensInput,
     /// Enough whatever is still to be counted: `None` before the run counts anything, else
     /// what is left to count, in the words of its entry (`the second`).
     Enough(Option<&'static str>),
@@ -166,6 +181,47 @@ pub struct Refusal {
     pub when: RefusedAt,
     /// The document's `cause`, as JSON: what a log of the refusal records.
     pub why: String,
+}
+
+impl Refusal {
+    /// The same refusal for a call that `request` bounds by what the other graphs and calls of
+    /// the process leave: it can wait for one to end, or take a budget that has room for them
+    /// too, since a budget goes above that of the process
+    /// ([`Plan::admit`](super::Plan::admit)). One whose own budget is less is as it was.
+    pub(super) fn beside(mut self, request: &Request) -> Self {
+        let elsewhere = request.elsewhere;
+        let Some(shortfall) = &mut self.shortfall else {
+            return self;
+        };
+        if elsewhere == 0 || request.room != Some(shortfall.budget_bytes) {
+            return self;
+        }
+        shortfall.elsewhere_bytes = Some(elsewhere);
+        if shortfall.beyond_machine {
+            return self;
+        }
+        let more = |bytes: &mut Option<u64>| {
+            *bytes = bytes.map(|bytes| bytes.saturating_add(elsewhere));
+        };
+        more(&mut shortfall.smallest_budget_bytes);
+        let machine = self.machine_memory_bytes;
+        self.ways_forward.retain_mut(|way| {
+            if let Change::Budget { memory, .. } = &mut way.change {
+                more(memory);
+                more(&mut way.needs_bytes);
+            }
+            let budget = way.change.budget();
+            budget.is_none_or(|bytes| machine.is_none_or(|machine| bytes <= machine))
+        });
+        let later = Way {
+            change: Change::Later,
+            note: WayNote::None,
+            then: StillNeeds::Nothing,
+            needs_bytes: None,
+        };
+        self.ways_forward.insert(0, later);
+        self
+    }
 }
 
 /// Why a plan cannot run.
@@ -294,11 +350,15 @@ pub struct Shortfall {
     pub on_disk: bool,
     /// The budget.
     pub budget_bytes: u64,
+    /// What the other graphs and calls of the process hold, where that leaves the call its
+    /// budget (ADR 0031, "The guarantee of memory").
+    pub elsewhere_bytes: Option<u64>,
     /// The memory free now, when the budget is the default and that leaves it nothing (P-11).
     pub free_bytes: Option<u64>,
     /// The exact smallest budget that fits, on one thread (P-14), also when the machine
     /// has less; `None` when no plan knows it: a count is ahead, what the call counts changes
-    /// from run to run, or a holder has no bound.
+    /// from run to run, or a holder has no bound. With what others hold, where they leave the
+    /// call its budget.
     pub smallest_budget_bytes: Option<u64>,
     /// Whether this machine has less memory in all than the least the plan needs, so
     /// that no budget on it is enough.
@@ -345,6 +405,8 @@ pub(crate) enum NamedBudget {
     Opening,
     /// The exact smallest that holds the nodes of a call beside the open graph.
     Nodes,
+    /// The least that opens the input of a read, and samples it.
+    Input,
     /// The exact smallest that works: every stage of the build is counted.
     Exact,
     /// The least the out-adjacency needs, at the first cut of a build whose

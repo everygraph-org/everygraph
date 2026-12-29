@@ -236,7 +236,8 @@ fn open(
     graph::open(path, asked, |file| {
         let ahead = Lists::about(file, topology, format)
             .map(|lists| lists.needs(opens.opening(file).kept(), file))
-            .and_then(|needs| needs.refusal((asked.bytes, asked.from), asked.memory));
+            .and_then(|needs| asked.refused(&needs))
+            .map(Box::new);
         Fixed {
             files: files(file),
             before: Some(Before::Opening(ahead)),

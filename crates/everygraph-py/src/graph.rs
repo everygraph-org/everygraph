@@ -146,16 +146,15 @@ impl Opener<'_> {
             ..Request::default()
         };
         let request = request.within(root(), own);
-        let room = request.room.unwrap_or(NO_LIMIT);
         let from = self.memory.map_or(Origin::Default, |(_, from)| from);
         let machine = everygraph_host::machine(None);
-        match work.refusal((self.limit().min(room), from), machine.memory) {
+        match work.refusal((self.limit(), from), &request, machine.memory) {
             Some(refused) => {
                 let refused = Refusal {
                     when: self.when,
                     ..refused
                 };
-                Err(kernels::refused(&refused, self.call, request.elsewhere))
+                Err(kernels::refused(&refused, self.call))
             }
             None => {
                 if let Some((limit, _)) = self.memory {
@@ -620,8 +619,11 @@ impl Shared {
         // the pairs are counted from the file, and the admission can wait for written
         // files to reach the drive.
         let planned = py.detach(|| {
-            let parts = kernels::parts(self, op)?;
+            let mut parts = kernels::parts(self, op)?;
             let plan = kernels::plan(self, op, &parts, &session, asked)?;
+            if !*dry_run && plan.refusal().is_none() {
+                kernels::open_parts(self, &mut parts, asked)?;
+            }
             let admitted = (!*dry_run).then(|| plan.admit(root(), &mut session));
             Ok((parts, plan, admitted))
         });
@@ -651,10 +653,9 @@ impl Shared {
             Ok(grant) => grant,
             Err(refused) => {
                 note(&refused)?;
-                let elsewhere = kernels::held_elsewhere(self, op, &session);
                 let refusal = refused.refusal().expect("a plan that was not admitted");
                 let asked = everygraph_host::message::PythonCall::Call(op);
-                return Err(kernels::refused(refusal, asked, elsewhere).into_err(py));
+                return Err(kernels::refused(refusal, asked).into_err(py));
             }
         };
         let doc = note(grant.plan())?;
