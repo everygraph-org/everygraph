@@ -104,7 +104,8 @@ class InsufficientDisk(EverygraphError):
 
 
 class InvalidInput(EverygraphError):
-    """The input cannot be read as described, or its data cannot be used as asked."""
+    """The input cannot be read as described, or its data cannot be used as asked. `path`
+    is the file."""
 
 
 class InvalidExpression(EverygraphError, ValueError):
@@ -124,8 +125,8 @@ class OutputExists(EverygraphError, FileExistsError):
 
 
 class CorruptFile(EverygraphError):
-    """A graph file fails its integrity checks, or was written by a format this version
-    cannot read."""
+    """A file is damaged: an input, or a graph file, which is also no graph file at all or
+    was written in a format that this version cannot read. `path` is the file."""
 
 
 _CLASSES = {cls.__name__: cls for cls in (EverygraphError, InsufficientBudget, InsufficientDisk, InvalidInput,
@@ -153,25 +154,33 @@ def _ways(document: Mapping[str, Any]) -> list[Way]:
     return [Way(w["command"], w["python"], w["note"], w.get("needs_bytes")) for w in document["ways_forward"]]
 
 
-def from_plan(fields: Mapping[str, Any], operation: str, where: str, *, written: bool = False) -> Exception:
+# The errors that are about the file of the call, where they name no other.
+_OF_A_FILE = ("InvalidInput", "UnknownNode", "Unsupported", "CorruptFile")
+
+
+def from_plan(fields: Mapping[str, Any], operation: str, where: str, *, path: str | None = None,
+              written: bool = False) -> Exception:
     """The exception of a plan's refusal, from the engine's `fields`: its error document
     and, for a budget, the engine's verdicts on the disk and the machine, worded by the
     catalogue the command line shares (`InsufficientBudget` or `Unsupported`); `where`
-    names the graph, and `written` says that the call would have written a file. A
-    budget above the machine (`UsageError`) is a `ValueError`."""
+    names the graph, `path` is its file, and `written` says that the call would have
+    written a file. A budget above the machine (`UsageError`) is a `ValueError`."""
     document = json.loads(fields["document"])
     if document.get("error") == "UsageError":
         return usage(document)
-    return native("Refusal", fields, operation, "", where, written=written,
+    return native("Refusal", fields, operation, "", where, path=path, written=written,
                   machine_memory=document.get("machine_memory_bytes"))
 
 
 def native(cls: str, fields: Mapping[str, Any], operation: str, call: str, where: str = "this graph", *,
-           written: bool = False, machine_memory: int | None = None) -> Exception:
+           path: str | None = None, written: bool = False, machine_memory: int | None = None) -> Exception:
     """The exception of an engine error `cls` with its `fields`, from the catalogue the
-    command line shares, for the call `call` of `operation` on the graph `where`."""
-    document = _native.message(cls, json.dumps(dict(fields)), operation, call, where, machine_memory)
-    return from_document(json.loads(document), written=str(fields.get("kept_line") or "") or written,
+    command line shares, for the call `call` of `operation` on the graph `where`, of the file
+    at `path` if it is in one."""
+    document = json.loads(_native.message(cls, json.dumps(dict(fields)), operation, call, where, machine_memory))
+    if path is not None and document["error"] in _OF_A_FILE:
+        document.setdefault("path", path)
+    return from_document(document, written=str(fields.get("kept_line") or "") or written,
                          machine_memory=machine_memory)
 
 
@@ -203,7 +212,7 @@ def from_document(document: Mapping[str, Any], *, written: bool | str, machine_m
         return usage(document)
     if name == "IoError":
         error = OSError(document["message"])
-        error.filename = document.get("path")
+        error.path = document.get("path")  # type: ignore[attr-defined]
         error.document = dict(document)  # type: ignore[attr-defined]
         return error
     cls = _CLASSES.get(name, EverygraphError)
@@ -214,23 +223,24 @@ def from_document(document: Mapping[str, Any], *, written: bool | str, machine_m
 
 
 @contextlib.contextmanager
-def translated(operation: str, call: str, where: str = "this graph", *, written: bool = False,
+def translated(operation: str, call: str, where: str = "this graph", *, path: str | None = None, written: bool = False,
                tell: Callable[[dict[str, Any]], None] | None = None) -> Iterator[None]:
     """What every call of the extension that can fail runs in: its `NativeError(class,
-    fields)` leaves as the exception of `operation` on the graph `where`, whose ways
-    forward are `call` with an argument changed (`g.pagerank()`). `written` says that the
-    call would have written a file. `tell` first takes the error document: the one
-    `error` event that ends the events of a call, whether or not a plan came first (G-16)."""
+    fields)` leaves as the exception of `operation` on the graph `where`, of the file at
+    `path` if it is in one, whose ways forward are `call` with an argument changed
+    (`g.pagerank()`). `written` says that the call would have written a file. `tell` first
+    takes the error document: the one `error` event that ends the events of a call,
+    whether or not a plan came first (G-16)."""
     try:
         yield
     except _native.NativeError as e:
         cls, fields = e.args
         if cls == "Refusal":
-            error = from_plan(fields, operation, where, written=written)
+            error = from_plan(fields, operation, where, path=path, written=written)
         else:
             machine = _native.machine_memory()
             # A file in the way of a read is left as it was: nothing was changed.
-            error = native(cls, fields, operation, call, where, written=written and cls != "OutputExists",
+            error = native(cls, fields, operation, call, where, path=path, written=written and cls != "OutputExists",
                            machine_memory=machine[0] if machine else None)
         if tell is not None:
             tell(to_dict(error))

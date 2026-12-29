@@ -122,9 +122,19 @@ fn files(threads: usize) -> Vec<(&'static str, Vec<u8>)> {
     let undirected = graph(false, keep, Duplicates::Events);
     let types = Some(["user", "film"]);
     [
-        ("events", &words, graph(true, keep, Duplicates::Events), None),
+        (
+            "events",
+            &words,
+            graph(true, keep, Duplicates::Events),
+            None,
+        ),
         ("summed", &numbers, graph(true, drop, Duplicates::Sum), None),
-        ("collapsed", &words, graph(true, drop, Duplicates::Collapse), None),
+        (
+            "collapsed",
+            &words,
+            graph(true, drop, Duplicates::Collapse),
+            None,
+        ),
         ("undirected", &numbers, undirected, None),
         ("typed", &numbers, undirected, types),
     ]

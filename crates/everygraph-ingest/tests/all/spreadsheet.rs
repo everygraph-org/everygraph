@@ -9,6 +9,7 @@ use everygraph_ingest::text::{
     Decimal, Delimiter, Header, IdType, OnInvalid, ProblemKind, Summary, TextError, TextOptions,
     TextReader, TimeFormat, Times,
 };
+use proptest::prelude::*;
 
 use crate::text::{assert_same_everywhere, read};
 
@@ -98,10 +99,7 @@ fn a_title_above_a_table_is_not_read_as_its_header() {
     // The title has as many words as the rows have between blanks.
     let text = "Payments December\nPayer X;Payee;Note\nanna X;bruno;n\nbruno X;carla;n\n";
     let error = refused(text, &auto);
-    assert!(
-        matches!(error, TextError::BeyondColumns { columns: 1, .. }),
-        "{error:?}"
-    );
+    assert!(matches!(error, TextError::UnclearSeparator(_)), "{error:?}");
     // What is no title: the index of pandas, an empty note, columns with a role.
     for text in [
         ",name,friend\nr,anna,bruno\n",
@@ -124,6 +122,13 @@ fn a_separator_is_asked_for_or_written_or_found_beside_decimal_commas() {
     let short_of_one = "source,target,at (lat;lon)\nanna,bruno,45.1;9.2\nbruno,carla,45.2;9.3\n\
                         carla,dan,45.3;9.4\ndan,anna,Rome, 45.4;9.5\n";
     let none = with(|o| o.header = Header::Absent);
+    let ends = |source: &str, target: &str| {
+        with(|o| (o.source, o.target) = (Some(source.into()), Some(target.into())))
+    };
+    let dates = "Da;A;Date, Time\nanna;bruno;28/12/2026, 10:30\nbruno;carla;29/12/2026, 11:45\n\
+                 carla;anna;30/12/2026, 09:10\n";
+    let named = |header: &str| dates.replacen("Da;A;Date, Time", header, 1);
+    let payer = named("Payer;Payee;Date, Time");
     for (text, options, delimiter, found) in [
         (
             "a:b:c\nb:c:d\n",
@@ -156,18 +161,25 @@ fn a_separator_is_asked_for_or_written_or_found_beside_decimal_commas() {
         ),
         // The other mark gives half of the rows as many fields, not more.
         ("a,b,c;d\ne,f,g\n", &none, b',', "a>b"),
-        // One malformed row, whichever mark gives every row as many fields.
+        // One malformed row, and names in a line that has the other mark too.
         (short_of_one, &skip, b',', "anna>bruno"),
         // A tab is no part of a name.
         ("a, b\tc, d\ne, f\tg, h\n", &none, b'\t', "a, b>c, d"),
-        // The names of one of the two say it, those asked for too.
-        ("from;to, city\na;b, c\n", &auto, b';', "a>b, c"),
+        // The names of both ends say it, those asked for too, whatever the row lengths.
+        (&payer, &auto, b';', "anna>bruno"),
+        (dates, &ends("Da", "a"), b';', "anna>bruno"),
         (
             "Name, First;Other, First\na, b;c, d\n",
-            &with(|o| o.source = Some("Name, First".into())),
+            &ends("Name, First", "Other, First"),
             b';',
             "a, b>c, d",
         ),
+        ("source,target,note\na,b,x;y\nc,d,z;w\n", &auto, b',', "a>b"),
+        ("from|to|at, a;b\na|b|1, 2;3\n", &auto, b'|', "a>b"),
+        // Text between quotes has the other mark.
+        ("a;b;c\n\"x, y\";\"z, w\";1\n", &auto, b';', "x, y>z, w"),
+        ("id1;id2;v\n10,0;11,0;1,5\n", &auto, b';', "#10>#11"),
+        ("a,b\tc\td, e\nf, g\th\ti\n", &none, b'\t', "a,b>c"),
         (
             "2024-01-02 10:00:00 x,1,2\n2024-01-02 11:00:00 x,2,3\n",
             &none,
@@ -181,27 +193,47 @@ fn a_separator_is_asked_for_or_written_or_found_beside_decimal_commas() {
         assert_eq!(layout.delimiter, Delimiter::Byte(delimiter), "{text}");
         assert_eq!(edges[0], found, "{text}");
     }
-    // Two marks make a table of more than half of the rows, and nothing says which one. A mark
-    // that gives every row as many fields is not it: one row of the other may be malformed, and
-    // one may have a comma in a word beside those in numbers.
+    // Two marks can separate the rows, and nothing proves which one: one name, a name that is
+    // half of a pair, or that one of them gives every row as many fields.
     let no_amount = "Cognome, Nome;Cliente, Nome;Importo\nRossi, Anna;Bianchi, Luca;10\n\
                      Verdi, Ugo;Rossi, Anna;20\nVerdi, Carla;Rossi, Anna\n";
+    let longer = "Cognome, Nome;Cliente, Nome;Importo\nRossi, Anna;Bianchi, Luca;10;x\n\
+                  Verdi, Ugo;Rossi, Anna;20;y\nVerdi, Carla;Rossi, Anna;30;z\n";
     for (text, marks) in [
-        (no_amount, *b",;"),
-        ("a,b;c,d\ne;f\ng,h;i,j\n", *b",;"),
-        ("anna;bruno;1,50\nbruno, jr;carla;2\n", *b",;"),
-        ("x,1;2;3\ny,4;5;6\n", *b",;"),
-        ("a, b;c, d;5\ne, f;g, h;6\n", *b",;"),
-        ("a;b|c\nd;e|f\n", *b";|"),
+        (no_amount, &b",;"[..]),
+        ("a,b;c,d\ne;f\ng,h;i,j\n", b",;"),
+        ("anna;bruno;1,50\nbruno, jr;carla;2\n", b",;"),
+        ("x,1;2;3\ny,4;5;6\n", b",;"),
+        ("a, b;c, d;5\ne, f;g, h;6\n", b",;"),
+        ("a;b|c\nd;e|f\n", b";|"),
+        ("1,5;2,5\n3,5;4,5\n", b",;"),
+        (dates, b",;"),
+        (&named("Person;Friend;Date, Time"), b",;"),
+        (
+            "Mittente;Destinatario;Colli, weight\na;b;2, 5 kg\nb;c;3, 6 kg\n",
+            b",;",
+        ),
+        ("Name,Friend,at;time\na,b,1;2\nb,c,3;4\n", b",;"),
+        ("from, a;to, b;n\nRossi, Anna;Bianchi, Bruno;100\n", b",;"),
+        ("from;to, city\na;b, c\n", b",;"),
+        ("x|y|at, a;b\na|b|1, 2;3\n", b",;|"),
+        // Every row has a field more than the first line, or half of them have.
+        (longer, b",;"),
+        ("a,b,x;y\nc,d,z;w, v\ne,f,x;y\ng,h,z;w, v\n", b",;"),
+        // Blanks make a table where the comma makes rows of several lengths.
+        ("a 1,2\nb 1,2,3\nc 1,2,3,4\n", b", "),
+        ("one two note\na b x,y\nc d z,w\n", b", "),
     ] {
         let error = refused(text, &auto);
         let TextError::UnclearSeparator(found) = error else {
             panic!("{text}: {error:?}");
         };
-        assert_eq!(found, marks.map(Delimiter::Byte), "{text}");
+        let marks = marks.iter().map(|&mark| match mark {
+            b' ' => Delimiter::Whitespace,
+            mark => Delimiter::Byte(mark),
+        });
+        assert_eq!(found, marks.collect::<Vec<_>>(), "{text}");
     }
-    let (edges, _) = rows("anna bruno 1,50\nbruno carla 2,75\n", &auto);
-    assert_eq!(edges[0], "anna>bruno");
     // The caller is before the line of Excel, which is no row either way.
     let asked = with(|o| o.delimiter = Delimiter::Byte(b','));
     let (edges, _) = rows("sep=;\n1,2\n", &asked);
@@ -211,6 +243,47 @@ fn a_separator_is_asked_for_or_written_or_found_beside_decimal_commas() {
     }
     for name in ["tab", "space", ";", ","] {
         assert_eq!(Delimiter::named(name).unwrap().name().unwrap(), name);
+    }
+}
+
+proptest! {
+    /// A table by one mark or by blanks, whose header says no pair, and whose cells have other marks beside
+    /// the ends or in them: its edges, or a refusal that names the mark. Never another graph.
+    #[test]
+    fn another_mark_in_the_cells_never_makes_another_graph(
+        mark in 0..4_usize,
+        columns in 2..5_usize,
+        cells in proptest::collection::vec("[a-c]{1,2}|[0-9]{1,2}|[ab] ?[,;|] ?[a-c0-9]|[0-9][,;|][0-9]", 5..40),
+    ) {
+        let mark = [",", ";", "|", " "][mark];
+        let name = if mark == " " { "space" } else { mark };
+        let cells: Vec<_> = cells
+            .iter()
+            .map(|cell| if cell.contains(mark) { "x" } else { cell })
+            .collect();
+        let rows_of = cells.chunks_exact(columns);
+        prop_assume!(rows_of.len() > 0);
+        let mut text = ["one", "two", "three", "four"][..columns].join(mark);
+        text.push('\n');
+        let mut expected = Vec::new();
+        for (k, row) in rows_of.enumerate() {
+            // An end is a word, so that the header is one in every table.
+            let row: Vec<String> = (row.iter().enumerate())
+                .map(|(at, cell)| if at < 2 { format!("n{k}{cell}") } else { (*cell).to_owned() })
+                .collect();
+            expected.push(format!("{}>{}", row[0], row[1]));
+            text.push_str(&row.join(mark));
+            text.push('\n');
+        }
+        let options = with(|o| o.header = Header::Present);
+        let source = MemorySource::new(text.as_bytes());
+        match TextReader::open_within(source, &options, &Memory::unlimited()) {
+            Ok(_) => prop_assert_eq!(rows(&text, &options).0, expected, "{}", text),
+            Err(TextError::UnclearSeparator(marks)) => {
+                prop_assert!(marks.contains(&Delimiter::named(name).unwrap()), "{}", text);
+            }
+            Err(error) => prop_assert!(false, "{}: {:?}", text, error),
+        }
     }
 }
 

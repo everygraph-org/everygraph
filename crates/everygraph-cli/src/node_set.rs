@@ -97,7 +97,7 @@ pub(crate) fn read<S: ByteSource>(
     if let Some((first, line, unknown)) = unknown {
         let (file, graph) = (path.display().to_string(), graph_at.display().to_string());
         let message = message::unknown_in_file(&first, (&file, line), &graph, (unknown, given));
-        return Err(Failure::of(message, failure::UNKNOWN_NODE).on_existing_file());
+        return Err((Failure::of_class(message).about(path)).on_existing_file());
     }
     if given == 0 {
         return Err(invalid(path, "it names no node"));
@@ -197,6 +197,7 @@ fn has_escapes(path: &Path) -> bool {
 fn invalid(path: &Path, reason: &str) -> Failure {
     let headline = format!("Cannot read {}: {reason}.", path.display());
     Failure::new("InvalidInput", headline, failure::INVALID)
+        .about(path)
         .key("reason", reason)
         .ways(vec![(
             "give one identifier on each line, or a CSV or TSV table with a column node".into(),

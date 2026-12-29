@@ -173,16 +173,50 @@ that reads it. A line `sep=;`, which Excel writes for itself, says the separator
 
 **The fields of a line** are separated by the mark that the caller gives (`separator=` /
 `--separator`: a character, `tab` or `space`), else by the one of tab, comma, semicolon and `|`
-that gives the first line at least two fields and more than half of the first lines as many. A tab
-is one before the others. Where two others are, it is the one that leaves every comma in a number
-(`anna;bruno;1,50`), as blanks may do too; else the one that makes of the first line a name of case
-1 or a name asked for; else the file is refused, with the two marks. That one of the two gives
-every line as many fields does not say it: one malformed row would then choose the other mark, and
-the graph would be wrong. Where none is, they are separated by runs of blanks, and then those at
-the ends of a line are no field. Where blanks would leave the first line one field, more than half
-of the first lines need only two fields or more, as those of a list of neighbours have (`a,b,c`,
-`b,c`): its rows are then of different lengths, and refused for that. Every row has as many fields
-as the header, or without one as the first row.
+that can separate them: it gives more than half of the first lines two fields or more, and none of
+the first two ends inside a bracket that is closed after it. Where none can, they are separated by
+runs of blanks, and then those at the ends of a line are no field. A file whose first line is one
+of KONECT (`% sym`, `% asym`, `% bip`) is separated by blanks and tabs, whatever else it holds.
+
+Where two marks or more can, or a mark and blanks, one is taken only by a sign, and else the file
+is refused, with every one of them: a refusal costs one more command, and the wrong mark makes a
+wrong graph with nothing said. A sign decides when it holds for one mark alone. The strong ones are
+looked at first:
+
+1. The first line names both ends by it: a whole pair of case 1 (`from,to,note`), or the two names
+   that `source=` and `target=` ask for.
+2. It is a tab, and every one of the first lines has as many fields: text has few tabs.
+3. It is blanks, against the comma alone, and in every line both ends are integers and another
+   field follows: `1 2 a,b`. Where a line has only digits before its first comma, this is a weak
+   sign: `333 123 4567,347 765 4321` may be two phone numbers. Against `;` and `|` it is a reason
+   to refuse.
+4. It is no comma, every comma is in a number by it, and none is in one of the two ends, but that
+   of an integer with a fraction of zeros (`10,0`): `anna;bruno;1,50`. `1,5;2,5` shows nothing.
+
+The weak ones decide only where no mark has a strong one:
+
+5. It is the only mark in the first line, and more than half of the lines have as many fields by it
+   as the first: `Payer;Payee;Note` over notes with commas. It does not count where the first line
+   may be a title, `Payments, December 2026`: it has two fields, or another number than the second
+   line, and another mark gives more than half of the lines after it one number of fields.
+6. It is blanks, and sign 4 holds for them: `anna bruno 1,50`. `Via Roma 12,45` has the same form,
+   so a file with this sign for blanks and sign 5 for the comma is refused.
+
+The name of one end is no sign, nor `weight` or `time`: `Date, Time` may be the name of one
+column. Nor is it one that a mark gives every line as many fields: one malformed row of the other
+would then choose it. Blanks are in names too, so they count beside a mark only where the first
+line and more than half of the lines have one number of fields between them, and no tab does the
+same: with a sign, or where no mark does that.
+
+Two forms are read wrongly, with nothing said but the first row in the summary: `anna bruno a,b`
+in every row without a header is split at the comma, and a tab after another mark (`1,<tab>2`) is
+the one that is taken, so that the mark stays in the name. `separator=` reads both.
+
+Between blanks, a last field that starts with `{` goes on to the `}` that ends its line: NetworkX
+writes the attributes of an edge so (`1 2 {'weight': 3, 'year': 2020}`), as many as that edge has.
+
+Every row has as many fields as the header, or without one as the first row; a list of neighbours
+(`a,b,c`, `b,c`) has rows of different lengths, and is refused for that.
 
 A field between two quotes is what is between them, with `""` for a quote, any separator and any
 line end: a note of several lines is one field of one row, wherever the file is divided for the
@@ -356,7 +390,9 @@ an integer.
 An operation on the whole graph decides from these statistics alone, before any work. A clean
 column is accepted without reading it. Any other is refused with `InvalidInput` (exit status 3),
 which names the column and, from the statistics, the kind of bad value (negative, NaN, infinite,
-or a total too large or too small to sum).
+or a total too large or too small to sum). Of a column with negative values, `sum` does not bound
+the sums on the way to it. Its total is too large when its rows times its largest magnitude are
+above `2^1022`.
 
 The statistics do not hold how far the smallest positive value is from the largest. PageRank's
 state holds weights that span a factor of about `2^2000`, or `2^240` with `precision="low"`,
@@ -427,9 +463,10 @@ the undirected degree:
     out_degree(v) = |N⁺(v) \ {v}| + [kept loop]          (directed graphs only)
     in_degree(v)  = |N⁻(v) \ {v}| + [kept loop]          (directed graphs only)
 
-With the weight of § 4.1, the `weighted` column of `degrees()` is the strength in the
-undirected projection, `s(v) = Σ_u A[v][u]`; on a directed graph that is out-strength plus
-in-strength, so a kept loop of weight `w` adds `2w` there as in the undirected case.
+`degrees()` has two more columns of each kind. `edges` is the same sum with `w = mult`, the
+number of edges at the node; `weight` is the strength `s(v) = Σ_u A[v][u]`, with the sum of the
+column that its `weight=` names. On a directed graph each direction has its own, `in_` and
+`out_`, where a kept loop of weight `w` adds `w` to each; on an undirected graph it adds `2w`.
 
 **Size.** `m` = the number of pairs, kept loops included; `W` = Σ over pairs of `w(p)`,
 each loop once. Then `Σ_v degree(v) = 2m` and `Σ_v s(v) = 2W` on the undirected
@@ -467,7 +504,7 @@ loop never shortens a path and is never a step.
   the oracle sum in row order in `float64`, and agree within the tolerances of
   `oracle/tolerances.json`.
 - Results that report a sum keep exact types (`docs/api-sketch.md` § 3.4): the
-  `weighted` column of `degrees()`, the weight column of `neighbors()`, `edges_between()`
+  columns of the weight of `degrees()`, the weight column of `neighbors()`, `edges_between()`
   and `p.edges()`, and the column stored by `"sum"` are `float64` for a floating-point
   input; `decimal128(38, 0)` for an integer input; `decimal128(38, s)` for
   `decimal128(p, s)` with p ≤ 26; `decimal256(76, s)` for a larger `decimal128` or any
@@ -480,16 +517,20 @@ loop never shortens a path and is never a step.
 
 ### 4.4 Values a weight may take
 
-| Value | Weighted PageRank, communities, a path cost | `degrees()` `weighted`, `neighbors()` and other reported sums | Unweighted operations |
-|---|---|---|---|
-| positive, finite | used | summed | ignored |
-| zero | allowed: the pair counts nothing for PageRank and communities and costs nothing on a path; it is still a pair (a neighbour, a degree). A node whose out-weights are all 0 is dangling | summed | ignored |
-| negative | `InvalidInput` (3) | summed as it is (a net amount is meaningful) | ignored |
-| NaN, ±∞ | `InvalidInput` (3) | the IEEE result (NaN, ±∞) | ignored |
-| null | skipped; all null → weight 0, or no step for a path | skipped; all null → 0 | ignored |
+| Value | Weighted PageRank, communities, a path cost | The sums of `degrees()` | `neighbors()` and other reported values | Unweighted operations |
+|---|---|---|---|---|
+| positive, finite | used | summed | summed | ignored |
+| zero | allowed: the pair counts nothing for PageRank and communities and costs nothing on a path; it is still a pair (a neighbour, a degree). A node whose out-weights are all 0 is dangling | summed | summed | ignored |
+| negative | `InvalidInput` (3) | summed as it is (a net amount is meaningful) | as in `degrees()` | ignored |
+| NaN, ±∞ | `InvalidInput` (3) | `InvalidInput` (3) | the IEEE result (NaN, ±∞) | ignored |
+| finite, with a total too large to sum (§ 2.7) | `InvalidInput` (3) | `InvalidInput` (3) | the IEEE result | ignored |
+| finite, with a total too small to sum (§ 2.7) | `InvalidInput` (3) | summed | summed | ignored |
+| null | skipped; all null → weight 0, or no step for a path | skipped; all null → 0 | skipped; all null → 0 | ignored |
 
-Reported sums never refuse: degrees describe the data, and a refusal would hide the three counts
-with them.
+`degrees()` ranks the nodes by their sums, which are always finite: a sum of NaN has no place
+among them, and an infinite one says nothing of the rest. With `False` for `weight=` it gives its
+counts. The values of one node that `neighbors()` reports are shown beside their neighbours, so
+they are never refused.
 
 ## 5. Self-loops in the kernels
 
@@ -661,7 +702,7 @@ the stored edges. Columns:
 <!-- check: kernel-table -->
 | Operation | Direction | Repeated pairs | Kept loop | Weights | Refusals |
 |---|---|---|---|---|---|
-| `g.degrees()` — `in_degree`, `out_degree`, `degree`, `weighted` | Directed: distinct out- and in-neighbours; `degree` = distinct neighbours in either direction. Undirected: `degree` only | Distinct neighbours, whatever the multiplicity. `weighted`: same under `events` and `sum`; `collapse` uses the kept rows | +1 to `in_degree` and `out_degree`, +2 to `degree`; `weighted` +2w | `weighted` present when the graph has a weight column; sums of § 4.3 with exact types; negative, NaN and ∞ are summed, never refused (§ 4.4) | none |
+| `g.degrees()` — `degree`, `edges`, `weight`, each with `in_` and `out_` | Directed: each column into the node and out of it; `degree` = distinct neighbours in either direction. Undirected: the three without `in_` and `out_` | `degree`: distinct neighbours, whatever the multiplicity. `edges`: the multiplicity, present when some pair has more than one edge. `weight`: same under `events` and `sum`; `collapse` uses the kept rows | Once in each column of a direction; twice in `degree`, and in `edges` and `weight` of an undirected graph | `weight` present when the graph has a weight column; sums of § 4.3 with exact types; negative values are summed (§ 4.4) | NaN, ∞ weight, or a total too large to sum: `InvalidInput` (3) |
 | `g.pagerank()` | Directed: out-edges. Undirected: both ways | `weight=True`: summed weight, or multiplicity (`edges` under `sum`, 1 under `collapse`); `weight=False`: 1 per pair | `A[v][v]` = 2w undirected, w directed (S1) | Zero weight: the pair counts nothing; a node with zero out-strength is dangling | Negative, NaN, ∞ weight: `InvalidInput` (3); personalize set empty: `ValueError` (2) |
 | `g.components()` | Weak: the undirected projection. `strong=True`: strongly connected components | No effect | No effect | Unweighted | `strong=True` on an undirected graph: `Unsupported` (2) |
 | `g.kcore()` | The undirected projection; `meta["direction"]` is `"ignored"` | No effect | Ignored (S2) | Unweighted | none |

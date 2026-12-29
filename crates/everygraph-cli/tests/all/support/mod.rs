@@ -100,3 +100,21 @@ pub fn ran_on(facts: &serde_json::Value) {
         assert!(start.is_null(), "{facts}");
     }
 }
+
+/// Runs `args` in a pseudo-terminal through util-linux `script`, with `env`; returns
+/// what the terminal showed, or `None` where `script` is not there.
+pub fn in_terminal(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Option<String> {
+    let command = std::iter::once(env!("CARGO_BIN_EXE_everygraph"))
+        .chain(args.iter().copied())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let out = Command::new("script")
+        .current_dir(dir)
+        .args(["-q", "-e", "-c", &command, "/dev/null"])
+        .envs(env.iter().copied())
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}

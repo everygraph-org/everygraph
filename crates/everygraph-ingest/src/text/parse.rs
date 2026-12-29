@@ -2,6 +2,7 @@
 
 //! Lines to rows: field splitting, typed fields, and the columns of a [`Batch`].
 
+use std::mem::take;
 use std::ops::Range;
 
 use everygraph_core::widen;
@@ -210,7 +211,8 @@ pub(super) fn is_empty(line: &[u8], delimiter: Option<u8>) -> bool {
 /// Blanks around a field are not part of it. A field that starts with `"` is quoted, as
 /// [`Records::quote`] says; one that is not makes the line malformed, but with tabs and with
 /// blanks, where it is read as it is written. Returns whether there is one of these whose quote
-/// nothing closes.
+/// nothing closes. Between blanks, a last field in braces has blanks in it, as the attributes
+/// that `NetworkX` writes after the two ends of an edge: `{'weight': 3, 'year': 2020}`.
 pub(super) fn each_field(
     line: &[u8],
     delimiter: Option<u8>,
@@ -220,6 +222,9 @@ pub(super) fn each_field(
     let blank = |b: u8| is_blank(b) && Some(b) != delimiter;
     let n = line.len();
     let (mut i, mut open) = (0, false);
+    // Only the first field that starts with a brace is looked at, so that no line is read again
+    // for each of its fields.
+    let mut braces = delimiter.is_none();
     loop {
         let mut start = i;
         while start < n && blank(line[start]) {
@@ -257,6 +262,7 @@ pub(super) fn each_field(
             let rest = &line[start..];
             let end = match delimiter {
                 Some(d) => find(d, rest),
+                None if rest.starts_with(b"{") && take(&mut braces) && are_braced(rest) => None,
                 None => rest.iter().position(|&b| is_blank(b)),
             };
             let next = end.map_or(n, |k| start + k);
@@ -277,6 +283,22 @@ pub(super) fn each_field(
         }
         i = next + usize::from(delimiter.is_some());
     }
+}
+
+/// Whether the brace that starts `rest`, the end of a line, is closed by its last byte or never.
+fn are_braced(rest: &[u8]) -> bool {
+    let Some(inner) = rest.trim_ascii_end().strip_suffix(b"}") else {
+        return false;
+    };
+    let mut depth = 0_usize;
+    inner.iter().all(|b| {
+        match b {
+            b'{' => depth += 1,
+            b'}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        depth > 0
+    })
 }
 
 /// A decimal integer below 2^64.

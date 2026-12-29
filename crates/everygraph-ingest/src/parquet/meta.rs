@@ -225,18 +225,26 @@ fn footer_bytes(
 ) -> Result<(Vec<u8>, u64), ParquetError> {
     let len = source.len();
     // The magic at the start, then the footer, its length and the magic again.
-    if len < 12 {
-        return Err(invalid("the file is too short to be Parquet"));
-    }
     let mut head = [0_u8; 4];
-    source.read_at(0, &mut head)?;
+    if len >= 4 {
+        source.read_at(0, &mut head)?;
+    }
+    if len < 12 {
+        return Err(match &head == MAGIC {
+            true => invalid("the file is too short to be Parquet"),
+            false => ParquetError::NotParquet,
+        });
+    }
     let mut tail = [0_u8; 8];
     source.read_at(len - 8, &mut tail)?;
     if &tail[4..] == ENCRYPTED {
         return Err(unsupported("an encrypted Parquet file"));
     }
-    if &head != MAGIC || &tail[4..] != MAGIC {
-        return Err(invalid("the file does not start and end with PAR1"));
+    if &head != MAGIC {
+        return Err(ParquetError::NotParquet);
+    }
+    if &tail[4..] != MAGIC {
+        return Err(invalid("the file does not end with PAR1"));
     }
     let footer = u64::from(u32::from_le_bytes(tail[..4].try_into().expect("4 bytes")));
     // parquet-mr reads the length as a signed 32-bit integer.

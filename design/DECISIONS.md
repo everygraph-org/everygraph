@@ -256,11 +256,19 @@ the opposite. The page is D11 of `preview/own-data.md`.
   decides for the column.
 - **A date in the form of a country is refused with the formats that read it,** both when both
   do. The engine never takes the more frequent one.
-- **Two marks that each make a table of most lines are refused with both,** and what the columns are
-  by each, unless the numbers or the names of the header say which. A program that separates with
-  semicolons writes `Surname, Name` without quotes, and by the comma the graph has as many rows, of
-  halves of names. That one mark gives every line as many columns says nothing: one malformed row
-  would choose it, and the graph would be wrong with no word.
+- **Where two marks can separate a table, one is taken only by a sign that it alone has, and else
+  the file is refused with every one of them,** and what the columns are by each. A program that
+  separates with semicolons writes `Surname, Name` and `Date, Time` without quotes, and by the comma
+  the graph has as many rows, of halves of names. So one name of a pair, or `time`, is no sign, nor
+  that one mark gives every line as many columns: one malformed row would choose it. A refusal
+  costs one more command, a wrong graph the trust of its reader.
+- **The signs have two strengths.** Two of a kind that disagree are a refusal, and a weak one never
+  speaks against a strong one. That a first line has one mark alone is weak: a title has a comma
+  too, and `anna bruno 1,50` has one in its amount. Without it, though, a list of payments with a
+  comma in one note was refused, and that is what a bank writes most.
+- **No mark separates inside a bracket that is open where an end of an edge would close.** NetworkX
+  writes `1 2 {'weight': 3, 'year': 2020}`, whose commas are as regular as those of a table. A
+  bracket decides it for names as for integers, and for a `;` in the text of an attribute.
 - **`10.0` is 10 in both columns or in none.** The source and the target name the same nodes, and
   the decision of one column alone made two nodes of one.
 - **A title is refused, and not passed over.** Whether the lines above a table matter is for its
@@ -273,6 +281,30 @@ the opposite. The page is D11 of `preview/own-data.md`.
 - **Names that say a direction are in English.** In another language two words are as often the
   two sides of one tie; the line of the direction has the option.
 - **`--header yes|no`, one option with a value,** and not `--no-header`: the opposite has a name.
+
+---
+
+# What `degrees` counts
+
+The preview is [`preview/operations.md`](preview/operations.md) O9.
+
+- **Each direction stands by itself, and three things have three words:** `degree` is distinct
+  neighbours, `edges` is each edge, `weight` is the sum of the weight column. `in_` is what comes to
+  the node, `out_` what leaves it. The sum of both directions, `weighted` before, is no column: a
+  person took it for what a node received.
+- **A column is there only when the graph has what it counts:** no `edges` where no edge repeats, no
+  `weight` without one.
+- Not `in_neighbors` for `in_degree`: `degree` is the word of every other tool, of `top` and of the
+  filters, and a kept loop adds 2 to it. Not the name of the weight column (`in_value`): the names
+  would change with the data.
+- **The first rows are those that receive most:** by weight, else by edges, else by neighbours.
+  `--by COLUMN` ranks by another one.
+- **No graph file keeps this result.** Its columns follow from what the file holds, and one pass
+  over the lists and the weights gives them again.
+- **A terminal shows the first rows of a result, not the first nodes of the graph,** for every
+  operation. A pipe and a file have the order of the graph.
+- **A table wider than 80 columns leaves columns out and names them under it.** The one that ranks
+  stays.
 
 ---
 

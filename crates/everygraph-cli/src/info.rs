@@ -26,11 +26,11 @@ use serde_json::{Map, Value, json};
 
 use crate::facts::fact_json;
 use crate::failure::Failure;
-use crate::graph;
+use crate::graph::{self, Newest, UNSETTLED};
 use crate::machine::Machine;
 use crate::output;
 use crate::render::{
-    Style, WIDTH, age, count, counted, date, duration, printable, size, timestamp,
+    Style, WIDTH, age, count, counted, date, duration, printable, size, timestamp, wrap,
 };
 
 const HELP: &str = "\
@@ -83,6 +83,7 @@ fn run(path: &Path, json: bool) -> Result<u8, Failure> {
         record: &record,
         types,
         results: &results,
+        newest: graph::newest(path, None)?,
         now: everygraph_io::now_ns(),
     };
     let printed = if json {
@@ -138,13 +139,9 @@ fn facts(result: &ListedResult) -> (Vec<(FactSpec, Fact)>, RunFacts) {
         &p.operation,
         p.parameters.iter().map(|(k, v)| (k.as_str(), v.as_str())),
     );
-    let shape = Shape {
-        directed: false,
-        in_lists: false,
-    };
     let mut specs: Vec<FactSpec> = Vec::new();
     for call in entry.map(|e| e.variants(0)).unwrap_or_default() {
-        for f in call.result(shape).facts {
+        for f in call.result(Shape::default()).facts {
             if !specs.iter().any(|s| s.name == f.name) {
                 specs.push(*f);
             }
@@ -174,6 +171,7 @@ struct Info<'a> {
     /// The types of its nodes.
     types: Vec<NodeType>,
     results: &'a [ListedResult],
+    newest: Newest,
     now: Option<i64>,
 }
 
@@ -259,7 +257,7 @@ impl Info<'_> {
             .map_or_else(String::new, |n| printable(&n.to_string_lossy()));
         let mut t = format!("{}{dot}{}", style.bold(&name), size(file.source().len()));
         if let Some(created) = self.record.finished {
-            let _ = write!(t, "{dot}created {}", date(created));
+            let _ = write!(t, "{dot}created {} UTC", date(created));
             if let Some(input) = self.input_name() {
                 let _ = write!(t, " from {input}");
             }
@@ -334,8 +332,21 @@ impl Info<'_> {
             count(file.generation()),
             count(file.entries().len() as u64)
         );
-        if reclaimable > 0 {
-            let _ = write!(t, "{dot}{} reclaimable", size(reclaimable));
+        match &self.newest {
+            // To make the file smaller would remove what is left of the commit.
+            Newest::Lost(lost) => {
+                let what = format!("it {}: {}", graph::has_lost(lost.generation), lost.notes[0]);
+                let line = wrap(&format!("  {}", label("lost")), 12, &what, WIDTH);
+                let _ = write!(t, "\n{line}");
+            }
+            Newest::Unsettled => {
+                let line = wrap(&format!("  {}", label("unchecked")), 12, UNSETTLED, WIDTH);
+                let _ = write!(t, "\n{line}");
+            }
+            Newest::Whole if reclaimable > 0 => {
+                let _ = write!(t, "{dot}{} reclaimable", size(reclaimable));
+            }
+            Newest::Whole => {}
         }
         let _ = write!(t, "\n  {}{}", label("format"), format_of_file());
         let block = size(BLOCK);
@@ -344,10 +355,12 @@ impl Info<'_> {
             "\n  {}each block of {block}, when a run first reads it",
             label("checked")
         );
-        t.push_str("\n\n  computed so far\n");
-        if self.results.is_empty() {
-            t.push_str("    nothing yet\n");
-        }
+        t.push_str("\n\n  computed so far");
+        t.push_str(if self.results.is_empty() {
+            "\n    nothing yet\n"
+        } else {
+            ", dates in UTC\n"
+        });
         let labels: Vec<String> = self.results.iter().map(|r| self.label(r)).collect();
         let width = labels.iter().map(|l| l.chars().count()).max().unwrap_or(0) + 2;
         for (r, label) in self.results.iter().zip(&labels) {
@@ -377,9 +390,16 @@ impl Info<'_> {
             }
             let _ = writeln!(t, "    {label:<width$}{}", facts.join(dot));
         }
-        // A copy of the whole file is worth it from a fifth of it.
-        if reclaimable > 0 && reclaimable.saturating_mul(5) >= file.source().len() {
-            let next = command("compact", &self.path.display().to_string(), &[]);
+        let next = match &self.newest {
+            Newest::Lost(_) => Some("verify"),
+            Newest::Unsettled => None,
+            // A copy of the whole file is worth it from a fifth of it.
+            Newest::Whole => (reclaimable > 0
+                && reclaimable.saturating_mul(5) >= file.source().len())
+            .then_some("compact"),
+        };
+        if let Some(next) = next {
+            let next = command(next, &self.path.display().to_string(), &[]);
             let _ = write!(t, "\n  next: {}\n", style.bold(&next));
         }
         t
@@ -479,6 +499,13 @@ impl Info<'_> {
                 })
             })
             .collect();
+        let lost = match &self.newest {
+            Newest::Lost(lost) => Some(lost),
+            Newest::Whole | Newest::Unsettled => None,
+        };
+        let notes: Vec<Value> = (lost.iter().flat_map(|lost| &lost.notes))
+            .map(|note| json!({"section": null, "problem": note}))
+            .collect();
         let inputs: Vec<Value> = record
             .inputs
             .iter()
@@ -489,6 +516,8 @@ impl Info<'_> {
             "info": self.path.display().to_string(),
             "bytes": file.source().len(),
             "generation": file.generation(),
+            "lost_generation": lost.and_then(|lost| lost.generation),
+            "notes": notes,
             "format": {"number": FORMAT.to_string(), "note": FORMAT_NOTE},
             "graph": {
                 "nodes": self.graph.nodes(),

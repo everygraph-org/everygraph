@@ -244,6 +244,7 @@ fn refused_parquet() -> Vec<BuildError> {
     let errors = || {
         [
             ParquetError::Changed,
+            ParquetError::NotParquet,
             ParquetError::InvalidInput("a page is cut short".to_owned()),
             ParquetError::Unsupported("encryption".to_owned()),
             ParquetError::Codec("LZ4_RAW"),
@@ -405,7 +406,7 @@ fn refused_inputs() -> Vec<BuildError> {
             line: 2,
             value: "9007199254740992.0".to_owned(),
         },
-        TextError::UnclearSeparator([Delimiter::Byte(b','), Delimiter::Byte(b';')]),
+        TextError::UnclearSeparator(vec![Delimiter::Byte(b','), Delimiter::Byte(b';')]),
         TextError::Title {
             named: 1,
             columns: 4,

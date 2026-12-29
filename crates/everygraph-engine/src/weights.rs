@@ -70,7 +70,7 @@ pub enum BadWeights {
     NaN,
     /// Infinite values.
     Infinite,
-    /// Finite values whose sum is above `2^1022`.
+    /// Finite values whose sum is above `2^1022`, or with negative ones, may be on the way.
     TooLarge,
     /// Values that are not all 0 and whose sum is below `2^-962`.
     TooSmall,
@@ -325,6 +325,8 @@ struct Statistics {
     min: f64,
     max: f64,
     sum: f64,
+    /// The most that some of the values can add up to, or down to, in any order.
+    most: f64,
     nan: bool,
 }
 
@@ -339,12 +341,18 @@ impl Statistics {
         let at = |bytes: [u8; 32]| number(layout.ty(), &bytes).unwrap_or(f64::NAN);
         let range = stats.range.map(|(min, max)| (at(min), at(max)));
         let (min, max) = range.unwrap_or_default();
+        let most = if min < 0.0 {
+            count(layout.rows()) * max.max(-min)
+        } else {
+            stats.sum
+        };
         let numbers = stats.null_count == 0 && stats.nan_count == 0;
         Ok(Self {
             ones: numbers && range.is_none_or(|r| r == (1.0, 1.0)),
             min,
             max,
             sum: stats.sum,
+            most,
             nan: stats.nan_count > 0,
         })
     }
@@ -355,11 +363,11 @@ impl Statistics {
             Some(BadWeights::NaN)
         } else if self.min.is_infinite() || self.max.is_infinite() {
             Some(BadWeights::Infinite)
+        } else if self.most > LARGEST {
+            Some(BadWeights::TooLarge)
         } else if self.min < 0.0 {
             Some(BadWeights::Negative)
-        } else if self.sum > LARGEST {
-            Some(BadWeights::TooLarge)
-        } else if self.max > 0.0 && self.sum < SMALLEST {
+        } else if self.max > 0.0 && self.most < SMALLEST {
             Some(BadWeights::TooSmall)
         } else {
             None
@@ -427,24 +435,32 @@ pub(crate) enum Weighs<'a> {
 }
 
 impl<'a> Weighs<'a> {
-    /// Where a run of `call` on `graph` reads them.
+    /// Where a run on `graph` reads the number of edges of a pair.
+    pub(crate) fn edges(graph: &'a GraphFacts) -> Self {
+        if graph.repeats {
+            return Self::Events;
+        }
+        let counts = graph.hints.pairs.iter().find(|c| c.counts);
+        Self::column(counts)
+    }
+
+    /// The values of `column`, where some pair has another than 1.
+    fn column(column: Option<&'a PairColumn>) -> Self {
+        (column.filter(|c| !c.ones)).map_or(Self::One, |c| Self::Column(&c.name))
+    }
+
+    /// Where a run of `call` on `graph` reads what a pair weighs.
     pub(crate) fn of(call: &'a Call, graph: &'a GraphFacts) -> Self {
         let Ok(needs) = call.needs(graph.directed) else {
             return Self::One;
         };
-        let columns = &graph.hints.pairs;
-        let column = if reads_column(&needs) {
-            named(call, columns)
-        } else if !needs.uses(Representation::Events) {
-            None
-        } else if graph.repeats {
-            return Self::Events;
+        if reads_column(&needs) {
+            Self::column(named(call, &graph.hints.pairs))
+        } else if needs.uses(Representation::Events) {
+            Self::edges(graph)
         } else {
-            columns.iter().find(|c| c.counts)
-        };
-        column
-            .filter(|c| !c.ones)
-            .map_or(Self::One, |c| Self::Column(&c.name))
+            Self::One
+        }
     }
 
     /// Whether a run gives weights to a reader of these `needs`, of the projection of a
@@ -454,26 +470,32 @@ impl<'a> Weighs<'a> {
     }
 }
 
-/// Why `call` cannot read the column of `graph` that it names: the graph has none, or the
-/// call weighs a pair by it, and its statistics say that no weight has such values. A call
-/// that only adds them up takes any values.
+/// Why `call` cannot read the column of `graph` that it names: the graph has none, or its
+/// statistics say that it has values that the call does not take ([`unfit`]).
 pub(crate) fn refused(call: &Call, graph: &GraphFacts) -> Option<CannotRun> {
     call.args().column()?;
     let Some(column) = named(call, &graph.hints.pairs) else {
         return Some(CannotRun::NoProperty);
     };
+    unfit(call, graph, column).map(CannotRun::BadWeights)
+}
+
+/// What `column` of `graph` holds that `call` does not take. One that weighs a pair by it takes
+/// no value that a weight may not be. One that only adds the values up takes a negative one and
+/// a small one too: with the others a sum is not finite, and says nothing of the rest.
+fn unfit(call: &Call, graph: &GraphFacts, column: &PairColumn) -> Option<BadWeights> {
     let weighs = call.needs(graph.directed).is_ok_and(|n| weighs(&n));
-    column.refused.filter(|_| weighs).map(CannotRun::BadWeights)
+    let sums = |bad: &BadWeights| matches!(bad, BadWeights::Negative | BadWeights::TooSmall);
+    column.refused.filter(|bad| weighs || !sums(bad))
 }
 
 /// The names of the columns of the input that `graph` holds and `call` can read in place of
 /// the one that it names, the nearest to that name first.
 pub(crate) fn others(call: &Call, graph: &GraphFacts) -> Vec<String> {
     let asked = call.args().column().unwrap_or_default();
-    let weighs = call.needs(graph.directed).is_ok_and(|n| weighs(&n));
     let columns = graph.hints.pairs.iter();
     let mut names: Vec<String> = columns
-        .filter(|c| !c.counts && !(weighs && c.refused.is_some()))
+        .filter(|c| !c.counts && unfit(call, graph, c).is_none())
         .map(|c| c.name.clone())
         .collect();
     names.sort_by_cached_key(|name| crate::nearest::distance(asked, name));
@@ -519,7 +541,7 @@ pub(crate) fn weighs(needs: &Needs) -> bool {
 
 /// Whether a reader of these `needs` reads what a pair weighs, held or not.
 pub(crate) fn reads(needs: &Needs) -> bool {
-    weighs(needs) || needs.uses(Representation::Values)
+    weighs(needs) || needs.uses(Representation::Values) || needs.uses(Representation::EdgeCounts)
 }
 
 /// The purpose of the weights, as the entries that weigh declare it.
@@ -560,10 +582,12 @@ pub(crate) fn buffers(weighs: Weighs<'_>, threads: usize, lists: Option<u64>) ->
     }
 }
 
-/// The weights of the pairs of a graph file, for a run that reads them as `weighs` says.
+/// The weights of the pairs of a graph file, for a run that reads them as `weighs` says, and
+/// their numbers of edges as `edges` says.
 pub(crate) struct Weights<'a, S: ByteSource> {
     lists: &'a FileAdjacency<'a, S>,
     weighs: Weighs<'a>,
+    edges: Weighs<'a>,
     memory: &'a Memory,
 }
 
@@ -578,7 +602,8 @@ enum Side<'a, S> {
 }
 
 impl<'a, S: ByteSource + Sync> Weights<'a, S> {
-    /// Those of the graph file of `lists` for a reader of these `needs`, held in `memory`.
+    /// Those of the graph file of `lists` for a reader of these `needs`, which reads the
+    /// weights and the numbers of edges as the two say, held in `memory`.
     ///
     /// # Errors
     ///
@@ -586,11 +611,11 @@ impl<'a, S: ByteSource + Sync> Weights<'a, S> {
     /// by the facts of the plan ([`Hints::pairs`](crate::hints::Hints)) and not by the file.
     pub(crate) fn of(
         lists: &'a FileAdjacency<'a, S>,
-        weighs: Weighs<'a>,
+        [weighs, edges]: [Weighs<'a>; 2],
         needs: &Needs,
         memory: &'a Memory,
     ) -> Result<Self, RunError> {
-        if weighs == Weighs::One && needs.uses(Representation::Events) {
+        if edges == Weighs::One && needs.counts_edges() {
             let counted = match lists.pairs {
                 Some(pairs) => pairs.columns.iter().any(|c| c.counts && !c.ones),
                 None => ReadWith::of(lists.file)?.sums,
@@ -602,15 +627,17 @@ impl<'a, S: ByteSource + Sync> Weights<'a, S> {
         Ok(Self {
             lists,
             weighs,
+            edges,
             memory,
         })
     }
 
-    /// Those of the `entries` entries of the out-lists, or with `inn` of the in-lists.
-    fn side(&self, inn: bool, entries: u64) -> Result<Side<'_, S>, RunError> {
+    /// What `from` says of the `entries` entries of the out-lists, or with `inn` of the
+    /// in-lists.
+    fn side(&self, from: Weighs<'_>, inn: bool, entries: u64) -> Result<Side<'_, S>, RunError> {
         let at = usize::from(inn);
         let missing = Error::Invalid("no weights beside the lists");
-        let (side, rows) = match self.weighs {
+        let (side, rows) = match from {
             Weighs::One => return Ok(Side::One),
             Weighs::Events => {
                 let events = self.lists.events[at].ok_or(missing)?;
@@ -646,14 +673,29 @@ impl<'a, S: ByteSource + Sync> Weights<'a, S> {
         out: &AdjacencyIndex,
         inn: Option<&AdjacencyIndex>,
     ) -> Result<Beside<'_, S>, RunError> {
-        if needs.uses(Representation::Values) {
-            let read = |inn, lists: &AdjacencyIndex| {
-                let side = self.side(inn, lists.entries())?;
-                let memory = self.memory;
-                Ok::<_, RunError>(Values { side, memory })
+        if !weighs(needs) {
+            let read = |from, lists: Option<&AdjacencyIndex>, inn| {
+                let values = |lists: &AdjacencyIndex| {
+                    let side = self.side(from, inn, lists.entries())?;
+                    let memory = self.memory;
+                    Ok::<_, RunError>(Values { side, memory })
+                };
+                lists.map(values).transpose()
             };
-            let inn = inn.map(|inn| read(true, inn)).transpose()?;
-            return Ok(Beside::Read([Some(read(false, out)?), inn]));
+            let of =
+                |from| Ok::<_, RunError>([read(from, Some(out), false)?, read(from, inn, true)?]);
+            let counts = needs.uses(Representation::EdgeCounts) && self.edges != Weighs::One;
+            return Ok(Beside::Read {
+                values: match needs.uses(Representation::Values) {
+                    true => of(self.weighs)?,
+                    false => [None, None],
+                },
+                edges: if counts {
+                    of(self.edges)?
+                } else {
+                    [None, None]
+                },
+            });
         }
         let inn = inn.map(|inn| self.of_entries(true, inn)).transpose()?;
         let out = self.of_entries(false, out)?;
@@ -667,7 +709,7 @@ impl<'a, S: ByteSource + Sync> Weights<'a, S> {
             return Ok(None);
         }
         let entries = index(lists.entries());
-        let side = self.side(inn, lists.entries())?;
+        let side = self.side(self.weighs, inn, lists.entries())?;
         if let Side::Events(events) = side {
             // `side` checked them.
             let counts = |range: Range<usize>| {
@@ -702,8 +744,8 @@ impl<'a, S: ByteSource + Sync> Weights<'a, S> {
         out: &Adjacency<'_>,
         inn: &Adjacency<'_>,
     ) -> Result<Beside<'_, S>, RunError> {
-        let out = (out, self.side(false, out.index().entries())?);
-        let inn = (inn, self.side(true, inn.index().entries())?);
+        let out = (out, self.side(self.weighs, false, out.index().entries())?);
+        let inn = (inn, self.side(self.weighs, true, inn.index().entries())?);
         let mut values = zeros(index(both.entries()), self.memory)?;
         // The nodes of a task start at this one, and end where those of the next start.
         let first = |task: usize| {
@@ -750,8 +792,12 @@ pub(crate) enum Beside<'a, S> {
     /// A weight per entry of its lists, and of the in-lists beside them; `None` where each
     /// is 1, or where it reads none.
     Held([Option<Held>; 2]),
-    /// The values of the entries of both, which it reads as it goes on.
-    Read([Option<Values<'a, S>>; 2]),
+    /// The values of the entries of both and their numbers of edges, which it reads as it goes
+    /// on.
+    Read {
+        values: [Option<Values<'a, S>>; 2],
+        edges: [Option<Values<'a, S>>; 2],
+    },
 }
 
 impl<S: ByteSource + Sync> Beside<'_, S> {
@@ -770,9 +816,9 @@ impl<S: ByteSource + Sync> Beside<'_, S> {
                 let extents = held.map(|h| h.and_then(|h| h.extent));
                 lanes.weighted(values).with_extents(extents)
             }
-            Self::Read(values) => {
-                lanes.valued(values.each_ref().map(|v| v.as_ref().map(|v| v as _)))
-            }
+            Self::Read { values, edges } => lanes
+                .valued(values.each_ref().map(|v| v.as_ref().map(|v| v as _)))
+                .counted(edges.each_ref().map(|v| v.as_ref().map(|v| v as _))),
         }
     }
 }
@@ -790,18 +836,47 @@ impl<S> fmt::Debug for Values<'_, S> {
     }
 }
 
-impl<S: ByteSource + Sync> EntryValues for Values<'_, S> {
+impl<S: ByteSource + Sync> EntryValues<f64> for Values<'_, S> {
     fn read(&self, first: u64, out: &mut [f64]) -> Result<(), Error> {
-        let read = self.side.read(first, out, self.memory);
-        read.map_err(|e| match e {
-            RunError::Kernel(e) => e,
-            RunError::Stored(ContainerError::Read(e)) => Error::Read(e),
-            _ => Error::Invalid("the values of the entries do not read"),
-        })
+        self.side.read(first, out, self.memory).map_err(unread)
+    }
+}
+
+impl<S: ByteSource + Sync> EntryValues<u64> for Values<'_, S> {
+    fn read(&self, first: u64, out: &mut [u64]) -> Result<(), Error> {
+        self.side.counts(first, out, self.memory).map_err(unread)
+    }
+}
+
+/// The error of a kernel that reads values as its scan goes on.
+fn unread(e: RunError) -> Error {
+    match e {
+        RunError::Kernel(e) => e,
+        RunError::Stored(ContainerError::Read(e)) => Error::Read(e),
+        _ => Error::Invalid("the values of the entries do not read"),
     }
 }
 
 impl<S: ByteSource> Side<'_, S> {
+    /// Writes the numbers of edges of the entries from `first` on to `out`; a column's are read
+    /// within [`READER_BYTES`] of `memory`.
+    fn counts(&self, first: u64, out: &mut [u64], memory: &Memory) -> Result<(), RunError> {
+        match self {
+            Self::One => out.fill(1),
+            Self::Events(events) => {
+                let counts = events.multiplicities_from(first).map_err(Error::Format)?;
+                for (count, edges) in out.iter_mut().zip(counts) {
+                    *count = edges;
+                }
+            }
+            Self::Column(_, column) => {
+                let _reader = reader(memory)?;
+                column.read(first, out)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Writes the weights of the entries from `first` on to `out`; a column's are read
     /// within [`READER_BYTES`] of `memory`.
     fn read(&self, first: u64, out: &mut [f64], memory: &Memory) -> Result<(), RunError> {
@@ -814,9 +889,7 @@ impl<S: ByteSource> Side<'_, S> {
                 }
             }
             Self::Column(ty, column) => {
-                let _reader = memory
-                    .reserve(PURPOSE, MemoryKind::Anonymous, COLUMN_READ_BYTES)
-                    .map_err(MemoryError::from)?;
+                let _reader = reader(memory)?;
                 if *ty != ColumnType::UInt64 {
                     return Ok(column.read(first, out)?);
                 }
@@ -832,6 +905,12 @@ impl<S: ByteSource> Side<'_, S> {
         }
         Ok(())
     }
+}
+
+/// What a reader of a column holds.
+fn reader(memory: &Memory) -> Result<Reservation, MemoryError> {
+    let held = memory.reserve(PURPOSE, MemoryKind::Anonymous, COLUMN_READ_BYTES);
+    held.map_err(MemoryError::from)
 }
 
 /// The lists of some nodes in one direction, read in order with their weights.

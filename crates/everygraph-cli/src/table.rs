@@ -16,10 +16,11 @@ use everygraph_core::{ByteSource, InsufficientBudget, Memory, MemoryKind, NodeAr
 use everygraph_engine::run::{Column, Table, Validity};
 use everygraph_host::message;
 use everygraph_host::table::{BATCH, Ids, Nodes, WriteError, write_rows};
+use everygraph_host::text::separated;
 use everygraph_ingest::ids::DictionaryError;
 use everygraph_io::table::{Format, TableError, Type};
 use everygraph_kernels::operation::{Call, Shape};
-use everygraph_kernels::result::{Domain, First, Ranked, ResultColumnType, is_valid};
+use everygraph_kernels::result::{ColumnSpec, Domain, First, Ranked, ResultColumnType, is_valid};
 use serde_json::Value;
 
 use crate::failure::{self, Failure};
@@ -36,6 +37,8 @@ use crate::render::{Style, WIDTH, count};
 const ROW_BYTES: u64 = 256;
 /// Rows shown on a terminal without `--top` (§ 5.3).
 pub(crate) const SHOWN: usize = 10;
+/// Characters that a shortened identifier keeps, its ellipsis among them.
+const SHORTEST: usize = 11;
 
 /// The values of a column as a slice: one segment, which `run::run` and `run::stored`
 /// make sure of.
@@ -93,12 +96,13 @@ impl Rows {
     }
 }
 
-/// The rows of one result to show, and whether they are ranked: a node each, with its
-/// identifier, or a group each ([`Table::groups`]).
+/// The rows of one result to show: a node each, with its identifier, or a group each
+/// ([`Table::groups`]).
 pub(crate) struct Shown<'r> {
     pub(crate) table: &'r Table,
     pub(crate) rows: Rows,
-    pub(crate) ranked: bool,
+    /// What ranks them; `None` in the order of the table, with no rank.
+    pub(crate) order: Option<First>,
     /// The limits of the call, for the refusal of a batch that does not fit.
     pub(crate) limits: Limits,
 }
@@ -136,7 +140,7 @@ impl Shown<'_> {
                 _ => names.push(spec.name.to_owned()),
             }
         }
-        if self.ranked {
+        if self.order.is_some() {
             names.push("rank".to_owned());
         }
         names
@@ -238,7 +242,7 @@ impl Shown<'_> {
             row.push(
                 match human {
                     Some(decimals) if floating => {
-                        number(s, c, id).map(|x| format!("{x:.d$}", d = decimals[k]))
+                        number(s, c, id).map(|x| separated(&format!("{x:.d$}", d = decimals[k])))
                     }
                     Some(_) => match integer(s, c, id) {
                         Some(v) => Some(u64::try_from(v).map_or_else(|_| v.to_string(), count)),
@@ -255,7 +259,7 @@ impl Shown<'_> {
                 .unwrap_or_else(|| none.to_owned()),
             );
         }
-        if self.ranked {
+        if self.order.is_some() {
             let rank = batch.first + j as u64;
             row.push(if human.is_some() {
                 count(rank)
@@ -302,7 +306,7 @@ impl Shown<'_> {
                                 .map_or(Value::Null, Value::Number),
                         });
                     }
-                    if self.ranked {
+                    if self.order.is_some() {
                         row.push((batch.first + j as u64).into());
                     }
                     let comma = !std::mem::take(&mut first);
@@ -362,9 +366,9 @@ impl Shown<'_> {
 
     /// `head`, then the terminal form: aligned with spaces, a dim header, numbers with
     /// separators, as many decimals as tell the values shown apart (at least three
-    /// significant digits of the smallest), identifiers shortened in the middle only
-    /// past 80 columns (W-4). The rows are read twice, a batch at a time: for the width
-    /// of each column, then to be written to `out`.
+    /// significant digits of the smallest), within 80 columns ([`fitting`](Self::fitting)).
+    /// The rows are read twice, a batch at a time: for the width of each column, then to be
+    /// written to `out`. Returns the names of the columns that had no room.
     pub(crate) fn aligned<S: ByteSource>(
         &self,
         nodes: &Nodes<'_, S>,
@@ -372,17 +376,17 @@ impl Shown<'_> {
         (style, head): (Style, &str),
         out: &mut impl Write,
         corrupt: &dyn Fn(DictionaryError) -> Failure,
-    ) -> Result<(), Failure> {
+    ) -> Result<Vec<String>, Failure> {
         let _held = self.reserve(nodes, memory, true, corrupt)?;
         let decimals: Vec<usize> = self
             .table
             .columns()
             .map(|(_, c, v)| decimals(v, c, &self.rows))
             .collect();
-        let header = self.names(nodes);
-        // What names the row is on the left: the type of its node, and its identifier.
-        let node = usize::from(nodes.dictionary().has_types());
-        let mut widths: Vec<usize> = header.iter().map(String::len).collect();
+        let names = self.names(nodes);
+        // What names the row: the type of its node, where the graph has types, and its identifier.
+        let of_row = 1 + usize::from(self.by_node() && nodes.dictionary().has_types());
+        let mut widths: Vec<usize> = names.iter().map(String::len).collect();
         self.each_batch(
             nodes,
             |batch| {
@@ -396,44 +400,82 @@ impl Shown<'_> {
             },
             corrupt,
         )?;
-        let total: usize = widths.iter().sum::<usize>() + 3 * (widths.len() - 1);
-        let room = (self.by_node() && total > WIDTH)
-            .then(|| widths[node].saturating_sub(total - WIDTH).max(11));
-        if let Some(room) = room {
-            widths[node] = widths[node].min(room);
-        }
-        let left = if self.by_node() { node + 1 } else { 1 };
+        let (picked, hidden) = self.fitting(&names, &mut widths, of_row);
+        let line = |cells: &[String]| Line(cells, &picked, &widths, of_row).to_string();
         let mut out = Pipe::new(out);
-        let header = style.dim(&Line(&header, &widths, left).to_string());
+        let header = style.dim(&line(&names));
         out.send(|out| writeln!(out, "{head}{header}"))?;
         self.each_batch(
             nodes,
             |batch| {
                 for j in 0..batch.ids.len() {
                     let mut row = self.cells(batch, j, Some(&decimals));
-                    if let Some(room) = room {
-                        row[node] = shorten(&row[node], room, style);
+                    if self.by_node() {
+                        let node = of_row - 1;
+                        row[node] = shorten(&row[node], widths[node], style);
                     }
-                    out.send(|out| writeln!(out, "{}", Line(&row, &widths, left)))?;
+                    out.send(|out| writeln!(out, "{}", line(&row)))?;
                 }
                 Ok(())
             },
             corrupt,
         )?;
-        out.send(Write::flush)
+        out.send(Write::flush)?;
+        Ok(hidden)
+    }
+
+    /// Which of the columns `names`, `widths` wide, the terminal form shows, and in which
+    /// order, with the names of the others: what a row is of, the first `of_row`, the column that ranks the
+    /// rows, the others up to the first that does not fit 80 columns, and the rank. The
+    /// identifiers of nodes are shortened as far as the columns shown need, to no fewer than
+    /// [`SHORTEST`] characters (W-4).
+    fn fitting(
+        &self,
+        names: &[String],
+        widths: &mut [usize],
+        of_row: usize,
+    ) -> (Vec<usize>, Vec<String>) {
+        let node = of_row - 1;
+        let first = self.order.map(First::column);
+        let ranks = (of_row..names.len()).find(|&k| Some(names[k].as_str()) == first);
+        let rank = self.order.map(|_| names.len() - 1);
+        let least = match self.by_node() {
+            true => widths[node].min(SHORTEST),
+            false => widths[node],
+        };
+        let mut picked: Vec<usize> = (0..of_row).chain(ranks).collect();
+        let fixed = picked.iter().copied().filter(|&k| k != node).chain(rank);
+        let mut total: usize = least + fixed.map(|k| 3 + widths[k]).sum::<usize>();
+        let mut others = (of_row..names.len()).filter(|&k| Some(k) != ranks && Some(k) != rank);
+        let mut hidden = Vec::new();
+        for k in others.by_ref() {
+            total += 3 + widths[k];
+            if total > WIDTH {
+                total -= 3 + widths[k];
+                hidden.push(names[k].clone());
+                break;
+            }
+            picked.push(k);
+        }
+        hidden.extend(others.map(|k| names[k].clone()));
+        picked.extend(rank);
+        widths[node] = widths[node].min(least + WIDTH.saturating_sub(total));
+        (picked, hidden)
     }
 }
 
-/// A row of the terminal form, its cells padded to their columns' widths: the first ones, as
-/// many as its number says, on the left, the others on the right.
-struct Line<'a>(&'a [String], &'a [usize], usize);
+/// The cells of a row of the terminal form in the order of the columns shown, padded to the
+/// widths of these: the first ones, as many as its number says, on the left, the others on the
+/// right.
+struct Line<'a>(&'a [String], &'a [usize], &'a [usize], usize);
 
 impl fmt::Display for Line<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Self(row, widths, left) = *self;
-        for (at, (cell, w)) in row.iter().zip(widths).enumerate() {
-            let between = if at == 0 { "" } else { "   " };
-            if at < left {
+        let Self(row, picked, widths, left) = *self;
+        for (i, &k) in picked.iter().enumerate() {
+            let between = if i == 0 { "" } else { "   " };
+            let (cell, w) = (&row[k], widths[k]);
+            if i < left {
                 write!(f, "{between}{cell:<w$}")?;
             } else {
                 write!(f, "{between}{cell:>w$}")?;
@@ -470,12 +512,12 @@ fn printing_bytes(rows: usize, text: usize, aligned: bool) -> u64 {
     }
 }
 
-/// Bytes the rows of the result of `call` on a graph of `rows` nodes, `directed` or not,
+/// Bytes the rows of the result of `call` on a graph of `rows` nodes, of this `shape`,
 /// hold while `shown` of them are printed, `aligned` for a terminal or not, or written to
 /// `out`: a batch of those, with its identifiers' text ([`printing_bytes`]); for `out`, a
 /// bound of its file's writer (`write_rows`), as the call declares its columns; and where
 /// rows are `printed`, the table of the groups, which has at most a group for each node
-/// ([`Table::groups`]), or with `ranked` the order of every row that `Table::first` sorts,
+/// ([`Table::groups`]), or with `ranked` the order of every row that `Table::top` sorts,
 /// where each is a node. A name of no format is refused before the plan.
 ///
 /// # Errors
@@ -484,42 +526,32 @@ fn printing_bytes(rows: usize, text: usize, aligned: bool) -> u64 {
 pub(crate) fn rows_bytes<S: ByteSource>(
     nodes: &Nodes<'_, S>,
     call: &Call,
-    (rows, directed): (usize, bool),
+    (rows, shape): (usize, Shape),
     (shown, printed, ranked, aligned): (usize, bool, bool, bool),
     out: Option<&Path>,
 ) -> Result<u64, DictionaryError> {
     let longest = nodes.longest()?;
-    let text = text_of_row(nodes, 1)?;
-    let batch = [false, true]
-        .into_iter()
-        .map(|in_lists| {
-            let schema = call.result(Shape { directed, in_lists });
-            let own = schema.columns.iter().flat_map(|c| nodes.columns_of(c));
-            let columns = nodes.columns("node", false).into_iter().chain(own);
-            let columns: Vec<Type> = columns.map(|(_, ty)| ty).collect();
-            let ids = 1 + schema
-                .columns
-                .iter()
-                .filter(|c| c.ty == ResultColumnType::Node)
-                .count();
-            let writer = out.and_then(Format::of).map_or(0, |format| {
-                format.bound(&columns, rows as u64, BATCH, longest)
-            });
-            let order = match schema.first {
-                _ if !printed => 0,
-                First::Groups(columns) => columns.iter().map(|c| c.ty.bytes()).sum(),
-                _ if ranked => size_of::<u64>() as u64,
-                _ => 0,
-            };
-            printing_bytes(shown, ids * text, aligned) + writer + rows as u64 * order
-        })
-        .max()
-        .unwrap_or(0);
-    Ok(batch)
+    let schema = call.result(shape);
+    let own = schema.columns.iter().flat_map(|c| nodes.columns_of(c));
+    let columns = nodes.columns("node", false).into_iter().chain(own);
+    let columns: Vec<Type> = columns.map(|(_, ty)| ty).collect();
+    let of_nodes = |c: &&ColumnSpec| c.ty == ResultColumnType::Node;
+    let ids = 1 + schema.columns.iter().filter(of_nodes).count();
+    let writer = out.and_then(Format::of).map_or(0, |format| {
+        format.bound(&columns, rows as u64, BATCH, longest)
+    });
+    let order = match schema.first {
+        _ if !printed => 0,
+        First::Groups(columns) => columns.iter().map(|c| c.ty.bytes()).sum(),
+        _ if ranked => size_of::<u64>() as u64,
+        _ => 0,
+    };
+    let text = text_of_row(nodes, ids)?;
+    Ok(printing_bytes(shown, text, aligned) + writer + rows as u64 * order)
 }
 
 /// The bytes that `out` takes with the result of `call` on a graph of `rows` nodes and
-/// `edges` edges, `directed` or not, as its format estimates them before any value is known
+/// `edges` edges, of this `shape`, as its format estimates them before any value is known
 /// (`Format::file_bytes`): an integer has no more digits than the number of edges.
 ///
 /// # Errors
@@ -529,30 +561,28 @@ pub(crate) fn file_bytes<S: ByteSource>(
     out: &Path,
     nodes: &Nodes<'_, S>,
     call: &Call,
-    (rows, edges, directed): (u64, u64, bool),
+    (rows, edges, shape): (u64, u64, Shape),
 ) -> Result<u64, DictionaryError> {
     let identifier = nodes.average()?;
     let digits = |n: u64| u64::from(n.max(1).ilog10()) + 1;
-    let most = [false, true].into_iter().filter_map(|in_lists| {
-        let schema = call.result(Shape { directed, in_lists });
-        // The name of a type counts as an identifier, and as no less than the longest name.
-        let characters = |ty: ResultColumnType, of: usize| match (ty, of) {
-            (ResultColumnType::Node, 1) => identifier,
-            (ResultColumnType::Node, _) => identifier.max(nodes.type_name()),
-            _ => digits(rows.max(edges)),
-        };
-        let of_nodes = (ResultColumnType::Node, nodes.columns("node", false));
-        let own = (schema.columns.iter()).map(|c| (c.ty, nodes.columns_of(c)));
-        let columns: Vec<_> = std::iter::once(of_nodes)
-            .chain(own)
-            .flat_map(|(ty, columns)| {
-                let characters = characters(ty, columns.len());
-                (columns.into_iter()).map(move |(name, of)| (name, of, characters))
-            })
-            .collect();
-        Some(Format::of(out)?.file_bytes(&columns, rows, BATCH as u64))
-    });
-    Ok(most.max().unwrap_or(0))
+    let schema = call.result(shape);
+    // The name of a type counts as an identifier, and as no less than the longest name.
+    let characters = |ty: ResultColumnType, of: usize| match (ty, of) {
+        (ResultColumnType::Node, 1) => identifier,
+        (ResultColumnType::Node, _) => identifier.max(nodes.type_name()),
+        _ => digits(rows.max(edges)),
+    };
+    let of_nodes = (ResultColumnType::Node, nodes.columns("node", false));
+    let own = (schema.columns.iter()).map(|c| (c.ty, nodes.columns_of(c)));
+    let columns: Vec<_> = std::iter::once(of_nodes)
+        .chain(own)
+        .flat_map(|(ty, columns)| {
+            let characters = characters(ty, columns.len());
+            (columns.into_iter()).map(move |(name, of)| (name, of, characters))
+        })
+        .collect();
+    let bytes = |format: Format| format.file_bytes(&columns, rows, BATCH as u64);
+    Ok(Format::of(out).map_or(0, bytes))
 }
 
 /// The decimals of a floating-point column among the rows `rows` shows, 0 for another
@@ -666,7 +696,7 @@ pub(crate) fn not_written(
 pub(crate) fn format_of(path: &Path) -> Result<Format, Failure> {
     Format::of(path).ok_or_else(|| {
         let message = message::no_format(path);
-        Failure::of(message, failure::USAGE)
+        Failure::of_class(message).about(path)
     })
 }
 
@@ -837,7 +867,7 @@ pub(crate) mod tests {
                 let call = everygraph_engine::call(operation, []).unwrap();
                 let shown = (n as usize, printed, false, false);
                 let out = Some(Path::new("c.csv"));
-                rows_bytes(&nodes, &call, (n as usize, false), shown, out).unwrap()
+                rows_bytes(&nodes, &call, (n as usize, Shape::default()), shown, out).unwrap()
             };
             assert_eq!(bytes("components", false), bytes("kcore", false));
             let groups = 2 * u64::from(n) * 4;
@@ -847,10 +877,7 @@ pub(crate) mod tests {
                 everygraph_engine::call("bfs", [("source", Arg::Node(0))]).unwrap(),
             ];
             for call in &calls {
-                let schema = call.result(Shape {
-                    directed: false,
-                    in_lists: false,
-                });
+                let schema = call.result(Shape::default());
                 let columns = schema
                     .columns
                     .iter()
@@ -881,33 +908,36 @@ pub(crate) mod tests {
                     .collect();
                 let table = Table::new(schema, Output::columns(columns), n).unwrap();
                 for (form, aligned) in [("aligned", true), ("piped", false), ("json", false)] {
-                    for ranked in [false, true] {
-                        let what = format!("{name} {:?} {form} ranked: {ranked}", call.name());
+                    for order in [None, Some(schema.first)] {
+                        let what = format!("{name} {:?} {form} by {order:?}", call.name());
                         let counted = rows_bytes(
                             &nodes,
                             call,
-                            (n as usize, false),
-                            (n as usize, true, ranked, aligned),
+                            (n as usize, Shape::default()),
+                            (n as usize, true, order.is_some(), aligned),
                             None,
                         )
                         .unwrap();
                         let budget = std::sync::Arc::new(Budget::new(counted));
                         let memory = Memory::from(std::sync::Arc::clone(&budget));
-                        let rows = if ranked {
-                            Rows::Chosen(table.first(n as usize, &memory).unwrap())
-                        } else {
-                            Rows::First(n as usize)
+                        let rows = match order {
+                            Some(first) => {
+                                Rows::Chosen(table.top(first, n as usize, &memory).unwrap())
+                            }
+                            None => Rows::First(n as usize),
                         };
                         let shown = Shown {
                             table: &table,
                             rows,
-                            ranked,
+                            order,
                             limits: (counted, None),
                         };
                         let measure = untracked::Measure::start();
                         let out = &mut io::sink();
                         match form {
-                            "aligned" => shown.aligned(&nodes, &memory, (style, ""), out, &corrupt),
+                            "aligned" => (shown)
+                                .aligned(&nodes, &memory, (style, ""), out, &corrupt)
+                                .map(|_| ()),
                             "piped" => shown.piped(&nodes, &memory, out, &corrupt),
                             _ => shown.json_rows(&nodes, &memory, ("", out), &corrupt),
                         }

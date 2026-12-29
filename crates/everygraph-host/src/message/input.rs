@@ -218,9 +218,38 @@ fn again(what: &str) -> Way {
 }
 
 /// Why the build that was `asked` for in `budget` bytes refuses its input, `e`, on both
-/// surfaces; `None` for an error that is not of the input: the budget, the disk, the scratch.
+/// surfaces, with the path of the file; `None` for an error that is not of the input: the
+/// budget, the disk, the scratch. Its class tells a damaged file (`CorruptFile`) from one that
+/// has not what was asked for (`InvalidInput`), and both from options that no file can satisfy
+/// (`UsageError`).
 #[must_use]
 pub fn invalid_input(e: &BuildError, asked: &Asked, budget: u64) -> Option<Message> {
+    let mut message = refused_input(e, asked, budget)?;
+    let of_text = |e: &TextError| match e {
+        TextError::Damaged { .. } => "CorruptFile",
+        TextError::SameColumn(_) => "UsageError",
+        _ => "InvalidInput",
+    };
+    let of_parquet = |e: &ParquetError| match e {
+        ParquetError::InvalidInput(_) => "CorruptFile",
+        ParquetError::SameColumn(_) => "UsageError",
+        _ => "InvalidInput",
+    };
+    let (class, path) = match e {
+        BuildError::Text(e) => (of_text(e), None),
+        BuildError::Parquet(ParquetError::InFile { file, cause }) => {
+            (of_parquet(cause), Some(file))
+        }
+        BuildError::Parquet(e) => (of_parquet(e), None),
+        _ => ("InvalidInput", None),
+    };
+    message.class = class;
+    let path = path.map_or_else(|| asked.path.display().to_string(), String::clone);
+    Some(message.key("path", path))
+}
+
+/// [`invalid_input`], before its class and its path.
+fn refused_input(e: &BuildError, asked: &Asked, budget: u64) -> Option<Message> {
     let read = Read::of(asked, budget, e);
     Some(match e {
         BuildError::Text(TextError::Budget(_) | TextError::Read(_)) => return None,
@@ -319,31 +348,56 @@ impl<'a> Read<'a> {
         Some((asked, then))
     }
 
-    /// The ways that make a table of a file whose first rows are of none: past the title above
-    /// it, else by a separator that is not looked for. Rows of figures under a line of words are
-    /// a table where the file was read to its end (`to_its_end`): lines that are only not valid
-    /// are no title.
-    fn other_table(&self, to_its_end: bool) -> Vec<Way> {
+    /// The way past the title above a table, and its lines. Rows of figures under a line of words
+    /// are a table where the file was read to its end (`to_its_end`): lines that are only not
+    /// valid are no title. With a `mark` the table is one by it, and the first line alone may be the title of
+    /// rows without a header, when all of these are valid.
+    fn below_title(&self, to_its_end: bool, mark: Option<Delimiter>) -> Option<(u64, Way)> {
         const TITLE: u64 = 40;
+        let from = self.asked.text.skip_lines + 1;
+        let below = |lines| {
+            let (asked, then) = self.table_of(|asked| {
+                asked.text.skip_lines = lines;
+                asked.text.delimiter = mark.unwrap_or(asked.text.delimiter);
+            })?;
+            let sure = then.layout.first_line != FirstLine::Guessed || !to_its_end;
+            let has_rows_only = mark.is_some() && lines == from && then.invalid() == 0;
+            (then.layout.header.is_some() && sure || has_rows_only).then_some((
+                lines,
+                asked,
+                then.layout.header,
+            ))
+        };
+        let mut found = (from..from + TITLE).find_map(below)?;
+        // The empty lines between the title and the table are of the title.
+        while let Some(next) = below(found.0 + 1).filter(|next| next.2 == found.2) {
+            found = next;
+        }
+        let (lines, mut asked, _) = found;
+        let note = format!("its table starts on line {}", lines + 1);
+        let mut command = format!("--skip-lines {lines}");
+        if let Some(mark) = mark {
+            // Below the title the mark may be clear without its option.
+            let alone = self.table_of(|asked| asked.text.skip_lines = lines);
+            match alone.filter(|(_, then)| then.layout.delimiter == mark) {
+                Some((alone, _)) => asked = alone,
+                None => {
+                    command = format!("{command} {}", text_option("separator", &mark.name()?).1);
+                }
+            }
+        }
+        Some((lines, Way::new(&command, &asked.again(), &note)))
+    }
+
+    /// The ways that make a table of a file whose first rows are of none: past the title above
+    /// it ([`below_title`](Self::below_title)), else by a separator that is not looked for.
+    fn other_table(&self, to_its_end: bool) -> Vec<Way> {
         const OTHERS: [&str; 7] = [":", "^", "~", ";", ",", "|", "tab"];
         if self.is_table {
             return Vec::new();
         }
-        let below = |lines| {
-            let (asked, then) = self.table_of(|asked| asked.text.skip_lines = lines)?;
-            let sure = then.layout.first_line != FirstLine::Guessed || !to_its_end;
-            (then.layout.header.is_some() && sure).then_some((lines, asked, then.layout.header))
-        };
-        let from = self.asked.text.skip_lines + 1;
-        if let Some(mut found) = (from..from + TITLE).find_map(below) {
-            // The empty lines between the title and the table are of the title.
-            while let Some(next) = below(found.0 + 1).filter(|next| next.2 == found.2) {
-                found = next;
-            }
-            let (lines, asked, _) = found;
-            let note = format!("its table starts on line {}", lines + 1);
-            let command = format!("--skip-lines {lines}");
-            return vec![Way::new(&command, &asked.again(), &note)];
+        if let Some((_, way)) = self.below_title(to_its_end, None) {
+            return vec![way];
         }
         let by = |name: &&str| {
             let separator = Delimiter::named(name)?;
@@ -413,8 +467,27 @@ impl<'a> Read<'a> {
         )
     }
 
-    /// The way that separates the columns by `mark`, and what these then are.
-    fn separated(&self, mark: Delimiter) -> Option<Way> {
+    /// The ways that separate the columns by one of `marks`, for a file that does not say which:
+    /// by itself, or below a title that has no column by it. A mark that finds the table further
+    /// down than another reads a header as a title too, and one that leaves rows that are not
+    /// valid is of the title and not of the table.
+    fn separators(&self, marks: &[Delimiter]) -> Vec<Way> {
+        let (mut ways, mut below) = (Vec::new(), Vec::new());
+        for &mark in marks {
+            match self.separated(mark) {
+                Some(way) => ways.push(way),
+                None => below.extend(self.below_title(false, Some(mark))),
+            }
+        }
+        let first = below.iter().map(|&(lines, _)| lines).min();
+        ways.retain(|&(invalid, _)| invalid == 0 || first.is_none());
+        below.retain(|&(lines, _)| Some(lines) == first);
+        ways.into_iter().chain(below).map(|(_, way)| way).collect()
+    }
+
+    /// The way that separates the columns by `mark`, with what these then are; and the first rows
+    /// that are not valid so.
+    fn separated(&self, mark: Delimiter) -> Option<(u64, Way)> {
         let name = mark.name()?;
         let (asked, then) = self.table_of(|asked| asked.text.delimiter = mark)?;
         let columns = counted(then.layout.columns as u64, "column", "columns");
@@ -424,11 +497,8 @@ impl<'a> Read<'a> {
             None => columns,
         };
         let (_, command) = text_option("separator", &name);
-        Some(Way::new(
-            &command,
-            &asked.again(),
-            &cut(&printable(&note), 52),
-        ))
+        let way = Way::new(&command, &asked.again(), &cut(&printable(&note), 52));
+        Some((then.invalid(), way))
     }
 
     /// The option that asks for the identifiers as `ids`, and what it does.
@@ -601,10 +671,13 @@ impl<'a> Read<'a> {
                     .ways(vec![as_integers(column)])
             }
             TextError::UnclearSeparator(marks) => {
-                let ways = marks.iter().filter_map(|&mark| self.separated(mark));
-                self.cannot(e)
-                    .key("reason", e.to_string())
-                    .ways(ways.collect())
+                let by_hand = Way::new(
+                    "--separator MARK",
+                    "separator=\"MARK\"",
+                    "the mark between its columns",
+                );
+                let ways = or(self.separators(marks), by_hand);
+                self.cannot(e).key("reason", e.to_string()).ways(ways)
             }
             TextError::Title { .. } => {
                 let mut ways = self.other_table(false);
@@ -791,6 +864,10 @@ impl<'a> Read<'a> {
                     let way = leave_out(&format!("--ids {ids}"), &format!("ids=\"{ids}\""));
                     return (self.cannot(e).key("column", column.as_str())).ways(vec![way]);
                 }
+                ParquetError::NotParquet => vec![Way::phrase(
+                    "write it as Parquet, with DuckDB, pandas or Polars",
+                    "",
+                )],
                 ParquetError::TwoTypes(_) => vec![Way::phrase(
                     "write the two columns with one type: integers, or text",
                     "",
@@ -1528,6 +1605,25 @@ pub fn several_in_file(
             Way::phrase(&way, ""),
             Way::phrase("give a table with the columns node_type and node", ""),
         ])
+}
+
+/// A column `by` that the result of `operation` does not have, or whose values have no order:
+/// its rows are ranked by one of `columns`.
+#[must_use]
+pub fn no_order(operation: &str, by: &str, columns: &[&str]) -> Message {
+    let what = format!("{operation} has no column {} to rank by.", printable(by));
+    let ways = columns.split_first().map(|(first, others)| {
+        let note = match others {
+            [] => String::new(),
+            others => format!("or {}", others.join(", ")),
+        };
+        Way::new(
+            &format!("--by {first}"),
+            &format!("by={}", python_string(first)),
+            &note,
+        )
+    });
+    Message::new("UsageError", what).ways(ways.into_iter().collect())
 }
 
 /// Identifiers of the file `file` that are not nodes of `graph`: `unknown` of the `given`

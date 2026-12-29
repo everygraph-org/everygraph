@@ -4,12 +4,13 @@
 
 use super::format::Format;
 use super::head::{DELIMITERS, Head, count};
-use super::header::{first_line, has_names, source_and_target, under_title};
+use super::header::{first_line, names_ends, source_and_target, under_title};
 use super::number::{Numbers, Unclear};
 use super::options::{column_at, column_name, position};
 use super::output::leading_zero;
 use super::parse::{
-    EXCERPT, Field, decimal_id, each_field, is_empty, lines_of, signed, starts_with_zero, unsigned,
+    EXCERPT, Field, decimal_id, each_field, is_blank, is_digits, is_empty, lines_of, signed,
+    starts_with_zero, unsigned,
 };
 use super::records::{End, Records};
 use super::time::{Written, written};
@@ -17,7 +18,7 @@ use super::time_format::TimeFormat;
 use super::tuning::Tuning;
 use super::{
     Delimiter, FirstLine, Header, IdType, IdsRead, Layout, NodeTypes, TextError, TextOptions,
-    TimeUnit, Times, widen,
+    TimeUnit, Times, find, widen,
 };
 use crate::ids::{Detector, IdColumnType, Key, KeyKind};
 
@@ -117,11 +118,13 @@ pub(super) fn detect(
         return Err(TextError::Format(Format::CarriageReturns, head.compression));
     }
     // Every line may have this many fields.
-    let (named, _) = asked_for(options, usize::MAX);
+    let (_, ends) = asked_for(options, usize::MAX);
+    let asked = [&options.source, &options.target].map(|name| name.as_deref());
     let (delimiter, lines) = settle_delimiter(
         separators(head.delimiter),
         |delimiter| records_of(sample, complete, delimiter, ROWS + 1, tuning),
-        |line, delimiter| has_names(line, delimiter, &named),
+        |line, delimiter| names_ends(line, delimiter, asked),
+        ends,
     )
     .map_err(TextError::UnclearSeparator)?;
     if lines.is_empty() && !complete {
@@ -556,111 +559,214 @@ fn names(
     Ok(names)
 }
 
+/// What the first records of a text are by one separator.
+struct Read {
+    /// The mark; blanks when `None`.
+    mark: Option<u8>,
+    /// Whether it can separate the columns: more than half of the records have two or more, and
+    /// none of the first two ends [inside a bracket](cuts_a_bracket).
+    can: bool,
+    /// The columns of the first record; 0 for a malformed one.
+    first: usize,
+    /// Whether it makes a table: more than half of the records have as many columns as the
+    /// first that is not malformed, two or more.
+    is_table: bool,
+    /// Whether every record has as many.
+    is_whole: bool,
+    /// The columns of the second record, two or more, where more than half of those after the
+    /// first have as many.
+    under_first: Option<usize>,
+    /// Whether they are by another mark than the comma, and [`has_commas_in_numbers`].
+    has_commas_in_numbers: bool,
+    /// Whether the first record names both ends.
+    names_ends: bool,
+}
+
+impl Read {
+    fn new<'a>(
+        mark: Option<u8>,
+        lines: &[Line<'a>],
+        names_ends: impl Fn(&'a [u8], Option<u8>) -> bool,
+        ends: [usize; 2],
+    ) -> Self {
+        let counts: Vec<_> = lines.iter().map(|line| count(line.text, mark)).collect();
+        let has_most = |counts: &[Option<usize>], columns: usize| {
+            let same = counts.iter().filter(|&&count| count == Some(columns));
+            columns > 1 && 2 * same.count() > counts.len()
+        };
+        let first = counts.iter().flatten().next().copied().unwrap_or(0);
+        let under_first = counts.get(1).copied().flatten();
+        let separated = (lines.iter().zip(&counts))
+            .filter(|(line, count)| {
+                count.is_some_and(|c| c > 1) && !cuts_a_bracket(line.text, mark)
+            })
+            .count();
+        Self {
+            mark,
+            can: 2 * separated > lines.len(),
+            first: counts.first().copied().flatten().unwrap_or(0),
+            is_table: has_most(&counts, first),
+            is_whole: first > 1 && counts.iter().all(|&columns| columns == Some(first)),
+            under_first: under_first.filter(|&columns| has_most(&counts[1..], columns)),
+            has_commas_in_numbers: mark != Some(b',') && has_commas_in_numbers(lines, mark, ends),
+            names_ends: (lines.first()).is_some_and(|line| names_ends(line.text, mark)),
+        }
+    }
+}
+
 /// The separator of a text among `separators`, and its first records with it, as `records`
-/// gives them: the only one, or the mark that gives the first record that is not malformed two
-/// fields or more, and more than half of the records as many. Not all of them: a malformed row
-/// must be reported, not change the separator. A tab is one before the others, since a text has
-/// few of them. Of two others:
+/// gives them: the only mark that can separate them ([`Read::can`]), else blanks. A malformed row
+/// changes neither: it is reported.
 ///
-/// 1. the second is the one that leaves every comma in a number, `anna;bruno;1,50`, as blanks
-///    may do too;
-/// 2. else one that makes names of the first record, by `says_names`, where the other does not;
-/// 3. else nothing in the text says it: that one of them gives every record as many fields does
-///    not, since one malformed row of the other would then choose it.
+/// Between two marks, or a mark and blanks, the text must show which one it is, or a wrong graph
+/// would come out with nothing said. One of these signs is enough, when it holds for one mark
+/// alone:
 ///
-/// With no such mark they are blanks (`None`), unless these give the first record one field: then
-/// the first mark that gives it and more than half of the records two fields or more, whatever
-/// their numbers, as in a list of neighbours. The first mark that gives more than half of the
-/// records one number of fields comes before blanks too: the first record is then a line of text
-/// above a table, and the text is refused. No ledger holds the records: those of two separators
-/// are there at once, at the most.
+/// 1. the first record names both ends by it, as `names_ends` says: `from,to,note`;
+/// 2. it is a tab, and every record has as many columns: text has few tabs;
+/// 3. it is blanks, beside the comma only, and each record has [integer ends](has_integer_ends):
+///    `1 2 a,b`. Where one has [no more than digits](has_groups_of_digits) before its first
+///    comma, it may be a phone number, `333 123 4567,347 765 4321`, and then this is a sign of
+///    the second list;
+/// 4. every comma is in a number by it, and in no end of an edge: `anna;bruno;1,50`. It is no
+///    comma, and no blanks.
+///
+/// Where none of these holds for any, one of these is, in the same way:
+///
+/// 5. it is the only mark of the first record, and makes a table ([`Read::is_table`]). Where the
+///    first record has two columns, or another number than the second, no other mark may give the
+///    records under it one number of columns: it is then a title, `Payments, December 2026`;
+/// 6. it is blanks, and sign 4 holds for them: `anna bruno 1,50`. `Via Roma 12,45` is the same,
+///    so that this beside sign 5 is no choice.
+///
+/// One name of a pair, or `weight`, is no sign: `Date, Time` may be the name of one column.
+/// Blanks are in values too, and a tab is one of them. So they count beside a mark only where
+/// they make a table and no tab does: with a sign, or when no mark makes one.
+///
+/// The records of one separator are there at once, and no ledger holds them.
 ///
 /// # Errors
 ///
-/// The two marks of case 3.
+/// The separators that can be it, when no sign tells one of them from the others.
 fn settle_delimiter<'a>(
     separators: impl Iterator<Item = Option<u8>> + Clone,
     records: impl Fn(Option<u8>) -> Vec<Line<'a>>,
-    says_names: impl Fn(&[u8], Option<u8>) -> bool,
-) -> Result<(Option<u8>, Vec<Line<'a>>), [Delimiter; 2]> {
+    names_ends: impl Fn(&[u8], Option<u8>) -> bool,
+    ends: [usize; 2],
+) -> Result<(Option<u8>, Vec<Line<'a>>), Vec<Delimiter>> {
     let mut one = separators.clone();
     if let (Some(only), None) = (one.next(), one.next()) {
         return Ok((only, records(only)));
     }
-    let first = |lines: &[Line<'_>], d| lines.iter().find_map(|line| count(line.text, d));
-    // How many of `lines` have a number of fields that is `such`.
-    let having = |lines: &[Line<'_>], d, such: &dyn Fn(usize) -> bool| {
-        let counts = lines.iter().filter_map(|line| count(line.text, d));
-        counts.filter(|&c| such(c)).count()
+    let read = |mark| Read::new(mark, &records(mark), &names_ends, ends);
+    let all: Vec<Read> = separators.filter(Option::is_some).map(read).collect();
+    let in_first = all.iter().filter(|read| read.first > 1).count();
+    let marks: Vec<&Read> = all.iter().filter(|read| read.can).collect();
+    let has_tabs = (marks.iter()).any(|read| read.mark == Some(b'\t') && read.is_table);
+    let blanks = Some(read(None)).filter(|blanks| blanks.is_table && !has_tabs);
+    let has_commas = marks.iter().any(|read| read.mark == Some(b','));
+    let has_only_commas = marks.iter().all(|read| read.mark == Some(b','));
+    let by_blanks = blanks.as_ref().map_or(Vec::new(), |_| records(None));
+    let has_integers = !by_blanks.is_empty()
+        && by_blanks
+            .iter()
+            .all(|line| has_integer_ends(line.text, ends));
+    let has_groups = by_blanks.iter().any(|line| has_groups_of_digits(line.text));
+    let has_commas_in_numbers = |read: &Read| has_commas && read.has_commas_in_numbers;
+
+    let is_strong = |read: &&&Read| {
+        read.names_ends
+            || match read.mark {
+                None => has_only_commas && has_integers && !has_groups,
+                Some(b'\t') if read.is_whole => true,
+                Some(_) => has_commas_in_numbers(read),
+            }
     };
-    let one_field = first(&records(None), None).unwrap_or(0) == 1;
-    // The separator until now, and its records.
-    let mut found: Option<(u8, Vec<Line<'a>>)> = None;
-    let (mut any, mut below) = (None, None);
-    for d in separators.flatten() {
-        let mark = Some(d);
-        let lines = records(mark);
-        let Some(fields) = first(&lines, mark).filter(|&fields| fields > 1) else {
-            if below.is_none() && has_table(&lines, mark) {
-                below = mark;
-            }
-            continue;
-        };
-        if 2 * having(&lines, mark, &|c| c == fields) <= lines.len() {
-            if any.is_none() && one_field && 2 * having(&lines, mark, &|c| c > 1) > lines.len() {
-                any = mark;
-            }
-            continue;
+    let is_weak = |read: &&&Read| match read.mark {
+        None => has_commas_in_numbers(read) || has_integers,
+        mark => {
+            let is_under_title = |other: &Read| other.mark != mark && other.under_first.is_some();
+            let is_like_second = read.under_first == Some(read.first);
+            let is_title = (read.first == 2 || !is_like_second) && all.iter().any(is_under_title);
+            in_first == 1 && read.first > 1 && read.is_table && !is_title
         }
-        let Some((before, their)) = &found else {
-            if d == b'\t' {
-                return Ok((mark, lines));
-            }
-            found = Some((d, lines));
-            continue;
-        };
-        let is_decimal = *before == b',' && has_commas_in_numbers(&lines, mark, fields);
-        let says = |lines: &[Line<'_>], d| {
-            lines
-                .first()
-                .is_some_and(|line| says_names(line.text, Some(d)))
-        };
-        let is_it = is_decimal
-            || match (says(&lines, d), says(their, *before)) {
-                (one, other) if one == other => {
-                    return Err([*before, d].map(Delimiter::Byte));
+    };
+    let both: Vec<&Read> = marks.iter().copied().chain(&blanks).collect();
+    let strong: Vec<_> = both.iter().filter(is_strong).collect();
+    let weak: Vec<_> = both.iter().filter(is_weak).collect();
+    let settled = match (&strong[..], &weak[..]) {
+        ([one], _) => one.mark,
+        ([], [one]) if one.mark.is_some() || has_only_commas => one.mark,
+        _ => {
+            let has_table = marks.iter().any(|read| read.is_table);
+            let has_sign = |read: &&Read| is_strong(&read) || is_weak(&read);
+            let can_be = |read: &&Read| read.mark.is_some() || !has_table || has_sign(read);
+            let can: Vec<_> = both
+                .into_iter()
+                .filter(can_be)
+                .map(|read| read.mark)
+                .collect();
+            match can[..] {
+                [] => None,
+                [one] => one,
+                _ => {
+                    let named =
+                        |mark: Option<u8>| mark.map_or(Delimiter::Whitespace, Delimiter::Byte);
+                    return Err(can.into_iter().map(named).collect());
                 }
-                (one, _) => one,
-            };
-        if is_it {
-            found = Some((d, lines));
-        }
-    }
-    if let Some((d, lines)) = found {
-        // Blanks are in names too: only the numbers say that they separate the columns.
-        if d == b',' {
-            let blanks = records(None);
-            let fields = first(&blanks, None).unwrap_or(0);
-            let is_table = 2 * having(&blanks, None, &|c| c == fields) > blanks.len();
-            if is_table && has_commas_in_numbers(&blanks, None, fields) {
-                return Ok((None, blanks));
             }
         }
-        return Ok((Some(d), lines));
-    }
-    let settled = any.or(below);
+    };
     Ok((settled, records(settled)))
 }
 
-/// Whether more than half of `lines` have one number of fields, two or more.
-fn has_table(lines: &[Line<'_>], delimiter: Option<u8>) -> bool {
-    let counts = lines.iter().filter_map(|line| count(line.text, delimiter));
-    let mut counts: Vec<usize> = counts.collect();
-    counts.sort_unstable();
-    // What more than half have is in the middle.
-    let middle = counts.get(counts.len() / 2).copied().unwrap_or(0);
-    let same = counts.iter().filter(|&&count| count == middle).count();
-    middle > 1 && 2 * same > lines.len()
+/// Whether one of the first two fields of `line` ends inside a bracket that is closed after it: no
+/// table has such a name, and `1 2 {'weight': 3, 'year': 2020}`, as `NetworkX` writes it, is no
+/// row of the comma.
+fn cuts_a_bracket(line: &[u8], delimiter: Option<u8>) -> bool {
+    const BRACKETS: [[u8; 2]; 3] = [*b"()", *b"[]", *b"{}"];
+    let (mut at, mut cuts, mut is_open) = (0, false, [false; 3]);
+    fields(line, delimiter, |field| {
+        let value = field.value(line);
+        for ([open, close], is_open) in BRACKETS.into_iter().zip(&mut is_open) {
+            let count = |mark| value.iter().filter(|&&b| b == mark).count();
+            cuts |= *is_open && value.contains(&close);
+            *is_open |= at < 2 && count(open) > count(close);
+        }
+        at += 1;
+    });
+    cuts
+}
+
+/// Whether `line`, separated by blanks, has an integer at both `ends`, and another field.
+fn has_integer_ends(line: &[u8], ends: [usize; 2]) -> bool {
+    let (mut columns, mut integers) = (0, 0);
+    fields(line, None, |field| {
+        integers += usize::from(ends.contains(&columns) && is_digits(field.value(line)));
+        columns += 1;
+    });
+    integers == 2 && columns > 2
+}
+
+/// Whether `line` has only digits and blanks before a comma.
+fn has_groups_of_digits(line: &[u8]) -> bool {
+    let before = find(b',', line).map(|comma| &line[..comma]);
+    before.is_some_and(|text| text.iter().all(|&b| b.is_ascii_digit() || is_blank(b)))
+}
+
+/// Whether every comma of `lines` is in a number, and none in one of the `ends` but that of an
+/// integer with a fraction of zeros: `10,0`.
+fn has_commas_in_numbers(lines: &[Line<'_>], delimiter: Option<u8>, ends: [usize; 2]) -> bool {
+    lines.iter().all(|line| {
+        let (mut at, mut all) = (0, true);
+        let read = each_field(line.text, delimiter, |field| {
+            let value = field.value(line.text);
+            all &= !value.contains(&b',')
+                || Numbers::is_one(value) && (!ends.contains(&at) || decimal_id(value).is_some());
+            at += 1;
+        });
+        all && (read.is_ok() || !line.text.contains(&b','))
+    })
 }
 
 /// Whether the text `sample`, which has no `\n`, has a `\r` that is in no quoted cell and may end
@@ -671,20 +777,6 @@ fn has_carriage_return(sample: &[u8]) -> bool {
         quoted ^= b == b'"';
         b == b'\r' && !quoted
     })
-}
-
-/// Whether each comma of `lines`, of so many `fields`, is in a field that is a number, beside the
-/// two ends.
-fn has_commas_in_numbers(lines: &[Line<'_>], delimiter: Option<u8>, fields: usize) -> bool {
-    fields > 2
-        && lines.iter().all(|line| {
-            let mut all = true;
-            self::fields(line.text, delimiter, |field| {
-                let value = field.value(line.text);
-                all &= !value.contains(&b',') || Numbers::is_one(value);
-            });
-            all
-        })
 }
 
 /// The columns that `options` ask for, of a line of `columns` fields: the names of those asked
