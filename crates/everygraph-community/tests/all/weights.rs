@@ -31,15 +31,13 @@
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
-use everygraph_community::hierarchy::{self, HierarchyError};
 #[cfg(feature = "arms")]
 use everygraph_community::{Arms, Refinement, SplitAt};
 use everygraph_community::{
     Communities, EdgeWeights, Objective, Options, leiden, leiden_weighted, weighted_table,
 };
-use everygraph_core::{Budget, ExactSum, Memory, MemorySource, par};
+use everygraph_core::{Budget, ExactSum, Memory, par};
 use everygraph_format::adjacency::{Adjacency, encode};
-use everygraph_format::container::{Provenance, Writer};
 use everygraph_kernels::edge_map::{Compressed, Error, Raw, Settings, Source};
 use serde_json::Value;
 
@@ -120,7 +118,7 @@ fn run(l: &Lists, o: &Options) -> Communities {
     .unwrap()
 }
 
-fn on<R: Send>(threads: usize, f: impl FnOnce() -> R + Send) -> R {
+pub fn on<R: Send>(threads: usize, f: impl FnOnce() -> R + Send) -> R {
     par::with_threads(NonZeroUsize::new(threads).unwrap(), f).unwrap()
 }
 
@@ -591,7 +589,7 @@ fn budgeted<S: Source + Sync>(
 }
 
 /// Bad weights, options and memberships are refused: each weight by its entry and
-/// column, the rest as invalid; a weighted hierarchy is not stored.
+/// column, the rest as invalid.
 #[test]
 fn bad_weights_and_options_are_refused() {
     let g = weighted(ring(4, 3), 1);
@@ -706,12 +704,6 @@ fn bad_weights_and_options_are_refused() {
         let e = weighted_table(&csr, EdgeWeights::Unit, &memory, s, membership).unwrap_err();
         assert!(matches!(e, Error::Invalid(_)), "{e}");
     }
-    // A weighted hierarchy is not stored: its volumes are in the units of its scale.
-    let c = leiden_weighted(&csr, EdgeWeights::Pairs(&l.out), &memory, s, &o).unwrap();
-    let mut w = Writer::create(MemorySource::new(Vec::new())).unwrap();
-    let key = hierarchy::key(w.graph_identity().unwrap(), &o).unwrap();
-    let e = hierarchy::store(&mut w, &key, &Provenance::default(), &csr, &memory, s, &c);
-    assert!(matches!(e, Err(HierarchyError::Argument(_))), "{e:?}");
     // Zero weights are allowed: a graph whose total is 0 leaves every node alone.
     let zeros = vec![0.0; l.out.len()];
     let c = leiden_weighted(&csr, EdgeWeights::Pairs(&zeros), &memory, s, &o).unwrap();

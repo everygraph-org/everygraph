@@ -8,10 +8,9 @@ use std::num::NonZeroUsize;
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use everygraph_community::hierarchy::HierarchyError;
+use everygraph_community::hierarchy::{HierarchyError, StoredWeights};
 use everygraph_community::map::StoredMap;
 use everygraph_core::{ByteSource, Memory, NodeArray, ScratchPool, index, par};
-use everygraph_format::adjacency::AdjacencyEvents;
 use everygraph_kernels::edge_map::{Compressed, EdgeMap, Settings, Source, all};
 
 use super::leaf::{Leaf, Links, SOLVED, add_pair, units};
@@ -221,7 +220,7 @@ fn regions<S: ByteSource + Sync>(
 /// them over the root of the product of their volumes, into the first numbers of `links`.
 fn links(
     lists: &Compressed<'_>,
-    weights: Option<&AdjacencyEvents<'_>>,
+    weights: StoredWeights<'_>,
     reader: &mut <Compressed<'_> as Source>::Reader,
     children: Range<u32>,
     volumes: &[u64],
@@ -238,19 +237,14 @@ fn links(
             some,
             |_| true,
             |a, entry, list| {
-                let mut counted = match weights.map(|w| w.multiplicities_from(entry)) {
-                    Some(Ok(counted)) => Some(counted),
-                    Some(Err(e)) => {
-                        broken = Some(HierarchyError::from(e));
+                let weights = match weights.starting_at(entry) {
+                    Ok(weights) => weights,
+                    Err(e) => {
+                        broken = Some(e);
                         return;
                     }
-                    None => None,
                 };
-                for &b in list {
-                    let weight = match &mut counted {
-                        Some(counted) => counted.next().unwrap_or(0),
-                        None => 1,
-                    };
+                for (&b, weight) in list.iter().zip(weights) {
                     if !children.contains(&b) {
                         broken = Some(invalid("a pair of the sibling graph that are no siblings"));
                         return;

@@ -35,16 +35,14 @@ use std::sync::Arc;
 use everygraph_community::map::{
     self, Kind, MapOptions, MapTree, RegionCounts, StoredMap, SuperLevel,
 };
-use everygraph_community::{Objective, Options, leiden, modularity};
-use everygraph_core::{
-    Budget, ByteSink, ByteSource, Memory, MemoryKind, MemorySource, Reservation, par,
-};
+use everygraph_community::{EdgeWeights, Objective, Options, leiden, modularity};
+use everygraph_core::{Budget, ByteSink, ByteSource, Memory, MemorySource, par};
 use everygraph_fixtures::counted::Counted;
 use everygraph_fixtures::encoded;
 use everygraph_fixtures::file;
 use everygraph_format::adjacency::encode_events;
 use everygraph_format::container::{
-    Container, Kind as Section, ResultKey, Value, ValueType, Writer,
+    Container, Kind as Section, Provenance, ResultKey, Value, ValueType, Writer,
 };
 use everygraph_io::faults::{FaultPlan, Faulty};
 use everygraph_kernels::edge_map::{Error, Settings, Source};
@@ -337,8 +335,13 @@ fn rules(name: &str, lists: &Lists, partition: &[u32], t: &MapTree, o: &MapOptio
         .collect();
     let groups_at = |gamma: f64| {
         let memory = Memory::unlimited();
-        let found =
-            map::coarse_leiden(&lists.csr(), &memory, Settings::default(), &o.leiden, gamma);
+        let found = map::coarse_leiden(
+            (&lists.csr(), EdgeWeights::Unit),
+            &memory,
+            Settings::default(),
+            &o.leiden,
+            gamma,
+        );
         let mut groups = vote(partition, found.unwrap().membership.as_slice().unwrap());
         groups.retain(|c, _| region_of.contains_key(c));
         let mut nodes: HashMap<u32, u64> = HashMap::new();
@@ -898,26 +901,19 @@ fn a_stored_map_reads_back_the_tree_its_counts_and_its_siblings_and_verifies() {
 }
 
 /// The entries of a stored sibling graph, `(a, b) → weight`.
-fn stored_siblings(m: &StoredMap<'_, MemorySource<&[u8]>>) -> BTreeMap<(u32, u32), u64> {
-    let s = m.siblings().unwrap();
-    let adjacency = s.adjacency().unwrap();
-    let events = s.events().unwrap();
+pub fn stored_siblings(m: &StoredMap<'_, MemorySource<&[u8]>>) -> BTreeMap<(u32, u32), u64> {
+    let memory = Memory::unlimited();
     let mut out = BTreeMap::new();
-    let (mut buf, mut entry) = (Vec::new(), 0);
-    let mut held = Reservation::empty(&Memory::unlimited(), "list", MemoryKind::Anonymous);
-    for a in 0..m.regions() {
-        for &b in adjacency
-            .neighbors(everygraph_core::NodeId::new(a), &mut buf, &mut held)
-            .unwrap()
-        {
-            let w = events.map_or(1, |e| {
-                let r = e.event_range(entry).unwrap();
-                r.end - r.start
-            });
-            out.insert((a, b), w);
-            entry += 1;
+    m.read_siblings(&memory, 0, |lists, weights| {
+        let mut reader = lists.reader(&memory, 1, 1)?;
+        for a in 0..m.regions() {
+            let (first, list) = lists.list(&mut reader, a)?;
+            let row = list.iter().zip(weights.starting_at(first)?);
+            out.extend(row.map(|(&b, w)| ((a, b), w)));
         }
-    }
+        Ok(())
+    })
+    .unwrap();
     out
 }
 
@@ -1009,7 +1005,7 @@ fn read_siblings<S: ByteSource + Sync>(
     let memory = Memory::from(Arc::clone(&budget));
     let mut out = BTreeMap::new();
     m.read_siblings(&memory, window, |lists, weights| {
-        assert!(budget.peak() <= held, "{} > {held}", budget.peak());
+        assert_eq!(budget.peak(), held);
         let mut reader = lists.reader(&memory, batch, 64)?;
         for from in (0..m.regions()).step_by(64) {
             let some = from..m.regions().min(from + 64);
@@ -1018,13 +1014,8 @@ fn read_siblings<S: ByteSource + Sync>(
                 some,
                 |_| true,
                 |a, entry, list| {
-                    for (i, &b) in list.iter().enumerate() {
-                        let weight = weights.map_or(1, |w| {
-                            let range = w.event_range(entry + i as u64).unwrap();
-                            range.end - range.start
-                        });
-                        out.insert((a, b), weight);
-                    }
+                    let weights = weights.starting_at(entry).unwrap();
+                    out.extend(list.iter().zip(weights).map(|(&b, w)| ((a, b), w)));
                 },
             )?;
         }
@@ -1363,19 +1354,24 @@ impl Parts {
         }
     }
 
-    /// `bytes` with the map of `key` written from these parts.
+    /// `bytes` with the map of `key` written from these parts, with the facts of the one there.
     pub fn written(&self, bytes: &[u8], key: &ResultKey) -> Vec<u8> {
         let r = self.parent.len();
         let mut lists = vec![Vec::new(); r];
         for (&(a, b), &w) in &self.siblings {
             lists[a as usize].push((b, w));
         }
-        let weights: Vec<_> = lists.iter().flatten().map(|e| e.1).collect();
+        // An entry of a weighted tree has an event beyond its weight.
+        let beyond = u64::from(key.parameters().contains_key("weight"));
+        let weights: Vec<_> = lists.iter().flatten().map(|e| e.1 + beyond).collect();
         let (entries, events) = (weights.len() as u64, weights.iter().sum::<u64>());
         let nodes = lists.iter().map(|l| l.iter().map(|e| e.0));
         let siblings = encoded(nodes, events > entries);
         let mut w = Writer::update(MemorySource::new(bytes.to_vec())).unwrap();
-        w.add_result(key, &about(), &self.head).unwrap();
+        let file = Container::open(MemorySource::new(bytes)).unwrap();
+        let old = file.find_result(key).unwrap();
+        let about = old.map_or_else(about, |old| support::facts(old.provenance()));
+        w.add_result(key, &about, &self.head).unwrap();
         w.add_result_part(key, "parent", self.parent.iter().copied())
             .unwrap();
         w.add_result_part(key, "kind", self.kind.iter().copied())
@@ -1480,7 +1476,7 @@ pub fn forged(bytes: &[u8], key: &ResultKey, name: &str, section: Vec<u8>) -> Ve
     rewritten(
         bytes,
         key,
-        |_| {},
+        |_, _| {},
         |part, b| {
             if part == name {
                 b.clone_from(&section);
@@ -1491,15 +1487,15 @@ pub fn forged(bytes: &[u8], key: &ResultKey, name: &str, section: Vec<u8>) -> Ve
 
 /// `bytes` with the root of the result of `key` changed by `head`.
 pub fn reheaded(bytes: &[u8], key: &ResultKey, head: impl Fn(&mut Vec<u64>)) -> Vec<u8> {
-    rewritten(bytes, key, head, |_, _| {})
+    rewritten(bytes, key, |_, root| head(root), |_, _| {})
 }
 
-/// `bytes` with the result of `key` written again, its root changed by `change_root` and
-/// each of its parts by `change`.
-fn rewritten(
+/// `bytes` with the result of `key` written again, its record and its root changed by
+/// `change_root` and each of its parts by `change`.
+pub fn rewritten(
     bytes: &[u8],
     key: &ResultKey,
-    change_root: impl Fn(&mut Vec<u64>),
+    change_root: impl Fn(&mut Provenance, &mut Vec<u64>),
     change: impl Fn(&str, &mut Vec<u8>),
 ) -> Vec<u8> {
     let source = MemorySource::new(bytes.to_vec());
@@ -1507,7 +1503,8 @@ fn rewritten(
     let root = file.find_result(key).unwrap().unwrap();
     let mut head = vec![0_u64; root.len() as usize];
     root.read(0, &mut head).unwrap();
-    change_root(&mut head);
+    let mut about = support::facts(root.provenance());
+    change_root(&mut about, &mut head);
     let prefix = format!("{}/", root.name());
     let parts: Vec<(String, Section, Vec<u8>)> = file
         .entries()
@@ -1520,7 +1517,7 @@ fn rewritten(
         })
         .collect();
     let mut w = Writer::update(MemorySource::new(bytes.to_vec())).unwrap();
-    w.add_result(key, &about(), &head).unwrap();
+    w.add_result(key, &about, &head).unwrap();
     for (part, kind, mut buf) in parts {
         change(&part, &mut buf);
         let mut s = w.begin_result_part(key, &part, kind).unwrap();
@@ -1671,9 +1668,15 @@ fn the_super_level_leiden_coarsens_further_than_leiden() {
         )
         .unwrap()
         .count;
-        let coarse = map::coarse_leiden(&lists.csr(), &memory, Settings::default(), &o, gamma)
-            .unwrap()
-            .count;
+        let coarse = map::coarse_leiden(
+            (&lists.csr(), EdgeWeights::Unit),
+            &memory,
+            Settings::default(),
+            &o,
+            gamma,
+        )
+        .unwrap()
+        .count;
         assert!(2 * coarse < usual, "{name}: usual {usual}, coarse {coarse}");
     }
 }

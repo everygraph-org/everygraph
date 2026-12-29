@@ -22,10 +22,16 @@ mod support;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
-use everygraph_community::{Mode, Options, leiden};
-use everygraph_core::{Memory, Pages};
+use everygraph_community::hierarchy::{self, PairWeight};
+use everygraph_community::map::measure::{self, Counted};
+use everygraph_community::map::{self, MapOptions, StoredMap};
+use everygraph_community::{EdgeWeights, Mode, Options, leiden, leiden_weighted};
+use everygraph_core::{Memory, MemorySource, Pages};
+use everygraph_fixtures::file::undirected;
+use everygraph_format::container::{Container, Writer};
+use everygraph_format::verify::Report;
 use everygraph_kernels::edge_map::Settings;
-use support::{Pairs, Plain, sparse_planted};
+use support::{Pairs, Plain, about, sparse_planted};
 
 // The no-OOM suite's counting allocator and ledger, shared, as in `everygraph-format`'s
 // `tests/heap.rs`: a global allocator needs `unsafe`, checked under Miri in
@@ -49,6 +55,12 @@ static HEAP: counting::Counting = counting::Counting;
 /// What a run may allocate without a reservation: small vectors of its control flow. A
 /// frontier rule 4 B per id short is up to 256 KiB at 2^16 nodes.
 const UNRESERVED: u64 = 8 << 10;
+
+/// A graph file being written.
+type File = Writer<MemorySource<Vec<u8>>>;
+
+/// What a reader of a file may allocate without a reservation: the records of its results.
+const OF_THE_FILE: u64 = 24 << 10;
 
 /// Hubs of 64, 128, … 32,768 and 40,000 neighbours among 60,000 nodes, by increasing
 /// degree: a table that grew with its rows would grow for each, and the last has more keys
@@ -108,5 +120,80 @@ fn leiden_holds_no_heap_beyond_its_reservations() {
                 drop(communities);
             }
         }
+    });
+}
+
+/// The checks of a stored hierarchy and of a map tree, and a measure of the tree, hold no
+/// heap beyond their reservations: an index or the weights of a quotient graph, of the
+/// sibling graph or of the graph itself, read outside the ledger, fail here.
+#[test]
+fn what_reads_stored_communities_holds_no_heap_beyond_its_reservations() {
+    let (n, pairs) = sparse_planted(1 << 14, 8, 4, 2, 7);
+    let lists = Plain::from_pairs(n, &pairs);
+    let (csr, settings, free) = (lists.csr(), Settings::default(), Memory::unlimited());
+    let options = MapOptions::default();
+    let written = |store: &dyn Fn(&mut File)| {
+        let mut w = undirected(&lists.offsets, &lists.targets);
+        store(&mut w);
+        w.commit().unwrap();
+        w.into_sink().into_inner()
+    };
+    let graph = undirected(&lists.offsets, &lists.targets).graph_identity();
+    let graph = graph.unwrap();
+    let found = leiden(&csr, &free, settings, &options.leiden).unwrap();
+    let key = hierarchy::key(graph, &options.leiden).unwrap();
+    let with_hierarchy = written(&|w| {
+        hierarchy::store(w, &key, &about(), &csr, &free, settings, &found).unwrap();
+    });
+    let ones = vec![1.0; lists.targets.len()];
+    let weighted = (&csr, EdgeWeights::Pairs(&ones));
+    let key = hierarchy::weighted_key(graph, &options.leiden, PairWeight::Edges).unwrap();
+    let with_weights = written(&|w| {
+        let (g, run) = (weighted, &options.leiden);
+        let found = leiden_weighted(g.0, g.1, &free, settings, run).unwrap();
+        hierarchy::store_weighted(w, &key, &about(), g, &free, settings, &found).unwrap();
+    });
+    let partition: Vec<u32> = found.membership.iter().copied().collect();
+    let tree = map::build(&csr, &free, settings, &partition, &options).unwrap();
+    let key = map::key(graph, &options).unwrap();
+    let with_map = written(&|w| {
+        map::store(w, &key, &about(), &csr, &free, settings, &tree).unwrap();
+    });
+
+    let held = |what: &str, work: &(dyn Fn(&Memory) + Sync)| {
+        counting::scope_of_pool(NonZeroUsize::MIN, || {
+            let ledger = Arc::new(ledger::Ledger::new(None, Pages::HEAP, None));
+            let memory = Memory::from(Arc::clone(&ledger));
+            counting::start();
+            work(&memory);
+            for (phase, bytes) in counting::untracked_by_phase() {
+                assert!(
+                    bytes <= OF_THE_FILE,
+                    "{what}: {bytes} B beyond the ledger in {phase:?}"
+                );
+            }
+        });
+    };
+    for (what, bytes) in [
+        ("hierarchy", &with_hierarchy),
+        ("weighted hierarchy", &with_weights),
+        ("map", &with_map),
+    ] {
+        let source = MemorySource::new(&bytes[..]);
+        let file = Container::open(&source).unwrap();
+        held(what, &|memory| {
+            let mut report = Report::default();
+            hierarchy::check(&file, memory, &mut report).unwrap();
+            assert!(
+                report.problems.is_empty() && report.unchecked.is_empty(),
+                "{report:?}"
+            );
+        });
+    }
+    let source = MemorySource::new(&with_map[..]);
+    let file = Container::open(&source).unwrap();
+    let tree = StoredMap::find(&file, &key).unwrap().unwrap();
+    held("measure", &|memory| {
+        measure::measure(&file, &tree, &Counted::Events, memory, settings).unwrap();
     });
 }
