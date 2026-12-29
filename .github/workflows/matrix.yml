@@ -18,7 +18,9 @@
 #
 # Weekly, and by hand: gh workflow run matrix.yml --ref <branch> (a change to the matrix
 # is checked this way before it merges). By hand, `machines` and `graphs` run only some
-# cells: -f machines='["macos-latest"]' -f graphs="web-google roadnet-ca".
+# cells: -f machines='["macos-latest"]' -f graphs="web-google roadnet-ca". The subset
+# `default`, what the default budget leaves to the rest of a machine, runs by hand alone:
+# -f subsets=default.
 
 name: Matrix
 
@@ -34,6 +36,9 @@ on:
       graphs:
         description: Graphs of the runner subset, separated by spaces (empty, all)
         default: ""
+      subsets:
+        description: Which of the subsets runner and default run, separated by spaces
+        default: runner
 
 permissions:
   contents: read
@@ -74,12 +79,21 @@ jobs:
           path: data
           key: matrix-data-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('datasets/datasets.toml', 'bench/matrix.toml', 'crates/everygraph-format/src/**', 'crates/everygraph-ingest/src/**') }}
       - name: tools/matrix.py laptop
+        if: ${{ contains(inputs.subsets || 'runner', 'runner') }}
         env:
           GRAPHS: ${{ inputs.graphs }}
         run: |
           PY="$(command -v python3 || command -v python)"
           # shellcheck disable=SC2086 # one word per graph
           "$PY" -I tools/matrix.py laptop --data data --out "matrix-${{ matrix.os }}.jsonl" --timeout 900 ${GRAPHS:+--only $GRAPHS}
+      # The default budget of the machine itself, whose free memory it takes: no other work
+      # runs on a hosted machine.
+      - name: tools/matrix.py run default
+        if: ${{ !cancelled() && contains(inputs.subsets, 'default') }}
+        run: |
+          PY="$(command -v python3 || command -v python)"
+          cargo build --release --locked -p everygraph-cli -p everygraph-bench
+          "$PY" -I tools/matrix.py run default --whole-machine --ingest --data data --out "matrix-${{ matrix.os }}.jsonl" --timeout 900
       - name: Minutes
         if: always()
         run: |

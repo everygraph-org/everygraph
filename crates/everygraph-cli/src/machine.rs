@@ -186,10 +186,7 @@ mod tests {
         };
         let default = machine.budget(None).unwrap();
         assert_eq!(default.from, Origin::Default);
-        assert_eq!(
-            default.bytes,
-            (20 << 30) - everygraph_core::reserve(1, FileBytes::NONE, 0)
-        );
+        assert_eq!(default.bytes, 19 << 30);
         assert_eq!(default.limits(), (default.bytes, Some(64 << 30)));
         let asked = machine.budget(Some(&given(30 << 30))).unwrap();
         assert_eq!((asked.bytes, asked.from), (30 << 30, Origin::Argument));

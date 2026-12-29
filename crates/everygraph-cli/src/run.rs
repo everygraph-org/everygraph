@@ -1499,9 +1499,9 @@ mod tests {
     /// A default budget that holds no call (P-11) is refused with the figure of a budget that
     /// is typed: for all that the opening of the graph takes when it does not hold that, and
     /// from there on with the smallest budget of the call, which then runs, and one byte less
-    /// does not. The sweep takes the free memory across every threshold: below the reserve of
-    /// 16 threads, where the default is 0, and up to a default that holds the call. On a
-    /// machine with less than a figure the way is the machine it needs.
+    /// does not. The sweep takes what a control group leaves across every threshold: below the
+    /// reserve of the threads, where the default is 0, and up to a default that holds the call.
+    /// On a machine with less than a figure the way is the machine it needs.
     #[test]
     fn a_default_that_holds_no_call_is_refused_as_a_budget_that_is_typed() {
         let dir = crate::table::tests::Scratch::new("run");
@@ -1542,17 +1542,25 @@ mod tests {
         let process = reserve(1, FileBytes::NONE, 0);
         assert!((process..process + (1 << 20)).contains(&opening), "{typed}");
 
-        let all = reserve(16, FileBytes::NONE, 0);
         let (mut unopened, mut named, mut ran) = (0, 0, 0);
-        let mut frees: Vec<u64> = (0..=4 * all).step_by(1 << 19).collect();
-        for default in [0, 1, opening - 1, opening, smallest - 1, smallest] {
-            frees.push(all + default);
-        }
-        for free in frees {
-            let here = machine(8 * gib, free);
-            let default = here.memory.unwrap().default_budget(16);
-            assert_eq!(default == 0, free <= all);
-            let refused = match call(&[], &here) {
+        let sweep = [1, 16].into_iter().flat_map(|threads| {
+            let all = reserve(threads, FileBytes::NONE, 0);
+            let edges = [all - 1, all, opening - 1, opening, smallest - 1, smallest];
+            let frees = (0..=4 * all).step_by(1 << 19).chain(edges);
+            frees.map(move |free| (threads, all, free))
+        });
+        for (threads, all, free) in sweep {
+            let mut here = machine(64 * gib, 60 * gib);
+            here.memory = Some(SystemMemory::new(
+                64 * gib,
+                60 * gib,
+                Some(8 * gib),
+                Some(free),
+            ));
+            let default = here.memory.unwrap().default_budget(threads);
+            assert_eq!(default, if free < all { 0 } else { free });
+            let threads = threads.to_string();
+            let refused = match call(&["--threads", &threads], &here) {
                 Ok(status) => {
                     // A default that holds the call on the threads it takes.
                     assert!(status == 0 && default >= smallest, "{free} free");
@@ -1588,7 +1596,7 @@ mod tests {
             assert_eq!(typed, memory, "{free} free: {refused}");
             // `explain` has no file to write: it is refused with the ways of the call
             // without `--out`, before its plan or with the plan it prints.
-            let line = ["components", &graph];
+            let line = ["components", &graph, "--threads", &threads];
             let printed = execute(&[&["run"][..], &line].concat(), &here);
             match (execute(&[&["explain"][..], &line].concat(), &here), printed) {
                 (Err(explained), Err(refused)) => {

@@ -87,7 +87,7 @@ pub static PAGES: Pages = Pages::new("anonymous maps", &Maps)
     .with_rounding(rounding);
 
 /// The size of a page.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
 pub(crate) fn page_size() -> usize {
     sys::page()
 }
