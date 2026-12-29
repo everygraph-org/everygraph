@@ -102,7 +102,7 @@ pub fn refused_ahead<S: ByteSource>(
         (inn.as_ref()).map(|inn| (index(IN_DATA), inn.degrees())),
     )
     .with_pairs(&pairs);
-    (facts.held, facts.opened) = (opening.kept(), opening.peak());
+    facts.held = opening.kept();
     let data = file.get(OUT_DATA)?;
     let stream = FileRange::new(on, data.offset..data.offset + data.len).ok()?;
     // What cannot be read is told when the graph is open.

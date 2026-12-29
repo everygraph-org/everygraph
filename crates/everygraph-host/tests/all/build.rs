@@ -8,9 +8,11 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use everygraph_core::{Budget, Memory, MemoryKind, Pages, Rounding};
+use everygraph_core::{
+    Budget, FileBytes, InsufficientBudget, Memory, MemoryKind, Pages, Rounding, reserve,
+};
 use everygraph_engine::planner::{Origin, Request, process_ledger};
-use everygraph_host::build::{Asked, Prepared, opening, plan, prepare};
+use everygraph_host::build::{Asked, Prepared, not_opened, opening, plan, prepare};
 use everygraph_ingest::build::{Silent, needs};
 use everygraph_ingest::native::Job;
 use everygraph_ingest::text::{Header, TextOptions};
@@ -74,6 +76,43 @@ fn the_least_opening_holds_the_sample_of_any_text() {
 }
 
 /// A zstd frame that holds `text` in blocks of the bytes as they are (RFC 8878, § 3.1.1).
+/// A process of 100 MB whose other calls hold 30 MB does not hold an input of 60 MB. The refusal
+/// says those 30 MB, by the ledger, and names a budget which has room for them too, with the
+/// reserve of a thread: the same input opens there. Alone in the process, the read is refused by
+/// its own budget. It kills a room without the process's part of the reserve.
+#[test]
+fn an_input_that_other_calls_leave_too_little_opens_in_the_budget_that_is_named() {
+    let (others, pieces) = (30_000_000, [20_000_000, 40_000_000]);
+    // What opens in a process of `process` bytes the input of a read of `budget`, or its refusal.
+    let open = |process, budget, others| {
+        let root = process_ledger(process, Pages::HEAP).unwrap();
+        let elsewhere = Memory::from(Arc::new(Budget::within(&root, u64::MAX, 0).unwrap()));
+        let held = elsewhere.reserve("ranks", MemoryKind::Anonymous, others);
+        let own = Arc::new(Budget::within(&root, opening(budget), 0).unwrap());
+        let memory = Memory::from(Arc::clone(&own));
+        let take = |bytes| memory.reserve("Parquet footer", MemoryKind::Anonymous, bytes);
+        let taken: Result<Vec<_>, InsufficientBudget> = pieces.into_iter().map(take).collect();
+        let asked = (budget, Origin::Argument);
+        let refused = taken.err();
+        let refused = refused.map(|e| not_opened(&e, &own, asked, Some(&root), None));
+        drop(held);
+        refused
+    };
+    let input = pieces.iter().sum::<u64>();
+    let needs = input + reserve(1, FileBytes::NONE, input);
+    for (process, budget, others, all) in [
+        (100_000_000, 90_000_000, others, needs + others),
+        (100_000_000, 70_000_000, 0, needs),
+    ] {
+        let refused = open(process, budget, others).unwrap();
+        let short = refused.shortfall.as_ref().unwrap();
+        assert_eq!(short.elsewhere_bytes, (others > 0).then_some(others));
+        let named = refused.ways_forward.iter().find_map(|way| way.needs_bytes);
+        assert_eq!(named, Some(all));
+        assert!(open(all, all, others).is_none());
+    }
+}
+
 fn zstd(text: &str) -> Vec<u8> {
     let mut frame = vec![0x28, 0xb5, 0x2f, 0xfd, 0, 7 << 3];
     let mut blocks = text.as_bytes().chunks(128 << 10).peekable();

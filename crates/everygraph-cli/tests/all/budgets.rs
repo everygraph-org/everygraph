@@ -239,13 +239,14 @@ fn named(refusal: &Value, variable: bool) -> Vec<Named> {
 }
 
 /// Makes `u.eg`, undirected, of 40,000 integers 63 apart, and `d.eg`, directed, of as many
-/// names with a weight, where a third of the pairs repeat, in `dir`: an open graph of each
+/// names with a weight, in `dir`, where a third of the pairs of each repeat: an open graph of each
 /// holds some hundred kilobytes, and no list is long; and `s.eg`, of three nodes, where what
 /// does not grow with the graph is all.
 fn graphs(dir: &Path) {
     let n = 40_000_u64;
     let far = |i: u64| (i * 7 + 1) % n;
-    let numbers = (0..n).map(|i| format!("{} {}\n", i * 63, far(i) * 63));
+    let numbers = (0..n).chain((0..n).step_by(3));
+    let numbers = numbers.map(|i| format!("{} {}\n", i * 63, far(i) * 63));
     std::fs::write(dir.join("u.txt"), numbers.collect::<String>()).unwrap();
     let names = (0..n).map(|i| format!("n{i},n{},{}\n", far(i), i % 64 + 1));
     let again = (0..n).step_by(3).map(|i| format!("n{i},n{},1\n", far(i)));
