@@ -8,10 +8,12 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use everygraph_core::{Budget, Memory, MemoryKind, Pages};
+use everygraph_core::{
+    Budget, FileBytes, InsufficientBudget, Memory, MemoryKind, Pages, Rounding, reserve,
+};
 use everygraph_engine::planner::{Origin, Request, process_ledger};
-use everygraph_host::build::{Asked, Prepared, opening, plan, prepare};
-use everygraph_ingest::build::Silent;
+use everygraph_host::build::{Asked, Prepared, not_opened, opening, plan, prepare};
+use everygraph_ingest::build::{Silent, needs};
 use everygraph_ingest::native::Job;
 use everygraph_ingest::text::{Header, TextOptions};
 
@@ -33,8 +35,10 @@ fn prepared(path: &Path, text: &TextOptions, memory: &Memory) -> Prepared {
     prepare(&asked, memory).unwrap()
 }
 
-/// The least [`opening`] holds the samples of the texts that take the most: blocks of the
-/// shortest rows, whose identifiers it keeps, and a header and rows of the longest line.
+/// The least that an input is opened in, whatever its budget, holds the samples of the texts that
+/// take the most: blocks of the shortest rows, whose identifiers it keeps, and a header and rows
+/// of the longest line. The plan counts all of it: each is opened and sampled again in what its
+/// first stage has, and takes no more.
 #[test]
 fn the_least_opening_holds_the_sample_of_any_text() {
     let wide = {
@@ -44,22 +48,71 @@ fn the_least_opening_holds_the_sample_of_any_text() {
     };
     let short = "1 2\n".repeat(3 << 20);
     let many_names = "a,".repeat(1 << 18) + "b\n" + &("1,".repeat(1 << 18) + "2\n").repeat(24);
-    for (name, text) in [("short", &short), ("wide", &wide), ("names", &many_names)] {
-        let ledger = Arc::new(Budget::new(opening(0)));
-        let memory = Memory::from(Arc::clone(&ledger));
-        let input = prepared(
-            &file(name, text.as_bytes()),
-            &TextOptions::default(),
-            &memory,
-        );
-        let (sample, exact) = input
-            .sample(&memory, &Silent)
-            .unwrap_or_else(|e| panic!("{name}: {e}"));
-        assert!(!exact && sample.rows > 0, "{name}");
+    for (name, text) in [
+        ("short", short.as_bytes()),
+        ("wide", wide.as_bytes()),
+        ("names", many_names.as_bytes()),
+        ("compressed", &zstd(&wide)),
+    ] {
+        let path = file(name, text);
+        let opened = |budget| {
+            let ledger = Arc::new(Budget::new(budget));
+            let memory = Memory::from(Arc::clone(&ledger));
+            let input = prepared(&path, &TextOptions::default(), &memory);
+            let sampled = input.sample(&memory, &Silent);
+            let (sample, exact) = sampled.unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert!(!exact && sample.rows > 0, "{name}");
+            let options = input.options(NonZeroUsize::MIN);
+            let stages = needs(&sample, &options, 0, Rounding::NONE).stages;
+            let first = stages[0].needs.iter().map(|need| need.least).sum::<u64>();
+            (ledger.limit(), first)
+        };
+        let (least, first) = opened(opening(0));
+        assert_eq!(least, 32 << 20, "{name}");
+        // With what the process holds beside it.
+        let budget = first + (16 << 20);
+        assert_eq!(opened(opening(budget)), (first, first), "{name}");
     }
 }
 
 /// A zstd frame that holds `text` in blocks of the bytes as they are (RFC 8878, § 3.1.1).
+/// A process of 100 MB whose other calls hold 30 MB does not hold an input of 60 MB. The refusal
+/// says those 30 MB, by the ledger, and names a budget which has room for them too, with the
+/// reserve of a thread: the same input opens there. Alone in the process, the read is refused by
+/// its own budget. It kills a room without the process's part of the reserve.
+#[test]
+fn an_input_that_other_calls_leave_too_little_opens_in_the_budget_that_is_named() {
+    let (others, pieces) = (30_000_000, [20_000_000, 40_000_000]);
+    // What opens in a process of `process` bytes the input of a read of `budget`, or its refusal.
+    let open = |process, budget, others| {
+        let root = process_ledger(process, Pages::HEAP).unwrap();
+        let elsewhere = Memory::from(Arc::new(Budget::within(&root, u64::MAX, 0).unwrap()));
+        let held = elsewhere.reserve("ranks", MemoryKind::Anonymous, others);
+        let own = Arc::new(Budget::within(&root, opening(budget), 0).unwrap());
+        let memory = Memory::from(Arc::clone(&own));
+        let take = |bytes| memory.reserve("Parquet footer", MemoryKind::Anonymous, bytes);
+        let taken: Result<Vec<_>, InsufficientBudget> = pieces.into_iter().map(take).collect();
+        let asked = (budget, Origin::Argument);
+        let refused = taken.err();
+        let refused = refused.map(|e| not_opened(&e, &own, asked, Some(&root), None));
+        drop(held);
+        refused
+    };
+    let input = pieces.iter().sum::<u64>();
+    let needs = input + reserve(1, FileBytes::NONE, input);
+    for (process, budget, others, all) in [
+        (100_000_000, 90_000_000, others, needs + others),
+        (100_000_000, 70_000_000, 0, needs),
+    ] {
+        let refused = open(process, budget, others).unwrap();
+        let short = refused.shortfall.as_ref().unwrap();
+        assert_eq!(short.elsewhere_bytes, (others > 0).then_some(others));
+        let named = refused.ways_forward.iter().find_map(|way| way.needs_bytes);
+        assert_eq!(named, Some(all));
+        assert!(open(all, all, others).is_none());
+    }
+}
+
 fn zstd(text: &str) -> Vec<u8> {
     let mut frame = vec![0x28, 0xb5, 0x2f, 0xfd, 0, 7 << 3];
     let mut blocks = text.as_bytes().chunks(128 << 10).peekable();
@@ -73,8 +126,8 @@ fn zstd(text: &str) -> Vec<u8> {
 }
 
 /// The names of a header are in the ledger from the opening to the end of the plain copy:
-/// in the budget of the opening, then in the one admitted, and nobody else's in between
-/// (`NotAdmitted::held` is what others hold); the plain copy, where the scratch is held in
+/// in the budget of the opening, then in the one admitted, and in none in between, so that no
+/// refusal takes them for what others hold; the plain copy, where the scratch is held in
 /// memory, is there too, with its sample.
 #[test]
 fn a_compressed_input_holds_its_header_and_its_copy_in_the_budget_admitted() {
@@ -105,12 +158,12 @@ fn a_compressed_input_holds_its_header_and_its_copy_in_the_budget_admitted() {
             plan(sample, options, &machine, &request).unwrap()
         };
         let refused = input.admit(&plan(1 << 20), &ledger);
-        assert_eq!((refused.unwrap_err().held, ledger.used()), (0, 0));
+        assert!(refused.is_err() && ledger.used() == 0);
 
         let mut input = prepared(&path, &text, &memory);
         let process = Arc::new(Budget::new(1 << 30));
         let admitted = input.admit(&plan(256 << 20), &process).unwrap();
-        assert_eq!((admitted.held, ledger.used()), (0, 0));
+        assert_eq!(ledger.used(), 0);
         let held = admitted.budget.used();
         assert!(held > 10_000, "{held}");
         let spec = input.spec(format!("{}/copy.eg", root.display()));

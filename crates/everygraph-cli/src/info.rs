@@ -64,7 +64,7 @@ fn run(path: &Path, json: bool) -> Result<u8, Failure> {
     let asked = Machine::probe().budget(given.as_ref());
     let opened = asked.and_then(|asked| {
         graph::open(path, &asked, |file| {
-            Opens::default().planned(file, ("info", false), false)
+            Opens::default().planned(file, "info", false)
         })
     });
     let (graph, _budget) = opened.map_err(Failure::by_variable)?;

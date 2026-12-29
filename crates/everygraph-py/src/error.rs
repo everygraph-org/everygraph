@@ -150,6 +150,12 @@ pub(crate) fn budget(refused: &InsufficientBudget, budget: u64) -> Failure {
 pub(crate) fn memory(e: MemoryError, budget_bytes: u64) -> Failure {
     match e {
         MemoryError::Budget(refused) => budget(&refused, budget_bytes),
+        // Within the budget, by the system.
+        MemoryError::AllocationFailed { purpose, bytes } => Failure::new("InsufficientBudget")
+            .text("kind", "not_given")
+            .text("step", purpose)
+            .count("needs_bytes", bytes)
+            .count("budget_bytes", budget_bytes),
         other => Failure::new("EverygraphError").text("message", other),
     }
 }
@@ -180,15 +186,6 @@ pub(crate) fn document(message: &Message) -> Fail {
         .into()
 }
 
-/// A failure of the read, before its build, of the input that was `asked` for within
-/// `budget_bytes`.
-pub(crate) fn read(asked: &Asked, budget_bytes: u64, e: BuildError) -> Fail {
-    match e {
-        BuildError::Budget(refused) => budget(&refused, budget_bytes).into(),
-        e => build(asked, budget_bytes, None, e),
-    }
-}
-
 /// A failure of the build that was `asked` for under `budget`; `scratch` is the folder of its
 /// scratch files, and whether memory holds it (P-18).
 pub(crate) fn write(
@@ -208,7 +205,12 @@ pub(crate) fn write(
 
 /// A reservation that the ledger refused is a refusal at a checkpoint: the build has
 /// started (`docs/ux-contract.md` P-22).
-fn build(asked: &Asked, budget_bytes: u64, scratch: Option<(&Path, bool)>, e: BuildError) -> Fail {
+pub(crate) fn build(
+    asked: &Asked,
+    budget_bytes: u64,
+    scratch: Option<(&Path, bool)>,
+    e: BuildError,
+) -> Fail {
     if let Some(message) = message::invalid_input(&e, asked, budget_bytes) {
         return document(&message);
     }
@@ -227,7 +229,7 @@ fn build(asked: &Asked, budget_bytes: u64, scratch: Option<(&Path, bool)>, e: Bu
             scratch.is_some_and(|(_, in_memory)| in_memory).into(),
         )
         .into(),
-        BuildError::Memory(e) => memory(e, budget_bytes).into(),
+        BuildError::Memory(e) => memory(e, budget_bytes).text("operation", "ingest").into(),
         BuildError::Scratch(e) | BuildError::ScratchRead(e) => {
             let folder = scratch.map(|(folder, _)| folder.display().to_string());
             Fail::Os(e, folder.unwrap_or_else(|| "the scratch files".into()))
@@ -279,6 +281,13 @@ pub(crate) fn open(path: &Path, e: OpenError, budget_bytes: u64) -> Fail {
 pub(crate) fn dictionary(path: Option<&Path>, e: DictionaryError, budget_bytes: u64) -> Failure {
     match e {
         DictionaryError::Budget(refused) => budget(&refused, budget_bytes),
+        DictionaryError::AllocationFailed { bytes } => memory(
+            MemoryError::AllocationFailed {
+                purpose: "the identifiers",
+                bytes,
+            },
+            budget_bytes,
+        ),
         DictionaryError::Read(ReadError::Damaged { section }) => damaged(path, section),
         other => corrupt(path, other).text("section", "ids"),
     }
@@ -313,20 +322,22 @@ pub(crate) fn kernel(
 #[cfg(test)]
 mod tests {
     use std::path::Path;
-    use std::sync::Arc;
 
-    use everygraph_core::{Budget, InsufficientBudget, MemoryError};
+    use everygraph_core::{InsufficientBudget, MemoryError};
+    use everygraph_engine::planner::{Origin, RefusedAt};
+    use everygraph_host::message::PythonCall;
     use everygraph_ingest::build::BuildError;
     use everygraph_ingest::native::WriteError;
     use everygraph_ingest::text::TextError;
 
     use super::{Fail, Value};
+    use crate::graph::{Opener, test_root};
     use crate::read::open_written;
 
-    /// Memory refused to a read raises `InsufficientBudget` with the read's budget. To
-    /// its text reader before any work it says nothing of when. To its build, in every
-    /// error that carries it, it is a run past its plan, of the operation `ingest`; and
-    /// to what else a read does once it has begun, a refusal at a checkpoint (P-22).
+    /// Memory refused to a read raises `InsufficientBudget` with the read's budget. To its
+    /// build, in every error that carries it, it is a run past its plan, of the operation
+    /// `ingest`; and to what else a read does once it has begun, a refusal at a checkpoint
+    /// (P-22).
     #[test]
     fn memory_refused_to_a_read_says_whether_its_work_had_begun() {
         let refused = InsufficientBudget::new("layout sample", 3_000_000, 1_000_000);
@@ -342,10 +353,10 @@ mod tests {
                 WriteError::Build(e),
             )
         };
-        let text = || super::read(input, 20_000_000, BuildError::Budget(refused));
+        let other = || Fail::from(super::budget(&refused, 20_000_000));
         for (fail, key, value) in [
-            (text(), "when", None),
-            (text().begun(), "when", Some("checkpoint")),
+            (other(), "when", None),
+            (other().begun(), "when", Some("checkpoint")),
             (build(BuildError::Budget(refused)), "kind", Some("overrun")),
             (
                 build(BuildError::Text(TextError::Budget(refused))),
@@ -356,6 +367,15 @@ mod tests {
                 build(BuildError::Memory(MemoryError::Budget(refused))),
                 "kind",
                 Some("overrun"),
+            ),
+            // The system's, within the budget.
+            (
+                build(BuildError::Memory(MemoryError::AllocationFailed {
+                    purpose: "read buffers",
+                    bytes: 1 << 20,
+                })),
+                "kind",
+                Some("not_given"),
             ),
         ] {
             let Fail::Engine(failure) = fail else {
@@ -388,11 +408,15 @@ mod tests {
         let graph = everygraph_fixtures::file::undirected(&[0, 1, 2], &[1, 0]);
         std::fs::write(&file, graph.into_sink().into_inner()).unwrap();
         let said = "g.eg is written: open it with a larger budget.";
-        for (bytes, class, kept) in [
-            (1, "InsufficientBudget", Some(said)),
-            (1 << 30, "CorruptFile", None),
-        ] {
-            let opened = open_written(&file, Arc::new(Budget::new(bytes)), bytes);
+        test_root();
+        for (bytes, class, kept) in [(1, "Refusal", Some(said)), (1 << 30, "CorruptFile", None)] {
+            let by = Opener {
+                operation: "ingest",
+                memory: Some((bytes, Origin::Argument)),
+                call: PythonCall::Written("eg.read()"),
+                when: RefusedAt::Checkpoint,
+            };
+            let opened = open_written(&file, by);
             let Err(Fail::Engine(failure)) = opened else {
                 panic!("an error of the engine");
             };

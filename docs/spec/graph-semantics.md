@@ -45,7 +45,7 @@ enumerations of `docs/ux-contract.md` § 3.6 (`detected.edges`).
 
 `weight=` and `time=` name the weight and time columns (§ 2.6). A column of a text or a table
 is asked for by its name in the header, or by its position from 1; a name that is a number
-wins. A column without a name is `column 3`.
+wins. A column without a name is `column 3`, and so is one whose name has more than 512 bytes.
 
 The options are not in the graph's identity, which keys the stored results; what they make of
 the input is (`eg-container.md` § 6): the number of nodes, the direction, the pairs with the

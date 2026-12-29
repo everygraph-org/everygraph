@@ -127,6 +127,13 @@ pub enum BuildError {
     InputChanged,
     /// The graph exceeds a limit of the format.
     TooLarge(&'static str),
+    /// A node has `items` items of its lists or more, and is held with at most `most`.
+    LongList {
+        /// Its items: one for each row of edges that it is an end of.
+        items: u64,
+        /// The most that one node may have.
+        most: u64,
+    },
     /// The scratch storage could not be made or written.
     Scratch(io::Error),
     /// The scratch storage could not be read back, or does not hold what was written.
@@ -170,6 +177,12 @@ impl fmt::Display for BuildError {
             Self::Compressed => f.write_str("a compressed input must be decompressed first"),
             Self::InputChanged => f.write_str("the input changed while it was read"),
             Self::TooLarge(what) => write!(f, "the graph is too large: {what}"),
+            Self::LongList { items, most } => {
+                write!(
+                    f,
+                    "a node has at least {items} rows of edges, of at most {most}"
+                )
+            }
             Self::Scratch(e) => write!(f, "temporary storage failed: {e}"),
             Self::ScratchRead(e) => write!(f, "temporary storage could not be read: {e}"),
             Self::Container(e) => e.fmt(f),
@@ -231,6 +244,12 @@ impl From<DictionaryError> for BuildError {
             DictionaryError::Read(e) | DictionaryError::ScratchRead(e) => Self::scratch_read(e),
             DictionaryError::Scratch(e) => e.into(),
             DictionaryError::Threads(e) => e.into(),
+            DictionaryError::AllocationFailed { bytes } => {
+                Self::Memory(MemoryError::AllocationFailed {
+                    purpose: "the identifiers",
+                    bytes,
+                })
+            }
             DictionaryError::Input(inner) => match inner.downcast::<Self>() {
                 Ok(build) => *build,
                 Err(other) => Self::Dictionary(DictionaryError::Input(other)),

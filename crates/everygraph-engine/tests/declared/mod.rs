@@ -111,6 +111,32 @@ pub static GROUPING: Entry = Entry::new(
     &Planned,
 );
 
+/// An entry as its author declares it who cannot say how much its frontier can take (ADR 0032,
+/// "A holder without a bound"): 24 bytes a node, and the frontier.
+const SEARCH: Entry = Entry::new(
+    "searching",
+    Category::Structure,
+    "a group for each node",
+    Returns::Fixed(Schema::nodes(&GROUPS, First::Highest("group"))),
+    |_, _| {
+        Work::one(
+            "search",
+            vec![
+                Holder::exact("per-node state", Bytes::nodes(24), &["groups"]),
+                Holder::unknown("frontier", &["frontier"]),
+            ],
+            1,
+            vec![Pass::mixed("rounds", Times::Open("rounds that double"))],
+        )
+    },
+    &Planned,
+);
+
+pub static SEARCHING: Entry = SEARCH;
+
+/// The same, declared stable: refused.
+pub static SEARCHING_STABLE: Entry = SEARCH.sheet(Capabilities::STABLE);
+
 /// The kernel of the declared entries, which the tests only plan.
 struct Planned;
 

@@ -55,7 +55,7 @@ fn unchanged(s: &Stored, bytes: &[u8], what: &str) {
 
 /// Whether `e` is the error of a reservation that the ledger refused.
 fn refused_reservation(e: &RunError) -> bool {
-    matches!(e, RunError::Kernel(Error::Memory(MemoryError::Budget(_))))
+    matches!(e, RunError::BeyondPlan { .. })
 }
 
 /// What a host does with the result within the run (`run::execute_then`): it reserves
@@ -199,6 +199,45 @@ fn a_run_whose_kth_reservation_is_refused_leaves_no_trace() {
     assert!(failed > 1000 && most > 8, "{failed} {most}");
 }
 
+/// A reservation refused past a plan tells what the plan in force counts: the one of the
+/// call until the run has counted, then the one of what it counted, also for what the host
+/// reserves for the result.
+#[test]
+fn a_reservation_past_the_plan_tells_what_the_plan_in_force_counts() {
+    let s = path(300);
+    let keeps = Arg::Choice("even");
+    let op = counting::COUNTING.call([("keep", keeps)]).unwrap();
+    let ask = request(PLENTY, Force::default());
+    let plan = planner::plan(&op, &s.graph(), &machine(), &ask).unwrap();
+    // How many reservations were refused before the run counted, and after.
+    let mut refused = [0, 0];
+    for k in 1.. {
+        let in_force = Mutex::new(plan.peak_bytes());
+        let failing = Failing::new(Arc::new(Budget::new(PLENTY)), k);
+        let memory = failing.memory();
+        let follow = Follow {
+            begin: &|_, _| {},
+            counted: &|_, next| *in_force.lock().unwrap() = next.peak_bytes(),
+            clock: None,
+            watch: &Arc::default(),
+        };
+        let finish = |table: Table| host(&table, &memory);
+        let (lists, mut session) = (s.lists(false), Session::new());
+        let got = execute_then(&plan, &lists, &memory, &mut session, &follow, finish);
+        let in_force = *in_force.lock().unwrap();
+        match got {
+            Ok(()) => break,
+            Err(RunError::BeyondPlan { counted, .. }) => {
+                assert_eq!(counted, Some(in_force), "{k}");
+                refused[usize::from(in_force < plan.peak_bytes())] += 1;
+            }
+            Err(e) => panic!("{k}: {e:?}"),
+        }
+    }
+    // After it, those of the kernel and the one of the host.
+    assert!(refused[0] > 0 && refused[1] > 1, "{refused:?}");
+}
+
 /// A run that panics leaves no trace either: in a phase, on a thread of its pool, and
 /// in the host's part, once it has built what its session would keep. The session drops
 /// what the run built while the panic unwinds, and the ledger is back at its start, with
@@ -304,7 +343,10 @@ fn a_kept_result_whose_kth_reservation_is_refused_leaves_the_file_as_it_was() {
                 Err(e) => {
                     // Only the refused reservation fails it: the loop ends.
                     assert!(failing.hook.failed(), "{what} at {k}: {e:?}");
-                    assert!(refused_reservation(&e), "{what} at {k}: {e:?}");
+                    // No plan counts it: the run is done.
+                    let refused =
+                        matches!(e, RunError::Kernel(Error::Memory(MemoryError::Budget(_))));
+                    assert!(refused, "{what} at {k}: {e:?}");
                     // What was not committed is not in the file.
                     let bytes = w.into_sink().into_inner();
                     let file = Container::open(MemorySource::new(bytes.clone())).unwrap();
@@ -475,8 +517,10 @@ fn two_calls_in_a_ledger_that_fits_one_never_fail_during_their_run() {
                     Err(plan) => {
                         let r = plan.refusal().unwrap();
                         assert_eq!(r.when, RefusedAt::Before, "{what}");
-                        let named = r.shortfall.as_ref().unwrap().smallest_budget_bytes;
-                        assert!(named.is_some_and(|n| n <= alone[b].1), "{what}: {r:?}");
+                        let shortfall = r.shortfall.as_ref().unwrap();
+                        let others = shortfall.elsewhere_bytes.unwrap();
+                        let named = shortfall.smallest_budget_bytes.unwrap();
+                        assert!(named - others <= alone[b].1, "{what}: {r:?}");
                         refused += 1;
                     }
                 }

@@ -1079,6 +1079,7 @@ fn run_call(
     match run::execute(&plan, &lists, memory, &mut session, &|_| {}, None) {
         Ok(_) => Ok(plan),
         Err(RunError::Kernel(e)) => Err(kernel(e)),
+        Err(e @ RunError::BeyondPlan { .. }) => Err(Failure::Budget(e.to_string())),
         Err(RunError::Refused(r)) => Err(Failure::Budget(format!("{r:?}"))),
         Err(e) => Err(other(e)),
     }

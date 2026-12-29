@@ -244,4 +244,10 @@ def translated(operation: str, call: str, where: str = "this graph", *, path: st
                            machine_memory=machine[0] if machine else None)
         if tell is not None:
             tell(to_dict(error))
-        raise error from None
+        # What an exception holds goes when the caller lets it go, with no collection: the traceback of
+        # each of the two would hold a frame that holds it, of this function and of the `with` around it.
+        e.__traceback__ = None
+        try:
+            raise error from None
+        finally:
+            del error

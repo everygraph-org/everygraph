@@ -10,7 +10,7 @@ use std::path::Path;
 
 use everygraph_core::par::ThreadsError;
 use everygraph_core::{InsufficientBudget, MemoryError};
-use everygraph_engine::planner::{Plan, Refusal};
+use everygraph_engine::planner::Refusal;
 use everygraph_format::container::Container;
 use everygraph_host::build::{Asked, unread};
 use everygraph_host::message::{
@@ -307,18 +307,6 @@ pub(crate) fn is_graph(path: &Path) -> bool {
     path.is_file() && FileSource::open(path).is_ok_and(|s| Container::open(s).is_ok())
 }
 
-/// A failure of the read, before its build, of the input that was `asked` for within `limits`.
-pub(crate) fn read(asked: &Asked, limits: Limits, e: BuildError) -> Failure {
-    match e {
-        BuildError::Budget(refused) => {
-            let shortfall = shortfall("The read", limits, &refused);
-            let message = message::budget(Surface::Command, &shortfall, &Call::default());
-            Failure::of(message, NO_MEMORY)
-        }
-        e => build(asked, limits, None, e),
-    }
-}
-
 /// A failure of the build that was `asked` for within `limits`. A reservation that the
 /// ledger refused is a refusal at a checkpoint: the build has started (P-22). `scratch` is
 /// the folder of its scratch files, and whether memory holds it (P-18); `None` before the job.
@@ -335,13 +323,12 @@ pub(crate) fn build(
         Ok((path, e)) => return io("read", &path, &e),
         Err(e) => e,
     };
+    let in_memory = scratch.is_some_and(|(_, in_memory)| in_memory);
     match e {
-        BuildError::Budget(refused)
-        | BuildError::Text(TextError::Budget(refused))
-        | BuildError::Memory(MemoryError::Budget(refused)) => {
-            let in_memory = scratch.is_some_and(|(_, in_memory)| in_memory);
-            overrun("ingest", limits, &refused, None, in_memory)
+        BuildError::Budget(refused) | BuildError::Text(TextError::Budget(refused)) => {
+            overrun("ingest", limits, &refused, in_memory)
         }
+        BuildError::Memory(e) => memory("ingest", limits, &e, in_memory),
         BuildError::Threads(e) => threads(&e),
         BuildError::Scratch(e) => io_of_scratch("write", scratch, &e),
         BuildError::ScratchRead(e) => io_of_scratch("read", scratch, &e),
@@ -368,15 +355,26 @@ pub(crate) fn threads(e: &ThreadsError) -> Failure {
     internal(&format!("Cannot start the threads: {e}."))
 }
 
+/// Memory that the run of `operation` did not get within `limits`: from the ledger, past its
+/// plan ([`overrun`]), or from the system.
+pub(crate) fn memory(operation: &str, limits: Limits, e: &MemoryError, in_memory: bool) -> Failure {
+    let (purpose, bytes) = match e {
+        MemoryError::Budget(refused) => return overrun(operation, limits, refused, in_memory),
+        MemoryError::AllocationFailed { purpose, bytes } => (purpose, *bytes),
+        e => return internal(&format!("{operation} failed: {e}.")),
+    };
+    let asked = (operation, operation);
+    let message = message::not_given(Surface::Command, asked, (purpose, bytes), limits.0);
+    Failure::of(message, NO_MEMORY)
+}
+
 /// A reservation that the ledger refused during the run of `operation`, within the
-/// budget of `limits` (P-22): past the plan of `on`, on the graph file there; a build has
-/// neither, and its plan has no bound until its cut; `in_memory` says that its scratch is
-/// held there (P-18).
+/// budget of `limits` (P-22), which no plan with a bound counted; `in_memory` says that its
+/// scratch is held there (P-18).
 pub(crate) fn overrun(
     operation: &str,
     limits: Limits,
     refused: &InsufficientBudget,
-    on: Option<(&Plan, &Path)>,
     in_memory: bool,
 ) -> Failure {
     let shortfall = Shortfall {
@@ -384,15 +382,26 @@ pub(crate) fn overrun(
         scratch_in_memory: in_memory,
         ..shortfall(operation, limits, refused)
     };
-    let counted = on.and_then(|(plan, _)| plan.bounded().then(|| plan.peak_bytes()));
-    let graph = on.map(|(_, graph)| graph.display().to_string());
-    let message = message::overrun(
-        Surface::Command,
-        &shortfall,
-        counted,
-        graph.as_deref(),
-        &Call::default(),
-    );
+    let message = message::overrun(Surface::Command, &shortfall, None, None, &Call::default());
+    Failure::of(message, NO_MEMORY)
+}
+
+/// [`overrun`], of a run on the file `graph` whose plan `counted` that many bytes, if it has a
+/// bound.
+pub(crate) fn beyond_plan(
+    operation: &str,
+    limits: Limits,
+    refused: &InsufficientBudget,
+    counted: Option<u64>,
+    graph: &Path,
+) -> Failure {
+    let shortfall = Shortfall {
+        step: operation,
+        ..shortfall(operation, limits, refused)
+    };
+    let graph = graph.display().to_string();
+    let (call, graph) = (Call::default(), Some(graph.as_str()));
+    let message = message::overrun(Surface::Command, &shortfall, counted, graph, &call);
     Failure::of(message, NO_MEMORY)
 }
 
@@ -410,7 +419,6 @@ fn shortfall<'a>(
         budget,
         machine,
         scratch_in_memory: false,
-        held_elsewhere: None,
         when: None,
     }
 }
@@ -427,7 +435,6 @@ pub(crate) fn refusal(r: &Refusal, document: &Value, graph: &Path) -> Failure {
     let path = graph.display().to_string();
     let refused = message::Refused {
         document,
-        held_elsewhere: None,
         operation: r.operation,
         graph: &path,
     };
@@ -449,10 +456,9 @@ mod tests {
     use super::Style;
 
     /// Memory refused to an ingest is a refusal for memory (P-13: exit 4, with a budget
-    /// that holds the step), not invalid input. To its text reader before any work it
-    /// names that step; to its build, in every error that carries it, it is the refusal at
-    /// a checkpoint of P-22: the document with `when`, the operation and what the build
-    /// held and asked for, and its words.
+    /// that holds the step), not invalid input. To its build, in every error that carries it,
+    /// it is the refusal at a checkpoint of P-22: the document with `when`, the operation and
+    /// what the build held and asked for, and its words.
     #[test]
     fn memory_refused_to_an_ingest_has_the_document_of_a_refusal() {
         let refused = InsufficientBudget::new("layout sample", 3_000_000, 1_000_000);
@@ -472,9 +478,6 @@ mod tests {
             );
             doc
         };
-        let before = checked(super::read(input, limits, BuildError::Budget(refused)));
-        assert_eq!(before["step"], "layout sample", "{before}");
-        assert!(before.get("when").is_none(), "{before}");
         for e in [
             BuildError::Budget(refused),
             BuildError::Text(TextError::Budget(refused)),

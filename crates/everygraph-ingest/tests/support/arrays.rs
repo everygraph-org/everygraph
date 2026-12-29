@@ -115,6 +115,10 @@ impl EdgeTable for Arrays {
         ReaderBytes::default()
     }
 
+    fn opening(&self) -> (&'static str, u64) {
+        ("arrays", 0)
+    }
+
     fn ids_at_most(&self) -> u64 {
         self.node_rows() + widen(2 * self.source.len())
     }

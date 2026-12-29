@@ -226,9 +226,6 @@ pub(crate) fn message(
     let text = |key: &str| f[key].as_str().unwrap_or_default().to_owned();
     let bytes = |key: &str| f[key].as_u64().unwrap_or(0);
     let call = Call(call.to_owned());
-    let held = f["held_elsewhere_bytes"]
-        .as_u64()
-        .map(|held| (held, bytes("process_budget_bytes")));
     let subject = format!("{operation}()");
     let shortfall = Shortfall {
         subject: &subject,
@@ -238,7 +235,6 @@ pub(crate) fn message(
         budget: bytes("budget_bytes"),
         machine,
         scratch_in_memory: bytes("scratch_in_memory") != 0,
-        held_elsewhere: held,
         when: f["when"].as_str(),
     };
     let message = match (class, f["kind"].as_str()) {
@@ -253,13 +249,12 @@ pub(crate) fn message(
             }
             let refused = catalogue::Refused {
                 document: &document,
-                held_elsewhere: held,
                 operation,
                 graph,
             };
             catalogue::refused(Surface::Python, &refused)
         }
-        ("InsufficientBudget", Some("process")) => catalogue::process(Surface::Python, &shortfall),
+        ("InsufficientBudget", Some("process")) => catalogue::process(&shortfall),
         ("InsufficientBudget", Some("overrun")) => catalogue::overrun(
             Surface::Python,
             &Shortfall {
@@ -270,7 +265,12 @@ pub(crate) fn message(
             f["path"].as_str(),
             &call,
         ),
-        ("InsufficientBudget", _) => catalogue::budget(Surface::Python, &shortfall, &call),
+        ("InsufficientBudget", Some("not_given")) => {
+            let step = f["operation"].as_str().unwrap_or(operation);
+            let asked = (shortfall.step, shortfall.needs);
+            catalogue::not_given(Surface::Python, (&subject, step), asked, shortfall.budget)
+        }
+        ("InsufficientBudget", _) => catalogue::budget(&shortfall, &call),
         ("CorruptFile", _) => {
             let path = f["path"].as_str();
             let named = path.unwrap_or("the graph");

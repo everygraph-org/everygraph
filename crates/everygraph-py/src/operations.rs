@@ -11,8 +11,6 @@ use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
-use crate::graph::Nodes;
-
 /// Every operation of the registry, in the order the help lists them, as one JSON array
 /// of `everygraph_engine::Listed::to_json`, which the command line's `--json-usage`
 /// holds too.
@@ -26,16 +24,18 @@ pub(crate) fn operations() -> String {
 }
 
 /// The call of the operation `name` with `params` by name, the others at their
-/// defaults, on a graph whose weight column is `declared`.
+/// defaults, on a graph whose weight column is `declared`; `nodes` gives the value of a
+/// parameter that takes a node, or a list of them, by its name and type.
 ///
 /// # Errors
 ///
 /// `ValueError` for a name or a parameter that no entry of the registry has, or a value
-/// its parameter does not take; `TypeError` for a value not of its type.
+/// its parameter does not take; `TypeError` for a value not of its type; what `nodes` fails with.
 pub(crate) fn call(
     name: &str,
     params: &Bound<'_, PyDict>,
     declared: Option<&str>,
+    mut nodes: impl FnMut(&str, Type, &Bound<'_, PyAny>) -> PyResult<Value>,
 ) -> PyResult<Call> {
     let entries: Vec<_> = everygraph_engine::operations()
         .into_iter()
@@ -58,7 +58,7 @@ pub(crate) fn call(
         let value = if let Some(p) = param.filter(|p| p.column) {
             weight(p, &value, declared)?
         } else {
-            self::value(ty, &value)?
+            self::value(ty, &value, |value| nodes(&key, ty, value))?
         };
         given.push((key, value));
     }
@@ -82,8 +82,12 @@ fn weight(p: &Param, value: &Bound<'_, PyAny>, declared: Option<&str>) -> PyResu
     }
 }
 
-/// `value` as a value of type `ty`; `None` is unset.
-fn value(ty: Type, value: &Bound<'_, PyAny>) -> PyResult<Value> {
+/// `value` as a value of type `ty`, which `nodes` gives of a node and of nodes; `None` is unset.
+fn value<'a, 'py>(
+    ty: Type,
+    value: &'a Bound<'py, PyAny>,
+    nodes: impl FnOnce(&'a Bound<'py, PyAny>) -> PyResult<Value>,
+) -> PyResult<Value> {
     if value.is_none() {
         return Ok(Value::Unset);
     }
@@ -92,8 +96,7 @@ fn value(ty: Type, value: &Bound<'_, PyAny>) -> PyResult<Value> {
         Type::Count => Value::Count(value.extract()?),
         Type::Int => Value::Int(value.extract()?),
         Type::Real => Value::Real(value.extract()?),
-        Type::Node => Value::Node(value.extract()?),
-        Type::Nodes => Value::Nodes(value.cast::<Nodes>()?.get().list()),
+        Type::Node | Type::Nodes => nodes(value)?,
         Type::Choice(choices) => {
             let chosen: String = value.extract()?;
             let found = choices.iter().find(|c| **c == chosen);

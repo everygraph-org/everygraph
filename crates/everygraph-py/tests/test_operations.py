@@ -255,7 +255,7 @@ def test_a_toy_operation_of_the_registry_becomes_a_method_with_no_code(small):
     toyed = Toyed(native, memory=None, threads=None, temp_dir=None)
     first = pa.table(g.nodes())["node"][2].as_py()
     t = toyed.toy(first, rounds=7, other=True, progress=False)
-    assert native.calls == [("toy", {"rounds": 7, "start": 2, "mode": "slow", "scale": 0.5, "other": True})]
+    assert native.calls == [("toy", {"rounds": 7, "start": first, "mode": "slow", "scale": 0.5, "other": True})]
     assert t.meta["parameters"] == {"rounds": 7, "start": first, "mode": "slow", "scale": 0.5, "other": True}
     with pytest.raises(ValueError, match="scale=2: a number, between 0 and 1"):
         toyed.toy(first, scale=2)
@@ -268,14 +268,14 @@ def test_a_toy_operation_of_the_registry_becomes_a_method_with_no_code(small):
 
 # What the native module and `Graph` have besides the operations: a method named after
 # an operation, however its source is written, adds a name here.
-NATIVE = {"NativeError", "Graph", "Nodes", "Table", "open", "operations", "process_budget", "read", "inspect",
+NATIVE = {"NativeError", "Graph", "Table", "open", "operations", "process_budget", "read", "inspect",
           "machine_memory", "default_threads", "job_id",
           # The text of the renderer the command line shares.
           "plan_text", "long", "phase_line", "running", "redrawn", "stop_text", "error_text", "disk_read", "made_text", "counted", "size", "format_of_file",
           "weighted_by",
           "duration", "parse_size", "message", "unkept",
           "budget_above_machine", "budget_on_machine", "nearest", "is_separator", "is_time_format"}
-NATIVE_GRAPH = {"num_nodes", "num_edges", "directed", "file", "pages", "bytes", "nodes", "lookup", "node_list", "run", "reading"}
+NATIVE_GRAPH = {"num_nodes", "num_edges", "directed", "file", "pages", "bytes", "nodes", "run", "reading"}
 GRAPH = {"num_nodes", "num_edges", "directed", "file", "nodes", "top", "explain"}
 
 

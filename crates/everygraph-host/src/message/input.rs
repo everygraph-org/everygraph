@@ -11,7 +11,7 @@ use everygraph_core::ReadError;
 use everygraph_core::math::ln;
 use everygraph_format::container::{ContainerError, FormatVersion};
 use everygraph_ingest::build::{BuildError, Duplicates};
-use everygraph_ingest::ids::{InvalidKeys, MAX_KEY_BYTES};
+use everygraph_ingest::ids::{DictionaryError, InvalidKeys, MAX_KEY_BYTES};
 use everygraph_ingest::parquet::{self, ParquetError};
 use everygraph_ingest::text::{
     Compression, Decimal, Delimiter, FirstLine, Format, Header, IdType, Layout, OnInvalid, Problem,
@@ -264,6 +264,24 @@ fn refused_input(e: &BuildError, asked: &Asked, budget: u64) -> Option<Message> 
         BuildError::InputChanged => read.changed(),
         BuildError::InvalidKeys(keys) => read.invalid_keys(keys),
         BuildError::ColumnClash(name) => read.column_clash(name),
+        BuildError::LongList { items, most } => {
+            let rows = "leave out some of its rows";
+            read.above(
+                "a node has",
+                (*items, "rows of edges"),
+                (*most, "for one node"),
+                rows,
+            )
+        }
+        BuildError::Dictionary(DictionaryError::TooManyNodes { count }) => {
+            let most = (count - 1, "nodes");
+            read.above(
+                "it has",
+                (*count, "identifiers"),
+                most,
+                "read a part of its rows",
+            )
+        }
         _ => return None,
     })
 }
@@ -465,6 +483,16 @@ impl<'a> Read<'a> {
             "InvalidInput",
             format!("Cannot read {}: {reason}.", self.file),
         )
+    }
+
+    /// The input is above a limit of this version: `what` it has, the least that it has of
+    /// them, and the most that a graph holds. The way is to `change` it.
+    fn above(&self, what: &str, least: (u64, &str), most: (u64, &str), change: &str) -> Message {
+        let [has, holds] = [least, most].map(|(n, of)| format!("{} {of}", count(n)));
+        self.cannot(format!(
+            "{what} at least {has}, and a graph holds at most {holds}"
+        ))
+        .ways(vec![again(change)])
     }
 
     /// The ways that separate the columns by one of `marks`, for a file that does not say which:

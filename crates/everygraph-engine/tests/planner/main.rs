@@ -50,8 +50,8 @@ use everygraph_core::{
     ReadMode, Rounding, Storage, SystemMemory, par, reserve,
 };
 use everygraph_engine::planner::{
-    self, Band, BuildInput, Cause, Change, Force, GraphFacts, InLists, Machine, Origin, Plan,
-    PlanHolder, Refusal, RefusedAt, Regime, Request, Stage, Tier, WayNote, advice,
+    self, Band, BuildInput, Cause, Change, Fixed, Force, GraphFacts, InLists, Machine, Origin,
+    Plan, PlanHolder, Refusal, RefusedAt, Regime, Request, Stage, Tier, WayNote, advice,
 };
 use everygraph_engine::represent::in_lists_bound;
 use everygraph_engine::run::{

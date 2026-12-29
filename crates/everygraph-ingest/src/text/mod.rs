@@ -136,11 +136,11 @@ use everygraph_core::{
 pub use format::Format;
 pub(crate) use header::source_and_target;
 pub use number::{Decimal, Numbers, Unclear};
-pub(crate) use options::column_at;
 pub use options::{
     Comments, Compression, Delimiter, Direction, FirstLine, Header, IdType, Layout, NodesLayout,
     OnInvalid, TextOptions, TimeUnit, Times,
 };
+pub(crate) use options::{column_at, column_name};
 pub use output::{
     Batch, LeadingZeros, Problem, ProblemKind, Remarks, Summary, TextError, TextOutput,
 };
@@ -232,8 +232,12 @@ const SAMPLE: usize = 64 << 10;
 /// Of the first rows, as many at the least say whether the text is a table of edges.
 const LEAST_ROWS: u64 = 10;
 
-/// What [`TextReader::open_within`] reserves for the sample and the names of a header.
-const LAYOUT_SAMPLE: &str = "text layout sample";
+/// What an input is read in for the plan of its build: the first lines of a text and the names
+/// of its header, then the buffers of a block and the identifiers of the first one.
+pub(crate) const SAMPLED: &str = "first rows of the input";
+
+/// The holder of what writes the plain copy of a compressed text.
+const DECOMPRESSION: &str = "decompression";
 
 /// What the names of the header are reserved as in the budget of a build.
 pub(crate) const HEADER: &str = "column names";
@@ -273,6 +277,8 @@ pub struct TextReader<S> {
     /// The most that decompressing the source has held at once: while its layout was
     /// settled, and since. 0 for plain text.
     decoder: AtomicU64,
+    /// The most that its first lines and the names of its header took together.
+    first_lines: u64,
     /// The plain text of a compressed source, once it was written.
     copy: Option<PlainCopy<S>>,
     starts: Mutex<Starts>,
@@ -386,7 +392,7 @@ impl<S: ByteSource + Sync> TextReader<S> {
         let pages = memory.pages();
         let reserve = |bytes: u64| {
             memory
-                .reserve(LAYOUT_SAMPLE, MemoryKind::Anonymous, bytes)
+                .reserve(SAMPLED, MemoryKind::Anonymous, bytes)
                 .map_err(TextError::Budget)
         };
         // Plain text is read as it is, without the reader's buffer of a whole read.
@@ -483,6 +489,8 @@ impl<S: ByteSource + Sync> TextReader<S> {
         }
         sample.truncate(want);
         let decoder = AtomicU64::new(reader.map_or(0, |reader| reader.held()));
+        // With the most that the names could hold; what else is held here is less than a block.
+        let mut first_lines = 0;
         let mut names = reserve(0)?;
         let found = detect::detect(
             &sample,
@@ -491,7 +499,10 @@ impl<S: ByteSource + Sync> TextReader<S> {
             head,
             options,
             &tuning,
-            &mut |bytes| names.try_resize(bytes).map_err(TextError::Budget),
+            &mut |bytes| {
+                first_lines = held.bytes() + bytes;
+                names.try_resize(bytes).map_err(TextError::Budget)
+            },
         )?;
         let layout = found.layout;
         // Of the most that the names could hold, what they hold stays reserved.
@@ -532,6 +543,7 @@ impl<S: ByteSource + Sync> TextReader<S> {
             header_bytes: names.bytes(),
             names,
             decoder,
+            first_lines,
             copy: None,
             starts: Mutex::new(Starts::new(start + widen(found.data))),
         })
@@ -540,7 +552,7 @@ impl<S: ByteSource + Sync> TextReader<S> {
     /// Gives back what the reader reserved of what it [holds](Self::holds), and the budget it
     /// was reserved in: the build it is read by reserves that in its own.
     pub fn release(&mut self) {
-        self.names = Reservation::empty(&self.memory, LAYOUT_SAMPLE, MemoryKind::Anonymous);
+        self.names = Reservation::empty(&self.memory, SAMPLED, MemoryKind::Anonymous);
         if let Some(copy) = &mut self.copy {
             copy.held = Reservation::empty(&self.memory, SCRATCH_IN_MEMORY, MemoryKind::Anonymous);
         }
@@ -771,7 +783,7 @@ impl<S: ByteSource + Sync> TextReader<S> {
         memory: &Memory,
         stopped: &dyn Fn() -> bool,
     ) -> Result<Option<PlainCopy<Parts>>, TextError> {
-        let mut held = Reservation::empty(memory, LAYOUT_SAMPLE, MemoryKind::Anonymous);
+        let mut held = Reservation::empty(memory, SAMPLED, MemoryKind::Anonymous);
         let mut parts = Vec::new();
         for block in sampled_blocks(self.blocks_of(len)?) {
             let Range { start, end } = self.chunk_of(len, block);
@@ -1391,14 +1403,15 @@ impl<S: ByteSource + Sync> EdgeTable for TextReader<S> {
         )
     }
 
-    /// Bytes [`decompress_into`](Self::decompress_into) holds at the least: its piece, and
-    /// the most that decompressing the source is known to have held at once. 0 for plain
-    /// text.
-    fn copying_bytes(&self) -> u64 {
-        if !self.compressed() {
-            return 0;
+    /// Its first lines, or [`decompress_into`](Self::decompress_into) of a compressed source:
+    /// its piece, beside the most that decompressing it is known to have held at once.
+    fn opening(&self) -> (&'static str, u64) {
+        let first_lines = self.first_lines.saturating_sub(self.header_bytes);
+        if self.layout.compression == Compression::None {
+            return (SAMPLED, first_lines);
         }
-        widen(decompress::READ_BLOCK) + self.decoder.load(Ordering::Relaxed)
+        let copy = widen(decompress::READ_BLOCK) + self.decoder.load(Ordering::Relaxed);
+        (DECOMPRESSION, first_lines.max(copy))
     }
 
     fn tallies(&self, blocks: usize) -> Tallies<Tally> {
@@ -1502,13 +1515,26 @@ impl<T> Collector<T> {
 }
 
 /// Makes room in `v` for `more` items, `len + more` at most `most`: twice the room it had,
-/// at least 4, and never more than `most` (`parse::CompiledLayout::problems_bytes` counts it).
+/// at least 4, and never more than `most` ([`problems_bytes`] counts it).
 pub(crate) fn grow_within<T>(v: &mut Vec<T>, more: usize, most: usize) {
     let needed = v.len() + more;
     if needed > v.capacity() {
         let room = needed.max(2 * v.capacity()).max(4).min(most);
         v.reserve_exact(room - v.len());
     }
+}
+
+/// The most bytes that the problems of `rows` rows hold, of which `most` are kept: each with the
+/// `text` bytes of what it says, in a list with room for its block too (`Tallies`), that grows by
+/// [`grow_within`]. While it does, the list before is beside the one that takes its place.
+pub(crate) fn problems_bytes<P>(rows: u64, most: usize, text: usize) -> u64 {
+    let most = widen(most);
+    let problems = most.min(rows);
+    let slots = most.min(problems.saturating_mul(2).max(4));
+    let slot = widen(size_of::<(usize, P)>());
+    problems
+        .saturating_mul(widen(text) + slot)
+        .saturating_add(slots.saturating_mul(slot))
 }
 
 fn oversized(len: u64) -> ReadError {

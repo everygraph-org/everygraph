@@ -25,7 +25,9 @@ use everygraph_host::message::{self, PythonCall};
 use everygraph_host::reading::weight_document;
 use everygraph_host::render::{Event, MadeReport, Surface, changes, render};
 use everygraph_host::text::python_string;
-use everygraph_ingest::build::{BuildError, BuildPhase, Duplicates, Progress, Report, SelfLoops};
+use everygraph_ingest::build::{
+    BuildError, BuildPhase, Duplicates, Progress, Report, SelfLoops, Silent,
+};
 use everygraph_ingest::native::{
     self, Call, Held, Job, JobError, Leftover, Spec, StaleScratch, WriteError,
 };
@@ -258,11 +260,23 @@ fn run(args: &Args, machine: &planner::Machine) -> Result<u8, Failure> {
     // The input is opened and sampled in a budget of its own, until the build is admitted.
     let asked = request(args, machine)?;
     let limits = (asked.1, machine.memory.map(|m| m.total()));
-    let opening = Budget::new(build::opening(asked.1)).with_pages(everygraph_io::PAGES);
-    let opening = Memory::from(Arc::new(opening));
+    let within = Budget::new(build::opening(asked.1)).with_pages(everygraph_io::PAGES);
+    let within = Arc::new(within);
+    let opening = Memory::from(Arc::clone(&within));
+    let unread = |e| match e {
+        BuildError::Budget(not) => {
+            let from = (asked.0.memory).map_or(Origin::Default, |(_, from)| from);
+            let budget = (asked.1, from);
+            refused(
+                args,
+                &build::not_opened(&not, &within, budget, None, machine.memory),
+            )
+        }
+        e => failure::build(&read, limits, None, e),
+    };
     let mut prepared = build::prepare(&read, &opening).map_err(|e| match e {
         PrepareError::Open(path, e) => failure::io("read", &path, &e),
-        PrepareError::Read(e) => failure::read(&read, limits, e),
+        PrepareError::Read(e) => unread(e),
         PrepareError::Refused(message) => Failure::of_class(*message),
     })?;
     let output = args
@@ -288,7 +302,9 @@ fn run(args: &Args, machine: &planner::Machine) -> Result<u8, Failure> {
     failure::can_create(&output)?;
     let root = build::scratch_root(args.temp_dir.as_deref(), &output);
     let ran_on = RanOn::now(&prepared.beside, Some(&root), machine.pages.page);
-    let plan = IngestPlan::new(args, &prepared, machine, asked, &opening, (&output, &root))?;
+    // No one handles a signal yet: an interrupt ends the process.
+    let sample = prepared.sample(&opening, &Silent).map_err(unread)?;
+    let plan = IngestPlan::new(args, &prepared, machine, asked.0, sample, (&output, &root))?;
     if args.dry_run {
         return dry_run(args, &prepared, &plan, &output);
     }
@@ -304,7 +320,7 @@ fn run(args: &Args, machine: &planner::Machine) -> Result<u8, Failure> {
     // The build takes its budget from the process's ledger in one reservation (ADR 0031,
     // "The guarantee of memory").
     let ledger = planner::process_ledger(limits.0, everygraph_io::PAGES)
-        .map_err(|e| failure::overrun("ingest", limits, &e, None, false))?;
+        .map_err(|e| failure::overrun("ingest", limits, &e, false))?;
     let long = plan.long(args, &prepared);
     let text = plan.text(args, &prepared, err, long);
     let admitted =
@@ -381,7 +397,7 @@ fn up_to_date(
     let asked = Machine::probe().budget(args.common.memory.as_ref());
     let asked = asked.map_err(Failure::on_existing_file)?;
     let (graph, _budget) = crate::graph::open(output, &asked, |file| {
-        Opens::default().planned(file, ("ingest", false), false)
+        Opens::default().planned(file, "ingest", false)
     })?;
     let name = |p: &Path| {
         p.file_name()
@@ -434,7 +450,7 @@ pub(crate) fn call(args: &Args) -> Call {
 /// The failure of `refusal`, of the build of `args` before any work of it.
 pub(crate) fn refused(args: &Args, refusal: &Refusal) -> Failure {
     let python = args.asked().again();
-    failure::refused(refusal, PythonCall::Read(&python), &args.input)
+    failure::refused(refusal, PythonCall::Written(&python), &args.input)
 }
 
 /// The detail of a kept phase's line: what it made.
@@ -519,7 +535,10 @@ fn dry_run(args: &Args, input: &Prepared, plan: &IngestPlan, output: &Path) -> R
             style.dim("phases"),
             style.dim("result"),
             output.display(),
-            crate::plan::dry_run_end(refusal.is_none(), "the same command without --dry-run"),
+            crate::plan::dry_run_end(
+                refusal.is_none().then_some("the same command without --dry-run"),
+                input.compressed(),
+            ),
         ));
         output::print(&text)?;
         if let Some(refusal) = &refusal {
@@ -570,7 +589,6 @@ impl Run<'_> {
         if !self.job.kept(BuildPhase::Reading) {
             self.lines.begin(BuildPhase::Reading, None);
         }
-        let guessed = prepared.plain_bytes();
         let sample = in_pool(admitted.plan.threads(), || {
             prepared.copied(self.job, &admitted, opening, &self.lines)
         });
@@ -580,16 +598,14 @@ impl Run<'_> {
         drop(admitted);
         let sample = sample.map_err(|e| self.end(e, self.plan.budget()))?;
         let again = self.plan.again(self.args, prepared, sample)?;
-        (prepared.admit(&again, ledger))
-            .map_err(|refused| self.refused(prepared, refused.refusal, Some(guessed)))
+        (prepared.admit(&again, ledger)).map_err(|refused| self.refused(prepared, refused.refusal))
     }
 
-    /// Ends the job after `refusal`, of its build once it has its plain text, which was
-    /// `guessed` before.
-    fn refused(&self, prepared: &Prepared, refusal: Refusal, guessed: Option<u64>) -> Failure {
+    /// Ends the job after `refusal`, of its build once it has its plain text.
+    fn refused(&self, prepared: &Prepared, refusal: Refusal) -> Failure {
         let (input, python) = (&self.args.input, self.args.asked().again());
-        let asked = PythonCall::Read(&python);
-        let (refusal, document) = prepared.refused(refusal, asked, input, guessed);
+        let asked = PythonCall::Written(&python);
+        let (refusal, document) = prepared.refused(refusal, asked, input);
         self.failed(failure::refusal(&refusal, &document, input), true)
     }
 
@@ -677,7 +693,7 @@ impl Run<'_> {
             )
         });
         let (written, report) = written.map_err(|e| match checkpoint.refusal() {
-            Some(refusal) => self.refused(prepared, refusal.clone(), None),
+            Some(refusal) => self.refused(prepared, refusal.clone()),
             None => self.end(e, checkpoint.last().budget()),
         })?;
         let bytes = match written {
