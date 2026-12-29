@@ -554,6 +554,7 @@ fn names(
 /// of the records two fields or more, whatever their numbers, as in a list of neighbours. The
 /// first separator that gives more than half of the records one number of fields comes before
 /// blanks too: the first record is then a line of text above a table, and the text is refused.
+/// No ledger holds the records: those of two separators are there at once, at the most.
 fn settle_delimiter<'a>(
     separators: impl Iterator<Item = Option<u8>> + Clone,
     records: impl Fn(Option<u8>) -> Vec<Line<'a>>,
@@ -562,14 +563,13 @@ fn settle_delimiter<'a>(
     if let (Some(only), None) = (one.next(), one.next()) {
         return (only, records(only));
     }
-    let blanks = records(None);
     let first = |lines: &[Line<'_>], d| lines.iter().find_map(|line| count(line.text, d));
     // Whether more than half of `lines` have a number of fields that is `such`.
     let most = |lines: &[Line<'_>], d, such: &dyn Fn(usize) -> bool| {
         let counts = lines.iter().filter_map(|line| count(line.text, d));
         2 * counts.filter(|&c| such(c)).count() > lines.len()
     };
-    let one_field = first(&blanks, None).unwrap_or(0) == 1;
+    let one_field = first(&records(None), None).unwrap_or(0) == 1;
     let (mut any, mut below) = (None, None);
     let mut rest = separators.clone();
     while let Some(d) = rest.next() {
@@ -577,7 +577,7 @@ fn settle_delimiter<'a>(
         let fields = first(&lines, d).filter(|&fields| fields > 1);
         let Some(fields) = fields.filter(|_| d.is_some()) else {
             if below.is_none() && d.is_some() && has_table(&lines, d) {
-                below = Some((d, lines));
+                below = Some(d);
             }
             continue;
         };
@@ -594,10 +594,11 @@ fn settle_delimiter<'a>(
             return other.unwrap_or((d, lines));
         }
         if any.is_none() && one_field && most(&lines, d, &|c| c > 1) {
-            any = Some((d, lines));
+            any = Some(d);
         }
     }
-    any.or(below).unwrap_or((None, blanks))
+    let settled = any.or(below).flatten();
+    (settled, records(settled))
 }
 
 /// Whether more than half of `lines` have one number of fields, two or more.
@@ -648,8 +649,8 @@ fn of_first_line(
         |at| others.iter().any(|asked| place(asked) == Some(at)),
         std::iter::empty(),
     );
-    let lines: Vec<&[u8]> = lines.iter().map(|line| line.text).collect();
-    first_line(&lines, delimiter, only, &named, ends)
+    let lines = lines.iter().map(|line| line.text);
+    first_line(lines, delimiter, only, &named, ends)
 }
 
 /// The start of the row `line` as a line of text shows it: its fields with `, ` between them,

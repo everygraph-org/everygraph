@@ -101,7 +101,7 @@ impl Records {
     /// Tabs and blanks separate the fields of files that are often written without quotes: there
     /// a cell that holds a line break holds no separator. A title that starts with a `"` which
     /// the title of a later line ends with is so no cell.
-    #[inline]
+    #[inline(always)]
     pub(super) fn quote(self, text: &[u8], from: usize, whole: bool, inside: bool) -> Quote {
         let ended = if whole { Quote::Unclosed } else { Quote::More };
         let (mut at, mut escaped) = (from, false);

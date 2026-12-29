@@ -128,7 +128,7 @@ impl Strings {
     }
 
     /// Appends the text of `field` of `line`.
-    #[inline]
+    #[inline(always)]
     fn push(&mut self, line: &[u8], field: Field) {
         if field.escaped {
             self.bytes.extend(field.unescaped(line));

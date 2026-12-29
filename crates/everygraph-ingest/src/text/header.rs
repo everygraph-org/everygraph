@@ -117,21 +117,22 @@ pub(crate) fn source_and_target<'n>(
 /// 6. An end of it has a digit where that end of a row has one, as in `user1`: a row.
 /// 7. Else its words do not say it: a header where a mark separates the fields, which is what a
 ///    program writes, and a row where blanks do, which is what a person writes.
-pub(super) fn first_line(
-    lines: &[&[u8]],
+pub(super) fn first_line<'a>(
+    mut lines: impl Iterator<Item = &'a [u8]>,
     delimiter: Option<u8>,
     only: bool,
     named: &[&str],
     ends: [usize; 2],
 ) -> (bool, FirstLine) {
-    let first = fields_of(lines[0], delimiter);
+    let line = lines.next().unwrap_or_default();
+    let first = fields_of(line, delimiter);
     if has_known_name(&first) || is_named(&first, only, named) {
         return (true, FirstLine::Sure);
     }
     if first.iter().any(|value| is_figure(value)) {
         return (false, FirstLine::Sure);
     }
-    if only || count(lines[0], delimiter).is_none() {
+    if only || count(line, delimiter).is_none() {
         return (false, FirstLine::Guessed);
     }
     let digit = |value: &[u8]| value.iter().any(u8::is_ascii_digit);
@@ -139,7 +140,7 @@ pub(super) fn first_line(
     // Of each column: whether every row has a figure, some row one, and an end a digit.
     let mut figures = vec![(true, false); first.len()];
     let mut end_digit = false;
-    for line in &lines[1..] {
+    for line in lines {
         every_digit &= digit(line);
         for (at, value) in fields_of(line, delimiter).iter().enumerate() {
             if ends.contains(&at) && !value.is_empty() {
@@ -157,7 +158,7 @@ pub(super) fn first_line(
         .any(|(name, &(every, some))| every && some && !name.is_empty());
     if end_again || end_digit && !words_over_figures {
         (false, FirstLine::Guessed)
-    } else if words_over_figures || every_digit && !digit(lines[0]) {
+    } else if words_over_figures || every_digit && !digit(line) {
         (true, FirstLine::Sure)
     } else {
         (delimiter.is_some(), FirstLine::Guessed)
@@ -191,11 +192,12 @@ pub(super) fn under_title<'a>(
 }
 
 /// The columns that are looked at, whose memory no ledger holds.
-const COLUMNS: usize = 256;
+const COLUMNS: usize = 128;
 
 /// The first [`COLUMNS`] fields of `line`, those before the fault of a malformed one.
 fn fields_of(line: &[u8], delimiter: Option<u8>) -> Vec<&[u8]> {
-    let mut fields = Vec::new();
+    let fields = count(line, delimiter).unwrap_or(COLUMNS);
+    let mut fields = Vec::with_capacity(fields.min(COLUMNS));
     let _ = each_field(line, delimiter, |field| {
         if fields.len() < COLUMNS {
             fields.push(field.value(line));
