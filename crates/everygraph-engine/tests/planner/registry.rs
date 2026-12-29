@@ -8,7 +8,7 @@ mod toy {
     use everygraph_core::{Memory, NodeArray};
     use everygraph_kernels::edge_map::{Error, Source, all, one_segment, one_segment_mut};
     use everygraph_kernels::operation::{
-        Arg, Args, Bytes, Capabilities, Category, Column, ColumnSpec, Counts, Entry, Holder,
+        Arg, Args, Bytes, Category, Column, ColumnSpec, Counts, Entry, Holder,
         Kernel, KernelInput, Needs, Output, Param, Pass, Range, Representation, ResultColumnType,
         Returns, Schema, Times, Usage, Work, kind,
     };
@@ -46,26 +46,6 @@ mod toy {
             None => Needs::OUT,
         })
     });
-
-    /// The toy, with state of no bound.
-    const NO_BOUND: Entry = Entry::new(
-        "unbounded",
-        Category::Structure,
-        "the toy, with state of no bound",
-        Returns::Fixed(Schema::nodes(&[ColumnSpec::new(
-            "toy",
-            ResultColumnType::F64,
-            "a toy",
-        )])),
-        |_, _| work_of(vec![Holder::unknown("anything", &["toy"])]),
-        &Toy,
-    );
-
-    /// The toy, stable, with state of no bound: refused.
-    pub(super) static UNBOUNDED: Entry = NO_BOUND.sheet(Capabilities::STABLE);
-
-    /// The toy, experimental, with state of no bound.
-    pub(super) static LOOSE: Entry = NO_BOUND;
 
     /// The toy with an elastic holder: 4 bytes a node at least, 40 in memory at most,
     /// 400 on scratch at most.
@@ -218,7 +198,7 @@ fn holders_plan_as_their_range_says() {
         let call = entry.call([]).unwrap();
         planner::plan(&call, &g, &machine(), &request(budget, Force::default())).unwrap()
     };
-    let refused = plan(&toy::UNBOUNDED, PLENTY);
+    let refused = plan(&declared::SEARCHING_STABLE, PLENTY);
     let r = refused.refusal().unwrap();
     assert_eq!(r.error, "Unsupported");
     assert_eq!(r.cause, Cause::Cannot(planner::CannotRun::NoBound));
@@ -284,18 +264,18 @@ fn holders_plan_as_their_range_says() {
         tight.peak_bytes()
     );
     // Without a bound, a holder has no most, and the run may take the whole budget.
-    let p = plan(&toy::LOOSE, 1 << 30);
+    let p = plan(&declared::SEARCHING, 1 << 30);
     assert!(!p.bounded() && p.fits());
     assert_eq!(p.high_bytes(), None);
     let doc = json(&p.to_json());
-    let anything: Vec<&Value> = doc["holders"]
+    let frontier: Vec<&Value> = doc["holders"]
         .as_array()
         .unwrap()
         .iter()
-        .filter(|h| h["name"] == "anything")
+        .filter(|h| h["name"] == "frontier")
         .collect();
-    assert_eq!(anything.len(), 1, "{doc}");
-    assert_eq!(anything[0]["most_bytes"], Value::Null);
+    assert_eq!(frontier.len(), 1, "{doc}");
+    assert_eq!(frontier[0]["most_bytes"], Value::Null);
     assert_eq!(doc["estimate"]["peak_memory_bytes"]["high"], 1_u64 << 30);
 }
 
