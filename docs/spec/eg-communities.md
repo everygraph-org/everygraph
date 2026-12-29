@@ -82,8 +82,9 @@ stored hierarchy of the file's graph again:
 3. They also equal those of the partition that `parent` makes of the level below's
    quotient graph, and at level `L` those of `membership` on the graph: `adjacency.out`, and
    `adjacency.in` of a directed graph, with the weights that the record names, rounded again.
-   The scale of the record is the one that they give, and the `skew` of a community is the
-   sum of its children's, or of its nodes'. So at every level the volumes add up to `2W`, internal and cut
+   The scale of the record is the one that they give (`graph-semantics.md` § 5.5), and the
+   `skew` of a community is the sum of its children's, or of its nodes'. So at every level the
+   volumes add up to `2W`, internal and cut
    weights to `W`, and the modularity of the level equals that of the level below under
    the partition it represents, bit for bit (every sum is an integer).
 4. The entries of each quotient graph are those its partition makes of the level below
@@ -119,18 +120,19 @@ is not served.
 - **The skew is stored, not computed again from the graph.** The directed modularity needs it,
   and nothing else in the result gives it. It takes 8 bytes a community, and only a run that read
   directions has it. To compute it again takes a pass over the lists, and over the column of the
-  weights, for any level. On three directed graphs, every arc weighing 1 (one run each; the pass
-  is the best of five, over lists in the page cache, on a machine at work):
+  weights, for any level. On three directed graphs, every arc weighing 1, loops and repeated arcs
+  left out (exploratory: one run each of `leiden_bench run --directed 1 --hier FILE`, 8 threads,
+  within 8 GB):
 
-  | Graph | Nodes | Arcs | Skews of every level | Of the hierarchy without them | Of level 1 | The lists that a pass reads | The pass, 1 thread | 8 threads |
-  |---|---|---|---|---|---|---|---|---|
-  | web-google | 875,713 | 5,105,039 | 2.4 MB | 12.0% | 25 KB | 14.6 MB | 29 ms | 7 ms |
-  | cit-patents | 3,774,768 | 16,518,947 | 13.4 MB | 7.6% | 29 KB | 47.4 MB | 124 ms | 28 ms |
-  | sx-stackoverflow | 2,601,977 | 34,875,684 | 6.4 MB | 3.4% | 201 KB | 78.2 MB | 168 ms | 24 ms |
+  | Graph | Nodes | Arcs | The result | Skews of every level | Of the rest | Skews of level 1 | The out-lists that a pass reads |
+  |---|---|---|---|---|---|---|---|
+  | web-google | 875,713 | 5,105,039 | 35.7 MB | 2.4 MB | 7.2% | 25 KB | 14.6 MB |
+  | cit-patents | 3,774,768 | 16,518,947 | 378.2 MB | 13.4 MB | 3.7% | 29 KB | 47.4 MB |
+  | sx-stackoverflow | 2,584,164 | 34,875,684 | 511.8 MB | 5.5 MB | 1.1% | 59 KB | 78.2 MB |
 
-  The pass is short when the graph is in memory. But the reader of a table reads one level, and
-  the pass costs the same for a level of 3,000 communities, needs the graph and the column where
-  the reader has only the result, and reads them from the disk when they are not in memory.
+  The reader of a table reads one level. The pass costs the same for a level of 3,000 communities,
+  needs the graph and the column where the reader has only the result, and reads them from the
+  disk when they are not in memory.
 - **The events of a weighted result are the weight plus 1**, not a second kind of section for the
   weights and no entry left out: a pair of weight 0 is a pair (`graph-semantics.md` § 4.4), and
   who counts pairs on the tree (§ 7) needs its entry.
