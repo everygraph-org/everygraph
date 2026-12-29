@@ -30,12 +30,12 @@ float cover(float d) { return clamp(d * u_ratio + 0.5, 0.0, 1.0); }
 `;
 
 const COLOUR = `
-uniform vec3 u_colours[6];
+uniform vec3 u_colours[10];
 uniform vec3 u_canvas;
 uniform float u_deepen;
 // A deeper region is nearer to the canvas.
 vec3 colourOf(uvec4 look) {
-  return mix(u_colours[look.x], u_canvas, min(0.3, u_deepen * (float(look.z) - 1.0)));
+  return mix(u_colours[look.x], u_canvas, min(0.26, u_deepen * (float(look.z) - 1.0)));
 }
 `;
 

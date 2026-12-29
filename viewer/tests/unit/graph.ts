@@ -196,10 +196,12 @@ export function graphTile({ regions: listed, nodes, links, place = () => [0.5, 0
     z: 0, x: 0, y: 0, cover: 0, strings: [""],
     regions: {
       id: Uint32Array.from(regions, ({ id }) => id), x: floats(regions.map(({ x }) => x)), y: floats(regions.map(({ y }) => y)),
-      r: floats(regions.map(({ r }) => r)), nodes: BigUint64Array.from(regions, ({ from, to }) => BigInt(to - from)),
+      r: floats(regions.map(({ r }) => r)), name: new Uint32Array(regions.length),
+      merged: new Uint32Array(regions.length), nodes: BigUint64Array.from(regions, ({ from, to }) => BigInt(to - from)),
       kind: Uint8Array.from(regions, ({ kind = 0 }) => kind), colour: zeros(regions.length),
       depth: Uint8Array.from(regions, ({ depth }) => depth), zmin: zeros(regions.length), zNodes: zeros(regions.length),
-      zTop: zeros(regions.length).fill(255), zOff: zeros(regions.length).fill(255),
+      zOn: zeros(regions.length).fill(255), zFull: zeros(regions.length).fill(255), zTop: zeros(regions.length).fill(255),
+      zEdge: zeros(regions.length).fill(255), zOff: zeros(regions.length).fill(255),
     },
     nodes: {
       id: Uint32Array.from(dots), region: Uint32Array.from(dots, home), name: new Uint32Array(dots.length),
@@ -207,6 +209,5 @@ export function graphTile({ regions: listed, nodes, links, place = () => [0.5, 0
       r: floats(dots.map(() => 1e-3)), degree: BigUint64Array.from(dots, (node) => BigInt(degrees[node]!)), colour: zeros(dots.length),
       zmin: zeros(dots.length), zOn: zeros(dots.length).fill(255), zBelow: zeros(dots.length).fill(255),
     },
-    lines: { region: new Uint32Array(), text: new Uint32Array(), zOn: zeros(0) },
   };
 }

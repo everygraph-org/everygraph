@@ -304,8 +304,9 @@ impl Run for LayOut {
 fn run<R: Run>(a: &Args) {
     let path = &a["eg"];
     match a.get("source").map_or("mmap", String::as_str) {
-        "mmap" => R::run(a, &MmapSource::open(path).expect("the file")),
-        "file" => R::run(a, &FileSource::open(path).expect("the file")),
+        // What writes to the file does not map it.
+        "mmap" if !a.contains_key("store") => R::run(a, &MmapSource::open(path).expect("the file")),
+        "mmap" | "file" => R::run(a, &FileSource::open(path).expect("the file")),
         "direct" => R::run(a, &FileSource::open_direct(path).expect("the file")),
         other => panic!("--source {other}: mmap, file or direct"),
     }
@@ -662,6 +663,8 @@ fn built<S: ByteSource + Sync>(a: &Args, source: &Watched<'_, S>) {
         lists: &index,
         tree: &key,
         counted: &counted(a, "counted", Vec::new()),
+        // `tree` runs Leiden without weights.
+        weight: &Counted::Pairs,
         names: &|v, out| {
             std::fmt::Write::write_fmt(out, format_args!("{v:0filled$}")).expect("a text");
             Ok(())
@@ -792,7 +795,7 @@ fn about_tiles(map: &MapReader<FileSource>) {
         entities: Vec<usize>,
         bytes: Vec<usize>,
         gzip: Vec<usize>,
-        /// Tiles that hold the edges of regions, and neither a node nor a line.
+        /// Tiles that hold the edges of regions, and no node.
         outlines: usize,
         /// Tiles that hold one region, which covers them.
         inside: usize,
@@ -816,7 +819,7 @@ fn about_tiles(map: &MapReader<FileSource>) {
         let mut gzip = flate2::write::GzEncoder::new(Vec::new(), gzip);
         gzip.write_all(&bytes).expect("a buffer");
         let gzip = gzip.finish().expect("a buffer").len();
-        let bare = t.nodes.is_empty() && t.lines.is_empty();
+        let bare = t.nodes.is_empty();
         let inside = t.regions.len() == 1 && t.regions[0].id == t.cover;
         for of in [&mut all, zooms.entry(t.z).or_default()] {
             of.entities.push(t.regions.len() + t.nodes.len());

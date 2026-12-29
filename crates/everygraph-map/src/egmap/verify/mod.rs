@@ -14,11 +14,14 @@ mod tiles;
 
 use measures::{Joined, MAX_RANKS};
 
+use std::collections::hash_map::DefaultHasher;
+use std::hash::Hasher;
+
 use everygraph_core::rng::mix64;
 use everygraph_core::{ByteSource, Memory, MemoryKind, NodeArray, Reservation, index, widen};
 
 use super::geometry::{Disc, NEVER};
-use super::members::MOST;
+use super::hues::NEUTRAL;
 use super::read::{ArrayReader, MapReader};
 use super::sections::Section;
 use super::write::MapInfo;
@@ -54,24 +57,19 @@ struct Region {
     open: u8,
     kind: u8,
     depth: u8,
-    /// [`UNKNOWN`] until a tile says it.
+    /// That of § 3.2.
     colour: u8,
     /// The first zoom at which it is drawn: [`NEVER`](super::geometry::NEVER) for none.
     zmin: u8,
-    /// Whether it stands for what is left over, or lies in such a region (§ 3.2).
-    grey: bool,
-    /// Whether a tile has it, and then what the first one says of its label and of the lines of
-    /// that: from which quarters they are where, and a hash of each text. [`UNKNOWN`] is never.
+    /// Whether a tile has it, and then what the first one says of it: from which zoom its nodes are
+    /// drawn, and from which quarters its label is where. [`UNKNOWN`] is never.
     seen: bool,
     z_nodes: u8,
-    z_top: u8,
-    z_off: u8,
-    lines: [u8; MOST],
-    texts: [u64; MOST],
+    label: [u8; 4],
+    /// A hash of what its label says, as [`says`] gives it; 0 until something tells it.
+    says: u64,
     /// The first zoom at which a node in it, at any depth, is drawn, of those that came.
     z_first: u8,
-    /// The quarter from which its label is to be off (§ 3.4), from the tiles that came.
-    ends: u8,
     /// Whether the children of every region around it hold all of that region's nodes.
     whole: bool,
 }
@@ -92,17 +90,13 @@ impl Default for Region {
             open: 0,
             kind: 0,
             depth: 0,
-            colour: UNKNOWN,
+            colour: NEUTRAL,
             zmin: NEVER,
-            grey: false,
             seen: false,
             z_nodes: UNKNOWN,
-            z_top: UNKNOWN,
-            z_off: UNKNOWN,
-            lines: [UNKNOWN; MOST],
-            texts: [0; MOST],
+            label: [UNKNOWN; 4],
+            says: 0,
             z_first: UNKNOWN,
-            ends: UNKNOWN,
             whole: false,
         }
     }
@@ -170,7 +164,7 @@ const READERS: u64 = 11;
 /// The least bytes of a tile in the file: a gzip member of one byte.
 const LEAST_TILE: u64 = 20;
 
-/// What the check keeps: 96 bytes per region, 12 bytes and a bit per node, 16 bytes per tile;
+/// What the check keeps: 80 bytes per region, 12 bytes and a bit per node, 16 bytes per tile;
 /// 128 bytes for each child that one parent may have in the matrix; and the chunks of the
 /// arrays that it reads side by side.
 struct Dense {
@@ -252,7 +246,7 @@ impl<S: ByteSource> MapReader<S> {
     /// what the arrays of a file may still say against one another, among them the
     /// statistics of a layer's regions that have no children, and every `region.m2`.
     ///
-    /// Through `memory`, before it reads the first tile, it reserves 96 bytes per region,
+    /// Through `memory`, before it reads the first tile, it reserves 80 bytes per region,
     /// 12 bytes and a bit per node, 16 bytes per tile, 128 bytes for each of at most 65,535
     /// regions in a map with a matrix, and eleven times the largest chunk of an array. Beside
     /// that it holds one tile or chunk as it decodes, a leaf directory of each level, and of
@@ -325,6 +319,13 @@ fn digest(words: &[u64]) -> u64 {
     words.iter().fold(3, |h, &w| mix(w, h))
 }
 
+/// A hash of what the label of a region says: its short name, or how many small regions it is.
+fn says(name: &str, merged: u32) -> u64 {
+    let mut h = DefaultHasher::new();
+    h.write(name.as_bytes());
+    digest(&[h.finish(), merged.into()])
+}
+
 /// Whether every byte is zero: the value 0 of any type.
 fn is_zero(bytes: &[u8]) -> bool {
     bytes.iter().all(|&b| b == 0)
@@ -332,4 +333,4 @@ fn is_zero(bytes: &[u8]) -> bool {
 
 // The figures of the docs of `verify`: a region has room for two numbers beside its row. They
 // are less where a `u64` has 4 bytes of alignment.
-const _: () = assert!(size_of::<Region>() <= 80 && size_of::<Joined>() <= 128);
+const _: () = assert!(size_of::<Region>() <= 64 && size_of::<Joined>() <= 128);

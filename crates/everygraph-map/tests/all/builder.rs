@@ -9,6 +9,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 
+use everygraph_community::map::measure::Counted;
 use everygraph_community::map::{MapOptions, SuperLevel};
 use everygraph_core::{
     Budget, ByteSource, InsufficientBudget, Memory, MemoryAccountant, MemoryKind, MemorySource, par,
@@ -16,7 +17,7 @@ use everygraph_core::{
 use everygraph_io::faults::{FaultPlan, Faults, Faulty};
 use everygraph_map::builder::{BuildError, LeftOut, Plan, Request, build};
 use everygraph_map::egmap::{
-    EgmapError, LayoutKind, Line, Metadata, Origin, Region, RegionKind, Source, Tile,
+    EgmapError, LayoutKind, Metadata, Origin, Region, RegionKind, Source, Weight,
 };
 use everygraph_oracle::rng::SplitMix64;
 use everygraph_oracle::tier::tier;
@@ -71,12 +72,6 @@ fn same(name: &str, file: &[u8], map: &Map) {
         assert_eq!(found.cover, expected.cover, "{name}: {at:?}");
         let rows = found.regions.iter().zip(&expected.regions);
         rows.for_each(|(a, b)| assert_eq!(a, b, "{name}: {at:?}"));
-        let line = |t: &Tile, l: &Line| {
-            let text = t.strings[l.text as usize].clone();
-            (t.regions[l.region as usize].id, text, l.z_on)
-        };
-        let rows = found.lines.iter().zip(&expected.lines);
-        rows.for_each(|(a, b)| assert_eq!(line(found, a), line(expected, b), "{name}: {at:?}"));
         let rows = found.nodes.iter().zip(&expected.nodes);
         rows.for_each(|(a, b)| assert_eq!(a, b, "{name}: {at:?}"));
         assert!(found == expected, "{name}: {at:?}");
@@ -228,6 +223,14 @@ fn a_map_says_what_it_is_of() {
         let map = open(m.map(&[1], &Memory::unlimited()).0).unwrap();
         let metadata = map.metadata();
         let source = &metadata.source;
+        for (counted, weight) in [
+            (Counted::Pairs, Weight::Pairs),
+            (Counted::Events, Weight::Events),
+        ] {
+            let file = m.map_by(&counted, &[1], &Memory::unlimited()).0;
+            let said = open(file).unwrap().metadata().source.weight.clone();
+            assert_eq!(said, Some(weight));
+        }
         let Origin::Result {
             operation,
             column,
@@ -247,6 +250,7 @@ fn a_map_says_what_it_is_of() {
             directed,
             view: None,
             hierarchy: source.hierarchy.clone(),
+            weight: Some(Weight::Sum("fee".into())),
             layout: LayoutKind::NestedDiscs,
             engine: "everygraph test".into(),
             seed: 7,
@@ -254,6 +258,11 @@ fn a_map_says_what_it_is_of() {
         assert_eq!(*source, expected);
         let said = [&metadata.name, &metadata.description, &metadata.attribution];
         assert_eq!(said, ["a graph", "its map", "a test"]);
+        // Nobody computed how strong a split is: the map does not say that one is strong.
+        assert!(!metadata.levels.is_empty());
+        assert!(metadata.levels.iter().all(|level| level.weak.is_none()));
+        let mut arrays = map.sections().iter();
+        assert!(arrays.all(|s| !s.name.starts_with("regions.split")));
     }
 }
 
@@ -269,15 +278,50 @@ fn a_map_holds_the_same_on_each_platform() {
             .map(|(_, m)| digest(m.map(&[1, 4], &Memory::unlimited()).0));
         digests.fold(0, |all: u64, d| all.rotate_left(1) ^ d)
     };
-    let expected = [0xDF9C_5159_2276_B29F, 0x6A17_707E_335C_94F1];
+    let expected = [0x4034_B40A_7E30_7099, 0xC198_B111_28AE_9859];
     assert_eq!([false, true].map(of), expected);
+}
+
+/// Two graphs with a node a little above the middle of its group, or of the highest point of one. Its
+/// name is below the label of the group, and would go up into it as the map grows: in the first
+/// where the name comes after the label, in the second where it comes before.
+pub fn rising() -> [Mapped; 2] {
+    let of = |seed, n, rows, o: &MapOptions| {
+        Mapped::new(Graph::new(n, false, &random(n, rows, seed)), None, o)
+    };
+    [
+        of(262, 550, 1100, &MapOptions::default()),
+        of(3007, 350, 816, &small()),
+    ]
+}
+
+/// The first 256 children of the root have a hue, and those after them have none (§ 3.2).
+#[test]
+fn the_children_of_the_root_past_the_256th_are_grey() {
+    let rows: Vec<_> = (0..300).map(|v| (2 * v, 2 * v + 1, 1)).collect();
+    let o = MapOptions {
+        fan_out: 2..=400,
+        super_level: SuperLevel::Never,
+        ..MapOptions::default()
+    };
+    let m = Mapped::new(Graph::new(600, false, &rows), None, &o);
+    let (file, _) = m.map(&[1], &Memory::unlimited());
+    let expected = m.expected(&file, &[1]);
+    let tops: BTreeMap<u32, u8> = (expected.tiles.iter().flat_map(|t| &t.regions))
+        .filter(|g| g.depth == 1)
+        .map(|g| (g.id, g.colour))
+        .collect();
+    assert_eq!(tops.len(), 300);
+    assert!(tops.iter().all(|(&g, &colour)| (colour == 9) == (g > 256)));
+    same("300 groups", &file, &expected);
+    open(file).unwrap().verify(&bounded()).unwrap();
 }
 
 /// The same on random graphs, whose maps have what the small ones have not: aggregates, tiles
 /// that a region covers, labels that meet. The whole-file check finds no fault in them.
 #[test]
 fn a_random_map_is_what_the_specification_gives() {
-    let (mut aggregates, mut covered, mut lines) = (0, 0, 0);
+    let (mut aggregates, mut covered, mut labels) = (0, 0, 0);
     for seed in 0..tier().pick(8, 50, 1000) {
         let n = 10 + (seed * 37 % 400) as u32;
         let rows = random(n, n * (1 + (seed % 5) as u32), seed);
@@ -292,10 +336,14 @@ fn a_random_map_is_what_the_specification_gives() {
             let aggregate = |r: &&Region| r.kind == RegionKind::Aggregate;
             aggregates += t.regions.iter().filter(aggregate).count();
             covered += usize::from(t.cover > 0);
-            lines += t.lines.len();
+            labels += t.regions.iter().filter(|g| g.z_on.is_some()).count();
         }
     }
-    let seen = [aggregates, covered, lines];
+    for m in rising() {
+        let (file, _) = m.map(&[3, 1, 2], &Memory::unlimited());
+        same("a name that rises", &file, &m.expected(&file, &[3, 1, 2]));
+    }
+    let seen = [aggregates, covered, labels];
     assert!(seen.iter().all(|&n| n > 0), "{seen:?}");
 }
 
@@ -606,13 +654,13 @@ fn a_leaf_of_any_size_is_built_within_the_plan() {
     assert_eq!(map.metadata().undrawn_nodes, 0);
     let all = tiles(&map);
     let most = all.iter().map(|t| t.encode().unwrap().len()).max();
-    assert!(most.unwrap() <= 1_033_451, "a tile of {most:?} bytes");
+    assert!(most.unwrap() <= 1_021_946, "a tile of {most:?} bytes");
     let first = &all[0];
-    let line = first
-        .lines
+    let names = first
+        .regions
         .iter()
-        .map(|l| &first.strings[l.text as usize][..]);
-    assert_eq!(line.collect::<Vec<_>>(), [short(&name(0))]);
+        .map(|g| &first.strings[g.name as usize][..]);
+    assert_eq!(names.collect::<Vec<_>>(), [short(&name(0))]);
 }
 
 /// A build through a scratch space, whose operations and those of the map `faults` counts: what

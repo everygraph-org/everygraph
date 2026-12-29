@@ -7,7 +7,7 @@ import type { Called } from "../words.ts";
 import type { Amounts } from "./amounts.ts";
 import { Known } from "./known.ts";
 import type { Area, Drawn, LineLayer, Lit, Name, Overview, Placed, Tiles } from "./line.ts";
-import { calledNode, calledRegion, mainsOf, type Main } from "./names.ts";
+import { calledNode, calledRegion, mainsOf, splitOf, type Main, type Split } from "./names.ts";
 import { overviewOf, placed } from "./overview.ts";
 import type { Sums } from "./sums.ts";
 import { Tree, type Inside } from "./tree.ts";
@@ -21,6 +21,7 @@ export class Places implements LineLayer {
   readonly #called: Readonly<Record<Name["kind"], Known<Called>>>;
   readonly #homes: Known<number>;
   readonly #mains: Known<readonly Main[]>;
+  readonly #splits: Known<Split | null>;
   /** Under the number 0. */
   readonly #overview: Known<Overview>;
 
@@ -35,6 +36,7 @@ export class Places implements LineLayer {
     };
     this.#homes = new Known(async (id, stop) => tree.homeOf(Number((await source.values("order.inverse", id, id + 1, stop))[0])), changed);
     this.#mains = new Known((id, stop) => mainsOf(source, tree, id, stop), changed);
+    this.#splits = new Known((id) => splitOf(source, tree, id), changed);
     this.#overview = new Known((_, stop) => overviewOf(source, tree, amounts, stop), changed);
   }
 
@@ -64,6 +66,10 @@ export class Places implements LineLayer {
     return this.#mains.get(id);
   }
 
+  split(id: number): Split | null | undefined {
+    return this.#splits.get(id);
+  }
+
   way({ x, y }: { readonly x: number; readonly y: number }, least: number): readonly Placed[] | undefined {
     const way: Placed[] = [];
     for (let id = 0; this.#nodes > 0;) {
@@ -79,11 +85,11 @@ export class Places implements LineLayer {
   }
 
   sweep(): void {
-    for (const known of [this.insides, this.#homes, this.#mains, ...Object.values(this.#called)]) known.sweep();
+    for (const known of [this.insides, this.#homes, this.#mains, this.#splits, ...Object.values(this.#called)]) known.sweep();
   }
 
   protected get all(): readonly Known<unknown>[] {
-    return [this.insides, this.#overview, this.#homes, this.#mains, ...Object.values(this.#called)];
+    return [this.insides, this.#overview, this.#homes, this.#mains, this.#splits, ...Object.values(this.#called)];
   }
   get isSettled(): boolean {
     return this.all.every((known) => known.isSettled);

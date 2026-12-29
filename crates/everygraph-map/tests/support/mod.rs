@@ -10,6 +10,7 @@
 
 pub mod fixtures;
 pub mod framing;
+pub mod hues;
 pub mod labels;
 pub mod map;
 pub mod raw;
@@ -17,7 +18,7 @@ pub mod tree;
 
 use everygraph_core::MemorySource;
 use everygraph_map::egmap::{
-    EgmapError, Line, MapReader, Node, Region, RegionKind, TILE_PX, Tile, ZoomRule,
+    EgmapError, MapReader, Node, Region, RegionKind, TILE_PX, Tile, ZoomRule,
 };
 use everygraph_oracle::rng::SplitMix64;
 
@@ -100,7 +101,7 @@ pub fn covers((x, y, r): Disc, z: u8, tx: u32, ty: u32) -> bool {
 /// renumbers what refers to them.
 pub fn sort_strings(tile: &mut Tile) {
     let used = tile.nodes.iter().map(|v| v.name);
-    let used = used.chain(tile.lines.iter().map(|l| l.text));
+    let used = used.chain(tile.regions.iter().map(|g| g.name));
     let mut sorted: Vec<String> = used.map(|i| tile.strings[i as usize].clone()).collect();
     sorted.sort();
     sorted.dedup();
@@ -108,8 +109,8 @@ pub fn sort_strings(tile: &mut Tile) {
     for v in &mut tile.nodes {
         v.name = at(&tile.strings[v.name as usize]);
     }
-    for a in &mut tile.lines {
-        a.text = at(&tile.strings[a.text as usize]);
+    for g in &mut tile.regions {
+        g.name = at(&tile.strings[g.name as usize]);
     }
     tile.strings = sorted;
 }
@@ -149,30 +150,57 @@ pub fn random_tile(rng: &mut SplitMix64, z: u8, regions: usize, nodes: usize) ->
         id += 1 + rng.below(1000) as u32;
         let (x, y) = point(rng);
         let zmin = rng.below(u64::from(z) + 1) as u8;
+        let kind = kinds[rng.below(8) as usize];
+        let is_many = matches!(kind, RegionKind::Aggregate | RegionKind::Other);
+        let merged = if is_many {
+            1 + rng.below(5000) as u32
+        } else {
+            0
+        };
+        let z_on = later(rng, zmin).filter(|&q| q <= 80);
+        // The changes of the label after it comes, and its end after these.
+        let mut later = |after: Option<u8>| {
+            let next = after.map(|q| q + rng.below(5) as u8);
+            next.filter(|&q| q <= 80 && rng.below(3) > 0)
+        };
+        let (z_full, z_top) = (later(z_on), later(z_on));
+        let last = z_full.max(z_top).max(z_on);
+        let z_edge = later(last.map(|q| q + 1));
+        let z_off = later(z_edge.max(last).map_or(Some(9), |q| Some(q + 1)));
         tile.regions.push(Region {
             id,
             x,
             y,
             r: w * between(rng, 1e-6, 0.6),
+            name: 0,
+            merged,
             nodes: 1 + (rng.next_u64() >> 1),
-            kind: kinds[rng.below(8) as usize],
-            colour: rng.below(6) as u8,
+            kind,
+            colour: rng.below(10) as u8,
             depth: 1 + rng.below(255) as u8,
             zmin,
             z_nodes: Some(z + rng.below(3) as u8).filter(|&z| z <= 16),
-            z_top: later(rng, zmin),
-            z_off: None,
+            z_on,
+            z_full,
+            z_top,
+            z_edge,
+            z_off,
         });
-        // After it goes to the top, and after the lines of this tile.
-        let g = tile.regions.last_mut().unwrap();
-        let least = g.z_top.unwrap_or(0).max(4 * z + 1) + 1;
-        g.z_off = Some(least + rng.below(4) as u8).filter(|&q| q <= 80);
     }
     let words = ["", "a", "Ünïcødé", "0x1f", "名前"];
+    // The first one is the empty text, the name of a region without one.
     tile.strings = (0..1 + rng.below(8) as usize)
         .map(|i| words[i % 5].repeat(1 + i / 3))
         .collect();
     let strings = tile.strings.len() as u64;
+    for g in &mut tile.regions {
+        if g.z_on.is_some() && g.merged == 0 {
+            g.name = rng.below(strings) as u32;
+            // A label without a name has no long form.
+            let is_named = !tile.strings[g.name as usize].is_empty();
+            g.z_full = g.z_full.filter(|_| is_named);
+        }
+    }
     let mut nid = 0_u32;
     for _ in 0..nodes {
         nid += 1 + rng.below(10) as u32;
@@ -188,22 +216,11 @@ pub fn random_tile(rng: &mut SplitMix64, z: u8, regions: usize, nodes: usize) ->
             r: w * between(rng, 1e-7, 0.05),
             name: rng.below(strings) as u32,
             degree: rng.next_u64() >> rng.below(64),
-            colour: rng.below(6) as u8,
+            colour: rng.below(10) as u8,
             zmin,
             z_on,
             z_below: below.filter(|&q| q <= 80 && rng.below(4) > 0),
         });
-    }
-    for (row, g) in tile.regions.iter().enumerate() {
-        let mut z_on = 4 * g.zmin;
-        for _ in 0..rng.below(4) {
-            z_on += rng.below(u64::from(4 * z + 1 - z_on) + 1) as u8;
-            tile.lines.push(Line {
-                region: row as u32,
-                text: rng.below(strings) as u32,
-                z_on,
-            });
-        }
     }
     sort_strings(&mut tile);
     tile

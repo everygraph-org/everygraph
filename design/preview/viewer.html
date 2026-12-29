@@ -842,14 +842,8 @@ LT[3] = root.kids.reduce((s, c) => s + c.kids.reduce((t, d) => t + (d.kind === '
 LT[4] = Math.round(LT[3] * 13.7); LT[5] = Math.round(LT[4] * 9.2); LT[6] = Math.round(LT[5] * 6.4);
 
 /* ---------- region colouring ----------
-   A hue family per top-level region (../system/pages/assets/region-family.js). Regions that touch never share an anchor.
-   Neighbours are circles closer than about one packing gap. */
-const REGION = (function () {
-  const K = root.kids, k = K.length, adj = K.map(() => new Set()), mx = Math.max.apply(null, K.map(c => c.r));
-  const link = (i, j) => { if (!adj[i].has(j)) { adj[i].add(j); adj[j].add(i); } };
-  for (let i = 0; i < k; i++) for (let j = i + 1; j < k; j++) { const gap = Math.hypot(K[i].x - K[j].x, K[i].y - K[j].y) - K[i].r - K[j].r; if (gap < 1.6 * (.07 * (K[i].r + K[j].r) + .15 * mx)) link(i, j); }
-  return { adj: adj.map(a => Array.from(a)) };
-})();
+   A hue family per top-level region (../system/pages/assets/region-family.js). Regions that touch never share an anchor. */
+const REGION = { adj: RegionFamily.touching(root.kids) };
 /* An aggregate, and a region whose most common label is "none", takes the neutral: colour does not name what has no name. */
 root.kids.forEach(c => { c.neutral = c.kind === 'aggregate' || c.cat === 4; });
 /* Weak splits: the stored flag of a split whose parts do not shorten the description length (#456).

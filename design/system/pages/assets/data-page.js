@@ -53,8 +53,7 @@ function sepOf(p) {
 }
 
 /* ---------- the sample map: adjacency of the top-level regions and their colours ---------- */
-const TOPS = root.kids, NT = TOPS.length, ADJ = TOPS.map(() => []), EDGES = [];
-for (let i = 0; i < NT; i++) for (let j = i + 1; j < NT; j++) { const gap = Math.hypot(TOPS[i].x - TOPS[j].x, TOPS[i].y - TOPS[j].y) - TOPS[i].r - TOPS[j].r; if (gap < 90) { ADJ[i].push(j); ADJ[j].push(i); EDGES.push([i, j]); } }
+const TOPS = root.kids, ADJ = RegionFamily.touching(TOPS), EDGES = ADJ.flatMap((a, i) => a.filter(j => j > i).map(j => [i, j]));
 /* a hue family per top-level region (region-family.js): nine anchors --d1…--d9, --d10 for aggregates and regions whose
    most common label is "none"; the invented weak splits are those of the unlabelled clusters */
 TOPS.forEach(c => { c.neutral = c.kind === 'aggregate' || c.cat === 4; c.weakSplit = /^Unlabelled cluster/.test(c.name); });
@@ -194,12 +193,13 @@ function drawMap(el, o) {
     const named = isNamed(n), nm = shortTitle(n), cnt = num(n.n), isSel = n === sel;
     const plain = !fillMode || it.e > .5, ink = plain ? 'var(--map-ink)' : onFill(fillHex(n)), ink2 = plain ? 'var(--ink-2)' : ink, halo = plain;
     const lr = it.s; if (lr >= 330 || lr < 11) continue;    // its contents carry the names
-    const pri = 1e5 - 1e4 * n.depth + lr + (isSel ? 2e4 : 0), title = named ? nm.length > 24 ? nm.slice(0, 23).trimEnd() + '…' : nm : '#' + (n.idx + 1);
-    const name = [{ t: title, f: named ? FS(600, 12) : FM(500, 12), c: ink }], count = showCount ? [{ t: cnt, f: FM(400, 12), c: ink2 }] : null, open = it.e > .5 && !fillMode;
+    const pri = 1e5 - 1e4 * n.depth + lr + (isSel ? 2e4 : 0), title = named ? nm.length > 24 ? nm.slice(0, 23).trimEnd() + '…' : nm : cnt + ' nodes';
+    const name = [{ t: title, f: FS(600, 12), c: ink }], count = showCount && named ? [{ t: cnt, f: FM(400, 12), c: ink2 }] : null, open = it.e > .5 && !fillMode;
+    const row = [count ? name.concat(count) : name];
+    if (open && lr >= 60 && lineW(row[0]) <= 2 * lr) { labels.push({ x: it.px, y: it.py - lr, lines: row, a: it.a, pri: pri + 1, halo, of: n.id }); }
     for (const v of [count && [name, count], [name]]) {
-      if (!v) continue; const w = Math.max(...v.map(lineW));
-      if (open && lr >= 60 && w <= 1.25 * lr) { labels.push({ x: it.px, y: it.py - lr + 6 + v.length * 7.8, lines: v, a: it.a, pri, halo }); break; }
-      if (fitBlock(v, lr)) { labels.push({ x: it.px, y: it.py, lines: v, a: it.a, pri, halo }); break; }
+      if (!v) continue;
+      if (fitBlock(v, lr)) { labels.push({ x: it.px, y: it.py, lines: v, a: it.a, pri, halo, of: n.id }); break; }
     }
   }
   const onPath = pd ? new Set(pd.nodes) : null, linkTop = new Set(L.slice(0, 6).map(l => l.t));
@@ -211,15 +211,18 @@ function drawMap(el, o) {
     if (m && m.label && !onlyCount) line.push({ t: m.label, f: FS(400, 12), c: 'var(--muted)' });
     labels.push({ x: d.px, y: d.py + d.ds + (isSel ? 16 : 9), own: d.n.id, lines: [line], a: d.a, pri: d.ds + (isSel ? 1e6 : 0) + (n.id === o.hover ? 5e3 : 0) + (linkTop.has(n) ? 3e3 : 0), halo: true });
   }
-  labels.sort((a, b) => b.pri - a.pri); const placed = fixed.slice(); let dropped = 0;
+  labels.sort((a, b) => b.pri - a.pri); const placed = fixed.slice(), has = new Set(); let dropped = 0;
   for (const d of dots) if (d.ds >= 4 && d.a > .3) placed.push([d.px - d.ds, d.py - d.ds, d.px + d.ds, d.py + d.ds, d.n.id]);
+  /* a region has a second place, in the middle, where the outline has no room */
   for (const l of labels) {
-    let w = 0, h = 0; for (const line of l.lines) { w = Math.max(w, lineW(line)); h += fsize(line[0].f) * 1.3; } l.w = w; l.h = h; l.ok = false; const pad = 3;
+    l.ok = false; if (l.of !== undefined && has.has(l.of)) continue;
+    let w = 0, h = 0; for (const line of l.lines) { w = Math.max(w, lineW(line)); h += fsize(line[0].f) * 1.3; } l.w = w; l.h = h; const pad = 3;
     for (const c of [[0, 0]].concat((l.alt || []).map(dy => [0, dy]))) {
       const dx = c[0], dy = c[1], x0 = l.x + dx - w / 2 - pad, y0 = l.y + dy - h / 2 - 2, x1 = l.x + dx + w / 2 + pad, y1 = l.y + dy + h / 2 + 2; if (x1 < 4 || x0 > W - 4 || y1 < 0 || y0 > H) break;
       if (x0 < -w * .35 || x1 > W + w * .35) break;
       if (!placed.some(p => (p[4] === undefined || p[4] !== l.own) && x0 < p[2] && x1 > p[0] && y0 < p[3] && y1 > p[1])) { l.ok = true; l.x += dx; l.y += dy; placed.push([x0, y0, x1, y1]); break; }
     }
+    if (l.ok && l.of !== undefined) has.add(l.of);
     if (!l.ok) dropped++;
   }
   const lab = [];
@@ -320,7 +323,7 @@ $$('[data-regionmap]').forEach(el => frame(el, { H: 372, color: el.dataset.regio
   const rows = ['light', 'dark'].map(th => '<tr><td>' + th + '</td>' + VIS.map(([k]) => { const o = m[th][k || 'normal'], g = grade(o.d, k); return '<td class="num' + (g === 'err' ? ' fail' : '') + '">' + o.d.toFixed(1) + gradeMark(g) + '<br><span class="muted small">' + esc(pn(o.pair)) + '</span></td>'; }).join('') + '<td class="num">' + m[th].contrast.toFixed(2) + '</td></tr>');
   html('region-table', '<table class="t"><thead><tr><th>Theme</th><th class="num">Normal (floor 15)</th><th class="num">Protanopia (8)</th><th class="num">Deuteranopia (8)</th><th class="num">Tritanopia (8)</th><th class="num">Lowest contrast on the canvas</th></tr></thead><tbody>' + rows.join('') + '</tbody></table>');
   const hued = TOPS.filter(t => t.famSlot >= 0), used = new Set(hued.map(t => t.famSlot)).size;
-  html('region-facts', 'The sample map has <b class="num">' + NT + '</b> top-level regions and <b class="num">' + EDGES.length + '</b> pairs that touch. <b class="num">' + hued.length + '</b> regions take <b class="num">' + used + '</b> of the nine anchors; <span class="num">' + (NT - hued.length) + '</span> are grey (an aggregate, and the regions whose most common label is “none”). Touching pairs with the same colour: <span class="num">' + m.light.same + '</span>, both grey, told apart by their names and outlines.');
+  html('region-facts', 'The sample map has <b class="num">' + TOPS.length + '</b> top-level regions and <b class="num">' + EDGES.length + '</b> pairs that touch. <b class="num">' + hued.length + '</b> regions take <b class="num">' + used + '</b> of the nine anchors; <span class="num">' + (TOPS.length - hued.length) + '</span> are grey (an aggregate, and the regions whose most common label is “none”). Touching pairs with the same colour: <span class="num">' + m.light.same + '</span>, both grey, told apart by their names and outlines.');
 })();
 
 /* =====================================================================
@@ -453,7 +456,7 @@ html('width-legend', (function () { const most = 1e6, ws = [[1, .25], [1e2, .35]
    ===================================================================== */
 (function labelsSec() {
   const few = new Set(['0', '2', '0.0', '0.3', '2.0']);
-  for (const [id, o] of [['lab-counts', {}], ['lab-honest', { namedFn: n => few.has(n.id) }]]) { const el = byId(id); if (el) frame(el, Object.assign({ H: 330, caption: false }, o)); }
+  for (const [id, o] of [['lab-counts', {}], ['lab-honest', { namedFn: n => few.has(n.id) }]]) { const el = byId(id); if (el) frame(el, Object.assign({ H: 470, caption: false }, o)); }
   const hz = byId('halo-demo'); if (hz) { const mk = (halo) => { const d = document.createElement('div'); hz.appendChild(d); const info = frame(d, { H: 230, at: '0', zf: 2.5, dx: 30, dy: -50, select: '0.9', linkCount: 14, caption: false, noChips: true }); if (!halo) d.querySelectorAll('.m-halo').forEach(t => t.classList.remove('m-halo')); const c = document.createElement('div'); c.className = 'xs muted cap2'; c.textContent = halo ? 'With the 3 px halo in the canvas colour' : 'Without the halo: links cut through the text'; d.appendChild(c); }; mk(true); mk(false); }
 })();
 

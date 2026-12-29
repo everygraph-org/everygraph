@@ -5,10 +5,12 @@
 use everygraph_core::{ByteSource, NodeArray, index, usize_of};
 
 use super::super::geometry::{ROOT, fills, inside, is_disc, size};
+use super::super::hues::{COLOURED, Top, colour, hues};
 use super::super::metadata::{LayoutKind, Origin};
+use super::super::names::short;
 use super::super::read::{MapReader, RegionNames};
 use super::super::{EgmapError, RegionKind, malformed};
-use super::{Dense, Region};
+use super::{Dense, Region, says};
 
 impl<S: ByteSource> MapReader<S> {
     /// The rules of the region table; fills the rows of `regions`, but for the first map
@@ -23,6 +25,7 @@ impl<S: ByteSource> MapReader<S> {
         let nested = self.metadata().source.layout == LayoutKind::NestedDiscs;
         let (mut communities, mut groups) = (false, false);
         let mut last = Region::default();
+        let mut tops = Vec::new();
         for i in 0..info.regions {
             let code = u8::try_from(kind.get(i)?).unwrap_or(u8::MAX);
             let k = RegionKind::from(code);
@@ -39,7 +42,8 @@ impl<S: ByteSource> MapReader<S> {
             if count > info.nodes {
                 return bad("has more nodes than the map");
             }
-            if (merged.get(i)? > 0) != matches!(k, RegionKind::Aggregate | RegionKind::Other) {
+            let merged = merged.id(i)?;
+            if (merged > 0) != matches!(k, RegionKind::Aggregate | RegionKind::Other) {
                 return bad("has merged regions that its kind does not have, or none");
             }
             if i == 0 {
@@ -85,11 +89,16 @@ impl<S: ByteSource> MapReader<S> {
                     ))
                 })?;
             let above = RegionKind::from(p.kind);
-            r.grey = p.grey
-                || matches!(
-                    k,
-                    RegionKind::Aggregate | RegionKind::Other | RegionKind::Ungrouped
-                );
+            if merged > 0 {
+                r.says = says("", merged);
+            }
+            if r.parent == 0 && tops.len() < COLOURED {
+                tops.push(Top {
+                    disc: r.disc,
+                    nodes: count,
+                    neutral: k.is_left_over(),
+                });
+            }
             // An aggregate holds the smaller super regions of one parent.
             let around = matches!(
                 above,
@@ -125,9 +134,13 @@ impl<S: ByteSource> MapReader<S> {
             ));
         }
         regions[0].whole = true;
+        let hues = hues(&tops);
         for i in 0..info.regions {
             let above = regions[usize_of(regions[index(i)].parent)];
-            regions[index(i)].whole = above.whole && above.is_split();
+            let r = &mut regions[index(i)];
+            r.whole = above.whole && above.is_split();
+            let kind = RegionKind::from(r.kind);
+            r.colour = colour(index(i), kind, r.parent, above.colour, &hues);
             let mate = partner.id(i)?;
             let sibling = regions.get(usize_of(mate)).is_some_and(|m| {
                 i > 0 && u64::from(mate) != i && m.parent == regions[index(i)].parent
@@ -138,10 +151,37 @@ impl<S: ByteSource> MapReader<S> {
                 )));
             }
         }
+        self.check_splits(regions)?;
         self.check_names(regions)
     }
 
-    fn check_names(&self, regions: &NodeArray<Region>) -> Result<(), EgmapError> {
+    /// What the map says of the strength of each split: 0 of a region without children (§ 5.3).
+    fn check_splits(&self, regions: &NodeArray<Region>) -> Result<(), EgmapError> {
+        let Some(mut weak) = self.optional("regions.split.weak") else {
+            return Ok(());
+        };
+        let of = |n: &str| self.array(&format!("regions.split.{n}"));
+        let mut bits = [of("with")?, of("without")?];
+        for (i, r) in (0..).zip(regions.iter()) {
+            let [with, without] = &mut bits;
+            let lengths = [with.float(i)?, without.float(i)?].map(|v| v.unwrap_or(-1.0));
+            let flag = weak.get(i)?;
+            let right = if r.children == 0 {
+                flag == 0 && lengths == [0.0; 2]
+            } else {
+                flag <= 1 && lengths.iter().all(|&v| v >= 0.0)
+            };
+            if !right {
+                return Err(malformed(format!(
+                    "regions.split says what cannot be of region {i}"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// The names of the regions, and what the label of one that has a name says.
+    fn check_names(&self, regions: &mut NodeArray<Region>) -> Result<(), EgmapError> {
         let Some(mut names) = RegionNames::new(self) else {
             let group = RegionKind::Group.code();
             return if regions.iter().any(|r| r.kind == group) {
@@ -151,7 +191,10 @@ impl<S: ByteSource> MapReader<S> {
             };
         };
         for i in 0..self.info().regions {
-            names.get(i)?;
+            let name = names.get(i)?;
+            if !name.is_empty() && regions[index(i)].says == 0 {
+                regions[index(i)].says = says(&short(&name), 0);
+            }
         }
         if names.fill()? {
             Ok(())

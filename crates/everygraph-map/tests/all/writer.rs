@@ -31,7 +31,7 @@ fn writer(info: MapInfo) -> MapWriter<Mem> {
 
 /// Adds tiles that are there already.
 fn add(w: &mut MapWriter<Mem>, tiles: &[Tile]) -> Result<(), EgmapError> {
-    w.add_tiles(tiles.len(), |i| Ok(Some(tiles[i].clone())))
+    w.add_tiles(tiles.len(), |i| Ok(tiles[i].clone()))
 }
 
 #[test]
@@ -190,13 +190,13 @@ fn a_map_of_the_same_format_holds_the_same() {
     let maps = [full(), directed(), summary(grouped(), 5)];
     let format = maps[0].metadata.to_json()["version"].clone();
     let expected = [
-        0x0D9E_48D9_92EB_8C63,
-        0x8074_C12B_D9DB_60AC,
-        0x5FB6_7AC4_8FAA_808E,
+        0xEF85_0DBD_2B28_AC42,
+        0xD75C_6BE6_4316_72F9,
+        0x87D3_334A_E900_1641,
     ];
     assert_eq!(
         (format, maps.map(|m| digest(m.write(64)))),
-        ("0.2".into(), expected)
+        ("0.3".into(), expected)
     );
 }
 

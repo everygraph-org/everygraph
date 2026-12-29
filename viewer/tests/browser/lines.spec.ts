@@ -13,7 +13,7 @@ test("the caption says how much the lines show, how much they do not, and how mu
   const first = "Distance is not a measurement · ";
   for (const [name, said] of [
     // The main measure of the first is a sum with amounts below 0, so no part of it is a share.
-    ["full", "14 of 16 connected pairs drawn: 46,788,071,981,706,464,933,243,385,227,157.306520422823493632 value · " +
+    ["full", "5 groups on the screen have a weak split · 14 of 16 connected pairs drawn: 46,788,071,981,706,464,933,243,385,227,157.306520422823493632 value · " +
       "587,987,074,413,580,187,656,902,900,595.109266041440567296 value left out · 6,011,606,879,705,158,310,628,658,696,595.031995677732241408 value inside closed groups · 47 nodes · 130 links"],
   ] as const) {
     await drawn(viewer, server, name, { hasOwnLines: true });

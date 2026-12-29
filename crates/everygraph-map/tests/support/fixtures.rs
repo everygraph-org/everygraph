@@ -5,13 +5,14 @@
 
 use std::iter::repeat_n;
 
-use everygraph_map::egmap::{LayerType, Line, Node, Origin, Region, RegionKind, Tile, tile_id};
+use everygraph_core::math::{cos, sin};
+use everygraph_map::egmap::{LayerType, Node, Origin, Region, RegionKind, Tile, Weight, tile_id};
 use serde_json::{Value, json};
 
 use super::labels::pixels;
 use super::map::{
     Map, Shape, TINY, add_category, add_layers, add_numbers, bare, chain, choose, city, corners,
-    crowd, lines_of, map_of, once, put_lines, pyramid, pyramid_of, set_names, summary,
+    crowd, map_of, once, pyramid, pyramid_of, set_names, summary,
 };
 use super::raw::Raw;
 use super::tree::{ROOT, Tree, is_new};
@@ -41,8 +42,25 @@ pub fn full() -> Map {
         names: Some(|i, _| format!("région {i}")),
         ..SHAPE
     });
+    // A weight that no measure of the map has.
+    map.metadata.source.weight = Some(Weight::Sum("rating".into()));
+    add_splits(&mut map);
     add_layers(&mut map);
     map
+}
+
+/// The strength of each split, with numbers that nobody computed.
+fn add_splits(map: &mut Map) {
+    let parents = map.u32s("regions.parent").clone();
+    let is_split = |g: usize| (1..parents.len()).any(|i| parents[i] as usize == g);
+    let of = |v: &dyn Fn(usize) -> f64| -> Vec<f64> {
+        let all = 0..parents.len();
+        all.map(|g| if is_split(g) { v(g) } else { 0.0 }).collect()
+    };
+    let weak = (0..parents.len()).map(|g| u8::from(is_split(g) && g % 2 == 1));
+    map.set("regions.split.weak", weak.collect::<Vec<_>>());
+    map.set("regions.split.with", of(&|g| 1000.5 + g as f64));
+    map.set("regions.split.without", of(&|g| 1200.25 - g as f64));
 }
 
 /// A view of a directed graph, a chosen set of nodes among its steps.
@@ -52,6 +70,7 @@ pub fn directed() -> Map {
         directed: true,
         ..SHAPE
     });
+    map.metadata.source.weight = Some(Weight::Events);
     choose(&mut map);
     map
 }
@@ -119,7 +138,7 @@ pub fn alone(nodes: &[Disc], pairs: &[(usize, usize)]) -> Map {
 }
 
 /// A community that is the whole graph and opens at zoom 1. Its nodes are drawn from zoom 2:
-/// until there it has its key and its outline, and neither from there on.
+/// until there it has its count and its outline, and neither from there on.
 pub fn opening() -> Map {
     let node = |i: usize| (1, (0.47 + 0.02 * i as f32, 0.5, 0.002), "node");
     let regions = [(0, KIND[0], ROOT), (0, KIND[1], (0.5, 0.5, 0.045))];
@@ -136,7 +155,7 @@ pub fn closed() -> Map {
 }
 
 /// Two communities of one radius, one of two nodes and one of one. The nodes are drawn from
-/// zoom 2, where the key and the outline of the second end; the first keeps its own.
+/// zoom 2, where the label and the outline of the second end; the first keeps its own.
 pub fn lone() -> Map {
     let regions = [
         (0, KIND[0], ROOT),
@@ -153,7 +172,7 @@ pub fn lone() -> Map {
 }
 
 /// A road network of 12 by 12 crossings: four communities, each cut into four. No node
-/// stands out, so each region has its key.
+/// stands out, so each region has its count alone.
 pub fn grid() -> Map {
     let mut regions = vec![(0, KIND[0], ROOT)];
     // The centre of a quarter of a square of half its side `s`.
@@ -303,6 +322,50 @@ pub fn meeting() -> Map {
     map_of(&Tree::of(&regions, &nodes), &once(&pairs), Shape::default())
 }
 
+/// 300 communities of one node: those after the 256th have no hue (§ 3.2).
+fn tops() -> Map {
+    let disc = |i: usize, r| {
+        (
+            0.12 + 0.04 * (i % 20) as f32,
+            0.2 + 0.04 * (i / 20) as f32,
+            r,
+        )
+    };
+    let mut regions = vec![(0, KIND[0], ROOT)];
+    regions.extend((0..300).map(|i| (0, KIND[1], disc(i, 0.01))));
+    let nodes: Vec<_> = (0..300).map(|i| (i + 1, disc(i, 0.005), "node")).collect();
+    map_of(&Tree::of(&regions, &nodes), &[], Shape::default())
+}
+
+/// Three communities. The names of all stand in the middle before what they hold is seen. Then that of
+/// the first goes to its outline. That of the second has no room there, for a node of the third is
+/// right above it: it goes to the top. The third is small.
+pub fn outlines() -> Map {
+    let regions = [
+        (0, KIND[0], ROOT),
+        (0, KIND[1], (0.26, 0.6, 0.2)),
+        (0, KIND[1], (0.72, 0.6, 0.2)),
+        (0, KIND[1], (0.72, 0.31, 0.09)),
+    ];
+    let mut nodes = Vec::new();
+    for (home, (x, y, r)) in regions.iter().map(|g| g.2).enumerate().skip(1) {
+        nodes.push((home, (x, y, 0.006), format!("hub {home}")));
+        // The last one has a node more in the place of one, below.
+        for i in 0..if home == 3 { 11 } else { 12_u8 } {
+            let turn = std::f64::consts::TAU * f64::from(i) / 12.0;
+            let [across, down] = [cos(turn), sin(turn)].map(|part| 0.7 * r * part as f32);
+            let place = (x - across, y + down, 0.004);
+            nodes.push((home, place, format!("node {home}-{i}")));
+        }
+    }
+    nodes.push((3, (0.72, 0.393, 0.004), "node 3-11".to_owned()));
+    let first = |home: usize| (home - 1) * 13;
+    let mut pairs = vec![(first(1), first(2)), (first(2), first(3))];
+    pairs.extend((1..=3).flat_map(|g| (1..13).map(move |i| (first(g), first(g) + i))));
+    let nodes: Vec<_> = nodes.iter().map(|(h, d, n)| (*h, *d, &n[..])).collect();
+    map_of(&Tree::of(&regions, &nodes), &once(&pairs), Shape::default())
+}
+
 /// Four pairs of nodes, each beside the other, whose names come as soon as both have room. Drawn as
 /// wide as their characters are, most of them lie on each other: the fonts of the viewer do not have
 /// all of these, and a figure has another width for each character than the builder counts.
@@ -433,9 +496,9 @@ pub fn fixtures() -> Vec<(&'static str, Vec<u8>)> {
         .with("attributes.age", 1, Some("attributes"))
         .with("time.events", 1, Some("time"))
         .with("search.tokens", 1, None);
-    // Block 5: the values of a layer, one byte for each node of the tile.
+    // Block 4: the values of a layer, one byte for each node of the tile.
     for (_, payload) in &mut full.tiles {
-        payload.extend(5_u32.to_le_bytes());
+        payload.extend(4_u32.to_le_bytes());
         payload.extend(1_u32.to_le_bytes());
         payload.extend(8_u64.to_le_bytes());
         payload.extend([3, 0, 0, 0, 0, 0, 0, 0]);
@@ -469,6 +532,8 @@ pub fn fixtures() -> Vec<(&'static str, Vec<u8>)> {
         ("meeting", meeting().write(64)),
         ("beside", beside().write(64)),
         ("touching", touching().write(64)),
+        ("outlines", outlines().write(64)),
+        ("tops", tops().write(64)),
         ("uneven", uneven().write(64)),
         ("crowd", crowd(65_536).write(1 << 14)),
         ("grid", grid().write(256)),
@@ -482,7 +547,7 @@ pub fn fixtures() -> Vec<(&'static str, Vec<u8>)> {
             alone(&[node(0.2, 0.1), node(0.5, 0.1), node(0.8, 0.1)], &[]).write(64),
         ),
         ("opening", opening().write(64)),
-        // No node is drawn, so neither the outline nor the key ends.
+        // No node is drawn, so neither the outline nor the label ends.
         ("summary-of-one", summary(opening(), 5).write(64)),
         ("closed", closed().write(64)),
         ("lone", lone().write(64)),
@@ -512,19 +577,18 @@ pub fn later() -> Raw {
     // One region of a kind to come, wherever a tile draws it.
     let odd = map.info.regions as usize - 1;
     map.u8s("regions.kind")[odd] = 9;
-    let lines = lines_of(&map.tiles);
     for t in &mut map.tiles {
         for g in t.regions.iter_mut().filter(|g| g.id as usize == odd) {
             g.kind = RegionKind::Later(9);
         }
         uncover(t);
     }
-    put_lines(&mut map.tiles, &lines);
     map.tiles.retain(is_new);
     let raw = Raw::of(&map, 7).json(|m| {
         let s = &mut m["source"];
         s["layout"] = json!({"kind": "hyperbolic", "curvature": -1});
         s["hierarchy"] = json!({"from": "federation", "digest": 7});
+        s["weight"] = json!({"kind": "product", "of": ["a", "b"]});
         s["view"][0]["window"]["unit"] = "days".into();
         s["view"][0]["window"]["from"] = json!(2.5);
         s["view"][2] = json!({"sample": {"of": "edges", "share": 1e-2}});
@@ -547,21 +611,15 @@ pub fn later() -> Raw {
         .with("icons.shape", 1, Some("icons"))
 }
 
-/// Takes the covering region and its label out of a tile.
+/// Takes the covering region out of a tile.
 pub fn uncover(t: &mut Tile) {
     let cover = std::mem::take(&mut t.cover);
     take_region(t, cover);
 }
 
-/// Takes the region `id` and its label out of a tile, if it is there.
+/// Takes the region `id` out of a tile, if it is there.
 pub fn take_region(t: &mut Tile, id: u32) {
-    let Some(row) = t.regions.iter().position(|g| g.id == id) else {
-        return;
-    };
-    t.regions.remove(row);
-    t.lines.retain(|l| l.region as usize != row);
-    let after = t.lines.iter_mut().filter(|l| l.region as usize > row);
-    after.for_each(|l| l.region -= 1);
+    t.regions.retain(|g| g.id != id);
     sort_strings(t);
 }
 
@@ -627,6 +685,7 @@ fn sourced(out: &mut Refused, small: &Raw) {
         "source/directed",
         "source/view",
         "source/hierarchy",
+        "source/weight",
         "source/layout",
         "source/engine",
         "source/seed",
@@ -646,7 +705,7 @@ fn sourced(out: &mut Refused, small: &Raw) {
     for (name, what, path, value) in [
         ("format-other", "format is not", "format", json!("egmap")),
         ("version-1", OTHER, "version", json!("1.0")),
-        ("version-after", OTHER, "version", json!("0.3")),
+        ("version-after", OTHER, "version", json!("0.4")),
         ("version-0x", "version is not", "version", json!("0.x")),
         (
             "undrawn-more",
@@ -775,6 +834,25 @@ fn sourced(out: &mut Refused, small: &Raw) {
             "source/hierarchy/key",
             json!("00"),
         ),
+        (
+            "weight-text",
+            "weight is not",
+            "source/weight",
+            json!("pairs"),
+        ),
+        (
+            "weight-of-no-column",
+            "has no ",
+            "source/weight",
+            json!({"kind": "sum"}),
+        ),
+        (
+            "weight-of-pairs-with-a-column",
+            "column does not go with its",
+            "source/weight/column",
+            json!("rating"),
+        ),
+        ("weak-number", "weak is not", "levels/0/weak", json!(0)),
         (
             "layout-text",
             "layout is not",
@@ -1132,6 +1210,24 @@ fn listed(out: &mut Refused, small: &Raw, directed: &Raw, grouped: &Raw, summary
         "wrong type or length",
         small.clone().array("adjacency.loops", |a| a.bytes.clear()),
     );
+    let weak = vec![0; small.info.regions as usize];
+    raw(
+        "half-the-splits",
+        "is missing",
+        with_data(small, "regions.split.weak", 1, 1, &weak),
+    );
+    raw(
+        "lengths-without-a-weak-flag",
+        "is not of this map",
+        with_data(small, "regions.split.with", 8, 8, &weak.repeat(8)),
+    );
+    raw(
+        "weight-of-a-column",
+        "weight",
+        grouped
+            .clone()
+            .json(|m| m["source"]["weight"] = json!({"kind": "pairs"})),
+    );
     raw(
         "half-the-names",
         "is not of this map",
@@ -1262,6 +1358,7 @@ fn whole(out: &mut Refused, small: &Raw, directed: &Raw, grouped: &Raw) {
         Raw::of(&both, 4).json(|m| {
             m["source"]["hierarchy"] =
                 json!({"from": "column", "name": "c", "digest": "00".repeat(32)});
+            m["source"]["weight"] = Value::Null;
         }),
     );
     both.u8s("regions.kind")[1..].fill(RegionKind::Group.code());
@@ -1919,12 +2016,17 @@ fn drawn(raw: Take<'_>, small: &Raw) {
     };
     let regions = map.tiles.iter().flat_map(|t| &t.regions);
     let inner = twice(regions.filter(|g| g.zmin > 0).map(|g| g.id).collect());
+    let of = |id: u32| {
+        move |tiles: usize, edit: &dyn Fn(&mut Region)| {
+            let mut map = self::small();
+            let regions = map.tiles.iter_mut().flat_map(|t| &mut t.regions);
+            let same = regions.filter(|g| g.id == id);
+            same.take(tiles).for_each(edit);
+            Raw::of(&map, 64)
+        }
+    };
     let mut region = |name: &str, what, tiles: usize, edit: &dyn Fn(&mut Region)| {
-        let mut map = map.clone();
-        let regions = map.tiles.iter_mut().flat_map(|t| &mut t.regions);
-        let same = regions.filter(|g| g.id == inner);
-        same.take(tiles).for_each(edit);
-        raw(name, what, Raw::of(&map, 64));
+        raw(name, what, of(inner)(tiles, edit));
     };
     region("region-of-two-counts", "in a tile", 99, &|g| g.nodes += 1);
     region("region-of-another-depth", "in a tile", 99, &|g| {
@@ -1934,31 +2036,85 @@ fn drawn(raw: Take<'_>, small: &Raw) {
         g.kind = RegionKind::Super;
     });
     region("region-of-another-colour", "colour", 99, &|g| {
-        g.colour = (g.colour + 1) % 5;
+        g.colour = (g.colour + 1) % 9;
     });
-    region("region-grey", "colour", 99, &|g| g.colour = 5);
-    region("region-with-its-nodes-later", "its z_nodes", 99, &|g| {
-        g.z_nodes = g.z_nodes.map(|z| z + 1);
-    });
-    region("region-of-no-node", "its z_nodes", 99, &|g| {
-        g.z_nodes = None;
-    });
-    region("label-at-the-top-too-late", "the closest view", 99, &|g| {
-        (g.z_top, g.z_off) = (Some(80), None);
+    region("region-neutral", "colour", 99, &|g| g.colour = 9);
+    region("label-too-late", "the closest view", 99, &|g| {
+        (g.z_on, g.z_full, g.z_off) = (Some(80), None, None);
+        (g.z_top, g.z_edge) = (None, None);
     });
     region("region-too-early", "the zoom of § 3.1", 99, &|g| {
         g.zmin -= 1;
     });
-    region("region-of-two-labels", "different records", 1, &|g| {
-        let late = g.z_off.map_or(80, |off| off - 1);
-        g.z_top = g.z_top.map_or(Some(late), |_| None);
-    });
-    region("label-of-two-ends", "different records", 1, &|g| {
-        g.z_off = g.z_off.map_or(Some(80), |_| None);
-    });
     region("label-without-end", "does not end at its z_off", 99, &|g| {
         g.z_off = g.z_off.map_or(Some(80), |_| None);
     });
+    // The labels of one that says a name, and of one of small regions.
+    let regions = || map.tiles.iter().flat_map(|t| &t.regions);
+    let on = || regions().filter(|g| g.z_on.is_some());
+    let named = twice(
+        on().filter(|g| g.merged == 0 && g.name > 0)
+            .map(|g| g.id)
+            .collect(),
+    );
+    let merged = on().find(|g| g.merged > 0).unwrap().id;
+    // With another name in one tile.
+    let mut other = map.clone();
+    let is_named = |t: &&mut Tile| t.regions.iter().any(|g| g.id == named);
+    if let Some(t) = other.tiles.iter_mut().find(is_named) {
+        let name = t.strings.len() as u32;
+        t.strings.push("another".into());
+        for g in t.regions.iter_mut().filter(|g| g.id == named) {
+            g.name = name;
+        }
+        sort_strings(t);
+    }
+    let other = Raw::of(&other, 64);
+    raw("region-of-another-name", "says another name", other);
+    // A name that nothing in the file gives: of a region without a main member, and in a summary
+    // map, which has none.
+    let given = |mut map: Map, what: &dyn Fn(&str) -> bool| {
+        let mut count = 0;
+        for t in &mut map.tiles {
+            let name = t.strings.len() as u32;
+            for g in &mut t.regions {
+                if g.z_on.is_some() && g.merged == 0 && what(&t.strings[g.name as usize]) {
+                    g.name = name;
+                    count += 1;
+                }
+            }
+            if t.regions.iter().any(|g| g.name == name) {
+                t.strings.push("ann@example.org".into());
+                sort_strings(t);
+            }
+        }
+        assert!(count > 0);
+        Raw::of(&map, 64)
+    };
+    raw(
+        "name-without-a-main-node",
+        "says another name",
+        given(uneven(), &str::is_empty),
+    );
+    raw(
+        "name-in-a-summary",
+        "says another name",
+        given(summary(directed(), 3), &|_| true),
+    );
+    let mut named = |name: &str, what, tiles: usize, edit: &dyn Fn(&mut Region)| {
+        raw(name, what, of(named)(tiles, edit));
+    };
+    named("region-with-its-nodes-later", "its z_nodes", 99, &|g| {
+        g.z_nodes = g.z_nodes.map(|z| z + 1);
+    });
+    named("region-of-no-node", "its z_nodes", 99, &|g| {
+        g.z_nodes = None;
+    });
+    named("region-of-two-labels", "different records", 1, &|g| {
+        g.z_full = g.z_full.map_or(g.z_on, |_| None);
+    });
+    let edited = of(merged)(99, &|g| g.merged += 1);
+    raw("region-of-merged-regions", "small regions", edited);
     // A region with all that it holds, against the others in the same child of the root.
     raw("region-and-its-nodes-of-another-colour", "colour", {
         let mut map = map.clone();
@@ -1973,7 +2129,7 @@ fn drawn(raw: Take<'_>, small: &Raw) {
             let regions = regions.map(|g| &mut g.colour);
             let nodes = t.nodes.iter_mut().filter(|v| v.region == home);
             for colour in regions.chain(nodes.map(|v| &mut v.colour)) {
-                *colour = (*colour + 1) % 5;
+                *colour = (*colour + 1) % 9;
             }
         }
         Raw::of(&map, 64)
@@ -1988,7 +2144,7 @@ fn drawn(raw: Take<'_>, small: &Raw) {
         raw(name, what, Raw::of(&map, 64));
     };
     node("node-of-another-colour", "colour", 99, &|v| {
-        v.colour = (v.colour + 1) % 5;
+        v.colour = (v.colour + 1) % 9;
     });
     node(
         "node-of-another-degree",
@@ -2061,6 +2217,42 @@ fn drawn(raw: Take<'_>, small: &Raw) {
         Raw::of(&gone, 64),
     );
     tiles_of_a_map(raw, &map, inner, id);
+    // The strength of the split of the root, and that of a region without children.
+    let split = Raw::of(&full(), 64);
+    let last = split.info.regions as usize - 1;
+    for (name, array, i, value) in [
+        ("split-of-a-flag-2", "weak", 0, vec![2]),
+        ("split-of-no-children", "weak", last, vec![1]),
+        (
+            "split-of-less-than-no-bits",
+            "with",
+            0,
+            (-1.0_f64).to_le_bytes().into(),
+        ),
+        (
+            "bits-of-no-children",
+            "without",
+            last,
+            7.5_f64.to_le_bytes().into(),
+        ),
+    ] {
+        let poked = poke(&split, &format!("regions.split.{array}"), i, &value);
+        raw(name, "regions.split says what cannot be", poked);
+    }
+    // Another name than the one that a user gave the region.
+    let mut other = full();
+    let regions = other.tiles.iter_mut();
+    regions.for_each(|t| {
+        for s in &mut t.strings {
+            *s = s.replace("région", "regione");
+        }
+        sort_strings(t);
+    });
+    raw(
+        "region-of-a-name-of-nobody",
+        "says another name",
+        Raw::of(&other, 64),
+    );
     raw("undrawn-node-that-is-drawn", "undrawn_nodes is not", {
         small.clone().json(|m| m["undrawn_nodes"] = 1.into())
     });
@@ -2081,8 +2273,6 @@ fn drawn(raw: Take<'_>, small: &Raw) {
     };
     assert_eq!(t.regions[0].id, 1);
     t.regions.insert(row, within);
-    let after = t.lines.iter_mut().filter(|l| l.region as usize >= row);
-    after.for_each(|l| l.region += 1);
     raw(
         "region-that-fills-its-parent",
         "the zoom of § 3.1",
@@ -2103,9 +2293,10 @@ fn drawn(raw: Take<'_>, small: &Raw) {
     uncover(t);
     t.cover = outer.id;
     let row = t.regions.partition_point(|g| g.id < outer.id);
-    t.regions.insert(row, outer);
-    let after = t.lines.iter_mut().filter(|l| l.region as usize >= row);
-    after.for_each(|l| l.region += 1);
+    let name = t.strings.len() as u32;
+    t.strings.push(String::new());
+    t.regions.insert(row, Region { name, ..outer });
+    sort_strings(t);
     raw("cover-around-the-deepest", deeper, Raw::of(&map, 64));
     // By one step of a radius, in the first tile that has both; and all of one in the other, which
     // covers each tile that has it.
@@ -2200,7 +2391,7 @@ fn tiles_of_a_map(raw: Take<'_>, map: &Map, region: u32, node: u32) {
         "nothing begins in tile",
         Raw::of(&more, 64),
     );
-    // One that has not an entity, or a line, of the tile above it.
+    // One that has not an entity of the tile above it.
     let there = "which the one above it has there";
     let old = |t: &&mut Tile| t.regions.iter().any(|g| g.zmin < t.z && g.id != t.cover);
     raw("tile-without-an-old-region", there, {
@@ -2219,28 +2410,15 @@ fn tiles_of_a_map(raw: Take<'_>, map: &Map, region: u32, node: u32) {
             take_node(t, v);
         })
     });
-    let old = |l: &Line, z: u8| (l.z_on + 2) / 4 < z;
-    raw(
-        "tile-without-an-old-line",
-        "has not the lines of region",
-        edited(&|tiles| {
-            let has = |t: &&mut Tile| t.lines.iter().any(|l| old(l, t.z));
-            let t = tiles.iter_mut().rfind(has).unwrap();
-            let i = t.lines.iter().position(|l| old(l, t.z)).unwrap();
-            t.lines.remove(i);
-            sort_strings(t);
-        }),
-    );
 }
 
-/// The lines of the labels of regions.
+/// The labels of regions.
 fn labels_of_a_map(raw: Take<'_>) {
     // A label that lasts one quarter past the first of the reasons for which it ends (§ 3.4): the
-    // region is large, its nodes show and they are all that it says, or its main node has its name.
-    let mut longer = |name: &str, mut map: Map, reason: &dyn Fn(&Region, &[u32]) -> bool| {
-        let main = map.u32s("regions.main").clone();
+    // region is large, or its nodes show and they are all that it says.
+    let mut longer = |name: &str, mut map: Map, reason: &dyn Fn(&Region) -> bool| {
         let regions = map.tiles.iter().flat_map(|t| &t.regions);
-        let id = regions.filter(|g| reason(g, &main)).map(|g| g.id).next();
+        let id = regions.filter(|g| reason(g)).map(|g| g.id).next();
         let id = id.unwrap_or_else(|| panic!("{name}: no such region"));
         let tiles = map.tiles.iter_mut().flat_map(|t| &mut t.regions);
         let same = tiles.filter(|g| g.id == id);
@@ -2249,61 +2427,42 @@ fn labels_of_a_map(raw: Take<'_>) {
     };
     let large = |g: &Region| (0..=80).find(|&q| pixels(g.r.into(), q) >= RULE.label_off_px);
     let nodes = |g: &Region| g.z_nodes.map(|z| 4 * z);
-    longer("label-past-its-region", self::small(), &|g, _| {
+    longer("label-past-its-region", self::small(), &|g| {
         g.z_off.is_some() && g.z_off == large(g) && g.z_off != nodes(g)
     });
     let part = |g: &Region| g.kind == RegionKind::Subcommunity && g.nodes > 1;
-    longer("label-over-its-nodes", uneven(), &|g, _| {
+    longer("label-over-its-nodes", uneven(), &|g| {
         part(g) && g.z_off < large(g) && g.z_off == nodes(g)
     });
-    longer("label-over-its-node", lone(), &|g, _| {
+    longer("label-over-its-node", lone(), &|g| {
         g.nodes == 1 && g.z_off < large(g)
     });
-    longer("label-over-all-nodes", opening(), &|g, _| {
-        g.z_off < large(g)
-    });
-    longer(
-        "label-with-the-name-of-its-main-node",
-        meeting(),
-        &|g, main| main[3 * g.id as usize] != u32::MAX && g.z_off < large(g) && g.z_off > nodes(g),
-    );
+    longer("label-over-all-nodes", opening(), &|g| g.z_off < large(g));
     // What no encoder writes: a byte of a tile in the place of another.
     let map = self::small();
-    // The last line of a label that never stands at the top, in a tile with a name that comes.
-    let line = |t: &Tile| {
-        let low = |l: &&Line| t.regions[l.region as usize].z_top.is_none();
-        t.lines.iter().rfind(low).copied()
-    };
+    // A tile with a name that comes.
     let row = |t: &Tile| t.nodes.iter().position(|v| v.z_on > Some(0));
-    let mut tiles = map.tiles.iter();
-    let i = tiles.position(|t| line(t).is_some() && row(t).is_some());
-    let i = i.unwrap();
+    let i = map.tiles.iter().position(|t| row(t).is_some()).unwrap();
     let t = &map.tiles[i];
     let columns = |widths: &[usize], rows: usize| -> usize {
         widths.iter().map(|w| (w * rows).next_multiple_of(8)).sum()
     };
-    let regions = [4, 4, 4, 4, 8, 1, 1, 1, 1, 1, 1];
+    let regions = [4, 4, 4, 4, 4, 4, 8, 1, 1, 1, 1, 1, 1, 1, 1, 1];
     let z_off = 40 + columns(&regions, t.regions.len());
     let nodes = z_off + t.regions.len().next_multiple_of(8) + 16;
     let z_below = nodes + columns(&[4, 4, 4, 4, 4, 4, 8, 1, 1, 1], t.nodes.len());
-    let (line, row) = (line(t).unwrap(), row(t).unwrap());
+    let row = row(t).unwrap();
     for (name, what, at, byte) in [
-        ("label-off-past-the-last-quarter", "region 1", z_off, 81),
-        (
-            "line-where-its-label-is-off",
-            "not on at this zoom",
-            z_off + line.region as usize,
-            line.z_on,
-        ),
+        ("label-off-past-the-last-quarter", "region 2", z_off, 81),
         (
             "name-below-past-the-last-quarter",
-            "node 10",
+            "node 30",
             z_below + row,
             81,
         ),
         (
             "name-below-before-it-is-on",
-            "node 10",
+            "node 30",
             z_below + row,
             t.nodes[row].z_on.unwrap() - 1,
         ),
@@ -2313,30 +2472,6 @@ fn labels_of_a_map(raw: Take<'_>) {
         map.tiles[i].1[at] = byte;
         raw(name, what, map);
     }
-    // The first line of a region that has it in two tiles.
-    let mut two = self::small();
-    let first = |t: &Tile| Some(t.regions[t.lines.first()?.region as usize].id);
-    let ids: Vec<Option<u32>> = two.tiles.iter().map(first).collect();
-    let again = |i: &usize| ids[*i].is_some() && ids[i + 1..].contains(&ids[*i]);
-    let i = (0..ids.len()).find(again).unwrap();
-    let t = &mut two.tiles[i];
-    t.strings.push("~".into());
-    t.lines[0].text = t.strings.len() as u32 - 1;
-    sort_strings(t);
-    raw("line-of-two-texts", "different records", Raw::of(&two, 64));
-}
-
-/// Adds a line after those of the region at `row` of a tile.
-fn put_line(t: &mut Tile, row: usize, text: &str, z_on: u8) {
-    let at = t.lines.partition_point(|l| l.region as usize <= row);
-    t.strings.push(text.into());
-    let line = Line {
-        region: row as u32,
-        text: t.strings.len() as u32 - 1,
-        z_on,
-    };
-    t.lines.insert(at, line);
-    sort_strings(t);
 }
 
 /// Takes a node out of a tile, if it is there.

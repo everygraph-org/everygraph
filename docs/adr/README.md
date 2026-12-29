@@ -98,7 +98,7 @@ would change it. This index is the only list of the decisions.
 | [0017](0017-layout-disc-packing.md) | **The layout is nested discs at every size,** solved region by region and turned toward their links, with no option and no seed; distance between large regions means little | accepted | #1034, #1053 |
 | [0018](0018-data-tiles.md) | **A map is one file of data tiles, with every link beside them** in arrays; no pixels, no empty tile, a builder that keeps to a budget | accepted | #722, #1034, #77, #74 |
 | [0037](0037-what-a-map-says-of-its-data.md) | **A map says what its numbers count and where its parts come from:** exact named measures, any grouping, the view, layers from outside | accepted | #1037, #1126, #1031 |
-| [0043](0043-what-a-tile-shows.md) | **From far, a region shows the names of its main members.** The least size of what is drawn is the only limit of a tile | accepted | #77 |
+| [0043](0043-what-a-tile-shows.md) | **From far, a region shows the name of its main node.** The least size of what is drawn is the only limit of a tile | accepted | #77 |
 | [0040](0040-every-link-has-one-mark.md) | **Every link has one mark at every zoom:** a line, a band, inside a closed region, or counted as left out | accepted | #1145, #77 |
 | [0041](0041-viewer-package.md) | **The viewer is one package with no runtime dependency,** in WebGL 2: its tools, browsers, checks, modules and order of drawing | accepted | #77, #72, #1032, #1129 |
 | [0024](0024-visual-system.md) | **One visual system, Vernier,** for the viewer, the documents, the notebook, the terminal and figures | accepted | #77 |

@@ -59,19 +59,16 @@ fn tiles_of(px: f64) -> u64 {
     across.saturating_add(2).saturating_pow(2)
 }
 
-/// The most tiles in which a region begins, a line of its label or, in a leaf, one of its `nodes`
-/// nodes, which have the radius `radius` in its disc (§ 3.5).
+/// The most tiles in which a region begins or, in a leaf, one of its `nodes` nodes, which have the
+/// radius `radius` in its disc (§ 3.5).
 ///
 /// - The region and a node have less than twice the pixels of their threshold where they begin,
 ///   or lie in a region that opens there, which has less than twice [`ZoomRule::open_px`].
 /// - So the leaf is at most as many times larger than twice [`ZoomRule::node_px`] as it is larger
 ///   than a node; a node loses less than a pixel to the rounding of its place, also at zoom 16.
-/// - Its lines begin at three zooms, at most. At the last it has less than √2 times
-///   [`ZoomRule::label_off_px`]: a tile has the lines from half a zoom before its own on.
 ///
 /// [`ZoomRule::open_px`]: crate::egmap::ZoomRule::open_px
 /// [`ZoomRule::node_px`]: crate::egmap::ZoomRule::node_px
-/// [`ZoomRule::label_off_px`]: crate::egmap::ZoomRule::label_off_px
 fn begins(nodes: u32, children: u32, radius: f32) -> u64 {
     let open = 2.0 * RULE.open_px;
     let of_nodes = if children == 0 {
@@ -80,9 +77,7 @@ fn begins(nodes: u32, children: u32, radius: f32) -> u64 {
     } else {
         0
     };
-    let label = std::f64::consts::SQRT_2 * RULE.label_off_px;
-    let lines = [1.0, 2.0, 4.0].map(|less| tiles_of(label / less));
-    tiles_of(open) + lines.iter().sum::<u64>() + of_nodes
+    tiles_of(open) + of_nodes
 }
 
 /// The regions of one depth.
@@ -301,11 +296,6 @@ impl Regions {
     pub(super) fn positions(&self, g: usize) -> Range<usize> {
         let first = self.first[g] as usize;
         first..first + self.nodes[g] as usize
-    }
-
-    /// The rank of region `g`, not the root, among the children of its parent, from 1.
-    pub(super) fn rank(&self, g: usize) -> u32 {
-        id(g) - self.child[self.parent[g] as usize] + 1
     }
 
     /// The place in `leaves` of the leaf that holds map position `p`.

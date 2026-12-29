@@ -6,10 +6,11 @@
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
 
-use everygraph_map::egmap::{Line, Node, Region, RegionKind, Tile, tile_id};
+use everygraph_map::egmap::{Node, Region, RegionKind, Tile, tile_id};
 use everygraph_oracle::rng::SplitMix64;
 
-use super::labels::{Label, Labels, Texts, cut, key, short};
+use super::hues::{COLOURED, NEUTRAL, hues};
+use super::labels::{Label, Labels, Says, Texts, cut, short};
 use super::{Disc, RULE, between, covers, meets, size, sort_strings};
 
 /// A region of the tree.
@@ -51,11 +52,12 @@ pub struct Tree {
 }
 
 /// From which zoom each region and node is drawn (§ 3.1), 17 for none; and from which zoom
-/// what a region holds is.
+/// what a region holds is. And the colour of each region.
 pub struct Shown {
     pub regions: Vec<u8>,
     pub open: Vec<u8>,
     pub nodes: Vec<u8>,
+    pub colours: Vec<u8>,
 }
 
 impl Shown {
@@ -305,6 +307,7 @@ impl Tree {
                 .collect(),
             regions: zmin,
             open,
+            colours: self.colours(),
         }
     }
 
@@ -324,19 +327,20 @@ impl Tree {
         nested: bool,
     ) -> Drawn {
         let shown = self.shown();
-        let lines = (0..self.regions.len()).map(|g| {
-            let given = names.map(|n| n[g].as_str()).filter(|n| !n.is_empty());
-            let given: Vec<&str> = match given {
-                Some(name) => vec![name],
-                None => main[g].iter().map(|&v| &self.nodes[v].name[..]).collect(),
-            };
-            match given[..] {
-                [] => vec![self.key(g)],
-                _ => given.into_iter().map(|name| short(&cut(name))).collect(),
-            }
-        });
+        // The name that a user gave a region, or that of its first main member, in the short form.
+        // One of small regions has none.
+        let name = |g: usize| {
+            let given = names.map(|n| &n[g][..]).filter(|n| !n.is_empty());
+            let given = given.or_else(|| main[g].first().map(|&v| &self.nodes[v].name[..]));
+            let given = given.filter(|_| self.regions[g].merged == 0);
+            given.map_or_else(String::new, |name| short(&cut(name)))
+        };
+        let said: Vec<String> = (0..self.regions.len()).map(name).collect();
+        let says = |(g, name): (usize, &String)| {
+            Says::of(name, self.regions[g].merged, self.members(g).len() as u64)
+        };
         let texts = Texts {
-            lines: lines.collect(),
+            regions: said.iter().enumerate().map(says).collect(),
             nodes: self.nodes.iter().map(|v| short(&cut(&v.name))).collect(),
         };
         let own = |g: usize| {
@@ -348,12 +352,13 @@ impl Tree {
         let own: Vec<Option<usize>> = (0..self.regions.len()).map(own).collect();
         let labels = Labels::place(self, &shown, degree, &texts, &own);
         let region = |(g, label): (usize, Label)| {
-            let record = Region {
-                z_top: label.top,
-                z_off: label.off,
-                ..self.record(g, &shown)
+            let name = said[g].clone();
+            let name = if label.on.is_some() {
+                name
+            } else {
+                String::new()
             };
-            (record, label)
+            (label.put(self.record(g, &shown)), name)
         };
         let node = |(v, dot): (usize, &Dot)| {
             let node = Node {
@@ -364,7 +369,7 @@ impl Tree {
                 r: dot.disc.2,
                 name: 0,
                 degree: degree[v],
-                colour: self.colour(dot.home),
+                colour: shown.colours[dot.home],
                 zmin: shown.nodes[v],
                 z_on: labels.nodes[v][0],
                 z_below: labels.nodes[v][1],
@@ -380,26 +385,26 @@ impl Tree {
         }
     }
 
-    /// The key of region `g` (§ 3.4).
-    pub fn key(&self, g: usize) -> String {
-        let siblings = self.children(self.regions[g].parent);
-        let rank = siblings.iter().position(|&s| s == g).unwrap_or(0);
-        let Group { kind, merged, .. } = self.regions[g];
-        key(kind, rank as u32 + 1, merged)
-    }
-
-    fn colour(&self, g: usize) -> u8 {
-        let around = self.around(g);
-        let rest = |&g: &usize| {
+    /// The colour of each region (§ 3.2).
+    fn colours(&self) -> Vec<u8> {
+        let rest = |g: usize| {
             matches!(
                 self.regions[g].kind,
                 RegionKind::Aggregate | RegionKind::Other | RegionKind::Ungrouped
             )
         };
-        if rest(&g) || around.iter().any(rest) {
-            return 5;
-        }
-        (around.last().copied().unwrap_or(g) % 5) as u8
+        let mut tops = self.children(0);
+        tops.truncate(COLOURED);
+        let top = |&g: &usize| (self.regions[g].disc, self.members(g).len() as u64, rest(g));
+        let hues = hues(&tops.iter().map(top).collect::<Vec<_>>());
+        let colour = |g: usize| {
+            let mut way = self.around(g);
+            way.insert(0, g);
+            let top = tops.iter().position(|top| way.contains(top));
+            let is_rest = way.iter().any(|&g| g > 0 && rest(g));
+            top.filter(|_| !is_rest).map_or(NEUTRAL, |at| hues[at])
+        };
+        (0..self.regions.len()).map(colour).collect()
     }
 
     /// The record of region `g`, but for its label.
@@ -410,13 +415,18 @@ impl Tree {
             x: disc.0,
             y: disc.1,
             r: disc.2,
+            name: 0,
+            merged: self.regions[g].merged,
             nodes: self.members(g).len() as u64,
             kind,
-            colour: self.colour(g),
+            colour: shown.colours[g],
             depth: self.depth(g) as u8,
             zmin: shown.regions[g],
             z_nodes: self.first_node(g, shown),
+            z_on: None,
+            z_full: None,
             z_top: None,
+            z_edge: None,
             z_off: None,
         }
     }
@@ -426,7 +436,7 @@ impl Tree {
 /// written on it.
 #[derive(Clone, Default)]
 pub struct Drawn {
-    regions: Vec<(Region, Label)>,
+    regions: Vec<(Region, String)>,
     nodes: Vec<(Node, String)>,
     /// Whether the layout is of nested discs.
     nested: bool,
@@ -443,19 +453,12 @@ impl Drawn {
         let covering = regions().filter(|(g, _)| self.nested && covers((g.x, g.y, g.r)));
         // The ids go down the tree.
         t.cover = covering.map(|(g, _)| g.id).max().unwrap_or(0);
-        for (g, label) in regions() {
-            if g.id != t.cover && !here((g.x, g.y, g.r)) {
-                continue;
+        for (g, name) in regions() {
+            if g.id == t.cover || here((g.x, g.y, g.r)) {
+                t.strings.push(name.clone());
+                let name = t.strings.len() as u32 - 1;
+                t.regions.push(Region { name, ..*g });
             }
-            for (text, z_on) in label.held(z) {
-                t.strings.push(text.clone());
-                t.lines.push(Line {
-                    region: t.regions.len() as u32,
-                    text: t.strings.len() as u32 - 1,
-                    z_on: *z_on,
-                });
-            }
-            t.regions.push(*g);
         }
         for (v, name) in &self.nodes {
             if v.zmin <= z && here((v.x, v.y, v.r)) {
@@ -471,11 +474,8 @@ impl Drawn {
     /// The tiles of the file: that of zoom 0, and each in which something begins.
     pub fn tiles(&self) -> Vec<Tile> {
         let mut places = BTreeSet::from([(0, 0, 0)]);
-        for (g, label) in &self.regions {
-            let lines = label.lines.iter().map(|(_, z_on)| (z_on + 2) / 4);
-            for z in lines.chain([g.zmin]) {
-                places.extend(touched((g.x, g.y, g.r), z));
-            }
+        for (g, _) in &self.regions {
+            places.extend(touched((g.x, g.y, g.r), g.zmin));
         }
         for (v, _) in &self.nodes {
             places.extend(touched((v.x, v.y, v.r), v.zmin));
@@ -490,9 +490,8 @@ impl Drawn {
 /// Whether a map has `t`, a tile with all that it holds: at zoom 0, or where something begins.
 pub fn is_new(t: &Tile) -> bool {
     let zmin = t.regions.iter().map(|g| g.zmin);
-    let zmin = zmin.chain(t.nodes.iter().map(|v| v.zmin));
-    let lines = t.lines.iter().map(|l| (l.z_on + 2) / 4);
-    t.z == 0 || zmin.chain(lines).any(|z| z == t.z)
+    let mut zmin = zmin.chain(t.nodes.iter().map(|v| v.zmin));
+    t.z == 0 || zmin.any(|z| z == t.z)
 }
 
 /// The tile `(z, x, y)`, which the file does not have, as a reader draws it from `above`, the
@@ -509,12 +508,6 @@ pub fn drawn_from(above: &Tile, (z, x, y): (u8, u32, u32), nested: bool) -> Tile
     }
     let here = |d: Disc| meets(d, z, x, y) && !covers(d, z, x, y);
     let kept = |g: &Region| g.id == t.cover || here((g.x, g.y, g.r));
-    t.lines.retain_mut(|l| {
-        let g = &above.regions[l.region as usize];
-        let before = above.regions[..l.region as usize].iter();
-        l.region = before.filter(|g| kept(g)).count() as u32;
-        kept(g) && g.z_off.is_none_or(|off| off + 2 > 4 * z)
-    });
     t.regions.retain(kept);
     t.nodes.retain(|v| here((v.x, v.y, v.r)));
     sort_strings(&mut t);
