@@ -743,6 +743,7 @@ where
             blocks: widen(input.fingerprints.blocks()),
             block: sizes,
             rows: input.rows,
+            node_rows: input.table.node_rows(),
             rounding: memory.pages().rounding(),
             cache_rows: cx.tuning.cache_rows,
         },

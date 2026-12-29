@@ -175,11 +175,12 @@ pub(super) struct BeforeCut {
 }
 
 /// Pass 2: the items of each of `nodes` nodes counted, and what `ends` keeps of the
-/// nodes items end at.
+/// nodes items end at. A node may have at most a segment of `tuning`.
 pub(super) fn count<T: Item, I: Items<T>>(
     items: &I,
     nodes: u32,
     ends: Ends,
+    tuning: &Tuning,
     memory: &Memory,
 ) -> Result<(ItemCounts, BlockCounts), BuildError> {
     let counts = ItemCounts::new(memory, nodes, ends)?;
@@ -191,7 +192,7 @@ pub(super) fn count<T: Item, I: Items<T>>(
             }
         })
     })?;
-    Ok((counts.checked()?, pass))
+    Ok((counts.checked(1 << tuning.segment_bits)?, pass))
 }
 
 /// Passes 2 and 3 of the out-adjacency: the items of each of `nodes` nodes counted
@@ -217,7 +218,7 @@ where
     let (graph, memory, read_on) = (cx.graph, cx.memory, cx.resources);
     let tuning = &tuned::<T>(cx.tuning);
     let (counts, pass) = par::with_threads(read_on.threads, || {
-        count::<T, _>(&*items, nodes, ends, memory)
+        count::<T, _>(&*items, nodes, ends, tuning, memory)
     })??;
     let isolates = counts.isolates();
 

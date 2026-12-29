@@ -439,7 +439,7 @@ fn a_table_of_contents_where_none_can_be_is_refused_before_it_is_read() {
 }
 
 /// Each limit of a container is its last accepted value, on both sides: a section name
-/// of 1024 bytes and a provenance record of 16 MiB are written and read back; one byte
+/// of 1024 bytes and a provenance record of 64 KiB are written and read back; one byte
 /// more is refused. A table entry with an empty name, or entries of a size that is not
 /// a multiple of 8, are refused for that reason.
 #[test]

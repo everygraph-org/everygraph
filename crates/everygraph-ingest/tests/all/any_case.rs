@@ -281,7 +281,8 @@ fn a_column_of_uuids_is_the_same_as_their_text() {
     }
     let kind = |bytes: &[u8]| {
         let file = Container::open(MemorySource::new(bytes)).unwrap();
-        Dictionary::kind_of(|name| file.find(name)).unwrap()
+        let form = Dictionary::form_of(|name| file.find(name)).unwrap();
+        form.map(|form| form.kind)
     };
     let (bytes, _) = graph(&open(of_uuids(&rows, None), &skip));
     assert_eq!(kind(&bytes), Some(KeyKind::Uuid));

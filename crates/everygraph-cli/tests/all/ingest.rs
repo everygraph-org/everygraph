@@ -953,10 +953,10 @@ fn a_zstd_frame_with_a_larger_window_names_a_budget_that_completes() {
     assert!(budgets.iter().all(|b| *b == budgets[0]), "{budgets:?}");
 }
 
-/// A compressed input is planned from a guess, and once its plain copy is written, on a
-/// sample of that, before the read (P-22): refused there, it says that it kept the copy, and
-/// how large that is where the guess was lower, as for zstd whose text is many times what its
-/// size says.
+/// A compressed input is planned from a guess, which its dry run says, and once its plain copy
+/// is written, on a sample of that, before the read (P-22): refused there, it says what the copy
+/// showed, more bytes than the guess for zstd whose text is many times what its size says, and
+/// that it kept the copy. The budget that it names there completes.
 #[test]
 fn a_compressed_input_refused_on_its_plain_copy_says_what_it_kept() {
     let dir = dir("ingest", "compressed-budget");
@@ -965,7 +965,18 @@ fn a_compressed_input_refused_on_its_plain_copy_says_what_it_kept() {
     gz.write_all(text.as_bytes()).unwrap();
     std::fs::write(dir.join("e.txt.gz"), gz.finish().unwrap()).unwrap();
     std::fs::write(dir.join("e.txt.zst"), zstd(text.as_bytes(), 40 << 20)).unwrap();
-    for (input, larger) in [("e.txt.gz", false), ("e.txt.zst", true)] {
+    let guess =
+        "only a guess: the run decompresses the input first, and may then need more memory.";
+    for (input, shown) in [
+        (
+            "e.txt.gz",
+            "On the plain copy of e.txt.gz, which holds 4.0 MB, ingest needs ",
+        ),
+        (
+            "e.txt.zst",
+            "The plain copy of e.txt.zst holds 45.9 MB, more than the ",
+        ),
+    ] {
         let refused = |memory: &str| {
             let args = ["ingest", input, "--threads", "1", "--json", "--memory"];
             let out = run(&dir, &[&args[..], &[memory]].concat());
@@ -979,20 +990,34 @@ fn a_compressed_input_refused_on_its_plain_copy_says_what_it_kept() {
         assert!(before["when"].is_null(), "{before}");
         assert!(words.ends_with("Nothing was written."), "{words}");
         let least = &before["ways_forward"][0]["needs_bytes"];
+        let dry = ["ingest", input, "--dry-run", "--threads", "1", "--memory"];
+        let dry = run(&dir, &[&dry[..], &[&format!("{least}B")]].concat());
+        let end = stdout(&dry);
+        let end = end.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(end.contains(guess), "{end}");
         let (copied, words) = refused(&format!("{least}B"));
         assert_eq!(copied["when"], "checkpoint", "{copied}");
         // Its largest holders, not what the read counted.
         assert!(copied["cause"]["parts"].is_object(), "{copied}");
-        assert_eq!(copied["cause"]["copy"].is_object(), larger, "{copied}");
-        let goes_on = words.contains("Not enough memory to go on.");
-        assert_eq!(goes_on, larger, "{words}");
+        assert!(
+            words.contains(&format!("Not enough memory to go on. {shown}")),
+            "{words}"
+        );
         let kept = format!(
             "Kept the plain copy in {}: once there is room, run the same command again.",
             scratch_of(&dir)
         );
         assert!(words.ends_with(&kept), "{words}");
-        // The next input's is then the only one.
-        std::fs::remove_dir_all(dir.join(scratch_of(&dir))).unwrap();
+        // The run at the budget named takes the copy, and leaves no scratch. Its graph would
+        // be in the way of the next input's.
+        let named = &copied["ways_forward"][0]["needs_bytes"];
+        let memory = format!("{named}B");
+        let out = run(
+            &dir,
+            &["ingest", input, "--threads", "1", "--memory", &memory],
+        );
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+        std::fs::remove_file(dir.join("e.eg")).unwrap();
     }
 }
 

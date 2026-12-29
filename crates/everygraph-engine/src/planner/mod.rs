@@ -154,21 +154,22 @@ use everygraph_kernels::operation::{Call, Needs, Representation, Shape, Stabilit
 use everygraph_kernels::result::RunFacts;
 
 pub use admit::{Band, Grant, process_ledger};
-pub use build::{BuildInput, BuildPlan, BuildSite, Checkpoint, build};
+pub use build::{BuildInput, BuildPlan, BuildSite, Checkpoint, INGEST, build};
 pub use choose::Supply;
 use choose::{Supplies, choose, out_lists_alone, reads_kept};
 pub use cost::advice;
 pub use document::{rounded, rounded_down};
-pub use fixed::Fixed;
+pub use fixed::{Before, Fixed};
 pub use read_mode::{Passes, ReadAgain, opened_files};
 use read_mode::{ReadWhy, Resident};
 use refusal::NamedBudget;
 pub use refusal::{
-    Breakdown, CannotRun, Cause, Change, Part, Refusal, RefusedAt, Shortfall, StillNeeds, Way,
-    WayNote,
+    Breakdown, CannotRun, Cause, Change, Part, Refusal, RefusedAt, RunNeeds, Shortfall, StillNeeds,
+    Way, WayNote,
 };
 pub use request::{
-    Force, GraphFacts, Held, Keep, Machine, Origin, Request, RunCounts, Stored, Tier,
+    Force, GraphFacts, Held, IndexFacts, Keep, Machine, Origin, Request, RunCounts, Stored, Tier,
+    raise_to_given,
 };
 pub use stage::{Estimate, Phase, PlanHolder, Stage};
 use stage::{OPENING, RESULT, total};
@@ -350,7 +351,7 @@ pub fn plan(
             .then(|| enough_for_any(call, graph, machine, request, fewest));
         let refusal = match cannot_run(call, graph, if counted { &plan } else { &full }) {
             Some(cannot) => document::unsupported(call, graph, cannot),
-            None => document::refusal(&full, &plan, any, &on),
+            None => document::refusal(&full, &plan, any, &on).beside(request),
         };
         let shown = if counted { plan } else { full };
         plan = Plan {

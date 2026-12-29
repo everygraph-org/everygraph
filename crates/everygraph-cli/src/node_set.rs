@@ -55,15 +55,12 @@ pub(crate) fn read<S: ByteSource>(
     graph_at: &Path,
     (memory, limits): (&Memory, Limits),
 ) -> Result<NodeList, Failure> {
-    let refused = |e: MemoryError| match e {
-        MemoryError::Budget(e) => graph::past_opening(limits, &e),
-        e => failure::internal(&format!("Cannot hold a set of nodes: {e}.")),
-    };
+    let refused = |e: MemoryError| graph::past_opening(limits, e);
     let mut lines = Lines::open(path)?;
     let mut set = NodeSetBuilder::new(nodes.dictionary().len(), memory).map_err(refused)?;
     let find = |name: &[u8]| {
         let found = nodes.dictionary().lookup(Key::from(name));
-        found.map_err(|e| graph::dictionary_error(graph_at, &e))
+        found.map_err(|e| graph::unread(graph_at, limits, e))
     };
     let (file, graph) = (path.display().to_string(), graph_at.display().to_string());
     // The first unknown identifier, what it is by the other rule, its line, and how many there are.

@@ -503,6 +503,30 @@ impl AdjacencyStats {
         index: &AdjacencyIndex,
         sections: &[u8; 32],
     ) -> Result<Option<Self>, FormatError> {
+        Self::of(bytes, (index.nodes(), index.entries()), sections)
+    }
+
+    /// [`parse`](Self::parse) before the index is read, for a plan of what the graph takes: no
+    /// check of the nodes and entries against it.
+    ///
+    /// # Errors
+    ///
+    /// As [`parse`](Self::parse).
+    pub fn stated(bytes: &[u8], sections: &[u8; 32]) -> Result<Option<Self>, FormatError> {
+        if bytes.len() < HEADER {
+            return Err(FormatError::Truncated);
+        }
+        let nodes = u32::try_from(u64_at(bytes, 48));
+        let nodes = nodes.map_err(|_| FormatError::Invalid(".stats nodes are 2^32 or more"))?;
+        Self::of(bytes, (nodes, u64_at(bytes, 56)), sections)
+    }
+
+    /// The record in `bytes`, of an adjacency of so many nodes and entries.
+    fn of(
+        bytes: &[u8],
+        (nodes, entries): (u32, u64),
+        sections: &[u8; 32],
+    ) -> Result<Option<Self>, FormatError> {
         let head = bytes.get(..16).ok_or(FormatError::Truncated)?;
         if head[..8] != MAGIC {
             return Err(FormatError::BadMagic);
@@ -510,7 +534,6 @@ impl AdjacencyStats {
         if (u32_at(head, 8), u32_at(head, 12)) != (VERSION, 0) {
             return Ok(None);
         }
-        let (nodes, entries) = (index.nodes(), index.entries());
         let expected = Self::section_bytes(nodes);
         if bytes.len() > expected {
             return Ok(None);

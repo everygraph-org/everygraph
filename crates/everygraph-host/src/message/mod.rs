@@ -26,7 +26,9 @@ pub use input::{
     no_format, no_order, nodes_of_text, not_converged, not_opened, output_exists, over_input,
     result_exists, tolerance, two_names_in_file, unkept, unknown_in_file, unknown_node, unreadable,
 };
-pub use memory::{Shortfall, budget, budget_above_machine, memory_note, overrun, process};
+pub use memory::{
+    Shortfall, budget, budget_above_machine, memory_note, not_given, overrun, process,
+};
 pub(crate) use plan::{read_because, regime_because, work};
 pub(crate) use warning::read_again;
 pub use warning::{AtCounts, Warning, of_plan};

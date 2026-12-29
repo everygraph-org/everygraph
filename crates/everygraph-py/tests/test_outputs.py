@@ -242,12 +242,9 @@ def test_a_write_that_does_not_end_leaves_no_file(tmp_path: pathlib.Path) -> Non
         g.nodes().write(out)
     waiting.join()
     assert sorted(p.name for p in tmp_path.iterdir()) == ["g.eg", "s.csv"]
-    for budget in range(100_000, 10_000_000, 100_000):
-        try:
-            small = eg.open(tmp_path / "g.eg", memory=budget)
-        except eg.InsufficientBudget:
-            continue
-        break
+    with pytest.raises(eg.InsufficientBudget) as refused:
+        eg.open(tmp_path / "g.eg", memory=1)
+    small = eg.open(tmp_path / "g.eg", memory=refused.value.smallest_budget_bytes)
     with pytest.raises(eg.InsufficientBudget, match="Nothing was written") as refused:
         small.nodes().write(tmp_path / "t.parquet")
     assert refused.value.ways_forward[0].python.startswith("eg.open(")

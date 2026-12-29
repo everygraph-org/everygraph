@@ -276,7 +276,7 @@ columns, and exact sums of integers and decimals.
   values and does not compute them again. They have no digest of their own (`eg-container.md`
   § 6, "Column digests"): a result that reads one names the same column of the out-adjacency.
 - **Names and types of the weight and the time.** They have the names of the input's header
-  (`column N`, from 1, without a header) and are never null. The weight is `float64`. Whole
+  (`column N`, from 1, without a header or for a name of more than 512 bytes) and are never null. The weight is `float64`. Whole
   numbers of time are `int64`, as they are written, when no unit was given; numbers of
   nanoseconds are `timestamp[ns]`; numbers of another unit and dates are `timestamp[us]`. A
   digit beyond a microsecond is kept only in nanoseconds, and a time that loses one is counted

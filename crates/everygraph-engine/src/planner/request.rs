@@ -136,9 +136,32 @@ impl Stored {
     }
 }
 
-/// Bytes the open file holds for the index and the statistics of one adjacency.
-fn held_for(index: &AdjacencyIndex, degrees: &DegreeProfile) -> u64 {
-    index.heap_bytes() + widen(degrees.heap_bytes())
+/// What a plan reads of the index of an adjacency.
+#[derive(Clone, Copy, Debug)]
+pub struct IndexFacts {
+    /// Bytes of the lists.
+    pub data_bytes: u64,
+    /// Whether the entries have events.
+    pub events: bool,
+    /// Bytes that the index holds.
+    pub held: u64,
+}
+
+impl From<&AdjacencyIndex> for IndexFacts {
+    fn from(index: &AdjacencyIndex) -> Self {
+        Self {
+            data_bytes: index.data_bytes(),
+            events: index.has_events(),
+            held: index.heap_bytes(),
+        }
+    }
+}
+
+impl IndexFacts {
+    /// Bytes the open file holds for the index and the statistics of its adjacency.
+    fn held_with(self, degrees: &DegreeProfile) -> u64 {
+        self.held + widen(degrees.heap_bytes())
+    }
 }
 
 impl GraphFacts {
@@ -147,24 +170,25 @@ impl GraphFacts {
     /// without them counts from the index (`everygraph_ingest::graph::Graph::stats`).
     #[must_use]
     pub fn of(
-        index: &AdjacencyIndex,
+        index: impl Into<IndexFacts>,
         degrees: &DegreeProfile,
         path: Option<String>,
         bytes: u64,
         edges: u64,
     ) -> Self {
+        let index = index.into();
         Self {
             path,
             bytes,
             nodes: degrees.nodes(),
             edges,
             entries: degrees.entries(),
-            data_bytes: index.data_bytes(),
+            data_bytes: index.data_bytes,
             max_degree: degrees.max_degree(),
             directed: false,
-            repeats: index.has_events(),
+            repeats: index.events,
             kept: false,
-            held: held_for(index, degrees),
+            held: index.held_with(degrees),
             opened: 0,
             inn: None,
             in_size: in_lists_bound(degrees.nodes(), degrees.entries()),
@@ -198,14 +222,15 @@ impl GraphFacts {
     /// The same graph, with `index` as its in-adjacency, of the degree counts
     /// `degrees`, which the open file holds too.
     #[must_use]
-    pub fn with_in(self, index: &AdjacencyIndex, degrees: &DegreeProfile) -> Self {
+    pub fn with_in(self, index: impl Into<IndexFacts>, degrees: &DegreeProfile) -> Self {
+        let index = index.into();
         Self {
             inn: Some(InLists {
-                data_bytes: index.data_bytes(),
+                data_bytes: index.data_bytes,
                 max_degree: degrees.max_degree(),
             }),
             union_growth: self.union_growth.min(union_growth(degrees)),
-            held: self.held.saturating_add(held_for(index, degrees)),
+            held: self.held.saturating_add(index.held_with(degrees)),
             ..self
         }
     }
@@ -295,20 +320,28 @@ pub struct Request {
     pub force: Force,
 }
 
+/// Raises the limit of `root`, the process's ledger, to the budget that a call `asked` for, where
+/// that is more and its caller gave it: a default is what the process has.
+pub fn raise_to_given(root: &Budget, asked: Option<(u64, Origin)>) {
+    if let Some((asked, _)) = asked.filter(|&(_, from)| from != Origin::Default) {
+        root.raise_to(asked);
+    }
+}
+
 impl Request {
     /// The same request, of a call inside the process's ledger `root`, which holds
     /// `own` bytes already for the call's graph and its session: the call plans against
-    /// what the ledger has left (ADR 0031, "The guarantee of memory"). A budget asked for above
-    /// the ledger's limit counts as the limit: [`Plan::admit`] raises it.
+    /// what the ledger has left (ADR 0031, "The guarantee of memory"). A budget given above
+    /// the ledger's limit counts as the limit: [`raise_to_given`] raises it when the call is
+    /// admitted.
     #[must_use]
     pub fn within(self, root: &Budget, own: u64) -> Self {
         // The root holds the process's part of the reserve once; every plan counts it.
         let elsewhere = root
             .used()
             .saturating_sub(own.saturating_add(PROCESS_RESERVE));
-        let limit = self
-            .memory
-            .map_or(root.limit(), |(asked, _)| asked.max(root.limit()));
+        let given = self.memory.filter(|&(_, from)| from != Origin::Default);
+        let limit = given.map_or(root.limit(), |(asked, _)| asked.max(root.limit()));
         Self {
             elsewhere,
             room: Some(limit.saturating_sub(elsewhere)),

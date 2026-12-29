@@ -17,9 +17,12 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use everygraph_core::{Budget, Claim, FileBytes, Memory, MemoryAccountant, PROCESS_RESERVE};
+use everygraph_core::{
+    Budget, Claim, FileBytes, InsufficientBudget, Memory, MemoryAccountant, PROCESS_RESERVE,
+    SystemMemory,
+};
 use everygraph_engine::planner::{
-    self, BuildInput, BuildPlan, Machine, Refusal, RefusedAt, Request,
+    self, Before, BuildInput, BuildPlan, Fixed, Machine, Origin, Refusal, RefusedAt, Request,
 };
 use everygraph_format::container::{Input, Provenance};
 use everygraph_ingest::build::{
@@ -55,12 +58,74 @@ const MODEL_LINE_BYTES: u64 = 15;
 const OPENING_LEAST: u64 = 32 << 20;
 
 /// The budget in which the input of a call of `budget` bytes is opened and sampled, before
-/// its plan: all it has beside the process's part of the reserve. A smaller one does not
-/// hold what its plan needs: the input is then sampled in what any text takes, for a
-/// refusal that names the least it needs, which counts the sample.
+/// its plan: all it has beside the process's part of the reserve. Where that does not hold
+/// this, it is done in what any text takes, 32 MiB, for a refusal that names the least it
+/// needs, which counts it.
 #[must_use]
 pub fn opening(budget: u64) -> u64 {
-    budget.saturating_sub(PROCESS_RESERVE).max(OPENING_LEAST)
+    budget.saturating_sub(PROCESS_RESERVE)
+}
+
+/// What `open` gives in `memory`, a budget of [`opening`] bytes; where `refused` says that it
+/// does not hold that, what it gives in one of [`OPENING_LEAST`] bytes at the least.
+fn opened<T, E>(
+    memory: &Memory,
+    open: impl Fn() -> Result<T, E>,
+    refused: impl Fn(&E) -> bool,
+) -> Result<T, E> {
+    match open() {
+        Err(e) if refused(&e) => {
+            memory.accountant().raise_to(OPENING_LEAST);
+            open()
+        }
+        opened => opened,
+    }
+}
+
+/// The refusal of a read for `refused`: what opens and samples its input, in the budget `opened`
+/// ([`opening`]), needs that beside what it holds. `request` has the budget of the read, and
+/// `root` is the ledger of the process, when that has other calls: a budget there says what they
+/// hold, where that is why.
+///
+/// # Panics
+///
+/// Never: what `opened` did not hold is more than the budget, with the reserve.
+#[must_use]
+pub fn not_opened(
+    refused: &InsufficientBudget,
+    opened: &Budget,
+    (memory, from): (u64, Origin),
+    root: Option<&Budget>,
+    machine: Option<SystemMemory>,
+) -> Refusal {
+    // Its own budget refused it with all that this has left; else the ledger, with less.
+    let most = opened.peak();
+    let others = root.filter(|_| refused.available < opened.limit().saturating_sub(most));
+    let (held, request) = match others {
+        None => (
+            opened.limit().saturating_sub(refused.available),
+            Request::default(),
+        ),
+        Some(root) => {
+            let room = most.saturating_add(refused.available) + PROCESS_RESERVE;
+            let given = if from == Origin::Default { 0 } else { memory };
+            let limit = root.limit().max(given);
+            let request = Request {
+                elsewhere: limit.saturating_sub(room),
+                room: Some(room.min(memory)),
+                ..Request::default()
+            };
+            (most, request)
+        }
+    };
+    let work = Fixed {
+        operation: planner::INGEST,
+        holds: vec![("input", held), (refused.purpose, refused.needed)],
+        files: FileBytes::NONE,
+        before: Some(Before::Input),
+    };
+    work.refusal((memory, from), &request, machine)
+        .expect("what did not fit is more than the budget")
 }
 
 /// What a read of a file of edges is asked, as both surfaces take it.
@@ -284,7 +349,7 @@ impl Settled {
 /// `None` when it is refused, but for the form of its values. What that holds is given back
 /// before it returns.
 pub(crate) fn settled(asked: &Asked, budget: u64) -> Option<Settled> {
-    let memory = Memory::from(Arc::new(Budget::new(opening(budget))));
+    let memory = Memory::from(Arc::new(Budget::new(opening(budget).max(OPENING_LEAST))));
     let of_files = || {
         let layout = dataset(asked, &memory).ok()?.layout().clone();
         Some(Settled {
@@ -402,6 +467,8 @@ pub struct Prepared {
     /// The parameters its build records: with the input's identity, the cache's key
     /// (`build::parameters`).
     pub parameters: BTreeMap<String, String>,
+    /// What the plain copy of a compressed input showed ([`copied`](Self::copied)).
+    copy: Option<PlainCopy>,
 }
 
 /// Why the input of a build could not be prepared.
@@ -465,10 +532,9 @@ fn dataset(asked: &Asked, memory: &Memory) -> Result<ParquetTable<Dataset>, Prep
         on_invalid: text.on_invalid,
         max_problems: text.max_problems,
     };
-    let table = ParquetTable::open(files, &options, memory)?;
     // The table counts the list of its files in what it holds.
     drop(held);
-    Ok(table)
+    Ok(ParquetTable::open(files, &options, memory)?)
 }
 
 /// Opens the input that is `asked` for and reads its first lines, or its footers: their layout
@@ -481,6 +547,15 @@ fn dataset(asked: &Asked, memory: &Memory) -> Result<ParquetTable<Dataset>, Prep
 /// for one that is no table of edges; [`PrepareError::Refused`] for a table of nodes with a
 /// text, and for a folder or a pattern without a Parquet file.
 pub fn prepare(asked: &Asked, memory: &Memory) -> Result<Prepared, PrepareError> {
+    opened(
+        memory,
+        || prepared(asked, memory),
+        |e| matches!(e, PrepareError::Read(BuildError::Budget(_))),
+    )
+}
+
+/// [`prepare`], in `memory` as it is.
+fn prepared(asked: &Asked, memory: &Memory) -> Result<Prepared, PrepareError> {
     let open = |path: &Path| {
         (crate::no_file(path).and_then(|()| native::open_input(path)))
             .map_err(|e| PrepareError::Open(path.to_path_buf(), e))
@@ -543,6 +618,7 @@ pub fn prepare(asked: &Asked, memory: &Memory) -> Result<Prepared, PrepareError>
         from,
         reading,
         parameters,
+        copy: None,
     })
 }
 
@@ -558,12 +634,16 @@ impl Prepared {
     #[must_use]
     pub fn plain_bytes(&self) -> u64 {
         match &self.reader {
-            Reader::Text(text) if text.compressed() => {
-                (self.identity.bytes).saturating_mul(MODEL_COMPRESSION_RATIO)
-            }
+            Reader::Text(text) if text.compressed() => self.guess().0,
             Reader::Text(text) => text.text_len(),
             Reader::Parquet(_) => self.identity.bytes,
         }
+    }
+
+    /// The bytes and the rows of its plain text, as they are guessed of a compressed input.
+    const fn guess(&self) -> (u64, u64) {
+        let bytes = (self.identity.bytes).saturating_mul(MODEL_COMPRESSION_RATIO);
+        (bytes, bytes / MODEL_LINE_BYTES)
     }
 
     /// The bytes of the input as it is on disk, without those of its table of nodes.
@@ -596,9 +676,21 @@ impl Prepared {
         memory: &Memory,
         progress: &dyn Progress,
     ) -> Result<(Sample, bool), BuildError> {
+        opened(
+            memory,
+            || self.sampled(memory, progress),
+            |e| matches!(e, BuildError::Budget(_)),
+        )
+    }
+
+    /// [`sample`](Self::sample), in `memory` as it is.
+    fn sampled(
+        &self,
+        memory: &Memory,
+        progress: &dyn Progress,
+    ) -> Result<(Sample, bool), BuildError> {
         let text = match &self.reader {
             Reader::Text(text) => text,
-            // Every budget that it is opened in holds the least.
             Reader::Parquet(table) => {
                 return Ok((table.sample(OPENING_LEAST, memory, progress)?, true));
             }
@@ -608,11 +700,8 @@ impl Prepared {
             return Ok((sample, exact));
         }
         let block = u64::try_from(text.block_bytes()).unwrap_or(u64::MAX);
-        let (rows, blocks) = (
-            self.plain_bytes() / MODEL_LINE_BYTES,
-            self.plain_bytes().div_ceil(block),
-        );
-        Ok((Sample::new(&**text, rows, blocks), false))
+        let (bytes, rows) = self.guess();
+        Ok((Sample::new(&**text, rows, bytes.div_ceil(block)), false))
     }
 
     /// Takes the budget of `plan` from `ledger` in one reservation (ADR 0031, "The guarantee of
@@ -634,17 +723,12 @@ impl Prepared {
         ledger: &Arc<Budget>,
     ) -> Result<Admitted, Box<NotAdmitted>> {
         self.reader.release();
-        let held = ledger.used();
         let (plan, budget) = plan.admit(ledger).map_err(|plan| {
             let refusal = plan
                 .refusal()
                 .expect("a plan that was not admitted")
                 .clone();
-            Box::new(NotAdmitted {
-                plan,
-                refusal,
-                held,
-            })
+            Box::new(NotAdmitted { plan, refusal })
         })?;
         if let Reader::Text(text) = &mut self.reader
             && text.compressed()
@@ -652,7 +736,7 @@ impl Prepared {
             (text.hold_in(&Memory::from(Arc::clone(&budget))))
                 .expect("a budget that holds what its plan counts");
         }
-        Ok(Admitted { plan, budget, held })
+        Ok(Admitted { plan, budget })
     }
 
     /// Makes the plain copy of the compressed input in `job`, or finds the one it kept, in
@@ -682,6 +766,24 @@ impl Prepared {
         opening: &Memory,
         progress: &dyn Progress,
     ) -> Result<Sample, WriteError> {
+        let (guessed_bytes, guessed_rows) = self.guess();
+        let sample = self.copy_sampled(job, admitted, opening, progress)?;
+        self.copy = Some(PlainCopy {
+            bytes: self.reader.text().text_len(),
+            guessed_bytes,
+            rows: sample.rows,
+            guessed_rows,
+        });
+        Ok(sample)
+    }
+
+    fn copy_sampled(
+        &mut self,
+        job: &Job,
+        admitted: &Admitted,
+        opening: &Memory,
+        progress: &dyn Progress,
+    ) -> Result<Sample, WriteError> {
         let Admitted { plan, budget, .. } = admitted;
         let memory = Memory::from(Arc::clone(budget));
         // No thread of the build works yet: what the claim's reserve has for them is the
@@ -700,7 +802,7 @@ impl Prepared {
             Copied::Whole(copy) => {
                 self.reader.text().read_copy(copy);
                 reserve_only(0);
-                match self.sample(&memory, progress) {
+                match self.sampled(&memory, progress) {
                     Err(BuildError::Budget(_)) => {}
                     taken => return Ok(taken?.0),
                 }
@@ -719,29 +821,26 @@ impl Prepared {
     }
 
     /// The refusal of the build of `input`, which has its plain text, for a call asked as
-    /// `asked`: at a checkpoint (`docs/ux-contract.md` P-22). Its document says what the copy
-    /// of a compressed input showed when that is more than was `guessed`.
+    /// `asked`: at a checkpoint (`docs/ux-contract.md` P-22). Its document says what the plain
+    /// copy of a compressed input showed, when the plan was made on a sample of that.
     #[must_use]
     pub fn refused(
         &self,
         refusal: Refusal,
         asked: PythonCall<'_>,
         input: &Path,
-        guessed: Option<u64>,
     ) -> (Refusal, Value) {
         let refusal = Refusal {
             when: RefusedAt::Checkpoint,
             ..refusal
         };
-        let input = input.display().to_string();
-        let copy = match (&self.reader, guessed) {
-            (Reader::Text(text), Some(guessed)) if text.text_len() > guessed => Some(PlainCopy {
-                input: &input,
-                bytes: text.text_len(),
-                guessed,
-            }),
-            _ => None,
-        };
+        // The plan of a sample names the parts of what it needs, and one of what was read none.
+        let sampled = refusal
+            .shortfall
+            .as_ref()
+            .is_some_and(|s| s.parts.is_some());
+        let copy = self.copy.filter(|_| sampled);
+        let copy = copy.map(|copy| (input.display().to_string(), copy));
         let document = message::refused_read(&refusal, asked, copy);
         (refusal, document)
     }
@@ -855,8 +954,6 @@ pub struct Admitted {
     pub plan: BuildPlan,
     /// Its budget, which gives the ledger back what it took when it is dropped.
     pub budget: Arc<Budget>,
-    /// What the ledger held before, of others and of the process.
-    pub held: u64,
 }
 
 /// A plan that its ledger did not admit, and its refusal.
@@ -866,8 +963,6 @@ pub struct NotAdmitted {
     pub plan: Box<BuildPlan>,
     /// Why it was not admitted.
     pub refusal: Refusal,
-    /// What the ledger held, of others and of the process.
-    pub held: u64,
 }
 
 /// What a stopped or refused build left that the same call goes on from, in the words of

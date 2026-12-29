@@ -11,11 +11,12 @@
 
 use crate::support;
 
+use std::num::NonZeroUsize;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use everygraph_core::{Memory, MemorySource, widen};
+use everygraph_core::{Budget, Memory, MemorySource, par, widen};
 use everygraph_ingest::hooks::{self, ParquetTuning};
 use everygraph_ingest::ids::{self, Keys};
 use everygraph_ingest::parquet::{
@@ -759,6 +760,97 @@ fn long_fixed_length_values_are_reserved_as_they_are_held() {
         let memory = table.block_sizes().memory;
         assert!(((2 << 20)..most).contains(&memory), "{memory}");
         assert_eq!(read_all(&table).unwrap(), 1);
+    }
+}
+
+/// The opening of a file is refused twice at the most: for the length of its footer, and then for
+/// all that the counts of the footer say. So it is for a file of many row groups, of the two
+/// columns that are read and of more, whose footer takes more than the walk over its pages, for one
+/// of many columns, and for one whose rows are many blocks. The source of truth is the file, opened in the budget that was named; on one thread, a
+/// twentieth less refuses it. It kills an opening that is refused for one of its lists after the
+/// other, and a count without the schema, the chunks, the walk over their pages or the blocks.
+#[test]
+fn a_file_opens_in_the_budget_that_its_second_refusal_names() {
+    let table = |rows: i64, more: bool| {
+        let ids = |of: i64| (0..rows).map(|row| Some(row * of)).collect::<Vec<_>>();
+        let names = |of| {
+            let name = |id: Option<i64>| id.map(|id| format!("{id:064}").into_bytes());
+            ids(of).into_iter().map(name).collect::<Vec<_>>()
+        };
+        Table {
+            ids: if more {
+                TableIds::Strings(names(1), names(7))
+            } else {
+                TableIds::Int64(ids(1), ids(7))
+            },
+            weight: more.then(|| vec![Some(0.5); names(1).len()]),
+            time: more.then(|| (TimeType::Seconds, ids(1))),
+            kind: more.then(|| names(1)),
+            optional: false,
+        }
+    };
+    let one = Writing {
+        rows_per_group: 1,
+        ..Writing::default()
+    };
+    let pages = Writing {
+        rows_per_page: 1,
+        ..Writing::default()
+    };
+    let tuning = |block| ParquetTuning {
+        step: 1 << 15,
+        block,
+    };
+    let wide: String = (0..30_000)
+        .map(|i| format!("required int32 c{i}; "))
+        .collect();
+    let one_row: Vec<_> = (0..30_000).map(|i| Values::Int32(vec![i])).collect();
+    let wide = columns(&format!("message m {{ {wide} }}"), &one_row);
+    let options = ParquetOptions::default();
+    for (name, file, tuning, exact) in [
+        ("a schema", wide, tuning(4 << 20), false),
+        (
+            "row groups",
+            table(20_000, false).write(&one),
+            tuning(4 << 20),
+            true,
+        ),
+        (
+            "columns",
+            table(10_000, true).write(&one),
+            tuning(4 << 20),
+            true,
+        ),
+        (
+            "blocks",
+            table(10_000, false).write(&pages),
+            tuning(16),
+            false,
+        ),
+    ] {
+        let files = vec![MemorySource::new(file)];
+        for threads in [1, 4] {
+            let opened = |budget| {
+                let memory = Memory::from(Arc::new(Budget::new(budget)));
+                let open = || hooks::open_parquet_tuned(files.clone(), &options, tuning, &memory);
+                match par::with_threads(NonZeroUsize::new(threads).unwrap(), open).unwrap() {
+                    Err(ParquetError::Budget(e)) => Some(budget - e.available + e.needed),
+                    table => table.map(|_| None).unwrap(),
+                }
+            };
+            let (mut budget, mut tries) = (1, 0);
+            while let Some(named) = opened(budget) {
+                tries += 1;
+                assert!(tries < 3 && budget < named, "{name}, {threads}: {named} B");
+                budget = named;
+            }
+            assert_eq!(tries, 2, "{name}, {threads}");
+            let less = opened(budget - budget / 20);
+            assert!(
+                less.is_some() || !exact || threads > 1,
+                "{name}: {budget} B"
+            );
+        }
     }
 }
 

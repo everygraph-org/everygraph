@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use everygraph_core::{Budget, MemoryProbe, SystemMemory};
-use everygraph_engine::planner::{Fixed, Origin};
+use everygraph_engine::planner::{Fixed, Origin, Refusal, Request};
 use everygraph_host::budget;
 use everygraph_host::message::{self, PythonCall};
 use everygraph_io::SystemMemoryProbe;
@@ -47,12 +47,22 @@ impl Budgeted {
         ))
     }
 
-    /// The refusal of `work` on the file at `path`, when the budget does not hold it.
+    /// The refusal of `work`, when the budget does not hold it.
+    pub(crate) fn refused(&self, work: &Fixed) -> Option<Refusal> {
+        work.refusal((self.bytes, self.from), &Request::default(), self.memory)
+    }
+
+    /// The same, of `work` on the file at `path`, as the command says it.
     pub(crate) fn refusal(&self, work: &Fixed, path: &Path) -> Option<Failure> {
-        let refusal = work.refusal((self.bytes, self.from), self.memory)?;
+        let refusal = self.refused(work)?;
         // These commands have no form in Python.
-        let refused = failure::refused(&refusal, PythonCall::Read(""), path);
+        let refused = failure::refused(&refusal, PythonCall::Written(""), path);
         Some(refused.on_existing_file())
+    }
+
+    /// The budget as the planner takes it: `None` for the default.
+    pub(crate) fn asked(&self) -> Option<(u64, Origin)> {
+        (self.from != Origin::Default).then_some((self.bytes, self.from))
     }
 
     /// What its steps may not pass.
@@ -240,7 +250,7 @@ mod tests {
             operation: "info",
             holds: vec![("adjacency index", 3_000_000)],
             files: FileBytes::mapped(1 << 30),
-            opens: false,
+            before: None,
         };
         let smallest = everygraph_core::budget_for(3_000_000, 1, work.files);
         let roomy = container(1 << 30);

@@ -32,7 +32,7 @@ use everygraph_core::{
 };
 use everygraph_kernels::operation::Holds;
 
-use super::{Force, Held, Plan, Request, RunCounts, enough_for_any, plan};
+use super::{Force, Held, Plan, Request, RunCounts, enough_for_any, plan, raise_to_given};
 use crate::run::Session;
 
 /// How a plan is admitted (ADR 0031, step 1).
@@ -142,8 +142,8 @@ impl Plan {
     /// Admits the run of this plan into `root`, the process's ledger, which already
     /// holds the process's part of the reserve, the open graph's indexes and what
     /// `session` keeps: reserves what the plan counts beyond those before any work, after
-    /// `session` has dropped what the plan drops. A budget the caller asked for above
-    /// the ledger's limit raises the limit first (P-17).
+    /// `session` has dropped what the plan drops. A budget the caller gave above
+    /// the ledger's limit raises the limit first.
     ///
     /// The part of the reserve for the graph file (the page tables of what is read through
     /// its map, and the page cache's index) goes to `session`, which holds it once for all
@@ -175,9 +175,7 @@ impl Plan {
                 let _ = session.hold_files(root, before.min(session.file_bytes()));
                 return Err(Box::new(plan));
             }
-            if let Some((asked, _)) = plan.request.memory {
-                root.raise_to(asked);
-            }
+            raise_to_given(root, plan.request.memory);
             session.drop_for(&plan);
             let kept = session.held_bytes();
             let beside = plan.graph.held.saturating_add(kept);
@@ -350,8 +348,9 @@ impl Plan {
     }
 
     /// The plan of the run at its checkpoint with its `counts`, beside what its session keeps,
-    /// `held`, on these `threads` or on any. It reads the file as before: what it read through
-    /// the page cache left an index there, which a direct read would not lose.
+    /// `held`, on these `threads` or on any, in the budget that it was admitted with: where that is
+    /// what other calls leave, its refusal is for what they hold. It reads the file as before: what
+    /// it read through the page cache left an index there, which a direct read would not lose.
     fn counted_as(
         &self,
         counts: RunCounts,
@@ -360,7 +359,6 @@ impl Plan {
     ) -> Self {
         let request = Request {
             memory: Some((self.budget, self.budget_from)),
-            room: None,
             held,
             counted: Some(counts),
             force: Force {

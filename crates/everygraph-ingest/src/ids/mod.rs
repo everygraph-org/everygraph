@@ -192,7 +192,7 @@ pub use build::{
 pub(crate) use build::{Stored, Working, bitmap_limit};
 pub(crate) use dense::SetBytes;
 pub(crate) use dict::{CHECK, bitmap_tried, resident_least, working_for};
-pub use dict::{Dictionary, SECTION_NAMES};
+pub use dict::{Dictionary, KeyForm, SECTION_NAMES};
 pub(crate) use kind::{Detector, UUID_TEXT, check_stored, write_uuid};
 pub use kind::{IdColumnType, Key, KeyKind, Keys, MAX_KEY_BYTES, OwnedKey, SAMPLE_SIZE};
 pub(crate) use lengths::KeyLengths;
