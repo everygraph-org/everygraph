@@ -54,6 +54,65 @@ fn the_lines_above_a_table_are_passed_over() {
     assert!(matches!(all, TextError::Empty(_)), "{all:?}");
 }
 
+/// A title above a table is no header and no row: the table is refused, with the line of its
+/// header, or with one column where the title has no separator.
+#[test]
+fn a_title_above_a_table_is_not_read_as_its_header() {
+    let auto = TextOptions::default();
+    for (text, named, columns, line) in [
+        (
+            "Payments of December;;;\nPayer;Payee;Amount;Note\na;b;1,50;x\n",
+            1,
+            4,
+            2,
+        ),
+        ("Payments;\nPayer;Payee\na;b\n", 1, 2, 2),
+        (
+            "Payments;December;;;\n\nIBAN;12;;;\nPayer;Payee;Amount;Note;Day\na;b;1;x;y\n",
+            2,
+            5,
+            4,
+        ),
+        (
+            ";Payments 2026;;\nPayer;Payee;Amount;Note\na;b;1;x\n",
+            1,
+            4,
+            2,
+        ),
+    ] {
+        let error = refused(text, &auto);
+        let TextError::Title {
+            named: n,
+            columns: c,
+            line: l,
+        } = error
+        else {
+            panic!("{text}: {error:?}");
+        };
+        assert_eq!((n, c, l), (named, columns, line), "{text}");
+        let (layout, ..) = read(text.as_bytes(), &with(|o| o.skip_lines = line - 1));
+        assert_eq!(layout.header.unwrap()[..2], ["Payer", "Payee"], "{text}");
+    }
+    // The title has as many words as the rows have between blanks.
+    let text = "Payments December\nPayer X;Payee;Note\nanna X;bruno;n\nbruno X;carla;n\n";
+    let error = refused(text, &auto);
+    assert!(
+        matches!(error, TextError::BeyondColumns { columns: 1, .. }),
+        "{error:?}"
+    );
+    // What is no title: the index of pandas, an empty note, columns with a role.
+    for text in [
+        ",name,friend\nr,anna,bruno\n",
+        "anna,bruno,\ncarla,dora,friend\n",
+        "from,,,\na,b,c,d\n",
+        "a,,,\n1,2,3,4\n",
+    ] {
+        let source = MemorySource::new(text.as_bytes());
+        let read = TextReader::open_within(source, &auto, &Memory::unlimited());
+        assert!(!matches!(read, Err(TextError::Title { .. })), "{text}");
+    }
+}
+
 /// The separator is the one asked for, else the one of the line that Excel writes for itself,
 /// else the one that leaves the commas of numbers in them.
 #[test]

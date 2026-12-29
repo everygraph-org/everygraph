@@ -252,6 +252,7 @@ pub struct TextReader<S> {
     data_start: u64,
     /// Lines before it.
     lines_before: u64,
+    first_rows: [u64; 2],
     max_problems: usize,
     tuning: Tuning,
     /// The budget the reader was opened within.
@@ -508,6 +509,7 @@ impl<S: ByteSource + Sync> TextReader<S> {
                 layout: Box::new(layout),
             });
         }
+        let first_rows = [valid, counts.invalid];
         drop((sample, held, checked));
         Ok(Self {
             source,
@@ -515,6 +517,7 @@ impl<S: ByteSource + Sync> TextReader<S> {
             plan,
             data_start: start + widen(found.data),
             lines_before: found.lines_before,
+            first_rows,
             max_problems: options.max_problems,
             tuning,
             memory: memory.clone(),
@@ -585,6 +588,12 @@ impl<S: ByteSource + Sync> TextReader<S> {
     #[must_use]
     pub const fn layout(&self) -> &Layout {
         &self.layout
+    }
+
+    /// Of the first rows, those that are valid and those that are not.
+    #[must_use]
+    pub const fn first_rows(&self) -> [u64; 2] {
+        self.first_rows
     }
 
     /// The source.

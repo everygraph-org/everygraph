@@ -9,9 +9,7 @@ use std::ops::Range;
 use everygraph_core::{InsufficientBudget, ReadError};
 
 use super::parse::EXCERPT;
-use super::{
-    Comments, Compression, Format, Ids, Layout, Numbers, Strings, TimeFormat, Unclear, digits,
-};
+use super::{Comments, Compression, Format, Ids, Layout, Strings, TimeFormat, Unclear, digits};
 #[cfg(doc)]
 use super::{IdType, OnInvalid, TextOptions, TextReader};
 use crate::table::{Edges, Passed};
@@ -194,7 +192,7 @@ impl fmt::Display for Problem {
             ProblemKind::NotANumber => write!(f, "{column} is not a number"),
             ProblemKind::Unclear => {
                 let value = self.span.clone().and_then(|span| self.excerpt.get(span));
-                match value.and_then(Numbers::unclear) {
+                match value.and_then(Unclear::of) {
                     Some(unclear) => f.write_str(&two_readings(column, &unclear)),
                     None => write!(f, "{column} is one of two numbers"),
                 }
@@ -445,6 +443,15 @@ pub enum TextError {
         /// The columns that there are.
         columns: usize,
     },
+    /// The first line names few of its columns, and `line` every one: a title is above the table.
+    Title {
+        /// The columns that the first line names.
+        named: usize,
+        /// The columns.
+        columns: usize,
+        /// The line that names them all, from 1.
+        line: u64,
+    },
     /// Fewer than two of so many columns are left for the source and the target: the others
     /// were asked for in another role.
     NoColumnLeft(usize),
@@ -504,6 +511,14 @@ impl fmt::Display for TextError {
             Self::BeyondColumns { position, columns } => {
                 f.write_str(&beyond_columns(*position, *columns))
             }
+            Self::Title {
+                named,
+                columns,
+                line,
+            } => write!(
+                f,
+                "its first line names {named} of {columns} columns, and line {line} all of them"
+            ),
             Self::NoColumnLeft(columns) => f.write_str(&no_column_left(*columns)),
             Self::SameColumn(name) => f.write_str(&same_column(name)),
             Self::InvalidRows(summary) => match summary.invalid_rows {

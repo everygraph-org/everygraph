@@ -52,15 +52,28 @@ pub enum DirectedFrom {
     Caller,
     /// A comment at the head of the file says it, in these words (`# Directed graph`).
     Comment(&'static str),
-    /// The source and target columns are named `from`/`to`, `source`/`target` or `src`/`dst`.
+    /// The names of the source and the target column say it (`TextLayout::names_direction`).
     ColumnNames,
     /// Nothing said: undirected.
     Default,
 }
 
+impl DirectedFrom {
+    /// Its name, in a document and in the record of a graph.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Caller => "caller",
+            Self::Comment(_) => "comment",
+            Self::ColumnNames => "column names",
+            Self::Default => "default",
+        }
+    }
+}
+
 /// The direction of a graph read with `layout`: what the caller asked; else what a comment
-/// at the head of the file says; else directed exactly when the source and target columns
-/// are named like a direction (`from`/`to`, `source`/`target`, `src`/`dst`, in any case).
+/// at the head of the file says; else directed exactly when the names of the source and
+/// the target column say a direction (`TextLayout::names_direction`).
 #[must_use]
 pub fn infer_direction(layout: &TextLayout, asked: Option<bool>) -> (bool, DirectedFrom) {
     match (asked, layout.direction) {

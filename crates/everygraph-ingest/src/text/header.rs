@@ -164,6 +164,29 @@ pub(super) fn first_line(
     }
 }
 
+/// The columns that the first of `lines` names, and the place of the first that names every
+/// one, when the lines before it are a title: they leave out all names but one, or two or more
+/// beside that of the first column, which pandas leaves out for its index, and that line has a
+/// word for each column.
+pub(super) fn under_title<'a>(
+    mut lines: impl Iterator<Item = &'a [u8]>,
+    delimiter: Option<u8>,
+) -> Option<(usize, usize)> {
+    let has = |fields: &[&[u8]]| fields.iter().filter(|value| !value.is_empty()).count();
+    let first = fields_of(lines.next()?, delimiter);
+    let named = has(&first);
+    if has_known_name(&first) || !(named == 1 || has(first.get(1..)?) + 2 < first.len()) {
+        return None;
+    }
+    let (at, line) = (1..).zip(lines).find(|(_, line)| {
+        let fields = fields_of(line, delimiter);
+        has(&fields) == fields.len()
+    })?;
+    let words = fields_of(line, delimiter);
+    let is_header = words.len() == first.len() && !words.iter().any(|value| is_figure(value));
+    is_header.then_some((named, at))
+}
+
 /// The columns that are looked at, whose memory no ledger holds.
 const COLUMNS: usize = 256;
 

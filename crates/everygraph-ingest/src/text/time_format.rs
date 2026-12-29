@@ -116,7 +116,8 @@ impl TimeFormat {
     }
 
     /// The formats, of those that tables have most, that read every one of `values`.
-    pub(super) fn that_read(values: &[&[u8]]) -> Vec<Self> {
+    #[must_use]
+    pub fn that_read(values: &[&[u8]]) -> Vec<Self> {
         let formats = DATES
             .iter()
             .flat_map(|date| HOURS.iter().map(move |hour| format!("{date}{hour}")))
@@ -128,7 +129,8 @@ impl TimeFormat {
 
     /// The microseconds since 1970-01-01T00:00:00Z of the time `b`, in UTC when it has no zone.
     /// Digits beyond a microsecond are dropped.
-    pub(super) fn read(&self, mut b: &[u8]) -> Option<i64> {
+    #[must_use]
+    pub fn read(&self, mut b: &[u8]) -> Option<i64> {
         let (mut year, mut month, mut day) = (0, 0, 0);
         let (mut hour, mut minute, mut second, mut micros) = (0, 0, 0, 0);
         let (mut half, mut east) = (None, 0);

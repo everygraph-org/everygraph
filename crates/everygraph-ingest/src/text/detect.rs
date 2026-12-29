@@ -4,8 +4,8 @@
 
 use super::format::Format;
 use super::head::{DELIMITERS, Head, count};
-use super::header::{first_line, source_and_target};
-use super::number::Numbers;
+use super::header::{first_line, source_and_target, under_title};
+use super::number::{Numbers, Unclear};
 use super::options::{column_at, column_name, position};
 use super::output::leading_zero;
 use super::parse::{
@@ -136,6 +136,15 @@ pub(super) fn detect(
             of_first_line(&lines, delimiter, only, options)
         }
     };
+    if first_line != FirstLine::Asked
+        && let Some((named, at)) = under_title(lines.iter().map(|line| line.text), delimiter)
+    {
+        return Err(TextError::Title {
+            named,
+            columns: count(lines[0].text, delimiter).unwrap_or(named),
+            line: head.lines + widen(lines[at].index) + 1,
+        });
+    }
     let header = has_header
         .then(|| names(lines[0].text, delimiter, hold))
         .transpose()?;
@@ -251,7 +260,7 @@ pub(super) fn detect(
         let numbers = Numbers::settle(values.iter().map(|&(_, value)| value), options.decimal);
         let numbers = numbers.map_err(|number| {
             let is_it =
-                |&&(_, value): &&(usize, &[u8])| Numbers::unclear(value).as_ref() == Some(&number);
+                |&&(_, value): &&(usize, &[u8])| Unclear::of(value).as_ref() == Some(&number);
             let line = values
                 .iter()
                 .find(is_it)
@@ -541,7 +550,9 @@ fn names(
 /// malformed row must be reported, not change the separator. A comma gives way to a separator
 /// after it that leaves every comma in a number, `anna;bruno;1,50`. Else blanks (`None`), unless
 /// they give that record one field: then the first separator that gives it and more than half
-/// of the records two fields or more, whatever their numbers, as in a list of neighbours.
+/// of the records two fields or more, whatever their numbers, as in a list of neighbours. The
+/// first separator that gives more than half of the records one number of fields comes before
+/// blanks too: the first record is then a line of text above a table, and the text is refused.
 fn settle_delimiter<'a>(
     separators: impl Iterator<Item = Option<u8>> + Clone,
     records: impl Fn(Option<u8>) -> Vec<Line<'a>>,
@@ -558,12 +569,15 @@ fn settle_delimiter<'a>(
         2 * counts.filter(|&c| such(c)).count() > lines.len()
     };
     let one_field = first(&blanks, None).unwrap_or(0) == 1;
-    let mut any = None;
+    let (mut any, mut below) = (None, None);
     let mut rest = separators.clone();
     while let Some(d) = rest.next() {
         let lines = records(d);
         let fields = first(&lines, d).filter(|&fields| fields > 1);
         let Some(fields) = fields.filter(|_| d.is_some()) else {
+            if below.is_none() && d.is_some() && has_table(&lines, d) {
+                below = Some((d, lines));
+            }
             continue;
         };
         if most(&lines, d, &|c| c == fields) {
@@ -582,7 +596,18 @@ fn settle_delimiter<'a>(
             any = Some((d, lines));
         }
     }
-    any.unwrap_or((None, blanks))
+    any.or(below).unwrap_or((None, blanks))
+}
+
+/// Whether more than half of `lines` have one number of fields, two or more.
+fn has_table(lines: &[Line<'_>], delimiter: Option<u8>) -> bool {
+    let counts = lines.iter().filter_map(|line| count(line.text, delimiter));
+    let mut counts: Vec<usize> = counts.collect();
+    counts.sort_unstable();
+    // What more than half have is in the middle.
+    let middle = counts.get(counts.len() / 2).copied().unwrap_or(0);
+    let same = counts.iter().filter(|&&count| count == middle).count();
+    middle > 1 && 2 * same > lines.len()
 }
 
 /// Whether each comma of `lines` is in a field that is a number.

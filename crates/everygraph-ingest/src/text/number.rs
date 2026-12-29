@@ -33,6 +33,15 @@ impl Decimal {
         }
     }
 
+    /// The mark that the number `text` is written with, when its marks say it.
+    #[must_use]
+    pub fn of(text: &[u8]) -> Option<Self> {
+        match Written::of(text)?.says() {
+            Says::This(decimal) => Some(decimal),
+            _ => None,
+        }
+    }
+
     /// Its name, as a caller asks for it.
     #[must_use]
     pub const fn name(self) -> &'static str {
@@ -201,6 +210,14 @@ pub struct Unclear {
     pub read_as: [(Decimal, String); 2],
 }
 
+impl Unclear {
+    /// What the number `text` may be; `None` when it is none.
+    #[must_use]
+    pub fn of(text: &[u8]) -> Option<Self> {
+        Written::of(text).map(|number| number.unclear())
+    }
+}
+
 impl Numbers {
     /// The form of the column that starts with `values`, where the caller `asked` for a mark or
     /// not. One number that says the mark says it for the column; where two
@@ -292,11 +309,6 @@ impl Numbers {
     /// Whether the marks in the text `b` are those of one number.
     pub(super) fn is_one(b: &[u8]) -> bool {
         Written::of(b).is_some_and(|number| number.says() != Says::Nothing)
-    }
-
-    /// What the text `b` says when its number is not clear.
-    pub(super) fn unclear(b: &[u8]) -> Option<Unclear> {
-        Written::of(b).map(|number| number.unclear())
     }
 }
 

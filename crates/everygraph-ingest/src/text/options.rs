@@ -63,6 +63,18 @@ pub enum FirstLine {
     Guessed,
 }
 
+impl FirstLine {
+    /// Its name, in a document and in the record of a graph.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Asked => "caller",
+            Self::Sure => "words",
+            Self::Guessed => "guess",
+        }
+    }
+}
+
 /// Whether the first line after the comments names the columns.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Header {
