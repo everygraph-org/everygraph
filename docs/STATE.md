@@ -24,13 +24,14 @@ tests of a lane take twice as long, below 12 GB of free memory, or with `cpu som
 25 %. The owner sees no partial measurement: the work of the plan comes first, and the full
 comparisons once, at the end (#100).
 
-**From 29 December: the plan in a new order, approved by the owner** (the text:
-`scratch/monitor-newuser/plan-2912/CHANGES.md`). In this order: #1190, #1191, #1196 and the third part
-of #984 end, with the memory of a Parquet file with very many row groups and the disk of #1022; the text
-goes into the issues at once, and into the ROADMAP and the ADRs in one pull request; then the cleaning of
-the checks (#621, #866, #525, each test read against the rule "How strict"); then the blocks of the trial
-version, #840, #722, the default of #455, #450, #1045. **No new theme starts before the documents are in
-`dev`.** Reviews and checks as always, and bugs go first.
+**The plan has its new order since 29 December** (approved by the owner; it is in the issues, the ROADMAP
+and the ADRs, #1203). Until the trial version, in this order: #1190, #1191 and the third part of #984; the
+memory of a Parquet file with very many row groups and the disk of #1022; #839 with #837; #1025; the rest
+of #298 and #1027; then #840, #722, the default of #455, #450, #1045. Beside them, on crates that nobody
+holds, at most three lanes until #1190 and #1191 are in: #866 (the tests that fail without a defect, and
+`mutants diff`), #455 and the last box of #1047. The part of #840 in `everygraph-query` waits for #1191.
+The lines of `design/DECISIONS.md`, `docs/api-sketch.md`, ADR 0038 and ADR 0046 (igraph) come after #1190 and
+#1191: `scratch/plan-apply/after-1190-1191.patch` and its `.NOTE`.
 
 ## In flight
 
@@ -63,14 +64,16 @@ version, #840, #722, the default of #455, #450, #1045. **No new theme starts bef
   changes: `scratch/window/again5.sh`, with the program of before in `scratch/rebuild-old`. The times
   of the check of the blocks on a quiet host are a box of #100: the branch `measure-blocks` and
   `scratch/blocks-data` stay for it.
-- **#1047** is open for its box of mutants only. The two bugs of the map are in (#1124; map format 0.3).
+- **#1047,** its last box (the mutants of the layout), with those of `everygraph-map` that say nothing to
+  a person (#621): in work, worktree `wt-1047-a-small-graph-looks-like-what`.
+- **#455:** the variants, the cause on europe-osm and the new default, then the quality mode in a second
+  pull request: in work, `wt-455-the-default-and-the-quality-mode`.
 - **#1125** (the command line to download): the archives and their check are in (#1189, ADR 0045), and
   nothing publishes. Two boxes are left: the attestation, and the words of macOS and of Windows, which a
   person must see.
-- **#1196** (closes #1195): the nightly comparison takes a cost that a decision accepted. Approved; it
-  enters with #1190.
 - **#838** is open for one time only (strong components), a `time` job of the queue.
-- **#866:** the slow tests, which set the length of every gate, when their crates are free.
+- **#866:** in work on the files that nobody holds, `wt-866-the-tests-are-fast-and-one`. The slow tests of
+  ingest, engine and community, the inputs of the fuzzing and `gate.sh changed` wait for their crates.
 - **#1134** (its rule is in `dev`): com-friendster at three budgets is measured
   (`scratch/lane1134/friendster2`; the reads follow the model, the hash is that of the run in
   memory). The times are not: the host was busy, so they run again alone. twitter-2010 holds 29 GB
@@ -79,15 +82,14 @@ version, #840, #722, the default of #455, #450, #1045. **No new theme starts bef
 - **#438**: the check of growth is in (#1193; the job `growth` of the queue, each day). The limit of the
   memory is stopped, with its first counts in a comment there; the graphs in other orders are in
   `scratch/lane438/g` (20 GB).
-- **Kernels, map and groups** (#670, #1034, #455) start only when those blocks cannot use the place,
-  but for a bug. When `everygraph-ingest` is free, the blocks go first.
 - **The graph files of `scratch/lane1134/data-old`** have the format before #1154, for the two `time`
   jobs of #1134.
 - **The long queue** (`tools/longrun.sh`, the unit `everygraph-queue`; `scratch/longrun/queue` and
   `results.txt`): `sizes` and three `time` jobs. On 28 December `matrix validation` (875
   cells), `sizes` and the planner's builds were green, and `sizes` again on the 29th. The mutants of the
   map are done: 433 missed of 5,806, in a comment of #1047.
-- **Red:** nothing on `dev`; the nightly comparison is red on #1195 until #1196 is in. `main` is at #1193. GitHub gives the macOS job no machine now and then.
+- **Red:** nothing on `dev`. The next nightly comparison must pass with the accepted cost (#1196). `main` is
+  at #1193. GitHub gives the macOS job no machine now and then.
 
 ## What a session must know
 
@@ -121,7 +123,8 @@ version, #840, #722, the default of #455, #450, #1045. **No new theme starts bef
 1. Each queue of `docs/ROADMAP.md` in its order; the themes with a bug before any theme of speed.
 2. The previews that the ready issues need, in one pull request; the work does not wait for an
    answer on them (the owner's word of 28 December).
-3. The owner's trial of the engine (#450) comes before the first whole map (#722).
+3. The questions on nodes (#840) and the map from the command line (#722) come before the trial of the
+   package (#450).
 
 ## Announced, to be done in a later session
 
