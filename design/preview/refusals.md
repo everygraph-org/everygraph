@@ -52,6 +52,8 @@ Nothing was changed.
     --memory 48MB           opens the graph; the run may need more
 ```
 
+- A call that no budget runs, such as `components --strong` on an undirected graph, is told that at
+  once, in any budget.
 - In Python the graph is open already, and the nodes that a call is given come before its plan:
 
 ```text

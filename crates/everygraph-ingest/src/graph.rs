@@ -60,17 +60,25 @@ fn sum(pieces: &[(&'static str, u64)]) -> u64 {
     pieces.iter().fold(0, |sum, (_, b)| sum.saturating_add(*b))
 }
 
+/// `pieces` with `bytes` more of `name`: those of one name are one, as a refusal names them.
+fn add(pieces: &mut Vec<(&'static str, u64)>, name: &'static str, bytes: u64) {
+    match pieces.iter_mut().find(|piece| piece.0 == name) {
+        Some((_, held)) => *held = held.saturating_add(bytes),
+        None => pieces.push((name, bytes)),
+    }
+}
+
 impl Opening {
     /// The opening with a piece that takes `most` bytes while it is opened and keeps `kept`.
     #[must_use]
     pub fn with(mut self, name: &'static str, most: u64, kept: u64) -> Self {
         let mut now = self.kept.clone();
-        now.push((name, most));
+        add(&mut now, name, most);
         if sum(&now) > sum(&self.most) {
             self.most = now;
         }
         if kept > 0 {
-            self.kept.push((name, kept));
+            add(&mut self.kept, name, kept);
         }
         self
     }

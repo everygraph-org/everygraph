@@ -22,7 +22,7 @@ use clap::{ArgMatches, Command, FromArgMatches};
 use everygraph_core::{Budget, ByteSource, Memory, untracked};
 use everygraph_engine::CallError;
 use everygraph_engine::planner::{
-    self, Before, Fixed, Keep, Machine, Origin, Plan, Refusal, Request,
+    self, Before, Cause, Fixed, Keep, Machine, Origin, Plan, Refusal, Request,
 };
 use everygraph_engine::run::{self, Call, Follow, RunError, Table};
 use everygraph_format::container::{Container, Section};
@@ -261,12 +261,16 @@ fn opening(
             };
             let on = (args.graph.as_path(), on);
             let opening = (&recorded, &opens.opening(file));
-            let refused =
-                everygraph_host::refused_ahead(file, on, opening, (&op, &request), machine)?;
-            Some(ids.ahead(refused))
-        });
+            let run = everygraph_host::refused_ahead(file, on, opening, (&op, &request), machine)?;
+            Some(match run.cause {
+                Cause::Budget => Ok(Box::new(ids.ahead(run))),
+                // No budget runs it.
+                _ => Err(refused(&run, &op, &args.graph)),
+            })
+        })
+        .transpose()?;
     Ok(Fixed {
-        before: Some(Before::Opening(ahead.map(Box::new))),
+        before: Some(Before::Opening(ahead)),
         ..opening
     })
 }

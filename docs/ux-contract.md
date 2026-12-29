@@ -494,7 +494,7 @@ a `,` or a `;` and goes on under its value.
     `opens the graph; about enough for the run`, and the least, `opens the graph; the run may
     need more`. That is also the way of a file without statistics, with what the opening needs,
     and of a graph whose identifiers are text: how long the longest one is, only the open graph
-    tells.
+    tells. A call that the graph cannot do, whatever the budget, is told that and no budget.
     In Python the nodes that a call is given come before its plan, on an open graph: `degrees()
     needs at least 23.0 MB for the nodes that it was given: …`, `cause.named` `nodes`, with the
     way `holds the nodes; the run may need more`.

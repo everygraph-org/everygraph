@@ -78,6 +78,13 @@ impl Case {
             let command = way["command"].as_str().unwrap();
             assert!(said.contains(command), "{self}: {command} not in {said}");
         }
+        // What it needs is told once by each name.
+        let holders = refusal["cause"]["parts"]["holders"].as_array();
+        let mut told = BTreeSet::new();
+        for holder in holders.into_iter().flatten() {
+            let name = holder["name"].as_str().unwrap();
+            assert!(told.insert(name), "{self}: {name} twice: {refusal}");
+        }
         if self.in_memory.is_some() && !on_a_disk(budget) {
             let first = &refusal["ways_forward"][0];
             assert_eq!(first["command"], "--temp-dir DIR", "{self}: {refusal}");
@@ -402,6 +409,9 @@ fn every_operation(name: &str, graph: &str, node: &str) {
             let out = plain.at(&["--memory".into(), "1GB".into()], &["--json"]);
             if out.status.code() == Some(2) {
                 assert_eq!(document(&out)["error"], "Unsupported", "{plain}");
+                // No budget runs it, so none is named.
+                let least = plain.at(&["--memory".into(), "1B".into()], &["--json"]);
+                assert_eq!(document(&least), document(&out), "{plain}");
                 continue;
             }
             for case in [plain, of(outputs[ran % outputs.len()])] {
