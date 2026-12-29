@@ -25,7 +25,7 @@ use everygraph_host::message;
 use everygraph_host::render::{MadeReport, left_out};
 use everygraph_host::text::{command, option};
 use everygraph_ingest::graph::{Graph, OpenError};
-use everygraph_ingest::ids::{Dictionary, DictionaryError, IdColumnType, KeyKind};
+use everygraph_ingest::ids::{Dictionary, DictionaryError, IdColumnType, KeyKind, Named};
 use everygraph_ingest::text::{IdType, TextOptions, TextReader};
 use everygraph_io::table::{Format, TableError, TableWriter, Type};
 use everygraph_io::{FileSource, MmapSource};
@@ -113,7 +113,7 @@ fn run(path: &Path, common: &Common, topology: bool) -> Result<u8, Failure> {
     let nodes = Nodes::new(graph::dictionary(&graph, path, &memory, limits)?);
     let record =
         (graph.container().graph_record()).map_err(|e| graph::container_error(path, &e))?;
-    names_come_back(&graph, &nodes, &record, (path, format))?;
+    names_come_back(&nodes, &record, (path, format))?;
     if topology {
         let _ = writeln!(
             io::stderr(),
@@ -260,23 +260,23 @@ fn past_plan(limits: Limits, e: &InsufficientBudget) -> Failure {
 /// byte is read as no text. The names are read unless the `record` counts none that is not
 /// UTF-8 and the `format` holds a NUL byte: a graph built before that count has none.
 fn names_come_back<S: ByteSource + Sync>(
-    graph: &Graph<S>,
     nodes: &Nodes<'_, Section<'_, S>>,
     record: &Provenance,
     (path, format): (&Path, Format),
 ) -> Result<(), Failure> {
     let dictionary = nodes.dictionary();
     // The names of the other kinds are written in digits and letters.
-    let any_bytes = (dictionary.sets().iter())
-        .any(|of| matches!(of.set().kind(), KeyKind::Bytes | KeyKind::Fixed { .. }));
+    let of_bytes = (dictionary.sets().iter())
+        .map(Named::set)
+        .filter(|set| matches!(set.kind(), KeyKind::Bytes | KeyKind::Fixed { .. }));
     let are_text = (record.parameters.get("counts.not_utf8")).is_some_and(|n| n == "0");
     let csv = matches!(format, Format::Csv);
-    if !any_bytes || are_text && !csv {
+    if are_text && !csv {
         return Ok(());
     }
     let (mut name, mut not_text, mut with_nul) = (Vec::new(), (0, None), (0, None));
-    for id in 0..graph.nodes() {
-        (dictionary.normalized_key(NodeId::new(id), &mut name))
+    for (set, id) in of_bytes.flat_map(|set| (0..set.len()).map(move |id| (set, id))) {
+        (set.normalized_key(NodeId::new(id), &mut name))
             .map_err(|e| graph::dictionary_error(path, &e))?;
         let (count, first) = if !are_text && std::str::from_utf8(&name).is_err() {
             &mut not_text
@@ -682,7 +682,7 @@ mod tests {
             assert!(record.parameters.remove(*key).is_some(), "{key}");
         }
         (record.parameters).insert("ids".to_owned(), "integer".to_owned());
-        let named = super::names_come_back(&graph_file, &nodes, &record, (graph, Format::Csv));
+        let named = super::names_come_back(&nodes, &record, (graph, Format::Csv));
         let ids = nodes.dictionary();
         let again = super::read_again(&graph_file, ids, &record, (out, Format::Csv, &memory));
         (named.is_ok(), again)

@@ -777,7 +777,7 @@ fn each_of_two_types_of_node_has_its_own_identifiers() {
         };
         read(text.as_bytes(), &options)
     };
-    use IdType::{Auto, Hex, Integer, Signed, String as Text};
+    use IdType::{Auto, Integer, Signed, String as Text};
     let hash = "0x00112233445566778899aabbccddeeff00112233";
     for (rows, ids, notes, first) in [
         ("1 1\n1 2\n", [Integer, Integer], [None, None], ["#1", "#1"]),
@@ -807,7 +807,7 @@ fn each_of_two_types_of_node_has_its_own_identifiers() {
         ),
         (
             &format!("{hash} 1\n"),
-            [Hex, Integer],
+            [Text, Integer],
             [None, None],
             [hash, "#1"],
         ),

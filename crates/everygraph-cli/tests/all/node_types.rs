@@ -128,7 +128,7 @@ fn a_node_is_named_with_its_type_where_two_have_its_identifier() {
         let out = bfs(node);
         assert_eq!(out.status.code(), Some(0), "{node}: {}", stderr(&out));
         let document = document(&out);
-        let rows = document["result"]["rows"].as_array().unwrap().clone();
+        let rows = document["rows"].as_array().unwrap().clone();
         rows.into_iter().find(|row| row[2] == 0).unwrap()
     };
     let out = run(&dir, &["run", "bfs", "g.eg", "1"]);
@@ -159,7 +159,7 @@ fn a_node_is_named_with_its_type_where_two_have_its_identifier() {
     }
     let plain = graph("plain", "a,b\nfilm:1,x\n", &[]);
     let out = run(&plain, &["run", "bfs", "g.eg", "film:1", "--json"]);
-    let row = &document(&out)["result"]["rows"][0];
+    let row = &document(&out)["rows"][0];
     assert_eq!(row[0], "film:1");
 }
 
@@ -204,11 +204,11 @@ fn each_column_of_nodes_has_its_types_before_it() {
             let given = entry.params.iter().any(|p| p.ty == Type::Node);
             let mut args = vec!["run", name, "g.eg"];
             args.extend(given.then_some(node));
-            args.push("--json");
+            args.extend(["--out", "r.csv", "--overwrite"]);
             let out = run(dir, &args);
             assert_eq!(out.status.code(), Some(0), "{args:?}: {}", stderr(&out));
-            let columns = document(&out)["result"]["columns"].clone();
-            let columns: Vec<String> = serde_json::from_value(columns).unwrap();
+            let rows = fs::read_to_string(dir.join("r.csv")).unwrap();
+            let columns: Vec<&str> = rows.lines().next().unwrap().split(',').collect();
             for column in &nodes {
                 let at = columns.iter().position(|c| c == column).unwrap();
                 let of_type = format!("{column}_type");
@@ -233,7 +233,7 @@ fn each_column_of_nodes_has_its_types_before_it() {
     assert_eq!(run(&dir, &args).status.code(), Some(0));
 }
 
-/// A result that is written to a file, in every form, names the same nodes when it is given back
+/// A result that is written to a file, or that a pipe gets, names the same nodes when it is given back
 /// as a set.
 #[test]
 fn a_result_given_back_as_a_set_names_the_same_nodes() {
@@ -242,7 +242,7 @@ fn a_result_given_back_as_a_set_names_the_same_nodes() {
         let args = ["run", "pagerank", "g.eg", "--personalize", set, "--json"];
         let out = run(&dir, &args);
         assert_eq!(out.status.code(), Some(0), "{set}: {}", stderr(&out));
-        document(&out)["result"]["rows"].clone()
+        document(&out)["rows"].clone()
     };
     fs::write(dir.join("films.txt"), "film:1\nfilm:2\n").unwrap();
     let expected = ranks("films.txt");
@@ -253,11 +253,13 @@ fn a_result_given_back_as_a_set_names_the_same_nodes() {
     .unwrap();
     // A walk from one film reaches every node.
     let all = ranks("all.txt");
-    for name in ["films.csv", "films.tsv", "films.json", "films.parquet"] {
-        let out = run(&dir, &["run", "bfs", "g.eg", "film:1", "--out", name]);
-        assert_eq!(out.status.code(), Some(0), "{name}: {}", stderr(&out));
-        assert_eq!(ranks(name), all, "{name}");
-    }
+    let walk = ["run", "bfs", "g.eg", "film:1"];
+    let out = run(&dir, &[&walk[..], &["--out", "walk.csv"]].concat());
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(ranks("walk.csv"), all);
+    // And what a pipe gets.
+    fs::write(dir.join("walk.tsv"), stdout(&run(&dir, &walk))).unwrap();
+    assert_eq!(ranks("walk.tsv"), all);
     let table = "node_type,node\nfilm,1\nfilm,2\n";
     fs::write(dir.join("table.csv"), table).unwrap();
     assert_eq!(ranks("table.csv"), expected);

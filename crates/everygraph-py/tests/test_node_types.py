@@ -50,7 +50,7 @@ def test_an_identifier_of_two_types_is_refused_with_both(tmp_path):
     assert '("user", 1)' in str(e.value) and '("film", 1)' in str(e.value)
     assert rows(g.bfs(3, progress=False)) == rows(g.bfs(("user", 3), progress=False))
     for unknown in (("film", 9), 9):
-        with pytest.raises(eg.NodeNotFound):
+        with pytest.raises(eg.UnknownNode):
             g.bfs(unknown, progress=False)
     films = g.pagerank(personalize=[("film", 1), ("film", 2)], progress=False)
     assert rows(films) == rows(g.pagerank(personalize=["film:1", "film:2"], progress=False))
