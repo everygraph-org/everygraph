@@ -521,6 +521,7 @@ mod tests {
 
     #[test]
     fn a_case_is_red_above_its_limit_or_when_its_exception_is_not_needed() {
+        let issue = 7;
         let text = r#"
             cpu_seconds = 60
             families.chain = [{ kind = "path", n = 2 }, { kind = "path", n = 3 },
@@ -558,13 +559,13 @@ mod tests {
         assert!(judge("good", &stopped).0);
         let (failed, text) = judge("slow", &stopped);
         assert!(
-            !failed && text.contains("did not end in 60 CPU seconds (#7)"),
+            !failed && text.contains(&format!("did not end in 60 CPU seconds (#{issue})")),
             "{text}"
         );
         assert!(!judge("slow", &calls(|m| m * m)).0);
         let (failed, text) = judge("slow", &linear);
         assert!(
-            failed && text.contains("the exception of #7 is not needed any more"),
+            failed && text.contains(&format!("the exception of #{issue} is not needed any more")),
             "{text}"
         );
     }
