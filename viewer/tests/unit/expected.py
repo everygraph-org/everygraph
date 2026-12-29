@@ -128,7 +128,7 @@ def encoded(t):
     ends = [sum(map(len, raw[:i + 1])) for i in range(len(raw))]
     blocks = [(len(t[name]), b"".join(pad(struct.pack(f"<{len(t[name])}{code}", *column))
                                       for code, column in zip(cols, zip(*t[name]))))
-              for name, cols in (("regions", egmap.REGION_COLS), ("nodes", egmap.NODE_COLS), ("lines", egmap.LINE_COLS))]
+              for name, cols in (("regions", egmap.REGION_COLS), ("nodes", egmap.NODE_COLS))]
     blocks.append((len(raw), pad(struct.pack(f"<{len(raw)}I", *ends)) + pad(b"".join(raw))))
     for number, (rows, body) in enumerate(blocks, 1):
         if rows:
@@ -142,8 +142,8 @@ def tile_changed(rng, m, payload):
         return bytes_changed(rng, payload)
     t = copy.deepcopy(egmap.decode_tile(payload))
     near = [len(t["regions"]), len(t["strings"]), t["z"], t["z"] + 1, *range(4 * t["z"] - 2, 4 * t["z"] + 3),
-            m.table["regions"], m.table["regions"] - 1, m.table["nodes"], m.table["nodes"] - 1, 3, 5, 6, 16, 17, 80, 81]
-    of = rng.choice(["cover", "regions", "nodes", "lines", "strings"])
+            m.table["regions"], m.table["regions"] - 1, m.table["nodes"], m.table["nodes"] - 1, 3, 5, 9, 10, 16, 17, 80, 81]
+    of = rng.choice(["cover", "regions", "nodes", "strings"])
     if of == "cover" or not t[of]:
         t["cover"] = edge(rng, t["cover"], 32, near + [r[0] for r in t["regions"]])
         return encoded(t)
@@ -151,9 +151,9 @@ def tile_changed(rng, m, payload):
     if of == "strings" or rng.random() < 0.1:
         rows[i:i + 1] = rng.choice([[], [rows[i], rows[i]], rows[i + 1:i + 2] + [rows[i]]])
         return encoded(t)
-    codes = {"regions": egmap.REGION_COLS, "nodes": egmap.NODE_COLS, "lines": egmap.LINE_COLS}[of]
+    codes = {"regions": egmap.REGION_COLS, "nodes": egmap.NODE_COLS}[of]
     column = rng.randrange(len(codes))
-    if column in {"regions": (1, 2, 3), "nodes": (2, 3, 4)}.get(of, ()):
+    if column in {"regions": (1, 2, 3), "nodes": (2, 3, 4)}[of]:
         near = [f32_bits(v) for v in (0.0, -0.0, 1.0, -1e-9, float("nan"), float("inf"), t["x"] / (1 << t["z"]))]
         near += [f32_bits(1.0) + 1, 1]
     else:
@@ -194,7 +194,7 @@ def past_the_map(m, payload):
 def edge_tiles():
     """Payloads at the edges of § 3.5 and § 4.3 that no fixture has: discs that touch the
     tile, or cover it, with no room, as its covering region and not; and the longest texts."""
-    tile = {"cover": 0, "regions": [], "nodes": [], "lines": [], "strings": []}
+    tile = {"cover": 0, "regions": [], "nodes": [], "strings": [""]}
     for z in (1, 3):
         w = 1 / (1 << z)
         for disc in ((0.5, 1.5, 0.5), (0.5, 1.5, 0.51), (0.25, 0.0, 1.25), (0.25, 0.0, 1.26), (0.5, 1.5, 0.49),
@@ -202,19 +202,19 @@ def edge_tiles():
             bits = [f32_bits(v * w) for v in disc]
             for cover in (0, 1):
                 yield encoded(tile | {"z": z, "x": 1, "y": 1, "cover": cover,
-                                      "regions": [[1, *bits, 1, 0, 0, 1, z, z, 4 * z, 255]]})
+                                      "regions": [[1, *bits, 0, 0, 1, 0, 0, 1, z, z, 4 * z, 255, 4 * z, 255, 255]]})
     half = [f32_bits(0.5)] * 3
     for text in ("x" * 24, "x" * 25, "\U0001f600" * 24, "\U0001f600" * 25, "e\u0301" * 12, "e\u0301" * 13):
-        yield encoded(tile | {"z": 0, "x": 0, "y": 0, "regions": [[1, *half, 1, 0, 0, 1, 0, 0, 0, 255]], "lines": [[0, 0, 0]],
+        yield encoded(tile | {"z": 0, "x": 0, "y": 0, "regions": [[1, *half, 0, 0, 1, 0, 0, 1, 0, 0, 0, 255, 255, 0, 255]],
                               "strings": [text]})
-    for text in ("x" * 128, "x" * 129, "é" * 64, "é" * 64 + "x", "\U0001f600" * 32, "\U0001f600" * 32 + "x"):
+    for text in ("x" * 120, "x" * 121, "é" * 60, "é" * 60 + "x", "\U0001f600" * 30, "\U0001f600" * 30 + "x"):
         yield encoded(tile | {"z": 0, "x": 0, "y": 0, "nodes": [[0, 1, *half, 0, 0, 0, 0, 0, 0]], "strings": [text]})
 
 
 def tiles_of_other_versions():
     """What follows the version may have another form in another format."""
     return [b"EGMT" + struct.pack("<HH", *version) + rest
-            for version in ((0, 1), (0, 3), (1, 0), (1, 2), (512, 0)) for rest in (b"", b"\xff" * 40)]
+            for version in ((0, 2), (0, 4), (1, 0), (1, 3), (768, 0)) for rest in (b"", b"\xff" * 40)]
 
 
 def swept_tiles():
@@ -226,30 +226,32 @@ def swept_tiles():
     for corner in (0, 3):
         low = corner / 4
         tile = {"z": 2, "x": corner, "y": corner, "cover": 1,
-                "regions": [[1, f(low + 0.125), f(low + 0.125), f(0.25), 20, 4, 0, 1, 0, 1, 4, 10],
-                            [3, f(low + 0.125), f(low + 0.125), f(0.125), 9, 0, 1, 2, 1, 255, 255, 9],
-                            [6, f(low + 0.0625), f(low + 0.1875), f(0.0625), 5, 1, 5, 3, 2, 2, 8, 255]],
-                "nodes": [[4, 3, f(low + 0.125), f(low), f(0.03125), 0, 2, 0, 1, 8, 10],
-                          [7, 6, f(low + 0.25), f(low + 0.25), f(0.015625), 1, 0, 5, 2, 255, 255]],
-                "lines": [[0, 0, 0], [0, 1, 4], [0, 0, 9], [1, 1, 4], [2, 0, 9]], "strings": ["a", "b"]}
+                "regions": [[1, f(low + 0.125), f(low + 0.125), f(0.25), 2, 0, 20, 4, 0, 1, 0, 1, 1, 3, 4, 9, 10],
+                            [3, f(low + 0.125), f(low + 0.125), f(0.125), 0, 2, 9, 2, 1, 2, 1, 255, 4, 255, 8, 255, 9],
+                            [4, f(low + 0.125), f(low + 0.125), f(0.0625), 1, 0, 9, 0, 9, 2, 1, 2, 5, 9, 255, 10, 255],
+                            [6, f(low + 0.0625), f(low + 0.1875), f(0.0625), 0, 0, 5, 1, 5, 3, 2, 2, 255, 255, 255, 255, 8],
+                            [7, f(low + 0.0625), f(low + 0.1875), f(0.03125), 0, 0, 3, 7, 9, 3, 2, 2, 8, 255, 255, 10, 255]],
+                "nodes": [[4, 3, f(low + 0.125), f(low), f(0.03125), 1, 2, 0, 1, 8, 10],
+                          [7, 6, f(low + 0.25), f(low + 0.25), f(0.015625), 2, 0, 5, 2, 255, 255]],
+                "strings": ["", "a", "b"]}
         egmap.decode_tile(encoded(tile))
         yield tile
         for key, values in (("cover", (0, 2, 3, 6, 7)), ("x", (3, 4)), ("y", (3, 4))):
             yield from (tile | {key: v} for v in values)
-        for of, places in (("regions", (1, 2, 3)), ("nodes", (2, 3, 4)), ("lines", ())):
+        for of, places in (("regions", (1, 2, 3)), ("nodes", (2, 3, 4))):
             for i, row in enumerate(tile[of]):
                 for column in range(len(row)):
                     for v in floats if column in places else [*range(12), 16, 17, 79, 80, 81, 255]:
                         t = copy.deepcopy(tile)
                         t[of][i][column] = v
                         yield t
-    empty = tile | {"x": 0, "y": 0, "cover": 0, "regions": [], "nodes": [], "lines": [], "strings": []}
+    empty = tile | {"x": 0, "y": 0, "cover": 0, "regions": [], "nodes": [], "strings": [""]}
     for z in (0, 16, 17, 18, 255):
         yield empty | {"z": z}
     for key in ("x", "y"):
         yield from (empty | {key: v} for v in (3, 4))
     for r in (f(1.0), f(1.0) + 1):
-        yield empty | {"z": 0, "regions": [[1, 0, 0, r, 1, 0, 0, 1, 0, 0, 0]]}
+        yield empty | {"z": 0, "regions": [[1, 0, 0, r, 0, 0, 1, 0, 0, 1, 0, 0, 255, 255, 255, 255, 0]]}
 
 
 def directory_changed(rng, data):
@@ -322,11 +324,12 @@ VALUES_OF = {
     "scale": [76, 77, -76, -77, 2.0], "seed": INTEGERS, "from": [*INTEGERS, "result", "column", "outside"], "to": INTEGERS,
     "between_regions": [None], "between_nodes": [None],
     "edges": [(1 << 64) - 1, 1 << 64], "unit": ["s", "ns", "weeks", None], "kind": ["pairs", "events", "sum", "nested-discs"],
+    "weak": [True, False, None], "weight": [None, {"kind": "pairs"}, {"kind": "events", "column": "c"}, {"kind": "sum"}, {"kind": "sum", "column": "c"}],
     # Amounts of integers and decimals, and of floats.
     **dict.fromkeys(("least", "most"), [*INTEGERS, "-" + "9" * 77, "9" * 77, "9" * 78, "0" + "9" * 76, f"{(1 << 255) - 1}",
                                         f"{1 << 255}", f"{-(1 << 255)}", f"{-(1 << 255) - 1}", 1.5, -1e300, 7]),
     "undrawn_nodes": [0, 1, -1, 1.0, "1", None, 1 << 70],
-    "version": ["0.2", "0.1", "0.3", "1.0", "1.2", "00.2", "0.02", "0.2.0", "0.99999", "0.100000", " 0.2", 0.2],
+    "version": ["0.3", "0.2", "0.4", "1.0", "1.3", "00.3", "0.03", "0.3.0", "0.99999", "0.100000", " 0.3", 0.3],
     "legend": [["x" * 1024], ["x" * 1025], ["é" * 512], ["é" * 513], [f"{i}" for i in range(256)], [f"{i}" for i in range(257)]],
     "type": ["uint64", "float64", "decimal128", "category", "int32", "uint128", "dictionary", "timestamp[us]", "timestamp[m]",
              "decimal128(38, 76)", "decimal128(39, 2)", "decimal128(38, -77)", "decimal256(76, -76)", "decimal256(77, 0)",
@@ -350,7 +353,7 @@ def metadata_changed(rng, raw):
     if how == 0:
         del of[key]
     elif how == 1 and isinstance(of, dict):
-        key = rng.choice(["column", "digest", "legend", "key", "approximate", "__proto__", "time", "scale", "unit"])
+        key = rng.choice(["column", "digest", "legend", "key", "approximate", "weight", "__proto__", "time", "scale", "unit"])
         of[key] = rng.choice(VALUES + VALUES_OF.get(key, []))
     else:
         of[key] = rng.choice(VALUES)
@@ -438,7 +441,7 @@ def damage(name):
 
     table_at = 127 + m.header["root"][1]
     # Of another format, and with a header that breaks a rule of this one.
-    for version in ((0, 1), (0, 3), (1, 0), (1, 2), egmap.VERSION):
+    for version in ((0, 2), (0, 4), (1, 0), (1, 3), egmap.VERSION):
         new = bytearray(first[:table_at + 12])
         new[96] = 0
         struct.pack_into("<HH", new, table_at + 8, *version)

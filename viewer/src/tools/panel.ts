@@ -4,7 +4,7 @@
 
 import type { MapHandle, Selected, Tool } from "../core/map.ts";
 import type { Entity } from "../view/view.ts";
-import { columnOf, isolated, NODES, nameOf, NO_NODES, ofGroup, ofNode, ofWhole, PANEL, percent, titleOf, unitOf, written, writtenAmount, type Called, type MostSaid } from "../words.ts";
+import { columnOf, isolated, NODES, nameOf, NO_NODES, ofGroup, ofNode, ofSplit, ofWhole, PANEL, percent, titleOf, unitOf, written, writtenAmount, type Called, type MostSaid } from "../words.ts";
 import { button, goTo, make, viewOf } from "./parts.ts";
 
 /** How many rows a list has at first, how many of the largest groups, and how many more each time. */
@@ -92,10 +92,16 @@ function mostOf(map: MapHandle, selected: Selected): MostSaid | null | undefined
   };
 }
 
+/** What a sentence says of a group or of the whole map, and then how strong its split is; `id` is null where nothing is split. */
+function withSplit(map: MapHandle, id: number | null, said: string): string {
+  const split = id === null ? undefined : map.split(id);
+  return [said, split === undefined ? "" : ofSplit(split, id === 0)].filter((part) => part !== "").join(" ");
+}
+
 /** A group of a map without links. */
 function ofGroupAlone(map: MapHandle, entity: Entity): View | null {
   const called = map.called(entity);
-  return called === undefined ? null : { kind: PANEL.kind(called), title: titleOf(called), said: ofGroup(called, map.source.about.nodes, undefined), sections: [] };
+  return called === undefined ? null : { kind: PANEL.kind(called), title: titleOf(called), said: withSplit(map, entity.id, ofGroup(called, map.source.about.nodes, undefined)), sections: [] };
 }
 
 function ofSelection(map: MapHandle, selected: Selected, more: number): View {
@@ -121,7 +127,7 @@ function ofSelection(map: MapHandle, selected: Selected, more: number): View {
   const highest = Math.max(...mains.map(({ degree }) => Number(degree ?? 0)), 1);
   return {
     kind: called === undefined ? "" : PANEL.kind(called), title: called === undefined ? "…" : titleOf(called),
-    said: isNode ? ofNode(home ? map.called({ kind: "region", id: home }) : null, isMain, mostOf(map, selected)) : called === undefined ? "" : ofGroup(called, all, mostOf(map, selected)),
+    said: isNode ? ofNode(home ? map.called({ kind: "region", id: home }) : null, isMain, mostOf(map, selected)) : called === undefined ? "" : withSplit(map, entity.id, ofGroup(called, all, mostOf(map, selected))),
     sections: [
       ...(mains.length === 0 ? [] : [{
         title: PANEL.main, unit: PANEL.neighbours((arrays.get("adjacency.loops")?.count ?? 0) > 0),
@@ -178,10 +184,10 @@ function ofAll(map: MapHandle, more: number): View | null {
   const held = links && ofLinks(map, links, small > 0);
   return {
     kind: PANEL.overview, title: PANEL.groups(all),
-    said: ofWhole({
+    said: withSplit(map, all > 1 && links?.all.links !== 0n ? 0 : null, ofWhole({
       nodes, groups: all, small, isOne: groups[0]?.nodes === nodes,
       links: links && links.all.links, inside: held?.inside ?? "", column: held?.column ?? null,
-    }),
+    })),
     sections: [...(groups.length === 0 ? [] : [largest]), ...(held?.sections ?? [])],
   };
 }

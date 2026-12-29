@@ -50,7 +50,7 @@ export const caption: Tool = (map, place) => {
   const { nodes, edges, summary, metadata: { undrawn_nodes } } = map.source.about;
   let [waiting, isLate] = [0, false];
   const say = (): void => {
-    const { isSettled, failure, degree, sums, selected } = map.shown;
+    const { isSettled, failure, degree, sums, selected, regions } = map.shown;
     if (isSettled || failure !== undefined || place.textContent === "") {
       clearTimeout(waiting);
       [waiting, isLate] = [0, false];
@@ -64,12 +64,14 @@ export const caption: Tool = (map, place) => {
       return;
     }
     const { links, selection } = map.state;
+    const weak = regions.filter(({ id }) => map.split(id)?.isWeak).length;
     const parts = [
       CAPTION.first,
       // A narrow map has room for the first parts alone, and the selection is what one looks at.
       ...(selection === null || selected === null ? [] : saidOfSelected(selected, links !== "none")),
       // A summary map has no node to draw, and says why.
       ...(summary > 0 ? [CAPTION.merged(summary)] : undrawn_nodes > 0 ? [CAPTION.tooSmall(undrawn_nodes)] : []),
+      ...(weak === 0 ? [] : [CAPTION.weak(weak)]),
       ...(!hasLinks ? [] : links === "none" ? [CAPTION.hidden] : links === "selection" && selection === null ? [CAPTION.untilSelected] : []),
       ...(selection !== null || sums === null ? [] : saidOf(sums)),
       ...(degree === null ? [] : [CAPTION.tooMany(degree)]),
