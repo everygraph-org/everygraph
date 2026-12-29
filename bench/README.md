@@ -430,8 +430,10 @@ the same call costs on a graph of one edge is taken off first.
 - **The operations are those of the registry,** each at its defaults, and the build of the
   graph. `growth.toml` has the graphs and the limit of each exponent. A new operation without
   a limit is an error, which a test of the crate finds in the pull request that declares it.
-- **A call has one thread.** Then the count is the same each time, whatever else runs. With
-  more, the threads that look for work add to it (`--threads`), so the limits do not hold.
+- **A call has one thread,** and the least of five counts is taken when it is short: a thread
+  that waits for another adds to the count. From run to run, on a busy machine, an exponent
+  then moves by at most 0.013 (components), and most by less than 0.001. With 8 or 16 threads
+  (`--threads`) it differs by up to 0.021.
 - **A call that needs more than `cpu_seconds`** counts as one that does not end, and is red.
 - **A defect that an open issue holds** is a `[[known]]` case: the check names the issue and
   is not red for it. When the case is within its limit, the check is red until the entry is

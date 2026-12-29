@@ -3,7 +3,7 @@
 //! The check of growth: how the work of each operation grows with the graph.
 //!
 //! The work is the user instructions of the whole call, `everygraph run NAME GRAPH`, in all
-//! its threads. The load of the machine does not change them, so the check needs no quiet
+//! its threads. The load of the machine hardly changes them, so the check needs no quiet
 //! machine. For each operation and family of graphs, the exponent is the slope of the
 //! logarithm of the instructions over the logarithm of the edges, by least squares over the
 //! sizes of the family: 1 is work in proportion to the graph. What the same call costs on a
@@ -212,8 +212,8 @@ pub struct Runner<'a> {
     pub program: &'a Path,
     /// A directory of its own, which [`run`] makes and removes.
     pub work: PathBuf,
-    /// The threads of each call. With one, a call gives the same count each time; with more,
-    /// those that look for work add to it.
+    /// The threads of each call. The more they are, the more those that wait for work add to
+    /// the count.
     pub threads: usize,
 }
 
