@@ -24,9 +24,10 @@ chain = [
   { kind = "path", n = 4194304 },
 ]
 
-# Each limit is the measured exponent, rounded up, plus 0.05: a kernel
-# that costs twice as much at each size adds nothing to it, and the logarithm of the size as
-# one more factor adds 0.07 to 0.08. An exponent below 1 is that of a call with a fixed cost, or of a kernel that skips more on a larger graph.
+# Each limit is the measured exponent, rounded up, plus 0.05: a kernel that costs twice as much
+# at each size adds nothing to it, and the logarithm of the size as one more factor adds 0.07 to
+# 0.08. An exponent below 1 is that of a call with a fixed cost, or of a kernel that skips more
+# on a larger graph.
 # A change that makes only the small graphs cheaper raises it: then measure the limit again.
 # The number of the triangles of an R-MAT graph grows faster than its edges.
 [limits]
