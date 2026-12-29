@@ -363,8 +363,8 @@ Each is written once and holds everywhere. § 3 says only what is particular to 
     in it, unless it is in quotes. In a table whose columns tabs separate, `\t`, `\n`,
     `\r` and `\\` are turned back into what a pipe wrote them for: every node that `run`
     prints is the same node again. In a graph with two nodes for one row, `c\d` and `c\\d`,
-    a table that no pipe wrote (`\\srv\x`: a pipe writes no `\x`), and one whose only column may
-    be the first of a piped one, `c\\d`, stop the call.
+    a table that no pipe wrote (`\\srv\x` in any of its rows: a pipe writes no `\x`), and one
+    whose only column may be the first of a piped one, `c\\d`, stop the call.
 - **Unknown identifiers.** A call about one node raises `UnknownNode`. A call about many
   returns a row of nulls for each unknown one and counts them in `meta["unknown"]`. A set
   that is the input of a calculation (`personalize=`, and the sources of `reach`, planned

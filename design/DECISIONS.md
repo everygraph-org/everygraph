@@ -290,7 +290,12 @@ the opposite. The page is D11 of `preview/own-data.md`.
   form of `Anna Rossi,Bruno Verdi`: to refuse both would refuse a table that people have.
 - **A backslash in a file of nodes is never one of two nodes in silence.** A piped table is read
   back as it was written. Where another program may have written the file, and the graph has a node
-  for each reading, it is refused, with what the escapes are.
+  for each reading, it is refused, with what the escapes are. One row that no pipe writes is
+  enough to say so of all the others.
+- **Names that leave one column out are read by the rule of R.** `write.table` and `to_string()`
+  number their rows and give that column no name, and R and pandas write most of the tables that
+  people have. Rows that do not count up are refused: a weight without a name has the same form.
+  To pass over the line of the names is not offered, for it makes the names of the rows a node.
 - **`10.0` is 10 in both columns or in none.** The source and the target name the same nodes, and
   the decision of one column alone made two nodes of one.
 - **A title is refused, and not passed over.** Whether the lines above a table matter is for its

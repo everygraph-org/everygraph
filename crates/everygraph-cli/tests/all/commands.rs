@@ -1236,6 +1236,12 @@ fn a_backslash_in_a_table_of_nodes_never_names_another_node_in_silence() {
             3,
             r"may be two nodes of g.eg: \\srv\x and \srv\x.",
         ),
+        // A row of another program is enough to doubt the escapes of all the others.
+        (
+            "node\tscore\nc\\\\d\t1\nC:\\\\temp\t1\ne\\f\t1\n",
+            3,
+            r"may be two nodes of g.eg: c\\d and c\d.",
+        ),
         (
             "node\nc\\\\d\n",
             3,
@@ -1263,6 +1269,8 @@ fn a_backslash_in_a_table_of_nodes_never_names_another_node_in_silence() {
         "node\tscore\nc\\\\\\\\d\t1\n",
         "node\tscore\nC:\\\\temp\t1\n",
         "node\nC:\\temp\n",
+        // No pipe wrote this column, which is then as it is written.
+        "node\nc\\\\d\ne\\f\n",
         "score,node\n1,c\\\\d\n",
     ] {
         let out = of(text);

@@ -65,14 +65,20 @@ pub(crate) fn read<S: ByteSource>(
     let (file, graph) = (path.display().to_string(), graph_at.display().to_string());
     // The first unknown identifier, what it is by the other rule, its line, and how many there are.
     let mut unknown: Option<(String, Option<message::OtherName>, u64, u64)> = None;
+    // The first that is one node with its escapes turned back and another as it is written, and
+    // whether each backslash is of an escape.
+    let mut two: Option<(String, message::OtherName, u64)> = None;
+    let mut all_escapes = true;
     let mut given = 0;
     while let Some(Given {
         line,
         name,
         escaped,
+        is_whole,
     }) = lines.next()?
     {
         given += 1;
+        all_escapes &= is_whole;
         let text = |name: &[u8]| String::from_utf8_lossy(name).into_owned();
         let other = |other: &Escaped| message::OtherName {
             name: text(&other.name),
@@ -80,12 +86,10 @@ pub(crate) fn read<S: ByteSource>(
         };
         match (find(name)?, &mut unknown) {
             (Some(id), _) => {
-                if let Some(two) = escaped.filter(|escaped| escaped.is_unclear)
-                    && find(&two.name)?.is_some()
+                if let Some(escaped) = escaped.filter(|_| two.is_none())
+                    && find(&escaped.name)?.is_some()
                 {
-                    let message =
-                        message::two_names_in_file(&text(name), &other(two), (&file, line), &graph);
-                    return Err((Failure::of_class(message).about(path)).on_existing_file());
+                    two = Some((text(name), other(escaped), line));
                 }
                 set.insert(id.get());
             }
@@ -95,7 +99,12 @@ pub(crate) fn read<S: ByteSource>(
             }
         }
     }
+    let is_clear = (lines.table).is_none_or(|table| all_escapes == table.turns_back());
     drop(lines);
+    if let Some((name, other, line)) = two.filter(|_| !is_clear) {
+        let message = message::two_names_in_file(&name, &other, (&file, line), &graph);
+        return Err((Failure::of_class(message).about(path)).on_existing_file());
+    }
     if let Some((first, other, line, unknown)) = unknown {
         let first = (&*first, other.as_ref());
         let message = message::unknown_in_file(first, (&file, line), &graph, (unknown, given));
@@ -135,7 +144,7 @@ pub(crate) fn python(path: &Path, integers: bool) -> (String, Option<&'static st
         ""
     };
     let rows = format!("csv.DictReader({}{tabs})", open(", newline=\"\""));
-    if table.is_piped() && !integers && has_escapes(path) {
+    if table.turns_back() && !integers && has_escapes(path) {
         let node = r#"re.sub(r"\\([\\tnr])", lambda m: dict(t="\t", n="\n", r="\r").get(m[1], "\\"), row["node"])"#;
         return (format!("[{node} for row in {rows}]"), Some("csv, re"));
     }
@@ -200,9 +209,8 @@ impl Table {
         })
     }
 
-    /// The identifier of the row `line`, what it is by the other rule where it has escapes, and how
-    /// many fields the row has.
-    fn node(self, line: &[u8]) -> Result<(Vec<u8>, Option<Escaped>, usize), ProblemKind> {
+    /// The identifier of the row `line`, and how many fields the row has.
+    fn node(self, line: &[u8]) -> Result<(Vec<u8>, usize), ProblemKind> {
         let (mut node, mut count) = (Vec::new(), 0);
         let read = fields(line, self.separator, |field| {
             if count == self.at {
@@ -215,31 +223,18 @@ impl Table {
             if read.is_err() || count > 1 || !line.starts_with(b"\"") {
                 (node, count) = (line.to_vec(), 1);
             }
-            // It may be the first column of what a pipe got, which `cut` leaves.
-            let (name, is_whole) = unescaped(&node);
-            let escaped = (is_whole && name != node).then_some(Escaped {
-                name,
-                is_as_written: false,
-                is_unclear: true,
-            });
-            return Ok((node, escaped, count));
+            return Ok((node, count));
         }
         read?;
-        if !self.is_piped() {
-            return Ok((node, None, count));
-        }
-        let (name, is_whole) = unescaped(&node);
-        let escaped = (name != node).then_some(Escaped {
-            name: node,
-            is_as_written: true,
-            is_unclear: !is_whole,
-        });
-        Ok((name, escaped, count))
+        Ok((node, count))
     }
 
-    /// Whether it has the form that a pipe gets, in which an identifier has escapes.
-    fn is_piped(self) -> bool {
-        self.separator == b'\t'
+    /// Whether the escapes of its identifiers are turned back: it has the form that a pipe gets.
+    /// That is not clear where a backslash is of no escape, for a pipe writes none. A single
+    /// column is as it is written, and that is clear only then: it may be the first column of
+    /// what a pipe got, which `cut` leaves.
+    fn turns_back(self) -> bool {
+        self.columns > 1 && self.separator == b'\t'
     }
 }
 
@@ -248,9 +243,6 @@ struct Escaped {
     name: Vec<u8>,
     /// Whether that is as it is written; else with its escapes turned back.
     is_as_written: bool,
-    /// Whether nothing says which rule its writer had, so that a graph with both names has two
-    /// nodes for it: the escapes of a whole column of a piped table are clear.
-    is_unclear: bool,
 }
 
 /// `name` with what a piped table writes for a tab, a line end and a backslash turned back
@@ -279,6 +271,8 @@ struct Given<'a> {
     line: u64,
     name: &'a [u8],
     escaped: Option<&'a Escaped>,
+    /// Whether each backslash of it is of an escape.
+    is_whole: bool,
 }
 
 /// The identifiers of a file, in its order.
@@ -347,10 +341,11 @@ impl<'p> Lines<'p> {
                 line,
                 name: row,
                 escaped: None,
+                is_whole: true,
             }));
         };
         let refused = |why: String| Err(invalid(self.path, &format!("line {line} {why}")));
-        let (name, escaped, count) = match table.node(row) {
+        let (node, count) = match table.node(row) {
             Ok(read) => read,
             Err(ProblemKind::UnclosedQuote) => {
                 return refused("opens quotes that are not closed within 64 KiB".to_owned());
@@ -364,14 +359,28 @@ impl<'p> Lines<'p> {
                 table.columns
             ));
         }
-        if name.is_empty() {
+        if node.is_empty() {
             return refused("has no node".to_owned());
         }
+        let is_as_written = table.turns_back();
+        let (turned, is_whole) = match is_as_written || table.columns == 1 {
+            true => unescaped(&node),
+            false => (node.clone(), true),
+        };
+        let (name, other) = match is_as_written {
+            true => (turned, node),
+            false => (node, turned),
+        };
+        let escaped = (name != other).then_some(Escaped {
+            name: other,
+            is_as_written,
+        });
         (self.name, self.escaped) = (name, escaped);
         Ok(Some(Given {
             line,
             name: &self.name,
             escaped: self.escaped.as_ref(),
+            is_whole,
         }))
     }
 
