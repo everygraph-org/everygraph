@@ -55,7 +55,6 @@ pub use checkpoint::Checkpoint;
 use refusal::refusal;
 
 /// The name of a build: its plan's `operation` and its refusal's `step`.
-/// What a build is called in its documents.
 pub const INGEST: &str = "ingest";
 
 /// The phases of a build, in order (`docs/ux-contract.md` § 4.1).

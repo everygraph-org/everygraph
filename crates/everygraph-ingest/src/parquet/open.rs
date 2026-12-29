@@ -143,9 +143,11 @@ impl<F: Files> ParquetTable<F> {
                     }
                     Some(one) => one,
                 }?;
-                let alone = match file == 0 || file == of_nodes {
-                    true => 0,
-                    false => table.held.bytes() + one.most,
+                // The first of each part was opened before, and is counted.
+                let alone = if file == 0 || file == of_nodes {
+                    0
+                } else {
+                    table.held.bytes() + one.most
                 };
                 let added = table.add(file, one, of_nodes);
                 let added = added.map_err(|e| e.in_file(&table.files, file))?;
