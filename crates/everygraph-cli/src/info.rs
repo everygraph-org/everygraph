@@ -101,16 +101,16 @@ fn run(path: &Path, json: bool) -> Result<u8, Failure> {
 
 /// Why a stored result is not served any more, as its record alone says.
 fn stale(result: &ListedResult) -> Option<&'static str> {
+    match result.form {
+        // A record that cannot be read does not say of which graph the result is.
+        Form::Damaged => return Some("damaged"),
+        Form::Columns | Form::Parts => {}
+    }
     if !result.of_this_graph {
         return Some("graph");
     }
     if !result.changed.is_empty() {
         return Some("input");
-    }
-    match result.form {
-        // A record that cannot be read vouches for nothing: `verify` names the damage.
-        Form::Damaged => return Some("input"),
-        Form::Columns | Form::Parts => {}
     }
     let version = result.provenance.parameters.get("version");
     let parameters = result.provenance.parameters.iter();
@@ -120,6 +120,14 @@ fn stale(result: &ListedResult) -> Option<&'static str> {
     )
     .map(|e| e.version.to_string());
     (version != current.as_ref()).then_some("version")
+}
+
+/// The operation of `result`, which its name has too where its record is damaged.
+fn operation(result: &ListedResult) -> &str {
+    match result.form {
+        Form::Damaged => result.name.split('/').nth(1).unwrap_or_default(),
+        Form::Columns | Form::Parts => &result.provenance.operation,
+    }
 }
 
 /// The facts of the run of `result`, as its record holds them: those its operation's
@@ -330,10 +338,8 @@ impl Info<'_> {
                 }
             }
             match stale(r) {
+                Some("damaged") => facts.push("damaged: everygraph verify says more".into()),
                 Some("graph") => facts.push("stale: of an earlier graph".into()),
-                Some("input") if r.form == Form::Damaged => {
-                    facts.push("damaged: everygraph verify says more".into());
-                }
                 Some("input") => {
                     facts.push(format!("stale: {} changed since", r.changed.join(", ")));
                 }
@@ -386,7 +392,7 @@ impl Info<'_> {
             .into_iter()
             .map(|(name, text)| shown_parameter(name, &text.into()))
             .collect();
-        let operation = printable(&p.operation);
+        let operation = printable(operation(r));
         if asked.is_empty() {
             operation
         } else {
@@ -431,7 +437,7 @@ impl Info<'_> {
                     .map(|(k, v)| (k.clone(), v.clone().into()))
                     .collect();
                 json!({
-                    "operation": p.operation,
+                    "operation": operation(r),
                     "section": r.name,
                     "bytes": r.bytes,
                     "engine": p.engine,
@@ -507,10 +513,10 @@ mod tests {
     use super::stale;
 
     #[test]
-    fn a_result_is_stale_for_its_graph_then_its_inputs_then_its_version() {
+    fn a_result_is_damaged_or_stale_for_its_graph_then_its_inputs_then_its_version() {
         let mut r = ListedResult {
             name: "results/pagerank/0".into(),
-            form: Form::Columns,
+            form: Form::Damaged,
             bytes: 1,
             provenance: Provenance {
                 operation: "unknown".into(),
@@ -519,6 +525,8 @@ mod tests {
             of_this_graph: false,
             changed: vec!["nodes/arrow/age".into()],
         };
+        assert_eq!(stale(&r), Some("damaged"));
+        r.form = Form::Columns;
         assert_eq!(stale(&r), Some("graph"));
         r.of_this_graph = true;
         assert_eq!(stale(&r), Some("input"));

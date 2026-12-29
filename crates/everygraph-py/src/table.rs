@@ -19,6 +19,7 @@ use arrow_buffer::{BooleanBuffer, Buffer, NullBuffer, ScalarBuffer, ToByteSlice}
 use arrow_schema::ffi::FFI_ArrowSchema;
 use arrow_schema::{ArrowError, DataType, Field, Schema, SchemaRef};
 use everygraph_core::{Memory, MemoryError, MemoryKind, NodeArray, Reservation};
+use everygraph_ingest::ids::DictionaryError;
 use everygraph_kernels::result::Validity;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -313,7 +314,7 @@ impl Table {
                     [one] => Ok(Arc::clone(one)),
                     _ => {
                         let refs: Vec<&dyn Array> = parts.iter().map(AsRef::as_ref).collect();
-                        arrow_select::concat::concat(&refs).map_err(|e| e.to_string())
+                        arrow_select::concat::concat(&refs)
                     }
                 }
             }
@@ -322,7 +323,6 @@ impl Table {
                 .keys((start..end).map(|i| u32::try_from(i).unwrap_or(NULL))),
             Column::Ids(Ids::Some(ids)) => self.graph.keys(ids[start..end].iter().copied()),
         }
-        .map_err(|e| ArrowError::ExternalError(e.into()))
     }
 
     fn batch(
@@ -337,6 +337,17 @@ impl Table {
             .map(|c| self.slice(c, start, end))
             .collect::<Result<_, _>>()?;
         RecordBatch::try_new(Arc::clone(schema), columns)
+    }
+
+    /// The error of a [`batch`](Self::batch), whose identifiers may be what failed.
+    fn unread(&self, py: Python<'_>, e: ArrowError) -> PyErr {
+        match e {
+            ArrowError::ExternalError(e) => match e.downcast::<DictionaryError>() {
+                Ok(e) => self.graph.unread(*e).into_err(py),
+                Err(e) => arrow_err(ArrowError::ExternalError(e)),
+            },
+            e => arrow_err(e),
+        }
     }
 
     /// The rows `rows` of every column, in that order; a row [`NULL`] is a row of nulls.
@@ -510,7 +521,9 @@ impl Table {
         let stop = stop.min(self.rows);
         let start = start.min(stop);
         let schema = self.schema(None);
-        let batch = self.batch(&schema, start, stop).map_err(arrow_err)?;
+        let batch = self
+            .batch(&schema, start, stop)
+            .map_err(|e| self.unread(py, e))?;
         let columns: Vec<Vec<Py<PyAny>>> = batch
             .columns()
             .iter()

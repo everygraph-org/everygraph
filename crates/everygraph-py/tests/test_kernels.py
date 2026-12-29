@@ -201,8 +201,8 @@ def test_a_refusal_at_a_checkpoint_says_when(small, validate):
     assert "when" not in before.value.to_dict()
     step = {"step": "pairs found", "needs_bytes": 4096, "available_bytes": 1024, "budget_bytes": 1 << 20}
     with pytest.raises(eg.InsufficientBudget) as e:
-        _errors.raise_native(_native.NativeError("InsufficientBudget", {**step, "when": "checkpoint"}),
-                             "components", "g.components()")
+        with _errors.translated("components", "g.components()"):
+            raise _native.NativeError("InsufficientBudget", {**step, "when": "checkpoint"})
     doc = e.value.to_dict()
     validate(doc, "urn:everygraph:schema:error:1")
     assert (doc["when"], e.value.when, doc["changed"]) == ("checkpoint", "checkpoint", False)
@@ -212,7 +212,8 @@ def test_a_refusal_at_a_checkpoint_says_when(small, validate):
     overrun = {"step": "pairs found", "needs_bytes": 4096, "available_bytes": 1024, "budget_bytes": 1 << 20,
                "kind": "overrun", "counted_bytes": 1 << 19, "path": "web.eg"}
     with pytest.raises(eg.InsufficientBudget) as e:
-        _errors.raise_native(_native.NativeError("InsufficientBudget", overrun), "components", "g.components()")
+        with _errors.translated("components", "g.components()"):
+            raise _native.NativeError("InsufficientBudget", overrun)
     doc = e.value.to_dict()
     validate(doc, "urn:everygraph:schema:error:1")
     assert (doc["when"], doc["step"], doc["needs_bytes"], doc["smallest_budget_bytes"]) == (

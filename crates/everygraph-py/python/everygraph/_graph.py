@@ -101,10 +101,8 @@ def _process() -> None:
     machine = _machine()
     if budget is not None:
         budget = _on_machine(f"EVERYGRAPH_MEMORY={value}", budget, machine)
-    try:
+    with _errors.translated("process", ""):
         _native.process_budget(budget)
-    except _native.NativeError as e:
-        _errors.raise_native(e, "process", "", machine_memory=machine[0] if machine else None)
 
 
 def _memory(value: Size | None) -> tuple[int | None, str]:
@@ -256,42 +254,26 @@ def read(
         "temp_dir": None if temp_dir is None else str(temp_dir),
         "overwrite": overwrite,
     }
-    machine = _machine()
     # A read that fails before its input is understood has no job, and sends no event;
     # the ways forward of a later error write the call with all that its caller gave.
-    call = f"eg.read({json.dumps(str(data))})"
-    events: Progress | None = None
-    try:
+    with _errors.translated("read", f"eg.read({json.dumps(str(data))})", str(path), written=True):
         job, call = _native.inspect(str(path), asked, memory=budget)
-        events = Progress("ingest", _READ_PHASES, job, progress)
-        began = _clock()
-        with _stopping(events, "run the same call again", "nothing: no graph was made"):
-            native, info = _native.read(
-                str(path),
-                asked,
-                memory=budget,
-                memory_from=origin,
-                threads=pool,
-                temp_dir=None if temp is None else str(temp),
-                temp_from=temp_from,
-                overwrite=overwrite,
-                summary=progress is True,
-                on_event=events,
-            )
-    except _native.NativeError as e:
-        # One `error` event ends the events of a refused or failed read (G-16).
-        if e.args[0] == "Refusal":
-            refused = _errors.from_plan(e.args[1], "read", str(path), written=True)
-            if events is not None:
-                events.error(_errors.to_dict(refused))
-            raise refused from None
-        try:
-            _errors.raise_native(e, "read", call, written=True, machine_memory=machine[0] if machine else None)
-        except _errors.EverygraphError as raised:
-            if events is not None:
-                events.error(raised.to_dict())
-            raise
-        raise
+    events = Progress("ingest", _READ_PHASES, job, progress)
+    began = _clock()
+    with (_errors.translated("read", call, str(path), written=True, tell=events.error),
+          _stopping(events, "run the same call again", "nothing: no graph was made")):
+        native, info = _native.read(
+            str(path),
+            asked,
+            memory=budget,
+            memory_from=origin,
+            threads=pool,
+            temp_dir=None if temp is None else str(temp),
+            temp_from=temp_from,
+            overwrite=overwrite,
+            summary=progress is True,
+            on_event=events,
+        )
     if "written" in info:
         info["written"] = json.loads(info["written"])
     graph = Graph(native, memory=memory, threads=threads, temp_dir=temp_dir, info=info, given_in="eg.read")
@@ -342,13 +324,10 @@ def open(  # noqa: A001 - the approved name (docs/api-sketch.md § 3.1)
 
         >>> g = eg.open("friends.eg")
     """
-    try:
-        _threads(threads)
-        native = _native.open(pathlib.Path(path), _memory(memory)[0])
-    except _native.NativeError as e:
-        machine = _machine()
-        _errors.raise_native(e, "open", f"eg.open({str(path)!r})", machine_memory=machine[0] if machine else None)
-        raise
+    _threads(threads)
+    budget = _memory(memory)[0]
+    with _errors.translated("open", f"eg.open({str(path)!r})"):
+        native = _native.open(pathlib.Path(path), budget)
     return Graph(native, memory=memory, threads=threads, temp_dir=temp_dir, given_in="eg.open")
 
 
@@ -458,9 +437,14 @@ class Graph(Operations):
         """The graph as messages name it: its file's name, or `this graph`."""
         return self.file.name if self.file else "this graph"
 
+    def _lookup(self, keys: list[Any], operation: str) -> list[int | None]:
+        """The dense ids of `keys` in the engine, `None` for each that is no node."""
+        with _errors.translated(operation, f"g.{operation}()", self._where()):
+            return self._native.lookup(keys)
+
     def _ids(self, nodes: Node | Iterable[Node], operation: str) -> list[int]:
         keys = _keys(nodes, operation)
-        found = self._native.lookup(keys)
+        found = self._lookup(keys, operation)
         unknown = [k for k, f in zip(keys, found, strict=True) if f is None]
         if unknown:
             fields = {"node": str(unknown[0]), "unknown": len(unknown), "given": len(keys)}
@@ -533,7 +517,7 @@ class Graph(Operations):
         for param in op["params"]:
             value = values[param["name"]]
             if param["name"] == op["rows"] and value is not None:
-                ids = self._native.lookup(_keys(value, name))
+                ids = self._lookup(_keys(value, name), name)
                 parameters[param["name"]], native[param["name"]] = True, ids
                 more["unknown"] = sum(i is None for i in ids)
             else:
@@ -587,7 +571,7 @@ class Graph(Operations):
             return number, number
         if kind == "node":
             try:
-                found = self._native.lookup([value])[0]
+                found = self._lookup([value], operation)[0]
             except TypeError:
                 raise TypeError(f"{operation}() takes one node, not {_kind(value)}.") from None
             if found is None:
@@ -619,28 +603,9 @@ class Graph(Operations):
         where = self._where()
         unchanged = f"nothing: {where} is unchanged" if self.file else "nothing: the graph is unchanged"
         began = _clock()
-        try:
-            with _stopping(events, f"g.{operation}(…), the same call again", unchanged,
-                           f"{operation} kept in {where}"):
-                table, info = native(settings, events)
-        except _native.NativeError as e:
-            # One `error` event ends the events, whether or not a plan came first (G-16).
-            cls, fields = e.args
-            if cls == "UsageError":
-                document = json.loads(fields["document"])
-                events.error(document)
-                raise _errors.usage(document) from None
-            if cls == "Refusal":
-                refused = _errors.from_plan(fields, operation, where)
-            else:
-                machine = _machine()
-                try:
-                    _errors.raise_native(e, operation, f"g.{operation}()", where=where,
-                                         machine_memory=machine[0] if machine else None)
-                except _errors.EverygraphError as raised:
-                    refused = raised
-            events.error(_errors.to_dict(refused))
-            raise refused from None
+        with (_errors.translated(operation, f"g.{operation}()", where, tell=events.error),
+              _stopping(events, f"g.{operation}(…), the same call again", unchanged, f"{operation} kept in {where}")):
+            table, info = native(settings, events)
         took = _clock() - began
         plan = Plan(info.pop("plan"), info.pop("plan_text"))
         if table is None:

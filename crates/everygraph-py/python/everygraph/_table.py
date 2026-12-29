@@ -111,6 +111,12 @@ class Table:
     def __arrow_c_stream__(self, requested_schema: object | None = None) -> object:
         return self._native.stream_capsule(self._meta_json())
 
+    def _rows(self, start: int, stop: int) -> list[tuple[Any, ...]]:
+        """The rows `start..stop`; their identifiers are read from the graph now."""
+        operation = self._meta["operation"]
+        with _errors.translated(operation, f"g.{operation}()"):
+            return self._native.rows(start, stop)
+
     def _meta_json(self) -> str:
         return json.dumps(dict(self._meta), default=str)
 
@@ -191,9 +197,9 @@ def _grid(t: Table) -> str:
     footer line."""
     n = t.num_rows
     if n > _SHOWN:
-        rows = [*t._native.rows(0, 5), None, *t._native.rows(n - 1, n)]
+        rows = [*t._rows(0, 5), None, *t._rows(n - 1, n)]
     else:
-        rows = list(t._native.rows(0, n))
+        rows = t._rows(0, n)
     names = t.columns
     shown = [row for row in rows if row is not None]
     by_column = [_cells(name, [row[i] for row in shown]) for i, name in enumerate(names)]

@@ -981,7 +981,8 @@ transfers.eg · 9.3 GB · created 2026-12-28 from transfers.csv
 ```
 
 - A kept result that is no longer served says why: `stale: of an earlier graph`,
-  `stale: COLUMN changed since` or `stale: of another version`.
+  `stale: COLUMN changed since`, `stale: of another version`, or, where its record cannot be
+  read, `damaged: everygraph verify says more`.
 - When at least a fifth of the file would be freed, `next: everygraph compact FILE`
   follows.
 - The sections are listed only in the document of `--json` (§ 5.3).
@@ -1939,9 +1940,10 @@ of its build, the bytes that `compact` would reclaim, those of the blocks that a
 their first read, every section, and every stored result with its record. `format` has the number
 of the file's format and what to expect of it. The `parameters` of a result are its key, `facts`
 are what its operation measured, and `run` is as in `meta.run`. `stale` is `null` for a result
-that is served, `"graph"` for one of an earlier graph, `"input"` for one whose inputs changed, and
-`"version"` for one of another version of its algorithm. `self_loops`, `duplicates`, `weight` and
-`time` are those of the ingest, `null` when there is none. Times are ISO 8601 in UTC.
+that is served, `"graph"` for one of an earlier graph, `"input"` for one whose inputs changed,
+`"version"` for one of another version of its algorithm, and `"damaged"` for one whose record
+cannot be read. `self_loops`, `duplicates`, `weight` and `time` are those of the ingest, `null`
+when there is none. Times are ISO 8601 in UTC.
 
 ```json
 {
@@ -2052,7 +2054,7 @@ that is served, `"graph"` for one of an earlier graph, `"input"` for one whose i
             "additionalProperties": {"type": ["integer", "number", "boolean", "null"]}
           },
           "run": {"type": "object"},
-          "stale": {"enum": ["graph", "input", "version", null]}
+          "stale": {"enum": ["graph", "input", "version", "damaged", null]}
         }
       }
     }
