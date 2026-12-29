@@ -39,14 +39,16 @@ printf '[profile.queue]\n' >.config/nextest.toml
 cp "$src/tools/longrun.sh" "$src/tools/host_lock.sh" "$src/tools/bound.sh" tools/
 # The fake fuzz.sh: a find (status 1) after 100 runs. libFuzzer then prints no Done line.
 printf '#!/bin/sh\nprintf "\\n#2\\tINITED cov: 5\\n#100\\tpulse  cov: 9\\n==1== ERROR: deadly signal\\n"\nexit 1\n' >tools/fuzz.sh
-# The fake mutants.sh: `diff BASE` records BASE; `pr` writes two caught mutants and exits
-# with the status in $tmp/status-mutants.
+# The fake mutants.sh: `diff BASE` records BASE, and gives the count in $tmp/count-mutants or
+# fails without one; `pr` writes two mutants to the list in $tmp/list-mutants and exits with
+# the status in $tmp/status-mutants.
+echo 2 >"$tmp/count-mutants"; echo caught >"$tmp/list-mutants"
 cat >tools/mutants.sh <<EOF
 #!/bin/sh
 case \$1 in
-  diff) echo "\$2" >>"$tmp/bases"; echo 2 ;;
+  diff) echo "\$2" >>"$tmp/bases"; cat "$tmp/count-mutants" ;;
   report) echo "report of \$2: missed, then timed out" ;;
-  pr) mkdir -p target/mutants/mutants.out; printf 'a\\nb\\n' >target/mutants/mutants.out/caught.txt
+  pr) mkdir -p target/mutants/mutants.out; printf 'a\\nb\\n' >"target/mutants/mutants.out/\$(cat "$tmp/list-mutants").txt"
     exit \$(cat "$tmp/status-mutants" 2>/dev/null || echo 0) ;;
 esac
 EOF
@@ -219,6 +221,19 @@ expect "mutants diff last: failed with no earlier run, then counted from what ra
 expect "a run that did not test its mutants is no base; one with missed mutants is" \
   "$first $first $first $(git rev-parse --short HEAD)" "$(paste -sd' ' "$tmp/bases")"
 
+# A run whose mutants were all left untested is a failure, and so is a diff that cannot be
+# counted; a diff without a mutant is nothing to run.
+: >"$tmp/lr/results.txt"; echo 0 >"$tmp/status-mutants"
+mutants() { $lr add mutants diff "$first" >/dev/null; $lr run >/dev/null 2>&1; }
+echo unviable >"$tmp/list-mutants"; mutants
+echo 0 >"$tmp/count-mutants"; mutants
+rm "$tmp/count-mutants"; mutants
+n="caught=0 missed=0 timeout=0"
+expect "a mutant run that tested nothing fails, but for a diff without a mutant" \
+  "mutants diff $first: failed mutants=2 $n unviable=2 exit=1|mutants diff $first: empty mutants=0 $n unviable=0 exit=0|mutants diff $first: failed mutants=0 $n unviable=0 exit=1" \
+  "$(results)"
+echo 2 >"$tmp/count-mutants"; echo caught >"$tmp/list-mutants"; mutants
+
 # matrix: release builds, then the subset with --check; its rows under matrix/.
 : >"$tmp/lr/results.txt"; : >"$tmp/ran"
 $lr add matrix validation --ops pagerank >/dev/null
@@ -243,7 +258,7 @@ expect "growth: builds first, its cases counted; one that grows too fast fails" 
   "build long none growth: failed cases=30 failed=1 exit=1" "$(cat "$tmp/ran") $(results)"
 
 # A mutant job's log ends with its lists.
-expect "the log of a mutant job ends with its report" "report of mutants diff last: missed, then timed out" \
+expect "the log of a mutant job ends with its report" "report of mutants of $(git rev-parse --short HEAD): missed, then timed out" \
   "$(tail -n 1 "$(find "$tmp/lr/logs" -name '*mutants.log' | sort | tail -n 1)")"
 
 # A measurement of time goes first, on its half, with the compile server on the other, and

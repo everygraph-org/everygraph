@@ -13,7 +13,8 @@ runs by the cadence (docs/checks.md, "When each check runs") and of the sweep, w
 now, the open defects (CLAUDE.md § 4), each with its age, and the memory of this host
 (Linux): the hard limits of what runs, added up against EVERYGRAPH_MEMORY, what the slice of
 tools/bound.sh has in use, and each process of ours above 2 GiB that has no limit. Red now: the reporter
-issues and the cadence jobs whose last result on dev failed (open until an `ok` run), each
+issues and the cadence jobs whose last result on dev failed (open until an `ok` run; missed
+mutants, until an issue says `mutants of COMMIT`), each
 with its owner, the holder of a crate that its text names (the reporter issue's body, the
 failing lines of the job's log), or UNOWNED. The open defects: the red items and the
 bug boxes of the issues labelled `correctness` (aged by the issue's edits). A part that cannot
@@ -31,6 +32,7 @@ an issue, a comment or a branch name of anyone else, a bot included) is printed 
 
 from __future__ import annotations
 
+import collections
 import concurrent.futures
 import datetime as dt
 import json
@@ -274,12 +276,17 @@ def job_key(job: str) -> str:
 
 def dev_runs(results: list[str]):
     """The runs on dev in results.txt, in order: (when it ended, commit, cadence job, verdict,
-    log)."""
+    log). A run of mutants that ended is `missed` when no test failed on one of them, else `ok`: one
+    that timed out is neither caught nor missed."""
     for line in results:
         m = re.match(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d) (\S+) (.*?): (\w+)", line)
         if m and m.group(2) != "-" and not m.group(3).startswith("@"):
             log = re.search(r" log=(\S+)", line)
-            yield (dt.datetime.fromisoformat(m.group(1)), m.group(2), job_key(m.group(3)), m.group(4),
+            verdict = m.group(4)
+            # cargo-mutants ends with 2 when it missed one, and with 3 when one timed out too.
+            if m.group(3).startswith("mutants ") and re.search(r" exit=[23] ", line):
+                verdict = "missed" if re.search(r" missed=[1-9]", line) else "ok"
+            yield (dt.datetime.fromisoformat(m.group(1)), m.group(2), job_key(m.group(3)), verdict,
                    log.group(1) if log else "")
 
 
@@ -288,18 +295,24 @@ def last_runs(results: list[str]) -> dict[str, tuple[dt.datetime, str, str]]:
     return {key: (t, commit, verdict) for t, commit, key, verdict, _ in dev_runs(results)}
 
 
-def failed_jobs(results: list[str], now: dt.datetime) -> list[tuple[list[float], str, str]]:
+def failed_jobs(results: list[str], now: dt.datetime, recorded: str) -> list[tuple[list[float], str, str]]:
     """Each cadence job whose first failed run on dev since its last `ok` is still open, with
-    the log of its last run."""
-    failed: dict[str, tuple[dt.datetime, str, str]] = {}
+    the log of its last run. A `mutants diff` with missed mutants ended, and the next one tests
+    other lines: it is red until RECORDED, the text of the issues, has `mutants of COMMIT`."""
+    failed: dict[str, tuple[dt.datetime, str, str, str]] = {}
     for t, commit, key, verdict, log in dev_runs(results):
-        if verdict == "ok":
+        if key not in CADENCE:
+            continue
+        if verdict in ("ok", "missed"):
             failed.pop(key, None)
-        elif verdict == "failed" and key in CADENCE:
-            first = failed.get(key, (t, commit, log))
-            failed[key] = (first[0], first[1], log)
-    return [([(now - t).total_seconds()], f"  {key} {age((now - t).total_seconds())}: failed at {commit}", log)
-            for key, (t, commit, log) in failed.items()]
+        if verdict == "missed" and f"mutants of {commit}" not in recorded:
+            failed[f"{key} {commit}"] = (t, f"{missed_in(failures(log))} at {commit}, and no issue says "
+                                            f"`mutants of {commit}`", key, log)
+        elif verdict == "failed":
+            t, said, *_ = failed.get(key, (t, f"failed at {commit}"))
+            failed[key] = (t, said, key, log)
+    return [([(now - t).total_seconds()], f"  {key} {age((now - t).total_seconds())}: {said}", log)
+            for t, said, key, log in failed.values()]
 
 
 def failures(log: str) -> str:
@@ -309,6 +322,12 @@ def failures(log: str) -> str:
     except OSError:
         return ""
     return "\n".join(x for x in text.splitlines() if FAILURE.match(x))
+
+
+def missed_in(text: str) -> str:
+    """How many missed mutants the lines of TEXT name, and in which crates."""
+    crates = collections.Counter(re.findall(r"^MISSED +crates/([^/]+)/", text, re.M))
+    return f"{crates.total()} missed" + (f" ({', '.join(f'{c} {n}' for c, n in sorted(crates.items()))})" if crates else "")
 
 
 def crates_in(text: str, crates: set[str]) -> set[str]:
@@ -547,9 +566,11 @@ def screen(get: dict, now: dt.datetime) -> list[str]:
                 + cadence(last_runs(lines), now_local(now), changed_since))
 
     def red():
-        out = reporter_issues(get["issues"](), owner, now)
+        every = get["issues"]()
+        out = reporter_issues(every, owner, now)
+        recorded = "\n".join(i["body"] for i in every if i["author"]["login"] == owner)
         try:
-            jobs = failed_jobs(results(), now_local(now))
+            jobs = failed_jobs(results(), now_local(now), recorded)
         except Failed:
             jobs = []
         return out + [(a, line, failures(log)) for a, line, log in jobs]

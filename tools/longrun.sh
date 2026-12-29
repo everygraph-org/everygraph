@@ -20,7 +20,8 @@
 #   fuzz TARGET [SECONDS]      tools/fuzz.sh run (default 1800 s); a find is copied to finds/.
 #                              Only to reproduce a find: fuzz.yml fuzzes each target nightly
 #   mutants crate PACKAGE [k/n]  tools/mutants.sh crate
-#   mutants diff BASE          the mutants of the product-code diff since BASE; BASE `last`
+#   mutants diff BASE          the mutants of the diff since BASE in the crates where an error
+#                              is silent (the scope in tools/mutants.sh); BASE `last`
 #                              is the commit of the last `mutants diff` on dev that tested
 #                              its mutants (ok, empty, or failed with missed or timed-out
 #                              mutants)
@@ -61,8 +62,9 @@
 # `ok` is exit 0 with evidence that the job ran something: tests=, runs=, mutants=, steps=,
 # cases= or lines= (of the output of a `time` job) above zero. `empty` is exit 0 without it:
 # the job counts as not run. `failed` is any other exit (a failed test or run, a fuzz find, a
-# missed mutant, a build error, an operation that grows too fast). The log of a mutant job
-# ends with its missed mutants and, apart, those that timed out. A job stays in the queue
+# missed mutant, mutants of which none was tested, a build error, an operation that grows too
+# fast). The log of a mutant job ends with its missed mutants, each with its file and line,
+# and, apart, those that timed out. A job stays in the queue
 # until its line is written, so a runner that dies leaves it for the next one.
 #
 # `ok` for a matrix job is exit 0 with cells= above zero; `failed` includes a broken
@@ -78,7 +80,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 root=$PWD
 
-usage() { sed -n '7,36p' "$root/tools/longrun.sh" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '7,37p' "$root/tools/longrun.sh" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 dir=${EVERYGRAPH_LONGRUN:-}
 if [ -z "$dir" ]; then
   dir=${EVERYGRAPH_SCRATCH:-$(dirname "${EVERYGRAPH_DATA:?set EVERYGRAPH_LONGRUN, EVERYGRAPH_SCRATCH or EVERYGRAPH_DATA}")/scratch}/longrun
@@ -241,12 +243,17 @@ job() {
             (/: (ok|empty) / || /: failed .* exit=[23] /) { c = $2 } END { print c }' "$results")
           [ -n "$base" ] || { echo "mutants diff last: no earlier mutants diff on dev; queue one with a BASE"; return 1; }
         fi
-        echo "mutants of the diff since $base: $(tools/mutants.sh diff "$base")"
+        local count; count=$(tools/mutants.sh diff "$base")
+        echo "mutants of the diff since $base: $count"
+        [ "$count" != 0 ] || return 0  # nothing to test: the job is `empty`
         tools/mutants.sh pr 0/1 || status=$?
       else
         tools/mutants.sh crate "$2" ${3:+"$3"} || status=$?
       fi
-      tools/mutants.sh report "mutants $*"
+      # A run that tested nothing says nothing of the tests, whatever its exit.
+      [ $status != 0 ] || [ -n "$(cat target/mutants/mutants.out/{caught,missed,timeout}.txt 2>/dev/null || true)" ] ||
+        { echo "mutants $*: no mutant was tested"; status=1; }
+      tools/mutants.sh report "mutants of $(git rev-parse --short HEAD)"
       return $status ;;
     time) "$@" ;;
     tier) EVERYGRAPH_TIER=$1 cargo nextest run --workspace --locked --no-fail-fast "${@:2}" ;;
