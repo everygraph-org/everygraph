@@ -441,7 +441,8 @@ def figures() -> dict:
     if sys.platform == "darwin":
         # Not `host_statistics64`: the kernel serves it from a copy of up to a second ago
         # to a program that is not the system's own. `vm_stat` is.
-        text = subprocess.run(["/usr/bin/vm_stat"], capture_output=True, text=True, check=True).stdout
+        # `close_fds=False`: Python then spawns it, and forks no copy of a large process.
+        text = subprocess.run(["/usr/bin/vm_stat"], capture_output=True, text=True, check=True, close_fds=False).stdout
         page = int("".join(c for c in text.splitlines()[0] if c.isdigit()))
         counts = {k.strip(' "'): int(v.strip(" .")) * page for k, _, v in
                   (line.partition(":") for line in text.splitlines()[1:])}
@@ -522,11 +523,9 @@ class Ballast:
             zlib.crc32(block)
 
 
-def hold(argv: list[str], nbytes: int, leave: int | None, once: bool) -> None:
+def hold(argv: list[str], nbytes: int, leave: int | None) -> None:
     """Holds `nbytes` of memory, or all but `leave` of what is available, while `argv`
-    runs: the other process of a cell at the default budget. With `once` the command gets
-    what is available as its budget, which is the default with the reserve taken once.
-    Prints the child's measurement and, as `beside`, what the run did to this process and
+    runs: the other process of a cell at the default budget. Prints the child's measurement and, as `beside`, what the run did to this process and
     to the system."""
     ballast = Ballast()
     if leave is not None:
@@ -539,8 +538,6 @@ def hold(argv: list[str], nbytes: int, leave: int | None, once: bool) -> None:
     work = Path.cwd() / f"hold-{os.getpid()}"
     work.mkdir(exist_ok=True)
     start, own = figures(), own_memory()
-    if once:
-        os.environ["EVERYGRAPH_MEMORY"] = str(start["available"])
     least, most, ended = dict(start), dict(start), threading.Event()
 
     def sample() -> None:
@@ -571,29 +568,37 @@ def hold(argv: list[str], nbytes: int, leave: int | None, once: bool) -> None:
     shutil.rmtree(work, ignore_errors=True)
 
 
-def fill(plan: list[str], once: bool) -> None:
-    """A run that takes all its default budget, whatever a run of today takes of it: asks
-    the product for the budget (`plan`, a command that prints a plan), takes memory until
-    this process holds it, and reads it all for some seconds. With `once` the budget is
-    the default with the reserve taken once: the share, or all that is available."""
+def fill(plan: list[str], left: list[int]) -> None:
+    """A run that takes all of a budget, whatever a run of today takes of it. Asks the
+    product for its default budget and for what is available (`plan`, a command that
+    prints a plan), then takes memory until this process holds each of these budgets, the
+    smallest first: the default, all that is available, and that less each of `left`. It
+    reads what it holds for some seconds at each, as a kernel reads its arrays pass after
+    pass, and prints what the system then said."""
     doc = json.loads(subprocess.run(plan, capture_output=True, text=True, check=True).stdout)
-    machine_, budget = doc["machine"], doc["budget"]["memory_bytes"]
-    total = min(machine_["memory_limit_bytes"] or machine_["memory_bytes"], machine_["memory_bytes"])
-    if once:
-        budget = min(total * 4 // 5, machine_["memory_free_bytes"])
-    ballast, steps = Ballast(), []
-    while (missing := budget - own_memory()["held"]) >= 1 << 20:
-        ballast.add(min(missing, Ballast.STEP))
+    machine_, default = doc["machine"], doc["budget"]["memory_bytes"]
+    free = machine_["memory_free_bytes"]
+    ballast, levels, blocks = Ballast(), [], 0
+    for budget in sorted({default, free, *(free - n for n in left if n < free)}):
+        while (missing := budget - own_memory()["held"]) >= 1 << 20:
+            ballast.add(min(missing, Ballast.STEP))
+        until, least = time.monotonic() + 4, figures()
+        while ballast.blocks and time.monotonic() < until:
+            zlib.crc32(ballast.blocks[blocks % len(ballast.blocks)])
+            blocks += 1
+            if blocks % 32 == 0:
+                now = figures()
+                least = {**now, "available": min(now["available"], least["available"])}
         now = figures()
-        steps.append([own_memory()["held"], now["available"], now.get("swapped_out")])
-    until = time.monotonic() + 5
-    while time.monotonic() < until:
-        ballast.read()
-    now = figures()
-    steps.append([own_memory()["held"], now["available"], now.get("swapped_out")])
-    print(json.dumps({"op": "fill", "status": "ok", "budget_bytes": budget, "threads": doc["budget"]["threads"],
-                      "machine": {"available_bytes": machine_["memory_free_bytes"], "total_bytes": total},
-                      "ledger_peak_bytes": None, "steps": steps}), flush=True)
+        levels.append({"budget_bytes": budget, "default": budget == default, "left_bytes": free - budget,
+                       "held_bytes": own_memory()["held"], **now,
+                       "available_least": min(now["available"], least["available"])})
+        # The kernel may end this process at a later level: what it saw so far is in the log.
+        print(json.dumps(levels[-1]), file=sys.stderr, flush=True)
+    print(json.dumps({"op": "fill", "status": "ok", "budget_bytes": default, "threads": doc["budget"]["threads"],
+                      "machine": {"available_bytes": free,
+                                  "total_bytes": machine_["memory_limit_bytes"] or machine_["memory_bytes"]},
+                      "levels": levels}), flush=True)
 
 
 # --------------------------------------------------------------------- the subset
@@ -1118,7 +1123,7 @@ class Runner(Graphs):
         """The cells of a subset of kind `default` (bench/README.md, "The default budget"):
         a stand-in that takes all of its default budget beside a process that holds a share
         of the memory (`held`), and the runs of `leave` beside one that leaves them about
-        what they need; each with the reserve taken twice, as the product does, and once.
+        what they need.
         Under each hard limit of `limits` where the system can set one, and with
         --whole-machine on the memory of the machine. Then the runs of `ops` at budgets
         from their smallest, for what a process holds beyond its ledger."""
@@ -1128,33 +1133,29 @@ class Runner(Graphs):
             lane.whole = True
             for limit in [None] * self.args.whole_machine + limits:
                 for round_ in range(1, subset["rounds"] + 1):
-                    arms = [False, True] if round_ % 2 else [True, False]
-                    for once in arms:
-                        for share in subset["held"]:
-                            held = int(share * (limit or figures()["available"]))
-                            self.beside(subset, lane, "fill", round_, once, limit, {"bytes": held},
-                                        tool("fill", *["--once"] * once, "--", *plan))
-                        for op, leave in subset["leave"].items() if limit is None else ():
-                            source = self.source(lane.name, lane.dir) if op == "build" else lane.source
-                            self.beside(subset, lane, op, round_, once, limit, {"leave": size(leave)},
-                                        self.command(lane, op, source))
+                    for share in subset["held"]:
+                        held = int(share * (limit or figures()["available"]))
+                        self.beside(subset, lane, "fill", round_, limit, {"bytes": held},
+                                    tool("fill", "--left", *map(size, subset["left"]), "--", *plan))
+                    for op, leave in subset["leave"].items() if limit is None else ():
+                        source = self.source(lane.name, lane.dir) if op == "build" else lane.source
+                        self.beside(subset, lane, op, round_, limit, {"leave": size(leave)},
+                                    self.command(lane, op, source))
         lane.whole = False
         for op in ops:
             self.smallest(subset, lane, op)
 
-    def beside(self, subset: dict, lane: Lane, op: str, round_: int, once: bool, limit: int | None,
+    def beside(self, subset: dict, lane: Lane, op: str, round_: int, limit: int | None,
                holder: dict, argv: list[str]) -> None:
         """One run at the default budget beside a holder, on the memory of the machine or
         under a hard limit on the two together; a row of kind `default`."""
-        options = [w for k, v in holder.items() for w in (f"--{k}", v)] + ["--once"] * (once and op != "fill")
-        argv = tool("hold", *options, "--", *argv)
+        argv = tool("hold", *(w for k, v in holder.items() for w in (f"--{k}", v)), "--", *argv)
         p = self.execute(lane, argv, limit, timed=True) if limit else run_direct(argv, self.args.timeout, lane.dir)
         cell, process, beside = self.held_cell(p)
         if op != "fill":
             cell = command_record(op, cell or {}, None, None)
         row = {"kind": "default", "round": round_, "machine": lane.machine,
-               "matrix": {**self.base(subset, lane, op, "default"), "reserve": "once" if once else "twice",
-                          "limit_bytes": limit, **holder},
+               "matrix": {**self.base(subset, lane, op, "default"), "limit_bytes": limit, **holder},
                "cell": cell, "process": process, "beside": beside}
         self.write(row)
         say(room(row))
@@ -1319,10 +1320,14 @@ def room(row: dict) -> str:
     peak = p.get("footprint_peak_bytes") or (cell.get("process") or {}).get("peak_bytes") or p.get("peak_bytes")
     free = b.get("available_bytes") or {}
     pairs = lambda d: " ".join(f"{k} {mb(v)}" for k, v in d.items() if v)
-    return (f"{m['op']} reserve {m['reserve']} limit {mb(m['limit_bytes'])} round {row['round']}: beside {mb(b.get('held_bytes'))}, "
+    levels = "".join(f"\n    left {mb(v['left_bytes'])}{' (the default)' if v['default'] else ''}: available {mb(v['available_least'])}, "
+                     f"swapped out {mb(v.get('swapped_out', 0) - cell['levels'][0].get('swapped_out', 0))}, "
+                     f"compressed {mb(v.get('compressed', 0) - cell['levels'][0].get('compressed', 0))}, pressure {v.get('pressure')}"
+                     for v in cell.get("levels", []))
+    return (f"{m['op']} limit {mb(m['limit_bytes'])} round {row['round']}: beside {mb(b.get('held_bytes'))}, "
             f"{cell.get('status')} budget {mb(cell.get('budget_bytes'))} peak {mb(peak)} ledger {mb(cell.get('ledger_peak_bytes'))} "
             f"exit {p.get('exit_code')} kills {p.get('oom_kills', 0)}; available {mb(free.get('start'))} least {mb(free.get('least'))}; "
-            f"moved: {pairs(moved) or 'nothing'}; read back: {pairs(back) or 'nothing'}; pressure {b.get('pressure_most')} (MB)")
+            f"moved: {pairs(moved) or 'nothing'}; read back: {pairs(back) or 'nothing'}; pressure {b.get('pressure_most')} (MB){levels}")
 
 
 def cold_cell(shape: dict, role: str, tightest: bool) -> bool:
@@ -1483,15 +1488,15 @@ def main() -> int:
     h.add_argument("--bytes", type=int, default=0)
     h.add_argument("--leave", type=int)
     f = sub.add_parser("fill")
+    f.add_argument("--left", type=int, nargs="*", default=[])
     for c in (h, f):
-        c.add_argument("--once", action="store_true")
         c.add_argument("argv", nargs="+")
     a = p.parse_args()
     if a.command == "hold":
-        hold(a.argv, a.bytes, a.leave, a.once)
+        hold(a.argv, a.bytes, a.leave)
         return 0
     if a.command == "fill":
-        fill(a.argv, a.once)
+        fill(a.argv, a.left)
         return 0
     binaries(a.bin)
     if a.command == "rebuild":
