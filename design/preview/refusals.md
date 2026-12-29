@@ -208,3 +208,24 @@ it does not fit, no budget is known to be enough. Issue #1027.
 
 Nothing was written.
 ```
+
+## R14. A table that Python writes in too little
+
+`Table.write` works in the budget that its graph was opened with. It takes a batch of rows, and what
+the file is written from, for a Parquet file some megabytes. It was refused for one buffer after the
+other, each time for at least 100 MB; it now has all of them before the first row, or one refusal,
+which names the smallest budget that works. Issue #298.
+
+```text
+write() needs 22.9 MB on 1 thread: 2.9 MB for the buffers of the file, 573 kB
+for the batch of rows, 18.9 MB for the memory outside the ledger and 508 kB for
+the rest; the budget is 19.4 MB.
+
+  Ways forward:
+    eg.open("g.eg", memory="23MB")    the smallest budget that works
+
+Nothing was written.
+```
+
+- The way opens the graph again: a table has no budget of its own. Of a graph that is in memory it is
+  `eg.read(path, memory="23MB")`.

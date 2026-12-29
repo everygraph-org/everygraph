@@ -346,6 +346,34 @@ impl From<DictionaryError> for WriteError {
     }
 }
 
+/// What [`write_rows`] holds beside `nodes`, at the most: a batch of rows, and what its file is
+/// written from.
+///
+/// # Errors
+///
+/// As [`Nodes::form`].
+pub fn written_from<S: ByteSource>(
+    format: Format,
+    nodes: &Nodes<'_, S>,
+    (columns, rows): (&[Column<'_>], usize),
+) -> Result<[(&'static str, u64); 2], DictionaryError> {
+    let most = rows.min(BATCH);
+    let (mut batch, mut longest) = (0, 0);
+    for (_, _, cells) in columns {
+        batch += match cells {
+            Cells::Node(_) => {
+                let ids = nodes.form()?;
+                longest = ids.longest;
+                ids.ids_bytes(most)
+            }
+            _ => (most * size_of::<Option<u64>>()) as u64,
+        };
+    }
+    let types: Vec<Type> = columns.iter().map(|&(_, ty, _)| ty).collect();
+    let file = format.bound(&types, rows as u64, BATCH, longest);
+    Ok([("batch of rows", batch), ("buffers of the file", file)])
+}
+
 /// Writes `columns`, of `rows` rows, to `path` in `format`, with the identifiers of `nodes`,
 /// a batch at a time, each held in `memory`. `written` hears of the rows of each batch, and
 /// stops the writing with `false`. Returns the bytes of the file.
@@ -361,14 +389,7 @@ pub fn write_rows<S: ByteSource>(
     mut written: impl FnMut(u64) -> bool,
 ) -> Result<u64, WriteError> {
     let schema: Vec<(&str, Type)> = columns.iter().map(|&(name, ty, _)| (name, ty)).collect();
-    let most = rows.min(BATCH);
-    let mut bytes = 0;
-    for (_, _, cells) in columns {
-        bytes += match cells {
-            Cells::Node(_) => nodes.form()?.ids_bytes(most),
-            _ => (most * size_of::<Option<u64>>()) as u64,
-        };
-    }
+    let [(_, bytes), _] = written_from(format, nodes, (columns, rows))?;
     let _batch = memory
         .reserve("a batch of rows", MemoryKind::Anonymous, bytes)
         .map_err(TableError::Memory)?;

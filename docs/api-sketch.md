@@ -1111,7 +1111,7 @@ class Table:
 | `top(n, by=…)` | The `n` rows with the largest `by`, with a column `rank`. `by` left out: the first rows that the operation declares (`docs/ux-contract.md` § 6.6), which for components and communities are a row for each group. |
 | `sizes()` | For components, core numbers and communities: one row per value with its number of nodes, largest first. |
 | `to_arrow()`, `to_pandas()` | They need `pyarrow` or `pandas`; neither is a dependency of `everygraph`. |
-| `write(path)` | The Python form of `--out`: `.parquet`, `.arrow`, `.csv` or `.json`, by the extension, with no other package. It writes the rows of this table, prints nothing and returns the path. It holds a batch of rows, in the budget that the graph was opened with, so it has no plan. |
+| `write(path)` | The Python form of `--out`: `.parquet`, `.arrow`, `.csv` or `.json`, by the extension, with no other package. It writes the rows of this table, prints nothing and returns the path. It holds a batch of rows and the buffers of the file, in the budget that the graph was opened with, so it has no plan: a budget without room for them is refused once, before the first row. |
 | `on_map()` (planned #76) | `g.map().highlight(t)`, and returns the map. |
 
 **The columns of every table.** `node`, `neighbor`, `source`, `target` and the `parent` of

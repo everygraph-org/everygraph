@@ -496,6 +496,8 @@ a `,` or a `;` and goes on under its value.
     In Python the nodes that a call is given come before its plan, on an open graph: `degrees()
     needs at least 23.0 MB for the nodes that it was given: …`, `cause.named` `nodes`, with the
     way `holds the nodes; the run may need more`.
+  - *A table that Python writes* takes what its file is written from before the first row, in the
+    budget that its graph was opened with, and is refused once, with the smallest that works.
   - *Commands that run no operation.* `info`, `export` and `verify` work on one thread, and
     what they hold is known before their work: their refusal names the smallest budget that
     works. An `export` that cannot open its graph is refused as a run is. What a check of `verify` cannot hold beside is in its report (`unchecked`).

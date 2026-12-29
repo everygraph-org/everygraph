@@ -105,8 +105,8 @@ pub(crate) fn budget(limit: u64) -> Arc<Budget> {
 /// What a graph and its results share.
 pub(crate) struct Shared {
     file: GraphFile<Bytes>,
-    /// The budget as it was given: `budget` is that less the reserve (P-21).
-    given: u64,
+    /// The budget as it was given, and where it came from: `budget` is that less the reserve (P-21).
+    given: Option<(u64, Origin)>,
     budget: Arc<Budget>,
     memory: Memory,
     ids: IdColumnType,
@@ -181,7 +181,7 @@ impl Shared {
                 .column();
             Ok(Self {
                 file,
-                given: limit,
+                given: by.memory,
                 budget: Arc::clone(budget),
                 memory,
                 ids,
@@ -217,7 +217,7 @@ impl Shared {
 
     /// The limit of that budget, as it was given.
     pub(crate) fn budget_bytes(&self) -> u64 {
-        self.given
+        self.given.map_or(NO_LIMIT, |(limit, _)| limit)
     }
 
     /// The `.eg` file, or `None` for a graph in memory.
@@ -336,27 +336,59 @@ impl Shared {
         } else {
             NodeSetBuilder::bytes(nodes, u32::try_from(given).unwrap_or(u32::MAX)).0
         };
-        let own = self.held();
-        let container = self.file().container();
-        let data = self.opened().facts().data_bytes;
-        let takes = Fixed {
-            operation: entry.map_or("run", |entry| entry.name),
-            holds: vec![("open graph", own), ("nodes given", most)],
-            files: planner::opened_files(container.source().len(), data, self.path().is_none()),
-            before: Some(Before::Nodes),
-        };
         let by = Opener {
-            operation: takes.operation,
+            operation: entry.map_or("run", |entry| entry.name),
             memory,
             call: PythonCall::Written(&call),
             when: RefusedAt::Before,
+        };
+        self.beside(by, &[("nodes given", most)], Some(Before::Nodes), work)
+    }
+
+    /// What `work`, which writes a table of this graph from what it `holds`, gives in the budget that
+    /// the graph was opened with, once that has room for all of it.
+    pub(crate) fn with_table<T>(
+        &self,
+        holds: &[(&'static str, u64)],
+        work: impl FnOnce(&Arc<Budget>) -> T,
+    ) -> Result<T, Failure> {
+        let path = self.path().map(|path| path.display().to_string());
+        let call = path.map_or("eg.read(path)".to_owned(), |path| {
+            format!("eg.open({})", everygraph_host::text::python_string(&path))
+        });
+        let by = Opener {
+            operation: "write",
+            memory: self.given,
+            call: PythonCall::Written(&call),
+            when: RefusedAt::Before,
+        };
+        self.beside(by, holds, None, work)
+    }
+
+    /// What `work` gives in the budget of `by` once it has all that it `holds` beside the open graph,
+    /// for what comes after it if it is done `before` that.
+    fn beside<T>(
+        &self,
+        by: Opener<'_>,
+        holds: &[(&'static str, u64)],
+        before: Option<Before>,
+        work: impl FnOnce(&Arc<Budget>) -> T,
+    ) -> Result<T, Failure> {
+        let own = self.held();
+        let data = self.opened().facts().data_bytes;
+        let file = self.file().container().source().len();
+        let takes = Fixed {
+            operation: by.operation,
+            holds: [&[("open graph", own)], holds].concat(),
+            files: planner::opened_files(file, data, self.path().is_none()),
+            before,
         };
         by.with(&takes, own, work)
     }
 
     /// The error of a call that the dictionary of the graph failed.
     pub(crate) fn unread(&self, e: DictionaryError) -> Failure {
-        error::dictionary(self.path(), e, self.given)
+        error::dictionary(self.path(), e, self.budget_bytes())
     }
 
     /// The dictionary of the identifiers.

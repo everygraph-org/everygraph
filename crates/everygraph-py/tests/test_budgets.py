@@ -193,6 +193,16 @@ def test_a_read_completes_at_the_budgets_that_are_named(files, tmp_path, name, o
         assert read("1GB")._info["cached"]
 
 
+@pytest.mark.parametrize("ending", ["csv", "json", "arrow", "parquet"])
+def test_a_table_is_written_in_the_budget_that_its_refusal_names(names, tmp_path, ending):
+    """A table is written in the budget that its graph was opened with: that is refused for the opening,
+    and then once for all that the file is written from. It kills a refusal for one buffer after the
+    other."""
+    write = lambda memory: eg.open(names, memory=memory).nodes().write(tmp_path / f"t.{ending}", overwrite=True)
+    assert followed(write, ending) == 2
+    assert (tmp_path / f"t.{ending}").stat().st_size > 0
+
+
 def test_a_read_of_many_row_groups_is_refused_for_its_opening_once(tmp_path):
     """60,000 row groups of one row: their footer takes 14 MB, and with the walk over their pages 46 MB.
     One refusal names that, and the plan is refused once more at the most. It kills a refusal for each
@@ -232,14 +242,16 @@ import everygraph as eg
 
 gc.disable()
 g, other = eg.open(sys.argv[1]), eg.open(sys.argv[1])
-kept = []
+kept, let_go = [], []
 
 
 def refused(call):
+    let_go.append(weakref.ref(call))
     try:
         print(call().num_rows)
     except eg.InsufficientBudget as e:
         kept.append(e)
+        let_go.append(weakref.ref(e))
         return e.to_dict()
 
 
@@ -254,8 +266,9 @@ for name, nodes in (("degrees", {"nodes": [0] * 1_000_000}), ("pagerank", {"pers
             assert (planned["cause"], planned["ways_forward"]) == (error["cause"], error["ways_forward"]), planned
         budget = min(way["needs_bytes"] for way in error["ways_forward"] if "needs_bytes" in way)
     assert 1 < tries < 4, tries
-let_go = [weakref.ref(e) for e in kept]
+refused(lambda: g.nodes().write(sys.argv[1] + ".csv"))
 kept.clear()
+del call
 print([e() for e in let_go].count(None) == len(let_go))
 """
 
@@ -263,9 +276,9 @@ print([e() for e in let_go].count(None) == len(let_go))
 def test_a_refused_call_gives_its_nodes_back(graph):
     """The nodes of a call that is refused go with it, whoever keeps the exception: the same call has the
     same refusal again, and completes at the budget that it names. A plan of the call alone says the
-    same, and holds nothing. The exception, and what its frames hold, go when the caller lets it go.
-    No collection runs. It kills a list of nodes that the package holds, one that a plan alone counts as
-    held, and a cycle through the exception."""
+    same, and holds nothing. The exception, and what the frames of the call hold, go when the caller
+    lets it go. No collection runs. It kills a list of nodes that the package holds, one that a plan
+    alone counts as held, and a cycle through the exception or the one of the extension."""
     done = subprocess.run([sys.executable, "-c", _REFUSED_WITH_NODES, str(graph)],
                           env={**os.environ, "EVERYGRAPH_MEMORY": "20MB"}, capture_output=True, text=True)
     assert done.returncode == 0, done.stderr
