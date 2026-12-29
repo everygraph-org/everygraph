@@ -8,8 +8,9 @@ gives on that platform, byte for byte.
 `reproducible.yml`: the one list of them. PREFIX,... keeps those that start with one.
 
 `pack` writes to OUT one archive for each platform (the program, its licences, the
-README), SHA256SUMS over all of them, and RELEASE.md, the page of the release, from
-`.github/release.md`. The same wheels and $SOURCE_DATE_EPOCH give the same bytes.
+README) from its wheel in WHEELS/dist-PLATFORM/, SHA256SUMS over all of them, and
+RELEASE.md, the page of the release, from `.github/release.md`. The same wheels and
+$SOURCE_DATE_EPOCH give the same bytes.
 
 `commands` prints the lines that the page gives for a platform, so that a clean machine
 runs what a person reads.
@@ -82,8 +83,7 @@ def pack(wheels: pathlib.Path, out: pathlib.Path, platforms: list[str]) -> None:
     out.mkdir(parents=True)
     sums, versions = [], set()
     for platform in platforms:
-        system, _, machine = platform.partition("_")
-        [wheel] = wheels.glob(f"everygraph-*-cp310-abi3-{system}*_{machine}.whl")
+        [wheel] = wheels.glob(f"dist-{platform}/everygraph-*-cp310-abi3-*.whl")
         version = wheel.name.split("-")[1]
         versions.add(version)
         folder = f"everygraph-{version}-{PLATFORMS[platform][0]}"

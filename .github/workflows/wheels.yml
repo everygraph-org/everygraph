@@ -54,6 +54,11 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
 
+# With `pipefail`, which the shell of a step that names none lacks.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   plan:
     name: the platforms
@@ -79,14 +84,12 @@ jobs:
     name: ${{ matrix.platform }}
     needs: plan
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    # The machine of macOS on Intel builds for about an hour.
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.matrix) }}
-    defaults:
-      run:
-        shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -191,6 +194,8 @@ jobs:
   programs:
     name: the programs to download
     needs: [plan, build]
+    # Also when a platform failed or got no runner: the others are tried, and `check` is red.
+    if: ${{ !cancelled() && needs.build.result != 'skipped' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
@@ -202,13 +207,15 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: dist-*
-          merge-multiple: true
           path: dist
       - name: The archives, their checksums and the page of the release
         run: |
           SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
           export SOURCE_DATE_EPOCH
-          python3 tools/programs.py pack dist programs "$PLATFORMS" | tee -a "$GITHUB_STEP_SUMMARY"
+          built=$(for platform in ${PLATFORMS//,/ }; do
+            if [ -d "dist/dist-$platform" ]; then echo "$platform"; fi
+          done | paste -sd,)
+          python3 tools/programs.py pack dist programs "$built" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: What a clean machine needs to try them
         run: |
           mkdir trial
@@ -222,15 +229,18 @@ jobs:
           name: programs
           path: programs/
           if-no-files-found: error
+          overwrite: true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: trial
           path: trial/
           if-no-files-found: error
+          overwrite: true
 
   program:
     name: the program on ${{ matrix.platform }}
     needs: [plan, programs]
+    if: ${{ !cancelled() && needs.programs.result == 'success' }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     strategy:
@@ -276,6 +286,7 @@ jobs:
           name: result-${{ matrix.platform }}
           path: results/*/*.csv
           if-no-files-found: error
+          overwrite: true
 
   check:
     name: the same hashes everywhere
