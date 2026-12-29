@@ -50,7 +50,7 @@ pub(crate) struct Header {
     pub(crate) lowercase: Lowercase,
 }
 
-/// What the keys of a set are ([`Set::form_of`]).
+/// What the keys of a set are.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KeyForm {
     /// Their kind.
