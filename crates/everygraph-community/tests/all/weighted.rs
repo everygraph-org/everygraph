@@ -30,7 +30,7 @@ use everygraph_community::map::{self, MapOptions, MapTree, StoredMap};
 use everygraph_community::{
     Communities, CommunityTable, EdgeWeights, Objective, Options, leiden_weighted, weighted_table,
 };
-use everygraph_core::{Memory, MemorySource, NodeArray};
+use everygraph_core::{ByteSource, Memory, MemorySource, NodeArray};
 use everygraph_format::columns::ColumnType;
 use everygraph_format::container::{Container, Provenance, ResultKey, Writer};
 use everygraph_kernels::edge_map::{Raw, Settings};
@@ -471,6 +471,126 @@ fn a_scale_that_is_not_that_of_the_weights_is_found() {
 }
 
 const SCALE: &str = "run.weight_scale";
+
+/// Files whose graph is not one that Leiden can have read for the result, each stored as if it
+/// were: neither the hierarchy nor the map tree is checked against it.
+#[test]
+fn a_graph_whose_weights_cannot_be_read_is_refused() {
+    let (g, [a, _]) = directed();
+    let good = written(&g, &[("a", &a)]).into_sink().into_inner();
+    let pairs = rows_of(&g).len();
+    let column = PairWeight::Column("a");
+    let Weights::Float(_, weights) = &a else {
+        unreachable!("a column of floats")
+    };
+    let first = |x: f64| {
+        let mut weights = weights.clone();
+        weights[0] = x;
+        written(&g, &[("a", &floats(&weights))])
+            .into_sink()
+            .into_inner()
+    };
+    let larger = Graph {
+        n: g.n + 1,
+        ..g.clone()
+    };
+    let larger = written(&larger, &[]).into_sink().into_inner();
+    let undirected = Graph {
+        directed: false,
+        ..g.clone()
+    };
+    let cases = [
+        (
+            &g,
+            with_sections(
+                &good,
+                "adjacency.in",
+                &["index", "data", "events"],
+                |name| section(&larger, name),
+            ),
+            PairWeight::Edges,
+            false,
+            "in-lists of another graph than the out-lists",
+        ),
+        (
+            &g,
+            with_ones(&good, "adjacency.out.pair", "a", pairs + 1),
+            column,
+            false,
+            "a column of another length than the pairs",
+        ),
+        (
+            &g,
+            with_ones(&good, "adjacency.in.pair", "a", pairs - 1),
+            column,
+            true,
+            "a column of another length than the pairs",
+        ),
+        (&g, first(-1.0), column, false, NO_WEIGHT),
+        (&g, first(-1.0), column, true, NO_WEIGHT),
+        (&g, first(f64::NAN), column, true, NO_WEIGHT),
+        (&g, first(f64::INFINITY), column, false, NO_WEIGHT),
+        (
+            &undirected,
+            written(&undirected, &[]).into_sink().into_inner(),
+            PairWeight::Edges,
+            true,
+            "directions of a graph that has none",
+        ),
+        (
+            &g,
+            with_sections(&good, "adjacency.in", &["events"], |name| {
+                // The padding after the offsets is not zero.
+                let mut events = section(&good, name);
+                *events.last_mut().unwrap() ^= 0xff;
+                events
+            }),
+            PairWeight::Edges,
+            false,
+            "padding bits are not zero",
+        ),
+    ];
+    for (g, file, weight, use_direction, what) in cases {
+        let kept = Read::of(&file, g, &[("a", &a)], weight, use_direction).kept();
+        let report = checked(&kept.bytes);
+        for result in ["results/communities/", "results/map/"] {
+            let named = report.problems.iter().any(|p| {
+                let of = p.section.as_deref().is_some_and(|s| s.starts_with(result));
+                of && p.what.contains(what)
+            });
+            assert!(named, "{result}: no {what:?} in {report:?}");
+        }
+    }
+}
+
+const NO_WEIGHT: &str = "a weight that is negative or not finite";
+
+fn section(bytes: &[u8], name: &str) -> Vec<u8> {
+    let file = opened(bytes);
+    let mut section = vec![0; file.get(name).unwrap().len as usize];
+    let whole = file.section(name).unwrap();
+    whole.read_at(0, &mut section).unwrap();
+    section
+}
+
+/// `bytes` with these sections of the adjacency `scope` made by `change`.
+fn with_sections(
+    bytes: &[u8],
+    scope: &str,
+    names: &[&str],
+    change: impl Fn(&str) -> Vec<u8>,
+) -> Vec<u8> {
+    let mut w = Writer::update(MemorySource::new(bytes.to_vec())).unwrap();
+    for name in names {
+        let name = format!("{scope}.{name}");
+        let old = w.remove(&name).unwrap();
+        let record = old.provenance.as_deref();
+        w.add_section(&name, old.kind, &change(&name), record)
+            .unwrap();
+    }
+    w.commit().unwrap();
+    w.into_sink().into_inner()
+}
 
 /// Two columns, the numbers of edges and the directions are results of their own, all in one
 /// file; a column that changes takes away those that come from it.
