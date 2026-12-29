@@ -324,6 +324,13 @@ why in the words that the `reads` line prints, and `regime.read_mode_because` by
   - *It says* what the run holds, the bytes of the edges that it reads, the bytes that are free
     for them, and how much more free memory holds them all. With that memory the run reads
     them once.
+  - *How much more* is the bytes that are missing. Under the limit of a control group it is also
+    an estimate of how far below this reading of the free memory the next one may be, so that the
+    next plan finds nothing missing. Linux counts the memory of a group by processor: 222 pages
+    for each one that is online, and at most the 16 MiB of the reserve of a process. That is
+    3.6 MB on 4 processors with pages of 4 KiB, and 16.8 MB from 19 on. Measured: 0.5 MB apart
+    on 4 processors, up to 2.8 MB on 32. The page cache's index of the file (P-21) is added to
+    it. Whenever a byte is missing, the plan says so.
   - *It names no budget.* The pages of the file are not in the budget: they take what the
     machine or a limit leaves beside the run. A small budget with much free memory says
     nothing.
@@ -1528,9 +1535,10 @@ What the keys say, where the name is not enough:
   for its work.
 - `regime.read_again` is there when the run reads its file again (P-23): what the run holds
   (`holds_bytes`), the edges that it reads there (`edges_bytes`), what is free for them
-  (`free_bytes`) and what is missing (`missing_bytes`); `passes`, from `low` to `high`, and the
-  `bytes` that the most of them read, only when they are known. PageRank on a directed graph
-  reads its in-lists alone, and a pass over lists that were built in memory reads no file.
+  (`free_bytes`) and how much more must be free (`missing_bytes`); `passes`, from `low` to
+  `high`, and the `bytes` that the most of them read, only when they are known. PageRank on a
+  directed graph reads its in-lists alone, and a pass over lists that were built in memory reads
+  no file.
 - `output.unkept` is there when a run has a result that its graph file cannot take (P-5):
   `kind` is then `none`, `needs_bytes` the most that the file would grow by, and with
   `no_room`, `available_bytes` what its disk has for it, less an `--out` on the same disk.

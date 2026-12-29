@@ -86,7 +86,7 @@ pub(super) fn claim(
 
 /// The part of a run's reserve for the `files` that it holds through the system, which its
 /// session holds.
-fn file_part(files: FileBytes) -> u64 {
+pub(super) fn file_part(files: FileBytes) -> u64 {
     reserve(0, files, 0) - PROCESS_RESERVE
 }
 
