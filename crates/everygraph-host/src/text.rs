@@ -183,6 +183,14 @@ pub fn count(n: u64) -> String {
     out
 }
 
+/// `words` in a sentence: `a`, `a and b`, `a, b and c`.
+pub(crate) fn listed(words: &[String]) -> String {
+    match words.split_last() {
+        Some((last, first)) if !first.is_empty() => format!("{} and {last}", first.join(", ")),
+        _ => words.concat(),
+    }
+}
+
 /// `n` and its noun, singular for one: `1 self-loop`, `4,201 self-loops`.
 pub fn counted(n: u64, one: &str, many: &str) -> String {
     if n == 1 {

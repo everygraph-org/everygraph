@@ -13,7 +13,7 @@ use everygraph_core::{Memory, MemorySource, NodeId};
 use everygraph_format::container::Provenance;
 use everygraph_ingest::build::{self, BuildOptions, Duplicates, GraphOptions, SelfLoops, Silent};
 use everygraph_ingest::graph::Graph as File;
-use everygraph_ingest::ids::{Key, MemoryScratch, OwnedKey};
+use everygraph_ingest::ids::{Found, Key, MemoryScratch, OwnedKey};
 use everygraph_ingest::text::{Header, TextOptions, TextReader};
 use everygraph_kernels::edge_map::Compressed;
 use everygraph_query::ids::resolve;
@@ -133,8 +133,8 @@ proptest! {
         for (key, id) in asked.iter().zip(ids.iter()) {
             match id {
                 Some(id) => {
-                    let again = dictionary.lookup(Key::from(&text_of(*id)[..])).unwrap();
-                    prop_assert_eq!(again, Some(*id));
+                    let again = dictionary.find(Key::from(&text_of(*id)[..])).unwrap();
+                    prop_assert_eq!(again, Found::Node(*id));
                 }
                 None => prop_assert!(!nodes.iter().any(|n| n == key), "{:?} is a key", key),
             }

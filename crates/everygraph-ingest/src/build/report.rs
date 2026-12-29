@@ -55,6 +55,9 @@ pub struct Report {
     pub pairs: u64,
     /// Nodes.
     pub nodes: u64,
+    /// Those of the type of the sources, where the ends of the edges are of two types: the
+    /// others are of the type of the targets.
+    pub sources: Option<u64>,
     /// Nodes with no stored edge.
     pub isolates: u64,
     /// Entries of the out-adjacency.

@@ -19,10 +19,10 @@ use everygraph_ingest::text::TextOptions;
 use everygraph_oracle::rng::SplitMix64;
 
 /// The number of the format of [`HASHES`].
-const NUMBER: FormatVersion = FormatVersion { major: 0, minor: 2 };
+const NUMBER: FormatVersion = FormatVersion { major: 0, minor: 3 };
 
 /// BLAKE3 of each file of [`files`].
-const HASHES: [(&str, &str); 4] = [
+const HASHES: [(&str, &str); 5] = [
     (
         "events",
         "db70d47010e0e822ece683ab5796850f57c12b05a1eacc5000302debc7577859",
@@ -39,6 +39,7 @@ const HASHES: [(&str, &str); 4] = [
         "undirected",
         "8b8f665da1dbadc13d74a7f4515468c553e9f1e0348699ea538c355434c187f1",
     ),
+    ("typed", ""),
 ];
 
 type Mem = MemorySource<Vec<u8>>;
@@ -62,12 +63,13 @@ fn text(name: impl Fn(u32) -> String) -> String {
     text
 }
 
-/// The graph of `text` on `threads` threads, with a stored result of columns and one of typed
-/// values.
-fn file(text: &str, graph: GraphOptions, threads: usize) -> Vec<u8> {
+/// The graph of `text` on `threads` threads, its ends of two types of node or of one, with a
+/// stored result of columns and one of typed values.
+fn file(text: &str, graph: GraphOptions, types: Option<[&str; 2]>, threads: usize) -> Vec<u8> {
     let options = TextOptions {
         weight: Some("w".into()),
         time: Some("at".into()),
+        node_types: types.map(|types| types.map(str::to_owned)),
         ..TextOptions::default()
     };
     // Blocks of a few rows, so that the threads share them.
@@ -117,17 +119,16 @@ fn files(threads: usize) -> Vec<(&'static str, Vec<u8>)> {
         duplicates,
     };
     let (drop, keep) = (SelfLoops::Drop, SelfLoops::Keep);
+    let undirected = graph(false, keep, Duplicates::Events);
+    let types = Some(["user", "film"]);
     [
-        ("events", &words, graph(true, keep, Duplicates::Events)),
-        ("summed", &numbers, graph(true, drop, Duplicates::Sum)),
-        ("collapsed", &words, graph(true, drop, Duplicates::Collapse)),
-        (
-            "undirected",
-            &numbers,
-            graph(false, keep, Duplicates::Events),
-        ),
+        ("events", &words, graph(true, keep, Duplicates::Events), None),
+        ("summed", &numbers, graph(true, drop, Duplicates::Sum), None),
+        ("collapsed", &words, graph(true, drop, Duplicates::Collapse), None),
+        ("undirected", &numbers, undirected, None),
+        ("typed", &numbers, undirected, types),
     ]
-    .map(|(name, text, graph)| (name, file(text, graph, threads)))
+    .map(|(name, text, graph, types)| (name, file(text, graph, types, threads)))
     .into()
 }
 

@@ -113,6 +113,11 @@ struct Batch {
     first: u64,
 }
 
+/// The names of the columns that the column `name` of nodes is ([`Nodes::columns`]).
+fn names_of<S: ByteSource>(nodes: &Nodes<'_, S>, name: &str) -> impl Iterator<Item = String> {
+    nodes.columns(name, false).into_iter().map(|(name, _)| name)
+}
+
 impl Shown<'_> {
     /// Whether each row is of a node.
     fn by_node(&self) -> bool {
@@ -120,14 +125,19 @@ impl Shown<'_> {
     }
 
     /// The column names, as the result document lists them.
-    pub(crate) fn names(&self) -> Vec<&'static str> {
+    pub(crate) fn names<S: ByteSource>(&self, nodes: &Nodes<'_, S>) -> Vec<String> {
         let mut names = Vec::new();
         if self.by_node() {
-            names.push("node");
+            names.extend(names_of(nodes, "node"));
         }
-        names.extend(self.table.columns().map(|(s, _, _)| s.name));
+        for (spec, column, _) in self.table.columns() {
+            match column {
+                Column::Node(_) => names.extend(names_of(nodes, spec.name)),
+                _ => names.push(spec.name.to_owned()),
+            }
+        }
         if self.ranked {
-            names.push("rank");
+            names.push("rank".to_owned());
         }
         names
     }
@@ -147,7 +157,7 @@ impl Shown<'_> {
                 .columns()
                 .filter(|(_, c, _)| matches!(c, Column::Node(_)))
                 .count();
-        let text = ids * nodes.longest().map_err(corrupt)?;
+        let text = text_of_row(nodes, ids).map_err(corrupt)?;
         memory
             .reserve(
                 "a batch of rows",
@@ -210,21 +220,31 @@ impl Shown<'_> {
     /// plain otherwise, N-2), and the rank.
     fn cells(&self, batch: &Batch, j: usize, human: Option<&[usize]>) -> Vec<String> {
         let id = batch.ids[j] as usize;
-        let mut row: Vec<String> = batch.nodes.iter().map(|ids| ids.text(j)).collect();
+        let mut row: Vec<String> = batch.nodes.iter().flat_map(|ids| ids.text(j)).collect();
         for (k, (_, c, s)) in self.table.columns().enumerate() {
             let none = if human.is_some() { "-" } else { "" };
             let floating = matches!(c, Column::F32(_) | Column::F64(_));
+            if let Some(ids) = &batch.columns[k] {
+                let shown = |text: String| {
+                    if text.is_empty() {
+                        none.to_owned()
+                    } else {
+                        text
+                    }
+                };
+                row.extend(ids.text(j).map(shown));
+                continue;
+            }
             row.push(
-                match (&batch.columns[k], human) {
-                    (Some(ids), _) => Some(ids.text(j)).filter(|t| !t.is_empty()),
-                    (None, Some(decimals)) if floating => {
+                match human {
+                    Some(decimals) if floating => {
                         number(s, c, id).map(|x| format!("{x:.d$}", d = decimals[k]))
                     }
-                    (None, Some(_)) => match integer(s, c, id) {
+                    Some(_) => match integer(s, c, id) {
                         Some(v) => Some(u64::try_from(v).map_or_else(|_| v.to_string(), count)),
                         None => number(s, c, id).map(|x| x.to_string()),
                     },
-                    (None, None) => match c {
+                    None => match c {
                         Column::F64(v) if is_valid(s, id) => Some(slice(v)[id].to_string()),
                         Column::F32(v) if is_valid(s, id) => Some(slice(v)[id].to_string()),
                         _ => integer(s, c, id)
@@ -265,15 +285,19 @@ impl Shown<'_> {
             |batch| {
                 for j in 0..batch.ids.len() {
                     let id = batch.ids[j] as usize;
-                    let mut row: Vec<Value> = batch.nodes.iter().map(|ids| ids.json(j)).collect();
+                    let nodes = batch.nodes.iter();
+                    let mut row: Vec<Value> = nodes.flat_map(|ids| ids.json(j)).collect();
                     for (k, (_, c, s)) in self.table.columns().enumerate() {
-                        row.push(match (&batch.columns[k], integer(s, c, id)) {
-                            (Some(ids), _) => ids.json(j),
-                            (None, Some(v)) => i64::try_from(v)
+                        if let Some(ids) = &batch.columns[k] {
+                            row.extend(ids.json(j));
+                            continue;
+                        }
+                        row.push(match integer(s, c, id) {
+                            Some(v) => i64::try_from(v)
                                 .map(Value::from)
                                 .or_else(|_| u64::try_from(v).map(Value::from))
                                 .unwrap_or(Value::Null),
-                            (None, None) => number(s, c, id)
+                            None => number(s, c, id)
                                 .and_then(serde_json::Number::from_f64)
                                 .map_or(Value::Null, Value::Number),
                         });
@@ -306,7 +330,7 @@ impl Shown<'_> {
         corrupt: &dyn Fn(DictionaryError) -> Failure,
     ) -> Result<(), Failure> {
         let mut out = Pipe::new(out);
-        let header = self.names().join("\t");
+        let header = self.names(nodes).join("\t");
         out.send(|out| {
             writeln!(out, "{header}")?;
             out.flush()
@@ -355,7 +379,9 @@ impl Shown<'_> {
             .columns()
             .map(|(_, c, v)| decimals(v, c, &self.rows))
             .collect();
-        let header: Vec<String> = self.names().into_iter().map(str::to_owned).collect();
+        let header = self.names(nodes);
+        // What names the row is on the left: the type of its node, and its identifier.
+        let node = usize::from(nodes.dictionary().has_types());
         let mut widths: Vec<usize> = header.iter().map(String::len).collect();
         self.each_batch(
             nodes,
@@ -372,12 +398,13 @@ impl Shown<'_> {
         )?;
         let total: usize = widths.iter().sum::<usize>() + 3 * (widths.len() - 1);
         let room = (self.by_node() && total > WIDTH)
-            .then(|| widths[0].saturating_sub(total - WIDTH).max(11));
+            .then(|| widths[node].saturating_sub(total - WIDTH).max(11));
         if let Some(room) = room {
-            widths[0] = widths[0].min(room);
+            widths[node] = widths[node].min(room);
         }
+        let left = if self.by_node() { node + 1 } else { 1 };
         let mut out = Pipe::new(out);
-        let header = style.dim(&Line(&header, &widths).to_string());
+        let header = style.dim(&Line(&header, &widths, left).to_string());
         out.send(|out| writeln!(out, "{head}{header}"))?;
         self.each_batch(
             nodes,
@@ -385,9 +412,9 @@ impl Shown<'_> {
                 for j in 0..batch.ids.len() {
                     let mut row = self.cells(batch, j, Some(&decimals));
                     if let Some(room) = room {
-                        row[0] = shorten(&row[0], room, style);
+                        row[node] = shorten(&row[node], room, style);
                     }
-                    out.send(|out| writeln!(out, "{}", Line(&row, &widths)))?;
+                    out.send(|out| writeln!(out, "{}", Line(&row, &widths, left)))?;
                 }
                 Ok(())
             },
@@ -397,19 +424,33 @@ impl Shown<'_> {
     }
 }
 
-/// A row of the terminal form, its cells padded to their columns' widths: the first on
-/// the left, the others on the right.
-struct Line<'a>(&'a [String], &'a [usize]);
+/// A row of the terminal form, its cells padded to their columns' widths: the first ones, as
+/// many as its number says, on the left, the others on the right.
+struct Line<'a>(&'a [String], &'a [usize], usize);
 
 impl fmt::Display for Line<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Self(row, widths) = *self;
-        write!(f, "{:<w$}", row[0], w = widths[0])?;
-        for (cell, w) in row.iter().zip(widths).skip(1) {
-            write!(f, "   {cell:>w$}")?;
+        let Self(row, widths, left) = *self;
+        for (at, (cell, w)) in row.iter().zip(widths).enumerate() {
+            let between = if at == 0 { "" } else { "   " };
+            if at < left {
+                write!(f, "{between}{cell:<w$}")?;
+            } else {
+                write!(f, "{between}{cell:>w$}")?;
+            }
         }
         Ok(())
     }
+}
+
+/// The most bytes of text of `columns` columns of nodes in a row: of each the identifier, and in
+/// a graph with types the name of one.
+fn text_of_row<S: ByteSource>(
+    nodes: &Nodes<'_, S>,
+    columns: usize,
+) -> Result<usize, DictionaryError> {
+    let each = nodes.columns("node", false).len();
+    Ok(columns * each * nodes.longest()?)
 }
 
 /// Bytes the rows hold while they are printed, `rows` of them shown, whose identifiers
@@ -448,13 +489,14 @@ pub(crate) fn rows_bytes<S: ByteSource>(
     out: Option<&Path>,
 ) -> Result<u64, DictionaryError> {
     let longest = nodes.longest()?;
+    let text = text_of_row(nodes, 1)?;
     let batch = [false, true]
         .into_iter()
         .map(|in_lists| {
             let schema = call.result(Shape { directed, in_lists });
-            let columns: Vec<Type> = std::iter::once(nodes.file_type(false))
-                .chain(schema.columns.iter().map(|c| nodes.column_type(c)))
-                .collect();
+            let own = schema.columns.iter().flat_map(|c| nodes.columns_of(c));
+            let columns = nodes.columns("node", false).into_iter().chain(own);
+            let columns: Vec<Type> = columns.map(|(_, ty)| ty).collect();
             let ids = 1 + schema
                 .columns
                 .iter()
@@ -469,7 +511,7 @@ pub(crate) fn rows_bytes<S: ByteSource>(
                 _ if ranked => size_of::<u64>() as u64,
                 _ => 0,
             };
-            printing_bytes(shown, ids * longest, aligned) + writer + rows as u64 * order
+            printing_bytes(shown, ids * text, aligned) + writer + rows as u64 * order
         })
         .max()
         .unwrap_or(0);
@@ -493,14 +535,21 @@ pub(crate) fn file_bytes<S: ByteSource>(
     let digits = |n: u64| u64::from(n.max(1).ilog10()) + 1;
     let most = [false, true].into_iter().filter_map(|in_lists| {
         let schema = call.result(Shape { directed, in_lists });
-        let mut columns = vec![("node", nodes.file_type(false), identifier)];
-        columns.extend(schema.columns.iter().map(|c| {
-            let characters = match c.ty {
-                ResultColumnType::Node => identifier,
-                _ => digits(rows.max(edges)),
-            };
-            (c.name, nodes.column_type(c), characters)
-        }));
+        // The name of a type counts as an identifier, and as no less than the longest name.
+        let characters = |ty: ResultColumnType, of: usize| match (ty, of) {
+            (ResultColumnType::Node, 1) => identifier,
+            (ResultColumnType::Node, _) => identifier.max(nodes.type_name()),
+            _ => digits(rows.max(edges)),
+        };
+        let of_nodes = (ResultColumnType::Node, nodes.columns("node", false));
+        let own = (schema.columns.iter()).map(|c| (c.ty, nodes.columns_of(c)));
+        let columns: Vec<_> = std::iter::once(of_nodes)
+            .chain(own)
+            .flat_map(|(ty, columns)| {
+                let characters = characters(ty, columns.len());
+                (columns.into_iter()).map(move |(name, of)| (name, of, characters))
+            })
+            .collect();
         Some(Format::of(out)?.file_bytes(&columns, rows, BATCH as u64))
     });
     Ok(most.max().unwrap_or(0))
@@ -585,7 +634,7 @@ pub(crate) fn write_result<S: ByteSource>(
     corrupt: &dyn Fn(DictionaryError) -> Failure,
 ) -> Result<u64, Failure> {
     let refused = |e: &InsufficientBudget| past_rows(limits, e);
-    let columns = everygraph_host::table::of_result(table, nodes);
+    let columns = everygraph_host::table::of_result(table);
     let file = (path, format_of(path)?);
     let written = write_rows(file, nodes, memory, (&columns, table.rows()), |rows| {
         lines.advance(rows);

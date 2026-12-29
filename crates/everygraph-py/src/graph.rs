@@ -28,16 +28,16 @@ use everygraph_engine::run::{Call, Session};
 use everygraph_format::container::Section;
 use everygraph_host::budget::{self, NO_LIMIT};
 use everygraph_host::explain::explain;
-use everygraph_host::message;
+use everygraph_host::message::{self, Way};
 use everygraph_host::render::Surface;
 use everygraph_host::{FileError, GraphFile, MapError};
 use everygraph_ingest::graph::Graph as Opened;
-use everygraph_ingest::ids::{Dictionary, DictionaryError, IdColumnType, Key, OwnedKey};
+use everygraph_ingest::ids::{Dictionary, DictionaryError, Found, IdColumnType, Key, OwnedKey};
 use everygraph_kernels::operation::{NodeList, NodeSetBuilder, Representation, Value};
 use everygraph_kernels::result::Fact;
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList};
+use pyo3::types::{PyDict, PyList, PyTuple};
 
 use crate::error::{self, Fail, Failure};
 use crate::kernels::{self, CallOptions};
@@ -100,6 +100,8 @@ pub(crate) struct Shared {
     budget: Arc<Budget>,
     memory: Memory,
     ids: IdColumnType,
+    /// Whether it has types of node.
+    has_types: bool,
     /// The session, lent to one call at a time.
     sessions: Sessions,
 }
@@ -122,16 +124,17 @@ impl Shared {
             FileError::Open(e) => error::open(&name, e, limit),
             FileError::Io(e) => Fail::Os(e, name.display().to_string()),
         })?;
-        let ids = file
-            .graph()
-            .dictionary(&memory)
-            .map_err(|e| error::dictionary(file.path(), e, limit))?
-            .column();
+        let (ids, has_types) = {
+            let dictionary = file.graph().dictionary(&memory);
+            let dictionary = dictionary.map_err(|e| error::dictionary(file.path(), e, limit))?;
+            (dictionary.column(), dictionary.has_types())
+        };
         Ok(Self {
             file,
             budget,
             memory,
             ids,
+            has_types,
             sessions: Sessions::default(),
         })
     }
@@ -170,6 +173,28 @@ impl Shared {
     /// Nodes, as a row count.
     pub(crate) fn nodes(&self) -> usize {
         self.file().nodes() as usize
+    }
+
+    /// Whether it has types of node.
+    pub(crate) fn has_types(&self) -> bool {
+        self.has_types
+    }
+
+    /// The names of the types of `ids`, as [`keys`](Self::keys) gives their identifiers.
+    pub(crate) fn types(
+        &self,
+        ids: impl ExactSizeIterator<Item = u32>,
+    ) -> Result<ArrayRef, ArrowError> {
+        let unread = |e: DictionaryError| ArrowError::ExternalError(e.into());
+        let dictionary = self.file().dictionary(&self.memory).map_err(unread)?;
+        let mut names = StringBuilder::new();
+        for id in ids {
+            names.append_option(match id {
+                NULL => None,
+                id => dictionary.type_of(NodeId::new(id)).map_err(unread)?,
+            });
+        }
+        Ok(Arc::new(names.finish()))
     }
 
     /// The Arrow type of the identifiers: the type of the input column.
@@ -270,34 +295,63 @@ impl Shared {
         (self.file().dictionary(&self.memory)).map_err(|e| self.unread(e).into_err(py))
     }
 
-    /// The dense id of `key` in `dictionary`, the graph's; `None` when no node has it.
+    /// The dense id of `key`, an identifier or the name of a type and one of its identifiers, in
+    /// `dictionary`, the graph's; `None` when no node has it. One that nodes of several types
+    /// have is refused.
     fn lookup(
         &self,
         dictionary: &Dictionary<'_, Section<'_, Bytes>>,
         key: &Bound<'_, PyAny>,
     ) -> PyResult<Option<u32>> {
+        let py = key.py();
+        let (of_type, key) = match key.extract::<(String, Bound<'_, PyAny>)>() {
+            Ok((of_type, key)) if !key.is_instance_of::<PyTuple>() => (Some(of_type), key),
+            _ => (None, key.clone()),
+        };
+        let find = |key: Key<'_>| {
+            let Some(of_type) = &of_type else {
+                return dictionary.find(key);
+            };
+            let node = match dictionary.of_type(of_type) {
+                Some(set) => set.lookup(key)?,
+                None => None,
+            };
+            Ok(node.map_or(Found::Unknown, Found::Node))
+        };
         let int = if let Ok(v) = key.extract::<u64>() {
-            Some(dictionary.lookup(Key::UInt(v)))
+            Some(find(Key::UInt(v)))
         } else if let Ok(v) = key.extract::<i64>() {
-            Some(dictionary.lookup(Key::Int(v)))
+            Some(find(Key::Int(v)))
         } else {
             None
         };
         // An integer that a text column holds as its decimal text (`-1`).
         let found = if let Some(found) = int {
             match found {
-                Ok(None) => dictionary.lookup(Key::Bytes(key.str()?.to_str()?.as_bytes())),
+                Ok(Found::Unknown) => find(Key::Bytes(key.str()?.to_str()?.as_bytes())),
                 other => other,
             }
         } else if let Ok(v) = key.extract::<&str>() {
-            dictionary.lookup(Key::Bytes(v.as_bytes()))
+            find(Key::Bytes(v.as_bytes()))
         } else {
-            let bytes = key.extract::<&[u8]>().map_err(|_| no_node(key))?;
-            dictionary.lookup(Key::Bytes(bytes))
+            let bytes = key.extract::<&[u8]>().map_err(|_| no_node(&key))?;
+            find(Key::Bytes(bytes))
         };
-        found
-            .map(|id| id.map(NodeId::get))
-            .map_err(|e| self.unread(e).into_err(key.py()))
+        match found.map_err(|e| self.unread(e).into_err(py))? {
+            Found::Unknown => Ok(None),
+            Found::Node(id) => Ok(Some(id.get())),
+            Found::Several(types) => {
+                let (node, literal) = (key.str()?.to_string(), key.repr()?.to_string());
+                let ways = types.iter().map(|of_type| {
+                    let python = format!("(\"{of_type}\", {literal})");
+                    Way::new(&format!("{of_type}:{node}"), &python, "")
+                });
+                let file = self.path().and_then(Path::file_name);
+                let graph = file.map_or("this graph".into(), |name| name.to_string_lossy());
+                let several = message::several_nodes(&node, &types, &graph, ways.collect());
+                Err(error::document(&several).into_err(py))
+            }
+        }
     }
 }
 
@@ -317,7 +371,8 @@ impl Nodes {
 fn no_node(value: &Bound<'_, PyAny>) -> PyErr {
     match value.get_type().name() {
         Ok(kind) => PyTypeError::new_err(format!(
-            "a node is an integer, a text or bytes, not of the type {kind}"
+            "a node is an integer, a text or bytes, or a pair of its type and one of them, not of \
+             the type {kind}"
         )),
         Err(e) => e,
     }
@@ -641,6 +696,15 @@ impl Graph {
         let record = file.container().graph_record();
         let parameters = record.map(|record| record.parameters).unwrap_or_default();
         everygraph_host::reading::graph_text(&parameters, file.directed())
+    }
+
+    /// The types of node, by their names: `None` for a graph without.
+    #[getter]
+    fn node_types(&self, py: Python<'_>) -> PyResult<Option<Vec<String>>> {
+        let types: Vec<_> = (self.0.dictionary(py)?.types())
+            .map(str::to_owned)
+            .collect();
+        Ok(Some(types).filter(|types| !types.is_empty()))
     }
 
     /// The `.eg` file, or `None` for a graph in memory.

@@ -29,7 +29,7 @@ use crate::build::{
     BuildError, IN_DATA, IN_EVENTS, IN_INDEX, IN_STATS, OUT_DATA, OUT_EVENTS, OUT_INDEX, OUT_STATS,
     open_index,
 };
-use crate::ids::{Dictionary, DictionaryError, KeyKind};
+use crate::ids::{Dictionary, DictionaryError, NodeType};
 
 /// The sections of the out-adjacency, in the order of [`Lists::names`].
 const OUT: [&str; 4] = [OUT_INDEX, OUT_DATA, OUT_EVENTS, OUT_STATS];
@@ -578,14 +578,14 @@ impl<S: ByteSource + Sync> Graph<S> {
         Ok(Some((events, held)))
     }
 
-    /// What the identifiers are, from the header of their dictionary: none of it is held.
-    /// `None` where there is none that opens.
+    /// The types of node, from the headers of the identifier dictionary alone: none of it is
+    /// held. One without a name for a graph without types; none where no dictionary opens.
     ///
     /// # Errors
     ///
-    /// Those of the read of the header.
-    pub fn identifiers(&self) -> Result<Option<KeyKind>, ReadError> {
-        Dictionary::kind_of(|name| self.file.find(name))
+    /// Those of the reads of the headers.
+    pub fn node_types(&self) -> Result<Vec<NodeType>, ReadError> {
+        Dictionary::types_of(|name| self.file.find(name))
     }
 
     /// The identifier dictionary, whose resident part is held under `memory`.

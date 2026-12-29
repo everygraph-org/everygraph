@@ -357,10 +357,10 @@ fn answer(
     for id in (0..file.graph().nodes()).step_by(1 + file.graph().nodes() as usize / 64) {
         let key = ids.key(NodeId::new(id)).map_err(Failure::Key)?;
         let again = match &key {
-            OwnedKey::Int(v) => ids.lookup(Key::Int(*v)),
-            OwnedKey::UInt(v) => ids.lookup(Key::UInt(*v)),
-            OwnedKey::Text(v) => ids.lookup(Key::from(v.as_str())),
-            OwnedKey::Bytes(v) => ids.lookup(Key::Bytes(v)),
+            OwnedKey::Int(v) => ids.find(Key::Int(*v)),
+            OwnedKey::UInt(v) => ids.find(Key::UInt(*v)),
+            OwnedKey::Text(v) => ids.find(Key::from(v.as_str())),
+            OwnedKey::Bytes(v) => ids.find(Key::Bytes(v)),
         };
         writeln!(text, "{id} {key} {:?}", again.map_err(Failure::Key)?).unwrap();
     }

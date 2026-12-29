@@ -8,8 +8,8 @@ use std::num::NonZeroUsize;
 use everygraph_core::widen;
 use everygraph_core::{Budget, ByteSource, Pages, Rounding};
 use everygraph_ingest::ids::{
-    Batches, BuildOptions, Dictionary, DictionaryError, IdColumnType, IdOrder, KeySource, Keys,
-    MAX_KEY_BYTES, build_dictionary,
+    Batches, BuildOptions, DictionaryError, IdColumnType, IdOrder, KeySource, Keys, MAX_KEY_BYTES,
+    Set, build_set,
 };
 
 use crate::counting::peak_of;
@@ -45,9 +45,9 @@ fn measure(case: &Case) -> (u64, u64) {
     };
     let options = BuildOptions::default().with_order(case.order);
     let start = counting::start();
-    let built = build_dictionary(&source, &options, &ledger, &scratch).unwrap();
+    let built = build_set(&source, &options, &ledger, &scratch).unwrap();
     let heap = counting::peak() - start;
-    assert!(!built.dictionary.is_empty());
+    assert!(!built.set.is_empty());
     drop(built);
     drop(scratch);
     (u64::try_from(heap).unwrap(), ledger.peak())
@@ -242,8 +242,8 @@ fn untracked_in_dictionary(source: &dyn KeySource, budget: u64) -> Vec<(&'static
     let ledger = ledger::Ledger::new(Some(budget), Pages::HEAP.with_rounding(large_pages), None);
     let options = BuildOptions::default();
     counting::start();
-    let built = build_dictionary(source, &options, &ledger, &scratch).unwrap();
-    let dict = built.dictionary;
+    let built = build_set(source, &options, &ledger, &scratch).unwrap();
+    let dict = built.set;
     assert!(!dict.is_empty());
     match dict.prefix_search(&[1], 4) {
         Ok(_) | Err(DictionaryError::Unsupported(_)) => {}
@@ -410,10 +410,9 @@ fn opening_a_dictionary_holds_its_part_table_inside_its_ledger() {
         make: short,
     };
     let ledger = Budget::new(64 << 20);
-    let built =
-        scope(|| build_dictionary(&source, &BuildOptions::default(), &ledger, &scratch).unwrap());
+    let built = scope(|| build_set(&source, &BuildOptions::default(), &ledger, &scratch).unwrap());
     let mut sections: BTreeMap<&str, Vec<u8>> = built
-        .dictionary
+        .set
         .sections()
         .map(|(name, s)| {
             let mut bytes = vec![0; usize::try_from(s.len()).unwrap()];
@@ -443,7 +442,7 @@ fn opening_a_dictionary_holds_its_part_table_inside_its_ledger() {
         let ledger = std::sync::Arc::new(ledger::Ledger::new(None, Pages::HEAP, None));
         let memory = Memory::from(ledger.clone());
         let start = counting::start();
-        let opened = Dictionary::open(memory.accountant(), |name| {
+        let opened = Set::open(memory.accountant(), |name| {
             Ok(sections.get(name).map(|b| MemorySource::new(b.as_slice())))
         });
         let phases = counting::untracked_by_phase();
@@ -547,8 +546,7 @@ fn a_check_of_a_dictionary_reserves_its_buffers_before_it_reads_a_key() {
         make: short,
     };
     let ledger = ledger::Ledger::new(Some(64 << 20), everygraph_core::Pages::HEAP, None);
-    let built =
-        scope(|| build_dictionary(&source, &BuildOptions::default(), &ledger, &scratch).unwrap());
+    let built = scope(|| build_set(&source, &BuildOptions::default(), &ledger, &scratch).unwrap());
     let room = widen(MAX_KEY_BYTES) * 3 / 2;
     ledger
         .try_reserve(
@@ -558,7 +556,7 @@ fn a_check_of_a_dictionary_reserves_its_buffers_before_it_reads_a_key() {
         )
         .unwrap();
     let (checked, held) = counting::scope(NonZeroUsize::new(4).unwrap(), || {
-        peak_of(|| built.dictionary.verify())
+        peak_of(|| built.set.verify())
     });
     assert!(
         matches!(checked, Err(DictionaryError::Budget(_))),
@@ -588,12 +586,11 @@ fn a_check_of_a_dictionary_holds_no_heap_per_range() {
             stream: n,
             make: short,
         };
-        let built = scope(|| {
-            build_dictionary(&source, &BuildOptions::default(), &ledger, &scratch).unwrap()
-        });
+        let built =
+            scope(|| build_set(&source, &BuildOptions::default(), &ledger, &scratch).unwrap());
         scope(|| {
             counting::start();
-            built.dictionary.verify().unwrap();
+            built.set.verify().unwrap();
             counting::untracked_by_phase()
                 .iter()
                 .map(|p| p.1)
@@ -611,10 +608,10 @@ fn a_check_of_a_dictionary_holds_no_heap_per_range() {
 /// Opens the sections of `built` again with a fresh ledger, then builds the prefix
 /// index alone: returns (the heap it allocated at its peak, what it reserved at its
 /// peak). The keys are read from the scratch files, not from the heap.
-fn prefix_index_peaks(built: &Dictionary<'_, Sealed>, prefix: &[u8], budget: u64) -> (u64, u64) {
+fn prefix_index_peaks(built: &Set<'_, Sealed>, prefix: &[u8], budget: u64) -> (u64, u64) {
     let sections: BTreeMap<&str, &Sealed> = built.sections().collect();
     let ledger = Budget::new(budget);
-    let dict = Dictionary::open(&ledger, |name| Ok(sections.get(name).copied())).unwrap();
+    let dict = Set::open(&ledger, |name| Ok(sections.get(name).copied())).unwrap();
     let opened = ledger.used();
     let table = sections.get("ids.parts").map_or(0, ByteSource::len);
     assert_eq!(
@@ -670,9 +667,8 @@ fn the_prefix_index_reserves_what_it_holds() {
                 make,
             };
             let ledger = Budget::new(1 << 30);
-            let built =
-                build_dictionary(&source, &BuildOptions::default(), &ledger, &scratch).unwrap();
-            let (heap, reserved) = prefix_index_peaks(&built.dictionary, prefix, 1 << 30);
+            let built = build_set(&source, &BuildOptions::default(), &ledger, &scratch).unwrap();
+            let (heap, reserved) = prefix_index_peaks(&built.set, prefix, 1 << 30);
             #[expect(clippy::print_stderr, reason = "the ratio is the test's report")]
             {
                 eprintln!(
@@ -715,8 +711,8 @@ fn a_dictionary_above_2_26_keys_builds_and_searches_by_prefix() {
             make: short,
         };
         let start = counting::start();
-        let built = build_dictionary(&source, &BuildOptions::default(), &ledger, &scratch).unwrap();
-        let dict = built.dictionary;
+        let built = build_set(&source, &BuildOptions::default(), &ledger, &scratch).unwrap();
+        let dict = built.set;
         assert!(dict.len() > 1 << 26, "{} keys", dict.len());
         // `u1234567` and `u12345670`..`u12345679` are below `n`; most of them were drawn.
         let prefix = b"u1234567";

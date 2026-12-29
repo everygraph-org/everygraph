@@ -27,8 +27,8 @@ use crate::build::{Asked, Settled, column_option, settled, text_option, unit_opt
 use crate::reading::header_option;
 use crate::render::Surface;
 use crate::text::{
-    self, WIDTH, command, converted, count, counted, cut, phrases, printable, python_string,
-    shell_word,
+    self, WIDTH, command, converted, count, counted, cut, listed, phrases, printable,
+    python_string, shell_word,
 };
 
 /// A file in the way of an output (M-5): a graph file (`ours`), or another file.
@@ -459,7 +459,7 @@ impl<'a> Read<'a> {
         let of_layout = self
             .layout
             .as_ref()
-            .and_then(|layout| layout.decimal_id.clone());
+            .and_then(|layout| layout.ids.iter().find_map(|ids| ids.decimal.clone()));
         let mut written = of_layout
             .into_iter()
             .chain(summary.problems.iter().filter_map(shown));
@@ -1130,11 +1130,6 @@ impl<'a> Read<'a> {
                 let lines = "remove the lines that start with % and the line of sizes after them";
                 vec![lines.to_owned()]
             }
-            Format::TwoKinds => {
-                let ones = "Both count from 1, so node 1 of one kind would be node 1 of the other.";
-                why = Some(ones);
-                vec!["put a prefix on the identifiers of one column".to_owned()]
-            }
             // An Excel workbook, an SQLite database, an Arrow file, and other bytes.
             _ => vec![AS_CSV.to_owned()],
         };
@@ -1483,6 +1478,56 @@ pub fn unknown_node(node: &str, graph: &str, of: Option<(u64, u64)>) -> Message 
             "check the identifier: it is matched as the input wrote it",
             "",
         )])
+}
+
+/// `film 1`, with its article.
+fn one_of(of_type: &str, node: &str) -> String {
+    let article = if of_type.starts_with(['a', 'e', 'i', 'o', 'A', 'E', 'I', 'O']) {
+        "an"
+    } else {
+        "a"
+    };
+    format!("{article} {of_type} {}", printable(node))
+}
+
+/// The identifier `node`, that names a node of each of `types` in `graph`: `ways` give the type.
+#[must_use]
+pub fn several_nodes(node: &str, types: &[String], graph: &str, ways: Vec<Way>) -> Message {
+    let each: Vec<String> = types.iter().map(|of_type| one_of(of_type, node)).collect();
+    let headline = format!("{graph} has {}.", listed(&each));
+    (Message::new("UsageError", headline))
+        .key("node", node)
+        .key("node_types", types)
+        .ways(ways)
+}
+
+/// The identifier `node`, on `line` of the file `file`, that names a node of each of `types` in
+/// `graph`.
+#[must_use]
+pub fn several_in_file(
+    node: &str,
+    (file, line): (&str, u64),
+    graph: &str,
+    types: &[String],
+) -> Message {
+    let each: Vec<String> = types.iter().map(|of_type| one_of(of_type, node)).collect();
+    let headline = format!(
+        "{graph} has {}, on line {} of {file}.",
+        listed(&each),
+        count(line)
+    );
+    let way = format!(
+        "write its type before it, as {}:{}",
+        types[0],
+        printable(node)
+    );
+    (Message::new("UsageError", headline))
+        .key("node", node)
+        .key("node_types", types)
+        .ways(vec![
+            Way::phrase(&way, ""),
+            Way::phrase("give a table with the columns node_type and node", ""),
+        ])
 }
 
 /// Identifiers of the file `file` that are not nodes of `graph`: `unknown` of the `given`

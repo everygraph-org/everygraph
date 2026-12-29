@@ -4,6 +4,9 @@
 //! identifiers of the nodes in place of their numbers in the graph ([`Nodes`]), a batch of
 //! rows at a time ([`write_rows`]), as `PATH.partial` renamed into place once it is durable
 //! (`docs/ux-contract.md` C-1).
+//!
+//! In a graph with types of node, a column `X` of nodes is two columns of a table: the type
+//! `X_type` ([`of_type`]), then the identifier. Every table gets both from [`Nodes`].
 
 use std::cell::OnceCell;
 use std::fs::File;
@@ -29,9 +32,47 @@ enum Kind {
     Text,
 }
 
+/// The name of the column of the types of the nodes of the column `name`.
+#[must_use]
+pub fn of_type(name: &str) -> String {
+    format!("{name}_type")
+}
+
+/// A batch of a column of nodes: their identifiers, and before them the type of each in a graph
+/// with types of node.
+#[derive(Debug)]
+pub struct Ids {
+    types: Option<Vec<Option<String>>>,
+    keys: Keys,
+}
+
+impl Ids {
+    /// The values of each of its columns in a file.
+    pub fn values(&self) -> impl Iterator<Item = Values<'_>> {
+        let types = self.types.iter().map(|types| Values::Text(types));
+        types.chain([self.keys.values()])
+    }
+
+    /// Row `j` of each of its columns, as text; empty for none.
+    pub fn text(&self, j: usize) -> impl Iterator<Item = String> {
+        let types = self.types.iter();
+        types
+            .map(move |types| types[j].clone().unwrap_or_default())
+            .chain([self.keys.text(j)])
+    }
+
+    /// Row `j` of each of its columns, as JSON: a number for integers.
+    pub fn json(&self, j: usize) -> impl Iterator<Item = Value> {
+        let types = self.types.iter();
+        types
+            .map(move |types| types[j].clone().map_or(Value::Null, Value::from))
+            .chain([self.keys.json(j)])
+    }
+}
+
 /// A batch of identifiers; `None` where there is no node.
 #[derive(Debug)]
-pub enum Ids {
+enum Keys {
     /// Integers from 0.
     Unsigned(Vec<Option<u64>>),
     /// Integers, some of them negative.
@@ -40,10 +81,8 @@ pub enum Ids {
     Text(Vec<Option<String>>),
 }
 
-impl Ids {
-    /// The identifiers as the values of a file's column.
-    #[must_use]
-    pub fn values(&self) -> Values<'_> {
+impl Keys {
+    fn values(&self) -> Values<'_> {
         match self {
             Self::Unsigned(v) => Values::U64(v),
             Self::Signed(v) => Values::I64(v),
@@ -51,9 +90,7 @@ impl Ids {
         }
     }
 
-    /// Identifier `j`, as text; empty for none.
-    #[must_use]
-    pub fn text(&self, j: usize) -> String {
+    fn text(&self, j: usize) -> String {
         match self {
             Self::Unsigned(v) => v[j].map_or_else(String::new, |x| x.to_string()),
             Self::Signed(v) => v[j].map_or_else(String::new, |x| x.to_string()),
@@ -61,9 +98,7 @@ impl Ids {
         }
     }
 
-    /// Identifier `j`, as JSON: a number for integers.
-    #[must_use]
-    pub fn json(&self, j: usize) -> Value {
+    fn json(&self, j: usize) -> Value {
         match self {
             Self::Unsigned(v) => v[j].map_or(Value::Null, Value::from),
             Self::Signed(v) => v[j].map_or(Value::Null, Value::from),
@@ -76,25 +111,33 @@ impl Ids {
 #[derive(Debug)]
 pub struct Nodes<'a, S> {
     dictionary: Dictionary<'a, S>,
+    /// How the identifiers of every type are written.
     kind: Kind,
     /// The bytes of the longest identifier as text, and of an average one, rounded up;
     /// for integers, held as numbers, 0 and the longest of a sample.
     text: OnceCell<(usize, u64)>,
+    /// The bytes of the longest name of a type of node; `None` in a graph without.
+    type_name: Option<usize>,
 }
 
 impl<'a, S: ByteSource> Nodes<'a, S> {
     /// Those of `dictionary`.
     #[must_use]
     pub fn new(dictionary: Dictionary<'a, S>) -> Self {
-        let kind = match (dictionary.kind(), dictionary.column()) {
-            (KeyKind::Integers, IdColumnType::Int { .. }) => Kind::Signed,
-            (KeyKind::Integers, _) => Kind::Unsigned,
-            _ => Kind::Text,
-        };
+        let kinds = dictionary
+            .sets()
+            .iter()
+            .map(|of| match (of.set().kind(), of.set().column()) {
+                (KeyKind::Integers, IdColumnType::Int { .. }) => Kind::Signed,
+                (KeyKind::Integers, _) => Kind::Unsigned,
+                _ => Kind::Text,
+            });
+        let of_both = |one, other| if one == other { one } else { Kind::Text };
         Self {
-            dictionary,
-            kind,
+            kind: kinds.reduce(of_both).unwrap_or(Kind::Text),
             text: OnceCell::new(),
+            type_name: dictionary.types().map(str::len).max(),
+            dictionary,
         }
     }
 
@@ -104,39 +147,50 @@ impl<'a, S: ByteSource> Nodes<'a, S> {
         &self.dictionary
     }
 
-    /// The file type of a column of identifiers.
+    /// The columns of a table that the column `name` of nodes is, with their types in a file.
     #[must_use]
-    pub fn file_type(&self, nullable: bool) -> Type {
-        match self.kind {
+    pub fn columns(&self, name: &str, nullable: bool) -> Vec<(String, Type)> {
+        let keys = match self.kind {
             Kind::Unsigned => Type::U64(nullable),
             Kind::Signed => Type::I64(nullable),
             Kind::Text => Type::Text(nullable),
-        }
+        };
+        let types = self
+            .type_name
+            .map(|_| (of_type(name), Type::Text(nullable)));
+        types.into_iter().chain([(name.to_owned(), keys)]).collect()
     }
 
-    /// The file type of the result column `spec`.
+    /// The columns of a table that the result column `spec` is, with their types in a file.
     #[must_use]
-    pub fn column_type(&self, spec: &ColumnSpec) -> Type {
+    pub fn columns_of(&self, spec: &ColumnSpec) -> Vec<(String, Type)> {
         let nullable = spec.nullable;
-        match spec.ty {
-            ResultColumnType::Node => self.file_type(nullable),
+        let ty = match spec.ty {
+            ResultColumnType::Node => return self.columns(spec.name, nullable),
             ResultColumnType::U32 => Type::U32(nullable),
             ResultColumnType::U64 => Type::U64(nullable),
             ResultColumnType::I64 => Type::I64(nullable),
             ResultColumnType::F32 => Type::F32(nullable),
             ResultColumnType::F64 => Type::F64(nullable),
             ResultColumnType::Bool => Type::Bool(nullable),
-        }
+        };
+        vec![(spec.name.to_owned(), ty)]
     }
 
-    /// The bytes the longest identifier takes as text, as [`ids`](Self::ids) holds it;
-    /// 0 for integers, held as numbers. Every key is read, once.
+    /// The most bytes that a value of a column of nodes takes as text: the longest identifier,
+    /// 0 for integers, held as numbers, or the longest name of a type. Every key is read, once.
     ///
     /// # Errors
     ///
     /// A key could not be read.
     pub fn longest(&self) -> Result<usize, DictionaryError> {
-        Ok(self.sizes()?.0)
+        Ok(self.sizes()?.0.max(self.type_name.unwrap_or(0)))
+    }
+
+    /// The bytes of the longest name of a type of node; 0 in a graph without.
+    #[must_use]
+    pub fn type_name(&self) -> u64 {
+        self.type_name.unwrap_or(0) as u64
     }
 
     /// The characters of an average identifier as text, rounded up; of integers, the most of
@@ -183,6 +237,13 @@ impl<'a, S: ByteSource> Nodes<'a, S> {
     /// As [`longest`](Self::longest).
     pub fn ids(&self, ids: impl Iterator<Item = Option<u32>>) -> Result<Ids, DictionaryError> {
         let mut buf = Vec::new();
+        let ids: Vec<Option<u32>> = ids.collect();
+        let types = self.type_name.map(|_| {
+            each(&ids, |id| {
+                let name = self.dictionary.type_of(NodeId::new(id))?;
+                Ok(name.unwrap_or_default().to_owned())
+            })
+        });
         let mut integer = |id: u32| -> Result<u64, DictionaryError> {
             buf.clear();
             self.dictionary.normalized_key(NodeId::new(id), &mut buf)?;
@@ -192,10 +253,14 @@ impl<'a, S: ByteSource> Nodes<'a, S> {
                 .map_err(|_| DictionaryError::Corrupt("an integer key that is not 8 bytes"))?;
             Ok(u64::from_be_bytes(bytes))
         };
-        Ok(match self.kind {
-            Kind::Unsigned => Ids::Unsigned(each(ids, &mut integer)?),
-            Kind::Signed => Ids::Signed(each(ids, |id| Ok((integer(id)? ^ SIGN).cast_signed()))?),
-            Kind::Text => Ids::Text(each(ids, |id| self.text(id))?),
+        let keys = match self.kind {
+            Kind::Unsigned => Keys::Unsigned(each(&ids, &mut integer)?),
+            Kind::Signed => Keys::Signed(each(&ids, |id| Ok((integer(id)? ^ SIGN).cast_signed()))?),
+            Kind::Text => Keys::Text(each(&ids, |id| self.text(id))?),
+        };
+        Ok(Ids {
+            types: types.transpose()?,
+            keys,
         })
     }
 
@@ -206,23 +271,22 @@ impl<'a, S: ByteSource> Nodes<'a, S> {
     /// As [`longest`](Self::longest).
     pub fn ids_bytes(&self, rows: usize) -> Result<u64, DictionaryError> {
         let row = match self.kind {
-            Kind::Text => size_of::<Option<String>>() + self.longest()?,
+            Kind::Text => size_of::<Option<String>>() + self.sizes()?.0,
             Kind::Unsigned | Kind::Signed => size_of::<Option<u64>>(),
         };
-        Ok(rows as u64 * row as u64)
+        let of_type = self
+            .type_name
+            .map_or(0, |len| size_of::<Option<String>>() + len);
+        Ok(rows as u64 * (size_of::<Option<u32>>() + row + of_type) as u64)
     }
 }
 
 /// `f` of each id of `ids`, `None` where there is none.
 fn each<T>(
-    ids: impl Iterator<Item = Option<u32>>,
+    ids: &[Option<u32>],
     mut f: impl FnMut(u32) -> Result<T, DictionaryError>,
 ) -> Result<Vec<Option<T>>, DictionaryError> {
-    let mut out = Vec::with_capacity(ids.size_hint().0);
-    for id in ids {
-        out.push(id.map(&mut f).transpose()?);
-    }
-    Ok(out)
+    ids.iter().map(|id| id.map(&mut f).transpose()).collect()
 }
 
 /// A value of each row of a column, by the row's number; `None` is a null.
@@ -231,7 +295,7 @@ pub type Read<'a, T> = Box<dyn Fn(usize) -> Option<T> + Send + Sync + 'a>;
 /// The values of a column.
 #[expect(missing_debug_implementations, reason = "functions")]
 pub enum Cells<'a> {
-    /// Nodes, by their numbers in the graph.
+    /// Nodes, by their numbers in the graph: [`Nodes::columns`] in the file.
     Node(Read<'a, u32>),
     /// Unsigned 32-bit integers.
     U32(Read<'a, u32>),
@@ -247,15 +311,33 @@ pub enum Cells<'a> {
     Bool(Read<'a, bool>),
 }
 
-/// A column to write: its name, its type in the file and its values.
-pub type Column<'a> = (&'a str, Type, Cells<'a>);
+impl Cells<'_> {
+    /// The columns of a file that they are, with their types: as the column `name`, which holds
+    /// nulls or not, of a table of `nodes`.
+    fn columns<S: ByteSource>(
+        &self,
+        (name, nullable): (&str, bool),
+        nodes: &Nodes<'_, S>,
+    ) -> Vec<(String, Type)> {
+        let ty = match self {
+            Self::Node(_) => return nodes.columns(name, nullable),
+            Self::U32(_) => Type::U32(nullable),
+            Self::U64(_) => Type::U64(nullable),
+            Self::I64(_) => Type::I64(nullable),
+            Self::F32(_) => Type::F32(nullable),
+            Self::F64(_) => Type::F64(nullable),
+            Self::Bool(_) => Type::Bool(nullable),
+        };
+        vec![(name.to_owned(), ty)]
+    }
+}
 
-/// The columns of the result `table`, of the graph of `nodes`: of one of a row for each node,
-/// `node` before its own.
-pub fn of_result<'a, S: ByteSource>(
-    table: &'a run::Table,
-    nodes: &Nodes<'_, S>,
-) -> Vec<Column<'a>> {
+/// A column to write: its name, whether it holds nulls, and its values.
+pub type Column<'a> = (&'a str, bool, Cells<'a>);
+
+/// The columns of the result `table`: of one of a row for each node, `node` before its own.
+#[must_use]
+pub fn of_result(table: &run::Table) -> Vec<Column<'_>> {
     fn read<'a, T: Copy + Send + Sync>(
         values: &'a NodeArray<T>,
         valid: Option<&'a Validity>,
@@ -264,7 +346,7 @@ pub fn of_result<'a, S: ByteSource>(
     }
     let each = (table.schema().domain == Domain::Nodes)
         .then(|| Cells::Node(Box::new(|i| u32::try_from(i).ok())))
-        .map(|cells| ("node", nodes.file_type(false), cells));
+        .map(|cells| ("node", false, cells));
     let own = table.columns().map(|(spec, column, valid)| {
         let cells = match column {
             run::Column::Node(v) => Cells::Node(read(v, valid)),
@@ -275,7 +357,7 @@ pub fn of_result<'a, S: ByteSource>(
             run::Column::F64(v) => Cells::F64(read(v, valid)),
             run::Column::Bool(v) => Cells::Bool(read(v, valid)),
         };
-        (spec.name, nodes.column_type(spec), cells)
+        (spec.name, spec.nullable, cells)
     });
     each.into_iter().chain(own).collect()
 }
@@ -317,7 +399,8 @@ pub fn write_rows<S: ByteSource>(
     (columns, rows): (&[Column<'_>], usize),
     mut written: impl FnMut(u64) -> bool,
 ) -> Result<u64, WriteError> {
-    let schema: Vec<(&str, Type)> = columns.iter().map(|&(name, ty, _)| (name, ty)).collect();
+    let of_column = |(name, nullable, cells): &Column<'_>| cells.columns((name, *nullable), nodes);
+    let schema: Vec<_> = columns.iter().flat_map(of_column).collect();
     let most = rows.min(BATCH);
     let mut bytes = 0;
     for (_, _, cells) in columns {
@@ -339,7 +422,7 @@ pub fn write_rows<S: ByteSource>(
                 let batch = (columns.iter())
                     .map(|(_, _, cells)| Batch::of(cells, range.clone(), nodes))
                     .collect::<Result<Vec<_>, _>>()?;
-                let values: Vec<Values<'_>> = batch.iter().map(Batch::values).collect();
+                let values: Vec<Values<'_>> = batch.iter().flat_map(Batch::values).collect();
                 writer.write(&values)?;
                 if !written(range.len() as u64) {
                     return Err(WriteError::Stopped);
@@ -360,7 +443,7 @@ pub fn write_rows<S: ByteSource>(
 pub fn write<E>(
     (path, format): (&Path, Format),
     (memory, failed): (&Memory, &dyn Fn(TableError) -> E),
-    schema: &[(&str, Type)],
+    schema: &[(String, Type)],
     fill: impl FnOnce(&mut TableWriter) -> Result<(), E>,
 ) -> Result<u64, E> {
     let partial = everygraph_io::partial(path);
@@ -404,16 +487,16 @@ impl Batch {
         })
     }
 
-    fn values(&self) -> Values<'_> {
-        match self {
-            Self::Ids(v) => v.values(),
+    fn values(&self) -> Vec<Values<'_>> {
+        vec![match self {
+            Self::Ids(v) => return v.values().collect(),
             Self::U32(v) => Values::U32(v),
             Self::U64(v) => Values::U64(v),
             Self::I64(v) => Values::I64(v),
             Self::F32(v) => Values::F32(v),
             Self::F64(v) => Values::F64(v),
             Self::Bool(v) => Values::Bool(v),
-        }
+        }]
     }
 }
 

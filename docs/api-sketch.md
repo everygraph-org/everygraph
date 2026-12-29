@@ -985,7 +985,7 @@ transfers.eg · 9.3 GB · 212,418,907 nodes · 1,830,397,917 edges
   header    from, to, value, block_time, gas, nonce, input
   edges     directed (from the column names)
             to change: read it again with directed=False
-  format    0.2: a later version may not open this file; keep your data
+  format    0.3: a later version may not open this file; keep your data
 >>> eg.read("friends.csv")
 Graph in memory · 68,304 nodes · 999,962 edges
   header    user, friend
@@ -1006,7 +1006,7 @@ transfers.eg · 9.3 GB · created 2026-12-28 from transfers.csv
   columns   value (weight), block_time (time)
   dropped   7 self-loops
   file      generation 2 · 38 sections · 850 MB reclaimable
-  format    0.2: a later version may not open this file; keep your data
+  format    0.3: a later version may not open this file; keep your data
   checked   each block of 4.1 kB, when a run first reads it
 
   computed so far
@@ -2138,7 +2138,7 @@ After `run pagerank`, with the sections of the dictionary left out:
   "bytes": 236478464,
   "generation": 2,
   "format": {
-    "number": "0.2",
+    "number": "0.3",
     "note": "a later version may not open this file; keep your data"
   },
   "graph": {

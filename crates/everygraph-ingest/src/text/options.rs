@@ -129,7 +129,7 @@ pub enum IdType {
     /// From the sources and targets of the first lines: [`IdType::Integer`] if each
     /// is a decimal integer below 2^64, else [`IdType::Signed`] if each is a decimal
     /// integer that fits in an `i64`, else [`IdType::String`]. Two columns of decimal
-    /// integers are text too ([`Layout::ids_note`]): one with an integer that starts
+    /// integers are text too ([`IdsRead::note`]): one with an integer that starts
     /// with a zero (`00100`; not `0` or `-0`), which is another identifier than `100`,
     /// and one that mixes negative integers with integers above `i64::MAX`, which no
     /// 64-bit integer type holds.
@@ -314,6 +314,9 @@ pub struct TextOptions {
     pub extra: Vec<String>,
     /// How ids are read.
     pub ids: IdType,
+    /// The types of node of the source and of the target, where they are two
+    /// ([`Layout::node_types`]); the names of the types where the file declares them.
+    pub node_types: Option<[String; 2]>,
     /// The unit of a time column of numbers. Without it whole numbers are kept as they are
     /// written, and one with a fraction is refused.
     pub time_unit: Option<TimeUnit>,
@@ -360,6 +363,7 @@ impl Default for TextOptions {
             kind: None,
             extra: Vec::new(),
             ids: IdType::Auto,
+            node_types: None,
             time_unit: None,
             time_format: None,
             decimal: None,
@@ -430,30 +434,78 @@ pub struct Layout {
     pub kind: Option<usize>,
     /// Positions of the extra columns, in the order of [`Batch::extra`].
     pub extra: Vec<usize>,
-    /// [`IdType::Integer`], [`IdType::Signed`], [`IdType::Hex`] or [`IdType::String`].
-    pub ids: IdType,
-    /// Whether the caller asked for that type, and not [`IdType::Auto`].
+    /// How the identifiers of the source and of the target are read: in one way, but where
+    /// they are nodes of [two types](Self::node_types).
+    pub ids: [IdsRead; 2],
+    /// Whether the caller asked for their type, and not for [`IdType::Auto`].
     pub ids_asked: bool,
-    /// Why [`IdType::Auto`] chose [`IdType::String`] for columns of decimal integers.
-    /// The dictionary then keeps every key as text, so that none is an invalid row.
-    pub(crate) ids_note: Option<String>,
-    /// The first integer that a program wrote as a decimal, `10.0`, when every value of the
-    /// source or of the target is one: in both columns each is then read as the integer, since
-    /// they name the same nodes. pandas writes a column of integers so when a value of it is
-    /// missing.
-    pub decimal_id: Option<String>,
+    /// The types of node of the source and of the target, where they are two: then the same
+    /// identifier in the two columns is two nodes.
+    pub node_types: Option<NodeTypes>,
     /// Whether the source and the target may be nodes of two types that were read as one
     /// set, and the user should know: the names of the two columns say no direction, and
     /// the identifiers are integers or text, which two types may share. Two types never
     /// share an address or a UUID by chance.
     pub one_set: bool,
-    /// In a file of two kinds of node, the column of the source or the target that has
-    /// digits only: every row has only digits there, and not in the other.
-    pub(crate) digits: Option<usize>,
     /// What is done with rows that cannot be read.
     pub on_invalid: OnInvalid,
     /// The table of nodes that is read with the edges.
     pub nodes: Option<NodesLayout>,
+}
+
+/// How the identifiers of a column are read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IdsRead {
+    /// [`IdType::Integer`], [`IdType::Signed`], [`IdType::Hex`] or [`IdType::String`].
+    pub read: IdType,
+    /// Why [`IdType::Auto`] chose [`IdType::String`] for a column of decimal integers.
+    /// The dictionary then keeps every key as text, so that none is an invalid row.
+    pub(crate) note: Option<String>,
+    /// The first integer that a program wrote as a decimal, `10.0`, when every value of the
+    /// column is one, or of the other column where the two name the same nodes: each is then
+    /// read as the integer. pandas writes a column of integers so when a value of it is
+    /// missing.
+    pub decimal: Option<String>,
+}
+
+impl From<IdType> for IdsRead {
+    fn from(read: IdType) -> Self {
+        Self {
+            read,
+            note: None,
+            decimal: None,
+        }
+    }
+}
+
+impl IdsRead {
+    /// Why the identifiers are text, when each is a decimal integer.
+    #[must_use]
+    pub fn note(&self) -> Option<&str> {
+        self.note.as_deref()
+    }
+
+    /// What the summary must say of how the identifiers are read: [`note`](Self::note),
+    /// and what one written as a decimal is.
+    #[must_use]
+    pub fn said(&self) -> Option<String> {
+        let decimal = self.decimal.as_ref().map(|id| {
+            let integer = integer_of(id).unwrap_or(id);
+            format!("{id} is read as {integer}")
+        });
+        let said: Vec<String> = self.note.clone().into_iter().chain(decimal).collect();
+        (!said.is_empty()).then(|| said.join("; "))
+    }
+}
+
+/// The types of node of the two ends of the edges.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NodeTypes {
+    /// Their names, of the source and of the target.
+    pub names: [String; 2],
+    /// Whether the first line of the file says that they are two (`% bip`), and the caller did
+    /// not.
+    pub declared: bool,
 }
 
 /// The table of nodes that is read with the edges.
@@ -468,34 +520,44 @@ pub struct NodesLayout {
 }
 
 impl Layout {
-    /// Why the identifiers are text, when each is a decimal integer.
+    /// The type of a column of all the identifiers: text, where those of the two ends are of two
+    /// types.
     #[must_use]
-    pub fn ids_note(&self) -> Option<&str> {
-        self.ids_note.as_deref()
+    pub fn all_ids(&self) -> IdType {
+        let [source, target] = &self.ids;
+        if source.read == target.read {
+            source.read
+        } else {
+            IdType::String
+        }
     }
 
-    /// What the summary must say of how the identifiers are read: [`ids_note`](Self::ids_note),
-    /// and what one written as a decimal is.
+    /// What must be said of how the identifiers are read ([`IdsRead::said`]), of each type of
+    /// node where they are two.
     #[must_use]
     pub fn ids_said(&self) -> Option<String> {
-        let decimal = self.decimal_id.as_ref().map(|id| {
-            let integer = integer_of(id).unwrap_or(id);
-            format!("{id} is read as {integer}")
-        });
-        let said: Vec<String> = self.ids_note.clone().into_iter().chain(decimal).collect();
+        let Some(types) = &self.node_types else {
+            return self.ids[0].said();
+        };
+        let ends = types.names.iter().zip(&self.ids);
+        let said = ends.filter_map(|(name, ids)| Some(format!("{name}: {}", ids.said()?)));
+        let said: Vec<_> = said.collect();
         (!said.is_empty()).then(|| said.join("; "))
     }
 
-    /// Whether text identifiers are kept as they are written, also addresses and UUIDs: the
-    /// caller asked for text, or they are decimal integers.
+    /// Whether the text identifiers of an end, the source (0) or the target (1), are kept as
+    /// they are written, also addresses and UUIDs: the caller asked for text, or they are
+    /// decimal integers.
     #[must_use]
-    pub fn keeps_text(&self) -> bool {
-        self.ids_note.is_some() || (self.ids_asked && self.ids == IdType::String)
+    pub fn keeps_text(&self, end: usize) -> bool {
+        let ids = &self.ids[end];
+        ids.note.is_some() || (self.ids_asked && ids.read == IdType::String)
     }
 
     /// Whether identifiers that start with a zero are read as the integers without it.
     pub(crate) fn reads_zeros(&self) -> bool {
-        self.ids_asked && matches!(self.ids, IdType::Integer | IdType::Signed)
+        // The type that a caller asks for is of both ends.
+        self.ids_asked && matches!(self.ids[0].read, IdType::Integer | IdType::Signed)
     }
 
     /// Whether the names of the source and the target column say a direction (`from` and `to`,

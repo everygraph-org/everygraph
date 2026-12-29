@@ -92,10 +92,6 @@ pub enum ProblemKind {
     /// The field is a decimal integer that starts with a zero (`00100`, `-01`, not `0` or
     /// `-0`), in a column of integers: `100` is another identifier.
     LeadingZero,
-    /// In a file of two kinds of node, the field has digits only and those of its column
-    /// in the first lines do not, or the other way round: it may name a node of the other
-    /// kind.
-    OtherKind,
     /// The field is not a hexadecimal integer.
     NotHex,
     /// The integer does not fit in 64 bits.
@@ -108,7 +104,7 @@ pub enum ProblemKind {
     /// its mark is of the decimals ([`Numbers`](super::Numbers)).
     Unclear,
     /// The identifier is an integer from 2^53 that a program wrote as a decimal: its last digits
-    /// are lost ([`Layout::decimal_id`]).
+    /// are lost ([`IdsRead::decimal`](super::IdsRead)).
     LostDigits,
     /// The field is no time of its column: no number, no ISO 8601 date or time, or none of the
     /// format that the caller gave.
@@ -181,11 +177,6 @@ impl fmt::Display for Problem {
                 let id = self.span.clone().and_then(|span| self.excerpt.get(span));
                 f.write_str(&leading_zero(id))
             }
-            ProblemKind::OtherKind => write!(
-                f,
-                "{column} is not written as in the first lines, which tell the two kinds of node \
-                 apart"
-            ),
             ProblemKind::NotHex => write!(f, "{column} is not a hexadecimal integer"),
             ProblemKind::TooLarge => write!(f, "{column} is larger than {}", u64::MAX),
             ProblemKind::OutsideI64 | ProblemKind::TimeOutsideI64 => {

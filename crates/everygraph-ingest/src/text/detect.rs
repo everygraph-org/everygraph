@@ -9,15 +9,15 @@ use super::number::{Numbers, Unclear};
 use super::options::{column_at, column_name, position};
 use super::output::leading_zero;
 use super::parse::{
-    EXCERPT, Field, decimal_id, each_field, is_digits, is_empty, lines_of, signed,
-    starts_with_zero, unsigned,
+    EXCERPT, Field, decimal_id, each_field, is_empty, lines_of, signed, starts_with_zero, unsigned,
 };
 use super::records::{End, Records};
 use super::time::{Written, written};
 use super::time_format::TimeFormat;
 use super::tuning::Tuning;
 use super::{
-    Delimiter, FirstLine, Header, IdType, Layout, TextError, TextOptions, TimeUnit, Times, widen,
+    Delimiter, FirstLine, Header, IdType, IdsRead, Layout, NodeTypes, TextError, TextOptions,
+    TimeUnit, Times, widen,
 };
 use crate::ids::{Detector, IdColumnType, Key, KeyKind};
 
@@ -95,12 +95,13 @@ pub(super) fn holds_a_row(sample: &[u8], delimiter: Delimiter, tuning: &Tuning) 
 }
 
 /// Settles the layout from `sample`, the first bytes of the text after its `head`
-/// (`complete` if it is all of it). With `two_kinds` the file declares two kinds of node.
+/// (`complete` if it is all of it). With `declares_types` the file says that its two columns
+/// are nodes of two types.
 /// The names of a header are made once `hold` has taken the most bytes they hold.
 pub(super) fn detect(
     sample: &[u8],
     complete: bool,
-    two_kinds: bool,
+    declares_types: bool,
     head: Head,
     options: &TextOptions,
     tuning: &Tuning,
@@ -136,8 +137,8 @@ pub(super) fn detect(
         _ if lines.is_empty() => (false, FirstLine::Asked),
         Header::Present => (true, FirstLine::Asked),
         Header::Absent => (false, FirstLine::Asked),
-        // KONECT, whose files declare two kinds, writes no header.
-        Header::Auto if two_kinds => (false, FirstLine::Sure),
+        // KONECT, whose files declare two types, writes no header.
+        Header::Auto if declares_types => (false, FirstLine::Sure),
         Header::Auto => {
             let only = complete && lines.len() == 1;
             first_line(texts.clone(), delimiter, only, &named, first_ends)
@@ -196,35 +197,45 @@ pub(super) fn detect(
             ids_at[0],
         )));
     }
-    let digits = if two_kinds {
-        let column = rows.column_of_digits(ids_at);
-        Some(column.ok_or(TextError::Format(Format::TwoKinds, head.compression))?)
+    let node_types = match &options.node_types {
+        Some(names) => Some(NodeTypes {
+            names: names.clone(),
+            declared: false,
+        }),
+        None => declares_types.then(|| NodeTypes {
+            names: ["left", "right"].map(str::to_owned),
+            declared: true,
+        }),
+    };
+    let read = |at: &[usize]| -> Result<IdsRead, TextError> {
+        let decimal = match options.ids {
+            // Text is kept as it is written.
+            IdType::String => None,
+            _ => rows
+                .decimal_ids(at)
+                .map_err(|found| TextError::LostDigits {
+                    column: column_name(header.as_deref(), found.what),
+                    line: head.lines + widen(found.line) + 1,
+                    value: String::from_utf8_lossy(found.value).into_owned(),
+                })?,
+        };
+        let (read, note) = match options.ids {
+            IdType::Auto => rows.guess_ids(at, decimal.is_some()),
+            given => (given, None),
+        };
+        Ok(IdsRead {
+            read,
+            note,
+            decimal,
+        })
+    };
+    // The two columns name the same nodes, so what is true of one is of the other; not where
+    // they are nodes of two types.
+    let ids = if node_types.is_some() {
+        [read(&ids_at[..1])?, read(&ids_at[1..])?]
     } else {
-        None
-    };
-    let decimal_id = match options.ids {
-        // Text is kept as it is written.
-        IdType::String => None,
-        _ if two_kinds => None,
-        _ => rows.decimal_ids(ids_at).map_err(|found| {
-            let of_none = |at| column_name(header.as_deref(), at);
-            TextError::LostDigits {
-                column: of_none(found.what),
-                line: head.lines + widen(found.line) + 1,
-                value: String::from_utf8_lossy(found.value).into_owned(),
-            }
-        })?,
-    };
-    let (ids, ids_note) = match options.ids {
-        IdType::Auto => match rows.guess_ids(ids_at, decimal_id.is_some()) {
-            // `-` is a prefix here: `-0` and `0` are two nodes.
-            (IdType::Signed, _) if digits.is_some() => {
-                let note = "the file declares two kinds of node";
-                (IdType::String, Some(note.to_owned()))
-            }
-            guessed => guessed,
-        },
-        given => (given, None),
+        let ids = read(&ids_at)?;
+        [ids.clone(), ids]
     };
     let head_lines = head.lines;
     let skipped = head_lines.min(options.skip_lines);
@@ -251,15 +262,14 @@ pub(super) fn detect(
         extra,
         ids,
         ids_asked: options.ids != IdType::Auto,
-        ids_note,
-        decimal_id,
+        node_types,
         one_set: false,
-        digits,
         on_invalid: options.on_invalid,
         nodes: None,
     };
-    layout.one_set =
-        !layout.names_direction() && digits.is_none() && rows.may_share_ids(ids_at, ids);
+    layout.one_set = layout.node_types.is_none()
+        && !layout.names_direction()
+        && rows.may_share_ids(ids_at, layout.ids[0].read);
     let line_of = |index: usize| head_lines + widen(index) + 1;
     let text = |value: &[u8]| String::from_utf8_lossy(value).into_owned();
     if let Some(at) = weight {
@@ -334,7 +344,7 @@ struct Rows<'a> {
 impl<'a> Rows<'a> {
     /// Calls `visit` with each field of each row in one of `columns`: which of them, and its
     /// value.
-    fn each<const N: usize>(self, columns: [usize; N], mut visit: impl FnMut(usize, &'a [u8])) {
+    fn each(self, columns: &[usize], mut visit: impl FnMut(usize, &'a [u8])) {
         for &Line { text: line, .. } in self.lines {
             let mut at = 0;
             fields(line, self.delimiter, |f| {
@@ -348,26 +358,10 @@ impl<'a> Rows<'a> {
         }
     }
 
-    /// Of the columns `ids` of a file of two kinds of node, the one that has digits only,
-    /// when a prefix tells the two apart: every row has only digits there, and none has only
-    /// digits in the other. An empty field says nothing of its column.
-    fn column_of_digits(self, ids: [usize; 2]) -> Option<usize> {
-        let (mut every, mut some) = ([true; 2], [false; 2]);
-        self.each(ids, |k, id| {
-            if !id.is_empty() {
-                every[k] &= is_digits(id);
-                some[k] |= is_digits(id);
-            }
-        });
-        (0..2)
-            .find(|&k| every[k] && some[k] && !some[1 - k])
-            .map(|k| ids[k])
-    }
-
     /// The type of the identifiers of the columns `ids`, those that a program wrote as decimals
     /// read as integers where they `are_decimal`, and why it is text when each of them is a decimal integer. An empty field says
     /// nothing: its row is invalid.
-    fn guess_ids(self, ids: [usize; 2], are_decimal: bool) -> (IdType, Option<String>) {
+    fn guess_ids(self, ids: &[usize], are_decimal: bool) -> (IdType, Option<String>) {
         let (mut all_unsigned, mut all_signed, mut all_integers) = (true, true, true);
         let mut zero = None;
         self.each(ids, |_, id| {
@@ -404,7 +398,7 @@ impl<'a> Rows<'a> {
             IdType::Hex => false,
             IdType::String => {
                 let mut detector = Detector::new(IdColumnType::Utf8);
-                self.each(ids, |_, id| detector.add(Key::Bytes(id)));
+                self.each(&ids, |_, id| detector.add(Key::Bytes(id)));
                 detector.kind() == KeyKind::Bytes
             }
             _ => true,
@@ -419,24 +413,25 @@ impl<'a> Rows<'a> {
                 lines: std::slice::from_ref(line),
                 ..self
             };
-            one.each([at], |_, value| values.push((line.index, value)));
+            one.each(&[at], |_, value| values.push((line.index, value)));
         }
         values
     }
 
     /// The first integer that a program wrote as a decimal, `10.0`, when all those of a column
-    /// of `ids` are. The two name the same nodes, so what is true of one is of the other: `11.0`
+    /// of `ids`, the columns of the same nodes, are. What is true of one is of the other: `11.0`
     /// is then `11` in both, also where the other has words or fractions.
     ///
     /// # Errors
     ///
     /// The column, and the place and the value of the first of these whose last digits are lost.
-    fn decimal_ids(self, ids: [usize; 2]) -> Result<Option<String>, Found<'a, usize>> {
-        let columns = ids.map(|at| {
+    fn decimal_ids(self, ids: &[usize]) -> Result<Option<String>, Found<'a, usize>> {
+        let columns = ids.iter().map(|&at| {
             let mut values = self.column(at);
             values.retain(|(_, id)| !id.is_empty());
             values
         });
+        let columns: Vec<_> = columns.collect();
         let is_decimal = |values: &Vec<(usize, &[u8])>| {
             !values.is_empty() && values.iter().all(|(_, id)| decimal_id(id).is_some())
         };
@@ -444,7 +439,7 @@ impl<'a> Rows<'a> {
             return Ok(None);
         }
         let mut first = None;
-        for (at, values) in ids.into_iter().zip(columns) {
+        for (&at, values) in ids.iter().zip(columns) {
             for (line, value) in values {
                 match decimal_id(value) {
                     Some(id) if id.is_lost => {

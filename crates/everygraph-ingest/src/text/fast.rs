@@ -168,13 +168,14 @@ pub(super) struct FastRow {
 
 impl FastRow {
     /// The rows of `layout`; `None` where the general parser reads every row: a column has two
-    /// roles, the two kinds of node are told apart, the delimiter may be in a number, the
-    /// numbers have a decimal comma, the identifiers a fraction, or there are more than
-    /// [`COLUMNS`].
+    /// roles, the identifiers of the two ends are of two types, the delimiter may be in a
+    /// number, the numbers have a decimal comma, the identifiers a fraction, or there are more
+    /// than [`COLUMNS`].
     pub(super) fn new(layout: &Layout) -> Option<Self> {
         let decimal = layout.numbers.as_ref().map(|numbers| numbers.decimal);
         if layout.columns > COLUMNS
-            || layout.decimal_id.is_some()
+            || layout.ids.iter().any(|ids| ids.decimal.is_some())
+            || layout.ids[0].read != layout.ids[1].read
             || decimal == Some(Some(Decimal::Comma))
         {
             return None;
@@ -198,11 +199,11 @@ impl FastRow {
                 return None;
             }
         }
-        (source != target && layout.digits.is_none()).then_some(Self {
+        (source != target).then_some(Self {
             delimiter,
             ids: [source.min(target), source.max(target)],
             target_first: target < source,
-            id: layout.ids,
+            id: layout.ids[0].read,
             times: layout.times.unwrap_or(Times::Numbers),
             unmarked: decimal == Some(None),
             roles,

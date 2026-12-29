@@ -64,7 +64,7 @@ use everygraph_core::{ByteSink, ByteSource, Memory, MemoryError, MemoryKind, par
 use everygraph_format::container::{Kind, Provenance, Writer, writing_bytes};
 use everygraph_format::identity;
 
-use crate::ids::{self, Buf, Dictionary, IdOrder, Scratch, build_dictionary};
+use crate::ids::{self, Buf, Dictionary, IdOrder, InvalidKeys, KeyKind, Scratch, build_set};
 use crate::table::EdgeTable;
 use crate::text::{OnInvalid, Remarks};
 
@@ -74,8 +74,8 @@ pub use check::{Checked, check};
 use columns::{FromRow, Layouts, Out, Tagged};
 use lists::{BeforeCut, Context, Names, Written, fill_lists, write_lists};
 pub use needs::{
-    BuildNeed, BuildNeeds, BuildStage, Cut, ITEMS, Identifiers, MappedRows, Sample, needs,
-    resident_bytes,
+    BuildNeed, BuildNeeds, BuildStage, Cut, ITEMS, Identifiers, MappedRows, Sample, SampledIds,
+    needs, resident_bytes,
 };
 pub use options::{
     BuildOptions, DirectedFrom, Duplicates, GraphOptions, SelfLoops, infer_direction, parameters,
@@ -308,12 +308,11 @@ impl<'a, D: ByteSource> Keys<'a, D> {
         progress: &dyn Progress,
     ) -> Result<(), BuildError> {
         progress.admit()?;
+        let sets: Vec<_> = (self.dictionary.sets().iter())
+            .map(|named| needs::Known::kept(named.set()))
+            .collect();
         let read = Identifiers {
-            keys: needs::Known::Kept {
-                nodes: self.dictionary.len().into(),
-                resident: self.dictionary.reserved_bytes(),
-                sections: self.dictionary.sections().map(|(_, s)| s.len()).sum(),
-            },
+            sets: &sets,
             blocks: widen(self.fingerprints.blocks()),
             rows: self.counts.rows,
             loops: self.counts.loops,
@@ -352,7 +351,8 @@ impl<'a, D: ByteSource> Keys<'a, D> {
 }
 
 /// The phases `reading` and `identifiers` of a build: reads every block of `table` and
-/// builds its identifier dictionary in `scratch`, within the budget of `memory`.
+/// builds its identifier dictionary in `scratch`, within the budget of `memory`: a set for each
+/// type of node, one after the other.
 ///
 /// # Errors
 ///
@@ -380,7 +380,9 @@ where
     if let Some(name) = columns::clash(&columns) {
         return Err(BuildError::ColumnClash(name.to_owned()));
     }
-    ids::check_stored(read.ids.column(), options.ids.kind)?;
+    for ids in read.ids {
+        ids::check_stored(ids.column(), options.ids.kind)?;
+    }
     progress.admit()?;
     progress.begin(BuildPhase::Reading, Some(widen(blocks)));
     let fingerprints = rows::Fingerprints::new(memory, blocks, table.holds())?;
@@ -388,36 +390,62 @@ where
     // has left, and given back at its end.
     let in_flight = InFlight::new(table, memory, options.threads.get(), blocks, 0);
     let keys = TableKeys::new(&in_flight, &fingerprints, options.threads, progress)?;
+    let mut of_set = options.ids;
     // Integer keys far above the keys the table can hold can only take the hashed form,
     // at any budget; the plan's sample counts the bitmap up to there.
-    let mut ids_options = options.ids;
-    ids_options.kind = ids_options.kind.or(read.kind);
     let most = table.ids_at_most();
-    ids_options.max_keys = Some(ids_options.max_keys.map_or(most, |keys| keys.min(most)));
-    let mut built = build_dictionary(&keys, &ids_options, memory.accountant(), scratch)?;
-    if built.invalid.count > 0 && read.on_invalid == OnInvalid::Skip {
-        let kind = built.dictionary.kind();
-        keys.only(kind);
-        ids_options.kind = Some(kind);
+    of_set.max_keys = Some(of_set.max_keys.map_or(most, |keys| keys.min(most)));
+    let given = read.kinds.map(|kind| of_set.kind.or(kind));
+    let mut build = |kinds: [Option<KeyKind>; 2]| {
+        let ends: &[Option<usize>] = match read.node_types {
+            Some(_) => &[Some(0), Some(1)],
+            None => &[None],
+        };
+        let (mut sets, mut known) = (Vec::with_capacity(2), Vec::with_capacity(2));
+        let (mut invalid, mut lowered) = (InvalidKeys::default(), false);
+        for &end in ends {
+            of_set.kind = kinds[end.unwrap_or(0)];
+            let source = keys.of(end, &known);
+            let built = build_set(&source, &of_set, memory.accountant(), scratch)?;
+            invalid.merge(&source.in_the_table(built.invalid));
+            lowered |= built.lowered;
+            known.push(needs::Known::kept(&built.set));
+            sets.push(built.set);
+        }
+        Ok::<_, BuildError>((sets, invalid, lowered))
+    };
+    let mut built = build(given)?;
+    if built.1.count > 0 && read.on_invalid == OnInvalid::Skip {
+        // A row that is left out for one of its identifiers has no other.
+        let kind = |at: usize| built.0.get(at).unwrap_or(&built.0[0]).kind();
+        let kinds = [kind(0), kind(1)];
+        keys.only(kinds);
         drop(built);
-        built = build_dictionary(&keys, &ids_options, memory.accountant(), scratch)?;
+        built = build(kinds.map(Some))?;
     }
+    let (sets, invalid, lowered) = built;
     if blocks == 0 {
         progress.end(BuildPhase::Reading, 0);
         progress.begin(BuildPhase::Identifiers, None);
     }
-    let (threads, loops, lowered) = (keys.threads(), keys.loops(), built.lowered);
+    let (threads, loops) = (keys.threads(), keys.loops());
     let summary = keys.summarize()?;
-    if built.invalid.count > 0 {
-        return Err(BuildError::InvalidKeys(built.invalid));
+    if invalid.count > 0 {
+        return Err(BuildError::InvalidKeys(invalid));
     }
+    let dictionary = Dictionary::of_sets(
+        read.node_types.as_ref().map_or(&[][..], |names| names),
+        sets,
+        memory.accountant(),
+        scratch,
+    )?;
     finish(
         progress,
         BuildPhase::Identifiers,
-        u64::from(built.dictionary.len()),
+        u64::from(dictionary.len()),
     )?;
     Ok(Keys {
-        dictionary: built.dictionary,
+        dictionary,
         fingerprints,
         counts: KeyCounts {
             rows: summary.rows,
@@ -590,6 +618,7 @@ where
         repeated,
         pairs: pairs.pairs,
         nodes: u64::from(nodes),
+        sources: (dictionary.has_types()).then(|| dictionary.sets()[0].set().len().into()),
         isolates,
         entries: pairs.entries,
         events: pairs.events,
@@ -606,14 +635,14 @@ where
     };
     let mut parameters = parameters(&graph, read);
     let mut put = |key: &str, value: String| parameters.insert(key.to_owned(), value);
-    put(
-        "order",
-        match dictionary.order() {
+    let mut orders: Vec<_> = (dictionary.sets().iter())
+        .map(|named| match named.set().order() {
             IdOrder::SortedKey => "sorted-key",
             _ => "first-appearance",
-        }
-        .into(),
-    );
+        })
+        .collect();
+    orders.dedup();
+    put("order", orders.join(","));
     put("isolated_kept", report.isolates.to_string());
     put("multiplicity.max", report.multiplicity_max.to_string());
     put("isolated_dropped", "0".into());
@@ -802,7 +831,7 @@ where
 }
 
 /// The keys of [`parameters`].
-pub(crate) const PARAMETERS: [&str; 16] = [
+pub(crate) const PARAMETERS: [&str; 17] = [
     "directed",
     "self_loops",
     "duplicates",
@@ -819,6 +848,7 @@ pub(crate) const PARAMETERS: [&str; 16] = [
     "leading_zeros_dropped",
     "node_id",
     "form",
+    "node_types",
 ];
 
 /// What [`copy_dictionary`] reserves: a piece of a section.
@@ -839,7 +869,7 @@ fn copy_dictionary<D: ByteSource, K: ByteSink>(
     let _reservation = memory.reserve("dictionary copy", MemoryKind::Anonymous, widen(PIECE))?;
     let mut buf = vec![0_u8; PIECE];
     for (name, source) in dictionary.sections() {
-        let mut section = writer.begin_section(name, Kind::ID_DICTIONARY, None)?;
+        let mut section = writer.begin_section(&name, Kind::ID_DICTIONARY, None)?;
         let mut at = 0;
         while at < source.len() {
             let n = usize::try_from((source.len() - at).min(widen(PIECE))).expect("below PIECE");

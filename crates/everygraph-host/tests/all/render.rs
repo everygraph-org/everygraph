@@ -337,7 +337,6 @@ fn refused_inputs() -> Vec<BuildError> {
         Json,
         Dimacs,
         MatrixMarket,
-        TwoKinds,
         CarriageReturns,
         Binary,
     ];
@@ -484,6 +483,7 @@ fn input() -> Input {
         rows: (1_830_402_118, false),
         ids: "text".to_owned(),
         nodes: Some("one set: user 1 and film 1 are the same node".to_owned()),
+        types_to_name: Some(["user", "film"].map(str::to_owned)),
         reading: reading([
             (
                 "read.header",
@@ -497,7 +497,7 @@ fn input() -> Input {
             "CHF is left out".to_owned(),
         ]),
         duplicates: "kept as events",
-        self_loops: "dropped",
+        self_loops: Some("dropped"),
         columns: vec![("from".to_owned(), "source"), ("to".to_owned(), "target")],
         times: Some(Times::Numbers),
         ignored: vec!["gas".to_owned(), "nonce".to_owned()],

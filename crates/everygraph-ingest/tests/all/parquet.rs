@@ -1096,7 +1096,7 @@ fn each_role_takes_the_columns_named_for_it() {
             .unwrap_or_else(|e| panic!("{options:?}: {e}"));
         let layout = reader.layout();
         let found = (layout.source, layout.target, layout.weight, layout.time);
-        assert_eq!((found, layout.ids), (roles, ids), "{options:?}");
+        assert_eq!((found, layout.all_ids()), (roles, ids), "{options:?}");
     }
 }
 

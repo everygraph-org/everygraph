@@ -443,7 +443,7 @@ impl Rival<'_> {
 impl everygraph_ingest::build::Progress for Rival<'_> {
     fn identifiers(
         &self,
-        read: &everygraph_ingest::build::Identifiers,
+        read: &everygraph_ingest::build::Identifiers<'_>,
     ) -> Result<NonZeroUsize, InsufficientBudget> {
         self.checkpoint.identifiers(read)
     }
@@ -2262,7 +2262,7 @@ fn a_build_refused_before_any_work_names_one_thread_and_all() {
     let mut large = input.clone();
     large.sample.rows *= 40_000;
     large.sample.blocks *= 40_000;
-    large.sample.nodes *= 40_000;
+    large.sample.sets[0].nodes *= 40_000;
     assert_eq!(budgets(&refused(&large, 2, 1, None)).len(), 1);
 }
 
@@ -2355,7 +2355,7 @@ fn the_document_of_a_build_says_its_sample_its_regime_and_its_kept_phases() {
         let mut sampled = input.clone();
         (
             sampled.sample.rows,
-            sampled.sample.distinct,
+            sampled.sample.sets[0].distinct,
             sampled.sample.blocks,
         ) = (rows, distinct, blocks);
         let doc = document(&planned(&sampled, 1 << 30), &[]);

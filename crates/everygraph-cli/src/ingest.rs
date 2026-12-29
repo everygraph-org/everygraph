@@ -26,6 +26,7 @@ use everygraph_host::reading::weight_document;
 use everygraph_host::render::{Event, MadeReport, Surface, changes, render};
 use everygraph_host::text::python_string;
 use everygraph_ingest::build::{BuildError, BuildPhase, Duplicates, Progress, Report, SelfLoops};
+use everygraph_ingest::ids;
 use everygraph_ingest::native::{
     self, Call, Held, Job, JobError, Leftover, Spec, StaleScratch, WriteError,
 };
@@ -61,6 +62,8 @@ pub(crate) struct Args {
     source: Option<String>,
     #[arg(long, value_name = "COLUMN")]
     target: Option<String>,
+    #[arg(long, value_name = "NAME,NAME", value_parser = node_types)]
+    node_types: Option<[String; 2]>,
     #[arg(long)]
     directed: bool,
     #[arg(long, conflicts_with = "directed")]
@@ -152,6 +155,7 @@ impl Args {
                 delimiter: self.separator.unwrap_or_default(),
                 decimal: self.decimal,
                 ids: self.ids,
+                node_types: self.node_types.clone(),
                 comments: !self.no_comments,
                 on_invalid: match self.skip_invalid {
                     true => OnInvalid::Skip,
@@ -181,6 +185,21 @@ impl Args {
 /// The separator that `--separator` names.
 fn separator(name: &str) -> Result<Delimiter, String> {
     Delimiter::named(name).ok_or_else(|| "one mark, such as ;, or the word tab or space".to_owned())
+}
+
+/// The two names that `--node-types` gives.
+fn node_types(text: &str) -> Result<[String; 2], String> {
+    let names = text
+        .split_once(',')
+        .map(|(source, target)| [source, target]);
+    names
+        .filter(ids::are_types)
+        .map(|names| names.map(str::to_owned))
+        .ok_or_else(|| {
+            "two names, of the nodes of the source and of the target, as user,film; a name has \
+             letters, digits, _ and -"
+                .to_owned()
+        })
 }
 
 /// The format that `--time-format` gives.
@@ -222,6 +241,8 @@ Options
                         identifiers is a node, also without an edge
   --node-id COLUMN      its column of identifiers (default: id, node, else the
                         first)
+  --node-types NAME,NAME    the source and the target are two types of node, as
+                        user,film: the same identifier in both is two nodes
   --directed            the edges have a direction
   --undirected          they do not (default unless a comment at the head says
                         directed, or the names of the two columns do)

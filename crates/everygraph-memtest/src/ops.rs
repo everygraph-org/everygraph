@@ -24,9 +24,7 @@ use everygraph_ingest::build::{
     BuildError, BuildOptions, GraphOptions, OUT_DATA, Progress, Sample, Silent,
 };
 use everygraph_ingest::graph::{Graph, OpenError, Stats};
-use everygraph_ingest::ids::{
-    Batches, DictionaryError, IdColumnType, KeySource, Keys, build_dictionary,
-};
+use everygraph_ingest::ids::{Batches, DictionaryError, IdColumnType, KeySource, Keys, build_set};
 use everygraph_ingest::native::{Job, JobScratch, Output, Spec, WriteError, write};
 use everygraph_ingest::text::{Delimiter, Header, TextError, TextOptions, TextReader};
 use everygraph_io::{FileRange, FileSink, MmapSource};
@@ -893,8 +891,8 @@ impl Op {
             Self::Dictionary => {
                 let options = everygraph_ingest::ids::BuildOptions::default();
                 let job = JobScratch::create(scratch, "dictionary").map_err(other)?;
-                match build_dictionary(&Ends { input }, &options, memory.accountant(), &job) {
-                    Ok(built) if !built.dictionary.is_empty() => Ok(()),
+                match build_set(&Ends { input }, &options, memory.accountant(), &job) {
+                    Ok(built) if !built.set.is_empty() => Ok(()),
                     Ok(built) => Err(other(format!("no keys, {} invalid", built.invalid.count))),
                     Err(e) => Err(Failure::of(matches!(e, DictionaryError::Budget(_)), e)),
                 }

@@ -2,13 +2,14 @@
 
 //! The identifier dictionary: the keys of the input (addresses, user names, URLs,
 //! integers) and the dense node ids `0..n` the engine works with, in both directions
-//! (ADR 0008).
+//! (ADR 0008). A [`Dictionary`] has one [`Set`] of them, or one for each type of node, each with
+//! its own keys (ADR 0038): what follows is of a set.
 //!
 //! # Use
 //!
-//! [`build_dictionary`] reads a [`KeySource`] (any chunked, re-readable input) and
-//! returns a [`Built`]: the [`Dictionary`] and the keys that were invalid rows.
-//! [`Dictionary::lookup`] maps a key to its id, [`Dictionary::key`] an id back to its
+//! [`build_set`] reads a [`KeySource`] (any chunked, re-readable input) and
+//! returns a [`Built`]: the [`Set`] and the keys that were invalid rows.
+//! [`Set::lookup`] maps a key to its id, [`Set::key`] an id back to its
 //! key, in the type of the input column ([`IdColumnType`], `docs/api-sketch.md` § 2.2). A
 //! pipeline that reads its input itself drives a [`Collector`] directly: a [`Worker`]
 //! per chunk, then [`Collector::finish`] and [`Distinct::build`].
@@ -38,8 +39,8 @@
 //! only: the same at any thread count and memory budget, because every step that
 //! depends on threads or budget (how keys are spread over workers, when tables spill,
 //! how work is cut into tasks) is followed by one that orders by key, hash or position.
-//! [`Dictionary::renumber`] changes the internal ids later and records each node's
-//! graph position ([`Dictionary::graph_position`]), which never changes.
+//! [`Set::renumber`] changes the internal ids later and records each node's
+//! graph position ([`Set::graph_position`]), which never changes.
 //!
 //! An input with 2^32 or more distinct keys is refused ([`DictionaryError::TooManyNodes`],
 //! ADR 0003) as soon as the count is exact: after each unit of phase B, or when the
@@ -80,7 +81,7 @@
 //! Every phase runs its tasks in parallel rounds whose memory is reserved through the
 //! [`MemoryAccountant`](everygraph_core::MemoryAccountant) first; a budget that cannot
 //! hold one task is refused with [`DictionaryError::Budget`]. The buffers of the build
-//! and of [`Dictionary::renumber`] that can reach 128 KiB come from the accountant's
+//! and of [`Set::renumber`] that can reach 128 KiB come from the accountant's
 //! [`Pages`](everygraph_core::MemoryAccountant::pages): with `everygraph_io::PAGES` a
 //! freed buffer goes back to the system, so the process's anonymous memory follows the
 //! ledger instead of the allocator's retention (ADR 0035). A refused map ends the build
@@ -89,85 +90,25 @@
 //! bitmap (each allocated once and kept), the prefix index, and the writers of
 //! [`MemoryScratch`], which stand for the disk.
 //!
-//! # The stored form, for a reader
+//! # The stored form
 //!
-//! What follows is enough to **read** a dictionary — look keys up and ids back — from
-//! its sections in another language. It does not describe how to *build* the same
-//! bytes: which solution the solver finds (pilot order, eviction cost, the number of
-//! recently placed buckets protected, the eviction limit, the seeds tried, the order of
-//! remap entries), the part count chosen from the sample, and the byte-identity of two
-//! builds are properties of this implementation, documented in its code
-//! (`ids/mphf.rs`, `ids/build/`), not of the format. A second builder only has to
-//! produce sections a reader accepts.
+//! `docs/spec/eg-ids.md` says what the sections of a set and of a dictionary hold
+//! ([`Set::sections`], [`Dictionary::sections`]). It does not say how to build the same bytes:
+//! which solution the solver finds (pilot order, eviction cost, the number of recently placed
+//! buckets protected, the eviction limit, the seeds tried, the order of remap entries), the part
+//! count chosen from the sample, and the byte-identity of two builds are properties of this
+//! implementation, documented in its code (`ids/mphf.rs`, `ids/build/`).
 //!
-//! **Normalized bytes** — what is hashed, stored and compared:
-//!
-//! - integers: 8 bytes, big-endian, of the value (unsigned columns and decimal text)
-//!   or of the value with its sign bit flipped (signed columns), so that byte order is
-//!   numeric order;
-//! - hexadecimal: the digits as bytes, after the prefix if any, right-aligned: an odd
-//!   number of digits leaves the high nibble of the first byte zero;
-//! - UUID: the 16 bytes of the 32 digits;
-//! - base58 (Bitcoin alphabet): the decoded bytes, one zero byte per leading `1`;
-//! - fixed-size binary and bytes: the bytes as they are.
-//!
-//! **Hashing.** A key's hash is XXH3-128 of its normalized bytes with the dictionary's
-//! seed; `hi` is the upper 64 bits, `lo` the lower. All arithmetic below is on `u64`
-//! and wraps (multiplications are modulo 2^64); `mul_hi(a, b)` is the upper 64 bits of
-//! the 128-bit product, `mix` the splitmix64 finalizer (`z ^= z >> 30; z *=
-//! 0xBF58476D1CE4E5B9; z ^= z >> 27; z *= 0x94D049BB133111EB; z ^= z >> 31`). The hash
-//! function is `PtrHash` (Groot Koerkamp, 2025) with independent parts:
-//!
-//! - part `q` = the top `part_bits` bits of `hi` (0 when `part_bits` is 0);
-//! - bucket = `mul_hi(skew(mix(hi ^ seed_q · 0xD6E8FEB86659FD93)), buckets_q)`, with
-//!   `skew(x) = mul_hi(mul_hi(x, x), (x >> 1) | 2^63) / 256 · 255 + x / 256`;
-//! - slot = `mul_hi((lo ^ mix(pilot | seed_q << 8)) · 0x9E3779B97F4A7C15, slots_q)`,
-//!   with `pilot` the byte of the bucket in `ids.pilots`; a slot `s ≥ n_q` is replaced
-//!   by `remap[remap_base_q + s − n_q]`;
-//! - the global slot is `slot_base_q + slot`.
-//!
-//! A part of `n` keys has `n + ⌈n/100⌉` slots and `⌈2n/7⌉` buckets (at least 1; none
-//! for an empty part). The slot found must then be verified: the key stored for it is
-//! compared with the key looked up.
-//!
-//! **Header codes.** Kind (4 bytes): `1 0 0 0` integers; `2 p d 0` hexadecimal, `p` = 1
-//! with a prefix, `d` digits (1–128); `3 0 0 0` UUID; `4 w 0 0` base58 of `w` decoded
-//! bytes (1–64); `5 w 0 0` fixed-size binary of `w` bytes (1–64); `6 0 0 0` bytes.
-//! Column type (2 bytes): `1 b` signed integers of `b` bits, `2 b` unsigned (`b` 8, 16,
-//! 32 or 64), `3 0` utf8, `4 0` binary, `5 w` fixed-size binary of `w` bytes (1–64). Any
-//! other value, a non-zero reserved byte, or a version other than 1 makes the dictionary
-//! unreadable.
-//!
-//! # Sections
-//!
-//! A dictionary is a set of named byte sections ([`Dictionary::sections`],
-//! [`SECTION_NAMES`]), stored by the container; all integers little-endian.
-//! `n` is the number of keys, `w` the key width of a fixed-width kind.
-//!
-//! | Section | Present | Content |
-//! |---|---|---|
-//! | `ids.header` | always | 64 bytes: magic `EGIDDICT`; version `u32` = 1; kind (4 bytes); column type (2); order (1 = first appearance, 2 = sorted key); layout (1); representation (1 = hashed, 2 = dense); renumbered (0/1); 2 zero bytes; `n` `u64`; hash seed `u64`; `part_bits` `u32`; number of parts `u32` (`2^part_bits`, or 0 when dense); 16 zero bytes |
-//! | `ids.parts` | hashed | one row per part: `slot_base, n, slots, bucket_base, buckets, remap_base, seed, 0`, eight `u32` |
-//! | `ids.pilots` | hashed | one byte per bucket, parts one after the other |
-//! | `ids.remap` | hashed | per part, `slots − n` `u32` local slots, each below the part's `n` |
-//! | `ids.dense` | dense | bitmap of the keys (`u64` words; bit `k % 64` of word `k / 64` for key `k`) |
-//! | `ids.slot_to_id` | hashed | `n` `u32`: the id of the key in each slot |
-//! | `ids.keys` | hashed | normalized keys in id order: `w·n` bytes, or concatenated |
-//! | `ids.key_offsets` | hashed, variable width | `n + 1` `u64` offsets into `ids.keys`, from 0 to its length |
-//! | `ids.order` | hashed, renumbered | `n` `u32`: graph position of each id |
-//! | `ids.rank_to_id`, `ids.id_to_rank` | dense, renumbered | `n` `u32` each: the id of each rank and back (the rank is the graph position) |
-//!
-//! Every id, slot and rank stored is below `n`; two consecutive offsets are at most
-//! [`MAX_KEY_BYTES`] apart; [`Dictionary::open`],
-//! every look-up and [`Dictionary::renumber`] check this, and refuse a section that breaks it with
-//! [`DictionaryError::Corrupt`] before allocating anything for it. The content of
-//! `ids.slot_to_id` is not otherwise verified when a dictionary is opened: a wrong id
-//! there makes [`Dictionary::lookup`] find nothing (it compares keys), and
-//! [`Dictionary::id_of_member`] (which does not) return a wrong id below `n`.
+//! Every id, slot and rank stored is below the number of keys, and two consecutive offsets are at
+//! most [`MAX_KEY_BYTES`] apart; [`Set::open`], every look-up and [`Set::renumber`] check this, and
+//! refuse a section that breaks it with [`DictionaryError::Corrupt`] before allocating anything for
+//! it. The content of `ids.slot_to_id` is not otherwise verified when a set is opened: a wrong id
+//! there makes [`Set::lookup`] find nothing (it compares keys), and [`Set::id_of_member`] (which
+//! does not) return a wrong id below the number of keys.
 //!
 //! A forward look-up reads the hash function from memory and then `ids.slot_to_id` and
-//! `ids.keys` (two reads, one when the key is known to be present:
-//! [`Dictionary::id_of_member`]). A reverse look-up is one read.
+//! `ids.keys` (two reads, one when the key is known to be present: [`Set::id_of_member`]). A
+//! reverse look-up is one read.
 
 mod build;
 mod dense;
@@ -178,6 +119,7 @@ mod lengths;
 mod mphf;
 mod prefix;
 mod scratch;
+mod set;
 mod table;
 
 use std::error::Error;
@@ -188,17 +130,19 @@ use everygraph_core::{InsufficientBudget, NodeId, ReadError};
 
 pub use build::{
     Added, Batches, BuildOptions, Built, Collected, Collector, Distinct, InvalidKey, InvalidKeys,
-    KeySource, Worker, build_dictionary,
+    KeySource, Worker, build_set,
 };
 pub(crate) use build::{Stored, Working, bitmap_limit};
 pub(crate) use dense::SetBytes;
-pub(crate) use dict::{CHECK, bitmap_tried, resident_least, working_for};
-pub use dict::{Dictionary, SECTION_NAMES};
+pub(crate) use dict::held_by;
+pub use dict::{Dictionary, Found, MAX_NAME, Named, NodeType, SETS, are_types, is_type_name};
 pub(crate) use kind::{Detector, UUID_TEXT, check_stored, write_uuid};
 pub use kind::{IdColumnType, Key, KeyKind, Keys, MAX_KEY_BYTES, OwnedKey, SAMPLE_SIZE};
 pub(crate) use lengths::KeyLengths;
 pub(crate) use scratch::{Buf, buf};
 pub use scratch::{MemoryScratch, Scratch};
+pub(crate) use set::{CHECK, bitmap_tried, resident_least, working_for};
+pub use set::{SECTION_NAMES, Set};
 
 /// How dense ids — and so graph order — are assigned when a dictionary is built.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -244,21 +188,21 @@ pub enum DictionaryError {
     /// A run or another file of a build could not be read back from the scratch.
     ScratchRead(ReadError),
     /// While integer keys were collected in a bitmap, one was outside `0..2^32`:
-    /// start again with [`BuildOptions::dense`] off ([`build_dictionary`] does).
+    /// start again with [`BuildOptions::dense`] off ([`build_set`] does).
     NotDense,
     /// The input has `count` or more distinct keys, and node ids are 32 bits.
     TooManyNodes {
         /// Distinct keys counted when the limit was reached.
         count: u64,
     },
-    /// Two different keys have the same 128-bit hash; [`build_dictionary`] retries with
+    /// Two different keys have the same 128-bit hash; [`build_set`] retries with
     /// another seed.
     HashCollision,
-    /// A part of the hash function could not be solved; [`build_dictionary`] retries
+    /// A part of the hash function could not be solved; [`build_set`] retries
     /// with another seed.
     Unsolvable,
     /// The keys' hashes put far more of them in one unit of phase B than its share,
-    /// which the budget is planned for; [`build_dictionary`] retries with another seed.
+    /// which the budget is planned for; [`build_set`] retries with another seed.
     Uneven,
     /// Every hash seed tried met a collision, an unsolvable part or an uneven unit
     /// (never seen; possible only with crafted input).
@@ -266,9 +210,9 @@ pub enum DictionaryError {
         /// Seeds tried.
         seeds: u64,
     },
-    /// An id that is not below the dictionary's length.
+    /// An id that is not below the number of keys.
     UnknownId(NodeId),
-    /// The argument of [`Dictionary::renumber`] is not a permutation of `0..len`.
+    /// The argument of [`Set::renumber`] is not a permutation of `0..len`.
     InvalidPermutation,
     /// The operation does not apply to this dictionary.
     Unsupported(&'static str),

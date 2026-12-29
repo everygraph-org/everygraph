@@ -1,11 +1,11 @@
-# The `.eg` container: byte layout, format 0.2
+# The `.eg` container: byte layout, format 0.3
 
 A graph file holds named, content-hashed **sections**: the parts of the graph (adjacency,
 identifier dictionary, columns) and what is derived from it (in-adjacency, results, hierarchy,
 layout). The container says where each section is, what it is, how to check it and how it was
 made, and how sections are added without risk to what the file already held. Nothing in a
 section refers to the container. The format of each section is in its own document:
-`eg-adjacency.md`, `eg-columns.md`, the module `everygraph_ingest::ids` for the dictionary, and
+`eg-adjacency.md`, `eg-columns.md`, `eg-ids.md` for the dictionary, and
 § 6 for results.
 
 `crates/everygraph-format/src/container/` and `src/identity.rs` write and read this format.
@@ -14,7 +14,7 @@ ADR 0007 (the container), ADR 0027 (one file, in every state) and ADR 0033 (resu
 
 ## Status
 
-The format is not frozen, and no release freezes it (#273). It has a **number**, `0.2` in this
+The format is not frozen, and no release freezes it (#273). It has a **number**, `0.3` in this
 text, which goes up with each change after which a build would not write the same file (§ 10). The
 code writes and reads that number only: a file of another number is refused with both, and is
 built again from its data.
@@ -219,7 +219,7 @@ kinds, and one that uses no column may leave them unread.
 | 1 | provenance record | § 6 |
 | 2 | compressed adjacency, index | `eg-adjacency.md` § 3 |
 | 3 | compressed adjacency, data | `eg-adjacency.md` § 1 |
-| 4 | one section of an identifier dictionary (the name, `ids.*`, says which) | `everygraph_ingest::ids` |
+| 4 | one section of an identifier dictionary (the name, `ids.*`, says which) | `eg-ids.md` |
 | 5 | event offsets of an adjacency (`<name>.events`): where each pair's events start, for graphs that keep repeated pairs as events | `eg-adjacency.md` |
 | 6 | segment manifest (`segments`, one per file); reserved, never written | § 13 |
 | 7 | a property column, or a column of a result: a complete Arrow IPC file (`<scope>/arrow/<column>`, `<result>/arrow/<column>`) | `eg-columns.md` § 3, § 6 here |
@@ -804,7 +804,7 @@ from the TOC alone (`Container::reclaimable_bytes`).
 ## 10. Versions
 
 - **The number of the format.** Until the freeze (#273) the major version is 0 and the minor
-  version is the number of the format, written `0.2`. It goes up by one with each change after
+  version is the number of the format, written `0.3`. It goes up by one with each change after
   which a writer would not write the same file for the same input: another layout, codec, name,
   parameter, or value of a hash. The change of a file that a person can still read is one too,
   because nothing says which of the two states wrote it.

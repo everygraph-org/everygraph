@@ -17,7 +17,6 @@ pub(super) struct Picked {
     pub(super) weight: Option<usize>,
     pub(super) time: Option<usize>,
     pub(super) times: Option<Times>,
-    pub(super) ids: IdType,
 }
 
 /// How a column is asked for.
@@ -276,8 +275,9 @@ pub(super) fn edges(
     if source == target {
         return Err(ParquetError::SameColumn(table.name(source)));
     }
-    let role = table.id(source, "a source")?;
-    if role != table.id(target, "a target")? {
+    let roles = [table.id(source, "a source")?, table.id(target, "a target")?];
+    // The identifiers of two types of node are each of their own type.
+    if options.node_types.is_none() && roles[0] != roles[1] {
         let typed =
             |at, role| Ok::<_, ParquetError>((table.name(at), describe(table.leaf(at, role)?)));
         return Err(ParquetError::TwoTypes([
@@ -285,11 +285,13 @@ pub(super) fn edges(
             typed(target, "a target")?,
         ]));
     }
-    if ![IdType::Auto, role.ids()].contains(&options.ids) {
-        return Err(ParquetError::IdsOfType {
-            column: table.name(source),
-            of: describe(table.leaf(source, "a source")?),
-        });
+    for (at, role) in [source, target].into_iter().zip(roles) {
+        if ![IdType::Auto, role.ids()].contains(&options.ids) {
+            return Err(ParquetError::IdsOfType {
+                column: table.name(at),
+                of: describe(table.leaf(at, "an identifier")?),
+            });
+        }
     }
     let weighted = weight
         .map(|at| {
@@ -318,7 +320,7 @@ pub(super) fn edges(
         })
     };
     let plan = Plan {
-        role,
+        roles,
         source: slot(source),
         target: slot(target),
         weight: weighted.map(|value| value.at(&mut slot)),
@@ -340,7 +342,6 @@ pub(super) fn edges(
             }
             Value::Column(_, Time::Timestamp(_) | Time::Date | Time::Int96) => Times::Dates,
         }),
-        ids: role.ids(),
     };
     Ok((picked, read))
 }
@@ -363,7 +364,7 @@ pub(super) fn nodes(
     let role = table.id(at, "the identifier of a node")?;
     let picked = Picked {
         plan: Plan {
-            role,
+            roles: [role; 2],
             source: 0,
             target: 0,
             weight: None,
@@ -374,7 +375,6 @@ pub(super) fn nodes(
         weight: None,
         time: None,
         times: None,
-        ids: role.ids(),
     };
     Ok((picked, vec![at]))
 }

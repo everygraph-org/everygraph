@@ -15,8 +15,8 @@ use super::memory::held_elsewhere;
 use super::{Message, Way, class};
 use crate::render::Surface;
 use crate::text::{
-    count, counted, parse_size, printable, python_string, rough_size, size, size_up, times, to_f64,
-    typed,
+    count, counted, listed, parse_size, printable, python_string, rough_size, size, size_up, times,
+    to_f64, typed,
 };
 
 /// `reason` as a sentence: its first letter capitalized, and a full stop.
@@ -296,15 +296,13 @@ fn no_weight(asked: &str, columns: &[Value]) -> String {
             count(everygraph_core::widen(rest.len()))
         ));
     }
-    let last = names.pop();
-    let held = match (names.is_empty(), last) {
-        (_, None) => return "the graph has no column that can be a weight".to_owned(),
-        (true, Some(one)) => one,
-        (false, Some(last)) => format!("{} and {last}", names.join(", ")),
-    };
+    if names.is_empty() {
+        return "the graph has no column that can be a weight".to_owned();
+    }
     format!(
-        "the graph has no column {} that can be a weight; it has {held}",
-        printable(asked)
+        "the graph has no column {} that can be a weight; it has {}",
+        printable(asked),
+        listed(&names)
     )
 }
 
@@ -484,10 +482,7 @@ fn parts_words(parts: &Value, d: &Value) -> String {
     if rest > 0 {
         words.push(format!("{} for the rest", size(rest)));
     }
-    match words.split_last() {
-        Some((last, first)) if !first.is_empty() => format!("{} and {last}", first.join(", ")),
-        _ => words.concat(),
-    }
+    listed(&words)
 }
 
 /// Why `given`, a budget of `bytes`, is refused on a machine of `total` bytes (P-16): the

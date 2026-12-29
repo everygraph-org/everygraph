@@ -376,7 +376,7 @@ fn integers_written_as_decimals_are_these_integers() {
 
     let (layout, ..) = read(first.as_bytes(), &auto);
     assert_eq!(
-        (layout.ids, layout.decimal_id.as_deref()),
+        (layout.all_ids(), layout.ids[0].decimal.as_deref()),
         (IdType::Integer, Some("10.0"))
     );
     for (text, found) in [

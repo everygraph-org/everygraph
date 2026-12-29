@@ -3164,7 +3164,7 @@ cannot name the input, because only the first bytes of a file keep their place i
 ```text
 error: Cannot read t.eg: a later version of Everygraph wrote it.
 
-  The file has format 0.3, and this version reads format 0.2 only.
+  The file has format 0.4, and this version reads format 0.3 only.
 
   Ways forward:
     update                  Everygraph, to the version that wrote the file
@@ -3174,7 +3174,7 @@ Nothing was changed.
 ```
 
 For a file of an earlier version the only way is to build it again. `info` and the text of a graph
-that was opened from a file say it before anybody relies on the file: `format    0.2: a later
+that was opened from a file say it before anybody relies on the file: `format    0.3: a later
 version may not open this file; keep your data`.
 
 **A damaged graph file.** Each block of a file is checked at its first read

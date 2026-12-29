@@ -21,7 +21,7 @@ use everygraph_host::MapError;
 use everygraph_host::message;
 use everygraph_host::text::command;
 use everygraph_ingest::graph::Opening;
-use everygraph_ingest::ids::{Dictionary, DictionaryError};
+use everygraph_ingest::ids::{Dictionary, DictionaryError, SETS};
 use everygraph_io::MmapSource;
 use everygraph_map::layout;
 use serde_json::{Value, json};
@@ -199,11 +199,16 @@ fn check_dictionary(
             .push("ids: the dictionary (a part it depends on is damaged)".to_owned());
         return Ok(());
     }
+    let first = if file.find(SETS).is_ok_and(|sets| sets.is_some()) {
+        SETS
+    } else {
+        "ids.header"
+    };
     let damaged = |report: &mut Report, e: DictionaryError| match e {
         DictionaryError::Budget(e) => Err(Stop::Memory(e)),
         DictionaryError::Read(e @ ReadError::Backend(_)) => Err(Stop::Io(io::Error::other(e))),
         e => {
-            report.problem(Some("ids.header"), e.to_string());
+            report.problem(Some(first), e.to_string());
             Ok(())
         }
     };
@@ -227,7 +232,7 @@ fn check_dictionary(
         })
         .collect();
     for what in mismatched {
-        report.problem(Some("ids.header"), what);
+        report.problem(Some(first), what);
     }
     Ok(())
 }

@@ -21,9 +21,9 @@ use arrow_schema::ffi::FFI_ArrowSchema;
 use arrow_schema::{ArrowError, DataType, Field, Schema, SchemaRef};
 use everygraph_core::{Memory, MemoryError, MemoryKind, NodeArray, Reservation};
 use everygraph_host::message;
-use everygraph_host::table::{Cells, Nodes, Read, WriteError, write_rows};
+use everygraph_host::table::{Cells, Nodes, Read, WriteError, of_type, write_rows};
 use everygraph_ingest::ids::DictionaryError;
-use everygraph_io::table::{Format, TableError, Type};
+use everygraph_io::table::{Format, TableError};
 use everygraph_kernels::result::{First, Validity};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -199,6 +199,8 @@ pub(crate) enum Ids {
 pub(crate) enum Column {
     Values(Vec<ArrayRef>, bool),
     Ids(Ids, bool),
+    /// The types of those nodes, by their names, in a graph that has types.
+    Types(Ids, bool),
 }
 
 impl Column {
@@ -232,7 +234,7 @@ impl Column {
                 let taken = arrow_select::interleave::interleave(&refs, &picks)?;
                 Ok(Self::Values(vec![taken], may(nullable)))
             }
-            Self::Ids(ids, nullable) => {
+            Self::Ids(ids, nullable) | Self::Types(ids, nullable) => {
                 let taken = match ids {
                     Ids::All => rows.to_vec(),
                     Ids::Some(ids) => rows
@@ -240,7 +242,11 @@ impl Column {
                         .map(|&r| if r == NULL { NULL } else { ids[r as usize] })
                         .collect(),
                 };
-                Ok(Self::Ids(Ids::Some(Arc::new(taken)), may(nullable)))
+                let (ids, nullable) = (Ids::Some(Arc::new(taken)), may(nullable));
+                Ok(match self {
+                    Self::Types(..) => Self::Types(ids, nullable),
+                    _ => Self::Ids(ids, nullable),
+                })
             }
         }
     }
@@ -262,14 +268,24 @@ pub(crate) struct Table {
 pub(crate) const NULL: u32 = u32::MAX;
 
 impl Table {
-    /// `rows` rows of `columns`, of the nodes of `graph`, a person seeing `first` first.
+    /// `rows` rows of `columns`, of the nodes of `graph`, a person seeing `first` first. In a
+    /// graph with types of node, the type of its nodes comes before each column of them.
     pub(crate) fn new(
         graph: Arc<Shared>,
         rows: usize,
         columns: Vec<(&str, Column)>,
         first: Option<First>,
     ) -> Self {
-        let (names, columns) = columns.into_iter().map(|(n, c)| (n.into(), c)).unzip();
+        let with_types = columns.into_iter().flat_map(|(name, column)| {
+            let types = match &column {
+                Column::Ids(ids, nullable) if graph.has_types() => {
+                    Some((of_type(name), Column::Types(ids.clone(), *nullable)))
+                }
+                _ => None,
+            };
+            types.into_iter().chain([(name.to_owned(), column)])
+        });
+        let (names, columns) = with_types.unzip();
         Self {
             graph,
             names,
@@ -296,6 +312,7 @@ impl Table {
                 .first()
                 .map_or(DataType::Null, |c| c.data_type().clone()),
             Column::Ids(..) => self.graph.id_type(),
+            Column::Types(..) => DataType::Utf8,
         }
     }
 
@@ -305,7 +322,9 @@ impl Table {
             .iter()
             .zip(&self.columns)
             .map(|(name, column)| {
-                let (Column::Values(_, nullable) | Column::Ids(_, nullable)) = column;
+                let (Column::Values(_, nullable)
+                | Column::Ids(_, nullable)
+                | Column::Types(_, nullable)) = column;
                 Field::new(name, self.data_type(column), *nullable)
             })
             .collect();
@@ -338,10 +357,14 @@ impl Table {
                     }
                 }
             }
-            Column::Ids(Ids::All, _) => self
-                .graph
-                .keys((start..end).map(|i| u32::try_from(i).unwrap_or(NULL))),
-            Column::Ids(Ids::Some(ids), _) => self.graph.keys(ids[start..end].iter().copied()),
+            Column::Ids(ids, _) => match ids {
+                Ids::All => self.graph.keys((start..end).map(row)),
+                Ids::Some(ids) => self.graph.keys(ids[start..end].iter().copied()),
+            },
+            Column::Types(ids, _) => match ids {
+                Ids::All => self.graph.types((start..end).map(row)),
+                Ids::Some(ids) => self.graph.types(ids[start..end].iter().copied()),
+            },
         }
     }
 
@@ -398,6 +421,9 @@ impl Table {
             Some(Column::Ids(..)) => {
                 Err(PyValueError::new_err(format!("{name} holds identifiers")))
             }
+            Some(Column::Types(..)) => Err(PyValueError::new_err(format!(
+                "{name} holds the names of types of node"
+            ))),
             None => {
                 let columns = self.names.join(", ");
                 // A table of a directed graph has these.
@@ -414,9 +440,8 @@ impl Table {
     }
 }
 
-/// The values of `chunks` by row, each read where it is, and their type in a file, with nulls
-/// where `nullable`.
-fn cells(chunks: &[ArrayRef], nullable: bool) -> PyResult<(Type, Cells<'_>)> {
+/// The values of `chunks` by row, each read where it is.
+fn cells(chunks: &[ArrayRef]) -> PyResult<Cells<'_>> {
     use arrow_array::cast::AsArray;
     use arrow_array::types::{Float32Type, Int64Type, UInt64Type};
     fn numbers<A: ArrowPrimitiveType>(chunks: &[ArrayRef]) -> Read<'_, A::Native> {
@@ -427,33 +452,15 @@ fn cells(chunks: &[ArrayRef], nullable: bool) -> PyResult<(Type, Cells<'_>)> {
     }
     let ty = chunks.first().map_or(&DataType::Null, |c| c.data_type());
     Ok(match ty {
-        DataType::UInt32 => (
-            Type::U32(nullable),
-            Cells::U32(numbers::<UInt32Type>(chunks)),
-        ),
-        DataType::UInt64 => (
-            Type::U64(nullable),
-            Cells::U64(numbers::<UInt64Type>(chunks)),
-        ),
-        DataType::Int64 => (
-            Type::I64(nullable),
-            Cells::I64(numbers::<Int64Type>(chunks)),
-        ),
-        DataType::Float32 => (
-            Type::F32(nullable),
-            Cells::F32(numbers::<Float32Type>(chunks)),
-        ),
-        DataType::Float64 => (
-            Type::F64(nullable),
-            Cells::F64(numbers::<Float64Type>(chunks)),
-        ),
-        DataType::Boolean => {
-            let read = rows_of(chunks, |chunk| {
-                let array = chunk.as_boolean();
-                move |i| array.is_valid(i).then(|| array.value(i))
-            });
-            (Type::Bool(nullable), Cells::Bool(read))
-        }
+        DataType::UInt32 => Cells::U32(numbers::<UInt32Type>(chunks)),
+        DataType::UInt64 => Cells::U64(numbers::<UInt64Type>(chunks)),
+        DataType::Int64 => Cells::I64(numbers::<Int64Type>(chunks)),
+        DataType::Float32 => Cells::F32(numbers::<Float32Type>(chunks)),
+        DataType::Float64 => Cells::F64(numbers::<Float64Type>(chunks)),
+        DataType::Boolean => Cells::Bool(rows_of(chunks, |chunk| {
+            let array = chunk.as_boolean();
+            move |i| array.is_valid(i).then(|| array.value(i))
+        })),
         t => {
             return Err(PyValueError::new_err(format!(
                 "no result has a column of {t}"
@@ -487,7 +494,7 @@ fn rows_of<'a, T, F: Fn(usize) -> Option<T> + Send + Sync + 'a>(
     reason = "an order of counts, exact below 2^53"
 )]
 fn values(chunks: &[ArrayRef]) -> PyResult<Read<'_, f64>> {
-    Ok(match cells(chunks, true)?.1 {
+    Ok(match cells(chunks)? {
         Cells::F64(read) => read,
         Cells::F32(read) => Box::new(move |i| read(i).map(f64::from)),
         Cells::U32(read) => Box::new(move |i| read(i).map(f64::from)),
@@ -608,20 +615,22 @@ impl Table {
             let ids = |e| Fail::from(self.graph.unread(e));
             let nodes = Nodes::new(self.graph.file().dictionary(memory).map_err(ids)?);
             let columns = (self.names.iter().zip(&self.columns))
+                // A column of nodes has their types with it.
+                .filter(|(_, column)| !matches!(column, Column::Types(..)))
                 .map(|(name, column)| {
-                    let (ty, cells) = match column {
-                        Column::Values(chunks, nullable) => cells(chunks, *nullable)?,
-                        Column::Ids(ids, nullable) => {
+                    let (nullable, cells) = match column {
+                        Column::Values(chunks, nullable) => (*nullable, cells(chunks)?),
+                        Column::Ids(ids, nullable) | Column::Types(ids, nullable) => {
                             let read: Read<'_, u32> = match ids {
                                 Ids::All => Box::new(|i| u32::try_from(i).ok()),
                                 Ids::Some(ids) => {
                                     Box::new(|i| Some(ids[i]).filter(|&id| id != NULL))
                                 }
                             };
-                            (nodes.file_type(*nullable), Cells::Node(read))
+                            (*nullable, Cells::Node(read))
                         }
                     };
-                    Ok((name.as_str(), ty, cells))
+                    Ok((name.as_str(), nullable, cells))
                 })
                 .collect::<PyResult<Vec<_>>>()
                 .map_err(|e| Fail::from(internal(&e)))?;

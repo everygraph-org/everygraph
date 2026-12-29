@@ -17,7 +17,8 @@ use super::{
 };
 use crate::table::EdgeTable as _;
 use crate::text::{
-    Comments, Compression, Delimiter, FirstLine, IdType, Layout, NodesLayout, time_of, weight_of,
+    Comments, Compression, Delimiter, FirstLine, IdType, Layout, NodeTypes, NodesLayout, time_of,
+    weight_of,
 };
 
 const ONE: NonZeroUsize = NonZeroUsize::MIN;
@@ -90,7 +91,7 @@ impl<F: Files> ParquetTable<F> {
             starts: Vec::new(),
             batches: 0,
             most_rows: 0,
-            named: Named::default(),
+            named: Default::default(),
             held: Reservation::empty(memory, "parquet table", MemoryKind::Anonymous),
             on_invalid: options.on_invalid,
             max_problems: options.max_problems,
@@ -98,7 +99,7 @@ impl<F: Files> ParquetTable<F> {
             files,
         };
         if let Some(nodes) = &table.nodes
-            && nodes.plan.role != table.edges.plan.role
+            && nodes.plan.roles != table.edges.plan.roles
         {
             let typed = |slot: &Slot| (slot.name.clone(), select::describe(slot.leaf));
             let types = [
@@ -300,16 +301,17 @@ fn layout(edges: &Opened, options: &ParquetOptions) -> Layout {
         times: picked.times,
         kind: None,
         extra: Vec::new(),
-        ids: picked.ids,
+        ids: picked.plan.roles.map(|role| role.ids().into()),
         ids_asked: options.ids == IdType::String,
-        ids_note: None,
-        decimal_id: None,
+        node_types: options.node_types.clone().map(|names| NodeTypes {
+            names,
+            declared: false,
+        }),
         one_set: false,
-        digits: None,
         on_invalid: options.on_invalid,
         nodes: None,
     };
-    layout.one_set = !layout.names_direction();
+    layout.one_set = layout.node_types.is_none() && !layout.names_direction();
     layout
 }
 
@@ -328,8 +330,8 @@ fn asked_again(options: &ParquetOptions, layout: &Layout) -> Asked {
 }
 
 /// Of what two row groups name, the one with the most values.
-fn most_named(a: Named, b: Named) -> Named {
-    std::cmp::max_by_key(a, b, |named| named.values)
+fn most_named(a: [Named; 2], b: [Named; 2]) -> [Named; 2] {
+    std::cmp::max_by_key(a, b, |ends| ends[0].values + ends[1].values)
 }
 
 /// A file that was opened, whose rows are counted from 0.
@@ -344,7 +346,7 @@ struct Opened {
     /// The most batches of a block.
     batches: u64,
     /// What the row group that names the most identifiers does.
-    named: Named,
+    named: [Named; 2],
     /// The ledger's count of the lists.
     _held: Reservation,
 }
@@ -426,12 +428,12 @@ impl Opened {
             blocks: Vec::new(),
             starts: Vec::new(),
             batches: 0,
-            named: Named::default(),
+            named: Default::default(),
             _held: Reservation::empty(memory, "parquet table", MemoryKind::Anonymous),
         };
         // The slots of the identifiers, of which nodes have one.
-        let ends = [opened.part.plan.source, opened.part.plan.target];
-        let ends = &ends[usize::from(ends[0] == ends[1])..];
+        let (source, target) = (opened.part.plan.source, opened.part.plan.target);
+        let target = Some(target).filter(|&target| target != source);
         let mut first_row = 0;
         for (group, walked) in walked.into_iter().enumerate() {
             let walked = walked?;
@@ -449,8 +451,8 @@ impl Opened {
                 }));
             opened.starts.extend_from_slice(&walked.starts);
             opened.batches = opened.batches.max(walked.batches);
-            let named = ends.iter().map(|&slot| walked.named[slot]);
-            let named = named.fold(Named::default(), |sum, of| sum.and(of.values, of.bytes));
+            let named = [Some(source), target].map(|slot| slot.map(|slot| walked.named[slot]));
+            let named = named.map(Option::unwrap_or_default);
             opened.named = most_named(opened.named, named);
             for (slot, room) in opened.part.slots.iter_mut().zip(walked.rooms) {
                 slot.room = slot.room.both(room);

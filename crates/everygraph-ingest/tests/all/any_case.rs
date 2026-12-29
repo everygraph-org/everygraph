@@ -8,7 +8,7 @@ use std::sync::Arc;
 use everygraph_core::{Budget, Memory, MemorySource};
 use everygraph_format::container::{Container, Provenance};
 use everygraph_ingest::build::{BuildOptions, GraphOptions, Report, Silent, build};
-use everygraph_ingest::ids::{Dictionary, Key, KeyKind, MemoryScratch, OwnedKey};
+use everygraph_ingest::ids::{Dictionary, Found, Key, KeyKind, MemoryScratch, OwnedKey};
 use everygraph_ingest::parquet::{ParquetOptions, ParquetTable};
 use everygraph_ingest::table::EdgeTable;
 use everygraph_ingest::text::{IdType, OnInvalid, TextOptions, TextReader};
@@ -144,7 +144,10 @@ fn one_address_in_two_cases_is_one_node() {
             let budget = Budget::unlimited();
             let ids = Dictionary::open(&budget, |name| file.find(name)).unwrap();
             for given in &two_cases {
-                let of = |id: &str| ids.lookup(Key::from(id)).unwrap().unwrap();
+                let of = |id: &str| match ids.find(Key::from(id)).unwrap() {
+                    Found::Node(node) => node,
+                    found => panic!("{id}: {found:?}"),
+                };
                 let node = of(&given[0]);
                 assert_eq!(node, of(&given[0].to_lowercase()));
                 assert_eq!(
@@ -281,12 +284,12 @@ fn a_column_of_uuids_is_the_same_as_their_text() {
     }
     let kind = |bytes: &[u8]| {
         let file = Container::open(MemorySource::new(bytes)).unwrap();
-        Dictionary::kind_of(|name| file.find(name)).unwrap()
+        Dictionary::types_of(|name| file.find(name)).unwrap()[0].kind
     };
     let (bytes, _) = graph(&open(of_uuids(&rows, None), &skip));
-    assert_eq!(kind(&bytes), Some(KeyKind::Uuid));
+    assert_eq!(kind(&bytes), KeyKind::Uuid);
     assert_eq!(
         kind(&of_text(&format!("a,b\n{UUID},x\n"), &TextOptions::default()).0),
-        Some(KeyKind::Bytes)
+        KeyKind::Bytes
     );
 }
