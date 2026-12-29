@@ -47,6 +47,17 @@ pub(crate) struct Header {
     pub(crate) parts: u32,
 }
 
+/// What the keys of a dictionary are ([`Dictionary::form_of`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeyForm {
+    /// Their kind.
+    pub kind: KeyKind,
+    /// The type of the column that they were read from.
+    pub column: IdColumnType,
+    /// The bytes of an average key, rounded up; 0 where they are not stored one by one.
+    pub average: u64,
+}
+
 const MAGIC: &[u8; 8] = b"EGIDDICT";
 const VERSION: u32 = 1;
 const HEADER_BYTES: usize = 64;
@@ -472,15 +483,24 @@ impl<'a, S: ByteSource> Dictionary<'a, S> {
         Self::open_sections(accountant, &mut section)
     }
 
-    /// What the identifiers of the dictionary of these sections are, from its header alone.
+    /// What the keys of the dictionary of these sections are, from its header and the sizes of its
+    /// sections alone; `None` where it has no valid header.
     ///
     /// # Errors
     ///
     /// Those of the read of the header.
-    pub fn kind_of(
+    pub fn form_of(
         section: impl Fn(&str) -> Result<Option<S>, ReadError>,
-    ) -> Result<Option<KeyKind>, ReadError> {
-        Ok(Header::of(section)?.map(|header| header.kind))
+    ) -> Result<Option<KeyForm>, ReadError> {
+        let Some(header) = Header::of(&section)? else {
+            return Ok(None);
+        };
+        let keys = section(SECTION_NAMES[Sec::Keys as usize])?;
+        Ok(Some(KeyForm {
+            kind: header.kind,
+            column: header.column,
+            average: keys.map_or(0, |keys| keys.len().div_ceil(header.n.max(1))),
+        }))
     }
 
     /// The most bytes that opening the dictionary of these sections takes, and what it then
@@ -512,7 +532,7 @@ impl<'a, S: ByteSource> Dictionary<'a, S> {
     /// The bytes that [`verify`](Self::verify) takes on one thread for a dictionary of these
     /// sections: a buffer of its longest key.
     pub fn checking(section: impl Fn(&str) -> Result<Option<S>, ReadError>) -> Option<u64> {
-        let width = Self::kind_of(section).ok()??.width();
+        let width = Header::of(section).ok()??.kind.width();
         Some(widen(width.unwrap_or(MAX_KEY_BYTES)))
     }
 

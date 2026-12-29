@@ -3,7 +3,7 @@
 `distances`, `reach` and `eigenvector` are not built (#440). This page sketches their names,
 their parameters and what they print at the edges, which rows `--top N` shows for every operation,
 a result that is not kept, four small cases of a plan, and what `degrees` counts in each
-direction. A direction, not an obligation; most figures are invented. The numbers O1 to O9
+direction. A direction, not an obligation; most figures are invented. The numbers O1 to O10
 are those that the issues cite.
 
 ## O1. `distances`
@@ -161,10 +161,10 @@ of a refusal before any work. The lead says what the plan now rests on (#1027):
 ```text
 ✗ Not enough memory to go on.
 
-  The plain copy of edges.csv.gz holds 680 kB in about 97,000 rows, more rows
-  than the 41,000 its plan guessed. ingest needs 31.8 MB on 1 thread: 8.2 MB for
-  the text blocks in flight, 14.1 MB for the memory outside the ledger and
-  9.5 MB for the rest. The budget is 28.0 MB.
+  The plain copy of edges.csv.gz holds 680 kB in ~97.0k rows, more than the
+  ~41.0k its plan guessed. ingest needs 31.8 MB on 1 thread: 8.2 MB for the text
+  blocks in flight, 14.1 MB for the memory outside the ledger and 9.5 MB for the
+  rest. The budget is 28.0 MB.
 
   Ways forward:
     --memory 32MB           the least it needs (1 thread)
@@ -172,8 +172,8 @@ of a refusal before any work. The lead says what the plan now rests on (#1027):
 Nothing was written.
 ```
 
-When neither the bytes nor the rows are above the guess, the lead is `The plan was made again on
-the plain copy of edges.csv.gz.`
+When neither the bytes nor the rows are above the guess: `On the plain copy of edges.csv.gz, which
+holds 680 kB, ingest needs 31.8 MB on 1 thread: …`
 
 ## O8. A run on fewer threads than asked
 
@@ -279,3 +279,18 @@ g.top("in_edges", 3)
   and a weight column called `degree` would give a second `in_degree`.
 - `in_strength`: the word of the papers, which no user of a table of payments knows.
 - `payments`: the graph does not know what an edge is.
+
+## O10. The dry run of a compressed input
+
+A dry run does not decompress its input: it counts four bytes of text for each compressed one, and
+15 for each row. The dry run of com-orkut fits in 60 MB, and the run is refused there. It ends with
+that (#1022):
+
+```text
+Dry run: nothing was written.
+  only a guess: the run decompresses the input first, and may then need more
+  memory. It says how much, and keeps the decompressed text
+  to run it: the same command without --dry-run
+```
+
+`--json` says it as today: the `basis` of the figures is `model`.

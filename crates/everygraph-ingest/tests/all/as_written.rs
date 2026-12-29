@@ -61,7 +61,7 @@ fn a_comment_is_only_at_the_head_of_a_text_and_is_counted() {
             0,
             0,
         ),
-        // Tags that are the header are a comment, unless the options say otherwise.
+        // Tags at the head are a comment, unless the options say otherwise.
         (
             "#ai,#ml\n1,2\n#ml,3\n".to_owned(),
             &default,
@@ -72,7 +72,7 @@ fn a_comment_is_only_at_the_head_of_a_text_and_is_counted() {
         (
             "#ai,#ml\n1,2\n#ml,3\n".to_owned(),
             &no_comments,
-            &["1>2", "#ml>3"],
+            &["#ai>#ml", "1>2", "#ml>3"],
             0,
             0,
         ),
@@ -357,13 +357,6 @@ fn a_row_of_another_length_than_the_first_is_invalid() {
                 },
             )],
         ),
-        // Blanks give the first line two fields: a comma that gives each line two or more is
-        // no separator.
-        (
-            "a 1,2\nb 1,2,3\nc 1,2,3,4\n",
-            &["a>1,2", "b>1,2,3", "c>1,2,3,4"],
-            &[],
-        ),
         // The first row that is not malformed counts.
         (
             "\"1,2,3\n1,2\n3,4\n",
@@ -376,6 +369,32 @@ fn a_row_of_another_length_than_the_first_is_invalid() {
         let found: Vec<_> = summary.problems.iter().map(|p| (p.line, p.kind)).collect();
         assert_eq!(found, problems, "{text}");
     }
+}
+
+/// Between blanks a last field in braces, as `NetworkX` writes the attributes of an edge, is one
+/// field however many blanks it has; two such fields are two, and one that is not closed is none.
+#[test]
+fn a_last_field_in_braces_is_one_field_between_blanks() {
+    for (text, columns, invalid) in [
+        (
+            "1 2 {}\n2 3 {'a': 1}\n3 1 {'a': {'b': 2}, 'c': 3} \r\n",
+            3,
+            0,
+        ),
+        // A row of the first form alone has as many fields as this one has by its blanks.
+        ("1 2 a b\n1 2 {a b}\n", 4, 1),
+        ("{1} {2} {3}\n{2} {3} {4}\n", 3, 0),
+        ("1 2 {a b\n2 3 {c d\n", 4, 0),
+    ] {
+        let (_, layout, summary) = edges(text.as_bytes(), &TextOptions::default());
+        assert_eq!(
+            (layout.columns, summary.invalid_rows),
+            (columns, invalid),
+            "{text}"
+        );
+    }
+    let (found, ..) = edges(b"1,2,{'a': 1, 'b': 2}\n", &TextOptions::default());
+    assert_eq!(found, ["#1>#2"]);
 }
 
 /// With tabs and with blanks a field is quoted when it is whole between two quotes, and is
@@ -415,7 +434,10 @@ fn a_quoted_field_of_tabs_or_blanks_is_whole_between_its_quotes() {
         }
     }
     // A delimiter inside the quotes is of the field; one that a quote only starts is not.
-    let (found, layout, _) = edges(b"\"a\tb\"\tc\n\"d\te\nf\t\"g\n", &TextOptions::default());
+    let (found, layout, _) = edges(
+        b"\"a\tb\"\tc\n\"d\te\nf\t\"g\n",
+        &with(|o| o.header = Header::Absent),
+    );
     assert_eq!(found, ["a\tb>c", "\"d>e", "f>\"g"]);
     assert_eq!(layout.delimiter, Delimiter::Byte(b'\t'));
     let (found, ..) = edges(b"\"a b\" c\n\"d e\n", &TextOptions::default());
@@ -424,7 +446,7 @@ fn a_quoted_field_of_tabs_or_blanks_is_whole_between_its_quotes() {
     let (found, _, summary) = edges(b"\"1\"\t2\n\"\"\t3\n", &TextOptions::default());
     assert_eq!(
         (&*found, summary.problems[0].kind),
-        (&["1>2".to_owned()][..], ProblemKind::Empty)
+        (&["#1>#2".to_owned()][..], ProblemKind::Empty)
     );
     // One node and integers, as in the same rows with a comma.
     for separator in ["\t", " ", ","] {

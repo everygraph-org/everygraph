@@ -13,19 +13,22 @@ use std::process::Command;
 use std::sync::Once;
 
 use everygraph_core::{FileBytes, Memory, SystemMemory, reserve};
-use everygraph_engine::planner::{Fixed, Origin};
+use everygraph_engine::planner::{
+    self, Before, Change, Fixed, Origin, Refusal, Request, StillNeeds, WayNote,
+};
 use everygraph_host::build::{Asked, AskedRun, prepare};
 use everygraph_host::message::{self, Call, LastLine, Shortfall, Way};
+use everygraph_host::reading::Reading;
 use everygraph_host::render::{Event, Input, MadeReport, NodeTable, Surface, left_out, render};
 #[cfg(unix)]
 use everygraph_host::text::command;
 use everygraph_host::text::{Style, parse_size, shell_word, typed};
 use everygraph_ingest::build::{BuildError, Duplicates, SelfLoops};
-use everygraph_ingest::ids::InvalidKeys;
+use everygraph_ingest::ids::{DictionaryError, InvalidKeys};
 use everygraph_ingest::parquet::{self, ParquetError};
 use everygraph_ingest::text::{
-    Comments, Compression, IdType, Layout, LeadingZeros, OnInvalid, Problem, ProblemKind, Summary,
-    TextError, TextOptions, TimeUnit, Times,
+    Comments, Compression, Decimal, Delimiter, Header, IdType, Layout, LeadingZeros, OnInvalid,
+    Problem, ProblemKind, Summary, TextError, TextOptions, TimeFormat, TimeUnit, Times, Unclear,
 };
 use everygraph_io::{PeakKind, ProcessPeak};
 use serde_json::{Value, json};
@@ -65,7 +68,6 @@ fn shortfall(machine: Option<u64>, scratch_in_memory: bool) -> Shortfall<'static
         budget: 6_000_000_000,
         machine,
         scratch_in_memory,
-        held_elsewhere: Some((2_000_000_000, 8_000_000_000)),
         when: Some("checkpoint"),
     }
 }
@@ -74,18 +76,18 @@ fn shortfall(machine: Option<u64>, scratch_in_memory: bool) -> Shortfall<'static
 fn messages() -> Vec<message::Message> {
     let call = Call("g.pagerank()".to_owned());
     let mut out = Vec::new();
+    for machine in [61_000_000_000, 1_000_000_000] {
+        out.push(message::budget(&shortfall(Some(machine), false), &call));
+    }
+    out.push(message::process(&shortfall(Some(61_000_000_000), false)));
     for surface in [Surface::Command, Surface::Python] {
-        out.push(message::budget(
-            surface,
-            &shortfall(Some(61_000_000_000), false),
-            &call,
-        ));
         let in_memory = shortfall(Some(61_000_000_000), true);
         out.push(message::overrun(surface, &in_memory, None, None, &call));
-        out.push(message::budget(
+        out.push(message::not_given(
             surface,
-            &shortfall(Some(1_000_000_000), false),
-            &call,
+            ("pagerank", "pagerank"),
+            ("scores", 1_200_000_000),
+            8_000_000_000,
         ));
     }
     out.extend([
@@ -134,10 +136,6 @@ fn messages() -> Vec<message::Message> {
             "g.eg",
             reason,
             ways,
-        ));
-        out.push(message::process(
-            surface,
-            &shortfall(Some(61_000_000_000), false),
         ));
     }
     let asked = asked();
@@ -388,6 +386,30 @@ fn refused_inputs() -> Vec<BuildError> {
         TextError::UnitOfDates {
             column: name.clone(),
         },
+        TextError::OtherDates {
+            column: name.clone(),
+            line: 2,
+            value: "03/04/2026".to_owned(),
+            formats: vec![(TimeFormat::new("%d/%m/%Y").unwrap(), 0)],
+            layout: layout(),
+        },
+        TextError::UnclearNumbers {
+            column: name.clone(),
+            line: 2,
+            number: Box::new(Unclear::of(b"1.500").unwrap()),
+            layout: layout(),
+        },
+        TextError::LostDigits {
+            column: "it's \u{1b}[31m".to_owned(),
+            line: 2,
+            value: "9007199254740992.0".to_owned(),
+        },
+        TextError::UnclearSeparator(vec![Delimiter::Byte(b','), Delimiter::Byte(b';')]),
+        TextError::Title {
+            named: 1,
+            columns: 4,
+            line: 2,
+        },
         TextError::UnknownColumn {
             name: name.clone(),
             header: (0..100).map(|i| format!("column\u{7}{i}")).collect(),
@@ -420,6 +442,11 @@ fn refused_inputs() -> Vec<BuildError> {
         }),
         BuildError::ColumnClash("edges".to_owned()),
         BuildError::ColumnClash(name),
+        BuildError::LongList {
+            items: 2_147_483_647,
+            most: 1 << 28,
+        },
+        BuildError::Dictionary(DictionaryError::TooManyNodes { count: 1 << 32 }),
     ]);
     out
 }
@@ -438,6 +465,13 @@ fn visible(line: &str) -> usize {
     n
 }
 
+/// The reading of a table with a header that the record `kept` of its graph has.
+fn reading<const N: usize>(kept: [(&str, &str); N]) -> Reading {
+    let kept = kept.into_iter().chain([("header", "true")]);
+    let parameters = kept.map(|(key, value)| (key.to_owned(), value.to_owned()));
+    Reading::recorded(&parameters.collect()).unwrap()
+}
+
 /// A table that is said with every line there is.
 fn input() -> Input {
     Input {
@@ -453,7 +487,18 @@ fn input() -> Input {
         rows: (1_830_402_118, false),
         ids: "text".to_owned(),
         nodes: Some("one set: user 1 and film 1 are the same node".to_owned()),
-        direction: "undirected (the column names give no direction)".to_owned(),
+        reading: reading([
+            (
+                "read.header",
+                "from, to, gas, nonce, and more columns than a line of a terminal has",
+            ),
+            ("read.header_from", "guess"),
+            ("read.directed_from", "default"),
+        ]),
+        numbers: Some(vec![
+            "1.234,56 is 1234.56".to_owned(),
+            "CHF is left out".to_owned(),
+        ]),
         duplicates: "kept as events",
         self_loops: "dropped",
         columns: vec![("from".to_owned(), "source"), ("to".to_owned(), "target")],
@@ -497,7 +542,7 @@ fn every_rendering_keeps_its_rules() {
         dropped: vec!["4,201 self-loops".to_owned()],
         left_out: left_out(&["amount", "a\u{1b}[2J long name", "when"], 3, 8),
         notes: vec![
-            "names: 12 are not UTF-8, the first at line 48; to convert: iconv -f LATIN1 -t UTF-8 \
+            "names: 12 are not UTF-8, the first at line 48; to convert: iconv -f CP1252 -t UTF-8 \
              transfers.csv > NEW"
                 .to_owned(),
         ],
@@ -643,6 +688,11 @@ fn the_options_of_a_read_are_written_as_each_surface_takes_them() {
             weight: Some("4".to_owned()),
             time: Some("-when".to_owned()),
             time_unit: Some(TimeUnit::Nanoseconds),
+            time_format: TimeFormat::new("%d/%m/%Y %H:%M"),
+            header: Header::Absent,
+            skip_lines: 3,
+            delimiter: Delimiter::Byte(b'\t'),
+            decimal: Some(Decimal::Comma),
             ids: IdType::Signed,
             comments: false,
             on_invalid: OnInvalid::Skip,
@@ -657,17 +707,21 @@ fn the_options_of_a_read_are_written_as_each_surface_takes_them() {
         asked.command(),
         format!(
             "everygraph ingest a.csv --nodes {} --node-id 2 --source {} \
-             --target 03 --weight 4 --time=-when --time-unit ns --undirected --self-loops keep \
+             --target 03 --weight 4 --time=-when --header no --skip-lines 3 --separator tab \
+             --decimal {} --time-unit ns --time-format {} --undirected --self-loops keep \
              --duplicates sum --ids int64 --no-comments --skip-invalid --out {}",
             shell_word("my nodes"),
             shell_word("the \"from\""),
+            shell_word(","),
+            shell_word("%d/%m/%Y %H:%M"),
             shell_word("b c.eg")
         )
     );
     assert_eq!(
         asked.python(),
         "eg.read(\"a.csv\", nodes=\"my nodes\", node_id=2, source=\"the \\\"from\\\"\", \
-         target=\"03\", weight=4, time=\"-when\", time_unit=\"ns\", directed=False, self_loops=\"keep\", duplicates=\"sum\", ids=\"int64\", \
+         target=\"03\", weight=4, time=\"-when\", header=False, skip_lines=3, separator=\"tab\", \
+         decimal=\",\", time_unit=\"ns\", time_format=\"%d/%m/%Y %H:%M\", directed=False, self_loops=\"keep\", duplicates=\"sum\", ids=\"int64\", \
          comments=False, skip_invalid=True, out=\"b c.eg\")"
     );
     let plain = Asked {
@@ -992,7 +1046,7 @@ fn a_long_plan_line_breaks_at_its_clause() {
         engine["regime"] = json!({"name": name, "ratio": ratio, "because": {"code": because}});
         let worded = everygraph_host::document::worded(
             engine,
-            message::PythonCall::Read("eg.read(\"transfers.parquet\")"),
+            message::PythonCall::Written("eg.read(\"transfers.parquet\")"),
         );
         let event = Event::Plan {
             document: &worded,
@@ -1030,38 +1084,40 @@ fn a_default_budget_without_a_memory_figure_says_what_it_is() {
 }
 
 /// A budget that does not open a graph is refused for all that its opening takes. For a run,
-/// which is planned once the graph is open, the way says so, and no budget is called the
-/// smallest; a command that runs no operation has nothing more to plan, and its budget is.
-/// A default of 0 says why (P-11). A machine without that memory is told the one it needs
-/// (P-16).
+/// which is planned once the graph is open, its ways say what the run needs as the refusal of the
+/// run tells it, and no budget is called the smallest; so are the nodes of a call. A command that
+/// runs no operation has nothing more to plan, and its budget is the smallest. A default of 0 says
+/// why (P-11). A machine without that memory is told the one it needs (P-16).
 #[test]
 fn a_budget_that_does_not_open_a_graph_is_refused_for_its_whole_opening() {
     let mib = 1_u64 << 20;
-    let holds = |opens| Fixed {
-        operation: if opens { "pagerank" } else { "info" },
+    let holds = |before: Option<Before>| Fixed {
+        operation: if before.is_some() { "pagerank" } else { "info" },
         holds: vec![
             ("adjacency index", 1_700_000),
             ("degree statistics", 4_400),
             ("identifiers", 154_000),
         ],
         files: FileBytes::NONE,
-        opens,
+        before,
     };
-    let refused = |opens, budget, limit: u64| {
+    let refused = |before, budget, limit: u64| {
         let machine = SystemMemory::new(64 << 30, 60 << 30, Some(limit), Some(limit));
-        let refusal = holds(opens).refusal(budget, Some(machine)).unwrap();
+        let refusal = holds(before).refusal(budget, &Request::default(), Some(machine));
+        let refusal = refusal.unwrap();
         let engine = serde_json::from_str(&refusal.to_json()).unwrap();
-        let document = message::refusal(&engine, message::PythonCall::Read(""));
+        let document = message::refusal(&engine, message::PythonCall::Written(""));
         let refused = message::Refused {
             document: &document,
-            held_elsewhere: None,
             operation: refusal.operation,
             graph: "g.eg",
         };
         let message = message::refused(Surface::Command, &refused);
         (plain(&message, Surface::Command, 80), document)
     };
-    let (text, document) = refused(true, (17_000_000, Origin::Argument), 1 << 30);
+    let argument = (17_000_000, Origin::Argument);
+    let opening = |ahead: Option<Refusal>| Some(Before::Opening(ahead.map(Box::new)));
+    let (text, document) = refused(opening(None), argument, 1 << 30);
     assert_eq!(
         text,
         "✗ Not enough memory for this step.
@@ -1079,7 +1135,74 @@ Nothing was changed.
     assert_eq!(document["cause"]["named"], "opening");
     assert!(document["smallest_budget_bytes"].is_null());
 
-    let (text, document) = refused(false, (0, Origin::Default), 21 * mib);
+    // What the run needs, in the words of its own refusal: here that of the same work with more
+    // to hold, and one that counts what it needs.
+    let mut run = holds(None);
+    run.holds.push(("ranks", 40_000_000));
+    let run = run.refusal(argument, &Request::default(), None).unwrap();
+    let (text, document) = refused(opening(Some(run.clone())), argument, 1 << 30);
+    assert!(
+        text.contains("pagerank needs at least 20.7 MB to open"),
+        "{text}"
+    );
+    let ways = "
+  Ways forward:
+    --memory 61MB           opens the graph; the run needs about this
+";
+    assert!(text.contains(ways), "{text}");
+    assert!(document["smallest_budget_bytes"].is_null());
+    let way = |bytes, note| planner::Way {
+        change: Change::Budget {
+            memory: Some(bytes),
+            threads: None,
+        },
+        note,
+        then: StillNeeds::Nothing,
+        needs_bytes: Some(bytes),
+    };
+    let counts = Refusal {
+        ways_forward: vec![
+            way(90_000_000, WayNote::Enough(None)),
+            way(19_000_000, WayNote::AtLeast(None)),
+            way(70_000_000, WayNote::ForAll(8)),
+        ],
+        ..run
+    };
+    // A budget that would not open the graph is none for the run.
+    let (text, _) = refused(opening(Some(counts)), argument, 1 << 30);
+    let ways = "
+  Ways forward:
+    --memory 90MB           opens the graph; about enough for the run
+    --memory 21MB           opens the graph; the run may need more
+
+";
+    assert!(text.contains(ways), "{text}");
+
+    let (text, document) = refused(Some(Before::Nodes), argument, 1 << 30);
+    assert!(
+        text.contains(
+            "pagerank needs at least 20.7 MB for the nodes that it was given: 1.7 MB for"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("--memory 21MB           holds the nodes; the run may need more\n"),
+        "{text}"
+    );
+    assert_eq!(document["cause"]["named"], "nodes");
+
+    let (text, document) = refused(Some(Before::Input), argument, 1 << 30);
+    assert!(
+        text.contains("pagerank needs at least 20.7 MB to open its input: 1.7 MB for"),
+        "{text}"
+    );
+    assert!(
+        text.contains("--memory 21MB           at least this; opening the input may need more\n"),
+        "{text}"
+    );
+    assert_eq!(document["cause"]["named"], "input");
+
+    let (text, document) = refused(None, (0, Origin::Default), 21 * mib);
     assert_eq!(
         text,
         "✗ Not enough memory for this step.
@@ -1095,13 +1218,85 @@ Nothing was changed.
 Nothing was changed.
 "
     );
-    assert_eq!(document["smallest_budget_bytes"], holds(false).smallest());
+    assert_eq!(document["smallest_budget_bytes"], holds(None).smallest());
 
-    let (text, _) = refused(true, (17_000_000, Origin::Argument), 19 * mib);
+    let (text, _) = refused(opening(None), argument, 19 * mib);
     assert!(
         text.contains("\n    a machine with at least 21 MB of memory"),
         "{text}"
     );
+}
+
+/// What the other graphs and calls of a Python process hold is said where that leaves a call its
+/// budget, and only there: the call can wait for one to end, or take a budget that has room for
+/// them too, which is the smallest that works beside them. It kills a refusal that names what the
+/// call needs alone, which they would refuse again. A machine without that much is offered no
+/// budget, and one that no call would fit is told as such.
+#[test]
+fn a_call_that_others_leave_too_little_is_told_what_they_hold() {
+    let work = Fixed {
+        operation: "ingest",
+        holds: vec![("input", 65_500)],
+        files: FileBytes::NONE,
+        before: None,
+    };
+    let refused = |asked: u64, limit: u64| {
+        let request = Request {
+            elsewhere: 133_000_000,
+            room: Some(17_000_000),
+            ..Request::default()
+        };
+        let machine = SystemMemory::new(limit, limit, None, None);
+        let refusal = work.refusal((asked, Origin::Argument), &request, Some(machine));
+        let refusal = refusal.unwrap();
+        let asked = message::PythonCall::Written("eg.read(\"e.csv\")");
+        let document = message::refused_document(&refusal, asked);
+        let words = message::Refused {
+            document: &document,
+            operation: "read",
+            graph: "g.eg",
+        };
+        let message = message::refused(Surface::Python, &words);
+        (plain(&message, Surface::Python, 80), document)
+    };
+    let (text, document) = refused(90_000_000, 1 << 30);
+    assert_eq!(
+        text,
+        "read() needs 18.9 MB on 1 thread: 65.5 kB for the input and 18.9 MB for the
+memory outside the ledger; 17.0 MB are left for it.
+Other graphs and calls of this process hold 133 MB of its budget of 150 MB.
+
+  Ways forward:
+    run it again when another call has ended, or with fewer graphs open
+    eg.read(\"e.csv\", memory=\"160MB\")  the smallest budget that works
+
+Nothing was changed.
+"
+    );
+    let smallest = work.smallest() + 133_000_000;
+    assert_eq!(document["smallest_budget_bytes"], smallest);
+    assert_eq!(document["ways_forward"][1]["needs_bytes"], smallest);
+    assert_eq!(document["needs_bytes"], work.smallest());
+    assert_eq!(
+        document["cause"]["elsewhere"],
+        json!({"held_bytes": 133_000_000, "process_budget_bytes": 150_000_000})
+    );
+    assert!(document["why"].as_str().unwrap().contains(
+        " 17.0 MB are left for it. Other graphs and calls of this process hold 133 MB of"
+    ));
+
+    let (text, _) = refused(90_000_000, smallest - 1);
+    assert!(text.contains("fewer graphs open\n\nNothing"), "{text}");
+    let (text, _) = refused(90_000_000, 18_000_000);
+    assert!(
+        text.contains("Ways forward:\n    a machine with at least 19 MB"),
+        "{text}"
+    );
+    // Its own budget is less than what they leave.
+    let (text, document) = refused(16_000_000, 1 << 30);
+    assert!(text.contains("the budget is 16.0 MB.\n"), "{text}");
+    assert_eq!(document["smallest_budget_bytes"], work.smallest());
+    assert!(document["cause"].get("elsewhere").is_none(), "{document}");
 }
 
 /// P-16: the budget and the memory of the machine never read alike, nor with the smaller
@@ -1233,7 +1428,6 @@ fn a_run_that_passes_its_plan_says_by_how_much() {
         budget: 300_000_000,
         machine: Some(61_000_000_000),
         scratch_in_memory: false,
-        held_elsewhere: None,
         when: None,
     };
     let command = message::overrun(
@@ -1298,6 +1492,33 @@ Nothing was changed.
         ["kcore needs at least 300.02 MB. The budget is 300.00 MB."]
     );
     assert_eq!(unbounded.ways.len(), 1);
+    // What the system does not give within the budget is said as such.
+    let not_given = |surface, subject| {
+        let asked = ("scores", 1_200_000_000);
+        message::not_given(surface, (subject, "pagerank"), asked, 8_000_000_000)
+    };
+    assert_eq!(
+        plain(
+            &not_given(Surface::Command, "pagerank"),
+            Surface::Command,
+            80
+        ),
+        "✗ Not enough memory to go on.
+
+  pagerank asked for 1.2 GB for scores, within its budget of 8.0 GB, and the
+  system did not give it.
+
+  Ways forward:
+    free some memory, or give a smaller budget
+
+Nothing was changed.
+"
+    );
+    assert_eq!(
+        not_given(Surface::Python, "pagerank()").headline,
+        "pagerank() asked for 1.2 GB for scores, within its budget of 8.0 GB, and the system \
+         did not give it."
+    );
     // What a run still writes to scratch held in memory would pass any budget it names
     // (P-18).
     let in_memory = Shortfall {
@@ -1312,6 +1533,13 @@ Nothing was changed.
     assert_eq!(
         ways,
         [("--temp-dir DIR", "eg.read(\"e.csv\", temp_dir=\"DIR\")")]
+    );
+    assert_eq!(
+        in_memory.why,
+        [
+            "ingest keeps its scratch in memory, and at this point it needs at least 300.02 MB. \
+             What the rest of the input adds is not known. The budget is 300.00 MB."
+        ]
     );
 }
 
@@ -1328,13 +1556,18 @@ Nothing was changed.
 /// so.
 #[test]
 fn no_way_forward_offers_a_budget_above_the_machine() {
+    let call = Call("eg.open(\"g.eg\")".to_owned());
     let offered = |text: &str| {
         let (_, ways) = text.split_once("Ways forward:")?;
-        let way = ways
-            .lines()
-            .find(|l| l.trim_start().starts_with("--memory "))?;
-        let note = way.split_whitespace().skip(2).collect::<Vec<_>>().join(" ");
-        Some((parse_size(way.split_whitespace().nth(1)?)?, note))
+        let way = ways.lines().find_map(|l| {
+            let command = l.trim_start().strip_prefix("--memory ");
+            command.or_else(|| Some(l.split_once("memory=")?.1))
+        })?;
+        let (budget, note) = way.split_once(' ')?;
+        Some((
+            parse_size(budget.trim_matches(['"', ')']))?,
+            note.trim().to_owned(),
+        ))
     };
     let least = reserve(1, FileBytes::NONE, 0);
     // The least budget offered on a small machine, as it is typed.
@@ -1350,11 +1583,10 @@ fn no_way_forward_offers_a_budget_above_the_machine() {
                 budget: free / 2,
                 machine: Some(machine),
                 scratch_in_memory: false,
-                held_elsewhere: None,
                 when: None,
             };
-            let message = message::budget(Surface::Command, &refused, &Call::default());
-            let text = plain(&message, Surface::Command, 80);
+            let message = message::budget(&refused, &call);
+            let text = plain(&message, Surface::Python, 80);
             let small_here = small(free / 2 + refused.needs);
             match offered(&text) {
                 Some((budget, note)) => {
@@ -1415,10 +1647,9 @@ fn no_way_forward_offers_a_budget_above_the_machine() {
             budget: spent,
             machine: Some(1_000_000_000),
             scratch_in_memory: false,
-            held_elsewhere: None,
             when: None,
         };
-        let message = message::budget(Surface::Command, &refused, &Call::default());
+        let message = message::budget(&refused, &call);
         assert_eq!(message.ways[0].command, format!("--memory {typed}"));
     }
     assert!(free_now[0] > 0 && free_now[1] > 0, "{free_now:?}");
@@ -1584,7 +1815,7 @@ fn the_words_of_a_refusal_come_from_its_cause() {
                   "on_disk": false, "beyond_machine": false, "ways": ways},
         "changed": false,
     });
-    let doc = message::refusal(&engine, message::PythonCall::Read("eg.read(\"e.txt\")"));
+    let doc = message::refusal(&engine, message::PythonCall::Written("eg.read(\"e.txt\")"));
     assert_eq!(doc["message"], "Not enough memory to go on.");
     assert_eq!(
         doc["why"],
@@ -1593,7 +1824,10 @@ fn the_words_of_a_refusal_come_from_its_cause() {
     );
     let mut identified = engine.clone();
     identified["cause"]["named"] = "identifiers".into();
-    let identified = message::refusal(&identified, message::PythonCall::Read("eg.read(\"e.txt\")"));
+    let identified = message::refusal(
+        &identified,
+        message::PythonCall::Written("eg.read(\"e.txt\")"),
+    );
     assert_eq!(
         identified["why"],
         "ingest needs at least 2.5 GB, now its identifiers are read. The size of the largest \
@@ -1607,7 +1841,10 @@ fn the_words_of_a_refusal_come_from_its_cause() {
         "code": "budget", "threads": 1, "on_disk": false, "beyond_machine": false, "ways": [],
         "parts": {"holders": [{"name": "identifier dictionary", "bytes": 2_300_000_000_u64}]},
     });
-    let again = message::refusal(&sampled, message::PythonCall::Read("eg.read(\"e.txt.gz\")"));
+    let again = message::refusal(
+        &sampled,
+        message::PythonCall::Written("eg.read(\"e.txt.gz\")"),
+    );
     assert_eq!(again["when"], "checkpoint");
     assert_eq!(again["message"], "Not enough memory for this step.");
     assert_eq!(
@@ -1615,30 +1852,56 @@ fn the_words_of_a_refusal_come_from_its_cause() {
         "ingest needs 2.5 GB on 1 thread: 2.3 GB for the identifier dictionary and 200 MB \
          for the rest. The budget is 2.0 GB."
     );
-    // Once the copy shows more text than the plan guessed, the refusal says so first,
-    // then P-13's sentence of the plan made on the copy, on both surfaces.
-    sampled["cause"]["copy"] =
-        json!({"input": "e.txt.gz", "bytes": 1_200_000_000_u64, "guessed_bytes": 400_000_000_u64});
-    let copied = message::refusal(&sampled, message::PythonCall::Read("eg.read(\"e.txt.gz\")"));
-    assert_eq!(copied["message"], "Not enough memory to go on.");
-    assert_eq!(
-        copied["why"],
-        "The plain copy of e.txt.gz holds 1.2 GB, more than the 400 MB its plan guessed. \
-         ingest needs 2.5 GB on 1 thread: 2.3 GB for the identifier dictionary and 200 MB \
-         for the rest. The budget is 2.0 GB."
-    );
-    let refused = message::Refused {
-        document: &copied,
-        held_elsewhere: None,
-        operation: "read",
-        graph: "e.txt.gz",
-    };
-    assert_eq!(
-        message::refused(Surface::Python, &refused).headline,
-        "read() cannot go on: the plain copy of e.txt.gz holds 1.2 GB, more than the 400 MB \
-         its plan guessed, so it needs 2.5 GB on 1 thread: 2.3 GB for the identifier \
-         dictionary and 200 MB for the rest; the budget is 2.0 GB."
-    );
+    // Of a plan made on the plain copy, the refusal first says what the copy shows, then
+    // P-13's sentence, on both surfaces: its bytes or its rows where the first plan guessed
+    // fewer, and else that it is of the copy. Figures that read alike are not compared.
+    for (bytes, rows, command, python) in [
+        (
+            1_200_000_000_u64,
+            30_000_000,
+            "The plain copy of e.txt.gz holds 1.2 GB, more than the 400 MB its plan guessed. ingest",
+            "the plain copy of e.txt.gz holds 1.2 GB, more than the 400 MB its plan guessed, so it",
+        ),
+        (
+            400_000_001,
+            60_000_000,
+            "The plain copy of e.txt.gz holds 400 MB in ~60.0 M rows, more than the ~26.7 M its \
+             plan guessed. ingest",
+            "the plain copy of e.txt.gz holds 400 MB in ~60.0 M rows, more than the ~26.7 M its \
+             plan guessed, so it",
+        ),
+        (
+            390_000_000,
+            26_666_670,
+            "On the plain copy of e.txt.gz, which holds 390 MB, ingest",
+            "on the plain copy of e.txt.gz, which holds 390 MB, it",
+        ),
+    ] {
+        sampled["cause"]["copy"] = json!({
+            "input": "e.txt.gz", "bytes": bytes, "guessed_bytes": 400_000_000_u64,
+            "rows": rows, "guessed_rows": 26_666_666_u64,
+        });
+        let copied = message::refusal(
+            &sampled,
+            message::PythonCall::Written("eg.read(\"e.txt.gz\")"),
+        );
+        assert_eq!(copied["message"], "Not enough memory to go on.");
+        let needs = "needs 2.5 GB on 1 thread: 2.3 GB for the identifier dictionary and 200 MB \
+                     for the rest";
+        assert_eq!(
+            copied["why"],
+            format!("{command} {needs}. The budget is 2.0 GB.")
+        );
+        let refused = message::Refused {
+            document: &copied,
+            operation: "read",
+            graph: "e.txt.gz",
+        };
+        assert_eq!(
+            message::refused(Surface::Python, &refused).headline,
+            format!("read() cannot go on: {python} {needs}; the budget is 2.0 GB.")
+        );
+    }
     let got: Vec<[&str; 3]> = doc["ways_forward"]
         .as_array()
         .unwrap()
@@ -1789,7 +2052,6 @@ fn the_words_of_a_refusal_come_from_its_cause() {
     );
     let refused = message::Refused {
         document: &doc,
-        held_elsewhere: None,
         operation: "pagerank",
         graph: "web.eg",
     };
@@ -1824,7 +2086,7 @@ fn the_words_of_a_refusal_come_from_its_cause() {
                       "on_disk": false, "beyond_machine": false, "ways": []},
             "changed": false,
         });
-        let doc = message::refusal(&engine, message::PythonCall::Read("eg.read(\"e.txt\")"));
+        let doc = message::refusal(&engine, message::PythonCall::Written("eg.read(\"e.txt\")"));
         doc["why"].as_str().unwrap().to_owned()
     };
     assert_eq!(
@@ -1908,7 +2170,7 @@ fn the_sizes_of_a_refusal_round_as_every_size_the_product_prints() {
                       "beyond_machine": false, "ways": []},
             "changed": false,
         });
-        let doc = message::refusal(&exact, message::PythonCall::Read("eg.read(\"e.txt\")"));
+        let doc = message::refusal(&exact, message::PythonCall::Written("eg.read(\"e.txt\")"));
         assert_eq!(
             doc["why"],
             format!(
@@ -1982,7 +2244,6 @@ fn a_weight_column_that_is_not_there_is_named_with_those_that_are() {
         ] {
             let refused = message::Refused {
                 document: &document,
-                held_elsewhere: None,
                 operation: "pagerank",
                 graph: "roads.eg",
             };
@@ -2022,7 +2283,6 @@ fn a_column_that_cannot_weigh_is_named_with_what_it_holds() {
         for surface in [Surface::Command, Surface::Python] {
             let refused = message::Refused {
                 document: &document,
-                held_elsewhere: None,
                 operation: "pagerank",
                 graph: "roads.eg",
             };

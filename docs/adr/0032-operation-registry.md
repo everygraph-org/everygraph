@@ -45,6 +45,25 @@ reads a weight in a way of its own.
 checks of `CONTRIBUTING.md`, with a recorded comparison with the best known implementation. A
 stable entry may not have a holder without a bound.
 
+**A holder without a bound.** The author of an algorithm may not know the most that a holder can
+take. The entry then says so, and does not guess:
+
+```rust
+Holder::unknown("frontier", &["frontier"])
+```
+
+- The entry stays experimental: the planner refuses a stable one.
+- The plan counts the other holders. It says `at least` and `no bound`, and is admitted when that
+  least fits. A refusal names what is needed at the least, and no smallest budget.
+- The ledger holds the budget as for every run. A reservation past it ends the run with a refusal,
+  never with a killed process.
+- When the kernel counts first and says at its checkpoint what the holder will take, the plan there
+  has a bound. It is decided as every other, and gives back what the run does not need. When the
+  count leaves the holder without a bound, the run keeps its whole budget to its end, because
+  nobody knows what it will need.
+
+The product has no such entry. It is for an algorithm of somebody else (#1146).
+
 **What is written by hand, and what is derived:**
 
 1. *The line in `operations()`* is by hand. Registration at link time would add a dependency for

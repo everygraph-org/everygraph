@@ -83,7 +83,7 @@ test("a tile that is asked for at once by three is one request, and is then kept
 /** An empty tile whose payload has 1,000 bytes: its header, and a block that a reader skips. */
 function tileOf1000(z: number, x: number, y: number): Buffer {
   const payload = Buffer.alloc(1000);
-  payload.write("EGMT\0\0\x02");
+  payload.write("EGMT\0\0\x03");
   payload[8] = z;
   payload.writeUInt32LE(x, 12);
   payload.writeUInt32LE(y, 16);

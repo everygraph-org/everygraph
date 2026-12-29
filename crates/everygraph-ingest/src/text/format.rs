@@ -271,6 +271,12 @@ pub(super) fn konect(text: &[u8]) -> Option<&[u8]> {
     (words.count() <= 1).then_some(word)
 }
 
+/// Whether the first line of `text` is the one that starts each file of KONECT, in any case.
+pub(super) fn is_konect(text: &[u8]) -> bool {
+    let kinds = [&b"sym"[..], b"asym", b"bip"];
+    konect(text).is_some_and(|word| kinds.iter().any(|kind| word.eq_ignore_ascii_case(kind)))
+}
+
 /// Whether the first line of `text` declares two kinds of node as KONECT does: `% bip`, in
 /// any case.
 pub(super) fn declares_two_kinds(text: &[u8]) -> bool {

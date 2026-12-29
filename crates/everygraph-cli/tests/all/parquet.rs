@@ -528,7 +528,7 @@ fn what_is_no_table_of_edges_in_parquet_is_refused_with_its_way() {
         (
             &["float.parquet"],
             "from is DOUBLE, which cannot be a source",
-            "integers or text",
+            r#"df["from"] = df["from"].astype("Int64") in pandas"#,
         ),
         (&["null.parquet"], "2 rows are not valid", "--skip-invalid"),
         (

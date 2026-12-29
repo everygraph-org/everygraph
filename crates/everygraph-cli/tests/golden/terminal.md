@@ -80,6 +80,8 @@ g.eg · 156 kB · created <date> UTC from g.txt
 
   nodes     8
   edges     6 · undirected · duplicates kept as events · self-loops dropped
+  header    none: the first row is a, b
+            if this names the columns: read it again with --header yes
   ids       text
   dropped   1 self-loop
   file      generation 1 · 30 sections

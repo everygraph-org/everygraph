@@ -253,7 +253,7 @@ Python text forms (`docs/api-sketch.md` § 3) use them, with these fallbacks: `�
 | `operation`, `parameters`, `call` | What was asked, with every default resolved; the call and the command that reproduce it. | — |
 | `input` | For an operation that reads a file: path, size, format, compression, rows. | headline |
 | `graph` | For an operation on a graph: path, size, nodes, edges, direction. Also `hints`: the counts that only a kept result gives, each with the result that it came from, else `null`: the nodes of the largest component and their share, and the levels of a breadth-first search (a search cut by `max_hops` gives none). | headline; `known` |
-| `detected` | What was understood from the input: the kind of identifier; the direction and where it came from (the caller, a comment at the head of the file, the column names, the default); how repeated edges and self-loops are treated; whether two columns that may be two types of node are read as one set; each column and its role, with the first 100 that are not read; the comments that were passed over. | `ids`, `edges`, `nodes`, `columns`, `comments` |
+| `detected` | What was understood from the input: of a text, whether its first line is a header, and how that is known (the caller, its words, a guess); the kind of identifier; the decimal mark and the currency sign of the weight; the direction and where it came from (the caller, a comment at the head of the file, the column names, the default); how repeated edges and self-loops are treated; whether two columns that may be two types of node are read as one set; each column and its role, with the first 100 that are not read; the comments that were passed over. | `header`, `ids`, `edges`, `nodes`, `columns`, `numbers`, `comments` |
 | `machine` | Physical cores and hardware threads; memory installed and free, and a container limit if there is one; free disk. | `machine` |
 | `budget` | The memory budget and where it came from (the argument, the environment, the default); threads. | `budget`, `threads` |
 | `regime` | How the operation will run, as one of four names, with the reason and its arithmetic; the read mode; the resident share. | `plan`; `reads` |
@@ -415,8 +415,8 @@ The plan is at most four blocks, in this order, separated by one empty line.
 
 1. **Headline.** The file's name in bold, its size, its rows or its nodes and edges.
 2. **Summary**, only for an operation that reads an input (`ingest`, `eg.read`), and then
-   always (P-3): `ids`, `edges`, `columns`, and where they have something to say `nodes`
-   and `comments`.
+   always (P-3): of a text `header`; `ids`, `edges`, `columns`, and where they have something to
+   say `nodes`, `numbers` and `comments`.
 3. **Plan block**, when the operation is long, always these four lines: `machine`,
    `budget`, `plan`, `needs`.
 4. **Then** the progress lines (§ 4) for a run, or the two lines `phases` and `result`
@@ -428,8 +428,9 @@ $ everygraph ingest transfers.csv --source from --target to \
       --weight value --time block_time --memory 8GB
 transfers.csv · 240 GB · ~1.83 B rows
 
+  header    from, to, value, block_time, gas, nonce, input
   ids       text
-  edges     directed (from the column names)
+  edges     directed (from the column names; to change: --undirected)
             duplicates kept as events · self-loops dropped
   columns   from → source · to → target · value → weight · block_time → time
             ignored: gas, nonce, input
@@ -443,10 +444,12 @@ transfers.csv · 240 GB · ~1.83 B rows
 | Line | Content, in order | Variants |
 |---|---|---|
 | headline | name · size · rows | `~1.83 B rows` when the count is estimated from the sample; `no valid row` when none that was looked at is one. A Parquet file declares its rows, so they are exact. A folder or a pattern of them says how many files it has, with the size of all: `transfers · 366 Parquet files · 41 GB · 1,204,113,920 rows`. For a graph: name · size · nodes · edges |
-| `ids` | the kind of identifier | `integers`, `text`; `text (negative and above 2^63 - 1: no 64-bit integer type holds both)`; `text (00100 starts with a zero: as an integer it would be 100)` |
+| `header` | what the first line of a text was taken for | the names, `from, to, amount`, or `none: the first row is anna, bruno`. Where its words do not say which, a second line has the option for the opposite: `if this is a row: --header no`, `if this names the columns: --header yes` |
+| `ids` | the kind of identifier | `integers`, `text`; `integers (10.0 is read as 10)`; `text (negative and above 2^63 - 1: no 64-bit integer type holds both)`; `text (00100 starts with a zero: as an integer it would be 100)` |
 | `nodes` | `one set: user 1 and film 1 are the same node` | only when two columns may be two types of node: the names of the columns are no known pair of a direction, and the identifiers are integers or text. Without a header `one set: 1 in column 1 and 1 in column 2 are the same node`. With a table of nodes, the line is its rows, its name and the column of its identifiers: `68,310,442 rows of accounts.parquet · address → identifier`, then `ignored:` the rest |
-| `edges` | direction · repeated edges · self-loops | the direction, when the caller did not say it, has its origin: `directed (from the column names)`, `undirected (the column names give no direction)`, `directed (from the comment # Directed graph)`. Repeated edges: `duplicates kept as events`, `duplicates collapsed`, `duplicates summed`. `self-loops dropped` or `self-loops kept`. A second line when one does not fit |
-| `columns` | each used column `name → role` · `ignored:` the rest | more than three ignored columns are counted: `ignored: 12 columns`. Without a header the names are `column 3`; a column with an empty name is `column 1 (it has no name)`. A time that is a number has its unit, `when → time (milliseconds)`, or `when → time (whole numbers, as written; a unit: --time-unit ms)`. As many as fit on a line, the next under the first. Then `to choose: --source NAME --target NAME`, when the names of a header are no known pair (`from`/`to`, `source`/`target`, `src`/`dst`), neither end was asked for, and a column with a name is left |
+| `edges` | direction · repeated edges · self-loops | the direction, when the caller did not say it, has its origin and the option for the opposite: `directed (from the column names; to change: --undirected)`, `undirected (nothing says a direction; to change: --directed)`, `directed (from the comment # Directed graph; to change: --undirected)`. Repeated edges: `duplicates kept as events`, `duplicates collapsed`, `duplicates summed`. `self-loops dropped` or `self-loops kept`. A second line when one does not fit |
+| `columns` | each used column `name → role` · `ignored:` the rest | more than three ignored columns are counted: `ignored: 12 columns`. Without a header the names are `column 3`; a column with an empty name is `column 1 (it has no name)`. A time that is a number has its unit, `when → time (milliseconds)`, or `when → time (whole numbers, as written; a unit: --time-unit ms)`. As many as fit on a line, the next under the first. Then `to choose: --source NAME --target NAME`, when the names of a header are no known pair (`docs/spec/graph-semantics.md` § 2.2), neither end was asked for, and a column with a name is left |
+| `numbers` | how the numbers of the weight are written | only when a program does not write them so: `1.234,56 € is 1234.56 · € is left out` |
 | `comments` | `4 lines at the head, the first: ` and the start of that line, cut with `…` | only when lines at the head were passed over; a second line, `if they are rows: --no-comments`, when one of them has as many fields as the first row and no blank after its `#` or `%` |
 | `machine` | physical cores · memory installed (free) · free disk where the output goes | a figure that the platform does not report is left out, never shown as 0 |
 | `budget` | size `memory` (where it came from) | `(default)`, `(--memory)`, `(memory=)`, `(EVERYGRAPH_MEMORY)`, `(set when the graph was opened)`. A second line, aligned with the value: `more than the 16 GB free now: the system may swap` (P-17); `the smallest that fits: the system reports no memory figure`, for an ingest `what it is found to need: the system reports no memory figure`; `the 30 MB free now is less than the process's reserve` (P-11) |
@@ -461,19 +464,20 @@ a `,` or a `;` and goes on under its value.
 
 - **P-10** The summary states rules and estimates, never a count that needs the whole
   file (N-1). Exact counts of what was dropped are in the result block (§ 4.4).
-- **P-11** The default memory budget is the smaller of a share of the memory that the
-  process may use (the limit of the container or the job if one is set, else the physical
-  memory) and what the process can take when the run starts, less a reserve. The budget is
-  the process's: every graph and every call share it. A call's default is read when the
-  call starts, and is at most what the other graphs and calls leave. So a default is never
-  above what is free now. This is the one setting that a user may give.
-  - *The share* is four fifths, a *placeholder*: it stays if no run at the default runs
-    out of memory on the systems of P-21 (#852).
-  - *What the process can take* is the least of the machine's available memory, what a
-    limit leaves, and on Windows the commit charge left.
-  - *The reserve* is `16 MiB + t × 2 MiB`, that of P-21 with no file mapped. It stays free
-    beside the process, because the system's figure of what is available is an estimate.
-    Whether it is enough for the other processes is for #852 too.
+- **P-11** The default memory budget is the smallest of three figures, read when the call
+  starts. The budget is the process's: every graph and every call share it, and a call's
+  default is at most what the other graphs and calls leave. So a default is never above
+  what is free now. This is the one setting that a user may give.
+  - *The share:* four fifths of the memory that the process may use (the limit of the
+    container or the job if one is set, else the physical memory). It decides only when
+    more than this share and 1 GiB is available.
+  - *The room of the other programs:* what the machine has available, less 1 GiB, or less
+    half of it when that is smaller. On Windows what is available is at most the commit
+    charge left. A system swaps the memory of other programs before nothing is available:
+    macOS with about 0.8 GB left, Windows with 0.4 GB, Linux with 0.3 GB (ADR 0031).
+  - *The limit:* what the limit of the container or the job leaves. Nothing comes off it: the
+    peak of a plan has its reserve already (P-21). A program in the same limit that then grows
+    by more than that needs room that only a budget can leave (ADR 0031).
   - *Too little free.* When less than the reserve is free, the default is 0, and both the
     `budget` line and the refusal say why: `info needs 20.6 MB on 1 thread: … The default
     budget is 0 B: the 17 MB free now is less than the process's reserve.` The document has
@@ -482,13 +486,27 @@ a `,` or a `;` and goes on under its value.
     MB, with `at least this; the whole run may need more`. On a machine with less, it is the
     reserve of the process and one thread (`--memory 19MB`), and below that the way is
     `a machine with at least 100 MB of memory`.
+  - *The opening of an input*, its header, its footer or its sample, comes before the plan of
+    the read, and is refused as one: `ingest needs at least 57.4 MB to open its input: …`, with
+    `cause.named` as `input`, `smallest_budget_bytes` null, and the way `at least this; opening
+    the input may need more`: the figure is for what was read of the input until then.
   - *The opening of a graph* is refused before any of its pieces is read, for all of them
     together: `pagerank needs at least 20.8 MB to open the graph: …`. The run is planned once
-    its graph is open and may need more, so the way is `opens the graph; the run may need
-    more`, `cause.named` is `opening` and `smallest_budget_bytes` is null.
+    its graph is open, so `cause.named` is `opening` and `smallest_budget_bytes` is null. The
+    way has what the run needs too, as the statistics of the file tell it before it is open:
+    `opens the graph; the run needs about this`. A run that counts what it needs has two:
+    `opens the graph; about enough for the run`, and the least, `opens the graph; the run may
+    need more`. That is also the way of a file without statistics, with what the opening needs,
+    and of a graph whose identifiers are text: how long the longest one is, only the open graph
+    tells. A call that the graph cannot do, whatever the budget, is told that and no budget.
+    In Python the nodes that a call is given come before its plan, on an open graph: `degrees()
+    needs at least 23.0 MB for the nodes that it was given: …`, `cause.named` `nodes`, with the
+    way `holds the nodes; the run may need more`.
+  - *A table that Python writes* takes what its file is written from before the first row, in the
+    budget that its graph was opened with, and is refused once, with the smallest that works.
   - *Commands that run no operation.* `info`, `export` and `verify` work on one thread, and
     what they hold is known before their work: their refusal names the smallest budget that
-    works. What a check of `verify` cannot hold beside is in its report (`unchecked`).
+    works. An `export` that cannot open its graph is refused as a run is. What a check of `verify` cannot hold beside is in its report (`unchecked`).
     A command that takes no `--memory` (`info`, `verify`) is offered the variable:
     `EVERYGRAPH_MEMORY=21MB`.
   - *No memory figure.* Linux, macOS and Windows report these figures. On a system that
@@ -572,8 +590,9 @@ $ everygraph ingest transfers.csv --source from --target to \
       --weight value --time block_time --memory 8GB --dry-run
 transfers.csv · 240 GB · ~1.83 B rows
 
+  header    from, to, value, block_time, gas, nonce, input
   ids       text
-  edges     directed (from the column names)
+  edges     directed (from the column names; to change: --undirected)
             duplicates kept as events · self-loops dropped
   columns   from → source · to → target · value → weight · block_time → time
             ignored: gas, nonce, input
@@ -796,15 +815,19 @@ user's files.
   its out-adjacency (`out_adjacency`), and the in-adjacency has a cut of its own, which names
   the exact budget. A run that goes on after a refusal uses again the plain copy and the finished
   phases (C-8). With the scratch held in memory (P-18) no sample bounds what the read
-  writes there, so an ingest may also be refused in the middle of its read. It then names no
-  budget: its way forward is a disk (`--temp-dir DIR`).
+  writes there, so an ingest may also be refused in the middle of its read. It then says why no
+  budget is named (`ingest keeps its scratch in memory, and at this point it needs at least 31.2
+  MB. What the rest of the input adds is not known.`), and its way forward is a disk
+  (`--temp-dir DIR`).
 
   *A reservation past the plan.* When the file's statistics do not match its data, or the
   operation has no bound, the ledger refuses the reservation (P-7) and the run ends with the
   same document, `when` set to `checkpoint`: `step` is the operation, `needs_bytes` what the
   run held plus what it asked for, and `smallest_budget_bytes` null. The text compares what
   the run held with what its plan counted. For a plan without a bound there is nothing to
-  compare, and the sentence stops after the first figure:
+  compare, and the sentence stops after the first figure. At a checkpoint such a run gives
+  back what it does not need only when the count bounds all that it holds; else it keeps its
+  whole budget to its end (ADR 0032, "A holder without a bound"):
 
 ```console
 ✗ Not enough memory to go on.
@@ -819,11 +842,28 @@ user's files.
 Nothing was changed.
 ```
 
+  *Memory that the system does not give.* Within its budget a run can still be refused by the
+  system: other programs took the memory, or a limit of the process is below the budget. The
+  document is the same, with the bytes that the run asked for in `needs_bytes`:
+
+```console
+✗ Not enough memory to go on.
+
+  pagerank asked for 1.2 GB for scores, within its budget of 8.0 GB, and the
+  system did not give it.
+
+  Ways forward:
+    free some memory, or give a smaller budget
+
+Nothing was changed.
+```
+
   *A compressed input.* Its read is planned on a guess of its plain text. When the plain copy
   is written, the build is planned again on a sample of the copy, and a refusal there is at
-  a checkpoint. When the copy holds more than the guess, the refusal says so first, and
-  `cause.copy` has the input, the copy's `bytes` and the `guessed_bytes` (what it says of a
-  copy that is not larger is `planned #1027`):
+  a checkpoint. A dry run does not decompress its input, and says that its plan is only a
+  guess. When the copy holds more bytes than the guess, or more rows, the refusal says so
+  first; else it begins with `on the plain copy of edges.csv.gz, which holds 680 kB,`.
+  `cause.copy` has the input, the copy's `bytes` and `rows`, and those guessed:
 
 ```text
 InsufficientBudget: read() cannot go on: the plain copy of edges.csv.gz holds
@@ -844,6 +884,25 @@ and 9.5 MB for the rest; the budget is 28.0 MB.
   budget; what stays on disk regardless; the smallest budget that would work, or where that
   is not known yet, one that is enough and the least to try (P-22); and every other way
   forward that the engine knows.
+
+  *What the other calls of a process hold.* The open graphs and the calls of a Python process
+  share its budget. When a call is refused for what they leave it, not for a budget of its own,
+  the refusal says both, and waiting is the first way. A budget given to a call goes above that
+  of the process, so the second is what the call needs beside what the others hold, on a machine
+  that has it:
+
+```text
+InsufficientBudget: read() needs at least 19.0 MB to open its input: 65.5 kB for
+the first rows of the input and 18.9 MB for the memory outside the ledger;
+16.8 MB are left for it. Other graphs and calls of this process hold 133 MB of
+its budget of 150 MB.
+
+  Ways forward:
+    run it again when another call has ended, or with fewer graphs open
+    eg.read("e.csv", memory="160MB")  at least this;
+                                      opening the input may need more
+```
+
 - **P-14** The smallest budget is what the plan needs on one thread, rounded **up** to a
   value that can be typed: two significant digits at every size (`2.9MB`, `110MB`, `84GB`),
   so it is at most a tenth above the need. The exact figure is in the machine-readable form.
@@ -1191,8 +1250,29 @@ this contract (plan, error, event, stop, file) and for the result document of
     "detected": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["ids", "edges", "nodes", "columns", "comments"],
+      "required": [
+        "header", "ids", "edges", "nodes", "columns", "numbers", "comments"
+      ],
       "properties": {
+        "header": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": ["names", "first_row", "from"],
+          "properties": {
+            "names": {"type": ["array", "null"], "items": {"type": "string"}},
+            "first_row": {"type": ["string", "null"]},
+            "from": {"enum": ["caller", "words", "guess"]}
+          }
+        },
+        "numbers": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": ["decimal", "currency"],
+          "properties": {
+            "decimal": {"enum": [".", ",", null]},
+            "currency": {"type": ["string", "null"]}
+          }
+        },
         "ids": {
           "type": "object",
           "additionalProperties": false,
@@ -1558,6 +1638,10 @@ output):
   },
   "graph": null,
   "detected": {
+    "header": {
+      "names": ["from", "to", "value", "gas"], "first_row": null,
+      "from": "words"
+    },
     "ids": {
       "kind": "text", "note": null,
       "distinct": {
@@ -1574,6 +1658,7 @@ output):
       {"name": "value", "role": "weight", "type": "float64"},
       {"name": "gas", "role": "ignored"}
     ],
+    "numbers": {"decimal": ".", "currency": null},
     "comments": {"lines": 0, "first": null, "may_be_rows": false}
   },
   "machine": {
@@ -1846,6 +1931,10 @@ When the last phase finishes, the result block follows after one empty line:
   merged into their pair or that `--topology-only` writes once. The file document has them
   always, as `left_out` (§ 4.7). A graph with names that are not UTF-8 is refused before the
   export writes: two such names could come out as one.
+- **G-25** `weight amount: sum 12,840,113.2, from 0.01 to 98,000` follows when the graph has a
+  weight: a mark that was read wrongly is seen in it. The figures are those of the edges as they
+  are stored, so of the sum of each pair with `--duplicates sum`. An undirected graph that kept
+  loops has the range alone. The file document has them as `weight`.
 - **G-22** What the read changed or cannot show follows, a line each, only when its count is
   not 0. Nothing is refused for it.
 
@@ -1854,7 +1943,7 @@ When the last phase finishes, the result block follows after one empty line:
   | `ids: 12 start with a zero and were read as the integers without it` (`--ids uint64` or `int64`) | `counts.leading_zeros` |
   | `weights: 1,204 of value are above 2^53 in size and were rounded to the nearest number` | `counts.rounded_weights` |
   | `times: 12 of when have a digit beyond a microsecond, which was not kept` (a nanosecond with `--time-unit ns`) | `counts.truncated_times` |
-  | `names: 12 are not UTF-8, the first at line 48; to convert: iconv -f LATIN1 -t UTF-8 FILE > NEW` (for a compressed file `gunzip -c < FILE \| iconv -f LATIN1 -t UTF-8 > NEW`, `zstd -d -c < FILE \| …`: its first bytes say so, not its name). Of Parquet, `names: 12 are not UTF-8` | `counts.not_utf8` |
+  | `names: 12 are not UTF-8, the first at line 48; to convert: iconv -f CP1252 -t UTF-8 FILE > NEW` (for a compressed file `gunzip -c < FILE \| iconv -f CP1252 -t UTF-8 > NEW`, `zstd -d -c < FILE \| …`: its first bytes say so, not its name). Of Parquet, `names: 12 are not UTF-8` | `counts.not_utf8` |
 
 - **G-13** At most two hints follow, each a label and something that can be run, the
   runnable part in bold: `next:` on the command line; in Python a call (`reopen later:
@@ -1896,8 +1985,9 @@ until it ends.
 ```text
 transfers.csv | 240 GB | ~1.83 B rows
 
+  header    from, to, value, block_time, gas, nonce, input
   ids       text
-  edges     directed (from the column names)
+  edges     directed (from the column names; to change: --undirected)
             duplicates kept as events | self-loops dropped
   columns   from -> source | to -> target | value -> weight | block_time -> time
             ignored: gas, nonce, input
@@ -2315,6 +2405,33 @@ The continued ingest of § 5.4, with `--json`:
         "rows": {"$ref": "#/$defs/count"}
       }
     },
+    "weight": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["name", "sum", "min", "max"],
+      "properties": {
+        "name": {"type": "string"},
+        "sum": {"type": ["number", "null"]},
+        "min": {"type": ["number", "null"]},
+        "max": {"type": ["number", "null"]}
+      }
+    },
+    "read": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "header", "first_row", "header_from", "directed", "directed_from"
+      ],
+      "properties": {
+        "header": {"type": ["string", "null"]},
+        "first_row": {"type": ["string", "null"]},
+        "header_from": {"enum": ["caller", "words", "guess", null]},
+        "directed": {"type": "boolean"},
+        "directed_from": {
+          "enum": ["caller", "comment", "column names", "default"]
+        }
+      }
+    },
     "kept": {"type": "array", "items": {"type": "string"}},
     "elapsed_seconds": {"type": "number", "minimum": 0},
     "run": {"type": "object"},
@@ -2353,6 +2470,8 @@ The continued ingest of § 5.4, with `--json`:
 | `made.kind` | `graph` for a `.eg`; `file` for what `export` writes; `map` for a `.egmap`, with `reveal` when it was written for sharing, `planned #722` |
 | `kept` | The phases kept from an earlier run: empty when every phase ran, every phase for a graph that was up to date and only opened (§ 6.3). |
 | `written` | For `ingest`, as measured when each phase ran: the bytes that the build wrote in all, per stored edge, and for each phase that wrote, its bytes, its seconds and its write rate (null when no time was measured). |
+| `read` | For `ingest`, how the table was read: the names in its `header` or its `first_row`, and who said which it is (`header_from`: `caller`, `words`, `guess`; the three are `null` for Parquet); `directed`, and what said it. |
+| `weight` | For an `ingest` that built a graph with a weight, its `name`, `sum`, `min` and `max` (G-25), else `null`. |
 | `run` | For an `ingest` that built the graph, what was measured of this run, with the keys of a result's `meta.run`: `threads`, `peak_memory_bytes`, `untracked_peak_bytes`, `reserved_bytes`, `wall_ns`, `system` and `kernel_start`, each absent when it was not measured. |
 | `left_out` | For `export`, what the graph has and the file does not (G-23). |
 
@@ -2704,7 +2823,7 @@ Nothing was changed.
   | `error` | One of the classes of the table below. That list is complete. |
   | `budget_bytes`, `needs_bytes` | The memory budget, and all that the step needs: its state, its buffers and what the open graph holds. |
   | `when` | For `InsufficientBudget`: `before` any work, also when the key is absent, or at a `checkpoint` of the run (P-22). |
-  | `smallest_budget_bytes` | The exact smallest budget that would work (P-14), also when it is more than this machine has. Null when it is not known. |
+  | `smallest_budget_bytes` | The exact smallest budget that would work (P-14), also when it is more than this machine has; with what other calls hold, where `cause.elsewhere` is there. Null when it is not known. |
   | `machine_memory_bytes`, `available_bytes` | The machine's memory in all; the free disk (`InsufficientDisk`) or the free memory of the machine. |
   | `holds` | For `OutputExists`, what the file in the way holds: `other graph`; `not ours`; `the input`, the file that the call reads, which no option replaces; or `a file` in the way of a result, whose contents are not looked at. |
   | `path` | For an error about a file, its path as the command had it: the file that is damaged, that has not what was asked for, or that is in the way. |
@@ -2717,14 +2836,14 @@ Nothing was changed.
 
   | `cause.code` | What it carries |
   |---|---|
-  | `budget` | The `threads` that need `needs_bytes`; what that is made of as `parts`; what a budget named at a count promises as `named`, for a run with a count ahead what it counts there as `checkpoint` and what is enough as `at_most_bytes` (P-22); `on_disk`; `beyond_machine`; `copy`, what the plain copy showed (P-22). |
+  | `budget` | The `threads` that need `needs_bytes`; what that is made of as `parts`; what a budget named at a count promises as `named`, for a run with a count ahead what it counts there as `checkpoint` and what is enough as `at_most_bytes` (P-22); `on_disk`; `beyond_machine`; `copy`, what the plain copy showed (P-22); `elsewhere`, what the other graphs and calls of a Python process hold and the budget that they share, where that leaves the call its budget (P-13). |
   | `above_machine` | P-16: `asked_bytes`, `free_bytes`, `default_bytes`. |
   | `cannot` | For `Unsupported`, the entry's own `reason` (`declared`) or the engine's reason by name; with `no_property`, the graph's `columns` that the call could read instead, the nearest name first. For `InvalidInput`, what the weight column holds that no weight may be (`docs/spec/graph-semantics.md` § 2.7). |
   | `not_kept` | The kept result that the plan was made for is not in the file. |
 
   Its `ways` are the ways forward in the order of `ways_forward`: what each `change`s (a
-  budget, threads or both, a machine, the default, the scratch on a disk (P-18), a
-  parameter's lighter value, other parameters), what it gives (`note`) and what the run may
+  budget, threads or both, a machine, the default, the scratch on a disk (P-18), nothing but the time of the call
+  (`later`, P-13), a parameter's lighter value, other parameters), what it gives (`note`) and what the run may
   still need beyond it (`then`).
 
 ```json
@@ -2916,6 +3035,8 @@ Nothing was changed.
           "enum": [
             "exact",
             "opening",
+            "nodes",
+            "input",
             "out_adjacency",
             "identifiers",
             "first_count",
@@ -2927,11 +3048,24 @@ Nothing was changed.
         "copy": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["input", "bytes", "guessed_bytes"],
+          "required": [
+            "input", "bytes", "guessed_bytes", "rows", "guessed_rows"
+          ],
           "properties": {
             "input": {"type": "string"},
             "bytes": {"$ref": "#/$defs/count"},
-            "guessed_bytes": {"$ref": "#/$defs/count"}
+            "guessed_bytes": {"$ref": "#/$defs/count"},
+            "rows": {"$ref": "#/$defs/count"},
+            "guessed_rows": {"$ref": "#/$defs/count"}
+          }
+        },
+        "elsewhere": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["held_bytes", "process_budget_bytes"],
+          "properties": {
+            "held_bytes": {"$ref": "#/$defs/count"},
+            "process_budget_bytes": {"$ref": "#/$defs/count"}
           }
         },
         "asked_bytes": {"$ref": "#/$defs/count"},
@@ -2963,8 +3097,8 @@ Nothing was changed.
           "properties": {
             "kind": {
               "enum": [
-                "budget", "machine", "default", "scratch_on_disk", "lighter",
-                "parameters"
+                "budget", "machine", "default", "scratch_on_disk", "later",
+                "lighter", "parameters"
               ]
             },
             "memory_bytes": {"$ref": "#/$defs/count"},
@@ -2982,12 +3116,14 @@ Nothing was changed.
             "kind": {
               "enum": [
                 "none", "free", "default", "least", "least_for_all",
-                "smallest", "opens", "enough", "at_least", "for_all", "gives"
+                "smallest", "opens", "holds_nodes", "at_least_to_open",
+                "enough", "at_least", "for_all", "gives"
               ]
             },
             "bytes": {"$ref": "#/$defs/count"},
             "threads": {"type": "integer", "minimum": 1},
             "counted": {"type": "boolean"},
+            "run_needs": {"enum": ["more", "this", "less"]},
             "then": {"type": ["string", "null"]},
             "words": {"type": "string"}
           }
@@ -3083,7 +3219,7 @@ The headline of each kind of error, and its exception (the classes are in
 |---|---|
 | `InsufficientBudget` | `Not enough memory for this step.`, or at a checkpoint `Not enough memory to go on.` |
 | `InsufficientDisk` | `Not enough disk space for this step.` |
-| `InvalidInput` | `Cannot read FILE: N lines are not valid rows.`, or the one thing that is wrong: `it is a zip archive`, `it is not a Parquet file` (of one in a folder), `it is empty: there is no header and no row to read`, `it does not look like a table of edges: 97 of its first 100 lines are not valid rows`, `it has 3 columns, so there is no column 7`, `when has numbers with a fraction, and no unit`. For Parquet also `its pages are compressed with LZ4, which is not read`, `from is DOUBLE, which cannot be a source`, `it has more than one column named x`; the FILE is then the one of the folder that is wrong. For a weight column: `Cannot use COLUMN as a weight: it has negative values.` (or `NaN values`, `infinite values`, `a total too large to sum`, `a total too small to sum`, `values too far apart`) |
+| `InvalidInput` | `Cannot read FILE: N lines are not valid rows.`, or the one thing that is wrong: `it is a zip archive`, `it is not a Parquet file` (of one in a folder), `it is empty: there is no header and no row to read`, `it does not look like a table of edges: 97 of its first 100 lines are not valid rows`, `it has 3 columns, so there is no column 7`, `when has numbers with a fraction, and no unit`, `a node has at least 2,147,483,647 rows of edges, and a graph holds at most 268,435,456 for one node`. For Parquet also `its pages are compressed with LZ4, which is not read`, `from is DOUBLE, which cannot be a source`, `it has more than one column named x`; the FILE is then the one of the folder that is wrong. For a weight column: `Cannot use COLUMN as a weight: it has negative values.` (or `NaN values`, `infinite values`, `a total too large to sum`, `a total too small to sum`, `values too far apart`) |
 | `InvalidExpression`: `planned #1037` | `Cannot understand the filter.` |
 | `UnknownNode` | `ID is not in FILE.` |
 | `Unsupported` | `OPERATION cannot be done on FILE.` |
@@ -3253,13 +3389,32 @@ Nothing was written.
   | A file without a header whose rows differ in length | `or, if each line is a node and its neighbours: write one edge in each row` |
   | Every invalid row has an identifier that starts with a zero | `--ids string`: the file is right, and its column is not of integers |
   | Negative integers | `--ids int64` |
-  | An identifier that is no integer, or does not fit | `--ids string`; not for one longer than 65,536 bytes |
-  | A weight or a time that is none | the read without that column |
+  | An identifier that is no integer, or does not fit | `--ids string`, which says so where `10.0` and `10` are then two nodes; not for one longer than 65,536 bytes |
+  | A weight or a time that is none | the read without that column; before it, where every one shown has another form, the option that reads it: `--decimal ,`, `--time-format %d/%m/%Y` |
+  | Almost every row, or a line above the names of the columns | `--skip-lines N`, where a table starts below; else `--separator`, where another mark makes one |
   | A time with a fraction | `--time-unit s` |
 
   Each way is the read that was asked for with one change, and in Python the whole call,
   `memory=` and `overwrite=` included. It is offered only where that read, tried on the first
-  lines, has the same source, target and header.
+  lines, has the same source, target and header, and more valid rows where it is for them.
+  `--header`, `--skip-lines` and `--separator` make another table: each is offered where the first
+  lines are one by it.
+- **M-14** What a file leaves open is refused before the read, with an option for each answer and
+  what the first value is by it, or the columns by each separator. Where the first line has few of
+  the names, each that makes a table is offered: a title, a header, an edge. One that has no
+  answer among the options names the program that wrote it, and what to change there. A mark that
+  a title alone has is no answer: the way is `--skip-lines N`, with `--separator` where the table
+  below does not say its own.
+
+```text
+error: Cannot read sales.csv: amount has 1.500, which is 1500 or 1.5.
+
+  Ways forward:
+    --decimal ,             1.500 is 1500
+    --decimal .             1.500 is 1.5
+
+Nothing was written.
+```
 - **M-7** A way forward that changes the meaning of the data is offered only with its
   consequence stated (`line 1204877310 is then a valid edge`), and only where nothing else in
   that line is wrong.
@@ -3609,12 +3764,13 @@ stand for `everygraph-cli` and so on.
 | P-19, P-20 | The plan's schema has no key in seconds outside `measured`. A run with a fake clock and fake read counters fills `measured` with the rates that the counters give. | `engine/tests/planner/documents.rs`, `engine/tests/measured.rs` |
 | P-21 | The no-OOM suite runs each operation in a control group whose hard limit is its budget. The heap beyond the ledger stays within `16 MiB + t × 2 MiB`; kept blocks and bytes not yet on the drive leave room for the whole reserve. The validation matrix runs each cold cell of the planner's choice again under its tight limit. | `memtest/tests/cgroup.rs`, `io/tests/`, `engine/tests/planner/admission.rs`, `tools/matrix.py` |
 | P-22 | At budgets between what is held until the checkpoint and the upper bound, a run goes to its checkpoint, then continues or is refused with the exact smallest budget; a run at that budget succeeds, and one byte less is refused. An operation that counts twice, at budgets on each side of its first count, of its exact need and of what is enough: the refusal with both figures, the warning, the run that begins again. The communities of graphs on each side of each figure, and their fast mode many times at what its refusals call enough. With each reservation refused in turn, and with statistics that lie, a run ends with its result or with the refusal, the ledger back at its start and the graph file unchanged. An ingest is refused at most once at each of its two checkpoints. | `engine/tests/planner/checkpoints.rs`, `engine/tests/planner/faults.rs`, `engine/tests/planner/builds.rs`, `host/tests/all/counts.rs`, `cli/tests/all/commands.rs`, `cli/tests/all/ingest.rs`, `py/tests/test_kernels.py`; the fuzz target `stats` |
+| M-14 | Tables as spreadsheets, an accounting system and banks save them: each is its graph, or a refusal whose option reads it. Each way of a refusal is followed on both surfaces. | `cli/tests/all/tables.rs`, `py/tests/test_surfaces.py` |
 | P-23, G-24 | A graph under a limit below and above what holds its edges beside the run, and a small budget with much free memory: the plan says it, or says nothing. Under a hard limit, a run with the memory that was named reads the edges from the disk once, and with less it reads them again. The recorded events of each. | `host/tests/all/counts.rs`, `host/tests/all/progress.rs`, `memtest/tests/cgroup.rs`, `py/tests/test_progress.py` |
 | M-5, G-15 – G-17, G-19 | Every document that a test produces is validated against the schemas of this document and of `docs/api-sketch.md` § 5.3, read from the documents themselves. On recorded streams: `plan` first, exactly one final event, one final `phase` event per phase, one `job` in all. | `py/tests/conftest.py`, `py/tests/test_progress.py`, `everygraph-fixtures/src/schema.rs` |
 | G-1, G-2, G-21 | Every phase name of the registry matches `^[a-z]{1,11}$`, and the phases of a run are those of its plan. In every phase `done` never goes down and reaches the total before the final event. | `py/tests/test_progress.py`, `py/tests/test_kernels.py` |
 | G-5 – G-10 | The detail of a running line on stated counts. The same properties on every recorded stream, and the redraws under a fake clock, are `planned #1028`. | `host/tests/all/progress.rs` |
 | G-3, G-4, G-11 – G-13 | A run that continues, a kept result, and a result block with each of its lines, whose counts add up to the rows read. | `cli/tests/all/commands.rs`, `cli/tests/all/ingest.rs` |
-| G-22, G-23 | A file with one of each: the lines on each surface, and the counts in the documents and in `info`. Six graphs, exported: the line, and `left_out` in the document. | `cli/tests/all/ingest.rs`, `cli/tests/all/export.rs` |
+| G-22, G-23, G-25 | A file with one of each: the lines on each surface, and the counts in the documents and in `info`. The weights of the tables that programs save, against their edges. Six graphs, exported: the line, and `left_out` in the document. | `cli/tests/all/ingest.rs`, `cli/tests/all/tables.rs`, `cli/tests/all/export.rs` |
 | G-18, C-5, C-6 | A callback that raises: the exception propagates after a `stopped` event, and C-2 and C-3 hold. An interrupt during a call yields the stop block and a plain `KeyboardInterrupt`, after which the graph still answers. | `py/tests/test_read.py`, `ingest/tests/all/resume.rs` |
 | R-1 – R-10, C-1 – C-3, C-7 – C-9 | At each phase of an ingest: a stop, then what is on the disk is what the stop block names; the same command again with other threads and another budget gives the same bytes. A crash is put between every write step. Each row of R-7 has its line. A failure in each phase leaves the scratch gone, or exactly what the error's last line says. | `ingest/tests/all/resume.rs`, `ingest/tests/all/crash.rs`, `ingest/tests/all/faults.rs`, `cli/tests/all/ingest.rs` |
 | C-4 | The work between two checks stays within the bounds in every kernel, and the 2 s bound is measured on an idle machine: `planned #1028`. The build has its test. | `ingest/tests/all/resume.rs` |

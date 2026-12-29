@@ -381,9 +381,8 @@ impl<K: ByteSink> MapWriter<K> {
         result
     }
 
-    /// Appends the tiles that `make` gives for `0..count`, in this order; `None` is one that the
-    /// map does not have. They are made, encoded and compressed in parallel and wait for one
-    /// another: the caller bounds what `count` of them take.
+    /// Appends the tiles that `make` gives for `0..count`, in this order. They are made, encoded and
+    /// compressed in parallel and wait for one another: the caller bounds what `count` of them take.
     ///
     /// # Errors
     ///
@@ -394,31 +393,27 @@ impl<K: ByteSink> MapWriter<K> {
     pub fn add_tiles<E: From<EgmapError> + Send>(
         &mut self,
         count: usize,
-        make: impl Fn(usize) -> Result<Option<Tile>, E> + Send + Sync,
+        make: impl Fn(usize) -> Result<Tile, E> + Send + Sync,
     ) -> Result<(), E> {
         if self.failed {
             return Err(invalid("an earlier call failed").into());
         }
         let (info, memory) = (self.info, self.memory.clone());
         let packed = par::map_ranges(count, NonZeroUsize::MIN, |r| -> Result<_, E> {
-            let Some(tile) = make(r.start)? else {
-                return Ok(None);
-            };
+            let tile = make(r.start)?;
             match info.refuses(&tile) {
                 Some(what) => Err(invalid(what).into()),
                 None => {
                     let packed = gzip::compress(&memory, &tile.encode()?);
                     let mut packed = packed.map_err(EgmapError::from)?;
                     packed.shrink_to_fit();
-                    Ok(Some(((tile.z, tile.x, tile.y), packed)))
+                    Ok(((tile.z, tile.x, tile.y), packed))
                 }
             }
         });
         let result = packed.into_iter().try_for_each(|tile| {
-            if let Some((place, packed)) = tile? {
-                self.tile(place, gzip::all(&packed))?;
-            }
-            Ok(())
+            let (place, packed) = tile?;
+            Ok(self.tile(place, gzip::all(&packed))?)
         });
         self.failed = result.is_err();
         result

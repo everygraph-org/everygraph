@@ -97,7 +97,7 @@ impl Provenance {
         }
         if out.len() as u64 > MAX_PROVENANCE_BYTES {
             return Err(ContainerError::TooLarge(
-                "a provenance record exceeds 16 MiB",
+                "a provenance record exceeds 64 KiB",
             ));
         }
         Ok(out)

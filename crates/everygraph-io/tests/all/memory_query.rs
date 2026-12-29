@@ -50,22 +50,21 @@ fn the_system_states_its_memory_and_the_default_budget_follows_the_rule() {
     let may_use = memory
         .limit
         .map_or(memory.machine_total, |l| l.min(memory.machine_total));
-    let free = [
-        Some(memory.machine_available),
-        memory.limit_available.or(memory.limit),
-        memory.commit_available,
-    ]
-    .into_iter()
-    .flatten()
-    .min()
-    .unwrap();
+    let machine = memory
+        .commit_available
+        .map_or(memory.machine_available, |c| {
+            c.min(memory.machine_available)
+        });
+    let room = (1 << 30).min(machine / 2);
+    let limited = memory.limit_available.or(memory.limit).unwrap_or(u64::MAX);
+    let free = machine.min(limited);
+    assert!(
+        free >= reserve(threads, FileBytes::NONE, 0),
+        "too little is free here for the test: {memory:?}"
+    );
     let share = may_use / 5 * 4 + may_use % 5 * 4 / 5;
     let budget = memory.default_budget(threads);
-    assert_eq!(
-        budget,
-        share.min(free.saturating_sub(reserve(threads, FileBytes::NONE, 0))),
-        "{memory:?}"
-    );
+    assert_eq!(budget, share.min(machine - room).min(limited), "{memory:?}");
     assert!(budget > 0 && budget <= free, "{memory:?}");
 
     // The budget is real: the system gives an array inside its ledger, here a sixteenth

@@ -54,7 +54,7 @@ A small graph is the first thing that a new user sees.
 
 ## The page of the map
 
-Built, but for the names of the groups (#1124); [`preview/page.md`](preview/page.md) has a picture of those.
+Built.
 
 A person who opens the map of a graph that they do not know asks three things: what is this, where
 am I, and what do I look at. The page answers them before any click.
@@ -64,13 +64,15 @@ am I, and what do I look at. The page answers them before any click.
   address, `#links=selection`), then the search and the colour (#1129). Each step of the way flies
   there and leaves the selection as it is.
 - **The view decides where one is, not the selection:** in each group that holds the middle of the
-  view and fills at least 0.4 of its shorter side. Who sees the whole map is on the whole map, even
-  when one group fills most of it. A long way keeps its first and its last two steps. A group often
-  has the main node of the one around it: then the way gives its size in place of the same name. A step whose name is not read yet is `…` and
-  goes to its group; no step of the view before stays. A summary has the way and the groups too.
-- **A group that has a number or a hash for a name is `Group of 376496`** in the way and at the top of
-  its panel: alone, the number reads as a node or as an amount. A name that people wrote stands as it
-  is: `Whole map › Brasil`. In a list of groups the heading says it, and on the map the circle.
+  view and fills at least 0.4 of its shorter side. Who sees the whole map is on the whole map,
+  even when one group fills most of it. A long way keeps its first and its last two steps. A group
+  often has the main node of the one around it: then the way gives its size in place of the same
+  name. A step whose name is not read yet is `…` and goes to its group; no step of the view before
+  stays. A summary has the way and the groups too.
+- **A group that has a number or a hash for a name is `Group of 376496`** in the way and at the
+  top of its panel: alone, the number reads as a node or as an amount. A name that people wrote
+  stands as it is: `Whole map › Brasil`. In a list of groups the heading says it, and on the map
+  the circle.
 - **One panel, always at the same place,** open from the start on a map wider than 720 px. It has
   one content for each thing that one looks at: the whole map, a group, a node, a link (#1061). Each
   starts with a sentence in plain words and goes on with the numbers.
@@ -80,23 +82,28 @@ am I, and what do I look at. The page answers them before any click.
   the first click of a double click it would move the map under the second.
 - **With nothing selected** the panel says how much of the links stays inside the groups and lists
   the largest groups. Each row flies there. A list is the way in for who cannot read circles.
-- **After a key the keyboard is at the heading of what came,** not on nothing and not on a button that
-  it did not choose.
-- **How much is inside and how much is between** are amounts that add up to the whole, and each share
-  is that of the amount beside it. The links in the circle of the small groups are apart: some of
-  them join two groups, so they are not inside one.
-- **The pairs of groups are listed by what is between them:** the number, the bar and the order are
-  one measure, and the title is that measure. The circle of the small groups is not one group, so it
-  is in no pair. Not taken: the order by coupling, what joins the two over the number expected at
-  random with the same degrees. Groups that were found have fewer links between them than that, so
-  no plain sentence such as "9 times more than by chance" is true, and beside the links the list
-  looked out of order. Counted on the maps of web-google and roadNet-CA from the arrays of the file,
-  as `links · 2 · all links / (degrees of one · degrees of the other)`: at most 0.026 and 0.071 of all
-  1,124 and 144 pairs of groups, and 0.026 and 0.060 for the first one of each list.
+- **After a key the keyboard is at the heading of what came,** not on nothing and not on a button
+  that it did not choose.
+- **How much is inside and how much is between** are amounts that add up to the whole, and each
+  share is that of the amount beside it. The links in the circle of the small groups are apart:
+  some of them join two groups, so they are not inside one.
+- **The pairs of groups are listed by what is between them:** the number, the bar and the order
+  are one measure, and the title is that measure. The circle of the small groups is not one group,
+  so it is in no pair. Not taken: the order by coupling, what joins the two over the number
+  expected at random with the same degrees. Groups that were found have fewer links between them
+  than that, so no plain sentence such as "9 times more than by chance" is true, and beside the
+  links the list looked out of order. Counted on the maps of web-google and roadNet-CA from the
+  arrays of the file, as `links · 2 · all links / (degrees of one · degrees of the other)`: at
+  most 0.026 and 0.071 of all 1,124 and 144 pairs of groups, and 0.026 and 0.060 for the first one
+  of each list.
 - **One name for each group,** that of its first main node. While what the circle holds is not
   drawn, the name is in the middle with the count below: `54,831 nodes` where there is room, since
-  many names are numbers too, else `54,831`. When it is drawn, the two stand on the outline, at the
-  top. Three names inside the circle covered what a person wanted to see. The panel says once whose
+  many names are numbers too, else `54,831`. When it is drawn and the circle has a radius of 60
+  px, the two stand on the outline, at the top, in one line. Where a label there would meet
+  another one or cover a node beside the group, it stands inside, at the top, or stays in the
+  middle. Three names inside the circle covered what a person wanted to see.
+- **A group without a name says `48,391 nodes`,** always with the word: `48,391` alone would read as
+  the name of a node. The panel says once whose
   name a group has.
 - **At rest a line between two groups has no arrowhead and no dot.** It says that they are joined,
   and how much. Which way is said of what one looks at. On a real map the ends of a hundred bands
@@ -104,7 +111,14 @@ am I, and what do I look at. The page answers them before any click.
 - **The reader finds one word, "group".** "Region" is the word of the format and of the code: on a
   road network it would be a place on the ground. No key of a path and no multiple of chance is on
   the page.
-- **A circle of many small groups is counted by what it holds,** and says so: `2,731 small groups`.
+- **A circle of many small groups is counted by what it holds,** and says so: `2,731 small groups`
+  over its nodes, or `2,731` over `groups` where there is less room. On one line the short form was
+  as wide as the circle, which then said nothing at the first view of web-google.
+- **What nobody computed is said, not guessed.** The first sentence of the panel ends with `The
+  strength of the groups and of their splits was not computed.` until the numbers are there
+  (#456). With them it says of the whole map, and of a group, whether its split is weak and how
+  many bits describe the links with it and without. The caption says how many groups on the screen
+  have a weak split.
 
 ## The selection
 
@@ -200,7 +214,8 @@ where there is one.** Not a banner over an empty map: that reads as a map of not
 - **On a software renderer a map at rest is the same as on a graphics card:** every node and every
   name. Only while it moves it has half the resolution and the first 2,400 nodes, by importance. A
   fixed limit at rest makes the map false: with 600 nodes, roadNet-CA at zoom 9 shows 553 of the
-  3,619 in view, and groups lose their shape. The 2,400 comes from an exploratory run (#77 confirms it).
+  3,619 in view, and groups lose their shape. The 2,400 comes from an exploratory run (#77
+  confirms it).
 - A line above the map says it: "Drawing without graphics acceleration: the picture is coarser
   while it moves." It has its own room, so it hides no name.
 
@@ -237,6 +252,50 @@ each run. Papers and scripts have no browser. Its page in `preview/` comes first
   and not `--no-cache`: the result is part of the file and no cache.
 - **`compact --drop-results` makes the graph alone,** to give away. It is an option of `compact`,
   which writes a copy already, and not of `export`, whose output is a table of edges.
+
+---
+
+# How a table is read
+
+What the file decides is said, and what it does not decide is refused or said with the option for
+the opposite. The page is D11 of `preview/own-data.md`.
+
+- **The summary always has a line `header`.** A first line read as a row, or a first row read as
+  names, is one node less or two more, and no figure shows it. The option for the opposite is
+  under it only where the words of the file do not decide: a note that is always there is not
+  read.
+- **An end of the first line that is an end again makes it a row, before its other columns are
+  looked at.** In `anna,bruno,12 / bruno,carla,7` the ends say more than a third column.
+- **A weight written `1.500` in every row is refused, and not read as one of the two.** A sum
+  that is 1,000 times too small looks like a sum. One value that decides, `1.234,56` or `12.5`,
+  decides for the column.
+- **A date in the form of a country is refused with the formats that read it,** both when both
+  do. The engine never takes the more frequent one.
+- **Where two marks can separate a table, one is taken only by a sign that it alone has, and else
+  the file is refused with every one of them,** and what the columns are by each. A program that
+  separates with semicolons writes `Surname, Name` and `Date, Time` without quotes, and by the comma
+  the graph has as many rows, of halves of names. So one name of a pair, or `time`, is no sign, nor
+  that one mark gives every line as many columns: one malformed row would choose it. A refusal
+  costs one more command, a wrong graph the trust of its reader.
+- **The signs have two strengths.** Two of a kind that disagree are a refusal, and a weak one never
+  speaks against a strong one. That a first line has one mark alone is weak: a title has a comma
+  too, and `anna bruno 1,50` has one in its amount. Without it, though, a list of payments with a
+  comma in one note was refused, and that is what a bank writes most.
+- **No mark separates inside a bracket that is open where an end of an edge would close.** NetworkX
+  writes `1 2 {'weight': 3, 'year': 2020}`, whose commas are as regular as those of a table. A
+  bracket decides it for names as for integers, and for a `;` in the text of an attribute.
+- **`10.0` is 10 in both columns or in none.** The source and the target name the same nodes, and
+  the decision of one column alone made two nodes of one.
+- **A title is refused, and not passed over.** Whether the lines above a table matter is for its
+  owner to say; the refusal has the number of them.
+- **The result shows the sum and the range of the weight.** They are what a person knows of such a
+  table before it is read. The mark that the numbers were read by is not enough: who does not
+  doubt it does not look.
+- **The graph says how it was read, not only the summary.** A script prints no summary, and the
+  graph is what stays.
+- **Names that say a direction are in English.** In another language two words are as often the
+  two sides of one tie; the line of the direction has the option.
+- **`--header yes|no`, one option with a value,** and not `--no-header`: the opposite has a name.
 
 ---
 

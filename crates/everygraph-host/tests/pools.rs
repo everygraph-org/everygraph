@@ -16,8 +16,8 @@ use std::time::{Duration, Instant};
 use everygraph_core::Memory;
 use everygraph_engine::planner::{self, Request};
 use everygraph_engine::run::{self, Session};
-use everygraph_format::container::Container;
 use everygraph_host::{DataParts, GraphFile};
+use everygraph_io::MmapSource;
 
 const NODES: u32 = 200_000;
 
@@ -55,10 +55,11 @@ fn a_call_from_open_to_keep_never_starts_the_global_pool() {
     // The file is written as a build writes it, on its own pool.
     let path = everygraph_core::par::in_call(ring).unwrap();
     let memory = Memory::unlimited();
-    let (handle, map) = everygraph_host::map(&path).unwrap();
-    let file = GraphFile::open(map, Some((path.clone(), handle)), &memory).unwrap();
+    let (on, file) = everygraph_host::map::<MmapSource>(&path).unwrap();
+    let file = GraphFile::open(file, Some((path.clone(), on)), &memory).unwrap();
     let op = everygraph_engine::call("pagerank", []).unwrap();
-    let parts = DataParts::of(&file, None, &op, &memory).unwrap();
+    let mut parts = DataParts::of(&file, None, &op).unwrap();
+    parts.open(&memory).unwrap();
     let root = planner::process_ledger(1 << 40, everygraph_io::PAGES).unwrap();
     let mut session = Session::new();
     let machine = everygraph_host::machine(None);
@@ -76,7 +77,7 @@ fn a_call_from_open_to_keep_never_starts_the_global_pool() {
     )
     .unwrap();
     everygraph_host::keep(&file, &op, &output, None, &grant.memory()).unwrap();
-    let kept = Container::open(everygraph_host::map(&path).unwrap().1).unwrap();
+    let (_, kept) = everygraph_host::map::<MmapSource>(&path).unwrap();
     let results = everygraph_format::container::RESULTS;
     assert!(
         kept.entries().iter().any(|e| e.name.starts_with(results)),

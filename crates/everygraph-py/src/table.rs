@@ -21,7 +21,7 @@ use arrow_schema::ffi::FFI_ArrowSchema;
 use arrow_schema::{ArrowError, DataType, Field, Schema, SchemaRef};
 use everygraph_core::{Memory, MemoryError, MemoryKind, NodeArray, Reservation};
 use everygraph_host::message;
-use everygraph_host::table::{Cells, Nodes, Read, WriteError, write_rows};
+use everygraph_host::table::{Cells, Nodes, Read, WriteError, write_rows, written_from};
 use everygraph_ingest::ids::DictionaryError;
 use everygraph_io::table::{Format, TableError, Type};
 use everygraph_kernels::result::{First, Validity};
@@ -398,10 +398,18 @@ impl Table {
             Some(Column::Ids(..)) => {
                 Err(PyValueError::new_err(format!("{name} holds identifiers")))
             }
-            None => Err(PyValueError::new_err(format!(
-                "this table has no column {name}: its columns are {}",
-                self.names.join(", ")
-            ))),
+            None => {
+                let columns = self.names.join(", ");
+                // A table of a directed graph has these.
+                let of_direction = ["in_degree", "out_degree"].contains(&name);
+                Err(PyValueError::new_err(match of_direction {
+                    true if !self.graph.file().directed() => format!(
+                        "this graph is undirected, so there is no {name}: its columns are \
+                         {columns}. Read it again with directed=True"
+                    ),
+                    _ => format!("this table has no column {name}: its columns are {columns}"),
+                }))
+            }
         }
     }
 }
@@ -628,14 +636,13 @@ impl Table {
                     false
                 }
             };
-            write_rows(
-                (&path, format),
-                &nodes,
-                memory,
-                (&columns, self.rows),
-                signal,
-            )
-            .map_err(|e| match e {
+            let rows = (&columns[..], self.rows);
+            let holds = written_from(format, &nodes, rows).map_err(ids)?;
+            let written = self.graph.with_table(&holds, |budget| {
+                let memory = Memory::from(Arc::clone(budget));
+                write_rows((&path, format), &nodes, &memory, rows, signal)
+            })?;
+            written.map_err(|e| match e {
                 WriteError::Table(TableError::Io(e)) => failed(e),
                 WriteError::Table(TableError::Memory(e)) => error::budget(&e, budget).into(),
                 WriteError::Ids(e) => ids(e),

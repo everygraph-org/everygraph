@@ -10,13 +10,14 @@ use std::ops::Add;
 
 use everygraph_core::{ByteSink, Memory, MemorySource};
 use everygraph_map::egmap::{
-    Amount, EgmapError, Element, Extent, KnownLayer, Layer, LayerType, LayoutKind, Level, Line,
-    MapInfo, MapWriter, Measure, MeasureKind, Metadata, Node, Origin, Region, RegionKind, Source,
-    Step, Tile, TimeUnit, Values, Window, tile_id,
+    Amount, EgmapError, Element, Extent, KnownLayer, Layer, LayerType, LayoutKind, Level, MapInfo,
+    MapWriter, Measure, MeasureKind, Metadata, Node, Origin, Region, RegionKind, Source, Step,
+    Tile, TimeUnit, Values, Weight, Window, tile_id,
 };
 use everygraph_oracle::rng::SplitMix64;
 
-use super::labels::{ends, key};
+use super::hues::NEUTRAL;
+use super::labels::ends;
 use super::tree::{Drawn, ROOT, Tree, is_new};
 use super::{Disc, RULE, sort_strings};
 
@@ -157,7 +158,7 @@ impl Map {
         for (i, (name, data)) in self.arrays.iter().rev().enumerate() {
             if i == 1 {
                 w.add_tiles(self.tiles.len(), |t| {
-                    Ok::<_, EgmapError>(Some(self.tiles[t].clone()))
+                    Ok::<_, EgmapError>(self.tiles[t].clone())
                 })?;
             }
             w.begin_array(
@@ -200,6 +201,7 @@ pub fn metadata(nodes: u64, edges: u64) -> Metadata {
                 column: None,
                 key: Some([0x1B; 16]),
             },
+            weight: Some(Weight::Pairs),
             layout: LayoutKind::NestedDiscs,
             engine: "everygraph 0.0.0".into(),
             seed: 0,
@@ -209,12 +211,12 @@ pub fn metadata(nodes: u64, edges: u64) -> Metadata {
             Level {
                 modularity: Some(0.71),
                 baseline: Some(1e-3),
-                weak: false,
+                weak: Some(false),
             },
             Level {
                 modularity: Some(-0.25),
                 baseline: None,
-                weak: true,
+                weak: None,
             },
         ],
         layers: BTreeMap::new(),
@@ -387,19 +389,25 @@ pub fn corners(side: u32, z: u8) -> Map {
         x: disc.0,
         y: disc.1,
         r: disc.2,
+        name: 0,
+        merged: 0,
         nodes: nodes.into(),
         kind: RegionKind::Community,
-        colour: 1,
+        colour: 0,
         depth: 1,
         zmin: 0,
         z_nodes: Some(z),
+        z_on: None,
+        z_full: None,
         z_top: None,
+        z_edge: None,
         z_off: None,
     };
     let region = Region {
         z_off: ends(&region, nodes.into()),
         ..region
     };
+    map.tiles[0].strings.push(String::new());
     map.tiles[0].regions.push(region);
     let mut rng = SplitMix64::new(42);
     for (v, [x, y]) in (0..).zip(places) {
@@ -410,16 +418,16 @@ pub fn corners(side: u32, z: u8) -> Map {
             let mut t = Tile::new(z, at(x, dx), at(y, dy));
             t.cover = 1;
             t.regions.push(region);
-            t.strings.push(name.into());
+            t.strings = vec![String::new(), name.into()];
             t.nodes.push(Node {
                 id: v,
                 region: 1,
                 x,
                 y,
                 r: 2.0 / (256.0 * n as f32),
-                name: 0,
+                name: 1,
                 degree: 0,
-                colour: 1,
+                colour: 0,
                 zmin: z,
                 z_on: None,
                 z_below: None,
@@ -632,6 +640,7 @@ pub fn map_of(tree: &Tree, pairs: &[Pair], shape: Shape) -> Map {
         set_names(&mut map, names);
     }
     if shape.groups {
+        map.metadata.source.weight = None;
         map.metadata.source.hierarchy = Origin::Column {
             name: "city".into(),
             digest: Some([0x33; 32]),
@@ -1141,44 +1150,6 @@ pub fn choose(map: &mut Map) {
     ]);
 }
 
-/// The lines of each region, each with its first quarter, from the tiles that have the most.
-pub fn lines_of(tiles: &[Tile]) -> BTreeMap<u32, Vec<(String, u8)>> {
-    let mut lines: BTreeMap<u32, Vec<(String, u8)>> = BTreeMap::new();
-    for t in tiles {
-        for of in t.lines.chunk_by(|a, b| a.region == b.region) {
-            let on = lines
-                .entry(t.regions[of[0].region as usize].id)
-                .or_default();
-            if on.len() < of.len() {
-                let text = |l: &Line| (t.strings[l.text as usize].clone(), l.z_on);
-                *on = of.iter().map(text).collect();
-            }
-        }
-    }
-    lines
-}
-
-/// Puts into each tile those of `lines` that it holds, by its regions as they are now.
-pub fn put_lines(tiles: &mut [Tile], lines: &BTreeMap<u32, Vec<(String, u8)>>) {
-    for t in tiles {
-        t.lines.clear();
-        for (row, g) in (0..).zip(&t.regions) {
-            let on = lines.get(&g.id).into_iter().flatten();
-            let on = on.filter(|(_, z_on)| *z_on <= 4 * t.z + 1);
-            let off = g.z_off.is_some_and(|off| off + 2 <= 4 * t.z);
-            for (text, z_on) in on.filter(|_| !off) {
-                t.strings.push(text.clone());
-                t.lines.push(Line {
-                    region: row,
-                    text: t.strings.len() as u32 - 1,
-                    z_on: *z_on,
-                });
-            }
-        }
-        sort_strings(t);
-    }
-}
-
 /// The summary of `map` under `k` nodes: no node or link, no name of a node, and no
 /// fingerprint (§ 7).
 pub fn summary(mut map: Map, k: u32) -> Map {
@@ -1221,37 +1192,35 @@ pub fn summary(mut map: Map, k: u32) -> Map {
     let other = map.info.regions as usize - 1;
     map.u8s("regions.kind")[other] = RegionKind::Other.code();
     map.u32s("regions.merged")[other] = 3;
-    let parents = map.u32s("regions.parent").clone();
     let named = map.arrays.contains_key("regions.name.bytes");
     // Without the nodes, the label of a region lasts as long as there is room for it.
-    let mut lines = lines_of(&map.tiles);
-    if !named {
-        // One line, the key, in the place of the names of the main members.
-        for (&g, on) in &mut lines {
-            let first = parents
-                .iter()
-                .skip(1)
-                .position(|&p| p == parents[g as usize]);
-            let kind = RegionKind::from(map.u8s("regions.kind")[g as usize]);
-            on.truncate(1);
-            on[0].0 = key(kind, g - first.unwrap() as u32, 3);
-        }
-    }
     for t in &mut map.tiles {
         t.nodes.clear();
+        let none = t.strings.len() as u32;
+        t.strings.push(String::new());
         for g in &mut t.regions {
             g.z_nodes = None;
             if g.id as usize == other {
-                (g.kind, g.colour) = (RegionKind::Other, 5);
+                (g.kind, g.merged, g.colour) = (RegionKind::Other, 3, NEUTRAL);
+                // What it says now may have no room.
+                (g.z_on, g.z_full, g.z_top, g.z_edge) = (None, None, None, None);
+            }
+            if !named || g.merged > 0 {
+                g.name = none;
+            }
+            if g.merged == 0 && t.strings[g.name as usize].is_empty() {
+                g.z_full = None;
             }
             g.z_off = ends(g, map.info.nodes);
         }
+        sort_strings(t);
     }
-    put_lines(&mut map.tiles, &lines);
     map.tiles.retain(is_new);
     let deepest = map.tiles.iter().map(|t| t.z).max().unwrap();
     for g in map.tiles.iter_mut().flat_map(|t| &mut t.regions) {
-        g.z_top = g.z_top.filter(|&q| q <= 4 * (deepest + 4));
+        for q in [&mut g.z_on, &mut g.z_full, &mut g.z_top, &mut g.z_edge] {
+            *q = q.filter(|&q| q <= 4 * (deepest + 4));
+        }
     }
     map.drawn = Drawn::default();
     map

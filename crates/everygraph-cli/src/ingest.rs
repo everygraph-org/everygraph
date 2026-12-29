@@ -17,17 +17,24 @@ use std::time::Instant;
 use everygraph_core::{Budget, Memory, MemoryReport, par, untracked};
 use everygraph_engine::planner::{self, Origin, Refusal};
 use everygraph_engine::run::run_json;
-use everygraph_format::container::Provenance;
+use everygraph_engine::weights::Total;
+use everygraph_format::container::{Container, Provenance};
 use everygraph_host::Opens;
 use everygraph_host::build::{self, Admitted, Asked, AskedRun, PrepareError, Prepared, shown};
 use everygraph_host::message::{self, PythonCall};
+use everygraph_host::reading::weight_document;
 use everygraph_host::render::{Event, MadeReport, Surface, changes, render};
 use everygraph_host::text::python_string;
-use everygraph_ingest::build::{BuildError, BuildPhase, Duplicates, Progress, Report, SelfLoops};
+use everygraph_ingest::build::{
+    BuildError, BuildPhase, Duplicates, Progress, Report, SelfLoops, Silent,
+};
 use everygraph_ingest::native::{
     self, Call, Held, Job, JobError, Leftover, Spec, StaleScratch, WriteError,
 };
-use everygraph_ingest::text::{IdType, OnInvalid, TextOptions, TimeUnit};
+use everygraph_ingest::text::{
+    Decimal, Delimiter, Header, IdType, OnInvalid, TextOptions, TimeFormat, TimeUnit,
+};
+use everygraph_io::FileSource;
 use everygraph_kernels::result::RunFacts;
 use serde_json::{Map, Value, json};
 
@@ -80,6 +87,18 @@ pub(crate) struct Args {
     #[arg(long, value_parser = PossibleValuesParser::new(["s", "ms", "us", "ns"])
         .map(|s| TimeUnit::named(&s).expect("each value names a unit")))]
     time_unit: Option<TimeUnit>,
+    #[arg(long, value_name = "FORMAT", value_parser = time_format)]
+    time_format: Option<TimeFormat>,
+    #[arg(long, value_parser = PossibleValuesParser::new(["yes", "no"])
+        .map(|s| if s == "yes" { Header::Present } else { Header::Absent }))]
+    header: Option<Header>,
+    #[arg(long, value_name = "N", default_value_t = 0, hide_default_value = true)]
+    skip_lines: u64,
+    #[arg(long, value_name = "MARK", value_parser = separator)]
+    separator: Option<Delimiter>,
+    #[arg(long, value_parser = PossibleValuesParser::new([".", ","])
+        .map(|s| Decimal::named(&s).expect("each value names a mark")))]
+    decimal: Option<Decimal>,
     #[arg(long)]
     no_comments: bool,
     #[arg(long)]
@@ -101,6 +120,18 @@ impl Args {
             let what = "--time-unit is the unit of a time column: name it with --time.";
             return Err(failure::usage(what.to_owned(), "ingest"));
         }
+        if self.time_format.is_some() && self.time.is_none() {
+            let what = "--time-format is the form of a time column: name it with --time.";
+            return Err(failure::usage(what.to_owned(), "ingest"));
+        }
+        if self.time_format.is_some() && self.time_unit.is_some() {
+            let what = "--time-format is of dates and --time-unit of numbers: give one of them.";
+            return Err(failure::usage(what.to_owned(), "ingest"));
+        }
+        if self.decimal.is_some() && self.weight.is_none() {
+            let what = "--decimal is the mark in the numbers of a weight: name it with --weight.";
+            return Err(failure::usage(what.to_owned(), "ingest"));
+        }
         Ok(())
     }
 
@@ -117,6 +148,11 @@ impl Args {
                 weight: self.weight.clone(),
                 time: self.time.clone(),
                 time_unit: self.time_unit,
+                time_format: self.time_format,
+                header: self.header.unwrap_or_default(),
+                skip_lines: self.skip_lines,
+                delimiter: self.separator.unwrap_or_default(),
+                decimal: self.decimal,
                 ids: self.ids,
                 comments: !self.no_comments,
                 on_invalid: match self.skip_invalid {
@@ -144,6 +180,17 @@ impl Args {
     }
 }
 
+/// The separator that `--separator` names.
+fn separator(name: &str) -> Result<Delimiter, String> {
+    Delimiter::named(name).ok_or_else(|| "one mark, such as ;, or the word tab or space".to_owned())
+}
+
+/// The format that `--time-format` gives.
+fn time_format(text: &str) -> Result<TimeFormat, String> {
+    TimeFormat::new(text)
+        .ok_or_else(|| "a day, a month and a year, such as %d/%m/%Y or %d/%m/%Y %H:%M".to_owned())
+}
+
 /// Runs the command; returns the exit status.
 pub(crate) fn main(args: &Args) -> u8 {
     run(args, &everygraph_host::machine(None))
@@ -160,26 +207,36 @@ FILE is a text (CSV, TSV or spaces; plain, .gz or .zst) or Parquet: a file, a fo
 of files, or a pattern between quotes (\"transfers/day=2024-*/*.parquet\").
 
 Options
-  --source COLUMN       the source column (default: from, source or src, else the
-                        first)
-  --target COLUMN       the target column (default: to, target or dst, else the
-                        second)
+  --source COLUMN       the source column (default: the first of two names that
+                        say a direction, as from and to, or payer and payee;
+                        else the first column)
+  --target COLUMN       the target column (default: the other of the two, else the
+                        second column)
   --weight COLUMN       a weight column, stored with the edges
   --time COLUMN         a time column, stored with the edges
   --time-unit s|ms|us|ns    the unit of its numbers since 1970 (default: none,
                         whole numbers stay as they are written)
+  --time-format FORMAT  the form of its dates when that is not ISO 8601, as
+                        %d/%m/%Y or \"%m/%d/%y %I:%M %p\"
+  --decimal .|,         the mark before the decimals of the weight (default: as its
+                        numbers say)
   --nodes FILE          a table of nodes, when FILE is Parquet: each of its
                         identifiers is a node, also without an edge
   --node-id COLUMN      its column of identifiers (default: id, node, else the
                         first)
   --directed            the edges have a direction
   --undirected          they do not (default unless a comment at the head says
-                        directed, or the columns are named from/to)
+                        directed, or the names of the two columns do)
   --self-loops drop|keep    edges from a node to itself (default: drop)
   --duplicates events|collapse|sum
                         repeated edges (default: events)
   --ids auto|uint64|int64|string
                         how identifiers are read (default: auto)
+  --header yes|no       whether the first line names the columns (default: as its
+                        words say)
+  --skip-lines N        pass over the first N lines, as a title above the table
+  --separator MARK      what is between two columns: a mark, as ;, or the word tab
+                        or space (default: as the first lines say)
   --no-comments         read the lines at the head that start with # or % as rows
   --skip-invalid        leave out the rows that are not valid, and count them
   --out FILE            where the graph goes (default: NAME.eg beside FILE)
@@ -203,11 +260,23 @@ fn run(args: &Args, machine: &planner::Machine) -> Result<u8, Failure> {
     // The input is opened and sampled in a budget of its own, until the build is admitted.
     let asked = request(args, machine)?;
     let limits = (asked.1, machine.memory.map(|m| m.total()));
-    let opening = Budget::new(build::opening(asked.1)).with_pages(everygraph_io::PAGES);
-    let opening = Memory::from(Arc::new(opening));
+    let within = Budget::new(build::opening(asked.1)).with_pages(everygraph_io::PAGES);
+    let within = Arc::new(within);
+    let opening = Memory::from(Arc::clone(&within));
+    let unread = |e| match e {
+        BuildError::Budget(not) => {
+            let from = (asked.0.memory).map_or(Origin::Default, |(_, from)| from);
+            let budget = (asked.1, from);
+            refused(
+                args,
+                &build::not_opened(&not, &within, budget, None, machine.memory),
+            )
+        }
+        e => failure::build(&read, limits, None, e),
+    };
     let mut prepared = build::prepare(&read, &opening).map_err(|e| match e {
         PrepareError::Open(path, e) => failure::io("read", &path, &e),
-        PrepareError::Read(e) => failure::read(&read, limits, e),
+        PrepareError::Read(e) => unread(e),
         PrepareError::Refused(message) => Failure::of_class(*message),
     })?;
     let output = args
@@ -233,7 +302,9 @@ fn run(args: &Args, machine: &planner::Machine) -> Result<u8, Failure> {
     failure::can_create(&output)?;
     let root = build::scratch_root(args.temp_dir.as_deref(), &output);
     let ran_on = RanOn::now(&prepared.beside, Some(&root), machine.pages.page);
-    let plan = IngestPlan::new(args, &prepared, machine, asked, &opening, (&output, &root))?;
+    // No one handles a signal yet: an interrupt ends the process.
+    let sample = prepared.sample(&opening, &Silent).map_err(unread)?;
+    let plan = IngestPlan::new(args, &prepared, machine, asked.0, sample, (&output, &root))?;
     if args.dry_run {
         return dry_run(args, &prepared, &plan, &output);
     }
@@ -249,7 +320,7 @@ fn run(args: &Args, machine: &planner::Machine) -> Result<u8, Failure> {
     // The build takes its budget from the process's ledger in one reservation (ADR 0031,
     // "The guarantee of memory").
     let ledger = planner::process_ledger(limits.0, everygraph_io::PAGES)
-        .map_err(|e| failure::overrun("ingest", limits, &e, None, false))?;
+        .map_err(|e| failure::overrun("ingest", limits, &e, false))?;
     let long = plan.long(args, &prepared);
     let text = plan.text(args, &prepared, err, long);
     let admitted =
@@ -326,7 +397,7 @@ fn up_to_date(
     let asked = Machine::probe().budget(args.common.memory.as_ref());
     let asked = asked.map_err(Failure::on_existing_file)?;
     let (graph, _budget) = crate::graph::open(output, &asked, |file| {
-        Opens::default().planned(file, ("ingest", false), false)
+        Opens::default().planned(file, "ingest", false)
     })?;
     let name = |p: &Path| {
         p.file_name()
@@ -360,6 +431,7 @@ fn up_to_date(
             "dropped": {},
             "kept": kept,
             "elapsed_seconds": started.elapsed().as_secs_f64(),
+            "read": prepared.reading.document(),
         });
         output::document(&document).map_err(Failure::on_existing_file)?;
     }
@@ -378,7 +450,7 @@ pub(crate) fn call(args: &Args) -> Call {
 /// The failure of `refusal`, of the build of `args` before any work of it.
 pub(crate) fn refused(args: &Args, refusal: &Refusal) -> Failure {
     let python = args.asked().again();
-    failure::refused(refusal, PythonCall::Read(&python), &args.input)
+    failure::refused(refusal, PythonCall::Written(&python), &args.input)
 }
 
 /// The detail of a kept phase's line: what it made.
@@ -463,7 +535,10 @@ fn dry_run(args: &Args, input: &Prepared, plan: &IngestPlan, output: &Path) -> R
             style.dim("phases"),
             style.dim("result"),
             output.display(),
-            crate::plan::dry_run_end(refusal.is_none(), "the same command without --dry-run"),
+            crate::plan::dry_run_end(
+                refusal.is_none().then_some("the same command without --dry-run"),
+                input.compressed(),
+            ),
         ));
         output::print(&text)?;
         if let Some(refusal) = &refusal {
@@ -514,7 +589,6 @@ impl Run<'_> {
         if !self.job.kept(BuildPhase::Reading) {
             self.lines.begin(BuildPhase::Reading, None);
         }
-        let guessed = prepared.plain_bytes();
         let sample = in_pool(admitted.plan.threads(), || {
             prepared.copied(self.job, &admitted, opening, &self.lines)
         });
@@ -524,16 +598,14 @@ impl Run<'_> {
         drop(admitted);
         let sample = sample.map_err(|e| self.end(e, self.plan.budget()))?;
         let again = self.plan.again(self.args, prepared, sample)?;
-        (prepared.admit(&again, ledger))
-            .map_err(|refused| self.refused(prepared, refused.refusal, Some(guessed)))
+        (prepared.admit(&again, ledger)).map_err(|refused| self.refused(prepared, refused.refusal))
     }
 
-    /// Ends the job after `refusal`, of its build once it has its plain text, which was
-    /// `guessed` before.
-    fn refused(&self, prepared: &Prepared, refusal: Refusal, guessed: Option<u64>) -> Failure {
+    /// Ends the job after `refusal`, of its build once it has its plain text.
+    fn refused(&self, prepared: &Prepared, refusal: Refusal) -> Failure {
         let (input, python) = (&self.args.input, self.args.asked().again());
-        let asked = PythonCall::Read(&python);
-        let (refusal, document) = prepared.refused(refusal, asked, input, guessed);
+        let asked = PythonCall::Written(&python);
+        let (refusal, document) = prepared.refused(refusal, asked, input);
         self.failed(failure::refusal(&refusal, &document, input), true)
     }
 
@@ -621,7 +693,7 @@ impl Run<'_> {
             )
         });
         let (written, report) = written.map_err(|e| match checkpoint.refusal() {
-            Some(refusal) => self.refused(prepared, refusal.clone(), None),
+            Some(refusal) => self.refused(prepared, refusal.clone()),
             None => self.end(e, checkpoint.last().budget()),
         })?;
         let bytes = match written {
@@ -629,13 +701,20 @@ impl Run<'_> {
             native::Written::Memory(b) => b.len() as u64,
         };
         let elapsed = self.started.elapsed().as_secs_f64();
-        let changed = changes(&report, prepared.reader.layout(), &args.input);
+        // The graph is there: what cannot be read of it now is not said.
+        let weights = FileSource::open(output).map(Container::open);
+        let weights = (weights.ok().and_then(Result::ok))
+            .and_then(|file| Total::of(&file, &memory).ok().flatten());
+        let layout = prepared.reader.layout();
+        let changed = changes(&report, layout, &args.input, weights.as_ref());
         result_block(output, bytes, &report, changed, elapsed, self.style);
         let last = checkpoint.last();
         let (on, asked) = (last.threads(), last.threads_asked());
         if args.common.json {
             let kept: Vec<&str> = job.found().kept.iter().map(|p| p.name()).collect();
             let mut document = file_document(job.id(), output, bytes, &report, &kept, elapsed);
+            document["read"] = prepared.reading.document();
+            document["weight"] = weights.as_ref().map(weight_document).into();
             document["written"] = native::written(&job.wrote(), report.edges);
             document["run"] = self.facts(on, &budget);
             output::document(&document).map_err(|failure| failure.written(output))?;

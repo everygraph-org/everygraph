@@ -3,7 +3,7 @@
 //! Files whose framing breaks a rule of §§ 2, 4 and 5.1: the header, the directories, the
 //! section table, the chunk indexes and the tiles' own frames.
 
-use everygraph_map::egmap::{Node, RegionKind, Tile};
+use everygraph_map::egmap::{Node, Region, RegionKind, Tile};
 
 use super::fixtures::{OTHER, Refused, alone, full, small};
 use super::map::{bare, chunk_of, summary};
@@ -249,7 +249,7 @@ fn head(file: &[u8]) -> Refused {
         f[table + 8..table + 12].copy_from_slice(&[1, 0, 0, 0]);
     });
     edited("section-table-after", OTHER, &|f| {
-        f[table + 10] = 3;
+        f[table + 10] = 4;
         f[96] = 0;
     });
     edited("reserved-bytes", "reserved", &|f| {
@@ -355,7 +355,7 @@ fn tiles(small: &Raw) -> Refused {
         edit(&mut raw.tiles[0].1);
         out.push((format!("whole-{name}"), what, raw.build()));
     };
-    edited("tile-of-another-version", OTHER, &|t| t[6] = 3);
+    edited("tile-of-another-version", OTHER, &|t| t[6] = 2);
     edited(
         "tile-region-past-the-table",
         "the map does not have",
@@ -375,9 +375,13 @@ fn tiles(small: &Raw) -> Refused {
     edited("tile-strings-length", "the length its strings give", &|t| {
         let mut tile = Tile::decode(t).unwrap();
         // The last string ends at byte 1 of 8, and the block says that it has 16.
-        tile.strings = vec!["a".into()];
-        tile.lines.iter_mut().for_each(|l| l.text = 0);
-        tile.nodes.iter_mut().for_each(|v| v.name = 0);
+        let is_named = |g: &Region| !tile.strings[g.name as usize].is_empty();
+        let names: Vec<u32> = tile.regions.iter().map(|g| is_named(g).into()).collect();
+        for (g, name) in tile.regions.iter_mut().zip(names) {
+            g.name = name;
+        }
+        tile.strings = vec![String::new(), "a".into()];
+        tile.nodes.iter_mut().for_each(|v| v.name = 1);
         *t = tile.encode().unwrap();
         let len = t.len() - 16 - 8;
         t[len] += 8;

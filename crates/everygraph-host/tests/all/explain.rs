@@ -429,7 +429,7 @@ fn a_plan_in_memory_at_the_default_budget() {
         masked(&text(&p, Surface::Python)),
         "\
 Plan for ranking() on com-orkut.eg
-  fits     peak # of 39.9 GB budget (default)
+  fits     peak # of 38.9 GB budget (default)
   plan     in memory — the graph fits the memory budget
 
   1  keep per-node state  memory  98.5 MB
@@ -458,7 +458,7 @@ Plan for ranking() on com-orkut.eg
         shape(
             "\
 Plan for pagerank() on com-orkut.eg
-  fits     peak 172 MB of 39.9 GB budget (default)
+  fits     peak 172 MB of 38.9 GB budget (default)
   plan     in memory — the graph fits the memory budget
 
   1  keep per-node state              memory            98.9 MB
@@ -614,7 +614,7 @@ fn a_plan_that_builds_the_in_lists_lists_both_stages() {
         masked(&text(&p, Surface::Python)),
         "\
 Plan for ranking() on twitter-2010.eg
-  fits     peak 13.1 GB of 39.9 GB budget (default)
+  fits     peak 13.1 GB of 38.9 GB budget (default)
   plan     in memory — the graph fits the memory budget
 
   1  keep per-node state              memory  1.3 GB
@@ -649,7 +649,7 @@ Plan for ranking() on twitter-2010.eg
         shape(
             "\
 Plan for pagerank() on twitter-2010.eg
-  fits     peak 13.1 GB of 39.9 GB budget (default)
+  fits     peak 13.1 GB of 38.9 GB budget (default)
   plan     in memory — the graph fits the memory budget
 
   1  keep per-node state              memory             1.3 GB
@@ -905,7 +905,7 @@ fn a_state_that_grows_with_the_entries_is_counted_per_holder() {
         masked(&text(&p, Surface::Python)),
         "\
 Plan for grouping() on com-orkut.eg
-  fits     peak # of 39.9 GB budget (default)
+  fits     peak # of 38.9 GB budget (default)
   plan     in memory — the graph fits the memory budget
 
   1  keep per-node state  memory  9.1 GB
@@ -941,7 +941,7 @@ fn the_plan_of_communities_bounds_only_its_quotient_graphs() {
         shape(
             "\
 Plan for communities() on com-orkut.eg
-  fits     peak 4.3 GB of 39.9 GB budget (default)
+  fits     peak 4.3 GB of 38.9 GB budget (default)
   plan     in memory — the graph fits the memory budget
 
   1  keep per-node state  memory  4.2 GB
@@ -1368,7 +1368,6 @@ fn a_plan_decided_after_counting_says_what_it_counts() {
         Surface::Python,
         &message::Refused {
             document: &refused,
-            held_elsewhere: None,
             operation: "counting",
             graph: "g.eg",
         },
@@ -1584,57 +1583,11 @@ fn the_forms_of_section_10() {
     assert!(!text(&p, Surface::Python).contains("known"));
 }
 
-/// An operation whose state has no bound, as an experimental entry may declare; it is
-/// only planned here.
-mod loose {
-    use everygraph_core::Memory;
-    use everygraph_kernels::edge_map::{Error, Source};
-    use everygraph_kernels::operation::{
-        Args, Bytes, Category, ColumnSpec, Entry, First, Holder, Kernel, KernelInput, Output, Pass,
-        ResultColumnType, Returns, Schema, Times, Work,
-    };
-
-    pub(super) static LOOSE: Entry = Entry::new(
-        "loose",
-        Category::Structure,
-        "state of no bound",
-        Returns::Fixed(Schema::nodes(
-            &[ColumnSpec::new("loose", ResultColumnType::U32, "a toy")],
-            First::Highest("loose"),
-        )),
-        |_, _| {
-            Work::one(
-                "search",
-                vec![
-                    Holder::exact("per-node state", Bytes::nodes(24), &[]),
-                    Holder::unknown("anything", &[]),
-                ],
-                1,
-                vec![Pass::mixed("rounds", Times::Open("rounds that double"))],
-            )
-        },
-        &Loose,
-    );
-
-    struct Loose;
-
-    impl Kernel for Loose {
-        fn run<S: Source>(
-            &self,
-            _: &Args,
-            _: &KernelInput<'_, '_, '_, S>,
-            _: &Memory,
-        ) -> Result<Output, Error> {
-            Err(Error::Invalid("only planned"))
-        }
-    }
-}
-
 /// A plan without a bound shows its stages: its holder says `no bound` and its stage
 /// `at least`, and the `fits` line names the budget's origin.
 #[test]
 fn a_plan_without_a_bound_shows_its_stages() {
-    let call = loose::LOOSE.call([]).unwrap();
+    let call = declared::SEARCHING.call([]).unwrap();
     let epinions = file(
         "soc-epinions1.eg",
         (75_879, 508_837, 3_044),
@@ -1644,7 +1597,10 @@ fn a_plan_without_a_bound_shows_its_stages() {
     let p = planner::plan(&call, &epinions, &machine(None), &Request::default()).unwrap();
     let text = text(&p, Surface::Python);
     let lines: Vec<&str> = text.lines().collect();
-    assert_eq!(lines[0], "Plan for loose() on soc-epinions1.eg", "{text}");
+    assert_eq!(
+        lines[0], "Plan for searching() on soc-epinions1.eg",
+        "{text}"
+    );
     assert_eq!(
         hidden(lines[1]),
         "  fits     peak at least # of # budget (default): no bound"

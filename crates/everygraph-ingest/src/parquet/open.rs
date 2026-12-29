@@ -8,7 +8,7 @@ use std::num::NonZeroUsize;
 use everygraph_core::{ByteSource, Memory, MemoryKind, Reservation, par, widen};
 
 use super::column::held_alike;
-use super::meta::{self, Footer};
+use super::meta::{self, Field, Footer, Takes};
 use super::pages::{Named, Start, Walk};
 use super::select::{self, Asked, Picked, Table};
 use super::{
@@ -16,12 +16,19 @@ use super::{
     TUNING, Tuning, Value, invalid, unsupported,
 };
 use crate::table::EdgeTable as _;
-use crate::text::{Comments, Compression, Delimiter, Layout, NodesLayout, time_of, weight_of};
+use crate::text::{
+    Comments, Compression, Delimiter, FirstLine, Layout, NodesLayout, time_of, weight_of,
+};
 
 const ONE: NonZeroUsize = NonZeroUsize::MIN;
 
 /// The files that are open at once, or a thread each where these are fewer.
 const AT_ONCE: usize = 256;
+
+/// The threads that a refusal counts, for the page headers that they read at once, and what one
+/// takes with its buffer: few machines have more, and few headers.
+const WALKERS: usize = 256;
+const HEADER: usize = 256;
 
 /// A file that is opened, or that was not yet.
 type OpenedFile = Option<Result<Opened, ParquetError>>;
@@ -61,6 +68,8 @@ impl<F: Files> ParquetTable<F> {
             Opened::of(files, file, asked, options, (tuning, memory))
                 .map_err(|e| e.in_file(files, file))
         };
+        let mut held = Reservation::empty(memory, "Parquet table", MemoryKind::Anonymous);
+        held.try_grow(files.holds())?;
         // The first file of each part settles the columns that the others have.
         let first = Asked::of(options);
         let edges = open(&files, of_nodes, &first)?;
@@ -74,6 +83,11 @@ impl<F: Files> ParquetTable<F> {
             rows: 0,
         });
         let settled = asked_again(options, &layout);
+        // The most that opening the files one after the other holds. The first file of edges is
+        // opened before those of nodes, and waits for them.
+        let waiting = nodes.as_ref().map_or(0, |_| edges.held.bytes());
+        let of_nodes_first = nodes.as_ref().map_or(0, |nodes| waiting + nodes.most);
+        let mut most = held.bytes() + of_nodes_first.max(edges.most);
         let parts = [nodes.as_ref(), Some(&edges)].map(|part| part.map(|part| part.part.clone()));
         let mut firsts = [(of_nodes, Some(edges)), (0, nodes)];
         let [nodes, edges] = parts;
@@ -89,7 +103,8 @@ impl<F: Files> ParquetTable<F> {
             batches: 0,
             most_rows: 0,
             named: Named::default(),
-            held: Reservation::empty(memory, "parquet table", MemoryKind::Anonymous),
+            held,
+            opening: 0,
             on_invalid: options.on_invalid,
             max_problems: options.max_problems,
             step: tuning.step,
@@ -105,7 +120,7 @@ impl<F: Files> ParquetTable<F> {
             ];
             return Err(ParquetError::TwoTypes(types.map(typed)).in_file(&table.files, 0));
         }
-        let mut opening = Reservation::empty(memory, "parquet table", MemoryKind::Anonymous);
+        let mut opening = Reservation::empty(memory, "Parquet table", MemoryKind::Anonymous);
         opening.try_grow(widen(count.min(AT_ONCE) * size_of::<OpenedFile>()))?;
         let mut opened: Vec<OpenedFile> = Vec::with_capacity(count.min(AT_ONCE));
         for start in (0..count).step_by(AT_ONCE) {
@@ -126,17 +141,28 @@ impl<F: Files> ParquetTable<F> {
             for at in 0..opened.len() {
                 let file = start + at;
                 let one = match opened[at].take() {
-                    // It may fit alone, and so each of the next ones.
+                    // It may fit alone, and so each of the next ones, beside the one that waits.
                     Some(Err(ParquetError::Budget(_))) | None => {
-                        opened[at..].fill_with(|| None);
+                        for (next, slot) in opened[at..].iter_mut().enumerate() {
+                            slot.take_if(|_| file + next != of_nodes);
+                        }
                         open(&table.files, file, &settled)
                     }
                     Some(one) => one,
                 }?;
+                // The first of each part was opened before, and is counted.
+                let alone = if file == 0 || file == of_nodes {
+                    0
+                } else {
+                    table.held.bytes() + one.most
+                };
                 let added = table.add(file, one, of_nodes);
-                added.map_err(|e| e.in_file(&table.files, file))?;
+                let added = added.map_err(|e| e.in_file(&table.files, file))?;
+                let waiting = if file < of_nodes { waiting } else { 0 };
+                most = most.max(waiting + alone.max(added));
             }
         }
+        table.opening = (most + opening.bytes()).saturating_sub(table.kept_bytes());
         // On a 32-bit target, a block may need more than an allocation can hold.
         if isize::try_from(table.block_sizes().memory).is_err() {
             return Err(unsupported("a page larger than this machine can address"));
@@ -144,8 +170,9 @@ impl<F: Files> ParquetTable<F> {
         Ok(table)
     }
 
-    /// Adds file `file`, the one after the last, among the first `of_nodes` or after them.
-    fn add(&mut self, file: usize, opened: Opened, of_nodes: usize) -> Result<(), ParquetError> {
+    /// Adds file `file`, the one after the last, among the first `of_nodes` or after them, and
+    /// gives the most that the table and it held at once.
+    fn add(&mut self, file: usize, opened: Opened, of_nodes: usize) -> Result<u64, ParquetError> {
         let nodes = file < of_nodes;
         let part = match &mut self.nodes {
             Some(part) if nodes => part,
@@ -201,8 +228,8 @@ impl<F: Files> ParquetTable<F> {
             room_of(&self.blocks, blocks),
             room_of(&self.starts, starts),
         ];
-        let before = self.kept_bytes();
-        self.held.try_resize(before + grown.iter().sum::<u64>())?;
+        let grown = self.kept_bytes() + grown.iter().sum::<u64>();
+        self.held.try_resize(grown)?;
         grow(&mut self.kept, 1);
         grow(&mut self.blocks, blocks);
         grow(&mut self.starts, starts);
@@ -222,7 +249,7 @@ impl<F: Files> ParquetTable<F> {
         let most = opened.blocks.iter().map(|block| block.rows).max();
         self.most_rows = self.most_rows.max(most.unwrap_or(0));
         self.named = most_named(self.named, opened.named);
-        Ok(())
+        Ok(grown + opened.held.bytes())
     }
 
     /// Rows of all the files.
@@ -282,13 +309,18 @@ fn layout(edges: &Opened, options: &ParquetOptions) -> Layout {
     let mut layout = Layout {
         compression: Compression::None,
         delimiter: Delimiter::Auto,
+        skipped: 0,
+        form: None,
         comments: Comments::default(),
         direction: None,
         header: Some(edges.names.clone()),
+        first_line: FirstLine::Asked,
+        first_row: None,
         columns: edges.names.len(),
         source: picked.source,
         target: picked.target,
         weight: picked.weight,
+        numbers: None,
         time: picked.time,
         times: picked.times,
         kind: None,
@@ -296,6 +328,7 @@ fn layout(edges: &Opened, options: &ParquetOptions) -> Layout {
         ids: picked.ids,
         ids_asked: false,
         ids_note: None,
+        decimal_id: None,
         one_set: false,
         digits: None,
         on_invalid: options.on_invalid,
@@ -338,12 +371,14 @@ struct Opened {
     /// What the row group that names the most identifiers does.
     named: Named,
     /// The ledger's count of the lists.
-    _held: Reservation,
+    held: Reservation,
+    /// The most that opening it takes, with `held`, its row groups walked one after the other.
+    most: u64,
 }
 
 impl Opened {
     /// Opens file `file` of `files`, and picks the columns that are `asked` for, read as
-    /// `options` say.
+    /// `options` say. Where `memory` does not hold that, its error is for all that it takes.
     fn of<F: Files>(
         files: &F,
         file: usize,
@@ -351,10 +386,25 @@ impl Opened {
         options: &ParquetOptions,
         (tuning, memory): (Tuning, &Memory),
     ) -> Result<Self, ParquetError> {
+        let mut takes = Takes::new(memory);
+        let opened = Self::within(files, file, asked, options, (tuning, memory), &mut takes);
+        opened.map_err(|e| takes.failed(e))
+    }
+
+    /// As [`of`](Self::of), with what it `takes` as far as it goes.
+    fn within<F: Files>(
+        files: &F,
+        file: usize,
+        asked: &Asked,
+        options: &ParquetOptions,
+        (tuning, memory): (Tuning, &Memory),
+        takes: &mut Takes<'_>,
+    ) -> Result<Self, ParquetError> {
         let folders = files.folders(file);
         let source = files.open(file)?;
         let of_nodes = file < options.node_files;
-        let (footer, (picked, names)) = meta::footer(&source, memory, |fields| {
+        let walk = |groups, slots| walk_bytes(groups, slots, widen(groups));
+        let select = |fields: &[Field]| {
             let table = Table {
                 fields,
                 folders: &folders,
@@ -367,12 +417,20 @@ impl Opened {
             }?;
             let names: Vec<String> = table.names().map(str::to_owned).collect();
             Ok(((picked, names), read))
-        })?;
+        };
+        let (footer, (picked, names)) = meta::footer(&source, takes, select, walk)?;
+        let (groups, slots) = (footer.row_groups.len(), footer.read.len());
+        let rows: u64 = footer.row_groups.iter().map(|group| group.rows).sum();
+        // A block but the last of a row group has this work at the least.
+        let work = footer
+            .decompressed
+            .saturating_add(rows.saturating_mul(widen(slots)));
+        let blocks = widen(groups).saturating_add(work / tuning.block.max(1));
         // The names, while the columns of the schema hold theirs.
         let bytes = names
             .iter()
             .map(|name| widen(name.len() + size_of::<String>()));
-        let mut held = memory.reserve("parquet table", MemoryKind::Anonymous, bytes.sum())?;
+        let held = memory.reserve("Parquet table", MemoryKind::Anonymous, bytes.sum())?;
         let of_folder = |at: Option<usize>| {
             at.and_then(|at| at.checked_sub(footer.fields.len()))
                 .map(|at| &folders[at])
@@ -395,10 +453,11 @@ impl Opened {
             kept.time = time_of(value.as_bytes(), times)
                 .ok_or_else(|| select::folder(name, value, "time"))?;
         }
+        takes.at_least(footer.held.bytes() + held.bytes() + walk_bytes(groups, slots, blocks));
         // Each row group is walked in parallel.
-        let groups = footer.row_groups.len() * size_of::<Result<Walked, ParquetError>>();
-        let _groups = memory.reserve("parquet table", MemoryKind::Anonymous, widen(groups))?;
-        let walked = par::map_ranges(footer.row_groups.len(), ONE, |range| {
+        let given = widen(groups) * widen(size_of::<Result<Walked, ParquetError>>());
+        let given = memory.reserve("Parquet table", MemoryKind::Anonymous, given)?;
+        let walked = par::map_ranges(groups, ONE, |range| {
             Walked::of(&source, &footer, range.start, tuning, memory)
         });
         let slots = footer.read.iter().enumerate().map(|(slot, &field)| Slot {
@@ -414,25 +473,31 @@ impl Opened {
             picked,
             names,
             file: kept,
-            rows: footer.row_groups.iter().map(|group| group.rows).sum(),
+            rows,
             blocks: Vec::new(),
             starts: Vec::new(),
             batches: 0,
             named: Named::default(),
-            _held: Reservation::empty(memory, "parquet table", MemoryKind::Anonymous),
+            held,
+            most: footer.most,
         };
         // The slots of the identifiers, of which nodes have one.
         let ends = [opened.part.plan.source, opened.part.plan.target];
         let ends = &ends[usize::from(ends[0] == ends[1])..];
+        // The lists of the file have room for those of all its row groups, beside them.
+        let each = || walked.iter().flatten();
+        let lists: u64 = each().map(|walked| walked.held.bytes()).sum();
+        let headers = each().map(|walked| walked.headers).max().unwrap_or(0);
+        let blocks = each().map(|walked| walked.blocks.len()).sum();
+        let starts = each().map(|walked| walked.starts.len()).sum();
+        let room = room_of(&opened.blocks, blocks) + room_of(&opened.starts, starts);
+        let most = opened.held.bytes() + lists + headers.max(room);
+        opened.held.try_grow(room)?;
+        grow(&mut opened.blocks, blocks);
+        grow(&mut opened.starts, starts);
         let mut first_row = 0;
         for (group, walked) in walked.into_iter().enumerate() {
             let walked = walked?;
-            held.try_grow(
-                room_of(&opened.blocks, walked.blocks.len())
-                    + room_of(&opened.starts, walked.starts.len()),
-            )?;
-            grow(&mut opened.blocks, walked.blocks.len());
-            grow(&mut opened.starts, walked.starts.len());
             opened
                 .blocks
                 .extend(walked.blocks.iter().map(|block| Block {
@@ -449,9 +514,24 @@ impl Opened {
             }
             first_row += footer.row_groups[group].rows;
         }
-        opened._held = held;
+        opened.most = (opened.most).max(footer.held.bytes() + given.bytes() + most);
         Ok(opened)
     }
+}
+
+/// What walking the pages of `groups` row groups takes, of `slots` columns each, whose rows are
+/// `blocks` blocks: what it gives of each group, whose lists of blocks grow as it goes, the headers,
+/// and the lists of the file, which those of the groups are added to.
+fn walk_bytes(groups: usize, slots: usize, blocks: u64) -> u64 {
+    let block = widen(size_of::<Block>() + slots * size_of::<Start>());
+    let group = size_of::<Result<Walked, ParquetError>>()
+        + slots * (size_of::<Room>() + size_of::<Named>());
+    let headers = groups.min(WALKERS) * slots * (size_of::<At>() + HEADER);
+    let groups = widen(groups);
+    // A list of n that grew one by one took less than 4 n in all. A file may declare any number.
+    let grown = blocks.saturating_sub(groups).saturating_mul(4);
+    let blocks = grown.saturating_add(groups).saturating_add(blocks);
+    (blocks.saturating_mul(block)).saturating_add(groups * widen(group) + widen(headers))
 }
 
 /// A row group that was walked, whose rows are counted from 0.
@@ -462,8 +542,10 @@ struct Walked {
     /// What each column names.
     named: Vec<Named>,
     batches: u64,
+    /// The bytes that the headers of its pages were read in.
+    headers: u64,
     /// The ledger's count of the lists.
-    _held: Reservation,
+    held: Reservation,
 }
 
 /// A column of a row group that is walked: the page that its last row is in.
@@ -518,8 +600,8 @@ impl Walked {
     ) -> Result<Self, ParquetError> {
         let slots = footer.read.len();
         let rows = footer.row_groups[group].rows;
-        let mut headers = Reservation::empty(memory, "parquet page headers", MemoryKind::Anonymous);
-        let mut held = Reservation::empty(memory, "parquet table", MemoryKind::Anonymous);
+        let mut headers = Reservation::empty(memory, "Parquet page headers", MemoryKind::Anonymous);
+        let mut held = Reservation::empty(memory, "Parquet table", MemoryKind::Anonymous);
         headers.try_grow(widen(slots * size_of::<At>()))?;
         held.try_grow(widen(slots * (size_of::<Room>() + size_of::<Named>())))?;
         let mut columns: Vec<At> = (0..slots)
@@ -540,7 +622,8 @@ impl Walked {
             rooms: Vec::new(),
             named: Vec::new(),
             batches: 0,
-            _held: Reservation::empty(memory, "parquet table", MemoryKind::Anonymous),
+            headers: 0,
+            held: Reservation::empty(memory, "Parquet table", MemoryKind::Anonymous),
         };
         // The block that the walk is in: its first row, the bytes and values of its pages, and
         // the pieces that these may be decoded in.
@@ -583,7 +666,8 @@ impl Walked {
         let rooms = columns.iter().map(|column| column.walk.room());
         walked.rooms = rooms.collect();
         walked.named = columns.iter().map(|column| column.walk.named()).collect();
-        walked._held = held;
+        walked.headers = headers.bytes();
+        walked.held = held;
         Ok(walked)
     }
 

@@ -94,7 +94,7 @@ export async function graphFile(graph: Graph, shown: Iterable<number> = Array(gr
   for (const { parent } of regions) depths.push(depths[parent]! + 1);
   return withMadeTiles(map, maxZoom, {
     regions: regions.map(({ parent, x, y, r, from, to, kind = 0 }, i): MadeRegion =>
-      ({ id: i + 1, x, y, r, nodes: to - from, kind, depth: depths[i + 1]!, parent, lines: [{ text: String(from), on: 0 }] })),
+      ({ id: i + 1, x, y, r, nodes: to - from, kind, depth: depths[i + 1]!, parent, name: kind === 2 ? "" : String(from), zOn: 0 })),
     nodes: Array.from(shown, (id): MadeNode => {
       const [x, y] = place(id);
       return { id, region: homes[id]!, x, y, r: 1e-3, degree: degrees[id]!, name: names.node?.(id) ?? String(id) };

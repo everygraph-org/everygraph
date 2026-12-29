@@ -459,7 +459,7 @@ fn a_result_is_kept_in_the_graph_file_and_served_from_it() {
     assert_eq!(info["build"]["dropped"]["self_loops"], 1);
     assert!(info["reclaimable_bytes"].as_u64().unwrap() > 0);
     let text = stdout(&run(&dir, &["info", "g.eg"]));
-    assert!(!text.contains("columns"), "{text}");
+    assert!(!text.contains("  columns "), "{text}");
     assert!(
         text.contains("  computed so far, dates in UTC\n    pagerank"),
         "{text}"
@@ -1111,7 +1111,21 @@ fn a_set_of_nodes_comes_from_a_file() {
 #[test]
 fn a_name_in_a_table_of_nodes_is_read_whole() {
     let dir = dir("commands", "personalize-names");
-    let names = ["Doe, John", "Doe", "\"q", "Doe\tJohn", "say \"hi\"", "b"];
+    let names = [
+        "Doe, John",
+        "Doe",
+        "\"q",
+        "Doe\tJohn",
+        "say \"hi\"",
+        " b ",
+        "b",
+        "\"b\"",
+        "two\nlines",
+        "end\r",
+        "c\\d",
+        "c\\\\d",
+        "\"c\\t\t ",
+    ];
     let quoted = |name: &str| format!("\"{}\"", name.replace('"', "\"\""));
     let edges: String = (names.windows(2))
         .map(|w| format!("{},{}\n", quoted(w[0]), quoted(w[1])))
@@ -1125,11 +1139,29 @@ fn a_name_in_a_table_of_nodes_is_read_whole() {
     };
     let edges: Vec<(&str, &str)> = names.windows(2).map(|w| (w[0], w[1])).collect();
     for name in names {
-        let list = of("list.txt", &format!("{name}\n"));
+        // A line holds no name of two lines: a table does.
+        let list = if name.contains(['\n', '\r']) {
+            of("list.csv", &format!("node\n{}\n", quoted(name)))
+        } else {
+            of("list.txt", &format!("{name}\n"))
+        };
+        let printed = |row: &str| {
+            let node = row.split_once('\t').unwrap().0;
+            let node = node.strip_prefix('"').map_or(node.to_owned(), |node| {
+                node.strip_suffix('"').unwrap().replace("\"\"", "\"")
+            });
+            // `\\` first: a backslash of the name is no start of an escape.
+            let parts: Vec<String> = (node.split("\\\\"))
+                .map(|part| (part.replace("\\t", "\t").replace("\\n", "\n")).replace("\\r", "\r"))
+                .collect();
+            parts.join("\\")
+        };
         let scores: BTreeMap<String, f64> = (stdout(&list).lines().skip(1))
             .map(|row| {
-                let (node, score) = row.split_once('\t').unwrap();
-                (node.replace("\\t", "\t"), score.parse().unwrap())
+                (
+                    printed(row),
+                    row.split_once('\t').unwrap().1.parse().unwrap(),
+                )
             })
             .collect();
         for (node, score) in pagerank(&edges, &names, &[name]) {
@@ -1140,16 +1172,19 @@ fn a_name_in_a_table_of_nodes_is_read_whole() {
             );
         }
         let field = quoted(name);
+        let in_tabs = field.replace('\\', "\\\\");
+        // What a pipe gets gives the same node back.
+        let all = stdout(&list);
+        let row = all.lines().find(|row| printed(row) == name).unwrap();
         let mut files = vec![
             ("one.csv", format!("node\n{field}\n")),
             ("first.csv", format!("node,score\n{field},1\n")),
             ("last.csv", format!("score,node\n1,{field}\n")),
-            ("last.tsv", format!("score\tnode\n1\t{field}\n")),
-            ("bare.csv", format!("node\n{name}\n")),
+            ("last.tsv", format!("score\tnode\n1\t{in_tabs}\n")),
+            ("piped.tsv", format!("node\tscore\n{row}\n")),
         ];
-        // A tab separates the fields of a row of tabs.
-        if !name.contains('\t') {
-            files.push(("bare.tsv", format!("node\tscore\n{name}\t1\n")));
+        if name != "\"b\"" && !name.contains(['\n', '\r']) {
+            files.push(("bare.csv", format!("node\n{name}\n")));
         }
         for (file, text) in files {
             let table = of(file, &text);
@@ -1281,6 +1316,7 @@ fn a_file_that_names_no_set_of_nodes_is_refused() {
     let (status, said, _) = refused(b"zz");
     assert!(status == 6 && said.contains("zz, on line 1 of s.txt, is not in g.eg."));
     let long = vec![b'a'; (1 << 16) + 1];
+    let long_cell = [b"node,score\n\"\n", &long[..], b"\",1\n"].concat();
     for (file, reason) in [
         (&b""[..], "it names no node"),
         (b"node,score\n", "it names no node"),
@@ -1299,7 +1335,7 @@ fn a_file_that_names_no_set_of_nodes_is_refused() {
         ),
         (
             b"node,score\na,1\n\"b,2\n",
-            "line 3 opens quotes that are not closed",
+            "line 3 opens quotes that are not closed within 64 KiB",
         ),
         (
             b"node,score\n\"a\"b,1\n",
@@ -1308,6 +1344,10 @@ fn a_file_that_names_no_set_of_nodes_is_refused() {
         (b"PAR1\x15\0\x15", "it is not a text file"),
         (b"\x1F\x8B\x08a", "it is not a text file"),
         (&long, "line 1 is longer than 64 KiB"),
+        (
+            &long_cell,
+            "line 2 opens quotes that are not closed within 64 KiB",
+        ),
     ] {
         let (status, said, doc) = refused(file);
         assert_eq!(
@@ -1930,15 +1970,16 @@ fn keeping_a_result_never_waits_for_another_writer() {
     use everygraph_engine::planner::{self, Request};
     use everygraph_engine::run::{self as engine, Session};
     use everygraph_host::{DataParts, GraphFile};
+    use everygraph_io::MmapSource;
 
     let dir = graph("commands", "busy-now");
     let path = dir.join("g.eg");
     let budget = Arc::new(Budget::new(u64::MAX));
     let memory = Memory::from(Arc::clone(&budget));
-    let (handle, map) = everygraph_host::map(&path).unwrap();
-    let file = GraphFile::open(map, Some((path.clone(), handle)), &memory).unwrap();
+    let (on, file) = everygraph_host::map::<MmapSource>(&path).unwrap();
+    let file = GraphFile::open(file, Some((path.clone(), on)), &memory).unwrap();
     let op = everygraph_engine::call("degrees", []).unwrap();
-    let parts = DataParts::of(&file, None, &op, &memory).unwrap();
+    let parts = DataParts::of(&file, None, &op).unwrap();
     let root = planner::process_ledger(1 << 40, everygraph_io::PAGES).unwrap();
     let mut session = Session::new();
     let machine = everygraph_host::machine(None);

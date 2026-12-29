@@ -3,7 +3,7 @@
 
 import { expect } from "@playwright/test";
 import { scaleOf, toScreen, type Camera, type Size } from "../../src/view/view.ts";
-import { said, saysOf, type Disc, type Said } from "./said.ts";
+import { labelAt, said, type Disc, type Said } from "./said.ts";
 import { drawn, moved } from "./map.ts";
 import { test } from "./page.ts";
 
@@ -26,7 +26,7 @@ function inView({ regions, nodes }: Said, camera: Camera, size: Size) {
     /** A subdivision answers to the pointer also without its outline. */
     picked: seenRegions.filter(({ end, kind }) => z < end || kind === 1),
     labels: [
-      ...outlined.filter(({ lines, labelEnd }) => lines.length > 0 && lines[0]!.on <= 4 * z && 4 * z < labelEnd).map(({ id }) => `region ${id}`),
+      ...outlined.filter((region) => labelAt(region, 4 * z) !== null).map(({ id }) => `region ${id}`),
       ...seenNodes.filter(({ on }) => on <= 4 * z).map(({ id }) => `node ${id}`),
     ],
   };
@@ -72,8 +72,7 @@ for (const name of ["full", "directed-pairs", "directed", "grid", "folded", "gro
         const boxed = new Set(is.boxes.map(({ kind, id }) => `${kind} ${id}`));
         expect(ids(is.labels), `${at}: labels`).toEqual(ids(want.labels).filter((label) => boxed.has(label)));
         for (const [id, says] of is.says) {
-          const { lines, nodes } = map.regions.get(id)!;
-          expect(saysOf(lines[0]!.text, nodes), `${at}: region ${id}`).toContainEqual(says);
+          expect(labelAt(map.regions.get(id)!, 4 * Math.max(zoom, 0))?.says, `${at}: region ${id}`).toEqual(says);
         }
 
         for (const [i, [px, py]] of points.entries()) {

@@ -41,7 +41,7 @@ export async function shown(
     const place = document.createElement("div");
     place.style.cssText = css;
     document.body.replaceChildren(place);
-    const given: LineRule = () => ({ of: () => ({ lines, bandsEnd: new Map(), loops: [] }), isSettled: true, isMissing: false, failure: undefined, lit: (what) => (what && lit) ?? null, sums: () => null, called: () => undefined, homeOf: () => undefined, mains: () => undefined, way: () => [], overview: null, retry() {}, sweep() {}, stop() {} });
+    const given: LineRule = () => ({ of: () => ({ lines, bandsEnd: new Map(), loops: [] }), isSettled: true, isMissing: false, failure: undefined, lit: (what) => (what && lit) ?? null, sums: () => null, called: () => undefined, homeOf: () => undefined, mains: () => undefined, split: () => undefined, way: () => [], overview: null, retry() {}, sweep() {}, stop() {} });
     window.showing = await window.viewer.show(place, url, { theme, ...(hasOwnLines ? {} : { links: given }) });
     if (window.showing.map !== null) window.map = window.showing.map;
     const toggle = place.shadowRoot!.querySelector<HTMLElement>(".toggle[aria-expanded=true]");

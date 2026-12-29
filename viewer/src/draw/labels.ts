@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
-// The labels, on a 2D canvas above the map: the places are the file's (docs/spec/egmap.md
-// § 3.4), so nothing is moved here, and nothing left out from zoom 0 on. Only what the viewer says
-// in its own words has to find its room.
+// The labels, on a 2D canvas above the map: the texts and the places are the file's
+// (docs/spec/egmap.md § 3.4), so nothing is moved here, and nothing left out from zoom 0 on but
+// under an amount or a marker, of which the file knows nothing.
 
-import type { Label } from "../scene/scene.ts";
+import type { Label, Look } from "../scene/scene.ts";
 import { MARGIN_PX as MARKER_MARGIN_PX, overlap, type Box } from "./markers.ts";
 import { isFigure, room } from "./room.ts";
 import {
-  fade, NODE_PX, quarterOf, scaleOf, toScreen, zoomIn, type Camera, type Disc, type Entity, type Size,
+  NODE_PX, quarterOf, scaleOf, toScreen, zoomIn, type Camera, type Disc, type Entity, type Size,
 } from "../view/view.ts";
 
 export interface LabelStyle {
@@ -24,7 +24,8 @@ export interface LabelStyle {
 /** Where a label is on the screen, and how much of it is there. */
 export interface LabelPlace extends Box {
   readonly label: Label;
-  /** What it says, one a line. */
+  readonly stand: Look["stand"];
+  /** What it says: its name, and the count. */
   readonly says: readonly string[];
   /** A node's name, over its disc and maybe others. */
   readonly isOnBox: boolean;
@@ -68,13 +69,13 @@ const RING_PX = 3;
 
 const widths = new Map<string, number>();
 /** How wide a line is drawn: as wide as its text, and no wider than its writer counted. */
-function widthOf(on: CanvasRenderingContext2D, font: string, text: string): number {
+function widthOf(on: CanvasRenderingContext2D, font: string, text: string, isCount = false): number {
   const key = `${font}\n${text}`;
   const known = widths.get(key);
   if (known !== undefined) return known;
   if (widths.size > 20_000) widths.clear();
   on.font = font;
-  const width = Math.min(on.measureText(text).width, room(text));
+  const width = Math.min(on.measureText(text).width, room(text, isCount));
   widths.set(key, width);
   return width;
 }
@@ -82,10 +83,18 @@ function widthOf(on: CanvasRenderingContext2D, font: string, text: string): numb
 /** Forgets the widths that were measured before a font was there. */
 export const forgetWidths = (): void => widths.clear();
 
-/** A label in one of its two places. */
+/**
+ * How much the box behind the name of a region covers inside it: one still sees what is below, and
+ * no colour of the map there leaves the letters less than 4.5 to 1. The other boxes cover all.
+ */
+const BOX = 0.8;
+/** On the outline of a region, from the name to the count beside it. */
+const BESIDE_PX = 8;
+
+/** A label at one of its places. */
 interface Shape {
   readonly label: Label;
-  readonly isAtEdge: boolean;
+  readonly look: Look;
   /** How much of it is there. */
   part: number;
   isGoing: boolean;
@@ -132,61 +141,48 @@ export class Labels {
     this.#change(labels, quarterOf(zoom), now, ms);
     const plates = this.plates = [...markers, ...this.#amounts(said, markers, style, camera, size)];
     const drawn: LabelPlace[] = [];
-    /** Each that can be in the view, with what it may say and where: the last place is the one of the file. */
-    const placed = [...this.#shapes.values()].flatMap(({ label, isAtEdge, part }) => {
-      const { kind, forms } = label;
+    for (const { label, look: { stand, name, count }, part } of this.#shapes.values()) {
+      const isNode = label.kind === "node";
       const [x, y] = toScreen(camera, size, label.x, label.y);
       const r = label.r * k;
-      if (part === 0 || y + Math.max(r, NODE_PX) + 2 * LINE_PX < 0 || y - r - 2 * LINE_PX > size.height) return [];
-      const isNode = kind === "node";
+      if (part === 0 || y + Math.max(r, NODE_PX) + 2 * LINE_PX < 0 || y - r - 2 * LINE_PX > size.height) continue;
       const [font, colour] = isNode ? [style.node, style.soft] : [style.name, style.ink];
-      const all = forms.map(({ name, count }) => {
-        const rows = [
-          ...(name === null ? [] : [{ text: name, font: isFigure(name) ? style.figure : font, colour }]),
-          ...(count === null ? [] : [{ text: count, font: style.figure, colour: style.soft }]),
-        ];
-        const tall = rows.length * LINE_PX;
-        const top = !isAtEdge ? y - tall / 2 : isNode ? y + Math.min(r, NODE_PX) : y - r + TOP_PX;
-        const wides = rows.map(({ font, text }) => widthOf(on, font, text));
-        const wide = Math.max(...wides);
-        return { rows, wides, place: { left: x - wide / 2, top, width: wide, height: tall } };
-      });
-      return [{ label, isAtEdge, part, x, r, isNode, all }];
-    });
-    for (const [at, { label, isAtEdge, part, x, r, isNode, all }] of placed.entries()) {
-      const said = all.find(({ place }, i) => {
-        // The names come from the file, which knows of no amount and no marker.
-        if (plates.some((plate) => overlap(place, plate))) return false;
-        const isLast = i === all.length - 1;
-        // The places of the file have room from zoom 0 on, and a small element has its whole map before it.
-        if ((!isLast || camera.zoom < 0) && drawn.some((other) => other.label !== label && overlap(place, other))) return false;
-        // A wider one takes no place of a label that comes after it.
-        return isLast || (!placed.slice(at + 1).some((other) => other.label !== label && overlap(place, other.all.at(-1)!.place))
-          && (isAtEdge ? place.width <= 1.25 * r : Math.hypot(place.width / 2 + MARGIN_PX, place.height / 2 + MARGIN_PX) <= r));
-      });
-      if (said === undefined) continue;
-      const { rows, wides, place } = said;
-      const { top, width: wide, height: tall } = place;
+      const texts = [
+        { text: name, font: isFigure(name) ? style.figure : font, colour, wide: 0 },
+        ...(count === null ? [] : [{ text: count, font: style.figure, colour: style.soft, wide: 0 }]),
+      ];
+      for (const [i, text] of texts.entries()) text.wide = widthOf(on, text.font, text.text, i > 0);
+      const wides = texts.map(({ wide }) => wide);
+      const isRow = stand === "outline";
+      const wide = isRow ? wides.reduce((sum, wide) => sum + BESIDE_PX + wide) : Math.max(...wides);
+      const tall = isRow ? LINE_PX : texts.length * LINE_PX;
+      const top = { middle: y - tall / 2, top: y - r + TOP_PX, outline: y - r - tall / 2, below: y + Math.min(r, NODE_PX) }[stand];
+      const place = { left: x - wide / 2, top, width: wide, height: tall };
       if (top > size.height || top + tall < 0 || x + wide / 2 < 0 || x - wide / 2 > size.width) continue;
-      const isOnBox = isNode && !isAtEdge;
-      const box = isOnBox ? 1 : label.hatched > 0 ? 1 - fade(zoom, label.hatched) : 0;
+      if (plates.some((plate) => overlap(place, plate))) continue;
+      // From zoom 0 on the places of the file have room, and a small element has its whole map before it.
+      if (camera.zoom < 0 && drawn.some((other) => other.label !== label && overlap(place, other))) continue;
       const around = new Path2D();
       around.roundRect(place.left - MARGIN_PX, top - MARGIN_PX, wide + 2 * MARGIN_PX, tall + 2 * MARGIN_PX, 3);
-      if (box > 0) {
-        on.globalAlpha = box * part;
+      if (stand !== "below") {
+        // The outline opens for what stands on it.
+        on.globalAlpha = (isNode || isRow ? 1 : BOX) * part;
         on.fillStyle = style.canvas;
         on.fill(around);
       }
       on.globalAlpha = part;
       on.lineWidth = 3;
       on.strokeStyle = style.canvas;
-      for (const [i, { text, font, colour }] of rows.entries()) {
-        const at = top + (i + 1) * LINE_PX - 3;
+      let left = place.left;
+      for (const [i, { text, font, colour, wide }] of texts.entries()) {
+        const at = [isRow ? left + wide / 2 : x, top + (isRow ? 1 : i + 1) * LINE_PX - 3] as const;
         on.font = font;
-        on.strokeText(text, x, at, wides[i]);
+        on.strokeText(text, ...at, wide);
         on.fillStyle = colour;
-        on.fillText(text, x, at, wides[i]);
+        on.fillText(text, ...at, wide);
+        left += wide + BESIDE_PX;
       }
+      const isOnBox = isNode && stand === "middle";
       if (isOnBox && under?.kind === "node" && under.id !== label.id) {
         // The node under the pointer is seen above the box, with its ring: there the box has a hole.
         on.save();
@@ -198,7 +194,7 @@ export class Labels {
         on.fill();
         on.restore();
       }
-      drawn.push({ label, says: rows.map(({ text }) => text), isOnBox, ...place, part });
+      drawn.push({ label, stand, says: texts.map(({ text }) => text), isOnBox, ...place, part });
     }
     on.globalAlpha = 1;
     for (const { left, top, width, height, text } of plates) {
@@ -249,13 +245,13 @@ export class Labels {
       this.#of = { labels, quarter };
       for (const shape of this.#shapes.values()) shape.isGoing = true;
       for (const label of labels) {
-        if (label.off <= quarter || label.on > quarter) continue;
-        const isAtEdge = label.atEdge <= quarter;
-        const name = `${label.kind} ${label.id} ${isAtEdge}`;
+        const look = label.off <= quarter ? undefined : label.looks.findLast(({ from }) => from <= quarter);
+        if (look === undefined) continue;
+        const name = `${label.kind} ${label.id} ${look.stand}`;
         const part = this.#shapes.get(name)?.part ?? 0;
         // In the order of the labels, whatever was there before.
         this.#shapes.delete(name);
-        this.#shapes.set(name, { label, isAtEdge, part, isGoing: false });
+        this.#shapes.set(name, { label, look, part, isGoing: false });
       }
     }
     this.isMoving = false;

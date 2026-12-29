@@ -17,9 +17,12 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use everygraph_core::{Budget, Claim, FileBytes, Memory, MemoryAccountant, PROCESS_RESERVE};
+use everygraph_core::{
+    Budget, Claim, FileBytes, InsufficientBudget, Memory, MemoryAccountant, PROCESS_RESERVE,
+    SystemMemory,
+};
 use everygraph_engine::planner::{
-    self, BuildInput, BuildPlan, Machine, Refusal, RefusedAt, Request,
+    self, Before, BuildInput, BuildPlan, Fixed, Machine, Origin, Refusal, RefusedAt, Request,
 };
 use everygraph_format::container::{Input, Provenance};
 use everygraph_ingest::build::{
@@ -35,12 +38,13 @@ use everygraph_ingest::parquet::{
 };
 use everygraph_ingest::table::EdgeTable as _;
 use everygraph_ingest::text::{
-    IdType, Layout, OnInvalid, ReaderBytes, TextError, TextOptions, TextReader, TimeUnit,
+    Header, IdType, Layout, OnInvalid, ReaderBytes, TextError, TextOptions, TextReader, TimeUnit,
 };
 use everygraph_io::FileSource;
 use serde_json::Value;
 
 use crate::message::{self, Message, PlainCopy, PythonCall};
+use crate::reading::{Reading, header_option};
 use crate::render::Surface;
 use crate::text::{command, option, python_string};
 
@@ -55,12 +59,74 @@ const MODEL_LINE_BYTES: u64 = 15;
 const OPENING_LEAST: u64 = 32 << 20;
 
 /// The budget in which the input of a call of `budget` bytes is opened and sampled, before
-/// its plan: all it has beside the process's part of the reserve. A smaller one does not
-/// hold what its plan needs: the input is then sampled in what any text takes, for a
-/// refusal that names the least it needs, which counts the sample.
+/// its plan: all it has beside the process's part of the reserve. Where that does not hold
+/// this, it is done in what any text takes, 32 MiB, for a refusal that names the least it
+/// needs, which counts it.
 #[must_use]
 pub fn opening(budget: u64) -> u64 {
-    budget.saturating_sub(PROCESS_RESERVE).max(OPENING_LEAST)
+    budget.saturating_sub(PROCESS_RESERVE)
+}
+
+/// What `open` gives in `memory`, a budget of [`opening`] bytes; where `refused` says that it
+/// does not hold that, what it gives in one of [`OPENING_LEAST`] bytes at the least.
+fn opened<T, E>(
+    memory: &Memory,
+    open: impl Fn() -> Result<T, E>,
+    refused: impl Fn(&E) -> bool,
+) -> Result<T, E> {
+    match open() {
+        Err(e) if refused(&e) => {
+            memory.accountant().raise_to(OPENING_LEAST);
+            open()
+        }
+        opened => opened,
+    }
+}
+
+/// The refusal of a read for `refused`: what opens and samples its input, in the budget `opened`
+/// ([`opening`]), needs that beside what it holds. `request` has the budget of the read, and
+/// `root` is the ledger of the process, when that has other calls: a budget there says what they
+/// hold, where that is why.
+///
+/// # Panics
+///
+/// Never: what `opened` did not hold is more than the budget, with the reserve.
+#[must_use]
+pub fn not_opened(
+    refused: &InsufficientBudget,
+    opened: &Budget,
+    (memory, from): (u64, Origin),
+    root: Option<&Budget>,
+    machine: Option<SystemMemory>,
+) -> Refusal {
+    // Its own budget refused it with all that this has left; else the ledger, with less.
+    let most = opened.peak();
+    let others = root.filter(|_| refused.available < opened.limit().saturating_sub(most));
+    let (held, request) = match others {
+        None => (
+            opened.limit().saturating_sub(refused.available),
+            Request::default(),
+        ),
+        Some(root) => {
+            let room = most.saturating_add(refused.available) + PROCESS_RESERVE;
+            let given = if from == Origin::Default { 0 } else { memory };
+            let limit = root.limit().max(given);
+            let request = Request {
+                elsewhere: limit.saturating_sub(room),
+                room: Some(room.min(memory)),
+                ..Request::default()
+            };
+            (most, request)
+        }
+    };
+    let work = Fixed {
+        operation: planner::INGEST,
+        holds: vec![("input", held), (refused.purpose, refused.needed)],
+        files: FileBytes::NONE,
+        before: Some(Before::Input),
+    };
+    work.refusal((memory, from), &request, machine)
+        .expect("what did not fit is more than the budget")
 }
 
 /// What a read of a file of edges is asked, as both surfaces take it.
@@ -124,7 +190,7 @@ impl Asked {
                 options.push((python, command.to_owned()));
             }
         };
-        if let Some((python, command)) = text.time_unit.map(unit_option) {
+        for (python, command) in form_options(text) {
             say(true, python, &command);
         }
         say(
@@ -202,6 +268,38 @@ impl Asked {
     }
 }
 
+/// The option `name` with the text `value`, as Python takes it and as the command does.
+pub(crate) fn text_option(name: &str, value: &str) -> (String, String) {
+    let python = format!("{name}={}", python_string(value));
+    (python, option(&name.replace('_', "-"), value))
+}
+
+/// The options that say how a text is written, each as Python takes it and as the command does.
+fn form_options(text: &TextOptions) -> Vec<(String, String)> {
+    let header = match text.header {
+        Header::Auto => None,
+        Header::Present => Some(true),
+        Header::Absent => Some(false),
+    };
+    let header = header.map(|is| {
+        let of = |surface| header_option(is, surface).to_owned();
+        (of(Surface::Python), of(Surface::Command))
+    });
+    let skip = (text.skip_lines > 0).then_some(text.skip_lines);
+    let format = text.time_format.map(|format| format.to_string());
+    [
+        header,
+        skip.map(|n| (format!("skip_lines={n}"), format!("--skip-lines {n}"))),
+        (text.delimiter.name()).map(|separator| text_option("separator", &separator)),
+        (text.decimal).map(|decimal| text_option("decimal", decimal.name())),
+        text.time_unit.map(unit_option),
+        format.map(|format| text_option("time_format", &format)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
 /// The option that asks for times in `unit`, as Python takes it and as the command does.
 pub(crate) fn unit_option(unit: TimeUnit) -> (String, String) {
     let unit = unit.name();
@@ -211,20 +309,69 @@ pub(crate) fn unit_option(unit: TimeUnit) -> (String, String) {
     )
 }
 
-/// How the text that is `asked` for, which a call of `budget` bytes opened before, is read, by
-/// its first lines; `None` when they refuse it. What that holds is given back before it
-/// returns.
-pub(crate) fn settled(asked: &Asked, budget: u64) -> Option<Layout> {
-    let memory = Memory::from(Arc::new(Budget::new(opening(budget))));
+/// How an input is read by its first lines or its footers.
+#[derive(Clone, Debug)]
+pub(crate) struct Settled {
+    pub(crate) layout: Layout,
+    /// Of the first rows of a text, those that are valid and those that are not; none of a table
+    /// in Parquet.
+    first_rows: [u64; 2],
+}
+
+impl Settled {
+    /// What `e` says of a text whose columns were settled, and the form of whose values was not.
+    pub(crate) fn of(e: &TextError) -> Option<Self> {
+        let (TextError::FractionOfTime { layout, .. }
+        | TextError::OtherDates { layout, .. }
+        | TextError::UnclearNumbers { layout, .. }) = e
+        else {
+            return None;
+        };
+        Some(Self {
+            layout: Layout::clone(layout),
+            first_rows: [1, 0],
+        })
+    }
+
+    /// Whether the first rows are of a table read so: 9 in 10 are valid at the least, or in a
+    /// small one all but a rule and a total.
+    pub(crate) fn is_table(&self) -> bool {
+        let [valid, invalid] = self.first_rows;
+        valid > 0 && (valid >= invalid.saturating_mul(9) || invalid <= valid.min(2))
+    }
+
+    /// Those of the first rows that are not valid.
+    pub(crate) fn invalid(&self) -> u64 {
+        self.first_rows[1]
+    }
+}
+
+/// How the input that is `asked` for, which a call of `budget` bytes opened before, is read;
+/// `None` when it is refused, but for the form of its values. What that holds is given back
+/// before it returns.
+pub(crate) fn settled(asked: &Asked, budget: u64) -> Option<Settled> {
+    let memory = Memory::from(Arc::new(Budget::new(opening(budget).max(OPENING_LEAST))));
+    let of_files = || {
+        let layout = dataset(asked, &memory).ok()?.layout().clone();
+        Some(Settled {
+            layout,
+            first_rows: [0; 2],
+        })
+    };
     if Place::of(&asked.path).is_some() {
-        return Some(dataset(asked, &memory).ok()?.layout().clone());
+        return of_files();
     }
     let (source, _) = native::open_input(&asked.path).ok()?;
     if parquet::is_parquet(&asked.path, &source) {
-        return Some(dataset(asked, &memory).ok()?.layout().clone());
+        return of_files();
     }
-    let reader = TextReader::open_again(ReadBack::Stream(source), &asked.text, &memory).ok()?;
-    Some(reader.layout().clone())
+    match TextReader::open_again(ReadBack::Stream(source), &asked.text, &memory) {
+        Ok(reader) => Some(Settled {
+            layout: reader.layout().clone(),
+            first_rows: reader.first_rows(),
+        }),
+        Err(e) => Settled::of(&e),
+    }
 }
 
 /// The option that asks for the column `column`, a name or a position, as `name`: as Python
@@ -316,9 +463,13 @@ pub struct Prepared {
     pub graph: GraphOptions,
     /// Where `graph.directed` came from.
     pub from: DirectedFrom,
-    /// The parameters its build records (`build::parameters`): the cache's key, with the
-    /// input's identity.
+    /// How its first line and its direction were read.
+    pub reading: Reading,
+    /// The parameters its build records: with the input's identity, the cache's key
+    /// (`build::parameters`).
     pub parameters: BTreeMap<String, String>,
+    /// What the plain copy of a compressed input showed ([`copied`](Self::copied)).
+    copy: Option<PlainCopy>,
 }
 
 /// Why the input of a build could not be prepared.
@@ -382,10 +533,9 @@ fn dataset(asked: &Asked, memory: &Memory) -> Result<ParquetTable<Dataset>, Prep
         on_invalid: text.on_invalid,
         max_problems: text.max_problems,
     };
-    let table = ParquetTable::open(files, &options, memory)?;
     // The table counts the list of its files in what it holds.
     drop(held);
-    Ok(table)
+    Ok(ParquetTable::open(files, &options, memory)?)
 }
 
 /// Opens the input that is `asked` for and reads its first lines, or its footers: their layout
@@ -398,6 +548,15 @@ fn dataset(asked: &Asked, memory: &Memory) -> Result<ParquetTable<Dataset>, Prep
 /// for one that is no table of edges; [`PrepareError::Refused`] for a table of nodes with a
 /// text, and for a folder or a pattern without a Parquet file.
 pub fn prepare(asked: &Asked, memory: &Memory) -> Result<Prepared, PrepareError> {
+    opened(
+        memory,
+        || prepared(asked, memory),
+        |e| matches!(e, PrepareError::Read(BuildError::Budget(_))),
+    )
+}
+
+/// [`prepare`], in `memory` as it is.
+fn prepared(asked: &Asked, memory: &Memory) -> Result<Prepared, PrepareError> {
     let open = |path: &Path| {
         (crate::no_file(path).and_then(|()| native::open_input(path)))
             .map_err(|e| PrepareError::Open(path.to_path_buf(), e))
@@ -440,6 +599,8 @@ pub fn prepare(asked: &Asked, memory: &Memory) -> Result<Prepared, PrepareError>
         self_loops: asked.self_loops,
         duplicates: asked.duplicates,
     };
+    let is_text = matches!(reader, Reader::Text(_));
+    let reading = Reading::of(reader.layout(), is_text, directed, from);
     let parameters = build::parameters(&graph, reader.layout());
     let beside = place.map_or_else(|| asked.path.clone(), |place| place.folder);
     Ok(Prepared {
@@ -456,7 +617,9 @@ pub fn prepare(asked: &Asked, memory: &Memory) -> Result<Prepared, PrepareError>
         },
         graph,
         from,
+        reading,
         parameters,
+        copy: None,
     })
 }
 
@@ -472,12 +635,16 @@ impl Prepared {
     #[must_use]
     pub fn plain_bytes(&self) -> u64 {
         match &self.reader {
-            Reader::Text(text) if text.compressed() => {
-                (self.identity.bytes).saturating_mul(MODEL_COMPRESSION_RATIO)
-            }
+            Reader::Text(text) if text.compressed() => self.guess().0,
             Reader::Text(text) => text.text_len(),
             Reader::Parquet(_) => self.identity.bytes,
         }
+    }
+
+    /// The bytes and the rows of its plain text, as they are guessed of a compressed input.
+    const fn guess(&self) -> (u64, u64) {
+        let bytes = (self.identity.bytes).saturating_mul(MODEL_COMPRESSION_RATIO);
+        (bytes, bytes / MODEL_LINE_BYTES)
     }
 
     /// The bytes of the input as it is on disk, without those of its table of nodes.
@@ -515,9 +682,21 @@ impl Prepared {
         memory: &Memory,
         progress: &dyn Progress,
     ) -> Result<(Sample, bool), BuildError> {
+        opened(
+            memory,
+            || self.sampled(memory, progress),
+            |e| matches!(e, BuildError::Budget(_)),
+        )
+    }
+
+    /// [`sample`](Self::sample), in `memory` as it is.
+    fn sampled(
+        &self,
+        memory: &Memory,
+        progress: &dyn Progress,
+    ) -> Result<(Sample, bool), BuildError> {
         let text = match &self.reader {
             Reader::Text(text) => text,
-            // Every budget that it is opened in holds the least.
             Reader::Parquet(table) => {
                 return Ok((table.sample(OPENING_LEAST, memory, progress)?, true));
             }
@@ -527,11 +706,8 @@ impl Prepared {
             return Ok((sample, exact));
         }
         let block = u64::try_from(text.block_bytes()).unwrap_or(u64::MAX);
-        let (rows, blocks) = (
-            self.plain_bytes() / MODEL_LINE_BYTES,
-            self.plain_bytes().div_ceil(block),
-        );
-        Ok((Sample::new(&**text, rows, blocks), false))
+        let (bytes, rows) = self.guess();
+        Ok((Sample::new(&**text, rows, bytes.div_ceil(block)), false))
     }
 
     /// Takes the budget of `plan` from `ledger` in one reservation (ADR 0031, "The guarantee of
@@ -553,17 +729,12 @@ impl Prepared {
         ledger: &Arc<Budget>,
     ) -> Result<Admitted, Box<NotAdmitted>> {
         self.reader.release();
-        let held = ledger.used();
         let (plan, budget) = plan.admit(ledger).map_err(|plan| {
             let refusal = plan
                 .refusal()
                 .expect("a plan that was not admitted")
                 .clone();
-            Box::new(NotAdmitted {
-                plan,
-                refusal,
-                held,
-            })
+            Box::new(NotAdmitted { plan, refusal })
         })?;
         if let Reader::Text(text) = &mut self.reader
             && text.compressed()
@@ -571,7 +742,7 @@ impl Prepared {
             (text.hold_in(&Memory::from(Arc::clone(&budget))))
                 .expect("a budget that holds what its plan counts");
         }
-        Ok(Admitted { plan, budget, held })
+        Ok(Admitted { plan, budget })
     }
 
     /// Makes the plain copy of the compressed input in `job`, or finds the one it kept, in
@@ -601,6 +772,24 @@ impl Prepared {
         opening: &Memory,
         progress: &dyn Progress,
     ) -> Result<Sample, WriteError> {
+        let (guessed_bytes, guessed_rows) = self.guess();
+        let sample = self.copy_sampled(job, admitted, opening, progress)?;
+        self.copy = Some(PlainCopy {
+            bytes: self.reader.text().text_len(),
+            guessed_bytes,
+            rows: sample.rows,
+            guessed_rows,
+        });
+        Ok(sample)
+    }
+
+    fn copy_sampled(
+        &mut self,
+        job: &Job,
+        admitted: &Admitted,
+        opening: &Memory,
+        progress: &dyn Progress,
+    ) -> Result<Sample, WriteError> {
         let Admitted { plan, budget, .. } = admitted;
         let memory = Memory::from(Arc::clone(budget));
         // No thread of the build works yet: what the claim's reserve has for them is the
@@ -619,7 +808,7 @@ impl Prepared {
             Copied::Whole(copy) => {
                 self.reader.text().read_copy(copy);
                 reserve_only(0);
-                match self.sample(&memory, progress) {
+                match self.sampled(&memory, progress) {
                     Err(BuildError::Budget(_)) => {}
                     taken => return Ok(taken?.0),
                 }
@@ -638,35 +827,32 @@ impl Prepared {
     }
 
     /// The refusal of the build of `input`, which has its plain text, for a call asked as
-    /// `asked`: at a checkpoint (`docs/ux-contract.md` P-22). Its document says what the copy
-    /// of a compressed input showed when that is more than was `guessed`.
+    /// `asked`: at a checkpoint (`docs/ux-contract.md` P-22). Its document says what the plain
+    /// copy of a compressed input showed, when the plan was made on a sample of that.
     #[must_use]
     pub fn refused(
         &self,
         refusal: Refusal,
         asked: PythonCall<'_>,
         input: &Path,
-        guessed: Option<u64>,
     ) -> (Refusal, Value) {
         let refusal = Refusal {
             when: RefusedAt::Checkpoint,
             ..refusal
         };
-        let input = input.display().to_string();
-        let copy = match (&self.reader, guessed) {
-            (Reader::Text(text), Some(guessed)) if text.text_len() > guessed => Some(PlainCopy {
-                input: &input,
-                bytes: text.text_len(),
-                guessed,
-            }),
-            _ => None,
-        };
+        // The plan of a sample names the parts of what it needs, and one of what was read none.
+        let sampled = refusal
+            .shortfall
+            .as_ref()
+            .is_some_and(|s| s.parts.is_some());
+        let copy = self.copy.filter(|_| sampled);
+        let copy = copy.map(|copy| (input.display().to_string(), copy));
         let document = message::refused_read(&refusal, asked, copy);
         (refusal, document)
     }
 
     /// Builds the graph in `job` as `plan` has it, within `memory`, and puts it at `output`
-    /// (`native::write`).
+    /// (`native::write`), with how the table was read in its record.
     ///
     /// # Errors
     ///
@@ -678,10 +864,11 @@ impl Prepared {
         memory: &Memory,
         job: &Job,
         output: native::Output<'_>,
-        provenance: Provenance,
+        mut provenance: Provenance,
         progress: &dyn Progress,
         keep: &dyn Fn() -> bool,
     ) -> Result<(native::Written, Report), WriteError> {
+        self.reading.record(&mut provenance.parameters);
         let (options, scratch) = (plan.options(), job.scratch());
         let written = match &self.reader {
             Reader::Text(text) => native::write(
@@ -773,8 +960,6 @@ pub struct Admitted {
     pub plan: BuildPlan,
     /// Its budget, which gives the ledger back what it took when it is dropped.
     pub budget: Arc<Budget>,
-    /// What the ledger held before, of others and of the process.
-    pub held: u64,
 }
 
 /// A plan that its ledger did not admit, and its refusal.
@@ -784,8 +969,6 @@ pub struct NotAdmitted {
     pub plan: Box<BuildPlan>,
     /// Why it was not admitted.
     pub refusal: Refusal,
-    /// What the ledger held, of others and of the process.
-    pub held: u64,
 }
 
 /// What a stopped or refused build left that the same call goes on from, in the words of

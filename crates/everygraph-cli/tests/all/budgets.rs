@@ -78,6 +78,13 @@ impl Case {
             let command = way["command"].as_str().unwrap();
             assert!(said.contains(command), "{self}: {command} not in {said}");
         }
+        // What it needs is told once by each name.
+        let holders = refusal["cause"]["parts"]["holders"].as_array();
+        let mut told = BTreeSet::new();
+        for holder in holders.into_iter().flatten() {
+            let name = holder["name"].as_str().unwrap();
+            assert!(told.insert(name), "{self}: {name} twice: {refusal}");
+        }
         if self.in_memory.is_some() && !on_a_disk(budget) {
             let first = &refusal["ways_forward"][0];
             assert_eq!(first["command"], "--temp-dir DIR", "{self}: {refusal}");
@@ -239,13 +246,14 @@ fn named(refusal: &Value, variable: bool) -> Vec<Named> {
 }
 
 /// Makes `u.eg`, undirected, of 40,000 integers 63 apart, and `d.eg`, directed, of as many
-/// names with a weight, where a third of the pairs repeat, in `dir`: an open graph of each
+/// names with a weight, in `dir`, where a third of the pairs of each repeat: an open graph of each
 /// holds some hundred kilobytes, and no list is long; and `s.eg`, of three nodes, where what
 /// does not grow with the graph is all.
 fn graphs(dir: &Path) {
     let n = 40_000_u64;
     let far = |i: u64| (i * 7 + 1) % n;
-    let numbers = (0..n).map(|i| format!("{} {}\n", i * 63, far(i) * 63));
+    let numbers = (0..n).chain((0..n).step_by(3));
+    let numbers = numbers.map(|i| format!("{} {}\n", i * 63, far(i) * 63));
     std::fs::write(dir.join("u.txt"), numbers.collect::<String>()).unwrap();
     let names = (0..n).map(|i| format!("n{i},n{},{}\n", far(i), i % 64 + 1));
     let again = (0..n).step_by(3).map(|i| format!("n{i},n{},1\n", far(i)));
@@ -318,7 +326,7 @@ fn case(dir: &Path, name: &str, (args, variable): (Vec<String>, bool), graph: &s
 
 /// `info`, `export` to each format, `verify`, shallow and deep, `compact`: each command that
 /// works on a graph and runs no operation completes at the second try, for what it takes is
-/// known before it starts.
+/// known before it starts: of an export, from the statistics and the dictionary of its graph.
 #[test]
 fn every_command_on_a_graph_completes_at_the_budget_that_its_refusal_names() {
     let dir = support::dir("budgets", "commands");
@@ -347,7 +355,15 @@ fn every_command_on_a_graph_completes_at_the_budget_that_its_refusal_names() {
                 args.push("--overwrite".to_owned());
             }
             let name = format!("{}{output}-{graph}", words.join(""));
-            case(&dir, &name, (args, variable), graph).completes(3);
+            let case = case(&dir, &name, (args, variable), graph);
+            let refusals = case.completes(2);
+            // It says all that it says in any budget: the identifiers of the graph too.
+            if words[0] == "info" {
+                let named = named(&refusals[0], variable).swap_remove(0).words;
+                let any = ["--memory".to_owned(), "1GB".to_owned()];
+                let [said, whole] = [&named[..], &any].map(|budget| case.at(budget, &[]).stdout);
+                assert!(said == whole && !said.is_empty(), "{case}");
+            }
         }
         seen.insert(words[0].clone());
     }
@@ -356,8 +372,8 @@ fn every_command_on_a_graph_completes_at_the_budget_that_its_refusal_names() {
 
 /// Every call of the registry on `graph`, whose node `node` it takes, with each of its flags
 /// and with a set of nodes for the option that reads one, its rows in a document and, one kind
-/// a call, ranked or in a file: it completes at the budgets that its refusals name, and is
-/// refused before its work.
+/// a call, ranked or in a file: it completes at the budgets that its refusals name, at the first
+/// of them in one try, and is refused before its work.
 fn every_operation(name: &str, graph: &str, node: &str) {
     let dir = support::dir("budgets", name);
     graphs(&dir);
@@ -393,10 +409,15 @@ fn every_operation(name: &str, graph: &str, node: &str) {
             let out = plain.at(&["--memory".into(), "1GB".into()], &["--json"]);
             if out.status.code() == Some(2) {
                 assert_eq!(document(&out)["error"], "Unsupported", "{plain}");
+                // No budget runs it, so none is named.
+                let least = plain.at(&["--memory".into(), "1B".into()], &["--json"]);
+                assert_eq!(document(&least), document(&out), "{plain}");
                 continue;
             }
             for case in [plain, of(outputs[ran % outputs.len()])] {
-                let refusals = case.completes(5);
+                let refusals = case.completes(4);
+                let first = named(&refusals[0], false).swap_remove(0);
+                assert!(case.refused(&first.words).is_none(), "{case}: {first:?}");
                 // Only the lists of the next level are not known before the run.
                 let before = refusals.iter().all(|refusal| refusal["when"].is_null());
                 assert!(before || args[1] == "communities", "{case}: {refusals:?}");
@@ -420,6 +441,54 @@ fn every_operation_on_a_graph_of_three_nodes_completes_at_the_budget_that_is_nam
 #[test]
 fn every_operation_on_a_directed_graph_completes_at_the_budget_that_is_named() {
     every_operation("directed", "d.eg", "n1");
+}
+
+/// How long the longest name is, no one knows before the graph is open: here one of 20,000 bytes
+/// among 1,000 short ones. A run and an export that write every name say that they may need more than
+/// the budget that opens the graph, and are refused once more there, for what then completes. Of
+/// integers the first figure is all that they need.
+#[test]
+fn a_budget_that_opens_a_graph_of_names_says_that_the_run_may_need_more() {
+    let dir = support::dir("budgets", "long-name");
+    let long = "x".repeat(20_000);
+    for (graph, name) in [("names", long.as_str()), ("numbers", "7919")] {
+        let of = |i: u64| {
+            if graph == "names" {
+                format!("n{i}")
+            } else {
+                i.to_string()
+            }
+        };
+        let rows = (0..1_000).map(|i| format!("{} {}\n", of(i), of(i + 1)));
+        let text = rows
+            .chain([format!("{} {name}\n", of(0))])
+            .collect::<String>();
+        std::fs::write(dir.join(format!("{graph}.txt")), text).unwrap();
+        let out = run(&dir, &["ingest", &format!("{graph}.txt"), "--undirected"]);
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+        for args in [
+            &[
+                "run",
+                "degrees",
+                "g.eg",
+                "--out",
+                "r.parquet",
+                "--overwrite",
+            ][..],
+            &["export", "g.eg", "--out", "e.csv", "--overwrite"],
+        ] {
+            let words = args.iter().map(|&word| word.to_owned()).collect();
+            let what = format!("{graph}-{}", args[0]);
+            let refusals = case(&dir, &what, (words, false), &format!("{graph}.eg")).completes(3);
+            let note = &refusals[0]["ways_forward"][0]["note"];
+            let (said, again) = match graph {
+                "names" => ("the run may need more", true),
+                _ => ("the run needs about this", false),
+            };
+            assert_eq!(note, &format!("opens the graph; {said}"), "{what}");
+            assert_eq!(refusals.len() > 1, again, "{what}: {refusals:?}");
+        }
+    }
 }
 
 /// What an ingest has just learned when it is refused after its plan.
@@ -777,6 +846,7 @@ fn the_smallest_budget_holds_the_open_graph_and_the_printed_rows() {
 
     use everygraph_core::{Budget, Memory};
     use everygraph_host::GraphFile;
+    use everygraph_io::MmapSource;
 
     // What the process may allocate beyond its ledger: the counted allocator's resolution,
     // a block below `LARGE_BLOCK` that each thread of the run, and the calling thread,
@@ -798,8 +868,8 @@ fn the_smallest_budget_holds_the_open_graph_and_the_printed_rows() {
         let path = dir.join("g.eg");
         let budget = Arc::new(Budget::new(u64::MAX));
         let memory = Memory::from(Arc::clone(&budget));
-        let (handle, map) = everygraph_host::map(&path).unwrap();
-        let file = GraphFile::open(map, Some((path, handle)), &memory).unwrap();
+        let (on, file) = everygraph_host::map::<MmapSource>(&path).unwrap();
+        let file = GraphFile::open(file, Some((path, on)), &memory).unwrap();
         let indexes = budget.used();
         let _dictionary = file.graph().dictionary(&memory).unwrap();
         (indexes, budget.used())
@@ -1018,4 +1088,128 @@ fn the_smallest_budget_holds_the_open_graph_and_the_printed_rows() {
             assert!(untracked <= slack, "{untracked} bytes beyond the ledger");
         }
     }
+}
+
+/// A run that the system gives no memory within its budget says so, with the bytes that it asked
+/// for and the exit status of memory, and never that the graph file is damaged. The limit of the
+/// address space rises until the run ends well: below the first that starts it the loader finds no
+/// room for the libraries, or the runtime none for itself, and ends the process.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_run_that_the_system_gives_no_memory_says_so() {
+    let dir = dir("commands", "address-space");
+    let text: String = (0..250_000)
+        .map(|i| format!("{i} {}\n", i + 1_000_000))
+        .collect();
+    std::fs::write(dir.join("g.txt"), text).unwrap();
+    let out = run(&dir, &["ingest", "g.txt", "--undirected"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let limited = |kib: u64| {
+        std::process::Command::new("sh")
+            .args(["-c", "ulimit -v $0 && exec \"$@\"", &kib.to_string()])
+            .arg(env!("CARGO_BIN_EXE_everygraph"))
+            .args(["run", "pagerank", "g.eg", "--threads", "1"])
+            .args(["--memory", "500MB", "--json"])
+            .current_dir(&dir)
+            .output()
+            .unwrap()
+    };
+    let mut refused = 0;
+    for kib in (1..=1_000).map(|step| step << 12) {
+        let out = limited(kib);
+        let Some(status) = out.status.code().filter(|&status| status != 127) else {
+            continue;
+        };
+        let done = document(&out);
+        if status == 0 {
+            break;
+        }
+        assert_ne!(done["error"], "CorruptFile", "{kib} KiB: {done}");
+        if done["error"] == "InsufficientBudget" {
+            refused += 1;
+            assert_eq!(status, 4, "{done}");
+            let asked = done["needs_bytes"].as_u64().unwrap();
+            let said = format!("asked for {} for", everygraph_host::text::size(asked));
+            assert!(done["why"].as_str().unwrap().contains(&said), "{done}");
+            assert_eq!(schema::check("error", &done), Ok(()));
+        }
+    }
+    assert!(
+        refused > 0,
+        "no limit that the graph opens in and the run does not"
+    );
+}
+
+/// A run that needs more than its plan counted says both, and that the graph's statistics are
+/// what is wrong; `verify --deep`, which it names, finds them. The file is a star whose
+/// statistics are those of a path of as many nodes and entries: its plan counts lists of 2,
+/// and the hub's has every other node.
+#[test]
+fn a_run_that_needs_more_than_its_plan_counted_blames_the_statistics() {
+    use everygraph_core::ByteSource;
+    use everygraph_format::container::{Container, Kind, Writer};
+    use everygraph_io::{FileSink, MmapSource};
+
+    const STATISTICS: &str = "adjacency.out.stats";
+    let dir = dir("commands", "lying-statistics");
+    let ingest = |name: &str, line: &dyn Fn(u32) -> String| {
+        let text: String = (1..=300_000).map(line).collect();
+        std::fs::write(dir.join(format!("{name}.txt")), text).unwrap();
+        let out = run(&dir, &["ingest", &format!("{name}.txt"), "--undirected"]);
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+        let source = MmapSource::open(dir.join(format!("{name}.eg"))).unwrap();
+        let file = Container::open(source).unwrap();
+        let at = file.get(STATISTICS).unwrap();
+        file.source()
+            .slice(at.offset..at.offset + at.len)
+            .unwrap()
+            .to_vec()
+    };
+    let mut lie = ingest("path", &|v| format!("{} {v}\n", v - 1));
+    // The words that bind a record to the lists that it was counted from.
+    let bound = 16..48;
+    lie[bound.clone()].copy_from_slice(&ingest("star", &|v| format!("0 {v}\n"))[bound]);
+    let mut file = Writer::update(FileSink::open(dir.join("star.eg")).unwrap()).unwrap();
+    file.remove(STATISTICS).unwrap();
+    file.add_section(STATISTICS, Kind::ADJACENCY_STATS, &lie, None)
+        .unwrap();
+    file.commit().unwrap();
+    drop(file);
+    let pagerank = |memory: &str| {
+        let out = run(
+            &dir,
+            &["run", "pagerank", "star.eg", "--json", "--memory", memory],
+        );
+        let doc = document(&out);
+        assert_eq!(out.status.code(), Some(4), "{doc}");
+        assert_eq!(schema::check("error", &doc), Ok(()), "{doc}");
+        doc
+    };
+    let counted = pagerank("19.4MB")["smallest_budget_bytes"]
+        .as_u64()
+        .unwrap();
+    let beyond = pagerank(&counted.to_string());
+    let needs = beyond["needs_bytes"].as_u64().unwrap();
+    let [least, plan] = [needs, counted].map(everygraph_host::text::size);
+    let said = format!("pagerank needs at least {least}, more than its plan counted ({plan}): ");
+    assert!(needs > counted && beyond["smallest_budget_bytes"].is_null());
+    assert!(
+        beyond["why"].as_str().unwrap().starts_with(&said),
+        "{beyond}"
+    );
+    let ways = beyond["ways_forward"].as_array().unwrap();
+    let ways: Vec<&str> = ways
+        .iter()
+        .map(|w| w["command"].as_str().unwrap())
+        .collect();
+    let [memory, verify] = ways[..] else {
+        panic!("{beyond}")
+    };
+    assert!(memory.starts_with("--memory "), "{beyond}");
+    let verify: Vec<&str> = verify.split(' ').skip(1).collect();
+    assert_eq!(verify, ["verify", "star.eg", "--deep"]);
+    let out = run(&dir, &verify);
+    assert_eq!(out.status.code(), Some(5), "{}", stdout(&out));
+    let found = format!("{STATISTICS}: its longest list, ");
+    assert!(stdout(&out).contains(&found), "{}", stdout(&out));
 }

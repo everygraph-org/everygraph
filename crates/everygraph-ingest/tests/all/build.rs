@@ -12,7 +12,7 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use everygraph_core::{Budget, ByteSink, ByteSource, Memory, MemoryError, MemorySource, Rounding};
+use everygraph_core::{Budget, ByteSink, ByteSource, Memory, MemorySource, Rounding, par};
 use everygraph_format::adjacency::AdjacencyIndex;
 use everygraph_format::container::{
     Container, GraphIdentity, Provenance, ResultKey, Writer, compact,
@@ -24,7 +24,11 @@ use everygraph_ingest::hooks::{
     open_with_chunk, transpose_blocks,
 };
 use everygraph_ingest::ids::{IdColumnType, KeyKind, MemoryScratch};
-use everygraph_ingest::text::{Delimiter, IdType, Remarks, TextError, TextOptions, TextReader};
+use everygraph_ingest::parquet::{Files, ParquetError, ParquetOptions, ParquetTable};
+use everygraph_ingest::table::EdgeTable as _;
+use everygraph_ingest::text::{
+    Delimiter, Header, IdType, Remarks, TextError, TextOptions, TextReader,
+};
 use everygraph_oracle::corpus::{Tier, specs};
 use everygraph_oracle::generators::generate;
 use everygraph_oracle::graph::{self as oracle_graph, Graph};
@@ -33,6 +37,7 @@ use everygraph_oracle::tier::tier;
 use support::build::{
     FailingSink, SMALL, SPILLING, all_options, read_back, section_of, transposed,
 };
+use support::parquet::{Crafted, Ids, Table, Values, Writing, columns};
 use support::{Changing, text_of};
 
 /// How one test build runs.
@@ -546,10 +551,10 @@ fn the_tallies_of_the_first_pass_are_reserved_as_planned() {
     }
 }
 
-/// The plan counts what its budget holds before the build and beside it: the sample it
-/// was made on, or what writes the plain copy of a compressed input, in the stage of the
-/// identifiers, and the names of the header in every stage. The source of truth is the
-/// ledger they were reserved in.
+/// The plan counts what its budget holds before the build and beside it: the first lines, the
+/// sample it was made on, or what writes the plain copy of a compressed input, the most of them
+/// in the stage of the identifiers, and the names of the header in every stage. The source of
+/// truth is the ledger they were reserved in.
 #[test]
 fn the_plan_counts_the_sample_the_plain_copy_and_the_header() {
     let names = "n".repeat(300_000);
@@ -575,16 +580,20 @@ fn the_plan_counts_the_sample_the_plain_copy_and_the_header() {
         let reader = TextReader::open_within(source, &TextOptions::default(), &memory).unwrap();
         let header = reader.holds().header;
         assert!(header > 300_000 && budget.used() == header, "{name}");
-        let before = Arc::new(Budget::new(1 << 30));
-        let sample = Sample::within(&reader, &Memory::from(Arc::clone(&before)), &Silent).unwrap();
+        let sample = Sample::within(&reader, &memory, &Silent).unwrap();
         let sample = sample.unwrap_or_else(|| {
-            let (memory, none) = (Memory::from(Arc::clone(&before)), |_: &[u8]| Ok(()));
+            let none = |_: &[u8]| Ok(());
             (reader.decompress_into::<TextError>(&memory, false, none)).unwrap();
             Sample::new(&reader, 1, 1)
         });
         let stages = needs(&sample, &options, 0, Rounding::NONE).stages;
         let held = |stage: &BuildStage| stage.needs.iter().map(|n| n.least).sum::<u64>();
-        assert_eq!(held(&stages[0]), before.peak() + header, "{name}");
+        assert_eq!(held(&stages[0]), budget.peak(), "{name}");
+        // Of scratch in memory a sampled text has nothing yet; a plain copy is taken from its
+        // parts where it does not fit.
+        let in_memory = needs(&sample.scratch_in_memory(), &options, 0, Rounding::NONE);
+        let more = held(&in_memory.stages[0]) > budget.peak();
+        assert_eq!(more, name == "the plain copy", "{name}");
         for stage in &stages[1..] {
             let digests = stage.needs.iter().find(|n| n.name == "block digests");
             let blocks = 8 * sample.blocks;
@@ -610,6 +619,170 @@ fn the_plan_counts_the_sample_the_plain_copy_and_the_header() {
     assert_eq!(held.map(|p| p.peak), Some(reader.holds().header));
 }
 
+/// Files that are open already, whose list holds so many bytes.
+struct Listed(Vec<MemorySource<Vec<u8>>>, u64);
+
+impl Files for Listed {
+    type Source<'a> = &'a MemorySource<Vec<u8>>;
+
+    fn count(&self) -> usize {
+        self.0.len()
+    }
+
+    fn open(&self, file: usize) -> Result<Self::Source<'_>, ParquetError> {
+        Ok(&self.0[file])
+    }
+
+    fn holds(&self) -> u64 {
+        self.1
+    }
+}
+
+/// The plan counts what opening its input takes too, where that is more than its sample: the
+/// list of the files, the footers of Parquet files of many columns or row groups, of nodes and of
+/// edges, and the walk over their pages. The source of truth is the input, opened and sampled on
+/// one thread in the budget that the plan counts for it, and refused in a hundredth less. It kills
+/// a count without any one of them.
+#[test]
+fn the_plan_counts_what_opened_its_input() {
+    // A row group for each row, whose footer holds the smallest and the largest value of each of
+    // its columns.
+    let table = |rows: i64, long: bool| {
+        let ids = |of: i64| (0..rows).map(|row| Some(row * of)).collect::<Vec<_>>();
+        let names = |of| {
+            let name = |id: Option<i64>| id.map(|id| format!("{id:064}").into_bytes());
+            ids(of).into_iter().map(name).collect::<Vec<_>>()
+        };
+        let table = Table {
+            ids: if long {
+                Ids::Strings(names(1), names(7))
+            } else {
+                Ids::Int64(ids(1), ids(7))
+            },
+            weight: None,
+            time: None,
+            kind: Some(names(1)),
+            optional: false,
+        };
+        let of_one = Writing {
+            rows_per_group: 1,
+            ..Writing::default()
+        };
+        table.write(&of_one)
+    };
+    let nodes = |node_files| ParquetOptions {
+        node_files,
+        node_id: Some("src".into()),
+        ..ParquetOptions::default()
+    };
+    let wide: String = (0..30_000)
+        .map(|i| format!("required int32 c{i}; "))
+        .collect();
+    let one_row: Vec<_> = (0..30_000).map(|i| Values::Int32(vec![i])).collect();
+    let wide = columns(&format!("message m {{ {wide} }}"), &one_row);
+    let of_groups = |rows: &[i64]| rows.iter().map(|&rows| table(rows, false)).collect();
+    // The walk over one column takes less than these.
+    let long = vec![table(10_000, true), table(100, true)];
+    let header = Crafted {
+        header_padding: 3 << 20,
+        ..Crafted::of(&[1, 2, 3])
+    };
+    let any = ParquetOptions::default();
+    for (name, files, listed, options) in [
+        ("many columns", vec![wide], 0, any.clone()),
+        (
+            "many row groups",
+            of_groups(&[10_000, 20_000]),
+            0,
+            any.clone(),
+        ),
+        (
+            "a list of files",
+            of_groups(&[10_000]),
+            1 << 20,
+            any.clone(),
+        ),
+        ("a long footer", long, 0, nodes(1)),
+        ("a long page header", vec![header.bytes()], 0, any),
+        (
+            "nodes, then edges",
+            of_groups(&[1_000, 20_000, 3_000, 1_000]),
+            0,
+            nodes(2),
+        ),
+    ] {
+        let files: Vec<_> = files.into_iter().map(MemorySource::new).collect();
+        let sampled = |budget| {
+            let memory = Memory::from(Arc::new(Budget::new(budget)));
+            par::with_threads(NonZeroUsize::MIN, || {
+                let table = ParquetTable::open(Listed(files.clone(), listed), &options, &memory)?;
+                table.sample(32 << 20, &memory, &Silent)
+            })
+            .unwrap()
+        };
+        let sample = sampled(1 << 30).unwrap();
+        let options = BuildOptions::new(GraphOptions::default(), NonZeroUsize::MIN);
+        let stages = needs(&sample, &options, 0, Rounding::NONE).stages;
+        let first = stages[0].needs.iter().map(|need| need.least).sum::<u64>();
+        if let Err(e) = sampled(first) {
+            panic!("{name}: {e} in the {first} B of its plan");
+        }
+        let less = sampled(first - first / 100);
+        assert!(
+            matches!(less, Err(BuildError::Budget(_))),
+            "{name}: {first} B"
+        );
+    }
+}
+
+/// A column whose name is longer than that of a column of a graph is named by its position, as one
+/// without a name: the graph is written, and its record has the name of 512 bytes. The source of
+/// truth is the rule of `graph-semantics.md` § 2.1. It kills a name that the build refuses once all
+/// its work is done.
+#[test]
+fn a_column_with_a_name_longer_than_a_graph_holds_is_named_by_its_position() {
+    let of = |byte: &str, bytes: usize| byte.repeat(bytes);
+    let names = [of("s", 40_000), of("t", 40_000), of("w", 512), of("h", 513)];
+    let text = format!("{}\n1,2,0.5,7\n2,3,1.5,8\n", names.join(","));
+    let options = TextOptions {
+        header: Header::Present,
+        weight: Some("3".into()),
+        time: Some(names[3].clone()),
+        ..TextOptions::default()
+    };
+    let memory = Memory::unlimited();
+    let source = MemorySource::new(text.as_bytes());
+    let reader = TextReader::open_within(source, &options, &memory).unwrap();
+    let options = BuildOptions::new(GraphOptions::default(), NonZeroUsize::MIN);
+    let sink = MemorySource::new(Vec::new());
+    let built = build(&reader, &options, &memory, &MemoryScratch, sink, &Silent).unwrap();
+    let (sink, _) = built.commit(Provenance::default()).unwrap();
+    let file = Container::open(sink).unwrap();
+    let record = file.provenance(OUT_INDEX).unwrap().unwrap();
+    for (role, name) in [
+        ("source", "column 1"),
+        ("target", "column 2"),
+        ("weight", &*names[2]),
+        ("time", "column 4"),
+    ] {
+        assert!(record.parameters[role] == name, "{role}");
+    }
+
+    let nodes = columns(
+        &format!("message m {{ required int64 {}; }}", names[3]),
+        &[Values::Int64(vec![1, 2])],
+    );
+    let ids = [Values::Int64(vec![1]), Values::Int64(vec![2])];
+    let edges = columns("message m { required int64 a; required int64 b; }", &ids);
+    let options = ParquetOptions {
+        node_files: 1,
+        ..ParquetOptions::default()
+    };
+    let files = [nodes, edges].map(MemorySource::new).to_vec();
+    let table = ParquetTable::open(files, &options, &memory).unwrap();
+    assert_eq!(table.columns().node.unwrap().name, "column 1");
+}
+
 /// A first row longer than the bytes the reader looks at to settle the layout (64 KiB)
 /// is read whole for it: its identifiers are text, under any key kind, and the graph
 /// holds them. The source of truth is the text: its distinct identifiers.
@@ -629,6 +802,7 @@ fn a_first_row_longer_than_the_layout_sample_builds() {
                 MemorySource::new(text.as_bytes()),
                 &TextOptions {
                     delimiter: Delimiter::Byte(b'\t'),
+                    header: Header::Absent,
                     ..TextOptions::default()
                 },
                 1 << 22,
@@ -948,13 +1122,16 @@ fn a_list_longer_than_a_segment_is_refused_before_any_work() {
     };
     let mut sink = MemorySource::new(Vec::new());
     let result = run.build_into(MemorySource::new(&text[..]), &mut sink, &Silent);
-    assert!(
+    let refused = |e| {
         matches!(
-            result,
-            Err(BuildError::Memory(MemoryError::AllocationFailed { .. }))
-        ),
-        "{result:?}"
-    );
+            e,
+            BuildError::LongList {
+                items: 80,
+                most: 16
+            }
+        )
+    };
+    assert!(result.is_err_and(refused));
     assert_eq!(sink.len(), 0, "the output was touched");
     // With segments of 2^7 rows it fits.
     let tuning = BuildTuning {
@@ -1363,7 +1540,7 @@ fn a_row_left_out_makes_no_node() {
 /// other rules.
 #[test]
 fn the_parameters_name_each_rule_that_makes_another_graph() {
-    use everygraph_ingest::text::{Header, IdType::*, OnInvalid, TimeUnit::*};
+    use everygraph_ingest::text::{IdType::*, OnInvalid, TimeUnit::*};
     let base = TextOptions {
         time: Some("3".into()),
         on_invalid: OnInvalid::Skip,
@@ -1473,7 +1650,7 @@ fn direction_is_inferred_from_a_comment_and_the_column_names() {
         (true, DirectedFrom::Caller)
     );
     assert_eq!(
-        infer_direction(&layout("% asym\na,b"), None),
+        infer_direction(&layout("% asym\n3 4"), None),
         (true, DirectedFrom::Comment("% asym"))
     );
 }

@@ -317,7 +317,7 @@ fn the_check_reserves_its_memory_before_it_reads() {
     // tile, and chunks of 1,024 values of 8 bytes, before the rounding of each block. A child
     // takes 4 bytes less where a `u64` is aligned to 4.
     let child = if align_of::<u64>() == 4 { 124 } else { 128 };
-    let least = 96 * 3_001 + 12 * 3_000 + 3_000 / 8 + 16 + child * 3_000 + 11 * 8 * 1_024;
+    let least = 80 * 3_001 + 12 * 3_000 + 3_000 / 8 + 16 + child * 3_000 + 11 * 8 * 1_024;
     assert!(
         (least..least + 8 * 4096).contains(&needed),
         "{needed} against {least}"

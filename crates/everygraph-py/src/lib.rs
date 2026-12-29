@@ -40,13 +40,14 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     m.add("NativeError", m.py().get_type::<error::NativeError>())?;
     m.add_class::<graph::Graph>()?;
-    m.add_class::<graph::Nodes>()?;
     m.add_class::<table::Table>()?;
     m.add_function(wrap_pyfunction!(graph::open, m)?)?;
     m.add_function(wrap_pyfunction!(operations::operations, m)?)?;
     m.add_function(wrap_pyfunction!(graph::process_budget, m)?)?;
     m.add_function(wrap_pyfunction!(read::read, m)?)?;
     m.add_function(wrap_pyfunction!(read::inspect, m)?)?;
+    m.add_function(wrap_pyfunction!(read::is_separator, m)?)?;
+    m.add_function(wrap_pyfunction!(read::is_time_format, m)?)?;
     m.add_function(wrap_pyfunction!(machine_memory, m)?)?;
     m.add_function(wrap_pyfunction!(default_threads, m)?)?;
     m.add_function(wrap_pyfunction!(job_id, m)?)?;

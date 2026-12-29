@@ -624,14 +624,11 @@ fn a_budget_above_the_machine_is_a_usage_error_and_above_free_memory_is_honoured
         json(&plan.to_json())["budget"]["above_free"],
         Value::Bool(true)
     );
-    // The default follows what is free, less the reserve of the process and the plan's
-    // threads (P-11): the share of the machine is more.
+    // The default follows what is free, less the 1 GiB of the other processes (P-11): the
+    // share of the machine is more.
     let default = planner::plan(&op, &s.graph(), &m, &Request::default()).unwrap();
     assert_eq!(default.threads(), plan.threads());
-    assert_eq!(
-        default.budget(),
-        16_300_000_000 - reserve(plan.threads().get(), FileBytes::NONE, 0)
-    );
+    assert_eq!(default.budget(), 16_300_000_000 - (1 << 30));
     assert_eq!(
         json(&default.to_json())["budget"]["memory_from"],
         Value::String("default".to_owned())
@@ -656,10 +653,7 @@ fn a_budget_above_the_machine_is_a_usage_error_and_above_free_memory_is_honoured
         SystemMemory::new(64_000_000_000, 60_000_000_000, None, None).with_commit(4_000_000_000),
     );
     let committed = planner::plan(&op, &s.graph(), &m, &Request::default()).unwrap();
-    assert_eq!(
-        committed.budget(),
-        4_000_000_000 - reserve(plan.threads().get(), FileBytes::NONE, 0)
-    );
+    assert_eq!(committed.budget(), 4_000_000_000 - (1 << 30));
 }
 
 /// Memory and free space the platform does not report are absent from the plan, never 0
@@ -874,15 +868,14 @@ fn a_plan_counts_the_pages_its_arrays_are_rounded_to() {
     assert!(checked > 20 && on_a_copy > 10, "{checked}, {on_a_copy}");
 }
 
-/// The default budget of a plan (P-11) with stubbed figures of the operating system, on
-/// the 16 threads the call takes, whose reserve is 16 MiB and 2 MiB a thread: four
+/// The default budget of a plan (P-11) with stubbed figures of the operating system: four
 /// fifths of the memory the process may use (a control group's limit, else the
-/// machine's), but no more than what it can take when the call starts less that reserve
-/// (the least of the machine's available memory, what the limit leaves and on Windows
-/// the commit charge left); 0 when less than the reserve is free. The reserve follows
-/// the threads the call may take. Where the system reports no figure, the default is the
-/// smallest budget that fits the plan on its threads: for a graph in memory, the peak of
-/// its plan with no limit.
+/// machine's), but no more than what the limit leaves, nor than what the machine has
+/// available (on Windows the commit charge left at most) less 1 GiB for the others, or
+/// less half of it. It is 0 when less is free than the reserve of the 16 threads the call
+/// takes, 16 MiB and 2 MiB a thread; on 4 threads that is less. Where the system reports
+/// no figure, the default is the smallest budget that fits the plan on its threads: for a
+/// graph in memory, the peak of its plan with no limit.
 #[test]
 fn the_default_budget_of_a_plan_follows_the_figures_of_the_system() {
     const MIB: u64 = 1 << 20;
@@ -904,26 +897,25 @@ fn the_default_budget_of_a_plan_follows_the_figures_of_the_system() {
         plan
     };
     let figures = SystemMemory::new;
-    let reserve = 48 * MIB;
     let cases = [
         // A control group's limit with all of it left: the share of the limit.
         (
             figures(64 * GIB, 60 * GIB, Some(10 * GIB), Some(10 * GIB)),
             8 * GIB,
         ),
-        // A limit that leaves little: what it leaves, less the reserve.
+        // A limit that leaves little: what it leaves.
         (
             figures(64 * GIB, 60 * GIB, Some(10 * GIB), Some(3 * GIB)),
-            3 * GIB - reserve,
+            3 * GIB,
         ),
         // No limit, an idle machine: the share of the machine.
         (figures(64 * GIB, 60 * GIB, None, None), 54_975_581_388),
         // No limit, little available when the call starts.
-        (figures(64 * GIB, 5 * GIB, None, None), 5 * GIB - reserve),
+        (figures(64 * GIB, 5 * GIB, None, None), 4 * GIB),
         // A commit charge left (Windows) below the share.
         (
             figures(64 * GIB, 60 * GIB, None, None).with_commit(7 * GIB),
-            7 * GIB - reserve,
+            6 * GIB,
         ),
         // Less than the reserve is free.
         (figures(64 * GIB, 40 * MIB, None, None), 0),
@@ -936,8 +928,8 @@ fn the_default_budget_of_a_plan_follows_the_figures_of_the_system() {
         threads: Some((threads(4), Origin::Argument)),
         ..Request::default()
     };
-    let busy = default(Some(figures(64 * GIB, 5 * GIB, None, None)), four);
-    assert_eq!(busy.budget(), 5 * GIB - 24 * MIB);
+    let little = default(Some(figures(64 * GIB, 40 * MIB, None, None)), four);
+    assert_eq!(little.budget(), 20 * MIB);
     // No figure: the peak of the plan with no limit, on its threads, and no byte less.
     let none = default(None, Request::default());
     let unlimited = planner::plan(&op, &g, &machine(), &request(PLENTY, Force::default()));
@@ -954,8 +946,8 @@ fn the_default_budget_of_a_plan_follows_the_figures_of_the_system() {
 
 /// At the default budget on a loaded machine, a cold graph that the page cache can hold
 /// is planned in memory, not streamed and direct (ADR 0031, step 2): the default takes
-/// all that is available but the reserve, far less than the data part, and M is what is
-/// available less the plan's peak, not less the budget. On the same machine with a byte
+/// all that is available but the 1 GiB of the other processes, and M is what is available
+/// less the plan's peak, not less the budget. On the same machine with a byte
 /// less available than the peak and the data part, the plan streams, direct while
 /// nothing of the data part is cached, and buffered once the page cache holds it.
 #[test]
@@ -979,17 +971,13 @@ fn at_the_default_budget_a_cold_graph_the_page_cache_can_hold_is_in_memory() {
             ..g.clone()
         };
         let plan = planner::plan(&op, &graph, &m, &Request::default()).unwrap();
-        assert_eq!(
-            plan.budget(),
-            available - reserve(16, FileBytes::NONE, 0),
-            "{plan:?}"
-        );
+        assert_eq!(plan.budget(), available - (1 << 30), "{plan:?}");
         assert!(plan.fits() && plan.threads() == threads(16), "{plan:?}");
         plan
     };
     let peak = default(1 << 39, 0).peak_bytes();
     let held = default(peak + data, 0);
-    assert!(data > held.budget() - peak && data > reserve(16, FileBytes::NONE, 0));
+    assert!(data > held.budget() - peak && data > 1 << 30);
     assert_eq!(
         (held.regime(), held.read_mode()),
         (Regime::InMemory, ReadMode::Mapped)

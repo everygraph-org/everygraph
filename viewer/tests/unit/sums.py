@@ -40,7 +40,7 @@ MOST = 20_000  # nodes of a map that is counted
 VIEWS = 60
 NEVER = math.inf
 MANY = egmap.AGGREGATE, egmap.OTHER, egmap.UNGROUPED
-DEPTH, ZMIN = 7, 8  # the columns of a region in a tile; a node has its zoom in the same one
+DEPTH, ZMIN, ZMIN_OF_NODE = 9, 10, 8  # the columns of a tile
 
 
 class Map:
@@ -70,7 +70,7 @@ class Map:
             for row in t["regions"]:
                 self.zoom_of_region[row[0]], self.depth[row[0]] = row[ZMIN], row[DEPTH]
             for row in t["nodes"]:
-                self.zoom_of_node[row[0]] = row[ZMIN]
+                self.zoom_of_node[row[0]] = row[ZMIN_OF_NODE]
         self.id = v["order.map"]
         off, to = v["adjacency.offsets"], v["adjacency.targets"]
         self.links = [(u, to[e], e) for u in range(len(off) - 1) for e in range(off[u], off[u + 1])]

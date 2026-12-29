@@ -9,7 +9,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use everygraph_core::{Budget, InsufficientBudget, Memory, ReadError};
+use everygraph_core::{Budget, Memory, MemoryError, ReadError};
 use everygraph_engine::planner::Fixed;
 use everygraph_format::container::{Container, ContainerError, Section};
 use everygraph_format::verify::{Lost, lost_commit};
@@ -23,23 +23,17 @@ use crate::failure::{self, Failure};
 use crate::machine::{Budgeted, Limits};
 use crate::render::count;
 
-/// The file at `path`, held open, and its committed part, mapped
+/// The file at `path`, held open, and the commit that it is now, mapped
 /// (`everygraph_host::map`).
-pub(crate) fn map(path: &Path) -> Result<(File, MmapSource), Failure> {
-    everygraph_host::map(path).map_err(|e| match e {
-        MapError::Io(e) => failure::io("read", path, &e).on_existing_file(),
-        MapError::Container(e) => container_error(path, &e),
-    })
-}
-
-/// The container of the file at `path`, on a map of its committed part.
 ///
 /// # Errors
 ///
 /// `IoError` when the file cannot be read; `CorruptFile` when it is not a container.
-pub(crate) fn container(path: &Path) -> Result<Container<MmapSource>, Failure> {
-    let (_, map) = map(path)?;
-    Container::open(map).map_err(|e| container_error(path, &e))
+pub(crate) fn map(path: &Path) -> Result<(File, Container<MmapSource>), Failure> {
+    everygraph_host::map(path).map_err(|e| match e {
+        MapError::Io(e) => failure::io("read", path, &e).on_existing_file(),
+        MapError::Container(e) => container_error(path, &e),
+    })
 }
 
 /// The newest commit of a file, as a reader that no writer knows of finds it.
@@ -64,7 +58,7 @@ const COMMITS: Duration = Duration::from_millis(250);
 ///
 /// # Errors
 ///
-/// As [`container`].
+/// As [`map`].
 pub(crate) fn newest(path: &Path, held: Option<&FileSink>) -> Result<Newest, Failure> {
     let look = || {
         let source =
@@ -111,34 +105,34 @@ pub(crate) fn has_lost(generation: Option<u64>) -> String {
 ///
 /// # Errors
 ///
-/// As [`container`]; `CorruptFile` when the graph's sections are not valid;
+/// As [`map`]; `CorruptFile` when the graph's sections are not valid;
 /// `InsufficientBudget` before anything is opened.
 pub(crate) fn open(
     path: &Path,
     asked: &Budgeted,
-    work: impl FnOnce(&Container<&MmapSource>) -> Fixed,
+    work: impl FnOnce(&Container<MmapSource>) -> Fixed,
 ) -> Result<(Graph<MmapSource>, Arc<Budget>), Failure> {
-    let (_, map) = map(path)?;
-    let file = Container::open(&map).map_err(|e| container_error(path, &e))?;
+    let (_, file) = map(path)?;
     let budget = asked.admit(&work(&file), path)?;
-    let graph = Graph::open(map, &Memory::from(Arc::clone(&budget)))
+    let graph = Graph::of(file, &Memory::from(Arc::clone(&budget)))
         .map_err(|e| open_error(path, e, asked.limits()))?;
     Ok((graph, budget))
 }
 
-/// The graph file at `path`, held open as `file` for the streams of a plan and mapped as
-/// `map`, opened for a call under `memory`, which holds its opening, with its statistics.
+/// The graph file at `path`, held open as `on` for the streams of a plan and mapped as
+/// `file` ([`map`]), opened for a call under `memory`, which holds its opening, with its
+/// statistics.
 ///
 /// # Errors
 ///
 /// As [`open`].
 pub(crate) fn for_call(
     path: &Path,
-    (file, map): (File, MmapSource),
+    (on, file): (File, Container<MmapSource>),
     memory: &Memory,
     limits: Limits,
 ) -> Result<GraphFile<MmapSource>, Failure> {
-    GraphFile::open(map, Some((path.to_path_buf(), file)), memory).map_err(|e| match e {
+    GraphFile::open(file, Some((path.to_path_buf(), on)), memory).map_err(|e| match e {
         FileError::Open(e) => open_error(path, e, limits),
         FileError::Io(e) => failure::io("read", path, &e).on_existing_file(),
     })
@@ -153,20 +147,12 @@ pub(crate) fn read_error(path: &Path, e: &ReadError) -> Failure {
     }
 }
 
-/// The failure of the identifiers of the graph file at `path`.
-pub(crate) fn dictionary_error(path: &Path, e: &DictionaryError) -> Failure {
-    match e {
-        DictionaryError::Read(e) => read_error(path, e),
-        e => failure::corrupt(path, e),
-    }
-}
-
 /// The failure for a graph file that cannot be opened within `limits`, which hold what its
 /// opening counted.
 pub(crate) fn open_error(path: &Path, e: OpenError, limits: Limits) -> Failure {
     match e {
         OpenError::Read(e) => read_error(path, &e),
-        OpenError::Budget(e) => past_opening(limits, &e),
+        OpenError::Budget(e) => past_opening(limits, e),
         OpenError::Corrupt {
             section: Some(ref section),
             ..
@@ -177,8 +163,8 @@ pub(crate) fn open_error(path: &Path, e: OpenError, limits: Limits) -> Failure {
 
 /// The refusal of a piece of the opening of a graph within `limits`, which hold all that it
 /// counted.
-pub(crate) fn past_opening(limits: Limits, e: &InsufficientBudget) -> Failure {
-    failure::overrun("The opening of the graph", limits, e, None, false).on_existing_file()
+pub(crate) fn past_opening(limits: Limits, e: impl Into<MemoryError>) -> Failure {
+    failure::memory("The opening of the graph", limits, &e.into(), false).on_existing_file()
 }
 
 /// The identifiers of `graph`, the graph file at `path`, held under `memory`, within
@@ -193,10 +179,23 @@ pub(crate) fn dictionary<'g>(
     memory: &'g Memory,
     limits: Limits,
 ) -> Result<Dictionary<'g, Section<'g, MmapSource>>, Failure> {
-    graph.dictionary(memory).map_err(|e| match e {
-        DictionaryError::Budget(refused) => past_opening(limits, &refused),
-        e => dictionary_error(path, &e),
-    })
+    let unread = |e| unread(path, limits, e);
+    graph.dictionary(memory).map_err(unread)
+}
+
+/// The failure of the identifiers of the graph file at `path`, which the opening of the graph
+/// counted within `limits`.
+pub(crate) fn unread(path: &Path, limits: Limits, e: DictionaryError) -> Failure {
+    let e = match e {
+        DictionaryError::Budget(refused) => MemoryError::Budget(refused),
+        DictionaryError::AllocationFailed { bytes } => MemoryError::AllocationFailed {
+            purpose: "the identifiers",
+            bytes,
+        },
+        DictionaryError::Read(e) => return read_error(path, &e),
+        e => return failure::corrupt(path, &e),
+    };
+    past_opening(limits, e)
 }
 
 /// The failure for a container that cannot be opened or read.
@@ -231,7 +230,7 @@ pub(crate) mod tests {
 
     /// The graph file at `path`, open in memory without a limit.
     pub(crate) fn opened(path: &Path) -> Graph<MmapSource> {
-        Graph::open(super::map(path).unwrap().1, &Memory::unlimited()).unwrap()
+        Graph::of(super::map(path).unwrap().1, &Memory::unlimited()).unwrap()
     }
 
     /// A commit is lost when it is found twice with nobody at the file. One that is whole at the

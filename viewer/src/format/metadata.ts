@@ -16,6 +16,12 @@ export type Origin =
   | { readonly from: "outside"; readonly name: string; readonly type: string; readonly digest?: string }
   | Unknown;
 
+/** What the edges between two nodes count for in the grouping: one, how many they are, or the sum of a column. */
+export type Weight =
+  | { readonly kind: "pairs" | "events" }
+  | { readonly kind: "sum"; readonly column: string }
+  | Unknown;
+
 export interface Window {
   readonly column: string;
   readonly unit: "s" | "ms" | "us" | "ns" | null;
@@ -69,7 +75,7 @@ export interface Layer {
 export interface Level {
   readonly modularity: number | null;
   readonly baseline: number | null;
-  readonly weak: boolean;
+  readonly weak: boolean | null;
 }
 
 export interface Metadata {
@@ -89,6 +95,8 @@ export interface Metadata {
     readonly directed: boolean;
     readonly view: readonly Step[] | null;
     readonly hierarchy: Origin;
+    /** Null when nobody computed the grouping from the edges. */
+    readonly weight: Weight | null;
     readonly layout: { readonly kind: "nested-discs" | "coordinates" } | Unknown;
     readonly engine: string;
     readonly seed: string;
@@ -255,6 +263,17 @@ function readLayout(c: Context, json: Json): Metadata["source"]["layout"] | unde
   return { unknown: textOf(json) };
 }
 
+function readWeight(c: Context, json: Json): Weight | undefined {
+  const o = object(json);
+  if (o === undefined) return undefined;
+  const kind = get(o, "kind", "weight", string);
+  if (kind === "sum") return { kind, column: get(o, "column", "weight", string) };
+  need(!o.has("column"), "metadata: weight: column does not go with its kind");
+  if (kind === "pairs" || kind === "events") return { kind };
+  c.unknown.push(`weight: kind ${kind}`);
+  return { unknown: textOf(json) };
+}
+
 function readSource(c: Context, o: JsonObject): Metadata["source"] {
   const nodes = get(o, "nodes", "source", count);
   const edges = get(o, "edges", "source", count);
@@ -266,10 +285,12 @@ function readSource(c: Context, o: JsonObject): Metadata["source"] {
   }));
   need(nodes >= BigInt(c.nodes) && edges >= c.edges && (view !== null || nodes === BigInt(c.nodes)),
     "metadata: source counts fewer nodes or edges than the map, or others without a view");
+  const hierarchy = get(o, "hierarchy", "source", (v) => readOrigin(c, v, "hierarchy"));
+  const weight = get(o, "weight", "source", orNull((v) => readWeight(c, v)));
+  need(weight === null || !("from" in hierarchy) || hierarchy.from === "result", "metadata: a weight of a grouping that nobody computed");
   return {
     ...graph, nodes, edges, directed,
-    view,
-    hierarchy: get(o, "hierarchy", "source", (v) => readOrigin(c, v, "hierarchy")),
+    view, hierarchy, weight,
     layout: get(o, "layout", "source", (v) => readLayout(c, v)),
     engine: get(o, "engine", "source", string),
     seed: get(o, "seed", "source", integer),
@@ -380,7 +401,7 @@ export function readMetadata(json: Json, table: Counts): Metadata {
     return {
       modularity: get(level, "modularity", "a level", orNull(number)),
       baseline: get(level, "baseline", "a level", orNull(number)),
-      weak: get(level, "weak", "a level", boolean),
+      weak: get(level, "weak", "a level", orNull(boolean)),
     };
   }));
   const layers = new Map<string, Layer>();

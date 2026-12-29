@@ -84,6 +84,7 @@ fn each_rule(
     let optional = |may| if may { Optional } else { Never };
     let (pairs, outer) = (count("matrix.pairs"), count("outer.regions"));
     let named = count("regions.name.bytes");
+    let split = need(count("regions.split.weak").is_some());
     let each = Some(regions);
     let ends = regions.checked_add(1);
     let three = regions.checked_mul(3);
@@ -101,6 +102,9 @@ fn each_rule(
             Element::U64,
             ends,
         ),
+        ("regions.split.weak", Optional, Element::U8, each),
+        ("regions.split.with", split, Element::F64, each),
+        ("regions.split.without", split, Element::F64, each),
         ("regions.first", ordered, Element::U64, each),
         ("regions.main", ordered, Element::U32, three),
         ("order.map", ordered, Element::U32, Some(nodes)),

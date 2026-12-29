@@ -24,6 +24,8 @@ ruzstd = { version = "0.9.1", default-features = false, features = ["std", "hash
 xxhash-rust = { version = "0.8.21", default-features = false, features = ["xxh3"] }
 # Snappy, the codec most Parquet writers use by default. Pure Rust, no dependencies.
 snap = "1.1"
+# The search for a quote or a line break, many bytes at a time. Pure Rust, no dependencies.
+memchr = "2.8"
 # Files, maps and the atomic rename, for module `native` only: the crate itself builds
 # for wasm32 without it.
 everygraph-io = { path = "../everygraph-io", optional = true }
@@ -49,6 +51,7 @@ everygraph-ingest = { path = ".", features = ["native", "test-hooks"] }
 # tests check that its results do not depend on how many).
 everygraph-core = { path = "../everygraph-core", features = ["parallel"] }
 everygraph-oracle = { path = "../everygraph-oracle" }
+everygraph-fixtures = { path = "../everygraph-fixtures" }
 # The page backend of native builds (the retention test)
 # and the failing scratch of the error-path sweep (tests/all/faults.rs).
 everygraph-io = { path = "../everygraph-io", features = ["faults", "tables"] }

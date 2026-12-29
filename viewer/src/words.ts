@@ -56,8 +56,8 @@ const COUNT = (n: number | bigint, one: string, many: string): string => `${writ
 
 /** Many small groups that one circle stands for. */
 export const SMALL = (n: number): string => COUNT(n, "small group", "small groups");
-/** What a circle says above the number of its nodes, the first that has room; and one whose name says nothing, in its place. */
-export const SMALL_FORMS = (n: number): string[] => [SMALL(n), COUNT(n, "group", "groups")];
+/** The same where there is less room. */
+export const GROUPS = (n: number): string => COUNT(n, "group", "groups");
 export const LINKS = (n: LinkCount): string => COUNT(n, "link", "links");
 export const NODES = (n: number | bigint): string => COUNT(n, "node", "nodes");
 /** What stands for it in a list, at the border and on the way to it. */
@@ -104,6 +104,7 @@ export const CAPTION = {
   inside: (amount: string): string => `${amount} inside closed groups`,
   dashes: (n: number): string => (n === 1 ? "1 leaf on the screen shows a dash toward its node" : `${written(n)} leaves on the screen show a dash toward their node`),
   tooMany: (degree: bigint): string => `this node has degree ${written(degree)}: more links than are shown here`,
+  weak: (n: number): string => `${COUNT(n, "group", "groups")} on the screen ${n === 1 ? "has" : "have"} a weak split`,
   hidden: "links hidden",
   untilSelected: "no links drawn until you select",
   /** What is selected, and how much joins it to the rest: out of it and into it in a graph with directions. */
@@ -213,6 +214,14 @@ export function ofWhole({ nodes, groups, small, isOne, links, inside, column }: 
   if (links === 0n) return "It has no links, so nothing joins the groups.";
   if (groups === small) return "All its groups are small, and one circle stands for them.";
   return `${capital(inside)} of the links stay inside ${small === 0 ? "a group" : "the groups that are drawn one by one"}${BY(column)}.`;
+}
+
+/** How strong the split of a group is, `null` where nobody computed it; `bits` describe its links with the split, and without it. */
+export function ofSplit(split: { readonly isWeak: boolean; readonly bits: readonly [number, number] } | null, isWhole: boolean): string {
+  if (split === null) return isWhole ? "The strength of the groups and of their splits was not computed." : "";
+  const [bits, whole] = split.bits.map((n) => written(BigInt(Math.round(n)))) as [string, string];
+  if (split.bits.every((n) => n === 0)) return "";
+  return `${isWhole ? "The split into these groups" : "Its split into smaller groups"} is ${split.isWeak ? "weak" : "not weak"}: ${bits} bits describe the links with it, and ${whole} without it.`;
 }
 
 /** What a group or a node is joined to most. */

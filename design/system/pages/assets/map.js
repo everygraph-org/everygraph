@@ -72,16 +72,16 @@ function egMap(svg, o) {
   });
   out.push(over.join(''));
   if (sel != null) { var a = L.regions[sel]; [sw + 2, sw * 2 + 4].forEach(function (g) { out.push('<circle class="ring" cx="' + X(a.x) + '" cy="' + Y(a.y) + '" r="' + (R(a.r) + g) + '"/>'); }); }
-  /* a name, or the main members one a line, or the key; then the count */
+  /* a name and the count, or the count alone in words */
   function label(g, x, y, r) {
     var fits = function (text, mono) { return text.length * (mono ? (o.fs - 1) * 0.6 : o.fs * 0.55) <= 2 * r - o.fs * 0.5; };
-    var lines = [], mark = o.keys && g.key ? g.key : '', most = Math.floor((2 * r - o.fs * 2) / (o.fs * 1.3)) - 1;
-    var names = g.kind === 'aggregate' ? [fmt(g.groups) + ' communities'] : g.main ? g.main : g.name ? [g.name] : [];
-    if (mark && names.length && !g.main) names = [mark + ' · ' + names[0]];
-    if (r >= o.fs * 2.2) names.slice(0, Math.max(most, 1)).forEach(function (n) { if (fits(n)) lines.push(['nm', egMap.mono(n)]); });
+    var lines = [], mark = o.keys && g.key ? g.key : '';
+    var names = g.kind === 'aggregate' ? [fmt(g.groups) + ' communities'] : g.name ? [g.name] : [];
+    if (mark && names.length) names = [mark + ' · ' + names[0]];
+    if (r >= o.fs * 2.2) names.forEach(function (n) { if (fits(n)) lines.push(['nm', egMap.mono(n)]); });
     if (!lines.length && mark && r >= o.fs * 1.1) lines.push(['nm', mark]);
-    if (!lines.length && !names.length && r >= o.fs * 2.2) lines.push(['nm', '#' + (g.id + 1)]);
-    if (o.labels === 'full' && fits(fmt(g.n), true) && r >= o.fs * (lines.length ? 2.2 : 1.1)) lines.push(['ct', fmt(g.n)]);
+    if (!lines.length && !names.length && fits(fmt(g.n) + ' nodes')) lines.push(['nm', fmt(g.n) + ' nodes']);
+    else if (o.labels === 'full' && fits(fmt(g.n), true) && r >= o.fs * (lines.length ? 2.2 : 1.1)) lines.push(['ct', fmt(g.n)]);
     var lh = o.fs * 1.3, y0 = y - (lines.length - 1) * lh / 2 + o.fs * 0.35, tw = 0;
     lines.forEach(function (ln) { tw = Math.max(tw, ln[1].replace(/<[^>]+>/g, '').length * (ln[0] === 'ct' ? (o.fs - 1) * 0.6 : o.fs * 0.56)); });
     /* the frame never cuts a label */
@@ -100,7 +100,7 @@ egMap.fmt = function (n) { return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ','
 egMap.width = function (w, least, most) { return 1.5 + Math.min(4.5, 0.8 * Math.log10(most / least)) * Math.pow((w - least) / (most - least), 0.25); };
 egMap.ink = function (w, least, most, print) { var t = (Math.sqrt(w) - Math.sqrt(least)) / (Math.sqrt(most) - Math.sqrt(least)); return print ? 0.35 + 0.65 * t : 0.25 + 0.65 * t; };
 /* what a table or a sentence calls a region */
-egMap.nameOf = function (g) { return g.name || (g.main ? g.main.join(', ') : '#' + (g.id + 1)); };
+egMap.nameOf = function (g) { return g.name || 'Group of ' + egMap.fmt(g.n) + ' nodes'; };
 /* identifiers inside a name are in the monospace face */
 egMap.mono = function (s) { return s.replace(/0x[0-9a-f]+…[0-9a-f]+/g, function (m) { return '<tspan style="font-family:var(--font-mono);font-weight:500;font-size:0.94em">' + m + '</tspan>'; }); };
 egMap.cache = {};
@@ -110,9 +110,9 @@ egMap.layout = function (seed, aspect) {
   function rnd() { t += 0x6D2B79F5; var v = t; v = Math.imul(v ^ (v >>> 15), v | 1); v ^= v + Math.imul(v ^ (v >>> 7), v | 61); return ((v ^ (v >>> 14)) >>> 0) / 4294967296; }
   function between(a, b) { return a + (b - a) * rnd(); }
   /* the 16 largest communities, with the letter that a small figure gives them: a name from a column,
-     or the main members, or neither */
-  var big = [[18204551, 'Exchange deposits', 'A'], [11930204, 'Stablecoin transfers', 'B'], [9410877, 'Token swaps', 'C'], [8112460, ['0x21a3…5549', '0x7be8…d4a1', '0x9c02…77ef'], 'D'],
-    [7305118, 'Bridges', 'E'], [6120933, null, 'F'], [5477206, 'Mining payouts', 'G'], [4902311, ['0x7a25…488d', '0x53d2…1c0b'], 'H'], [4390072, null, 'I'],
+     or that of the main node, or neither */
+  var big = [[18204551, 'Exchange deposits', 'A'], [11930204, 'Stablecoin transfers', 'B'], [9410877, 'Token swaps', 'C'], [8112460, '0x21a3…5549', 'D'],
+    [7305118, 'Bridges', 'E'], [6120933, null, 'F'], [5477206, 'Mining payouts', 'G'], [4902311, '0x7a25…488d', 'H'], [4390072, null, 'I'],
     [3871540, 'Collectibles', 'J'], [3204665, null, 'K'], [2766019, null, 'L'], [2381407, null], [2040112, null], [1733950, null], [1502288, null]];
   var mid = [1427908, 1407502, 1369904, 1317013, 1275823, 1224900, 1180258, 1154496, 1133798, 1119399, 1100967, 1046293, 1009974, 990660, 960371, 946045, 908274, 880897,
     859366, 838239, 823805, 812136, 801692, 767224, 749330, 729762, 703015, 693154, 668286, 655511, 639152, 620620, 601249, 583378, 568817, 545852, 527545, 514774, 504832,
@@ -120,7 +120,7 @@ egMap.layout = function (seed, aspect) {
   /* the other 31,886 communities, drawn as nine hatched groups */
   var agg = [[12325248, 5104], [10784591, 4464], [10014263, 4145], [9243935, 3826], [8473607, 3507], [7703279, 3188], [6932951, 2870], [6162623, 2551], [5392299, 2231]];
   var regions = [];
-  big.forEach(function (b, i) { regions.push({ id: i, n: b[0], name: Array.isArray(b[1]) ? null : b[1], main: Array.isArray(b[1]) ? b[1] : null, key: b[2] || null, kind: 'community', subkind: i === 0 || i === 5 ? 'subdivision' : 'community' }); });
+  big.forEach(function (b, i) { regions.push({ id: i, n: b[0], name: b[1], key: b[2] || null, kind: 'community', subkind: i === 0 || i === 5 ? 'subdivision' : 'community' }); });
   mid.forEach(function (n, i) { regions.push({ id: 16 + i, n: n, name: null, key: null, kind: 'community', subkind: 'community' }); });
   agg.forEach(function (a, i) { regions.push({ id: 74 + i, n: a[0], groups: a[1], name: null, key: null, kind: 'aggregate', subkind: null }); });
   var total = 0; regions.forEach(function (g) { g.r = Math.sqrt(g.n); total += g.n; });

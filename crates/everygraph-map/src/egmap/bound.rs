@@ -39,7 +39,7 @@ const ELEMENTS: [(&str, usize); 11] = [
         size_of::<Step>() + size_of::<Window>(),
     ),
     (
-        r#"{"weak":true,"baseline":0,"modularity":0},"#,
+        r#"{"weak":null,"baseline":0,"modularity":0},"#,
         size_of::<Level>(),
     ),
     // The names of the measures are in a set, and another has them for the arrays.

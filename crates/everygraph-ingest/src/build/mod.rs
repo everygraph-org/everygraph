@@ -737,6 +737,7 @@ where
             blocks: widen(input.fingerprints.blocks()),
             block: sizes,
             rows: input.rows,
+            node_rows: input.table.node_rows(),
             rounding: memory.pages().rounding(),
             cache_rows: cx.tuning.cache_rows,
         },
@@ -796,7 +797,7 @@ where
 }
 
 /// The keys of [`parameters`].
-pub(crate) const PARAMETERS: [&str; 15] = [
+pub(crate) const PARAMETERS: [&str; 16] = [
     "directed",
     "self_loops",
     "duplicates",
@@ -812,6 +813,7 @@ pub(crate) const PARAMETERS: [&str; 15] = [
     "skip_invalid",
     "leading_zeros_dropped",
     "node_id",
+    "form",
 ];
 
 /// What [`copy_dictionary`] reserves: a piece of a section.

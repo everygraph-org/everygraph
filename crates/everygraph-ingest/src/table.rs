@@ -15,7 +15,9 @@ use everygraph_core::Memory;
 
 use crate::build::BuildError;
 use crate::ids::{KeyKind, Keys};
-use crate::text::{IdType, Layout, OnInvalid, ReaderBytes, Remarks, Times, grow_within};
+use crate::text::{
+    IdType, Layout, OnInvalid, ReaderBytes, Remarks, Times, column_name, grow_within,
+};
 #[cfg(doc)]
 use crate::{parquet::ParquetTable, text::TextReader};
 
@@ -49,6 +51,8 @@ pub struct Columns {
     pub times: Option<Times>,
     /// Whether the names are those of a header.
     pub header: bool,
+    /// The separator, the lines passed over and the decimal mark, where the caller said them.
+    pub form: Option<String>,
     /// Whether lines at the head of the table were passed over as comments.
     pub comments: bool,
     /// Whether the zeros at the start of an integer are dropped.
@@ -72,10 +76,11 @@ impl From<&Layout> for Columns {
             time: layout.time.map(column),
             node: layout.nodes.as_ref().map(|nodes| Column {
                 position: nodes.id,
-                name: nodes.columns[nodes.id].clone(),
+                name: column_name(Some(&nodes.columns), nodes.id),
             }),
             times: layout.times,
             header: layout.header.is_some(),
+            form: layout.form.clone(),
             comments: layout.comments.lines > 0,
             drops_zeros: layout.reads_zeros(),
             on_invalid: layout.on_invalid,
@@ -341,10 +346,9 @@ pub trait EdgeTable: Sync {
     /// gives the bytes of the whole block: none has more than `SAMPLED_ROWS`.
     fn share(&self, block: usize, rows: u64) -> (u64, u64);
 
-    /// What makes it ready to be read holds, before it has blocks: what decompresses a text.
-    fn copying_bytes(&self) -> u64 {
-        0
-    }
+    /// What makes it ready to be read, and the least that this holds beside
+    /// [`holds`](Self::holds), before a block is read.
+    fn opening(&self) -> (&'static str, u64);
 
     /// The memory for a block. The caller has reserved [`BlockSizes::memory`] for it in
     /// `memory`, where what a block takes beyond that is reserved as it is read.

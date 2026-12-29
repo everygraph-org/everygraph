@@ -168,10 +168,15 @@ def read(
     weight: str | int | None = None,
     time: str | int | None = None,
     time_unit: Literal["s", "ms", "us", "ns"] | None = None,
+    time_format: str | None = None,
+    decimal: Literal[".", ","] | None = None,
     directed: bool | None = None,
     self_loops: Literal["drop", "keep"] = "drop",
     duplicates: Literal["events", "collapse", "sum"] = "events",
     ids: Literal["auto", "uint64", "int64", "string"] = "auto",
+    header: bool | None = None,
+    skip_lines: int = 0,
+    separator: str | None = None,
     comments: bool = True,
     skip_invalid: bool = False,
     out: str | os.PathLike[str] | None = None,
@@ -183,14 +188,15 @@ def read(
 ) -> Graph:
     """Reads a table of edges and returns its graph: a text (CSV, TSV or whitespace; plain,
     `.gz` or `.zst`) or Parquet, one file, a folder of files or a pattern of their names
-    (`"transfers/day=2024-*/*.parquet"`). The ends of an edge are the columns named `from`/`to`,
-    `source`/`target` or `src`/`dst`, else the first two that have a name; a column is
-    asked for by its name in the header or by its position from 1 (`time=3`). The graph is
-    directed when a comment at the head of the file (`# Directed graph`) or those names say
-    so, unless `directed` is given.
+    (`"transfers/day=2024-*/*.parquet"`). The ends of an edge are the columns whose names say a
+    direction (`from`/`to`, `payer`/`payee`, `citing`/`cited`), else the first two that have
+    a name; a column is asked for by its name in the header or by its position from 1
+    (`time=3`). The graph is directed when a comment at the head of the file
+    (`# Directed graph`) or those names say so, unless `directed` is given.
 
     The numbers of a `time` column stay as they are written, unless `time_unit` says what
-    they count since 1970. The lines at the head that start with `#` or `%` are comments,
+    they count since 1970; `time_format` is the form of its dates when that is not ISO 8601
+    (`"%d/%m/%Y"`). The lines at the head that start with `#` or `%` are comments,
     unless `comments=False`. A row that is not valid refuses the file; with
     `skip_invalid=True` it is left out and counted. With `out`, or for an input of 100 MB
     or more (a compressed one counts as 4 times its size), the graph is written to a `.eg`
@@ -208,6 +214,13 @@ def read(
 
         >>> g = eg.read("transfers", time="day", nodes="accounts.parquet")
 
+    What the first lines do not say of a text is said here: whether the first names the
+    columns (`header`), how many lines above the table to pass over (`skip_lines`), what is
+    between two columns (`separator`, one mark, `"tab"` or `"space"`), and the mark before
+    the decimals of the weight (`decimal`)::
+
+        >>> g = eg.read("bank.csv", weight="amount", decimal=",", skip_lines=3)
+
     `memory`, `threads` and `temp_dir` become the defaults of the graph's calls.
     """
     path = pathlib.Path(data)
@@ -221,10 +234,26 @@ def read(
         ("duplicates", duplicates, ("events", "collapse", "sum")),
         ("ids", ids, ("auto", "uint64", "int64", "string")),
         ("time_unit", time_unit, ("s", "ms", "us", "ns", None)),
+        ("decimal", decimal, (".", ",", None)),
     ):
         _choice(name, value, options)
     if time_unit is not None and time is None:
         raise ValueError(f'time_unit={json.dumps(time_unit)} is the unit of a time column: name it with time=.')
+    if time_format is not None and time is None:
+        raise ValueError(f"time_format={json.dumps(time_format)} is the form of a time column: name it with time=.")
+    if time_format is not None and time_unit is not None:
+        raise ValueError("time_format= is of dates and time_unit= of numbers: give one of them.")
+    if decimal is not None and weight is None:
+        raise ValueError(f"decimal={json.dumps(decimal)} is the mark in the numbers of a weight: name it with weight=.")
+    if time_format is not None and not _native.is_time_format(time_format):
+        raise ValueError("time_format takes a day, a month and a year, as '%d/%m/%Y' or '%d/%m/%Y %H:%M', "
+                         f"not {time_format!r}")
+    if separator is not None and not _native.is_separator(separator):
+        raise ValueError(f"separator takes one mark, as ';' or ':', or 'tab' or 'space', not {separator!r}")
+    if header is not None and not isinstance(header, bool):
+        raise TypeError(f"header takes True or False, not {header!r}")
+    if isinstance(skip_lines, bool) or not isinstance(skip_lines, int) or skip_lines < 0:
+        raise ValueError(f"skip_lines takes a number of lines, 0 or more, not {skip_lines!r}")
     temp, temp_from = temp_dir, "argument"
     if temp is None:
         temp, temp_from = os.environ.get("EVERYGRAPH_TEMP_DIR"), "environment"
@@ -250,6 +279,11 @@ def read(
         "weight": column("weight", weight),
         "time": column("time", time),
         "time_unit": time_unit,
+        "time_format": time_format,
+        "header": header,
+        "skip_lines": skip_lines,
+        "separator": separator,
+        "decimal": decimal,
         "directed": directed,
         "self_loops": self_loops,
         "duplicates": duplicates,
@@ -264,7 +298,7 @@ def read(
     # A read that fails before its input is understood has no job, and sends no event;
     # the ways forward of a later error write the call with all that its caller gave.
     with _errors.translated("read", f"eg.read({json.dumps(str(data))})", str(path), path=str(path), written=True):
-        job, call = _native.inspect(str(path), asked, memory=budget)
+        job, call = _native.inspect(str(path), asked, memory=budget, memory_from=origin)
     events = Progress("ingest", _READ_PHASES, job, progress)
     began = _clock()
     with (_errors.translated("read", call, str(path), path=str(path), written=True, tell=events.error),
@@ -332,9 +366,9 @@ def open(  # noqa: A001 - the approved name (docs/api-sketch.md § 3.1)
         >>> g = eg.open("friends.eg")
     """
     _threads(threads)
-    budget = _memory(memory)[0]
-    with _errors.translated("open", f"eg.open({str(path)!r})", path=str(path)):
-        native = _native.open(pathlib.Path(path), budget)
+    call = f"eg.open({json.dumps(str(path))})"
+    with _errors.translated("open", call, path=str(path)):
+        native = _native.open(pathlib.Path(path), _memory(memory), call)
     return Graph(native, memory=memory, threads=threads, temp_dir=temp_dir, given_in="eg.open")
 
 
@@ -346,16 +380,66 @@ def _kind(value: Any) -> str:
     return f"{'an' if kind[0].lower() in 'aeiou' else 'a'} {kind}"
 
 
+def _is_node(kind: type) -> bool:
+    """Whether a value of the type `kind` is an identifier; NumPy's integers are integers too."""
+    return issubclass(kind, (str, bytes, numbers.Integral))
+
+
 def _keys(nodes: Node | Iterable[Node], operation: str) -> list[Any]:
     """The identifiers of a node set given as identifiers."""
-    if isinstance(nodes, (str, int, bytes)):
+    if _is_node(type(nodes)):
         return [nodes]
     if hasattr(nodes, "__arrow_c_stream__") or hasattr(nodes, "columns"):
         raise TypeError(f"{operation}: give the nodes as identifiers, not as a table")
     if isinstance(nodes, Mapping):
         raise TypeError(f"{operation}: a set of nodes takes no weights, every node in it counts "
                         "the same: give the identifiers alone, as in list(nodes)")
-    return list(nodes)
+    keys = list(nodes)
+    for kind in set(map(type, keys)):
+        if not _is_node(kind):
+            raise TypeError(f"a node is an integer, a text or bytes, not of the type {kind.__name__}")
+    return keys
+
+
+def _value(op: Op, param: dict[str, Any], value: Any) -> tuple[Any, Any]:
+    """The value of `param`, one of the operation `op`, as the result records it, and as the engine takes
+    it: a set of nodes as the list of its identifiers. Checks it against the parameter's type and range."""
+    name, kind = param["name"], param["type"]
+    if param["column"]:
+        return value, value
+    if kind == "nodes":
+        keys = None if value is None else _keys(value, op["name"])
+        if keys == [] and name != op["rows"]:
+            raise ValueError(f"{name}: an empty node set")
+        return keys is not None, keys
+    if value is None and not param["required"] and param["default"] is None:
+        return None, None
+    if kind == "choice":
+        return _choice(name, value, tuple(param["choices"])), value
+    if kind == "bool":
+        if not isinstance(value, bool):
+            raise TypeError(f"{name} must be True or False")
+        return value, value
+    if kind in ("count", "int", "real"):
+        whole = kind != "real"
+        low, high = param["range"] or (None, None)
+        if kind == "count":
+            low, high = max(low or 0, 0), min(2**32 - 1 if high is None else high, 2**32 - 1)
+        # NumPy's scalars are numbers too; a `bool` is not one here.
+        typed = isinstance(value, numbers.Integral if whole else numbers.Real) \
+            and not isinstance(value, bool) and type(value).__name__ != "bool_"
+        number = (int(value) if whole else float(value)) if typed else None
+        if number is None or not ((low is None or low <= number) and (high is None or number <= high)):
+            within = param["range_text"] or ("at least 0" if kind == "count" else None)
+            what = "a whole number" if whole else "a number"
+            raise ValueError(f"{name}={value!r}: {what}" + (f", {within}" if within else ""))
+        return number, number
+    if kind == "node":
+        if not _is_node(type(value)):
+            raise TypeError(f"{op['name']}() takes one node, not {_kind(value)}.")
+    elif not isinstance(value, str):
+        raise TypeError(f"{name} must be the name of an edge column")
+    return value, value
 
 
 class Graph(Operations):
@@ -452,22 +536,6 @@ class Graph(Operations):
     def _path(self) -> str | None:
         return str(self.file) if self.file else None
 
-    def _nodes(self, nodes: Node | Iterable[Node], operation: str, name: str, *,
-               rows: bool = False) -> tuple[_native.Nodes, int]:
-        """The nodes `nodes`, the parameter `name` of `operation`, as the engine takes them, and how many of them
-        are not in the graph: with `rows` each is a row of the result; else they are a set,
-        in which an unknown one raises."""
-        keys = _keys(nodes, operation)
-        with self._calling(operation):
-            found, unknown, first = self._native.node_list(keys, rows)
-        if first is not None and not rows:
-            fields = {"node": str(keys[first]), "unknown": unknown, "given": len(keys)}
-            raise _errors.native("UnknownNode", fields, operation, f"g.{operation}()", self._where(),
-                                 path=self._path())
-        if not keys and not rows:
-            raise ValueError(f"{name}: an empty node set")
-        return found, unknown
-
     def _settings(self, run: dict[str, Any], force: dict[str, Any] | None) -> tuple[Any, ...]:
         """How a call runs, as the planner takes it: the budget and the most threads,
         each from the argument, the value given when the graph was obtained, the
@@ -483,18 +551,20 @@ class Graph(Operations):
         if force is not None and not isinstance(force, dict):
             raise TypeError("_force must be a dict of the choices to force")
 
-        def pick(argument: Any, given: Any, variable: str, parse: Callable[[Any], int]) -> tuple[int | None, str]:
-            for value, origin in ((argument, "argument"), (given, self._given_in),
-                                  (os.environ.get(variable), "environment")):
-                if value is not None:
-                    return parse(value), origin
-            return None, "default"
-
         _process()
-        budget = pick(run["memory"], self._memory, "EVERYGRAPH_MEMORY", _parse_size)
-        pool = pick(run["threads"], self._threads, "EVERYGRAPH_THREADS", _thread_count)
+        budget = self._pick(run["memory"], self._memory, "EVERYGRAPH_MEMORY", _parse_size)
+        pool = self._pick(run["threads"], self._threads, "EVERYGRAPH_THREADS", _thread_count)
         forced = None if force is None else {str(k): str(v) for k, v in force.items()}
         return (*budget, *pool, run["dry_run"], run["keep"], run["recompute"], forced)
+
+    def _pick(self, argument: Any, given: Any, variable: str, parse: Callable[[Any], int]) -> tuple[int | None, str]:
+        """A setting of a call and where it came from: the `argument`, what the graph was `given` when
+        it was obtained, the environment, or `None` for the planner's default."""
+        for value, origin in ((argument, "argument"), (given, self._given_in),
+                              (os.environ.get(variable), "environment")):
+            if value is not None:
+                return parse(value), origin
+        return None, "default"
 
     def _meta(self, operation: str, parameters: dict[str, Any], took: float, peak: int, projection: bool = False,
               weight: str | None = None, **more: Any) -> dict[str, Any]:
@@ -535,17 +605,12 @@ class Graph(Operations):
         native: dict[str, Any] = {}
         parameters = dict(public or {})
         for param in op["params"]:
-            value = values[param["name"]]
-            if param["name"] == op["rows"] and value is not None:
-                parameters[param["name"]] = True
-                native[param["name"]], more["unknown"] = self._nodes(value, name, param["name"], rows=True)
-            else:
-                parameters[param["name"]], native[param["name"]] = self._value(name, param, value)
+            parameters[param["name"]], native[param["name"]] = _value(op, param, values[param["name"]])
         for flag, _ in op["flags"]:
             if not isinstance(values[flag], bool):
                 raise TypeError(f"{flag} must be True or False")
             parameters[flag] = native[flag] = values[flag]
-        if "unknown" in more:
+        if native.get(op["rows"]) is not None:
             order = "in the order of the nodes given"
         else:
             order = "in graph order" if op["domain"] == "nodes" else "in the order of the result"
@@ -556,51 +621,6 @@ class Graph(Operations):
         return self._call(name, parameters, run, force,
                           lambda settings, events: self._native.run(name, native, settings, events, typed),
                           order, **more)
-
-    def _value(self, operation: str, param: dict[str, Any], value: Any) -> tuple[Any, Any]:
-        """The value of `param` as the result records it, and as the engine takes it: a
-        node by its dense id, a node set by theirs. Checks it against the parameter's type
-        and range."""
-        name, kind = param["name"], param["type"]
-        if param["column"]:
-            return value, value
-        if kind == "nodes":
-            return value is not None, None if value is None else self._nodes(value, operation, name)[0]
-        if value is None and not param["required"] and param["default"] is None:
-            return None, None
-        if kind == "choice":
-            return _choice(name, value, tuple(param["choices"])), value
-        if kind == "bool":
-            if not isinstance(value, bool):
-                raise TypeError(f"{name} must be True or False")
-            return value, value
-        if kind in ("count", "int", "real"):
-            whole = kind != "real"
-            low, high = param["range"] or (None, None)
-            if kind == "count":
-                low, high = max(low or 0, 0), min(2**32 - 1 if high is None else high, 2**32 - 1)
-            # NumPy's scalars are numbers too; a `bool` is not one here.
-            typed = isinstance(value, numbers.Integral if whole else numbers.Real) \
-                and not isinstance(value, bool) and type(value).__name__ != "bool_"
-            number = (int(value) if whole else float(value)) if typed else None
-            if number is None or not ((low is None or low <= number) and (high is None or number <= high)):
-                within = param["range_text"] or ("at least 0" if kind == "count" else None)
-                what = "a whole number" if whole else "a number"
-                raise ValueError(f"{name}={value!r}: {what}" + (f", {within}" if within else ""))
-            return number, number
-        if kind == "node":
-            try:
-                with self._calling(operation):
-                    found = self._native.lookup(value)
-            except TypeError:
-                raise TypeError(f"{operation}() takes one node, not {_kind(value)}.") from None
-            if found is None:
-                raise _errors.native("UnknownNode", {"node": str(value)}, operation, f"g.{operation}()",
-                                     self._where(), path=self._path())
-            return value, found
-        if not isinstance(value, str):
-            raise TypeError(f"{name} must be the name of an edge column")
-        return value, value
 
     def _call(
         self,
@@ -664,9 +684,9 @@ class Graph(Operations):
         return _native.made_text(name, facts, took, self._info["changes"], self._info["merged"], file).rstrip("\n")
 
     def __repr__(self) -> str:
-        kind = "directed" if self.directed else "undirected"
+        said = self._native.reading()
         if self.file is None:
-            return f"Graph in memory · {self.num_nodes:,} nodes · {self.num_edges:,} edges\n  edges     {kind}"
+            return f"Graph in memory · {self.num_nodes:,} nodes · {self.num_edges:,} edges\n{said}"
         size = _native.size(self._native.bytes)
-        return (f"{self.file.name} · {size} · {self.num_nodes:,} nodes · {self.num_edges:,} edges\n  edges     {kind}\n"
+        return (f"{self.file.name} · {size} · {self.num_nodes:,} nodes · {self.num_edges:,} edges\n{said}\n"
                 f"  format    {_native.format_of_file()}")

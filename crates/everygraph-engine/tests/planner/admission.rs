@@ -47,7 +47,9 @@ fn a_call_whose_memory_another_took_is_planned_again_in_what_is_left() {
                 let refusal = refused.refusal().unwrap();
                 let shortfall = refusal.shortfall.as_ref().unwrap();
                 assert_eq!(shortfall.budget_bytes, left);
-                assert_eq!(shortfall.smallest_budget_bytes, Some(smallest));
+                // It has room for the other call too.
+                assert_eq!(shortfall.elsewhere_bytes, Some(taken));
+                assert_eq!(shortfall.smallest_budget_bytes, Some(smallest + taken));
                 assert_eq!(refusal.when, planner::RefusedAt::Before);
                 assert_eq!(root.used(), own + taken);
             }
@@ -178,6 +180,70 @@ fn a_call_planned_again_does_not_count_what_its_session_dropped() {
     );
     assert_eq!(beside(p), Vec::<&str>::new(), "{p:?}");
     assert_eq!(root.used(), copy + p.peak_bytes());
+}
+
+/// Work that makes no choice, as the opening of a graph, beside another call: from its start the
+/// ledger holds all that it takes, so that a second piece of work is refused for that, with a budget
+/// that works beside it, and has the ledger once the first is done. What the first made stays in
+/// the ledger until it is dropped. Kills work that is looked at and not claimed, a claim without its
+/// reserve, and one that is never given back.
+#[test]
+fn work_of_a_known_size_takes_all_of_it_before_it_starts() {
+    let bytes = 1 << 20;
+    let work = |own| Fixed {
+        operation: "open",
+        holds: vec![("open graph", own), ("identifiers", bytes)],
+        files: FileBytes::mapped(1 << 30),
+        before: None,
+    };
+    let needs = work(0).smallest();
+    assert!(needs > PROCESS_RESERVE + bytes + (2 << 20));
+    let given = |budget| Some((budget, Origin::Argument));
+    let root = process(needs, 0);
+    let at_first = root.used();
+    let hold = |budget: &Arc<Budget>| {
+        let memory = Memory::from(Arc::clone(budget));
+        memory
+            .reserve("a part", MemoryKind::Anonymous, bytes / 2)
+            .unwrap()
+    };
+    let made = work(0).within(given(needs), (&root, 0), None, |budget| {
+        assert_eq!(root.used() - at_first, needs - PROCESS_RESERVE);
+        let made = hold(budget);
+        let twice = work(0)
+            .within(given(needs), (&root, 0), None, |_| ())
+            .unwrap_err();
+        let shortfall = twice.shortfall.as_ref().unwrap();
+        let others = needs - PROCESS_RESERVE;
+        let (held, named) = (shortfall.elsewhere_bytes, shortfall.smallest_budget_bytes);
+        assert_eq!((held, named), (Some(others), Some(needs + others)));
+        assert_eq!(twice.ways_forward[0].change, Change::Later);
+        assert_eq!(root.used() - at_first, others, "a refusal takes nothing");
+        made
+    });
+    let made = made.unwrap();
+    assert_eq!(root.used() - at_first, bytes / 2);
+
+    // What the ledger holds already of the work is not taken again.
+    let own = root.used() - at_first;
+    let after = work(own).smallest();
+    root.raise_to(after);
+    let again = work(own).within(given(after), (&root, own), None, |_| root.used() - at_first);
+    assert_eq!(again.unwrap(), after - PROCESS_RESERVE);
+    drop(made);
+    assert_eq!(root.used(), at_first);
+
+    // A default is what the process has, and only a budget that is given raises that.
+    let root = process(needs - 1, 0);
+    let more = |from| work(0).within(Some((2 * needs, from)), (&root, 0), None, |_| root.limit());
+    for asked in [None, Some((2 * needs, Origin::Default))] {
+        let refused = work(0).within(asked, (&root, 0), None, |_| ()).unwrap_err();
+        let shortfall = refused.shortfall.as_ref().unwrap();
+        assert_eq!(shortfall.budget_bytes, needs - 1);
+        assert_eq!(shortfall.smallest_budget_bytes, Some(needs));
+        assert_eq!(root.limit(), needs - 1);
+    }
+    assert_eq!(more(Origin::Environment).unwrap(), 2 * needs);
 }
 
 /// What a kernel says it counted for a holder: nothing, little, or any count.
