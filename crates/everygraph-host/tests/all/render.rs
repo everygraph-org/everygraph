@@ -406,7 +406,7 @@ fn refused_inputs() -> Vec<BuildError> {
             line: 2,
             value: "9007199254740992.0".to_owned(),
         },
-        TextError::UnclearSeparator([Delimiter::Byte(b','), Delimiter::Byte(b';')]),
+        TextError::UnclearSeparator(vec![Delimiter::Byte(b','), Delimiter::Byte(b';')]),
         TextError::Title {
             named: 1,
             columns: 4,

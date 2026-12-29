@@ -357,13 +357,6 @@ fn a_row_of_another_length_than_the_first_is_invalid() {
                 },
             )],
         ),
-        // Blanks give the first line two fields: a comma that gives each line two or more is
-        // no separator.
-        (
-            "a 1,2\nb 1,2,3\nc 1,2,3,4\n",
-            &["a>1,2", "b>1,2,3", "c>1,2,3,4"],
-            &[],
-        ),
         // The first row that is not malformed counts.
         (
             "\"1,2,3\n1,2\n3,4\n",

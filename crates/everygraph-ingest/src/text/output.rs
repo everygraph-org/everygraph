@@ -445,9 +445,9 @@ pub enum TextError {
         /// The columns that there are.
         columns: usize,
     },
-    /// Each of two marks makes a table of the text, and nothing in it says which one separates its
-    /// columns.
-    UnclearSeparator([Delimiter; 2]),
+    /// Each of these, two or more, can separate the columns of the text, and nothing in it proves
+    /// which one does.
+    UnclearSeparator(Vec<Delimiter>),
     /// The first line names few of its columns, and `line` every one: a title is above the table.
     Title {
         /// The columns that the first line names.
@@ -517,8 +517,9 @@ impl fmt::Display for TextError {
                 f.write_str(&beyond_columns(*position, *columns))
             }
             Self::UnclearSeparator(marks) => {
-                let [one, other] = marks.map(|mark| mark.name().unwrap_or_default());
-                write!(f, "{one} or {other} may separate its columns")
+                let marks: Vec<_> = marks.iter().filter_map(|mark| mark.name()).collect();
+                let (last, others) = marks.split_last().ok_or(fmt::Error)?;
+                write!(f, "{} or {last} may separate its columns", others.join(" "))
             }
             Self::Title {
                 named,

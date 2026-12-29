@@ -15,11 +15,9 @@ use crate::ids::IdColumnType;
 /// How fields are separated.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Delimiter {
-    /// Detect it from the first lines: the one of tab, comma, semicolon and `|` that gives the
-    /// first line two fields or more, and more than half of the lines as many; else
-    /// whitespace. A tab is one before the others; of two others the lines say which it is
-    /// (`detect::settle_delimiter`), or the text is refused. Where whitespace leaves the first line one field, more than half of
-    /// the lines need only two fields or more, as those of a list of neighbours have.
+    /// Detect it from the first lines: the one of tab, comma, semicolon and `|` that gives more
+    /// than half of the lines two fields or more, else whitespace. Of two of them the lines prove
+    /// which it is (`detect::settle_delimiter`), or the text is refused.
     #[default]
     Auto,
     /// Runs of spaces and tabs (SNAP and most edge lists).

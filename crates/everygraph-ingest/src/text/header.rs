@@ -236,16 +236,25 @@ fn fields_of(line: &[u8], delimiter: Option<u8>) -> Vec<&[u8]> {
     fields
 }
 
-/// Whether the fields of `line`, which `delimiter` separates, have a name that no value is, or
-/// one of the names `asked` for.
-pub(super) fn has_names(line: &[u8], delimiter: Option<u8>, asked: &[&str]) -> bool {
+/// Whether the fields of `line`, which `delimiter` separates, name both ends of an edge: a whole
+/// pair of names that say a direction, or both of those `asked` for.
+pub(super) fn names_ends(line: &[u8], delimiter: Option<u8>, asked: [Option<&str>; 2]) -> bool {
     let fields = fields_of(line, delimiter);
-    let is_asked = |field: &&[u8]| {
-        asked
-            .iter()
-            .any(|a| field.eq_ignore_ascii_case(a.as_bytes()))
+    let is_there = |asked: Option<&str>| {
+        asked.is_some_and(|name| {
+            let name = name.as_bytes();
+            fields.iter().any(|field| field.eq_ignore_ascii_case(name))
+        })
     };
-    has_known_name(&fields) || fields.iter().any(is_asked)
+    says_pair(&fields) || asked.into_iter().all(is_there)
+}
+
+/// Whether two of `fields` are a pair of names that say a direction.
+fn says_pair(fields: &[&[u8]]) -> bool {
+    let names = fields
+        .iter()
+        .map(|name| std::str::from_utf8(name).unwrap_or_default());
+    pairs(names).next().is_some()
 }
 
 /// Whether a field of the line `first` is a name that no value is: `weight`, or a name of the
@@ -261,10 +270,7 @@ fn has_known_name(first: &[&[u8]]) -> bool {
             .iter()
             .any(|v| v.eq_ignore_ascii_case(name.as_bytes()))
     };
-    let text = first
-        .iter()
-        .map(|v| std::str::from_utf8(v).unwrap_or_default());
-    alone.any(has) || pairs(text).next().is_some()
+    alone.any(has) || says_pair(first)
 }
 
 /// Whether the line `first` is made of the names `named`: it has one of them, when it is the

@@ -319,31 +319,37 @@ impl<'a> Read<'a> {
         Some((asked, then))
     }
 
-    /// The ways that make a table of a file whose first rows are of none: past the title above
-    /// it, else by a separator that is not looked for. Rows of figures under a line of words are
-    /// a table where the file was read to its end (`to_its_end`): lines that are only not valid
-    /// are no title.
-    fn other_table(&self, to_its_end: bool) -> Vec<Way> {
+    /// The way past the title above a table. Rows of figures under a line of words are a table
+    /// where the file was read to its end (`to_its_end`): lines that are only not valid are no
+    /// title.
+    fn below_title(&self, to_its_end: bool) -> Option<Way> {
         const TITLE: u64 = 40;
-        const OTHERS: [&str; 7] = [":", "^", "~", ";", ",", "|", "tab"];
-        if self.is_table {
-            return Vec::new();
-        }
         let below = |lines| {
             let (asked, then) = self.table_of(|asked| asked.text.skip_lines = lines)?;
             let sure = then.layout.first_line != FirstLine::Guessed || !to_its_end;
             (then.layout.header.is_some() && sure).then_some((lines, asked, then.layout.header))
         };
         let from = self.asked.text.skip_lines + 1;
-        if let Some(mut found) = (from..from + TITLE).find_map(below) {
-            // The empty lines between the title and the table are of the title.
-            while let Some(next) = below(found.0 + 1).filter(|next| next.2 == found.2) {
-                found = next;
-            }
-            let (lines, asked, _) = found;
-            let note = format!("its table starts on line {}", lines + 1);
-            let command = format!("--skip-lines {lines}");
-            return vec![Way::new(&command, &asked.again(), &note)];
+        let mut found = (from..from + TITLE).find_map(below)?;
+        // The empty lines between the title and the table are of the title.
+        while let Some(next) = below(found.0 + 1).filter(|next| next.2 == found.2) {
+            found = next;
+        }
+        let (lines, asked, _) = found;
+        let note = format!("its table starts on line {}", lines + 1);
+        let command = format!("--skip-lines {lines}");
+        Some(Way::new(&command, &asked.again(), &note))
+    }
+
+    /// The ways that make a table of a file whose first rows are of none: past the title above
+    /// it ([`below_title`](Self::below_title)), else by a separator that is not looked for.
+    fn other_table(&self, to_its_end: bool) -> Vec<Way> {
+        const OTHERS: [&str; 7] = [":", "^", "~", ";", ",", "|", "tab"];
+        if self.is_table {
+            return Vec::new();
+        }
+        if let Some(way) = self.below_title(to_its_end) {
+            return vec![way];
         }
         let by = |name: &&str| {
             let separator = Delimiter::named(name)?;
@@ -602,9 +608,12 @@ impl<'a> Read<'a> {
             }
             TextError::UnclearSeparator(marks) => {
                 let ways = marks.iter().filter_map(|&mark| self.separated(mark));
-                self.cannot(e)
-                    .key("reason", e.to_string())
-                    .ways(ways.collect())
+                let mut ways: Vec<_> = ways.collect();
+                // By one of them the first line may be a title.
+                if ways.len() < marks.len() {
+                    ways.extend(self.below_title(false));
+                }
+                self.cannot(e).key("reason", e.to_string()).ways(ways)
             }
             TextError::Title { .. } => {
                 let mut ways = self.other_table(false);

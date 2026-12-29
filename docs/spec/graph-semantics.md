@@ -173,16 +173,30 @@ that reads it. A line `sep=;`, which Excel writes for itself, says the separator
 
 **The fields of a line** are separated by the mark that the caller gives (`separator=` /
 `--separator`: a character, `tab` or `space`), else by the one of tab, comma, semicolon and `|`
-that gives the first line at least two fields and more than half of the first lines as many. A tab
-is one before the others. Where two others are, it is the one that leaves every comma in a number
-(`anna;bruno;1,50`), as blanks may do too; else the one that makes of the first line a name of case
-1 or a name asked for; else the file is refused, with the two marks. That one of the two gives
-every line as many fields does not say it: one malformed row would then choose the other mark, and
-the graph would be wrong. Where none is, they are separated by runs of blanks, and then those at
-the ends of a line are no field. Where blanks would leave the first line one field, more than half
-of the first lines need only two fields or more, as those of a list of neighbours have (`a,b,c`,
-`b,c`): its rows are then of different lengths, and refused for that. Every row has as many fields
-as the header, or without one as the first row.
+that can separate them: it gives more than half of the first lines two fields or more, whatever
+their number. Where none can, they are separated by runs of blanks, and then those at the ends of
+a line are no field.
+
+Where two marks or more can, one is taken only with a proof, and else the file is refused, with
+every one of them: a refusal costs one more command, and the wrong mark makes a wrong graph with
+nothing said. A proof counts when it holds for one mark alone:
+
+- by another mark than the comma, every comma is in a number, and none is in one of the two ends,
+  but that of an integer with a fraction of zeros (`10,0`): `anna;bruno;1,50`. `1,5;2,5` proves
+  nothing;
+- the first line names both ends by it: a whole pair of case 1 (`from,to,note`), or the two names
+  that `source=` and `target=` ask for;
+- it is a tab, and every one of the first lines has as many fields: text has few tabs.
+
+The name of one end proves nothing, nor `weight` or `time`: `Date, Time` may be the name of one
+column. Nor does it that one mark gives every line as many fields: one malformed row of the other
+would then choose it. Blanks are in names too, so they count beside a mark only where the first
+line and more than half of the lines have one number of fields between them, and no tab does the
+same: with one of these proofs (`anna bruno 1,50`), or where no mark does that, and then the file
+is refused with the mark and with blanks.
+
+Every row has as many fields as the header, or without one as the first row; a list of neighbours
+(`a,b,c`, `b,c`) has rows of different lengths, and is refused for that.
 
 A field between two quotes is what is between them, with `""` for a quote, any separator and any
 line end: a note of several lines is one field of one row, wherever the file is divided for the
