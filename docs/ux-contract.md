@@ -468,21 +468,22 @@ a `,` or a `;` and goes on under its value.
     beside the process, because the system's figure of what is available is an estimate.
     Whether it is enough for the other processes is for #852 too.
   - *Too little free.* When less than the reserve is free, the default is 0, and both the
-    `budget` line and the refusal say why: `Everygraph needs 50.3 MB for the process's
-    reserve on 16 threads. The default budget is 0 B: the 19 MB free now is less than the
-    process's reserve.` The refusal of `run` and `explain` then names the smallest budget
-    of the call in one step, from a plan made in what is free now.
+    `budget` line and the refusal say why: `info needs 20.6 MB on 1 thread: … The default
+    budget is 0 B: the 17 MB free now is less than the process's reserve.` The document has
+    the free memory in `cause.free_bytes`.
   - *The least that a way offers.* A budget that is only a lower bound is offered from 100
     MB, with `at least this; the whole run may need more`. On a machine with less, it is the
     reserve of the process and one thread (`--memory 19MB`), and below that the way is
-    `a machine with at least 100 MB of memory`. A budget that does not hold the process
-    itself is offered that reserve and 1 MiB, which opens a small graph: `--memory 20MB`.
-  - *Commands that do not plan.* `info`, `export` and `verify` check their reserve first:
-    the process, their threads, and what the system holds for the mapped file. Below it
-    they are refused with that figure as a lower bound, and `smallest_budget_bytes` is
-    null. On several threads the first way is one thread (`--memory 19MB --threads 1`).
+    `a machine with at least 100 MB of memory`.
+  - *The opening of a graph* is refused before any of its pieces is read, for all of them
+    together: `pagerank needs at least 20.8 MB to open the graph: …`. The run is planned once
+    its graph is open and may need more, so the way is `opens the graph; the run may need
+    more`, `cause.named` is `opening` and `smallest_budget_bytes` is null.
+  - *Commands that run no operation.* `info`, `export` and `verify` work on one thread, and
+    what they hold is known before their work: their refusal names the smallest budget that
+    works. What a check of `verify` cannot hold beside is in its report (`unchecked`).
     A command that takes no `--memory` (`info`, `verify`) is offered the variable:
-    `EVERYGRAPH_MEMORY=20MB`.
+    `EVERYGRAPH_MEMORY=21MB`.
   - *No memory figure.* Linux, macOS and Windows report these figures. On a system that
     reports none, the default is the smallest budget that fits the plan on its threads, the
     `budget` line says so, and a graph file's edges stay on disk. `ingest` finds what it needs
