@@ -3153,7 +3153,7 @@ cannot name the input, because only the first bytes of a file keep their place i
 ```text
 error: Cannot read t.eg: a later version of Everygraph wrote it.
 
-  The file has format 0.2, and this version reads format 0.1 only.
+  The file has format 0.3, and this version reads format 0.2 only.
 
   Ways forward:
     update                  Everygraph, to the version that wrote the file
@@ -3163,8 +3163,95 @@ Nothing was changed.
 ```
 
 For a file of an earlier version the only way is to build it again. `info` and the text of a graph
-that was opened from a file say it before anybody relies on the file: `format    0.1: a later
+that was opened from a file say it before anybody relies on the file: `format    0.2: a later
 version may not open this file; keep your data`.
+
+**A damaged graph file.** Each block of a file is checked at its first read
+(`docs/spec/eg-container.md` § 7). A block that is not what was written ends the run that reads
+it: nothing is printed as a result, and nothing is kept in the file. `info` says it before
+(`checked   each block of 4.1 kB, when a run first reads it`).
+
+```text
+✗ transfers.eg is damaged: the bytes of its section adjacency.out.data are
+  not those that were written.
+
+  Ways forward:
+    everygraph verify transfers.eg    what is damaged
+    restore a copy                    of the file, or build it again from your
+                                      data, with everygraph ingest
+
+Nothing was changed.
+```
+
+The section has the name that `verify` and `info --json` give it. Nothing is repaired: a hash says
+that a block is wrong, and not what was in it.
+
+**What `verify` says.** "Intact" is said only of a file whose every byte was read, by the usual
+check and by `--deep`, and that lost no commit:
+
+```text
+✓ transfers.eg is intact.
+
+  checked   every byte of its 14 sections; --deep also checks that they agree
+  read      496 MB
+  commit    generation 3
+```
+
+After `--deep`, `checked` is `every byte of its 14 sections, and that they agree`. The bytes of
+the file that no section holds have a line of their own: `not read  8.2 kB that no section holds,
+and nothing reads; everygraph compact transfers.eg reclaims them`. `--quick` reads what each
+command reads when it opens a file, and says so:
+
+```text
+✓ The header and the table of contents of transfers.eg are right. Its data was
+  not read.
+
+  not read  496 MB in 13 of its 14 sections; everygraph verify transfers.eg
+            reads them
+  commit    generation 3
+```
+
+A damaged file has the same words at each depth, one line for each problem:
+
+```text
+✗ transfers.eg is damaged: 1 problem.
+
+  adjacency.out.data: its bytes are not those that were written
+
+  Ways forward:
+    restore a copy of the file, or build it again from its input
+
+Nothing was changed.
+```
+
+A file can be whole and still have lost its newest commit, such as a result that was kept: the
+part that leads to it is damaged, or the file was cut short. At each depth that is an error
+(status 5), which says what was lost and what is left. `compact` is not a way there: it would
+remove what is left of the commit.
+
+```text
+✗ transfers.eg has lost its newest commit, generation 3: generation 2 is
+  whole.
+
+  checked   every byte of its 12 sections; --deep also checks that they agree
+  read      464 MB
+  not read  32.0 MB that no section holds, where the lost commit may be
+  commit    generation 2
+  lost      the table of contents of generation 3 cannot be read: it is damaged,
+            or the file was cut short
+
+  Ways forward:
+    restore a copy of the file, to get the lost commit back
+
+Nothing was changed.
+```
+
+It `may have lost its newest commit` where the damaged part does not say if there was one. After
+`--quick` the first line ends with `it reads as generation 2`, for its data was not read.
+
+The usual check reads every byte, because who asks if a copy is good wants that answer. Not
+`--deep` alone: "intact" would then be said of a file whose data nobody read. And not "intact as
+far as it was read" after `--quick`: people read the word and not the rest.
 
 **Worked example: invalid input rows.** Each problem is located as `file:line`, the line
 number without separators so it can be pasted into an editor. Lines count from 1 and

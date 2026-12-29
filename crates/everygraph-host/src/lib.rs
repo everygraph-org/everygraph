@@ -275,6 +275,7 @@ impl<S: ByteSource + Sync> GraphFile<S> {
             facts = facts.with_in(inn, &in_stats.profile);
         }
         facts = facts.with_pairs(&pairs);
+        facts.held += graph.container().held_bytes();
         let (path, disk) = match disk {
             Some((path, file)) => {
                 let data = graph.data().map_err(OpenError::from)?;
@@ -390,15 +391,6 @@ fn resident_in(smaps: &str, device: &str, inode: &str) -> Option<u64> {
 /// The events of an adjacency, opened, with the reservation that holds them.
 type Opened<'a> = (AdjacencyEvents<'a>, Reservation);
 
-/// Why the parts of a graph that a call reads could not be opened.
-#[derive(Debug)]
-pub enum PartsError {
-    /// A data part, by its section's name, is damaged.
-    Section(&'static str, ContainerError),
-    /// The events of an adjacency are damaged or do not fit.
-    Events(OpenError),
-}
-
 /// The data parts of a graph's adjacencies, the file's results as they are now, and the
 /// events of the entries that a call counts, opened in the graph's budget.
 #[expect(
@@ -424,14 +416,14 @@ impl<'a, S: ByteSource + Sync> DataParts<'a, S> {
     ///
     /// # Errors
     ///
-    /// [`PartsError`] for a damaged data part, and events that are damaged or do not
-    /// fit.
+    /// [`OpenError`] for a damaged data part, and events or the values that check the
+    /// results that are damaged or do not fit.
     pub fn of(
         file: &'a GraphFile<S>,
         results: Option<Container<S>>,
         op: &Call,
         memory: &Memory,
-    ) -> Result<Self, PartsError> {
+    ) -> Result<Self, OpenError> {
         let graph = &file.graph;
         let counted = op
             .needs(graph.directed())
@@ -442,11 +434,9 @@ impl<'a, S: ByteSource + Sync> DataParts<'a, S> {
                 (Ok(a), Ok(b)) if a == b
             )
         });
+        let results = results.map(|c| c.within(memory)).transpose()?;
         let events = if counted {
-            [
-                graph.events(memory).map_err(PartsError::Events)?,
-                graph.in_events(memory).map_err(PartsError::Events)?,
-            ]
+            [graph.events(memory)?, graph.in_events(memory)?]
         } else {
             [None, None]
         };
@@ -454,17 +444,8 @@ impl<'a, S: ByteSource + Sync> DataParts<'a, S> {
             file,
             call: None,
             results,
-            out: graph
-                .data()
-                .map_err(|e| PartsError::Section("adjacency.out", e))?,
-            inn: match graph.in_index() {
-                Some(_) => Some(
-                    graph
-                        .in_data()
-                        .map_err(|e| PartsError::Section("adjacency.in", e))?,
-                ),
-                None => None,
-            },
+            out: graph.data()?,
+            inn: graph.in_index().map(|_| graph.in_data()).transpose()?,
             events,
         })
     }
@@ -484,10 +465,12 @@ impl<'a, S: ByteSource + Sync> DataParts<'a, S> {
         }
     }
 
-    /// Bytes the graph's budget holds for the events.
+    /// Bytes the graph's budget holds for the events, and for what checks the results.
     #[must_use]
     pub fn held(&self) -> u64 {
-        self.events.iter().flatten().map(|(_, r)| r.bytes()).sum()
+        let events = self.events.iter().flatten().map(|(_, r)| r.bytes());
+        let results = self.results.as_ref().map_or(0, Container::held_bytes);
+        events.sum::<u64>() + results
     }
 
     /// The lists as `run::execute` reads them.
@@ -496,12 +479,12 @@ impl<'a, S: ByteSource + Sync> DataParts<'a, S> {
         FileAdjacency {
             file: self.results.as_ref().unwrap_or(graph.container()),
             index: graph.index(),
-            data: &self.out,
+            data: self.out.data_part(),
             stream: self.file.stream().map(|s| s as &dyn ReadModes),
             inn: graph
                 .in_index()
                 .zip(self.inn.as_ref())
-                .map(|(i, d)| (i, d as &(dyn ByteSource + Sync))),
+                .map(|(i, d)| (i, d.data_part())),
             events: [0, 1].map(|i| self.events[i].as_ref().map(|(e, _)| e)),
             pairs: Some(&self.file.pairs),
             directed: graph.directed(),
@@ -600,7 +583,8 @@ pub fn keep<S: ByteSource + Sync>(
         .graph_identity()
         .map_err(|e| e.to_string())?;
     let sink = FileSink::open(path).map_err(|e| e.to_string())?;
-    let mut writer = Writer::update(sink).map_err(|e| e.to_string())?;
+    let writer = Writer::update(sink).map_err(|e| e.to_string())?;
+    let mut writer = writer.within(memory);
     let mut columns = output.inputs.iter();
     let replaced_by = if writer.graph_identity().ok() != Some(graph) {
         Some("another graph")

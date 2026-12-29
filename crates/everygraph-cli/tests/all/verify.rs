@@ -20,6 +20,7 @@ use everygraph_ingest::ids::{
 };
 use everygraph_kernels::edge_map::{Raw, Settings};
 use everygraph_map::layout;
+use serde_json::json;
 
 use crate::support::{self, stderr, stdout};
 
@@ -105,33 +106,73 @@ fn graph_file(dir: &Path, keys: usize) -> PathBuf {
     path
 }
 
+/// The words of `text`, whose lines are broken by the length of a path.
+fn words(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Only a check that read every byte says that the file is intact, in its text and in its
+/// document; the quick one says what it read and what it did not.
 #[test]
-fn an_intact_file_passes_both_checks_with_its_report_on_standard_output() {
+fn an_intact_file_passes_each_check_with_its_report_on_standard_output() {
     let dir = support::dir("verify", "intact");
     let path = graph_file(&dir, 4);
     let file = path.to_str().unwrap();
+    let bytes: u64 = {
+        let file = Container::open(MemorySource::new(std::fs::read(&path).unwrap())).unwrap();
+        file.entries().iter().map(|e| e.len).sum()
+    };
     for args in [vec!["verify", file], vec!["verify", file, "--deep"]] {
         let o = everygraph(&args);
         assert_eq!(o.status.code(), Some(0), "{}{}", stdout(&o), stderr(&o));
         assert!(
-            stdout(&o).starts_with(&format!("ok {file} is intact.\n")),
+            words(&stdout(&o)).starts_with(&format!("ok {file} is intact. ")),
             "{}",
             stdout(&o)
         );
         assert!(o.stderr.is_empty());
     }
-    let o = everygraph(&["verify", "--deep", "--json", file]);
-    assert_eq!(o.status.code(), Some(0));
-    let doc = stdout(&o);
-    assert!(doc.starts_with(r#"{"schema":1,"verify":"#), "{doc}");
+    let o = everygraph(&["verify", file, "--quick"]);
+    assert_eq!(o.status.code(), Some(0), "{}{}", stdout(&o), stderr(&o));
+    let text = words(&stdout(&o));
+    let right = "ok The header and the table of contents of";
+    let unread = format!("{file} are right. Its data was not read.");
     assert!(
-        doc.contains(r#""deep":true,"intact":true,"generation":1,"#),
-        "{doc}"
+        text.starts_with(right) && text.contains(&unread) && !text.contains("intact."),
+        "{text}"
     );
-    assert!(
-        doc.ends_with("\"problems\":[],\"notes\":[],\"unchecked\":[]}\n"),
-        "{doc}"
-    );
+    for (depth, options) in [
+        ("quick", &["--quick"][..]),
+        ("bytes", &[]),
+        ("deep", &["--deep"]),
+    ] {
+        let o = everygraph(&[&["verify", "--json", file], options].concat());
+        assert_eq!(o.status.code(), Some(0));
+        let doc: serde_json::Value = serde_json::from_str(&stdout(&o)).unwrap();
+        let whole = depth != "quick";
+        let all = doc["sections"].as_u64().unwrap();
+        let read = doc["bytes_read"].as_u64().unwrap();
+        assert_eq!(
+            doc,
+            json!({
+                "schema": 1,
+                "verify": file,
+                "depth": depth,
+                "intact": whole.then_some(true),
+                "generation": 1,
+                "lost_generation": null,
+                "sections": all,
+                "sections_read": if whole { all } else { 1 },
+                "bytes_read": read,
+                "bytes_unread": bytes - read,
+                "reclaimable_bytes": 0,
+                "problems": [],
+                "notes": [],
+                "unchecked": [],
+            })
+        );
+        assert_eq!(read == bytes, whole, "{doc}");
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -140,18 +181,21 @@ fn damage_exits_with_status_5_and_names_the_section() {
     let dir = support::dir("verify", "damaged");
     let path = graph_file(&dir, 4);
     let mut bytes = std::fs::read(&path).unwrap();
-    let record = {
+    let lists = {
         let file = Container::open(MemorySource::new(&bytes[..])).unwrap();
-        file.get("provenance/ingest").unwrap().offset
+        file.get("adjacency.out.data").unwrap().offset
     };
-    bytes[usize::try_from(record).unwrap() + 20] ^= 0x10;
+    bytes[usize::try_from(lists).unwrap() + 1] ^= 0x10;
     std::fs::write(&path, &bytes).unwrap();
+    let o = everygraph(&["verify", "--quick", path.to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(0));
+    assert!(!stdout(&o).contains("intact."), "{}", stdout(&o));
     let o = everygraph(&["verify", path.to_str().unwrap()]);
     assert_eq!(o.status.code(), Some(5));
     let text = stdout(&o);
     assert!(text.contains("is damaged: 1 problem.\n"), "{text}");
     assert!(
-        text.contains("  provenance/ingest: its bytes do not match its hash\n"),
+        text.contains("  adjacency.out.data: its bytes are not those that were written\n"),
         "{text}"
     );
     assert!(text.ends_with("\nNothing was changed.\n"), "{text}");
@@ -159,7 +203,7 @@ fn damage_exits_with_status_5_and_names_the_section() {
     assert_eq!(o.status.code(), Some(5));
     assert!(
         stdout(&o).contains(
-            r#""problems":[{"section":"provenance/ingest","problem":"its bytes do not match its hash"}]"#
+            r#""problems":[{"section":"adjacency.out.data","problem":"its bytes are not those that were written"}]"#
         ),
         "{}",
         stdout(&o)
@@ -207,8 +251,6 @@ fn what_is_not_a_graph_file_says_so_and_a_directory_cannot_be_read() {
     // `--` ends the options: a file may start with `-`.
     let o = everygraph(&["verify", "--", csv.to_str().unwrap()]);
     assert_eq!(o.status.code(), Some(5));
-    // A headline is wrapped by the length of the path.
-    let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
         words(&stdout(&o)).starts_with(&words(&format!(
             "error: {} is not a graph file.",
@@ -228,36 +270,67 @@ fn what_is_not_a_graph_file_says_so_and_a_directory_cannot_be_read() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// A lost newest commit is a warning on standard error and status 0; status 5 with
-/// `--strict` (`docs/api-sketch.md` § 5.3).
+/// A file whose newest commit is lost, or may be, is intact at no depth: the headline says what
+/// was lost and what is whole, nothing tells to compact the file, which would remove what is left
+/// of the commit, and the status is 5. The commit is lost by a bit of its table of contents, by a
+/// bit of what its header block says of that table, or by a cut of the file.
 #[test]
-fn a_lost_newest_commit_is_a_warning_and_an_error_with_strict() {
+fn a_file_that_lost_its_newest_commit_is_not_intact() {
     let dir = support::dir("verify", "lost");
     let path = graph_file(&dir, 4);
-    let mut w = Writer::update(MemorySource::new(std::fs::read(&path).unwrap())).unwrap();
+    let first = std::fs::read(&path).unwrap();
+    let mut w = Writer::update(MemorySource::new(first.clone())).unwrap();
     w.add_section("results/x", Kind::PRIVATE, b"a result", None)
         .unwrap();
     w.commit().unwrap();
-    let mut bytes = w.into_sink().into_inner();
-    // The newest table of contents is the last block.
-    let toc = bytes.len() - 4096;
-    bytes[toc + 40] ^= 1;
-    std::fs::write(&path, &bytes).unwrap();
+    let whole = w.into_sink().into_inner();
+    let flipped = |at: usize| {
+        let mut bytes = whole.clone();
+        bytes[at] ^= 1;
+        bytes
+    };
     let file = path.to_str().unwrap();
-    let o = everygraph(&["verify", file]);
-    assert_eq!(o.status.code(), Some(0), "{}", stdout(&o));
-    assert!(
-        stderr(&o).starts_with("warning: The newest commit, generation 2, could not be read.\n"),
-        "{}",
-        stderr(&o)
-    );
-    assert!(stdout(&o).contains("generation 1\n"), "{}", stdout(&o));
-    assert_eq!(
-        everygraph(&["verify", "--strict", file]).status.code(),
-        Some(5)
-    );
-    let o = everygraph(&["verify", "--json", file]);
-    assert!(stdout(&o).contains(r#""generation":1,"lost_generation":2,"#));
+    // The newest table of contents is the last block, and block 1 points to it from byte 48 on.
+    let mut cases = vec![
+        (flipped(whole.len() - 4096 + 40), Some(2)),
+        (whole[..first.len()].to_vec(), Some(2)),
+    ];
+    cases.extend([48, 50, 56, 64, 95].map(|at| (flipped(4096 + at), None)));
+    for (bytes, lost) in cases {
+        std::fs::write(&path, &bytes).unwrap();
+        for (depth, options) in [
+            ("quick", &["--quick"][..]),
+            ("bytes", &[]),
+            ("deep", &["--deep"]),
+        ] {
+            let o = everygraph(&[&["verify", file], options].concat());
+            let text = words(&stdout(&o));
+            assert_eq!(o.status.code(), Some(5), "{text}");
+            assert!(o.stderr.is_empty(), "{}", stderr(&o));
+            let lost_one = match lost {
+                Some(lost) => format!("has lost its newest commit, generation {lost}"),
+                None => "may have lost its newest commit".to_owned(),
+            };
+            let left = match depth {
+                "quick" => "it reads as generation 1.",
+                _ => "generation 1 is whole.",
+            };
+            let headline = format!("error: {file} {lost_one}: {left} ");
+            assert!(text.starts_with(&headline), "{text}");
+            assert!(
+                !text.contains("intact") && !text.contains("compact"),
+                "{text}"
+            );
+            let o = everygraph(&[&["verify", "--json", file], options].concat());
+            assert_eq!(o.status.code(), Some(5));
+            let doc: serde_json::Value = serde_json::from_str(&stdout(&o)).unwrap();
+            assert_eq!(doc["intact"], false, "{doc}");
+            assert_eq!(doc["generation"], 1, "{doc}");
+            assert_eq!(doc["lost_generation"], json!(lost), "{doc}");
+            assert_eq!(doc["problems"], json!([]), "{doc}");
+            assert_eq!(doc["notes"].as_array().unwrap().len(), 1, "{doc}");
+        }
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -277,7 +350,7 @@ fn control_characters_in_names_are_escaped() {
     let o = everygraph(&["verify", path.to_str().unwrap()]);
     assert_eq!(o.status.code(), Some(5));
     assert!(
-        stdout(&o).contains("  x\\u{1b}[2J: its bytes do not match its hash\n"),
+        stdout(&o).contains("  x\\u{1b}[2J: its bytes are not those that were written\n"),
         "{}",
         stdout(&o)
     );
@@ -292,6 +365,7 @@ fn usage_errors_exit_with_status_2_and_help_is_a_result() {
         &["verify"],
         &["verify", "a.eg", "b.eg"],
         &["verify", "--deeep", "a.eg"],
+        &["verify", "--quick", "--deep", "a.eg"],
         &["vrify"],
     ] {
         let o = everygraph(args);

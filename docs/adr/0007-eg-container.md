@@ -12,7 +12,9 @@ added. A map must also be served as a static file.
 ## Decision
 
 - **A graph is one `.eg` file,** in every state, also while it is built (ADR 0027).
-  `docs/spec/eg-container.md` owns the format: a table of sections, each with its content hash.
+  `docs/spec/eg-container.md` owns the format: a table of sections, each with its content hash
+  and a value for each of its blocks.
+- **What a run reads is checked at its first read,** block by block, in every section (ADR 0004).
 - **What is computed is appended** as new sections with a new table. The bytes that an earlier
   commit can see are never written again. `compact` gives the space back.
 - **A commit is safe beside a reader.** A reader maps only the range from byte 8192 to the

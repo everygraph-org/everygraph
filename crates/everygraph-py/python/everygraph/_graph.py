@@ -108,10 +108,8 @@ def _process() -> None:
     machine = _machine()
     if budget is not None:
         budget = _on_machine(f"EVERYGRAPH_MEMORY={value}", budget, machine)
-    try:
+    with _errors.translated("process", ""):
         _native.process_budget(budget)
-    except _native.NativeError as e:
-        _errors.raise_native(e, "process", "", machine_memory=machine[0] if machine else None)
 
 
 def _memory(value: Size | None) -> tuple[int | None, str]:
@@ -297,42 +295,26 @@ def read(
         "temp_dir": None if temp_dir is None else str(temp_dir),
         "overwrite": overwrite,
     }
-    machine = _machine()
     # A read that fails before its input is understood has no job, and sends no event;
     # the ways forward of a later error write the call with all that its caller gave.
-    call = f"eg.read({json.dumps(str(data))})"
-    events: Progress | None = None
-    try:
+    with _errors.translated("read", f"eg.read({json.dumps(str(data))})", str(path), written=True):
         job, call = _native.inspect(str(path), asked, memory=budget)
-        events = Progress("ingest", _READ_PHASES, job, progress)
-        began = _clock()
-        with _stopping(events, "run the same call again", "nothing: no graph was made"):
-            native, info = _native.read(
-                str(path),
-                asked,
-                memory=budget,
-                memory_from=origin,
-                threads=pool,
-                temp_dir=None if temp is None else str(temp),
-                temp_from=temp_from,
-                overwrite=overwrite,
-                summary=progress is True,
-                on_event=events,
-            )
-    except _native.NativeError as e:
-        # One `error` event ends the events of a refused or failed read (G-16).
-        if e.args[0] == "Refusal":
-            refused = _errors.from_plan(e.args[1], "read", str(path), written=True)
-            if events is not None:
-                events.error(_errors.to_dict(refused))
-            raise refused from None
-        try:
-            _errors.raise_native(e, "read", call, written=True, machine_memory=machine[0] if machine else None)
-        except _errors.EverygraphError as raised:
-            if events is not None:
-                events.error(raised.to_dict())
-            raise
-        raise
+    events = Progress("ingest", _READ_PHASES, job, progress)
+    began = _clock()
+    with (_errors.translated("read", call, str(path), written=True, tell=events.error),
+          _stopping(events, "run the same call again", "nothing: no graph was made")):
+        native, info = _native.read(
+            str(path),
+            asked,
+            memory=budget,
+            memory_from=origin,
+            threads=pool,
+            temp_dir=None if temp is None else str(temp),
+            temp_from=temp_from,
+            overwrite=overwrite,
+            summary=progress is True,
+            on_event=events,
+        )
     if "written" in info:
         info["written"] = json.loads(info["written"])
     graph = Graph(native, memory=memory, threads=threads, temp_dir=temp_dir, info=info, given_in="eg.read")
@@ -383,13 +365,10 @@ def open(  # noqa: A001 - the approved name (docs/api-sketch.md § 3.1)
 
         >>> g = eg.open("friends.eg")
     """
-    try:
-        _threads(threads)
-        native = _native.open(pathlib.Path(path), _memory(memory)[0])
-    except _native.NativeError as e:
-        machine = _machine()
-        _errors.raise_native(e, "open", f"eg.open({str(path)!r})", machine_memory=machine[0] if machine else None)
-        raise
+    _threads(threads)
+    budget = _memory(memory)[0]
+    with _errors.translated("open", f"eg.open({str(path)!r})"):
+        native = _native.open(pathlib.Path(path), budget)
     return Graph(native, memory=memory, threads=threads, temp_dir=temp_dir, given_in="eg.open")
 
 
@@ -499,30 +478,25 @@ class Graph(Operations):
         """The graph as messages name it: its file's name, or `this graph`."""
         return self.file.name if self.file else "this graph"
 
+    def _calling(self, operation: str, tell: Callable[[dict[str, Any]], None] | None = None,
+                 ) -> contextlib.AbstractContextManager[None]:
+        """What a call of the extension for `operation` runs in."""
+        return _errors.translated(operation, f"g.{operation}()", self._where(), tell=tell)
+
     def _nodes(self, nodes: Node | Iterable[Node], operation: str, name: str, *,
                rows: bool = False) -> tuple[_native.Nodes, int]:
         """The nodes `nodes`, the parameter `name` of `operation`, as the engine takes them, and how many of them
         are not in the graph: with `rows` each is a row of the result; else they are a set,
         in which an unknown one raises."""
         keys = _keys(nodes, operation)
-        found, unknown, first = self._found(operation, lambda: self._native.node_list(keys, rows))
+        with self._calling(operation):
+            found, unknown, first = self._native.node_list(keys, rows)
         if first is not None and not rows:
             fields = {"node": str(keys[first]), "unknown": unknown, "given": len(keys)}
             raise _errors.native("UnknownNode", fields, operation, f"g.{operation}()", self._where())
         if not keys and not rows:
             raise ValueError(f"{name}: an empty node set")
         return found, unknown
-
-    def _found(self, operation: str, find: Callable[[], _T]) -> _T:
-        """What `find` gives of the nodes of `operation`; an engine error of it as this
-        package raises it."""
-        try:
-            return find()
-        except _native.NativeError as e:
-            machine = _machine()
-            _errors.raise_native(e, operation, f"g.{operation}()", where=self._where(),
-                                 machine_memory=machine[0] if machine else None)
-            raise
 
     def _settings(self, run: dict[str, Any], force: dict[str, Any] | None) -> tuple[Any, ...]:
         """How a call runs, as the planner takes it: the budget and the most threads,
@@ -646,7 +620,8 @@ class Graph(Operations):
             return number, number
         if kind == "node":
             try:
-                found = self._found(operation, lambda: self._native.lookup(value))
+                with self._calling(operation):
+                    found = self._native.lookup(value)
             except TypeError:
                 raise TypeError(f"{operation}() takes one node, not {_kind(value)}.") from None
             if found is None:
@@ -678,28 +653,9 @@ class Graph(Operations):
         where = self._where()
         unchanged = f"nothing: {where} is unchanged" if self.file else "nothing: the graph is unchanged"
         began = _clock()
-        try:
-            with _stopping(events, f"g.{operation}(…), the same call again", unchanged,
-                           f"{operation} kept in {where}"):
-                table, info = native(settings, events)
-        except _native.NativeError as e:
-            # One `error` event ends the events, whether or not a plan came first (G-16).
-            cls, fields = e.args
-            if cls == "UsageError":
-                document = json.loads(fields["document"])
-                events.error(document)
-                raise _errors.usage(document) from None
-            if cls == "Refusal":
-                refused = _errors.from_plan(fields, operation, where)
-            else:
-                machine = _machine()
-                try:
-                    _errors.raise_native(e, operation, f"g.{operation}()", where=where,
-                                         machine_memory=machine[0] if machine else None)
-                except _errors.EverygraphError as raised:
-                    refused = raised
-            events.error(_errors.to_dict(refused))
-            raise refused from None
+        with (self._calling(operation, events.error),
+              _stopping(events, f"g.{operation}(…), the same call again", unchanged, f"{operation} kept in {where}")):
+            table, info = native(settings, events)
         took = _clock() - began
         plan = Plan(info.pop("plan"), info.pop("plan_text"))
         if table is None:

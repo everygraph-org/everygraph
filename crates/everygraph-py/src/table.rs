@@ -22,6 +22,7 @@ use arrow_schema::{ArrowError, DataType, Field, Schema, SchemaRef};
 use everygraph_core::{Memory, MemoryError, MemoryKind, NodeArray, Reservation};
 use everygraph_host::message;
 use everygraph_host::table::{Cells, Nodes, Read, WriteError, write_rows};
+use everygraph_ingest::ids::DictionaryError;
 use everygraph_io::table::{Format, TableError, Type};
 use everygraph_kernels::result::{First, Validity};
 use pyo3::exceptions::PyValueError;
@@ -333,7 +334,7 @@ impl Table {
                     [one] => Ok(Arc::clone(one)),
                     _ => {
                         let refs: Vec<&dyn Array> = parts.iter().map(AsRef::as_ref).collect();
-                        arrow_select::concat::concat(&refs).map_err(|e| e.to_string())
+                        arrow_select::concat::concat(&refs)
                     }
                 }
             }
@@ -342,7 +343,6 @@ impl Table {
                 .keys((start..end).map(|i| u32::try_from(i).unwrap_or(NULL))),
             Column::Ids(Ids::Some(ids), _) => self.graph.keys(ids[start..end].iter().copied()),
         }
-        .map_err(|e| ArrowError::ExternalError(e.into()))
     }
 
     fn batch(
@@ -357,6 +357,17 @@ impl Table {
             .map(|c| self.slice(c, start, end))
             .collect::<Result<_, _>>()?;
         RecordBatch::try_new(Arc::clone(schema), columns)
+    }
+
+    /// The error of a [`batch`](Self::batch), whose identifiers may be what failed.
+    fn unread(&self, py: Python<'_>, e: ArrowError) -> PyErr {
+        match e {
+            ArrowError::ExternalError(e) => match e.downcast::<DictionaryError>() {
+                Ok(e) => self.graph.unread(*e).into_err(py),
+                Err(e) => arrow_err(ArrowError::ExternalError(e)),
+            },
+            e => arrow_err(e),
+        }
     }
 
     /// The rows `rows` of every column, in that order; a row [`NULL`] is a row of nulls.
@@ -556,7 +567,9 @@ impl Table {
         let memory = self.graph.memory();
         let (numbers, nodes) = py
             .detach(|| everygraph_kernels::result::sizes(numbers, memory))
-            .map_err(|e| error::kernel("sizes", e, self.graph.budget_bytes()).into_err(py))?;
+            .map_err(|e| {
+                error::kernel("sizes", self.graph.path(), e, self.graph.budget_bytes()).into_err(py)
+            })?;
         let rows = numbers.len();
         let columns = vec![
             (column, Column::Values(lend::<UInt32Type>(numbers), false)),
@@ -592,7 +605,7 @@ impl Table {
         let mut raised = None;
         let written = py.detach(|| -> Result<u64, Fail> {
             let memory = self.graph.memory();
-            let ids = |e| Fail::from(error::dictionary(e, budget));
+            let ids = |e| Fail::from(self.graph.unread(e));
             let nodes = Nodes::new(self.graph.file().dictionary(memory).map_err(ids)?);
             let columns = (self.names.iter().zip(&self.columns))
                 .map(|(name, column)| {
@@ -654,7 +667,9 @@ impl Table {
         let stop = stop.min(self.rows);
         let start = start.min(stop);
         let schema = self.schema(None);
-        let batch = self.batch(&schema, start, stop).map_err(arrow_err)?;
+        let batch = self
+            .batch(&schema, start, stop)
+            .map_err(|e| self.unread(py, e))?;
         let columns: Vec<Vec<Py<PyAny>>> = batch
             .columns()
             .iter()

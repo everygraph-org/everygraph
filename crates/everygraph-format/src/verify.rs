@@ -6,27 +6,26 @@
 //! adjacency in it against `docs/spec/eg-adjacency.md` § 5. It does not stop at the
 //! first problem: the [`Report`] lists each one with the section it is in.
 //!
-//! - [`Depth::Fast`] reads the header blocks (bytes 128 to 4095 zero; the other block
-//!   valid or empty, else a note), the table of contents, the file's length and the
-//!   table's padding, the names and kinds of the adjacency sections, the columns that the
-//!   record of the graph names, and the hash and padding of every section of at most
-//!   [`FAST_SECTION_BYTES`].
-//! - [`Depth::Deep`] reads everything: the hash and padding of every section, and the
-//!   structure of every adjacency — its index, every record, lists strictly increasing
-//!   with every neighbour below the node count; no self-loops and symmetric lists when
-//!   its provenance declares `self_loops` = `drop` and `directed` = `false` (spec § 6);
-//!   the `.events` section whole when the index announces one, or the column `edges` that
-//!   counts the rows of each pair of a graph built with `duplicates` = `sum`; the
-//!   `.stats` section, when there is one, whose every count is counted again from the
-//!   lists (adjacency spec § 3.3); and an in-adjacency (`<base>.in`) that is the
-//!   transpose of its out-adjacency, multiplicities included, with a `.events` section
-//!   exactly when the out-adjacency has one (adjacency spec § 5);
-//!   the graph identity its provenance gives, computed again from its lists (spec § 6);
-//!   and every property column (`docs/spec/eg-columns.md` § 7): its layout and
-//!   statistics under the names of § 6, its framing, every value, statistics that are
-//!   those of its values, its digest against the one its record gives, the rows its
-//!   adjacency gives a scope `<adj>.pair` or `<adj>.event`, and what the build derives
-//!   from the events.
+//! - [`Depth::Quick`] reads what every command reads when it opens a file: the header blocks
+//!   (bytes 128 to 4095 zero; the other block valid, or empty in a file of one commit, else a
+//!   note), the table of contents, the file's length and the table's padding, the names and kinds
+//!   of the adjacency sections, and the record of the graph, with the columns that it names.
+//! - [`Depth::Bytes`] reads every byte: that each section is what was written, with the values
+//!   of its blocks and its padding.
+//! - [`Depth::Deep`] checks the structure too: of every adjacency its index, every record,
+//!   lists strictly increasing with every neighbour below the node count; no self-loops and
+//!   symmetric lists when its provenance declares `self_loops` = `drop` and `directed` =
+//!   `false` (spec § 6); the `.events` section whole when the index announces one, or the
+//!   column `edges` that counts the rows of each pair of a graph built with `duplicates` =
+//!   `sum`; the `.stats` section, when there is one, whose every count is counted again from
+//!   the lists (adjacency spec § 3.3); and an in-adjacency (`<base>.in`) that is the transpose
+//!   of its out-adjacency, multiplicities included, with a `.events` section exactly when the
+//!   out-adjacency has one (adjacency spec § 5); the graph identity its provenance gives,
+//!   computed again from its lists (spec § 6); and every property column
+//!   (`docs/spec/eg-columns.md` § 7): its layout and statistics under the names of § 6, its
+//!   framing, every value, statistics that are those of its values, its digest against the one
+//!   its record gives, the rows its adjacency gives a scope `<adj>.pair` or `<adj>.event`, and
+//!   what the build derives from the events.
 //!
 //! Sections are hashed in parallel (`everygraph_core::par`), each in pieces of at most
 //! 1 MiB unless the source is in memory or mapped. Lists are decoded in parallel by the
@@ -54,18 +53,15 @@ use crate::adjacency::{
     AdjacencyIndex, AdjacencyStats, DegreeProfile, IndexError, MAX_SECTION_BYTES, STATS_HEAP_BYTES,
 };
 use crate::columns::ColumnError;
-use crate::container::layout::{self, BLOCK_USIZE, Block, HEADER_USED, padded, small};
-use crate::container::read::{HASH_CHUNK, hash_range};
+use crate::container::layout::{self, Block, HEADER_BLOCK, HEADER_USED, small};
+use crate::container::read::{HASH_CHUNK, check_section};
 use crate::container::{
-    Container, ContainerError, Entry, FORMAT, GRAPH_ADJACENCY, Kind, MAX_TOC_BYTES,
+    Container, ContainerError, Entry, FORMAT, GRAPH_ADJACENCY, GRAPH_INDEX, Kind, MAX_TOC_BYTES,
 };
 use crate::identity::{
     Bytes, Counts, Pass, SUMMED_EVENTS, Scan, Stop, counts_section, graph_identity, hex, in_lists,
     is_summed, scan, sections_hash, whole,
 };
-
-/// The largest section whose hash [`Depth::Fast`] checks.
-pub const FAST_SECTION_BYTES: u64 = 1 << 20;
 
 /// What the buffers of the structural check are reserved as.
 const PURPOSE: &str = "verify";
@@ -79,8 +75,10 @@ const LEAST_PIECE: usize = 1 << 12;
 /// How much of the file [`verify`] reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Depth {
-    /// The header, the table of contents and the small sections.
-    Fast,
+    /// The header, the table of contents and the record of the graph.
+    Quick,
+    /// Every byte.
+    Bytes,
     /// Every byte and every invariant.
     Deep,
 }
@@ -121,38 +119,46 @@ pub struct Report {
     pub generation: Option<u64>,
     /// A newer commit that the file holds but that cannot be read, so that the file
     /// reads as [`generation`](Self::generation): its table of contents is damaged, or
-    /// its header block is damaged or was cut short while it was written. No reader can
-    /// tell these from a commit that never finished, so it is not a problem
-    /// (`docs/api-sketch.md` § 5.3).
+    /// its header block is damaged or was cut short while it was written. A note says which.
     pub lost_generation: Option<u64>,
     /// Sections in the table of contents.
     pub sections: usize,
-    /// Sections whose hash was checked.
-    pub sections_hashed: usize,
-    /// Bytes hashed, padding not included.
-    pub bytes_hashed: u64,
+    /// Sections that were read, every byte of them.
+    pub sections_read: usize,
+    /// Their bytes, without the values of their blocks and the padding.
+    pub bytes_read: u64,
+    /// The bytes of the other sections.
+    pub bytes_unread: u64,
+    /// Bytes of the file that no section holds, such as those of a result that was replaced:
+    /// they are not read, by this check or by any reader.
+    pub reclaimable_bytes: u64,
     /// The adjacencies whose structure was checked and found sound.
     pub adjacencies: Vec<AdjacencyFacts>,
     /// Everything that is wrong, header first, then in the order of the file.
     pub problems: Vec<Problem>,
-    /// What may be damage or the trace of a commit that was cut short, which no reader
-    /// can tell apart, and which leaves what the file holds whole.
+    /// What says that the newest commit is lost, or may be: damage of what points to it, or the
+    /// trace of a commit that was cut short, which no reader can tell apart. What the file reads
+    /// as is whole beside it.
     pub notes: Vec<Problem>,
     /// Checks that could not be made, each one sentence without a full stop.
     pub unchecked: Vec<String>,
 }
 
 impl Report {
-    /// Whether no problem was found.
+    /// Whether the file is what was written: `None` when nothing was found and some section
+    /// was not read, so that nobody knows.
     #[must_use]
-    pub fn is_intact(&self) -> bool {
-        self.problems.is_empty()
+    pub fn intact(&self) -> Option<bool> {
+        match self.problems.is_empty() && self.notes.is_empty() {
+            true => (self.generation.is_some() && self.bytes_unread == 0).then_some(true),
+            false => Some(false),
+        }
     }
 
-    /// Whether a problem names `section`.
-    fn names(&self, section: &str) -> bool {
-        let name = Some(section);
-        self.problems.iter().any(|p| p.section.as_deref() == name)
+    /// Whether every byte of the sections was read, and nothing was found.
+    #[must_use]
+    pub fn is_intact(&self) -> bool {
+        self.intact() == Some(true)
     }
 
     /// Adds a problem: how callers add what they check beyond this crate (the
@@ -161,6 +167,13 @@ impl Report {
         self.problems.push(Problem {
             section: section.map(str::to_owned),
             what: what.into(),
+        });
+    }
+
+    fn note(&mut self, what: String) {
+        self.notes.push(Problem {
+            section: None,
+            what,
         });
     }
 }
@@ -191,6 +204,7 @@ pub fn verify<S: ByteSource + Sync>(
     };
     report.generation = Some(file.generation());
     report.sections = file.entries().len();
+    report.reclaimable_bytes = file.reclaimable_bytes();
     check_commit(&file, &mut report)?;
     check_sections(&file, depth, memory, &mut report)?;
     check_names(&file, &mut report);
@@ -213,7 +227,7 @@ fn check_records<S: ByteSource>(file: &Container<S>, report: &mut Report) -> Res
         match file.read_provenance(&e.name) {
             Ok(_) => {}
             Err(ContainerError::Read(r @ ReadError::Backend(_))) => return Err(r),
-            Err(ContainerError::Damaged { .. }) => {}
+            Err(ContainerError::Read(ReadError::Damaged { .. })) => {}
             Err(why) => report.problem(Some(&e.name), why.to_string()),
         }
     }
@@ -224,13 +238,19 @@ fn check_records<S: ByteSource>(file: &Container<S>, report: &mut Report) -> Res
 fn check_commit<S: ByteSource>(file: &Container<S>, report: &mut Report) -> Result<(), ReadError> {
     let source = file.source();
     report.lost_generation = file.recovered_from();
+    if let Some(lost) = report.lost_generation {
+        report.note(format!(
+            "the table of contents of generation {lost} cannot be read: it is damaged, or the \
+             file was cut short"
+        ));
+    }
     for index in 0..2u32 {
         if file.unreadable_block() == Some(index) {
             report.problem(None, format!("header block {index} cannot be read"));
             continue;
         }
-        let start = u64::from(index) * BLOCK_USIZE as u64;
-        let end = (start + BLOCK_USIZE as u64).min(source.len());
+        let start = u64::from(index) * HEADER_BLOCK as u64;
+        let end = (start + HEADER_BLOCK as u64).min(source.len());
         let mut block = vec![0u8; small(end.saturating_sub(start))];
         source.read_at(start, &mut block)?;
         let (head, rest) = block.split_at(HEADER_USED.min(block.len()));
@@ -243,18 +263,15 @@ fn check_commit<S: ByteSource>(file: &Container<S>, report: &mut Report) -> Resu
         }
         match layout::decode_header(head, index, FORMAT) {
             Block::Valid(_) => {}
-            Block::Absent if head.iter().all(|&b| b == 0) => {}
+            // The first commit leaves the other block empty, and each later one has two.
+            Block::Absent if file.generation() == 1 && head.iter().all(|&b| b == 0) => {}
             // Not the block the file reads from (that one is valid): a commit cut short
             // leaves any bytes here, and the next commit writes the block whole (§ 8).
             _ => {
-                report.notes.push(Problem {
-                    section: None,
-                    what: format!(
-                        "header block {index} holds no valid header: a commit was cut short, \
-                         or the block is damaged; the file reads as generation {}",
-                        file.generation()
-                    ),
-                });
+                report.note(format!(
+                    "header block {index} holds no valid header: it is damaged, or a commit was \
+                     cut short"
+                ));
                 if points_to_newer_table(file, head)? {
                     report.lost_generation = file.generation().checked_add(1);
                 }
@@ -310,39 +327,43 @@ fn is_zero<S: ByteSource>(source: &S, start: u64, end: u64) -> Result<bool, Read
     Ok(bytes.iter().all(|&b| b == 0))
 }
 
-/// The hash and padding of each section, in parallel.
+/// The bytes of each section that `depth` reads, in parallel.
 fn check_sections<S: ByteSource + Sync>(
     file: &Container<S>,
     depth: Depth,
     memory: &Memory,
     report: &mut Report,
 ) -> Result<(), ReadError> {
-    let mut chosen: Vec<&Entry> = file
-        .entries()
-        .iter()
-        .filter(|e| depth == Depth::Deep || e.len <= FAST_SECTION_BYTES)
-        .collect();
+    let mut chosen: Vec<&Entry> = match depth {
+        Depth::Quick => (file.get(GRAPH_INDEX))
+            .and_then(|index| file.get(index.provenance.as_deref()?))
+            .into_iter()
+            .collect(),
+        Depth::Bytes | Depth::Deep => file.entries().iter().collect(),
+    };
+    report.bytes_unread = file.entries().iter().map(|e| e.len).sum();
     chosen.sort_by_key(|e| e.offset);
     let mut held = Reservation::empty(memory, HASHES, MemoryKind::Anonymous);
     let Some((one_by_one, piece)) = hash_pieces(file.source(), &chosen, &mut held) else {
         report
             .unchecked
-            .push("the hashes of the sections (not enough memory for their buffers)".to_owned());
+            .push("the bytes of the sections (not enough memory for their buffers)".to_owned());
         return Ok(());
     };
     let grain = if one_by_one { chosen.len() } else { 1 };
     let grain = NonZeroUsize::new(grain).unwrap_or(NonZeroUsize::MIN);
     let found = par::map_ranges(chosen.len(), grain, |range| {
         range
-            .map(|i| check_section(file, chosen[i], piece))
+            .map(|i| check_section(file.source(), chosen[i], piece, |_, _| Ok(())))
             .collect::<Vec<_>>()
     });
     for (entry, outcome) in chosen.iter().zip(found.into_iter().flatten()) {
         if let Some(what) = outcome? {
             report.problem(Some(&entry.name), what);
         }
-        report.sections_hashed += 1;
-        report.bytes_hashed += entry.len;
+        report.sections_read += 1;
+        report.bytes_read += entry.len;
+        report.bytes_unread -= entry.len;
     }
     Ok(())
 }
@@ -371,26 +392,6 @@ fn hash_pieces<S: ByteSource>(
         let buffers = if one_by_one { 1 } else { threads };
         held.try_grow(buffers * piece as u64).is_ok()
     })
-}
-
-/// What is wrong with one section's bytes, if anything, read `piece` bytes at a time.
-/// Opening has checked that every section and its padding end before the table of
-/// contents, inside the file.
-fn check_section<S: ByteSource>(
-    file: &Container<S>,
-    entry: &Entry,
-    piece: usize,
-) -> Result<Option<&'static str>, ReadError> {
-    let source = file.source();
-    let hash = hash_range(source, entry.offset, entry.len, piece)?;
-    if hash != entry.hash {
-        return Ok(Some("its bytes do not match its hash"));
-    }
-    let end = entry.offset + entry.len;
-    if !is_zero(source, end, padded(entry.offset, entry.len))? {
-        return Ok(Some("its padding is not zero"));
-    }
-    Ok(None)
 }
 
 /// The names the adjacency format gives its sections, against their kinds (adjacency
@@ -512,7 +513,7 @@ fn check_adjacency<S: ByteSource + Sync>(
         return Ok(None);
     };
     for name in [&index_name, &data_name] {
-        if let Err(e) = file.section(name) {
+        if let Err(e) = file.readable(name) {
             report.problem(Some(name), e.to_string());
             return Ok(None);
         }
@@ -524,13 +525,13 @@ fn check_adjacency<S: ByteSource + Sync>(
     };
     let index = match AdjacencyIndex::open(file.source(), index_entry, memory) {
         Ok(index) => index,
+        // A problem that `check_sections` found.
+        Err(IndexError::Read(ReadError::Damaged { .. })) => return Ok(None),
         Err(IndexError::Read(e)) => return Err(e),
         Err(IndexError::Memory(_)) => {
             unchecked(report);
             return Ok(None);
         }
-        // The hash of the section is a problem that `check_sections` may have found.
-        Err(IndexError::Damaged) if report.names(&index_name) => return Ok(None),
         Err(e) => {
             report.problem(Some(&index_name), e.to_string());
             return Ok(None);

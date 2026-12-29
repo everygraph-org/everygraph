@@ -187,7 +187,7 @@ impl<'f> Amounts<'f> {
             Counted::Pairs => Ok((Self::One, None)),
             Counted::Events if duplicates == Some("sum") => column(EDGES, false),
             Counted::Events => {
-                let Some(bytes) = in_memory(file, "adjacency.out.events") else {
+                let Some(bytes) = in_memory(file, "adjacency.out.events")? else {
                     return Ok((Self::One, None));
                 };
                 let events = AdjacencyEvents::parse(bytes, &lists.index)?;

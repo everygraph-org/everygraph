@@ -247,7 +247,7 @@ fn streamed(op: &Call, file: &File<'_>, part: &dyn ReadModes, clock: &dyn Clock)
     let lists = FileAdjacency {
         file,
         index: &index,
-        data: &data,
+        data: data.data_part(),
         stream: Some(part),
         inn: None,
         events: [None, None],
@@ -361,7 +361,7 @@ fn nothing_is_measured_without_a_run_or_a_clock() {
     let lists = FileAdjacency {
         file: &file,
         index: &index,
-        data: &data,
+        data: data.data_part(),
         stream: Some(&disk),
         inn: None,
         events: [None, None],

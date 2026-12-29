@@ -99,7 +99,8 @@ g.eg | 172 kB | created <date> from g.txt
   ids       text
   dropped   1 self-loop
   file      generation 5 | 30 sections | 16.4 kB reclaimable
-  format    0.1: a later version may not open this file; keep your data
+  format    0.2: a later version may not open this file; keep your data
+  checked   each block of 4.1 kB, when a run first reads it
 
   computed so far
     components  <kept> | 3 components | <time> | <date> | <age>
@@ -151,11 +152,11 @@ Plan for components() on g.eg
   stages
     opening                                                    18.9 MB
     components                                                 18.9 MB
-      graph indexes                                             4.4 kB
+      graph indexes                                             5.1 kB
       kept result                                           <= 32.8 kB
       outside the ledger         reserve                       18.9 MB
     result, at its peak                                        18.9 MB
-      graph indexes                                             4.4 kB
+      graph indexes                                             5.1 kB
       result                                                <= 32.8 kB
       rows                                                      2.2 kB
       outside the ledger         reserve                       18.9 MB
@@ -185,7 +186,7 @@ Plan for communities() on g.eg
   stages
     opening                                                    18.9 MB
     communities                                    18.9 MB ... 18.9 MB
-      graph indexes                                             4.4 kB
+      graph indexes                                             5.1 kB
       strengths                  8 x 8 bytes                      64 B
       communities                8 x 4 bytes                      32 B
       level state                                                696 B
@@ -195,7 +196,7 @@ Plan for communities() on g.eg
       read buffers               2 x 7.3 kB                 <= 14.6 kB
       outside the ledger         reserve                       18.9 MB
     result, at its peak                                        18.9 MB
-      graph indexes                                             4.4 kB
+      graph indexes                                             5.1 kB
       result                                                <= 32.8 kB
       rows                                                      2.2 kB
       outside the ledger         reserve                       18.9 MB
@@ -230,7 +231,8 @@ w.eg | 115 kB | created <date> from w.csv
   ids       text
   columns   amount (weight)
   file      generation 2 | 21 sections | 4.1 kB reclaimable
-  format    0.1: a later version may not open this file; keep your data
+  format    0.2: a later version may not open this file; keep your data
+  checked   each block of 4.1 kB, when a run first reads it
 
   computed so far
     pagerank (weight pairs)  <kept> | 38 iterations | <time> | <date> | <age>
@@ -258,7 +260,8 @@ w.eg | 139 kB | created <date> from w.csv
   ids       text
   columns   amount (weight)
   file      generation 3 | 25 sections | 8.2 kB reclaimable
-  format    0.1: a later version may not open this file; keep your data
+  format    0.2: a later version may not open this file; keep your data
+  checked   each block of 4.1 kB, when a run first reads it
 
   computed so far
     pagerank                 <kept> | 47 iterations | <time> | <date> | <age>

@@ -9,7 +9,7 @@ use super::PARAMETERS;
 #[cfg(doc)]
 use super::{keys, lists};
 use crate::ids;
-use crate::table::{Column, Columns, FORM};
+use crate::table::{Column, Columns};
 use crate::text::{Layout as TextLayout, OnInvalid, Times};
 
 /// What happens to a row from a node to itself (`docs/spec/graph-semantics.md` § 2.3).
@@ -174,11 +174,11 @@ pub fn parameters(graph: &GraphOptions, columns: impl Into<Columns>) -> BTreeMap
         Some((columns.on_invalid == OnInvalid::Skip).to_string()),
         Some(columns.drops_zeros.to_string()),
         columns.node.map(|column| column.name),
+        columns.form,
     ];
     PARAMETERS
         .into_iter()
         .zip(values)
-        .chain([(FORM, columns.form)])
         .filter_map(|(k, v)| Some((k.to_owned(), v?)))
         .collect()
 }

@@ -236,10 +236,6 @@ pub fn compute<'a, S: ByteSource + Sync>(
         let index = AdjacencyIndex::open(source, index_entry, memory).map_err(|e| match e {
             IndexError::Read(e) => e.into(),
             IndexError::Format(e) => e.into(),
-            IndexError::Damaged => ContainerError::Damaged {
-                name: index_entry.name.to_string(),
-            }
-            .into(),
             IndexError::Memory(e) => DigestError::from(Stop::from(e)),
         })?;
         // Before the multiplicities are read by the entries that the index gives: a data
@@ -308,7 +304,7 @@ pub fn compute<'a, S: ByteSource + Sync>(
             .map_err(DigestError::Budget)?;
         let bytes = read_whole(source, layout_entry)?;
         let layout = ColumnLayout::parse(&bytes)?;
-        let column = ColumnReader::open(&layout, Section::of(source, entry))?;
+        let column = ColumnReader::open(&layout, Section::unchecked(source, entry))?;
         held.try_grow(column.check_bytes())
             .map_err(DigestError::Budget)?;
         let (_, digest) = column.check_values()?;
@@ -468,6 +464,7 @@ mod tests {
     use super::scan::group_starts;
     use super::*;
     use crate::adjacency::{Encoded, encode};
+    use crate::container::blocks;
 
     /// A writer holding the adjacency of `n` nodes of up to two neighbours each, and its
     /// encoding.
@@ -608,6 +605,7 @@ mod tests {
             offset: 0,
             len,
             hash: [0; 32],
+            values: 0,
             provenance: None,
         };
         let len = (1 << 30) + 1;
@@ -664,25 +662,20 @@ mod tests {
         .collect();
         let parsed = AdjacencyIndex::parse(&index).unwrap();
         assert_eq!(parsed.data_ranges(0..2), [0..record, place..data]);
-        let entry = |name: &str, kind, offset, len, hash| Entry {
+        let entry = |name: &str, kind, offset, len, values| Entry {
             name: name.into(),
             kind,
             codec: crate::container::Codec::NONE,
             offset,
             len,
-            hash,
+            hash: [0; 32],
+            values,
             provenance: None,
         };
-        let (len, hash) = (index.len() as u64, *blake3::hash(&index).as_bytes());
+        let (len, values) = (index.len() as u64, blocks::hash_of(&index));
         let sections = [
-            entry("adjacency.out.index", Kind::ADJACENCY_INDEX, 0, len, hash),
-            entry(
-                "adjacency.out.data",
-                Kind::ADJACENCY_DATA,
-                4096,
-                data,
-                [0; 32],
-            ),
+            entry("adjacency.out.index", Kind::ADJACENCY_INDEX, 0, len, values),
+            entry("adjacency.out.data", Kind::ADJACENCY_DATA, 4096, data, 0),
         ];
         let memory = Memory::from(Arc::new(Budget::new(1 << 30)));
         let file = Unread { index, data };

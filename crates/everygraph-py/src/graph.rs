@@ -20,7 +20,7 @@ use arrow_array::builder::{
     BinaryBuilder, FixedSizeBinaryBuilder, Int8Builder, Int16Builder, Int32Builder, Int64Builder,
     StringBuilder, UInt8Builder, UInt16Builder, UInt32Builder, UInt64Builder,
 };
-use arrow_schema::DataType;
+use arrow_schema::{ArrowError, DataType};
 use everygraph_core::ByteSource;
 use everygraph_core::{Budget, Memory, MemoryError, MemorySource, NodeId};
 use everygraph_engine::planner;
@@ -32,14 +32,14 @@ use everygraph_host::message;
 use everygraph_host::render::Surface;
 use everygraph_host::{FileError, GraphFile, MapError};
 use everygraph_ingest::graph::Graph as Opened;
-use everygraph_ingest::ids::{Dictionary, IdColumnType, Key, OwnedKey};
+use everygraph_ingest::ids::{Dictionary, DictionaryError, IdColumnType, Key, OwnedKey};
 use everygraph_kernels::operation::{NodeList, NodeSetBuilder, Representation, Value};
 use everygraph_kernels::result::Fact;
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 
-use crate::error::{self, Fail};
+use crate::error::{self, Fail, Failure};
 use crate::kernels::{self, CallOptions};
 use crate::operations;
 use crate::run::{Event, TICK, run};
@@ -125,7 +125,7 @@ impl Shared {
         let ids = file
             .graph()
             .dictionary(&memory)
-            .map_err(|e| error::dictionary(e, limit))?
+            .map_err(|e| error::dictionary(file.path(), e, limit))?
             .column();
         Ok(Self {
             file,
@@ -190,20 +190,19 @@ impl Shared {
     }
 
     /// The identifiers of `ids` (dense ids; [`NULL`] is null), as an array of
-    /// [`id_type`](Self::id_type), each appended as it is read back.
-    pub(crate) fn keys(&self, ids: impl ExactSizeIterator<Item = u32>) -> Result<ArrayRef, String> {
-        let dictionary = self
-            .file()
-            .dictionary(&self.memory)
-            .map_err(|e| e.to_string())?;
+    /// [`id_type`](Self::id_type), each appended as it is read back. An error of
+    /// the dictionary is in the error of Arrow, as it is.
+    pub(crate) fn keys(
+        &self,
+        ids: impl ExactSizeIterator<Item = u32>,
+    ) -> Result<ArrayRef, ArrowError> {
+        let unread = |e: DictionaryError| ArrowError::ExternalError(e.into());
+        let dictionary = self.file().dictionary(&self.memory).map_err(unread)?;
         let mut keys = ids.map(|id| match id {
             NULL => Ok(None),
-            id => dictionary
-                .key(NodeId::new(id))
-                .map(Some)
-                .map_err(|e| e.to_string()),
+            id => dictionary.key(NodeId::new(id)).map(Some).map_err(unread),
         });
-        let narrow = || "an identifier wider than its column".to_owned();
+        let narrow = || ArrowError::CastError("an identifier wider than its column".to_owned());
         macro_rules! ints {
             ($builder:ty, $variant:ident) => {{
                 let mut b = <$builder>::new();
@@ -231,7 +230,7 @@ impl Shared {
                 let mut b = FixedSizeBinaryBuilder::new(width);
                 for key in &mut keys {
                     match key? {
-                        Some(OwnedKey::Bytes(v)) => b.append_value(v).map_err(|e| e.to_string())?,
+                        Some(OwnedKey::Bytes(v)) => b.append_value(v)?,
                         _ => b.append_null(),
                     }
                 }
@@ -261,10 +260,14 @@ impl Shared {
         })
     }
 
+    /// The error of a call that the dictionary of the graph failed.
+    pub(crate) fn unread(&self, e: DictionaryError) -> Failure {
+        error::dictionary(self.path(), e, self.budget.limit())
+    }
+
     /// The dictionary of the identifiers.
     fn dictionary(&self, py: Python<'_>) -> PyResult<Dictionary<'_, Section<'_, Bytes>>> {
-        (self.file().dictionary(&self.memory))
-            .map_err(|e| error::dictionary(e, self.budget.limit()).into_err(py))
+        (self.file().dictionary(&self.memory)).map_err(|e| self.unread(e).into_err(py))
     }
 
     /// The dense id of `key` in `dictionary`, the graph's; `None` when no node has it.
@@ -294,7 +297,7 @@ impl Shared {
         };
         found
             .map(|id| id.map(NodeId::get))
-            .map_err(|e| error::dictionary(e, self.budget.limit()).into_err(key.py()))
+            .map_err(|e| self.unread(e).into_err(key.py()))
     }
 }
 

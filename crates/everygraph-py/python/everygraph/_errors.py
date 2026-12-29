@@ -4,9 +4,10 @@ ways forward as code that can be copied; and what state things were left in."""
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import json
-from collections.abc import Mapping
+from collections.abc import Callable, Iterator, Mapping
 from typing import Any
 
 from . import _native
@@ -212,21 +213,25 @@ def from_document(document: Mapping[str, Any], *, written: bool | str, machine_m
                cause=document.get("cause"), **particular)
 
 
-def raise_native(
-    error: BaseException,
-    operation: str,
-    call: str,
-    *,
-    where: str = "this graph",
-    written: bool = False,
-    machine_memory: int | None = None,
-) -> None:
-    """Raises the exception of a `NativeError(class, fields)` from `operation` on the
-    graph `where`, whose ways forward are `call` with an argument changed
-    (`g.pagerank()`)."""
-    cls, fields = error.args
-    if cls == "UsageError":
-        raise usage(json.loads(fields["document"])) from None
-    # A file in the way of a read is left as it was: nothing was changed.
-    raise native(cls, fields, operation, call, where, written=written and cls != "OutputExists",
-                 machine_memory=machine_memory) from None
+@contextlib.contextmanager
+def translated(operation: str, call: str, where: str = "this graph", *, written: bool = False,
+               tell: Callable[[dict[str, Any]], None] | None = None) -> Iterator[None]:
+    """What every call of the extension that can fail runs in: its `NativeError(class,
+    fields)` leaves as the exception of `operation` on the graph `where`, whose ways
+    forward are `call` with an argument changed (`g.pagerank()`). `written` says that the
+    call would have written a file. `tell` first takes the error document: the one
+    `error` event that ends the events of a call, whether or not a plan came first (G-16)."""
+    try:
+        yield
+    except _native.NativeError as e:
+        cls, fields = e.args
+        if cls == "Refusal":
+            error = from_plan(fields, operation, where, written=written)
+        else:
+            machine = _native.machine_memory()
+            # A file in the way of a read is left as it was: nothing was changed.
+            error = native(cls, fields, operation, call, where, written=written and cls != "OutputExists",
+                           machine_memory=machine[0] if machine else None)
+        if tell is not None:
+            tell(to_dict(error))
+        raise error from None

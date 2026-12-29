@@ -68,9 +68,9 @@ fn kept_schema(call: &Call, directed: bool) -> Schema {
 }
 
 /// The result of `call` on the graph of `file`, a graph of `nodes` nodes that is
-/// `directed` or not, if the file keeps one: each column checked against its hash and
-/// read into `memory`, with its validity and the facts of the run that made it. A
-/// column of node ids may be stored as `uint32` or `uint64` (`eg-container.md` § 6).
+/// `directed` or not, if the file keeps one: each column read into `memory`, with its
+/// validity and the facts of the run that made it. A column of node ids may be stored as
+/// `uint32` or `uint64` (`eg-container.md` § 6).
 ///
 /// # Errors
 ///
@@ -98,9 +98,6 @@ pub fn stored<S: ByteSource>(
             || layout.nullable() != spec.nullable
         {
             return Err(unlike.into());
-        }
-        for section in ["arrow", "layout"] {
-            file.verify(&format!("{}/{section}/{}", found.name(), spec.name))?;
         }
         let rows = usize::try_from(layout.rows())
             .map_err(|_| Error::Invalid("a result longer than the address space"))?;
@@ -157,7 +154,7 @@ fn stored_type(ty: ResultColumnType) -> StoredType {
 
 /// The `rows` values of `column`; a null row reads as the zero it stores.
 fn read_values<T: Fixed + Default + Send>(
-    column: &Stored<'_, &Section<'_, impl ByteSource>>,
+    column: &Stored<'_, Section<'_, impl ByteSource>>,
     rows: usize,
     memory: &Memory,
 ) -> Result<NodeArray<T>, RunError> {
@@ -172,7 +169,7 @@ fn read_values<T: Fixed + Default + Send>(
 
 /// The `rows` values of a `bool` column.
 fn read_bools(
-    column: &Stored<'_, &Section<'_, impl ByteSource>>,
+    column: &Stored<'_, Section<'_, impl ByteSource>>,
     rows: usize,
     memory: &Memory,
 ) -> Result<NodeArray<bool>, RunError> {
@@ -187,7 +184,7 @@ fn read_bools(
 
 /// Which of the `rows` rows of `column` hold a value.
 fn read_validity(
-    column: &Stored<'_, &Section<'_, impl ByteSource>>,
+    column: &Stored<'_, Section<'_, impl ByteSource>>,
     rows: usize,
     memory: &Memory,
 ) -> Result<Validity, RunError> {

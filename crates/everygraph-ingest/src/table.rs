@@ -28,9 +28,6 @@ pub struct Column {
     pub name: String,
 }
 
-/// The parameter of a build that has [`Columns::form`].
-pub(crate) const FORM: &str = "form";
-
 /// The columns of a table that a build reads, and how.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Columns {

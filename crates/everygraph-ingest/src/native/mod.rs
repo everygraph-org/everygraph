@@ -28,7 +28,7 @@ use everygraph_io::{FileSource, ScratchFile, now_ns};
 
 use crate::build::{self, BuildError, BuildOptions, BuildPhase, Checked, Keys, Progress, Report};
 use crate::ids::Scratch;
-use crate::table::{EdgeTable, FORM};
+use crate::table::EdgeTable;
 use crate::text::{PlainCopy, SCRATCH_IN_MEMORY, TextError, TextReader};
 
 /// Spill files in a directory. On Unix every file is unlinked as soon as it is made, so
@@ -354,8 +354,8 @@ pub fn held(output: &Path, input: &Input, parameters: &BTreeMap<String, String>)
                 &input.digest,
             )
     });
-    let same_parameters = (build::PARAMETERS.into_iter())
-        .chain([FORM])
+    let same_parameters = build::PARAMETERS
+        .into_iter()
         .all(|k| stored.parameters.get(k) == parameters.get(k));
     if same_input && same_parameters {
         Held::Same

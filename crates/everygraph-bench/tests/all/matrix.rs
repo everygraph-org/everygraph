@@ -1097,9 +1097,8 @@ fn regret_pairs_each_round_of_the_chosen_plan_with_the_same_round_of_the_others(
     assert!(report.contains("| forced:mapped | 3 | 1.100 | [0.550, 1.100] at 75.0% |"));
 }
 
-/// A graph whose data part is larger than the sections that opening a file hashes
-/// (`everygraph_format::verify::FAST_SECTION_BYTES`, 1 MiB), so that opening it leaves
-/// the data part out of the page cache.
+/// A graph whose data part is most of its file, and that opening it leaves out of the page
+/// cache.
 fn spread_graph(dir: &Path) -> PathBuf {
     let mut x = 0x2545_F491_4F6C_DD1D_u64;
     let edges: Vec<(u32, u32)> = (0..600_000)

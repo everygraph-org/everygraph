@@ -24,6 +24,7 @@ pub(crate) mod write;
 use std::error::Error as StdError;
 use std::fmt;
 
+use everygraph_core::ReadError;
 use everygraph_format::adjacency::{EncodeError, FormatError, IndexError};
 use everygraph_format::container::{ContainerError, GraphIdentity, ResultKey};
 use everygraph_kernels::edge_map::Error;
@@ -153,6 +154,12 @@ impl From<ContainerError> for HierarchyError {
     }
 }
 
+impl From<ReadError> for HierarchyError {
+    fn from(e: ReadError) -> Self {
+        Self::File(e.into())
+    }
+}
+
 impl From<FormatError> for HierarchyError {
     fn from(e: FormatError) -> Self {
         Self::Invalid(e.to_string())
@@ -162,10 +169,7 @@ impl From<FormatError> for HierarchyError {
 impl From<IndexError> for HierarchyError {
     fn from(e: IndexError) -> Self {
         match e {
-            IndexError::Read(e) => Self::File(ContainerError::Read(e)),
-            IndexError::Damaged => {
-                Self::Invalid("an index that is not the one that was stored".into())
-            }
+            IndexError::Read(e) => e.into(),
             IndexError::Memory(e) => e.into(),
             IndexError::Format(e) => e.into(),
         }

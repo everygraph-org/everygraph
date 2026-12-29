@@ -5,8 +5,9 @@
 //! outside the ledger. The structures a caller sizes before it reserves (a decode batch,
 //! a parsed index, a degree profile, an `.events` section) hold what their rule says;
 //! the operations that reserve for themselves (an index built, a merge, the digests,
-//! `verify --deep`, a list read) hold no heap beyond their reservations; and a
-//! dictionary string read into a buffer too small replaces it rather than grows it.
+//! `verify --deep`, a list read) hold no heap beyond their reservations; an open file holds
+//! for the blocks of its sections what it reserves; and a dictionary string read into a buffer
+//! too small replaces it rather than grows it.
 //!
 //! Not run under Miri: the counting allocator's `unsafe` is checked in
 //! `everygraph-memtest`, and the graphs here take minutes there.
@@ -374,6 +375,31 @@ fn a_commit_holds_its_table_not_the_file() {
         w.add_section("big", Kind::PRIVATE, &section, None).unwrap();
         let (_, peak) = peak_of(|| w.commit().unwrap());
         assert!(peak < 1 << 16, "a commit of a file of 1 MiB held {peak} B");
+    });
+}
+
+/// What a container reserves for the values of the blocks is what it holds once each section
+/// was asked for, to the byte: fails for a rule that counts less, or that counts what is not held.
+#[test]
+fn an_open_file_reserves_what_it_holds_for_the_blocks_of_its_sections() {
+    counted(|| {
+        let mut w = Writer::create(Mem::default()).unwrap();
+        // Around a page of values, 512 blocks, and a word of bits, 64 blocks.
+        for blocks in [0, 1, 64, 65, 512, 513, 1100] {
+            let section = vec![7; blocks * 4096];
+            w.add_section(&format!("s{blocks}"), Kind::PRIVATE, &section, None)
+                .unwrap();
+        }
+        w.commit().unwrap();
+        let file = Container::open(w.into_sink()).unwrap();
+        let file = file.within(&Memory::unlimited()).unwrap();
+        let ((), held) = kept_by(|| {
+            for entry in file.entries() {
+                file.section(&entry.name).unwrap();
+            }
+        });
+        assert!(held > 0, "the sections hold nothing");
+        assert_eq!(u64::try_from(held).unwrap(), file.held_bytes());
     });
 }
 

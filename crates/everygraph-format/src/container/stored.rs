@@ -11,11 +11,12 @@ use std::fmt;
 
 use everygraph_core::{ByteSink, ByteSource, ReadError, widen};
 
+use super::blocks::checks_bytes;
 use super::layout::padded;
 use super::read::{Container, Section};
 use super::result::ResultKey;
 use super::write::Writer;
-use super::{BLOCK, ContainerError, Kind, Provenance};
+use super::{ALIGN, ContainerError, Kind, Provenance};
 use crate::columns::{
     ColumnError, ColumnLayout, ColumnReader, ColumnSpec, ColumnStats, ColumnType, ColumnWriter,
     MAX_RESULT_LAYOUT_BYTES, STATS_LEN, SectionNames,
@@ -264,7 +265,8 @@ impl<'a, S: ByteSource> ResultColumns<'a, S> {
         }
         Ok(ResultColumn {
             layout,
-            section: self.file.section(&names.column)?,
+            file: self.file,
+            name: names.column,
         })
     }
 }
@@ -295,11 +297,13 @@ fn read_layout<S: ByteSource>(
     ColumnLayout::parse(&bytes).map_err(column_error)
 }
 
-/// One column of a stored result: its layout, and its section.
+/// One column of a stored result: its layout, and where its values are.
 #[derive(Debug)]
 pub struct ResultColumn<'a, S> {
     layout: ColumnLayout,
-    section: Section<'a, S>,
+    file: &'a Container<S>,
+    /// Its column section.
+    name: String,
 }
 
 impl<'a, S: ByteSource> ResultColumn<'a, S> {
@@ -314,9 +318,10 @@ impl<'a, S: ByteSource> ResultColumn<'a, S> {
     /// # Errors
     ///
     /// [`ContainerError::InvalidResult`] for framing that breaks the layout;
-    /// [`ContainerError::Read`].
-    pub fn open(&self) -> Result<ColumnReader<'_, &Section<'a, S>>, ContainerError> {
-        ColumnReader::open(&self.layout, &self.section).map_err(column_error)
+    /// [`ReadError::Damaged`]; [`ContainerError::Read`].
+    pub fn open(&self) -> Result<ColumnReader<'_, Section<'a, S>>, ContainerError> {
+        let section = self.file.section(&self.name)?;
+        ColumnReader::open(&self.layout, section).map_err(column_error)
     }
 }
 
@@ -385,20 +390,24 @@ impl<S: ByteSource> Container<S> {
 }
 
 /// Bytes of the longest section names of a result and of their entries in the table of
-/// contents, each (spec § 4 and § 6): 72 bytes, and `results/<operation>/<32 digits>/layout/<column>`.
+/// contents, each (spec § 4 and § 6): 80 bytes, and
+/// `results/<operation>/<32 digits>/layout/<column>`.
 const RESULT_ENTRY: u64 = 200;
 
 /// The most that a file grows by when it keeps a result of `columns` columns and `rows`
 /// rows whose values take `values` bytes, committed by a [`Writer`]: `table` is the
 /// length of its table of contents ([`Container::table_bytes`]), which each commit writes
-/// again. Counted in blocks: the record; for each column its layout and its statistics,
-/// the head and the tail of its Arrow file, and the head and the padding of each batch.
+/// again. Counted in the 4096 bytes that a section starts at: the record; for each column its
+/// layout and its statistics, the head and the tail of its Arrow file with the values of its
+/// blocks, and the head and the padding of each batch.
 #[must_use]
 pub fn result_room(table: u64, columns: u64, rows: u64, values: u64) -> u64 {
     let batches = rows.div_ceil(ColumnType::UInt64.default_batch_rows());
     let blocks = 1 + columns * (4 + 2 * batches);
     let table = table + (1 + 3 * columns) * RESULT_ENTRY;
-    values + blocks * BLOCK + padded(0, table)
+    let written = values + blocks * ALIGN;
+    let checks = checks_bytes(written) + columns * ALIGN;
+    written + checks + padded(0, table)
 }
 
 impl<S: ByteSink> Writer<S> {
@@ -483,7 +492,8 @@ impl<S: ByteSink> Writer<S> {
 /// node ids `uint32` or `uint64`, below the node count by its statistics; one row per
 /// node in a `nodes` result, one row in a `one` result, as many rows in every column;
 /// no null among the node ids and group keys of a `rows` result. `adjacencies` are the
-/// facts of the adjacencies checked before.
+/// facts of the adjacencies checked before. It reads a layout and the statistics of a
+/// column: what checks their blocks is less than their entries in the table of contents.
 ///
 /// # Errors
 ///
