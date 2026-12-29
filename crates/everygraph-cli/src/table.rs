@@ -619,8 +619,13 @@ pub(crate) fn format_of(path: &Path) -> Result<Format, Failure> {
 
 /// Writes `value` to `out` with a tab, a newline, a carriage return and a backslash
 /// written `\t`, `\n`, `\r` and `\\`, as PostgreSQL's text `COPY` does
-/// (`docs/api-sketch.md` § 5.3).
+/// (`docs/api-sketch.md` § 5.3). A value that a reader of tables would change, which starts or
+/// ends with a blank or starts with a quote, is in quotes.
 fn escape(value: &str, out: &mut impl Write) -> io::Result<()> {
+    let quoted = value.starts_with([' ', '"']) || value.ends_with(' ');
+    if quoted {
+        out.write_all(b"\"")?;
+    }
     let bytes = value.as_bytes();
     let mut start = 0;
     for (i, b) in bytes.iter().enumerate() {
@@ -629,13 +634,18 @@ fn escape(value: &str, out: &mut impl Write) -> io::Result<()> {
             b'\n' => b"\\n",
             b'\r' => b"\\r",
             b'\\' => b"\\\\",
+            b'"' if quoted => b"\"\"",
             _ => continue,
         };
         out.write_all(&bytes[start..i])?;
         out.write_all(escaped)?;
         start = i + 1;
     }
-    out.write_all(&bytes[start..])
+    out.write_all(&bytes[start..])?;
+    if quoted {
+        out.write_all(b"\"")?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

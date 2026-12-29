@@ -1045,7 +1045,17 @@ fn a_set_of_nodes_comes_from_a_file() {
 #[test]
 fn a_name_in_a_table_of_nodes_is_read_whole() {
     let dir = dir("commands", "personalize-names");
-    let names = ["Doe, John", "Doe", "\"q", "Doe\tJohn", "say \"hi\"", "b"];
+    let names = [
+        "Doe, John",
+        "Doe",
+        "\"q",
+        "Doe\tJohn",
+        "say \"hi\"",
+        " b ",
+        "b",
+        "\"b\"",
+        "two\nlines",
+    ];
     let quoted = |name: &str| format!("\"{}\"", name.replace('"', "\"\""));
     let edges: String = (names.windows(2))
         .map(|w| format!("{},{}\n", quoted(w[0]), quoted(w[1])))
@@ -1059,11 +1069,25 @@ fn a_name_in_a_table_of_nodes_is_read_whole() {
     };
     let edges: Vec<(&str, &str)> = names.windows(2).map(|w| (w[0], w[1])).collect();
     for name in names {
-        let list = of("list.txt", &format!("{name}\n"));
+        // A line holds no name of two lines: a table does.
+        let list = if name.contains('\n') {
+            of("list.csv", &format!("node\n{}\n", quoted(name)))
+        } else {
+            of("list.txt", &format!("{name}\n"))
+        };
+        let printed = |row: &str| {
+            let node = row.split_once('\t').unwrap().0;
+            let node = node.strip_prefix('"').map_or(node.to_owned(), |node| {
+                node.strip_suffix('"').unwrap().replace("\"\"", "\"")
+            });
+            node.replace("\\t", "\t").replace("\\n", "\n")
+        };
         let scores: BTreeMap<String, f64> = (stdout(&list).lines().skip(1))
             .map(|row| {
-                let (node, score) = row.split_once('\t').unwrap();
-                (node.replace("\\t", "\t"), score.parse().unwrap())
+                (
+                    printed(row),
+                    row.split_once('\t').unwrap().1.parse().unwrap(),
+                )
             })
             .collect();
         for (node, score) in pagerank(&edges, &names, &[name]) {
@@ -1079,11 +1103,15 @@ fn a_name_in_a_table_of_nodes_is_read_whole() {
             ("first.csv", format!("node,score\n{field},1\n")),
             ("last.csv", format!("score,node\n1,{field}\n")),
             ("last.tsv", format!("score\tnode\n1\t{field}\n")),
-            ("bare.csv", format!("node\n{name}\n")),
         ];
-        // A tab separates the fields of a row of tabs.
-        if !name.contains('\t') {
-            files.push(("bare.tsv", format!("node\tscore\n{name}\t1\n")));
+        if name != "\"b\"" && !name.contains('\n') {
+            files.push(("bare.csv", format!("node\n{name}\n")));
+        }
+        // What a pipe gets gives the same node back, but for a tab and a line end.
+        if !name.contains(['\t', '\n']) {
+            let all = stdout(&list);
+            let row = all.lines().find(|row| printed(row) == name).unwrap();
+            files.push(("piped.tsv", format!("node\tscore\n{row}\n")));
         }
         for (file, text) in files {
             let table = of(file, &text);

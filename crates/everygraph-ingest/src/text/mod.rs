@@ -142,7 +142,7 @@ use crate::ids::Buf;
 use crate::table::{BlockSizes, Columns, Counts as TableCounts, EdgeTable, Edges, Say, Tallies};
 use head::Head;
 use parse::Counts;
-use records::{Next, Records};
+use records::{End, Next, Records};
 use tuning::{TUNING, Tuning};
 
 /// Gives each field of `line`, a record without its line end whose fields `delimiter` separates, to
@@ -167,6 +167,22 @@ pub fn fields<'a>(
     match parse::each_field(line, Some(delimiter), each) {
         Ok(_) => Ok(()),
         Err((kind, _)) => Err(kind),
+    }
+}
+
+/// Where the record at the start of `text` ends, after its line break, its fields separated by
+/// `delimiter`: [the rule](self#lines) of every row of a text, but for records of at most
+/// `longest` bytes. `None` when it is longer, or when `text`, which goes to the end of the input
+/// when it is `whole`, does not hold those bytes and does not say it.
+#[must_use]
+pub fn record_end(text: &[u8], delimiter: u8, longest: usize, whole: bool) -> Option<usize> {
+    let records = Records {
+        limit: longest,
+        ..Records::of_lines(Some(delimiter))
+    };
+    match records.end(text, whole) {
+        End::At(end) if text[..end].trim_suffix(b"\n").len() <= longest => Some(end),
+        _ => None,
     }
 }
 
