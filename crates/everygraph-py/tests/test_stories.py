@@ -82,5 +82,7 @@ def test_story_10_the_command_line_equivalent_of_a_tiny_graph(tmp_path):
     tiny = tmp_path / "tiny.csv"
     tiny.write_text("a,b\n0,1\n0,2\n1,2\n2,3\n2,4\n3,4\n")
     g = eg.read(tiny, progress=False)
-    assert repr(g) == "Graph in memory · 5 nodes · 6 edges\n  edges     undirected"
+    assert repr(g) == ("Graph in memory · 5 nodes · 6 edges\n  header    a, b\n"
+                       "  edges     undirected (nothing says a direction)\n"
+                       "            to change: read it again with directed=True")
     assert repr(g.nodes()).splitlines()[-1] == "5 rows · in graph order"

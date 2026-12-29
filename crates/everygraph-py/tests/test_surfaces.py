@@ -325,7 +325,10 @@ def same_words(command: str, python: str) -> None:
     writes as its user does; and nothing of the table is an instruction to the terminal."""
     for symbol, plain in (("·", "|"), ("→", "->"), ("…", "..."), ("—", "-")):
         command, python = command.replace(symbol, plain), python.replace(symbol, plain)
-    for option, keyword in (("--time-unit ms", 'time_unit="ms"'), ("--no-comments", "comments=False")):
+    for option, keyword in (("--time-unit ms", 'time_unit="ms"'), ("--no-comments", "comments=False"),
+                            ("--directed", "directed=True"), ("--undirected", "directed=False"),
+                            ("--header yes", "header=True"), ("--header no", "header=False"),
+                            ("--source NAME --target NAME", 'source="NAME", target="NAME"')):
         command = command.replace(option, keyword)
     assert command.split() == python.split()
     assert not any(ord(c) < 32 and c != "\n" for c in command + python), (command, python)
@@ -336,7 +339,8 @@ FLAGS = {"comments": "--no-comments", "skip_invalid": "--skip-invalid", "overwri
 
 def options(asked: dict) -> dict[str, str]:
     """The arguments of `eg.read` as the options of the command, each by its keyword."""
-    return {k: FLAGS.get(k) or f"--{k.replace('_', '-')}={v}" for k, v in asked.items()}
+    words = {k: ("no", "yes")[v] if k == "header" else v for k, v in asked.items()}
+    return {k: FLAGS.get(k) or f"--{k.replace('_', '-')}={v}" for k, v in words.items()}
 
 
 def keywords(words: list[str]) -> dict[str, str]:
@@ -405,13 +409,14 @@ def test_a_table_is_refused_in_the_same_words_on_both_surfaces(tmp_path, monkeyp
 
 # Tables that a read refuses with ways to read them otherwise: what each holds, what is asked,
 # the source and the target of that read, and the ways that change it, in their order. In the
-# first four another read has other ends, or a row more: it is no way of the same table.
+# first three another read has other ends: it is no way of the same table.
 LONG = "k" * 70_000
 REFUSED = {
     "a time between the ends": ("user,time,item\n1,5,3\n2,x,4\n", {"time": "time"}, (1, 3), ["--skip-invalid"]),
     "a weight between the ends": ("one,score,two\n1,5,3\n2,x,4\n", {"weight": "score"}, (1, 3), ["--skip-invalid"]),
     "a fraction between the ends": ("user,time,item\n1,5.5,3\n2,6,4\n", {"time": "time"}, (1, 3), ["--time-unit s"]),
-    "a header by its asked name": ("x,y,score\na,b,1\nc,d,z\n", {"weight": "score"}, (1, 2), ["--skip-invalid"]),
+    "a header by its asked name": ("x,y,score\na,b,1\nc,d,z\n", {"weight": "score"}, (1, 2),
+                                   ["leave out --weight score", "--skip-invalid"]),
     "a weight between known ends": ("src,score,dst\n1,5,3\n2,x,4\n", {"weight": "score"}, (1, 3),
                                     ["leave out --weight score", "--skip-invalid"]),
     "a weight after the ends": ("a,b,w\n1,2,5\n2,3,x\n", {"weight": "w"}, (1, 2),
@@ -441,6 +446,12 @@ REFUSED = {
                                 ["leave out --weight 3", "leave out --time 4"]),
     "a weight named as a column of the graph": ("a,b,edges\n1,2,3\n", {"weight": "edges", "duplicates": "sum"},
                                                 (1, 2), ["--duplicates events"]),
+    "thousands or decimals": ("a,b,w\n1,2,1.500\n", {"weight": "w"}, (1, 2),
+                              ["--decimal ,", "--decimal ."]),
+    "a date of a country": ("a,b,t\n1,2,03/04/2026\n", {"time": "t"}, (1, 2),
+                            ["--time-format %d/%m/%Y", "--time-format %m/%d/%Y", "leave out --time t"]),
+    "a title": ("Payments,,\n,,\nfrom,to,w\n1,2,3\n2,3,4\n", {"weight": 3}, (1, 2), ["--skip-lines 2"]),
+    "another separator": ("1:2:3\n2:3:4\n3:4:5\n", {}, (1, 2), ["--separator :"]),
     "comments alone": ("#ai,#ml\n", {}, None, ["--no-comments"]),
     "utf-16": ("1 2\n".encode("utf-16"), {}, None, ["iconv -f UTF-16 -t UTF-8 'its table' > NEW"]),
     "utf-16, compressed": (gzip.compress("1 2\n".encode("utf-16")), {}, None,
@@ -488,8 +499,8 @@ def test_every_way_forward_reads_the_same_edges(tmp_path, monkeypatch, name):
         pathlib.Path("g.eg").unlink()
         assert pa.table(eg.read(file, **then, progress=False).degrees()).equals(by_command)
         rows = pathlib.Path(file).read_text().splitlines()
-        rows = [re.split("[ ,]", row) for line, row in enumerate(rows, 1)
-                if not (then.get("skip_invalid") and (line in invalid or LONG in row))]
+        rows = [re.split("[ ,:]", row) for line, row in enumerate(rows, 1) if line > then.get("skip_lines", 0)
+                and not (then.get("skip_invalid") and (line in invalid or LONG in row))]
         rows = rows[1:] if plan["parameters"]["header"] else rows
         source, target = ends or (1, 2)
         degrees = collections.Counter(end for row in rows for end in (row[source - 1], row[target - 1]))

@@ -174,37 +174,25 @@ def test_a_graph_says_how_its_first_line_and_its_direction_were_read(tmp_path, c
     assert "read it again with directed=True" in repr(g), repr(g)
     for name in ("in_degree", "out_degree"):
         with pytest.raises(ValueError, match=f"this graph is undirected, so there is no {name}.*directed=True"):
-            g.degrees()[name]
-    assert g.degrees()["degree"] is not None
-    assert "in_degree" in eg.read(path, progress=False, directed=True).degrees().columns
+            g.top(name, 1)
+    assert eg.read(path, progress=False, directed=True).top("in_degree", 1).num_rows == 1
     assert not capfd.readouterr().err
 
 
-def test_the_ways_of_a_refused_table_read_it(tmp_path, capsys):
-    """What a spreadsheet writes, refused with the call that reads it: each is run as it is written."""
+def test_a_weight_is_read_by_the_mark_that_is_said_and_its_figures_are_shown(tmp_path, capsys):
     path = tmp_path / "e.csv"
-    title = "Payments;;\n\nfrom;to;w\na;b;1,50\nb;c;2,25\n"
-    for text, options, words, said in [
-        ("from,to,w\na,b,1.500\n", {"weight": "w"}, ["decimal=\",\"", "decimal=\".\""],
-         ["sum 1,500, from 1,500 to 1,500", "sum 1.5, from 1.5 to 1.5"]),
-        (title, {"weight": "w"}, ["skip_lines=2"], ["sum 3.75, from 1.5 to 2.25"]),
-        ("from,to,day\na,b,03/04/2026\n", {"time": "day"},
-         ["time_format=\"%d/%m/%Y\"", "time_format=\"%m/%d/%Y\""], [None, None]),
-        ("a:b\nb:c\nc:d\n", {}, ["separator=\":\""], [None]),
-    ]:
-        path.write_text(text)
-        with pytest.raises(eg.InvalidInput) as e:
-            eg.read(path, progress=False, **options)
-        ways = [w.python for w in e.value.ways_forward]
-        for word, figures in zip(words, said, strict=True):
-            (way,) = [way for way in ways if word in way]
-            capsys.readouterr()
-            g = eval(way, {"eg": eg})
-            assert g.num_edges >= 1
-            assert figures is None or f"weight w: {figures}" in capsys.readouterr().err
+    path.write_text("from;to;w\na;b;1.500\nb;c;-2.250\n")
+    for decimal, figures in ((",", "sum -750, from -2,250 to 1,500"), (".", "sum -0.75, from -2.25 to 1.5")):
+        eg.read(path, weight="w", decimal=decimal)
+        assert f"weight w: {figures}\n" in capsys.readouterr().err
+    # On an undirected graph each edge counts once; with its loops, only the range is known.
+    path.write_text("a;b;1,5\nb;c;2,25\nc;c;9,5\n")
+    for loops, figures in (("drop", "sum 3.75, from 1.5 to 2.25"), ("keep", "from 1.5 to 9.5")):
+        eg.read(path, weight=3, directed=False, self_loops=loops)
+        assert f"weight column 3: {figures}\n" in capsys.readouterr().err
     for wrong in ({"separator": "ab"}, {"decimal": "'"}, {"time_format": "%Q"}, {"skip_lines": -1}):
         with pytest.raises((ValueError, OverflowError)):
-            eg.read(path, progress=False, weight="b", time="c", **wrong)
+            eg.read(path, progress=False, weight=1, time=2, **wrong)
 
 
 def test_self_loops_and_duplicates(tmp_path, capsys):
