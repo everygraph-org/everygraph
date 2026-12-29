@@ -54,4 +54,4 @@ pub use param::{
 pub use run::{
     Checkpoint, Counting, EntryValues, Holds, Kernel, KernelInput, KernelRunner, KernelSource,
 };
-pub use work::{Access, Bytes, Counts, Holder, Lists, Pass, Stage, Times, Work};
+pub use work::{Access, Bytes, Counts, Holder, Lists, Pass, SUM, Stage, Times, Work};

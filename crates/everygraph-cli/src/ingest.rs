@@ -18,6 +18,7 @@ use everygraph_core::{Budget, Memory, MemoryReport, par, untracked};
 use everygraph_engine::planner::{self, Origin, Refusal};
 use everygraph_engine::run::run_json;
 use everygraph_format::container::Provenance;
+use everygraph_host::Opens;
 use everygraph_host::build::{self, Admitted, Asked, AskedRun, PrepareError, Prepared, shown};
 use everygraph_host::message::{self, PythonCall};
 use everygraph_host::render::{Event, MadeReport, Surface, changes, render};
@@ -32,9 +33,9 @@ use serde_json::{Map, Value, json};
 
 use clap::builder::{PossibleValuesParser, TypedValueParser};
 
-use crate::args::Common;
+use crate::args::{Common, Threads};
 use crate::failure::{self, EXIT_STATUSES, Failure};
-use crate::machine::{self, Machine, RanOn};
+use crate::machine::{Machine, RanOn};
 use crate::output;
 use crate::plan::{IngestPlan, request};
 use crate::progress::{self, Lines};
@@ -84,6 +85,8 @@ pub(crate) struct Args {
     #[arg(long)]
     skip_invalid: bool,
     #[command(flatten)]
+    pub(crate) on: Threads,
+    #[command(flatten)]
     pub(crate) common: Common,
 }
 
@@ -130,7 +133,7 @@ impl Args {
             self_loops: self.self_loops,
             duplicates: self.duplicates,
             run: AskedRun {
-                threads: self.common.threads,
+                threads: self.on.threads,
                 memory: (self.common.memory.as_ref())
                     .filter(|given| given.origin == Origin::Argument)
                     .map(|given| python_string(&given.text)),
@@ -232,7 +235,7 @@ fn run(args: &Args, machine: &planner::Machine) -> Result<u8, Failure> {
     let ran_on = RanOn::now(&prepared.beside, Some(&root), machine.pages.page);
     let plan = IngestPlan::new(args, &prepared, machine, asked, &opening, (&output, &root))?;
     if args.dry_run {
-        return dry_run(args, &prepared, &plan, &output, &root);
+        return dry_run(args, &prepared, &plan, &output);
     }
     let err = crate::render::stderr();
     if !plan.fits() {
@@ -241,18 +244,16 @@ fn run(args: &Args, machine: &planner::Machine) -> Result<u8, Failure> {
             "{}",
             plan.text(args, &prepared, err, plan.long(args, &prepared))
         );
-        return Err(plan.refusal(args, &root));
+        return Err(plan.refusal(args));
     }
     // The build takes its budget from the process's ledger in one reservation (ADR 0031,
     // "The guarantee of memory").
-    let ledger =
-        planner::process_ledger(plan.budget(), everygraph_io::PAGES).map_err(|refused| {
-            failure::process(plan.budget(), plan.machine_memory(), &refused, None)
-        })?;
+    let ledger = planner::process_ledger(limits.0, everygraph_io::PAGES)
+        .map_err(|e| failure::overrun("ingest", limits, &e, None, false))?;
     let long = plan.long(args, &prepared);
     let text = plan.text(args, &prepared, err, long);
     let admitted =
-        (prepared.admit(&plan.build, &ledger)).map_err(|not| refused(args, &not.refusal, &root))?;
+        (prepared.admit(&plan.build, &ledger)).map_err(|not| refused(args, &not.refusal))?;
     let untracked = untracked::Measure::start();
     let spec = Spec {
         call: call(args),
@@ -322,9 +323,11 @@ fn up_to_date(
     prepared: &Prepared,
     started: Instant,
 ) -> Result<u8, Failure> {
-    let machine = Machine::probe();
-    let (budget, memory) = machine.accountant(&args.common, NonZeroUsize::MIN, output)?;
-    let graph = crate::graph::open(output, &memory, (budget, machine.total()))?;
+    let asked = Machine::probe().budget(args.common.memory.as_ref());
+    let asked = asked.map_err(Failure::on_existing_file)?;
+    let (graph, _budget) = crate::graph::open(output, &asked, |file| {
+        Opens::default().planned(file, ("ingest", false), false)
+    })?;
     let name = |p: &Path| {
         p.file_name()
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
@@ -351,7 +354,7 @@ fn up_to_date(
             "made": {
                 "path": output.display().to_string(),
                 "kind": "graph",
-                "bytes": machine::file_bytes(output),
+                "bytes": std::fs::metadata(output).map_or(0, |file| file.len()),
             },
             "counts": {"nodes": graph.nodes(), "edges": graph.edges()},
             "dropped": {},
@@ -372,12 +375,10 @@ pub(crate) fn call(args: &Args) -> Call {
     }
 }
 
-/// The failure of `refusal`, of the build of `args` before any work of it, with its scratch
-/// in `root`.
-pub(crate) fn refused(args: &Args, refusal: &Refusal, root: &Path) -> Failure {
+/// The failure of `refusal`, of the build of `args` before any work of it.
+pub(crate) fn refused(args: &Args, refusal: &Refusal) -> Failure {
     let python = args.asked().again();
-    let document = build::refused(refusal, PythonCall::Read(&python), root);
-    failure::refusal(refusal, &document, &args.input)
+    failure::refused(refusal, PythonCall::Read(&python), &args.input)
 }
 
 /// The detail of a kept phase's line: what it made.
@@ -449,14 +450,8 @@ fn old_scratch_text(others: &[StaleScratch], style: Style) -> String {
 
 /// Prints the plan and what would happen, writes nothing, and returns the exit status
 /// (§ 2.1: all of it on standard output; with `--json` the plan document alone, S-2).
-fn dry_run(
-    args: &Args,
-    input: &Prepared,
-    plan: &IngestPlan,
-    output: &Path,
-    root: &Path,
-) -> Result<u8, Failure> {
-    let refusal = (!plan.fits()).then(|| plan.refusal(args, root));
+fn dry_run(args: &Args, input: &Prepared, plan: &IngestPlan, output: &Path) -> Result<u8, Failure> {
+    let refusal = (!plan.fits()).then(|| plan.refusal(args));
     if args.common.json {
         output::document(&plan.document(args, input))?;
     } else {
@@ -527,7 +522,7 @@ impl Run<'_> {
         let mut copied = self.copied.lock().unwrap_or_else(PoisonError::into_inner);
         copied.push(report);
         drop(admitted);
-        let sample = sample.map_err(|e| self.end(e))?;
+        let sample = sample.map_err(|e| self.end(e, self.plan.budget()))?;
         let again = self.plan.again(self.args, prepared, sample)?;
         (prepared.admit(&again, ledger))
             .map_err(|refused| self.refused(prepared, refused.refusal, Some(guessed)))
@@ -538,13 +533,13 @@ impl Run<'_> {
     fn refused(&self, prepared: &Prepared, refusal: Refusal, guessed: Option<u64>) -> Failure {
         let (input, python) = (&self.args.input, self.args.asked().again());
         let asked = PythonCall::Read(&python);
-        let (refusal, document) = prepared.refused(self.job, refusal, asked, input, guessed);
+        let (refusal, document) = prepared.refused(refusal, asked, input, guessed);
         self.failed(failure::refusal(&refusal, &document, input), true)
     }
 
-    /// Ends the job after `e`: a stop keeps the finished phases and prints the stop
-    /// block (§ 5.4).
-    fn end(&self, e: WriteError) -> Failure {
+    /// Ends the job after `e`, in a budget of `budget` bytes: a stop keeps the finished phases
+    /// and prints the stop block (§ 5.4).
+    fn end(&self, e: WriteError, budget: u64) -> Failure {
         let keep = native::recoverable(&e);
         let failure = match e {
             WriteError::Build(BuildError::Stopped) | WriteError::Withdrawn => {
@@ -562,7 +557,7 @@ impl Run<'_> {
                 return Failure::stopped(reason.status());
             }
             WriteError::Build(e) => {
-                let limits = (self.plan.budget(), self.plan.machine_memory());
+                let limits = (budget, self.plan.machine_memory());
                 let scratch = (self.job.dir(), self.job.in_memory());
                 failure::build(&self.args.asked(), limits, Some(scratch), e)
             }
@@ -627,7 +622,7 @@ impl Run<'_> {
         });
         let (written, report) = written.map_err(|e| match checkpoint.refusal() {
             Some(refusal) => self.refused(prepared, refusal.clone(), None),
-            None => self.end(e),
+            None => self.end(e, checkpoint.last().budget()),
         })?;
         let bytes = match written {
             native::Written::File(_, bytes) => bytes,
@@ -763,10 +758,9 @@ fn file_document(
 mod tests {
     use super::*;
 
-    /// Where the system reports no memory figure and no budget is given, an ingest
-    /// completes on an input whose per-node state is above what its sample shows: its
-    /// first lines repeat one edge, the rest name a new node each. The least before the
-    /// cut, planned on that sample, is refused at the cut.
+    /// Where the system reports no memory figure and no budget is given, an ingest takes what
+    /// it is found to need: it completes on an input whose per-node state is above what its
+    /// sample shows. Its first lines repeat one edge, the rest name a new node each.
     #[test]
     fn with_no_memory_figure_an_ingest_completes_past_its_sample() {
         use std::ffi::OsString;

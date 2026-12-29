@@ -51,7 +51,7 @@ use everygraph_core::{
 };
 use everygraph_engine::planner::{
     self, Band, BuildInput, Cause, Change, Force, GraphFacts, InLists, Machine, Origin, Plan,
-    Refusal, RefusedAt, Regime, Request, Stage, Tier, WayNote, advice,
+    PlanHolder, Refusal, RefusedAt, Regime, Request, Stage, Tier, WayNote, advice,
 };
 use everygraph_engine::represent::in_lists_bound;
 use everygraph_engine::run::{
@@ -65,7 +65,7 @@ use everygraph_format::adjacency::{
 use everygraph_format::container::{Container, Kind, Provenance, Writer};
 use everygraph_format::identity;
 use everygraph_io::{FileRange, MmapSource};
-use everygraph_kernels::edge_map::{EdgeMap, Error, Raw, Settings};
+use everygraph_kernels::edge_map::{EdgeMap, Error, Raw, Settings, blocks};
 use everygraph_kernels::operation::{
     EntryValues, Fact, Holds, Representation, Shape, Usage, Value as Arg,
 };

@@ -53,7 +53,9 @@ direct counts in neither.
   in the index.
 - A graph that was never written is memory of the process: it counts in the page tables alone.
 - A build counts no index of the files it reads and writes, because the kernel drops that index
-  under a limit. It should count the page tables of the dictionary that it maps, and does not yet.
+  under a limit. It counts the page tables of the dictionary that it maps, in its ledger beside
+  the rest of the dictionary: before its read for the most that the sample gives, and exactly at
+  its cut.
 - Page tables that a reader outside a session leaves (a query on a node, an export) are not
   counted. They have killed no run.
 

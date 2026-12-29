@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use everygraph_core::le::{u32_at, u64_at};
-use everygraph_core::{ByteSource, MemoryAccountant, Pages, par, usize_of, widen};
+use everygraph_core::{ByteSource, MemoryAccountant, Pages, Rounding, par, usize_of, widen};
 
 use super::collect::Collector;
 use super::needs::{
@@ -211,7 +211,7 @@ impl<'a, Sc: Scratch> Distinct<'a, Sc> {
             + size_of::<Splitter<'_>>()
             + 3 * 8;
         debug_assert!(per_bucket <= WRITE_BUFFER + BUCKET_SMALL);
-        let _bucket_buffers = Reservation::new(
+        let mut bucket_buffers = Reservation::new(
             self.accountant,
             "id dictionary write buffers",
             buckets * widen(per_bucket),
@@ -286,6 +286,7 @@ impl<'a, Sc: Scratch> Distinct<'a, Sc> {
         for spill in bucket_spills {
             bucket_sources.push(spill.seal(self.scratch)?);
         }
+        bucket_buffers.shrink_to(buckets * widen(per_bucket - WRITE_BUFFER));
         let mut bucket_base = Vec::with_capacity(bucket_count);
         let mut acc = 0_u64;
         for c in &bucket_counts {
@@ -296,17 +297,12 @@ impl<'a, Sc: Scratch> Distinct<'a, Sc> {
         let order = self.order;
         let pages = self.accountant.pages();
         let (range_len, range_count) = (scatter.range_len(), scatter.range_count());
-        // Exactly what a phase-C task holds: the bucket read, the records, and the
-        // outputs (all allocated at their final size).
         let phase_c_bytes = |r: usize| -> u64 {
-            let bytes = bucket_sources[r].len();
-            let count = bucket_counts[r];
+            let (bytes, count) = (bucket_sources[r].len(), bucket_counts[r]);
             let keys = bytes.saturating_sub(count * widen(located_header(order, width)));
-            let located = count * widen(std::mem::size_of::<Located<'_>>());
-            // Keys, lengths, and records of slot + id.
-            let outputs = keys + if width.is_none() { count * 8 } else { 0 } + count * 8;
-            // Plus small vectors.
-            bytes + located + outputs + widen(range_count) * (24 + 8) + (1 << 12)
+            let lens = if width.is_none() { count } else { 0 };
+            let ranges = widen(range_count);
+            bucket_bytes([bytes, count, keys, lens], ranges, pages.rounding())
         };
         let mut key_offset = 0_u64;
         in_rounds(
@@ -418,6 +414,7 @@ impl<'a, Sc: Scratch> Distinct<'a, Sc> {
         // defers the task to a smaller round (`in_rounds`).
         let mut credit = Credit::from_reservation(grant);
         let pages = self.accountant.pages();
+        let rounding = pages.rounding();
         let mut table = KeyTable::new(pages);
         credit.require(widen(READ_WINDOW))?;
         let mut window = filled(pages, READ_WINDOW, 0_u8)?;
@@ -440,9 +437,9 @@ impl<'a, Sc: Scratch> Distinct<'a, Sc> {
         }
         drop(window);
         credit.give(widen(READ_WINDOW));
-        // Everything else the task holds, now that its keys are known: the hashes by
-        // part, the solver's working memory for the largest part, the solved parts,
-        // and the records for phase C — each allocated at its exact size.
+        // Everything else the task holds, now that its keys are known: the solved parts, and
+        // the hashes by part with the solver's working memory for the largest part, then in
+        // their place the records for phase C — each allocated at its exact size.
         let parts_per_unit = 1_usize << (part_bits - unit_bits);
         let part_of = |h: KeyHash| top_bits(h.hi, part_bits) - (unit << (part_bits - unit_bits));
         let mut part_sizes = vec![0_u32; parts_per_unit];
@@ -453,14 +450,15 @@ impl<'a, Sc: Scratch> Distinct<'a, Sc> {
             let key = table.key(e);
             bucket_sizes[Self::bucket_of(splitters, self.order, e.pos, key)] += header + key.len();
         }
-        let distinct = widen(table.len());
         let largest = part_sizes.iter().copied().max().unwrap_or(0);
         let parts_bytes: u64 = part_sizes.iter().map(|&p| Part::bytes_for(p)).sum();
-        let hashes_bytes = distinct * 16 + widen(parts_per_unit) * BUF;
-        let outputs = bucket_sizes.iter().map(|&s| widen(s)).sum::<u64>()
-            + widen(bucket_sizes.len()) * BUCKET_LISTS
-            + widen(parts_per_unit) * PART_LISTS;
-        credit.require(hashes_bytes + Part::solver_bytes(largest) + parts_bytes + outputs)?;
+        let hashes = part_sizes.iter().map(|&p| u64::from(p) * HASH);
+        let hashes: u64 = hashes.map(|bytes| rounding.block(bytes)).sum();
+        let records = bucket_sizes.iter().map(|&s| rounding.block(widen(s)));
+        let lists =
+            widen(parts_per_unit) * (BUF + PART_LISTS) + widen(bucket_sizes.len()) * BUCKET_LISTS;
+        let solving = hashes + Part::solver_bytes(largest, rounding);
+        credit.require(solving.max(records.sum()) + parts_bytes + lists)?;
         let mut by_part = part_sizes
             .iter()
             .map(|&s| buf(pages, index(u64::from(s))))
@@ -602,7 +600,7 @@ impl<'a, Sc: Scratch> Distinct<'a, Sc> {
         failed.map_or(Ok(()), |(_, e)| Err(e))?;
         let mut distinct = collector.finish()?;
         distinct.invalid = invalid;
-        distinct.build_hashed()
+        distinct.build()
     }
 }
 
@@ -631,6 +629,27 @@ pub(super) struct Splitter<'s> {
     pub(super) key: &'s [u8],
 }
 
+/// What a phase-C task holds of a bucket whose records take `bytes` bytes, for `count` keys of
+/// `keys` bytes in all, of which it writes `lens` lengths, and for the records of `ranges`
+/// ranges of phase D: the bucket read, its records located, and what it writes, each block as
+/// `rounding` counts it, with a few small lists.
+pub(super) fn bucket_bytes(
+    [bytes, count, keys, lens]: [u64; 4],
+    ranges: u64,
+    rounding: Rounding,
+) -> u64 {
+    let located = count * widen(size_of::<Located<'_>>());
+    let placed = count * widen(4 + ID);
+    let blocks = [bytes, located, keys, lens * 8].map(|bytes| rounding.block(bytes));
+    blocks.iter().sum::<u64>()
+        + placed
+        + rounding.most_of(ranges, placed)
+        + ranges * (BUF + 8)
+        + (1 << 12)
+}
+
+/// The bytes of a hash that a phase-B task sorts by its part.
+pub(super) const HASH: u64 = widen(size_of::<KeyHash>());
 /// The list of a buffer of a phase-B task.
 pub(super) const BUF: u64 = widen(size_of::<Buf<u8>>());
 /// What a phase-B task lists for each phase-C bucket: its size, its buffer and its count.

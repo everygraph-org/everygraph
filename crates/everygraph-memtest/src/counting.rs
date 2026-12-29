@@ -12,7 +12,8 @@
 //! change could be overwritten by an older copy from another thread, and a heap figure
 //! read before a ledger figure would miss the frees in between.
 //!
-//! The counts are requested sizes, so they do not depend on the allocator underneath;
+//! The counts are requested sizes, so they do not depend on the allocator underneath, or
+//! the whole pages of the large blocks while a caller counts them so ([`in_pages`]);
 //! what an allocator keeps after a free is measured by the control group
 //! ([`cgroup`](crate::cgroup)).
 //!
@@ -67,7 +68,7 @@ use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicIsize, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
-use everygraph_core::par;
+use everygraph_core::{Rounding, par};
 
 /// Phases told apart: the purposes of all operations of the suite fit, and any further
 /// one shares the last phase, [`OTHER`].
@@ -94,6 +95,11 @@ static GENERATION: AtomicUsize = AtomicUsize::new(0);
 /// The phase of the last reservation on any thread.
 static LAST: AtomicUsize = AtomicUsize::new(0);
 static NAMES: [OnceLock<&'static str>; PHASES] = [const { OnceLock::new() }; PHASES];
+/// The bytes from which a block counts as whole pages, and of a page ([`in_pages`]).
+static ROUNDED: [AtomicU64; 2] = [
+    AtomicU64::new(Rounding::NONE.from),
+    AtomicU64::new(Rounding::NONE.page),
+];
 static CLAIMED: AtomicUsize = AtomicUsize::new(1);
 static UNTRACKED: [AtomicUsize; PHASES] = [const { AtomicUsize::new(0) }; PHASES];
 
@@ -196,6 +202,26 @@ pub fn peak() -> isize {
     PEAK.load(Relaxed)
 }
 
+/// Runs `f` with each block counted as `rounding` holds it: a page backend, and the system's
+/// allocator from the size of a block that it maps, give one whole pages.
+pub fn in_pages<R>(rounding: Rounding, f: impl FnOnce() -> R) -> R {
+    let set = |Rounding { from, page }| {
+        for (part, bytes) in ROUNDED.iter().zip([from, page]) {
+            part.store(bytes, Relaxed);
+        }
+    };
+    set(rounding);
+    let result = f();
+    set(Rounding::NONE);
+    result
+}
+
+/// The bytes that a block of `bytes` counts for.
+fn held(bytes: usize) -> isize {
+    let [from, page] = [0, 1].map(|part| ROUNDED[part].load(Relaxed));
+    signed(Rounding { from, page }.block(bytes as u64))
+}
+
 /// Whether [`Counting`] is the global allocator of this program.
 pub fn installed() -> bool {
     // Nothing else changes the counter, and a test harness has allocated by now.
@@ -286,7 +312,7 @@ fn this_phase() -> usize {
 }
 
 fn freed(bytes: usize) {
-    let bytes = bytes.cast_signed();
+    let bytes = held(bytes);
     LIVE.fetch_sub(bytes, Relaxed);
     BEYOND.fetch_sub(bytes, Relaxed);
 }
@@ -318,7 +344,7 @@ fn phase_of(purpose: &'static str) -> usize {
 }
 
 fn grew(bytes: usize) {
-    let bytes = bytes.cast_signed();
+    let bytes = held(bytes);
     // Saturating: a panic in the allocator would hang the program.
     let now = LIVE.fetch_add(bytes, Relaxed).saturating_add(bytes);
     PEAK.fetch_max(now, Relaxed);

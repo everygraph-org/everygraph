@@ -34,6 +34,9 @@ pub struct SystemMemory {
     /// The commit charge the system has left, in bytes, on a system that commits memory
     /// when it is allocated (Windows): an allocation beyond it fails at once.
     pub commit_available: Option<u64>,
+    /// The anonymous memory that this process has in physical pages, in bytes: the figures
+    /// of what is available leave it out already. 0 when unknown.
+    pub resident: u64,
 }
 
 impl SystemMemory {
@@ -54,6 +57,7 @@ impl SystemMemory {
             limit_available,
             limit_apart: 0,
             commit_available: None,
+            resident: 0,
         }
     }
 
@@ -70,6 +74,13 @@ impl SystemMemory {
     #[must_use]
     pub const fn with_commit(mut self, bytes: u64) -> Self {
         self.commit_available = Some(bytes);
+        self
+    }
+
+    /// The same, for a process that has `bytes` of anonymous memory in physical pages.
+    #[must_use]
+    pub const fn with_resident(mut self, bytes: u64) -> Self {
+        self.resident = bytes;
         self
     }
 

@@ -9,7 +9,7 @@
 //! A reader that a long list grew gives that batch back within its reservation. A
 //! [`View`] runs as a mask over a CSR and over a compressed parent, and materialized; it
 //! reads a sparse parent, where few entries are the lists of very many nodes, for a column
-//! and for its own lists.
+//! and for its own lists. The columns of a graph file are read within what its opening counts.
 //!
 //! Under Miri (CONTRIBUTING.md, "`unsafe`") it runs the framework's `unsafe` code and the
 //! counting allocator's on threads.
@@ -20,7 +20,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 use everygraph_core::{Budget, Memory, MemorySource, NodeArray, Pages};
+use everygraph_engine::weights::PairColumns;
 use everygraph_format::adjacency::{Adjacency, Encoded, encode};
+use everygraph_format::columns::{ColumnSpec, ColumnType, write_column};
+use everygraph_format::container::{Container, Kind, Writer};
 use everygraph_io::faults::{self, Faulty};
 use everygraph_kernels::edge_map::{Compressed, EdgeMap, Node, Raw, Settings, Source, View, all};
 use everygraph_memtest::counting::{self, Counting};
@@ -233,6 +236,49 @@ fn a_view_of_a_sparse_parent_is_read_within_what_its_readers_reserve() {
                      beyond the ledger"
                 );
             }
+        }
+    });
+}
+
+/// The layouts of a column of the pairs, alone and beside one of the events, of so many batches
+/// that each is far larger than the slack: while they are read, and once they are, the heap is
+/// what [`PairColumns::opening`] counts, no more.
+///
+/// It fails when the opening leaves out the bytes that a layout is parsed from, the layout of the
+/// events, or what the columns keep.
+#[test]
+#[cfg_attr(miri, ignore = "no unsafe code of its own")]
+fn the_columns_of_a_graph_are_read_within_what_their_opening_counts() {
+    let scopes = [
+        ("adjacency.out.pair", 1 << 13),
+        ("adjacency.out.event", 1 << 14),
+    ];
+    alone(|| {
+        for scopes in [&scopes[..1], &scopes] {
+            let mut writer = Writer::create(MemorySource::new(Vec::new())).unwrap();
+            for &(scope, rows) in scopes {
+                let spec = ColumnSpec {
+                    batch_rows: 1,
+                    ..ColumnSpec::new("amount", ColumnType::Float64, rows)
+                };
+                let ones: Vec<f64> = (0..rows).map(|_| 1.0).collect();
+                write_column(&mut writer, scope, &spec, &*ones, None).unwrap();
+            }
+            // Its record says how the graph was read: here it has none.
+            let kind = Kind::ADJACENCY_INDEX;
+            (writer.add_section("adjacency.out.index", kind, b"", None)).unwrap();
+            writer.commit().unwrap();
+            let file = Container::open(writer.into_sink()).unwrap();
+            let over = beyond(|memory| {
+                let columns = PairColumns::of(&file, memory).unwrap();
+                // The heap is compared with the ledger at the next allocation.
+                drop(std::hint::black_box(Box::new([0_u8; 64])));
+                drop(columns);
+            });
+            assert!(
+                over <= SLACK as u64,
+                "{over} B beyond the ledger: {scopes:?}"
+            );
         }
     });
 }

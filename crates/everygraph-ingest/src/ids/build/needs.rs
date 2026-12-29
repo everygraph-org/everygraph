@@ -5,7 +5,9 @@
 
 use everygraph_core::{MemoryAccountant, Rounding, widen};
 
-use super::phases::{BUCKET_LISTS, BUF, Located, PART_LISTS, UNIT_ENTRY, located_header};
+use super::phases::{
+    BUCKET_LISTS, BUF, HASH, PART_LISTS, UNIT_ENTRY, bucket_bytes, located_header,
+};
 use super::runs::sample_bytes;
 use super::{
     BUCKET_SMALL, KeySource, READ_WINDOW, RUN_INDEX, SAMPLE_BITS, SKETCH_BYTES, SKETCHED_BASE,
@@ -44,7 +46,7 @@ impl Working {
 }
 
 /// The most that the files of a dictionary's scratch hold at once.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Stored {
     /// While it is built, the runs of the keys read among them; or while its sections are
     /// copied ([`COPYING`]).
@@ -223,8 +225,7 @@ pub(crate) fn bitmap_least(held: SetBytes, largest: u32) -> Working {
 /// What [`build_dictionary`] needs at the least for the hashed form of keys of `lengths`,
 /// its passes sized as `sample` says, by the sizes they take; counts that
 /// follow the keys' hashes are taken four standard deviations above their mean, or, with
-/// `anywhere`, as high as any keys can make them; the blocks of phase D rounded as
-/// `rounding` says.
+/// `anywhere`, as high as any keys can make them; its blocks rounded as `rounding` says.
 pub(crate) fn hashed_least(
     lengths: &KeyLengths,
     sample: Sampled,
@@ -270,10 +271,10 @@ fn range_records(key: u64, task: u64) -> u64 {
 }
 
 /// The write buffers phase C holds with phase D's ranges, `ranges` of them: one for each
-/// range and four for the sections, each with its entries in the scatter's lists, which
+/// range and at most three for the sections, each with its entries in the scatter's lists, which
 /// are fewer than a bucket's.
 fn writers(ranges: u64) -> u64 {
-    (ranges + 4) * widen(WRITE_BUFFER + BUCKET_SMALL)
+    (ranges + 3) * widen(WRITE_BUFFER + BUCKET_SMALL)
 }
 
 /// The passes of the hashed form of keys of some lengths, once the keys are collected:
@@ -288,7 +289,7 @@ struct Passes<'a> {
     lengths: &'a KeyLengths,
     sample: Sampled,
     anywhere: bool,
-    /// How the pages round the blocks of a range of phase D.
+    /// How the pages round the blocks of the passes.
     rounding: Rounding,
     /// The keys of the sample and their bytes: known, or at the most.
     sampled: (u64, u64),
@@ -324,7 +325,7 @@ impl<'a> Passes<'a> {
 
     /// Bytes the sample holds.
     fn sample_bytes(&self) -> u64 {
-        sample_bytes(self.sampled.0, self.sampled.1)
+        sample_bytes(self.sampled.0, self.sampled.1, self.rounding)
     }
 
     /// How tasks of `task` bytes split the phases: the most buckets of phase C and the
@@ -376,22 +377,22 @@ impl<'a> Passes<'a> {
         // The first id of each unit, until phase C ends.
         let unit_bases =
             ((1_u64 << bits.unwrap_or(part_bits_range(keys).1).min(FINE_BITS)) + 1) * 4;
-        let held = sample
-            + buckets * widen(WRITE_BUFFER + BUCKET_SMALL)
-            + hashed_resident(keys, bits)
-            + unit_bases;
+        let held =
+            sample + buckets * widen(BUCKET_SMALL) + hashed_resident(keys, bits) + unit_bases;
+        // Until the last key is in its bucket.
+        let buffers = buckets * widen(WRITE_BUFFER);
         let (unit_keys, unit_bytes) = placed(units);
         let part_keys = u32::try_from(part_keys).unwrap_or(u32::MAX);
         let header = widen(located_header(IdOrder::FirstAppearance, None));
         let (table, growing) = KeyTable::bytes_for(unit_keys, unit_bytes);
-        let solved = unit_keys * 16
-            + per_unit * BUF
-            + Part::solver_bytes(part_keys)
+        let blocks = |count, bytes| bytes + self.rounding.most_of(count, bytes);
+        let solving =
+            blocks(per_unit, unit_keys * HASH) + Part::solver_bytes(part_keys, self.rounding);
+        let sent = blocks(buckets + 1, unit_keys * header + unit_bytes);
+        let solved = solving.max(sent)
             + per_unit * Part::bytes_for(part_keys)
-            + unit_keys * header
-            + unit_bytes
+            + per_unit * (BUF + PART_LISTS)
             + (buckets + 1) * BUCKET_LISTS
-            + per_unit * PART_LISTS
             + widen(UNIT_ENTRY);
         let unit = (widen(READ_WINDOW) + growing).max(table + solved);
         // Phase C: each bucket sorted, its ids given, its records sent to phase D's ranges;
@@ -402,12 +403,12 @@ impl<'a> Passes<'a> {
         } else {
             (mean_at_most(between) << SAMPLE_BITS).min(keys)
         };
-        let bucket = bucket_keys * (header + widen(size_of::<Located<'_>>()) + 16)
-            + 2 * lengths.longest(bucket_keys)
-            + ranges * 32
-            + (1 << 12);
+        let keys = lengths.longest(bucket_keys);
+        let records = bucket_keys * header + keys;
+        let bucket = [records, bucket_keys, keys, bucket_keys];
+        let bucket = bucket_bytes(bucket, ranges, self.rounding);
         finish
-            .max(held + unit)
+            .max(held + buffers + unit)
             .max(held + writers(ranges) + bucket.max(self.range(range_keys)))
     }
 
@@ -467,8 +468,8 @@ pub(crate) const DENSE_BITS_PER_KEY: u64 = 64;
 /// The source is told what holds whatever the keys ([`Collected::sure`]). The passes need
 /// more than the room they failed in: what they held of it, and what they were refused.
 ///
-/// A source that then goes on with fewer threads has that room. The figures it was told are
-/// returned, and the keys are read again.
+/// A source that then goes on with fewer threads, or in a larger budget, has that room. The
+/// figures it was told are returned, and the keys are read again.
 ///
 /// # Errors
 ///
@@ -487,7 +488,7 @@ pub(super) fn replanned(
                 failed_below: accountant.available().saturating_add(short),
                 ..told.sure()
             };
-            if tell(source, &sure)? {
+            if tell(source, &sure, accountant)? {
                 Ok(sure)
             } else {
                 Err(failed)
@@ -687,7 +688,7 @@ impl Collected {
     /// while the keys are read, and from there, the keys collected, no less than a room
     /// the passes failed in. Keys counted without their bitmap are counted at the most:
     /// where the dense rule keeps the bitmap for that many, it may not for the keys
-    /// there are, and both forms are counted. The blocks of phase D are rounded as
+    /// there are, and both forms are counted. The blocks of the passes are rounded as
     /// `rounding` says.
     pub(crate) fn needs(&self, rounding: Rounding) -> (u64, Working) {
         let keys = self.keys;

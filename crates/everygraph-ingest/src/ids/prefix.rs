@@ -111,12 +111,13 @@ impl<'a> PrefixIndex<'a> {
         if spans_bytes > limit || key_bytes > limit {
             return Err(too_large());
         }
-        // Everything is reserved before it is allocated: the spans and the keys, at their
-        // exact sizes; then what stays.
+        // Everything is reserved before it is allocated, each block in its pages: the spans
+        // and the keys, then what stays.
+        let rounding = accountant.pages().rounding();
         let mut memory = Reservation::new(
             accountant,
             "id dictionary prefix index",
-            spans_bytes + key_bytes,
+            rounding.block(spans_bytes) + rounding.block(key_bytes),
         )?;
         let mut arena: Vec<u8> = Vec::with_capacity(index(key_bytes));
         let mut spans: Vec<(u64, u32, u32)> = Vec::with_capacity(index(u64::from(n)));
@@ -137,7 +138,8 @@ impl<'a> PrefixIndex<'a> {
         // What stays: the front-coded data, the block offsets, the ids.
         let data_len = front_code(spans.iter().map(k), |_, _| {});
         let block_count = spans.len().div_ceil(BLOCK);
-        let kept = widen(data_len + block_count * 8 + spans.len() * 4);
+        let kept = [data_len, block_count * 8, spans.len() * 4].map(|b| rounding.block(widen(b)));
+        let kept = kept.iter().sum();
         memory.grow(kept)?;
         let mut data = Vec::with_capacity(data_len);
         let mut blocks = Vec::with_capacity(block_count);

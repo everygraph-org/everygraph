@@ -118,14 +118,13 @@ pub(crate) enum Progress {
     Plain,
 }
 
-/// The options shared by the commands that compute (`docs/api-sketch.md` § 5.2).
+/// The options shared by the commands that write a file in a budget (`docs/api-sketch.md`
+/// § 5.2).
 #[derive(Clone, Debug, Default, clap::Args)]
 pub(crate) struct Common {
     /// The memory budget: `--memory`, else `EVERYGRAPH_MEMORY`.
     #[arg(long, short = 'm', value_name = "SIZE", value_parser = memory)]
     pub(crate) memory: Option<Given>,
-    #[arg(long, short = 't', value_name = "N", value_parser = threads)]
-    pub(crate) threads: Option<NonZeroUsize>,
     #[arg(long)]
     pub(crate) json: bool,
     #[arg(long, short = 'o', value_name = "FILE")]
@@ -142,19 +141,23 @@ pub(crate) struct Common {
 pub(crate) struct Planned {
     #[arg(long, short = 'm', value_name = "SIZE", value_parser = memory)]
     memory: Option<Given>,
-    #[arg(long, short = 't', value_name = "N", value_parser = threads)]
-    threads: Option<NonZeroUsize>,
     #[arg(long)]
     json: bool,
     #[arg(long, short = 'o', value_name = "FILE")]
     out: Option<PathBuf>,
 }
 
+/// The option of the commands that compute on more threads than one.
+#[derive(Clone, Copy, Debug, clap::Args)]
+pub(crate) struct Threads {
+    #[arg(long, short = 't', value_name = "N", value_parser = threads)]
+    pub(crate) threads: Option<NonZeroUsize>,
+}
+
 impl From<Planned> for Common {
     fn from(p: Planned) -> Self {
         Self {
             memory: p.memory,
-            threads: p.threads,
             json: p.json,
             out: p.out,
             ..Self::default()
@@ -494,6 +497,6 @@ mod tests {
         };
         assert_eq!(ingest.common.out, Some(PathBuf::from("b.eg")));
         assert_eq!(ingest.common.memory.map(|m| m.bytes), Some(2_000_000_000));
-        assert_eq!(ingest.common.threads.map(NonZeroUsize::get), Some(3));
+        assert_eq!(ingest.on.threads.map(NonZeroUsize::get), Some(3));
     }
 }

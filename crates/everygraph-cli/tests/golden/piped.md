@@ -190,7 +190,7 @@ Plan for communities() on g.eg
       level state                                                696 B
       community tables                                           320 B
       quotient graphs                                         <= 592 B
-      partial values                                          <= 360 B
+      partial values                                          <= 416 B
       read buffers               2 x 7.3 kB                 <= 14.6 kB
       outside the ledger         reserve                       18.9 MB
     result, at its peak                                        18.9 MB

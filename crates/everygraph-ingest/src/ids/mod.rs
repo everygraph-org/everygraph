@@ -192,12 +192,12 @@ pub use build::{
 };
 pub(crate) use build::{Stored, Working, bitmap_limit};
 pub(crate) use dense::SetBytes;
+pub(crate) use dict::{CHECK, bitmap_tried, resident_least, working_for};
 pub use dict::{Dictionary, SECTION_NAMES};
-pub(crate) use dict::{bitmap_tried, resident_least, working_for};
 pub(crate) use kind::{Detector, check_stored};
 pub use kind::{IdColumnType, Key, KeyKind, Keys, MAX_KEY_BYTES, OwnedKey, SAMPLE_SIZE};
 pub(crate) use lengths::KeyLengths;
-pub(crate) use scratch::{Buf, PLACING_BLOCKS, buf};
+pub(crate) use scratch::{Buf, buf};
 pub use scratch::{MemoryScratch, Scratch};
 
 /// How dense ids — and so graph order — are assigned when a dictionary is built.

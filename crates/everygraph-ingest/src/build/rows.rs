@@ -457,9 +457,8 @@ pub(super) fn kept_bytes(
     rounding: Rounding,
     available: u64,
 ) -> Option<u64> {
-    let rounded = pieces.min(cache / rounding.from.max(1));
     let bytes = cache
-        .saturating_add(rounding.most(rounded))
+        .saturating_add(rounding.most_of(pieces, cache))
         .saturating_add(pieces.saturating_mul(PIECE_PLACES))
         .saturating_add(blocks.saturating_mul(PLACE));
     (bytes <= available / 8).then_some(bytes)

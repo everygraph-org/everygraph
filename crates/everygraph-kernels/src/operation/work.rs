@@ -4,7 +4,7 @@
 
 use std::ops::Range as Span;
 
-use crate::edge_map::{PART_ENTRIES, Traversed as Done, WAVE};
+use crate::edge_map::{PART_ENTRIES, Reduce, Traversed as Done, WAVE};
 
 /// The counts the counted work is a formula of: what the graph file's index says, and
 /// the workers of the run.
@@ -410,6 +410,9 @@ pub struct Work {
     pub stages: Vec<Stage>,
 }
 
+/// The bytes of a count or of a sum of floats ([`Stage::adds`]).
+pub const SUM: u64 = size_of::<u64>() as u64;
+
 /// A stage of a kernel's work: the holders it holds at once, and the passes it makes
 /// meanwhile.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -426,6 +429,9 @@ pub struct Stage {
     pub readers: u64,
     /// Its passes over the lists it reads, in order.
     pub passes: Vec<Pass>,
+    /// The bytes of the largest value that its bodies add up (`edge_map::Reduce`): a scan
+    /// holds one for each reduction block. A count or a sum has [`SUM`].
+    pub adds: u64,
     /// What is left of the representations that the entry declares ([`Needs::own`]) when no
     /// session keeps them: `None`, all of them. A stage that says less reads no more of
     /// them, and no later stage does.
@@ -445,9 +451,19 @@ impl Work {
                 holders,
                 readers,
                 passes,
+                adds: SUM,
                 left_of_own: None,
             }],
         }
+    }
+
+    /// The same, whose bodies add up values of type `A` at the largest ([`Stage::adds`]).
+    #[must_use]
+    pub fn adding<A: Reduce>(mut self) -> Self {
+        for stage in &mut self.stages {
+            stage.adds = stage.adds.max(size_of::<A>() as u64);
+        }
+        self
     }
 
     /// The holders of its stages, in order.

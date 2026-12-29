@@ -206,6 +206,7 @@ pub(crate) fn subcommands(listing: &[Listed], verb: Verb) -> Vec<Command> {
                         .action(ArgAction::SetTrue),
                 );
             }
+            let cmd = <args::Threads as clap::Args>::augment_args(cmd);
             match verb {
                 Verb::Run => <args::Common as clap::Args>::augment_args(cmd),
                 Verb::Explain => <args::Planned as clap::Args>::augment_args(cmd),

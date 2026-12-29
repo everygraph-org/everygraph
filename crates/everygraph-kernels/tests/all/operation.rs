@@ -12,7 +12,7 @@ use everygraph_core::{InsufficientBudget, Memory};
 use everygraph_kernels::edge_map::{EdgeMap, Error, Raw, Settings, Source};
 use everygraph_kernels::operation::{
     Access, ArgError, Args, Building, BuiltValue, Bytes, Checkpoint, Counting, Counts, Derived,
-    Entry, Holder, Holds, Kernel, KernelInput, Needs, NodeList, Param, Range, Representation,
+    Entry, Holder, Holds, Kernel, KernelInput, Needs, NodeList, Param, Range, Representation, SUM,
     Times, Type, Usage, Value,
 };
 use proptest::prelude::*;
@@ -288,6 +288,7 @@ const NODES: Derived = Derived {
         holders: Vec::new(),
         readers: 0,
         passes: Vec::new(),
+        adds: SUM,
         held: Holder::exact("count of the nodes", Bytes::ZERO, &[]),
     },
     build: &Nodes,

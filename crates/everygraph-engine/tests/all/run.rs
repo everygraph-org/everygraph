@@ -6,7 +6,9 @@
 
 #![forbid(unsafe_code)]
 
-use everygraph_core::{Memory, MemorySource, NodeArray};
+use std::sync::Arc;
+
+use everygraph_core::{Budget, Memory, MemorySource, NodeArray};
 use everygraph_engine::call;
 use everygraph_engine::run::{
     Call, Column, KernelInput, Output, RunError, Table, Validity, key, run, store, stored,
@@ -566,52 +568,14 @@ fn nulls_are_a_validity_in_memory_and_on_disk() {
     let back = stored(&file, &mixed, false, 6, &memory).unwrap().unwrap();
     assert_eq!(rows_of(&back), expected);
 
-    // The same result by another writer, its node ids as `uint64`, each node `shift`
-    // past its own, and each column `nullable` or not.
-    let key = key(&mixed, graph, false).unwrap();
-    let rewritten = |shift: u64, nullable: bool| {
-        let mut w = Writer::update(source.clone()).unwrap();
-        w.begin_result(&key, &Provenance::default()).unwrap();
-        for (spec, column, valid) in table.columns() {
-            let ty = match column {
-                Column::Bool(_) => StoredType::Bool,
-                Column::F64(_) => StoredType::Float64,
-                _ => StoredType::UInt64,
-            };
-            let stored = StoredSpec {
-                nullable,
-                ..StoredSpec::new(spec.name, ty, 6)
-            };
-            let bitmap = [(0..6).fold(0u8, |b, i| b | u8::from(is_valid(valid, i)) << i)];
-            let bits = [Bits {
-                bytes: &bitmap,
-                offset: 0,
-                len: 6,
-            }];
-            let bits = if nullable { &bits[..] } else { &[] };
-            let mut c = w.result_column(&key, &stored).unwrap();
-            match column {
-                Column::Bool(x) => c.write_batch(&[x.as_slice().unwrap().into()], bits),
-                Column::F64(x) => c.write_batch(&[x.as_slice().unwrap().into()], bits),
-                Column::U64(x) => c.write_batch(&[x.as_slice().unwrap().into()], bits),
-                Column::Node(x) => {
-                    let wide: Vec<u64> = x.iter().map(|&v| u64::from(v) + shift).collect();
-                    c.write_batch(&[wide[..].into()], bits)
-                }
-                other => panic!("{other:?}"),
-            }
-            .unwrap();
-            c.finish().unwrap();
-        }
-        w.commit().unwrap();
-        let file = Container::open(w.into_sink()).unwrap();
-        stored(&file, &mixed, false, 6, &memory).map(|t| rows_of(&t.unwrap()))
-    };
-    assert_eq!(rewritten(0, true).unwrap(), expected);
+    assert_eq!(
+        written_wide(&source, &mixed, &table, (0, true), &memory).unwrap(),
+        expected
+    );
     // A node past the graph's, or columns that lose their nulls, are not the result its
     // key describes.
     for (shift, nullable) in [(6, true), (0, false)] {
-        let unlike = rewritten(shift, nullable);
+        let unlike = written_wide(&source, &mixed, &table, (shift, nullable), &memory);
         assert!(
             matches!(
                 unlike,
@@ -621,7 +585,8 @@ fn nulls_are_a_validity_in_memory_and_on_disk() {
         );
     }
 
-    // More rows than one read of a validity: a column all null keeps its nulls.
+    // More rows than one read of a validity or of wide ids: a column all null keeps its
+    // nulls, and wide ids hold no more than the plan of a kept result counts, 4 bytes each.
     let n = 5_000;
     let offsets: Vec<u64> = std::iter::repeat_n(0, n as usize + 1).collect();
     let targets = Vec::<u32>::new();
@@ -642,9 +607,69 @@ fn nulls_are_a_validity_in_memory_and_on_disk() {
     )
     .unwrap();
     w.commit().unwrap();
-    let file = Container::open(w.into_sink()).unwrap();
+    let source = w.into_sink();
+    let file = Container::open(&source).unwrap();
     let back = stored(&file, &mixed, false, n, &memory).unwrap().unwrap();
     assert_eq!(rows_of(&back), expected);
+    let counted = mixed.result(Shape::default());
+    let budget = Arc::new(Budget::new(counted.bytes(n)));
+    let memory = Memory::from(budget);
+    let wide = written_wide(&source, &mixed, &table, (0, true), &memory).unwrap();
+    assert_eq!(wide, expected);
+}
+
+/// The rows of `table`, the result of `mixed` that the graph file `source` keeps, once
+/// another writer wrote them there: the node ids as `uint64`, each `shift` past its own, and
+/// each column `nullable` or not. They are read within `memory`.
+fn written_wide(
+    source: &MemorySource<Vec<u8>>,
+    mixed: &Call,
+    table: &Table,
+    (shift, nullable): (u64, bool),
+    memory: &Memory,
+) -> Result<Vec<Vec<String>>, RunError> {
+    let mut w = Writer::update(source.clone()).unwrap();
+    let key = key(mixed, w.graph_identity().unwrap(), false).unwrap();
+    w.begin_result(&key, &Provenance::default()).unwrap();
+    let rows = table.rows();
+    for (spec, column, valid) in table.columns() {
+        let ty = match column {
+            Column::Bool(_) => StoredType::Bool,
+            Column::F64(_) => StoredType::Float64,
+            _ => StoredType::UInt64,
+        };
+        let stored = StoredSpec {
+            nullable,
+            ..StoredSpec::new(spec.name, ty, rows as u64)
+        };
+        let bit = |i: usize| u8::from(i < rows && is_valid(valid, i)) << (i % 8);
+        let bitmap: Vec<u8> = (0..rows.div_ceil(8))
+            .map(|byte| (8 * byte..8 * byte + 8).map(bit).sum())
+            .collect();
+        let bits = [Bits {
+            bytes: &bitmap,
+            offset: 0,
+            len: rows as u64,
+        }];
+        let bits = if nullable { &bits[..] } else { &[] };
+        let mut c = w.result_column(&key, &stored).unwrap();
+        match column {
+            Column::Bool(x) => c.write_batch(&[x.as_slice().unwrap().into()], bits),
+            Column::F64(x) => c.write_batch(&[x.as_slice().unwrap().into()], bits),
+            Column::U64(x) => c.write_batch(&[x.as_slice().unwrap().into()], bits),
+            Column::Node(x) => {
+                let wide: Vec<u64> = x.iter().map(|&v| u64::from(v) + shift).collect();
+                c.write_batch(&[wide[..].into()], bits)
+            }
+            other => panic!("{other:?}"),
+        }
+        .unwrap();
+        c.finish().unwrap();
+    }
+    w.commit().unwrap();
+    let file = Container::open(w.into_sink()).unwrap();
+    let nodes = u32::try_from(rows).unwrap();
+    stored(&file, mixed, false, nodes, memory).map(|t| rows_of(&t.unwrap()))
 }
 
 /// What a run measured, as `meta.run` holds it: absent facts are left out, and the

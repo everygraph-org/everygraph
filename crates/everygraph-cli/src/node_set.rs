@@ -7,7 +7,7 @@ use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::Path;
 
-use everygraph_core::{ByteSource, Memory, MemoryError, MemoryKind};
+use everygraph_core::{ByteSource, Memory, MemoryError};
 use everygraph_host::message;
 use everygraph_host::table::Nodes;
 use everygraph_ingest::ids::Key;
@@ -23,11 +23,23 @@ use crate::render::counted;
 const COLUMN: &[u8] = b"node";
 
 /// The longest line, or row of a table, in bytes: a file with a longer one is no set of
-/// nodes, and is not read into memory to say so.
+/// nodes, and is not read into memory to say so. The line and its identifier, each twice while
+/// its buffer grows, are a holder of a fixed size below 1 MiB, in the process's part of the
+/// reserve (ADR 0035, decision 1).
 const LONGEST: usize = 1 << 16;
 
+/// The most bytes that [`read`] takes for the file at `path`, on a graph of `nodes` nodes, and
+/// what the nodes that it gives then hold.
+pub(crate) fn bytes(path: &Path, nodes: u32) -> (u64, u64) {
+    // A node takes a byte and the end of its line, but for the one with an empty name. What is
+    // not a regular file does not say how long it is.
+    let file = path.metadata().ok().filter(std::fs::Metadata::is_file);
+    let given = file.and_then(|file| u32::try_from(file.len() / 2 + 2).ok());
+    NodeSetBuilder::bytes(nodes, given.unwrap_or(nodes))
+}
+
 /// The nodes that the file at `path` names, each by its number in the graph of `nodes`, the
-/// file at `graph`, held under `memory` within `limits`.
+/// file at `graph_at`, held under `memory` within `limits`, which hold [`bytes`].
 ///
 /// # Errors
 ///
@@ -36,26 +48,15 @@ const LONGEST: usize = 1 << 16;
 pub(crate) fn read<S: ByteSource>(
     path: &Path,
     nodes: &Nodes<'_, S>,
-    graph: &Path,
+    graph_at: &Path,
     (memory, limits): (&Memory, Limits),
 ) -> Result<NodeList, Failure> {
     let refused = |e: MemoryError| match e {
-        MemoryError::Budget(e) => {
-            let what = format!("The read of {}", path.display());
-            failure::memory(&what, limits, &e).on_existing_file()
-        }
+        MemoryError::Budget(e) => graph::past_opening(limits, &e),
         e => failure::internal(&format!("Cannot hold a set of nodes: {e}.")),
     };
-    // The line, twice while its buffer grows, and as much for its identifier.
-    let text = memory
-        .reserve(
-            "a line of a set of nodes",
-            MemoryKind::Anonymous,
-            4 * LONGEST as u64,
-        )
-        .map_err(|e| refused(e.into()))?;
     let mut lines = Lines::open(path)?;
-    let mut set = NodeSetBuilder::new(memory);
+    let mut set = NodeSetBuilder::new(nodes.dictionary().len(), memory).map_err(refused)?;
     // The first unknown identifier, its line, and how many there are.
     let mut unknown: Option<(String, u64, u64)> = None;
     let mut given = 0;
@@ -63,26 +64,26 @@ pub(crate) fn read<S: ByteSource>(
         given += 1;
         let found = nodes.dictionary().lookup(Key::from(name));
         match (
-            found.map_err(|e| graph::dictionary_error(graph, &e))?,
+            found.map_err(|e| graph::dictionary_error(graph_at, &e))?,
             &mut unknown,
         ) {
-            (Some(id), _) => set.insert(id.get()).map_err(refused)?,
+            (Some(id), _) => set.insert(id.get()),
             (None, Some((_, _, more))) => *more += 1,
             (None, unknown) => {
                 *unknown = Some((String::from_utf8_lossy(name).into_owned(), line, 1));
             }
         }
     }
-    drop((lines, text));
+    drop(lines);
     if let Some((first, line, unknown)) = unknown {
-        let (file, graph) = (path.display().to_string(), graph.display().to_string());
+        let (file, graph) = (path.display().to_string(), graph_at.display().to_string());
         let message = message::unknown_in_file(&first, (&file, line), &graph, (unknown, given));
         return Err((Failure::of_class(message).about(path)).on_existing_file());
     }
     if given == 0 {
         return Err(invalid(path, "it names no node"));
     }
-    Ok(set.finish())
+    set.finish().map_err(refused)
 }
 
 /// The Python expression for the identifiers in the file at `path`, numbers when `integers`,
