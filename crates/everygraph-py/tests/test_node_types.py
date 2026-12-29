@@ -68,7 +68,8 @@ def test_a_type_has_any_name(tmp_path, types):
         # Each way of the refusal names a node.
         with pytest.raises(ValueError) as e:
             g.bfs(1, progress=False)
-        ways = [ast.literal_eval(way.python) for way in e.value.ways_forward]
+        lines = map(str.strip, str(e.value).splitlines())
+        ways = [ast.literal_eval(line) for line in lines if line.startswith("(")]
         assert ways == [(types[0], 1), (types[1], 1)]
         assert [g.bfs(way, progress=False).num_rows for way in ways] == [5, 5]
 

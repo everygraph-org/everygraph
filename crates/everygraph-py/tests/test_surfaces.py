@@ -395,7 +395,8 @@ def same_words(command: str, python: str) -> None:
                             ("--header yes", "header=True"), ("--header no", "header=False"),
                             ("--source NAME --target NAME", 'source="NAME", target="NAME"')):
         command = command.replace(option, keyword)
-    command = re.sub(r"--node-types ([\w-]+),([\w-]+)", r'node_types=("\1", "\2")', command)
+    # A shell needs quotes around some names, such as `#ai`.
+    command = re.sub(r"""--node-types (['"]?)([^\s'",]+),([^\s'",]+)\1""", r'node_types=("\2", "\3")', command)
     assert command.split() == python.split()
     assert not any(ord(c) < 32 and c != "\n" for c in command + python), (command, python)
 
