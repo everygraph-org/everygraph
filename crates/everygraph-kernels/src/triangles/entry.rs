@@ -9,8 +9,8 @@ use super::{COUNTS, GRAIN, NEIGHBOURS, Prepared, coefficients, directed_clusteri
 use crate::edge_map::{Error, Source, blocks};
 use crate::operation::{
     Args, Building, BuiltValue, Bytes, Category, Column, ColumnSpec, Counts, Derived, Entry, Fact,
-    FactSpec, FactType, Holder, Kernel, KernelInput, Literal, Needs, Output, Pass, Representation,
-    ResultColumnType, Returns, Schema, Stage, Times, Unsupported, Usage, Work,
+    FactSpec, FactType, First, Holder, Kernel, KernelInput, Literal, Needs, Output, Pass,
+    Representation, ResultColumnType, Returns, Schema, Stage, Times, Unsupported, Usage, Work,
 };
 
 const CLUSTERING: &str = "clustering";
@@ -45,19 +45,22 @@ pub(crate) static ENTRY: Entry = Entry::new(
     Category::Structure,
     "the triangles through each node and its clustering coefficient, direction ignored",
     Returns::Fixed(
-        Schema::nodes(&[
-            ColumnSpec::new(
-                "triangles",
-                ResultColumnType::U64,
-                "the triangles through the node",
-            ),
-            ColumnSpec::new(
-                CLUSTERING,
-                ResultColumnType::F64,
-                "the fraction of the pairs of the node's neighbours that are joined; 0 \
+        Schema::nodes(
+            &[
+                ColumnSpec::new(
+                    "triangles",
+                    ResultColumnType::U64,
+                    "the triangles through the node",
+                ),
+                ColumnSpec::new(
+                    CLUSTERING,
+                    ResultColumnType::F64,
+                    "the fraction of the pairs of the node's neighbours that are joined; 0 \
                  below two neighbours",
-            ),
-        ])
+                ),
+            ],
+            First::Highest("triangles"),
+        )
         .facts(&[
             FactSpec::new(
                 "triangles_total",
@@ -101,12 +104,15 @@ pub(crate) static DIRECTED: Entry = Entry::new(
     Category::Structure,
     "the clustering coefficient of each node of a directed graph, by the arcs among its \
      neighbours (LDBC Graphalytics)",
-    Returns::Fixed(Schema::nodes(&[ColumnSpec::new(
-        CLUSTERING,
-        ResultColumnType::F64,
-        "the arcs among the node's neighbours in either direction, over their ordered \
+    Returns::Fixed(Schema::nodes(
+        &[ColumnSpec::new(
+            CLUSTERING,
+            ResultColumnType::F64,
+            "the arcs among the node's neighbours in either direction, over their ordered \
          pairs; 0 below two neighbours",
-    )])),
+        )],
+        First::Highest(CLUSTERING),
+    )),
     |_, c| Work {
         stages: vec![
             Stage {

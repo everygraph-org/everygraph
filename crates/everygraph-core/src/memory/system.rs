@@ -27,6 +27,10 @@ pub struct SystemMemory {
     /// Bytes still free under that limit (the limit minus what the group already
     /// uses, at the level that leaves the least). Equal to `limit` when unknown.
     pub limit_available: Option<u64>,
+    /// An estimate of how far apart two readings of `limit_available` are though nothing
+    /// changed, in bytes: 0 where the system says it exactly
+    /// ([`with_limit_apart`](Self::with_limit_apart)).
+    pub limit_apart: u64,
     /// The commit charge the system has left, in bytes, on a system that commits memory
     /// when it is allocated (Windows): an allocation beyond it fails at once.
     pub commit_available: Option<u64>,
@@ -48,7 +52,17 @@ impl SystemMemory {
             machine_available,
             limit,
             limit_available,
+            limit_apart: 0,
             commit_available: None,
+        }
+    }
+
+    /// The same, where two readings of what the limit leaves are about `bytes` apart.
+    #[must_use]
+    pub const fn with_limit_apart(self, bytes: u64) -> Self {
+        Self {
+            limit_apart: bytes,
+            ..self
         }
     }
 
@@ -76,6 +90,16 @@ impl SystemMemory {
             .into_iter()
             .flatten()
             .fold(self.machine_available, u64::min)
+    }
+
+    /// An estimate of how far apart two readings of [`available`](Self::available) are
+    /// though nothing changed: 0 but where the limit decides it.
+    #[must_use]
+    pub fn available_apart(&self) -> u64 {
+        match self.limit_available {
+            Some(left) if left <= self.available() => self.limit_apart,
+            _ => 0,
+        }
     }
 
     /// The default budget of a process that works on `threads` threads (P-11): the

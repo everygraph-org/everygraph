@@ -201,7 +201,7 @@ fn a_section_is_written_with_its_values_in_one_pass_and_a_few_pages_of_memory() 
     let from = Counting::new(w.into_sink().inner);
     let file = Container::open(&from).unwrap();
     let (_, opening) = from.counts();
-    let copy = compact(&file, OnePass::default()).unwrap();
+    let copy = compact(&file, OnePass::default(), |_| true).unwrap();
     let (_, read) = from.counts();
     let sections: u64 = file
         .entries()

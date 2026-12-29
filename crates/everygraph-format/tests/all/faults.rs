@@ -270,12 +270,12 @@ fn a_compaction_that_fails_leaves_no_file_or_the_whole_copy() {
     let original = finished();
     let from = Container::open(MemorySource::new(original.as_slice())).unwrap();
     let mut clean = Faulty::new(Mem::default(), FaultPlan::NONE);
-    compact(&from, &mut clean).unwrap();
+    compact(&from, &mut clean, |_| true).unwrap();
     let ops = clean.ops();
     let mut paths = BTreeSet::new();
     for k in 0..ops {
         let mut sink = Faulty::new(Mem::default(), FaultPlan::at(k));
-        let Err(error) = compact(&from, &mut sink) else {
+        let Err(error) = compact(&from, &mut sink, |_| true) else {
             panic!("operation {k} failed and compact succeeded");
         };
         assert!(

@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use arrow_array::types::{Float32Type, Float64Type, Int64Type, UInt32Type, UInt64Type};
 use everygraph_core::{AccessHint, Budget, Memory, MemoryError, ReadMode, untracked};
-use everygraph_engine::planner::{self, Force, Origin, Request, Tier};
+use everygraph_engine::planner::{self, Force, Keep, Origin, Request, Tier};
 use everygraph_engine::run::{self, Call, Column, Follow, RunError, Session, Table};
 use everygraph_format::container::Container;
 use everygraph_host::message;
@@ -31,7 +31,7 @@ use everygraph_ingest::graph::OpenError;
 use everygraph_io::CallClock;
 use everygraph_kernels::edge_map::Error as KernelError;
 use everygraph_kernels::operation::REGIMES;
-use everygraph_kernels::result::{Domain, Fact, is_valid, regime_name};
+use everygraph_kernels::result::{Domain, Fact, First, is_valid, regime_name};
 
 use crate::error::{self, Failure};
 use crate::graph::{self, Shared};
@@ -45,6 +45,7 @@ use crate::{table, text};
 pub(crate) struct Computed {
     pub(crate) columns: Vec<(&'static str, table::Column)>,
     pub(crate) rows: Option<usize>,
+    pub(crate) first: First,
     pub(crate) facts: Vec<(&'static str, Fact)>,
     pub(crate) detail: String,
     /// The text of the warning of a run that did not converge.
@@ -61,6 +62,7 @@ pub(crate) struct Computed {
 pub(crate) struct CallOptions {
     pub(crate) memory: Option<(u64, Origin)>,
     pub(crate) threads: Option<(NonZeroUsize, Origin)>,
+    pub(crate) keep: Keep,
     pub(crate) force: Force,
 }
 
@@ -151,10 +153,11 @@ pub(crate) fn plan(
     let request = Request {
         memory: asked.memory,
         threads: asked.threads,
+        keep: asked.keep,
         force: asked.force,
         ..Request::default()
     };
-    let own = g.held() + session.ledger_bytes();
+    let own = own(g, op, session);
     let machine = everygraph_host::machine(g.path());
     parts
         .plan(op, session, request, (graph::root(), own), &machine)
@@ -167,10 +170,16 @@ pub(crate) fn plan(
         })
 }
 
-/// Bytes the process's ledger holds for other graphs and other calls than `g` and its
-/// session, beside the process's own part of the reserve.
-pub(crate) fn held_elsewhere(g: &Shared, session: &Session) -> u64 {
-    let own = g.held() + session.ledger_bytes() + everygraph_core::PROCESS_RESERVE;
+/// Bytes the process's ledger holds for the call `op` of `g` before it runs: the graph, its
+/// session and the nodes that the call was given.
+fn own(g: &Shared, op: &Call, session: &Session) -> u64 {
+    g.held() + session.ledger_bytes() + op.args().nodes_bytes()
+}
+
+/// Bytes the process's ledger holds for other graphs and other calls than `op` of `g`,
+/// beside the process's own part of the reserve.
+pub(crate) fn held_elsewhere(g: &Shared, op: &Call, session: &Session) -> u64 {
+    let own = own(g, op, session) + everygraph_core::PROCESS_RESERVE;
     graph::root().used().saturating_sub(own)
 }
 
@@ -305,6 +314,7 @@ fn failure(
 
 /// The columns of `output`, their bitmaps held under `memory`, its facts and its run's.
 fn computed(op: &Call, output: Table, memory: &Memory) -> Result<Computed, RunError> {
+    let first = output.schema().first;
     let rows = (output.schema().domain != Domain::Nodes).then(|| output.rows());
     let facts = output.facts().map(|(f, v)| (f.name, v)).collect();
     let detail = everygraph_host::text::phase_detail(output.facts(), message::tolerance(op), " · ");
@@ -325,25 +335,30 @@ fn computed(op: &Call, output: Table, memory: &Memory) -> Result<Computed, RunEr
                         }
                     })
                     .collect();
-                table::Column::Ids(table::Ids::Some(Arc::new(ids)))
+                table::Column::Ids(table::Ids::Some(Arc::new(ids)), spec.nullable)
             }
-            Column::U32(values) => {
-                table::Column::Values(table::lend_valid::<UInt32Type>(values, valid, memory)?)
-            }
-            Column::U64(values) => {
-                table::Column::Values(table::lend_valid::<UInt64Type>(values, valid, memory)?)
-            }
-            Column::I64(values) => {
-                table::Column::Values(table::lend_valid::<Int64Type>(values, valid, memory)?)
-            }
-            Column::F64(values) => {
-                table::Column::Values(table::lend_valid::<Float64Type>(values, valid, memory)?)
-            }
-            Column::F32(values) => {
-                table::Column::Values(table::lend_valid::<Float32Type>(values, valid, memory)?)
-            }
+            Column::U32(values) => table::Column::Values(
+                table::lend_valid::<UInt32Type>(values, valid, memory)?,
+                spec.nullable,
+            ),
+            Column::U64(values) => table::Column::Values(
+                table::lend_valid::<UInt64Type>(values, valid, memory)?,
+                spec.nullable,
+            ),
+            Column::I64(values) => table::Column::Values(
+                table::lend_valid::<Int64Type>(values, valid, memory)?,
+                spec.nullable,
+            ),
+            Column::F64(values) => table::Column::Values(
+                table::lend_valid::<Float64Type>(values, valid, memory)?,
+                spec.nullable,
+            ),
+            Column::F32(values) => table::Column::Values(
+                table::lend_valid::<Float32Type>(values, valid, memory)?,
+                spec.nullable,
+            ),
             Column::Bool(values) => {
-                table::Column::Values(table::lend_bool(&values, valid, memory)?)
+                table::Column::Values(table::lend_bool(&values, valid, memory)?, spec.nullable)
             }
         };
         columns.push((spec.name, values));
@@ -351,6 +366,7 @@ fn computed(op: &Call, output: Table, memory: &Memory) -> Result<Computed, RunEr
     Ok(Computed {
         columns,
         rows,
+        first,
         facts,
         detail,
         unconverged: unconverged.map(|warning| warning.headline),

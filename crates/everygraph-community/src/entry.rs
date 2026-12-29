@@ -11,8 +11,8 @@ use everygraph_core::{Memory, MemoryKind, Reservation, par};
 use everygraph_kernels::edge_map::{Error, Source, one_segment};
 use everygraph_kernels::operation::{
     Arg, Args, Bytes, Category, Column, ColumnSpec, Counting, Counts, DETERMINISTIC, Entry, Fact,
-    FactSpec, FactType, Holder, Holds, Kernel, KernelInput, Needs, Output, Param, Pass, Range,
-    Representation, ResultColumnType, Returns, Schema, Times, Usage, Work, kind,
+    FactSpec, FactType, First, Holder, Holds, Kernel, KernelInput, Needs, Output, Param, Pass,
+    Range, Representation, ResultColumnType, Returns, Schema, Times, Usage, Work, kind,
 };
 
 use crate::leiden::{
@@ -90,6 +90,14 @@ static FACTS: [FactSpec; 6] = [
     ),
 ];
 
+const COMMUNITY: ColumnSpec = ColumnSpec::new(
+    "community",
+    ResultColumnType::U32,
+    "the number of the node's community, from 0 in the order of each community's smallest \
+     node",
+);
+static GROUPS: [ColumnSpec; 2] = COMMUNITY.groups();
+
 /// Communities, by Leiden. Direction is ignored: a directed graph's communities are
 /// those of its projection.
 pub(crate) static ENTRY: Entry = Entry {
@@ -102,14 +110,9 @@ pub(crate) static ENTRY: Entry = Entry {
         // The communities of a graph file are kept as its hierarchy
         // (`docs/spec/eg-communities.md`), not as a column.
         Returns::Fixed(
-            Schema::nodes(&[ColumnSpec::new(
-                "community",
-                ResultColumnType::U32,
-                "the number of the node's community, from 0 in the order of each community's \
-                 smallest node",
-            )])
-            .facts(&FACTS)
-            .unstored(),
+            Schema::nodes(&[COMMUNITY], First::Groups(&GROUPS))
+                .facts(&FACTS)
+                .unstored(),
         ),
         work,
         &Communities,

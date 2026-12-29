@@ -6,6 +6,7 @@
 use everygraph_core::{FileBytes, NoDirect, ReadMode, SystemMemory};
 use everygraph_kernels::operation::Times;
 
+use super::admit::file_part;
 use super::{GraphFacts, Plan, Regime, Stored};
 
 /// Where an in-memory plan finds its graph's data part in memory.
@@ -58,7 +59,8 @@ pub struct ReadAgain {
     pub edges: u64,
     /// The bytes that the page cache could use for them beside the run (M).
     pub free: u64,
-    /// The bytes of memory that must be free besides, so that it reads them once.
+    /// The bytes of memory that must be free besides, so that it reads them once: those that are
+    /// missing, and what another reading of the memory free may be apart from this one.
     pub missing: u64,
     /// The passes that the run makes over them; `None` when the structure of the graph sets
     /// their number.
@@ -98,14 +100,30 @@ impl Plan {
         let elsewhere = self.request.elsewhere;
         let free = page_cache(self.machine.memory, elsewhere, holds)?;
         let needs = elsewhere.saturating_add(holds).saturating_add(edges);
-        let missing = needs.saturating_sub(self.machine.memory?.available());
+        let memory = self.machine.memory?;
+        let missing = needs.saturating_sub(memory.available());
         (missing > 0).then_some(ReadAgain {
             holds,
             edges,
             free,
-            missing,
+            missing: missing.saturating_add(margin(memory, self.graph.bytes)),
             passes,
         })
+    }
+}
+
+/// What a plan names beyond the bytes that are missing beside a graph file of `file` bytes, so
+/// that the next plan, with the named bytes free, finds nothing missing: an estimate of how far
+/// below this reading of the memory free another one may be. Its counts are apart
+/// ([`SystemMemory::available_apart`]), and by then the page cache may have the file, whose
+/// index a control group counts as used and a plan counts again in the reserve.
+fn margin(memory: SystemMemory, file: u64) -> u64 {
+    match memory.available_apart() {
+        0 => 0,
+        apart => apart.saturating_add(file_part(FileBytes {
+            mapped: 0,
+            cached: file,
+        })),
     }
 }
 

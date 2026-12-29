@@ -71,7 +71,12 @@ fn a_command_on_a_damaged_file_ends_with_status_5_and_keeps_nothing() {
     rows(&dir, &kept).unwrap().unwrap();
     let path = dir.join("g.eg");
     let whole = fs::read(&path).unwrap();
-    let mut commands = vec![kept, vec!["export".into(), "g.eg".into()]];
+    // Each node, looked up by its identifier.
+    let set: String = (0..NODES).map(|v| format!("node-{v}\n")).collect();
+    fs::write(dir.join("set.txt"), set).unwrap();
+    let looked_up = ["run", "pagerank", "g.eg", "--personalize", "set.txt"].map(Into::into);
+    let export = vec!["export".into(), "g.eg".into()];
+    let mut commands = vec![kept, looked_up.into(), export];
     for entry in everygraph_engine::operations() {
         let mut args = vec!["run".to_owned(), entry.name.to_owned(), "g.eg".to_owned()];
         args.extend(entry.flag.map(|flag| format!("--{flag}")));
@@ -119,6 +124,7 @@ fn a_command_on_a_damaged_file_ends_with_status_5_and_keeps_nothing() {
             "out.events",
             "pair/arrow/cost",
             "ids.keys",
+            "ids.slot_to_id",
             "arrow/pagerank",
         ];
         let read = read.iter().any(|part| section.name.ends_with(part));

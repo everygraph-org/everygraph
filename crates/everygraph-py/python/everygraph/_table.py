@@ -3,15 +3,17 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib
 import json
 import math
+import os
+import pathlib
 import types
 from collections.abc import Mapping
 from typing import Any
 
 from . import _errors, _native
-from ._operations import LISTING
 
 _SHOWN = 10
 """A table of more rows shows its first five, a row of `…`, and its last."""
@@ -75,26 +77,58 @@ class Table:
         return self._derived(self._native.head(_count(n, "n")), self._order, of)
 
     def top(self, n: int = 10, *, by: str | None = None) -> Table:
-        """The `n` rows with the largest value of `by` (default: the column that the
-        operation ranks by, else the last numeric one), largest first, with a `rank`
-        column from 1. Ties keep the table's order; rows whose value is null are left
-        out::
+        """The first `n` rows, with a `rank` column from 1. Without `by`, they are the
+        rows that the operation is about: the nodes with the highest score or the most
+        triangles, the nodes nearest to the source of a search, and of components and
+        communities a row for each group, the largest first, as `sizes()` gives them.
+        `by` takes any numeric column, the largest value first. Ties keep the table's
+        order; rows whose value is null are left out::
 
             >>> g.pagerank().top(5)
         """
-        values = [c for c in self.columns if c not in _IDENTIFIERS]
-        if by is None and not values:
+        if by is not None:
+            end = "highest"
+        elif self._native.first is None:
             raise ValueError("top(): this table has no numeric column")
-        ranked = LISTING.get(self._meta["operation"], {}).get("ranked_by")
-        column = by if by is not None else ranked if ranked in values else values[-1]
-        native = self._native.top(_count(n, "n"), column)
-        return self._derived(native, f"top {n:,} of {self.num_rows:,} rows by {column}")
+        else:
+            end, by = self._native.first
+        if end == "groups":
+            return self.sizes().top(n)
+        rows, lowest = _count(n, "n"), end == "lowest"
+        with self._calling("top"):
+            native = self._native.top(rows, by, lowest)
+        order = ", the smallest first" if lowest else ""
+        return self._derived(native, f"top {n:,} of {self.num_rows:,} rows by {by}{order}")
 
     def sizes(self) -> Table:
         """For a table that assigns each node to a component or a core: one row per
         value with its number of nodes, largest first."""
         column = self.columns[-1]
-        return self._derived(self._native.sizes(column), "sorted by nodes, largest first")
+        with self._calling("sizes"):
+            native = self._native.sizes(column)
+        return self._derived(native, "sorted by nodes, largest first")
+
+    def write(self, path: str | os.PathLike[str], *, overwrite: bool = False) -> pathlib.Path:
+        """Writes every row to `path`, and returns the path: Parquet, Arrow, CSV or JSON by
+        its ending (`.parquet`, `.arrow`, `.csv`, `.json`), the file that `everygraph run
+        --out` writes. It needs no other package. A file that is there stays, unless
+        `overwrite` is true::
+
+            >>> g.pagerank().write("ranks.parquet")
+        """
+        if not isinstance(overwrite, bool):
+            raise TypeError("overwrite must be True or False")
+        file = pathlib.Path(path)
+        with self._calling("write"):
+            self._native.write(str(file), overwrite, f"table.write(path={str(file)!r})")
+        return file
+
+    def _calling(self, method: str) -> contextlib.AbstractContextManager[None]:
+        """What a call of the extension for `method` runs in. Its memory is of the budget
+        that the graph was opened with."""
+        graph = self._meta["graph"]
+        return _errors.translated(method, f"eg.open({graph!r})" if graph else "",
+                                  pathlib.Path(graph).name if graph else "this graph", written=method == "write")
 
     def to_arrow(self) -> Any:
         """The table as a `pyarrow.Table` (needs pyarrow)."""
@@ -113,8 +147,7 @@ class Table:
 
     def _rows(self, start: int, stop: int) -> list[tuple[Any, ...]]:
         """The rows `start..stop`; their identifiers are read from the graph now."""
-        operation = self._meta["operation"]
-        with _errors.translated(operation, f"g.{operation}()"):
+        with self._calling("repr"):
             return self._native.rows(start, stop)
 
     def _meta_json(self) -> str:
@@ -246,6 +279,8 @@ def _grid(t: Table) -> str:
     # A tolerance of 0 asks for a number of iterations: that they ran is no fault.
     if t.meta.get("converged") is False and t.meta["parameters"].get("tol") != 0:
         foot += " · not converged"
+    if t.meta.get("unknown"):
+        foot += f" · {t.meta['unknown']:,} given not in the graph"
     out.append(foot + _weighted_by(t))
     if t._last:
         out.append(t._last)

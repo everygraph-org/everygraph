@@ -589,24 +589,25 @@ impl<'w, S: ByteSink> SectionWriter<'w, S> {
     }
 }
 
-/// Writes a new container into `to` that holds the live sections of `from` and
-/// nothing else, and commits it; returns the sink. Every section is checked against
-/// its hash while it is copied. The original is not touched: the caller replaces it
-/// with the new file (written under a temporary name, then renamed over it).
+/// Writes a new container into `to` that holds the live sections of `from` that `keep`
+/// says and nothing else, and commits it; returns the sink. Every section is checked
+/// against its hash while it is copied. The original is not touched: the caller replaces
+/// it with the new file (written under a temporary name, then renamed over it).
 ///
 /// # Errors
 ///
 /// [`ReadError::Damaged`] for a section whose bytes do not match its hash (the
-/// new container is then not committed); otherwise as [`Writer::copy_section`] and
-/// [`Writer::commit`].
+/// new container is then not committed); otherwise as [`Writer::copy_section`], also for a
+/// section kept without its provenance record, and [`Writer::commit`].
 pub fn compact<R: ByteSource, S: ByteSink>(
     from: &Container<R>,
     to: S,
+    keep: impl Fn(&Entry) -> bool,
 ) -> Result<S, ContainerError> {
     let mut writer = Writer::create(to)?;
     writer.optional = from.optional_features();
     // Records first, so that references to them can be checked; then in file order.
-    let mut order: Vec<&Entry> = from.entries().iter().collect();
+    let mut order: Vec<&Entry> = from.entries().iter().filter(|e| keep(e)).collect();
     order.sort_by_key(|e| (e.kind != Kind::PROVENANCE, e.offset));
     for entry in order {
         writer.copy_section(from, &entry.name)?;

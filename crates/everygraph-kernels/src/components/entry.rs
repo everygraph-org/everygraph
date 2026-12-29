@@ -9,8 +9,8 @@ use crate::by_key;
 use crate::edge_map::{Error, Source};
 use crate::operation::{
     Args, Bytes, Capabilities, Category, Column, ColumnSpec, Counts, Entry, Fact, FactSpec,
-    FactType, Holder, Kernel, KernelInput, Output, Pass, ResultColumnType, Returns, Schema, Times,
-    Work,
+    FactType, First, Holder, Kernel, KernelInput, Output, Pass, ResultColumnType, Returns, Schema,
+    Times, Work,
 };
 
 /// The facts of a numbering of components, which the strong components share.
@@ -35,20 +35,20 @@ pub(crate) fn numbered(n: Numbered) -> Output {
     ])
 }
 
+const COMPONENT: ColumnSpec = ColumnSpec::new(
+    "component",
+    ResultColumnType::U32,
+    "the number of the node's component, from 0 by decreasing size",
+);
+static GROUPS: [ColumnSpec; 2] = COMPONENT.groups();
+
 /// Weakly connected components, numbered by decreasing size.
 pub(crate) static ENTRY: Entry = Entry::new(
     "components",
     Category::Structure,
     "the connected component of each node, numbered from 0 by decreasing size; of two of \
      equal size, the one with the earlier node first",
-    Returns::Fixed(
-        Schema::nodes(&[ColumnSpec::new(
-            "component",
-            ResultColumnType::U32,
-            "the number of the node's component, from 0 by decreasing size",
-        )])
-        .facts(&FACTS),
-    ),
+    Returns::Fixed(Schema::nodes(&[COMPONENT], First::Groups(&GROUPS)).facts(&FACTS)),
     work,
     &Components,
 )

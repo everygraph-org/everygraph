@@ -366,7 +366,8 @@ fn value(v: &Arg) -> Value {
         Arg::Bool(b) => json!(b),
         Arg::Choice(c) => json!(c),
         Arg::Count(x) | Arg::Node(x) => json!(x),
-        Arg::Nodes(x) => json!(x),
+        // A document says that a set was given, and never the numbers of its nodes.
+        Arg::Nodes(_) => json!(true),
         Arg::Int(x) => json!(x),
         Arg::Real(x) => json!(x),
         Arg::Text(x) => json!(x),

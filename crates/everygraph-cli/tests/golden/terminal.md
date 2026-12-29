@@ -19,6 +19,33 @@ full result: g.eg (cached) · export with --out pagerank.parquet
 ```
 
 ```console
+$ everygraph run components g.eg --top 2
+  components   3 components                             kept
+3 components · the largest has 4 nodes
+
+component   nodes   rank
+0               4      1
+1               3      2
+
+2 of 3 rows shown
+full result: g.eg (cached) · each node's component: --out components.parquet
+```
+
+```console
+$ everygraph run bfs g.eg a --top 4
+4 nodes reached · the farthest 2 hops away
+
+node   distance   parent   rank
+a             0        -      1
+b             1        a      2
+c             1        a      3
+i             2        c      4
+
+4 of 8 rows shown · not kept in g.eg: the next call computes it again
+export with --out bfs.parquet
+```
+
+```console
 $ everygraph run bfs g.eg a
 4 nodes reached · the farthest 2 hops away
 
@@ -40,25 +67,24 @@ export with --out bfs.parquet
 $ everygraph run communities w.eg --top 3
 2 communities · modularity 0.239
 
-node   community   rank
-d              1      1
-e              1      2
-a              0      3
+community   nodes   rank
+0               3      1
+1               2      2
 
-3 of 5 rows shown · weighted by amount · not kept in w.eg: the next call
+2 of 2 rows shown · weighted by amount · not kept in w.eg: the next call
 computes it again
-export with --out communities.parquet
+each node's community: --out communities.parquet
 ```
 
 ```console
 $ everygraph info g.eg
-g.eg · 119 kB · created <date> from g.txt
+g.eg · 156 kB · created <date> from g.txt
 
   nodes     8
   edges     6 · undirected · duplicates kept as events · self-loops dropped
   ids       text
   dropped   1 self-loop
-  file      generation 1 · 23 sections
+  file      generation 1 · 30 sections
   format    0.2: a later version may not open this file; keep your data
   checked   each block of 4.1 kB, when a run first reads it
 
@@ -66,6 +92,7 @@ g.eg · 119 kB · created <date> from g.txt
     components  <kept> · 3 components · <time> · <date> · <age>
     kcore       <kept> · largest core 2 · <time> · <date> · <age>
     pagerank    <kept> · 76 iterations · <time> · <date> · <age>
+    triangles   <kept> · 1 triangle · <time> · <date> · <age>
 ```
 
 ```console
@@ -80,13 +107,13 @@ Plan for components() on g.eg
   stages
     opening                                                    18.9 MB
     components                                                 18.9 MB
-      graph indexes                                             5.0 kB
+      graph indexes                                             5.1 kB
       kept result                                            ≤ 32.8 kB
       outside the ledger         reserve                       18.9 MB
     result, at its peak                                        18.9 MB
-      graph indexes                                             5.0 kB
+      graph indexes                                             5.1 kB
       result                                                 ≤ 32.8 kB
-      rows                                                      2.1 kB
+      rows                                                      2.2 kB
       outside the ledger         reserve                       18.9 MB
 
   why      8 nodes × 29 bytes = 232 B of state

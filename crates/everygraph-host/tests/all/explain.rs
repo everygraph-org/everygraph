@@ -1590,7 +1590,7 @@ mod loose {
     use everygraph_core::Memory;
     use everygraph_kernels::edge_map::{Error, Source};
     use everygraph_kernels::operation::{
-        Args, Bytes, Category, ColumnSpec, Entry, Holder, Kernel, KernelInput, Output, Pass,
+        Args, Bytes, Category, ColumnSpec, Entry, First, Holder, Kernel, KernelInput, Output, Pass,
         ResultColumnType, Returns, Schema, Times, Work,
     };
 
@@ -1598,11 +1598,10 @@ mod loose {
         "loose",
         Category::Structure,
         "state of no bound",
-        Returns::Fixed(Schema::nodes(&[ColumnSpec::new(
-            "loose",
-            ResultColumnType::U32,
-            "a toy",
-        )])),
+        Returns::Fixed(Schema::nodes(
+            &[ColumnSpec::new("loose", ResultColumnType::U32, "a toy")],
+            First::Highest("loose"),
+        )),
         |_, _| {
             Work::one(
                 "search",

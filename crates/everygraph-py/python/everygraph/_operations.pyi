@@ -14,7 +14,7 @@ LISTING: dict[str, Op]
 def is_weight(param: dict[str, Any]) -> bool: ...
 
 class Operations:
-    def pagerank(self, *, damping: float = 0.85, max_iter: int = 100, personalize: Nodes | None = None, precision: Literal["full", "low"] = "full", tol: float = 1e-06, weight: bool | str = True, memory: Size | None = None, threads: int | None = None, dry_run: bool = False, progress: ProgressArg = True) -> Table | Plan:
+    def pagerank(self, *, damping: float = 0.85, max_iter: int = 100, personalize: Nodes | None = None, precision: Literal["full", "low"] = "full", tol: float = 1e-06, weight: bool | str = True, memory: Size | None = None, threads: int | None = None, dry_run: bool = False, progress: ProgressArg = True, keep: bool = True, recompute: bool = False) -> Table | Plan:
         """The PageRank of each node, the scores summing to 1.
 
         Columns: `node`, `pagerank`.
@@ -31,6 +31,10 @@ class Operations:
             precision: 64-bit or 32-bit state
             tol: stop when the sum of absolute changes is below it, not scaled by the number of nodes (unlike NetworkX); at least 0
             weight: a column of the edges, whose sum over a connected pair is its weight. True: the weight column that the graph was read with, or without one its number of edges. False: every connected pair counts 1
+
+        The file of the graph keeps the result, and the same call reads it from there. With
+        `keep=False` it is neither read nor kept; with `recompute=True` it is computed again,
+        and takes the place of the one that is there.
 
         With `memory`, `threads`, `dry_run` and `progress` as every planned call.
         """
@@ -58,6 +62,8 @@ class Operations:
             deterministic: the same communities at any thread count; false is faster and changes from run to run
             seed: seeds the visiting order, the sub-rounds and the ties; at least 0
 
+        The file of the graph does not keep the result: the next call computes it again.
+
         With `memory`, `threads`, `dry_run` and `progress` as every planned call.
         """
 
@@ -77,10 +83,12 @@ class Operations:
             max_hops: stop at this distance
             direction: the edges followed on a directed graph
 
+        The file of the graph does not keep the result: the next call computes it again.
+
         With `memory`, `threads`, `dry_run` and `progress` as every planned call.
         """
 
-    def components(self, *, strong: bool = False, memory: Size | None = None, threads: int | None = None, dry_run: bool = False, progress: ProgressArg = True) -> Table | Plan:
+    def components(self, *, strong: bool = False, memory: Size | None = None, threads: int | None = None, dry_run: bool = False, progress: ProgressArg = True, keep: bool = True, recompute: bool = False) -> Table | Plan:
         """The connected component of each node, numbered from 0 by decreasing size; of two of equal size, the one with the earlier node first.
 
         Columns: `node`, `component`.
@@ -97,10 +105,14 @@ class Operations:
             Columns: `node`, `component`.
                 component: the number of the node's strong component, from 0 by decreasing size
 
+        The file of the graph keeps the result, and the same call reads it from there. With
+        `keep=False` it is neither read nor kept; with `recompute=True` it is computed again,
+        and takes the place of the one that is there.
+
         With `memory`, `threads`, `dry_run` and `progress` as every planned call.
         """
 
-    def kcore(self, *, memory: Size | None = None, threads: int | None = None, dry_run: bool = False, progress: ProgressArg = True) -> Table | Plan:
+    def kcore(self, *, memory: Size | None = None, threads: int | None = None, dry_run: bool = False, progress: ProgressArg = True, keep: bool = True, recompute: bool = False) -> Table | Plan:
         """The core number of each node, direction ignored.
 
         Columns: `node`, `core`.
@@ -109,10 +121,14 @@ class Operations:
         `meta` has:
             largest_core: the largest core number
 
+        The file of the graph keeps the result, and the same call reads it from there. With
+        `keep=False` it is neither read nor kept; with `recompute=True` it is computed again,
+        and takes the place of the one that is there.
+
         With `memory`, `threads`, `dry_run` and `progress` as every planned call.
         """
 
-    def degrees(self, nodes: Nodes | None = None, *, weight: bool | str = True, memory: Size | None = None, threads: int | None = None, dry_run: bool = False, progress: ProgressArg = True) -> Table | Plan:
+    def degrees(self, nodes: Nodes | None = None, *, weight: bool | str = True, memory: Size | None = None, threads: int | None = None, dry_run: bool = False, progress: ProgressArg = True, keep: bool = True, recompute: bool = False) -> Table | Plan:
         """The distinct neighbours of each node, a kept loop counted twice; on a directed graph out of it, into it and either way.
 
         Columns: `node`, `degree`, `weighted`.
@@ -126,10 +142,15 @@ class Operations:
             nodes: the nodes given, in that order; every node when left out
             weight: a column of the edges, whose sum at each node is the column `weighted`. True: the weight column that the graph was read with, if it has one. False: no column is read
 
+        The file of the graph keeps the result, and the same call reads it from there. With
+        `keep=False` it is neither read nor kept; with `recompute=True` it is computed again,
+        and takes the place of the one that is there.
+        The result on a directed graph is not kept.
+
         With `memory`, `threads`, `dry_run` and `progress` as every planned call.
         """
 
-    def triangles(self, *, use_direction: bool = False, memory: Size | None = None, threads: int | None = None, dry_run: bool = False, progress: ProgressArg = True) -> Table | Plan:
+    def triangles(self, *, use_direction: bool = False, memory: Size | None = None, threads: int | None = None, dry_run: bool = False, progress: ProgressArg = True, keep: bool = True, recompute: bool = False) -> Table | Plan:
         """The triangles through each node and its clustering coefficient, direction ignored.
 
         Columns: `node`, `triangles`, `clustering`.
@@ -147,6 +168,10 @@ class Operations:
             Columns: `node`, `clustering`.
                 clustering: the arcs among the node's neighbours in either direction, over their ordered pairs; 0 below two neighbours
             `meta` has none of the facts above.
+
+        The file of the graph keeps the result, and the same call reads it from there. With
+        `keep=False` it is neither read nor kept; with `recompute=True` it is computed again,
+        and takes the place of the one that is there.
 
         With `memory`, `threads`, `dry_run` and `progress` as every planned call.
         """

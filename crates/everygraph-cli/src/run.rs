@@ -20,7 +20,7 @@ use std::time::Instant;
 use clap::{ArgMatches, Command, FromArgMatches};
 use everygraph_core::{Budget, ByteSource, Memory, MemoryError, untracked};
 use everygraph_engine::CallError;
-use everygraph_engine::planner::{self, Machine, Origin, Plan, Refusal, Request};
+use everygraph_engine::planner::{self, Keep, Machine, Origin, Plan, Refusal, Request};
 use everygraph_engine::run::{self, Call, Follow, RunError, Table};
 use everygraph_format::container::Section;
 use everygraph_host::budget;
@@ -28,13 +28,14 @@ use everygraph_host::build::directory;
 use everygraph_host::explain::{explain, weighted_by};
 use everygraph_host::message::{self, AtCounts, Warning};
 use everygraph_host::render::{Event, MadeReport, Surface};
+use everygraph_host::table::Nodes;
 use everygraph_host::{DataParts, GraphFile, PlanError};
 use everygraph_ingest::ids::{DictionaryError, Key, KeyKind};
 use everygraph_ingest::native;
 use everygraph_io::{CallClock, MmapSource};
 use everygraph_kernels::edge_map::Error;
-use everygraph_kernels::operation::{ArgError, Representation, Type, Value as Arg};
-use everygraph_kernels::result::ResultColumnType;
+use everygraph_kernels::operation::{ArgError, NodeList, Representation, Type, Value as Arg};
+use everygraph_kernels::result::Domain;
 use serde_json::{Value, json};
 
 use crate::args::{Common, Planned};
@@ -42,12 +43,13 @@ use crate::facts::{fact_json, facts_text, summary_json};
 use crate::failure::{self, Failure};
 use crate::graph;
 use crate::machine::{Limits, RanOn};
+use crate::node_set;
 use crate::operations::{self, ParsedCall, Verb, Weight};
 use crate::output::{self, Pipe};
 use crate::progress::{self, Lines, Phase, SharedNow};
 use crate::render::{count, counted, size};
 use crate::stop;
-use crate::table::{self, Nodes, Rows, SHOWN, Shown};
+use crate::table::{self, Rows, SHOWN, Shown};
 
 /// What was asked of `run` or `explain`.
 #[derive(Debug)]
@@ -131,6 +133,12 @@ impl Args {
     pub(crate) fn common_mut(&mut self) -> &mut Common {
         &mut self.common
     }
+
+    /// Whether rows are printed, on a terminal, in a pipe or in a document: with `--out`
+    /// alone they all go to the file.
+    fn prints(&self) -> bool {
+        self.common.json || self.common.out.is_none()
+    }
 }
 
 /// Runs the command; returns the exit status.
@@ -170,7 +178,10 @@ fn call_of(args: &Args, machine: &Machine, at: &Watched) -> Result<u8, Failure> 
     let common = &args.common;
     if let Some(out) = &common.out {
         table::format_of(out)?;
-        failure::over_input(&args.graph, out)?;
+        let sets = args.asked.files.iter().map(|(_, file)| file);
+        for input in std::iter::once(&args.graph).chain(sets) {
+            failure::over_input(input, out)?;
+        }
         match args.verb {
             Verb::Run => failure::can_write(out, common.overwrite)?,
             Verb::Explain => failure::can_create(out)?,
@@ -305,7 +316,14 @@ fn planned<T>(
         &memory,
         limits,
     )?);
-    let op = call(&args.asked, &file, &nodes, &args.graph)?;
+    let mut sets = Vec::new();
+    for (name, set) in &args.asked.files {
+        sets.push((
+            *name,
+            node_set::read(set, &nodes, &args.graph, (&memory, limits))?,
+        ));
+    }
+    let op = call(&args.asked, sets, &file, &nodes, &args.graph)?;
     // What the rows hold while they are printed or written, once the run is done: the
     // plan counts it in a stage after the run. `--out` writes every row, a batch at a
     // time; else a batch holds the rows shown.
@@ -321,7 +339,7 @@ fn planned<T>(
         &nodes,
         &op,
         (rows, file.graph().directed()),
-        (batch, args.top.is_some(), aligned),
+        (batch, args.prints(), args.top.is_some(), aligned),
         args.common.out.as_deref(),
     )
     .map_err(|e| graph::dictionary_error(&args.graph, &e))?;
@@ -343,6 +361,7 @@ fn planned<T>(
         memory: asked,
         threads: args.common.threads.map(|t| (t, Origin::Argument)),
         output: out.filter(|_| shared).unwrap_or(0),
+        keep: args.asked.keep,
         ..Request::default()
     };
     let own = budget.used() + session.ledger_bytes();
@@ -491,7 +510,16 @@ fn carry_out(
     // The rows are held once the run has given back its grant: the plan counts them in
     // the stage after the run.
     drop(grant);
-    let shown = shown(op, &output, args, (memory, limits))?;
+    // What a person sees of a result of groups is a row for each group.
+    let groups = match args.prints() {
+        true => output
+            .groups(memory)
+            .map_err(|e| kernel_failure(e.into(), op, &args.graph, limits, None))?,
+        false => None,
+    };
+    let shown = (args.prints())
+        .then(|| shown(groups.as_ref().unwrap_or(&output), args, (memory, limits)))
+        .transpose()?;
     if let Some(out) = &common.out {
         let nodes_written = u64::from(file.graph().nodes());
         lines.start(Phase::told("writing", "rows", Some(nodes_written)));
@@ -529,12 +557,12 @@ fn carry_out(
         None if kept => failure.kept_in(&args.graph, !cached),
         None => failure,
     };
-    if common.json {
+    if let (Some(shown), true) = (&shown, common.json) {
         let done = Done {
             op,
             asked: &args.asked,
             output: &output,
-            shown: &shown,
+            shown,
             stored_in,
             cached,
             directed: file.graph().directed(),
@@ -543,7 +571,7 @@ fn carry_out(
         let mut out = io::BufWriter::new(io::stdout().lock());
         done.write(args, nodes, memory, &mut out, &corrupt)
             .map_err(unprinted)?;
-    } else if common.out.is_none() {
+    } else if let Some(shown) = &shown {
         if stdout.terminal {
             let facts = facts_text(&output, stdout);
             let head = if facts.is_empty() {
@@ -555,14 +583,7 @@ fn carry_out(
             shown
                 .aligned(nodes, memory, (stdout, &head), &mut out, &corrupt)
                 .map_err(unprinted)?;
-            footer(
-                &args.graph,
-                op,
-                &shown,
-                file.graph().nodes(),
-                cached,
-                stored_in.is_some(),
-            );
+            footer(args, op, shown, cached, stored_in.is_some());
         } else {
             let mut out = io::BufWriter::new(io::stdout().lock());
             shown
@@ -822,7 +843,7 @@ fn typed_node(text: &str, integers: bool) -> Value {
 
 /// The Python call that `asked` makes, as the stop block's `resume` writes it (§ 5.4):
 /// its nodes, typed as the graph's identifiers (`integers`; as typed, text, before the
-/// graph is open), then each option given, by name.
+/// graph is open), then each option given, by name, after the import that one needs.
 fn python_call(asked: &ParsedCall, integers: Option<bool>) -> String {
     let mut given: Vec<String> = asked
         .nodes
@@ -841,18 +862,44 @@ fn python_call(asked: &ParsedCall, integers: Option<bool>) -> String {
         };
         given.push(format!("{name}={value}"));
     }
+    let mut import = String::new();
+    for (name, file) in &asked.files {
+        let (nodes, module) = node_set::python(file, integers.unwrap_or(false));
+        given.push(format!("{name}={nodes}"));
+        import = module.map_or(import, |module| format!("import {module}; "));
+    }
     match &asked.weight {
         Some((_, Weight::Pairs)) => given.push("weight=False".to_owned()),
         Some((_, Weight::Column(column))) => given.push(format!("weight={}", json!(column))),
         Some((_, Weight::Default)) | None => {}
     }
-    format!("g.{}({})", asked.name, given.join(", "))
+    match asked.keep {
+        Keep::Keep => {}
+        Keep::Apart => given.push("keep=False".to_owned()),
+        Keep::Again => given.push("recompute=True".to_owned()),
+    }
+    format!("{import}g.{}({})", asked.name, given.join(", "))
+}
+
+/// The command that writes every row of the result of `asked` on `graph`: a row for each
+/// node, where what is printed is the first ones.
+fn whole_command(asked: &ParsedCall, graph: &Path) -> String {
+    let mut words = vec![
+        "run".to_owned(),
+        asked.name.to_owned(),
+        graph.display().to_string(),
+    ];
+    words.extend(asked.nodes.iter().map(|(_, text)| text.clone()));
+    words.extend(operations::options(asked));
+    words.extend(["--out".to_owned(), format!("{}.parquet", asked.name)]);
+    stop::command(&words)
 }
 
 /// The call `asked` names on the graph of `file`, at `path`, with its nodes resolved by
-/// `nodes` and the weight of § 2.4 by the column the graph declares.
+/// `nodes`, those of its files, `sets`, and the weight of § 2.4 by the column the graph declares.
 fn call<S: ByteSource>(
     asked: &ParsedCall,
+    sets: Vec<(&'static str, NodeList)>,
     file: &GraphFile<MmapSource>,
     nodes: &Nodes<'_, S>,
     path: &Path,
@@ -861,6 +908,7 @@ fn call<S: ByteSource>(
     for (name, text) in &asked.nodes {
         given.push((*name, Arg::Node(lookup(nodes, text, path)?)));
     }
+    given.extend((sets.into_iter()).map(|(name, set)| (name, Arg::Nodes(set))));
     if let Some((p, weight)) = &asked.weight {
         let value = match weight {
             Weight::Column(name) => Arg::Text(name.clone()),
@@ -927,7 +975,12 @@ fn dry_run(
 ) -> Result<u8, Failure> {
     let mut document = everygraph_host::document::plan(plan);
     let typed = (args.asked.nodes.iter()).map(|(name, text)| (*name, typed_node(text, integers)));
-    everygraph_host::document::typed(&mut document, typed);
+    let sets = args
+        .asked
+        .files
+        .iter()
+        .map(|(name, _)| (*name, json!(true)));
+    everygraph_host::document::typed(&mut document, typed.chain(sets));
     let refusal = plan.refusal().map(|r| refused(r, plan.call(), &args.graph));
     let refusal = refusal.or(no_room.inspect(|failure| {
         document["fits"] = false.into();
@@ -1008,63 +1061,64 @@ fn shown_rows(args: &Args, rows: usize) -> usize {
     shown.min(rows)
 }
 
-/// The rows to show: the first `--top N` (10 on a terminal, every row when piped), or
-/// with `--top` the `N` largest values of the column that `op` ranks its rows by, else of
-/// the last one that is not of nodes, as Python's `top` (`docs/api-sketch.md` § 2.12): the
-/// order of the rows is held in `memory`, within `limits`.
+/// The rows of `table` to show: with `--top N` the `N` that its operation declares to be
+/// the first ([`Table::first`]), as Python's `top` (`docs/api-sketch.md` § 2.12); without
+/// it, 10 on a terminal and every row when piped, in the order of the table, which for
+/// groups is the largest first. The order of the rows is held in `memory`, within
+/// `limits`.
 fn shown<'o>(
-    op: &Call,
-    output: &'o Table,
+    table: &'o Table,
     args: &Args,
     (memory, limits): (&Memory, Limits),
 ) -> Result<Shown<'o>, Failure> {
-    let rows = output.rows();
-    let n = shown_rows(args, rows);
-    let specs = || output.columns().map(|(spec, ..)| spec);
-    let by = specs()
-        .position(|spec| Some(spec.name) == op.entry().ranked_by)
-        .or_else(|| {
-            let values = specs().enumerate();
-            let values = values.filter(|(_, spec)| spec.ty != ResultColumnType::Node);
-            values.map(|(i, _)| i).last()
-        });
-    let rows = match (args.top, by) {
-        (Some(_), Some(by)) => Rows::Chosen(
-            output
-                .top(by, n, memory)
-                .map_err(|e| failure::memory("--top", limits, &e))?,
-        ),
-        _ => Rows::First(n),
+    let n = shown_rows(args, table.rows());
+    let ranked = args.top.is_some();
+    let rows = if ranked && table.schema().domain == Domain::Nodes {
+        let ranked = table.first(n, memory);
+        Rows::Chosen(ranked.map_err(|e| failure::memory("--top", limits, &e))?)
+    } else {
+        Rows::First(n)
     };
     Ok(Shown {
-        table: output,
-        ranked: matches!(rows, Rows::Chosen(_)),
+        table,
         rows,
+        ranked,
         limits,
     })
 }
 
 /// The dim lines under a table on a terminal, on standard error (M-10, § 6.3); the first
 /// names the column that the result of `op` is weighted by.
-fn footer(graph: &Path, op: &Call, shown: &Shown<'_>, nodes: u32, cached: bool, stored: bool) {
+fn footer(args: &Args, op: &Call, shown: &Shown<'_>, cached: bool, stored: bool) {
     let style = crate::render::stderr();
     let dot = style.dot();
     let mut text = format!(
         "{} of {} shown",
         count(shown.rows.len() as u64),
-        counted(u64::from(nodes), "row", "rows")
+        counted(shown.table.rows() as u64, "row", "rows")
     );
     if let Some(column) = op.args().column() {
         text.push_str(&format!("{dot}{}", weighted_by(column)));
     }
-    let file = progress::file_name(graph);
+    let file = progress::file_name(&args.graph);
     if !stored {
-        text.push_str(&format!(
-            "{dot}not kept in {file}: the next call computes it again"
-        ));
+        let why = match args.asked.keep {
+            Keep::Apart => ", as asked",
+            Keep::Keep | Keep::Again => ": the next call computes it again",
+        };
+        text.push_str(&format!("{dot}not kept in {file}{why}"));
     }
     let mut text = crate::render::wrap("", 0, &text, crate::render::WIDTH);
-    let export = format!("export with --out {}.parquet", op.name());
+    let schema = shown.table.schema();
+    let export = match schema.domain {
+        Domain::Nodes => format!("export with --out {}.parquet", op.name()),
+        // The rows are groups, and the file has a row for each node.
+        _ => format!(
+            "each node's {}: --out {}.parquet",
+            schema.columns[0].name,
+            op.name()
+        ),
+    };
     if stored {
         let how = if cached { " (cached)" } else { "" };
         text.push_str(&format!("\nfull result: {file}{how}{dot}{export}"));
@@ -1176,8 +1230,12 @@ impl Done<'_> {
         });
         let after = json!({
             "rows_returned": self.shown.rows.len(),
-            "rows_total": nodes.dictionary().len(),
+            "rows_total": self.shown.table.rows(),
             "stored_in": self.stored_in,
+            "whole": args.common.out.is_none().then(|| json!({
+                "rows": self.output.rows(),
+                "command": whole_command(self.asked, &args.graph),
+            })),
             "cached": self.cached,
             "truncated": null,
             "meta": meta,
@@ -1200,9 +1258,11 @@ impl Done<'_> {
 mod tests {
     use std::ffi::OsString;
     use std::num::NonZeroUsize;
+    use std::path::Path;
 
     use everygraph_core::{FileBytes, PROCESS_RESERVE, SystemMemory, reserve};
     use everygraph_engine::planner::Machine;
+    use everygraph_host::text::shell_word;
     use serde_json::Value;
 
     use crate::args::{self, Command};
@@ -1217,6 +1277,11 @@ mod tests {
     /// `run` or `explain` as `line` asks, on `machine`, with no budget from the
     /// environment: the exit status, or the error document.
     fn execute(line: &[&str], machine: &Machine) -> Result<u8, Value> {
+        super::execute(&asked(line), machine).map_err(|failure| failure.document())
+    }
+
+    /// What `line`, a `run` or an `explain`, asks, with no budget from the environment.
+    fn asked(line: &[&str]) -> super::Args {
         let (Command::Run(super::RunArgs(mut args))
         | Command::Explain(super::ExplainArgs(mut args))) = command(line)
         else {
@@ -1225,7 +1290,7 @@ mod tests {
         if !line.contains(&"--memory") {
             args.common.memory = None;
         }
-        super::execute(&args, machine).map_err(|failure| failure.document())
+        args
     }
 
     /// The Python call of a stopped run (§ 5.4, `resume`) is the whole call: the nodes
@@ -1251,15 +1316,43 @@ mod tests {
             super::python_call(&asked(&line), None),
             "g.pagerank(damping=0.5, weight=False)"
         );
+        // The command that a result document names has every option, spelled as typed.
+        assert_eq!(
+            super::whole_command(&asked(&line), Path::new("my g.eg")),
+            format!(
+                "everygraph run pagerank {} --damping=0.5 --no-weight --out pagerank.parquet",
+                shell_word("my g.eg")
+            )
+        );
+        let line = ["run", "pagerank", "g.eg", "--personalize", "no such file"];
+        assert!(
+            super::python_call(&asked(&line), None).starts_with("g.pagerank(personalize=[line for")
+        );
         let line = ["explain", "components", "g.eg", "--strong"];
         assert_eq!(
             super::python_call(&asked(&line), None),
             "g.components(strong=True)"
         );
+        for (option, python, command) in [
+            ("--no-keep", "keep=False", " --no-keep"),
+            ("--recompute", "recompute=True", ""),
+        ] {
+            let kcore = asked(&["run", "kcore", "g.eg", option]);
+            let call = format!("g.kcore({python})");
+            assert_eq!(super::python_call(&kcore, None), call);
+            assert_eq!(
+                super::whole_command(&kcore, Path::new("g.eg")),
+                format!("everygraph run kcore g.eg{command} --out kcore.parquet")
+            );
+        }
         let line = ["run", "communities", "g.eg", "--fast", "--method", "leiden"];
         assert_eq!(
             super::python_call(&asked(&line), None),
             r#"g.communities(method="leiden", deterministic=False)"#
+        );
+        assert_eq!(
+            super::whole_command(&asked(&line), Path::new("g.eg")),
+            "everygraph run communities g.eg --method=leiden --fast --out communities.parquet"
         );
     }
 
@@ -1455,15 +1548,20 @@ mod tests {
             let call = |budget: &str| {
                 let line = ["run", "pagerank", &graph, "--no-weight", "--threads", "1"];
                 let more = ["--out", &out, "--overwrite", "--memory", budget];
-                execute(&[&line[..], &more].concat(), &idle)
+                asked(&[&line[..], &more].concat())
+            };
+            let execute = |args: &super::Args| {
+                super::execute(args, &idle).map_err(|failure| failure.document())
             };
             // A budget that opens the graph on one thread, and holds no call.
-            let refused = call("20MB").unwrap_err();
+            let refused = execute(&call("20MB")).unwrap_err();
             let smallest = refused["smallest_budget_bytes"]
                 .as_u64()
                 .unwrap_or_else(|| panic!("{format}: {refused}"));
+            // The words of the command are read before the call starts.
+            let call = call(&smallest.to_string());
             let measure = untracked::Measure::start();
-            assert_eq!(call(&smallest.to_string()), Ok(0), "{format}");
+            assert_eq!(execute(&call), Ok(0), "{format}");
             let beyond = measure.peak().unwrap();
             assert!(
                 beyond <= RESOLUTION,

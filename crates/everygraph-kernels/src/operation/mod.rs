@@ -33,18 +33,20 @@ mod capabilities;
 mod derived;
 mod entry;
 mod needs;
+mod nodes;
 mod param;
 mod run;
 mod work;
 
 pub use crate::result::{
-    Column, ColumnSpec, Domain, Fact, FactSpec, FactType, Output, ResultColumnType, Schema,
+    Column, ColumnSpec, Domain, Fact, FactSpec, FactType, First, Output, ResultColumnType, Schema,
 };
 
 pub use capabilities::{Capabilities, Category, DETERMINISTIC, REGIMES, Regime, Stability};
 pub use derived::{Building, BuiltValue, Derived, Lent, Own};
 pub use entry::{Call, Entry, Returns, Shape};
 pub use needs::{Needs, Representation, Unsupported, Usage};
+pub use nodes::{NodeList, NodeSetBuilder};
 pub use param::{
     Arg, ArgError, Args, Kind, Literal, Param, Range, Type, Value, Wants, Weight, kind,
 };

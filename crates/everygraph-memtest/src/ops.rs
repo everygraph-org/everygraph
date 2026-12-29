@@ -917,7 +917,7 @@ impl Op {
                 let from = Container::open(&input.graph.map).map_err(other)?;
                 let out = scratch.join(GRAPH);
                 let sink = FileSink::create(&out).map_err(other)?;
-                let done = compact(&from, sink).map(drop).map_err(other);
+                let done = compact(&from, sink, |_| true).map(drop).map_err(other);
                 let _ = std::fs::remove_file(out);
                 done
             }

@@ -18,6 +18,7 @@ mod graph;
 mod info;
 mod ingest;
 mod machine;
+mod node_set;
 mod operations;
 mod output;
 mod plan;

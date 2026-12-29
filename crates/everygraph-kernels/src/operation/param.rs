@@ -5,6 +5,8 @@
 use std::fmt;
 use std::marker::PhantomData;
 
+use super::nodes::NodeList;
+
 /// The value of a parameter.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
@@ -21,7 +23,7 @@ pub enum Value {
     /// A node, by its dense id.
     Node(u32),
     /// Nodes, by their dense ids.
-    Nodes(Vec<u32>),
+    Nodes(NodeList),
     /// One of the parameter's choices.
     Choice(&'static str),
     /// A name chosen by the caller: a column of the edges.
@@ -552,7 +554,7 @@ pub mod kind {
         true,
         Option<&'a [u32]>,
         |v| match v {
-            Value::Nodes(x) => Some(Some(x.as_slice())),
+            Value::Nodes(x) => Some(Some(&**x)),
             Value::Unset => Some(None),
             _ => None,
         }
@@ -726,6 +728,16 @@ impl Args {
             Value::Text(name) => Some(name.as_str()),
             _ => None,
         })
+    }
+
+    /// Bytes that its lists of nodes hold of their budget.
+    #[must_use]
+    pub fn nodes_bytes(&self) -> u64 {
+        let bytes = |v: &Value| match v {
+            Value::Nodes(nodes) => nodes.bytes(),
+            _ => 0,
+        };
+        self.values.iter().map(bytes).sum()
     }
 
     /// Each parameter with its value.

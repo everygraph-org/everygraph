@@ -262,10 +262,10 @@ fn a_file_without_statistics_reads_the_same_degree_counts() {
     writer.remove(IN_STATS).expect("removed");
     writer.commit().expect("a commit");
     let removed = Container::open(writer.into_sink()).expect("a container");
-    let without = compact(&removed, MemorySource::new(Vec::new()))
+    let without = compact(&removed, MemorySource::new(Vec::new()), |_| true)
         .expect("compacted")
         .into_inner();
-    let same = compact(&file, MemorySource::new(Vec::new())).expect("compacted");
+    let same = compact(&file, MemorySource::new(Vec::new()), |_| true).expect("compacted");
     let same = Container::open(same).expect("a container");
     let hash = same.get(OUT_STATS).map(|e| e.hash);
     assert_eq!(

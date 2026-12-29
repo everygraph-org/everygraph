@@ -236,7 +236,7 @@ fn compaction_keeps_the_live_sections_and_drops_everything_else() {
     let reclaimable = file.reclaimable_bytes();
     assert!(reclaimable >= 3000 + 5000);
 
-    let compacted = compact(&file, Mem::default()).unwrap();
+    let compacted = compact(&file, Mem::default(), |_| true).unwrap();
     let small = Container::open(compacted).unwrap();
     assert_eq!(small.generation(), 1);
     assert_eq!(contents(&small), expected);
@@ -678,7 +678,7 @@ fn unknown_optional_features_are_kept() {
     let opened = Container::open(w.into_sink()).unwrap();
     assert_eq!(opened.optional_features(), 1);
     assert_eq!(
-        compact(&opened, Mem::default())
+        compact(&opened, Mem::default(), |_| true)
             .map(|s| Container::open(s).unwrap().optional_features())
             .unwrap(),
         1
@@ -700,7 +700,7 @@ fn a_section_with_an_unknown_codec_is_listed_verified_and_copied_but_not_read() 
         opened.section("x.unknown"),
         Err(ContainerError::UnsupportedCodec { .. })
     ));
-    let copy = Container::open(compact(&opened, Mem::default()).unwrap()).unwrap();
+    let copy = Container::open(compact(&opened, Mem::default(), |_| true).unwrap()).unwrap();
     assert_eq!(copy.get("x.unknown").unwrap().codec, Codec::new(9));
     copy.verify_all().unwrap();
 }
@@ -724,7 +724,7 @@ fn damage_is_detected_and_never_copied() {
         Err(ContainerError::Read(ReadError::Damaged { .. }))
     ));
     assert!(matches!(
-        compact(&c, Mem::default()),
+        compact(&c, Mem::default(), |_| true),
         Err(ContainerError::Read(ReadError::Damaged { .. }))
     ));
 
@@ -1624,7 +1624,7 @@ proptest! {
         w.commit().unwrap();
         let file = Container::open(w.into_sink()).unwrap();
         prop_assert_eq!(contents(&file), pending.clone());
-        let compacted = Container::open(compact(&file, Mem::default()).unwrap()).unwrap();
+        let compacted = Container::open(compact(&file, Mem::default(), |_| true).unwrap()).unwrap();
         prop_assert_eq!(contents(&compacted), pending);
         prop_assert_eq!(compacted.reclaimable_bytes(), 0);
         let entries = |c: &Container<Mem>| c.entries().iter().map(|e| (e.name.clone(), e.hash)).collect::<Vec<_>>();

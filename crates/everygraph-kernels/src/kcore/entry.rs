@@ -8,8 +8,8 @@ use super::{Sampler, kcore};
 use crate::edge_map::{Buckets, Error, Source, set_tasks_bytes};
 use crate::operation::{
     Args, Bytes, Capabilities, Category, Column, ColumnSpec, Counts, Entry, Fact, FactSpec,
-    FactType, Holder, Kernel, KernelInput, Needs, Output, Pass, Representation, ResultColumnType,
-    Returns, Schema, Times, Usage, Work,
+    FactType, First, Holder, Kernel, KernelInput, Needs, Output, Pass, Representation,
+    ResultColumnType, Returns, Schema, Times, Usage, Work,
 };
 
 /// Core numbers. A directed graph's core numbers are those of its undirected projection.
@@ -18,11 +18,14 @@ pub(crate) static ENTRY: Entry = Entry::new(
     Category::Structure,
     "the core number of each node, direction ignored",
     Returns::Fixed(
-        Schema::nodes(&[ColumnSpec::new(
-            "core",
-            ResultColumnType::U32,
-            "the core number of the node",
-        )])
+        Schema::nodes(
+            &[ColumnSpec::new(
+                "core",
+                ResultColumnType::U32,
+                "the core number of the node",
+            )],
+            First::Highest("core"),
+        )
         .facts(&[FactSpec::new(
             "largest_core",
             FactType::Count,

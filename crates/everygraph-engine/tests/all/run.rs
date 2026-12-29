@@ -19,10 +19,10 @@ use everygraph_format::identity;
 use everygraph_format::verify::{Depth, verify};
 use everygraph_kernels::edge_map::{EdgeMap, Error, Raw, Settings, Source};
 use everygraph_kernels::operation::{
-    Args, Category, Entry, Kernel, Regime, Returns, Shape, Value, Work,
+    Args, Category, Entry, Kernel, NodeList, Regime, Returns, Shape, Value, Work,
 };
 use everygraph_kernels::result::{
-    ColumnSpec, Domain, Fact, RUN_FACTS, ResultColumnType, RunFacts, Schema, is_valid,
+    ColumnSpec, Domain, Fact, First, RUN_FACTS, ResultColumnType, RunFacts, Schema, is_valid,
 };
 
 fn values(table: &Table) -> &[u32] {
@@ -44,6 +44,29 @@ fn computed(call: &Call, csr: &Raw<'_>, n: u32) -> Result<Table, RunError> {
         run(call, &KernelInput::out(&plan, false), &memory)
     })?;
     Ok(Table::new(call.result(UNDIRECTED), output, n)?)
+}
+
+/// Every operation declares what a person sees first of its result: by a column that the
+/// result has, of values that have an order or of group numbers, whatever its parameters and
+/// its graph.
+#[test]
+fn every_operation_declares_its_first_rows() {
+    let shapes = [(false, false), (true, false), (true, true)];
+    for entry in everygraph_engine::operations() {
+        for call in entry.variants(0) {
+            for (directed, in_lists) in shapes {
+                let schema = call.result(Shape { directed, in_lists });
+                let what = format!("{} {:?} {directed} {in_lists}", call.name(), entry.flag);
+                let column = schema.first.column();
+                let spec = schema.columns.iter().find(|c| c.name == column);
+                let spec = spec.unwrap_or_else(|| panic!("{what}: no column {column}"));
+                match schema.first {
+                    First::Groups(_) => assert_eq!(spec.ty, ResultColumnType::U32, "{what}"),
+                    _ => assert_ne!(spec.ty, ResultColumnType::Node, "{what}"),
+                }
+            }
+        }
+    }
 }
 
 #[test]
@@ -154,14 +177,17 @@ fn a_stored_result_is_found_under_its_own_operation_only() {
         Some("false")
     );
     // Two seed sets of one length have two keys; one set has one.
-    let personal = |seeds: Vec<u32>| {
-        let c = call("pagerank", [("personalize", Value::Nodes(seeds))]).unwrap();
+    let nodes = |ids: &[u32]| {
+        Value::Nodes(NodeList::new(ids.iter().copied(), &Memory::unlimited()).unwrap())
+    };
+    let personal = |seeds: &[u32]| {
+        let c = call("pagerank", [("personalize", nodes(seeds))]).unwrap();
         key(c)
     };
-    assert_ne!(personal(vec![0, 1]), personal(vec![0, 2]));
-    assert_eq!(personal(vec![0, 2]), personal(vec![0, 2]));
+    assert_ne!(personal(&[0, 1]), personal(&[0, 2]));
+    assert_eq!(personal(&[0, 2]), personal(&[0, 2]));
     // One table per seed set, and three columns of a directed graph: never kept.
-    let seeds = call("pagerank", [("personalize", Value::Nodes(vec![1]))]).unwrap();
+    let seeds = call("pagerank", [("personalize", nodes(&[1]))]).unwrap();
     let kept = |c: &everygraph_engine::run::Call, directed| {
         c.result(Shape {
             directed,
@@ -173,7 +199,7 @@ fn a_stored_result_is_found_under_its_own_operation_only() {
     assert!(kept(&degrees, false) && !kept(&degrees, true));
     // The nodes that select the rows of degrees do not change what is computed: the
     // result kept for every node serves them.
-    let some = call("degrees", [("nodes", Value::Nodes(vec![2, 0]))]).unwrap();
+    let some = call("degrees", [("nodes", nodes(&[2, 0]))]).unwrap();
     assert_eq!(some.entry().rows, Some("nodes"));
     assert_eq!(key(some), key(degrees));
 }
@@ -418,13 +444,16 @@ static MIXED: Entry = Entry::new(
     "mixed",
     Category::Structure,
     "nullable columns",
-    Returns::Fixed(Schema::nodes(&[
-        ColumnSpec::new("flag", ResultColumnType::Bool, "a flag").nullable(),
-        ColumnSpec::new("real", ResultColumnType::F64, "a real").nullable(),
-        ColumnSpec::new("count", ResultColumnType::U64, "a count").nullable(),
-        ColumnSpec::new("node", ResultColumnType::Node, "a node").nullable(),
-        ColumnSpec::new("none", ResultColumnType::Node, "no node").nullable(),
-    ])),
+    Returns::Fixed(Schema::nodes(
+        &[
+            ColumnSpec::new("flag", ResultColumnType::Bool, "a flag").nullable(),
+            ColumnSpec::new("real", ResultColumnType::F64, "a real").nullable(),
+            ColumnSpec::new("count", ResultColumnType::U64, "a count").nullable(),
+            ColumnSpec::new("node", ResultColumnType::Node, "a node").nullable(),
+            ColumnSpec::new("none", ResultColumnType::Node, "no node").nullable(),
+        ],
+        First::Highest("count"),
+    )),
     |_, _| Work::one("mix", Vec::new(), 0, Vec::new()),
     &Mixed,
 );
