@@ -423,6 +423,7 @@ impl<'a> Read<'a> {
         let ends = [place(reading.source), place(reading.target)];
         let mut asked = self.asked.clone();
         [asked.text.source, asked.text.target] = ends;
+        asked.text.node_types.clone_from(&reading.node_types);
         if let Some(line) = short {
             let text = &mut asked.text;
             (text.skip_lines, text.header) = (line, Header::Absent);
@@ -444,16 +445,27 @@ impl<'a> Read<'a> {
             (ends.into_iter().chain(others))
                 .filter_map(|(name, at)| Some(column_option(name, at.as_ref()?).1)),
         );
+        // The types are given again only where the pair has them in the other order.
+        if let Some(types) = &text.node_types
+            && self.asked.text.node_types.as_ref() != Some(types)
+        {
+            command.push(types_option(types).1);
+        }
         if self.asked.directed.is_none() {
             command
                 .extend(directed.map(|is| if is { "--directed" } else { "--undirected" }.into()));
         }
-        let note = match reading.nameless {
+        let note = match &reading.nameless {
             Nameless::Rows => "if the first field of each row is its name",
             Nameless::Last => "if the last column has no name",
             Nameless::Title => "if the first line is a title",
             Nameless::LastOrTitle => "if it is a title, or the last column has no name",
-            Nameless::End(at) => &format!("if column {} has nodes", at + 1),
+            Nameless::Ends { with, without } => {
+                let none = if with.is_empty() { "no nodes" } else { "none" };
+                let conditions = [have(with, "nodes"), have(without, none)];
+                let conditions: Vec<_> = conditions.into_iter().flatten().collect();
+                &format!("if {}", conditions.join(" and "))
+            }
         };
         Some(Way::new(&command.join(" "), &asked.again(), note))
     }
@@ -522,12 +534,25 @@ impl<'a> Read<'a> {
     /// The way that says whether the first line `is` a header; else it is a row that is valid.
     fn header(&self, is: bool, note: &str) -> Option<Way> {
         let header = if is { Header::Present } else { Header::Absent };
-        let (asked, then) = self.table_of(|asked| asked.text.header = header)?;
+        let of_types = |types: &Option<[String; 2]>| {
+            self.table_of(|asked| {
+                asked.text.header = header;
+                asked.text.node_types.clone_from(types);
+            })
+        };
+        let mut command = header_option(is, Surface::Command).to_owned();
+        let types = &self.asked.text.node_types;
+        // The names that it has then may be those of the types in the other order.
+        let (asked, then) = of_types(types).or_else(|| {
+            let mut types = types.clone()?;
+            types.reverse();
+            command = format!("{command} {}", types_option(&types).1);
+            of_types(&Some(types))
+        })?;
         if !is && then.invalid() > 0 {
             return None;
         }
-        let command = header_option(is, Surface::Command);
-        Some(Way::new(command, &asked.again(), note))
+        Some(Way::new(&command, &asked.again(), note))
     }
 
     /// The options that say which mark of `number` is of the decimals, and what it is then.
@@ -1559,6 +1584,17 @@ impl Role {
 
 /// Why a column of integers has decimals.
 const MISSING: &str = "pandas writes a column of integers as decimals when one of them is missing.";
+
+/// What is true of the columns at the places `at`, from 0: `column 2 has nodes`, `columns 2 and 3
+/// have nodes`. `None` for no column.
+fn have(at: &[usize], what: &str) -> Option<String> {
+    let places: Vec<_> = at.iter().map(|at| (at + 1).to_string()).collect();
+    let (last, before) = places.split_last()?;
+    Some(match before {
+        [] => format!("column {last} has {what}"),
+        _ => format!("columns {} and {last} have {what}", before.join(", ")),
+    })
+}
 
 /// The way of a column of integers that a program wrote as decimals.
 fn as_integers(column: &str) -> Way {

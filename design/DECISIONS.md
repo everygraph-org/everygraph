@@ -296,6 +296,21 @@ the opposite. The page is D11 of `preview/own-data.md`.
   number their rows and give that column no name, and R and pandas write most of the tables that
   people have. Rows that do not count up are refused: a weight without a name has the same form.
   To pass over the line of the names is not offered, for it makes the names of the rows a node.
+- **A column without a name is never an end, nor passed over, by a guess.** Where the header has a
+  blank cell, the first two columns that are left are one pair, and the first two that have a name
+  are another. Where they differ, the second is read only on a sign that the column numbers the
+  rows: a count from 0 or 1 before all the names, whole numbers without a repeat before two ends of
+  text, or the quotes of R. Else both are offered. A wrong pair is a wrong graph with nothing
+  said, and a refusal costs one more command.
+- **A column that has a name is never passed over for what it holds.** Codes with a point
+  (`250.00`) and dates are nodes in real tables of pairs, and the index that `to_csv()` writes
+  before them must not change the graph. Only a column without a name is passed over for its
+  fractions, its dates or its lack of values.
+- **Where fewer than two columns that have a name are left, a column without a name is an end only
+  when the two are all that is left.** With a third column, each pair of the first three is
+  offered. The condition of an option names every column without a name that it counts on (`if
+  column 2 has nodes and column 1 has none`): a condition that is true must never give a wrong
+  graph.
 - **`10.0` is 10 in both columns or in none.** The source and the target name the same nodes, and
   the decision of one column alone made two nodes of one.
 - **A title is refused, and not passed over.** Whether the lines above a table matter is for its

@@ -242,7 +242,7 @@ pub(crate) fn nameless(names: Option<usize>, columns: usize) -> String {
         Some(names) => {
             format!("its first line names {names} columns, and each row has {columns} fields")
         }
-        None => "a column without a name may name the rows, or be an end of each edge".to_owned(),
+        None => "a column without a name may be an end of each edge, or not".to_owned(),
     }
 }
 

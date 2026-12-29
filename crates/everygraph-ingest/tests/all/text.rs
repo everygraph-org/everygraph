@@ -339,12 +339,14 @@ fn source_and_target_default_to_named_columns() {
 #[test]
 fn a_first_column_without_a_name_that_counts_is_an_end_only_when_asked_for() {
     let left = "it has 3 columns, and fewer than two are left for the source and the target";
-    let blank = "a column without a name may name the rows, or be an end of each edge";
+    let blank = "a column without a name may be an end of each edge, or not";
     for (header, source, target, found) in [
         (",a,b", None, None, Ok([1, 2])),
         ("\"\",a,b", None, None, Ok([1, 2])),
         (" ,a,b", None, None, Ok([1, 2])),
-        ("a,,b", None, None, Ok([0, 1])),
+        ("a,,b", None, None, Err(blank)),
+        ("a,,b", Some("a"), None, Err(blank)),
+        ("a,,b", Some("a"), Some("2"), Ok([0, 1])),
         (",,a,b", None, None, Ok([2, 3])),
         (",from,to", None, None, Ok([1, 2])),
         (",a,b", Some("1"), None, Ok([0, 1])),
