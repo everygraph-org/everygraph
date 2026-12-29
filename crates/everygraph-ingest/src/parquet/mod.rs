@@ -76,7 +76,9 @@ use everygraph_core::{ByteSource, Memory, Reservation, widen};
 
 use crate::build::{BuildError, Progress, Sample};
 use crate::table::{self, BlockSizes, Counts, EdgeTable, Edges, Passed, Say, Tallies};
-use crate::text::{IdType, Layout, OnInvalid, ReaderBytes, Remarks, TimeUnit, Times, grow_within};
+use crate::text::{
+    IdType, Layout, OnInvalid, ReaderBytes, Remarks, TimeUnit, Times, grow_within, problems_bytes,
+};
 use cells::{time, weight};
 use column::Column;
 #[cfg(feature = "native")]
@@ -737,15 +739,8 @@ impl<F: Files> EdgeTable for ParquetTable<F> {
     fn block_sizes(&self) -> BlockSizes {
         let parts = || self.nodes.iter().chain([&self.edges]);
         let name = (parts().flat_map(|part| &part.slots)).map(|slot| slot.name.len());
-        let name = widen(name.max().unwrap_or(0));
-        let most = widen(self.max_problems);
-        let problems = |rows: u64| {
-            let problems = most.min(rows);
-            // The slots of a list that grows by `grow_within`.
-            let slots = most.min(problems.saturating_mul(2).max(4));
-            let slot = widen(size_of::<(usize, Problem)>());
-            (problems.saturating_mul(name)).saturating_add(slots.saturating_mul(slot))
-        };
+        let name = name.max().unwrap_or(0);
+        let problems = |rows| problems_bytes::<Problem>(rows, self.max_problems, name);
         BlockSizes {
             name: "Parquet pages in flight",
             memory: parts()

@@ -1328,13 +1328,26 @@ impl<T> Collector<T> {
 }
 
 /// Makes room in `v` for `more` items, `len + more` at most `most`: twice the room it had,
-/// at least 4, and never more than `most` (`parse::CompiledLayout::problems_bytes` counts it).
+/// at least 4, and never more than `most` ([`problems_bytes`] counts it).
 pub(crate) fn grow_within<T>(v: &mut Vec<T>, more: usize, most: usize) {
     let needed = v.len() + more;
     if needed > v.capacity() {
         let room = needed.max(2 * v.capacity()).max(4).min(most);
         v.reserve_exact(room - v.len());
     }
+}
+
+/// The most bytes that the problems of `rows` rows hold, of which `most` are kept: each with the
+/// `text` bytes of what it says, in a list with room for its block too (`Tallies`), that grows by
+/// [`grow_within`]. While it does, the list before is beside the one that takes its place.
+pub(crate) fn problems_bytes<P>(rows: u64, most: usize, text: usize) -> u64 {
+    let most = widen(most);
+    let problems = most.min(rows);
+    let slots = most.min(problems.saturating_mul(2).max(4));
+    let slot = widen(size_of::<(usize, P)>());
+    problems
+        .saturating_mul(widen(text) + slot)
+        .saturating_add(slots.saturating_mul(slot))
 }
 
 fn oversized(len: u64) -> ReadError {

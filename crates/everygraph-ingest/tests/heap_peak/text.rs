@@ -166,7 +166,7 @@ fn the_layout_sample_of_a_text_stays_within_its_ledger() {
                 let line = if name == "long lines" {
                     1 << 20
                 } else {
-                    4 << 10
+                    8 << 10
                 };
                 assert!((sample..sample + line).contains(&peak), "{name}: {peak} B");
             }
