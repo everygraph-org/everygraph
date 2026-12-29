@@ -26,12 +26,24 @@ header of each script says exactly what it proves.
 | Nightly | `fuzz.yml`, an hour a target; `determinism.yml`, the full grid; `oracle.yml`, the nightly suite and the quality of the communities; in `ci.yml`, the no-OOM sizes, the 32-bit tests of the engine and the performance gate (`gate.yml`, `dev` against the last commit it passed) | GitHub |
 | Weekly | `matrix validation` on the shape `host`; `tier release` | Host, queue |
 | Weekly | Every job of `ci.yml`, with Miri and TSan; `matrix.yml`; the fuzz canary; the Miri run of the `adjacency` corpus | GitHub |
-| The end of a milestone | The whole validation matrix, the mutants of every crate, line coverage | Host |
+| The end of a milestone | The whole validation matrix, the seeded bugs, line coverage | Host |
+| Before a version | All the mutants of each crate that has them, a crate at a time | Host, queue |
 | A release | Every check on the tag; `matrix validation`; the double build (`reproducible.yml`, `-f platforms=manylinux,musllinux,win,macosx`); the wheels and the programs to download (`wheels.yml`). One workflow for all of it is #105 | GitHub |
 
 A branch goes to GitHub only for what no gate of this host runs before the merge:
 `gh workflow run ci.yml --ref BRANCH`, with `-f only=GROUP` (`ready`, `platforms`, `linux`,
 `sanitizers`, `no-oom`), and `-f platform=` and `-f packages=` for the platforms.
+
+## How strict
+
+A check is as strict as its error is hard to see.
+
+- **Full where an error is silent:** results, memory, formats, readers of files, `unsafe`. That is
+  properties, seeded faults, and every mutant of the changed lines where mutants say something. In
+  the kernels, the communities and the queries the oracle does that work ("Mutation testing").
+- **One good example where a person sees the error at once:** words, tables of the terminal, tools.
+- **All the mutants of a crate that has them run once before each version,** a crate at a time, and
+  not each night in part.
 
 ## The long-run queue and the host lock
 
@@ -53,8 +65,8 @@ run. `tools/status.py` shows which job is due.
   that changes the planner, memory accounting or a kernel, `matrix validation --shapes host
   --limit 32G --ops OP…` on the operations that it reaches. One queued job covers every merge
   before it starts.
-- **Mutants** run at the end of a milestone, with the seeded bugs of `docs/close.md` step 8, and
-  else when no other job waits. They cost hours. No pull request waits for them.
+- **Mutants** of a whole crate run before a version ("How strict"); those of changed lines when no
+  other job waits. They cost hours. No pull request waits for them.
 - **`fuzz`** only reproduces a find of `fuzz.yml`.
 
 A missed mutant or a broken guarantee fails its job and becomes a box that day.
@@ -138,7 +150,7 @@ A run gives way to all other work, under a memory limit of its own.
 ```sh
 tools/mutants.sh diff origin/dev         # the product diff of your branch, and its mutant count
 tools/mutants.sh pr 0/1                  # test those mutants (k/n: one shard of n)
-tools/mutants.sh crate everygraph-format # every mutant of a crate: the end of a milestone
+tools/mutants.sh crate everygraph-format # every mutant of a crate: before a version
 tools/mutants.sh file everygraph-io crates/everygraph-io/src/clock.rs  # those of one file
 tools/mutants.sh report                  # the last run as Markdown
 ```
