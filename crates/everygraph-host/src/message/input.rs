@@ -596,6 +596,10 @@ impl<'a> Read<'a> {
                     let way = leave_out(&format!("--ids {ids}"), &format!("ids=\"{ids}\""));
                     return (self.cannot(e).key("column", column.as_str())).ways(vec![way]);
                 }
+                ParquetError::NotParquet => vec![Way::phrase(
+                    "write it as Parquet, with DuckDB, pandas or Polars",
+                    "",
+                )],
                 ParquetError::TwoTypes(_) => vec![Way::phrase(
                     "write the two columns with one type: integers, or text",
                     "",

@@ -519,6 +519,10 @@ fn what_is_no_table_of_edges_in_parquet_is_refused_with_its_way() {
     std::fs::write(dir.join("text.csv"), "from,to\n1,2\n").unwrap();
     std::fs::write(dir.join("cut.parquet"), "PAR1 no footer").unwrap();
     std::fs::write(dir.join("text.parquet"), "1 2\n2 3\n").unwrap();
+    std::fs::create_dir(dir.join("texts")).unwrap();
+    for name in ["a.csv", "b.csv"] {
+        std::fs::write(dir.join("texts").join(name), "from,to\n1,2\n2,3\n").unwrap();
+    }
     let before = std::fs::read_dir(&dir).unwrap().count();
     let cases: &[(&[&str], &str, &str)] = &[
         (
@@ -614,8 +618,14 @@ fn what_is_no_table_of_edges_in_parquet_is_refused_with_its_way() {
         ),
         (
             &["text.parquet"],
-            "it is not a valid Parquet file",
-            "write it again",
+            "Cannot read text.parquet: it is not a Parquet file",
+            "write it as Parquet",
+        ),
+        // Two texts in a folder, whose files are read as Parquet.
+        (
+            &["texts/*"],
+            "Cannot read texts/a.csv: it is not a Parquet file",
+            "write it as Parquet",
         ),
     ];
     for &(args, what, way) in cases {
