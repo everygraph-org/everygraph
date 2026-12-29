@@ -2701,6 +2701,7 @@ Nothing was changed.
   | `smallest_budget_bytes` | The exact smallest budget that would work (P-14), also when it is more than this machine has. Null when it is not known. |
   | `machine_memory_bytes`, `available_bytes` | The machine's memory in all; the free disk (`InsufficientDisk`) or the free memory of the machine. |
   | `holds` | For `OutputExists`, what the file in the way holds: `other graph`; `not ours`; `the input`, the file that the call reads, which no option replaces; or `a file` in the way of a result, whose contents are not looked at. |
+  | `path` | For an error about a file, its path as the command had it: the file that is damaged, that has not what was asked for, or that is in the way. |
   | `column` | For an `InvalidInput` or an `Unsupported` about a column, its name. |
   | `problems` | The first rows that are not valid, each with its `file` and, from 1, its `line` in a text or its `row` in a Parquet file. |
   | `ways_forward` | Each way has the same three keys: `command` (what the command line shows: an option, a command or a phrase), `python` (the same for Python) and `note` (its consequence, possibly empty). It may carry `needs_bytes`. In Python `ways_forward` is a list of objects with these fields. |
@@ -3077,9 +3078,9 @@ The headline of each kind of error, and its exception (the classes are in
 | `UnknownNode` | `ID is not in FILE.` |
 | `Unsupported` | `OPERATION cannot be done on FILE.` |
 | `OutputExists` | `FILE exists and holds another graph.` or `FILE exists and was not written by Everygraph.`; for a result, `FILE exists.`; for an output that is the file that the call reads, by any path or link, `Cannot write FILE: it is the same file as the input, INPUT.`, or `Cannot write FILE: it is first written as FILE.partial, the same file as the input, INPUT.` |
-| `CorruptFile` | `FILE is damaged: REASON.`; for one that was cut, `FILE is damaged: it ends at 1.0 MB, and its contents need 37.0 MB.`; for one that is none, `FILE is not a graph file.`; for one of another format, `Cannot read FILE: an earlier version of Everygraph wrote it.` (or `a later version`); of `compact`, for one that lost its newest commit, `FILE has lost its newest commit, generation 3: the copy would hold nothing of it.` |
+| `CorruptFile` | `FILE is damaged: REASON.`; for an input, `Cannot read FILE: the gzip data is damaged (REASON).` or `it is not a valid Parquet file (REASON)`; for one that was cut, `FILE is damaged: it ends at 1.0 MB, and its contents need 37.0 MB.`; for one that is none, `FILE is not a graph file.`; for one of another format, `Cannot read FILE: an earlier version of Everygraph wrote it.` (or `a later version`); of `compact`, for one that lost its newest commit, `FILE has lost its newest commit, generation 3: the copy would hold nothing of it.` |
 | `IoError` (command line only; in Python the operating system's own `OSError` subclass, with its own text) | `Cannot read FILE: REASON.` or `Cannot write FILE: REASON.`, the reason as the operating system gives it, or `it is a directory`, or `it is a pipe, and only a file can be read` |
-| `UsageError` (command line only; in Python the same case is a `TypeError` or a `ValueError`) | the one thing that is wrong: `Unknown option --memroy: did you mean --memory?` (the same for an algorithm and a command; without the question when no name is within one edit for each three characters), `The memory budget is more than this machine has.` (P-16), `EVERYGRAPH_MEMORY=X is not a size, such as 8GB.`, `run bfs takes the GRAPH first, then the NODE.` |
+| `UsageError` (command line only; in Python the same case is a `TypeError` or a `ValueError`) | the one thing that is wrong: `Unknown option --memroy: did you mean --memory?` (the same for an algorithm and a command; without the question when no name is within one edit for each three characters), `Cannot read FILE: x is asked for as the source and as the target.`, `The memory budget is more than this machine has.` (P-16), `EVERYGRAPH_MEMORY=X is not a size, such as 8GB.`, `run bfs takes the GRAPH first, then the NODE.` |
 | `EverygraphError` (no more specific class) | one sentence of what, for example `Another run of this job is in progress.` |
 
 **A graph file of another version.** A version reads one format. The message has both numbers and
@@ -3459,7 +3460,20 @@ Plain sentences with no symbol, each fixed:
 The table is `docs/api-sketch.md` § 5.4. A refusal (4), an invalid input (3) and a missing
 node (6) have statuses of their own, because a script must tell them apart from a crash or a
 typing error. With `--json`, every outcome also puts exactly one document on standard output
-(S-2).
+(S-2). The help of `ingest` and of `run` ends with them, one line each:
+
+```text
+Exit status
+  0                     done, or a plan that fits
+  1                     a file cannot be read or written, or is in the way
+  2                     the command is wrong, or is not for this graph
+  3                     the input is not valid: its rows, its columns, its weights
+  4                     not enough memory or disk, or a plan that does not fit
+  5                     a file is damaged, or is no graph file
+  6                     no such node
+  130                   stopped by Ctrl-C
+  143                   stopped by SIGTERM
+```
 
 ### 6.5 Tone
 

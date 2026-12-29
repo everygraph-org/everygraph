@@ -460,7 +460,10 @@ fn a_result_is_kept_in_the_graph_file_and_served_from_it() {
     assert!(info["reclaimable_bytes"].as_u64().unwrap() > 0);
     let text = stdout(&run(&dir, &["info", "g.eg"]));
     assert!(!text.contains("columns"), "{text}");
-    assert!(text.contains("  computed so far\n    pagerank"), "{text}");
+    assert!(
+        text.contains("  computed so far, dates in UTC\n    pagerank"),
+        "{text}"
+    );
     assert!(text.contains(" iterations"), "{text}");
 }
 
@@ -929,95 +932,117 @@ fn a_topology_export_writes_each_pair_once() {
     );
 }
 
+/// Each kind of failure has its exit status, one document and a way forward. One that is about
+/// a file names it as `path`: the file that is damaged, that lacks what was asked for, or that
+/// is in the way. Its kind is never that of a wrong option.
 #[test]
-fn every_failure_has_its_exit_status_and_one_document() {
+fn every_failure_has_its_exit_status_and_one_document_that_names_its_file() {
     let dir = graph("commands", "statuses");
-    std::fs::write(dir.join("d.csv"), "from,to\na,b\nb,c\n").unwrap();
-    assert_eq!(run(&dir, &["ingest", "d.csv"]).status.code(), Some(0));
-    std::fs::write(dir.join("not.eg"), "not a graph").unwrap();
-    std::fs::write(dir.join("taken.csv"), "mine").unwrap();
-    let cases: &[(&[&str], u8, &str)] = &[
-        (&["run", "bfs", "g.eg", "zz"], 6, "UnknownNode"),
-        (&["run", "components", "g.eg", "--strong"], 2, "Unsupported"),
-        (
-            &["run", "triangles", "g.eg", "--use-direction"],
-            2,
-            "Unsupported",
-        ),
-        (
-            &["run", "components", "d.eg", "--strong", "--weight", "w"],
-            2,
-            "UsageError",
-        ),
-        (
-            &["run", "pagerank", "g.eg", "--max-hops", "2"],
-            2,
-            "UsageError",
-        ),
-        (
-            &["run", "pagerank", "g.eg", "--damping", "2"],
-            2,
-            "UsageError",
-        ),
-        (&["run", "frobnicate", "g.eg"], 2, "UsageError"),
-        (&["run", "bfs", "g.eg"], 2, "UsageError"),
-        (&["run", "degrees", "missing.eg"], 1, "IoError"),
-        (&["run", "degrees", "not.eg"], 5, "CorruptFile"),
-        (&["info", "missing.eg"], 1, "IoError"),
-        (&["info", "not.eg"], 5, "CorruptFile"),
-        (&["info"], 2, "UsageError"),
-        (&["compact", "missing.eg"], 1, "IoError"),
-        (&["export", "g.eg", "--out", "taken.csv"], 1, "OutputExists"),
-        (
-            &["run", "degrees", "g.eg", "--progress", "fancy"],
-            2,
-            "UsageError",
-        ),
-        (&["run", "degrees", "g.eg", "--json=yes"], 2, "UsageError"),
-        // A column the input lacks is invalid input, as in Python (`docs/api-sketch.md`
-        // § 2.7).
-        (
-            &["ingest", "d.csv", "--weight", "x", "--out", "x.eg"],
-            3,
-            "InvalidInput",
-        ),
-    ];
+    let write = |name: &str, bytes: &[u8]| std::fs::write(dir.join(name), bytes).unwrap();
+    write("d.csv", b"from,to\na,b\nb,c\n");
+    write("w.csv", b"from,to,w\na,b,1\nb,c,-2\n");
+    for args in [
+        &["ingest", "d.csv"][..],
+        &["ingest", "w.csv", "--weight", "w"],
+    ] {
+        assert_eq!(run(&dir, args).status.code(), Some(0));
+    }
+    write("not.eg", b"not a graph");
+    write("taken.csv", b"mine");
+    let whole = std::fs::read(dir.join("d.eg")).unwrap();
+    write("cut.eg", &whole[..9000]);
+    write("cut.csv.gz", b"\x1f\x8b\x08\0\0\0\0\0\0\x03K+");
+    write("damaged.parquet", b"PAR1\0\0\0\0PAR1");
+    write("bytes.csv", b"\0\x01\x02\x03\0\x01\x02\x03");
+    write("empty.csv", b"");
+    write("rows.csv", b"from,to\na,b\nb\n");
+    std::fs::create_dir(dir.join("folder")).unwrap();
+    // The words of the command, then its status, its kind and its file.
+    let of_files = "\
+        run bfs g.eg zz | 6 UnknownNode g.eg
+        run pagerank g.eg --personalize empty.csv | 3 InvalidInput empty.csv
+        run pagerank g.eg --personalize taken.csv | 6 UnknownNode taken.csv
+        run components g.eg --strong | 2 Unsupported g.eg
+        run triangles g.eg --use-direction | 2 Unsupported g.eg
+        run pagerank g.eg --weight x | 2 Unsupported g.eg
+        run pagerank w.eg | 3 InvalidInput w.eg
+        run degrees missing.eg | 1 IoError missing.eg
+        run degrees not.eg | 5 CorruptFile not.eg
+        run degrees d.csv | 5 CorruptFile d.csv
+        run degrees cut.eg | 5 CorruptFile cut.eg
+        run degrees g.eg --out no/such/x.csv | 1 IoError no/such/x.csv
+        run degrees g.eg --out taken.csv | 1 OutputExists taken.csv
+        info missing.eg | 1 IoError missing.eg
+        info not.eg | 5 CorruptFile not.eg
+        compact missing.eg | 1 IoError missing.eg
+        compact cut.eg | 5 CorruptFile cut.eg
+        export g.eg --out taken.csv | 1 OutputExists taken.csv
+        export cut.eg --out e.csv | 5 CorruptFile cut.eg
+        ingest missing.csv | 1 IoError missing.csv
+        ingest cut.csv.gz --out x.eg | 5 CorruptFile cut.csv.gz
+        ingest damaged.parquet --out x.eg | 5 CorruptFile damaged.parquet
+        ingest bytes.csv --out x.eg | 3 InvalidInput bytes.csv
+        ingest empty.csv --out x.eg | 3 InvalidInput empty.csv
+        ingest rows.csv --out x.eg | 3 InvalidInput rows.csv
+        ingest folder --out x.eg | 3 InvalidInput folder
+        ingest d.csv --weight x --out x.eg | 3 InvalidInput d.csv
+        ingest d.csv --source 7 --out x.eg | 3 InvalidInput d.csv
+        ingest d.csv --nodes w.csv --out x.eg | 3 InvalidInput w.csv
+        ingest d.csv --undirected --out d.eg | 1 OutputExists d.eg";
+    let of_options = "\
+        run pagerank g.eg --memory 1 | 4 InsufficientBudget
+        run components d.eg --strong --weight w | 2 UsageError
+        run pagerank g.eg --max-hops 2 | 2 UsageError
+        run pagerank g.eg --damping 2 | 2 UsageError
+        run frobnicate g.eg | 2 UsageError
+        run bfs g.eg | 2 UsageError
+        run degrees g.eg --progress fancy | 2 UsageError
+        run degrees g.eg --json=yes | 2 UsageError
+        run degrees g.eg --out x.foo | 2 UsageError x.foo
+        info | 2 UsageError
+        ingest d.csv --ids text --out x.eg | 2 UsageError
+        ingest d.csv --source to --target to --out x.eg | 2 UsageError d.csv";
+    let cases = |lines: &'static str| {
+        lines.lines().map(|line| {
+            let (words, then) = line.trim().split_once(" | ").unwrap();
+            let mut then = then.split(' ');
+            let status: u8 = then.next().unwrap().parse().unwrap();
+            (words, status, then.next().unwrap(), then.next())
+        })
+    };
+    let kinds = |lines| cases(lines).map(|c| c.2).collect::<BTreeSet<_>>();
+    assert!(kinds(of_files).is_disjoint(&kinds(of_options)));
     // The machine's memory is known where the probe is (Linux): a budget above it is a
     // usage error (P-16).
-    let too_much: &[(&[&str], u8, &str)] = &[(
-        &["run", "degrees", "g.eg", "--memory", "900TB"],
-        2,
-        "UsageError",
-    )];
-    let cases = if cfg!(target_os = "linux") {
-        [cases, too_much].concat()
-    } else {
-        cases.to_vec()
-    };
-    for &(args, status, class) in &cases {
-        let mut with_json = args.to_vec();
-        with_json.push("--json");
-        let out = run(&dir, &with_json);
+    let above = ("run degrees g.eg --memory 900TB", 2, "UsageError", None);
+    let above = cfg!(target_os = "linux").then_some(above);
+    for (words, status, class, path) in cases(of_files).chain(cases(of_options)).chain(above) {
+        let args: Vec<&str> = words.split(' ').collect();
+        let out = run(&dir, &[&args[..], &["--json"]].concat());
         assert_eq!(
             out.status.code(),
             Some(i32::from(status)),
-            "{args:?}: {}",
+            "{words}: {}",
             stderr(&out)
         );
         let doc = document(&out);
-        schema::check("error", &doc).unwrap_or_else(|e| panic!("{args:?}: {e}: {doc}"));
-        assert_eq!(doc["error"], class, "{args:?}");
-        let out = run(&dir, args);
+        schema::check("error", &doc).unwrap_or_else(|e| panic!("{words}: {e}: {doc}"));
+        assert_eq!(doc["error"], class, "{words}: {doc}");
+        assert_eq!(doc["path"].as_str(), path, "{words}: {doc}");
+        let out = run(&dir, &args);
         assert_eq!(out.status.code(), Some(i32::from(status)));
         assert!(
             out.stdout.is_empty(),
-            "{args:?}: an error is on standard error"
+            "{words}: an error is on standard error"
         );
         let text = stderr(&out);
-        assert!(text.starts_with("error: "), "{args:?}: {text}");
+        // An ingest that read its first rows said what they are.
+        let error = text.split("\nerror: ").last().unwrap();
+        let said = error.len() < text.len() && args[0] == "ingest";
+        assert!(said || text.starts_with("error: "), "{words}: {text}");
         assert!(
             text.contains("  Ways forward:\n"),
-            "{args:?}: every error has one (T-5)"
+            "{words}: every error has one (T-5)"
         );
         assert!(text.lines().all(|l| l.chars().count() <= 80), "{text}");
     }
@@ -1667,6 +1692,46 @@ fn the_api_sketch_names_every_operation_and_option_of_the_json_usage() {
     match checked {
         Ok(out) => assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out)),
         Err(e) => eprintln!("no python3 here ({e}): docs/api-sketch.md § 6 was not checked"),
+    }
+}
+
+/// The help of `ingest`, of `run` and of an operation ends with the exit statuses as
+/// `docs/ux-contract.md` § 6.4 has them, which are those of the table of
+/// `docs/api-sketch.md` § 5.4. A status that one of the three loses, or gets, fails here.
+#[test]
+fn the_help_ends_with_the_exit_statuses_of_the_contract() {
+    let docs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs");
+    let section = |file: &str, title: &str| {
+        let text = std::fs::read_to_string(docs.join(file)).unwrap();
+        let (_, after) = text.split_once(title).unwrap();
+        after.split("\n#").next().unwrap().to_owned()
+    };
+    let contract = section("ux-contract.md", "\n### 6.4 Exit status\n");
+    let (_, block) = contract.split_once("```text\n").unwrap();
+    let block = block.split("```").next().unwrap();
+    let table = section("api-sketch.md", "\n### 5.4 Exit status\n");
+    let of_table: Vec<&str> = (table.lines())
+        .filter_map(|line| line.strip_prefix("| ")?.split(' ').next())
+        .filter(|first| first.parse::<u8>().is_ok())
+        .collect();
+    let of_block: Vec<&str> = (block.lines().skip(1))
+        .filter_map(|line| line.split_whitespace().next())
+        .collect();
+    assert_eq!(of_block, of_table);
+    assert_eq!(of_table.len(), 9, "{table}");
+
+    let dir = dir("commands", "help-statuses");
+    for command in [
+        &["ingest", "--help"][..],
+        &["run", "--help"],
+        &["run", "pagerank", "--help"],
+        &["run", "communities", "--help"],
+    ] {
+        let help = stdout(&run(&dir, command));
+        assert!(
+            help.ends_with(&format!("\n\n{block}")),
+            "{command:?}: {help}"
+        );
     }
 }
 
@@ -3234,7 +3299,7 @@ fn masked(text: &str) -> String {
     let mut out = String::new();
     let mut computed = false;
     for line in text.lines() {
-        computed = line == "  computed so far" || (computed && line.starts_with("    "));
+        computed = line.starts_with("  computed so far") || (computed && line.starts_with("    "));
         let mut words: Vec<String> = Vec::new();
         let tokens: Vec<&str> = line.split(' ').collect();
         let mut sized = false;

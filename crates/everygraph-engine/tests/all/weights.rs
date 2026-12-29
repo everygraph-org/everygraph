@@ -669,6 +669,10 @@ fn a_column_that_the_graph_does_not_hold_is_answered_with_the_nearest_it_holds()
     .into();
     let pagerank = &["amount", "value", "pairs"][..];
     let degrees = &["amount", "amounts", "value", "pairs"][..];
+    let unweighted = serde_json::json!([{
+        "change": {"kind": "parameters", "parameters": {"weight": "pairs"}},
+        "note": {"kind": "gives", "words": "each pair weighs 1"},
+    }]);
     for (name, asked, columns, way) in [
         ("pagerank", "amunt", pagerank, Some("amount")),
         ("degrees", "amunt", degrees, Some("amount")),
@@ -683,15 +687,12 @@ fn a_column_that_the_graph_does_not_hold_is_answered_with_the_nearest_it_holds()
         );
         assert_eq!(doc["operation"], name);
         assert_eq!(doc["column"], asked);
-        let ways: Vec<_> = way
-            .into_iter()
-            .map(|c| {
-                serde_json::json!({
-                    "change": {"kind": "parameters", "parameters": {"weight": c}},
-                    "note": {"kind": "none"},
-                })
-            })
-            .collect();
+        let ways = way.map_or(unweighted.clone(), |c| {
+            serde_json::json!([{
+                "change": {"kind": "parameters", "parameters": {"weight": c}},
+                "note": {"kind": "none"},
+            }])
+        });
         assert_eq!(
             doc["cause"],
             serde_json::json!({
@@ -705,7 +706,7 @@ fn a_column_that_the_graph_does_not_hold_is_answered_with_the_nearest_it_holds()
     let cause = &document(plan.refusal().unwrap())["cause"];
     assert_eq!(
         (&cause["columns"], &cause["ways"]),
-        (&serde_json::json!([]), &serde_json::json!([]))
+        (&serde_json::json!([]), &unweighted)
     );
 }
 

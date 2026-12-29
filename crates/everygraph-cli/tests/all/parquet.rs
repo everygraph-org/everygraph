@@ -620,10 +620,19 @@ fn what_is_no_table_of_edges_in_parquet_is_refused_with_its_way() {
     ];
     for &(args, what, way) in cases {
         let out = run(&dir, &[&["ingest"], args, &["--json"]].concat());
-        assert_eq!(out.status.code(), Some(3), "{args:?}: {}", stderr(&out));
+        let (status, class) = match what {
+            "it is not a valid Parquet file" => (5, "CorruptFile"),
+            _ => (3, "InvalidInput"),
+        };
+        assert_eq!(
+            out.status.code(),
+            Some(status),
+            "{args:?}: {}",
+            stderr(&out)
+        );
         let refusal = document(&out);
         schema::check("error", &refusal).unwrap_or_else(|e| panic!("{e}: {refusal}"));
-        assert_eq!(refusal["error"], "InvalidInput", "{refusal}");
+        assert_eq!(refusal["error"], class, "{refusal}");
         let message = refusal["message"].as_str().unwrap().replace('\\', "/");
         assert!(message.contains(what), "{args:?}: {message}");
         let text = stderr(&out)

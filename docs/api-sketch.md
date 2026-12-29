@@ -484,12 +484,12 @@ forward as code to copy, and what state things are in. Its attributes hold the s
 |---|---|---|---|---|
 | `InsufficientBudget` | | An operation does not fit the memory budget: before any work, or at a checkpoint of the run (`when` is then `"checkpoint"`, `docs/ux-contract.md` P-22). | `step`, `needs_bytes`, `budget_bytes`, `smallest_budget_bytes` (`None` when it is not known, as before the last count of `communities`), `when` | 4 |
 | `InsufficientDisk` | | The scratch or output directory lacks room for the plan, or the disk fills during a run. | `step`, `needs_bytes`, `available_bytes`, `path` | 4 |
-| `InvalidInput` | | The input cannot be read as described: a row with the wrong number of fields, a value that is not of its column's type, a missing column, a file with no bytes. Or a weight is negative, NaN or infinite where an operation needs weights (§ 2.13). | `problems` (each with `file`, `line`, `problem`, `column`, `excerpt`), `invalid_rows`, `rows_checked`; for a weight, `column` | 3 |
+| `InvalidInput` | | The input cannot be read as described: a row with the wrong number of fields, a value that is not of its column's type, a missing column, a file with no bytes. A damaged input is a `CorruptFile`. Or a weight is negative, NaN or infinite where an operation needs weights (§ 2.13). | `problems` (each with `file`, `line`, `problem`, `column`, `excerpt`), `invalid_rows`, `rows_checked`; for a column, `column`; `path` | 3 |
 | `InvalidExpression` | `ValueError` | A filter does not parse, or names a column that the graph lacks. `g.filter()` itself raises it (planned #1037). | `expression`, `position` | 2 |
 | `UnknownNode` | `LookupError` | A call about one node names an identifier that is not in the graph or the view. | `node` | 6 |
 | `Unsupported` | | The operation is not defined for this graph (`strong=True` or `use_direction=True` on an undirected graph, a weight column that it lacks, a window without a time column), the file is of a kind that is not read, or a size guard stops a conversion. | `operation`, `reason` | 2 |
 | `OutputExists` | `FileExistsError` | The output path holds a file that is not to be replaced (below). Before any work. | `path`, `holds` (`"other graph"`, `"not ours"` or `"the input"`) | 1 |
-| `CorruptFile` | | A graph file is damaged where a call reads it, is no graph file, or has a format that this version does not read. Each block of the file is checked at its first read, so the error comes at any point of a call, and no number of a damaged block is given. | `path`, `section` | 5 |
+| `CorruptFile` | | An input is damaged: compressed data that ends early, a Parquet file that is not valid. Or a graph file is damaged where a call reads it, is no graph file, or has a format that this version does not read. Each block of the file is checked at its first read, so the error comes at any point of a call, and no number of a damaged block is given. | `path`, `section` | 5 |
 
 A second writer on a graph file, or a second run of the same job, is refused with an
 `EverygraphError` of no more specific class, exit status 1. It becomes `ResourceBusy`,
@@ -507,6 +507,13 @@ nothing was written); `kept` (the phases that a failure keeps, with `path` and `
 `None`); and `machine_memory_bytes`. `smallest_budget_bytes` is the smallest budget that
 works, also when this machine has less, or `None` where it is not known: `ways_forward` then
 has a budget that is enough and the least to try.
+
+**An error about a file has its `path`:** `CorruptFile`, `InvalidInput`, `OutputExists` and
+`InsufficientDisk`, an `Unsupported` or an `UnknownNode` about a graph in a file, and an error of
+the operating system. The class says whose fault it is: a file that is damaged is a `CorruptFile`;
+one that can be read, and has not the rows, the columns or the weights that the call needs, is an
+`InvalidInput`; and what no file could satisfy, such as one column as the source and as the target,
+is a wrong argument, a `ValueError`.
 
 **Files that exist.** No file is replaced without `overwrite=True` or `--overwrite`:
 
@@ -981,7 +988,7 @@ Graph in memory · 68,304 nodes · 999,962 edges
 same (planned #464).
 
 ```text
-transfers.eg · 9.3 GB · created 2026-12-28 from transfers.csv
+transfers.eg · 9.3 GB · created 2026-12-28 UTC from transfers.csv
 
   nodes       212,418,907
   edges     1,830,397,917 between 964,120,338 pairs · directed
@@ -993,7 +1000,7 @@ transfers.eg · 9.3 GB · created 2026-12-28 from transfers.csv
   format    0.2: a later version may not open this file; keep your data
   checked   each block of 4.1 kB, when a run first reads it
 
-  computed so far
+  computed so far, dates in UTC
     pagerank  850 MB · 15 iterations · 41 s · 2026-12-28 · 3 min ago
 ```
 
@@ -2187,7 +2194,7 @@ puts its document on standard output.
 | 2 | Usage: the command could not be understood or cannot be honoured. An unknown command or option, a missing argument (`UsageError`), a budget larger than the machine's memory, a filter that does not parse (`InvalidExpression`), or what the graph or the file does not support (`Unsupported`). |
 | 3 | The input is not valid (`InvalidInput`): rows that cannot be read, a column that it lacks, or a weight that is negative, NaN or infinite where an operation needs weights. |
 | 4 | Refused for lack of memory or disk (`InsufficientBudget`, `InsufficientDisk`), or the disk fills during a run. Also a dry run whose plan does not fit. |
-| 5 | A graph file is damaged, is not one or has the format of another version (`CorruptFile`), or `everygraph verify` found a problem or a lost commit. |
+| 5 | A file is damaged, an input or a graph file, or a graph file is not one or has the format of another version (`CorruptFile`), or `everygraph verify` found a problem or a lost commit. |
 | 6 | No such node: an identifier that is not in the graph or the view (`UnknownNode`). |
 | 130 | Stopped by `Ctrl-C` (SIGINT). |
 | 143 | Stopped by SIGTERM. |

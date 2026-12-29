@@ -270,7 +270,7 @@ def test_a_refusal_of_any_class_becomes_its_exception_never_a_key_error():
     io = {"schema": 1, "error": "IoError", "message": "No such file: n.txt", "path": "n.txt",
           "ways_forward": [], "changed": False}
     os_error = _errors.from_document(io, written=False, machine_memory=None)
-    assert isinstance(os_error, OSError) and os_error.filename == "n.txt"
+    assert isinstance(os_error, OSError) and os_error.path == "n.txt"
     assert _errors.to_dict(os_error)["error"] == "IoError"
     unknown = {**usage, "error": "SomethingNew", "message": "A new kind of failure."}
     error = _errors.from_document(unknown, written=False, machine_memory=None)

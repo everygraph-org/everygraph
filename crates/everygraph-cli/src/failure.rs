@@ -27,6 +27,20 @@ use crate::machine::Limits;
 use crate::output;
 use crate::render::WIDTH;
 
+/// The exit statuses as the help of `ingest` and of `run` lists them (§ 6.4).
+pub(crate) const EXIT_STATUSES: &str = "
+Exit status
+  0                     done, or a plan that fits
+  1                     a file cannot be read or written, or is in the way
+  2                     the command is wrong, or is not for this graph
+  3                     the input is not valid: its rows, its columns, its weights
+  4                     not enough memory or disk, or a plan that does not fit
+  5                     a file is damaged, or is no graph file
+  6                     no such node
+  130                   stopped by Ctrl-C
+  143                   stopped by SIGTERM
+";
+
 /// Exit status 1: failed for a reason not listed below (§ 6.4).
 pub(crate) const FAILED: u8 = 1;
 /// Exit status 2: the command line cannot be understood or honoured.
@@ -71,6 +85,27 @@ impl Failure {
             stopped: false,
             full: false,
         }))
+    }
+
+    /// The failure of `message`, with the exit status of its class (`docs/api-sketch.md` § 5.4).
+    pub(crate) fn of_class(message: Message) -> Self {
+        let status = match message.class {
+            "UsageError" | "Unsupported" => USAGE,
+            "InvalidInput" => INVALID,
+            "InsufficientBudget" | "InsufficientDisk" => NO_MEMORY,
+            "CorruptFile" => DAMAGED,
+            "UnknownNode" => UNKNOWN_NODE,
+            _ => FAILED,
+        };
+        Self::of(message, status)
+    }
+
+    /// The error is about the file at `path`: the document says so, unless it names another.
+    pub(crate) fn about(mut self, path: &Path) -> Self {
+        let keys = &mut self.0.message.keys;
+        keys.entry("path")
+            .or_insert_with(|| path.display().to_string().into());
+        self
     }
 
     /// A clean stop, whose block is printed already: nothing more is printed, and the
@@ -287,16 +322,21 @@ pub(crate) fn is_graph(path: &Path) -> bool {
 pub(crate) fn read(asked: &Asked, limits: Limits, e: BuildError) -> Failure {
     match e {
         BuildError::Budget(refused) => memory("The read", limits, &refused),
-        e => build(asked, limits, false, e),
+        e => build(asked, limits, None, e),
     }
 }
 
 /// A failure of the build that was `asked` for within `limits`. A reservation that the
-/// ledger refused is a refusal at a checkpoint: the build has started (P-22). `in_memory`
-/// says that its scratch is held there (P-18).
-pub(crate) fn build(asked: &Asked, limits: Limits, in_memory: bool, e: BuildError) -> Failure {
+/// ledger refused is a refusal at a checkpoint: the build has started (P-22). `scratch` is
+/// the folder of its scratch files, and whether memory holds it (P-18); `None` before the job.
+pub(crate) fn build(
+    asked: &Asked,
+    limits: Limits,
+    scratch: Option<(&Path, bool)>,
+    e: BuildError,
+) -> Failure {
     if let Some(message) = message::invalid_input(&e, asked, limits.0) {
-        return Failure::of(message, INVALID);
+        return Failure::of_class(message);
     }
     let e = match unread(e, asked) {
         Ok((path, e)) => return io("read", &path, &e),
@@ -306,12 +346,22 @@ pub(crate) fn build(asked: &Asked, limits: Limits, in_memory: bool, e: BuildErro
         BuildError::Budget(refused)
         | BuildError::Text(TextError::Budget(refused))
         | BuildError::Memory(MemoryError::Budget(refused)) => {
+            let in_memory = scratch.is_some_and(|(_, in_memory)| in_memory);
             overrun("ingest", limits, &refused, None, in_memory)
         }
         BuildError::Threads(e) => threads(&e),
-        BuildError::Scratch(e) => io("write", Path::new("the scratch files"), &e),
-        BuildError::ScratchRead(e) => io("read", Path::new("the scratch files"), &e),
+        BuildError::Scratch(e) => io_of_scratch("write", scratch, &e),
+        BuildError::ScratchRead(e) => io_of_scratch("read", scratch, &e),
         other => internal(&format!("The build failed: {other}.")),
+    }
+}
+
+/// An operating-system error on the files of `scratch`, whose folder the document names.
+fn io_of_scratch(verb: &str, scratch: Option<(&Path, bool)>, e: &io::Error) -> Failure {
+    let failure = io(verb, Path::new("the scratch files"), e);
+    match scratch {
+        Some((folder, _)) => failure.key("path", folder.display().to_string()),
+        None => failure,
     }
 }
 
@@ -410,20 +460,19 @@ pub(crate) fn refused(r: &Refusal, asked: PythonCall<'_>, graph: &Path) -> Failu
 
 /// [`refused`], with the error document of `r` as given.
 pub(crate) fn refusal(r: &Refusal, document: &Value, graph: &Path) -> Failure {
-    let status = match r.error {
-        "InsufficientBudget" => NO_MEMORY,
-        "UsageError" | "Unsupported" => USAGE,
-        "InvalidInput" => INVALID,
-        _ => FAILED,
-    };
-    let graph = graph.display().to_string();
+    let path = graph.display().to_string();
     let refused = message::Refused {
         document,
         held_elsewhere: None,
         operation: r.operation,
-        graph: &graph,
+        graph: &path,
     };
-    Failure::of(message::refused(Surface::Command, &refused), status)
+    let failure = Failure::of_class(message::refused(Surface::Command, &refused));
+    match r.error {
+        // Of what the graph has or lacks; the others are of the budget and the options.
+        "InvalidInput" | "Unsupported" => failure.about(graph),
+        _ => failure,
+    }
 }
 
 #[cfg(test)]
@@ -467,7 +516,7 @@ mod tests {
             BuildError::Text(TextError::Budget(refused)),
             BuildError::Memory(MemoryError::Budget(refused)),
         ] {
-            let failure = super::build(input, limits, false, e);
+            let failure = super::build(input, limits, None, e);
             let text = failure.text(Style::PLAIN);
             let doc = checked(failure);
             assert_eq!(doc["when"], "checkpoint", "{doc}");

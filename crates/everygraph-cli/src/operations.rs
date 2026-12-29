@@ -22,6 +22,7 @@ use everygraph_kernels::operation::{Literal, Param, Type, Value};
 use serde_json::{Value as Json, json};
 
 use crate::args;
+use crate::failure::EXIT_STATUSES;
 use crate::render::{WIDTH, wrap};
 
 /// The commands that take an operation.
@@ -551,6 +552,7 @@ pub(crate) fn help(listing: &[Listed], verb: Verb) -> String {
         }
     }
     text.push_str("\nShort forms: -o for --out, -m for --memory, -t for --threads.\n");
+    text.push_str(EXIT_STATUSES);
     text
 }
 

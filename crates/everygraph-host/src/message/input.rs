@@ -217,9 +217,38 @@ fn again(what: &str) -> Way {
 }
 
 /// Why the build that was `asked` for in `budget` bytes refuses its input, `e`, on both
-/// surfaces; `None` for an error that is not of the input: the budget, the disk, the scratch.
+/// surfaces, with the path of the file; `None` for an error that is not of the input: the
+/// budget, the disk, the scratch. Its class tells a damaged file (`CorruptFile`) from one that
+/// has not what was asked for (`InvalidInput`), and both from options that no file can satisfy
+/// (`UsageError`).
 #[must_use]
 pub fn invalid_input(e: &BuildError, asked: &Asked, budget: u64) -> Option<Message> {
+    let mut message = refused_input(e, asked, budget)?;
+    let of_text = |e: &TextError| match e {
+        TextError::Damaged { .. } => "CorruptFile",
+        TextError::SameColumn(_) => "UsageError",
+        _ => "InvalidInput",
+    };
+    let of_parquet = |e: &ParquetError| match e {
+        ParquetError::InvalidInput(_) => "CorruptFile",
+        ParquetError::SameColumn(_) => "UsageError",
+        _ => "InvalidInput",
+    };
+    let (class, path) = match e {
+        BuildError::Text(e) => (of_text(e), None),
+        BuildError::Parquet(ParquetError::InFile { file, cause }) => {
+            (of_parquet(cause), Some(file))
+        }
+        BuildError::Parquet(e) => (of_parquet(e), None),
+        _ => ("InvalidInput", None),
+    };
+    message.class = class;
+    let path = path.map_or_else(|| asked.path.display().to_string(), String::clone);
+    Some(message.key("path", path))
+}
+
+/// [`invalid_input`], before its class and its path.
+fn refused_input(e: &BuildError, asked: &Asked, budget: u64) -> Option<Message> {
     let read = Read::of(asked, budget, e);
     Some(match e {
         BuildError::Text(TextError::Budget(_) | TextError::Read(_)) => return None,

@@ -133,7 +133,7 @@ fn refuse_lost(path: &Path) -> Result<(), Failure> {
         ("--drop-lost", "copy what the file reads as, without it"),
     ];
     Err(Failure::new("CorruptFile", headline, failure::DAMAGED)
-        .key("path", shown)
+        .about(path)
         .why(
             lost.notes
                 .iter()
@@ -167,6 +167,7 @@ fn run(path: &Path, args: &Args, common: &Common) -> Result<u8, Failure> {
                 format!("Another program is writing {}.", path.display()),
                 failure::FAILED,
             )
+            .about(path)
             .ways(vec![(
                 "run the same command again once it has finished".into(),
                 String::new(),

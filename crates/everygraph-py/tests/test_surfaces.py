@@ -269,6 +269,62 @@ def test_each_error_is_the_same_error_on_both_surfaces(tmp_path):
             [w["command"] for w in by_python["ways_forward"]], words
 
 
+def test_each_error_about_a_file_has_its_path_on_both_surfaces(tmp_path, monkeypatch):
+    """The file that is damaged, that lacks what was asked for, or that is in the way: `path`
+    of the error document and of the exception, an `OSError` too. The
+    kind of an error of the file is never that of a wrong option, a `ValueError`."""
+    monkeypatch.chdir(tmp_path)
+    write = lambda name, content: pathlib.Path(name).write_bytes(content)  # noqa: E731
+    write("d.csv", b"from,to\na,b\nb,c\n")
+    write("w.csv", b"from,to,w\na,b,1\nb,c,-2\n")
+    write("cut.csv.gz", gzip.compress(b"from,to\na,b\n")[:-9])
+    write("damaged.parquet", b"PAR1" + bytes(4) + b"PAR1")
+    write("empty.csv", b"")
+    write("rows.csv", b"from,to\na,b\nb\n")
+    write("taken.csv", b"mine")
+    for args in (["d.csv", "--undirected"], ["w.csv", "--weight", "w"]):
+        assert command(tmp_path, "ingest", *args).returncode == 0
+    write("cut.eg", pathlib.Path("d.eg").read_bytes()[:9000])
+    g, w = eg.open("d.eg"), eg.open("w.eg")
+    quiet = {"progress": False}
+    cases = [
+        (eg.CorruptFile, "cut.csv.gz", "ingest cut.csv.gz --out x.eg", lambda: eg.read("cut.csv.gz", **quiet)),
+        (eg.CorruptFile, "damaged.parquet", "ingest damaged.parquet --out x.eg",
+         lambda: eg.read("damaged.parquet", **quiet)),
+        (eg.CorruptFile, "cut.eg", "info cut.eg", lambda: eg.open("cut.eg")),
+        (eg.CorruptFile, "d.csv", "info d.csv", lambda: eg.open("d.csv")),
+        (eg.InvalidInput, "empty.csv", "ingest empty.csv --out x.eg", lambda: eg.read("empty.csv", **quiet)),
+        (eg.InvalidInput, "rows.csv", "ingest rows.csv --out x.eg", lambda: eg.read("rows.csv", **quiet)),
+        (eg.InvalidInput, "d.csv", "ingest d.csv --weight x --out x.eg",
+         lambda: eg.read("d.csv", weight="x", **quiet)),
+        (eg.InvalidInput, "w.eg", "run pagerank w.eg", lambda: w.pagerank(**quiet)),
+        (eg.Unsupported, "d.eg", "run components d.eg --strong", lambda: g.components(strong=True, **quiet)),
+        (eg.Unsupported, "d.eg", "run pagerank d.eg --weight x", lambda: g.pagerank(weight="x", **quiet)),
+        (eg.UnknownNode, "d.eg", "run bfs d.eg zz", lambda: g.bfs("zz", **quiet)),
+        (eg.OutputExists, "taken.csv", "run degrees d.eg --out taken.csv",
+         lambda: g.degrees(**quiet).write("taken.csv")),
+        (FileNotFoundError, "missing.csv", "ingest missing.csv", lambda: eg.read("missing.csv", **quiet)),
+        (FileNotFoundError, "missing.eg", "info missing.eg", lambda: eg.open("missing.eg")),
+        (FileNotFoundError, "no/such.csv", "run degrees d.eg --out no/such.csv",
+         lambda: g.degrees(**quiet).write("no/such.csv")),
+    ]
+    for kind, path, words, call in cases:
+        document = json.loads(command(tmp_path, *words.split(), "--json").stdout)
+        with pytest.raises(kind) as raised:
+            call()
+        error = raised.value
+        assert document["path"] == path, words
+        assert (error.path, isinstance(error, ValueError)) == (path, False), words
+        if isinstance(error, eg.EverygraphError):
+            assert (document["error"], error.to_dict()["path"]) == (kind.__name__, path)
+    # A graph in memory is no file, and options that no file can satisfy are a wrong argument.
+    with pytest.raises(eg.UnknownNode) as raised:
+        eg.read("d.csv", **quiet).bfs("zz", **quiet)
+    assert not hasattr(raised.value, "path")
+    with pytest.raises(ValueError, match="source and as the target"):
+        eg.read("d.csv", source="to", target=2, **quiet)
+
+
 # Tables as a user may have them: names of columns and nodes that are not UTF-8, wide, quoted
 # or an instruction to a terminal, comments, positions, each option, and each way in which one
 # is refused. What it holds, the arguments of `eg.read`, and whether it is read.
@@ -298,7 +354,6 @@ TABLES = {
     "no header": ("1 2 3\n", {"weight": "w"}, False),
     "no such position": ("1 2 3\n", {"weight": 7}, False),
     "one column": ("a\nb\n", {}, False),
-    "one column twice": ("a,b\n1,2\n", {"source": "a", "target": 1}, False),
     "no column left": ("a,b\n1,2\n", {"weight": "a", "time": "b"}, False),
     "a weight that is the time": ("a,b,c\n1,2,3\n", {"weight": "c", "time": "c"}, False),
     "empty": ("", {}, False),
@@ -385,6 +440,7 @@ def test_a_table_is_refused_in_the_same_words_on_both_surfaces(tmp_path, monkeyp
     assert printed.returncode == 3, printed.stderr
     document = json.loads(command(tmp_path, *words, "--out", "g.eg", "--json").stdout)
     validate(document, "urn:everygraph:schema:error:1")
+    assert document["path"] == str(path)
     with pytest.raises(eg.InvalidInput) as raised:
         eg.read(path, **asked, out="g.eg", progress=False)
     said = raised.value.to_dict()

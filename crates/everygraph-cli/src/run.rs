@@ -958,7 +958,7 @@ fn lookup<S: ByteSource>(nodes: &Nodes<'_, S>, text: &str, graph: &Path) -> Resu
         .map_err(|e| graph::dictionary_error(graph, &e))?;
     found.map(everygraph_core::NodeId::get).ok_or_else(|| {
         let message = message::unknown_node(text, &graph.display().to_string(), None);
-        Failure::of(message, failure::UNKNOWN_NODE).on_existing_file()
+        (Failure::of_class(message).about(graph)).on_existing_file()
     })
 }
 
@@ -1025,11 +1025,10 @@ fn kernel_failure(
 ) -> Failure {
     match e {
         RunError::Unsupported(why) => {
-            let graph = graph.display().to_string();
+            let name = graph.display().to_string();
             let why = message::cannot(why);
-            let message =
-                message::unsupported(Surface::Command, op.name(), &graph, why, Vec::new());
-            Failure::of(message, failure::USAGE).on_existing_file()
+            let message = message::unsupported(Surface::Command, op.name(), &name, why, Vec::new());
+            (Failure::of_class(message).about(graph)).on_existing_file()
         }
         RunError::Threads(e) => failure::threads(&e),
         // Nothing asks for it: a signal ends the process.

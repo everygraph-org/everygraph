@@ -613,7 +613,7 @@ pub(crate) fn not_written(
 pub(crate) fn format_of(path: &Path) -> Result<Format, Failure> {
     Format::of(path).ok_or_else(|| {
         let message = message::no_format(path);
-        Failure::of(message, failure::USAGE)
+        Failure::of_class(message).about(path)
     })
 }
 

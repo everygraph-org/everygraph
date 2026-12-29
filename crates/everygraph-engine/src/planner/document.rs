@@ -167,6 +167,12 @@ pub(super) fn unsupported(call: &Call, graph: &GraphFacts, cannot: CannotRun) ->
         let set = set.iter().map(|&(name, value)| (name, value.into()));
         with(set.collect(), WayNote::Gives(gives))
     };
+    let unweighted = || {
+        instead(
+            &[("weight", Literal::Choice("pairs"))],
+            "each pair weighs 1",
+        )
+    };
     let mut ways = Vec::new();
     let mut columns = Vec::new();
     match cannot {
@@ -180,10 +186,7 @@ pub(super) fn unsupported(call: &Call, graph: &GraphFacts, cannot: CannotRun) ->
                     "64-bit state, which holds weights farther apart",
                 ));
             }
-            ways.push(instead(
-                &[("weight", Literal::Choice("pairs"))],
-                "each pair weighs 1",
-            ));
+            ways.push(unweighted());
         }
         CannotRun::NoProperty => {
             columns = weights::others(call, graph);
@@ -195,6 +198,8 @@ pub(super) fn unsupported(call: &Call, graph: &GraphFacts, cannot: CannotRun) ->
             {
                 let set = vec![(p.name, Arg::Text(nearest.clone()))];
                 ways.push(with(set, WayNote::None));
+            } else {
+                ways.push(unweighted());
             }
         }
         _ => {}

@@ -33,7 +33,7 @@ use serde_json::{Map, Value, json};
 use clap::builder::{PossibleValuesParser, TypedValueParser};
 
 use crate::args::Common;
-use crate::failure::{self, Failure};
+use crate::failure::{self, EXIT_STATUSES, Failure};
 use crate::machine::{self, Machine, RanOn};
 use crate::output;
 use crate::plan::{IngestPlan, request};
@@ -43,7 +43,7 @@ use crate::stop::{self, Reason};
 
 /// What was asked.
 #[derive(Debug, clap::Args)]
-#[command(override_help = HELP)]
+#[command(override_help = format!("{HELP}{EXIT_STATUSES}"))]
 pub(crate) struct Args {
     #[arg(value_name = "FILE")]
     pub(crate) input: PathBuf,
@@ -205,7 +205,7 @@ fn run(args: &Args, machine: &planner::Machine) -> Result<u8, Failure> {
     let mut prepared = build::prepare(&read, &opening).map_err(|e| match e {
         PrepareError::Open(path, e) => failure::io("read", &path, &e),
         PrepareError::Read(e) => failure::read(&read, limits, e),
-        PrepareError::Refused(message) => Failure::of(*message, failure::INVALID),
+        PrepareError::Refused(message) => Failure::of_class(*message),
     })?;
     let output = args
         .common
@@ -264,7 +264,7 @@ fn run(args: &Args, machine: &planner::Machine) -> Result<u8, Failure> {
     // An ingest says each phase it ends, also when it is short.
     let lines = Lines::new(err.progress(args.common.plain()), true);
     let job = Job::open(&root, &spec, &lines).map_err(|e| match e {
-        JobError::Busy(_) => Failure::of(message::busy(), failure::FAILED),
+        JobError::Busy(_) => Failure::of(message::busy(), failure::FAILED).about(&output),
         JobError::Io { path, error } => failure::io("write", &path, &error),
         // Stopped while the kept work was checked: nothing changed.
         JobError::Stopped(left) => {
@@ -563,7 +563,8 @@ impl Run<'_> {
             }
             WriteError::Build(e) => {
                 let limits = (self.plan.budget(), self.plan.machine_memory());
-                failure::build(&self.args.asked(), limits, self.job.in_memory(), e)
+                let scratch = (self.job.dir(), self.job.in_memory());
+                failure::build(&self.args.asked(), limits, Some(scratch), e)
             }
             WriteError::Io { path, error } => failure::io("write", &path, &error),
         };

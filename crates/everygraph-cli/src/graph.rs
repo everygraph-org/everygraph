@@ -156,6 +156,7 @@ pub(crate) fn container_error(path: &Path, e: &ContainerError) -> Failure {
             format!("{file} holds no graph."),
             failure::DAMAGED,
         )
+        .about(path)
         .ways(vec![(
             command("verify", &file, &[]),
             "what the file holds".into(),
