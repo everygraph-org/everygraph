@@ -389,10 +389,19 @@ impl<'a> Read<'a> {
         Some((lines, Way::new(&command, &asked.again(), &note)))
     }
 
-    /// The ways past a first line that names too few columns, `Sales 2026;;;`, where the line under
-    /// it may name them with figures, `from;to;2025;2026`, or be a row.
+    /// The ways past a first line that is a title of rows: one where what is under it says whether
+    /// it names the columns, else one for each answer (`from;to;2025;2026`).
     fn below_first_line(&self) -> Vec<Way> {
         let lines = self.asked.text.skip_lines + 1;
+        let under = self.table_of(|asked| asked.text.skip_lines = lines);
+        if let Some((asked, then)) = under
+            && then.layout.first_line == FirstLine::Sure
+            && then.invalid() == 0
+        {
+            let note = format!("its table starts on line {}", lines + 1);
+            let command = format!("--skip-lines {lines}");
+            return vec![Way::new(&command, &asked.again(), &note)];
+        }
         let read = |header, note: &str| {
             let (asked, then) = self.table_of(|asked| {
                 asked.text.skip_lines = lines;
@@ -1066,7 +1075,12 @@ impl<'a> Read<'a> {
             note: self.forms(summary),
             ..again(&fix)
         }];
-        let table = self.other_table(true);
+        // A first line with no row like it is a title, but where its words are those of a header.
+        let has_ends = (self.layout.as_ref()).is_some_and(Layout::names_direction);
+        let is_title = summary.rows == 0 && !has_ends;
+        let table = is_title.then(|| self.below_first_line());
+        let table = table.filter(|ways| !ways.is_empty());
+        let table = table.unwrap_or_else(|| self.other_table(true));
         if !table.is_empty() {
             ways.splice(0..0, table);
         } else if neighbours(summary) {

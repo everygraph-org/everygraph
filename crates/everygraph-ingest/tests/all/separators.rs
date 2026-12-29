@@ -1006,6 +1006,27 @@ fn a_table_is_read_by_its_separator_or_refused_with_each_that_it_may_have() {
             Edges("anna>bruno ; bruno>carla"),
         ),
         (
+            "blanks, a text in quotes that ends with a backslash",
+            "anna bruno \"C:\\, D:\\\"\n\
+            bruno carla \"E:\\, F:\\\"\n",
+            &[],
+            Edges("anna>bruno ; bruno>carla"),
+        ),
+        (
+            "tab, a name that ends with a comma",
+            "Rossi Inc.,\tVerdi\n\
+            Verdi\tNeri\n",
+            &[],
+            Edges("Rossi Inc.,>Verdi ; Verdi>Neri"),
+        ),
+        (
+            ", names that start with an apostrophe",
+            "'Ndrina,'Ntoni\n\
+            'Ntoni,'Nuccio\n",
+            &[],
+            Edges("'Ndrina>'Ntoni ; 'Ntoni>'Nuccio"),
+        ),
+        (
             "R, every text in quotes",
             "\"from\" \"to\" \"note\"\n\
             \"anna\" \"bruno\" \"hello, world\"\n\

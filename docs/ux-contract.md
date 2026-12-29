@@ -3331,11 +3331,11 @@ Nothing was written.
   lines are one by it.
 - **M-14** What a file leaves open is refused before the read, with an option for each answer and
   what the first value is by it, or the columns by each separator. The headline names those
-  separators only. Where the first line has few of
-  the names, each that makes a table is offered: a title, a header, an edge. One that has no
-  answer among the options names the program that wrote it, and what to change there. A mark that
-  a title alone has is no answer: the way is `--skip-lines N`, with `--separator` where the table
-  below does not say its own.
+  separators only. Where the first line has few of the names, each that makes a table is offered: a
+  title, a header, an edge. One that has no answer among the options names the program that wrote
+  it, and what to change there. A mark that a title alone has is no answer: the way is
+  `--skip-lines N`, with `--separator` where the table below does not say its own. So is a first
+  line that was taken for a header, where no line under it is a row and each is one without it.
 
 ```text
 error: Cannot read sales.csv: amount has 1.500, which is 1500 or 1.5.
