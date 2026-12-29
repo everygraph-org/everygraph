@@ -6,7 +6,9 @@ use std::collections::BTreeMap;
 
 use everygraph_map::egmap::{Node, Region, Tile};
 
-use crate::support::labels::{self, Rect, boxed, covers, enters, overlap, pixels, short};
+use crate::support::labels::{
+    self, Label, Rect, Says, Stand, boxed, covers, enters, overlap, pixels, short,
+};
 
 /// How many zooms the closest view of a map is past its last tiles (§ 3.1).
 pub const CLOSER: u8 = 4;
@@ -14,27 +16,23 @@ pub const CLOSER: u8 = 4;
 /// What some tiles of one zoom draw: each entity once.
 #[derive(Default)]
 pub struct View {
-    /// The regions, with the lines of the deepest of the tiles that they came from.
-    pub regions: BTreeMap<u32, (Region, Vec<(String, u8)>)>,
+    /// The regions, with the names on their labels.
+    pub regions: BTreeMap<u32, (Region, String)>,
     /// The nodes, with their names.
     pub nodes: BTreeMap<u32, (Node, String)>,
 }
 
 impl View {
-    /// Adds what `t` holds. An entity is the same in every tile, and of two tiles one has the
-    /// lines of the other, and maybe more.
+    /// Adds what `t` holds. An entity is the same in every tile.
     pub fn add(&mut self, t: &Tile) {
-        for (i, g) in t.regions.iter().enumerate() {
-            let mut lines: Vec<(String, u8)> = (t.lines.iter())
-                .filter(|l| l.region as usize == i)
-                .map(|l| (t.strings[l.text as usize].clone(), l.z_on))
-                .collect();
-            let (before, had) = self.regions.entry(g.id).or_insert((*g, Vec::new()));
-            assert_eq!(before, g, "two records of a region");
-            if had.len() < lines.len() {
-                std::mem::swap(had, &mut lines);
-            }
-            assert!(had.starts_with(&lines), "{}: {had:?} {lines:?}", g.id);
+        for g in &t.regions {
+            let name = &t.strings[g.name as usize];
+            let found = self.regions.entry(g.id).or_insert((*g, name.clone()));
+            let same = Region {
+                name: found.0.name,
+                ..*g
+            };
+            assert_eq!((found.0, &found.1), (same, name), "two records of a region");
         }
         for v in &t.nodes {
             let name = &t.strings[v.name as usize];
@@ -62,21 +60,11 @@ impl View {
     /// own region none with a name, and no more than half the radius of one of another. Gives how
     /// many nodes lie under those.
     fn check_names(&self, q: u8, px: &dyn Fn(f64) -> f64, map: &str) -> usize {
-        let drawn = self.nodes.values().filter(|(v, _)| 4 * v.zmin <= q);
-        let mut drawn: Vec<(f64, Node)> = drawn.map(|(v, _)| (px(v.x.into()), *v)).collect();
-        drawn.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let drawn = self.drawn(q, px);
         let mut covered = 0;
         for (rect, v) in self.names(q, px) {
-            // Less than the rounding of a place, as for two boxes.
-            let rect = [
-                rect[0] + 1e-6,
-                rect[1] - 1e-6,
-                rect[2] + 1e-6,
-                rect[3] - 1e-6,
-            ];
-            let first = drawn.partition_point(|o| o.0 < rect[0] - 14.0);
-            let near = drawn[first..].iter().take_while(|o| o.0 < rect[1] + 14.0);
-            for (_, o) in near.filter(|(_, o)| o.id != v.id && covers(rect, (o.x, o.y, o.r), px)) {
+            let (under, rect) = (under(rect, &drawn, px), less(rect));
+            for o in under.iter().filter(|o| o.id != v.id) {
                 let may = is_on_box(&v, q)
                     && if o.region == v.region {
                         !is_named(o, q)
@@ -94,17 +82,50 @@ impl View {
         covered
     }
 
+    /// Asserts that the label of a region on its outline covers no node outside the region; `parent`
+    /// is that of each region. Gives how many are there.
+    pub fn check_outlines(&self, q: u8, after: f64, map: &str, parent: &[u32]) -> usize {
+        let px = &|d: f64| pixels(d, q) * (after / 4.0).exp2();
+        let drawn = self.drawn(q, px);
+        let mut count = 0;
+        for (g, name) in self.regions.values() {
+            if !matches!(Label::of(g).at(q), Some((Stand::Edge, _))) {
+                continue;
+            }
+            count += 1;
+            let says = Says::of(name, g.merged, g.nodes);
+            let rect = boxed((g.x, g.y, g.r), px, &says, Stand::Edge, false).unwrap();
+            for v in under(rect, &drawn, px) {
+                let mut home = v.region;
+                while home > g.id {
+                    home = parent[home as usize];
+                }
+                assert_eq!(
+                    home, g.id,
+                    "{map}: that of region {} covers {} at {q}",
+                    g.id, v.id
+                );
+            }
+        }
+        count
+    }
+
+    /// The nodes that are drawn at quarter `q`, each after where it is, from the left.
+    fn drawn(&self, q: u8, px: &dyn Fn(f64) -> f64) -> Vec<(f64, Node)> {
+        let drawn = self.nodes.values().filter(|(v, _)| 4 * v.zmin <= q);
+        let mut drawn: Vec<(f64, Node)> = drawn.map(|(v, _)| (px(v.x.into()), *v)).collect();
+        drawn.sort_by(|a, b| a.0.total_cmp(&b.0));
+        drawn
+    }
+
     /// What the labels of quarter `q` take, where `px` gives the pixels of a length.
     fn rects(&self, q: u8, px: &dyn Fn(f64) -> f64) -> Vec<(Rect, String)> {
         let mut out = Vec::new();
-        let on = |g: &Region| g.z_off.is_none_or(|off| q < off);
-        for (g, lines) in self.regions.values().filter(|(g, _)| on(g)) {
-            let on = lines.iter().filter(|l| l.1 <= q);
-            let on: Vec<&str> = on.map(|(text, _)| &text[..]).collect();
-            if !on.is_empty() {
-                let top = g.z_top.is_some_and(|z| z <= q);
-                let rect = boxed((g.x, g.y, g.r), px, &on, g.nodes, top);
-                let rect = rect.unwrap_or_else(|| panic!("{on:?} leaves its disc at {q}"));
+        for (g, name) in self.regions.values() {
+            if let Some((stand, is_full)) = Label::of(g).at(q) {
+                let says = Says::of(name, g.merged, g.nodes);
+                let rect = boxed((g.x, g.y, g.r), px, &says, stand, is_full);
+                let rect = rect.unwrap_or_else(|| panic!("{says:?} leaves its disc at {q}"));
                 out.push((rect, format!("region {}", g.id)));
             }
         }
@@ -134,6 +155,25 @@ impl View {
         }
         [of_regions, rects.len() - of_regions, covered]
     }
+}
+
+/// The nodes of `drawn` that `rect` covers.
+fn under(rect: Rect, drawn: &[(f64, Node)], px: &dyn Fn(f64) -> f64) -> Vec<Node> {
+    let rect = less(rect);
+    let first = drawn.partition_point(|o| o.0 < rect[0] - 14.0);
+    let near = drawn[first..].iter().take_while(|o| o.0 < rect[1] + 14.0);
+    let near = near.map(|&(_, o)| o);
+    near.filter(|o| covers(rect, (o.x, o.y, o.r), px)).collect()
+}
+
+/// Less than the rounding of a place, as for two boxes.
+fn less(rect: Rect) -> Rect {
+    [
+        rect[0] + 1e-6,
+        rect[1] - 1e-6,
+        rect[2] + 1e-6,
+        rect[3] - 1e-6,
+    ]
 }
 
 /// Whether the name of `v` is on at quarter `q`.

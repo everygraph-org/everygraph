@@ -44,6 +44,8 @@ OTHERS = {
         ({"docs/checks.md", "docs/a.md"}, "a step of the job `docs`, which a change of documents runs; one made up"),
     "viewer/scripts/build.ts": ({"design/system"}, "a change of it runs the steps of the viewer"),
     "viewer/tests/browser/colours.spec.ts": ({"design/system/tokens.css"}, "the same"),
+    "viewer/tests/unit/hues.test.ts":
+        ({"design/system/tokens.css", "design/system/pages/assets/region-family.js"}, "the same"),
     "viewer/tests/fonts.conf": ({"design/system/fonts"}, "the same"),
 }
 
@@ -80,7 +82,7 @@ class Lists(unittest.TestCase):
     def test_what_is_a_document(self):
         for f, wanted in {
             "docs/STATE.md": True, "docs/adr/0001-x.md": True, "docs/spec/egmap.md": True, "CLAUDE.md": True,
-            "design/preview/page.md": True, "design/system/tokens.css": True, ".claude/agents/reviewer.md": True,
+            "design/preview/map.md": True, "design/system/tokens.css": True, ".claude/agents/reviewer.md": True,
             "README.md": False, "docs/tools/check_adrs.py": False, "design/system/tools/build.py": False,
             ".claude/settings.json": False, "crates/everygraph-py/README.md": False, "datasets/README.md": False,
             "oracle/README.md": False, ".github/pull_request_template.md": False, "Cargo.toml": False,

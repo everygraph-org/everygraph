@@ -108,6 +108,9 @@ pub struct Source {
     pub view: Option<Vec<Step>>,
     /// Where the grouping that the regions come from is from.
     pub hierarchy: Origin,
+    /// What a pair counted in that grouping; `None` when it counted no pair, as one from a column
+    /// or from outside.
+    pub weight: Option<Weight>,
     /// How the discs are placed.
     pub layout: LayoutKind,
     /// The engine's version.
@@ -200,6 +203,19 @@ pub enum Origin {
         digest: Option<[u8; 32]>,
     },
     /// An origin, or the type of outside values, that this version does not know.
+    Later(Later),
+}
+
+/// What each pair of nodes counted in a grouping (§ 2.2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Weight {
+    /// 1.
+    Pairs,
+    /// The rows behind it.
+    Events,
+    /// Its sum of the edge column of this name.
+    Sum(String),
+    /// A weight that this version does not know.
     Later(Later),
 }
 
@@ -308,8 +324,8 @@ pub struct Level {
     pub modularity: Option<f64>,
     /// The same on a shuffled graph, when computed.
     pub baseline: Option<f64>,
-    /// Whether the partition is weak.
-    pub weak: bool,
+    /// Whether the partition is weak, when computed.
+    pub weak: Option<bool>,
 }
 
 /// A layer: one value per node (§ 5.6).
@@ -495,6 +511,10 @@ impl Metadata {
             Origin::Later(later) => Some(format!("hierarchy: {}", later.what)),
             _ => None,
         };
+        let weight = match &self.source.weight {
+            Some(Weight::Later(later)) => Some(format!("weight: {}", later.what)),
+            _ => None,
+        };
         let layout = match &self.source.layout {
             LayoutKind::Later(later) => Some(format!("layout: {}", later.what)),
             _ => None,
@@ -514,6 +534,7 @@ impl Metadata {
         });
         steps
             .chain(hierarchy)
+            .chain(weight)
             .chain(layout)
             .chain(measures)
             .chain(layers)
@@ -557,14 +578,14 @@ impl Metadata {
         let blank = Level {
             modularity: None,
             baseline: None,
-            weak: false,
+            weak: None,
         };
         let levels = m.list("levels", blank, |level| {
             let l = At::new("levels", level)?;
             Ok(Level {
                 modularity: l.read("modularity", "a number")?,
                 baseline: l.read("baseline", "a number")?,
-                weak: l.flag("weak")?,
+                weak: l.read("weak", "true, false or null")?,
             })
         })?;
         let mut layers = BTreeMap::new();
@@ -616,6 +637,7 @@ impl Source {
             "directed": self.directed,
             "view": view,
             "hierarchy": self.hierarchy.to_json(),
+            "weight": self.weight.as_ref().map(Weight::to_json),
             "layout": layout,
             "engine": self.engine,
             "seed": self.seed.to_string(),
@@ -670,6 +692,17 @@ impl Origin {
             Self::Later(later) => return later.to_json(),
         }
         o.into()
+    }
+}
+
+impl Weight {
+    fn to_json(&self) -> Value {
+        match self {
+            Self::Pairs => json!({"kind": "pairs"}),
+            Self::Events => json!({"kind": "events"}),
+            Self::Sum(column) => json!({"kind": "sum", "column": column}),
+            Self::Later(later) => later.to_json(),
+        }
     }
 }
 
@@ -1089,13 +1122,23 @@ fn parse_source(s: &At<'_>, info: &MapInfo) -> Result<Source, EgmapError> {
         ));
     }
     let layout = s.object("layout")?;
+    let hierarchy = parse_origin(&s.object("hierarchy")?, summary)?;
+    let weight = if s.get("weight")? == "null" {
+        None
+    } else {
+        Some(parse_weight(&s.object("weight")?)?)
+    };
+    if weight.is_some() && matches!(hierarchy, Origin::Column { .. } | Origin::Outside { .. }) {
+        return Err(s.bad("weight", "null for a grouping that was not computed"));
+    }
     Ok(Source {
         graph: s.digest("graph", summary)?,
         nodes,
         edges,
         directed: s.flag("directed")?,
         view,
-        hierarchy: parse_origin(&s.object("hierarchy")?, summary)?,
+        hierarchy,
+        weight,
         layout: match layout.text("kind")?.as_str() {
             "nested-discs" => LayoutKind::NestedDiscs,
             "coordinates" => LayoutKind::Coordinates,
@@ -1185,6 +1228,19 @@ fn parse_origin(o: &At<'_>, summary: bool) -> Result<Origin, EgmapError> {
             }
         }
         _ => Origin::Later(o.later("origin", &from)),
+    })
+}
+
+fn parse_weight(w: &At<'_>) -> Result<Weight, EgmapError> {
+    let kind = w.text("kind")?;
+    if kind == "sum" {
+        return Ok(Weight::Sum(w.text("column")?));
+    }
+    w.without(&["column"])?;
+    Ok(match kind.as_str() {
+        "pairs" => Weight::Pairs,
+        "events" => Weight::Events,
+        _ => Weight::Later(w.later("kind", &kind)),
     })
 }
 

@@ -283,7 +283,7 @@ fn below_leaves(payload: Vec<u8>) -> Vec<u8> {
 /// A tile payload that is all one block of `rows` strings.
 fn strings(rows: usize, body: &[u8]) -> Vec<u8> {
     let mut payload = Tile::new(0, 0, 0).encode().unwrap();
-    payload.extend(0x8000_0004_u32.to_le_bytes());
+    payload.extend(0x8000_0003_u32.to_le_bytes());
     payload.extend((rows as u32).to_le_bytes());
     payload.extend((body.len() as u64).to_le_bytes());
     payload.extend(body);
@@ -365,7 +365,7 @@ fn middle(z: u32, own: u32) -> Tile {
             r: side / 128.0,
             name: 0,
             degree: 0,
-            colour: 1,
+            colour: 0,
             zmin: t.z,
             z_on: None,
             z_below: None,

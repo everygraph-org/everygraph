@@ -206,6 +206,10 @@ impl Laid {
     }
 }
 
+/// The weight that a request says its grouping has, by its place in [`measures`]: a column of
+/// which most maps have no measure.
+pub const WEIGHT: usize = 3;
+
 /// The file of a graph with its map tree, the layout and every measure of [`measures`].
 pub struct Mapped {
     pub graph: Graph,
@@ -334,6 +338,7 @@ impl Mapped {
             lists: &lists,
             tree: &self.tree,
             counted: &counted,
+            weight: &self.counted[WEIGHT],
             names: &|v, out| {
                 out.push_str(&name(v as usize));
                 Ok(())

@@ -7,12 +7,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use everygraph_core::Memory;
-use everygraph_map::egmap::{LayoutKind, Node, Tile};
+use everygraph_map::egmap::{LayoutKind, Node, Region, Tile};
 use everygraph_oracle::tier::tier;
 
 use crate::builder::graphs;
 use crate::mapped::{Graph, Mapped, random, tiles};
-use crate::support::fixtures::{fixtures, meeting, middle};
+use crate::support::fixtures::{fixtures, meeting, middle, outlines};
 use crate::support::labels::{self, covers, overlap, pixels};
 use crate::support::map::Map;
 use crate::support::tree::drawn_from;
@@ -51,8 +51,8 @@ fn views(tiles: Vec<Tile>, nested: bool) -> Vec<View> {
 }
 
 /// Asserts the rules of § 6 in every view of the map, and gives how many labels of regions and
-/// of nodes were in one view, and how many nodes lay under names, at the most.
-fn check(name: &str, file: Vec<u8>) -> [usize; 3] {
+/// of nodes were in one view, how many nodes lay under names, and how many labels were on an outline, at the most.
+fn check(name: &str, file: Vec<u8>) -> [usize; 4] {
     let reader = open(file).unwrap();
     let nested = reader.metadata().source.layout == LayoutKind::NestedDiscs;
     let views = views(tiles(&reader), nested);
@@ -87,14 +87,17 @@ fn check(name: &str, file: Vec<u8>) -> [usize; 3] {
             );
         }
     }
-    let mut most = [0; 3];
+    let parents = words("regions.parent");
+    let mut most = [0; 4];
     for q in 0..=4 * (deepest as u8 + CLOSER) {
         // A view draws the tiles of the nearest zoom: those of the next from half a zoom on.
         let view = &views[usize::from((q + 2) / 4).min(deepest)];
         // The last is as near to the next quarter as a view can be.
         for after in [0.0, 0.5, 1.0 - f64::EPSILON] {
-            let found = view.check(q, after, name);
-            most = [0, 1, 2].map(|i| most[i].max(found[i]));
+            let [regions, nodes, covered] = view.check(q, after, name);
+            let outlines = view.check_outlines(q, after, name, &parents);
+            let found = [regions, nodes, covered, outlines];
+            most = [0, 1, 2, 3].map(|i| most[i].max(found[i]));
         }
     }
     most
@@ -105,8 +108,8 @@ fn check(name: &str, file: Vec<u8>) -> [usize; 3] {
 /// before the main one of its region, break a rule in one of these.
 #[test]
 fn no_label_of_a_view_covers_what_it_should_not() {
-    let mut most = [0; 3];
-    let mut add = |found: [usize; 3]| most = [0, 1, 2].map(|i| most[i].max(found[i]));
+    let mut most = [0; 4];
+    let mut add = |found: [usize; 4]| most = [0, 1, 2, 3].map(|i| most[i].max(found[i]));
     for (name, file) in fixtures() {
         add(check(name, file));
     }
@@ -119,7 +122,8 @@ fn no_label_of_a_view_covers_what_it_should_not() {
     let rows = random(n, 3 * n, 69);
     let m = Mapped::new(Graph::new(n, false, &rows), None, &Default::default());
     add(check("generated", m.map(&[1], &Memory::unlimited()).0));
-    assert!(most[0] > 20 && most[1] > 1_000 && most[2] > 50, "{most:?}");
+    let least = [20, 1_000, 50, 10];
+    assert!((0..4).all(|i| most[i] > least[i]), "{most:?}");
 }
 
 /// What the two maps of names are there for. In one the name of the main node, in the middle of its
@@ -171,4 +175,31 @@ fn the_first_name_of_a_group_is_that_of_its_main_node() {
         others.map(from).min().unwrap()
     };
     assert!(least(1) < right && right <= least(2));
+}
+
+/// Where the names of three groups stand: in the middle while what they hold is not seen; then that of
+/// one on its outline, and that of another at the top, since a node beside it is where the outline is
+/// highest. The third is a small one, and its name comes later.
+#[test]
+fn the_name_of_a_group_stands_in_the_middle_then_on_its_outline_or_at_the_top() {
+    let map = outlines();
+    let regions = |id: u32| {
+        let regions = map
+            .tiles
+            .iter()
+            .flat_map(|t| t.regions.iter().map(move |g| (t, g)));
+        let (t, g) = { regions }.find(|(_, g)| g.id == id).unwrap();
+        (&t.strings[g.name as usize][..], *g)
+    };
+    let (one, two, three) = (regions(1), regions(2), regions(3));
+    assert_eq!([one.0, two.0, three.0], ["hub 1", "hub 2", "hub 3"]);
+    let from = |g: &Region| [g.z_on, g.z_top, g.z_edge].map(|q| q.unwrap_or(u8::MAX));
+    let ([on, top, edge], [on_two, top_two, edge_two]) = (from(&one.1), from(&two.1));
+    assert!(on < edge && top == u8::MAX, "{:?}", one.1);
+    assert!(
+        on_two < top_two && edge_two == u8::MAX && top_two < 80,
+        "{:?}",
+        two.1
+    );
+    assert!(from(&three.1)[0] > on, "{:?}", three.1);
 }

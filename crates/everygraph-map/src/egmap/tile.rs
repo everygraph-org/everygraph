@@ -5,6 +5,8 @@
 use everygraph_core::{le, pad8, usize_of, widen};
 
 use super::geometry::{Disc, LAST_QUARTER, covers, is_disc, placed, quarter};
+use super::hues::NEUTRAL;
+use super::names::{is_cut, is_short};
 use super::{
     EgmapError, MAX_DECODED_BYTES, MAX_ZOOM, VERSION, ZoomRule, check_version, invalid, malformed,
 };
@@ -16,14 +18,7 @@ const BLOCK_HEADER: usize = 16;
 const REQUIRED: u32 = 0x8000_0000;
 const STRINGS: u32 = REQUIRED + BLOCKS;
 /// The blocks of this version have the numbers 1 to this one.
-const BLOCKS: u32 = 4;
-/// The colour of what is left over, after the hues (§ 3.2).
-pub(crate) const GREY: u8 = 5;
-/// The most bytes of the name of a node in a tile (§ 3.3).
-const NAME_BYTES: usize = 128;
-/// The most characters of a line of a label, and the most lines of a region (§ 3.4).
-const LINE_CHARS: usize = 24;
-const LINES: usize = 3;
+const BLOCKS: u32 = 3;
 /// The zoom, or the quarter, of what never comes, in a column of them.
 const NEVER: u8 = u8::MAX;
 
@@ -78,6 +73,12 @@ impl RegionKind {
             Self::Later(code) => code,
         }
     }
+
+    /// Whether it stands for what is left over, so that no hue says that it belongs together
+    /// (§ 3.2).
+    pub(crate) const fn is_left_over(self) -> bool {
+        matches!(self, Self::Aggregate | Self::Other | Self::Ungrouped)
+    }
 }
 
 impl From<u8> for RegionKind {
@@ -100,11 +101,16 @@ pub struct Region {
     pub y: f32,
     /// See `x`.
     pub r: f32,
+    /// Its name in the short form (§ 3.4), of at most 24 characters: an index into
+    /// [`Tile::strings`], of the empty text for one without a name or whose label is never on.
+    pub name: u32,
+    /// How many small regions it stands for; 0 but for an aggregate or other.
+    pub merged: u32,
     /// Its nodes, exactly.
     pub nodes: u64,
     /// What it is; never [`RegionKind::Root`].
     pub kind: RegionKind,
-    /// The hue of its top region, 0 to 4; or 5, grey, for what is left over.
+    /// The hue of its top region, 0 to 8; or 9, the neutral, for what has none.
     pub colour: u8,
     /// How deep it is below the root: 1 for a child of the root.
     pub depth: u8,
@@ -113,9 +119,16 @@ pub struct Region {
     /// The zoom from which the first of the nodes that it holds, at any depth, is drawn;
     /// `None` when none is.
     pub z_nodes: Option<u8>,
-    /// The quarter from which its label stands at the top of its disc, no longer at the
-    /// centre (§ 3.4); `None` when it never does.
+    /// The quarter from which its label is on the map (§ 3.4), first at the centre of its disc
+    /// unless `z_top` or `z_edge` is the same; `None` when it never is.
+    pub z_on: Option<u8>,
+    /// The quarter from which it has its long form; `None` when it never has, as one that says no
+    /// more than its nodes.
+    pub z_full: Option<u8>,
+    /// The quarter from which it stands inside its disc at the top; `None` when it never does.
     pub z_top: Option<u8>,
+    /// The quarter from which it stands on the outline, in one line; `None` when it never does.
+    pub z_edge: Option<u8>,
     /// The quarter from which its label is off (§ 3.4); `None` when it never is.
     pub z_off: Option<u8>,
 }
@@ -140,7 +153,7 @@ pub struct Node {
     pub y: f32,
     /// See `x`.
     pub r: f32,
-    /// Its original identifier, as text of at most 128 bytes: an index into
+    /// Its original identifier, as text of at most 120 bytes: an index into
     /// [`Tile::strings`].
     pub name: u32,
     /// Its degree in the undirected projection, a loop counted twice.
@@ -163,32 +176,39 @@ impl Node {
     }
 }
 
-/// A line of a region's label (§ 3.4), chosen at build time.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Line {
-    /// Its region: an index into [`Tile::regions`].
-    pub region: u32,
-    /// Its text, of at most 24 characters: an index into [`Tile::strings`].
-    pub text: u32,
-    /// The quarter from which it is on the map.
-    pub z_on: u8,
-}
-
 impl Region {
-    /// The quarter from which its label is off, whatever its main node does, in a map of `nodes`
-    /// nodes (§ 3.4): where it is large, or where its outline ends.
+    /// The quarter from which its label is off, in a map of `nodes` nodes (§ 3.4): where it is
+    /// large, or where its outline ends.
     pub(crate) fn end(&self, zoom: &ZoomRule, nodes: u64) -> u8 {
         let large = quarter(self.r, zoom.label_off_px);
         let ends = self.kind == RegionKind::Subcommunity || [1, nodes].contains(&self.nodes);
         let shows = self.z_nodes.filter(|_| ends);
         shows.map_or(large, |zoom| large.min(4 * zoom))
     }
-}
 
-impl Line {
-    /// The first zoom whose tiles hold it (§ 3.5).
-    pub(crate) const fn begins(z_on: u8) -> u8 {
-        (z_on + 2) / 4
+    /// Whether its label may be this one, with `name` (§ 4.3): it comes after its disc, takes its
+    /// places in their order, and is gone after them.
+    fn says(&self, name: &str) -> bool {
+        let last = |q: Option<u8>| q.is_none_or(|q| q <= LAST_QUARTER);
+        let named = self.merged == 0 && is_short(name);
+        let Some(on) = self.z_on else {
+            let places = [self.z_full, self.z_top, self.z_edge];
+            return name.is_empty() && places == [None; 3] && last(self.z_off);
+        };
+        let off = self.z_off.unwrap_or(NEVER);
+        let edge = self.z_edge.unwrap_or(off);
+        let has_long = self.merged > 0 || !name.is_empty();
+        (named || name.is_empty())
+            && (has_long || self.z_full.is_none())
+            && on >= 4 * self.zmin
+            && last(Some(on))
+            && last(self.z_off)
+            && (on < off && edge <= off && self.z_edge.is_none_or(|q| on <= q && q < off))
+            && [self.z_full, self.z_top]
+                .iter()
+                .flatten()
+                .all(|&q| on <= q && q < edge && last(Some(q)))
+            && last(self.z_edge)
     }
 }
 
@@ -208,9 +228,7 @@ pub struct Tile {
     pub regions: Vec<Region>,
     /// Nodes by increasing id.
     pub nodes: Vec<Node>,
-    /// The lines of the regions' labels that are on, by region and from the top down.
-    pub lines: Vec<Line>,
-    /// The texts that nodes and lines refer to, in increasing byte order.
+    /// The names that regions and nodes refer to, in increasing byte order.
     pub strings: Vec<String>,
 }
 
@@ -245,20 +263,25 @@ fn some(value: u64) -> Option<u8> {
 
 impl Record for Region {
     const TAG: u32 = REQUIRED + 1;
-    const WIDTHS: &'static [usize] = &[4, 4, 4, 4, 8, 1, 1, 1, 1, 1, 1, 1];
+    const WIDTHS: &'static [usize] = &[4, 4, 4, 4, 4, 4, 8, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1];
     fn empty() -> Self {
         Self {
             id: 0,
             x: 0.0,
             y: 0.0,
             r: 0.0,
+            name: 0,
+            merged: 0,
             nodes: 0,
             kind: RegionKind::Community,
             colour: 0,
             depth: 0,
             zmin: 0,
             z_nodes: None,
+            z_on: None,
+            z_full: None,
             z_top: None,
+            z_edge: None,
             z_off: None,
         }
     }
@@ -268,13 +291,18 @@ impl Record for Region {
             1 => bits(self.x),
             2 => bits(self.y),
             3 => bits(self.r),
-            4 => self.nodes,
-            5 => self.kind.code().into(),
-            6 => self.colour.into(),
-            7 => self.depth.into(),
-            8 => self.zmin.into(),
-            9 => from(self.z_nodes),
-            10 => from(self.z_top),
+            4 => self.name.into(),
+            5 => self.merged.into(),
+            6 => self.nodes,
+            7 => self.kind.code().into(),
+            8 => self.colour.into(),
+            9 => self.depth.into(),
+            10 => self.zmin.into(),
+            11 => from(self.z_nodes),
+            12 => from(self.z_on),
+            13 => from(self.z_full),
+            14 => from(self.z_top),
+            15 => from(self.z_edge),
             _ => from(self.z_off),
         }
     }
@@ -284,13 +312,18 @@ impl Record for Region {
             1 => self.x = f32::from_bits(narrow(v)),
             2 => self.y = f32::from_bits(narrow(v)),
             3 => self.r = f32::from_bits(narrow(v)),
-            4 => self.nodes = v,
-            5 => self.kind = RegionKind::from(narrow::<u8>(v)),
-            6 => self.colour = narrow(v),
-            7 => self.depth = narrow(v),
-            8 => self.zmin = narrow(v),
-            9 => self.z_nodes = some(v),
-            10 => self.z_top = some(v),
+            4 => self.name = narrow(v),
+            5 => self.merged = narrow(v),
+            6 => self.nodes = v,
+            7 => self.kind = RegionKind::from(narrow::<u8>(v)),
+            8 => self.colour = narrow(v),
+            9 => self.depth = narrow(v),
+            10 => self.zmin = narrow(v),
+            11 => self.z_nodes = some(v),
+            12 => self.z_on = some(v),
+            13 => self.z_full = some(v),
+            14 => self.z_top = some(v),
+            15 => self.z_edge = some(v),
             _ => self.z_off = some(v),
         }
     }
@@ -342,32 +375,6 @@ impl Record for Node {
             8 => self.zmin = narrow(v),
             9 => self.z_on = some(v),
             _ => self.z_below = some(v),
-        }
-    }
-}
-
-impl Record for Line {
-    const TAG: u32 = REQUIRED + 3;
-    const WIDTHS: &'static [usize] = &[4, 4, 1];
-    fn empty() -> Self {
-        Self {
-            region: 0,
-            text: 0,
-            z_on: 0,
-        }
-    }
-    fn get(&self, column: usize) -> u64 {
-        match column {
-            0 => self.region.into(),
-            1 => self.text.into(),
-            _ => self.z_on.into(),
-        }
-    }
-    fn set(&mut self, column: usize, v: u64) {
-        match column {
-            0 => self.region = narrow(v),
-            1 => self.text = narrow(v),
-            _ => self.z_on = narrow(v),
         }
     }
 }
@@ -495,7 +502,6 @@ impl Tile {
             cover: 0,
             regions: Vec::new(),
             nodes: Vec::new(),
-            lines: Vec::new(),
             strings: Vec::new(),
         }
     }
@@ -512,7 +518,6 @@ impl Tile {
         let blocks = [
             (self.regions.len(), body_len::<Region>(self.regions.len())),
             (self.nodes.len(), body_len::<Node>(self.nodes.len())),
-            (self.lines.len(), body_len::<Line>(self.lines.len())),
             (self.strings.len(), strings_len(&self.strings)),
         ];
         let mut total = HEADER;
@@ -537,13 +542,12 @@ impl Tile {
         out.extend_from_slice(&self.cover.to_le_bytes());
         encode_block(&mut out, &self.regions);
         encode_block(&mut out, &self.nodes);
-        encode_block(&mut out, &self.lines);
         if !self.strings.is_empty() {
             block_header(
                 &mut out,
                 STRINGS,
                 self.strings.len(),
-                blocks[3].1.unwrap_or(0),
+                blocks[2].1.unwrap_or(0),
             );
             let mut end = 0_u32;
             for s in &self.strings {
@@ -611,7 +615,6 @@ impl Tile {
             match tag {
                 Region::TAG => tile.regions = decode_block(body, rows)?,
                 Node::TAG => tile.nodes = decode_block(body, rows)?,
-                Line::TAG => tile.lines = decode_block(body, rows)?,
                 STRINGS => tile.strings = decode_strings(body, rows)?,
                 _ if number <= BLOCKS => {
                     return Err(malformed(format!("block {number} lacks its required bit")));
@@ -637,10 +640,7 @@ impl Tile {
             return fail(format!("not a tile of zooms 0 to {MAX_ZOOM}"));
         }
         let geometry = |disc| is_disc(disc) && placed(disc, self.z, self.x, self.y);
-        // A label comes after the disc that it hangs on (§ 3.4).
-        let comes = |quarter: Option<u8>, zmin: u8| {
-            quarter.is_none_or(|q| (4 * zmin..=LAST_QUARTER).contains(&q))
-        };
+        let string = |i: u32| self.strings.get(usize_of(i));
         let mut covered = self.cover == 0;
         for (i, g) in self.regions.iter().enumerate() {
             if (i == 0 && g.id == 0) || (i > 0 && self.regions[i - 1].id >= g.id) {
@@ -649,14 +649,13 @@ impl Tile {
             // A known code under `Later` would decode as another value.
             let kind = g.kind != RegionKind::Root && RegionKind::from(g.kind.code()) == g.kind;
             if !kind
-                || g.colour > GREY
+                || g.colour > NEUTRAL
                 || g.depth == 0
                 || g.zmin > self.z
                 || g.nodes == 0
                 || g.z_nodes.is_some_and(|z| z > MAX_ZOOM)
-                || !comes(g.z_top, g.zmin)
-                || g.z_off
-                    .is_some_and(|off| off > LAST_QUARTER || g.z_top.is_some_and(|q| q >= off))
+                || (g.merged > 0) != matches!(g.kind, RegionKind::Aggregate | RegionKind::Other)
+                || string(g.name).is_none_or(|name| !g.says(name))
             {
                 return fail(format!("region {} breaks a rule of § 4.3", g.id));
             }
@@ -675,16 +674,15 @@ impl Tile {
         if self.strings.windows(2).any(|w| w[0] >= w[1]) {
             return fail("strings are not in increasing order".into());
         }
-        let string = |i: u32| self.strings.get(usize_of(i));
         for (i, v) in self.nodes.iter().enumerate() {
             if i > 0 && self.nodes[i - 1].id >= v.id {
                 return fail("node ids do not increase".into());
             }
             if v.region == 0
-                || v.colour > GREY
+                || v.colour > NEUTRAL
                 || v.zmin > self.z
-                || string(v.name).is_none_or(|name| name.len() > NAME_BYTES)
-                || !comes(v.z_on, v.zmin)
+                || string(v.name).is_none_or(|name| !is_cut(name))
+                || (v.z_on).is_some_and(|q| !(4 * v.zmin..=LAST_QUARTER).contains(&q))
                 || v.z_below
                     .is_some_and(|q| q > LAST_QUARTER || v.z_on.is_none_or(|on| on > q))
             {
@@ -692,27 +690,6 @@ impl Tile {
             }
             if !geometry(v.disc()) {
                 return fail(format!("node {} is not a disc placed in the tile", v.id));
-            }
-        }
-        for (i, a) in self.lines.iter().enumerate() {
-            let above = i.checked_sub(1).map(|i| self.lines[i]);
-            let region = self.regions.get(usize_of(a.region));
-            let (Some(g), Some(text)) = (region, string(a.text)) else {
-                return fail(format!("line {i} refers to nothing"));
-            };
-            if above.is_some_and(|b| b.region > a.region)
-                || (i >= LINES && self.lines[i - LINES].region == a.region)
-            {
-                return fail("lines are not by region, three of each at most".into());
-            }
-            let from = above.filter(|b| b.region == a.region);
-            let from = from.map_or(4 * g.zmin, |b| b.z_on);
-            let off = |off| a.z_on >= off || off + 2 <= 4 * self.z;
-            if !(from..=4 * self.z + 1).contains(&a.z_on)
-                || g.z_off.is_some_and(off)
-                || text.chars().count() > LINE_CHARS
-            {
-                return fail(format!("line {i} is not on at this zoom, or is too long"));
             }
         }
         Ok(())
