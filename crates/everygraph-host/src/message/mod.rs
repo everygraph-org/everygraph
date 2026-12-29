@@ -23,8 +23,8 @@ pub use engine::{
 };
 pub use input::{
     busy, corrupt, internal, invalid_input, names_not_utf8, names_with_nul, no_files, no_format,
-    nodes_of_text, not_converged, not_opened, output_exists, over_input, result_exists, tolerance,
-    unkept, unknown_in_file, unknown_node, unreadable,
+    no_order, nodes_of_text, not_converged, not_opened, output_exists, over_input, result_exists,
+    tolerance, unkept, unknown_in_file, unknown_node, unreadable,
 };
 pub use memory::{
     Reserve, Shortfall, below_reserve, budget, budget_above_machine, default_zero, memory_note,

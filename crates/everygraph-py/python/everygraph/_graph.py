@@ -420,9 +420,9 @@ class Graph(Operations):
 
     def top(self, by: str, n: int = 10, **run: Any) -> Table:
         """The `n` nodes with the highest value of a per-node measure (`"degree"`,
-        `"in_degree"`, `"out_degree"`, `"weighted"` with a weight column, `"pagerank"`,
-        `"core"`, `"triangles"`, `"clustering"`), largest first, ties in graph order, with `rank`. The same as
-        `g.pagerank().top(n)` and so on::
+        `"edges"`, `"weight"`, on a directed graph also each with `in_` and `out_`,
+        `"pagerank"`, `"core"`, `"triangles"`, `"clustering"`), largest first, ties in graph
+        order, with `rank`. The same as `g.pagerank().top(n)` and so on::
 
             >>> g.top("degree", 100)
         """

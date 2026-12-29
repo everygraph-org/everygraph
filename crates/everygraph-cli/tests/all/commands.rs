@@ -18,7 +18,7 @@ use std::process::Command;
 use everygraph_core::MemorySource;
 use everygraph_format::container::Container;
 use serde_json::Value;
-use support::{dir, document, quoted, run, run_with, schema, stderr, stdout};
+use support::{dir, document, in_terminal, quoted, run, run_with, schema, stderr, stdout};
 
 /// An undirected graph: the triangle a b c with i hanging from c, the path d e f, and
 /// h, whose only row is a loop (dropped, so h has no edge).
@@ -663,7 +663,7 @@ fn a_stop_while_results_are_dropped_leaves_the_file_as_it_was() {
 fn a_call_that_keeps_nothing_leaves_the_file_as_it_is() {
     let dir = graph("commands", "no-keep");
     let path = dir.join("g.eg");
-    assert!(keeping().len() >= 5);
+    assert!(keeping().len() >= 4);
     for name in keeping() {
         let mut computed = Vec::new();
         for holds in [false, true] {
@@ -2354,7 +2354,7 @@ fn the_smallest_budget_holds_the_open_graph_and_the_printed_rows() {
     // bytes for each number a group can have. The graph has this many.
     let groups = 260;
     for (call, table, printable) in [
-        (&["degrees"][..], 0, n),
+        (&["kcore"][..], 0, n),
         (&["pagerank", "--no-weight"], 0, n),
         (&["components"], 8 * n, groups),
     ] {
@@ -2664,10 +2664,9 @@ fn weighed(dir: &Path, text: &str, options: &[&str]) {
 }
 
 /// D-17: the weight column that a graph was read with is the weight of its pairs, and
-/// `degrees` adds it up in the column `weighted`; `--weight` names it, `--no-weight` ignores
+/// `degrees` adds it up in the column `weight`; `--weight` names it, `--no-weight` ignores
 /// it, and the result and its plan say which. The weights are whole numbers, so a pair is as
-/// many edges as it weighs in the graph of the independent computation. The first rows of
-/// `degrees` are those of the highest `degree`, whatever they weigh.
+/// many edges as it weighs in the graph of the independent computation.
 ///
 /// It fails when an operation reads the number of edges, 1 each, for the column.
 #[test]
@@ -2735,11 +2734,11 @@ fn a_weight_column_is_the_weight_until_no_weight() {
     let degrees = result(&["degrees", "g.eg", "--top", "3"]);
     assert_eq!(
         degrees["columns"],
-        serde_json::json!(["node", "degree", "weighted", "rank"])
+        serde_json::json!(["node", "weight", "degree", "rank"])
     );
     assert_eq!(
         degrees["rows"],
-        serde_json::json!([["c", 3, 10.0, 1], ["a", 2, 3.0, 2], ["b", 2, 4.0, 3]])
+        serde_json::json!([["d", 14.0, 2, 1], ["c", 10.0, 3, 2], ["e", 9.0, 1, 3]])
     );
     let bare = result(&["degrees", "g.eg", "--no-weight"]);
     assert_eq!(bare["columns"], serde_json::json!(["node", "degree"]));
@@ -2747,7 +2746,8 @@ fn a_weight_column_is_the_weight_until_no_weight() {
 
 /// A column whose values cannot weigh a pair is refused before any work, by its statistics,
 /// as an invalid input with exit status 3; a name that the graph has no column of is a call
-/// that it cannot run. `degrees`, which adds up any values, runs, and so does `--no-weight`.
+/// that it cannot run. `degrees`, whose sum a negative value has a place in, is refused with
+/// the same words for the others. `--no-weight` runs.
 #[test]
 fn a_column_that_cannot_weigh_a_pair_has_the_exit_status_of_an_invalid_input() {
     for (value, cannot) in [
@@ -2759,8 +2759,13 @@ fn a_column_that_cannot_weigh_a_pair_has_the_exit_status_of_an_invalid_input() {
         let text = format!("from,to,amount\na,b,1\nb,c,{value}\n");
         weighed(&dir, &text, &["--weight", "amount"]);
         let ask = |args: &[&str]| run(&dir, &[&["run"], args, &["--json"]].concat());
-        for name in ["pagerank", "communities"] {
+        for name in ["pagerank", "communities", "degrees"] {
             let out = ask(&[name, "g.eg"]);
+            if (name, value) == ("degrees", "-3") {
+                let first = &document(&out)["rows"][0];
+                assert_eq!(first, &serde_json::json!(["a", 1.0, 1]));
+                continue;
+            }
             assert_eq!(out.status.code(), Some(3), "{name} {value}");
             let doc = document(&out);
             let refused = (&doc["error"], &doc["column"], &doc["cause"]["cannot"]);
@@ -2775,8 +2780,6 @@ fn a_column_that_cannot_weigh_a_pair_has_the_exit_status_of_an_invalid_input() {
             assert_eq!(out.status.code(), Some(2), "{name}");
             assert_eq!(document(&out)["cause"]["cannot"], "no_property");
         }
-        let out = ask(&["degrees", "g.eg"]);
-        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     }
 }
 
@@ -3202,24 +3205,6 @@ fn signed_identifiers_stay_signed_integers() {
         batch.schema().field(0).data_type(),
         &arrow_schema::DataType::Int64
     );
-}
-
-/// Runs `args` in a pseudo-terminal through util-linux `script`, with `env`; returns
-/// what the terminal showed, or `None` where `script` is not there.
-fn in_terminal(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Option<String> {
-    let command = std::iter::once(env!("CARGO_BIN_EXE_everygraph"))
-        .chain(args.iter().copied())
-        .collect::<Vec<_>>()
-        .join(" ");
-    let out = Command::new("script")
-        .current_dir(dir)
-        .args(["-q", "-e", "-c", &command, "/dev/null"])
-        .envs(env.iter().copied())
-        .output()
-        .ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// On a terminal the rows are aligned, their decimals chosen from the values of every

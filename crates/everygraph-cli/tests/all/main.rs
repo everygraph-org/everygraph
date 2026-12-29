@@ -5,6 +5,7 @@
 
 mod commands;
 mod damage;
+mod degrees;
 mod disk;
 mod export;
 mod ingest;

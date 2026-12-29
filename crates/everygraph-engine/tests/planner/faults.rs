@@ -324,7 +324,7 @@ fn a_kept_result_whose_kth_reservation_is_refused_leaves_the_file_as_it_was() {
         if !op
             .result(Shape {
                 directed: true,
-                in_lists: false,
+                ..Shape::default()
             })
             .stored
         {

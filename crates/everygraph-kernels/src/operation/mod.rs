@@ -40,6 +40,7 @@ mod work;
 
 pub use crate::result::{
     Column, ColumnSpec, Domain, Fact, FactSpec, FactType, First, Output, ResultColumnType, Schema,
+    Word,
 };
 
 pub use capabilities::{Capabilities, Category, DETERMINISTIC, REGIMES, Regime, Stability};

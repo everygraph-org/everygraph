@@ -316,6 +316,7 @@ Each is written once and holds everywhere. § 3 says only what is particular to 
 | A part of a graph is a "view". | `g.filter()`, `g.window()`, `g.subgraph()` |
 | "budget" means memory and nothing else. A cap on a query is `limit` (a count of nodes or rows) or `timeout` (seconds). | `memory="8GB"`, `limit=10_000`, `timeout=10` |
 | The degrees of a node are `in_degree`, `out_degree` and `degree`: in tables, in `top()` and in filters. (`in` is a word of the filters and of Python.) | `g.top("degree", 100)` |
+| At a node, `degree` is its distinct neighbours, `edges` each edge, and `weight` the sum of the weight column; `in_` before one is what comes to the node, `out_` what leaves it. | `in_edges`, `out_weight` |
 | A repeatable result is "deterministic", in every name and every printed line. | `deterministic=True` |
 | `directed` says what the input is. `use_direction` asks an algorithm to use the direction. | `eg.read(…, directed=True)`, `g.triangles(use_direction=True)` |
 | Files: `.eg` is a graph, `.egmap` is a map. | `transfers.eg`, `transfers.egmap` |
@@ -419,7 +420,7 @@ at its first instant, `t <= '2024-03-31'` ends at its last, and `t == d` is insi
 | `deterministic` | `--deterministic`, `--fast` | `True` | `communities`; `map` (planned #1033) | `True`: repeatable, as § 2.11 promises. `False` is faster, as good on average, and not repeatable. Its result is labelled `fast`, and is never given in place of a deterministic one. Every other operation is always deterministic. |
 | `seed` | `--seed N` | `0` | `communities`; `map` (planned #1033) | Selects one of the equally valid answers. The same seed gives the same answer. |
 | `precision` | `--precision full\|low` | `"full"` | `pagerank` | `"low"` keeps 32 bits per value and not 64: half the state, a little less accurate. The result says `precision low` and has its own key. The planner never chooses it: a refusal offers it. |
-| `weight` | `--weight NAME`, `--no-weight` | `True` | `pagerank`, `communities`, `degrees` | How much each pair of connected nodes counts. `True`: the sum of the weight column that the graph was read with, or without one the number of edges of the pair. A name: the sum of that numeric column. `False`: 1. `meta["weight"]` says which: the column's name, `"edges"` or `None`. `pagerank` and `communities` need weights that are finite and not negative (§ 2.13); `degrees` reports the sums as they are. |
+| `weight` | `--weight NAME`, `--no-weight` | `True` | `pagerank`, `communities`, `degrees` | How much each pair of connected nodes counts. `True`: the sum of the weight column that the graph was read with, or without one the number of edges of the pair. A name: the sum of that numeric column. `False`: 1. `meta["weight"]` says which: the column's name, `"edges"` or `None`. `pagerank` and `communities` need weights that are finite and not negative (§ 2.13); `degrees` needs finite ones, and sums the negative. |
 | `limit` | `--limit N` | § 3.2 | the queries on nodes (planned #840) | The most rows, or for a path the most nodes that the search visits. The result is then partial and says so (§ 2.5). |
 | `timeout` | `--timeout SECONDS` | § 3.2 | `khop` (planned #840), `path` (planned #1043) | The most time a traversal may take. A result cut by time is not repeatable. |
 
@@ -550,9 +551,9 @@ written (C-1).
 | What | Where | For how long |
 |---|---|---|
 | The graph | `NAME.eg`: always from `ingest`; from `eg.read`, when the input has 100 MB or more (a compressed one counts as 4 times its size) or `out=` is given. Otherwise in memory; above 100 MB in a hidden `.eg` in scratch (planned #1025) | until it is deleted |
-| PageRank, components, core numbers, triangles and, of an undirected graph, degrees, all of the whole graph of a file, with the parameters asked for | inside the graph file, with a record of what produced them (ADR 0027, `docs/spec/eg-container.md` § 8) | until the result is replaced (`compact` then reclaims its bytes) or the file is deleted |
+| PageRank, components, core numbers and triangles, all of the whole graph of a file, with the parameters asked for | inside the graph file, with a record of what produced them (ADR 0027, `docs/spec/eg-container.md` § 8) | until the result is replaced (`compact` then reclaims its bytes) or the file is deleted |
 | Communities with their levels (planned #281); the hierarchy and the layout of the map (planned #1033) | inside the graph file | the same |
-| `bfs()`, `pagerank(personalize=…)`, `degrees()` of a directed graph, and today `communities()` | nowhere: the next call computes them again. For the session in the process (planned #464) | |
+| `bfs()`, `pagerank(personalize=…)`, `degrees()`, and today `communities()` | nowhere: the next call computes them again. For the session in the process (planned #464) | |
 | Results on a view | nowhere; for the session (planned #464) | |
 | Results of a graph in memory | in memory | while the graph lives |
 | The working map | `NAME.egmap` beside the graph; for a view or a graph in memory, in scratch until exported (planned #1033) | until it is deleted |
@@ -689,7 +690,7 @@ the same set of rows. Ties are broken by graph order (§ 2.2).
 | `khop()` whose nodes are exactly `limit` (planned #840) | Whole, not `truncated`: a node beyond its rows must exist |
 | An empty node set | `personalize=`: `ValueError`. `subgraph()`: an empty view (planned #1037). `avoid=`: no effect (planned #1043). `highlight()`: clears (planned #76) |
 | `top(n)` with `n` above the number of rows; `n=0` | All the rows; no rows |
-| A self-loop kept with `self_loops="keep"` | The node is its own neighbour once. It adds 1 to `in_degree` and `out_degree` and 2 to `degree`. What each algorithm does with it: `docs/spec/graph-semantics.md` § 6 |
+| A self-loop kept with `self_loops="keep"` | The node is its own neighbour once. It adds 1 to `in_degree` and `out_degree` and 2 to `degree`, and so do its edges and their weight to theirs. What each algorithm does with it: `docs/spec/graph-semantics.md` § 6 |
 | `a & b` with views of two graphs (planned #1037) | `ValueError` |
 
 ---
@@ -703,8 +704,10 @@ Nodes     = ...                              # any node set of § 2.2
 Size      = str | int                        # "8GB", or bytes (§ 2.3)
 Time      = str | int | datetime.date | datetime.datetime | numpy.datetime64
 Direction = Literal["out", "in", "both"]
-Measure   = Literal["degree", "in_degree", "out_degree", "weighted", "pagerank", "core",
-                    "triangles", "clustering"]
+Measure   = Literal["degree", "edges", "weight",                # of an undirected graph
+                    "in_degree", "in_edges", "in_weight",       # of a directed one, and degree
+                    "out_degree", "out_edges", "out_weight",
+                    "pagerank", "core", "triangles", "clustering"]
 TableLike = ...   # anything with the Arrow PyCapsule stream interface:
                   # pyarrow, Polars, pandas, a DuckDB relation, an eg.Table
 
@@ -936,7 +939,7 @@ file most results are kept in the file (§ 2.8).
 | `components()` | `node`, `component` | Weakly connected components; `strong=True` for the strong ones of a directed graph. `meta` has `components` and `largest`. |
 | `kcore()` | `node`, `core` | The core number, direction ignored. `meta["largest_core"]`. |
 | `triangles()` | `node`, `triangles`, `clustering` | The triangles through each node and its clustering coefficient, direction ignored. `meta` has `triangles_total` and `transitivity`. `use_direction=True` gives `node`, `clustering` only: the coefficient of LDBC Graphalytics, by the arcs among the neighbours in either direction. |
-| `degrees(nodes=None)` | `node`, `in_degree`, `out_degree`, `degree`, `weighted` | Of every node, or of those given. Each degree counts **distinct neighbours**, however many edges join a pair, so `degree` can be less than `in_degree + out_degree`. An undirected graph has `degree` only. `weighted`, when the graph has a weight: the sum of the weights of its pairs. |
+| `degrees(nodes=None)` | `node`, `in_weight`, `in_edges`, `in_degree`, `out_weight`, `out_edges`, `out_degree`, `degree`; of an undirected graph `node`, `weight`, `edges`, `degree` | Of every node, or of those given. A degree counts **distinct neighbours**, however many edges join a pair, so `degree`, of both directions, can be less than `in_degree + out_degree`. The columns of edges count each edge, and are there when the edges of some pair repeat: without them they would be the degrees again. Those of the weight are its sum, and are there when the graph has a weight or `weight=` names one. |
 | `bfs(source)` | `node`, `distance`, `parent` | The hops from `source`; null where it does not reach. `max_hops` stops early. `meta` has `reached` and `hops`, the largest distance. |
 | `distances(source)` (planned #440) | `node`, `distance` | The smallest summed cost from `source`, by the graph's weight column or by `weight=`; `direction` as in `bfs`. A graph with no weight is refused, for a distance without costs is what `bfs` gives. The column `parent` is planned #91. |
 | `reach(sources)` (planned #440) | `node`, `reached_by`, `distance_sum` | How many of the `sources` reach each node, and the sum of its hops from them; `direction` and `max_hops` as in `bfs`. On the command line `--sources FILE`. |
@@ -1134,7 +1137,8 @@ what it needs.
 | `components()` | `node` · `component` uint32 | yes |
 | `kcore()` | `node` · `core` uint32 | yes |
 | `triangles()` | `node` · `triangles` uint64 · `clustering` float64 | yes |
-| `degrees()` | `node` · [`in_degree` uint32 · `out_degree` uint32] · `degree` uint32 · [`weighted` float64 or decimal] | yes |
+| `degrees()` of a directed graph | `node` · [`in_weight` float64 or decimal] · [`in_edges` uint64] · `in_degree` uint32 · [`out_weight` as `in_weight`] · [`out_edges` uint64] · `out_degree` uint32 · `degree` uint32 | yes |
+| `degrees()` of an undirected graph | `node` · [`weight` float64 or decimal] · [`edges` uint64] · `degree` uint32 | yes |
 | `bfs()` | `node` · `distance` uint32, nullable · `parent`, nullable | yes |
 | `communities()`, `c.nodes()` | `node` · `community` uint32 | yes |
 | `g.top()`, `t.top()` | the columns of the source table · `rank` uint32 | yes |
@@ -1645,8 +1649,8 @@ everygraph ingest FILE   [--nodes FILE [--node-id COLUMN]]
                          [--ids auto|uint64|int64|string]
                          [--no-comments] [--skip-invalid] [--out FILE]
 everygraph info GRAPH
-everygraph run NAME GRAPH [NODE]      [options of NAME] [--top N] [--out FILE]
-everygraph explain NAME GRAPH [NODE]  [options of NAME] [--top N] [--out FILE]
+everygraph run NAME GRAPH [NODE]      [options of NAME] [--top N] [--by COLUMN] [--out FILE]
+everygraph explain NAME GRAPH [NODE]  [options of NAME] [--top N] [--by COLUMN] [--out FILE]
 everygraph export GRAPH  [--topology-only] --out FILE
 everygraph verify FILE   [--quick | --deep]
 everygraph compact FILE  [--drop-results] [--drop-lost] [--out NEW]
@@ -1690,6 +1694,7 @@ An option means on every command what § 2.4 says of its parameter.
 | `--progress plain` | none; `TERM=dumb` in the environment | `ingest`, `run`, `export`, `compact` |
 | `--events` | `progress=f` | the commands that show progress (planned #247): each event as one JSON line on standard error |
 | `--top N` | `.top(n)` | `run`, `explain` |
+| `--by COLUMN` | `by=` of `.top()` | `run`, `explain`: what ranks the rows printed |
 | `--weight NAME`, `--no-weight` | `weight=` | `run` and `explain` of `pagerank`, `communities`, `degrees`; on `ingest`, `--weight` names the weight column |
 | `--deterministic`, `--fast`, `--seed N` | `deterministic=`, `seed=` | `run communities`; `map` (planned #722) |
 | `--temp-dir DIR` | `temp_dir=` | `ingest`; `run`, `export` (planned #247); `map` (planned #722) |
@@ -1737,9 +1742,10 @@ verbose switch; a short alias of the command.
 
 One result has three forms, chosen as `docs/ux-contract.md` § 2.2 says:
 
-- **On a terminal**: a table aligned with spaces, numbers with separators, identifiers
-  shortened only when the table would pass 80 columns, and a footer. Without `--top`, the
-  first ten rows and `10 of 212,418,907 rows shown`.
+- **On a terminal**: a table aligned with spaces, numbers with separators, and a footer.
+  Without `--top`, ten rows and `10 of 212,418,907 rows shown`. The table never passes 80
+  columns: identifiers are shortened, and the last columns that still have no room are named
+  in the footer. The column that ranks the rows always has room.
 - **Piped**: every row, separated by tabs, with a header row, plain numbers, full
   identifiers and no footer. With `--top N`, those rows. A tab, a newline, a carriage
   return or a backslash inside a value is written `\t`, `\n`, `\r` or `\\`, as
@@ -1758,7 +1764,9 @@ table: `2 components · the largest has 3 nodes`. The summary of `run communitie
 § 3.5 (planned #281).
 
 **The first rows.** Each operation declares the rows that its result is about, and `--top N`
-shows the first `N` of them, with a column `rank`: `docs/ux-contract.md` § 6.6. `components`
+shows the first `N` of them, with a column `rank`: `docs/ux-contract.md` § 6.6. A terminal
+shows the first ten without it. `--by COLUMN` ranks by another column, the highest first; in a
+pipe without `--top` it gives every row that has a value, in that order. `components`
 and `communities` print a row for each group, the largest first, with and without `--top`:
 the group of each node leaves through `--out`. `--node-type film`, the first rows of one
 type, is planned #984.
@@ -1886,7 +1894,7 @@ open places are `summary` and `meta`, whose keys depend on the operation, and th
 |---|---|
 | `result`, `graph`, `view` | The operation, the graph file, and the definition of the view or `null`. |
 | `summary` | The facts printed above the table, or `null`: `components` and `largest`; `largest_core`; `reached` and `hops`; `triangles_total`; `communities` and `modularity`. |
-| `columns`, `rows` | The first `--top N` rows (10 without it), in the order of § 2.12. |
+| `columns`, `rows` | The first `--top N` rows (10 without it), in the order of § 2.12, or by `--by`. |
 | `rows_returned`, `rows_total` | How many rows are in `rows`, and how many there are of them in all: a row for each node, or for each group. |
 | `stored_in` | Where the whole result is: the graph file, the `--out` file, or `null` when it is kept nowhere. |
 | `whole` | How many rows the result has, one for each node, and the `command` that writes them all; `null` when `--out` wrote them. |
@@ -2293,7 +2301,7 @@ stubs of § 3 and against `everygraph --json-usage`.
 | `method=`, `resolution=`, `objective=`, `iterations=`; `--method`, `--resolution`, `--objective`, `--iterations` | yes | — |
 | `deterministic=`, `seed=`; `--deterministic`, `--fast`, `--seed` | yes | — |
 | `use_direction=`, `--use-direction` | on `triangles`, yes; on `communities`, planned #1036 | — |
-| `by=` of `Table.top()` | yes | — |
+| `by=` of `Table.top()`; `--by` | yes | — |
 | `keep=`, `--no-keep`; `recompute=`, `--recompute`; `--drop-results`, `--drop-lost` | yes | — |
 | `k=`, `limit=`, `timeout=`; `--k`, `--limit`, `--timeout` | planned #840 | 3, 7 |
 | `avoid=`; `--avoid-hubs` | planned #1043; planned #91 | 3 |

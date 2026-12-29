@@ -23,6 +23,8 @@ pub struct Counts {
     /// Whether the run reads a weight per entry of its lists: its call weighs a pair by
     /// its number of edges or by a column, and some pair may weigh other than 1.
     pub weighted: bool,
+    /// Whether some pair has more than one edge, and the file says how many.
+    pub repeats: bool,
     /// The threads that run the kernel.
     pub workers: u64,
 }

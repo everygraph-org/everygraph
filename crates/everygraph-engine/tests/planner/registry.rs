@@ -468,9 +468,10 @@ fn every_entry_declares_what_the_engine_reads() {
         Representation::Events => (4, None),
         Representation::Property => (5, None),
         Representation::Values => (6, None),
-        Representation::Own(_) => (7, None),
+        Representation::EdgeCounts => (7, None),
+        Representation::Own(_) => (8, None),
     };
-    assert_eq!(Representation::ALL.len(), 7);
+    assert_eq!(Representation::ALL.len(), 8);
     for (i, rep) in Representation::ALL.into_iter().enumerate() {
         let (at, kept) = place(rep);
         assert_eq!(at, i);
@@ -534,6 +535,7 @@ fn every_entry_declares_what_the_engine_reads() {
                     directed,
                     in_lists,
                     weighted: false,
+                    repeats: false,
                     workers: 2,
                 };
                 let work = call.work(&counts);
@@ -625,6 +627,7 @@ fn exact_holders_equal_what_runs_reserve() {
                 directed: g.directed,
                 in_lists: plan.supply(Representation::InLists).is_some(),
                 weighted: g.repeats && plan.needs().reads(Representation::Events),
+                repeats: g.repeats,
                 workers: 1,
             };
             let report = budget.report();
@@ -675,6 +678,7 @@ fn every_representation_an_entry_declares_is_one_and_counted() {
         directed: false,
         in_lists: false,
         weighted: false,
+        repeats: false,
         workers: 4,
     };
     let says = |d: &Derived| {
@@ -863,6 +867,7 @@ fn a_view_never_needs_more_than_its_parent() {
         directed: false,
         in_lists: false,
         weighted: true,
+        repeats: false,
         workers: 8,
     };
     let views = [

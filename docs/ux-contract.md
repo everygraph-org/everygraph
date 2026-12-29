@@ -3348,12 +3348,12 @@ comes after the result, also when the result is read from the file, and with `--
 
 ```console
 $ everygraph run pagerank three.eg --damping 1
-node   pagerank
-1         0.333
-2         0.333
-3         0.333
+node   pagerank   rank
+1         0.333      1
+2         0.333      2
+3         0.333      3
 
-3 of 3 rows shown
+3 of 3 rows shown, the highest pagerank first
 full result: three.eg · export with --out pagerank.parquet
 ! pagerank: 100 iterations, not converged.
 
@@ -3394,7 +3394,8 @@ nodes or rows that it returns; for `path`, of the nodes that its search visits) 
 says where it stopped and how to go further.
 
 - **M-10** "Cut short" means that the answer is partial. It is never used for a table of
-  which only some rows are displayed: that is said as `3 of 10,000 rows shown`.
+  which only some rows are displayed: that is said as `3 of 10,000 rows shown`, and what puts
+  these first is said after it: `3 of 40,000 rows shown, the highest in_weight first`.
 - **M-11** A result that is cut short is still a success: exit status 0, and `"truncated"` in
   the JSON document.
 - **M-12** In Python the warning is `warnings.warn(text, eg.TruncatedWarning)`, a
@@ -3449,6 +3450,8 @@ Plain sentences with no symbol, each fixed:
 | A file was up to date | `transfers.eg is up to date with transfers.csv: opened, not rebuilt.` |
 | A result came from the file | `full result: transfers.eg (cached) · export with --out pagerank.parquet` (dim, under a table on a terminal) |
 | A result is printed that no file keeps | `not kept in transfers.eg: the next call computes it again`, and after `--no-keep` or `keep=False` `not kept in transfers.eg, as asked` (dim, under a table) |
+| The columns of a result count things that a person can take for one another | `degree: distinct neighbours · edges: each edge · weight: the sum of amount` (dim, under a table on a terminal): the words that are in the names of its columns, which its help and its docstring say too |
+| A table has more columns than fit a terminal | `not shown: out_degree, degree · all with --out degrees.parquet` (dim, under it) |
 | Components or communities are printed, a row for each | `each node's component: --out components.parquet` (dim, under a table on a terminal) |
 | Nodes given to a call are not in the graph, and their rows are empty (Python) | `2 given not in the graph` (in the footer of the table) |
 | A copy without results | `✓ to-share.eg · 7.6 GB · the graph alone: 3 results left out · 38 s` |
@@ -3497,23 +3500,36 @@ Exit status
 ### 6.6 The first rows
 
 A person who asks for the first rows of a result asks what it is about. So each operation
-declares them, with no default, and `--top N` and Python's `.top(N)` follow:
+declares them, with no default. A terminal, `--top N` and Python's `.top(N)` show them:
 
 | Operation | First rows |
 |---|---|
 | `pagerank` | the highest score |
 | `kcore` | the highest core |
-| `degrees` | the highest `degree`, also with a weight column; the highest `out_degree` where the file has no lists of incoming edges |
+| `degrees` | the most that comes in: the highest `in_weight`; without a weight `in_edges`; where no edges repeat `in_degree`. On an undirected graph `weight`, `edges`, `degree`, and `out_` in place of `in_` where the file has no lists of incoming edges |
 | `triangles` | the most `triangles`; with `use_direction`, the highest `clustering` |
 | `components`, `communities` | a row for each group, with its number and its `nodes`, the largest first |
 | `bfs` | the nearest to the source, the source first |
 
 - A tie keeps the order of the graph, and of groups the order of their numbers. A row without a
   value is not among them.
-- `components` and `communities` print their groups without `--top` too. The first nodes of the
-  largest one all say 0, which answers nothing. The group of each node leaves through `--out`,
-  and in Python the table has it.
-- `by=` in Python takes any column, the largest first.
+- The nodes that happen to be first in the graph answer nothing. A pipe and `--out`, which give
+  every row, have the order of the graph.
+- `components` and `communities` print their groups in a pipe too. The first nodes of the
+  largest one all say 0. The group of each node leaves through `--out`, and in Python the table
+  has it.
+- `--by COLUMN`, and `by=` in Python, take any other column of numbers, the largest first. On a
+  terminal it then stands first. A name that is no such column is refused before any work:
+
+```console
+✗ degrees has no column amount to rank by.
+
+  Ways forward:
+    --by in_weight          or in_edges, in_degree, out_weight, out_edges,
+                            out_degree, degree
+
+Nothing was changed.
+```
 
 ---
 

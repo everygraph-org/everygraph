@@ -14,7 +14,7 @@ c         0.205      1
 e         0.204      2
 a         0.138      3
 
-3 of 8 rows shown
+3 of 8 rows shown, the highest pagerank first
 full result: g.eg (cached) · export with --out pagerank.parquet
 ```
 
@@ -41,7 +41,8 @@ b             1        a      2
 c             1        a      3
 i             2        c      4
 
-4 of 8 rows shown · not kept in g.eg: the next call computes it again
+4 of 8 rows shown, the lowest distance first
+not kept in g.eg: the next call computes it again
 export with --out bfs.parquet
 ```
 
@@ -49,17 +50,14 @@ export with --out bfs.parquet
 $ everygraph run bfs g.eg a
 4 nodes reached · the farthest 2 hops away
 
-node   distance   parent
-a             0        -
-b             1        a
-c             1        a
-i             2        c
-d             -        -
-e             -        -
-f             -        -
-h             -        -
+node   distance   parent   rank
+a             0        -      1
+b             1        a      2
+c             1        a      3
+i             2        c      4
 
-8 of 8 rows shown · not kept in g.eg: the next call computes it again
+4 of 8 rows shown, the lowest distance first
+not kept in g.eg: the next call computes it again
 export with --out bfs.parquet
 ```
 
@@ -71,8 +69,8 @@ community   nodes   rank
 0               3      1
 1               2      2
 
-2 of 2 rows shown · weighted by amount · not kept in w.eg: the next call
-computes it again
+2 of 2 rows shown · weighted by amount
+not kept in w.eg: the next call computes it again
 each node's community: --out communities.parquet
 ```
 
@@ -128,13 +126,15 @@ Dry run: nothing was written.
 
 ```console
 $ everygraph run degrees w.eg --top 3
-node   degree   weighted   rank
-c           3      10.00      1
-a           2       3.00      2
-b           2       4.00      3
+node   weight   degree   rank
+d       14.00        2      1
+c       10.00        3      2
+e        9.00        1      3
 
-3 of 5 rows shown · weighted by amount
-full result: w.eg · export with --out degrees.parquet
+3 of 5 rows shown, the highest weight first · weighted by amount
+not kept in w.eg: the next call computes it again
+degree: distinct neighbours · weight: the sum of amount
+export with --out degrees.parquet
 ```
 
 ```console
@@ -145,7 +145,7 @@ c         0.283      1
 d         0.213      2
 a         0.192      3
 
-3 of 5 rows shown
+3 of 5 rows shown, the highest pagerank first
 full result: w.eg (cached) · export with --out pagerank.parquet
 ```
 
@@ -160,13 +160,13 @@ Plan for pagerank() on w.eg — weighted by amount
   stages
     opening                                                    18.9 MB
     pagerank                                                   18.9 MB
-      graph indexes                                             5.6 kB
+      graph indexes                                             5.4 kB
       kept result                                            ≤ 32.8 kB
       outside the ledger         reserve                       18.9 MB
     result, at its peak                                        18.9 MB
-      graph indexes                                             5.6 kB
+      graph indexes                                             5.4 kB
       result                                                 ≤ 32.8 kB
-      rows                                                      1.3 kB
+      rows                                                      1.4 kB
       outside the ledger         reserve                       18.9 MB
 
   why      5 nodes × 26230 bytes = 131 kB of state

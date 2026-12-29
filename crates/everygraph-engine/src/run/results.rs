@@ -59,11 +59,12 @@ fn described(
         )
 }
 
-/// The result `call` gives on a graph that is `directed` or not, as the file keeps it.
-fn kept_schema(call: &Call, directed: bool) -> Schema {
+/// The result `call` gives on a graph that is `directed` or not, as the file keeps it: one
+/// whose columns depend on more of the graph is kept in no file.
+pub(crate) fn kept_schema(call: &Call, directed: bool) -> Schema {
     call.result(Shape {
         directed,
-        in_lists: false,
+        ..Shape::default()
     })
 }
 

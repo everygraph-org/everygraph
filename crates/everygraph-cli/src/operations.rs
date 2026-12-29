@@ -16,8 +16,8 @@ use std::path::PathBuf;
 
 use clap::builder::PossibleValuesParser;
 use clap::{Arg, ArgAction, ArgMatches, Command};
-use everygraph_engine::Listed;
 use everygraph_engine::planner::Keep;
+use everygraph_engine::{Listed, WEIGHT_COLUMN};
 use everygraph_kernels::operation::{Literal, Param, Type, Value};
 use serde_json::{Value as Json, json};
 
@@ -198,6 +198,7 @@ pub(crate) fn subcommands(listing: &[Listed], verb: Verb) -> Vec<Command> {
                     .value_name("N")
                     .value_parser(args::rows),
             );
+            cmd = cmd.arg(Arg::new("by").long("by").value_name("COLUMN"));
             if verb == Verb::Run {
                 cmd = cmd.arg(
                     Arg::new("dry-run")
@@ -443,6 +444,10 @@ pub(crate) fn help(listing: &[Listed], verb: Verb) -> String {
                 "the first N rows, ranked: the highest scores, the nearest nodes, or the \
                  largest communities or components (default: 10 rows on a terminal)",
             ),
+            (
+                "--by COLUMN",
+                "rank the rows by this column of the result, the highest first",
+            ),
             ("--dry-run", "print the plan, and run and write nothing"),
             (
                 "--out FILE",
@@ -454,6 +459,7 @@ pub(crate) fn help(listing: &[Listed], verb: Verb) -> String {
     } else {
         common.extend([
             ("--top N", "the plan of run with --top N"),
+            ("--by COLUMN", "the plan of run with --by COLUMN"),
             (
                 "--out FILE",
                 "the plan of run with --out FILE; nothing is written",
@@ -549,6 +555,12 @@ pub(crate) fn help(listing: &[Listed], verb: Verb) -> String {
         }
         if !options.is_empty() {
             text.push_str(&format!("\nOptions of {}\n{options}", listed.entry.name));
+        }
+        if !listed.words.is_empty() {
+            text.push_str(&format!("\nIn the columns of {}\n", listed.entry.name));
+            for word in listed.words {
+                text.push_str(&line(word.name, &word.of(WEIGHT_COLUMN)));
+            }
         }
     }
     text.push_str("\nShort forms: -o for --out, -m for --memory, -t for --threads.\n");

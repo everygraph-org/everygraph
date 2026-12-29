@@ -1209,6 +1209,25 @@ pub fn unknown_node(node: &str, graph: &str, of: Option<(u64, u64)>) -> Message 
         )])
 }
 
+/// A column `by` that the result of `operation` does not have, or whose values have no order:
+/// its rows are ranked by one of `columns`.
+#[must_use]
+pub fn no_order(operation: &str, by: &str, columns: &[&str]) -> Message {
+    let what = format!("{operation} has no column {} to rank by.", printable(by));
+    let ways = columns.split_first().map(|(first, others)| {
+        let note = match others {
+            [] => String::new(),
+            others => format!("or {}", others.join(", ")),
+        };
+        Way::new(
+            &format!("--by {first}"),
+            &format!("by={}", python_string(first)),
+            &note,
+        )
+    });
+    Message::new("UsageError", what).ways(ways.into_iter().collect())
+}
+
 /// Identifiers of the file `file` that are not nodes of `graph`: `unknown` of the `given`
 /// there, the first of them `node`, on `line`.
 #[must_use]

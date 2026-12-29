@@ -365,6 +365,7 @@ fn leiden_in<S: Source>(
         directed: lanes.directed,
         in_lists: false,
         weighted: lanes.weights[0].is_some(),
+        repeats: false,
         workers: par::sum_over_threads(|| Some(1)).unwrap_or(1),
     };
     let work = work(args, &counts);
@@ -493,6 +494,7 @@ mod tests {
                     directed: false,
                     in_lists: false,
                     weighted: false,
+                    repeats: false,
                     workers: 1,
                 };
                 let work = call.work(&counts);

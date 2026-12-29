@@ -389,9 +389,9 @@ fn ignores_direction(call: &Call) -> bool {
 }
 
 /// An operation that ignores the direction gives on a directed graph the result of the same
-/// rows read as undirected, where a pair weighs what its two arcs weigh. A directed graph has
-/// the columns `in_degree` and `out_degree` too, which count the arcs of one direction
-/// (`docs/spec/graph-semantics.md` § 6).
+/// rows read as undirected, where a pair weighs what its two arcs weigh. `degrees` has of
+/// these the column `degree`; its others say what comes in and what goes out, whose sum is
+/// that of the undirected graph (`docs/spec/graph-semantics.md` § 6).
 ///
 /// It fails when one of two opposite arcs is dropped, or when a pair of the projection
 /// weighs 1.
@@ -405,7 +405,28 @@ fn operations_that_ignore_the_direction_read_a_directed_graph_as_the_undirected_
         let (directed, undirected) = (file(&g, true), file(&h, true));
         for call in calls(&g).into_iter().filter(ignores_direction) {
             let what = format!("{} {} {:?}", g.name, call.name(), call.parameters());
-            assert_same(&directed.run(&call), &undirected.run(&call), &what);
+            let (a, b) = (directed.run(&call), undirected.run(&call));
+            if call.name() == "degrees" {
+                assert_eq!(column(&a, "degree"), column(&b, "degree"), "{what}");
+                for name in names(&b).into_iter().filter(|name| *name != "degree") {
+                    // Two opposite rows are one pair of the undirected graph, and each the one
+                    // edge of its pair in the directed one, which then has no `edges`.
+                    let repeats = name != "edges" || names(&a).contains(&"in_edges");
+                    let read = if repeats { name } else { "degree" };
+                    let [into, out] = ["in", "out"].map(|end| column(&a, &format!("{end}_{read}")));
+                    for ((into, out), all) in into.into_iter().zip(out).zip(column(&b, name)) {
+                        if name == "edges" {
+                            assert_eq!(into + out, all, "{what}");
+                        } else {
+                            let sum = f64::from_bits(into) + f64::from_bits(out);
+                            let all = f64::from_bits(all);
+                            assert!((sum - all).abs() <= 1e-9 * all.abs().max(1.0), "{what}");
+                        }
+                    }
+                }
+            } else {
+                assert_same(&a, &b, &what);
+            }
             checked += 1;
         }
     }
@@ -457,14 +478,41 @@ fn assert_reference(file: &File, g: &Graph, call: &Call) {
             close(got, want, "modularity");
         }
         "degrees" => {
-            let strengths = weighted.then(|| column(&table, "weighted"));
-            let pairs = |v: usize| -> f64 {
-                let entries = p.undirected.range(v);
-                entries.map(|e| p.undirected.weight_sum[e]).sum()
+            // The number of edges too, which `degrees` reads with no weight.
+            let loops = |v: usize| match (p.keep_loops, p.duplicates) {
+                (false, _) => 0,
+                (true, oracle::Duplicates::Collapse) => p.loops[v].min(1),
+                (true, _) => p.loops[v],
             };
-            for (v, got) in strengths.into_iter().flatten().enumerate() {
-                let want = pairs(v) + 2.0 * p.loop_weight[v];
-                assert!(f64::from_bits(got) == want, "{what}: node {v}, {want}");
+            let pairs = p.out.multiplicity.iter().copied();
+            let repeats = pairs.chain((0..p.len()).map(loops)).any(|m| m > 1);
+            let sides = match g.directed {
+                true => vec![("in_", &p.inn, 1), ("out_", &p.out, 1)],
+                false => vec![("", &p.undirected, 2)],
+            };
+            for (side, lists, own) in sides {
+                let of = |name: &str| format!("{side}{name}");
+                assert_eq!(names(&table).contains(&&*of("edges")), repeats, "{what}");
+                assert_eq!(names(&table).contains(&&*of("weight")), weighted, "{what}");
+                let degree = column(&table, &of("degree"));
+                let edges = repeats.then(|| column(&table, &of("edges")));
+                let sums = weighted.then(|| column(&table, &of("weight")));
+                for v in 0..p.len() {
+                    let loops = own * loops(v);
+                    let entries = lists.range(v);
+                    let count: u64 = lists.multiplicity[entries.clone()].iter().sum();
+                    let pairs: f64 = lists.weight_sum[entries].iter().sum();
+                    let is = degree[v];
+                    let want = lists.degree(v) as u64 + if loops > 0 { own } else { 0 };
+                    assert_eq!(is, want, "{what}: node {v}");
+                    if let Some(edges) = &edges {
+                        assert_eq!(edges[v], count + loops, "{what}: node {v}");
+                    }
+                    if let Some(sums) = &sums {
+                        let want = pairs + own as f64 * p.loop_weight[v];
+                        assert!(f64::from_bits(sums[v]) == want, "{what}: node {v}, {want}");
+                    }
+                }
             }
         }
         other => panic!("a reference of {other} on weighted pairs"),
@@ -710,24 +758,49 @@ fn a_column_that_the_graph_does_not_hold_is_answered_with_the_nearest_it_holds()
     );
 }
 
-/// `degrees` adds up any values, as IEEE 754 does (`docs/spec/graph-semantics.md` § 4.4): it
-/// refuses only a column that the file does not hold. It holds a few values at a time, not
-/// one for each entry.
+/// `degrees` adds up any finite values, as IEEE 754 does (`docs/spec/graph-semantics.md`
+/// § 4.4), a negative one too, and refuses one that is not finite as `pagerank` does. It
+/// holds a few values at a time, not one for each entry.
 #[test]
-fn degrees_sum_the_values_that_cannot_weigh_a_pair() {
+fn degrees_sum_the_finite_values_that_cannot_weigh_a_pair() {
     let mut g = graph("any", true, &[(0, 1), (1, 2), (2, 2), (2, 3), (4, 5)]);
     g.semantics.self_loops = oracle::SelfLoops::Keep;
-    let infinite = f64::INFINITY;
-    g.weight = Some(vec![-1.5, 1.0, -2.0, infinite, f64::NAN]);
-    let any = file(&g, true);
     let degrees = everygraph_engine::call("degrees", []).unwrap();
+    let pagerank = everygraph_engine::call("pagerank", []).unwrap();
+    for (bad, cannot) in [
+        (f64::INFINITY, "infinite_weights"),
+        (f64::NAN, "nan_weights"),
+    ] {
+        g.weight = Some(vec![-1.5, 1.0, -2.0, bad, 1.0]);
+        let file = file(&g, true);
+        for (call, way) in [
+            (&degrees, "no column is read"),
+            (&pagerank, "each pair weighs 1"),
+        ] {
+            let plan = file.plan(&by_column(call, "amount"), 1 << 40, Force::default());
+            let doc = document(plan.refusal().unwrap());
+            assert_eq!(doc["error"], "InvalidInput");
+            assert_eq!(doc["cause"]["cannot"], cannot);
+            assert_eq!(doc["cause"]["ways"][0]["note"]["words"], way);
+        }
+    }
+    g.weight = Some(vec![-1.5, 1.0, -2.0, 4.0, 1e300]);
+    let any = file(&g, true);
     let table = any.run(&by_column(&degrees, "amount"));
-    let names: Vec<&str> = table.columns().map(|(spec, ..)| spec.name).collect();
-    assert_eq!(names, ["in_degree", "out_degree", "degree", "weighted"]);
-    let sums = column(&table, "weighted").into_iter().map(f64::from_bits);
-    let sums: Vec<f64> = sums.collect();
-    assert_eq!(sums[..4], [-1.5, -0.5, infinite, infinite]);
-    assert!(sums[4].is_nan() && sums[5].is_nan());
+    let of = [
+        "in_weight",
+        "in_degree",
+        "out_weight",
+        "out_degree",
+        "degree",
+    ];
+    assert_eq!(names(&table), of);
+    let sums = |name| -> Vec<f64> {
+        let bits = column(&table, name).into_iter();
+        bits.map(f64::from_bits).collect()
+    };
+    assert_eq!(sums("in_weight"), [0.0, -1.5, -1.0, 4.0, 0.0, 1e300]);
+    assert_eq!(sums("out_weight"), [-1.5, 1.0, 2.0, 0.0, 1e300, 0.0]);
 
     let missing = any.plan(&by_column(&degrees, "price"), 1 << 40, Force::default());
     let doc = document(missing.refusal().unwrap());
@@ -742,7 +815,7 @@ fn degrees_sum_the_values_that_cannot_weigh_a_pair() {
     let held = 8 * u64::from(g.n) + 8 * (1 << 17);
     assert!(more <= held, "{more} above {held}");
     assert_eq!(
-        f64::from_bits(column(&long.run(&by_column(&degrees, "amount")), "weighted")[0]),
+        f64::from_bits(column(&long.run(&by_column(&degrees, "amount")), "weight")[0]),
         99_999.5
     );
 }
@@ -765,7 +838,7 @@ fn the_sums_of_the_weighted_degrees_are_counted_at_the_smallest_budget() {
     let plan = file.plan(&call, smallest, Force::default());
     let budget = Arc::new(Budget::new(plan.run_bytes()));
     let table = file.execute(&plan, &Memory::from(budget)).unwrap();
-    let sums = column(&table, "weighted");
+    let sums = column(&table, "weight");
     assert!(sums.into_iter().all(|x| f64::from_bits(x) == 1.0));
 }
 

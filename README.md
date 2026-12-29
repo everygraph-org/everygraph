@@ -93,6 +93,11 @@ column. `run` prints a table, or writes the whole result to the file that `--out
 Parquet, Arrow, CSV or JSON. The result stays in the graph file too, and the same call
 reads it from there. `info` lists what the file holds.
 
+`run degrees` says who receives most, and how much. It counts three things, each with its
+word: `degree` is the distinct neighbours of a node, `edges` is each edge, and `weight` is the
+sum of the weight column. On a directed graph `in_` is what comes to the node and `out_` what
+leaves it.
+
 In Python:
 
 ```python

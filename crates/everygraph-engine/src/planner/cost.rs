@@ -30,7 +30,7 @@ use everygraph_kernels::edge_map::{
     blocks,
 };
 use everygraph_kernels::operation::{
-    Access, Call, Counts, Holder, Holds, Lists, Needs, Pass, Representation, Shape, Stage, Times,
+    Access, Call, Counts, Holder, Holds, Lists, Needs, Pass, Representation, Stage, Times,
 };
 
 use super::choose::Supplies;
@@ -265,10 +265,7 @@ impl Cost {
                 last.pages += pages.most(work.arrays);
             }
         }
-        let output = call.result(Shape {
-            directed: graph.directed,
-            in_lists: counts.in_lists,
-        });
+        let output = call.result(graph.shape());
         let room = result_room(
             graph.table_bytes,
             output.columns.len() as u64,
@@ -434,8 +431,9 @@ struct Reader<'a> {
     /// its in-lists.
     data: [u64; 2],
     counts: Counts,
-    /// Whether it reads the values of its entries as its scan goes on.
-    values: bool,
+    /// Where it reads the weights and the numbers of edges of its entries as its scan goes
+    /// on.
+    streamed: [Weighs<'a>; 2],
 }
 
 impl<'a> Reader<'a> {
@@ -469,9 +467,14 @@ impl<'a> Reader<'a> {
                 directed: graph.directed,
                 in_lists: inn.is_some(),
                 weighted: on.weighs.read_by(needs, merged),
+                repeats: graph.shape().repeats,
                 workers: on.threads.get() as u64,
             },
-            values: needs.uses(Representation::Values),
+            streamed: [
+                (Representation::Values, on.weighs),
+                (Representation::EdgeCounts, Weighs::edges(on.graph)),
+            ]
+            .map(|(rep, from)| if needs.uses(rep) { from } else { Weighs::One }),
             on,
             graph,
             inn,
@@ -585,9 +588,13 @@ impl<'a> Reader<'a> {
         let mut state: Vec<PlanHolder> = holders.iter().map(plan).collect();
         state.push(PlanHolder::upper("partial values", partials));
         let threads = self.on.threads.get();
-        if self.values && self.on.weighs != Weighs::One {
-            let buffers = weights::buffers(self.on.weighs, threads, None);
-            state.push(PlanHolder::upper("weight buffers", buffers));
+        // A worker reads from one column at a time.
+        let streamed = self
+            .streamed
+            .map(|from| weights::buffers(from, threads, None));
+        let streamed = streamed.into_iter().max().unwrap_or(0);
+        if streamed > 0 {
+            state.push(PlanHolder::upper("weight buffers", streamed));
         }
         if self.counts.weighted {
             let lists = self.merged.then(|| union_buffers(self.on.graph, threads));

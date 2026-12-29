@@ -47,7 +47,7 @@ use everygraph_core::Memory;
 use everygraph_kernels::operation::{
     ArgError, Call, ColumnSpec, Entry, Literal, NodeList, Range, Shape, Type, Value,
 };
-use everygraph_kernels::result::{Domain, FactSpec, First};
+use everygraph_kernels::result::{Domain, FactSpec, First, Word};
 use serde_json::{Value as Json, json};
 
 pub mod hints;
@@ -162,6 +162,8 @@ pub struct Listed {
     pub kept: [bool; 2],
     /// The facts its run measures.
     pub facts: &'static [FactSpec],
+    /// What the words in the names of its columns count ([`Schema::words`]).
+    pub words: &'static [Word],
 }
 
 impl Listed {
@@ -174,7 +176,8 @@ impl Listed {
     /// a person sees first ([`First`]), an end `highest`, `lowest` or `groups`; `kept`,
     /// whether a file keeps the result of an undirected graph, and of a directed one; `flags`, each
     /// `[flag, the entry it selects, listed the same way]`; `columns` and
-    /// `directed_columns`, each `[name, doc]`; and `facts`, each `[name, doc]`.
+    /// `directed_columns`, each `[name, doc]`; `words`, each `[word, what it counts]`; and
+    /// `facts`, each `[name, doc]`.
     #[must_use]
     pub fn to_json(&self) -> Json {
         let entry = self.entry;
@@ -235,6 +238,9 @@ impl Listed {
                 .collect::<Vec<_>>(),
             "columns": pairs(&mut self.undirected.iter().map(|c| (c.name, c.doc))),
             "directed_columns": pairs(&mut self.directed.iter().map(|c| (c.name, c.doc))),
+            "words": (self.words.iter())
+                .map(|word| json!([word.name, word.of(WEIGHT_COLUMN)]))
+                .collect::<Vec<_>>(),
             "facts": pairs(&mut self.facts.iter().map(|f| (f.name, f.doc))),
         })
     }
@@ -270,6 +276,9 @@ pub fn list(mut entries: Vec<&'static Entry>) -> Vec<Listed> {
         .collect()
 }
 
+/// How the interfaces name the weight column of no graph in particular.
+pub const WEIGHT_COLUMN: &str = "the weight column";
+
 /// `entry` as [`list`] lists it, with `flags`.
 fn listed(entry: &'static Entry, flags: Vec<(&'static str, Listed)>) -> Listed {
     // A parameter without a default takes any value of its type: the columns do not
@@ -290,6 +299,7 @@ fn listed(entry: &'static Entry, flags: Vec<(&'static str, Listed)>) -> Listed {
         call.result(Shape {
             directed,
             in_lists: directed,
+            repeats: true,
         })
     };
     let undirected = schema(false);
@@ -302,6 +312,7 @@ fn listed(entry: &'static Entry, flags: Vec<(&'static str, Listed)>) -> Listed {
         first: undirected.first,
         kept: [false, true].map(|directed| schema(directed).stored),
         facts: undirected.facts,
+        words: undirected.words,
     }
 }
 

@@ -168,10 +168,15 @@ pub(super) fn unsupported(call: &Call, graph: &GraphFacts, cannot: CannotRun) ->
         with(set.collect(), WayNote::Gives(gives))
     };
     let unweighted = || {
-        instead(
-            &[("weight", Literal::Choice("pairs"))],
-            "each pair weighs 1",
-        )
+        let weighs = call
+            .needs(graph.directed)
+            .is_ok_and(|n| weights::weighs(&n));
+        let gives = if weighs {
+            "each pair weighs 1"
+        } else {
+            "no column is read"
+        };
+        instead(&[("weight", Literal::Choice("pairs"))], gives)
     };
     let mut ways = Vec::new();
     let mut columns = Vec::new();

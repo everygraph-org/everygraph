@@ -313,7 +313,10 @@ def test_a_directed_graph_matches_networkx_through_its_in_edges(tmp_path, name, 
     projection.remove_edges_from(nx.selfloop_edges(projection))
     assert by_node(g.kcore(progress=False), "core") == nx.core_number(projection)
     t = pa.table(g.degrees(progress=False))
-    assert t.column_names == ["node", "in_degree", "out_degree", "degree"]
+    edges = ["in_edges", "out_edges"] if len(simple.edges) < len(multi.edges) else []
+    assert t.column_names == ["node", *edges[:1], "in_degree", *edges[1:], "out_degree", "degree"]
+    for column, of in zip(edges, (multi.in_degree, multi.out_degree), strict=False):
+        assert by_node(t, column) == dict(of()), column
     for column, want in [
         ("in_degree", dict(simple.in_degree())),
         ("out_degree", dict(simple.out_degree())),
@@ -818,22 +821,70 @@ def test_a_weight_column_is_the_weight_until_it_is_turned_off(tmp_path, directed
         assert [t.meta["weight"] for t in (ranks, found, degrees)] == [name] * 3
         assert [t.meta["parameters"]["weight"] for t in (ranks, found, degrees)] == [weight] * 3
         if name:
-            assert by_node(degrees, "weighted") == dict(multi.degree(weight="weight"))
-            # `d` has the largest sum; the first rows are those of the largest degree.
-            assert pa.table(degrees.top(1))["node"].to_pylist() == ["c"]
-            assert pa.table(degrees.top(1, by="weighted"))["node"].to_pylist() == ["d"]
-            assert pa.table(g.top("weighted", 1))["node"].to_pylist() == ["d"]
+            sums = {"in_weight": multi.in_degree, "out_weight": multi.out_degree} if directed else {"weight": multi.degree}
+            for column, of in sums.items():
+                assert by_node(degrees, column) == dict(of(weight="weight"))
+            # The first rows are those of the largest sum, that of what comes in.
+            assert pa.table(degrees.top(1))["node"].to_pylist() == ["d"]
+            assert pa.table(degrees.top(1, by="degree"))["node"].to_pylist() == ["c"]
+            assert pa.table(g.top(next(iter(sums)), 1))["node"].to_pylist() == ["d"]
         else:
-            assert "weighted" not in pa.table(degrees).column_names
+            assert not [name for name in pa.table(degrees).column_names if name.endswith("weight")]
         # The footer and the plan name the column, the graph's own too.
         footer = repr(ranks.head(2)).splitlines()[-1]
         assert footer.endswith(" · weighted by amount") if name else "weight" not in footer
         headline = repr(g.explain("pagerank", weight=weight)).splitlines()[0]
         assert headline.endswith(" — weighted by amount" if name else " — weight pairs")
-    with pytest.raises(ValueError, match="no column weighted: its columns are node, "):
-        g.top("weighted", weight=False, progress=False)
+    column, of = ("out_weight", multi.out_degree) if directed else ("weight", multi.degree)
+    with pytest.raises(ValueError, match=f"no column {column}: its columns are node, "):
+        g.top(column, weight=False, progress=False)
     some = pa.table(g.degrees(["d", "zz"], progress=False))
-    assert some["weighted"].to_pylist() == [multi.degree("d", weight="weight"), None]
+    assert some[column].to_pylist() == [of("d", weight="weight"), None]
+
+
+@pytest.mark.parametrize("directed", [True, False], ids=["directed", "undirected"])
+def test_the_degrees_of_payments_are_the_group_by_of_duckdb(tmp_path, directed):
+    """Who receives most, and how much: each column of `degrees` on a table of payments, with
+    repeated ones and some to oneself, is what a group-by of DuckDB gives on the same file, and
+    `top` ranks by each. The amounts are quarters, whose sums are exact in any order.
+
+    It fails when a direction is taken for the other, when a pair counts once where it has several
+    edges, and when a payment to oneself is not on both sides of an undirected graph."""
+    duckdb = pytest.importorskip("duckdb")
+    draw = random.Random(1178)
+    path = tmp_path / "payments.csv"
+    path.write_text("sender,receiver,amount\n" + "".join(
+        f"a{draw.randrange(200)},a{int(200 * draw.random() ** 3)},{draw.randrange(1, 10**6) / 4}\n"
+        for _ in range(5000)))
+    g = eg.read(path, weight="amount", directed=directed, self_loops="keep", progress=False)
+    db = duckdb.connect()
+    db.execute(f"create view p as select * from read_csv('{path}')")
+    side = "select {0} as node, sum(amount) as weight, count(*) as edges, count(distinct {1}) as degree from {2} group by 1"
+    # Both sides of each payment: one to oneself is there twice.
+    db.execute("create view ends as select sender as node, receiver as other, amount from p"
+               " union all select receiver, sender, amount from p")
+    if directed:
+        db.execute(f"create view received as {side.format('receiver', 'sender', 'p')}")
+        db.execute(f"create view paid as {side.format('sender', 'receiver', 'p')}")
+        columns = ["in_weight", "in_edges", "in_degree", "out_weight", "out_edges", "out_degree", "degree"]
+        values = ("coalesce(r.weight, 0), coalesce(r.edges, 0), coalesce(r.degree, 0),"
+                  " coalesce(s.weight, 0), coalesce(s.edges, 0), coalesce(s.degree, 0)")
+        tables = "both_ways b left join received r using (node) left join paid s using (node)"
+    else:
+        columns = ["weight", "edges", "degree"]
+        values, tables = "b.weight, b.edges", "both_ways b"
+    # In the degree, a kept loop counts twice.
+    db.execute("create view both_ways as select node, sum(amount) as weight, count(*) as edges,"
+               " count(distinct other) + max((node = other)::int) as degree from ends group by 1")
+    want = {row[0]: row[1:] for row in db.sql(f"select node, {values}, b.degree from {tables}").fetchall()}
+    table = g.degrees(progress=False)
+    assert table.columns == ["node", *columns]
+    got = pa.table(table).to_pydict()
+    assert {node: row for node, *row in zip(*got.values(), strict=True)} == {node: list(row) for node, row in want.items()}
+    for i, column in enumerate(columns):
+        highest = sorted((row[i] for row in want.values()), reverse=True)[:20]
+        assert pa.table(g.top(column, 20, progress=False))[column].to_pylist() == highest
+    assert pa.table(table.top(5)).to_pydict() == pa.table(table.top(5, by=columns[0])).to_pydict()
 
 
 @pytest.mark.parametrize("name,multi", directed_graphs()[:3])
@@ -1250,7 +1301,7 @@ def test_a_call_that_keeps_nothing_leaves_the_file_as_it_is(tmp_path):
     path = write_edges(tmp_path / "k.csv", [(0, 1), (1, 2), (2, 0), (2, 3)], header=None)
     g = eg.read(path, out=tmp_path / "k.eg", progress=False)
     kept = [op for op in _operations.LISTING.values() if op["kept"][0]]
-    assert len(kept) >= 5
+    assert len(kept) >= 4
     for op in kept:
         call = getattr(g, op["name"])
         computed = []

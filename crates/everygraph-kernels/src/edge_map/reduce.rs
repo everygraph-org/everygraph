@@ -100,6 +100,13 @@ impl<T: Send> Split for &mut [T] {
     }
 }
 
+/// An output that a call may leave out.
+impl<A: Split> Split for Option<A> {
+    fn split_at(self, mid: usize) -> (Self, Self) {
+        self.map(|out| out.split_at(mid)).unzip()
+    }
+}
+
 impl<A: Split, B: Split> Split for (A, B) {
     fn split_at(self, mid: usize) -> (Self, Self) {
         let (a0, a1) = self.0.split_at(mid);

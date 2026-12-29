@@ -29,13 +29,14 @@ use everygraph_host::explain::{explain, weighted_by};
 use everygraph_host::message::{self, AtCounts, Warning};
 use everygraph_host::render::{Event, MadeReport, Surface};
 use everygraph_host::table::Nodes;
+use everygraph_host::text::printable;
 use everygraph_host::{DataParts, GraphFile, PlanError};
 use everygraph_ingest::ids::{DictionaryError, Key, KeyKind};
 use everygraph_ingest::native;
 use everygraph_io::{CallClock, MmapSource};
 use everygraph_kernels::edge_map::Error;
 use everygraph_kernels::operation::{ArgError, NodeList, Representation, Type, Value as Arg};
-use everygraph_kernels::result::Domain;
+use everygraph_kernels::result::{Domain, First, Schema};
 use serde_json::{Value, json};
 
 use crate::args::{Common, Planned};
@@ -47,7 +48,7 @@ use crate::node_set;
 use crate::operations::{self, ParsedCall, Verb, Weight};
 use crate::output::{self, Pipe};
 use crate::progress::{self, Lines, Phase, SharedNow};
-use crate::render::{count, counted, size};
+use crate::render::{WIDTH, count, counted, size};
 use crate::stop;
 use crate::table::{self, Rows, SHOWN, Shown};
 
@@ -58,6 +59,7 @@ pub(crate) struct Args {
     asked: ParsedCall,
     graph: PathBuf,
     top: Option<usize>,
+    by: Option<String>,
     dry_run: bool,
     common: Common,
 }
@@ -90,7 +92,8 @@ fn parse(matches: &ArgMatches, verb: Verb) -> Result<Args, clap::Error> {
             .get_one::<PathBuf>("graph")
             .cloned()
             .ok_or_else(missing)?,
-        top: sub.try_get_one::<usize>("top").ok().flatten().copied(),
+        top: sub.get_one::<usize>("top").copied(),
+        by: sub.get_one::<String>("by").cloned(),
         dry_run: verb == Verb::Explain
             || sub.try_get_one::<bool>("dry-run").ok().flatten() == Some(&true),
         common: match verb {
@@ -138,6 +141,32 @@ impl Args {
     /// alone they all go to the file.
     fn prints(&self) -> bool {
         self.common.json || self.common.out.is_none()
+    }
+
+    /// Whether they are printed aligned, for a person at a terminal.
+    fn aligned(&self) -> bool {
+        self.common.out.is_none() && !self.common.json && crate::render::stdout().terminal
+    }
+
+    /// What ranks the rows printed of the result `schema` describes: `--by`, else what it
+    /// declares, with `--top N` and where a person looks at the nodes, who asks which comes
+    /// first; `None` leaves them in the order of the table, which for groups is the largest
+    /// first.
+    fn order(&self, schema: &Schema) -> Result<Option<First>, Failure> {
+        let Some(by) = &self.by else {
+            let ranked = self.top.is_some() || self.aligned() && schema.domain == Domain::Nodes;
+            return Ok(ranked.then_some(schema.first));
+        };
+        let columns: Vec<&'static str> = schema.orders().map(|c| c.name).collect();
+        match columns.iter().find(|name| *name == by) {
+            // The groups are ranked when they are made.
+            Some(_) if matches!(schema.first, First::Groups(_)) => Ok(Some(schema.first)),
+            Some(name) => Ok(Some(First::Highest(name))),
+            None => {
+                let message = message::no_order(self.asked.name, by, &columns);
+                Err(Failure::of_class(message).on_existing_file())
+            }
+        }
     }
 }
 
@@ -280,6 +309,8 @@ struct Opened<'a, 'g> {
     file: &'a GraphFile<MmapSource>,
     nodes: &'a Nodes<'g, Section<'g, MmapSource>>,
     op: &'a Call,
+    /// What ranks the rows printed.
+    order: Option<First>,
     parts: &'a DataParts<'g, MmapSource>,
     plan: Plan,
     /// The most bytes that the file of `--out` takes.
@@ -333,19 +364,19 @@ fn planned<T>(
     } else {
         shown_rows(args, rows)
     };
-    let aligned =
-        args.common.out.is_none() && !args.common.json && crate::render::stdout().terminal;
+    let shape = file.shape();
+    let order = args.order(&op.result(shape))?;
     let printing = table::rows_bytes(
         &nodes,
         &op,
-        (rows, file.graph().directed()),
-        (batch, args.prints(), args.top.is_some(), aligned),
+        (rows, shape),
+        (batch, args.prints(), order.is_some(), args.aligned()),
         args.common.out.as_deref(),
     )
     .map_err(|e| graph::dictionary_error(&args.graph, &e))?;
     // An output on the disk of the graph's file goes before the result kept there (P-5).
     let graph = file.graph();
-    let size = (u64::from(graph.nodes()), graph.edges(), graph.directed());
+    let size = (u64::from(graph.nodes()), graph.edges(), shape);
     let out = (args.common.out.as_deref())
         .map(|out| table::file_bytes(out, &nodes, &op, size))
         .transpose()
@@ -377,6 +408,7 @@ fn planned<T>(
         file: &file,
         nodes: &nodes,
         op: &op,
+        order,
         parts: &parts,
         plan,
         out,
@@ -405,6 +437,7 @@ fn carry_out(
         file,
         nodes,
         op,
+        order,
         parts,
         plan,
         out: out_bytes,
@@ -518,7 +551,10 @@ fn carry_out(
         false => None,
     };
     let shown = (args.prints())
-        .then(|| shown(groups.as_ref().unwrap_or(&output), args, (memory, limits)))
+        .then(|| {
+            let table = groups.as_ref().unwrap_or(&output);
+            shown(table, args, order, (memory, limits))
+        })
         .transpose()?;
     if let Some(out) = &common.out {
         let nodes_written = u64::from(file.graph().nodes());
@@ -580,10 +616,11 @@ fn carry_out(
                 format!("{facts}\n\n")
             };
             let mut out = io::BufWriter::new(io::stdout().lock());
-            shown
+            let hidden = shown
                 .aligned(nodes, memory, (stdout, &head), &mut out, &corrupt)
                 .map_err(unprinted)?;
-            footer(args, op, shown, cached, stored_in.is_some());
+            let kept = stored_in.is_some().then_some(cached);
+            footer(args, op, shown, &hidden, kept);
         } else {
             let mut out = io::BufWriter::new(io::stdout().lock());
             shown
@@ -1060,71 +1097,88 @@ fn shown_rows(args: &Args, rows: usize) -> usize {
     shown.min(rows)
 }
 
-/// The rows of `table` to show: with `--top N` the `N` that its operation declares to be
-/// the first ([`Table::first`]), as Python's `top` (`docs/api-sketch.md` § 2.12); without
-/// it, 10 on a terminal and every row when piped, in the order of the table, which for
-/// groups is the largest first. The order of the rows is held in `memory`, within
-/// `limits`.
+/// The rows of `table` to show, as many as [`shown_rows`] says: the first by `order`, as
+/// Python's `top` gives them (`docs/api-sketch.md` § 2.12), or those of the table. The order
+/// of the rows is held in `memory`, within `limits`.
 fn shown<'o>(
     table: &'o Table,
     args: &Args,
+    order: Option<First>,
     (memory, limits): (&Memory, Limits),
 ) -> Result<Shown<'o>, Failure> {
     let n = shown_rows(args, table.rows());
-    let ranked = args.top.is_some();
-    let rows = if ranked && table.schema().domain == Domain::Nodes {
-        let ranked = table.first(n, memory);
-        Rows::Chosen(ranked.map_err(|e| failure::memory("--top", limits, &e))?)
-    } else {
-        Rows::First(n)
+    let rows = match order {
+        Some(first) if table.schema().domain == Domain::Nodes => {
+            let ranked = table.top(first, n, memory);
+            Rows::Chosen(ranked.map_err(|e| failure::memory("--top", limits, &e))?)
+        }
+        _ => Rows::First(n),
     };
     Ok(Shown {
         table,
         rows,
-        ranked,
+        order,
         limits,
     })
 }
 
-/// The dim lines under a table on a terminal, on standard error (M-10, § 6.3); the first
-/// names the column that the result of `op` is weighted by.
-fn footer(args: &Args, op: &Call, shown: &Shown<'_>, cached: bool, stored: bool) {
+/// The dim lines under a table on a terminal, on standard error (M-10, § 6.3): which rows
+/// it shows of the result of `op` and by what they are weighted; the words of its columns; and
+/// the columns `hidden` for want of room, with where the whole result is, in the graph's
+/// file where that has it: `Some` of whether it was there before.
+fn footer(args: &Args, op: &Call, shown: &Shown<'_>, hidden: &[&str], kept: Option<bool>) {
     let style = crate::render::stderr();
     let dot = style.dot();
-    let mut text = format!(
-        "{} of {} shown",
-        count(shown.rows.len() as u64),
-        counted(shown.table.rows() as u64, "row", "rows")
-    );
-    if let Some(column) = op.args().column() {
-        text.push_str(&format!("{dot}{}", weighted_by(column)));
-    }
+    let schema = shown.table.schema();
     let file = progress::file_name(&args.graph);
-    if !stored {
+    let first = match shown.order {
+        Some(First::Highest(column)) => format!(", the highest {column} first"),
+        Some(First::Lowest(column)) => format!(", the lowest {column} first"),
+        Some(First::Groups(_)) | None => String::new(),
+    };
+    let rows = counted(shown.table.rows() as u64, "row", "rows");
+    let mut rows = vec![format!(
+        "{} of {rows} shown{first}",
+        count(shown.rows.len() as u64)
+    )];
+    let weight = op.args().column();
+    rows.extend(weight.map(weighted_by));
+    if kept.is_none() {
         let why = match args.asked.keep {
             Keep::Apart => ", as asked",
             Keep::Keep | Keep::Again => ": the next call computes it again",
         };
-        text.push_str(&format!("{dot}not kept in {file}{why}"));
+        rows.push(format!("not kept in {file}{why}"));
     }
-    let mut text = crate::render::wrap("", 0, &text, crate::render::WIDTH);
-    let schema = shown.table.schema();
-    let export = match schema.domain {
-        Domain::Nodes => format!("export with --out {}.parquet", op.name()),
-        // The rows are groups, and the file has a row for each node.
-        _ => format!(
-            "each node's {}: --out {}.parquet",
-            schema.columns[0].name,
-            op.name()
-        ),
-    };
-    if stored {
+    let weight = printable(weight.unwrap_or_default());
+    let words = (schema.words.iter())
+        .filter(|word| schema.columns.iter().any(|c| word.names(c.name)))
+        .map(|word| format!("{}: {}", word.name, word.of(&weight)))
+        .collect();
+    let mut whole = Vec::new();
+    if let Some(cached) = kept {
         let how = if cached { " (cached)" } else { "" };
-        text.push_str(&format!("\nfull result: {file}{how}{dot}{export}"));
-    } else {
-        text.push_str(&format!("\n{export}"));
+        whole.push(format!("full result: {file}{how}"));
     }
-    let _ = writeln!(io::stderr(), "{}", style.dim(&format!("\n{text}")));
+    let out = format!("--out {}.parquet", op.name());
+    let every = match (schema.domain, hidden) {
+        (Domain::Nodes, []) => format!("export with {out}"),
+        (Domain::Nodes, _) => {
+            whole.push(format!("not shown: {}", hidden.join(", ")));
+            format!("all with {out}")
+        }
+        // The rows are groups, and the file has a row for each node.
+        _ => format!("each node's {}: {out}", schema.columns[0].name),
+    };
+    whole.push(every);
+    let mut text = String::new();
+    for parts in [rows, words, whole] {
+        if !parts.is_empty() {
+            text.push('\n');
+            text.push_str(&everygraph_host::text::wrap_parts(&parts, dot, WIDTH));
+        }
+    }
+    let _ = writeln!(io::stderr(), "{}", style.dim(&text));
 }
 
 /// What a run did, for its document.

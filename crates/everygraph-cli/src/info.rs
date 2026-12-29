@@ -145,13 +145,9 @@ fn facts(result: &ListedResult) -> (Vec<(FactSpec, Fact)>, RunFacts) {
         &p.operation,
         p.parameters.iter().map(|(k, v)| (k.as_str(), v.as_str())),
     );
-    let shape = Shape {
-        directed: false,
-        in_lists: false,
-    };
     let mut specs: Vec<FactSpec> = Vec::new();
     for call in entry.map(|e| e.variants(0)).unwrap_or_default() {
-        for f in call.result(shape).facts {
+        for f in call.result(Shape::default()).facts {
             if !specs.iter().any(|s| s.name == f.name) {
                 specs.push(*f);
             }

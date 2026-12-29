@@ -189,7 +189,7 @@ input is small`. The run says nothing.
 ## O9. `degrees`: who receives most, and how much
 
 A person has a table of payments and asks which account receives most, and how much. The first
-table answers (#1178):
+table answers. It is built; `docs/ux-contract.md` § 6.6 has the rule of the first rows:
 
 ```text
 $ everygraph run degrees payments.eg
@@ -200,12 +200,12 @@ node               in_weight   in_edges   in_degree     out_weight   rank
 …
 
 10 of 40,000 rows shown, the highest in_weight first · weighted by amount
+not kept in payments.eg: the next call computes it again
 degree: distinct neighbours · edges: each edge · weight: the sum of amount
 not shown: out_edges, out_degree, degree · all with --out degrees.parquet
 ```
 
-`in_` is what comes to the node, `out_` what leaves it. Today `weighted` adds the two, and a person
-takes it for what the node received.
+`in_` is what comes to the node, `out_` what leaves it.
 
 **Three things are counted, and each has its word:**
 
@@ -223,8 +223,8 @@ takes it for what the node received.
 - **What comes in stands together,** then what goes out: a row reads "it received 16.6 billion, in
   3,298 payments, from 2,984 accounts". `degree` alone is of both directions: who paid the node and
   was paid by it is one neighbour.
-- **`weighted` goes.** Its sum of both directions answers no question that a person asks of a
-  directed graph. On an undirected graph it is `weight`.
+- **No sum of both directions** on a directed graph: it answers no question, and a person takes it
+  for what the node received.
 - An edge from a node to itself, where they are kept, is in `in_` once and in `out_` once. On an
   undirected graph it counts twice in each column, as in `degree` today.
 - **Where no edge repeats, there is no column `edges`:** it would be `degree` again. So where
@@ -241,6 +241,7 @@ node              out_edges        in_weight   in_edges   in_degree   rank
 …
 
 3 of 40,000 rows shown, the highest out_edges first · weighted by amount
+…
 ```
 
 ```text
@@ -254,8 +255,8 @@ $ everygraph run degrees payments.eg --by amount
 Nothing was changed. Exit status 2.
 ```
 
-- **A terminal shows the first rows, not the first nodes of the graph.** `run degrees` with no
-  option printed ten accounts of no interest. The same holds for each operation with a row for each
+- **A terminal shows the first rows, not the first nodes of the graph,** ten accounts of no
+  interest. The same holds for each operation with a row for each
   node, as `components` and `communities` print their largest groups already. A pipe and `--out`
   give every row in the order of the graph, as before.
 - **What does not fit in 80 columns is named under the table.** The column that ranks is always
