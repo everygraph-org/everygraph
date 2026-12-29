@@ -3,7 +3,8 @@
 Everything in this repository is the Everygraph contributors' work under the licences
 named in [README.md](README.md#licence), except the files below, which keep their own
 licence. Dependencies that Cargo downloads are not in the repository; their licences are
-checked by `cargo deny check` against `deny.toml`.
+checked by `cargo deny check` against `deny.toml`. A wheel and a program to download carry them
+(`LICENSES-CRATES.txt` and, for Rust's standard library, `LICENSES-RUST-LIBRARY.html`).
 
 None of these files is part of a crate, so none of them ends up in a build of the
 engine.

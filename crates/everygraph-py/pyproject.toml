@@ -42,6 +42,8 @@ before-all = [
     "rustup toolchain install",
     "python3 tools/wheel_inputs.py",
 ]
+# The time of each file in the wheel (`tools/check_reproducible.sh`).
+environment-pass = ["SOURCE_DATE_EPOCH"]
 inherit.environment = "append"
 environment = { PATH = "$HOME/.cargo/bin:$PATH" }
 
@@ -51,6 +53,9 @@ environment = { MACOSX_DEPLOYMENT_TARGET = "11.0" }
 
 [tool.cibuildwheel.windows]
 before-all = "python tools/wheel_inputs.py"
+inherit.environment = "append"
+# The linker writes a hash of the content where it else writes the time and a random number.
+environment = { RUSTFLAGS = "-Clink-arg=/Brepro" }
 
 [[tool.cibuildwheel.overrides]]
 # abi3audit does not know `abi3t` yet (https://github.com/pypa/abi3audit/issues/215): it

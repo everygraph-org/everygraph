@@ -20,7 +20,7 @@ import everygraph as eg
 from everygraph import _graph, _native, _operations
 
 PACKAGE = pathlib.Path(eg.__file__).resolve().parent
-CRATE = PACKAGE.parents[1]
+CRATE = pathlib.Path(__file__).resolve().parents[1]
 REPO = CRATE.parents[1]
 RUN = [name for name, _, _ in _operations.RUN]
 

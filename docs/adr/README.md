@@ -118,4 +118,5 @@ would change it. This index is the only list of the decisions.
 | [0038](0038-one-graph-model.md) | **One graph model:** nodes, pairs, events and columns; how each other kind of graph is expressed in it, and what is outside | accepted | #984, #459 |
 | [0039](0039-how-a-default-is-chosen.md) | **How a default is chosen when graphs disagree:** good for both, then the engine chooses, then the smaller harm, then an option | accepted | |
 | [0036](0036-repositories.md) | **This repository holds the product as it is today.** Git is the archive; the site and the public measurements have repositories of their own | accepted | #100, #99 |
+| [0045](0045-programs-to-download.md) | **The programs to download are those of the wheels, and they are not signed:** two ways to check them, and what a signature would take | accepted | #1125, #105 |
 | [0023](0023-licence-and-open-specs.md) | **The code is Apache-2.0 OR MIT, and each file format has a published specification** | accepted | |
