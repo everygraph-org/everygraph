@@ -799,7 +799,7 @@ fn note(n: &Value) -> String {
             format!("opens the graph; {run}")
         }
         "holds_nodes" => "holds the nodes; the run may need more".to_owned(),
-        "opens_input" => "opens the input; the read may need more".to_owned(),
+        "at_least_to_open" => "at least this; opening the input may need more".to_owned(),
         "enough" => match n["then"].as_str() {
             Some(left) => format!("enough, whatever the size of {left}"),
             None => "enough for sure".to_owned(),

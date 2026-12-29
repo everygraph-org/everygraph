@@ -462,7 +462,7 @@ impl Way {
                 kind("opens", &[("run_needs", json!(run))])
             }
             WayNote::HoldsNodes => kind("holds_nodes", &[]),
-            WayNote::OpensInput => kind("opens_input", &[]),
+            WayNote::AtLeastToOpen => kind("at_least_to_open", &[]),
             WayNote::Enough(left) => kind("enough", &[("then", json!(left))]),
             WayNote::AtLeast(left) => kind("at_least", &[("then", json!(left))]),
             WayNote::ForAll(t) => kind("for_all", &[("threads", json!(t))]),

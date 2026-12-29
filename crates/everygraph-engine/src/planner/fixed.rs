@@ -153,7 +153,7 @@ impl Fixed {
             None => vec![Way::budget(needs, smallest)],
             Some(Before::Opening(ahead)) => opening(needs, ahead.as_deref()),
             Some(Before::Nodes) => vec![Way::budget(needs, WayNote::HoldsNodes)],
-            Some(Before::Input) => vec![Way::budget(needs, WayNote::OpensInput)],
+            Some(Before::Input) => vec![Way::budget(needs, WayNote::AtLeastToOpen)],
         };
         let named = self.before.as_ref().map(|before| match before {
             Before::Opening(_) => NamedBudget::Opening,

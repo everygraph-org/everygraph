@@ -169,7 +169,8 @@ Other graphs and calls of this process hold 133 MB of its budget of 150 MB.
 
   Ways forward:
     run it again when another call has ended, or with fewer graphs open
-    eg.read("e.csv", memory="160MB")  opens the input; the read may need more
+    eg.read("e.csv", memory="160MB")  at least this;
+                                      opening the input may need more
 ```
 
 - The budget of the second way has room for what the others hold too: a budget given to a call goes
@@ -191,10 +192,13 @@ first plan. The words had no figure of the whole. Issue #1027.
   The budget is 40.0 MB.
 
   Ways forward:
-    --memory 58MB           opens the input; the read may need more
+    --memory 58MB           at least this; opening the input may need more
 
 Nothing was written.
 ```
+
+- The budget is for what the opening had read of the input when it stopped. Of a large Parquet footer
+  that may be its length alone, and of a folder its first files, so the words do not say that it opens.
 
 ## R13. An ingest whose scratch in memory outgrows its budget
 

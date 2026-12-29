@@ -1197,7 +1197,7 @@ Nothing was changed.
         "{text}"
     );
     assert!(
-        text.contains("--memory 21MB           opens the input; the read may need more\n"),
+        text.contains("--memory 21MB           at least this; opening the input may need more\n"),
         "{text}"
     );
     assert_eq!(document["cause"]["named"], "input");

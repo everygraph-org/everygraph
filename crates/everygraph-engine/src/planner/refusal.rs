@@ -112,8 +112,9 @@ pub enum WayNote {
     Opens(RunNeeds),
     /// The smallest budget that holds the nodes that a call is given, which is planned then.
     HoldsNodes,
-    /// The least that opens the input of a read, which is planned then.
-    OpensInput,
+    /// The least that opening the input of a read needs, by what it has read of it: the rest may
+    /// need more, and the read is planned then.
+    AtLeastToOpen,
     /// Enough whatever is still to be counted: `None` before the run counts anything, else
     /// what is left to count, in the words of its entry (`the second`).
     Enough(Option<&'static str>),
@@ -417,7 +418,7 @@ pub(crate) enum NamedBudget {
     Opening,
     /// The exact smallest that holds the nodes of a call beside the open graph.
     Nodes,
-    /// The least that opens the input of a read, and samples it.
+    /// The least that opening the input of a read needs, and its sample, by what was read of it.
     Input,
     /// The exact smallest that works: every stage of the build is counted.
     Exact,

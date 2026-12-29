@@ -488,8 +488,8 @@ a `,` or a `;` and goes on under its value.
     `a machine with at least 100 MB of memory`.
   - *The opening of an input*, its header, its footer or its sample, comes before the plan of
     the read, and is refused as one: `ingest needs at least 57.4 MB to open its input: …`, with
-    `cause.named` as `input`, `smallest_budget_bytes` null, and the way `opens the input; the
-    read may need more`.
+    `cause.named` as `input`, `smallest_budget_bytes` null, and the way `at least this; opening
+    the input may need more`: the figure is for what was read of the input until then.
   - *The opening of a graph* is refused before any of its pieces is read, for all of them
     together: `pagerank needs at least 20.8 MB to open the graph: …`. The run is planned once
     its graph is open, so `cause.named` is `opening` and `smallest_budget_bytes` is null. The
@@ -899,7 +899,8 @@ its budget of 150 MB.
 
   Ways forward:
     run it again when another call has ended, or with fewer graphs open
-    eg.read("e.csv", memory="160MB")  opens the input; the read may need more
+    eg.read("e.csv", memory="160MB")  at least this;
+                                      opening the input may need more
 ```
 
 - **P-14** The smallest budget is what the plan needs on one thread, rounded **up** to a
@@ -3115,8 +3116,8 @@ Nothing was changed.
             "kind": {
               "enum": [
                 "none", "free", "default", "least", "least_for_all",
-                "smallest", "opens", "holds_nodes", "opens_input", "enough",
-                "at_least", "for_all", "gives"
+                "smallest", "opens", "holds_nodes", "at_least_to_open",
+                "enough", "at_least", "for_all", "gives"
               ]
             },
             "bytes": {"$ref": "#/$defs/count"},
