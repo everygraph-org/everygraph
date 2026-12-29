@@ -303,7 +303,6 @@ fn layout(edges: &Opened, options: &ParquetOptions) -> Layout {
         ids: picked.ids,
         ids_asked: false,
         ids_note: None,
-        decimal_ids: [false; 2],
         decimal_id: None,
         one_set: false,
         digits: None,

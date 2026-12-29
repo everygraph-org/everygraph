@@ -174,7 +174,7 @@ impl FastRow {
     pub(super) fn new(layout: &Layout) -> Option<Self> {
         let decimal = layout.numbers.as_ref().map(|numbers| numbers.decimal);
         if layout.columns > COLUMNS
-            || layout.decimal_ids.contains(&true)
+            || layout.decimal_id.is_some()
             || decimal == Some(Some(Decimal::Comma))
         {
             return None;

@@ -211,6 +211,18 @@ error: Cannot read report.csv: its first line names 1 of 4 columns, and line 4 a
 Nothing was written.
 ```
 
+Two marks of which each makes a table, where no name says which one it is:
+
+```text
+error: Cannot read clienti.csv: , or ; may separate its columns.
+
+  Ways forward:
+    --separator ,           3 columns: Cognome | Nome;Cliente | Nome;Importo
+    --separator ';'         3 columns: Cognome, Nome | Cliente, Nome | Importo
+
+Nothing was written.
+```
+
 - The options, on the command line and in Python: `--header yes|no` (`header=True`),
   `--skip-lines N` (`skip_lines=N`), `--separator ;` (`separator=";"`), `--decimal ,`
   (`decimal=","`), `--time-format %d/%m/%Y` (`time_format="%d/%m/%Y"`).

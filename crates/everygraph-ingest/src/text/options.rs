@@ -5,6 +5,7 @@
 use std::fmt;
 
 use super::header::say_direction;
+use super::integer_of;
 use super::number::{Decimal, Numbers};
 use super::time_format::TimeFormat;
 #[cfg(doc)]
@@ -14,9 +15,10 @@ use crate::ids::IdColumnType;
 /// How fields are separated.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Delimiter {
-    /// Detect it from the first lines: the first of tab, comma, semicolon and `|` that
-    /// gives the first line two fields or more, and more than half of the lines as many;
-    /// else whitespace. Where whitespace leaves the first line one field, more than half of
+    /// Detect it from the first lines: the one of tab, comma, semicolon and `|` that gives the
+    /// first line two fields or more, and more than half of the lines as many; else
+    /// whitespace. A tab is one before the others; of two others the lines say which it is
+    /// (`detect::settle_delimiter`), or the text is refused. Where whitespace leaves the first line one field, more than half of
     /// the lines need only two fields or more, as those of a list of neighbours have.
     #[default]
     Auto,
@@ -435,11 +437,10 @@ pub struct Layout {
     /// Why [`IdType::Auto`] chose [`IdType::String`] for columns of decimal integers.
     /// The dictionary then keeps every key as text, so that none is an invalid row.
     pub(crate) ids_note: Option<String>,
-    /// Whether every value of the source column, and of the target column, is an integer that a
-    /// program wrote as a decimal, `10.0`: it is read as the integer. pandas writes a column of
-    /// integers so when a value of it is missing.
-    pub(crate) decimal_ids: [bool; 2],
-    /// The first of these, as it is written.
+    /// The first integer that a program wrote as a decimal, `10.0`, when every value of the
+    /// source or of the target is one: in both columns each is then read as the integer, since
+    /// they name the same nodes. pandas writes a column of integers so when a value of it is
+    /// missing.
     pub decimal_id: Option<String>,
     /// Whether the source and the target may be nodes of two types that were read as one
     /// set, and the user should know: the names of the two columns say no direction, and
@@ -478,7 +479,7 @@ impl Layout {
     #[must_use]
     pub fn ids_said(&self) -> Option<String> {
         let decimal = self.decimal_id.as_ref().map(|id| {
-            let integer = id.split('.').next().unwrap_or(id);
+            let integer = integer_of(id).unwrap_or(id);
             format!("{id} is read as {integer}")
         });
         let said: Vec<String> = self.ids_note.clone().into_iter().chain(decimal).collect();

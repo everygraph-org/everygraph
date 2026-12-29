@@ -153,14 +153,16 @@ first of these cases that holds decides what the first line is, by the first 100
 | | The first line | It is | Known by |
 |---|---|---|---|
 | 1 | has `weight`, `time`, a name of the first three pairs of § 2.2, or a whole pair of that list; or a column is asked for by its name, and a field of the line is not a number, or its fields are exactly the names asked for | a header | its words |
-| 2 | has a figure: a number, a date or an amount | a row | its words |
-| 3 | is the only line, or has a quote out of its place | a row | a guess |
-| 4 | has at an end, the source or the target, what an end of another line is | a row | a guess |
-| 5 | has a word over a column of figures, or no digit where every other line has one | a header | its words |
+| 2 | has a figure, a number, a date or an amount, and no word | a row | its words |
+| 3 | is the only line, or has a quote out of its place, or a figure at an end, the source or the target | a row | a guess |
+| 4 | has at an end what an end of another line is | a row | a guess |
+| 5 | has a word over a column of figures, or no digit where every other line has one | a header | its words; a guess when it has a figure too, as the year in `who;whom;amount;2025` |
 | 6 | has a digit at an end where that end of another line has one (`user1`) | a row | a guess |
-| 7 | is words over words | a header where a mark separates the fields, which is what a program writes; a row where blanks do, which is what a person writes | a guess |
+| 7 | has a figure | a row | a guess |
+| 8 | is words over words | a header where a mark separates the fields, which is what a program writes; a row where blanks do, which is what a person writes | a guess |
 
-A number is decimal, with an exponent too (`1e5`), or `nan` or `inf`, or hexadecimal after `0x`. The
+A number is decimal, with an exponent too (`1e5`), or `nan` or `inf`, or hexadecimal after `0x`. What
+a program writes for a value that is missing (`NA`, `null`, `-`, `n.d.`) is no word. The
 summary always says what the first line was taken for, and after a guess the option for the
 opposite. The only line of a file has a rule of its own, among the files refused below.
 
@@ -170,10 +172,12 @@ leaves two or more without one, and a later line names every one, the file is re
 that reads it. A line `sep=;`, which Excel writes for itself, says the separator and is no row.
 
 **The fields of a line** are separated by the mark that the caller gives (`separator=` /
-`--separator`: a character, `tab` or `space`), else by the first of tab, comma, semicolon and `|`
-that gives the first line at least two fields and more than half of the first lines as many, but
-not by a comma where another of them leaves the commas in numbers (`anna;bruno;1,50`); else by
-runs of blanks, and then those at the ends of a line are no field. Where blanks would leave the first
+`--separator`: a character, `tab` or `space`), else by the one of tab, comma, semicolon and `|`
+that gives the first line at least two fields and more than half of the first lines as many. A
+tab is one before the others. Where two others are, it is the one that leaves the commas in
+numbers (`anna;bruno;1,50`), as blanks may do too; else the one that gives every line as many fields, where the other
+does not; else the one that makes of the first line a name of case 1 or a name asked for; else
+the file is refused, with the two marks. Where none is, they are separated by runs of blanks, and then those at the ends of a line are no field. Where blanks would leave the first
 line one field, more than half of the first lines need only two fields or more, as those of a
 list of neighbours have (`a,b,c`, `b,c`): its rows are then of different lengths, and refused
 for that. Every row has as many fields as the header, or without one as the first row.
@@ -195,7 +199,7 @@ chooses one from the sources and targets of the first 100 lines (`docs/api-sketc
 | decimal integers, some negative, all in `int64` | `int64` | `Int { bits: 64 }`; the value with its sign bit flipped as 8 bytes, big-endian, so that the bytes sort as the values |
 | decimal integers, some negative and some above 2^63 − 1 | text | `Utf8`; the bytes of the text. The summary says why |
 | decimal integers, some of whose digits start with a zero (`00100`, `00`, `-01`; not `0` or `-0`) | text | `Utf8`; the bytes of the text. The summary says why, with the first of them |
-| in a column, only decimal integers with a fraction of zeros (`10.0`, `10,0`; not `1.000`, which may be a thousand), as pandas writes a column of integers with a missing value | the type of the integers | as theirs: `10.0` is 10, and the summary says so. One of 2^53 or more may have lost its last digits: the file is refused |
+| in one of the two columns, only decimal integers with a fraction of zeros (`10.0`, `10,0`; not `1.000`, which may be a thousand), as pandas writes a column of integers with a missing value | that of the values, with each of these as its integer | as theirs: `10.0` is 10 in both columns, which name the same nodes, also beside a word or `2.5` in the other; the summary says so. One of 2^53 or more may have lost its last digits: the file is refused |
 | anything else | text | `Utf8`; the kind the dictionary detects (integers, hexadecimal, UUIDs, base58, …) |
 
 A value after the first lines that does not fit the chosen type is an invalid row (step 1).

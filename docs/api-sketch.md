@@ -358,8 +358,9 @@ Each is written once and holds everywhere. § 3 says only what is particular to 
     An empty line is skipped. The fields of a table are read as those of an edge list:
     a row with another number of fields than the header stops the call, with its
     line. Where `node` is the only column, a row is one identifier, whole, also with a comma
-    in it, unless it is in quotes. In a TSV file, `\t`, `\n`, `\r` and `\\` are turned back into
-    what a pipe wrote them for: every node that `run` prints is the same node again.
+    in it, unless it is in quotes. In a table whose columns tabs separate, `\t`, `\n`,
+    `\r` and `\\` are turned back into what a pipe wrote them for: every node that `run`
+    prints is the same node again.
 - **Unknown identifiers.** A call about one node raises `UnknownNode`. A call about many
   returns a row of nulls for each unknown one and counts them in `meta["unknown"]`. A set
   that is the input of a calculation (`personalize=`, and the sources of `reach`, planned
@@ -795,7 +796,7 @@ understood, and the plan and the progress when the read is long.
 | `source`, `target` | The columns of the two ends, by the name in the header or the position from 1 (a header name that is a number comes first). Left out: a pair of names that says a direction (`from`/`to`, `payer`/`payee`; the list is in `docs/spec/graph-semantics.md` § 2.2), else the first two that have a name. |
 | `weight`, `time` | Optional columns, named in the same way. They become the weight and the time of the graph. The other columns are ignored, and listed (all of them: planned #839). |
 | `time_unit` | What the numbers of the time column count since 1970. Without it whole numbers stay as they are written, and a number with a fraction is refused. ISO 8601 dates take no unit. |
-| `time_format` | How dates that are not ISO 8601 are written: `"%d/%m/%Y"`, with `%m %d %Y %y %H %M %S`. Without it such a column is refused, with each format that reads it. |
+| `time_format` | How dates that are not ISO 8601 are written: `"%d/%m/%Y"`, with `%d %m %b %B %Y %y %H %I %p %M %S %f %z` of `strptime`, the months in English. Without it such a column is refused, with each format that reads it. |
 | `header` | Whether the first line has the names of the columns. `None`: by its words, and the summary says which, with the option for the opposite where they do not decide. |
 | `skip_lines` | The lines above the table that are passed over: a title. |
 | `separator` | The character between the columns, or `"tab"` or `"space"`. `None`: tab, comma, semicolon or `\|`, whichever makes a table, else blanks. |

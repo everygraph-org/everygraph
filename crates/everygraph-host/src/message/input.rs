@@ -15,7 +15,7 @@ use everygraph_ingest::ids::{InvalidKeys, MAX_KEY_BYTES};
 use everygraph_ingest::parquet::{self, ParquetError};
 use everygraph_ingest::text::{
     Compression, Decimal, Delimiter, FirstLine, Format, Header, IdType, Layout, OnInvalid, Problem,
-    ProblemKind, Summary, TextError, TextOptions, TimeFormat, TimeUnit, Unclear,
+    ProblemKind, Summary, TextError, TextOptions, TimeFormat, TimeUnit, Unclear, integer_of,
 };
 use everygraph_kernels::operation::{Call, Literal, Value as Arg};
 use everygraph_kernels::result::{Fact, FactSpec};
@@ -355,10 +355,13 @@ impl<'a> Read<'a> {
         OTHERS.iter().find_map(by).into_iter().collect()
     }
 
-    /// The way that says whether the first line `is` a header.
+    /// The way that says whether the first line `is` a header; else it is a row that is valid.
     fn header(&self, is: bool, note: &str) -> Option<Way> {
         let header = if is { Header::Present } else { Header::Absent };
-        let (asked, _) = self.table_of(|asked| asked.text.header = header)?;
+        let (asked, then) = self.table_of(|asked| asked.text.header = header)?;
+        if !is && then.invalid() > 0 {
+            return None;
+        }
         let command = header_option(is, Surface::Command);
         Some(Way::new(command, &asked.again(), note))
     }
@@ -410,24 +413,65 @@ impl<'a> Read<'a> {
         )
     }
 
+    /// The way that separates the columns by `mark`, and what these then are.
+    fn separated(&self, mark: Delimiter) -> Option<Way> {
+        let name = mark.name()?;
+        let (asked, then) = self.table_of(|asked| asked.text.delimiter = mark)?;
+        let columns = counted(then.layout.columns as u64, "column", "columns");
+        let first = then.layout.header.as_ref().map(|names| names.join(" | "));
+        let note = match first {
+            Some(names) => format!("{columns}: {names}"),
+            None => columns,
+        };
+        let (_, command) = text_option("separator", &name);
+        Some(Way::new(
+            &command,
+            &asked.again(),
+            &cut(&printable(&note), 52),
+        ))
+    }
+
     /// The option that asks for the identifiers as `ids`, and what it does.
     fn ids(&self, ids: IdType) -> Option<Way> {
         let note = match ids {
             IdType::Signed => "read them as signed integers",
             _ => "read every identifier as text",
         };
+        self.ids_with(ids, note)
+    }
+
+    fn ids_with(&self, ids: IdType, note: &str) -> Option<Way> {
         let option = format!("--ids {}", ids.name());
         self.adding(&option, note, |asked| asked.text.ids = ids)
     }
 
     /// The option that reads the identifiers as text, unless one of those that `summary` shows
-    /// is longer than text may be.
+    /// is longer than text may be. As text an integer that a program wrote as a decimal is
+    /// another node than the integer.
     fn as_text(&self, summary: &Summary) -> Option<Way> {
         let too_long = |p: &Problem| p.span.as_ref().is_some_and(|s| s.len() > MAX_KEY_BYTES);
         if summary.problems.iter().any(too_long) {
             return None;
         }
-        self.ids(IdType::String)
+        let shown = |p: &Problem| {
+            Some(String::from_utf8_lossy(p.excerpt.get(p.span.clone()?)?).into_owned())
+        };
+        let of_layout = self
+            .layout
+            .as_ref()
+            .and_then(|layout| layout.decimal_id.clone());
+        let mut written = of_layout
+            .into_iter()
+            .chain(summary.problems.iter().filter_map(shown));
+        let two = written
+            .find_map(|id| Some(format!("{id} and {} are then two nodes", integer_of(&id)?)));
+        match two {
+            Some(two) => self.ids_with(
+                IdType::String,
+                &format!("read them as text: {}", printable(&two)),
+            ),
+            None => self.ids(IdType::String),
+        }
     }
 
     /// The option that reads times as seconds.
@@ -474,7 +518,10 @@ impl<'a> Read<'a> {
             TextError::NotATable { first, .. } => self.no_table(e, first),
             TextError::Format(format, compression) => self.other_format(*format, *compression),
             TextError::Empty(comments) => {
-                let mut ways = vec![Way::phrase("check the step that wrote it", "")];
+                let mut ways = vec![match self.asked.text.skip_lines {
+                    0 => Way::phrase("check the step that wrote it", ""),
+                    n => leave_out(&format!("--skip-lines {n}"), &format!("skip_lines={n}")),
+                }];
                 let mut why = Vec::new();
                 if let Some(first) = &comments.first {
                     let lines = counted(comments.lines, "comment", "comments");
@@ -553,9 +600,16 @@ impl<'a> Read<'a> {
                     ])
                     .ways(vec![as_integers(column)])
             }
+            TextError::UnclearSeparator(marks) => {
+                let ways = marks.iter().filter_map(|&mark| self.separated(mark));
+                self.cannot(e)
+                    .key("reason", e.to_string())
+                    .ways(ways.collect())
+            }
             TextError::Title { .. } => {
                 let mut ways = self.other_table(false);
                 ways.extend(self.header(true, "if the first line names the columns"));
+                ways.extend(self.header(false, "if the first line is an edge"));
                 if ways.is_empty() {
                     ways.push(Way::phrase("remove the lines above the table", ""));
                 }
@@ -943,6 +997,13 @@ impl<'a> Read<'a> {
         ];
         if summary.leading_zeros.rows > 0 || has(&no_integers) {
             ways.extend(self.as_text(summary));
+        } else if has(&[ProblemKind::LostDigits]) {
+            let mut lost = summary
+                .problems
+                .iter()
+                .filter(|p| p.kind == ProblemKind::LostDigits);
+            let column = lost.find_map(|p| p.column.as_deref());
+            ways.extend(column.map(as_integers));
         } else if has(&[ProblemKind::Negative]) {
             ways.extend(self.ids(IdType::Signed));
         }

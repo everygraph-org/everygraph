@@ -459,6 +459,8 @@ REFUSED = {
                             ["--time-format %d/%m/%Y", "--time-format %m/%d/%Y", "leave out --time t"]),
     "a title": ("Payments,,\n,,\nfrom,to,w\n1,2,3\n2,3,4\n", {"weight": 3}, (1, 2), ["--skip-lines 2"]),
     "another separator": ("1:2:3\n2:3:4\n3:4:5\n", {}, (1, 2), ["--separator :"]),
+    "a title or an edge": ("anna,bruno,,\nbruno,carla,x,y\n", {}, (1, 2), ["--header yes", "--header no"]),
+    "two separators": ("x,1;2\ny,4;5\n", {}, (1, 2), ["--separator ,", "--separator ';'"]),
     "comments alone": ("#ai,#ml\n", {}, None, ["--no-comments"]),
     "utf-16": ("1 2\n".encode("utf-16"), {}, None, ["iconv -f UTF-16 -t UTF-8 'its table' > NEW"]),
     "utf-16, compressed": (gzip.compress("1 2\n".encode("utf-16")), {}, None,
@@ -506,7 +508,8 @@ def test_every_way_forward_reads_the_same_edges(tmp_path, monkeypatch, name):
         pathlib.Path("g.eg").unlink()
         assert pa.table(eg.read(file, **then, progress=False).degrees()).equals(by_command)
         rows = pathlib.Path(file).read_text().splitlines()
-        rows = [re.split("[ ,:]", row) for line, row in enumerate(rows, 1) if line > then.get("skip_lines", 0)
+        mark = then.get("separator", "[ ,:]")
+        rows = [re.split(mark, row) for line, row in enumerate(rows, 1) if line > then.get("skip_lines", 0)
                 and not (then.get("skip_invalid") and (line in invalid or LONG in row))]
         rows = rows[1:] if plan["parameters"]["header"] else rows
         source, target = ends or (1, 2)

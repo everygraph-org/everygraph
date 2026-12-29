@@ -548,8 +548,8 @@ pub(super) struct CompiledLayout {
     weight: Option<usize>,
     /// [`Layout::numbers`]; without a weight column it is not used.
     numbers: Numbers,
-    /// [`Layout::decimal_ids`].
-    decimal_ids: [bool; 2],
+    /// Whether [`Layout::decimal_id`] is one.
+    decimal_ids: bool,
     time: Option<usize>,
     kind: Option<usize>,
     extra: Vec<usize>,
@@ -596,7 +596,7 @@ impl CompiledLayout {
             target: layout.target,
             weight: layout.weight,
             numbers: layout.numbers.clone().unwrap_or_default(),
-            decimal_ids: layout.decimal_ids,
+            decimal_ids: layout.decimal_id.is_some(),
             time: layout.time,
             kind: layout.kind,
             extra: layout.extra.clone(),
@@ -945,8 +945,8 @@ impl CompiledLayout {
             (self.source, &mut batch.source),
             (self.target, &mut batch.target),
         ];
-        for ((column, ids), is_decimal) in ends.into_iter().zip(self.decimal_ids) {
-            let field = match is_decimal {
+        for (column, ids) in ends {
+            let field = match self.decimal_ids {
                 true => fields[column].integer(line),
                 false => Ok(fields[column]),
             };

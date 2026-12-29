@@ -35,14 +35,20 @@ fn the_first_line_is_a_header_or_a_row_by_one_table_of_cases() {
         ("payer,payee\n", &auto, true, Sure),
         // `parent` alone, or with another word, is a word.
         ("parent,house\nhouse,garden\n", &auto, false, Guessed),
-        // 2. The only line.
-        ("anna,bruno\n", &auto, false, Guessed),
-        // 3. A figure.
+        // 2. Figures, and no word.
         ("1,2\n2,3\n", &auto, false, Sure),
         ("0 1\n2 3\n", &auto, false, Sure),
-        ("anna,bruno,12\ncarla,dora,7\n", &auto, false, Sure),
-        ("anna,2024-01-02,bruno\ncarla,x,dora\n", &auto, false, Sure),
-        ("x 1\n2 3\n", &auto, false, Sure),
+        ("1,2,NA\n2,3,4\n", &auto, false, Sure),
+        // 3. The only line; an end that is a figure.
+        ("anna,bruno\n", &auto, false, Guessed),
+        ("anna,bruno,12\n", &auto, false, Guessed),
+        (
+            "anna,2024-01-02,bruno\ncarla,x,dora\n",
+            &auto,
+            false,
+            Guessed,
+        ),
+        ("x 1\n2 3\n", &auto, false, Guessed),
         // 4. An end of it is an end again, before a figure in another column is looked at.
         ("anna,bruno\nbruno,carla\n", &auto, false, Guessed),
         ("anna,bruno,home\ndora,anna,7\n", &auto, false, Guessed),
@@ -60,9 +66,32 @@ fn the_first_line_is_a_header_or_a_row_by_one_table_of_cases() {
         ("who whom since\nanna bruno 2024-01-02\n", &auto, true, Sure),
         ("id1,id2,amount\nuser1,user2,12\n", &auto, true, Sure),
         ("node,friend\nn1,m1\nn2,m2\n", &auto, true, Sure),
+        (
+            "who;whom;2024;2025\n1;2;5;6\n2;3;1;2\n",
+            &auto,
+            true,
+            Guessed,
+        ),
+        (
+            "who;whom;amount;2024\nanna;bruno;5;6\n",
+            &auto,
+            true,
+            Guessed,
+        ),
+        // What stands for no value is no word.
+        ("anna,bruno,n.d.,5\ncarla,dora,3,6\n", &auto, false, Guessed),
         // 6. A name with a digit over one with a digit.
         ("user1,user2\nuser3,user4\n", &auto, false, Guessed),
-        // 7. Words over words: the separator says who wrote it.
+        ("user1,user2,5\nuser3,user4,6\n", &auto, false, Guessed),
+        // 7. A figure over what may be one.
+        ("anna,bruno,12\ncarla,dora,7\n", &auto, false, Guessed),
+        (
+            "who;whom;2024;2025\nanna;bruno;5;6\n",
+            &auto,
+            false,
+            Guessed,
+        ),
+        // 8. Words over words: the separator says who wrote it.
         (
             "person,friend\nanna,bruno\ncarla,dora\n",
             &auto,
@@ -161,4 +190,30 @@ fn the_names_of_two_columns_say_the_direction() {
     // Exact names come first.
     assert_eq!(of("from_id,to_id,src"), (0, 1, true));
     assert_eq!(of("source,from_id,to_id"), (1, 2, true));
+}
+
+/// A column asked for is an end of the pair that holds it, however many pairs there are.
+#[test]
+fn a_column_asked_for_finds_the_other_of_its_pair() {
+    let header: Vec<String> = (["from", "to"].iter())
+        .flat_map(|end| (0..40).map(move |k| format!("{end}_{k}")))
+        .collect();
+    let text = format!(
+        "{}\n{}\n",
+        header.join(","),
+        vec!["1"; header.len()].join(",")
+    );
+    let ends = |source: Option<&str>, target: Option<&str>| {
+        let options = TextOptions {
+            source: source.map(str::to_owned),
+            target: target.map(str::to_owned),
+            ..TextOptions::default()
+        };
+        let (layout, ..) = read(text.as_bytes(), &options);
+        (layout.source, layout.target)
+    };
+    assert_eq!(ends(None, None), (0, 40));
+    assert_eq!(ends(Some("from_30"), None), (30, 70));
+    assert_eq!(ends(None, Some("to_30")), (30, 70));
+    assert_eq!(ends(Some("to_30"), None), (70, 30));
 }

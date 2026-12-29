@@ -4,10 +4,11 @@
 
 use std::num::NonZeroUsize;
 
-use everygraph_core::{MemorySource, Pages, par};
+use everygraph_core::{Memory, MemorySource, Pages, par};
 use everygraph_ingest::hooks::{TextTuning, open_tuned};
 use everygraph_ingest::text::{
-    Delimiter, Header, IdType, OnInvalid, ProblemKind, TextOptions, fields,
+    Delimiter, Format, Header, IdType, OnInvalid, ProblemKind, TextError, TextOptions, TextReader,
+    fields,
 };
 use proptest::prelude::*;
 
@@ -176,6 +177,47 @@ fn a_cell_longer_than_the_longest_record_is_none() {
         }
         assert_same_everywhere(text.as_bytes(), &table(b','));
     }
+}
+
+/// A `\r` in a quoted cell ends no line, also in a text that has no other; one between two
+/// cells does, and is refused.
+#[test]
+fn a_carriage_return_in_a_cell_ends_no_line() {
+    for text in ["a,b,\"\r\"", "a,b,\"x\r\ry\"\r", "\"a\"\"\r\",b,c"] {
+        let (_, found, summary) = read(text.as_bytes(), &table(b','));
+        assert_eq!((found.len(), summary.invalid_rows), (1, 0), "{text:?}");
+        assert_same_everywhere(text.as_bytes(), &table(b','));
+    }
+    for text in ["a,b,c\rd,e,f", "\"a\",\"b\",\"c\"\r\"d\",\"e\",\"f\"\r"] {
+        let source = MemorySource::new(text.as_bytes());
+        let error = open_tuned(source, &table(b','), tunings()[7]).unwrap_err();
+        assert!(
+            matches!(error, TextError::Format(Format::CarriageReturns, _)),
+            "{text:?}: {error:?}"
+        );
+    }
+}
+
+/// What is looked at for the layout holds a header and a row by each separator that the text
+/// may have: a first record that one of them ends at its first line, and another a long way
+/// after it, is read whole.
+#[test]
+fn a_long_first_record_is_whole_by_every_separator() {
+    let note = "line\n".repeat(20_000);
+    let text = format!("x|1;\"{note}\";z\ny|2;\"b\";c\n");
+    let options = TextOptions {
+        header: Header::Absent,
+        ..TextOptions::default()
+    };
+    let source = MemorySource::new(text.as_bytes());
+    let reader = TextReader::open_within(source, &options, &Memory::unlimited()).unwrap();
+    let layout = reader.layout();
+    assert_eq!(
+        (layout.delimiter, layout.columns),
+        (Delimiter::Byte(b';'), 3)
+    );
+    let read = reader.read(|batch| batch.len()).unwrap();
+    assert_eq!((read.summary.rows, read.summary.invalid_rows), (2, 0));
 }
 
 /// A title that starts with a quote takes no line of a table of tabs with it, when a later

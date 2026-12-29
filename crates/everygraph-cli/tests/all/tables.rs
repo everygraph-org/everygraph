@@ -8,7 +8,7 @@ use std::fs;
 use everygraph_fixtures::tables::{TABLES, Table};
 use serde_json::{Value, json};
 
-use crate::support::{dir, document, run, stderr};
+use crate::support::{dir, document, quoted, run, stderr};
 
 /// The ends of each row, in order: those of an undirected graph from the smaller name.
 fn sorted<'a>(
@@ -38,9 +38,10 @@ fn a_table_as_a_program_saves_it_gives_its_graph_or_the_option_that_reads_it() {
         for way in table.ways {
             let out = run(&dir, &args);
             let said = stderr(&out);
+            let way_said: Vec<String> = way.iter().map(|word| quoted(word)).collect();
             assert_eq!(out.status.code(), Some(3), "{name}: {args:?}: {said}");
             assert!(
-                said.contains(&format!("    {}", way.join(" "))),
+                said.contains(&format!("    {}", way_said.join(" "))),
                 "{name}: {said}"
             );
             assert!(!dir.join("g.eg").exists(), "{name}");

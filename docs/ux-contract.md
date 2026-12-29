@@ -3300,7 +3300,7 @@ Nothing was written.
   | A file without a header whose rows differ in length | `or, if each line is a node and its neighbours: write one edge in each row` |
   | Every invalid row has an identifier that starts with a zero | `--ids string`: the file is right, and its column is not of integers |
   | Negative integers | `--ids int64` |
-  | An identifier that is no integer, or does not fit | `--ids string`; not for one longer than 65,536 bytes |
+  | An identifier that is no integer, or does not fit | `--ids string`, which says so where `10.0` and `10` are then two nodes; not for one longer than 65,536 bytes |
   | A weight or a time that is none | the read without that column; before it, where every one shown has another form, the option that reads it: `--decimal ,`, `--time-format %d/%m/%Y` |
   | Almost every row, or a line above the names of the columns | `--skip-lines N`, where a table starts below; else `--separator`, where another mark makes one |
   | A time with a fraction | `--time-unit s` |
@@ -3311,8 +3311,9 @@ Nothing was written.
   `--header`, `--skip-lines` and `--separator` make another table: each is offered where the first
   lines are one by it.
 - **M-14** What a file leaves open is refused before the read, with an option for each answer and
-  what the first value is by it. One that has no answer among the options names the program that
-  wrote it, and what to change there.
+  what the first value is by it, or the columns by each separator. Where the first line has few of
+  the names, each that makes a table is offered: a title, a header, an edge. One that has no
+  answer among the options names the program that wrote it, and what to change there.
 
 ```text
 error: Cannot read sales.csv: amount has 1.500, which is 1500 or 1.5.
@@ -3643,7 +3644,7 @@ stand for `everygraph-cli` and so on.
 | P-19, P-20 | The plan's schema has no key in seconds outside `measured`. A run with a fake clock and fake read counters fills `measured` with the rates that the counters give. | `engine/tests/planner/documents.rs`, `engine/tests/measured.rs` |
 | P-21 | The no-OOM suite runs each operation in a control group whose hard limit is its budget. The heap beyond the ledger stays within `16 MiB + t × 2 MiB`; kept blocks and bytes not yet on the drive leave room for the whole reserve. The validation matrix runs each cold cell of the planner's choice again under its tight limit. | `memtest/tests/cgroup.rs`, `io/tests/`, `engine/tests/planner/admission.rs`, `tools/matrix.py` |
 | P-22 | At budgets between what is held until the checkpoint and the upper bound, a run goes to its checkpoint, then continues or is refused with the exact smallest budget; a run at that budget succeeds, and one byte less is refused. An operation that counts twice, at budgets on each side of its first count, of its exact need and of what is enough: the refusal with both figures, the warning, the run that begins again. The communities of graphs on each side of each figure, and their fast mode many times at what its refusals call enough. With each reservation refused in turn, and with statistics that lie, a run ends with its result or with the refusal, the ledger back at its start and the graph file unchanged. An ingest is refused at most once at each of its two checkpoints. | `engine/tests/planner/checkpoints.rs`, `engine/tests/planner/faults.rs`, `engine/tests/planner/builds.rs`, `host/tests/all/counts.rs`, `cli/tests/all/commands.rs`, `cli/tests/all/ingest.rs`, `py/tests/test_kernels.py`; the fuzz target `stats` |
-| M-14 | Twenty tables as spreadsheets, an accounting system and banks save them: each is its graph, or a refusal whose option reads it. Each way of a refusal is followed on both surfaces. | `cli/tests/all/tables.rs`, `py/tests/test_surfaces.py` |
+| M-14 | Tables as spreadsheets, an accounting system and banks save them: each is its graph, or a refusal whose option reads it. Each way of a refusal is followed on both surfaces. | `cli/tests/all/tables.rs`, `py/tests/test_surfaces.py` |
 | P-23, G-24 | A graph under a limit below and above what holds its edges beside the run, and a small budget with much free memory: the plan says it, or says nothing. Under a hard limit, a run with the memory that was named reads the edges from the disk once, and with less it reads them again. The recorded events of each. | `host/tests/all/counts.rs`, `host/tests/all/progress.rs`, `memtest/tests/cgroup.rs`, `py/tests/test_progress.py` |
 | M-5, G-15 – G-17, G-19 | Every document that a test produces is validated against the schemas of this document and of `docs/api-sketch.md` § 5.3, read from the documents themselves. On recorded streams: `plan` first, exactly one final event, one final `phase` event per phase, one `job` in all. | `py/tests/conftest.py`, `py/tests/test_progress.py`, `everygraph-fixtures/src/schema.rs` |
 | G-1, G-2, G-21 | Every phase name of the registry matches `^[a-z]{1,11}$`, and the phases of a run are those of its plan. In every phase `done` never goes down and reaches the total before the final event. | `py/tests/test_progress.py`, `py/tests/test_kernels.py` |

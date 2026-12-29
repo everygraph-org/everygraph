@@ -68,6 +68,7 @@ fn a_title_above_a_table_is_not_read_as_its_header() {
             2,
         ),
         ("Payments;\nPayer;Payee\na;b\n", 1, 2, 2),
+        ("Payments;;;\nPayer;Payee;2024;2025\n1;2;5;6\n", 1, 4, 2),
         (
             "Payments;December;;;\n\nIBAN;12;;;\nPayer;Payee;Amount;Note;Day\na;b;1;x;y\n",
             2,
@@ -150,8 +151,19 @@ fn a_separator_is_asked_for_or_written_or_found_beside_decimal_commas() {
             b';',
             "anna>bruno",
         ),
-        // Commas that separate, though another mark is in every row.
-        ("x,1;2;3\ny,4;5;6\n", &none, b',', "x>1;2;3"),
+        // The mark that gives every row as many fields, before one that does not.
+        ("a,b;c,d\ne;f\ng,h;i,j\n", &none, b';', "a,b>c,d"),
+        ("a,b,c;d\ne,f,g\n", &none, b',', "a>b"),
+        // A tab is no part of a name.
+        ("a, b\tc, d\ne, f\tg, h\n", &none, b'\t', "a, b>c, d"),
+        // The names of one of the two say it, those asked for too.
+        ("from;to, city\na;b, c\n", &auto, b';', "a>b, c"),
+        (
+            "Name, First;Other, First\na, b;c, d\n",
+            &with(|o| o.source = Some("Name, First".into())),
+            b';',
+            "a, b>c, d",
+        ),
         (
             "2024-01-02 10:00:00 x,1,2\n2024-01-02 11:00:00 x,2,3\n",
             &none,
@@ -164,6 +176,18 @@ fn a_separator_is_asked_for_or_written_or_found_beside_decimal_commas() {
         let (layout, ..) = read(text.as_bytes(), options);
         assert_eq!(layout.delimiter, Delimiter::Byte(delimiter), "{text}");
         assert_eq!(edges[0], found, "{text}");
+    }
+    // Two marks make a table of every row, and nothing says which one.
+    for (text, marks) in [
+        ("x,1;2;3\ny,4;5;6\n", *b",;"),
+        ("a, b;c, d;5\ne, f;g, h;6\n", *b",;"),
+        ("a;b|c\nd;e|f\n", *b";|"),
+    ] {
+        let error = refused(text, &auto);
+        let TextError::UnclearSeparator(found) = error else {
+            panic!("{text}: {error:?}");
+        };
+        assert_eq!(found, marks.map(Delimiter::Byte), "{text}");
     }
     let (edges, _) = rows("anna bruno 1,50\nbruno carla 2,75\n", &auto);
     assert_eq!(edges[0], "anna>bruno");
@@ -351,11 +375,18 @@ fn integers_written_as_decimals_are_these_integers() {
         ("x;y\n1.000;2\n3.000;4\n", ["1.000>2", "3.000>4"]),
         // Beside names they are the text of the integer.
         ("x,y\n1.0,a\n2.0,b\n", ["1>a", "2>b"]),
-        // One that is no integer: they are decimals, or versions.
+        // The two columns name the same nodes: what one says is of both.
+        ("x,y\n1.0,2.0\n2.0,2.1\n", ["1>2", "2>2.1"]),
+        ("x,y\nabc,12.0\n12.0,10.0\n", ["abc>12", "12>10"]),
+        ("x,y\n1.5,2.0\n2,3.0\n", ["1.5>2", "2>3"]),
+        // One that is no integer in each: they are decimals, or versions.
+        ("x,y\n1.0,2.5\n1.5,2.0\n", ["1.0>2.5", "1.5>2.0"]),
         ("x,y\n1.0,2\n1.5,3\n", ["1.0>2", "1.5>3"]),
     ] {
         assert_eq!(rows(text, &auto).0, found, "{text}");
     }
+    let (layout, ..) = read(b"x;y\n10,0;2\n", &auto);
+    assert_eq!(layout.ids_said().unwrap(), "10,0 is read as 10");
     let as_text = with(|o| o.ids = IdType::String);
     assert_eq!(rows("x,y\n1.0,2\n", &as_text).0, ["1.0>2"]);
 

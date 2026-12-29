@@ -203,6 +203,14 @@ pub fn record_end(text: &[u8], delimiter: u8, longest: usize, whole: bool) -> Op
     }
 }
 
+/// The integer that the identifier `id` is when a program wrote it as a decimal, `10` of `10.0`;
+/// `None` for another, and from 2^53, where its last digits are lost.
+#[must_use]
+pub fn integer_of(id: &str) -> Option<&str> {
+    let decimal = parse::decimal_id(id.as_bytes()).filter(|decimal| !decimal.is_lost)?;
+    id.get(..decimal.digits)
+}
+
 /// The weight that the text `b` gives, as a field of a weight column does.
 pub(crate) fn weight_of(b: &[u8]) -> Option<f64> {
     parse::float(b).ok()

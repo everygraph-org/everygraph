@@ -11,6 +11,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
+/// A word as a suggested command writes it: in the quotes that the shells of the system read,
+/// where it needs them.
+pub use everygraph_host::text::shell_word as quoted;
+
 /// Runs the command in `dir` with standard input closed (S-4), and no budget from the
 /// environment.
 pub fn run(dir: &Path, args: &[&str]) -> Output {
@@ -20,13 +24,6 @@ pub fn run(dir: &Path, args: &[&str]) -> Output {
 /// The same, with the variables `env` set.
 pub fn run_with(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
     command(dir, args, env).output().unwrap()
-}
-
-/// `word`, which has a space, as a suggested command writes it: in the quotes that the shells
-/// of the system read.
-pub fn quoted(word: &str) -> String {
-    let quote = if cfg!(windows) { '"' } else { '\'' };
-    format!("{quote}{word}{quote}")
 }
 
 /// [`run`] of a call that says little and could wait for ever: one that has not ended after

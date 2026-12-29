@@ -110,7 +110,11 @@ impl Records {
             let (head, rest) = text[at..].split_at(text.len().min(at + 32) - at);
             let quote = find(b'"', head).or_else(|| Some(memchr(b'"', rest)? + head.len()));
             match quote.map(|k| at + k) {
-                None => return ended,
+                None => {
+                    #[cfg(test)]
+                    tests::looked_at(text.len() - from);
+                    return ended;
+                }
                 Some(k) if text.get(k + 1) == Some(&b'"') => {
                     escaped = true;
                     at = k + 2;
@@ -120,6 +124,8 @@ impl Records {
                 Some(k) => break k,
             }
         };
+        #[cfg(test)]
+        tests::looked_at(close + 1 - from);
         let mut next = close + 1;
         while text.get(next).is_some_and(|&b| self.is_blank(b)) {
             next += 1;
@@ -224,30 +230,34 @@ impl Records {
     /// Whether the line at `at` is sure to start a record, whatever is before it: the next quote
     /// cannot close a cell. `whole` as for [`end`](Self::end).
     pub(super) fn is_start(self, text: &[u8], at: usize, whole: bool) -> bool {
-        !self.quoted || self.until_quote(text, at, whole).is_some()
+        !self.quoted || self.until_quote(text, at, whole).is_ok()
     }
 
-    /// For a line at `at` that is sure to start a record, the place of the quote that says so,
-    /// or where the longest record that starts there ends.
-    fn until_quote(self, text: &[u8], at: usize, whole: bool) -> Option<usize> {
+    /// Whether the line at `at` is sure to start a record (`Ok`), and in either case how far the
+    /// same is true of each line after it: to the quote that says it, or to where the longest
+    /// record that starts there ends.
+    fn until_quote(self, text: &[u8], at: usize, whole: bool) -> Result<usize, usize> {
         let (longest, all) = self.longest(&text[at..], whole);
         match self.quote(longest, 0, all, true) {
-            Quote::Cell { .. } | Quote::More => None,
-            Quote::TextAfter(end) => Some(at + end),
-            Quote::Unclosed => Some(at + longest.len()),
+            Quote::Cell { close, .. } => Err(at + close),
+            Quote::More => Err(text.len()),
+            Quote::TextAfter(end) => Ok(at + end),
+            Quote::Unclosed => Ok(at + longest.len()),
         }
     }
 
-    /// The last line of those in `text` up to `upto` that is found sure to start a record.
+    /// The last line of those in `text` up to `upto` that is found sure to start a record. No
+    /// byte is looked at more than twice for the lines before it.
     pub(super) fn sure_start(self, text: &[u8], upto: usize, whole: bool) -> Option<usize> {
         let line = |from: usize| memchr(b'\n', text.get(from..upto)?).map(|k| from + k + 1);
         let (mut found, mut at) = (None, line(0));
         while let Some(start) = at {
-            let after = self.until_quote(text, start, whole);
-            if after.is_some() {
+            let same = self.until_quote(text, start, whole);
+            if same.is_ok() {
                 found = Some(start);
             }
-            at = line(after.unwrap_or(start));
+            let (Ok(upto) | Err(upto)) = same;
+            at = line(upto);
         }
         found
     }
@@ -272,5 +282,70 @@ impl Records {
             }
         }
         Next::Start(start)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::num::NonZeroUsize;
+
+    use everygraph_core::{Memory, MemorySource, par};
+
+    use super::super::{Delimiter, Header, OnInvalid, TextOptions, TextReader, tuning::Tuning};
+
+    thread_local! {
+        static LOOKED_AT: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// Counts the bytes that one search for the end of a cell looked at.
+    pub(super) fn looked_at(bytes: usize) {
+        LOOKED_AT.set(LOOKED_AT.get() + bytes);
+    }
+
+    /// The bytes that a read of `text` on one thread looks at for the ends of cells.
+    fn looked_at_in(text: &str) -> usize {
+        let tuning = Tuning {
+            chunk: 1 << 14,
+            step: 1 << 10,
+            window: 1 << 16,
+            piece: 1 << 14,
+            max_line: 1 << 12,
+            piece_rows: 1 << 10,
+            zstd_group: 1 << 16,
+        };
+        let options = TextOptions {
+            delimiter: Delimiter::Byte(b','),
+            header: Header::Absent,
+            on_invalid: OnInvalid::Skip,
+            ..TextOptions::default()
+        };
+        let read = || {
+            LOOKED_AT.set(0);
+            let source = MemorySource::new(text.as_bytes());
+            let reader = TextReader::open_tuned(source, &options, tuning, &Memory::unlimited());
+            reader.unwrap().read(|batch| batch.len()).unwrap();
+            LOOKED_AT.get()
+        };
+        par::with_threads(NonZeroUsize::MIN, read).unwrap()
+    }
+
+    /// The work is linear in the text, whatever its quotes: cells of line breaks as long as a
+    /// record may be, and lines whose quotes are all doubled, so that none closes a cell.
+    #[test]
+    fn each_byte_is_looked_at_a_few_times() {
+        let cell = format!("a,\"{}\"\n", "\n".repeat(4000));
+        for part in [
+            &*cell,
+            "x,\"\"a,\"\"b\n",
+            "x,\"y\"\"\n",
+            "a,b,\"\nc,d,\n\"\n",
+        ] {
+            let text = |bytes: usize| "a,b,c\n".repeat(100) + &part.repeat(bytes / part.len());
+            for bytes in [1 << 18, 1 << 20] {
+                let found = looked_at_in(&text(bytes));
+                assert!(found <= 16 * bytes, "{found} for {bytes}: {:?}", &part[..8]);
+            }
+        }
     }
 }

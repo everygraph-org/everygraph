@@ -4,7 +4,7 @@
 //! or TSV table with a column `node`, such as `--out` writes.
 
 use std::fs::File;
-use std::io::{self, Read};
+use std::io::{self, BufReader, Read};
 use std::ops::Range;
 use std::path::Path;
 
@@ -118,8 +118,25 @@ pub(crate) fn python(path: &Path, integers: bool) -> (String, Option<&'static st
         ""
     };
     let rows = format!("csv.DictReader({}{tabs})", open(", newline=\"\""));
+    if table.is_piped() && !integers && has_escapes(path) {
+        let node = r#"re.sub(r"\\([\\tnr])", lambda m: dict(t="\t", n="\n", r="\r").get(m[1], "\\"), row["node"])"#;
+        return (format!("[{node} for row in {rows}]"), Some("csv, re"));
+    }
     let nodes = format!("[{} for row in {rows}]", of("row[\"node\"]"));
     (nodes, Some("csv"))
+}
+
+/// Whether the file at `path` has a backslash; not when it cannot be read.
+fn has_escapes(path: &Path) -> bool {
+    let has = |file: File| -> io::Result<bool> {
+        for byte in BufReader::new(file).bytes() {
+            if byte? == b'\\' {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    };
+    File::open(path).and_then(has).unwrap_or(false)
 }
 
 /// A file that names no set of nodes, for `reason`.
@@ -178,8 +195,35 @@ impl Table {
         if self.columns == 1 && (read.is_err() || count > 1 || !line.starts_with(b"\"")) {
             return Ok((line.to_vec(), 1));
         }
+        if self.is_piped() {
+            unescape(&mut node);
+        }
         read.map(|()| (node, count))
     }
+
+    /// Whether it has the form that a pipe gets, in which an identifier has escapes.
+    fn is_piped(self) -> bool {
+        self.separator == b'\t'
+    }
+}
+
+/// Turns back what a piped table writes for a tab, a line end and a backslash (`table::escape`):
+/// `\t`, `\n`, `\r` and `\\`. Any other backslash is one.
+fn unescape(name: &mut Vec<u8>) {
+    let (mut from, mut to) = (0, 0);
+    while from < name.len() {
+        let escaped = match name.get(from..from + 2) {
+            Some(b"\\t") => Some(b'\t'),
+            Some(b"\\n") => Some(b'\n'),
+            Some(b"\\r") => Some(b'\r'),
+            Some(b"\\\\") => Some(b'\\'),
+            _ => None,
+        };
+        name[to] = escaped.unwrap_or(name[from]);
+        from += if escaped.is_some() { 2 } else { 1 };
+        to += 1;
+    }
+    name.truncate(to);
 }
 
 /// The identifiers of a file, in its order.
@@ -370,6 +414,12 @@ mod tests {
                 false,
                 r#"[row["node"] for row in csv.DictReader(open(FILE, encoding="utf-8-sig", newline=""), delimiter="\t")]"#,
                 Some("csv"),
+            ),
+            (
+                "node\tscore\nc\\\\d\t1\n",
+                false,
+                r#"[re.sub(r"\\([\\tnr])", lambda m: dict(t="\t", n="\n", r="\r").get(m[1], "\\"), row["node"]) for row in csv.DictReader(open(FILE, encoding="utf-8-sig", newline=""), delimiter="\t")]"#,
+                Some("csv, re"),
             ),
         ] {
             assert_eq!(of(text, integers), (expected.to_owned(), module), "{text}");

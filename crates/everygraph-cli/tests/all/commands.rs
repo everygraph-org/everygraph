@@ -1096,6 +1096,10 @@ fn a_name_in_a_table_of_nodes_is_read_whole() {
         "b",
         "\"b\"",
         "two\nlines",
+        "end\r",
+        "c\\d",
+        "c\\\\d",
+        "\"c\\t\t ",
     ];
     let quoted = |name: &str| format!("\"{}\"", name.replace('"', "\"\""));
     let edges: String = (names.windows(2))
@@ -1111,7 +1115,7 @@ fn a_name_in_a_table_of_nodes_is_read_whole() {
     let edges: Vec<(&str, &str)> = names.windows(2).map(|w| (w[0], w[1])).collect();
     for name in names {
         // A line holds no name of two lines: a table does.
-        let list = if name.contains('\n') {
+        let list = if name.contains(['\n', '\r']) {
             of("list.csv", &format!("node\n{}\n", quoted(name)))
         } else {
             of("list.txt", &format!("{name}\n"))
@@ -1121,7 +1125,11 @@ fn a_name_in_a_table_of_nodes_is_read_whole() {
             let node = node.strip_prefix('"').map_or(node.to_owned(), |node| {
                 node.strip_suffix('"').unwrap().replace("\"\"", "\"")
             });
-            node.replace("\\t", "\t").replace("\\n", "\n")
+            // `\\` first: a backslash of the name is no start of an escape.
+            let parts: Vec<String> = (node.split("\\\\"))
+                .map(|part| (part.replace("\\t", "\t").replace("\\n", "\n")).replace("\\r", "\r"))
+                .collect();
+            parts.join("\\")
         };
         let scores: BTreeMap<String, f64> = (stdout(&list).lines().skip(1))
             .map(|row| {
@@ -1139,20 +1147,19 @@ fn a_name_in_a_table_of_nodes_is_read_whole() {
             );
         }
         let field = quoted(name);
+        let in_tabs = field.replace('\\', "\\\\");
+        // What a pipe gets gives the same node back.
+        let all = stdout(&list);
+        let row = all.lines().find(|row| printed(row) == name).unwrap();
         let mut files = vec![
             ("one.csv", format!("node\n{field}\n")),
             ("first.csv", format!("node,score\n{field},1\n")),
             ("last.csv", format!("score,node\n1,{field}\n")),
-            ("last.tsv", format!("score\tnode\n1\t{field}\n")),
+            ("last.tsv", format!("score\tnode\n1\t{in_tabs}\n")),
+            ("piped.tsv", format!("node\tscore\n{row}\n")),
         ];
-        if name != "\"b\"" && !name.contains('\n') {
+        if name != "\"b\"" && !name.contains(['\n', '\r']) {
             files.push(("bare.csv", format!("node\n{name}\n")));
-        }
-        // What a pipe gets gives the same node back, but for a tab and a line end.
-        if !name.contains(['\t', '\n']) {
-            let all = stdout(&list);
-            let row = all.lines().find(|row| printed(row) == name).unwrap();
-            files.push(("piped.tsv", format!("node\tscore\n{row}\n")));
         }
         for (file, text) in files {
             let table = of(file, &text);

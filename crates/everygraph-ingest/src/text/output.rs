@@ -9,7 +9,9 @@ use std::ops::Range;
 use everygraph_core::{InsufficientBudget, ReadError};
 
 use super::parse::EXCERPT;
-use super::{Comments, Compression, Format, Ids, Layout, Strings, TimeFormat, Unclear, digits};
+use super::{
+    Comments, Compression, Delimiter, Format, Ids, Layout, Strings, TimeFormat, Unclear, digits,
+};
 #[cfg(doc)]
 use super::{IdType, OnInvalid, TextOptions, TextReader};
 use crate::table::{Edges, Passed};
@@ -443,6 +445,9 @@ pub enum TextError {
         /// The columns that there are.
         columns: usize,
     },
+    /// Each of two marks makes a table of the text, and nothing in it says which one separates its
+    /// columns.
+    UnclearSeparator([Delimiter; 2]),
     /// The first line names few of its columns, and `line` every one: a title is above the table.
     Title {
         /// The columns that the first line names.
@@ -510,6 +515,10 @@ impl fmt::Display for TextError {
             }
             Self::BeyondColumns { position, columns } => {
                 f.write_str(&beyond_columns(*position, *columns))
+            }
+            Self::UnclearSeparator(marks) => {
+                let [one, other] = marks.map(|mark| mark.name().unwrap_or_default());
+                write!(f, "{one} or {other} may separate its columns")
             }
             Self::Title {
                 named,

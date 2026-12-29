@@ -180,15 +180,13 @@ impl Args {
 
 /// The separator that `--separator` names.
 fn separator(name: &str) -> Result<Delimiter, String> {
-    Delimiter::named(name)
-        .ok_or_else(|| "it takes one mark, as ; or :, or the word tab or space".to_owned())
+    Delimiter::named(name).ok_or_else(|| "one mark, such as ;, or the word tab or space".to_owned())
 }
 
 /// The format that `--time-format` gives.
 fn time_format(text: &str) -> Result<TimeFormat, String> {
-    TimeFormat::new(text).ok_or_else(|| {
-        "it takes a day, a month and a year, as %d/%m/%Y or %d/%m/%Y %H:%M".to_owned()
-    })
+    TimeFormat::new(text)
+        .ok_or_else(|| "a day, a month and a year, such as %d/%m/%Y or %d/%m/%Y %H:%M".to_owned())
 }
 
 /// Runs the command; returns the exit status.

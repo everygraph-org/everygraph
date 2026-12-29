@@ -80,6 +80,34 @@ pub const TABLES: &[Table] = &[
         ],
     },
     Table {
+        name: "Excel, Italy, CSV: a year above each column of figures",
+        text: b"mittente;destinatario;2024;2025\r\n1;2;5;6\r\n2;3;1;2\r\n",
+        asked: &[],
+        ways: &[],
+        directed: false,
+        edges: &[("1", "2", "", ""), ("2", "3", "", "")],
+    },
+    Table {
+        name: "Excel, Italy, CSV: semicolons, and a comma in every name",
+        text: b"Cognome, Nome;Cliente, Nome;Importo\r\n\
+            Rossi, Anna;Bianchi, Bruno;100\r\nBianchi, Bruno;Verdi, Carla;200\r\n",
+        asked: &[],
+        ways: &[&["--separator", ";"]],
+        directed: false,
+        edges: &[
+            ("Rossi, Anna", "Bianchi, Bruno", "", ""),
+            ("Bianchi, Bruno", "Verdi, Carla", "", ""),
+        ],
+    },
+    Table {
+        name: "pandas, integers with a missing value in one column, which the other names as text",
+        text: b"manager,person\n10.0,11\n11.0,12\n10.0,guest\n",
+        asked: &[],
+        ways: &[],
+        directed: false,
+        edges: &[("10", "11", "", ""), ("11", "12", "", ""), ("10", "guest", "", "")],
+    },
+    Table {
         name: "Excel, Germany, CSV: its separator in the first line, a currency",
         text: "\u{feff}sep=;\r\nAuftraggeber;Empf\u{e4}nger;Betrag\r\n\
             M\u{fc}ller;Weiss;1.234,56 \u{20ac}\r\nWeiss;Kurz;-0,50 \u{20ac}\r\n"
