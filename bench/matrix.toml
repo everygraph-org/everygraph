@@ -105,6 +105,20 @@ threads = ["default", "1"]
 shapes = ["host"]
 
 [[subset]]
+name = "default"
+purpose = "The default budget (ux-contract P-11): a stand-in that takes all of it beside a program that holds memory, runs that need about all of it, and what a process holds beyond its ledger"
+kind = "default"
+graphs = ["rmat-20-a570"]
+ops = ["build", "communities-fast"]
+threads = ["default"]
+held = [0, 0.25, 0.5, 0.75]
+limits = ["2G"]
+leave = { build = "400M", communities-fast = "650M" }
+times = [1.25, 1.5, 2, 3]
+rounds = 3
+shapes = ["host"]
+
+[[subset]]
 name = "timing"
 purpose = "Regret against the forced plans and steps across budgets (ADR 0030): one graph of each main family, run in a measurement window on a quiet machine"
 graphs = ["com-orkut", "europe-osm", "dblp-author-paper", "sx-stackoverflow", "rmat-20-a450", "openalex-2026-10-08"]
