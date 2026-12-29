@@ -1246,6 +1246,7 @@ mod tests {
                 directed: false,
                 in_lists: false,
                 weighted: false,
+                repeats: false,
                 workers: 1,
             };
             let bytes = 8 * (words + lens.iter().sum::<usize>()) as u64;

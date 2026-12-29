@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! `everygraph compact FILE [--drop-results] [--out NEW]` (`docs/api-sketch.md` § 5.1; ADR
+//! `everygraph compact FILE [--drop-results] [--drop-lost] [--out NEW]` (`docs/api-sketch.md` § 5.1; ADR
 //! 0027): a copy of the graph file that holds only what its newest commit uses, or of that
 //! the graph alone.
 //!
@@ -8,7 +8,8 @@
 //! durable; a `FileSink` on `FILE` is held from before the copy starts until the
 //! rename is durable, so no other writer commits to the file that is being replaced,
 //! and a stop at any moment leaves `FILE` as it was (C-1). With `--out NEW`, `FILE` is
-//! not changed.
+//! not changed. A file that lost its newest commit is refused before anything is written, since
+//! no copy holds what is left of that commit; `--drop-lost` goes on.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -16,16 +17,17 @@ use std::time::Instant;
 
 use everygraph_core::{ByteSink, ByteSource, ReadError, WriteError};
 use everygraph_format::container::{ContainerError, Entry, RESULTS, compact};
+use everygraph_format::verify::Lost;
 use everygraph_host::render::MadeReport;
 use everygraph_io::FileSink;
 use serde_json::json;
 
 use crate::args::{Common, Progress};
 use crate::failure::{self, Failure};
-use crate::graph;
+use crate::graph::{self, Newest};
 use crate::output;
 use crate::progress::{self, Lines, Phase};
-use crate::render::{counted, size};
+use crate::render::{counted, printable, size};
 use everygraph_host::table::Partial;
 use everygraph_ingest::native;
 
@@ -34,11 +36,13 @@ Write a copy of a graph file that holds only what its newest commit uses, and so
 reclaim the bytes of replaced results.
 
 Usage
-  everygraph compact FILE [--drop-results] [--out NEW] [OPTIONS]
+  everygraph compact FILE [--drop-results] [--drop-lost] [--out NEW] [OPTIONS]
 
 Options
   --drop-results        leave out every kept result: a copy of the graph alone, to
                         give away
+  --drop-lost           of a file that lost its newest commit, copy the one that
+                        is left, without what remains of the lost one
   --out NEW             write the copy to NEW and leave FILE as it is; without it,
                         the copy replaces FILE once it is complete
   --overwrite           replace NEW if it is in the way
@@ -57,6 +61,8 @@ pub(crate) struct Args {
     file: PathBuf,
     #[arg(long)]
     drop_results: bool,
+    #[arg(long)]
+    drop_lost: bool,
     #[arg(long, short = 'o', value_name = "NEW")]
     out: Option<PathBuf>,
     #[arg(long)]
@@ -76,7 +82,7 @@ pub(crate) fn main(args: &Args) -> u8 {
         progress: args.progress,
         ..Common::default()
     };
-    run(&args.file, args.drop_results, &common).unwrap_or_else(|failure| failure.report(args.json))
+    run(&args.file, args, &common).unwrap_or_else(|failure| failure.report(args.json))
 }
 
 /// The copy as it is written, which tells `lines` its bytes.
@@ -111,7 +117,47 @@ impl ByteSink for Copied<'_> {
     }
 }
 
-fn run(path: &Path, drop_results: bool, common: &Common) -> Result<u8, Failure> {
+/// The refusal of the file at `path`, which lost its newest commit: a copy would hold nothing of
+/// what is left of it, and in its place would remove it.
+fn refused(path: &Path, lost: &Lost) -> Failure {
+    let shown = path.display().to_string();
+    let headline = format!(
+        "{} {}: the copy would hold nothing of it.",
+        printable(&shown),
+        graph::has_lost(lost.generation)
+    );
+    let ways = [
+        ("restore a copy", "of the file, to get the lost commit back"),
+        ("--drop-lost", "copy what the file reads as, without it"),
+    ];
+    Failure::new("CorruptFile", headline, failure::DAMAGED)
+        .about(path)
+        .why(
+            lost.notes
+                .iter()
+                .map(|note| format!("What says so: {note}."))
+                .collect(),
+        )
+        .ways(ways.map(|(way, note)| (way.into(), note.into())).into())
+        .on_existing_file()
+}
+
+/// The refusal of the file at `path`, to which another program writes, or `may` write; with the
+/// `more` ways than to wait for it.
+fn written(path: &Path, may: &str, more: Vec<(String, String)>) -> Failure {
+    let wait = "run the same command again once it has finished";
+    Failure::new(
+        "EverygraphError",
+        format!("Another program {may} writing {}.", path.display()),
+        failure::FAILED,
+    )
+    .about(path)
+    .ways([vec![(wait.into(), String::new())], more].concat())
+    .on_existing_file()
+}
+
+fn run(path: &Path, args: &Args, common: &Common) -> Result<u8, Failure> {
+    let drop_results = args.drop_results;
     let started = Instant::now();
     // `--out FILE` is in place.
     let out = common.out.as_ref().filter(|out| {
@@ -128,16 +174,7 @@ fn run(path: &Path, drop_results: bool, common: &Common) -> Result<u8, Failure> 
     everygraph_host::no_file(path).map_err(|e| failure::io("read", path, &e).on_existing_file())?;
     let busy = |e: io::Error| {
         if e.kind() == io::ErrorKind::ResourceBusy {
-            Failure::new(
-                "EverygraphError",
-                format!("Another program is writing {}.", path.display()),
-                failure::FAILED,
-            )
-            .ways(vec![(
-                "run the same command again once it has finished".into(),
-                String::new(),
-            )])
-            .on_existing_file()
+            written(path, "is", Vec::new())
         } else {
             failure::io("write", path, &e).on_existing_file()
         }
@@ -148,6 +185,20 @@ fn run(path: &Path, drop_results: bool, common: &Common) -> Result<u8, Failure> 
         Some(_) => None,
     };
     let file = graph::container(path)?;
+    let newest = match args.drop_lost {
+        true => Newest::Whole,
+        false => graph::newest(path, held.as_ref())?,
+    };
+    match &newest {
+        Newest::Lost(lost) => return Err(refused(path, lost)),
+        // In place, the copy would remove what the other program writes.
+        Newest::Unsettled if held.is_some() => {
+            let left = "copy what the file reads as now, if no program writes it";
+            let more = vec![("--drop-lost".into(), left.into())];
+            return Err(written(path, "may be", more));
+        }
+        Newest::Unsettled | Newest::Whole => {}
+    }
     let destination = out.cloned().unwrap_or_else(|| path.to_path_buf());
     let partial = everygraph_io::partial(&destination);
     let sink = FileSink::create(&partial).map_err(|e| failure::io("write", &partial, &e))?;
@@ -185,16 +236,20 @@ fn run(path: &Path, drop_results: bool, common: &Common) -> Result<u8, Failure> 
     lines.done("copying", &counted(sections, "section", "sections"));
 
     let seconds = started.elapsed().as_secs_f64();
+    let mut facts = vec![
+        size(bytes),
+        if drop_results {
+            let left_out = counted(results, "result", "results");
+            format!("the graph alone: {left_out} left out")
+        } else {
+            format!("{} reclaimed", size(reclaimed))
+        },
+    ];
+    if newest == Newest::Unsettled {
+        facts.push("without what another program may be writing".to_owned());
+    }
     let made = MadeReport {
-        facts: vec![
-            size(bytes),
-            if drop_results {
-                let left_out = counted(results, "result", "results");
-                format!("the graph alone: {left_out} left out")
-            } else {
-                format!("{} reclaimed", size(reclaimed))
-            },
-        ],
+        facts,
         seconds,
         ..MadeReport::default()
     };

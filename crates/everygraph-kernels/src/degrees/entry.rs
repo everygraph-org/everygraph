@@ -2,14 +2,14 @@
 
 //! The `degrees` operation (ADR 0032).
 
-use everygraph_core::{Memory, NodeArray, usize_of};
+use everygraph_core::Memory;
 
-use super::{Loop, degrees, weighted_degrees};
+use super::{AHEAD, Loop, READ_AHEAD, Reads, Totals, totals};
 use crate::edge_map::{Error, Source};
 use crate::operation::{
     Args, Bytes, Capabilities, Category, Column, ColumnSpec, Counts, Entry, First, Holder, Kernel,
     KernelInput, Needs, Output, Param, Pass, Representation, ResultColumnType, Returns, Schema,
-    Shape, Times, Usage, Work,
+    Shape, Times, Usage, Word, Work,
 };
 
 static PARAMS: [Param; 2] = [
@@ -17,20 +17,22 @@ static PARAMS: [Param; 2] = [
         "nodes",
         "the nodes given, in that order; every node when left out",
     ),
-    Param::weight_column("a column of the edges, whose sum at each node is the column `weighted`"),
+    Param::weight_column("a column of the edges, whose sum at each node is a column of the result"),
 ];
 
-/// The degree of each node: the entries of its list, a kept loop counted twice on an
-/// undirected graph (`docs/spec/graph-semantics.md` § 3). On a directed one its in- and
-/// out-degree, and its degree in the undirected projection ([`Representation::Degrees`]); only the
-/// out-degree when the file has no in-adjacency. With a column of the edges, also its sum
-/// over the pairs of each node in the undirected projection, a kept loop counted twice.
+/// What is at each node: its distinct neighbours, which are the entries of its list; its
+/// edges, where some pair has more than one; and the sum of a column of the edges, where the
+/// call names one (`docs/spec/graph-semantics.md` § 3). On a directed graph each of them
+/// into the node and out of it, and its degree in the undirected projection
+/// ([`Representation::Degrees`]); only those out of it when the file has no in-adjacency.
 /// Its `nodes` select its rows.
-pub(crate) static ENTRY: Entry = Entry::new(
+pub(crate) static ENTRY: Entry = Entry { version: 2, ..CALL };
+
+const CALL: Entry = Entry::new(
     "degrees",
     Category::Structure,
-    "the distinct neighbours of each node, a kept loop counted twice; on a directed graph \
-     out of it, into it and either way",
+    "what is at each node: its distinct neighbours, its edges, and the sum of their weight; \
+     on a directed graph what comes in and what goes out",
     Returns::Of(result),
     work,
     &Degrees,
@@ -41,84 +43,158 @@ pub(crate) static ENTRY: Entry = Entry::new(
 .needs(|args, _| {
     let needs = Needs::OUT
         .with(Representation::InLists, Usage::Reads)
-        .with(Representation::Degrees, Usage::Reads);
+        .with(Representation::Degrees, Usage::Reads)
+        .with(Representation::EdgeCounts, Usage::Reads);
     Ok(match args.column() {
         Some(_) => needs.with(Representation::Values, Usage::Needs),
         None => needs,
     })
 });
 
+const WORDS: [Word; 3] = [
+    Word {
+        name: Representation::DEGREE,
+        counts: "distinct neighbours",
+    },
+    Word {
+        name: "edges",
+        counts: "each edge",
+    },
+    Word {
+        name: "weight",
+        counts: "the sum of {}",
+    },
+];
+
+const WEIGHT: ColumnSpec = ColumnSpec::new(
+    "weight",
+    ResultColumnType::F64,
+    "with a weight column, its sum over the edges at the node, a kept loop counted twice",
+);
+const EDGES: ColumnSpec = ColumnSpec::new(
+    "edges",
+    ResultColumnType::U64,
+    "where the edges of a pair repeat, the edges at the node, a kept loop counted twice",
+);
+const DEGREE: ColumnSpec = ColumnSpec::new(
+    Representation::DEGREE,
+    ResultColumnType::U32,
+    "the distinct neighbours of the node, a kept loop counted twice",
+);
+const IN_WEIGHT: ColumnSpec = ColumnSpec::new(
+    "in_weight",
+    ResultColumnType::F64,
+    "with a weight column, its sum over the edges into the node",
+);
+const IN_EDGES: ColumnSpec = ColumnSpec::new(
+    "in_edges",
+    ResultColumnType::U64,
+    "where the edges of a pair repeat, the edges into the node",
+);
+const IN_DEGREE: ColumnSpec = ColumnSpec::new(
+    "in_degree",
+    ResultColumnType::U32,
+    "the distinct neighbours that have an edge to the node, when the file holds the in-lists",
+);
+const OUT_WEIGHT: ColumnSpec = ColumnSpec::new(
+    "out_weight",
+    ResultColumnType::F64,
+    "with a weight column, its sum over the edges out of the node",
+);
+const OUT_EDGES: ColumnSpec = ColumnSpec::new(
+    "out_edges",
+    ResultColumnType::U64,
+    "where the edges of a pair repeat, the edges out of the node",
+);
+const OUT_DEGREE: ColumnSpec = ColumnSpec::new(
+    "out_degree",
+    ResultColumnType::U32,
+    "the distinct neighbours that the node has an edge to",
+);
+const EITHER_WAY: ColumnSpec = ColumnSpec::new(
+    Representation::DEGREE,
+    ResultColumnType::U32,
+    "the distinct neighbours of the node, in either direction",
+);
+
+/// Its columns, without a weight and with one, and in each case where no edge repeats and
+/// where some do.
+type Columns = [[&'static [ColumnSpec]; 2]; 2];
+
+const UNDIRECTED: Columns = [
+    [&[DEGREE], &[EDGES, DEGREE]],
+    [&[WEIGHT, DEGREE], &[WEIGHT, EDGES, DEGREE]],
+];
+const OUT: Columns = [
+    [&[OUT_DEGREE], &[OUT_EDGES, OUT_DEGREE]],
+    [
+        &[OUT_WEIGHT, OUT_DEGREE],
+        &[OUT_WEIGHT, OUT_EDGES, OUT_DEGREE],
+    ],
+];
+const BOTH: Columns = [
+    [
+        &[IN_DEGREE, OUT_DEGREE, EITHER_WAY],
+        &[IN_EDGES, IN_DEGREE, OUT_EDGES, OUT_DEGREE, EITHER_WAY],
+    ],
+    [
+        &[IN_WEIGHT, IN_DEGREE, OUT_WEIGHT, OUT_DEGREE, EITHER_WAY],
+        &[
+            IN_WEIGHT, IN_EDGES, IN_DEGREE, OUT_WEIGHT, OUT_EDGES, OUT_DEGREE, EITHER_WAY,
+        ],
+    ],
+];
+
+/// A person sees first the most that comes in: the weight, else the edges, else the
+/// neighbours, which is the first column of each case. No file keeps it: the columns depend
+/// on what the file holds, and a pass over the lists gives them again.
 fn result(args: &Args, shape: Shape) -> Schema {
-    const OUT_DEGREE: ColumnSpec = ColumnSpec::new(
-        "out_degree",
-        ResultColumnType::U32,
-        "the distinct neighbours that the node has an edge to",
-    );
-    const WEIGHTED: ColumnSpec = ColumnSpec::new(
-        "weighted",
-        ResultColumnType::F64,
-        "with a weight column, its sum over the edges at the node, a kept loop counted twice",
-    );
-    const UNDIRECTED: [ColumnSpec; 2] = [
-        ColumnSpec::new(
-            "degree",
-            ResultColumnType::U32,
-            "the distinct neighbours of the node, a kept loop counted twice",
-        ),
-        WEIGHTED,
-    ];
-    const OUT: [ColumnSpec; 1] = [OUT_DEGREE];
-    const BOTH: [ColumnSpec; 4] = [
-        ColumnSpec::new(
-            "in_degree",
-            ResultColumnType::U32,
-            "the distinct neighbours that have an edge to the node, when the file holds the in-lists",
-        ),
-        OUT_DEGREE,
-        ColumnSpec::new(
-            Representation::DEGREE,
-            ResultColumnType::U32,
-            "the distinct neighbours of the node, in either direction",
-        ),
-        WEIGHTED,
-    ];
-    let weighted = usize::from(args.column().is_some());
-    let (columns, first): (&'static [ColumnSpec], _) = match (shape.directed, shape.in_lists) {
-        (false, _) => (&UNDIRECTED[..1 + weighted], Representation::DEGREE),
-        (true, false) => (&OUT, OUT_DEGREE.name),
-        (true, true) => (&BOTH[..3 + weighted], Representation::DEGREE),
-    };
-    // A directed graph's columns depend on the lists its file holds.
-    let schema = Schema::nodes(columns, First::Highest(first));
-    if shape.directed {
-        schema.unstored()
-    } else {
-        schema
-    }
+    let columns = match (shape.directed, shape.in_lists) {
+        (false, _) => UNDIRECTED,
+        (true, false) => OUT,
+        (true, true) => BOTH,
+    }[usize::from(args.column().is_some())][usize::from(shape.repeats)];
+    Schema::nodes(columns, First::Highest(columns[0].name))
+        .words(&WORDS)
+        .unstored()
 }
 
-/// One column of degrees, or three on a directed graph with in-lists, and the sums of the
-/// weight. A directed graph's out- and in-degrees come from the indexes alone. Its degrees
-/// in the projection read both lists, and so do its sums, and an undirected graph's
-/// degrees read the lists for their loops.
+/// The columns of [`result`]. Degrees alone of one direction of a directed graph come from
+/// the index. Every other column reads the lists: for the loops of an undirected graph, for
+/// the number of edges and the weight of their entries, which each worker reads ahead, and
+/// for the degrees in the projection.
 fn work(args: &Args, c: &Counts) -> Work {
-    let both_ways = !c.directed || c.in_lists;
-    let weighted = u64::from(args.column().is_some() && both_ways);
-    let columns = if c.directed && c.in_lists { 3 } else { 1 };
+    let weighted = u64::from(args.column().is_some());
+    let repeats = u64::from(c.repeats);
     let projection = u64::from(c.directed && c.in_lists);
-    let scans = u64::from(!c.directed).max(weighted);
+    let directions = 1 + projection;
     let mut holders = vec![Holder::exact(
         "degree columns",
-        Bytes::nodes(4 * columns),
+        Bytes::nodes(4 * (directions + projection)),
         &["degrees"],
     )];
+    if repeats > 0 {
+        holders.push(Holder::exact(
+            "edge counts",
+            Bytes::nodes(8 * directions),
+            &["edge counts"],
+        ));
+    }
     if weighted > 0 {
         holders.push(Holder::exact(
             "weight sums",
-            Bytes::nodes(8),
-            &["strengths"],
+            Bytes::nodes(8 * directions),
+            &["weight sums"],
         ));
     }
+    let read = repeats + weighted;
+    if read > 0 {
+        holders.push(Holder::upper(
+            AHEAD,
+            Bytes::ZERO.and_workers(8 * READ_AHEAD as u64 * read),
+        ));
+    }
+    let scans = u64::from(!c.directed).max(weighted).max(repeats);
     Work::one(
         "count degrees",
         holders,
@@ -136,30 +212,31 @@ impl Kernel for Degrees {
         lanes: &KernelInput<'_, '_, '_, S>,
         memory: &Memory,
     ) -> Result<Output, Error> {
-        let (own, name) = if lanes.directed {
-            (Loop::Once, "out_degree")
+        let own = if lanes.directed {
+            Loop::Once
         } else {
-            (Loop::Twice, "degree")
-        };
-        let [out, inn] = lanes.values;
-        // The strength in the projection is the sum of both directions.
-        let mut strengths = match out {
-            Some(_) if !lanes.directed || lanes.inn.is_some() => {
-                let n = usize_of(lanes.out.nodes());
-                Some(NodeArray::try_from_fn(memory, "strengths", n, |_| 0.0)?)
-            }
-            _ => None,
-        };
-        let mut count = |plan, values| match (&mut strengths, values) {
-            (Some(sums), Some(values)) => weighted_degrees(plan, memory, values, own, sums),
-            _ => degrees(plan, memory, own),
+            Loop::Twice
         };
         let mut columns = Vec::new();
+        let mut count = |plan, direction: usize, [weight, edges, degree]: [&'static str; 3]| {
+            let reads = Reads {
+                edges: lanes.edges[direction],
+                weight: lanes.values[direction],
+            };
+            let totals: Totals = totals(plan, memory, reads, own)?;
+            columns.extend(totals.weight.map(|sums| (weight, Column::F64(sums))));
+            columns.extend(totals.edges.map(|sums| (edges, Column::U64(sums))));
+            columns.push((degree, Column::U32(totals.degree)));
+            Ok::<_, Error>(())
+        };
         if let Some(lists) = lanes.inn {
-            columns.push(("in_degree", Column::U32(count(lists, inn)?)));
+            count(lists, 1, ["in_weight", "in_edges", "in_degree"])?;
         }
-        columns.push((name, Column::U32(count(lanes.out, out)?)));
-        columns.extend(strengths.map(|sums| ("weighted", Column::F64(sums))));
+        if lanes.directed {
+            count(lanes.out, 0, ["out_weight", "out_edges", "out_degree"])?;
+        } else {
+            count(lanes.out, 0, ["weight", "edges", "degree"])?;
+        }
         Ok(Output::columns(columns))
     }
 }

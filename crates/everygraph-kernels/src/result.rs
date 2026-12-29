@@ -284,6 +284,33 @@ pub struct Schema {
     pub facts: &'static [FactSpec],
     /// Whether it is kept in the graph file (`docs/api-sketch.md` § 2.8).
     pub stored: bool,
+    /// What the words in the names of its columns count, where a person can take one for
+    /// another: said under the table, in the help and in the docstring.
+    pub words: &'static [Word],
+}
+
+/// A word that is the name of a column, or its end after a `_`: `edges`, `in_edges`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Word {
+    /// The word.
+    pub name: &'static str,
+    /// What it counts, with `{}` for the name of the weight column.
+    pub counts: &'static str,
+}
+
+impl Word {
+    /// Whether it is in the name of `column`.
+    #[must_use]
+    pub fn names(&self, column: &str) -> bool {
+        let before = column.strip_suffix(self.name);
+        before.is_some_and(|before| before.is_empty() || before.ends_with('_'))
+    }
+
+    /// What it counts, of the weight column `weight`.
+    #[must_use]
+    pub fn of(&self, weight: &str) -> String {
+        self.counts.replace("{}", weight)
+    }
 }
 
 impl Schema {
@@ -297,7 +324,14 @@ impl Schema {
             first,
             facts: &[],
             stored: true,
+            words: &[],
         }
+    }
+
+    /// The same, whose columns' names have these `words`.
+    #[must_use]
+    pub const fn words(self, words: &'static [Word]) -> Self {
+        Self { words, ..self }
     }
 
     /// The same, with `facts`.
@@ -313,6 +347,17 @@ impl Schema {
             stored: false,
             ..self
         }
+    }
+
+    /// The columns that a person can rank by the rows shown first: those of numbers that are
+    /// neither a node nor a group.
+    pub fn orders(&self) -> impl Iterator<Item = &'static ColumnSpec> {
+        let columns: &'static [ColumnSpec] = match self.first {
+            First::Groups(columns) => columns,
+            _ => self.columns,
+        };
+        let node = ResultColumnType::Node;
+        (columns.iter()).filter(move |c| c.ty != node && c.ty != ResultColumnType::Bool && !c.group)
     }
 
     /// Bytes of its columns on `nodes` nodes, with the validity of each nullable one,
@@ -942,25 +987,23 @@ impl Table {
         self
     }
 
-    /// The rows of the `n` largest values of column `by`, as [`top`] ranks them. A
-    /// column of node ids has no order: its rows are left out.
+    /// The first `n` rows by `first`, that of its schema or of another of its columns, as
+    /// [`top`] ranks them; of a result of groups, the rows of [`groups`](Self::groups) are
+    /// those to show, not these. A column of node ids has no order: its rows are left out.
     ///
     /// # Errors
     ///
     /// The array of every row does not fit the budget.
-    pub fn top(&self, by: usize, n: usize, memory: &Memory) -> Result<Ranked, InsufficientBudget> {
-        let (column, valid) = (&self.columns[by], self.valid[by].as_ref());
-        top(column.len(), n, |i| column.number(i, valid), memory)
-    }
-
-    /// The `n` rows that a person sees first, by its schema's [`First`]; of a result of
-    /// groups, the rows of [`groups`](Self::groups) are those to show, not these.
     ///
-    /// # Errors
+    /// # Panics
     ///
-    /// The array of every row does not fit the budget.
-    pub fn first(&self, n: usize, memory: &Memory) -> Result<Ranked, InsufficientBudget> {
-        let first = self.schema.first;
+    /// When it has no such column.
+    pub fn top(
+        &self,
+        first: First,
+        n: usize,
+        memory: &Memory,
+    ) -> Result<Ranked, InsufficientBudget> {
         let by = self.position(first.column());
         let (column, valid) = (&self.columns[by], self.valid[by].as_ref());
         let sign = if matches!(first, First::Lowest(_)) {
@@ -1001,6 +1044,7 @@ impl Table {
             first: First::Highest(columns[1].name),
             facts: &[],
             stored: false,
+            words: &[],
         };
         let columns = vec![
             (columns[0].name, Column::U32(number)),

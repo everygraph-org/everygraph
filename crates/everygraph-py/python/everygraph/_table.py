@@ -128,7 +128,8 @@ class Table:
         that the graph was opened with."""
         graph = self._meta["graph"]
         return _errors.translated(method, f"eg.open({graph!r})" if graph else "",
-                                  pathlib.Path(graph).name if graph else "this graph", written=method == "write")
+                                  pathlib.Path(graph).name if graph else "this graph", path=graph or None,
+                                  written=method == "write")
 
     def to_arrow(self) -> Any:
         """The table as a `pyarrow.Table` (needs pyarrow)."""

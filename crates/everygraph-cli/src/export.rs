@@ -294,7 +294,7 @@ fn names_come_back<S: ByteSource + Sync>(
         (_, (count, Some(first))) => message::names_with_nul(&file, &first, count),
         _ => return Ok(()),
     };
-    Err(Failure::of(message, failure::USAGE).on_existing_file())
+    Err((Failure::of_class(message).about(path)).on_existing_file())
 }
 
 /// The command that reads `out`, the edges of `graph` in `format`, as the same graph; `None`

@@ -188,11 +188,12 @@ fn a_session_belongs_to_one_graph() {
 fn a_kept_result_is_served_by_the_lookup_the_plan_was_made_with() {
     let mut s = path(20_001);
     let op = wcc();
-    let shape = Shape {
-        directed: false,
-        in_lists: false,
-    };
-    let reference = Table::new(op.result(shape), s.in_memory(&op).unwrap(), s.nodes()).unwrap();
+    let reference = Table::new(
+        op.result(Shape::default()),
+        s.in_memory(&op).unwrap(),
+        s.nodes(),
+    )
+    .unwrap();
     let one = Force {
         threads: Some(threads(1)),
         ..Force::default()
