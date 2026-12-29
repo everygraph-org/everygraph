@@ -847,11 +847,9 @@ impl Build<'_> {
             }
             e => {
                 let left = job.fail(native::recoverable(&e));
-                {
-                    let scratch = (job.dir(), job.in_memory());
-                    error::write(&self.ask.read, self.run.memory.0, scratch, e)
-                }
-                .kept(build::kept_line(&left, Surface::Python))
+                let scratch = (job.dir(), job.in_memory());
+                error::write(&self.ask.read, self.run.memory.0, scratch, e)
+                    .kept(build::kept_line(&left, Surface::Python))
             }
         }
     }

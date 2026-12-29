@@ -255,6 +255,8 @@ The preview is [`preview/operations.md`](preview/operations.md) O9.
   would change with the data.
 - **The first rows are those that receive most:** by weight, else by edges, else by neighbours.
   `--by COLUMN` ranks by another one.
+- **No graph file keeps this result.** Its columns follow from what the file holds, and one pass
+  over the lists and the weights gives them again.
 - **A terminal shows the first rows of a result, not the first nodes of the graph,** for every
   operation. A pipe and a file have the order of the graph.
 - **A table wider than 80 columns leaves columns out and names them under it.** The one that ranks
