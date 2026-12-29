@@ -1701,6 +1701,8 @@ fn the_help_ends_with_the_exit_statuses_of_the_contract() {
     let docs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs");
     let section = |file: &str, title: &str| {
         let text = std::fs::read_to_string(docs.join(file)).unwrap();
+        // A checkout on Windows ends its lines with both.
+        let text = text.replace("\r\n", "\n");
         let (_, after) = text.split_once(title).unwrap();
         after.split("\n#").next().unwrap().to_owned()
     };
