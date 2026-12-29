@@ -26,7 +26,6 @@ use everygraph_ingest::build::{
     self, BuildError, BuildOptions, DirectedFrom, Duplicates, GraphOptions, Progress, Report,
     Sample, SelfLoops,
 };
-use everygraph_ingest::ids::KeyKind;
 use everygraph_ingest::native::{
     self, Copied, Held, Job, Leftover, ReadBack, Restart, ResumePoint, Spec, WriteError,
 };
@@ -576,15 +575,10 @@ impl Prepared {
         }
     }
 
-    /// The options of its build on `threads` threads: the graph, and the kind of the
-    /// identifiers its user gave.
+    /// The options of its build on `threads` threads.
     #[must_use]
     pub fn options(&self, threads: NonZeroUsize) -> BuildOptions {
-        let mut options = BuildOptions::new(self.graph, threads);
-        if self.parameters["ids"] == "string" {
-            options.ids = options.ids.with_kind(KeyKind::Bytes);
-        }
-        options
+        BuildOptions::new(self.graph, threads)
     }
 
     /// What the start of the input says about its rows: the build's sample, taken within

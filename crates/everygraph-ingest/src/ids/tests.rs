@@ -453,7 +453,7 @@ fn every_kind_and_order_matches_the_reference_and_survives_reopening() {
             (0..3000)
                 .map(|i| text((splitmix(i) % 2000).to_string()))
                 .collect(),
-            KeyKind::Integers,
+            KeyKind::Bytes,
         ),
         (
             utf8,
@@ -581,10 +581,10 @@ fn hexadecimal_keys_are_found_in_any_case_and_come_back_lowercase_with_0x() {
     assert_eq!(dict.lookup(Key::Int(5)).unwrap(), None);
 }
 
-/// One stray value is an invalid row; it does not change the identity of the other
-/// nodes.
+/// A value that does not fit the kind given is an invalid row, and does not change the identity
+/// of the other nodes. Of a kind that was not given, it makes every key be as it is written.
 #[test]
-fn a_stray_key_is_an_invalid_row_and_changes_no_other_node() {
+fn a_stray_key_is_an_invalid_row_of_the_kind_given_and_changes_no_other_node() {
     let clean = addresses(150_000, 200_000);
     let budget = Budget::new(1 << 30);
     let reference = build(
@@ -602,7 +602,7 @@ fn a_stray_key_is_an_invalid_row_and_changes_no_other_node() {
     let built = build_all(
         IdColumnType::Utf8,
         &dirty,
-        BuildOptions::default(),
+        BuildOptions::default().with_kind(HEX40),
         &budget,
         &MemoryScratch,
     );
@@ -630,6 +630,21 @@ fn a_stray_key_is_an_invalid_row_and_changes_no_other_node() {
     assert_eq!(as_text.dictionary.kind(), KeyKind::Bytes);
     assert_eq!(as_text.invalid.count, 0);
     assert!(as_text.dictionary.len() > reference.len());
+    // As one that is met only after the sample does.
+    let late = [&clean[..], &dirty].concat();
+    let [found, given] = [None, Some(KeyKind::Bytes)].map(|kind| {
+        let options = BuildOptions {
+            kind,
+            ..BuildOptions::default()
+        };
+        build_all(IdColumnType::Utf8, &late, options, &budget, &MemoryScratch)
+    });
+    assert_eq!(found.invalid.count, 0);
+    assert_eq!(
+        section_bytes(&found.dictionary),
+        section_bytes(&given.dictionary)
+    );
+    drop((found, given));
     // But a key longer than any kind takes, which is told from one that does not fit.
     let long = |bytes| text("k".repeat(bytes));
     let most = [text("a"), long(MAX_KEY_BYTES), long(MAX_KEY_BYTES + 1)];

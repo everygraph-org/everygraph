@@ -1107,6 +1107,7 @@ fn remarks_are_of_the_whole_text() {
                     not_utf8_line: Some(4),
                     rounded_weights: 2,
                     truncated_times: 0,
+                    ..Remarks::default()
                 }
             );
         }

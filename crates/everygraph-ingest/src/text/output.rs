@@ -296,6 +296,9 @@ pub struct Remarks {
     /// Times with a digit beyond a microsecond, or beyond a nanosecond in the unit of
     /// these, given without it.
     pub truncated_times: u64,
+    /// Whether some identifier, a hexadecimal one or a UUID, had an uppercase letter: these are
+    /// kept in lowercase, so that one address in two cases is one node.
+    pub lowered: bool,
 }
 
 impl Remarks {
@@ -308,6 +311,7 @@ impl Remarks {
         self.not_utf8_line = self.not_utf8_line.or(first);
         self.rounded_weights += part.rounded_weights;
         self.truncated_times += part.truncated_times;
+        self.lowered |= part.lowered;
     }
 }
 

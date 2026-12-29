@@ -336,12 +336,13 @@ Each is written once and holds everywhere. § 3 says only what is particular to 
   negative. A column that mixes negative integers with integers above 2^63 − 1, or that
   has one that starts with a zero (`00100`), gives text, and the summary says why
   (`docs/spec/graph-semantics.md` § 2.3).
-- **Hexadecimal and UUIDs.** Text that is recognized as hexadecimal comes back in
-  lowercase, with `0x` when the input used a prefix. UUIDs come back in lowercase with
-  hyphens. Both are looked up in any case. A table of the user's with the same addresses
-  in mixed case (EIP-55) must be put in lowercase before a join.
-  **Present limit** (#984): `eg.read` and `ingest` keep such text as it is written, so one
-  address in two cases is two nodes, and a look-up needs the exact case.
+- **Hexadecimal and UUIDs.** When every identifier is hexadecimal with one number of digits,
+  and has a prefix or 16 digits or more, or every one is a UUID, one in two cases is one node.
+  It comes back in lowercase, with `0x` when the input used a prefix, a UUID with hyphens. Both
+  are looked up in any case, and the summary says when some had uppercase letters. A UUID column
+  of Parquet, of 16 bytes, is the same as its text. One identifier of another form leaves all
+  of them as they are written, and so does `ids="string"`. A table of the user's with the same
+  addresses in mixed case (EIP-55) must be put in lowercase before a join.
 - **Two types of node in one table** (planned #984, ADR 0038), such as users and films that
   both count from 1. `node_types=("user", "film")`, `--node-types user,film`: each column
   has its own identifiers. A node is then `("film", 1)`, or `film:1` on the command line,

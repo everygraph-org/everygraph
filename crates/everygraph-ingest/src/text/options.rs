@@ -486,6 +486,13 @@ impl Layout {
         (!said.is_empty()).then(|| said.join("; "))
     }
 
+    /// Whether text identifiers are kept as they are written, also addresses and UUIDs: the
+    /// caller asked for text, or they are decimal integers.
+    #[must_use]
+    pub fn keeps_text(&self) -> bool {
+        self.ids_note.is_some() || (self.ids_asked && self.ids == IdType::String)
+    }
+
     /// Whether identifiers that start with a zero are read as the integers without it.
     pub(crate) fn reads_zeros(&self) -> bool {
         self.ids_asked && matches!(self.ids, IdType::Integer | IdType::Signed)

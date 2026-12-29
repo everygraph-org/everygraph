@@ -347,6 +347,9 @@ pub fn left_out(columns: &[&str], nodes: u64, rows: u64) -> Vec<String> {
     named.into_iter().chain(nodes).chain(rows).collect()
 }
 
+/// What is said of identifiers that are addresses or UUIDs, when some have uppercase letters.
+const LOWERED: &str = "ids: read in lowercase: one address in two cases is one node";
+
 /// What the build of `report` left out of the graph, each with its count, and what it read
 /// otherwise than the `input`, of `layout`, has it, after the weights of the graph in figures.
 #[must_use]
@@ -406,8 +409,10 @@ pub fn changes(
         // The first `N` is the count: it comes before any name of a column.
         n => Some(many.replacen('N', &count(n), 1)),
     });
+    let lowered = (remarks.lowered).then(|| LOWERED.to_owned());
     let weights = weights.map(weight_text);
-    (dropped, weights.into_iter().chain(notes).collect())
+    let said = weights.into_iter().chain(lowered).chain(notes);
+    (dropped, said.collect())
 }
 
 /// The text of `events` on `surface` in `style`, in lines of at most `width` columns

@@ -177,6 +177,8 @@ pub struct Collector<'a, Sc: Scratch> {
     /// memory: those spilled, and the room of each worker ([`WorkerState::room`]). A table
     /// that took all the budget has would leave no room to spill it.
     rooms: Option<Mutex<u64>>,
+    /// [`Built::lowered`](super::Built::lowered), from the keys until now.
+    lowered: AtomicBool,
 }
 
 /// The count of the keys of a refused bitmap.
@@ -260,6 +262,7 @@ impl<'a, Sc: Scratch> Collector<'a, Sc> {
             shared: AtomicBool::new(false),
             counting: None,
             rooms: None,
+            lowered: AtomicBool::new(false),
         })
     }
 
@@ -675,6 +678,7 @@ impl<'a, Sc: Scratch> Collector<'a, Sc> {
             sketch,
             dense: self.dense.map(DenseBits::settle).transpose()?,
             invalid,
+            lowered: self.lowered.into_inner(),
         })
     }
 }
@@ -873,6 +877,12 @@ impl<'a, Sc: Scratch> Worker<'_, 'a, Sc> {
         let Some(norm) = c.kind.normalize(c.column, key, &mut copy) else {
             return Ok(self.invalid(position, key));
         };
+        if matches!(c.kind, KeyKind::Hex { .. } | KeyKind::Uuid)
+            && !c.lowered.load(Ordering::Relaxed)
+            && matches!(key, Key::Bytes(text) if text.iter().any(u8::is_ascii_uppercase))
+        {
+            c.lowered.store(true, Ordering::Relaxed);
+        }
         if let Some(counting) = &c.counting {
             let bit = c.dense_bit(int_code(c.column, key).ok_or(DictionaryError::NotDense)?)?;
             let st = self.held();

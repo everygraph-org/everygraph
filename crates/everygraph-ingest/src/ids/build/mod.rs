@@ -340,12 +340,17 @@ pub struct Built<'a, S> {
     pub dictionary: Dictionary<'a, S>,
     /// The keys that were invalid rows.
     pub invalid: InvalidKeys,
+    /// Whether some key, hexadecimal or a UUID, had an uppercase letter, which the dictionary
+    /// does not keep: the key in two cases is one.
+    pub lowered: bool,
 }
 
 /// Builds the dictionary of `source`: chooses the key kind from the first
 /// [`SAMPLE_SIZE`](super::SAMPLE_SIZE) keys (unless the options give it), reads every
-/// chunk in parallel through a [`Collector`], and builds. A key that does not fit the
-/// kind is an invalid row, reported in [`Built::invalid`]. When two keys collide on
+/// chunk in parallel through a [`Collector`], and builds. A key of text that does not fit the
+/// kind of the first keys makes the kind [`KeyKind::Bytes`], and the chunks are read again:
+/// so one address in two cases is one node only where every key is an address. Any other key
+/// that does not fit is an invalid row, reported in [`Built::invalid`]. When two keys collide on
 /// their 128-bit hash or a part cannot be solved, the build is repeated with the next
 /// hash seed. The ids and the sections are the same at any thread count and any budget:
 /// the bitmap of dense integer keys is chosen from the keys alone, and a budget that
@@ -370,7 +375,7 @@ pub fn build_dictionary<'a, Sc: Scratch>(
 ) -> Result<Built<'a, Sc::Source>, DictionaryError> {
     let column = source.column();
     check_stored(column, options.kind)?;
-    let (kind, sample_dense) = match options.kind {
+    let (mut kind, sample_dense) = match options.kind {
         Some(kind) if kind.fits_column(column) => (kind, true),
         Some(_) => {
             return Err(DictionaryError::Unsupported(
@@ -384,8 +389,8 @@ pub fn build_dictionary<'a, Sc: Scratch>(
             detected?
         }
     };
+    let is_given = options.kind.is_some();
     let mut options = *options;
-    options.kind = Some(kind);
     options.dense = options.dense && sample_dense;
     // What the source was told of the keys collected, the seeds whose sketch disagreed
     // with its sample, and the seeds whose build failed.
@@ -471,6 +476,12 @@ pub fn build_dictionary<'a, Sc: Scratch>(
                 continue;
             }
         };
+        // Text whose first keys had one form: it is kept as it is written once another has not.
+        let is_text = column == IdColumnType::Utf8 && kind != KeyKind::Bytes;
+        if !is_given && is_text && distinct.invalid().count > 0 {
+            (kind, told) = (KeyKind::Bytes, None);
+            continue;
+        }
         if let Some((refusal, largest)) = refused {
             // A sketch that disagrees with its sample is not read again: the bitmap of
             // a larger budget counts the keys itself.
@@ -532,12 +543,14 @@ pub fn build_dictionary<'a, Sc: Scratch>(
             scratch.set_aside(told.stored(runs).building)?;
         }
         let invalid = distinct.invalid().clone();
+        let lowered = distinct.lowered;
         match on(source, || distinct.build()) {
             Ok(dictionary) => {
                 scratch.set_aside(0)?;
                 return Ok(Built {
                     dictionary,
                     invalid,
+                    lowered,
                 });
             }
             Err(
