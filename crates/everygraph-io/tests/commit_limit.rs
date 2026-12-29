@@ -18,7 +18,7 @@
 
 use std::sync::Arc;
 
-use everygraph_core::{Budget, FileBytes, Memory, MemoryError, MemoryProbe, NodeArray, reserve};
+use everygraph_core::{Budget, Memory, MemoryError, MemoryProbe, NodeArray};
 use everygraph_io::{PAGES, SystemMemoryProbe};
 use windows_sys::Win32::System::JobObjects::JOB_OBJECT_LIMIT_PROCESS_MEMORY;
 
@@ -38,15 +38,11 @@ fn an_array_beyond_the_commit_limit_is_refused_by_the_ledger() {
         "{machine:?}"
     );
 
-    // The default budget is the share of the job's limit, or what the job leaves less
-    // the reserve when that is smaller: never the machine's memory.
+    // The default budget is the share of the job's limit, or what the job leaves when that
+    // is smaller: never the machine's memory.
     let default = machine.default_budget(4);
     let share = u64::try_from(u128::from(LIMIT as u64) * 4 / 5).unwrap();
-    assert_eq!(
-        default,
-        share.min(free - reserve(4, FileBytes::NONE, 0)),
-        "{machine:?}"
-    );
+    assert_eq!(default, share.min(free), "{machine:?}");
 
     // The limit is real: the system refuses a block of its size.
     let mut block: Vec<u8> = Vec::new();

@@ -1282,7 +1282,7 @@ fn the_subsets_name_registered_graphs_and_calibration_is_disjoint_from_validatio
             );
         }
         assert!(
-            ["grid", "thresholds"]
+            ["grid", "thresholds", "default"]
                 .contains(&s.get("kind").map_or("grid", |k| k.as_str().expect("kind")))
         );
         for (shape, only) in s
@@ -1307,6 +1307,7 @@ fn the_subsets_name_registered_graphs_and_calibration_is_disjoint_from_validatio
                     "kcore",
                     "degrees",
                     "communities",
+                    "communities-fast",
                     "build"
                 ]
                 .contains(&op.as_str().expect("op"))

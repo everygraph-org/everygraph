@@ -32,7 +32,8 @@ the agents (`CLAUDE.md` § 6).
    milestone taught is written once. A rule that did not pay goes.
 6. **A sweep** of the whole close (`docs/WORKER.md` § 3).
 7. **The validation matrix** on the closing commit: `matrix validation --shapes host` in the queue,
-   the other shapes of the subset, and the `runner` subset on GitHub (`matrix.yml`). Commit its rows
+   the other shapes of the subset, and the subsets `runner` and `default` on GitHub
+   (`gh workflow run matrix.yml -f subsets="runner default"`). Commit its rows
    under `bench/results/matrix/`. A broken guarantee is a bug, fixed before the close. The rows are
    no timings: the `timing` subset and the official runs wait for an idle host (`docs/WORKER.md`
    § 2).
