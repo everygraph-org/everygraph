@@ -312,6 +312,22 @@ pub const TABLES: &[Table] = &[
         edges: &[("Anna", "Bruno", "20", ""), ("Bruno", "Carla", "4", "")],
     },
     Table {
+        name: "A person: a title of more words than the rows have fields",
+        text: b"Who met whom in 1932\n1 2\n2 3\n",
+        asked: &[],
+        ways: &[&["--skip-lines", "1"]],
+        directed: false,
+        edges: &[("1", "2", "", ""), ("2", "3", "", "")],
+    },
+    Table {
+        name: "A program: a title over edges as NetworkX writes them",
+        text: b"Who met whom, by year\n1 2 {'year': 1932, 'n': 3}\n2 3 {'year': 1933, 'n': 1}\n",
+        asked: &[],
+        ways: &[&["--skip-lines", "1", "--header", "no"]],
+        directed: false,
+        edges: &[("1", "2", "", ""), ("2", "3", "", "")],
+    },
+    Table {
         name: "A bank, Italy: a comma in the name of a column",
         text: b"IBAN payer;IBAN payee;amount, EUR\r\nIT001;IT002;1,50\r\nIT002;IT003;2,50\r\n",
         asked: &["--weight", "3"],
