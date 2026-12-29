@@ -9,6 +9,8 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use everygraph_core::MemorySource;
+use everygraph_format::container::Container;
 use everygraph_ingest::build::TYPE_COLUMNS;
 use everygraph_kernels::operation::{Shape, Type};
 use everygraph_kernels::result::{Domain, ResultColumnType};
@@ -272,6 +274,58 @@ fn a_result_given_back_as_a_set_names_the_same_nodes() {
     let said = stderr(&out);
     assert_eq!(out.status.code(), Some(2), "{said}");
     assert!(said.contains("on line 1 of bare.txt"), "{said}");
+}
+
+/// A pipe writes a backslash as two, and its table names the same films again.
+#[test]
+fn an_identifier_with_a_backslash_comes_back_with_its_type() {
+    let text = "user,film\nc\\d,c\\d\nc\\\\d,c\\\\d\nc\\d,x\n";
+    let dir = graph("escapes", text, &TYPES);
+    let walk = ["run", "bfs", "g.eg", r"film:c\d"];
+    let rows = |set: &str| {
+        let args = ["run", "pagerank", "g.eg", "--personalize", set, "--json"];
+        let out = run(&dir, &args);
+        assert_eq!(out.status.code(), Some(0), "{set}: {}", stderr(&out));
+        document(&out)["rows"].clone()
+    };
+    fs::write(dir.join("walk.tsv"), stdout(&run(&dir, &walk))).unwrap();
+    let out = run(&dir, &[&walk[..], &["--out", "walk.csv"]].concat());
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(rows("walk.tsv"), rows("walk.csv"));
+    assert_eq!(
+        fs::read_to_string(dir.join("walk.csv"))
+            .unwrap()
+            .lines()
+            .count(),
+        4
+    );
+}
+
+/// A check reads the sets of both types, and names the section that is damaged.
+#[test]
+fn a_check_reads_the_identifiers_of_each_type() {
+    let dir = graph("damaged", "user,film\n1,a\n1,b\n2,b\n", &TYPES);
+    let verify = || run(&dir, &["verify", "g.eg", "--deep"]);
+    let out = verify();
+    assert_eq!(out.status.code(), Some(0), "{}", stdout(&out));
+    let path = dir.join("g.eg");
+    let whole = fs::read(&path).unwrap();
+    let sections = ["ids.sets", "ids.0.header", "ids.1.header", "ids.1.keys"];
+    for section in sections {
+        let at = {
+            let file = Container::open(MemorySource::new(&whole[..])).unwrap();
+            usize::try_from(file.get(section).unwrap().offset).unwrap()
+        };
+        let mut damaged = whole.clone();
+        damaged[at] ^= 1;
+        fs::write(&path, damaged).unwrap();
+        let out = verify();
+        assert_eq!(out.status.code(), Some(5), "{section}");
+        let said = stdout(&out);
+        assert!(said.contains(&format!("  {section}: ")), "{said}");
+        let out = run(&dir, &["run", "bfs", "g.eg", "film:a"]);
+        assert_eq!(out.status.code(), Some(5), "{section}: {}", stderr(&out));
+    }
 }
 
 /// More than one column for one end is refused, asked for in one option or in two, and the

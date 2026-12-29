@@ -1038,6 +1038,7 @@ transfers.eg · 9.3 GB · created 2026-12-28 UTC from transfers.csv
 - A kept result that is no longer served says why: `stale: of an earlier graph`,
   `stale: COLUMN changed since`, `stale: of another version`, or, where its record cannot be
   read, `damaged: everygraph verify says more`.
+- The nodes of a graph with two types of node are counted by type: `5 | 3 user, 2 film`.
 - When at least a fifth of the file would be freed, `next: everygraph compact FILE`
   follows.
 - Of a file that lost its newest commit, a line says what `verify` says, `lost  it has lost its

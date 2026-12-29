@@ -82,6 +82,8 @@ pub(super) enum Names {
     /// Text, `n<i>`; with `long` above 0, the first `long` rows name their ends
     /// `l<pad><i>`, `pad` bytes longer, which come first in the identifiers' order.
     Text { long: u64, pad: usize },
+    /// Two types of node, which a header names: integers from 0, and text, `n<i>`.
+    Types,
 }
 
 impl Names {
@@ -119,11 +121,12 @@ enum Hubs {
 }
 
 /// How the text of an input is read: a header, when it starts with one, names the
-/// weight and time columns read.
+/// weight and time columns read, or two types of node.
 fn text_options(text: &[u8]) -> everygraph_ingest::text::TextOptions {
     use everygraph_ingest::text::{Header, TextOptions};
     let header = text.split(|&b| b == b'\n').next().unwrap_or_default();
-    if !header.starts_with(b"source ") {
+    let has_types = header.starts_with(b"user film");
+    if !has_types && !header.starts_with(b"source ") {
         return TextOptions::default();
     }
     let named = |name: &str| {
@@ -134,6 +137,7 @@ fn text_options(text: &[u8]) -> everygraph_ingest::text::TextOptions {
         header: Header::Present,
         weight: named("weight"),
         time: named("time"),
+        node_types: has_types.then(|| ["user", "film"].map(str::to_owned)),
         ..TextOptions::default()
     }
 }
@@ -177,8 +181,13 @@ impl Case {
             line + "\n"
         };
         let mut text = Vec::new();
-        if shape.weight || shape.time {
-            text.extend_from_slice(b"source target");
+        let has_types = matches!(self.names, Names::Types);
+        if shape.weight || shape.time || has_types {
+            text.extend_from_slice(if has_types {
+                b"user film"
+            } else {
+                b"source target"
+            });
             if shape.weight {
                 text.extend_from_slice(b" weight");
             }
@@ -202,6 +211,7 @@ impl Case {
                     format!("l{pad}{s} l{pad}{t}")
                 }
                 Names::Text { .. } => format!("n{s} n{t}"),
+                Names::Types => format!("{s} n{t}"),
             };
             text.extend_from_slice((line + &columns(row)).as_bytes());
         }
@@ -244,7 +254,7 @@ fn input_of(
 
 /// How the identifiers of a random input are named: integers from 0, from far above it
 /// or from at or above 2^32, with a last one at 5,000,000,000, or spread 2 to 5,000
-/// apart; text, with long names first.
+/// apart; text, with long names first; two types of node.
 fn names() -> impl Strategy<Value = Names> {
     prop_oneof![
         3 => Just(Names::INTEGERS),
@@ -253,6 +263,7 @@ fn names() -> impl Strategy<Value = Names> {
         2 => prop_oneof![2_u64..64, 64_u64..5_000].prop_map(|step| Names::Spread { step }),
         3 => Just(Names::TEXT),
         1 => (1_u64..5_000, 50_usize..600).prop_map(|(long, pad)| Names::Text { long, pad }),
+        2 => Just(Names::Types),
     ]
 }
 
@@ -1476,6 +1487,7 @@ fn limit_cases() -> Vec<Row> {
             &[1, 3],
         ),
         (case(3_000, 50_000, MIB, (false, false), Names::Tail), &[1]),
+        (case(3_000, 50_000, MIB, (true, true), Names::Types), &[1]),
         (case(6_776, 93_819, 4_096, (false, false), text), &[5]),
         (case(7_125, 8_099, 4_096, (false, false), text), &[1]),
         (case(150_708, 293_102, 323_569, (true, false), text), &[6]),
