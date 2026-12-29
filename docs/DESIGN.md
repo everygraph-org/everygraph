@@ -34,12 +34,14 @@ another aside.
 | **Python, the terminal or Rust** | A Python module, a command line and Rust crates, over the same engine, with the same names, plans, messages and results | [api-sketch.md](api-sketch.md), [ux-contract.md](ux-contract.md) |
 
 Two of them are **guarantees**, because the others lean on them
-([ADR 0044](adr/0044-two-guarantees.md)). Every part keeps both:
+([ADR 0044](adr/0044-two-guarantees.md)). Every part keeps the first, with no exception, and the
+second but for what says that it does not:
 
 1. **It stays within the memory you give it.** The engine plans before it starts. When no plan
    fits, it refuses before any work and names a budget that works, the smallest one where it is
    known before the work. A run is never refused for being slow: it says so before it starts.
-2. **The same question has the same answer.**
+2. **The same question has the same answer.** An algorithm that has no form that repeats, and a
+   faster form that the caller asks for, say so in their help and in their result.
 
 ### The principles, in order
 

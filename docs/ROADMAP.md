@@ -69,9 +69,11 @@ date.
 - **Data, Memory, Speed, Questions, Groups and Map go on together,** three or four themes
   at once, each on its own crates ("The queues"). Speed does not come after the rest: what
   serves every operation goes first.
-- **There are two public steps.** The engine can be installed (#1045) as soon as the package
-  passes the trial by profiles (#450); nothing waits for it. Version 0.1 (#105) comes when the
-  milestones from Data to Product are finished, the public measurements (#100) among them.
+- **There are two public steps.** The engine can be installed (#1045) when it shows the product:
+  the questions on nodes (#840), the map from the command line (#722) and the default of the
+  communities (#455) are in, and the package passes the trial by profiles (#450). Nothing waits for
+  it. Version 0.1 (#105) comes when the milestones from Data to Product are finished, the public
+  measurements (#100) among them.
 - **After 0.1** come Proof, then Insight, Live, Scale, Growth, Reach and
   Catalog. They are independent of each other but for the dependencies in the issues. The
   first algorithms of Catalog (#1128, #52, #489) start when their crate is free, also
@@ -102,6 +104,8 @@ defect. Close: #1131.
 | A graph is opened by one plan, and refused once | #874 |
 | More than one kind of node; an address in any case | #984 |
 | The columns of the edges and of the nodes, whole | #839 |
+| JSON, Arrow and Excel files, as CSV; results in Excel | #1201 |
+| The public web graphs, in the format of WebGraph | #720 |
 | Results leave fast and without a copy | #83 |
 | To and from the other tools and formats | #85 |
 | Input that is compressed or piped | #1112 |
@@ -141,7 +145,7 @@ from one quiet window on the closing commit. Close: #451.
 | An ingest with no step on one thread | #439 |
 | Less disk while a graph is built | #1029 |
 | The right number of threads, and memory near them | #1054 |
-| The best representation for each kind of graph, web graphs included | #834, #720 |
+| The best representation for each kind of graph, web graphs included | #834 |
 
 ### Questions: nodes, paths, parts
 
@@ -167,12 +171,13 @@ people's files, where it can.
 | What a user gets | Issues |
 |---|---|
 | The choice of the method for groups from disk, by a trial that goes early in the long queue | #1134 |
+| Groups of a graph larger than the memory | #60 |
 | One form for every result that is kept | #1059 |
-| Quality that is measured, and a quality mode | #61, #455 |
+| Quality that is measured, a default at the level of the best tools, and a quality mode | #61, #455 |
 | Groups kept in the file and read level by level | #281 |
 | How strong each group is | #456 |
+| What the members of a group have in common | #1197 |
 | Groups and their tree, fast | #259, #1052 |
-| Groups of a graph larger than the memory | #60 |
 
 ### Map: see, explore and share any graph
 
@@ -254,12 +259,12 @@ candidate, before the release.
 
 | Milestone | What a user gets, in order | Exit |
 |---|---|---|
-| **Insight** (close: #485) | Time: values by day or month, spans, the order of events (#94). All the paths (#91). Views that are kept (#93). Questions on a graph larger than the memory (#92). SQL (#95). Groups that follow the direction (#1036). Two groupings compared (#64). A piece of the map for the small-graph tools (#466). The tutorials (#88) | the ten stories run from a notebook |
-| **Live** | The viewer talks to the engine (#74). Overlays, filters and time (#79). Notes and history (#484). Other views: matrix and icicle (#504). Two more showcases (#102, #103) | each story runs from a notebook with the live map |
+| **Insight** (close: #485) | A path where each step comes after the one before (#1198). Time: values by day or month, spans, the order of events (#94). All the paths (#91). Views that are kept (#93). Questions on a graph larger than the memory (#92). SQL (#95). A shape asked for in a small language, after a trial (#110). What changed between two dates or two files (#1199). Groups that follow the direction (#1036). Two groupings compared (#64). A piece of the map for the small-graph tools (#466). One page that says what a graph is (#1200). The tutorials (#88) | the ten stories run from a notebook |
+| **Live** | The viewer talks to the engine (#74). A map from the positions in the data (#985). Overlays, filters and time (#79). Notes and history (#484). Other views: matrix and icicle (#504). Two more showcases (#102, #103) | each story runs from a notebook with the live map |
 | **Scale** | An ingest of 10^11 edges (#500). The form of the node state on disk, by experiment (#477). More than 2^32 nodes (#114). Node state on disk (#501). A long run that goes on from where it stopped (#727). A smaller file (#173, #179). A faster layout (#1053). Large servers and the 2012 web (#309, #310). Rounds, groups and map past 10^10 edges (#725) | a graph above 2^32 nodes and one of 10^11 edges run PageRank and components under a budget |
 | **Growth** | Add to a graph, and merge (#111). Results after an append (#497). Groups and places that stay stable (#478) | any order of merges gives the same bits |
-| **Reach** | NetworkX calls Everygraph (#86). The browser, with nothing installed (#108). Agents ask the graph (#109). The files of other graph programs (#1144). A query language (#110). The tools of a field (#116). A desktop application (#113) | each way in is derived from the registry |
-| **Catalog** | How alike two nodes are (#1143). HITS and Katz (#1128). Closeness and betweenness (#52). Forest, bridges, cut nodes (#489). Generators (#488). Diameter and neighbourhood function (#492). Order, cycles, cliques, k-truss (#491). Colouring and matching (#490). Projection from tables (#495). Flow and cut (#494) | each with counted work, an oracle relation and a certificate |
+| **Reach** | NetworkX calls Everygraph (#86). The browser, with nothing installed (#108). Agents ask the graph (#109). The files of other fields: roads, partitioners, knowledge graphs (#1144). The tools of a field (#116). A desktop application (#113) | each way in is derived from the registry |
+| **Catalog** | How alike two nodes are (#1143). HITS and Katz (#1128). Closeness and betweenness (#52). Forest, bridges, cut nodes (#489). Generators (#488). Diameter and neighbourhood function (#492). Order, cycles, cliques, k-truss (#491). Projection from tables (#495). Flow and cut (#494). A row of numbers for each node (#1202). Colouring and matching (#490) | each with counted work, an oracle relation and a certificate |
 
 A milestone without a close issue gets one when its work starts, and its issues are
 studied again then.
@@ -289,6 +294,8 @@ The blocks before the trial of the package (#450), beside the queues below:
 | Text and identifiers | #1142, #984 |
 | Columns and values | #839, and the bug of U+FFFD in #837 |
 | Data in memory, in Python | #1025 |
+| The questions on nodes, then the map from the command line | #840, #722 |
+| The default of the communities | #455 |
 | The trial on three systems | #450, #852 |
 
 | Queue | Crates | Themes in order |
@@ -296,17 +303,18 @@ The blocks before the trial of the package (#450), beside the queues below:
 | Lists and kernels | `everygraph-format`, `everygraph-kernels` | #438 · #670 · #585 · #435 · #448 · #434 · #472. When a file is free: #838, #834, then #1128, #52, #489, #65 |
 | Engine and entry points | `everygraph-engine`, `everygraph-host`, `everygraph-cli`, `everygraph-py`, `everygraph-query` | #837 · #874 · #298 and #835 · #1027 · #440, #641 and #613 · #840 · #1037 · #1043 · #1028 · #183 · #464 · #247 · #723 and #1146 · #1148. On the planner, after #298: #1054 |
 | Entry points of the map | the same crates, between two themes of the queue above | #722 · #1033 · #1039 · #76 |
-| Ingest | `everygraph-ingest` | #1022 · #1142 · #1025 · #984 · #839 · #439 · #752 · #1029 · #1112. When Python is free: #83, #85 |
-| Groups | `everygraph-community`; the oracle | the early end of a level (the bug of #455) · #1134 in the long queue · #1059 · #281 · #259 and #1052 · #60. Beside them, on the oracle: #61 and #455 · #456 |
+| Ingest | `everygraph-ingest` | #1022 · #1142 · #1025 · #984 · #839 · #439 · #752 · #1029 · #1112 · #1201 · #720. When Python is free: #83, #85 |
+| Groups | `everygraph-community`; the oracle | the early end of a level (the bug of #455) · #1134 in the long queue · #60 · #1059 · #281 · #1197 · #259 and #1052. Beside them, on the oracle: #61 and #455 · #456 |
 | Map | `everygraph-map` | #1047 · #1034 · #1031 and #1126 · #70 and #459 · #75 and #196 · #1062 |
 | Viewer | `viewer/` | #72 · #1032 · #1129 · #1145 · #1061 · #1127 · #197 and #77 · #78 |
-| Proof and release | `bench/`, the workflows, `docs/` | #450 and #852 · #1045 · #525 · #720 · #621 and #442 · #53 and #54 · #1125 · #99 · #467 · #100 · #1064 and #101 · #105 |
+| Proof and release | `bench/`, the workflows, `docs/` | #450 and #852 · #1045 · #525 · #621 and #442 · #53 and #54 · #1125 · #99 · #467 · #100 · #1064 and #101 · #105 |
 
 **The longest chains to 0.1:**
 
 - the map: #1047 ─► #722 ─► #1033, with #1031 ─► #75, with #1032 and
   #196 ─► #462;
 - a person's own data: #1025 ─► #450 ─► #1131;
+- the pre-release: #1047 ─► #722, with #840, #455 and #450 ─► #1045;
 - groups larger than the memory: #434, with #1134 ─► #60 ─► #457;
 - the release: #75 and #60 ─► #467; #451, #457 and #472 ─► #100; both, with the six
   closes ─► #468 ─► #105.
