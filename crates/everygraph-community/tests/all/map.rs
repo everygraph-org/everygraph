@@ -1614,7 +1614,8 @@ fn a_failing_write_leaves_no_map_or_all_of_it() {
             let file = Container::open(MemorySource::new(&bytes[..])).unwrap();
             let found = file.find_result(&key).unwrap().is_some();
             assert!(outcome.is_ok() || !found || bytes != base, "k = {k}");
-            assert!(checked(&bytes).is_intact(), "k = {k}");
+            // A commit cut short is noted, and what it was made on is whole.
+            assert_eq!(checked(&bytes).problems, [], "k = {k}");
         }
     }
 }
