@@ -1697,7 +1697,8 @@ mod tests {
             };
             let mut options = BuildOptions::new(GraphOptions::default(), threads);
             options.ids.kind = Some(KeyKind::Bytes);
-            let plan = staged_in(&sample, &options, (1 << 40, Rounding::NONE), false, None);
+            let found = Dictionary::ahead(&sample, &options, Rounding::NONE);
+            let plan = staged_in(&sample, &options, (1 << 40, Rounding::NONE), false, &found);
             let mut needs = plan.stages[0].needs.iter();
             let scratch = needs.find(|need| need.name == SCRATCH_IN_MEMORY);
             scratch.unwrap().least

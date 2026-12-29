@@ -1067,11 +1067,12 @@ impl ItemCounts {
 
     /// # Errors
     ///
-    /// [`BuildError::TooLarge`] when a node has 2^32 items or more, or 2^32 items end at
-    /// it.
-    pub(super) fn checked(self) -> Result<Self, BuildError> {
+    /// [`BuildError::LongList`] when a node has 2^32 items or more, or 2^32 items end at
+    /// it, of at most `most`.
+    pub(super) fn checked(self, most: u64) -> Result<Self, BuildError> {
         if self.overflow.load(Ordering::Relaxed) {
-            return Err(BuildError::TooLarge("a node with 2^32 items or more"));
+            let items = 1 << 32;
+            return Err(BuildError::LongList { items, most });
         }
         Ok(self)
     }

@@ -12,7 +12,7 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use everygraph_core::{Budget, ByteSink, ByteSource, Memory, MemoryError, MemorySource, Rounding};
+use everygraph_core::{Budget, ByteSink, ByteSource, Memory, MemorySource, Rounding};
 use everygraph_format::adjacency::AdjacencyIndex;
 use everygraph_format::container::{
     Container, GraphIdentity, Provenance, ResultKey, Writer, compact,
@@ -948,13 +948,16 @@ fn a_list_longer_than_a_segment_is_refused_before_any_work() {
     };
     let mut sink = MemorySource::new(Vec::new());
     let result = run.build_into(MemorySource::new(&text[..]), &mut sink, &Silent);
-    assert!(
+    let refused = |e| {
         matches!(
-            result,
-            Err(BuildError::Memory(MemoryError::AllocationFailed { .. }))
-        ),
-        "{result:?}"
-    );
+            e,
+            BuildError::LongList {
+                items: 80,
+                most: 16
+            }
+        )
+    };
+    assert!(result.is_err_and(refused));
     assert_eq!(sink.len(), 0, "the output was touched");
     // With segments of 2^7 rows it fits.
     let tuning = BuildTuning {

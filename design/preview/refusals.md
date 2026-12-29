@@ -101,3 +101,30 @@ Nothing was changed.
 - Not a figure for the smaller budget: what the system would give is not known, and what it says is
   free did not hold a moment ago.
 - The same words for an ingest, which asked for a bug report.
+
+## R10. An input above a limit of a graph
+
+A graph has at most 4,294,967,295 nodes, and a node at most 268,435,456 rows of edges, or fewer
+with a weight or a time. An ingest of more asked for a bug report. Issue #298.
+
+```text
+✗ Cannot read calls.parquet: a node has at least 2,147,483,647 rows of edges, and a graph holds
+  at most 268,435,456 for one node.
+
+  Ways forward:
+    leave out some of its rows, then run the same command again
+
+Nothing was written.
+```
+
+```text
+✗ Cannot read calls.parquet: it has at least 4,294,967,296 identifiers, and a graph holds at most
+  4,294,967,295 nodes.
+
+  Ways forward:
+    read a part of its rows, then run the same command again
+```
+
+- Said once the input is read: no part of it shows for certain how many rows a node has in all. A
+  refusal on an estimate would stop an input that fits.
+- Not a way with `--duplicates`: the rows of a pair are held before they become one.

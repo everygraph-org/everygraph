@@ -21,7 +21,7 @@ use everygraph_host::render::{Event, Input, MadeReport, NodeTable, Surface, left
 use everygraph_host::text::command;
 use everygraph_host::text::{Style, parse_size, shell_word, typed};
 use everygraph_ingest::build::{BuildError, Duplicates, SelfLoops};
-use everygraph_ingest::ids::InvalidKeys;
+use everygraph_ingest::ids::{DictionaryError, InvalidKeys};
 use everygraph_ingest::parquet::{self, ParquetError};
 use everygraph_ingest::text::{
     Comments, Compression, IdType, Layout, LeadingZeros, OnInvalid, Problem, ProblemKind, Summary,
@@ -425,6 +425,11 @@ fn refused_inputs() -> Vec<BuildError> {
         }),
         BuildError::ColumnClash("edges".to_owned()),
         BuildError::ColumnClash(name),
+        BuildError::LongList {
+            items: 2_147_483_647,
+            most: 1 << 28,
+        },
+        BuildError::Dictionary(DictionaryError::TooManyNodes { count: 1 << 32 }),
     ]);
     out
 }

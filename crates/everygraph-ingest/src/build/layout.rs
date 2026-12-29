@@ -9,8 +9,8 @@ use std::collections::BinaryHeap;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use everygraph_core::{
-    InsufficientBudget, Memory, MemoryError, MemoryKind, NodeArray, Reservation, Rounding, index,
-    usize_of, widen,
+    InsufficientBudget, Memory, MemoryKind, NodeArray, Reservation, Rounding, index, usize_of,
+    widen,
 };
 use everygraph_format::adjacency::{
     ListWriter, events_section_bytes, index_bytes_bound, list_bytes_bound,
@@ -550,7 +550,7 @@ impl Sizing {
     ///
     /// # Errors
     ///
-    /// [`BuildError::Memory`] when a node has more items than a segment of the bucket
+    /// [`BuildError::LongList`] when a node has more items than a segment of the bucket
     /// columns holds (its list could not be lent as one slice);
     /// [`BuildError::TooLarge`] for an index or `.events` section larger than one buffer
     /// of this target.
@@ -582,10 +582,10 @@ impl Sizing {
         // A plan of lists that are not counted refuses nothing on their lengths.
         let counted = matches!(lengths, Lengths::Counted(_));
         if counted && lists.one_node > 1 << tuning.segment_bits {
-            return Err(BuildError::Memory(MemoryError::AllocationFailed {
-                purpose: "the items of one node",
-                bytes: costs.item * lists.one_node,
-            }));
+            return Err(BuildError::LongList {
+                items: lists.one_node,
+                most: 1 << tuning.segment_bits,
+            });
         }
         // After the lists: the index, then the `.events` section built in memory and
         // copied once. Entries and events are at most the items.
@@ -1116,7 +1116,7 @@ mod tests {
     /// parts or with them counted once.
     #[test]
     fn the_cut_counts_the_further_parts_of_the_scatter() {
-        use everygraph_core::{Budget, Memory, SegColumns, SegVec, par};
+        use everygraph_core::{Budget, Memory, MemoryError, SegColumns, SegVec, par};
         use std::num::NonZeroUsize;
         use std::sync::Arc;
 

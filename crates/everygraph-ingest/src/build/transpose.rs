@@ -681,7 +681,7 @@ where
             cx.tuning.transpose_block,
         )?;
         let (counts, pass) = par::with_threads(read_on.threads, || {
-            count::<u32, _>(&lists, nodes, Ends::None, memory)
+            count::<u32, _>(&lists, nodes, Ends::None, cx.tuning, memory)
         })??;
         let lists_kept = LONGEST.max(read_on.threads.get());
         let longest = longest(index.degrees(0..nodes).map(u64::from), lists_kept);
