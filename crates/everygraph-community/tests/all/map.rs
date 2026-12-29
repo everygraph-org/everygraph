@@ -738,7 +738,7 @@ fn stored(lists: &Lists, t: &MapTree, o: &MapOptions) -> (Vec<u8>, ResultKey) {
 }
 
 /// A stored map read back: per region its parent, kind and nodes, and per node its leaf.
-struct Read {
+pub struct Read {
     parent: Vec<u32>,
     kind: Vec<Kind>,
     members: Vec<Vec<u32>>,
@@ -773,7 +773,7 @@ impl Read {
     }
 
     /// `x` and its ancestors, the root last.
-    fn path(parent: &[u32], x: u32) -> Vec<u32> {
+    pub fn path(parent: &[u32], x: u32) -> Vec<u32> {
         std::iter::successors(Some(x), |&y| (y != 0).then(|| parent[y as usize])).collect()
     }
 }
@@ -1269,6 +1269,12 @@ fn check_finds_a_stored_map_that_breaks_its_rules() {
         inside.internal[x as usize] += 1;
     }
     forged_whole.push((inside, "not those of the graph"));
+    // 2^63 more there: twice the count is the same modulo 2^64.
+    let mut wrapped = whole.clone();
+    for x in Read::path(&read.parent, low as u32) {
+        wrapped.internal[x as usize] += 1 << 63;
+    }
+    forged_whole.push((wrapped, "not those of the graph"));
     // A tree whose widest region has one child more than the record's fan-out, and
     // exactly as many.
     let widest = (0..r).map(kids).max().unwrap() as u32;

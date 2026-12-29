@@ -430,6 +430,13 @@ fn a_unit_more_in_one_weight_is_found() {
         let tree = StoredMap::find(&file, &kept.map).unwrap().unwrap();
         let mut parts = Parts::of(&tree, &file, &kept.map);
         assert!(checked(&parts.written(&kept.bytes, &kept.map)).is_intact());
+        // The last region is a leaf.
+        let mut wrapped = parts.clone();
+        for x in crate::map::Read::path(&parts.parent, parts.parent.len() as u32 - 1) {
+            wrapped.internal[x as usize] += 1 << 63;
+        }
+        let bytes = wrapped.written(&kept.bytes, &kept.map);
+        refused(&bytes, "leaves whose counts are not those of the graph");
         *parts.siblings.values_mut().next().unwrap() += 1;
         let bytes = parts.written(&kept.bytes, &kept.map);
         refused(&bytes, "not what the tree makes of the graph");

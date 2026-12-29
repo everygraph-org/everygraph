@@ -164,9 +164,9 @@ pub(crate) fn check<S: ByteSource + Sync>(
             volume[l].fetch_add(all, Relaxed);
         },
     )?;
-    // Every pair inside was counted from both ends.
+    // Every pair inside was counted from both ends. Nothing bounds what the file holds.
     let same_leaves = (0..r).filter(|&x| children[x] == 0).all(|x| {
-        internal[x].load(Relaxed) == 2 * table.internal[x]
+        table.internal[x].checked_mul(2) == Some(internal[x].load(Relaxed))
             && volume[x].load(Relaxed) == table.volume[x]
     });
     if !same_leaves {
