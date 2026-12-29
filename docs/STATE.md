@@ -29,27 +29,24 @@ comparisons once, at the end (#100).
 - **The blocks before the trial of the package** (`docs/ROADMAP.md`, "The queues"): a pull request
   takes one mechanism from every issue that has some. At least two of the four themes are of these.
   - *A budget that is named always works* (#298, #874, #1022, #1027; `everygraph-engine`). What a plan
-    counts is in (#1182). PR #1187, one round of fixes (4 must-fixes: budgets named that then do not
-    work): one refusal for an opening, from Python too (#874, parts of #298, #1022 and #1027); the
-    mutants of `planner/build` still run for it. The third pull request is the disk (#1022; its design
-    is `scratch/lane298/disk-design.txt`).
-  - *Text and identifiers* (`everygraph-ingest`): #1142, PR #1180, the last fix: the separator of a
-    table is taken only on signs in an order, or the file is refused with a command that reads it. About
-    80 real forms of tables become a test (`scratch/window/tables1180`). Then #984 on the branch made
-    from it: it changes the format to 0.3, and the files of `data/` are built again once, after #839.
+    counts is in (#1182). PR #1187: one refusal for an opening, from Python too (#874, parts of #298,
+    #1022 and #1027); its fixes are pushed, and their check and the hosted run go on; it takes `dev`
+    once more before its merge. The third pull request is the disk (#1022; its design is
+    `scratch/lane298/disk-design.txt`).
+  - *Text and identifiers* (`everygraph-ingest`): the tables of spreadsheets are in (#1142). #984 is in
+    work: the last forms of tables, then the sets of the dictionary, which change the format to 0.3. The
+    files of `data/` are built again once, after #839.
   - *Results and options* is done (#1024, #1178).
-  - *The trial on three systems*: #852, PR #1183, one round of fixes: the default budget leaves 1 GiB
-    to the rest of the machine; the evidence under a limit with swap allowed, and the figures of Windows
-    and macOS, are measured again. #450 is last.
-  - Then *columns and values* (#839, U+FFFD of #837) and #1025.
+  - *The trial on three systems*: the default budget is in (#852). #450 is last.
+  - Then *columns and values* (#839, U+FFFD of #837) and *data in memory* (#1025): both wait for
+    `everygraph-ingest`, which #1187 and #984 hold.
 - **The format is 0.2** (#1170), and the files of `data/` are all in it. The next time that the format
   changes: `scratch/window/again5.sh`, with the program of before in `scratch/rebuild-old`. The times
   of the check of the blocks on a quiet host are a box of #100: the branch `measure-blocks` and
   `scratch/blocks-data` stay for it.
-- **#1047** is open for its box of mutants only. #1124, the two bugs of the map, is PR #1188 (map
-  format 0.3), one round of fixes (2 must-fixes).
-- **#1125** (the command line to download) is on the branch `1125-a-person-downloads-the-command-line`:
-  nothing of it publishes, and the upload and the attestation stay off.
+- **#1047** is open for its box of mutants only. The two bugs of the map are in (#1124; map format 0.3).
+- **#1125** (the command line to download) is PR #1189, still in work: nothing of it publishes, and the
+  upload and the attestation stay off.
 - **#838** is open for one time only (strong components), a `time` job of the queue.
 - **#866:** the slow tests, which set the length of every gate, when their crates are free.
 - **#1134** (its rule is in `dev`): com-friendster at three budgets is measured
@@ -57,15 +54,15 @@ comparisons once, at the end (#100).
   memory). The times are not: the host was busy, so they run again alone. twitter-2010 holds 29 GB
   and is stopped after 22 runs. Both are `time` jobs of the queue (`scratch/lane1134/again/`), which
   start by themselves when nobody works.
-- **Kernels, map and groups** (#670, #438, #1124, #455) start only when those blocks cannot use the
+- **Kernels, map and groups** (#670, #438, #1034, #455) start only when those blocks cannot use the
   place, but for a bug.
 - **The graph files of `scratch/lane1134/data-old`** have the format before #1154, for the two `time`
   jobs of #1134.
 - **The long queue** (`tools/longrun.sh`, the unit `everygraph-queue`; `scratch/longrun/queue` and
-  `results.txt`): the seeded oracle and three `time` jobs. On 28 December `matrix validation` (875
+  `results.txt`): `sizes` and three `time` jobs. On 28 December `matrix validation` (875
   cells), `sizes` and the planner's builds were green, and `sizes` again on the 29th. The mutants of the
   map are done: 433 missed of 5,806, in a comment of #1047.
-- **Red:** nothing. `main` is at #1186. GitHub gives the macOS job no machine now and then.
+- **Red:** nothing. `main` is at #1184. GitHub gives the macOS job no machine now and then.
 
 ## What a session must know
 
