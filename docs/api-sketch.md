@@ -979,11 +979,15 @@ A graph prints its headline and its kind:
 ```text
 >>> eg.open("transfers.eg")
 transfers.eg · 9.3 GB · 212,418,907 nodes · 1,830,397,917 edges
-  edges     directed
+  header    from, to, value, block_time, gas, nonce, input
+  edges     directed (from the column names)
+            to change: read it again with directed=False
   format    0.1: a later version may not open this file; keep your data
 >>> eg.read("friends.csv")
 Graph in memory · 68,304 nodes · 999,962 edges
-  edges     undirected
+  header    user, friend
+  edges     undirected (nothing says a direction)
+            to change: read it again with directed=True
 ```
 
 **What it prints.** `everygraph info` prints the text below, and `g.info()` will print the
@@ -2133,6 +2137,8 @@ After `run pagerank`, with the sections of the dictionary left out:
     "finished": "2026-11-26T06:57:04Z",
     "seconds": 4.2,
     "inputs": [{"name": "com-lj.ungraph.txt.gz", "bytes": 123969047}],
+    "read": {"header": null, "first_row": "0, 1", "header_from": "words",
+             "directed": false, "directed_from": "comment"},
     "counts": {"nodes": 3997962, "edges": 34681189, "rows": 34681189},
     "dropped": {"self_loops": 0}
   },
@@ -2268,6 +2274,7 @@ stubs of § 3 and against `everygraph --json-usage`.
 | `overwrite=`, `--overwrite` | yes | — |
 | `out=`, `--out` | yes | 1, 6 |
 | `source=`, `target=`, `time=`, `time_unit=`, `directed=`, `comments=`, `skip_invalid=`; `--source`, `--target`, `--time`, `--time-unit`, `--directed`, `--undirected`, `--no-comments`, `--skip-invalid` | yes | 2 |
+| `time_format=`, `header=`, `skip_lines=`, `separator=`, `decimal=`; `--time-format`, `--header`, `--skip-lines`, `--separator`, `--decimal` | yes | — |
 | `self_loops=`, `duplicates=`, `ids=`; `--self-loops`, `--duplicates`, `--ids` | yes | — |
 | `weight=`, `--weight`, `--no-weight` | yes | 2 |
 | `node_types=`, `--node-types`; `node_type=` of `top()`, `--node-type` | planned #984 | — |

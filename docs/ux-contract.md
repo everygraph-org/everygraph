@@ -1578,7 +1578,8 @@ output):
   "graph": null,
   "detected": {
     "header": {
-      "names": ["from", "to", "value", "gas"], "first_row": null, "from": "words"
+      "names": ["from", "to", "value", "gas"], "first_row": null,
+      "from": "words"
     },
     "ids": {
       "kind": "text", "note": null,
@@ -2408,6 +2409,8 @@ The continued ingest of § 5.4, with `--json`:
 | `made.kind` | `graph` for a `.eg`; `file` for what `export` writes; `map` for a `.egmap`, with `reveal` when it was written for sharing, `planned #722` |
 | `kept` | The phases kept from an earlier run: empty when every phase ran, every phase for a graph that was up to date and only opened (§ 6.3). |
 | `written` | For `ingest`, as measured when each phase ran: the bytes that the build wrote in all, per stored edge, and for each phase that wrote, its bytes, its seconds and its write rate (null when no time was measured). |
+| `read` | For `ingest`, how the table was read: the names in its `header` or its `first_row`, and who said which it is (`header_from`: `caller`, `words`, `guess`; the three are `null` for Parquet); `directed`, and what said it. |
+| `weight` | For an `ingest` that built a graph with a weight, its `name`, `sum`, `min` and `max` (G-25), else `null`. |
 | `run` | For an `ingest` that built the graph, what was measured of this run, with the keys of a result's `meta.run`: `threads`, `peak_memory_bytes`, `untracked_peak_bytes`, `reserved_bytes`, `wall_ns`, `system` and `kernel_start`, each absent when it was not measured. |
 | `left_out` | For `export`, what the graph has and the file does not (G-23). |
 
@@ -3543,12 +3546,13 @@ stand for `everygraph-cli` and so on.
 | P-19, P-20 | The plan's schema has no key in seconds outside `measured`. A run with a fake clock and fake read counters fills `measured` with the rates that the counters give. | `engine/tests/planner/documents.rs`, `engine/tests/measured.rs` |
 | P-21 | The no-OOM suite runs each operation in a control group whose hard limit is its budget. The heap beyond the ledger stays within `16 MiB + t × 2 MiB`; kept blocks and bytes not yet on the drive leave room for the whole reserve. The validation matrix runs each cold cell of the planner's choice again under its tight limit. | `memtest/tests/cgroup.rs`, `io/tests/`, `engine/tests/planner/admission.rs`, `tools/matrix.py` |
 | P-22 | At budgets between what is held until the checkpoint and the upper bound, a run goes to its checkpoint, then continues or is refused with the exact smallest budget; a run at that budget succeeds, and one byte less is refused. An operation that counts twice, at budgets on each side of its first count, of its exact need and of what is enough: the refusal with both figures, the warning, the run that begins again. The communities of graphs on each side of each figure, and their fast mode many times at what its refusals call enough. With each reservation refused in turn, and with statistics that lie, a run ends with its result or with the refusal, the ledger back at its start and the graph file unchanged. An ingest is refused at most once at each of its two checkpoints. | `engine/tests/planner/checkpoints.rs`, `engine/tests/planner/faults.rs`, `engine/tests/planner/builds.rs`, `host/tests/all/counts.rs`, `cli/tests/all/commands.rs`, `cli/tests/all/ingest.rs`, `py/tests/test_kernels.py`; the fuzz target `stats` |
+| M-14 | Twenty tables as spreadsheets, an accounting system and banks save them: each is its graph, or a refusal whose option reads it. Each way of a refusal is followed on both surfaces. | `cli/tests/all/tables.rs`, `py/tests/test_surfaces.py` |
 | P-23, G-24 | A graph under a limit below and above what holds its edges beside the run, and a small budget with much free memory: the plan says it, or says nothing. Under a hard limit, a run with the memory that was named reads the edges from the disk once, and with less it reads them again. The recorded events of each. | `host/tests/all/counts.rs`, `host/tests/all/progress.rs`, `memtest/tests/cgroup.rs`, `py/tests/test_progress.py` |
 | M-5, G-15 – G-17, G-19 | Every document that a test produces is validated against the schemas of this document and of `docs/api-sketch.md` § 5.3, read from the documents themselves. On recorded streams: `plan` first, exactly one final event, one final `phase` event per phase, one `job` in all. | `py/tests/conftest.py`, `py/tests/test_progress.py`, `everygraph-fixtures/src/schema.rs` |
 | G-1, G-2, G-21 | Every phase name of the registry matches `^[a-z]{1,11}$`, and the phases of a run are those of its plan. In every phase `done` never goes down and reaches the total before the final event. | `py/tests/test_progress.py`, `py/tests/test_kernels.py` |
 | G-5 – G-10 | The detail of a running line on stated counts. The same properties on every recorded stream, and the redraws under a fake clock, are `planned #1028`. | `host/tests/all/progress.rs` |
 | G-3, G-4, G-11 – G-13 | A run that continues, a kept result, and a result block with each of its lines, whose counts add up to the rows read. | `cli/tests/all/commands.rs`, `cli/tests/all/ingest.rs` |
-| G-22, G-23 | A file with one of each: the lines on each surface, and the counts in the documents and in `info`. Six graphs, exported: the line, and `left_out` in the document. | `cli/tests/all/ingest.rs`, `cli/tests/all/export.rs` |
+| G-22, G-23, G-25 | A file with one of each: the lines on each surface, and the counts in the documents and in `info`. The weights of the tables that programs save, against their edges. Six graphs, exported: the line, and `left_out` in the document. | `cli/tests/all/ingest.rs`, `cli/tests/all/tables.rs`, `cli/tests/all/export.rs` |
 | G-18, C-5, C-6 | A callback that raises: the exception propagates after a `stopped` event, and C-2 and C-3 hold. An interrupt during a call yields the stop block and a plain `KeyboardInterrupt`, after which the graph still answers. | `py/tests/test_read.py`, `ingest/tests/all/resume.rs` |
 | R-1 – R-10, C-1 – C-3, C-7 – C-9 | At each phase of an ingest: a stop, then what is on the disk is what the stop block names; the same command again with other threads and another budget gives the same bytes. A crash is put between every write step. Each row of R-7 has its line. A failure in each phase leaves the scratch gone, or exactly what the error's last line says. | `ingest/tests/all/resume.rs`, `ingest/tests/all/crash.rs`, `ingest/tests/all/faults.rs`, `cli/tests/all/ingest.rs` |
 | C-4 | The work between two checks stays within the bounds in every kernel, and the 2 s bound is measured on an idle machine: `planned #1028`. The build has its test. | `ingest/tests/all/resume.rs` |
