@@ -255,14 +255,15 @@ def refused(call):
         return e.to_dict()
 
 
-for name, nodes in (("degrees", {"nodes": [0] * 1_000_000}), ("pagerank", {"personalize": range(0, 20_000, 3)})):
+for name, given in (("degrees", {"nodes": [0] * 1_000_000}),
+                    ("pagerank", {"personalize": range(0, 20_000, 3), "keep": False})):
     budget, tries = 1, 0
-    call = lambda: getattr(g, name)(**nodes, memory=budget, threads=2, keep=False, progress=False)
+    call = lambda: getattr(g, name)(**given, memory=budget, threads=2, progress=False)
     while (error := refused(call)) is not None:
         tries += 1
         assert error == refused(call), error
         if error["cause"].get("named") != "nodes":
-            planned = g.explain(name, **nodes, memory=budget, threads=2, keep=False).refusal
+            planned = g.explain(name, **given, memory=budget, threads=2).refusal
             assert (planned["cause"], planned["ways_forward"]) == (error["cause"], error["ways_forward"]), planned
         budget = min(way["needs_bytes"] for way in error["ways_forward"] if "needs_bytes" in way)
     assert 1 < tries < 4, tries
@@ -293,9 +294,10 @@ def test_a_plan_with_nodes_is_returned_whatever_its_budget(graph):
     nodes = list(range(0, NODES, 3))
     for op in LISTING.values():
         for param in (p["name"] for p in op["params"] if p["type"] == "nodes"):
-            method = functools.partial(getattr(g, op["name"]), threads=2, keep=False, progress=False)
+            apart = {"keep": False} if keeps(op) else {}
+            method = functools.partial(getattr(g, op["name"]), threads=2, progress=False, **apart)
             planned = method(**{param: nodes}, memory=1, dry_run=True)
-            explained = g.explain(op["name"], **{param: nodes}, memory=1, threads=2, keep=False)
+            explained = g.explain(op["name"], **{param: nodes}, memory=1, threads=2, **apart)
             assert planned.refusal == explained.refusal and planned.refusal["error"] == "InsufficientBudget"
             assert "nodes given" in str(planned.to_dict())
             for way in planned.refusal["ways_forward"]:
