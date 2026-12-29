@@ -95,6 +95,20 @@ pub(crate) fn types_by_role(ends: [&str; 2]) -> Option<[String; 2]> {
     (source != target).then(|| names.map(str::to_owned))
 }
 
+/// The columns that give the type of node of the `ends` of each row, as an export writes them: each
+/// before its end, `source_type` before `source`.
+pub(crate) fn types_before<'n>(
+    ends: [usize; 2],
+    names: impl Iterator<Item = &'n str> + Clone,
+) -> Option<[usize; 2]> {
+    let before = |end: usize| {
+        let at = end.checked_sub(1)?;
+        let rest = rest_of(names.clone().nth(at)?, names.clone().nth(end)?)?;
+        rest.eq_ignore_ascii_case("_type").then_some(at)
+    };
+    Some([before(ends[0])?, before(ends[1])?])
+}
+
 /// The column of these `names` that has the nodes of a table of nodes, where none has the ends of an
 /// edge.
 pub(crate) fn of_nodes<'n>(names: impl Iterator<Item = &'n str> + Clone) -> Option<&'n str> {

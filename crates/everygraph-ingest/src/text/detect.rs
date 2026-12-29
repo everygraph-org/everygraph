@@ -6,7 +6,7 @@ use super::format::Format;
 use super::head::{DELIMITERS, Head, count};
 use super::header::{
     COLUMNS, ends_of_types, first_line, is_of_names, is_short, names_ends, of_nodes, say_direction,
-    source_and_target, types_by_role, types_of_ends, under_title,
+    source_and_target, types_before, types_by_role, types_of_ends, under_title,
 };
 use super::nameless::{self, Nameless, Reading};
 use super::number::{Numbers, Unclear};
@@ -249,7 +249,7 @@ pub(super) fn detect(
         ends: ids_at,
         weight,
         time,
-        kind,
+        types,
         extra,
         ..
     } = places;
@@ -266,6 +266,7 @@ pub(super) fn detect(
         return Err(TextError::OfNodes(column.to_owned()));
     }
     let node_types = match &options.node_types {
+        _ if types.is_some() => None,
         Some(names) => Some(NodeTypes {
             names: types_of_ends(names, ends, is_asked).map_err(TextError::CrossedType)?,
             from: TypesFrom::Caller,
@@ -328,7 +329,7 @@ pub(super) fn detect(
         numbers: None,
         time,
         times: None,
-        kind,
+        types,
         extra,
         empty,
         ids,
@@ -339,6 +340,7 @@ pub(super) fn detect(
         nodes: None,
     };
     layout.one_set = layout.node_types.is_none()
+        && layout.types.is_none()
         && !layout.names_direction()
         && rows.may_share_ids(ids_at, layout.ids[0].read);
     if let Some(readings) = others {
@@ -1033,9 +1035,11 @@ fn last_asked_for(options: &TextOptions) -> usize {
         &options.target,
         &options.weight,
         &options.time,
-        &options.kind,
     ];
-    let asked = one.into_iter().flatten().chain(&options.extra);
+    let types = options.types.iter().flatten();
+    let asked = (one.into_iter().flatten())
+        .chain(types)
+        .chain(&options.extra);
     asked
         .filter_map(|name| position(name))
         .max()
@@ -1046,20 +1050,25 @@ fn last_asked_for(options: &TextOptions) -> usize {
 /// for by name, and the source and the target where there is no header. A position that the line
 /// does not have is a name.
 fn asked_for(options: &TextOptions, columns: usize) -> (Vec<&str>, [usize; 2]) {
-    let place = |asked: &Option<String>| position(asked.as_ref()?).filter(|&p| p <= columns);
-    let place = |asked: &Option<String>| place(asked).map(|p| p - 1);
-    let others = [&options.weight, &options.time, &options.kind];
+    let at = |name: &String| position(name).filter(|&p| p <= columns).map(|p| p - 1);
+    let place = |asked: &Option<String>| asked.as_ref().and_then(at);
+    let others = [&options.weight, &options.time];
+    let types = options.types.iter().flatten();
     let named = [&options.source, &options.target]
         .into_iter()
         .chain(others)
-        .filter(|asked| place(asked).is_none())
         .flatten()
-        .chain((options.extra.iter()).filter(|name| position(name).is_none_or(|p| p > columns)))
+        .chain(types.clone())
+        .chain(&options.extra)
+        .filter(|&name| at(name).is_none())
         .map(String::as_str)
         .collect();
     let ends = source_and_target(
         [place(&options.source), place(&options.target)],
-        |at| others.iter().any(|asked| place(asked) == Some(at)),
+        |column| {
+            let mut others = others.into_iter().flatten().chain(types.clone());
+            others.any(|name| at(name) == Some(column))
+        },
         &[],
         std::iter::empty(),
     );
@@ -1207,7 +1216,7 @@ struct Places {
     asked: [Option<usize>; 2],
     weight: Option<usize>,
     time: Option<usize>,
-    kind: Option<usize>,
+    types: Option<[usize; 2]>,
     extra: Vec<usize>,
     /// Whether the names of the ends say a direction.
     name_direction: bool,
@@ -1226,10 +1235,14 @@ impl Places {
         let optional = |asked: &Option<String>| asked.as_ref().map(resolve).transpose();
         let mut asked = [optional(&options.source)?, optional(&options.target)?];
         let (weight, time) = (optional(&options.weight)?, optional(&options.time)?);
-        let kind = optional(&options.kind)?;
+        let types = options.types.as_ref();
+        let types =
+            types.map(|[source, target]| Ok::<_, TextError>([resolve(source)?, resolve(target)?]));
+        let types = types.transpose()?;
         let extra = (options.extra.iter().map(resolve)).collect::<Result<Vec<_>, _>>()?;
         let given = names.into_iter().flatten();
-        let has_other_role = |at| [weight, time, kind].contains(&Some(at)) || extra.contains(&at);
+        let is_other = |at| [weight, time].contains(&Some(at)) || extra.contains(&at);
+        let has_other_role = |at| is_other(at) || types.is_some_and(|types| types.contains(&at));
         if let Some(types) = options.node_types.as_ref().filter(|_| asked == [None; 2])
             && let Some(ends) = ends_of_types(types, has_other_role, given.clone())
         {
@@ -1245,6 +1258,10 @@ impl Places {
                 _ => TextError::NoColumnLeft(columns),
             });
         }
+        let types = types.or_else(|| {
+            let found = types_before(ends, given.clone()).filter(|_| options.node_types.is_none());
+            found.filter(|types| !types.iter().any(|&at| is_other(at)))
+        });
         let [source, target] = ends.map(|at| given.clone().nth(at));
         let names = source.zip(target);
         Ok(Self {
@@ -1252,7 +1269,7 @@ impl Places {
             asked,
             weight,
             time,
-            kind,
+            types,
             extra,
             name_direction: names.is_some_and(|(source, target)| say_direction(source, target)),
         })
@@ -1277,8 +1294,9 @@ impl Places {
     }
 
     fn is_used(&self, at: usize) -> bool {
-        let others = [self.weight, self.time, self.kind];
-        self.ends.contains(&at) || others.contains(&Some(at)) || self.extra.contains(&at)
+        let others = [self.weight, self.time];
+        (self.ends.contains(&at) || others.contains(&Some(at)) || self.extra.contains(&at))
+            || self.types.is_some_and(|types| types.contains(&at))
     }
 }
 

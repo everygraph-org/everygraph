@@ -244,6 +244,196 @@ fn the_types_are_those_of_the_columns_of_their_names() {
     }
 }
 
+const LINKS: &str = "source_type,source,target_type,target\n\
+    user,1,film,1\nuser,1,film,2\nactor,1,film,1\nuser,2,user,1\nuser,2,user,2\n";
+
+/// The names of the types of `g.eg` and the nodes that each has.
+fn types(dir: &Path) -> Vec<(String, u64)> {
+    let info = document(&run(dir, &["info", "g.eg", "--json"]));
+    let types = info["graph"]["node_types"].as_array().unwrap().clone();
+    let types = types.iter();
+    types
+        .map(|of| {
+            (
+                of["name"].as_str().unwrap().to_owned(),
+                of["nodes"].as_u64().unwrap(),
+            )
+        })
+        .collect()
+}
+
+/// Two columns give the types of the ends of each row: each type has its own nodes, in both
+/// columns, and a loop is an edge between one node and itself. Those of an export are found, and
+/// their graph is that of the export.
+#[test]
+fn the_types_of_each_row_are_those_of_its_two_columns() {
+    let expected = [
+        "actor,1,film,1",
+        "user,1,film,1",
+        "user,1,film,2",
+        "user,2,user,1",
+    ]
+    .map(str::to_owned);
+    let counts = [("actor", 1), ("film", 2), ("user", 2)].map(|(name, n)| (name.to_owned(), n));
+    let expected = (expected.to_vec(), counts.to_vec());
+    let dir = graph("rows", LINKS, &[]);
+    assert_eq!((edges(&dir), types(&dir)), expected);
+    let info = document(&run(&dir, &["info", "g.eg", "--json"]));
+    assert_eq!(info["build"]["dropped"]["self_loops"], 1);
+    let out = run(&dir, &["verify", "g.eg", "--deep"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stdout(&out));
+    let start = |node: &str| run(&dir, &["run", "bfs", "g.eg", node, "--json"]);
+    assert_eq!(document(&start("actor:1"))["rows"][0][0], "actor");
+    let said = stderr(&start("1"));
+    for name in ["actor", "film", "user"] {
+        let way = format!("    everygraph run bfs g.eg {name}:1");
+        assert!(said.contains(&way), "{said}");
+    }
+
+    // The table that the export wrote, as text and in gzip.
+    let exported = fs::read_to_string(dir.join("e.csv")).unwrap();
+    let again = graph("rows-again", &exported, &[]);
+    assert_eq!((edges(&again), types(&again)), expected);
+    let mut gz = GzEncoder::new(Vec::new(), Compression::fast());
+    gz.write_all(LINKS.as_bytes()).unwrap();
+    fs::write(dir.join("t.csv.gz"), gz.finish().unwrap()).unwrap();
+    let out = run(
+        &dir,
+        &["ingest", "t.csv.gz", "--out", "g.eg", "--overwrite"],
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!((edges(&dir), types(&dir)), expected);
+
+    // Other names, in another order: only the options say what they are.
+    let named = LINKS.replacen("source_type,source,target_type,target", "k,a,l,b", 1);
+    let options = ["--directed", "--source-type", "k", "--target-type", "3"];
+    let dir = graph("rows-named", &named, &options);
+    assert_eq!((edges(&dir), types(&dir)), expected);
+    let words = named.replace(',', " ");
+    let options = [&options[..], &["--source", "2", "--target", "b"]].concat();
+    let dir = graph("rows-words", &words, &options);
+    assert_eq!((edges(&dir), types(&dir)), expected);
+}
+
+/// The columns of types are found right before both ends, by the names of these: one that is not
+/// there, or is read as something else, leaves one set of nodes, and names of types for the two
+/// ends leave the columns out.
+#[test]
+fn columns_of_types_are_found_by_both_names() {
+    for (name, header, options, has_types) in [
+        ("found-0", "FROM_type,from,to_Type,to", &[][..], true),
+        ("found-1", "from_type,from,kind,to", &[], false),
+        ("found-2", "from,from_type,to,to_type", &[], false),
+        ("found-3", "source_type,from,target_type,to", &[], false),
+        (
+            "found-4",
+            "from_type,from,to_type,to",
+            &["--weight", "to_type"],
+            false,
+        ),
+    ] {
+        let dir = graph(name, &format!("{header}\n3,1,4,1\n3,2,4,1\n"), options);
+        let info = document(&run(&dir, &["info", "g.eg", "--json"]));
+        assert_eq!(
+            info["graph"]["node_types"].is_array(),
+            has_types,
+            "{header}"
+        );
+    }
+    let dir = graph("found-5", LINKS, &["--node-types", "a,b"]);
+    let expected = [("a", 2), ("b", 2)].map(|(name, n)| (name.to_owned(), n));
+    assert_eq!(types(&dir), expected);
+}
+
+/// A row whose type cannot be the name of one is not valid, and says why; without it the others
+/// are the graph.
+#[test]
+fn a_row_with_no_type_is_not_valid() {
+    let dir = dir("node-types", "no-type-of-row");
+    let head = "source_type,source,target_type,target\nuser,1,film,1\n";
+    let bad = "user,1,film:noir,2\nuser,1,,3\n user,5,film,1\n";
+    fs::write(dir.join("t.csv"), format!("{head}{bad}")).unwrap();
+    let args = ["ingest", "t.csv", "--out", "g.eg"];
+    let out = run(&dir, &args);
+    let said = stderr(&out);
+    let words = said.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert_eq!(out.status.code(), Some(3), "{said}");
+    for part in [
+        "t.csv:3 target_type is no name of a type of node: a name has no `:`, no `,` and no blank",
+        "t.csv:4 target_type is empty",
+    ] {
+        assert!(words.contains(part), "{said}");
+    }
+    let out = run(&dir, &[&args[..], &["--skip-invalid"]].concat());
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(edges(&dir)[0], "user,1,film,1");
+}
+
+/// A table with 64 types is read, and one with 65 is refused with a way that reads it.
+#[test]
+fn a_column_of_more_than_64_types_is_refused() {
+    let table = |header: &str, types: usize| {
+        let rows = (1..types).map(|i| format!("t{i},{i},film,1\n"));
+        format!("{header}\n{}", rows.collect::<String>())
+    };
+    let header = "source_type,source,target_type,target";
+    let dir = graph("types-64", &table(header, 64), &[]);
+    let found = types(&dir);
+    assert_eq!((found.len(), &found[1]), (64, &("t1".to_owned(), 1)));
+    let said = stdout(&run(&dir, &["info", "g.eg"]));
+    assert!(said.contains("nodes     64 | 1 film, 1 t1, "), "{said}");
+    assert!(said.lines().all(|line| line.len() <= 80), "{said}");
+    let out = run(&dir, &["verify", "g.eg", "--deep"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stdout(&out));
+    let asked = ["--source-type", "1", "--target-type", "3"];
+    for (header, options, way) in [
+        (header, &[][..], "rename the two columns in the header"),
+        // The names say the same columns without the options.
+        (header, &asked, "rename the two columns in the header"),
+        (
+            "k,source,l,target",
+            &asked,
+            "leave out --source-type 1 and --target-type 3",
+        ),
+    ] {
+        fs::write(dir.join("t.csv"), table(header, 65)).unwrap();
+        let args = ["ingest", "t.csv", "--out", "many.eg"];
+        let out = run(&dir, &[&args[..], options].concat());
+        let said = stderr(&out);
+        assert_eq!(out.status.code(), Some(3), "{said}");
+        assert!(said.contains("more than 64 types"), "{said}");
+        assert!(said.contains(&format!("    {way}")), "{said}");
+        assert!(!dir.join("many.eg").exists());
+    }
+    fs::write(dir.join("t.csv"), table("k,source,l,target", 65)).unwrap();
+    let out = run(&dir, &["ingest", "t.csv", "--out", "many.eg"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+}
+
+/// The two columns are given together, and with neither the names of the types nor a table of
+/// nodes.
+#[test]
+fn the_columns_of_types_are_given_both_and_alone() {
+    let dir = dir("node-types", "types-alone");
+    fs::write(dir.join("t.csv"), LINKS).unwrap();
+    let both = ["--source-type", "1", "--target-type", "3"];
+    for (options, part) in [
+        (both[..2].to_vec(), "give both"),
+        (both[2..].to_vec(), "give both"),
+        ([&both[..], &TYPES].concat(), "give one of the two"),
+        (
+            [&both[..], &["--nodes", "n.parquet"]].concat(),
+            "give one of them and --nodes",
+        ),
+    ] {
+        let out = run(&dir, &[&["ingest", "t.csv"], &options[..]].concat());
+        let said = stderr(&out);
+        assert_eq!(out.status.code(), Some(2), "{said}");
+        let words = said.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(words.contains(part), "{said}");
+    }
+}
+
 /// The headers of `neo4j-admin`: the ends are the columns of their roles, before a pair of names and
 /// in any order, and two groups of identifiers are two types. A file of nodes is no table of edges.
 #[test]
@@ -518,7 +708,8 @@ fn a_type_has_any_name() {
         assert_eq!(types[0]["name"], source);
         assert_eq!(types[1]["name"], target);
         let text = stdout(&run(&dir, &["info", "g.eg"]));
-        assert!(text.contains(&format!("3 {source}, 2 {target}")), "{text}");
+        let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(words.contains(&format!("3 {source}, 2 {target}")), "{text}");
         // The refusal of a node of both gives a command for each.
         let bfs = |node: &str, more: &[&str]| {
             let args = [&["run", "bfs", "g.eg", node], more].concat();

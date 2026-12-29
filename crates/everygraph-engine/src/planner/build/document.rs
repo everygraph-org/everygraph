@@ -51,6 +51,8 @@ fn columns(layout: &Layout) -> Vec<Value> {
         ("target", Some(layout.target), None),
         ("weight", layout.weight, Some("float64")),
         ("time", layout.time, time),
+        ("source_type", layout.types.map(|[of, _]| of), None),
+        ("target_type", layout.types.map(|[_, of]| of), None),
     ];
     let is_read = |at: &usize| read.iter().any(|&(_, read, _)| read == Some(*at));
     let others = (0..layout.columns).filter(|at| !is_read(at)).take(OTHERS);
@@ -183,7 +185,15 @@ impl BuildPlan {
             .into_iter()
             .map(|(key, value)| {
                 // A column may have such a name.
-                let column = ["source", "target", "weight", "time"].contains(&&*key);
+                let column = [
+                    "source",
+                    "target",
+                    "weight",
+                    "time",
+                    "source_type",
+                    "target_type",
+                ];
+                let column = column.contains(&&*key);
                 let value = match value.as_str() {
                     "true" if !column => json!(true),
                     "false" if !column => json!(false),
@@ -192,11 +202,13 @@ impl BuildPlan {
                 (key, value)
             })
             .collect();
-        // Of the two columns that are two types of node, or may be and were read as one set.
+        // Of the two columns that are two types of node or have the types beside them, or that may be
+        // two types and were read as one set.
         let types = layout.node_types.as_ref().map(|types| &types.names);
-        let nodes = (types.is_some() || layout.one_set).then(|| {
-            let columns = [layout.source, layout.target].map(|at| layout.column_name(at));
-            json!({"types": types, "columns": columns})
+        let nodes = (types.is_some() || layout.types.is_some() || layout.one_set).then(|| {
+            let names = |ends: [usize; 2]| ends.map(|at| layout.column_name(at));
+            let columns = names([layout.source, layout.target]);
+            json!({"types": types, "types_from": layout.types.map(names), "columns": columns})
         });
         let phases: Vec<Value> = PHASES
             .iter()

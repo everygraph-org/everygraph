@@ -315,12 +315,13 @@ fn layout(edges: &Opened, options: &ParquetOptions) -> Result<Layout, ParquetErr
             names: types_of_ends(types, ends, is_asked).map_err(ParquetError::CrossedType)?,
             from: TypesFrom::Caller,
         }),
+        None if picked.types.is_some() => None,
         None => types_by_role(ends).map(|names| NodeTypes {
             names,
             from: TypesFrom::Header,
         }),
     };
-    if node_types.is_some() && options.node_files > 0 {
+    if (node_types.is_some() || picked.types.is_some()) && options.node_files > 0 {
         return Err(ParquetError::TypesAndNodes);
     }
     let mut layout = Layout {
@@ -341,7 +342,7 @@ fn layout(edges: &Opened, options: &ParquetOptions) -> Result<Layout, ParquetErr
         empty: Vec::new(),
         time: picked.time,
         times: picked.times,
-        kind: None,
+        types: picked.types,
         extra: Vec::new(),
         ids: picked.plan.roles.map(|role| role.ids().into()),
         ids_asked: options.ids == IdType::String,
@@ -350,7 +351,8 @@ fn layout(edges: &Opened, options: &ParquetOptions) -> Result<Layout, ParquetErr
         on_invalid: options.on_invalid,
         nodes: None,
     };
-    layout.one_set = layout.node_types.is_none() && !layout.names_direction();
+    layout.one_set =
+        layout.node_types.is_none() && layout.types.is_none() && !layout.names_direction();
     Ok(layout)
 }
 
@@ -364,6 +366,10 @@ fn asked_again(options: &ParquetOptions, layout: &Layout) -> Asked {
         target: Some(again(&options.target, layout.target)),
         weight: layout.weight.map(|at| again(&options.weight, at)),
         time: layout.time.map(|at| again(&options.time, at)),
+        types: layout.types.map(|types| {
+            let asked = options.types.as_ref().map(<[String; 2]>::each_ref);
+            [0, 1].map(|end| select::again(asked.map(|asked| asked[end]), types[end], names))
+        }),
         node: nodes.map(|nodes| select::again(options.node_id.as_ref(), nodes.id, &nodes.columns)),
     }
 }

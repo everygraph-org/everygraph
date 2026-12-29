@@ -353,7 +353,14 @@ Each is written once and holds everywhere. § 3 says only what is particular to 
   control character, `:`, `,` or a blank at its ends. Where both are names of columns, these are the
   ends. Without the option the two columns are one
   set, and the summary says so, with the option. A header of `neo4j-admin` with two groups of
-  identifiers, `:START_ID(User)` and `:END_ID(Film)`, needs no option. In a graph with types:
+  identifiers, `:START_ID(User)` and `:END_ID(Film)`, needs no option.
+- **A column that gives the type of each row.** `source_type="k"` and `target_type="l"`,
+  `--source-type k --target-type l`, are the columns with the type of the source and that of the
+  target. The types are their values, up to 64, in the order of their names. A type in both
+  columns is one type, with one set of nodes. In the header that `export` writes, and in any where `X_type`
+  is right before the column `X` of each end, they are found without the options. A value that cannot
+  be the name of a type makes its row an invalid one.
+- **In a graph with types of node:**
   - a node is `("film", 1)`, or `film:1` on the command line and in a file of nodes. The type
     may be left out where only one type has the identifier. Where two have it, the call is
     refused with both (exit status 2). `film:1` is split at the first `:`, and only where the
@@ -1044,7 +1051,7 @@ transfers.eg · 9.3 GB · created 2026-12-28 UTC from transfers.csv
 - A kept result that is no longer served says why: `stale: of an earlier graph`,
   `stale: COLUMN changed since`, `stale: of another version`, or, where its record cannot be
   read, `damaged: everygraph verify says more`.
-- The nodes of a graph with two types of node are counted by type: `5 | 3 user, 2 film`.
+- The nodes of a graph with types of node are counted by type: `5 | 3 user, 2 film`.
 - When at least a fifth of the file would be freed, `next: everygraph compact FILE`
   follows.
 - Of a file that lost its newest commit, a line says what `verify` says, `lost  it has lost its
@@ -2358,7 +2365,7 @@ stubs of § 3 and against `everygraph --json-usage`.
 | `time_format=`, `header=`, `skip_lines=`, `separator=`, `decimal=`; `--time-format`, `--header`, `--skip-lines`, `--separator`, `--decimal` | yes | — |
 | `self_loops=`, `duplicates=`, `ids=`; `--self-loops`, `--duplicates`, `--ids` | yes | — |
 | `weight=`, `--weight`, `--no-weight` | yes | 2 |
-| `node_types=`, `--node-types` | yes | — |
+| `node_types=`, `source_type=`, `target_type=`; `--node-types`, `--source-type`, `--target-type` | yes | — |
 | `sources=`, `--sources` of `reach` | planned #440 | — |
 | `damping=`, `tol=`, `max_iter=`, `precision=`; `--damping`, `--tol`, `--max-iter`, `--precision` | yes | — |
 | `personalize=`; `--personalize` | yes | — |

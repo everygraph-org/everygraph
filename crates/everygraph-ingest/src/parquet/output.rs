@@ -13,7 +13,8 @@ use crate::table;
 #[cfg(doc)]
 use crate::text::OnInvalid;
 use crate::text::{
-    CrossedType, Reading, beyond_columns, nameless, no_column_left, same_column, table_of_nodes,
+    CrossedType, NOT_A_TYPE, Reading, beyond_columns, nameless, no_column_left, same_column,
+    table_of_nodes,
 };
 
 /// Why a row is not valid.
@@ -24,6 +25,8 @@ pub enum ProblemKind {
     Null,
     /// The identifier has no bytes, as an empty field of a text.
     Empty,
+    /// The value names no type of node ([`is_type_name`](crate::ids::is_type_name)).
+    NotAType,
     /// The time is too far from 1970 to be held in its unit.
     TimeOutOfRange,
     /// The number does not fit in an `i64`, in a time column without a unit.
@@ -50,6 +53,7 @@ impl fmt::Display for Problem {
         match self.kind {
             ProblemKind::Null => write!(f, "{column} is null"),
             ProblemKind::Empty => write!(f, "{column} is empty"),
+            ProblemKind::NotAType => write!(f, "{column} {NOT_A_TYPE}"),
             ProblemKind::TimeOutOfRange => write!(f, "{column} is too far from 1970"),
             ProblemKind::OutsideI64 => {
                 write!(f, "{column} is not between {} and {}", i64::MIN, i64::MAX)
@@ -182,8 +186,8 @@ pub enum ParquetError {
     SameColumn(String),
     /// A type of node has the name of the column of the other end.
     CrossedType(CrossedType),
-    /// The names of the two ends give nodes of two types, and a table of nodes, which does not say
-    /// the type of each, is read with the edges.
+    /// The columns of the edges give the types of the nodes, by their names or by their values, and a
+    /// table of nodes, which does not say the type of each, is read with them.
     TypesAndNodes,
     /// This column has the identifiers of a table of nodes, `:ID`, and none has the ends of an edge.
     OfNodes(String),
@@ -262,8 +266,7 @@ impl fmt::Display for ParquetError {
             Self::SameColumn(name) => f.write_str(&same_column(name)),
             Self::CrossedType(crossed) => crossed.fmt(f),
             Self::TypesAndNodes => f.write_str(
-                "the names of its columns give two types of node, and a table of nodes does not say \
-                 the type of each",
+                "its columns give types of node, and a table of nodes does not say the type of each",
             ),
             Self::OfNodes(column) => f.write_str(&table_of_nodes(column)),
             Self::FractionOfTime(column) => {

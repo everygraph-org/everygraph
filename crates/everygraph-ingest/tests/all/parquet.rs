@@ -41,6 +41,7 @@ pub(crate) struct Row {
     pub(crate) target: Key,
     pub(crate) weight: Option<u64>,
     pub(crate) time: Option<i64>,
+    pub(crate) types: Option<[Vec<u8>; 2]>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -62,6 +63,8 @@ fn rows_of(batch: &Batch) -> Vec<Row> {
             target: key(&batch.target, i),
             weight: batch.weight.as_ref().map(|w| w[i].to_bits()),
             time: batch.time.as_ref().map(|t| t[i]),
+            types: (batch.types.as_ref())
+                .map(|types| types.each_ref().map(|names| names.get(i).unwrap().to_vec())),
         })
         .collect()
 }
@@ -79,6 +82,12 @@ fn rows_of_edges(edges: &Edges<'_>) -> Vec<Row> {
             target: key(edges.target, i),
             weight: edges.weight.map(|w| w[i].to_bits()),
             time: edges.time.map(|t| t[i]),
+            types: (edges.types).map(|types| {
+                types.map(|names| match key(names, i) {
+                    Key::Bytes(name) => name,
+                    other => panic!("no type of node is {other:?}"),
+                })
+            }),
         })
         .collect()
 }
@@ -88,6 +97,7 @@ pub(crate) fn options_for(table: &Table) -> ParquetOptions {
         weight: table.weight.as_ref().map(|_| "w".to_owned()),
         time: table.time.as_ref().map(|_| "t".to_owned()),
         time_unit: matches!(table.time, Some((TimeType::Seconds, _))).then_some(TimeUnit::Seconds),
+        types: table.types.as_ref().map(|_| ["k", "l"].map(str::to_owned)),
         on_invalid: OnInvalid::Skip,
         ..ParquetOptions::default()
     }
@@ -127,6 +137,9 @@ fn read(
     rows_of_blocks(&table)
 }
 
+/// The names of the types in the tables.
+const TYPES: [&[u8]; 5] = [b"user", b"film", b"actor", "\u{e9}cole".as_bytes(), b"x y"];
+
 /// Microseconds in a day.
 const DAY: i64 = 86_400_000_000;
 
@@ -160,12 +173,18 @@ pub(crate) fn expected(table: &Table) -> (Vec<Row>, u64) {
                 TimeType::Seconds => v.checked_mul(1_000_000),
             })
         });
+        let types = table.types.as_ref().map(|types| {
+            let names = types.each_ref().map(|names| names[i].clone());
+            let [source, target] = names.map(|name| name.filter(|name| TYPES.contains(&&name[..])));
+            Some([source?, target?])
+        });
         let row = ids.and_then(|(source, target)| {
             Some(Row {
                 source,
                 target,
                 weight: weight.map_or(Some(None), |w| w.map(Some))?,
                 time: time.map_or(Some(None), |t| t.map(Some))?,
+                types: types.map_or(Some(None), |types| types.map(Some))?,
             })
         });
         match row {
@@ -183,7 +202,7 @@ pub(crate) fn csv(table: &Table) -> Vec<u8> {
     for (name, present) in [
         ("w", table.weight.is_some()),
         ("t", table.time.is_some()),
-        ("k", table.kind.is_some()),
+        ("k,l", table.types.is_some()),
     ] {
         if present {
             out.extend_from_slice(b",");
@@ -228,8 +247,8 @@ pub(crate) fn csv(table: &Table) -> Vec<u8> {
             });
             fields.push(opt(micros));
         }
-        if let Some(k) = &table.kind {
-            fields.push(k[i].clone().unwrap_or_default());
+        for names in table.types.iter().flatten() {
+            fields.push(names[i].clone().unwrap_or_default());
         }
         out.extend_from_slice(&fields.join(&b','));
         out.push(b'\n');
@@ -244,6 +263,7 @@ pub(crate) fn text_options(table: &Table) -> TextOptions {
         header: Header::Present,
         weight: table.weight.as_ref().map(|_| "w".to_owned()),
         time: table.time.as_ref().map(|_| "t".to_owned()),
+        types: table.types.as_ref().map(|_| ["k", "l"].map(str::to_owned)),
         ids: match table.ids {
             TableIds::Strings(..) => IdType::String,
             // The type of a text without a row is not that of its column.
@@ -306,7 +326,7 @@ pub(crate) fn table() -> impl Strategy<Value = Table> {
         0..6_u8,
         any::<bool>(),
     )
-        .prop_flat_map(|(n, nullable, ids, weight, time, kind)| {
+        .prop_flat_map(|(n, nullable, ids, weight, time, types_given)| {
             let o = nullable;
             let text = || proptest::collection::vec(b'a'..=b'z', 0..6);
             let ids = match ids {
@@ -349,12 +369,20 @@ pub(crate) fn table() -> impl Strategy<Value = Table> {
                 i64::MIN / 2..i64::MAX / 2
             };
             let times = proptest::collection::vec(optional(range, o), n);
-            let kinds = proptest::collection::vec(optional(text(), o), n);
-            (ids, weights, times, kinds).prop_map(move |(ids, w, t, k)| Table {
+            // One name in 16 is that of no type.
+            let name = (0..16_usize).prop_map(|at| {
+                let name = TYPES.get(at % 5).copied().filter(|_| at < 15);
+                name.unwrap_or(b"a:b").to_vec()
+            });
+            let types = proptest::collection::vec(optional(name, o), 2 * n);
+            (ids, weights, times, types).prop_map(move |(ids, w, t, mut k)| Table {
                 ids,
                 weight: weight.then_some(w),
                 time: (time < 5).then_some((ty, t)),
-                kind: kind.then_some(k),
+                types: types_given.then(|| {
+                    let l = k.split_off(n);
+                    [k, l]
+                }),
                 optional: nullable,
             })
         })
@@ -457,6 +485,7 @@ fn fixture_rows(strings: bool) -> (Vec<Row>, u64) {
             target: key(d),
             weight: Some((i as f64 / 2.0).to_bits()),
             time: Some(1_600_000_000_000_000 + i64::try_from(i).unwrap() * 1000),
+            types: None,
         });
     }
     (rows, invalid)
@@ -810,7 +839,7 @@ fn a_file_opens_in_the_budget_that_its_second_refusal_names() {
             },
             weight: more.then(|| vec![Some(0.5); names(1).len()]),
             time: more.then(|| (TimeType::Seconds, ids(1))),
-            kind: more.then(|| names(1)),
+            types: more.then(|| [names(1), names(7)]),
             optional: false,
         }
     };
@@ -925,11 +954,10 @@ fn every_failed_read_is_an_error() {
         ),
         weight: None,
         time: None,
-        kind: Some(
-            (0..300)
-                .map(|i| Some(vec![b'a' + u8::try_from(i % 26).unwrap()]))
-                .collect(),
-        ),
+        types: Some([1, 7].map(|end| {
+            let name = |i: usize| Some(TYPES[i * end % TYPES.len()].to_vec());
+            (0..300).map(name).collect()
+        })),
         optional: true,
     };
     let bytes = table.write(&Writing {
@@ -1251,7 +1279,7 @@ fn refused_rows_are_counted_and_each_problem_names_its_column() {
         ids: TableIds::Int64(vec![Some(1); 2], vec![Some(2); 2]),
         weight: Some(weight),
         time: Some((TimeType::Date, days)),
-        kind: None,
+        types: None,
         optional: true,
     };
     let far = i64::from(i32::MAX);
@@ -1585,7 +1613,7 @@ fn an_empty_identifier_makes_its_row_invalid() {
         ),
         weight: None,
         time: None,
-        kind: text(&["", "", ""]),
+        types: None,
         optional: false,
     };
     let (rows, summary) = read(
@@ -1611,7 +1639,7 @@ fn identifiers_that_are_not_utf8_are_counted() {
         ),
         weight: None,
         time: None,
-        kind: None,
+        types: None,
         optional: false,
     };
     for dictionary in [true, false] {

@@ -158,7 +158,22 @@ where the caller gives no names. So does a header of `neo4j-admin` that gives th
 identifiers, `:START_ID(User)` and `:END_ID(Film)`: the types have the names of the groups. An end
 without a group, or whose group cannot be the name of a type, is of the type `START_ID` or `END_ID`.
 One group for both, or none, is one set. A table of nodes does not say the type of each, so it is
-refused beside two types.
+refused beside types of node.
+
+**The type of each row.** `source_type=` and `target_type=` / `--source-type` and `--target-type`
+name two columns that give the type of the source and that of the target of each row. Without the
+options they are the columns `X_type` right before the column `X` of each end, in any case, where both
+are there, neither has another role and `node_types=` is not given.
+
+- The types of the graph are the values of the two columns, in the order of their bytes, and this is
+  also the order of the sets of nodes. So a graph of two types that `node_types=` gave in another
+  order comes back from its export with the same edges, and its nodes in this order.
+- One value in both columns is one type. An edge is a self-loop where both ends have one type and
+  one identifier.
+- The identifiers of the two columns are read as those of one set are: as integers where all of them
+  are integers, else as text.
+- A value that is empty or cannot be the name of a type (`docs/api-sketch.md` § 2.2) makes its row
+  invalid (§ 2.3). A table with more than 64 types is refused.
 
 **The lines of a text file.** The head of the file is its empty lines and its comments, the
 lines that start with `#` or `%` after any blanks, up to the header or the first row. After

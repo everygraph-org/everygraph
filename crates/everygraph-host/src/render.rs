@@ -167,6 +167,13 @@ impl Input {
             };
             format!("two types: {source} and {target}{declared}")
         });
+        let of_rows = layout.types.map(|types| {
+            let [source, target] = types.map(|at| column(layout, at));
+            match source == target {
+                true => format!("types of node from {source}"),
+                false => format!("types of node from {source} and {target}"),
+            }
+        });
         let types_to_name = layout.one_set.then(|| {
             let names = [layout.source, layout.target].map(|at| layout.column_name(at));
             match layout.header.is_some() && ids::are_types(&names) {
@@ -179,6 +186,8 @@ impl Input {
             ("target", Some(layout.target)),
             ("weight", layout.weight),
             ("time", layout.time),
+            ("type of the source", layout.types.map(|[of, _]| of)),
+            ("type of the target", layout.types.map(|[_, of]| of)),
         ];
         let used: Vec<usize> = roles.iter().filter_map(|&(_, at)| at).collect();
         let ignored: Vec<String> = (0..layout.columns)
@@ -200,7 +209,7 @@ impl Input {
             rows,
             ids,
             node_table,
-            nodes: two_types.or(one_set),
+            nodes: two_types.or(of_rows).or(one_set),
             types_to_name,
             reading: input.reading.clone(),
             numbers: numbers.filter(|said| !said.is_empty()),
@@ -451,12 +460,11 @@ pub fn changes(
         n => Some(many.replacen('N', &count(n), 1)),
     });
     let lowered = (remarks.lowered).then(|| LOWERED.to_owned());
-    let nodes = layout.node_types.as_ref().zip(report.sources);
-    let nodes = nodes.map(|(types, sources)| {
-        let [source, target] = &types.names;
-        let targets = count(report.nodes - sources);
-        format!("nodes: {} {source}, {targets} {target}", count(sources))
-    });
+    let types = report.types.iter();
+    let types: Vec<String> = types
+        .map(|(name, nodes)| format!("{} {name}", count(*nodes)))
+        .collect();
+    let nodes = (!types.is_empty()).then(|| format!("nodes: {}", types.join(", ")));
     let weights = weights.map(weight_text);
     let said = nodes.into_iter().chain(weights).chain(lowered).chain(notes);
     (dropped, said.collect())

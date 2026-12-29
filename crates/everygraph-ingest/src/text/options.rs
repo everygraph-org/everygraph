@@ -313,8 +313,10 @@ pub struct TextOptions {
     pub weight: Option<String>,
     /// A time column, read as [`Layout::times`] says.
     pub time: Option<String>,
-    /// An edge-type column, kept as bytes.
-    pub kind: Option<String>,
+    /// The columns that give the type of node of the source and of the target of each row. Default:
+    /// `source_type` and `target_type`, each before the column `source` or `target`, whatever
+    /// that column is called; but where [`node_types`](Self::node_types) says the types.
+    pub types: Option<[String; 2]>,
     /// Other columns to keep, as bytes, in this order.
     pub extra: Vec<String>,
     /// How ids are read.
@@ -365,7 +367,7 @@ impl Default for TextOptions {
             target: None,
             weight: None,
             time: None,
-            kind: None,
+            types: None,
             extra: Vec::new(),
             ids: IdType::Auto,
             node_types: None,
@@ -435,8 +437,9 @@ pub struct Layout {
     pub time: Option<usize>,
     /// How the time column is read, when there is one.
     pub times: Option<Times>,
-    /// Position of the edge-type column.
-    pub kind: Option<usize>,
+    /// Positions of the columns that give the type of node of the source and of the target of each
+    /// row.
+    pub types: Option<[usize; 2]>,
     /// Positions of the extra columns, in the order of [`Batch::extra`].
     pub extra: Vec<usize>,
     /// Columns without a name that no first row has a value in, and that are passed over for that:

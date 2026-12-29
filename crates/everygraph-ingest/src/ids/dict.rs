@@ -518,12 +518,6 @@ impl<'a, S: ByteSource> Dictionary<'a, S> {
         self.sets.iter().filter_map(Named::name)
     }
 
-    /// The sets of the source and of the target of an edge, in a graph whose ends are of two
-    /// types, or of none.
-    pub(crate) fn ends(&self) -> [&Named<'a, S>; 2] {
-        [&self.sets[0], self.sets.get(1).unwrap_or(&self.sets[0])]
-    }
-
     /// The set of the type `name`.
     #[must_use]
     pub fn of_type(&self, name: &str) -> Option<&Named<'a, S>> {

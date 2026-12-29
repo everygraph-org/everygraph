@@ -334,6 +334,19 @@ the opposite. The page is D11 of `preview/own-data.md`.
 
 ---
 
+# A column that gives the type of each row
+
+- **Two options that name columns, `--source-type` and `--target-type`,** as `--source` and `--weight`
+  do. Not one option for both columns: every other column of a table has an option of its own.
+- **The table that `export` writes needs no option.** `source_type` right before `source` is its type,
+  and so is `from_type` before `from`; both ends have one, or the columns are not types.
+- **The plan names the columns, and the summary the types:** the names are known once the rows are
+  read.
+- **More than 64 types are refused:** a column with so many values names nodes and not types, and each
+  type costs one read of the table.
+
+---
+
 # What `degrees` counts
 
 The preview is [`preview/operations.md`](preview/operations.md) O9.

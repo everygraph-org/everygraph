@@ -67,6 +67,10 @@ pub(crate) struct Args {
     target: Vec<String>,
     #[arg(long, value_name = "NAME,NAME", value_parser = node_types)]
     node_types: Option<[String; 2]>,
+    #[arg(long, value_name = "COLUMN")]
+    source_type: Option<String>,
+    #[arg(long, value_name = "COLUMN")]
+    target_type: Option<String>,
     #[arg(long)]
     directed: bool,
     #[arg(long, conflicts_with = "directed")]
@@ -125,6 +129,25 @@ impl Args {
                         the type of each: give one of --node-types and --nodes.";
             return Err(failure::usage(what.to_owned(), "ingest"));
         }
+        let types = [&self.source_type, &self.target_type].map(Option::is_some);
+        let what = if types == [true, false] || types == [false, true] {
+            Some("--source-type and --target-type are the types of the two ends: give both.")
+        } else if types[0] && self.node_types.is_some() {
+            Some(
+                "--source-type and --target-type are columns with the types of node, and \
+                 --node-types names them: give one of the two.",
+            )
+        } else if types[0] && self.nodes.is_some() {
+            Some(
+                "--source-type and --target-type are the types of the nodes of the edges, and a \
+                 table of nodes does not say the type of each: give one of them and --nodes.",
+            )
+        } else {
+            None
+        };
+        if let Some(what) = what {
+            return Err(failure::usage(what.to_owned(), "ingest"));
+        }
         for (option, columns) in [("--source", &self.source), ("--target", &self.target)] {
             if columns.len() > 1 {
                 let what = format!(
@@ -176,6 +199,7 @@ impl Args {
                 decimal: self.decimal,
                 ids: self.ids,
                 node_types: self.node_types.clone(),
+                types: (self.source_type.clone().zip(self.target_type.clone())).map(Into::into),
                 comments: !self.no_comments,
                 on_invalid: match self.skip_invalid {
                     true => OnInvalid::Skip,
@@ -264,6 +288,9 @@ Options
   --node-types NAME,NAME    the source and the target are two types of node, as
                         user,film: the same identifier in both is two nodes.
                         Columns of these two names are the source and the target
+  --source-type COLUMN  the type of node of the source of each row, a name such as
+                        user (default: source_type, just before source)
+  --target-type COLUMN  that of the target, with --source-type
   --directed            the edges have a direction
   --undirected          they do not (default unless a comment at the head says
                         directed, or the names of the two columns do)

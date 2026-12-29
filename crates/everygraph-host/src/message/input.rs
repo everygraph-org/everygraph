@@ -271,6 +271,7 @@ fn refused_input(e: &BuildError, asked: &Asked, budget: u64) -> Option<Message> 
         BuildError::InvalidKeys(keys) => read.invalid_keys(keys),
         BuildError::ColumnClash(name) => read.column_clash(name),
         BuildError::TypeColumn(name) => read.type_column(e, name),
+        BuildError::TooManyTypes(_) => read.too_many_types(e),
         BuildError::LongList { items, most } => {
             let rows = "leave out some of its rows";
             read.above(
@@ -686,6 +687,10 @@ impl<'a> Read<'a> {
             Role::Time => (column("time", &text.time).into_iter())
                 .chain(text.time_unit.map(unit_option))
                 .chain((text.time_format).map(|f| text_option("time_format", &f.to_string())))
+                .collect(),
+            Role::Types => (text.types.iter().flatten())
+                .zip(["source_type", "target_type"])
+                .map(|(column, name)| column_option(name, column))
                 .collect(),
         }
     }
@@ -1532,7 +1537,7 @@ impl<'a> Read<'a> {
         let of = name.strip_suffix("_type").unwrap_or(name);
         self.cannot(e)
             .why(vec![format!(
-                "In a graph with two types of node, every table has {name} before {of}."
+                "In a graph with types of node, every table has {name} before {of}."
             )])
             .key("column", name)
             .ways(
@@ -1541,6 +1546,23 @@ impl<'a> Read<'a> {
                     .chain(leave)
                     .collect(),
             )
+    }
+
+    /// Columns of types that have more of them than the read takes.
+    fn too_many_types(&self, e: &BuildError) -> Message {
+        let rename = || {
+            let what = "rename the two columns in the header, to read the nodes as one set";
+            Way::phrase(what, "")
+        };
+        // Without the options the names of the header may say the same columns.
+        let left = self.leave_out(&[Role::Types]).filter(|_| {
+            self.changed_to(|asked| Role::Types.leave(&mut asked.text))
+                .is_some_and(|(_, read)| read.layout.types.is_none())
+        });
+        self.cannot(e)
+            .key("reason", e.to_string())
+            .why(vec!["The table is read once for each type.".to_owned()])
+            .ways(vec![left.unwrap_or_else(rename)])
     }
 
     /// An input that changed while it was read.
@@ -1560,6 +1582,8 @@ impl<'a> Read<'a> {
 enum Role {
     Weight,
     Time,
+    /// The types of the two ends.
+    Types,
 }
 
 impl Role {
@@ -1575,6 +1599,7 @@ impl Role {
                 text.time_unit = None;
                 text.time_format = None;
             }
+            Self::Types => text.types = None,
         }
     }
 }

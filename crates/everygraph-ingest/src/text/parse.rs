@@ -9,6 +9,7 @@ use everygraph_core::widen;
 use memchr::{memchr, memchr_iter, memrchr};
 
 use super::fast::FastRow;
+use super::output::type_of_node;
 use super::records::{End, Quote, Records};
 use super::tuning::Tuning;
 use super::{
@@ -54,11 +55,7 @@ impl Ids {
         match self {
             Self::Integer(ids) => Keys::UInt(ids),
             Self::Signed(ids) => Keys::Int(ids),
-            Self::String(ids) => Keys::Bytes {
-                bytes: &ids.bytes,
-                first: 0,
-                ends: &ids.ends,
-            },
+            Self::String(ids) => ids.keys(),
         }
     }
 
@@ -126,6 +123,15 @@ impl Strings {
     /// The strings in order.
     pub fn iter(&self) -> impl Iterator<Item = &[u8]> {
         (0..self.len()).filter_map(|i| self.get(i))
+    }
+
+    /// The strings, as keys of the dictionary.
+    pub(crate) fn keys(&self) -> Keys<'_> {
+        Keys::Bytes {
+            bytes: &self.bytes,
+            first: 0,
+            ends: &self.ends,
+        }
     }
 
     /// Appends the text of `field` of `line`.
@@ -595,7 +601,7 @@ impl Partial {
                 Ids::String(s) => Some(s),
                 Ids::Integer(_) | Ids::Signed(_) => None,
             })
-            .chain(&b.kind)
+            .chain(b.types.iter().flatten())
             .chain(&b.extra);
         b.len() < self.room && strings.into_iter().all(|s| s.has_room(len))
     }
@@ -626,7 +632,7 @@ pub(super) struct CompiledLayout {
     /// Whether the identifiers of each end are decimals ([`IdsRead::decimal`](super::IdsRead)).
     decimal_ids: [bool; 2],
     time: Option<usize>,
-    kind: Option<usize>,
+    types: Option<[usize; 2]>,
     extra: Vec<usize>,
     /// [`Layout::empty`].
     empty: Vec<usize>,
@@ -649,7 +655,7 @@ impl CompiledLayout {
             .into_iter()
             .chain(layout.weight)
             .chain(layout.time)
-            .chain(layout.kind)
+            .chain(layout.types.into_iter().flatten())
             .chain(layout.extra.iter().chain(&layout.empty).copied());
         let ids = layout.ids.each_ref().map(|ids| ids.read);
         let highest = used.clone().max().unwrap_or(0);
@@ -675,7 +681,7 @@ impl CompiledLayout {
             numbers: layout.numbers.clone().unwrap_or_default(),
             decimal_ids: layout.ids.each_ref().map(|ids| ids.decimal.is_some()),
             time: layout.time,
-            kind: layout.kind,
+            types: layout.types,
             extra: layout.extra.clone(),
             empty: layout.empty.clone(),
             kept: highest + 1,
@@ -704,7 +710,7 @@ impl CompiledLayout {
             target: ids(1),
             weight: self.weight.map(|_| Vec::with_capacity(rows)),
             time: self.time.map(|_| Vec::with_capacity(rows)),
-            kind: self.kind.map(|_| strings()),
+            types: self.types.map(|types| types.map(|_| strings())),
             extra: self.extra.iter().map(|_| strings()).collect(),
         }
     }
@@ -746,7 +752,7 @@ impl CompiledLayout {
 
     /// The columns of a batch that hold strings.
     pub(super) fn string_columns(&self) -> usize {
-        self.text_ends() + self.kind.iter().count() + self.extra.len()
+        self.text_ends() + 2 * self.types.iter().count() + self.extra.len()
     }
 
     /// The valid rows of `text`, whole lines, and what its lines count, parsed a row at a
@@ -1037,7 +1043,9 @@ impl CompiledLayout {
         if let (Some(c), Some(out)) = (self.time, batch.time.as_mut()) {
             out.push(time::parse(fields[c].value(line), self.times).map_err(|k| at(c, k))?);
         }
-        if let (Some(c), Some(out)) = (self.kind, batch.kind.as_mut()) {
+        let types = self.types.into_iter().flatten();
+        for (c, out) in types.zip(batch.types.iter_mut().flatten()) {
+            type_of_node(fields[c].value(line)).map_err(|k| at(c, k))?;
             out.push(line, fields[c]);
         }
         for (&c, out) in self.extra.iter().zip(&mut batch.extra) {
@@ -1110,9 +1118,7 @@ fn heap_bytes(batch: &Batch) -> u64 {
     };
     let numbers = batch.weight.as_ref().map_or(0, Vec::capacity)
         + batch.time.as_ref().map_or(0, Vec::capacity);
-    let strings: usize = batch
-        .kind
-        .iter()
+    let strings: usize = (batch.types.iter().flatten())
         .chain(&batch.extra)
         .map(Strings::held_bytes)
         .sum();
@@ -1129,10 +1135,7 @@ pub(super) fn truncate(batch: &mut Batch, rows: usize) {
     if let Some(column) = batch.time.as_mut() {
         column.truncate(rows);
     }
-    if let Some(column) = batch.kind.as_mut() {
-        column.truncate(rows);
-    }
-    for column in &mut batch.extra {
+    for column in batch.types.iter_mut().flatten().chain(&mut batch.extra) {
         column.truncate(rows);
     }
 }

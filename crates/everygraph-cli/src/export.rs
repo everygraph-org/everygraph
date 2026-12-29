@@ -301,8 +301,8 @@ fn names_come_back<S: ByteSource + Sync>(
 /// The command that reads `out`, the edges of `graph` in `format`, as the same graph; `None`
 /// when an ingest without options does.
 ///
-/// The names `source` and `target` say that the edges have a direction, and an ingest drops
-/// the loops. How the identifiers are read, the types of Parquet say, and of a text its first
+/// The names `source` and `target` say that the edges have a direction, `source_type` and
+/// `target_type` the type of each end, and an ingest drops the loops. How the identifiers are read, the types of Parquet say, and of a text its first
 /// rows, so the reader is asked; an option that it might not need is named when it does not
 /// answer in `memory`. Where the graph that an ingest writes by itself has a file in its way,
 /// which may be `graph`, the command names a free one.
@@ -317,41 +317,27 @@ fn read_again<S: ByteSource + Sync>(
         .parameters
         .get("self_loops")
         .is_some_and(|l| l == "keep");
-    let sets = dictionary.sets();
-    let ids = sets.iter().map(|of| match of.set().column() {
+    let mut ids = dictionary.sets().iter().map(|of| match of.set().column() {
         IdColumnType::UInt { .. } => IdType::Integer,
         IdColumnType::Int { .. } => IdType::Signed,
         _ => IdType::String,
     });
-    let ids: Vec<IdType> = ids.collect();
-    // One option for the identifiers of every type.
-    let of_all = match ids.iter().all(|of| *of == ids[0]) {
-        true => ids[0],
-        false => IdType::String,
-    };
-    // The sources of the edges are of the first type, and the targets of the other.
-    let types: Vec<String> = dictionary.types().map(str::to_owned).collect();
-    let types: Option<[String; 2]> = types.try_into().ok();
-    let of_types = types
-        .as_ref()
-        .map(|types| option("node-types", &types.join(",")));
-    let read = TextOptions {
-        node_types: types,
-        ..TextOptions::default()
+    // The identifiers of every type are in the same two columns.
+    let first = ids.next().unwrap_or(IdType::String);
+    let ids = if ids.all(|of| of == first) {
+        first
+    } else {
+        IdType::String
     };
     let understood = matches!(format, Format::Parquet)
         || FileSource::open(out).is_ok_and(|text| {
-            TextReader::open_within(text, &read, memory).is_ok_and(|reader| {
-                let ends = reader.layout().ids.iter();
-                ends.zip(ids.iter().cycle())
-                    .all(|(end, ids)| end.read == *ids)
-            })
+            TextReader::open_within(text, &TextOptions::default(), memory)
+                .is_ok_and(|reader| reader.layout().all_ids() == ids)
         });
     let options = [
-        of_types,
         (!graph.directed()).then(|| "--undirected".to_owned()),
         (keep && loops.is_none_or(|l| l.loops > 0)).then(|| "--self-loops keep".to_owned()),
-        (!understood).then(|| option("ids", of_all.name())),
+        (!understood).then(|| option("ids", ids.name())),
         free_output(out).map(|free| option("out", &free.display().to_string())),
     ];
     let options: Vec<&str> = options.iter().flatten().map(String::as_str).collect();

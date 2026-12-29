@@ -187,6 +187,8 @@ def read(
     duplicates: Literal["events", "collapse", "sum"] = "events",
     ids: Literal["auto", "uint64", "int64", "string"] = "auto",
     node_types: tuple[str, str] | None = None,
+    source_type: str | int | None = None,
+    target_type: str | int | None = None,
     header: bool | None = None,
     skip_lines: int = 0,
     separator: str | None = None,
@@ -235,6 +237,11 @@ def read(
         >>> g = eg.read("ratings.csv", node_types=("user", "film"))
         >>> g.bfs(("film", 1))
 
+    Where a column gives the type of each end, and there may be more than two, `source_type` and
+    `target_type` name these columns; those of a table that `g.export` wrote are found::
+
+        >>> g = eg.read("links.csv", source_type="from_kind", target_type="to_kind")
+
     What the first lines do not say of a text is said here: whether the first names the
     columns (`header`), how many lines above the table to pass over (`skip_lines`), what is
     between two columns (`separator`, one mark, `"tab"` or `"space"`), and the mark before
@@ -276,6 +283,14 @@ def read(
         if nodes is not None:
             raise ValueError("node_types= names two types of node, and a table of nodes does not say the type "
                              "of each: give one of node_types= and nodes=.")
+    if (source_type is None) != (target_type is None):
+        raise ValueError("source_type= and target_type= are the types of the two ends: give both.")
+    if source_type is not None and node_types is not None:
+        raise ValueError("source_type= and target_type= are columns with the types of node, and node_types= names "
+                         "them: give one of the two.")
+    if source_type is not None and nodes is not None:
+        raise ValueError("source_type= and target_type= are the types of the nodes of the edges, and a table of "
+                         "nodes does not say the type of each: give one of them and nodes=.")
     if header is not None and not isinstance(header, bool):
         raise TypeError(f"header takes True or False, not {header!r}")
     if isinstance(skip_lines, bool) or not isinstance(skip_lines, int) or skip_lines < 0:
@@ -318,6 +333,8 @@ def read(
         "duplicates": duplicates,
         "ids": ids,
         "node_types": node_types,
+        "source_type": column("source_type", source_type),
+        "target_type": column("target_type", target_type),
         "comments": comments,
         "skip_invalid": skip_invalid,
         "threads": None if threads is None else pool,

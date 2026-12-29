@@ -155,7 +155,7 @@ fn a_compressed_input_holds_its_header_and_its_copy_in_the_budget_admitted() {
                 threads: Some((NonZeroUsize::MIN, Origin::Argument)),
                 ..Request::default()
             };
-            plan(sample, options, &machine, &request).unwrap()
+            plan(sample.clone(), options, &machine, &request).unwrap()
         };
         let refused = input.admit(&plan(1 << 20), &ledger);
         assert!(refused.is_err() && ledger.used() == 0);

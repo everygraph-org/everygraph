@@ -7,7 +7,7 @@ use super::meta::{Field, Leaf, Logical, Physical, Unit};
 use super::{ParquetError, ParquetOptions, Part, Plan, Role, Time, Value};
 use crate::text::{
     IdType, Nameless, Reading, TimeUnit, Times, column_at, column_of_nodes, ends_of_types,
-    has_no_name, source_and_target, types_by_role,
+    has_no_name, source_and_target, types_before, types_by_role,
 };
 
 /// What was picked in the columns of a file: how they are read, and where each one is among
@@ -20,6 +20,7 @@ pub(super) struct Picked {
     pub(super) weight: Option<usize>,
     pub(super) time: Option<usize>,
     pub(super) times: Option<Times>,
+    pub(super) types: Option<[usize; 2]>,
 }
 
 /// How a column is asked for.
@@ -40,6 +41,7 @@ pub(super) struct Asked {
     pub(super) target: Option<Ask>,
     pub(super) weight: Option<Ask>,
     pub(super) time: Option<Ask>,
+    pub(super) types: Option<[Ask; 2]>,
     pub(super) node: Option<Ask>,
 }
 
@@ -52,6 +54,7 @@ impl Asked {
             target: given(&options.target),
             weight: given(&options.weight),
             time: given(&options.time),
+            types: options.types.clone().map(|types| types.map(Ask::Given)),
             node: given(&options.node_id),
         }
     }
@@ -306,6 +309,9 @@ fn integer(leaf: Leaf) -> bool {
         && matches!(leaf.logical, Logical::Plain | Logical::Unsigned)
 }
 
+/// The role of a column of types, in messages.
+const TYPE: &str = "a type of node";
+
 /// The columns that are `asked` for in `table`, of edges, read as `options` say, and the fields to
 /// read (each a leaf, once).
 pub(super) fn edges(
@@ -316,12 +322,18 @@ pub(super) fn edges(
     let find = |asked: &Option<Ask>| asked.as_ref().map(|asked| table.find(asked)).transpose();
     let weight = find(&asked.weight)?;
     let time = find(&asked.time)?;
+    let types = asked.types.as_ref();
+    let types = types
+        .map(|[source, target]| Ok::<_, ParquetError>([table.find(source)?, table.find(target)?]));
+    let types = types.transpose()?;
     let of_fields = table.fields.len();
     let mut asked = [find(&asked.source)?, find(&asked.target)?];
-    if let Some(types) = options.node_types.as_ref().filter(|_| asked == [None; 2])
+    if let Some(names) = options.node_types.as_ref().filter(|_| asked == [None; 2])
         && let Some(ends) = ends_of_types(
-            types,
-            |at| [weight, time].contains(&Some(at)),
+            names,
+            |at| {
+                [weight, time].contains(&Some(at)) || types.is_some_and(|types| types.contains(&at))
+            },
             table.names().take(of_fields),
         )
     {
@@ -349,15 +361,27 @@ pub(super) fn edges(
     if source == target {
         return Err(ParquetError::SameColumn(table.name(source)));
     }
+    let types = types.or_else(|| {
+        let found = types_before([source, target], table.names().take(of_fields));
+        let is_free = |at: &usize| ![weight, time].contains(&Some(*at));
+        found.filter(|types| options.node_types.is_none() && types.iter().all(is_free))
+    });
+    for at in types.into_iter().flatten() {
+        if table.id(at, TYPE)? != Role::Bytes {
+            return Err(table.wrong(at, table.leaf(at, TYPE)?, TYPE));
+        }
+    }
     let roles = [table.id(source, "a source")?, table.id(target, "a target")?];
     let leaves = [
         table.leaf(source, "a source")?,
         table.leaf(target, "a target")?,
     ];
-    // The identifiers of two types of node are each of their own type.
+    // The identifiers of two types of node are each of their own type, but where the rows give
+    // the types, and each column has identifiers of every one.
     let is_one_type = roles[0] == roles[1] && leaves[0].is_of_type(leaves[1]);
-    let has_types = options.node_types.is_some()
-        || types_by_role([&table.name(source), &table.name(target)]).is_some();
+    let has_types = types.is_none()
+        && (options.node_types.is_some()
+            || types_by_role([&table.name(source), &table.name(target)]).is_some());
     if !has_types && !is_one_type {
         let [of_source, of_target] = leaves.map(describe);
         return Err(ParquetError::TwoTypes([
@@ -405,6 +429,7 @@ pub(super) fn edges(
         target: slot(target),
         weight: weighted.map(|value| value.at(&mut slot)),
         time: timed.map(|value| value.at(&mut slot)),
+        types: types.map(|types| types.map(&mut slot)),
     };
     let picked = Picked {
         plan,
@@ -422,6 +447,7 @@ pub(super) fn edges(
             }
             Value::Column(_, Time::Timestamp(_) | Time::Date | Time::Int96) => Times::Dates,
         }),
+        types,
     };
     Ok((picked, read))
 }
@@ -452,12 +478,14 @@ pub(super) fn nodes(
             target: 0,
             weight: None,
             time: None,
+            types: None,
         },
         source: at,
         target: at,
         weight: None,
         time: None,
         times: None,
+        types: None,
     };
     Ok((picked, vec![at]))
 }

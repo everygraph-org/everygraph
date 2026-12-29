@@ -16,6 +16,7 @@ use super::{
 };
 #[cfg(doc)]
 use super::{IdType, OnInvalid, TextOptions, TextReader};
+use crate::ids::is_type_name;
 use crate::table::{Edges, Passed};
 
 /// Rows parsed from one part of the input, column by column; all columns have the
@@ -30,8 +31,8 @@ pub struct Batch {
     pub weight: Option<Vec<f64>>,
     /// Times, if a time column was chosen: in the unit that [`Times`](super::Times) says.
     pub time: Option<Vec<i64>>,
-    /// Edge types, if a type column was chosen.
-    pub kind: Option<Strings>,
+    /// The types of node of the source and of the target, if columns give them.
+    pub types: Option<[Strings; 2]>,
     /// The extra columns, in the order of [`Layout::extra`].
     pub extra: Vec<Strings>,
 }
@@ -57,6 +58,10 @@ impl Batch {
             target: self.target.keys(),
             weight: self.weight.as_deref(),
             time: self.time.as_deref(),
+            types: self
+                .types
+                .as_ref()
+                .map(|types| types.each_ref().map(Strings::keys)),
             passed: Passed {
                 rows: self.len(),
                 text: 0,
@@ -86,6 +91,8 @@ pub enum ProblemKind {
     },
     /// The field is empty.
     Empty,
+    /// The field cannot name a type of node ([`is_type_name`]).
+    NotAType,
     /// The field is not a decimal integer.
     NotAnInteger,
     /// The field is a negative integer, in a column whose first lines gave
@@ -174,6 +181,7 @@ impl fmt::Display for Problem {
                 write!(f, "{} where the first row has {first}", fields(found))
             }
             ProblemKind::Empty => write!(f, "{column} is empty"),
+            ProblemKind::NotAType => write!(f, "{column} {NOT_A_TYPE}"),
             ProblemKind::NotAnInteger => write!(f, "{column} is not an integer"),
             ProblemKind::Negative => {
                 write!(f, "{column} is negative, in a column of unsigned integers")
@@ -254,6 +262,20 @@ pub(crate) fn no_column_left(columns: usize) -> String {
 /// What is said of a column asked for as the source and as the target.
 pub(crate) fn same_column(name: &str) -> String {
     format!("{name} is asked for as the source and as the target")
+}
+
+/// What is said of a value that is to name a type of node, and cannot.
+pub(crate) const NOT_A_TYPE: &str =
+    "is no name of a type of node: a name has no `:`, no `,` and no blank at its ends";
+
+/// Whether `value`, of a column of types, names a type of node.
+pub(crate) fn type_of_node(value: &[u8]) -> Result<(), ProblemKind> {
+    let named = str::from_utf8(value).is_ok_and(|name| is_type_name(name) && name.trim() == name);
+    match value {
+        [] => Err(ProblemKind::Empty),
+        _ if named => Ok(()),
+        _ => Err(ProblemKind::NotAType),
+    }
 }
 
 /// What is said of a table whose `column` has the identifiers of nodes.

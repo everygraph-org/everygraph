@@ -704,20 +704,19 @@ fn an_export_of_two_types_with_two_kinds_of_identifiers_reads_back() {
     let said = ok(&["export", "g.eg", "--out", "e.csv"]);
     let (_, next) = said.split_once("everygraph ingest e.csv").expect(&said);
     let options: Vec<&str> = next.split_whitespace().collect();
-    assert_eq!(
-        options,
-        [
-            "--node-types",
-            "user,film",
-            "--undirected",
-            "--ids",
-            "string"
-        ]
-    );
+    assert_eq!(options, ["--undirected", "--ids", "string"]);
     ok(&[&["ingest", "e.csv", "--out", "again.eg"][..], &options].concat());
     ok(&["export", "again.eg", "--out", "again.csv"]);
-    let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
-    assert_eq!(read("again.csv"), read("e.csv"));
+    // The film comes first in the second: the types are in the order of their names.
+    let read = |name: &str, [a, b]: [usize; 2]| {
+        let text = std::fs::read_to_string(dir.join(name)).unwrap();
+        let rows = text.lines().skip(1).map(|line| {
+            let fields: Vec<_> = line.split(',').collect();
+            [a, a + 1, b, b + 1].map(|at| fields[at].to_owned())
+        });
+        rows.collect::<std::collections::BTreeSet<_>>()
+    };
+    assert_eq!(read("again.csv", [2, 0]), read("e.csv", [0, 2]));
 }
 
 /// A first column that pandas calls `Unnamed: 0` names the rows where it has integers and only the

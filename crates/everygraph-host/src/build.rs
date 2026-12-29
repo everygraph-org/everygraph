@@ -184,6 +184,12 @@ impl Asked {
         ] {
             options.extend(column.as_ref().map(|column| column_option(name, column)));
         }
+        let types = text
+            .types
+            .iter()
+            .flatten()
+            .zip(["source_type", "target_type"]);
+        options.extend(types.map(|(column, name)| column_option(name, column)));
         options.extend(text.node_types.as_ref().map(types_option));
         let mut say = |asked: bool, python: String, command: &str| {
             if asked {
@@ -546,6 +552,7 @@ fn dataset(asked: &Asked, memory: &Memory) -> Result<ParquetTable<Dataset>, Prep
         time_unit: text.time_unit,
         ids: text.ids,
         node_types: text.node_types.clone(),
+        types: text.types.clone(),
         node_files: files.node_files(),
         node_id: asked.node_id.clone(),
         on_invalid: text.on_invalid,

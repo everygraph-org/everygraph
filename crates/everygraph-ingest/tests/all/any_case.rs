@@ -84,7 +84,7 @@ fn as_parquet(rows: &[[String; 2]]) -> ParquetTable<Vec<MemorySource<Vec<u8>>>> 
         ids: Ids::Strings(column(0), column(1)),
         weight: None,
         time: None,
-        kind: None,
+        types: None,
         optional: false,
     };
     open(table.write(&Writing::default()), &ParquetOptions::default())
@@ -277,7 +277,7 @@ fn a_column_of_uuids_is_the_same_as_their_text() {
         ),
         weight: None,
         time: None,
-        kind: None,
+        types: None,
         optional: true,
     };
     let text: Vec<_> = (rows.iter())
@@ -342,7 +342,7 @@ fn uuids_are_not_read_beside_a_column_of_another_type() {
             ids,
             weight: None,
             time: None,
-            kind: None,
+            types: None,
             optional: false,
         };
         table.write(&Writing::default())

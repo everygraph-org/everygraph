@@ -119,7 +119,7 @@ impl BuildOptions {
 /// direction, self-loops, duplicates, the identifier type (two, where the source and the target are
 /// nodes of two types with identifiers of two types, whose names are there then), the source and
 /// target columns, the weight and time columns when there are, the column of the identifiers of a
-/// table of nodes, whether these are names of a header and their positions, since two columns may
+/// table of nodes, the columns that give the type of each end, whether these are names of a header and their positions, since two columns may
 /// have one name, how the times are read, what the caller said of the form of a text, and the rules
 /// that change which rows and identifiers there are: comments passed over, invalid rows skipped,
 /// and zeros at the start of an integer dropped. Two builds with the same parameters from the same
@@ -159,6 +159,9 @@ pub fn parameters(graph: &GraphOptions, columns: impl Into<Columns>) -> BTreeMap
     };
     let mut positions = read.each_ref().map(position).to_vec();
     positions.extend(columns.node.is_some().then(|| position(&columns.node)));
+    let types = columns.types.into_iter().flatten().map(Some);
+    let types: Vec<Option<Column>> = types.collect();
+    positions.extend(types.iter().map(position));
     let positions = positions.join(",");
     let [source, target, weight, time] = read.map(|column| column.map(|column| column.name));
     let values = [
@@ -186,9 +189,12 @@ pub fn parameters(graph: &GraphOptions, columns: impl Into<Columns>) -> BTreeMap
         columns.form,
         columns.node_types.map(|types| types.join(",")),
     ];
+    let types = types
+        .into_iter()
+        .map(|column| column.map(|column| column.name));
     PARAMETERS
         .into_iter()
-        .zip(values)
+        .zip(values.into_iter().chain(types))
         .filter_map(|(k, v)| Some((k.to_owned(), v?)))
         .collect()
 }
