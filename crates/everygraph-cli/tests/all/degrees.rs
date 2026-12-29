@@ -335,15 +335,17 @@ fn a_terminal_shows_who_comes_first_and_names_what_it_leaves_out() {
     assert!(help.contains(words), "{help}");
 }
 
-/// The plan counts each column: at the smallest budget that a refusal names, and with one
-/// byte less, `degrees` with all its columns runs and is refused.
+/// The plan counts each column, and what ranks the rows: at the smallest budget that a refusal
+/// names, and with one byte less, `degrees` with all its columns runs and is refused; and it runs
+/// at the one that is typed when it prints every row, in a pipe, in the order of a column.
 ///
-/// It fails when the plan leaves out a column of the result, or what reads the number of
-/// edges of each pair.
+/// It fails when the plan leaves out a column of the result, what reads the number of edges of
+/// each pair, or the order of rows that no `--top` cuts.
 #[test]
 fn the_smallest_budget_that_is_named_holds_every_column() {
-    // Enough accounts that a column is more than what a plan rounds up.
-    let accounts = 100_000;
+    // Enough accounts that the order of the rows, 8 bytes each, is far more than the megabyte to
+    // which a message rounds a budget up.
+    let accounts = 500_000;
     let ring = (0..accounts).map(|i| (i, (i + 1) % accounts, 4));
     let twice: Vec<Payment> = ring.clone().chain(ring).collect();
     let dir = graph("budget", &twice, &["--directed", "--weight", "amount"]);
@@ -360,7 +362,7 @@ fn the_smallest_budget_that_is_named_holds_every_column() {
             ];
             run(&dir, &[&call[..], more].concat())
         };
-        let refused = document(&at("20MB"));
+        let refused = document(&at("26MB"));
         let named = refused["smallest_budget_bytes"]
             .as_u64()
             .unwrap_or_else(|| panic!("{more:?}: {refused}"));
@@ -374,4 +376,14 @@ fn the_smallest_budget_that_is_named_holds_every_column() {
     // The sums of the amounts in and out, 8 bytes each for a node.
     let sums = 2 * 8 * u64::from(accounts);
     assert!(smallest[0] >= smallest[1] + sums, "{smallest:?}");
+
+    let at = |budget: &str| {
+        let call = ["run", "degrees", "payments.eg", "--by", "out_degree"];
+        run(&dir, &[&call[..], &["--memory", budget]].concat())
+    };
+    let refused = stderr(&at("26MB"));
+    let mut words = refused.split_whitespace();
+    words.find(|word| *word == "--memory").expect(&refused);
+    let out = at(words.next().unwrap());
+    assert_eq!(out.status.code(), Some(0), "{refused}{}", stderr(&out));
 }

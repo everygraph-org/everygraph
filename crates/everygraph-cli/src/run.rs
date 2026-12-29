@@ -1445,8 +1445,8 @@ mod tests {
     /// what its refusal counts before it: to the byte, where the pieces that a call has of its
     /// own are where the most is.
     ///
-    /// It fails when the events are left out, and when a set is counted for fewer nodes than its
-    /// file has.
+    /// It fails when the events are left out, of a call that weighs a pair or that only counts its
+    /// edges, and when a set is counted for fewer nodes than its file has.
     #[test]
     fn what_a_call_opens_is_what_its_opening_counts() {
         let dir = crate::table::tests::Scratch::new("run-opens");
@@ -1467,22 +1467,32 @@ mod tests {
             from: Origin::Default,
             memory: idle.memory,
         };
-        for (more, last) in [
-            (&[][..], "adjacency events"),
-            (&["--personalize", &set], "adjacency events"),
-            (&["--personalize", &set, "--no-weight"], "set of nodes"),
+        for (name, more, last) in [
+            ("pagerank", &[][..], "adjacency events"),
+            ("pagerank", &["--personalize", &set], "adjacency events"),
+            (
+                "pagerank",
+                &["--personalize", &set, "--no-weight"],
+                "set of nodes",
+            ),
+            // It counts the edges of a pair, and does not read them.
+            ("degrees", &[], "adjacency events"),
         ] {
-            let args = asked(&[&["run", "pagerank", &graph][..], more].concat());
+            let args = asked(&[&["run", name, &graph][..], more].concat());
             let (file, map) = crate::graph::map(&args.graph).ok().unwrap();
             let counted = super::opening(&args, &map).ok().unwrap().holds;
-            assert_eq!(counted.last().unwrap().0, last, "{more:?}: {counted:?}");
+            assert_eq!(
+                counted.last().unwrap().0,
+                last,
+                "{name} {more:?}: {counted:?}"
+            );
             let root = process_ledger(budget::NO_LIMIT, everygraph_io::PAGES).unwrap();
             let before = root.used();
             let ledger = (&root, budgeted.limits());
             let opened = super::planned(&args, &idle, (file, map), ledger, None, |_| Ok(()));
             assert!(opened.is_ok());
             let held: u64 = counted.iter().map(|(_, bytes)| bytes).sum();
-            assert_eq!(root.peak() - before, held, "{more:?}: {counted:?}");
+            assert_eq!(root.peak() - before, held, "{name} {more:?}: {counted:?}");
         }
     }
 
