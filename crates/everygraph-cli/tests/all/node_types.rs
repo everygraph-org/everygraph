@@ -242,6 +242,20 @@ fn the_types_are_those_of_the_columns_of_their_names() {
         let refused = ends(&format!("columns-{at}"), films, &asked).unwrap_err();
         assert_eq!(refused, format!("--node-types {way}"));
     }
+    // The name of a column that is no end: that of another role is refused, and no way forward has
+    // it.
+    let other = |names: [&str; 2], role: [&str; 2]| {
+        let text = "film,user,when,day\n1,7,5,2\n2,7,4,2\n";
+        let options = ["--node-types", names[0], role[0], role[1]];
+        let refused = ends(&format!("columns-{}-{}", role[0], names[0]), text, &options);
+        assert_eq!(refused.unwrap_err(), format!("--node-types {}", names[1]));
+    };
+    for role in ["--time", "--weight"] {
+        other(["film,When", "film,user"], [role, "when"]);
+        other(["movie,when", "movie,user"], [role, "when"]);
+        other(["when,film", "film,user"], [role, "when"]);
+    }
+    other(["day,film", "film,user"], ["--source", "film"]);
 }
 
 const LINKS: &str = "source_type,source,target_type,target\n\

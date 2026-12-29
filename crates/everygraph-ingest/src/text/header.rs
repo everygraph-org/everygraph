@@ -225,52 +225,87 @@ pub(crate) fn ends_of_types<'n>(
     })
 }
 
-/// A type of node for one end of the edges that has the name of the column of the other end.
+/// A type of node for one end of the edges that has the name of a column of another role.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CrossedType {
     /// The name of that column.
     pub column: String,
-    /// Whether it is the source.
-    pub is_source: bool,
+    /// What it is read as.
+    pub role: &'static str,
+    /// Whether the type is that of the sources.
+    pub of_source: bool,
+    /// The names of types that these columns can have, where the ends have names for them.
+    pub right: Option<[String; 2]>,
 }
 
 impl fmt::Display for CrossedType {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let [own, other] = match self.is_source {
-            true => ["source", "target"],
-            false => ["target", "source"],
-        };
-        let name = &self.column;
+        let Self { column, role, .. } = self;
+        let end = if self.of_source { "source" } else { "target" };
         write!(
             f,
-            "its {own} is the column {name}, and the type of the {other} is named {name}"
+            "its {role} is the column {column}, and the type of the {end} is named {column}"
         )
     }
 }
 
-/// The types of node of the source and of the target, which are columns of the names `ends`, `types`
+/// The types of node of the `ends`, the source and the target among the columns `names`, `types`
 /// being those given: in that order, or in the other where no end was `asked` for and
-/// [`ends_of_types`] followed the direction of the names.
-pub(crate) fn types_of_ends(
+/// [`ends_of_types`] followed the direction of the names. `others` are the weight and the time.
+pub(crate) fn types_of_ends<'n>(
     types: &[String; 2],
-    ends: [&str; 2],
+    (ends, others): ([usize; 2], [Option<usize>; 2]),
+    names: impl Iterator<Item = &'n str> + Clone,
     asked: bool,
 ) -> Result<[String; 2], CrossedType> {
-    let is_of_other = [0, 1].map(|end| {
-        let is = |name: &str| types[end].eq_ignore_ascii_case(name);
-        is(ends[1 - end]) && !is(ends[end])
-    });
+    let is = |of_type: &str, at: usize| {
+        let mut name = names.clone().skip(at);
+        name.next()
+            .is_some_and(|name| name.eq_ignore_ascii_case(of_type))
+    };
+    let [source, target] = types;
+    let is_of_other =
+        [0, 1].map(|end| is(&types[end], ends[1 - end]) && !is(&types[end], ends[end]));
     if is_of_other == [true; 2] && !asked {
-        let [source, target] = types.clone();
-        return Ok([target, source]);
+        return Ok([target.clone(), source.clone()]);
     }
-    match is_of_other.iter().position(|&is| is) {
-        None => Ok(types.clone()),
-        Some(end) => Err(CrossedType {
-            column: ends[1 - end].to_owned(),
-            is_source: end == 1,
-        }),
-    }
+    let roles = |end: usize| {
+        [
+            (Some(ends[1 - end]), ["target", "source"][end]),
+            (others[0], "weight"),
+            (others[1], "time"),
+        ]
+    };
+    let crossed = [0, 1].into_iter().find_map(|end| {
+        let mut roles = roles(end).into_iter();
+        let role = roles.find(|(at, _)| at.is_some_and(|at| is(&types[end], at)))?;
+        (!is(&types[end], ends[end])).then_some((end, role.1))
+    });
+    let Some((of, role)) = crossed else {
+        return Ok(types.clone());
+    };
+    // A name goes to its own column; one that no column has, to the end that is left.
+    let own = |end: usize| types.iter().find(|name| is(name, ends[end]));
+    let is_free = |name: &&String| {
+        names
+            .clone()
+            .all(|column| !column.eq_ignore_ascii_case(name))
+    };
+    let right = [0, 1].map(|end| {
+        let left = || own(1 - end).map(|_| &types[1 - end]);
+        let free = Some(&types[end])
+            .filter(is_free)
+            .or_else(|| left().filter(is_free));
+        let name = own(end).or(free).map(String::as_str);
+        name.or_else(|| names.clone().nth(ends[end]))
+            .unwrap_or_default()
+    });
+    Err(CrossedType {
+        column: types[of].clone(),
+        role,
+        of_source: of == 0,
+        right: are_types(&right).then(|| right.map(str::to_owned)),
+    })
 }
 
 /// What the first of the records `lines` is, whether a header and how that is known, the fields

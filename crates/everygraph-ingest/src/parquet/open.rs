@@ -312,7 +312,13 @@ fn layout(edges: &Opened, options: &ParquetOptions) -> Result<Layout, ParquetErr
     let is_asked = options.source.is_some() || options.target.is_some();
     let node_types = match &options.node_types {
         Some(types) => Some(NodeTypes {
-            names: types_of_ends(types, ends, is_asked).map_err(ParquetError::CrossedType)?,
+            names: types_of_ends(
+                types,
+                ([picked.source, picked.target], [picked.weight, picked.time]),
+                edges.names.iter().map(String::as_str),
+                is_asked,
+            )
+            .map_err(ParquetError::CrossedType)?,
             from: TypesFrom::Caller,
         }),
         None if picked.types.is_some() => None,

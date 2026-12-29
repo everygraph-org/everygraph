@@ -890,14 +890,15 @@ impl<'a> Read<'a> {
             }
             TextError::CrossedType(crossed) => {
                 let mut asked = self.asked.clone();
-                let ways = asked.text.node_types.as_mut().map(|types| {
-                    types.reverse();
-                    types_option(types).1
+                let way = crossed.right.clone().map(|types| {
+                    let (_, command) = types_option(&types);
+                    asked.text.node_types = Some(types);
+                    Way::new(&command, &asked.again(), "")
                 });
-                let ways = ways.map(|command| Way::new(&command, &asked.again(), ""));
+                let other = || Way::phrase("name the types as no other column", "");
                 self.cannot(e)
                     .key("column", crossed.column.as_str())
-                    .ways(ways.into_iter().collect())
+                    .ways(vec![way.unwrap_or_else(other)])
             }
             TextError::OfNodes(column) => self.cannot(e).key("column", column.as_str()).ways(vec![
                 Way::phrase(

@@ -150,7 +150,7 @@ names the nodes of the source and those of the target, and then each type has a 
 (`eg-ids.md` § 1): user 1 and film 1 are two nodes, and no row is a self-loop. Where both names are
 those of columns, in any case, and neither end is asked for, these two columns are the ends, in the
 order of the names; but where the header says the opposite direction, the edges and the types go in
-that one. A type with the name of the column of the other end is refused. The nodes of the
+that one. A type with the name of a column of another role, the other end, the weight or the time, is refused. The nodes of the
 source come first in graph order. Each type has its own kind of identifier, chosen from its column
 alone. The rest of this document does not depend on it: a type changes no calculation. The first
 line `% bip` of a KONECT file says that its columns are two types: they are `left` and `right`,

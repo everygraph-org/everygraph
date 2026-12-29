@@ -267,8 +267,14 @@ pub(super) fn detect(
     }
     let node_types = match &options.node_types {
         _ if types.is_some() => None,
-        Some(names) => Some(NodeTypes {
-            names: types_of_ends(names, ends, is_asked).map_err(TextError::CrossedType)?,
+        Some(given) => Some(NodeTypes {
+            names: types_of_ends(
+                given,
+                (ids_at, [weight, time]),
+                names.iter().map(String::as_str),
+                is_asked,
+            )
+            .map_err(TextError::CrossedType)?,
             from: TypesFrom::Caller,
         }),
         None if declares_types => Some(NodeTypes {
