@@ -1002,6 +1002,9 @@ transfers.eg · 9.3 GB · created 2026-12-28 from transfers.csv
   read, `damaged: everygraph verify says more`.
 - When at least a fifth of the file would be freed, `next: everygraph compact FILE`
   follows.
+- Of a file that lost its newest commit, a line says what `verify` says, `lost  it has lost its
+  newest commit, generation 3: …`, in the place of the bytes that are reclaimable, and `next:
+  everygraph verify FILE` follows.
 - The sections are listed only in the document of `--json` (§ 5.3).
 
 ### 3.3 `View`
@@ -1639,7 +1642,7 @@ everygraph run NAME GRAPH [NODE]      [options of NAME] [--top N] [--out FILE]
 everygraph explain NAME GRAPH [NODE]  [options of NAME] [--top N] [--out FILE]
 everygraph export GRAPH  [--topology-only] --out FILE
 everygraph verify FILE   [--quick | --deep]
-everygraph compact FILE  [--drop-results] [--out NEW]
+everygraph compact FILE  [--drop-results] [--drop-lost] [--out NEW]
 
 everygraph query NAME GRAPH NODE [NODE] [options of NAME] [--out FILE]
 everygraph map GRAPH     [--out FILE --reveal full|summary]
@@ -1656,7 +1659,7 @@ everygraph completions SHELL
 | `explain NAME GRAPH` | The plan of `run NAME GRAPH` with the same options, as `run … --dry-run` prints it. It runs and writes nothing. | `g.explain("NAME", …)` | yes |
 | `export GRAPH --out FILE` | Writes one row for each stored edge, in the format of the extension: `.parquet`, `.arrow`, `.csv` or `.json`. It says what it leaves out: today the property columns (planned #839) and the nodes without an edge. `--topology-only` writes each connected pair once and no column, to share a failing case. That output is **not anonymized**, and the command says so: the structure alone can identify people. | `g.save(path)` (planned #1025) | yes |
 | `verify FILE` | Reads every byte of a `.eg` and says whether it is what was written. With `--deep`, also whether its parts agree with each other. With `--quick`, only the header and the table of contents, and it does not say that the file is intact. A `.egmap`: planned #247. | | yes |
-| `compact FILE` | Writes a copy that holds only what the newest commit uses, and so reclaims the bytes of replaced results. Without `--out` the copy replaces `FILE` once it is complete, so a stop leaves `FILE` as it was. `info` says how much it would reclaim. With `--drop-results` it leaves out every kept result too. | | yes |
+| `compact FILE` | Writes a copy that holds only what the newest commit uses, and so reclaims the bytes of replaced results. Without `--out` the copy replaces `FILE` once it is complete, so a stop leaves `FILE` as it was. `info` says how much it would reclaim. With `--drop-results` it leaves out every kept result too. It refuses a file that lost its newest commit (`CorruptFile`), because it would remove what is left of that commit; `--drop-lost` goes on. | | yes |
 | `query NAME GRAPH NODE …` | A question about particular nodes: `neighbors`, `khop`, `path` (two nodes). | `g.NAME(…)` | planned #840; `path`, planned #1043 |
 | `map GRAPH` | Builds what is missing and writes the working map beside the graph. With `--out FILE`, a map to share, and `--reveal` is required. A map of a view needs `--out`. | `g.map()`, `m.export(…)` | planned #722; `--out`, planned #75 |
 | `open GRAPH` | Serves the map to a browser on this computer only (`127.0.0.1`), until `Ctrl-C`. | `m.show()` | planned #722 |
@@ -1701,6 +1704,7 @@ An option means on every command what § 2.4 says of its parameter.
 | `run triangles` | `--use-direction` |
 | `export` | `--topology-only` |
 | `compact` | `--drop-results`: the graph alone, for who gives it away |
+| `compact` | `--drop-lost`: a file that lost its newest commit is refused without it |
 | `verify` | `--quick` or `--deep` |
 | `query neighbors`, `query khop` | `--direction out\|in\|both`; `--k N` for `khop` (planned #840) |
 | `query path` | `--weight NAME`, `--max-hops N` (planned #1043); `--avoid-hubs N`, which is `avoid=g.top("degree", N)` (planned #91) |
@@ -1971,7 +1975,8 @@ one damaged section:
 ```
 
 **The info document** is what `everygraph info` prints, as data: the file, its graph, the record
-of its build, the bytes that `compact` would reclaim, those of the blocks that a run checks at
+of its build, the newest commit where the file lost it (`lost_generation` and `notes`, as in the
+verify document), the bytes that `compact` would reclaim, those of the blocks that a run checks at
 their first read, every section, and every stored result with its record. `format` has the number
 of the file's format and what to expect of it. The `parameters` of a result are its key, `facts`
 are what its operation measured, and `run` is as in `meta.run`. `stale` is `null` for a result
@@ -1988,7 +1993,8 @@ when there is none. Times are ISO 8601 in UTC.
   "type": "object",
   "additionalProperties": false,
   "required": [
-    "schema", "info", "bytes", "generation", "format", "graph", "build",
+    "schema", "info", "bytes", "generation", "lost_generation", "notes",
+    "format", "graph", "build",
     "reclaimable_bytes", "block_bytes", "sections", "results"
   ],
   "properties": {
@@ -1996,6 +2002,11 @@ when there is none. Times are ISO 8601 in UTC.
     "info": {"type": "string"},
     "bytes": {"$ref": "#/$defs/count"},
     "generation": {"type": "integer", "minimum": 1},
+    "lost_generation": {"type": ["integer", "null"], "minimum": 2},
+    "notes": {
+      "type": "array",
+      "items": {"$ref": "urn:everygraph:schema:verify:1#/$defs/finding"}
+    },
     "format": {
       "type": "object",
       "additionalProperties": false,
@@ -2112,6 +2123,8 @@ After `run pagerank`, with the sections of the dictionary left out:
   "info": "lj.eg",
   "bytes": 236478464,
   "generation": 2,
+  "lost_generation": null,
+  "notes": [],
   "format": {
     "number": "0.2",
     "note": "a later version may not open this file; keep your data"
@@ -2274,7 +2287,7 @@ stubs of § 3 and against `everygraph --json-usage`.
 | `deterministic=`, `seed=`; `--deterministic`, `--fast`, `--seed` | yes | — |
 | `use_direction=`, `--use-direction` | on `triangles`, yes; on `communities`, planned #1036 | — |
 | `by=` of `Table.top()` | yes | — |
-| `keep=`, `--no-keep`; `recompute=`, `--recompute`; `--drop-results` | yes | — |
+| `keep=`, `--no-keep`; `recompute=`, `--recompute`; `--drop-results`, `--drop-lost` | yes | — |
 | `k=`, `limit=`, `timeout=`; `--k`, `--limit`, `--timeout` | planned #840 | 3, 7 |
 | `avoid=`; `--avoid-hubs` | planned #1043; planned #91 | 3 |
 | `edges=`, `nodes=` of `g.filter()`; `--edges`, `--nodes` | planned #1037 | 4, 7 |

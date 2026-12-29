@@ -22,7 +22,7 @@ use everygraph_kernels::edge_map::{Raw, Settings};
 use everygraph_map::layout;
 use serde_json::json;
 
-use crate::support::{self, stderr, stdout};
+use crate::support::{self, schema, stderr, stdout};
 
 /// Runs the command on `args`, which name their files by whole paths.
 fn everygraph(args: &[&str]) -> Output {
@@ -62,10 +62,15 @@ fn graph_file(dir: &Path, keys: usize) -> PathBuf {
     let record = Provenance {
         engine: "everygraph test".into(),
         operation: "ingest".into(),
-        parameters: [("directed", "false"), ("self_loops", "drop")]
-            .map(|(k, v)| (k.to_owned(), v.to_owned()))
-            .into_iter()
-            .collect(),
+        parameters: [
+            ("directed", "false"),
+            ("self_loops", "drop"),
+            ("counts.edges", "3"),
+            ("counts.pairs", "3"),
+        ]
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .into_iter()
+        .collect(),
         ..Provenance::default()
     };
     for (name, kind, bytes) in [
@@ -272,10 +277,12 @@ fn what_is_not_a_graph_file_says_so_and_a_directory_cannot_be_read() {
 
 /// A file whose newest commit is lost, or may be, is intact at no depth: the headline says what
 /// was lost and what is whole, nothing tells to compact the file, which would remove what is left
-/// of the commit, and the status is 5. The commit is lost by a bit of its table of contents, by a
-/// bit of what its header block says of that table, or by a cut of the file.
+/// of the commit, and the status is 5. `info` says the same, and `compact` refuses the file and
+/// writes nothing, until it is asked to go on. The commit is lost by a bit of its table of
+/// contents, by a bit of what its header block says of that table, by zeros in the place of that
+/// block, by a cut of the file, or by two of these.
 #[test]
-fn a_file_that_lost_its_newest_commit_is_not_intact() {
+fn a_file_that_lost_its_newest_commit_is_not_intact_and_is_not_made_smaller() {
     let dir = support::dir("verify", "lost");
     let path = graph_file(&dir, 4);
     let first = std::fs::read(&path).unwrap();
@@ -295,7 +302,13 @@ fn a_file_that_lost_its_newest_commit_is_not_intact() {
         (flipped(whole.len() - 4096 + 40), Some(2)),
         (whole[..first.len()].to_vec(), Some(2)),
     ];
-    cases.extend([48, 50, 56, 64, 95].map(|at| (flipped(4096 + at), None)));
+    cases.extend([0, 50, 56, 95].map(|at| (flipped(4096 + at), Some(2))));
+    let mut empty = whole.clone();
+    empty[4096..8192].fill(0);
+    cases.push((empty, Some(2)));
+    let mut torn = flipped(4096 + 50);
+    torn.truncate(first.len());
+    cases.push((torn, None));
     for (bytes, lost) in cases {
         std::fs::write(&path, &bytes).unwrap();
         for (depth, options) in [
@@ -330,6 +343,44 @@ fn a_file_that_lost_its_newest_commit_is_not_intact() {
             assert_eq!(doc["problems"], json!([]), "{doc}");
             assert_eq!(doc["notes"].as_array().unwrap().len(), 1, "{doc}");
         }
+        let lost_one = match lost {
+            Some(lost) => format!("has lost its newest commit, generation {lost}"),
+            None => "may have lost its newest commit".to_owned(),
+        };
+        let o = everygraph(&["info", file]);
+        assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+        let text = stdout(&o);
+        assert!(
+            words(&text).contains(&format!(" lost it {lost_one}: "))
+                && text.ends_with(&format!("\n  next: everygraph verify {file}\n"))
+                && !text.contains("reclaimable")
+                && !text.contains("compact"),
+            "{text}"
+        );
+        let o = everygraph(&["info", "--json", file]);
+        let doc: serde_json::Value = serde_json::from_str(&stdout(&o)).unwrap();
+        schema::check("info", &doc).unwrap();
+        assert_eq!(doc["lost_generation"], json!(lost), "{doc}");
+        assert_eq!(doc["notes"].as_array().unwrap().len(), 1, "{doc}");
+
+        let copy = dir.join("copy.eg");
+        let copy = copy.to_str().unwrap();
+        for options in [&[][..], &["--out", copy], &["--drop-results"]] {
+            let o = everygraph(&[&["compact", file, "--json"], options].concat());
+            assert_eq!(o.status.code(), Some(5), "{}", stderr(&o));
+            let doc: serde_json::Value = serde_json::from_str(&stdout(&o)).unwrap();
+            schema::check("error", &doc).unwrap();
+            assert_eq!(
+                (&doc["error"], &doc["path"]),
+                (&json!("CorruptFile"), &json!(file))
+            );
+            assert!(words(&stderr(&o)).contains(&lost_one), "{}", stderr(&o));
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        }
+        let o = everygraph(&["compact", file, "--drop-lost"]);
+        assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+        assert_eq!(everygraph(&["verify", file]).status.code(), Some(0));
     }
     std::fs::remove_dir_all(dir).unwrap();
 }

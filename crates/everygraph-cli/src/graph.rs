@@ -9,14 +9,16 @@ use std::path::Path;
 
 use everygraph_core::{Memory, ReadError};
 use everygraph_format::container::{Container, ContainerError, Section};
+use everygraph_format::verify::{Lost, lost_commit};
 use everygraph_host::text::command;
 use everygraph_host::{FileError, GraphFile, MapError, message};
 use everygraph_ingest::graph::{Graph, OpenError};
 use everygraph_ingest::ids::{Dictionary, DictionaryError};
-use everygraph_io::MmapSource;
+use everygraph_io::{FileSource, MmapSource};
 
 use crate::failure::{self, Failure};
 use crate::machine::Limits;
+use crate::render::count;
 
 /// The file at `path`, held open, and its committed part, mapped
 /// (`everygraph_host::map`).
@@ -35,6 +37,27 @@ fn map(path: &Path) -> Result<(File, MmapSource), Failure> {
 pub(crate) fn container(path: &Path) -> Result<Container<MmapSource>, Failure> {
     let (_, map) = map(path)?;
     Container::open(map).map_err(|e| container_error(path, &e))
+}
+
+/// The newest commit of the file at `path`, where it is lost or may be: its header blocks and
+/// what follows its committed part are read again, which no map of that part holds.
+///
+/// # Errors
+///
+/// As [`container`].
+pub(crate) fn lost(path: &Path) -> Result<Option<Lost>, Failure> {
+    let source =
+        FileSource::open(path).map_err(|e| failure::io("read", path, &e).on_existing_file())?;
+    let file = Container::open(source).map_err(|e| container_error(path, &e))?;
+    lost_commit(&file).map_err(|e| read_error(path, &e))
+}
+
+/// What a file did that lost its newest commit, `generation` where that is known.
+pub(crate) fn has_lost(generation: Option<u64>) -> String {
+    match generation {
+        Some(lost) => format!("has lost its newest commit, generation {}", count(lost)),
+        None => "may have lost its newest commit".to_owned(),
+    }
 }
 
 /// The graph file at `path`, its index held under `memory`, within `limits`.

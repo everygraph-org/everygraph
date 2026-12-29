@@ -216,9 +216,8 @@ fn damage_in_any_two_sections_names_both() {
 
 /// Several flips in the newest table of contents, or in the newest header block, make the
 /// file read as the commit before: the lost one is named, whichever section is damaged
-/// too, and damage in what the older commit holds is still damage. Only a block whose
-/// pointer to the table is damaged names no commit: a note says that a commit was cut
-/// short or that the block is damaged.
+/// too, and damage in what the older commit holds is still damage. A block whose pointer to the
+/// table is damaged names it too: the table is found at the end of the file.
 #[test]
 fn a_file_that_reads_as_an_older_commit_always_says_so() {
     let file = every_kind();
@@ -237,12 +236,7 @@ fn a_file_that_reads_as_an_older_commit_always_says_so() {
     let block = |bytes: Range<usize>| 4096 + bytes.start..4096 + bytes.end;
     let (fields, pointer, hash) = (block(0..48), block(48..96), block(96..128));
     let mut rng = SplitMix64::new(42);
-    for (part, named) in [
-        (&table, true),
-        (&fields, true),
-        (&hash, true),
-        (&pointer, false),
-    ] {
+    for part in [&table, &fields, &hash, &pointer] {
         for beside in std::iter::once(None).chain(both.iter().map(Some)) {
             for damage in DAMAGE {
                 let mut damaged = file.clone();
@@ -253,7 +247,7 @@ fn a_file_that_reads_as_an_older_commit_always_says_so() {
                 let report = deep(&damaged);
                 let case = format!("{damage:?} at {part:?} and {beside:?}: {report:?}");
                 assert_eq!(report.generation, Some(1), "{case}");
-                assert_eq!(report.lost_generation, named.then_some(2), "{case}");
+                assert_eq!(report.lost_generation, Some(2), "{case}");
                 assert_eq!(report.notes.len(), 1, "{case}");
                 let held = beside.filter(|b| of_first.iter().any(|(name, ..)| *name == b.0));
                 assert_eq!(report.intact(), Some(false), "{case}");

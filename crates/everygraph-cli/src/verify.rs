@@ -26,6 +26,7 @@ use serde_json::{Value, json};
 
 use crate::args::Common;
 use crate::failure::{self, Failure};
+use crate::graph::has_lost;
 use crate::machine::Machine;
 use crate::output;
 use crate::render::{Style, WIDTH, count, counted, printable, size, wrap};
@@ -267,10 +268,7 @@ fn right(path: &str, depth: Depth, report: &Report, style: Style) -> String {
     }
     let generation = report.generation.map(count).unwrap_or_default();
     let (mark, headline) = if lost {
-        let lost = match report.lost_generation {
-            Some(lost) => format!("has lost its newest commit, generation {}", count(lost)),
-            None => "may have lost its newest commit".to_owned(),
-        };
+        let lost = has_lost(report.lost_generation);
         let left = match whole {
             true => format!("generation {generation} is whole"),
             false => format!("it reads as generation {generation}"),

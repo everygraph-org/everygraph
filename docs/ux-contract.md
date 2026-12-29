@@ -3077,7 +3077,7 @@ The headline of each kind of error, and its exception (the classes are in
 | `UnknownNode` | `ID is not in FILE.` |
 | `Unsupported` | `OPERATION cannot be done on FILE.` |
 | `OutputExists` | `FILE exists and holds another graph.` or `FILE exists and was not written by Everygraph.`; for a result, `FILE exists.`; for an output that is the file that the call reads, by any path or link, `Cannot write FILE: it is the same file as the input, INPUT.`, or `Cannot write FILE: it is first written as FILE.partial, the same file as the input, INPUT.` |
-| `CorruptFile` | `FILE is damaged: REASON.`; for one that was cut, `FILE is damaged: it ends at 1.0 MB, and its contents need 37.0 MB.`; for one that is none, `FILE is not a graph file.`; for one of another format, `Cannot read FILE: an earlier version of Everygraph wrote it.` (or `a later version`) |
+| `CorruptFile` | `FILE is damaged: REASON.`; for one that was cut, `FILE is damaged: it ends at 1.0 MB, and its contents need 37.0 MB.`; for one that is none, `FILE is not a graph file.`; for one of another format, `Cannot read FILE: an earlier version of Everygraph wrote it.` (or `a later version`); of `compact`, for one that lost its newest commit, `FILE has lost its newest commit, generation 3: the copy would hold nothing of it.` |
 | `IoError` (command line only; in Python the operating system's own `OSError` subclass, with its own text) | `Cannot read FILE: REASON.` or `Cannot write FILE: REASON.`, the reason as the operating system gives it, or `it is a directory`, or `it is a pipe, and only a file can be read` |
 | `UsageError` (command line only; in Python the same case is a `TypeError` or a `ValueError`) | the one thing that is wrong: `Unknown option --memroy: did you mean --memory?` (the same for an algorithm and a command; without the question when no name is within one edit for each three characters), `The memory budget is more than this machine has.` (P-16), `EVERYGRAPH_MEMORY=X is not a size, such as 8GB.`, `run bfs takes the GRAPH first, then the NODE.` |
 | `EverygraphError` (no more specific class) | one sentence of what, for example `Another run of this job is in progress.` |
@@ -3163,7 +3163,8 @@ Nothing was changed.
 A file can be whole and still have lost its newest commit, such as a result that was kept: the
 part that leads to it is damaged, or the file was cut short. At each depth that is an error
 (status 5), which says what was lost and what is left. `compact` is not a way there: it would
-remove what is left of the commit.
+remove what is left of the commit. `info` has the same line `lost`, and `compact` refuses the file
+until `--drop-lost` asks for what is left alone.
 
 ```text
 ✗ transfers.eg has lost its newest commit, generation 3: generation 2 is
@@ -3182,7 +3183,7 @@ remove what is left of the commit.
 Nothing was changed.
 ```
 
-It `may have lost its newest commit` where the damaged part does not say if there was one. After
+It `may have lost its newest commit` where nothing in the file says if there was one. After
 `--quick` the first line ends with `it reads as generation 2`, for its data was not read.
 
 The usual check reads every byte, because who asks if a copy is good wants that answer. Not

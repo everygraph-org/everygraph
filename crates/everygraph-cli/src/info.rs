@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 
 use everygraph_core::ByteSource;
 use everygraph_format::container::{BLOCK, FACTS, FORMAT, Form, Kind, ListedResult, Provenance};
+use everygraph_format::verify::Lost;
 use everygraph_host::explain::shown_parameter;
 use everygraph_host::render::dropped;
 use everygraph_host::text::{FORMAT_NOTE, command, format_of_file, phrases};
@@ -29,7 +30,7 @@ use crate::graph;
 use crate::machine::Machine;
 use crate::output;
 use crate::render::{
-    Style, WIDTH, age, count, counted, date, duration, printable, size, timestamp,
+    Style, WIDTH, age, count, counted, date, duration, printable, size, timestamp, wrap,
 };
 
 const HELP: &str = "\
@@ -88,6 +89,7 @@ fn run(path: &Path, json: bool) -> Result<u8, Failure> {
         record: &record,
         ids,
         results: &results,
+        lost: graph::lost(path)?,
         now: everygraph_io::now_ns(),
     };
     let printed = if json {
@@ -178,6 +180,8 @@ struct Info<'a> {
     record: &'a Provenance,
     ids: Option<KeyKind>,
     results: &'a [ListedResult],
+    /// The newest commit, where the file lost it.
+    lost: Option<Lost>,
     now: Option<i64>,
 }
 
@@ -305,8 +309,17 @@ impl Info<'_> {
             count(file.generation()),
             count(file.entries().len() as u64)
         );
-        if reclaimable > 0 {
-            let _ = write!(t, "{dot}{} reclaimable", size(reclaimable));
+        match &self.lost {
+            // To make the file smaller would remove what is left of the commit.
+            Some(lost) => {
+                let what = format!("it {}: {}", graph::has_lost(lost.generation), lost.notes[0]);
+                let line = wrap(&format!("  {}", label("lost")), 12, &what, WIDTH);
+                let _ = write!(t, "\n{line}");
+            }
+            None if reclaimable > 0 => {
+                let _ = write!(t, "{dot}{} reclaimable", size(reclaimable));
+            }
+            None => {}
         }
         let _ = write!(t, "\n  {}{}", label("format"), format_of_file());
         let block = size(BLOCK);
@@ -348,9 +361,14 @@ impl Info<'_> {
             }
             let _ = writeln!(t, "    {label:<width$}{}", facts.join(dot));
         }
-        // A copy of the whole file is worth it from a fifth of it.
-        if reclaimable > 0 && reclaimable.saturating_mul(5) >= file.source().len() {
-            let next = command("compact", &self.path.display().to_string(), &[]);
+        let next = match &self.lost {
+            Some(_) => Some("verify"),
+            // A copy of the whole file is worth it from a fifth of it.
+            None => (reclaimable > 0 && reclaimable.saturating_mul(5) >= file.source().len())
+                .then_some("compact"),
+        };
+        if let Some(next) = next {
+            let next = command(next, &self.path.display().to_string(), &[]);
             let _ = write!(t, "\n  next: {}\n", style.bold(&next));
         }
         t
@@ -450,6 +468,9 @@ impl Info<'_> {
                 })
             })
             .collect();
+        let notes: Vec<Value> = (self.lost.iter().flat_map(|lost| &lost.notes))
+            .map(|note| json!({"section": null, "problem": note}))
+            .collect();
         let inputs: Vec<Value> = record
             .inputs
             .iter()
@@ -460,6 +481,8 @@ impl Info<'_> {
             "info": self.path.display().to_string(),
             "bytes": file.source().len(),
             "generation": file.generation(),
+            "lost_generation": self.lost.as_ref().and_then(|lost| lost.generation),
+            "notes": notes,
             "format": {"number": FORMAT.to_string(), "note": FORMAT_NOTE},
             "graph": {
                 "nodes": self.graph.nodes(),

@@ -640,12 +640,15 @@ Opening checks neither (it reads only the header and the TOC); verification chec
 both. Verification also checks bytes 128 to 4095 of both header blocks. The other
 block — not the one the file reads from — holds a valid header, or is empty in a file of
 generation 1. Any other block is damaged, or a commit was cut short while it was being
-written, which no reader can tell apart: the newest commit may be lost. When the file reads as
-an older commit than one it holds — the newest table of contents is unusable, or the
-newest header block is not valid while the table it points to is whole and lies past the
-committed end (§ 8) of the older one — verification names the lost generation, the one
-after that of the older commit. In each of these cases what the file reads as may be whole,
-and the file is not intact: verification says both.
+written, which no reader can tell apart: the newest commit may be lost. It is lost too where the
+file holds a whole table of contents past its committed end (§ 8), where only a later commit
+writes, whatever the header blocks say: with two valid blocks, or in a file that reads as
+generation 1 and has an empty one. Verification looks for that table from the end of the file
+back, over the 16 MiB that a table can have, and reads one at most. When a newer table is there,
+or the newest one is unusable, verification names the lost generation, the one after that of the
+commit that it reads. In each of these cases what the file reads as may be whole, and the file is
+not intact: verification says both. Bytes past the committed end that hold no table are those of a
+write that no commit acknowledged (§ 8), and nothing is lost with them.
 
 **A block is checked at its first read.** The first time that a process reads bytes of a section,
 it checks each block that holds one of them against its value, and the page of that value against
@@ -779,11 +782,11 @@ process while it writes, which tests the death of a process only: the page cache
 **A lost write.** A disk that acknowledges a sync and still loses a write before it is outside
 this model. The reader detects most such losses: a lost table of contents fails its hash and the
 reader falls back (§ 7), and a lost part of a section fails the check of its blocks at the first
-read. One loss is
-not detected. If the header block of the newest commit is lost after step 4 returned, the other
-block still holds the previous commit, whole, and the file reads as that commit with no sign
-that a newer one was acknowledged. To detect it, a record of the newest generation outside the
-file would be necessary. `crates/everygraph-format/tests/all/faults.rs` loses each write of a
+read. If the header block of the newest commit is lost after step 4 returned, the other block
+still holds the previous commit, whole, and the file opens as that commit with no error.
+Verification finds the table of the lost commit (§ 7) and says so, until the next commit writes
+over it. A crash after step 1 and before step 3 leaves the same file, and verification says the same.
+`crates/everygraph-format/tests/all/faults.rs` loses each write of a
 run in turn.
 
 ## 9. Compaction
@@ -798,7 +801,9 @@ original is not modified, so a crash during compaction leaves it as it was.
 
 What compaction reclaims is the file's length minus the bytes the newest commit uses
 (the header blocks, every section and the TOC, each with its padding): sections removed
-or replaced, older TOCs, and bytes of writes never committed. A reader can compute it
+or replaced, older TOCs, and bytes of writes never committed. Those can be all that is left of a
+newest commit that was lost (§ 7), so `everygraph compact` refuses such a file unless it is asked
+to go on. A reader can compute it
 from the TOC alone (`Container::reclaimable_bytes`).
 
 ## 10. Versions

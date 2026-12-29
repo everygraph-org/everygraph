@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! `everygraph compact FILE [--drop-results] [--out NEW]` (`docs/api-sketch.md` § 5.1; ADR
+//! `everygraph compact FILE [--drop-results] [--drop-lost] [--out NEW]` (`docs/api-sketch.md` § 5.1; ADR
 //! 0027): a copy of the graph file that holds only what its newest commit uses, or of that
 //! the graph alone.
 //!
@@ -8,7 +8,8 @@
 //! durable; a `FileSink` on `FILE` is held from before the copy starts until the
 //! rename is durable, so no other writer commits to the file that is being replaced,
 //! and a stop at any moment leaves `FILE` as it was (C-1). With `--out NEW`, `FILE` is
-//! not changed.
+//! not changed. A file that lost its newest commit is refused before anything is written, since
+//! no copy holds what is left of that commit; `--drop-lost` goes on.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -25,7 +26,7 @@ use crate::failure::{self, Failure};
 use crate::graph;
 use crate::output;
 use crate::progress::{self, Lines, Phase};
-use crate::render::{counted, size};
+use crate::render::{counted, printable, size};
 use everygraph_host::table::Partial;
 use everygraph_ingest::native;
 
@@ -34,11 +35,13 @@ Write a copy of a graph file that holds only what its newest commit uses, and so
 reclaim the bytes of replaced results.
 
 Usage
-  everygraph compact FILE [--drop-results] [--out NEW] [OPTIONS]
+  everygraph compact FILE [--drop-results] [--drop-lost] [--out NEW] [OPTIONS]
 
 Options
   --drop-results        leave out every kept result: a copy of the graph alone, to
                         give away
+  --drop-lost           of a file that lost its newest commit, copy the one that
+                        is left, without what remains of the lost one
   --out NEW             write the copy to NEW and leave FILE as it is; without it,
                         the copy replaces FILE once it is complete
   --overwrite           replace NEW if it is in the way
@@ -57,6 +60,8 @@ pub(crate) struct Args {
     file: PathBuf,
     #[arg(long)]
     drop_results: bool,
+    #[arg(long)]
+    drop_lost: bool,
     #[arg(long, short = 'o', value_name = "NEW")]
     out: Option<PathBuf>,
     #[arg(long)]
@@ -76,7 +81,7 @@ pub(crate) fn main(args: &Args) -> u8 {
         progress: args.progress,
         ..Common::default()
     };
-    run(&args.file, args.drop_results, &common).unwrap_or_else(|failure| failure.report(args.json))
+    run(&args.file, args, &common).unwrap_or_else(|failure| failure.report(args.json))
 }
 
 /// The copy as it is written, which tells `lines` its bytes.
@@ -111,7 +116,36 @@ impl ByteSink for Copied<'_> {
     }
 }
 
-fn run(path: &Path, drop_results: bool, common: &Common) -> Result<u8, Failure> {
+/// Refuses the file at `path` where it lost its newest commit: a copy would hold nothing of what
+/// is left of it, and in its place would remove it.
+fn refuse_lost(path: &Path) -> Result<(), Failure> {
+    let Some(lost) = graph::lost(path)? else {
+        return Ok(());
+    };
+    let shown = path.display().to_string();
+    let headline = format!(
+        "{} {}: the copy would hold nothing of it.",
+        printable(&shown),
+        graph::has_lost(lost.generation)
+    );
+    let ways = [
+        ("restore a copy", "of the file, to get the lost commit back"),
+        ("--drop-lost", "copy what the file reads as, without it"),
+    ];
+    Err(Failure::new("CorruptFile", headline, failure::DAMAGED)
+        .key("path", shown)
+        .why(
+            lost.notes
+                .iter()
+                .map(|note| format!("What says so: {note}."))
+                .collect(),
+        )
+        .ways(ways.map(|(way, note)| (way.into(), note.into())).into())
+        .on_existing_file())
+}
+
+fn run(path: &Path, args: &Args, common: &Common) -> Result<u8, Failure> {
+    let drop_results = args.drop_results;
     let started = Instant::now();
     // `--out FILE` is in place.
     let out = common.out.as_ref().filter(|out| {
@@ -148,6 +182,9 @@ fn run(path: &Path, drop_results: bool, common: &Common) -> Result<u8, Failure> 
         Some(_) => None,
     };
     let file = graph::container(path)?;
+    if !args.drop_lost {
+        refuse_lost(path)?;
+    }
     let destination = out.cloned().unwrap_or_else(|| path.to_path_buf());
     let partial = everygraph_io::partial(&destination);
     let sink = FileSink::create(&partial).map_err(|e| failure::io("write", &partial, &e))?;

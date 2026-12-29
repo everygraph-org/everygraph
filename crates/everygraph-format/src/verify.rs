@@ -7,9 +7,9 @@
 //! first problem: the [`Report`] lists each one with the section it is in.
 //!
 //! - [`Depth::Quick`] reads what every command reads when it opens a file: the header blocks
-//!   (bytes 128 to 4095 zero; the other block valid, or empty in a file of one commit, else a
-//!   note), the table of contents, the file's length and the table's padding, the names and kinds
-//!   of the adjacency sections, and the record of the graph, with the columns that it names.
+//!   (bytes 128 to 4095 zero), whether the newest commit is lost ([`lost_commit`]), the table of
+//!   contents, the file's length and the table's padding, the names and kinds of the adjacency
+//!   sections, and the record of the graph, with the columns that it names.
 //! - [`Depth::Bytes`] reads every byte: that each section is what was written, with the values
 //!   of its blocks and its padding.
 //! - [`Depth::Deep`] checks the structure too: of every adjacency its index, every record,
@@ -45,7 +45,6 @@ use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
-use everygraph_core::le::u64_at;
 use everygraph_core::{ByteSource, Memory, MemoryKind, ReadError, Reservation, par, widen};
 
 use crate::adjacency::{AdjacencyEvents, FormatError};
@@ -53,15 +52,18 @@ use crate::adjacency::{
     AdjacencyIndex, AdjacencyStats, DegreeProfile, IndexError, MAX_SECTION_BYTES, STATS_HEAP_BYTES,
 };
 use crate::columns::ColumnError;
-use crate::container::layout::{self, Block, HEADER_BLOCK, HEADER_USED, small};
+use crate::container::layout::{HEADER_BLOCK, HEADER_USED, small};
 use crate::container::read::{HASH_CHUNK, check_section};
-use crate::container::{
-    Container, ContainerError, Entry, FORMAT, GRAPH_ADJACENCY, GRAPH_INDEX, Kind, MAX_TOC_BYTES,
-};
+use crate::container::{Container, ContainerError, Entry, GRAPH_ADJACENCY, GRAPH_INDEX, Kind};
 use crate::identity::{
     Bytes, Counts, Pass, SUMMED_EVENTS, Scan, Stop, counts_section, graph_identity, hex, in_lists,
     is_summed, scan, sections_hash, whole,
 };
+
+mod lost;
+
+use lost::header_block;
+pub use lost::{Lost, lost_commit};
 
 /// What the buffers of the structural check are reserved as.
 const PURPOSE: &str = "verify";
@@ -117,9 +119,8 @@ pub struct AdjacencyFacts {
 pub struct Report {
     /// The generation the file reads as; `None` when it could not be opened.
     pub generation: Option<u64>,
-    /// A newer commit that the file holds but that cannot be read, so that the file
-    /// reads as [`generation`](Self::generation): its table of contents is damaged, or
-    /// its header block is damaged or was cut short while it was written. A note says which.
+    /// A newer commit that the file holds a part of but that cannot be read, so that the file
+    /// reads as [`generation`](Self::generation) ([`lost_commit`]). A note says why.
     pub lost_generation: Option<u64>,
     /// Sections in the table of contents.
     pub sections: usize,
@@ -167,13 +168,6 @@ impl Report {
         self.problems.push(Problem {
             section: section.map(str::to_owned),
             what: what.into(),
-        });
-    }
-
-    fn note(&mut self, what: String) {
-        self.notes.push(Problem {
-            section: None,
-            what,
         });
     }
 }
@@ -234,48 +228,31 @@ fn check_records<S: ByteSource>(file: &Container<S>, report: &mut Report) -> Res
     Ok(())
 }
 
-/// The header blocks, the fallback state, the file's length and the table's padding.
+/// The newest commit, whether it is lost; the header blocks, the file's length and the table's
+/// padding.
 fn check_commit<S: ByteSource>(file: &Container<S>, report: &mut Report) -> Result<(), ReadError> {
     let source = file.source();
-    report.lost_generation = file.recovered_from();
-    if let Some(lost) = report.lost_generation {
-        report.note(format!(
-            "the table of contents of generation {lost} cannot be read: it is damaged, or the \
-             file was cut short"
-        ));
+    if let Some(lost) = lost_commit(file)? {
+        report.lost_generation = lost.generation;
+        report.notes = (lost.notes.into_iter())
+            .map(|what| Problem {
+                section: None,
+                what,
+            })
+            .collect();
     }
-    for index in 0..2u32 {
+    for index in 0..2 {
         if file.unreadable_block() == Some(index) {
             report.problem(None, format!("header block {index} cannot be read"));
             continue;
         }
-        let start = u64::from(index) * HEADER_BLOCK as u64;
-        let end = (start + HEADER_BLOCK as u64).min(source.len());
-        let mut block = vec![0u8; small(end.saturating_sub(start))];
-        source.read_at(start, &mut block)?;
-        let (head, rest) = block.split_at(HEADER_USED.min(block.len()));
         // No commit writes there (spec § 2).
-        if rest.iter().any(|&b| b != 0) {
+        let block = header_block(source, index, HEADER_BLOCK)?;
+        if block.iter().skip(HEADER_USED).any(|&b| b != 0) {
             report.problem(
                 None,
                 format!("header block {index}: bytes 128 to 4095 are not zero"),
             );
-        }
-        match layout::decode_header(head, index, FORMAT) {
-            Block::Valid(_) => {}
-            // The first commit leaves the other block empty, and each later one has two.
-            Block::Absent if file.generation() == 1 && head.iter().all(|&b| b == 0) => {}
-            // Not the block the file reads from (that one is valid): a commit cut short
-            // leaves any bytes here, and the next commit writes the block whole (§ 8).
-            _ => {
-                report.note(format!(
-                    "header block {index} holds no valid header: it is damaged, or a commit was \
-                     cut short"
-                ));
-                if points_to_newer_table(file, head)? {
-                    report.lost_generation = file.generation().checked_add(1);
-                }
-            }
         }
     }
     let header = file.header();
@@ -293,31 +270,6 @@ fn check_commit<S: ByteSource>(file: &Container<S>, report: &mut Report) -> Resu
         report.problem(None, "the padding after the table of contents is not zero");
     }
     Ok(())
-}
-
-/// Whether the table of contents that an invalid header block `head` points to is that of
-/// the commit after the one `file` reads as: it lies past that commit's end, where only a
-/// later commit writes (spec § 8), and matches its hash. Its sections and its table are
-/// whole, so its block alone lost it. The block's other fields may be the damaged ones:
-/// its magic is not asked for, nor its generation, which is the next one by the protocol.
-fn points_to_newer_table<S: ByteSource>(
-    file: &Container<S>,
-    head: &[u8],
-) -> Result<bool, ReadError> {
-    let source = file.source();
-    if head.len() < HEADER_USED {
-        return Ok(false);
-    }
-    let (offset, len) = (u64_at(head, 48), u64_at(head, 56));
-    let fits = offset
-        .checked_add(len)
-        .is_some_and(|end| end <= source.len());
-    if offset < file.committed_len() || len > MAX_TOC_BYTES || !fits {
-        return Ok(false);
-    }
-    let mut toc = vec![0u8; small(len)];
-    source.read_at(offset, &mut toc)?;
-    Ok(blake3::hash(&toc).as_bytes()[..] == head[64..96])
 }
 
 /// Whether bytes `start..end` of `source` are zero (a range of at most one block).
