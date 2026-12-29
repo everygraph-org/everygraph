@@ -53,7 +53,9 @@
 //!   until its checkpoint, or its peak when it has none, does not fit the budget on more.
 //!   A scan whose stream does not fit on them reads the map on them rather than streaming on
 //!   fewer (ADR 0031, step 2, gives the measurement it rests on), but for a run that goes to
-//!   its checkpoint: it reads as the plan that needs least, on the fewest threads.
+//!   its checkpoint: it reads as the plan that needs least, on the fewest threads. It goes
+//!   there only on more threads than a plan that ends whatever the run counts: so a larger
+//!   budget never takes a thread away.
 //! - **The form of a view** ([`view_form`]): a mask, or materialized when the work reads
 //!   its lists more than once and the copy fits (ADR 0010). Either gives the same bits.
 //! - **A kept result** (`run::kept`): served from the file in place of the kernel, by
@@ -134,6 +136,7 @@ mod build;
 mod choose;
 mod cost;
 mod document;
+mod fixed;
 mod measured;
 mod read_mode;
 mod refusal;
@@ -156,7 +159,8 @@ pub use choose::Supply;
 use choose::{Supplies, choose, out_lists_alone, reads_kept};
 pub use cost::advice;
 pub use document::{rounded, rounded_down};
-pub use read_mode::{Passes, ReadAgain};
+pub use fixed::Fixed;
+pub use read_mode::{Passes, ReadAgain, opened_files};
 use read_mode::{ReadWhy, Resident};
 use refusal::NamedBudget;
 pub use refusal::{
@@ -314,13 +318,20 @@ pub fn plan(
             force,
             ..request.clone()
         };
-        plan = fall(plan.threads, &|threads| Plan {
+        let there = fall(plan.threads, &|threads| Plan {
             budget_from,
             threads_from,
             request: request.clone(),
             read_why: least.read_why,
             ..choose(call, graph, machine, &so, budget, threads, true)
         });
+        // One that ends whatever it counts, on as many threads or more, is the plan of a
+        // smaller budget: a larger one does not lose it.
+        let mut ends = (there.threads.get()..=plan.threads.get())
+            .rev()
+            .filter_map(NonZeroUsize::new)
+            .flat_map(|t| [at(t, false), at(t, true)]);
+        plan = ends.find(|p| p.band() == Band::Run).unwrap_or(there);
     }
     if plan.counting_bytes() > budget {
         // The refused plan is the one on the threads the call would take, whatever

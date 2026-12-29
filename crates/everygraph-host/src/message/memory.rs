@@ -3,7 +3,7 @@
 //! The messages of memory: a budget that cannot hold a step, the process or a
 //! command, and a budget above the machine.
 
-use everygraph_core::{FileBytes, SystemMemory, reserve};
+use everygraph_core::{FileBytes, reserve};
 use everygraph_engine::planner::rounded_down;
 use everygraph_io::{PeakKind, ProcessPeak};
 use serde_json::Value;
@@ -11,7 +11,7 @@ use serde_json::Value;
 use super::engine::{apart, more_than_machine};
 use super::{Call, MEMORY_VARIABLE, Message, Way};
 use crate::render::Surface;
-use crate::text::{command, counted, parse_size, rough_size, size, typed};
+use crate::text::{command, parse_size, rough_size, size, typed};
 
 /// The note of a process that peaked at `peak`, as its system counts it, above its
 /// `budget`, in which the run held `held` at most, as its ledger counts it: the rest are
@@ -100,25 +100,6 @@ pub struct Shortfall<'a> {
     pub held_elsewhere: Option<(u64, u64)>,
     /// `checkpoint` when the run had started (P-22).
     pub when: Option<&'a str>,
-    /// What the subject needs and why the default budget is 0, when the budget is the
-    /// default and that is why it is too small ([`default_zero`]): it stands in place
-    /// of the figures of `needs` and `budget`.
-    pub default: Option<&'a str>,
-}
-
-/// Why the default budget is 0 on `threads` threads, on a system that states `memory`
-/// (P-11, `SystemMemory::default_budget`), or `None` when it is not 0.
-#[must_use]
-pub fn default_zero(memory: &SystemMemory, threads: usize) -> Option<String> {
-    (memory.default_budget(threads) == 0).then(|| {
-        format!(
-            "{} for the process's reserve on {}. The default budget is 0 B: the {} free \
-             now is less than the process's reserve",
-            size(reserve(threads, FileBytes::NONE, 0)),
-            counted(threads as u64, "thread", "threads"),
-            rough_size(memory.available()),
-        )
-    })
 }
 
 /// A step that the budget cannot hold (P-13 to P-15), on `surface`; `call` is the call
@@ -150,22 +131,20 @@ fn refused_step(surface: Surface, s: &Shortfall<'_>, way: Way) -> Message {
     let (headline, why) = match surface {
         Surface::Command => (
             "Not enough memory for this step.".to_owned(),
-            {
-                // At a default that says why it is too small, the reason stands in
-                // the sentence, with the one figure P-11's rule uses.
-                let (needs, budget) = match s.default {
-                    Some(why) => (format!("{} needs {why}.", s.subject), None),
-                    None => (
-                        format!("{} needs {} for {}.", s.subject, size(s.needs), s.step),
-                        Some(format!(
-                            "The budget is {}, and {} of it was left.",
-                            size(s.budget),
-                            size(s.available)
-                        )),
-                    ),
-                };
-                [Some(needs), budget, held]
-            }
+            [
+                Some(format!(
+                    "{} needs {} for {}.",
+                    s.subject,
+                    size(s.needs),
+                    s.step
+                )),
+                Some(format!(
+                    "The budget is {}, and {} of it was left.",
+                    size(s.budget),
+                    size(s.available)
+                )),
+                held,
+            ]
             .into_iter()
             .flatten()
             .collect(),
@@ -372,85 +351,12 @@ pub fn process(surface: Surface, s: &Shortfall<'_>) -> Message {
             way.python = format!("{MEMORY_VARIABLE}={typed}");
         }
     }
-    // What is left of the budget says nothing here: nothing was spent before. A default of
-    // 0 says its reason in the sentence instead.
-    if s.default.is_none() {
-        let reserve = "It is what the process itself takes, whatever it does.".to_owned();
-        match surface {
-            Surface::Command => message.why.truncate(1),
-            Surface::Python => message.why.clear(),
-        }
-        message.why.push(reserve);
+    // What is left of the budget says nothing here: nothing was spent before.
+    match surface {
+        Surface::Command => message.why.truncate(1),
+        Surface::Python => message.why.clear(),
     }
+    let reserve = "It is what the process itself takes, whatever it does.";
+    message.why.push(reserve.to_owned());
     message.key("smallest_budget_bytes", smallest)
-}
-
-/// The reserve of a command that does not plan (`info`, `export`, `verify`), which its
-/// budget cannot hold (P-21): the process, the command's threads, and the page tables
-/// and the page cache's index of its mapped file.
-#[derive(Clone, Copy, Debug)]
-pub struct Reserve<'a> {
-    /// The reserve on the command's threads.
-    pub needs: u64,
-    /// The reserve on one thread.
-    pub on_one: u64,
-    /// The command's threads.
-    pub threads: usize,
-    /// The budget.
-    pub budget: u64,
-    /// The machine's memory in all, if known.
-    pub machine: Option<u64>,
-    /// Why the budget, the default, is 0 ([`default_zero`]).
-    pub default: Option<&'a str>,
-}
-
-/// The refusal of a command whose budget does not hold its reserve, on the command line.
-/// The command does not plan: the reserve is a lower bound, not the smallest budget that
-/// works, so `smallest_budget_bytes` is null and the way says "at least". On one thread
-/// the words are those of the process's own reserve ([`process`]). On more, the reserve
-/// is said with its threads, and one thread is the first way forward where the machine
-/// has its reserve: with its budget, or alone when the budget given holds it.
-#[must_use]
-pub fn below_reserve(r: &Reserve<'_>) -> Message {
-    let shortfall = Shortfall {
-        subject: "Everygraph",
-        step: "the process itself",
-        needs: r.needs,
-        available: r.budget,
-        budget: r.budget,
-        machine: r.machine,
-        scratch_in_memory: false,
-        held_elsewhere: None,
-        when: None,
-        default: r.default,
-    };
-    let mut message = process(Surface::Command, &shortfall);
-    if r.threads > 1 {
-        let on = counted(r.threads as u64, "thread", "threads");
-        message.why = vec![match r.default {
-            Some(why) => format!("Everygraph needs {why}."),
-            None => format!(
-                "Everygraph needs {} for the process's reserve on {on}. The budget is {}.",
-                size(r.needs),
-                size(r.budget)
-            ),
-        }];
-        let memory = |budget: &str, threads: &str, bytes: u64| {
-            Way::new(&format!("--memory {budget}{threads}"), "", AT_LEAST).needs(bytes)
-        };
-        let [on_one, on_all] =
-            [r.on_one, r.needs].map(|bytes| offered(for_the_process(bytes), r.machine));
-        message.ways = match &on_one {
-            Ok(_) if r.budget >= r.on_one => {
-                let note = format!("the least it needs on 1 thread is {}", size(r.on_one));
-                vec![Way::new("--threads 1", "", &note).needs(r.on_one)]
-            }
-            Ok(budget) => vec![memory(budget, " --threads 1", r.on_one)],
-            Err(machine) => vec![Way::phrase(machine, "")],
-        };
-        if let (Ok(_), Ok(budget)) = (on_one, on_all) {
-            message.ways.push(memory(&budget, "", r.needs));
-        }
-    }
-    message.key("smallest_budget_bytes", Value::Null)
 }

@@ -51,6 +51,10 @@ pub struct Building {
     pub readers: u64,
     /// Its passes over the lists it reads, in order.
     pub passes: Vec<Pass>,
+    /// The bytes of the largest value that its bodies add up ([`Stage::adds`]).
+    ///
+    /// [`Stage::adds`]: super::Stage::adds
+    pub adds: u64,
     /// What the representation holds once built.
     pub held: Holder,
 }

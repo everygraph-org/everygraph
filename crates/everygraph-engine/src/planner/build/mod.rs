@@ -25,10 +25,11 @@
 //! - At its cut, where it has counted the input's distinct identifiers and the items of
 //!   each node ([`BuildPlan::counted`]): its claim is lowered to the plan of what it
 //!   counted, or it is refused with the exact smallest budget ([`Checkpoint`]).
-//! - The transposition that writes the in-adjacency of a directed graph counts its own
-//!   items once the out-adjacency is written: its cut ([`BuildPlan::transposed`]) is where
-//!   the claim is lowered or the exact smallest budget is named. Until then the build keeps
-//!   its claim, and a refusal at the first cut names the least the out-adjacency needs.
+//! - The transposition that writes the in-adjacency of a directed graph has a cut of its own
+//!   once the out-adjacency is written ([`BuildPlan::transposed`]), and the build keeps its
+//!   claim until then. Where repeated edges are one pair, only the out-adjacency tells how
+//!   many there are: a refusal at the first cut then names the least that the out-adjacency
+//!   needs, and the second cut has the exact smallest budget.
 //!
 //! Its plan document ([`BuildPlan::to_json`]) is the plan document of every call, with
 //! what [`BuildSite`] says of its input, its scratch and its output.
@@ -157,7 +158,8 @@ pub fn build(
         (Some((bytes, _)), _) => bytes,
         (None, Some(m)) => m.default_budget(asked.get()),
         // Where the system reports no memory figure, the default is the least the build
-        // needs on its threads: it is admitted there, and its cut decides it.
+        // needs on its threads, and each checkpoint raises it to what it finds
+        // ([`BuildPlan::again`]).
         (None, None) => smallest(0, u64::MAX, &|b| plan_at(asked, b)).budget,
     };
     let budget = request.room.map_or(budget, |room| budget.min(room));
@@ -239,12 +241,14 @@ fn choose(
     budget: u64,
     threads: NonZeroUsize,
 ) -> BuildPlan {
-    let needs = |options: &BuildOptions, ledger| build::needs(&input.sample, options, ledger);
+    let needs = |options: &BuildOptions, ledger| {
+        build::needs(&input.sample, options, ledger, machine.pages)
+    };
     let kept = planned(input, machine, request, budget, threads, &needs);
     if kept.holds() {
         return kept;
     }
-    let given_back = |options: &BuildOptions, _| build::needs(&input.sample, options, 0);
+    let given_back = |options: &BuildOptions, _| needs(options, 0);
     planned(input, machine, request, budget, threads, &given_back)
 }
 
@@ -544,14 +548,20 @@ impl BuildPlan {
 
     /// The build planned again by `plan_at` at a checkpoint that it reached on `threads`
     /// threads ([`decide`]). A budget it names passes the earlier checkpoints: this one
-    /// passed them on some threads, and one thread needs no more there.
+    /// passed them on some threads, and one thread needs no more there. Where neither a user
+    /// nor the system's memory gave the budget, it is what the build is found to need.
     fn again(
         &self,
         threads: NonZeroUsize,
         named: NamedBudget,
         plan_at: &dyn Fn(NonZeroUsize, u64) -> Self,
     ) -> Self {
-        let from = (threads, self.budget, self.all_need);
+        let budget = if self.request.memory.is_none() && self.machine.memory.is_none() {
+            smallest(self.budget - 1, u64::MAX, &|b| plan_at(threads, b)).budget
+        } else {
+            self.budget
+        };
+        let from = (threads, budget, self.all_need);
         decide(self.threads_asked(), from, Some(named), plan_at)
     }
 
@@ -565,10 +575,10 @@ impl BuildPlan {
     pub fn counted(&self, cut: &Cut<'_>) -> Self {
         let (input, machine, request) = (&self.input, &self.machine, &self.request);
         let threads = cut.resources().threads;
-        let named = if cut.in_adjacency() {
-            NamedBudget::OutAdjacency
-        } else {
+        let named = if cut.counts_all() {
             NamedBudget::Exact
+        } else {
+            NamedBudget::OutAdjacency
         };
         self.again(threads, named, &|on, budget| {
             let with = |rows| {

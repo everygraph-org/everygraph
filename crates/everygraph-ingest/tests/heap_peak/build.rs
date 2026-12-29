@@ -10,20 +10,11 @@ use everygraph_core::widen;
 use crate::support::dictionary::{Files, splitmix};
 use crate::{alone, counting, ledger, scope};
 
-/// What a build on `threads` threads may hold without a reservation. Small vectors of the
-/// control flow and of the file's metadata: at most 15 KiB on one thread (exploratory),
-/// about twice that here. And the pools: each part of a build runs in a pool of its own,
-/// up to 8 KiB a thread, with the vectors of its tasks, and one can still end while the
-/// next starts (exploratory: at most 146 KiB on 4 threads). The reserve beside the
-/// ledger, 2 MiB a thread, is for these.
-pub(crate) fn unreserved(threads: usize) -> u64 {
-    let pools = if threads > 1 {
-        widen(threads) * (40 << 10)
-    } else {
-        0
-    };
-    (32 << 10) + pools
-}
+/// What a build may hold without a reservation, on any number of threads: small vectors of
+/// the control flow and of the file's metadata, at most 15 KiB (exploratory), and about twice
+/// that here. The parts of a build run on the threads of its caller (`par::with_threads`): a
+/// pool for each part would leave 2 KiB a thread of each, which the next ones free.
+pub(crate) const UNRESERVED: u64 = 32 << 10;
 
 /// The tallies of a first pass hold no more heap than the plan counts for them
 /// (`build::needs::tallies_bytes`): each block's counts, the first problems kept, the
@@ -268,6 +259,7 @@ fn untracked_heap(build: &Build, text: &str) -> (Vec<(&'static str, u64)>, Vec<S
                 .unwrap(),
             &options,
             u64::MAX,
+            Pages::HEAP.rounding(),
         );
         // The least of the plan: its largest stage, each holder at its least.
         let least = needs
@@ -311,7 +303,7 @@ fn untracked_heap(build: &Build, text: &str) -> (Vec<(&'static str, u64)>, Vec<S
 }
 
 /// Every reservation of a build covers the heap it is for: in every phase, the heap the
-/// build holds beyond its ledger stays within [`unreserved`], over builds that reach
+/// build holds beyond its ledger stays within [`UNRESERVED`], over builds that reach
 /// each sizing rule of the crate (text blocks, the dictionary, spills, the buckets, the
 /// columns of an edge, the transposition, the statistics, the events) and the sizes of
 /// the format's sections they hold; and so does `verify --deep` of the file built. A rule that reserves less than its buffer holds
@@ -418,8 +410,8 @@ fn every_reservation_of_a_build_covers_its_heap() {
         // Neither a weight nor a time, whose metadata is most of the unreserved vectors:
         // the bucket directory alone would pass this.
         let most = match build.ledger {
-            Some(_) => unreserved(build.threads) / 2,
-            None => unreserved(build.threads),
+            Some(_) => UNRESERVED / 2,
+            None => UNRESERVED,
         };
         failures.extend(
             phases
@@ -533,7 +525,7 @@ fn the_transposition_in_a_small_ledger_holds_no_heap_beyond_it() {
         }
         for (phase, beyond) in phases {
             assert!(
-                beyond <= unreserved(case.threads),
+                beyond <= UNRESERVED,
                 "a ledger of {limit}: {beyond} B beyond it in {phase}"
             );
         }
@@ -566,14 +558,14 @@ fn the_transposition_in_a_small_ledger_holds_no_heap_beyond_it() {
     }
 }
 
-/// A build at the least its cut names holds no heap beyond its ledger: the plan of what
-/// it counted (`everygraph_ingest::build::Cut::needs`, with the mapped rows kept where they
-/// fit) is the least ledger in which each of its stages from the counting on holds no
-/// more, and at that ledger the heap the build holds beyond what it reserved stays within
-/// [`unreserved`] in every phase, while one byte less is refused at the cut. Where the build needs more before
-/// its cut (the dictionary), the ledger is the
-/// smallest from there that reaches the cut. Directed builds leave out the in-adjacency,
-/// whose transposition makes a cut of its own.
+/// A build at the least its cut names holds no heap beyond its ledger: the plan of what it
+/// counted (`everygraph_ingest::build::Cut::needs`, with the mapped rows kept where they
+/// fit) is the least ledger in which each of its stages from the counting on holds no more,
+/// and at that ledger the heap the build holds beyond what it reserved stays within
+/// [`UNRESERVED`] in every phase, while one byte less is refused at the cut. Where the
+/// build needs more before its cut (the dictionary), the ledger is the smallest from there
+/// that reaches the cut. Directed builds leave out the in-adjacency, whose transposition
+/// makes a cut of its own.
 #[test]
 fn a_build_at_the_least_of_its_cut_holds_no_heap_beyond_its_ledger() {
     let _alone = alone();
@@ -697,7 +689,7 @@ fn a_build_at_the_least_of_its_cut_holds_no_heap_beyond_its_ledger() {
         );
         for (phase, beyond) in phases {
             assert!(
-                beyond <= unreserved(threads),
+                beyond <= UNRESERVED,
                 "{text_keys} {directed} {threads}: {beyond} B beyond the ledger in {phase}"
             );
         }

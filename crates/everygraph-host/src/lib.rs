@@ -47,13 +47,14 @@ use everygraph_core::{
 };
 use everygraph_format::adjacency::AdjacencyEvents;
 use everygraph_format::container::{Container, ContainerError, Provenance, Section, Writer};
-use everygraph_ingest::graph::{Graph, OpenError, Stats};
+use everygraph_ingest::build::OUT_DATA;
+use everygraph_ingest::graph::{Graph, OpenError, Opening, Stats};
 use everygraph_io::{FileRange, FileSink, FileSource, MmapSource};
 use everygraph_kernels::edge_map::Error as KernelError;
 use everygraph_kernels::operation::Representation;
 
 use everygraph_engine::hints::Hints;
-use everygraph_engine::planner::{self, Keep, Machine, Plan, Refusal, Request};
+use everygraph_engine::planner::{self, Fixed, Keep, Machine, Plan, Refusal, Request};
 use everygraph_engine::run::{self, Call, FileAdjacency, RunError, Session, Table};
 use everygraph_engine::weights::PairColumns;
 
@@ -200,6 +201,57 @@ fn test_page(text: &str, real: everygraph_core::Rounding) -> Option<everygraph_c
     let page = text.parse::<u64>().ok()?;
     (page.is_power_of_two() && (real.page..=large).contains(&page))
         .then_some(everygraph_core::Rounding { from: large, page })
+}
+
+/// What a command opens of a graph file, beside the index of each adjacency.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Opens {
+    /// What its calls are planned from ([`GraphFile::open`]).
+    pub calls: bool,
+    /// The identifiers of its nodes ([`Graph::dictionary`]).
+    pub identifiers: bool,
+    /// The most bytes that the sets of nodes of its call take while they are read, and those
+    /// that they then hold.
+    pub sets: (u64, u64),
+    /// The number of events of its entries ([`Graph::events`]).
+    pub events: bool,
+}
+
+impl Opens {
+    /// What opening `file` takes, in the order that the commands open it.
+    pub fn opening<S: ByteSource>(self, file: &Container<S>) -> Opening {
+        let mut opening = Opening::default().graph(file);
+        if self.calls {
+            let (most, kept) = PairColumns::opening(file);
+            opening = opening.stats(file).with("weight columns", most, kept);
+        }
+        if self.identifiers {
+            opening = opening.identifiers(file);
+        }
+        opening = opening.with("set of nodes", self.sets.0, self.sets.1);
+        if self.events {
+            opening = opening.events(file);
+        }
+        opening
+    }
+
+    /// The opening of `file` as the planner refuses it: for `operation`, what asks for it, a
+    /// file or a graph `in_memory`. With `run`, the operation is planned once the graph is
+    /// open, and may need more.
+    pub fn planned<S: ByteSource>(
+        self,
+        file: &Container<S>,
+        (operation, run): (&'static str, bool),
+        in_memory: bool,
+    ) -> Fixed {
+        let data = file.get(OUT_DATA).map_or(0, |entry| entry.len);
+        Fixed {
+            operation,
+            holds: self.opening(file).most().to_vec(),
+            files: planner::opened_files(file.source().len(), data, in_memory),
+            opens: run,
+        }
+    }
 }
 
 /// A graph opened for calls: the graph of a `.eg` file, or of bytes in memory.

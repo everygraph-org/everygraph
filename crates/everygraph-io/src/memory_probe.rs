@@ -118,6 +118,9 @@ impl MemoryProbe for SystemMemoryProbe {
             None => (None, None),
         };
         let memory = SystemMemory::new(total, available, limit, limit_available);
+        let resident = read_optional(&self.proc.join("self/status"))?;
+        let resident = resident.and_then(|status| anonymous(&status).ok());
+        let memory = memory.with_resident(resident.unwrap_or(0));
         if limit.is_none() {
             return Ok(memory);
         }
@@ -379,6 +382,12 @@ impl PeakKind {
             Self::Commit => "peak commit",
         }
     }
+}
+
+/// The process's own anonymous memory, from its `/proc/self/status`.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) fn anonymous(status: &str) -> io::Result<u64> {
+    kib_field(status, "/proc/self/status", "RssAnon")
 }
 
 /// The process's peak so far ([`ProcessPeak`]); `None` where the system does not say or
@@ -737,12 +746,14 @@ mod tests {
         root.write("cgroup/outer/inner/memory.max", &format!("{}\n", 2 * GIB));
         root.write("cgroup/outer/memory.max", &format!("{}\n", 4 * GIB));
         root.write("cgroup/outer/memory.current", &format!("{GIB}\n"));
+        root.write("proc/self/status", "VmRSS: 900 kB\nRssAnon:\t     700 kB\n");
         let refused = root.0.join("cgroup/outer/inner/memory.max");
         fs::set_permissions(&refused, fs::Permissions::from_mode(0o000)).unwrap();
         let memory = root.probe().unwrap();
         assert_eq!(memory.machine_total, 65_536_000 * 1024);
         assert_eq!(memory.limit, Some(4 * GIB));
         assert_eq!(memory.limit_available, Some(3 * GIB));
+        assert_eq!(memory.resident, 700 * 1024);
     }
 
     #[test]

@@ -1672,7 +1672,7 @@ An option means on every command what § 2.4 says of its parameter.
 | Option | Python | On |
 |---|---|---|
 | `--memory SIZE`, `-m` | `memory=` | `ingest`, `run`, `explain`, `export` |
-| `--threads N`, `-t` | `threads=` | `ingest`, `run`, `explain`, `export` |
+| `--threads N`, `-t` | `threads=` | `ingest`, `run`, `explain` |
 | `--out FILE`, `-o` | `out=`, `t.write()`, `g.save()`, `m.export()` | `ingest`, `run`, `explain` (which plans it), `export`, `compact` |
 | `--overwrite` | `overwrite=True` | `ingest`, `run`, `export`, `compact` |
 | `--dry-run` | `dry_run=True`, `g.explain()` | `ingest`, `run` |

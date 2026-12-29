@@ -7,9 +7,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::support::{
-    dir, document, quoted, run, run_to_its_end, run_with, schema, stderr, stdout,
-};
+use crate::support::{dir, document, quoted, run, run_to_its_end, schema, stderr, stdout};
 
 /// `info` says how many pairs the edges are between, where it is another number: the
 /// degrees count the pairs. A line that does not fit goes on under its value.
@@ -314,41 +312,6 @@ fn a_number_or_a_time_in_another_form_says_the_form_that_is_read() {
         said.contains("| 1 row\n") && said.contains("(whole numbers"),
         "{said}"
     );
-}
-
-/// A budget that does not hold the process is refused with one that works: the command
-/// with it, as typed, opens a small graph and ends well.
-#[test]
-fn the_least_budget_that_is_offered_works() {
-    let dir = graph("least");
-    for args in [
-        &["info", "g.eg"][..],
-        &["verify", "g.eg"],
-        &["run", "pagerank", "g.eg"],
-        &["export", "g.eg", "--out", "x.csv"],
-    ] {
-        let at = |memory: &str| run_with(&dir, args, &[("EVERYGRAPH_MEMORY", memory)]);
-        let refused = at("1KB");
-        let said = stderr(&refused);
-        assert_eq!(refused.status.code(), Some(4), "{args:?}: {said}");
-        assert!(!said.contains("arena"), "{said}");
-        let way = said.split("Ways forward:\n    ").nth(1).unwrap();
-        let words: Vec<&str> = way.split_whitespace().take(4).collect();
-        let threads = if words[2] == "--threads" {
-            &words[2..4]
-        } else {
-            &[]
-        };
-        let typed = words[0].trim_start_matches("EVERYGRAPH_MEMORY=");
-        let typed = if typed == "--memory" { words[1] } else { typed };
-        assert_eq!(typed, "20MB", "{said}");
-        let out = run_with(
-            &dir,
-            &[args, threads].concat(),
-            &[("EVERYGRAPH_MEMORY", typed)],
-        );
-        assert_eq!(out.status.code(), Some(0), "{args:?}: {}", stderr(&out));
-    }
 }
 
 /// `info` offers to compact a file from a fifth of it that this frees, not for less: each

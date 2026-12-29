@@ -110,22 +110,34 @@ fn a_stream_reads_direct_only_when_the_page_cache_can_neither_keep_nor_hold_the_
         stored: disk(Some(0)),
         ..s.graph()
     };
-    let less = SystemMemory::new(1 << 40, peak(&cold, streamed) + data, None, None);
-    let crowded = |elsewhere| {
+    let holds = peak(&cold, streamed) + data;
+    let on = |available, elsewhere, resident| {
         let request = Request {
             elsewhere,
             ..request(budget, streamed)
         };
         let machine = Machine {
-            memory: Some(less),
+            memory: Some(SystemMemory::new(1 << 40, available, None, None).with_resident(resident)),
             ..machine()
         };
         planner::plan(&op, &cold, &machine, &request)
             .unwrap()
             .read_mode()
     };
-    assert_eq!(crowded(0), ReadMode::Buffered);
-    assert_eq!(crowded(1), ReadMode::Direct);
+    let beside = |elsewhere, resident| on(holds, elsewhere, resident);
+    assert_eq!(beside(0, 0), ReadMode::Buffered);
+    assert_eq!(beside(1, 0), ReadMode::Direct);
+    // What the ledger holds in physical pages is out of the memory available already, and
+    // counts once: the process, its open graph and its other calls. What the process holds
+    // beyond its ledger makes no room.
+    let own = PROCESS_RESERVE + cold.held;
+    let others = 1 << 30;
+    assert_eq!(beside(others, others), ReadMode::Buffered);
+    assert_eq!(beside(others, others - 1), ReadMode::Direct);
+    assert_eq!(beside(others + own, others + own), ReadMode::Buffered);
+    assert_eq!(beside(others + own + 1, others + own), ReadMode::Direct);
+    assert_eq!(on(holds - own, others, 1 << 40), ReadMode::Buffered);
+    assert_eq!(on(holds - own - 1, others, 1 << 40), ReadMode::Direct);
     // A one-pass operation follows the same rule as one of many passes.
     let one_pass = |free: u64| {
         let force = streamed;

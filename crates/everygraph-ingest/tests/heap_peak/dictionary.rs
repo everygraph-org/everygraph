@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 
 use everygraph_core::widen;
-use everygraph_core::{Budget, ByteSource};
+use everygraph_core::{Budget, ByteSource, Pages, Rounding};
 use everygraph_ingest::ids::{
     Batches, BuildOptions, Dictionary, DictionaryError, IdColumnType, IdOrder, KeySource, Keys,
     MAX_KEY_BYTES, build_dictionary,
@@ -198,16 +198,48 @@ impl KeySource for Long {
     }
 }
 
-/// Builds the dictionary of `source` under a counting ledger of `budget` bytes (the kind
-/// detected), searches it by prefix, looks every key of the input up and checks it as
-/// `verify --deep` does; then renumbers it, each id to the one after it, and checks the
-/// result: returns the heap held beyond the ledger, by phase.
+/// `n` keys of `width` bytes, each once.
+struct Each {
+    n: u64,
+    width: usize,
+}
+
+impl KeySource for Each {
+    fn column(&self) -> IdColumnType {
+        IdColumnType::Utf8
+    }
+    fn chunks(&self) -> usize {
+        usize::try_from(self.n.div_ceil(1 << 14)).unwrap()
+    }
+    fn read_chunk(&self, chunk: usize, f: &mut Batches<'_>) -> Result<(), DictionaryError> {
+        let start = widen(chunk) << 14;
+        for i in start..(start + (1 << 14)).min(self.n) {
+            let key = format!("u{i:0>digits$}", digits = self.width - 1);
+            f(i, &[one(key.as_bytes(), &key.len())])?;
+        }
+        Ok(())
+    }
+}
+
+/// The largest pages of a system that Everygraph runs on: a block of 128 KiB or more holds
+/// whole ones.
+fn large_pages() -> Rounding {
+    Rounding {
+        from: 128 << 10,
+        page: 64 << 10,
+    }
+}
+
+/// Builds the dictionary of `source` under a counting ledger of `budget` bytes in
+/// [`large_pages`] (the kind detected), searches it by prefix, looks every key of the input
+/// up and checks it as `verify --deep` does; then renumbers it, each id to the one after
+/// it, and checks the result: returns the heap held beyond the ledger, by phase.
 fn untracked_in_dictionary(source: &dyn KeySource, budget: u64) -> Vec<(&'static str, u64)> {
     let scratch = Files::new(
         std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
             .join(format!("heap-{}-dictionary", std::process::id())),
     );
-    let ledger = ledger::Ledger::new(Some(budget), everygraph_core::Pages::HEAP, None);
+    let ledger = ledger::Ledger::new(Some(budget), Pages::HEAP.with_rounding(large_pages), None);
     let options = BuildOptions::default();
     counting::start();
     let built = build_dictionary(source, &options, &ledger, &scratch).unwrap();
@@ -239,13 +271,14 @@ fn untracked_in_dictionary(source: &dyn KeySource, budget: u64) -> Vec<(&'static
     phases
 }
 
-/// Every reservation of a dictionary build covers its heap: the heap held beyond the
-/// ledger stays within a few KiB at every allocation, in every phase, on short keys
-/// (more than 2^20 of them, spilled, and 2^17 of them, renumbered in one range), on keys up to one byte above the longest allowed
-/// and on fixed-width keys; on integers the bitmap holds, as bitmaps (from 0, kept),
-/// as tables (1,000 apart) and as one table and one group a key (2^25 apart), both
-/// hashed from it; and so do the prefix index, the look-ups, the check of every key and
-/// the renumbering that follow.
+/// Every reservation of a dictionary build covers its heap, its blocks as whole pages: the
+/// heap held beyond the ledger stays within a few KiB at every allocation, in every phase,
+/// on short keys (one more than 2^20 of them, spilled, for which the set of the ids that a
+/// renumbering has seen is just above a whole page, and 2^17 of them, renumbered in one
+/// range), on keys up to one byte above the longest allowed and on fixed-width keys; on
+/// integers the bitmap holds, as bitmaps (from 0, kept), as tables (1,000 apart) and as one
+/// table and one group a key (2^25 apart), both hashed from it; and so do the prefix index,
+/// the look-ups, the check of every key and the renumbering that follow.
 #[test]
 fn every_reservation_of_a_dictionary_covers_its_heap() {
     let _alone = alone();
@@ -270,14 +303,17 @@ fn every_reservation_of_a_dictionary_covers_its_heap() {
     let utf8 = IdColumnType::Utf8;
     let integers = |n, make| source(IdColumnType::UInt { bits: 64 }, n, make);
     let cases = [
-        (
-            "short",
-            source(utf8, (1 << 20) + (1 << 16), short),
-            48 << 20,
-        ),
         // Few enough to renumber in one range, whose records are mostly heads.
         ("few short", source(utf8, 1 << 17, short), 256 << 20),
         ("long", Box::new(Long::new(600)), 64 << 20),
+        (
+            "short",
+            Box::new(Each {
+                n: (1 << 20) + 1,
+                width: 8,
+            }),
+            48 << 20,
+        ),
         ("url", source(utf8, 200_000, url), 48 << 20),
         ("hex", source(utf8, 200_000, hex), 16 << 20),
         (
@@ -300,8 +336,10 @@ fn every_reservation_of_a_dictionary_covers_its_heap() {
     ];
     let mut failures = Vec::new();
     for (name, source, budget) in cases {
-        let phases = counting::scope(NonZeroUsize::new(4).unwrap(), || {
-            untracked_in_dictionary(source.as_ref(), budget)
+        let phases = counting::in_pages(large_pages(), || {
+            counting::scope(NonZeroUsize::new(4).unwrap(), || {
+                untracked_in_dictionary(source.as_ref(), budget)
+            })
         });
         #[expect(clippy::print_stderr, reason = "the bytes are the test's report")]
         {
@@ -317,6 +355,37 @@ fn every_reservation_of_a_dictionary_covers_its_heap() {
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
+/// A task of each phase of a build reserves each of its blocks as whole pages: the one that
+/// solves the hash function of the keys and sends them to a bucket, and the one that puts the
+/// bucket in order. One thread builds from 2^14 + 1 keys, for one task of each phase, whose
+/// blocks are all just above a whole page: one that is reserved as its bytes lacks near
+/// 64 KiB. Short keys take the most while the function is solved, longer ones in the bucket.
+#[test]
+fn a_task_of_each_phase_reserves_its_blocks_as_pages() {
+    let _alone = alone();
+    /// The small vectors of the control flow.
+    const UNRESERVED: u64 = 8 << 10;
+
+    if cfg!(miri) {
+        return;
+    }
+    let mut failures = Vec::new();
+    for width in [12, 64] {
+        let source = Each {
+            n: (1 << 14) + 1,
+            width,
+        };
+        let phases = counting::in_pages(large_pages(), || {
+            counting::scope(NonZeroUsize::MIN, || {
+                untracked_in_dictionary(&source, 256 << 20)
+            })
+        });
+        let beyond = phases.iter().filter(|p| p.1 > UNRESERVED);
+        failures.extend(beyond.map(|p| format!("{width}: {} B in {:?}", p.1, p.0)));
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
 /// Opening a dictionary holds its part table inside its ledger: a dictionary of 2^16
 /// parts, the most a header allows, is opened with at most 8 KiB beyond the ledger,
 /// while its table of 2 MiB is read, and keeps reserved no more than an eighth above
@@ -325,7 +394,7 @@ fn every_reservation_of_a_dictionary_covers_its_heap() {
 #[test]
 fn opening_a_dictionary_holds_its_part_table_inside_its_ledger() {
     let _alone = alone();
-    use everygraph_core::{Memory, MemorySource, Pages};
+    use everygraph_core::{Memory, MemorySource};
 
     if cfg!(miri) {
         return;

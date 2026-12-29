@@ -3,16 +3,17 @@
 //! The refusal of a build: before any work, and at a checkpoint (P-13, P-14, P-22).
 
 use super::{BuildPlan, INGEST};
-use crate::planner::document::{largest, rounded};
+use crate::planner::document::{free_for_none, largest, rounded};
 use crate::planner::{
-    Breakdown, Cause, NamedBudget, Refusal, RefusedAt, Shortfall, StillNeeds, Way, WayNote,
+    Breakdown, Cause, Change, NamedBudget, Refusal, RefusedAt, Shortfall, StillNeeds, Way, WayNote,
 };
 
 /// P-13, P-22: the build `plan` does not fit its budget on any number of threads. `all` is
 /// the build at the least it needs on the threads asked, and `one` at that on one thread.
 /// `named` is what these budgets are at a checkpoint, and `None` before any work: a build
 /// then has no bound, and they are the least it needs. The ways forward are the budget of
-/// one thread, and the one of all when the two round apart and the machine has it (P-14).
+/// one thread, and the one of all when the two round apart and the machine has it (P-14);
+/// before them a disk, where the scratch is held in memory (P-18).
 /// Only a [`NamedBudget::Exact`] budget is called the smallest, and only that refusal names
 /// a smallest budget.
 pub(super) fn refusal(
@@ -30,10 +31,13 @@ pub(super) fn refusal(
     let exact = named == Some(NamedBudget::Exact);
     let then = match named {
         None => StillNeeds::PerNode,
-        // The last two are of an operation.
-        Some(NamedBudget::Exact | NamedBudget::FirstCount | NamedBudget::ThisRun) => {
-            StillNeeds::Nothing
-        }
+        // The others are of a graph that is open.
+        Some(
+            NamedBudget::Exact
+            | NamedBudget::Opening
+            | NamedBudget::FirstCount
+            | NamedBudget::ThisRun,
+        ) => StillNeeds::Nothing,
         Some(NamedBudget::OutAdjacency) => StillNeeds::InAdjacency,
         Some(NamedBudget::Identifiers) => StillNeeds::LargestLists,
     };
@@ -45,6 +49,14 @@ pub(super) fn refusal(
         _ => WayNote::Least(Some(threads)),
     };
     let mut ways = Vec::new();
+    if plan.input.sample.holds_scratch() {
+        ways.push(Way {
+            change: Change::ScratchOnDisk,
+            note: WayNote::None,
+            then: StillNeeds::Nothing,
+            needs_bytes: None,
+        });
+    }
     if !fits_machine(least) {
         ways.push(Way::machine(least, WayNote::None));
     } else if rounded(least) == rounded(most) {
@@ -85,6 +97,7 @@ pub(super) fn refusal(
         counting: None,
         on_disk: false,
         budget_bytes: plan.budget,
+        free_bytes: free_for_none(plan.machine.memory, plan.budget, plan.budget_from),
         smallest_budget_bytes: exact.then_some(least),
         beyond_machine: !fits_machine(least),
         nodes: 0,

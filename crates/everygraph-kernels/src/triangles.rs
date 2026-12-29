@@ -278,16 +278,19 @@ fn prepare<S: Source>(
     orient(plan, None, memory, settings.batch_entries).map(Prepared::Lists)
 }
 
+/// The squares of the degrees of some nodes, and the longest of their lists.
+#[derive(Clone, Copy)]
+struct Degrees(u64, u32);
+
+impl Reduce for Degrees {
+    const ZERO: Self = Self(0, 0);
+    fn add(self, other: Self) -> Self {
+        Self(self.0.saturating_add(other.0), self.1.max(other.1))
+    }
+}
+
 /// The longest list, where the mean degree of the node of an entry is at most [`FLAT`].
 fn flat<S: Source>(plan: &EdgeMap<'_, '_, S>) -> Result<Option<u32>, Error> {
-    #[derive(Clone, Copy)]
-    struct Degrees(u64, u32);
-    impl Reduce for Degrees {
-        const ZERO: Self = Self(0, 0);
-        fn add(self, other: Self) -> Self {
-            Self(self.0.saturating_add(other.0), self.1.max(other.1))
-        }
-    }
     let Degrees(squares, longest) = plan.vertices((), |sum: &mut Degrees, (), _, _, d| {
         *sum = sum.add(Degrees(u64::from(d) * u64::from(d), d));
     })?;

@@ -97,9 +97,11 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use crate::memory::{Memory, MemoryError, MemoryKind};
 use crate::{MAX_ALLOCATION_BYTES, widen};
 
-/// Runs `f` with the functions of this module spread over `threads` threads: a pool of
-/// that size is made for the call and dropped after it. Without the `parallel` feature
-/// `f` runs on the calling thread, as everything else here does.
+/// Runs `f` with the functions of this module spread over `threads` threads: on the pool that
+/// the caller is in when it has that many, else on one made for the call and dropped after
+/// it. The threads of a dropped pool end later, and hold their stacks and some KiB of heap
+/// until then: a call of many parts has one pool for all of them. Without the `parallel`
+/// feature `f` runs on the calling thread, as everything else here does.
 ///
 /// Results do not depend on `threads` (see the module documentation); only the time
 /// does.
@@ -112,6 +114,10 @@ where
     R: Send,
     F: FnOnce() -> R + Send,
 {
+    #[cfg(feature = "parallel")]
+    if rayon::current_thread_index().is_some() && rayon::current_num_threads() == threads.get() {
+        return Ok(f());
+    }
     on_pool(threads, None, f)
 }
 

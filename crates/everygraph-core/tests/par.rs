@@ -202,6 +202,25 @@ fn a_sum_over_threads_counts_each_thread_of_the_pool_once() {
     }
 }
 
+/// A call inside another on as many threads runs on the pool of that one: the parts of a
+/// build, each with its threads, start none of their own. On fewer or more it has a pool
+/// that has as many.
+#[cfg(feature = "parallel")]
+#[test]
+fn a_call_on_the_threads_of_its_caller_runs_on_them() {
+    thread_local! {
+        static OF_CALLER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    for (outer, inner) in [(1, 1), (3, 3), (3, 1), (1, 3)] {
+        let ran = with_threads(grain(outer), || {
+            rayon::broadcast(|_| OF_CALLER.set(true));
+            with_threads(grain(inner), || rayon::broadcast(|_| OF_CALLER.get())).unwrap()
+        });
+        let on_callers = vec![outer == inner; inner];
+        assert_eq!(ran.unwrap(), on_callers, "{inner} in {outer}");
+    }
+}
+
 /// [`in_call`] runs on the pool of the call inside [`with_threads`], and outside any on
 /// a pool of one thread, never on rayon's global pool of a thread per core. The threads
 /// counted are those [`sum_over_threads`] reaches.

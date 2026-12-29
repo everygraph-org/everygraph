@@ -134,19 +134,13 @@ pub struct PlainCopy<'a> {
 }
 
 /// The error document of the refusal `r` of a read asked as `asked`: its `cause` says what
-/// the `copy` of its input showed, if that is why, and that its scratch is held
-/// `in_memory`, for which a disk is the first way forward (P-18).
+/// the `copy` of its input showed, if that is why.
 ///
 /// # Panics
 ///
 /// Never: the engine's error document is JSON.
 #[must_use]
-pub fn refused_read(
-    r: &Refusal,
-    asked: PythonCall<'_>,
-    copy: Option<PlainCopy<'_>>,
-    in_memory: bool,
-) -> Value {
+pub fn refused_read(r: &Refusal, asked: PythonCall<'_>, copy: Option<PlainCopy<'_>>) -> Value {
     let mut document: Value =
         serde_json::from_str(&r.to_json()).expect("a refusal document is JSON");
     if let Some(copy) = copy {
@@ -155,9 +149,6 @@ pub fn refused_read(
             "bytes": copy.bytes,
             "guessed_bytes": copy.guessed,
         });
-    }
-    if in_memory {
-        document["cause"]["scratch_in_memory"] = true.into();
     }
     refusal(&document, asked)
 }
@@ -168,12 +159,8 @@ pub fn refused_read(
 #[must_use]
 pub fn refusal(engine: &Value, asked: PythonCall<'_>) -> Value {
     let (message, why) = words(engine);
-    let disk = (engine["cause"]["scratch_in_memory"] == true)
-        .then(|| super::memory::on_disk(&asked.with(&["temp_dir=\"DIR\"".to_owned()])));
-    let of_plan = array(&engine["cause"]["ways"]).iter();
-    let ways: Vec<Value> = (disk.into_iter())
-        .chain(of_plan.map(|w| way(w, asked)))
-        .map(|w| w.document())
+    let ways: Vec<Value> = (array(&engine["cause"]["ways"]).iter())
+        .map(|w| way(w, asked).document())
         .collect();
     let mut out = Map::new();
     for (key, value) in engine.as_object().into_iter().flatten() {
@@ -248,7 +235,14 @@ fn words(d: &Value) -> (String, String) {
                      budget on it is enough.",
                     rough_size(m)
                 )),
-                _ => why.push_str(&format!(" The budget is {budget}.")),
+                _ => why.push_str(&match cause["free_bytes"].as_u64() {
+                    Some(free) => format!(
+                        " The default budget is {budget}: the {} free now is less than the \
+                         process's reserve.",
+                        rough_size(free)
+                    ),
+                    None => format!(" The budget is {budget}."),
+                }),
             }
             if cause["on_disk"] == true && !counted {
                 why.push_str(" The edges stay on disk either way.");
@@ -419,6 +413,10 @@ fn needs(d: &Value) -> (String, String) {
     };
     let (needs, budget) = apart(bytes, budget);
     let words = match named {
+        "opening" => format!(
+            "needs at least {needs} to open the graph: {}",
+            parts_words(&cause["parts"], d)
+        ),
         "out_adjacency" => {
             format!("needs at least {needs} for its out-adjacency, now counted exactly")
         }
@@ -636,6 +634,9 @@ fn way(w: &Value, asked: PythonCall<'_>) -> Way {
             "leave out --memory".to_owned(),
             "leave out memory=".to_owned(),
         ),
+        "scratch_on_disk" => {
+            return super::memory::on_disk(&asked.with(&["temp_dir=\"DIR\"".to_owned()]));
+        }
         "lighter" => lighter(change, asked),
         _ => instead(&change["parameters"], asked),
     };
@@ -744,6 +745,7 @@ fn note(n: &Value) -> String {
             }
             text
         }
+        "opens" => "opens the graph; the run may need more".to_owned(),
         "enough" => match n["then"].as_str() {
             Some(left) => format!("enough, whatever the size of {left}"),
             None => "enough for sure".to_owned(),
@@ -798,12 +800,14 @@ pub struct Refused<'a> {
 pub fn refused(surface: Surface, r: &Refused<'_>) -> Message {
     let d = r.document;
     let text = |key: &str| d[key].as_str().unwrap_or_default().to_owned();
-    let mut message = Message::new(class(&text("error")), text("message")).why(vec![text("why")]);
+    let mut message = Message::new(class(&text("error")), text("message"))
+        .why(vec![text("why")])
+        .ways(array(&d["ways_forward"]).iter().map(Way::of).collect());
     if let Value::Object(keys) = d {
         for (key, value) in keys {
             if !matches!(
                 key.as_str(),
-                "schema" | "error" | "message" | "why" | "changed"
+                "schema" | "error" | "message" | "why" | "ways_forward" | "changed"
             ) {
                 message = message.key(key, value.clone());
             }
@@ -813,7 +817,8 @@ pub fn refused(surface: Surface, r: &Refused<'_>) -> Message {
         ("Unsupported", _) => {
             let reason = d["reason"].as_str().unwrap_or(&text("why")).to_owned();
             let keys = std::mem::take(&mut message.keys);
-            let mut out = unsupported(surface, r.operation, r.graph, &reason, Vec::new());
+            let ways = std::mem::take(&mut message.ways);
+            let mut out = unsupported(surface, r.operation, r.graph, &reason, ways);
             for (key, value) in keys {
                 out.keys.entry(key).or_insert(value);
             }
