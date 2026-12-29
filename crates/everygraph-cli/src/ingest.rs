@@ -21,7 +21,7 @@ use everygraph_engine::weights::Total;
 use everygraph_format::container::{Container, Provenance};
 use everygraph_host::Opens;
 use everygraph_host::build::{self, Admitted, Asked, AskedRun, PrepareError, Prepared, shown};
-use everygraph_host::message::{self, PythonCall};
+use everygraph_host::message::{self, Message, PythonCall};
 use everygraph_host::reading::weight_document;
 use everygraph_host::render::{Event, MadeReport, Surface, changes, render};
 use everygraph_host::text::python_string;
@@ -37,6 +37,7 @@ use everygraph_io::FileSource;
 use everygraph_kernels::result::RunFacts;
 use serde_json::{Map, Value, json};
 
+use clap::ArgAction;
 use clap::builder::{PossibleValuesParser, TypedValueParser};
 
 use crate::args::{Common, Threads};
@@ -58,10 +59,10 @@ pub(crate) struct Args {
     pub(crate) nodes: Option<PathBuf>,
     #[arg(long, value_name = "COLUMN")]
     node_id: Option<String>,
-    #[arg(long, value_name = "COLUMN")]
-    source: Option<String>,
-    #[arg(long, value_name = "COLUMN")]
-    target: Option<String>,
+    #[arg(long, value_name = "COLUMN", action = ArgAction::Append)]
+    source: Vec<String>,
+    #[arg(long, value_name = "COLUMN", action = ArgAction::Append)]
+    target: Vec<String>,
     #[arg(long, value_name = "NAME,NAME", value_parser = node_types)]
     node_types: Option<[String; 2]>,
     #[arg(long)]
@@ -117,6 +118,23 @@ impl Args {
             let what = "--node-id is a column of the table of nodes: give the table with --nodes.";
             return Err(failure::usage(what.to_owned(), "ingest"));
         }
+        if self.node_types.is_some() && self.nodes.is_some() {
+            let what = "--node-types names two types of node, and a table of nodes does not say \
+                        the type of each: give one of --node-types and --nodes.";
+            return Err(failure::usage(what.to_owned(), "ingest"));
+        }
+        for (option, columns) in [("--source", &self.source), ("--target", &self.target)] {
+            if columns.len() > 1 {
+                let what = format!(
+                    "{option} takes one column, not {}: an end of an edge is one column.",
+                    counted(columns.len() as u64, "column", "columns")
+                );
+                let message = Message::new("UsageError", what);
+                return Err(Failure::of_class(
+                    message.ways(vec![message::one_text_column()]),
+                ));
+            }
+        }
         if self.time_unit.is_some() && self.time.is_none() {
             let what = "--time-unit is the unit of a time column: name it with --time.";
             return Err(failure::usage(what.to_owned(), "ingest"));
@@ -144,8 +162,8 @@ impl Args {
             node_id: self.node_id.clone(),
             out: self.common.out.clone(),
             text: TextOptions {
-                source: self.source.clone(),
-                target: self.target.clone(),
+                source: self.source.first().cloned(),
+                target: self.target.first().cloned(),
                 weight: self.weight.clone(),
                 time: self.time.clone(),
                 time_unit: self.time_unit,

@@ -264,6 +264,7 @@ fn refused_input(e: &BuildError, asked: &Asked, budget: u64) -> Option<Message> 
         BuildError::InputChanged => read.changed(),
         BuildError::InvalidKeys(keys) => read.invalid_keys(keys),
         BuildError::ColumnClash(name) => read.column_clash(name),
+        BuildError::TypeColumn(name) => read.type_column(e, name),
         _ => return None,
     })
 }
@@ -752,6 +753,10 @@ impl<'a> Read<'a> {
     /// No column is named `name`: those that there are, after what says it of them.
     fn unknown(&self, e: &dyn Display, name: &str, (are, names): (&str, &[String])) -> Message {
         const SHOWN: usize = 20;
+        let mut parts = name.split([',', '+']).map(str::trim);
+        if name.contains([',', '+']) && parts.all(|part| names.iter().any(|n| n == part)) {
+            return self.key_of_columns(name);
+        }
         let shown: Vec<String> = names.iter().take(SHOWN).map(|n| printable(n)).collect();
         let more = match names.len().saturating_sub(SHOWN) {
             0 => String::new(),
@@ -763,6 +768,17 @@ impl<'a> Read<'a> {
             .why(vec![format!("{are}: {}{more}.", shown.join(", "))])
             .key("column", name)
             .ways(or(ways, one))
+    }
+
+    /// The columns `names` that together name a node, as a chain and an address do: an end of an
+    /// edge is one column.
+    fn key_of_columns(&self, names: &str) -> Message {
+        self.cannot(format!(
+            "{} are more than one column, and an end of an edge is one",
+            printable(names)
+        ))
+        .key("column", names)
+        .ways(vec![one_text_column()])
     }
 
     /// Files in Parquet that are no table of edges, or of which rows are not valid.
@@ -1302,6 +1318,24 @@ impl<'a> Read<'a> {
             .ways(ways)
     }
 
+    /// A column `name` of a table of two types of node that is named as the column of the types.
+    fn type_column(&self, e: &BuildError, name: &str) -> Message {
+        let leave = [Role::Weight, Role::Time].into_iter();
+        let leave = leave.filter_map(|role| self.leave_out(&[role]));
+        let of = name.strip_suffix("_type").unwrap_or(name);
+        self.cannot(e)
+            .why(vec![format!(
+                "In a graph with two types of node, every table has {name} before {of}."
+            )])
+            .key("column", name)
+            .ways(
+                [Way::phrase("rename the column in the header", "")]
+                    .into_iter()
+                    .chain(leave)
+                    .collect(),
+            )
+    }
+
     /// An input that changed while it was read.
     fn changed(&self) -> Message {
         let headline = format!("{} changed while it was read.", self.file);
@@ -1346,6 +1380,15 @@ fn as_integers(column: &str) -> Way {
     let column = python_string(column);
     let cure = format!("df[{column}] = df[{column}].astype(\"Int64\")");
     Way::phrase(&cure, "in pandas, before it writes the file")
+}
+
+/// The way of a node that more than one column names.
+#[must_use]
+pub fn one_text_column() -> Way {
+    Way::phrase(
+        "join them into one text column first",
+        "with DuckDB (chain || ':' || address) or Polars (pl.concat_str)",
+    )
 }
 
 /// The `ways`, or `else_one` where there are none.

@@ -272,6 +272,9 @@ def read(
         raise ValueError(f"separator takes one mark, as ';' or ':', or 'tab' or 'space', not {separator!r}")
     if node_types is not None:
         node_types = _node_types(node_types)
+        if nodes is not None:
+            raise ValueError("node_types= names two types of node, and a table of nodes does not say the type "
+                             "of each: give one of node_types= and nodes=.")
     if header is not None and not isinstance(header, bool):
         raise TypeError(f"header takes True or False, not {header!r}")
     if isinstance(skip_lines, bool) or not isinstance(skip_lines, int) or skip_lines < 0:
@@ -288,6 +291,9 @@ def read(
     def column(name: str, value: str | int | None) -> str | None:
         if value is None:
             return None
+        if isinstance(value, (list, tuple)) and len(value) > 1:
+            raise TypeError(f"{name} takes one column, not {len(value)}: join them into one text column first, "
+                            "with DuckDB (chain || ':' || address) or Polars (pl.concat_str)")
         if isinstance(value, bool) or not isinstance(value, (str, int)):
             raise TypeError(f"{name} takes the name of a column or its position from 1, not {value!r}")
         return str(value)
@@ -478,7 +484,8 @@ class Graph(Operations):
         return None if f is None else pathlib.Path(f)
 
     def nodes(self) -> Table:
-        """One row per node, in graph order: `node`."""
+        """One row per node, in graph order: `node`, with `node_type` before it in a graph with
+        types of node."""
         return Table(self._native.nodes(), self._meta("nodes", {}, 0.0, 0), "in graph order")
 
     # --- questions about the whole graph ---------------------------------------
@@ -487,7 +494,8 @@ class Graph(Operations):
         """The `n` nodes with the highest value of a per-node measure (`"degree"`,
         `"edges"`, `"weight"`, on a directed graph also each with `in_` and `out_`,
         `"pagerank"`, `"core"`, `"triangles"`, `"clustering"`), largest first, ties in graph
-        order, with `rank`. The same as `g.pagerank().top(n)` and so on::
+        order, with `rank`; in a graph with types of node, of every type together. The same
+        as `g.pagerank().top(n)` and so on::
 
             >>> g.top("degree", 100)
         """

@@ -444,6 +444,7 @@ fn refused_inputs() -> Vec<BuildError> {
         }),
         BuildError::ColumnClash("edges".to_owned()),
         BuildError::ColumnClash(name),
+        BuildError::TypeColumn("node_type".to_owned()),
     ]);
     out
 }

@@ -71,6 +71,7 @@ use crate::text::{OnInvalid, Remarks};
 pub(crate) use check::open_index;
 use check::read_section;
 pub use check::{Checked, check};
+pub use columns::TYPE_COLUMNS;
 use columns::{FromRow, Layouts, Out, Tagged};
 use lists::{BeforeCut, Context, Names, Written, fill_lists, write_lists};
 pub use needs::{
@@ -356,8 +357,8 @@ impl<'a, D: ByteSource> Keys<'a, D> {
 ///
 /// # Errors
 ///
-/// [`BuildError::Compressed`] for a compressed input; [`BuildError::ColumnClash`], and
-/// [`BuildError::Dictionary`] for a kind of identifiers the dictionary cannot store
+/// [`BuildError::Compressed`] for a compressed input; [`BuildError::ColumnClash`],
+/// [`BuildError::TypeColumn`], and [`BuildError::Dictionary`] for a kind of identifiers the dictionary cannot store
 /// ([`ids::BuildOptions::kind`]), before any work; [`BuildError::Text`] when the input cannot be read or has invalid rows under
 /// [`OnInvalid::Refuse`]; [`BuildError::InvalidKeys`] likewise for identifiers;
 /// [`BuildError::Budget`] when the dictionary cannot fit the budget, before it allocates;
@@ -379,6 +380,11 @@ where
     let columns = columns::outputs(&read, options.graph.duplicates);
     if let Some(name) = columns::clash(&columns) {
         return Err(BuildError::ColumnClash(name.to_owned()));
+    }
+    if read.node_types.is_some()
+        && let Some(name) = columns::of_types(&columns)
+    {
+        return Err(BuildError::TypeColumn(name.to_owned()));
     }
     for ids in read.ids {
         ids::check_stored(ids.column(), options.ids.kind)?;

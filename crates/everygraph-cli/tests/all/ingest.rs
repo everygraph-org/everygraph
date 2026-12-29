@@ -338,7 +338,12 @@ fn a_file_is_read_and_refused_in_the_words_of_the_previews() {
                    duplicates kept as events | self-loops dropped\n";
     let (integers, text) = ("  ids       integers\n", "  ids       text\n");
     let columns = "  columns   column 1 -> source | column 2 -> target\n";
-    let one_set = "  nodes     one set: 1 in column 1 and 1 in column 2 are the same node\n";
+    let two_types =
+        |names| format!("            if they are two types of node: --node-types {names}\n");
+    let (named, unnamed) = (two_types("a,b"), two_types("NAME,NAME"));
+    let one_set = format!(
+        "  nodes     one set: 1 in column 1 and 1 in column 2 are the same node\n{unnamed}"
+    );
     let messages = [
         ("5 6 1.5 7\n6 7 1.5 8\n", "--time 4 --time-unit s", 0, format!(
             "\n{integers}{one_set}{summary}  columns   column 1 -> source | column 2 -> target | \
@@ -346,11 +351,11 @@ fn a_file_is_read_and_refused_in_the_words_of_the_previews() {
         )),
         // The index that pandas writes: each of its numbers would be a node.
         (",a,b\n0,5,6\n1,6,7\n", "", 0, format!(
-            "\n{integers}  nodes     one set: a 1 and b 1 are the same node\n{summary}  \
+            "\n{integers}  nodes     one set: a 1 and b 1 are the same node\n{named}{summary}  \
              columns   a -> source | b -> target | ignored: column 1 (it has no name)\n\n"
         )),
         ("a,b,when\n1,2,1764547200123\n2,3,5\n", "--time 3", 0, format!(
-            "\n{integers}  nodes     one set: a 1 and b 1 are the same node\n{summary}  \
+            "\n{integers}  nodes     one set: a 1 and b 1 are the same node\n{named}{summary}  \
              columns   a -> source | b -> target\n            when -> time \
              (whole numbers, as written; a unit: --time-unit ms)\n\n"
         )),
@@ -362,7 +367,7 @@ fn a_file_is_read_and_refused_in_the_words_of_the_previews() {
         )),
         ("#ai,#ml\na,b\n", "", 0, format!(
             "\n{text}  nodes     one set: \"a\" in column 1 and \"a\" in column 2 are the same \
-             node\n{summary}{columns}  comments  1 line at the head: #ai,#ml\n            \
+             node\n{unnamed}{summary}{columns}  comments  1 line at the head: #ai,#ml\n            \
              if it is a row: --no-comments\n\n"
         )),
         ("from,to,value\n1,2,9007199254740993\nx,3,1\n3,3,2\n4,5\n",
@@ -565,9 +570,9 @@ fn an_identifier_that_starts_with_a_zero_is_kept_or_refused() {
     );
 }
 
-/// A Matrix Market file and a KONECT file of two kinds of node are refused before the
-/// read, whatever their names; what each refusal says to change makes the file one that is
-/// read. `% sym` is a comment.
+/// A Matrix Market file is refused before the read, whatever its name; what the refusal says to
+/// change makes the file one that is read. `% sym` is a comment, and `% bip` says that there are
+/// two types of node.
 #[test]
 fn a_format_that_looks_like_an_edge_list_is_refused_before_the_read() {
     let dir = dir("ingest", "formats");
@@ -587,24 +592,14 @@ fn a_format_that_looks_like_an_edge_list_is_refused_before_the_read() {
     let reason = "it is a Matrix Market file, which is not read yet";
     assert_eq!(document["reason"], reason, "{document}");
 
-    write("out.films", "% bip unweighted\n1 1\n1 2\n2 2\n3 1\n");
-    let (document, words) = refused(&dir, "out.films");
-    assert_eq!(
-        words,
-        "error: Cannot read out.films: its first line, % bip, declares two kinds of node.\n\
-         \n  Both count from 1, so node 1 of one kind would be node 1 of the other.\n\
-         \n  Ways forward:\n    put a prefix on the identifiers of one column\n\
-         \nNothing was written.\n"
-    );
-    let reason = "its first line, % bip, declares two kinds of node";
-    assert_eq!(document["reason"], reason, "{document}");
-
     write("matrix.txt", "1 2 1\n2 3 1\n4 9 1\n");
+    write("out.films", "% bip unweighted\n1 1\n1 2\n2 2\n3 1\n");
     write("prefixed", "% bip unweighted\n1 f1\n1 f2\n2 f2\n3 f1\n");
     write("minus", "% bip unweighted\n0 -0\n0 -1\n1 -1\n1 -0\n");
     write("out.words", "% sym unweighted\n1 2\n2 3\n");
     for (file, counts) in [
         ("matrix.txt", " 5 nodes | 3 edges "),
+        ("out.films", " 5 nodes | 4 edges "),
         ("prefixed", " 5 nodes | 4 edges "),
         ("minus", " 4 nodes | 4 edges "),
         ("out.words", " 3 nodes | 2 edges "),

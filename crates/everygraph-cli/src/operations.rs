@@ -512,7 +512,8 @@ pub(crate) fn help(listing: &[Listed], verb: Verb) -> String {
             (
                 "--top N",
                 "the first N rows, ranked: the highest scores, the nearest nodes, or the \
-                 largest communities or components (default: 10 rows on a terminal)",
+                 largest communities or components (default: 10 rows on a terminal); \
+                 in a graph with types of node, of every type together",
             ),
             (
                 "--by COLUMN",

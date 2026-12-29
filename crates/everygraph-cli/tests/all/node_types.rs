@@ -1,0 +1,304 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! A table of two types of node, on the command line: the names that go in, and the names that
+//! come out (`docs/api-sketch.md` § 2.2).
+
+#![forbid(unsafe_code)]
+
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use everygraph_ingest::build::TYPE_COLUMNS;
+use everygraph_kernels::operation::{Shape, Type};
+use everygraph_kernels::result::{Domain, ResultColumnType};
+use flate2::Compression;
+use flate2::write::GzEncoder;
+use serde_json::{Value, json};
+
+use crate::support::{dir, document, run, stderr, stdout};
+
+const RATINGS: &str = "user,film\n1,1\n1,2\n2,2\n3,1\n";
+const TYPES: [&str; 2] = ["--node-types", "user,film"];
+
+/// The graph `g.eg` of `text`, read with `options`, in its own directory.
+fn graph(name: &str, text: &str, options: &[&str]) -> PathBuf {
+    let dir = dir("node-types", name);
+    fs::write(dir.join("t.csv"), text).unwrap();
+    let out = run(
+        &dir,
+        &[&["ingest", "t.csv", "--out", "g.eg"], options].concat(),
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    dir
+}
+
+/// The edges of `g.eg` as an export writes them: the type and the name of each end.
+fn edges(dir: &Path) -> Vec<String> {
+    let out = run(dir, &["export", "g.eg", "--out", "e.csv", "--overwrite"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let text = fs::read_to_string(dir.join("e.csv")).unwrap();
+    let mut rows: Vec<String> = text.lines().skip(1).map(str::to_owned).collect();
+    rows.sort();
+    rows
+}
+
+/// Users and films that both count from 1 are nodes of their own, and no row is a loop; from a
+/// text and from the same text in gzip. `info` counts each type.
+#[test]
+fn two_types_that_share_their_numbers_are_two_sets_of_nodes() {
+    let dir = graph("ratings", RATINGS, &TYPES);
+    let expected = [
+        "user,1,film,1",
+        "user,1,film,2",
+        "user,2,film,2",
+        "user,3,film,1",
+    ];
+    assert_eq!(edges(&dir), expected);
+    let info = document(&run(&dir, &["info", "g.eg", "--json"]));
+    let graph = &info["graph"];
+    assert_eq!((&graph["nodes"], &graph["edges"]), (&json!(5), &json!(4)));
+    assert_eq!(info["build"]["dropped"]["self_loops"], 0);
+    let types = graph["node_types"].as_array().unwrap();
+    let types: Vec<_> = types.iter().map(|of| (&of["name"], &of["nodes"])).collect();
+    assert_eq!(
+        types,
+        [(&json!("user"), &json!(3)), (&json!("film"), &json!(2))]
+    );
+    let said = stdout(&run(&dir, &["info", "g.eg"]));
+    assert!(said.contains("5 | 3 user, 2 film"), "{said}");
+
+    let mut gz = GzEncoder::new(Vec::new(), Compression::fast());
+    gz.write_all(RATINGS.as_bytes()).unwrap();
+    fs::write(dir.join("t.csv.gz"), gz.finish().unwrap()).unwrap();
+    let args = ["ingest", "t.csv.gz", "--out", "g.eg", "--overwrite"];
+    let out = run(&dir, &[&args[..], &TYPES].concat());
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(edges(&dir), expected);
+    // The one set of today, and what the summary says of it.
+    let out = run(&dir, &["ingest", "t.csv", "--out", "one.eg"]);
+    let said = stdout(&out) + &stderr(&out);
+    assert!(said.contains("--node-types user,film"), "{said}");
+}
+
+/// A file of KONECT that says `% bip` has two types with no option: the 5 women and the 5 events
+/// of this table keep their numbers. The option names them.
+#[test]
+fn a_file_of_konect_with_two_types_is_read_with_no_option() {
+    let rows = "1 1\n1 2\n1 3\n2 1\n2 2\n2 4\n3 2\n3 3\n3 4\n4 1\n4 5\n5 3\n5 4\n5 5\n";
+    let text = format!("% bip unweighted\n% 14 5 5\n{rows}");
+    for (name, options, types) in [
+        ("konect", &[][..], ["left", "right"]),
+        (
+            "konect-named",
+            &["--node-types", "woman,event"],
+            ["woman", "event"],
+        ),
+    ] {
+        let dir = graph(name, &text, options);
+        let info = document(&run(&dir, &["info", "g.eg", "--json"]));
+        assert_eq!(
+            (&info["graph"]["nodes"], &info["graph"]["edges"]),
+            (&json!(10), &json!(14))
+        );
+        for (k, of) in types.iter().enumerate() {
+            let found = &info["graph"]["node_types"][k];
+            assert_eq!((&found["name"], &found["nodes"]), (&json!(of), &json!(5)));
+        }
+        let [left, right] = types;
+        let mut expected: Vec<String> = (rows.lines())
+            .map(|row| {
+                let (a, b) = row.split_once(' ').unwrap();
+                format!("{left},{a},{right},{b}")
+            })
+            .collect();
+        expected.sort();
+        assert_eq!(edges(&dir), expected);
+    }
+}
+
+/// An identifier that two types have is refused with both ways, one that one type has is that
+/// node, and a type or an identifier that is not there is an unknown node. Without types the
+/// same text is an identifier.
+#[test]
+fn a_node_is_named_with_its_type_where_two_have_its_identifier() {
+    let dir = graph("names", RATINGS, &TYPES);
+    let bfs = |node: &str| run(&dir, &["run", "bfs", "g.eg", node, "--json"]);
+    let start = |node: &str| {
+        let out = bfs(node);
+        assert_eq!(out.status.code(), Some(0), "{node}: {}", stderr(&out));
+        let document = document(&out);
+        let rows = document["result"]["rows"].as_array().unwrap().clone();
+        rows.into_iter().find(|row| row[2] == 0).unwrap()
+    };
+    let out = run(&dir, &["run", "bfs", "g.eg", "1"]);
+    let said = stderr(&out);
+    assert_eq!(out.status.code(), Some(2), "{said}");
+    for part in [
+        "g.eg has a user 1 and a film 1.",
+        "    everygraph run bfs g.eg user:1",
+        "    everygraph run bfs g.eg film:1",
+    ] {
+        assert!(said.contains(part), "{said}");
+    }
+    assert_eq!(
+        start("film:1").as_array().unwrap()[..2],
+        [json!("film"), json!(1)]
+    );
+    assert_eq!(
+        start("user:1").as_array().unwrap()[..2],
+        [json!("user"), json!(1)]
+    );
+    assert_eq!(
+        start("3").as_array().unwrap()[..2],
+        [json!("user"), json!(3)]
+    );
+    for unknown in ["film:9", "actor:1", "9"] {
+        let out = bfs(unknown);
+        assert_eq!(out.status.code(), Some(6), "{unknown}: {}", stderr(&out));
+    }
+    let plain = graph("plain", "a,b\nfilm:1,x\n", &[]);
+    let out = run(&plain, &["run", "bfs", "g.eg", "film:1", "--json"]);
+    let row = &document(&out)["result"]["rows"][0];
+    assert_eq!(row[0], "film:1");
+}
+
+/// Of two types, one with integers and one with text, each keeps its own: `007` is a name and
+/// not 7, and the column `node` is text.
+#[test]
+fn two_types_keep_identifiers_of_their_own_type() {
+    let dir = graph("mixed", "user,film\n1,007\n2,7\n1,7\n", &TYPES);
+    let info = document(&run(&dir, &["info", "g.eg", "--json"]));
+    let types = &info["graph"]["node_types"];
+    assert_ne!(types[0]["ids"], types[1]["ids"], "{types}");
+    assert_eq!(
+        edges(&dir),
+        ["user,1,film,007", "user,1,film,7", "user,2,film,7"]
+    );
+    let out = run(&dir, &["run", "degrees", "g.eg", "--out", "d.json"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let rows: Vec<Value> = serde_json::from_slice(&fs::read(dir.join("d.json")).unwrap()).unwrap();
+    assert_eq!(rows.len(), 4);
+    assert!(rows.iter().all(|row| row["node"].is_string()), "{rows:?}");
+}
+
+/// Every operation of the registry gives each of its columns of nodes the types of these nodes
+/// before it, and none in a graph without types; and no column of the input may take such a
+/// name.
+#[test]
+fn each_column_of_nodes_has_its_types_before_it() {
+    let typed = graph("columns", RATINGS, &TYPES);
+    let plain = graph("columns-plain", RATINGS, &[]);
+    for entry in everygraph_kernels::operations() {
+        let name = entry.name;
+        let schema = entry.variants(0)[0].result(Shape::default());
+        let has_node = schema.domain == Domain::Nodes;
+        let nodes = schema
+            .columns
+            .iter()
+            .filter(|c| c.ty == ResultColumnType::Node);
+        let nodes: Vec<&str> = (has_node.then_some("node").into_iter())
+            .chain(nodes.map(|c| c.name))
+            .collect();
+        for (dir, node, has_types) in [(&typed, "user:1", true), (&plain, "1", false)] {
+            let given = entry.params.iter().any(|p| p.ty == Type::Node);
+            let mut args = vec!["run", name, "g.eg"];
+            args.extend(given.then_some(node));
+            args.push("--json");
+            let out = run(dir, &args);
+            assert_eq!(out.status.code(), Some(0), "{args:?}: {}", stderr(&out));
+            let columns = document(&out)["result"]["columns"].clone();
+            let columns: Vec<String> = serde_json::from_value(columns).unwrap();
+            for column in &nodes {
+                let at = columns.iter().position(|c| c == column).unwrap();
+                let of_type = format!("{column}_type");
+                assert_eq!(
+                    at > 0 && columns[at - 1] == of_type,
+                    has_types,
+                    "{name}: {columns:?}"
+                );
+                assert!(TYPE_COLUMNS.contains(&&*of_type), "{of_type}");
+            }
+        }
+    }
+    let text = "user,film,node_type\n1,1,5\n1,2,6\n";
+    let dir = dir("node-types", "clash");
+    fs::write(dir.join("t.csv"), text).unwrap();
+    let args = ["ingest", "t.csv", "--out", "g.eg", "--weight", "node_type"];
+    let out = run(&dir, &[&args[..], &TYPES].concat());
+    let said = stderr(&out);
+    assert_eq!(out.status.code(), Some(3), "{said}");
+    assert!(said.contains("rename the column in the header"), "{said}");
+    assert!(!dir.join("g.eg").exists());
+    assert_eq!(run(&dir, &args).status.code(), Some(0));
+}
+
+/// A result that is written to a file, in every form, names the same nodes when it is given back
+/// as a set.
+#[test]
+fn a_result_given_back_as_a_set_names_the_same_nodes() {
+    let dir = graph("back", RATINGS, &TYPES);
+    let ranks = |set: &str| {
+        let args = ["run", "pagerank", "g.eg", "--personalize", set, "--json"];
+        let out = run(&dir, &args);
+        assert_eq!(out.status.code(), Some(0), "{set}: {}", stderr(&out));
+        document(&out)["result"]["rows"].clone()
+    };
+    fs::write(dir.join("films.txt"), "film:1\nfilm:2\n").unwrap();
+    let expected = ranks("films.txt");
+    fs::write(
+        dir.join("all.txt"),
+        "user:1\nuser:2\nuser:3\nfilm:1\nfilm:2\n",
+    )
+    .unwrap();
+    // A walk from one film reaches every node.
+    let all = ranks("all.txt");
+    for name in ["films.csv", "films.tsv", "films.json", "films.parquet"] {
+        let out = run(&dir, &["run", "bfs", "g.eg", "film:1", "--out", name]);
+        assert_eq!(out.status.code(), Some(0), "{name}: {}", stderr(&out));
+        assert_eq!(ranks(name), all, "{name}");
+    }
+    let table = "node_type,node\nfilm,1\nfilm,2\n";
+    fs::write(dir.join("table.csv"), table).unwrap();
+    assert_eq!(ranks("table.csv"), expected);
+    // Without the types the names are of two nodes each.
+    fs::write(dir.join("bare.txt"), "1\n2\n").unwrap();
+    let out = run(
+        &dir,
+        &["run", "pagerank", "g.eg", "--personalize", "bare.txt"],
+    );
+    let said = stderr(&out);
+    assert_eq!(out.status.code(), Some(2), "{said}");
+    assert!(said.contains("on line 1 of bare.txt"), "{said}");
+}
+
+/// More than one column for one end is refused, asked for in one option or in two, and the
+/// message says how to make one of them.
+#[test]
+fn an_end_of_two_columns_is_refused_with_the_way_around() {
+    let dir = dir("node-types", "keys");
+    let text = "chain,address,to\neth,0xa,b\nbnb,0xa,c\n";
+    fs::write(dir.join("t.csv"), text).unwrap();
+    for (options, status) in [
+        (&["--source", "chain,address"][..], 3),
+        (&["--source", "chain", "--source", "address"], 2),
+    ] {
+        let args = [
+            &["ingest", "t.csv", "--target", "to", "--out", "g.eg"],
+            options,
+        ]
+        .concat();
+        let out = run(&dir, &args);
+        let said = stderr(&out);
+        assert_eq!(out.status.code(), Some(status), "{said}");
+        assert!(
+            said.contains("join them into one text column first"),
+            "{said}"
+        );
+        assert!(said.contains("DuckDB") && said.contains("Polars"), "{said}");
+        assert!(!dir.join("g.eg").exists());
+    }
+    let args = ["ingest", "t.csv", "--nodes", "n.parquet", "--out", "g.eg"];
+    let out = run(&dir, &[&args[..], &TYPES].concat());
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+}
