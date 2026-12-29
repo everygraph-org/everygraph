@@ -58,7 +58,7 @@ const COMMITS: Duration = Duration::from_millis(250);
 ///
 /// # Errors
 ///
-/// As [`container`].
+/// As [`map`].
 pub(crate) fn newest(path: &Path, held: Option<&FileSink>) -> Result<Newest, Failure> {
     let look = || {
         let source =
