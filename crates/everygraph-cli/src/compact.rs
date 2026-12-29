@@ -17,13 +17,14 @@ use std::time::Instant;
 
 use everygraph_core::{ByteSink, ByteSource, ReadError, WriteError};
 use everygraph_format::container::{ContainerError, Entry, RESULTS, compact};
+use everygraph_format::verify::Lost;
 use everygraph_host::render::MadeReport;
 use everygraph_io::FileSink;
 use serde_json::json;
 
 use crate::args::{Common, Progress};
 use crate::failure::{self, Failure};
-use crate::graph;
+use crate::graph::{self, Newest};
 use crate::output;
 use crate::progress::{self, Lines, Phase};
 use crate::render::{counted, printable, size};
@@ -116,12 +117,9 @@ impl ByteSink for Copied<'_> {
     }
 }
 
-/// Refuses the file at `path` where it lost its newest commit: a copy would hold nothing of what
-/// is left of it, and in its place would remove it.
-fn refuse_lost(path: &Path) -> Result<(), Failure> {
-    let Some(lost) = graph::lost(path)? else {
-        return Ok(());
-    };
+/// The refusal of the file at `path`, which lost its newest commit: a copy would hold nothing of
+/// what is left of it, and in its place would remove it.
+fn refused(path: &Path, lost: &Lost) -> Failure {
     let shown = path.display().to_string();
     let headline = format!(
         "{} {}: the copy would hold nothing of it.",
@@ -132,7 +130,7 @@ fn refuse_lost(path: &Path) -> Result<(), Failure> {
         ("restore a copy", "of the file, to get the lost commit back"),
         ("--drop-lost", "copy what the file reads as, without it"),
     ];
-    Err(Failure::new("CorruptFile", headline, failure::DAMAGED)
+    Failure::new("CorruptFile", headline, failure::DAMAGED)
         .about(path)
         .why(
             lost.notes
@@ -141,7 +139,21 @@ fn refuse_lost(path: &Path) -> Result<(), Failure> {
                 .collect(),
         )
         .ways(ways.map(|(way, note)| (way.into(), note.into())).into())
-        .on_existing_file())
+        .on_existing_file()
+}
+
+/// The refusal of the file at `path`, to which another program writes, or `may` write; with the
+/// `more` ways than to wait for it.
+fn written(path: &Path, may: &str, more: Vec<(String, String)>) -> Failure {
+    let wait = "run the same command again once it has finished";
+    Failure::new(
+        "EverygraphError",
+        format!("Another program {may} writing {}.", path.display()),
+        failure::FAILED,
+    )
+    .about(path)
+    .ways([vec![(wait.into(), String::new())], more].concat())
+    .on_existing_file()
 }
 
 fn run(path: &Path, args: &Args, common: &Common) -> Result<u8, Failure> {
@@ -162,17 +174,7 @@ fn run(path: &Path, args: &Args, common: &Common) -> Result<u8, Failure> {
     everygraph_host::no_file(path).map_err(|e| failure::io("read", path, &e).on_existing_file())?;
     let busy = |e: io::Error| {
         if e.kind() == io::ErrorKind::ResourceBusy {
-            Failure::new(
-                "EverygraphError",
-                format!("Another program is writing {}.", path.display()),
-                failure::FAILED,
-            )
-            .about(path)
-            .ways(vec![(
-                "run the same command again once it has finished".into(),
-                String::new(),
-            )])
-            .on_existing_file()
+            written(path, "is", Vec::new())
         } else {
             failure::io("write", path, &e).on_existing_file()
         }
@@ -183,8 +185,19 @@ fn run(path: &Path, args: &Args, common: &Common) -> Result<u8, Failure> {
         Some(_) => None,
     };
     let file = graph::container(path)?;
-    if !args.drop_lost {
-        refuse_lost(path)?;
+    let newest = match args.drop_lost {
+        true => Newest::Whole,
+        false => graph::newest(path, held.as_ref())?,
+    };
+    match &newest {
+        Newest::Lost(lost) => return Err(refused(path, lost)),
+        // In place, the copy would remove what the other program writes.
+        Newest::Unsettled if held.is_some() => {
+            let left = "copy what the file reads as now, if no program writes it";
+            let more = vec![("--drop-lost".into(), left.into())];
+            return Err(written(path, "may be", more));
+        }
+        Newest::Unsettled | Newest::Whole => {}
     }
     let destination = out.cloned().unwrap_or_else(|| path.to_path_buf());
     let partial = everygraph_io::partial(&destination);
@@ -223,16 +236,20 @@ fn run(path: &Path, args: &Args, common: &Common) -> Result<u8, Failure> {
     lines.done("copying", &counted(sections, "section", "sections"));
 
     let seconds = started.elapsed().as_secs_f64();
+    let mut facts = vec![
+        size(bytes),
+        if drop_results {
+            let left_out = counted(results, "result", "results");
+            format!("the graph alone: {left_out} left out")
+        } else {
+            format!("{} reclaimed", size(reclaimed))
+        },
+    ];
+    if newest == Newest::Unsettled {
+        facts.push("without what another program may be writing".to_owned());
+    }
     let made = MadeReport {
-        facts: vec![
-            size(bytes),
-            if drop_results {
-                let left_out = counted(results, "result", "results");
-                format!("the graph alone: {left_out} left out")
-            } else {
-                format!("{} reclaimed", size(reclaimed))
-            },
-        ],
+        facts,
         seconds,
         ..MadeReport::default()
     };

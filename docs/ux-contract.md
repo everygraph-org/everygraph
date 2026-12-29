@@ -3194,6 +3194,21 @@ until `--drop-lost` asks for what is left alone.
 Nothing was changed.
 ```
 
+While another program writes to the file, nobody knows of its newest commit: what a commit leaves
+before its end is what a lost one leaves. That is no error (status 0), no way forward follows, and
+`info` has the same line. `compact --out` makes the copy, and says `without what another program
+may be writing`.
+
+```text
+✓ Generation 2 of transfers.eg is whole.
+
+  checked   every byte of its 12 sections; --deep also checks that they agree
+  read      464 MB
+  not read  32.0 MB that no section holds
+  commit    generation 2
+  unchecked the newest commit (another program may be writing to the file)
+```
+
 It `may have lost its newest commit` where nothing in the file says if there was one. After
 `--quick` the first line ends with `it reads as generation 2`, for its data was not read.
 

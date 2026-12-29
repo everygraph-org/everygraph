@@ -4,31 +4,44 @@ use std::fs::{File, OpenOptions};
 use std::io;
 use std::path::Path;
 
-/// Takes the exclusive, advisory lock of `file` without waiting (`File::try_lock`, which
-/// is `flock(LOCK_EX | LOCK_NB)` on Unix). The lock belongs to the open file and ends
-/// at [`unlock`], when the last copy of the open file is closed, or when the process
-/// dies. `Ok(false)` when another open file holds
-/// it. Not on Windows: there `File::try_lock` is `LockFileEx`, a mandatory lock under
-/// which other processes cannot even read the file, so Windows locks through the share
-/// mode instead ([`lock_options`]).
-pub(crate) fn try_lock(file: &File) -> io::Result<bool> {
+/// What became of the lock of a file ([`try_lock`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Lock {
+    Taken,
+    /// Another open file holds it.
+    Held,
+    /// The file system, or the system, has none. Only the in-process guard then keeps writers
+    /// apart.
+    Missing,
+}
+
+/// Takes the advisory lock of `file` without waiting (`File::try_lock`, which is
+/// `flock(LOCK_EX | LOCK_NB)` on Unix), alone or `shared` with others that share it. The lock
+/// belongs to the open file and ends at [`unlock`], when the last copy of the open file is
+/// closed, or when the process dies. Not on Windows: there `File::try_lock` is `LockFileEx`, a
+/// mandatory lock under which other processes cannot even read the file, so Windows locks
+/// through the share mode instead ([`lock_options`]), and a file that is open is locked.
+pub(crate) fn try_lock(file: &File, shared: bool) -> io::Result<Lock> {
     #[cfg(unix)]
     {
-        match file.try_lock() {
-            Ok(()) => Ok(true),
-            Err(std::fs::TryLockError::WouldBlock) => Ok(false),
-            // A Unix that std has no lock for (Solaris, Haiku): none of the release's
-            // platforms. Only the in-process guard then keeps writers apart.
+        let taken = if shared {
+            file.try_lock_shared()
+        } else {
+            file.try_lock()
+        };
+        match taken {
+            Ok(()) => Ok(Lock::Taken),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(Lock::Held),
             Err(std::fs::TryLockError::Error(e)) if e.kind() == io::ErrorKind::Unsupported => {
-                Ok(true)
+                Ok(Lock::Missing)
             }
             Err(std::fs::TryLockError::Error(e)) => Err(e),
         }
     }
     #[cfg(not(unix))]
     {
-        let _ = file;
-        Ok(true)
+        let _ = (file, shared);
+        Ok(Lock::Taken)
     }
 }
 

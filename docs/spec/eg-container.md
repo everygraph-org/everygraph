@@ -641,14 +641,31 @@ both. Verification also checks bytes 128 to 4095 of both header blocks. The othe
 block — not the one the file reads from — holds a valid header, or is empty in a file of
 generation 1. Any other block is damaged, or a commit was cut short while it was being
 written, which no reader can tell apart: the newest commit may be lost. It is lost too where the
-file holds a whole table of contents past its committed end (§ 8), where only a later commit
-writes, whatever the header blocks say: with two valid blocks, or in a file that reads as
-generation 1 and has an empty one. Verification looks for that table from the end of the file
-back, over the 16 MiB that a table can have, and reads one at most. When a newer table is there,
+file holds the whole table of contents of a later commit past its committed end (§ 8), whatever
+the header blocks say: with two valid blocks, or in a file that reads as generation 1 and has an
+empty one. Verification looks for that table from the end of the file back, over the 16 MiB that a
+table can have, and what it reads of tables is 16 MiB at most. When a later table is there,
 or the newest one is unusable, verification names the lost generation, the one after that of the
 commit that it reads. In each of these cases what the file reads as may be whole, and the file is
-not intact: verification says both. Bytes past the committed end that hold no table are those of a
-write that no commit acknowledged (§ 8), and nothing is lost with them.
+not intact: verification says both. Bytes past the committed end that hold no such table are those
+of a write that no commit acknowledged (§ 8), and nothing is lost with them.
+
+A table is that of a **later commit** when each of its sections that starts before the committed
+end is a section of the commit that the file reads as, with the same name, offset, length and
+hash: a later commit writes from that end on. The table of an older write, which stays past the
+end where the system refused to cut the file (§ 11), is not one: it has a section, before that end,
+where the commit wrote another section or its table.
+
+**A commit that is being made** leaves for a moment what a lost one leaves (§ 8, between steps 1
+and 4). So a reader that finds a lost commit first asks if somebody writes to the file (§ 11), and
+then reads the header blocks and the table again:
+
+- Nobody writes to it, and it finds the same: the commit is lost.
+- It finds nothing: the commit is done, and the file is what the reader read, or newer.
+- A writer is there, or nothing tells if one is (a file system without locks): it waits a moment
+  and reads again. What it then still finds is **not settled**. It says that another program may be
+  writing to the file, and that nobody knows of the newest commit; it calls the file neither
+  intact nor damaged, and it does not tell to put a copy back.
 
 **A block is checked at its first read.** The first time that a process reads bytes of a section,
 it checks each block that holds one of them against its value, and the page of that value against
@@ -763,6 +780,9 @@ machine losing power, any write before a sync lost, reordered or torn at any byt
   and TOC were made durable by step 2 before step 3 was written.
 - So at every instant the file reads as one of the two commits, every section of that
   commit matches its hash, and no section any earlier commit held has changed.
+- A reader that opens the file between steps 1 and 4 reads the previous commit, whole. The table
+  of step 1 is then past its end, as after a crash: the lock of the writer tells the two apart
+  (§ 7).
 - What remains of an interrupted write is bytes past the committed end, which no commit
   refers to; the next writer writes over them and step 1 cuts off any excess.
 - After step 4 returns, the new commit survives any crash.
@@ -856,7 +876,7 @@ Unix fails beside a whole-file map (on Windows there is no such guard). A map re
 length and registers its range in one step, so no sink of the process can shorten the file
 between the two. Windows refuses to shorten a file that another process maps: there step 1
 leaves the bytes past the new committed end in place, which § 7 allows and a later commit or
-`compact` removes.
+`compact` removes. An older table can be among them, and § 7 says how a reader knows it.
 
 One writer at a time: two writers appending to one file at once would write over each
 other's sections. The container itself does not lock. `everygraph_io::FileSink` holds an
@@ -868,6 +888,11 @@ until the rename over it has returned, and a sink that finds the name pointing t
 file once it holds the lock opens it again. On Unix the lock is advisory: a program that
 does not take it is not stopped. The operating system releases it when the writer dies,
 so a crash leaves no stale lock.
+
+A reader takes no lock to read. It asks for the lock only when it found what a lost commit leaves
+(§ 7, `everygraph_io::nobody_writes`): it takes it shared and gives it back at once (on Windows, it
+opens the file with the share mode of a writer). A writer that opens the file in that moment is
+refused as beside another writer.
 
 **A map is safe under one invariant:** Everygraph maps only files that it wrote, and no writer,
 of this process or another, changes the mapped bytes or cuts the file into them. To break it is

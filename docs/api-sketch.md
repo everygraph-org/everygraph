@@ -1014,7 +1014,8 @@ transfers.eg · 9.3 GB · created 2026-12-28 UTC from transfers.csv
   follows.
 - Of a file that lost its newest commit, a line says what `verify` says, `lost  it has lost its
   newest commit, generation 3: …`, in the place of the bytes that are reclaimable, and `next:
-  everygraph verify FILE` follows.
+  everygraph verify FILE` follows. While another program may be writing to the file, that line is
+  `unchecked  the newest commit (another program may be writing to the file)`, and none follows.
 - The sections are listed only in the document of `--json` (§ 5.3).
 
 ### 3.3 `View`
@@ -1961,7 +1962,7 @@ graph file has the `meta` of the run that made it, without these.
 `generation` is the commit that the file reads as. `lost_generation` is a newer commit that it
 holds and cannot read. `intact` is `false` when there is a problem or a note (status 5), `true` when
 there is none and every byte of the sections was read, and `null` when nobody knows, as after
-`--quick`. `bytes_read` and `bytes_unread` are the bytes of the sections that were read and of the
+`--quick`, or while another program may be writing to the file (`unchecked` then says so). `bytes_read` and `bytes_unread` are the bytes of the sections that were read and of the
 others. `reclaimable_bytes` are those that no section holds, such as those of a result that was
 replaced: nothing reads them, this check included. The `section` of a problem is `null` for the
 header and the table of contents. `notes` say why the newest commit is lost, or may be: what the
