@@ -20,7 +20,8 @@
 //! ([`BuildOptions::kind`]; `ids="string"` is [`KeyKind::Bytes`]). A key that does not
 //! fit is an invalid row, left out and reported with its position
 //! ([`InvalidKeys`], `docs/spec/graph-semantics.md` § 2.3); but where the kind of text was not
-//! given, it makes every key be kept as it is written ([`KeyKind::Bytes`]). Integers are stored
+//! given, it makes every key be kept as it is written ([`KeyKind::Bytes`]), but in lowercase
+//! where it has a form, hexadecimal or UUID, that every key of one column has. Integers are stored
 //! as 8 bytes, hexadecimal text, UUIDs and base58 as their decoded bytes, fixed-size binary values
 //! as they are, all at a fixed width with no offsets; anything else as bytes (at most
 //! [`MAX_KEY_BYTES`]) with offsets. A fixed width is 1 to 64 bytes (1 to 128 hexadecimal digits): a
@@ -108,7 +109,8 @@
 //!   number of digits leaves the high nibble of the first byte zero;
 //! - UUID: the 16 bytes of the 32 digits;
 //! - base58 (Bitcoin alphabet): the decoded bytes, one zero byte per leading `1`;
-//! - fixed-size binary and bytes: the bytes as they are.
+//! - fixed-size binary and bytes: the bytes as they are, but text with one of the forms that the
+//!   header has at its end in lowercase.
 //!
 //! **Hashing.** A key's hash is XXH3-128 of its normalized bytes with the dictionary's
 //! seed; `hi` is the upper 64 bits, `lo` the lower. All arithmetic below is on `u64`
@@ -145,7 +147,7 @@
 //!
 //! | Section | Present | Content |
 //! |---|---|---|
-//! | `ids.header` | always | 64 bytes: magic `EGIDDICT`; version `u32` = 1; kind (4 bytes); column type (2); order (1 = first appearance, 2 = sorted key); layout (1); representation (1 = hashed, 2 = dense); renumbered (0/1); 2 zero bytes; `n` `u64`; hash seed `u64`; `part_bits` `u32`; number of parts `u32` (`2^part_bits`, or 0 when dense); 16 zero bytes |
+//! | `ids.header` | always | 64 bytes: magic `EGIDDICT`; version `u32` = 1; kind (4 bytes); column type (2); order (1 = first appearance, 2 = sorted key); layout (1); representation (1 = hashed, 2 = dense); renumbered (0/1); 2 zero bytes; `n` `u64`; hash seed `u64`; `part_bits` `u32`; number of parts `u32` (`2^part_bits`, or 0 when dense); of bytes (kind 6) in a column of utf8, the forms, hexadecimal or UUID, whose keys are in lowercase, at most 4, each as the kind of its keys (4 bytes); zero bytes to the end |
 //! | `ids.parts` | hashed | one row per part: `slot_base, n, slots, bucket_base, buckets, remap_base, seed, 0`, eight `u32` |
 //! | `ids.pilots` | hashed | one byte per bucket, parts one after the other |
 //! | `ids.remap` | hashed | per part, `slots − n` `u32` local slots, each below the part's `n` |

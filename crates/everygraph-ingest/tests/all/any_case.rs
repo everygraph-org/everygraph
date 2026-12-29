@@ -4,23 +4,16 @@
 //! cases is one node, from a text and from Parquet, when every identifier of a column has that
 //! form.
 
-use std::sync::Arc;
-
 use everygraph_core::{Budget, Memory, MemorySource};
 use everygraph_format::container::{Container, Provenance};
 use everygraph_ingest::build::{BuildOptions, GraphOptions, Report, Silent, build};
 use everygraph_ingest::ids::{Dictionary, Key, KeyKind, MemoryScratch, OwnedKey};
-use everygraph_ingest::parquet::{ParquetOptions, ParquetTable};
+use everygraph_ingest::parquet::{ParquetError, ParquetOptions, ParquetTable};
 use everygraph_ingest::table::EdgeTable;
 use everygraph_ingest::text::{IdType, OnInvalid, TextOptions, TextReader};
-use parquet::basic::Encoding;
-use parquet::data_type::{ByteArray, FixedLenByteArray, FixedLenByteArrayType};
-use parquet::file::properties::WriterProperties;
-use parquet::file::writer::SerializedFileWriter;
-use parquet::schema::parser::parse_message_type;
 
 use crate::support::build::read_back;
-use crate::support::parquet::{Ids, Table, Writing};
+use crate::support::parquet::{Ids, Table, Writing, empty, uuid_text};
 
 const UUID: &str = "3F2504E0-4F89-11D3-9A0C-0305E82C3301";
 
@@ -57,15 +50,7 @@ fn address(n: u32) -> String {
 }
 
 fn uuid(n: u32) -> String {
-    let hex = format!("{:032x}", u128::from(n) * 0xABCD_EF01_2345_6789_ABCD);
-    let parts = [
-        &hex[..8],
-        &hex[8..12],
-        &hex[12..16],
-        &hex[16..20],
-        &hex[20..],
-    ];
-    parts.join("-")
+    uuid_text(u128::from(n) * 0xABCD_EF01_2345_6789_ABCD)
 }
 
 /// `rows` as they are, every second identifier in uppercase after its prefix.
@@ -225,7 +210,8 @@ fn a_column_of_addresses_is_one_beside_names_and_hashes() {
         _ => lower(id),
     };
     type Of<'a> = &'a dyn Fn(u32) -> String;
-    let cases: [(Of<'_>, Of<'_>, &dyn Fn(&String) -> String); 5] = [
+    type Written<'a> = &'a dyn Fn(&String) -> String;
+    let cases: [(Of<'_>, Of<'_>, Written<'_>); 5] = [
         (&address, &name, &as_is),
         (&name, &address, &as_is),
         // Beyond the first keys.
@@ -271,35 +257,6 @@ fn a_column_of_addresses_is_one_beside_names_and_hashes() {
     }
 }
 
-/// A Parquet file of one row group with two columns of UUIDs, 16 bytes each, `None` for a null.
-fn of_uuids(rows: &[[Option<u128>; 2]], encoding: Option<Encoding>) -> Vec<u8> {
-    let schema = "message t { optional fixed_len_byte_array(16) from (UUID); \
-                  optional fixed_len_byte_array(16) to (UUID); }";
-    let schema = Arc::new(parse_message_type(schema).unwrap());
-    let properties = WriterProperties::builder()
-        .set_dictionary_enabled(encoding.is_none())
-        .set_encoding(encoding.unwrap_or(Encoding::PLAIN))
-        .set_data_page_row_count_limit(50)
-        .set_write_batch_size(10);
-    let properties = Arc::new(properties.build());
-    let mut writer = SerializedFileWriter::new(Vec::new(), schema, properties).unwrap();
-    let mut group = writer.next_row_group().unwrap();
-    for k in 0..2 {
-        let mut column = group.next_column().unwrap().unwrap();
-        let values = rows.iter().filter_map(|row| row[k]);
-        let values: Vec<FixedLenByteArray> = values
-            .map(|id| ByteArray::from(id.to_be_bytes().to_vec()).into())
-            .collect();
-        let levels: Vec<i16> = rows.iter().map(|row| i16::from(row[k].is_some())).collect();
-        (column.typed::<FixedLenByteArrayType>())
-            .write_batch(&values, Some(&levels), None)
-            .unwrap();
-        column.close().unwrap();
-    }
-    group.close().unwrap();
-    writer.into_inner().unwrap()
-}
-
 /// A column of UUIDs of 16 bytes gives the graph of the same UUIDs as text, in every encoding and
 /// beside nulls, whose rows are invalid: its nodes are named by the text, and none is counted as
 /// one that is not UTF-8.
@@ -309,39 +266,39 @@ fn a_column_of_uuids_is_the_same_as_their_text() {
     let rows: Vec<_> = (0..400_u128)
         .map(|n| [Some(id(n % 90)), (n % 31 != 5).then(|| id(n * 11 % 120))])
         .collect();
-    let written = |id: u128| {
-        let hex = format!("{id:032x}");
-        [
-            &hex[..8],
-            &hex[8..12],
-            &hex[12..16],
-            &hex[16..20],
-            &hex[20..],
-        ]
-        .join("-")
+    let uuids = Table {
+        ids: Ids::Uuids(
+            rows.iter().map(|row| row[0]).collect(),
+            rows.iter().map(|row| row[1]).collect(),
+        ),
+        weight: None,
+        time: None,
+        kind: None,
+        optional: true,
     };
     let text: Vec<_> = (rows.iter())
-        .filter_map(|&[s, t]| Some([written(s?), written(t?)]))
+        .filter_map(|&[s, t]| Some([uuid_text(s?), uuid_text(t?)]))
         .collect();
     let expected = read_back(&of_text(&as_csv(&text), &TextOptions::default()).0);
     let skip = ParquetOptions {
         on_invalid: OnInvalid::Skip,
         ..ParquetOptions::default()
     };
-    let encodings = [
-        None,
-        Some(Encoding::PLAIN),
-        Some(Encoding::BYTE_STREAM_SPLIT),
-        Some(Encoding::DELTA_BYTE_ARRAY),
-    ];
-    for encoding in encodings {
-        let table = open(of_uuids(&rows, encoding), &skip);
+    // With a dictionary; plain; and in `DELTA_BYTE_ARRAY` beside `BYTE_STREAM_SPLIT`.
+    for (dictionary, delta) in [(true, false), (false, false), (false, true)] {
+        let file = uuids.write(&Writing {
+            dictionary,
+            delta,
+            rows_per_page: 50,
+            ..Writing::default()
+        });
+        let table = open(file, &skip);
         let (bytes, report) = graph(&table);
         let stored = read_back(&bytes);
         assert_eq!(
             (&stored.keys, &stored.lists),
             (&expected.keys, &expected.lists),
-            "{encoding:?}"
+            "dictionary {dictionary}, delta {delta}"
         );
         assert_eq!(report.remarks.not_utf8, 0);
         assert_eq!(
@@ -354,10 +311,75 @@ fn a_column_of_uuids_is_the_same_as_their_text() {
         let form = Dictionary::form_of(|name| file.find(name)).unwrap();
         form.map(|form| form.kind)
     };
-    let (bytes, _) = graph(&open(of_uuids(&rows, None), &skip));
+    let (bytes, _) = graph(&open(uuids.write(&Writing::default()), &skip));
     assert_eq!(kind(&bytes), Some(KeyKind::Uuid));
     assert_eq!(
         kind(&of_text(&format!("a,b\n{UUID},x\n"), &TextOptions::default()).0),
         Some(KeyKind::Bytes)
     );
+}
+
+/// A UUID that a column gives as text, and 16 bytes that another gives with nothing that says
+/// what they are, are never two nodes of one UUID in silence: neither in one file nor in two of
+/// one table.
+#[test]
+fn uuids_are_not_read_beside_a_column_of_another_type() {
+    let ids: Vec<_> = (1..5_u128).map(|n| Some(n << 77)).collect();
+    let plain: Vec<_> = (ids.iter().flatten())
+        .map(|id| Some(id.to_string().into_bytes()))
+        .collect();
+    let [uuids, text] = [
+        Ids::Uuids(ids.clone(), ids),
+        Ids::Strings(plain.clone(), plain),
+    ]
+    .map(|ids| {
+        let table = Table {
+            ids,
+            weight: None,
+            time: None,
+            kind: None,
+            optional: false,
+        };
+        table.write(&Writing::default())
+    });
+    let of = |files: Vec<Vec<u8>>| {
+        let files: Vec<_> = files.into_iter().map(MemorySource::new).collect();
+        let options = ParquetOptions::default();
+        ParquetTable::open(files, &options, &Memory::unlimited()).map(|_| ())
+    };
+    assert!(of(vec![uuids.clone(), uuids.clone()]).is_ok());
+    let of_uuid = "FIXED_LEN_BYTE_ARRAY (UUID)";
+    for files in [[&uuids, &text], [&text, &uuids]] {
+        let Err(ParquetError::InFile { file, cause }) = of(files.map(Clone::clone).to_vec()) else {
+            panic!("they are read as one table")
+        };
+        let ParquetError::OtherType { column, of, first } = *cause else {
+            panic!("{file}: {cause:?}")
+        };
+        assert_eq!(column, "src");
+        assert!([of, first].contains(&of_uuid.to_owned()));
+    }
+    let two = |types: [&str; 2]| {
+        let [a, b] = types;
+        let schema = format!("message t {{ required {a}; required {b}; }}");
+        of(vec![empty(&schema)])
+    };
+    let [uuid, bytes, name] = [
+        "fixed_len_byte_array(16) a (UUID)",
+        "fixed_len_byte_array(16) b",
+        "binary c (STRING)",
+    ];
+    for types in [[uuid, bytes], [bytes, uuid]] {
+        let refused = two(types);
+        let Err(ParquetError::TwoTypes(found)) = refused else {
+            panic!("{refused:?}")
+        };
+        assert!(
+            found.contains(&("a".to_owned(), of_uuid.to_owned())),
+            "{found:?}"
+        );
+    }
+    for types in [[uuid, name], [bytes, name]] {
+        assert!(two(types).is_ok(), "{types:?}");
+    }
 }

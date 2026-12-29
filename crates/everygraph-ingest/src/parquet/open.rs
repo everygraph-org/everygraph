@@ -110,15 +110,16 @@ impl<F: Files> ParquetTable<F> {
             step: tuning.step,
             files,
         };
-        if let Some(nodes) = &table.nodes
-            && nodes.plan.role != table.edges.plan.role
-        {
-            let typed = |slot: &Slot| (slot.name.clone(), select::describe(slot.leaf));
+        if let Some(nodes) = &table.nodes {
+            let edges = &table.edges;
             let types = [
                 &nodes.slots[nodes.plan.source],
-                &table.edges.slots[table.edges.plan.source],
+                &edges.slots[edges.plan.source],
             ];
-            return Err(ParquetError::TwoTypes(types.map(typed)).in_file(&table.files, 0));
+            if nodes.plan.role != edges.plan.role || !types[0].leaf.is_of_type(types[1].leaf) {
+                let typed = |slot: &Slot| (slot.name.clone(), select::describe(slot.leaf));
+                return Err(ParquetError::TwoTypes(types.map(typed)).in_file(&table.files, 0));
+            }
         }
         let mut opening = Reservation::empty(memory, "Parquet table", MemoryKind::Anonymous);
         opening.try_grow(widen(count.min(AT_ONCE) * size_of::<OpenedFile>()))?;

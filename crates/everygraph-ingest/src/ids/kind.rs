@@ -469,12 +469,12 @@ impl Forms {
             Some(kind).filter(|kind| kind.is_address())
         });
         if form.is_some_and(|form| !form.accepts(IdColumnType::Utf8, key)) {
-            self.is_mixed(place);
+            self.mark_mixed(place);
         }
     }
 
     /// A key of the column at `place` has not the form of the first.
-    pub(super) fn is_mixed(&self, place: usize) {
+    pub(super) fn mark_mixed(&self, place: usize) {
         self.mixed[place].store(true, Ordering::Relaxed);
     }
 
@@ -916,6 +916,31 @@ mod tests {
     }
 
     const ADDRESS: &str = "0x28C6c06298d514Db089934071355E5743bf21d60";
+
+    /// The forms in lowercase are read back as they were written, and bytes that no writer
+    /// writes are refused: an unknown kind, one that is no address, a gap.
+    #[test]
+    fn the_forms_in_lowercase_encode_and_decode() {
+        let hex = |digits| KeyKind::Hex {
+            prefixed: true,
+            digits,
+        };
+        let forms = [hex(40), KeyKind::Uuid, hex(64)].map(Some);
+        for forms in [&[][..], &forms[..1], &forms[..]] {
+            let mut lowercase = Lowercase::default();
+            lowercase.0[..forms.len()].copy_from_slice(forms);
+            assert_eq!(Lowercase::decode(&lowercase.encode()), Some(lowercase));
+        }
+        let of = |form: [u8; 4], at: usize| {
+            let mut bytes = [0; Lowercase::BYTES];
+            bytes[at..at + 4].copy_from_slice(&form);
+            Lowercase::decode(&bytes)
+        };
+        assert!(of(KeyKind::Uuid.encode(), 0).is_some());
+        assert_eq!(of(KeyKind::Uuid.encode(), 4), None);
+        assert_eq!(of(KeyKind::Bytes.encode(), 0), None);
+        assert_eq!(of([9, 0, 0, 0], 0), None);
+    }
 
     #[test]
     fn kinds_are_recognized_from_a_sample() {

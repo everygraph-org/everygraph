@@ -858,7 +858,7 @@ impl<'a, Sc: Scratch> Worker<'_, 'a, Sc> {
         }
         let added = self.add(position, key)?;
         if added == Added::Invalid {
-            c.forms.is_mixed(place);
+            c.forms.mark_mixed(place);
         }
         Ok(added)
     }

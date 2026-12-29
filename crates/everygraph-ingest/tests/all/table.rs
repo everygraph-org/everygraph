@@ -79,6 +79,7 @@ fn arrays(
             TableIds::Int64(s, d) => d.clone_from(s),
             TableIds::UInt32(s, d) => d.clone_from(s),
             TableIds::Strings(s, d) => d.clone_from(s),
+            TableIds::Uuids(s, d) => d.clone_from(s),
         }
         (table.weight, table.time) = (None, None);
         expected(&table).0
@@ -90,7 +91,7 @@ fn arrays(
         let mut ids = match table.ids {
             TableIds::Int64(..) => Ids::Int(Vec::new()),
             TableIds::UInt32(..) => Ids::UInt(Vec::new()),
-            TableIds::Strings(..) => Ids::Bytes(Vec::new(), Vec::new()),
+            TableIds::Strings(..) | TableIds::Uuids(..) => Ids::Bytes(Vec::new(), Vec::new()),
         };
         for row in rows {
             match (&mut ids, end(row)) {

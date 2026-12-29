@@ -31,7 +31,7 @@ use parquet::basic::Compression;
 use proptest::prelude::*;
 use support::parquet::{
     Crafted, Ids as TableIds, InMemory, Table, TimeType, Values, Writing, columns, delta_run,
-    empty, gzip, read_blocks, wrapping_lengths,
+    empty, gzip, read_blocks, uuid_text, wrapping_lengths,
 };
 
 /// One row as the tests compare it.
@@ -145,6 +145,10 @@ pub(crate) fn expected(table: &Table) -> (Vec<Row>, u64) {
                 let key = |v: &Option<Vec<u8>>| v.clone().filter(|v| !v.is_empty()).map(Key::Bytes);
                 key(&s[i]).zip(key(&d[i]))
             }
+            TableIds::Uuids(s, d) => {
+                let key = |v: Option<u128>| v.map(|v| Key::Bytes(uuid_text(v).into_bytes()));
+                key(s[i]).zip(key(d[i]))
+            }
         };
         let weight = table.weight.as_ref().map(|w| w[i].map(f64::to_bits));
         let time = table.time.as_ref().map(|(ty, t)| {
@@ -203,6 +207,10 @@ pub(crate) fn csv(table: &Table) -> Vec<u8> {
                 fields.push(s[i].clone().unwrap_or_default());
                 fields.push(d[i].clone().unwrap_or_default());
             }
+            TableIds::Uuids(s, d) => {
+                fields.push(opt(s[i].map(uuid_text)));
+                fields.push(opt(d[i].map(uuid_text)));
+            }
         }
         if let Some(w) = &table.weight {
             fields.push(opt(w[i].map(|v| v.to_string())));
@@ -238,6 +246,9 @@ pub(crate) fn text_options(table: &Table) -> TextOptions {
         time: table.time.as_ref().map(|_| "t".to_owned()),
         ids: match table.ids {
             TableIds::Strings(..) => IdType::String,
+            // The type of a text without a row is not that of its column.
+            TableIds::Uuids(..) if expected(table).0.is_empty() => IdType::String,
+            TableIds::Uuids(..) => IdType::Auto,
             TableIds::Int64(..) => IdType::Signed,
             TableIds::UInt32(..) => IdType::Integer,
         },
@@ -290,7 +301,7 @@ pub(crate) fn table() -> impl Strategy<Value = Table> {
     (
         0..120_usize,
         any::<bool>(),
-        0..3_u8,
+        0..4_u8,
         any::<bool>(),
         0..6_u8,
         any::<bool>(),
@@ -309,6 +320,12 @@ pub(crate) fn table() -> impl Strategy<Value = Table> {
                     .prop_map(|v| {
                         let (s, d) = v.into_iter().unzip();
                         TableIds::UInt32(s, d)
+                    })
+                    .boxed(),
+                2 => proptest::collection::vec((optional_uuid(o), optional_uuid(o)), n)
+                    .prop_map(|v| {
+                        let (s, d) = v.into_iter().unzip();
+                        TableIds::Uuids(s, d)
                     })
                     .boxed(),
                 _ => proptest::collection::vec((optional(text(), o), optional(text(), o)), n)
@@ -350,6 +367,14 @@ fn optional_i64(nulls: bool, limit: i64) -> impl Strategy<Value = Option<i64>> {
 /// Small numbers, and those that are negative where 32 bits are read as signed.
 fn optional_u32(nulls: bool) -> impl Strategy<Value = Option<u32>> {
     optional(prop_oneof![0..50_u32, u32::MAX - 9..=u32::MAX], nulls)
+}
+
+/// A few, with zeros at either end.
+fn optional_uuid(nulls: bool) -> impl Strategy<Value = Option<u128>> {
+    optional(
+        (0..12_u128).prop_map(|n| n * 0x0123_4567_89AB_CDEF_0123_4500),
+        nulls,
+    )
 }
 
 pub(crate) fn writing() -> impl Strategy<Value = Writing> {

@@ -277,18 +277,22 @@ pub(super) fn edges(
         return Err(ParquetError::SameColumn(table.name(source)));
     }
     let role = table.id(source, "a source")?;
-    if role != table.id(target, "a target")? {
-        let typed =
-            |at, role| Ok::<_, ParquetError>((table.name(at), describe(table.leaf(at, role)?)));
+    let is_role = role == table.id(target, "a target")?;
+    let leaves = [
+        table.leaf(source, "a source")?,
+        table.leaf(target, "a target")?,
+    ];
+    if !is_role || !leaves[0].is_of_type(leaves[1]) {
+        let [of_source, of_target] = leaves.map(describe);
         return Err(ParquetError::TwoTypes([
-            typed(source, "a source")?,
-            typed(target, "a target")?,
+            (table.name(source), of_source),
+            (table.name(target), of_target),
         ]));
     }
     if ![IdType::Auto, role.ids()].contains(&options.ids) {
         return Err(ParquetError::IdsOfType {
             column: table.name(source),
-            of: describe(table.leaf(source, "a source")?),
+            of: describe(leaves[0]),
         });
     }
     let weighted = weight
