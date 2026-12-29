@@ -339,6 +339,27 @@ def test_each_method_on_a_damaged_file_gives_its_value_or_the_name_of_the_sectio
         assert found, f"no method reads the section {section}"
 
 
+def test_a_table_whose_identifiers_are_damaged_names_the_section_and_writes_no_file(tmp_path):
+    """A table reads its identifiers when it is shown or written, long after its call."""
+    sys.path.insert(0, str(ROOT / "tools"))
+    from eg_container import open_container
+
+    path = write_edges(tmp_path / "e.csv", [(f"n{i}", f"n{i + 1}") for i in range(100)])
+    eg.read(path, out=tmp_path / "e.eg", progress=False)
+    data = bytearray((tmp_path / "e.eg").read_bytes())
+    at = next(offset for name, _, _, offset, *_ in open_container(io.BytesIO(bytes(data)))[3] if name == "ids.keys")
+    data[at] ^= 1
+    (tmp_path / "bad.eg").write_bytes(data)
+    table = eg.open(tmp_path / "bad.eg").nodes()
+    before = sorted(tmp_path.iterdir())
+    for call in (repr, lambda table: table.write(tmp_path / "nodes.csv")):
+        with pytest.raises(eg.CorruptFile) as refused:
+            call(table)
+        assert (refused.value.path, refused.value.section) == (str(tmp_path / "bad.eg"), "ids.keys")
+    assert str(refused.value).endswith("Nothing was written.")
+    assert sorted(tmp_path.iterdir()) == before
+
+
 def test_a_file_of_another_version_is_refused_with_both_numbers(tmp_path, validate):
     """A graph file of another number of the format, earlier or later, is not called
     damaged: the error has both numbers and says to build it again."""
