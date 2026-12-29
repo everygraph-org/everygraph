@@ -247,6 +247,13 @@ fn sizes_the_file_cannot_hold_are_refused_before_they_are_allocated() {
     assert!(open(file[..200].to_vec()).is_err());
     // More nodes than 32 bits number.
     refused(open_with(&put(table + 16, 1 << 32)), "32 bits");
+    // More tiles than the bytes of the file have room for: the check has no memory of them.
+    let tiles = open_with(&|f| {
+        for at in [72, 80, 88] {
+            f[at..at + 8].copy_from_slice(&(1_u64 << 32).to_le_bytes());
+        }
+    });
+    refused(tiles.unwrap().verify(&bounded()), "account for every tile");
 }
 
 #[test]

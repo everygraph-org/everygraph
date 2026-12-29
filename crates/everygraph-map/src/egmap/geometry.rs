@@ -153,6 +153,8 @@ mod tests {
         assert!(!inside((0.75, 0.75, 0.2), (0.5, 0.5, 0.5)));
         assert!(!placed((0.6, 0.6, 0.12), 1, 0, 0));
         assert!(in_unit(0.0) && in_unit(1.0) && !in_unit(-0.0));
+        assert!(is_disc((0.0, 1.0, 1.0)) && is_disc((0.0, 1.0, f32::from_bits(1))));
+        assert!(!is_disc((0.0, 1.0, 0.0)) && !is_disc((0.0, 1.0, 1.0_f32.next_up())));
     }
 
     /// Each side of each limit: a `>` for a `>=`, or a zoom more, fails here.
