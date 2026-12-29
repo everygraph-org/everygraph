@@ -759,19 +759,24 @@ fn a_column_that_the_graph_does_not_hold_is_answered_with_the_nearest_it_holds()
 }
 
 /// `degrees` adds up any finite values, as IEEE 754 does (`docs/spec/graph-semantics.md`
-/// § 4.4), a negative one too, and refuses one that is not finite as `pagerank` does. It
-/// holds a few values at a time, not one for each entry.
+/// § 4.4), a negative one and a tiny one too, and refuses one that is not finite as `pagerank`
+/// does, and values whose sum may leave the range of a double, even on the way to one that is in
+/// it. It holds a few values at a time, not one for each entry.
 #[test]
 fn degrees_sum_the_finite_values_that_cannot_weigh_a_pair() {
     let mut g = graph("any", true, &[(0, 1), (1, 2), (2, 2), (2, 3), (4, 5)]);
     g.semantics.self_loops = oracle::SelfLoops::Keep;
     let degrees = everygraph_engine::call("degrees", []).unwrap();
     let pagerank = everygraph_engine::call("pagerank", []).unwrap();
-    for (bad, cannot) in [
-        (f64::INFINITY, "infinite_weights"),
-        (f64::NAN, "nan_weights"),
+    let huge = 1.7e308;
+    for (weights, cannot) in [
+        ([-1.5, 1.0, -2.0, f64::INFINITY, 1.0], "infinite_weights"),
+        ([-1.5, 1.0, -2.0, f64::NAN, 1.0], "nan_weights"),
+        ([huge, huge, 1.0, 1.0, 1.0], "weights_too_large"),
+        ([huge, huge, -huge, -huge, -huge], "weights_too_large"),
+        ([-huge, -huge, -1.0, -1.0, -1.0], "weights_too_large"),
     ] {
-        g.weight = Some(vec![-1.5, 1.0, -2.0, bad, 1.0]);
+        g.weight = Some(weights.to_vec());
         let file = file(&g, true);
         for (call, way) in [
             (&degrees, "no column is read"),
@@ -801,6 +806,11 @@ fn degrees_sum_the_finite_values_that_cannot_weigh_a_pair() {
     };
     assert_eq!(sums("in_weight"), [0.0, -1.5, -1.0, 4.0, 0.0, 1e300]);
     assert_eq!(sums("out_weight"), [-1.5, 1.0, 2.0, 0.0, 1e300, 0.0]);
+
+    // A total too small for `communities` is a sum like the others.
+    g.weight = Some(vec![1e-300; 5]);
+    let small = file(&g, true).run(&by_column(&degrees, "amount"));
+    assert_eq!(f64::from_bits(column(&small, "in_weight")[1]), 1e-300);
 
     let missing = any.plan(&by_column(&degrees, "price"), 1 << 40, Force::default());
     let doc = document(missing.refusal().unwrap());

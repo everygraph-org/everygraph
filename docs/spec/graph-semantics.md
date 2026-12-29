@@ -305,7 +305,9 @@ an integer.
 An operation on the whole graph decides from these statistics alone, before any work. A clean
 column is accepted without reading it. Any other is refused with `InvalidInput` (exit status 3),
 which names the column and, from the statistics, the kind of bad value (negative, NaN, infinite,
-or a total too large or too small to sum).
+or a total too large or too small to sum). Of a column with negative values, `sum` does not bound
+the sums on the way to it. Its total is too large when its rows times its largest magnitude are
+above `2^1022`.
 
 The statistics do not hold how far the smallest positive value is from the largest. PageRank's
 state holds weights that span a factor of about `2^2000`, or `2^240` with `precision="low"`,
@@ -436,11 +438,14 @@ loop never shortens a path and is never a step.
 | zero | allowed: the pair counts nothing for PageRank and communities and costs nothing on a path; it is still a pair (a neighbour, a degree). A node whose out-weights are all 0 is dangling | summed | summed | ignored |
 | negative | `InvalidInput` (3) | summed as it is (a net amount is meaningful) | as in `degrees()` | ignored |
 | NaN, ±∞ | `InvalidInput` (3) | `InvalidInput` (3) | the IEEE result (NaN, ±∞) | ignored |
+| finite, with a total too large to sum (§ 2.7) | `InvalidInput` (3) | `InvalidInput` (3) | the IEEE result | ignored |
+| finite, with a total too small to sum (§ 2.7) | `InvalidInput` (3) | summed | summed | ignored |
 | null | skipped; all null → weight 0, or no step for a path | skipped; all null → 0 | skipped; all null → 0 | ignored |
 
-`degrees()` ranks the nodes by their sums, and a sum of NaN has no place among them: with `False`
-for `weight=` it gives its counts. The values of one node that `neighbors()` reports are shown
-beside their neighbours, so they are never refused.
+`degrees()` ranks the nodes by their sums, which are always finite: a sum of NaN has no place
+among them, and an infinite one says nothing of the rest. With `False` for `weight=` it gives its
+counts. The values of one node that `neighbors()` reports are shown beside their neighbours, so
+they are never refused.
 
 ## 5. Self-loops in the kernels
 
@@ -612,7 +617,7 @@ the stored edges. Columns:
 <!-- check: kernel-table -->
 | Operation | Direction | Repeated pairs | Kept loop | Weights | Refusals |
 |---|---|---|---|---|---|
-| `g.degrees()` — `degree`, `edges`, `weight`, each with `in_` and `out_` | Directed: each column into the node and out of it; `degree` = distinct neighbours in either direction. Undirected: the three without `in_` and `out_` | `degree`: distinct neighbours, whatever the multiplicity. `edges`: the multiplicity, present when some pair has more than one edge. `weight`: same under `events` and `sum`; `collapse` uses the kept rows | Once in each column of a direction; twice in `degree`, and in `edges` and `weight` of an undirected graph | `weight` present when the graph has a weight column; sums of § 4.3 with exact types; negative values are summed (§ 4.4) | NaN, ∞ weight: `InvalidInput` (3) |
+| `g.degrees()` — `degree`, `edges`, `weight`, each with `in_` and `out_` | Directed: each column into the node and out of it; `degree` = distinct neighbours in either direction. Undirected: the three without `in_` and `out_` | `degree`: distinct neighbours, whatever the multiplicity. `edges`: the multiplicity, present when some pair has more than one edge. `weight`: same under `events` and `sum`; `collapse` uses the kept rows | Once in each column of a direction; twice in `degree`, and in `edges` and `weight` of an undirected graph | `weight` present when the graph has a weight column; sums of § 4.3 with exact types; negative values are summed (§ 4.4) | NaN, ∞ weight, or a total too large to sum: `InvalidInput` (3) |
 | `g.pagerank()` | Directed: out-edges. Undirected: both ways | `weight=True`: summed weight, or multiplicity (`edges` under `sum`, 1 under `collapse`); `weight=False`: 1 per pair | `A[v][v]` = 2w undirected, w directed (S1) | Zero weight: the pair counts nothing; a node with zero out-strength is dangling | Negative, NaN, ∞ weight: `InvalidInput` (3); personalize set empty: `ValueError` (2) |
 | `g.components()` | Weak: the undirected projection. `strong=True`: strongly connected components | No effect | No effect | Unweighted | `strong=True` on an undirected graph: `Unsupported` (2) |
 | `g.kcore()` | The undirected projection; `meta["direction"]` is `"ignored"` | No effect | Ignored (S2) | Unweighted | none |

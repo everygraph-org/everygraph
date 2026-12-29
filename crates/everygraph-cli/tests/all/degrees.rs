@@ -219,6 +219,33 @@ fn a_column_that_ranks_nothing_is_refused_with_those_that_do() {
     }
 }
 
+/// Finite amounts whose total does not fit in a double are refused as `pagerank` refuses them,
+/// and no row has an infinite sum or none: also when only the sum on the way does not fit, and
+/// the exact one, -1.7e308, does. `--no-weight` runs.
+#[test]
+fn amounts_whose_total_does_not_fit_in_a_double_are_refused() {
+    let dir = dir("degrees", "too-large");
+    for rows in [
+        "a,b,1.7e308\na,b,1.7e308\nc,b,1\n",
+        "a,b,1.7e308\nc,b,1.7e308\nd,b,-1.7e308\nd,b,-1.7e308\nd,b,-1.7e308\n",
+    ] {
+        fs::write(dir.join("t.csv"), format!("sender,receiver,amount\n{rows}")).unwrap();
+        let out = run(
+            &dir,
+            &["ingest", "t.csv", "--weight", "amount", "--overwrite"],
+        );
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+        for name in ["degrees", "pagerank"] {
+            let out = run(&dir, &["run", name, "t.eg"]);
+            assert_eq!(out.status.code(), Some(3), "{name}: {}", stdout(&out));
+            let said = "Cannot use amount as a weight: it has a total too large to sum.";
+            assert!(stderr(&out).contains(said), "{name}: {}", stderr(&out));
+            let out = run(&dir, &["run", name, "t.eg", "--no-weight"]);
+            assert_eq!(out.status.code(), Some(0), "{name}: {}", stderr(&out));
+        }
+    }
+}
+
 /// A graph with no weight whose pairs have one edge each has no column that says the same as
 /// another: the degrees alone.
 #[test]

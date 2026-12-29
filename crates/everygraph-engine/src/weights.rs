@@ -70,7 +70,7 @@ pub enum BadWeights {
     NaN,
     /// Infinite values.
     Infinite,
-    /// Finite values whose sum is above `2^1022`.
+    /// Finite values whose sum is above `2^1022`, or with negative ones, may be on the way.
     TooLarge,
     /// Values that are not all 0 and whose sum is below `2^-962`.
     TooSmall,
@@ -266,7 +266,8 @@ struct Statistics {
     ones: bool,
     min: f64,
     max: f64,
-    sum: f64,
+    /// The most that some of the values can add up to, or down to, in any order.
+    most: f64,
     nan: bool,
 }
 
@@ -281,12 +282,17 @@ impl Statistics {
         let at = |bytes: [u8; 32]| number(layout.ty(), &bytes).unwrap_or(f64::NAN);
         let range = stats.range.map(|(min, max)| (at(min), at(max)));
         let (min, max) = range.unwrap_or_default();
+        let most = if min < 0.0 {
+            count(layout.rows()) * max.max(-min)
+        } else {
+            stats.sum
+        };
         let numbers = stats.null_count == 0 && stats.nan_count == 0;
         Ok(Self {
             ones: numbers && range.is_none_or(|r| r == (1.0, 1.0)),
             min,
             max,
-            sum: stats.sum,
+            most,
             nan: stats.nan_count > 0,
         })
     }
@@ -297,11 +303,11 @@ impl Statistics {
             Some(BadWeights::NaN)
         } else if self.min.is_infinite() || self.max.is_infinite() {
             Some(BadWeights::Infinite)
+        } else if self.most > LARGEST {
+            Some(BadWeights::TooLarge)
         } else if self.min < 0.0 {
             Some(BadWeights::Negative)
-        } else if self.sum > LARGEST {
-            Some(BadWeights::TooLarge)
-        } else if self.max > 0.0 && self.sum < SMALLEST {
+        } else if self.max > 0.0 && self.most < SMALLEST {
             Some(BadWeights::TooSmall)
         } else {
             None
@@ -415,12 +421,12 @@ pub(crate) fn refused(call: &Call, graph: &GraphFacts) -> Option<CannotRun> {
 }
 
 /// What `column` of `graph` holds that `call` does not take. One that weighs a pair by it takes
-/// no value that a weight may not be. One that only adds the values up takes any finite one: a
-/// sum with another says nothing of the rest.
+/// no value that a weight may not be. One that only adds the values up takes a negative one and
+/// a small one too: with the others a sum is not finite, and says nothing of the rest.
 fn unfit(call: &Call, graph: &GraphFacts, column: &PairColumn) -> Option<BadWeights> {
     let weighs = call.needs(graph.directed).is_ok_and(|n| weighs(&n));
-    let bad = |bad: &BadWeights| weighs || matches!(bad, BadWeights::NaN | BadWeights::Infinite);
-    column.refused.filter(bad)
+    let sums = |bad: &BadWeights| matches!(bad, BadWeights::Negative | BadWeights::TooSmall);
+    column.refused.filter(|bad| weighs || !sums(bad))
 }
 
 /// The names of the columns of the input that `graph` holds and `call` can read in place of
