@@ -415,9 +415,10 @@ R-MAT) × PageRank, components and core numbers, the triangles of two of them an
 components of the web graph, on 4 threads, in 4 layouts of each build × 5 rounds. A case that
 the base cannot run yet compares the head with itself. The workflow `gate.yml` runs it in the
 nightly and weekly runs of `ci.yml`: `dev` against the last commit that passed, on one free
-runner. When a download of a graph fails, the gate says so and does not run. Only its
-verdicts are results, not its times. With `EVERYGRAPH_GATE_BASE=HEAD` both builds are of one
-source, and the gate must find nothing.
+runner. A cost that a decision accepted has a line in `gate-accepted.txt`, with its cause and
+its commit, which is the base from then on. When a download of a graph fails, the gate says so
+and does not run. Only its verdicts are results, not its times. With
+`EVERYGRAPH_GATE_BASE=HEAD` both builds are of one source, and the gate must find nothing.
 
 ## The check of growth
 
