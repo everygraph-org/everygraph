@@ -32,14 +32,17 @@ use everygraph_host::explain::{explain, weighted_by};
 use everygraph_host::message::{self, AtCounts, Warning};
 use everygraph_host::render::{Event, MadeReport, Surface};
 use everygraph_host::table::{IdForm, Nodes};
+use everygraph_host::text::printable;
 use everygraph_host::{DataParts, GraphFile, Opens, PlanError};
 use everygraph_ingest::graph::Recorded;
 use everygraph_ingest::ids::{DictionaryError, Key, KeyKind};
 use everygraph_ingest::native;
 use everygraph_io::{CallClock, MmapSource};
 use everygraph_kernels::edge_map::Error;
-use everygraph_kernels::operation::{ArgError, NodeList, Representation, Type, Value as Arg};
-use everygraph_kernels::result::Domain;
+use everygraph_kernels::operation::{
+    ArgError, NodeList, Representation, Shape, Type, Value as Arg,
+};
+use everygraph_kernels::result::{Domain, First, Schema};
 use serde_json::{Value, json};
 
 use crate::args::{Common, Planned, Threads};
@@ -51,7 +54,7 @@ use crate::node_set;
 use crate::operations::{self, ParsedCall, Verb, Weight};
 use crate::output::{self, Pipe};
 use crate::progress::{self, Lines, Phase, SharedNow};
-use crate::render::{count, counted, size};
+use crate::render::{WIDTH, count, counted, size};
 use crate::stop;
 use crate::table::{self, Rows, SHOWN, Shown};
 
@@ -62,6 +65,7 @@ pub(crate) struct Args {
     asked: ParsedCall,
     graph: PathBuf,
     top: Option<usize>,
+    by: Option<String>,
     dry_run: bool,
     on: Threads,
     common: Common,
@@ -95,7 +99,8 @@ fn parse(matches: &ArgMatches, verb: Verb) -> Result<Args, clap::Error> {
             .get_one::<PathBuf>("graph")
             .cloned()
             .ok_or_else(missing)?,
-        top: sub.try_get_one::<usize>("top").ok().flatten().copied(),
+        top: sub.get_one::<usize>("top").copied(),
+        by: sub.get_one::<String>("by").cloned(),
         dry_run: verb == Verb::Explain
             || sub.try_get_one::<bool>("dry-run").ok().flatten() == Some(&true),
         on: Threads::from_arg_matches(sub)?,
@@ -144,6 +149,32 @@ impl Args {
     /// alone they all go to the file.
     fn prints(&self) -> bool {
         self.common.json || self.common.out.is_none()
+    }
+
+    /// Whether they are printed aligned, for a person at a terminal.
+    fn aligned(&self) -> bool {
+        self.common.out.is_none() && !self.common.json && crate::render::stdout().terminal
+    }
+
+    /// What ranks the rows printed of the result `schema` describes: `--by`, else what it
+    /// declares, with `--top N` and where a person looks at the nodes, who asks which comes
+    /// first; `None` leaves them in the order of the table, which for groups is the largest
+    /// first.
+    fn order(&self, schema: &Schema) -> Result<Option<First>, Failure> {
+        let Some(by) = &self.by else {
+            let ranked = self.top.is_some() || self.aligned() && schema.domain == Domain::Nodes;
+            return Ok(ranked.then_some(schema.first));
+        };
+        let columns: Vec<&'static str> = schema.orders().map(|c| c.name).collect();
+        match columns.iter().find(|name| *name == by) {
+            // The groups are ranked when they are made.
+            Some(_) if matches!(schema.first, First::Groups(_)) => Ok(Some(schema.first)),
+            Some(name) => Ok(Some(First::Highest(name))),
+            None => {
+                let message = message::no_order(self.asked.name, by, &columns);
+                Err(Failure::of_class(message).on_existing_file())
+            }
+        }
     }
 }
 
@@ -245,47 +276,66 @@ fn opening(
         calls: true,
         identifiers: true,
         sets,
-        events: needs.is_ok_and(|needs| needs.reads(Representation::Events)),
+        events: needs.is_ok_and(|needs| needs.counts_edges()),
     };
     let opening = opens.planned(file, op.name(), false);
-    let ahead = (opening.smallest() > budgeted.bytes)
-        .then(|| IdForm::about(file))
-        .flatten()
-        .and_then(|ids| {
-            let size = (nodes, recorded.edges, recorded.directed);
-            let (request, _) = request(args, &op, &ids, size, budgeted.asked());
-            // The ledger of the process has no more than its budget.
-            let request = Request {
-                room: Some(budgeted.bytes),
-                ..request
-            };
-            let on = (args.graph.as_path(), on);
-            let opening = (&recorded, &opens.opening(file));
-            let run = everygraph_host::refused_ahead(file, on, opening, (&op, &request), machine)?;
-            Some(match run.cause {
-                Cause::Budget => Ok(Box::new(ids.ahead(run))),
-                // No budget runs it.
-                _ => Err(refused(&run, &op, &args.graph)),
-            })
-        })
-        .transpose()?;
+    let ahead = if opening.smallest() > budgeted.bytes {
+        refused_ahead(args, machine, (on, file), budgeted, (&op, &recorded, opens))?
+    } else {
+        None
+    };
     Ok(Fixed {
-        before: Some(Before::Opening(ahead)),
+        before: Some(Before::Opening(ahead.map(Box::new))),
         ..opening
     })
 }
 
+/// The refusal of the call `op` of `args` in what `budgeted` gives, as the file of its graph tells
+/// it before the graph is open: it is `recorded` there, and the call `opens` it.
+///
+/// # Errors
+///
+/// What no budget runs.
+fn refused_ahead(
+    args: &Args,
+    machine: &Machine,
+    (on, file): (&File, &Container<MmapSource>),
+    budgeted: &Budgeted,
+    (op, recorded, opens): (&Call, &Recorded, Opens),
+) -> Result<Option<Refusal>, Failure> {
+    let facts = everygraph_host::facts_ahead(file, &args.graph, (recorded, &opens.opening(file)));
+    let Some((ids, facts)) = IdForm::about(file).zip(facts) else {
+        return Ok(None);
+    };
+    let size = (facts.nodes, facts.edges, facts.shape());
+    let (request, ..) = request(args, op, &ids, size, budgeted.asked())?;
+    // The ledger of the process has no more than its budget.
+    let request = Request {
+        room: Some(budgeted.bytes),
+        ..request
+    };
+    let on = (args.graph.as_path(), on);
+    match everygraph_host::refused_ahead(file, facts, on, (op, &request), machine) {
+        Some(run) if run.cause != Cause::Budget => Err(refused(&run, op, &args.graph)),
+        run => Ok(run.map(|run| ids.ahead(run))),
+    }
+}
+
 /// What the call `op` of `args` is planned with in the budget `asked`, on a graph of so many
-/// `nodes` and `edges`, `directed` or not, whose identifiers have the form `ids`: with the rows that
+/// `nodes` and `edges` and of this `shape`, whose identifiers have the form `ids`: with the rows that
 /// it holds once the run is done, and the bytes of its `--out` on the disk of the graph's file. Then
-/// the most bytes that the file of `--out` takes.
+/// the most bytes that the file of `--out` takes, and what ranks the rows printed.
+///
+/// # Errors
+///
+/// `--by` names no column that ranks the rows.
 fn request(
     args: &Args,
     op: &Call,
     ids: &IdForm,
-    (nodes, edges, directed): (u32, u64, bool),
+    (nodes, edges, shape): (u32, u64, Shape),
     asked: Option<(u64, Origin)>,
-) -> (Request, Option<u64>) {
+) -> Result<(Request, Option<u64>, Option<First>), Failure> {
     // What the rows hold while they are printed or written, once the run is done: the
     // plan counts it in a stage after the run. `--out` writes every row, a batch at a
     // time; else a batch holds the rows shown.
@@ -296,21 +346,21 @@ fn request(
     } else {
         shown_rows(args, rows)
     };
-    let aligned = to.is_none() && !args.common.json && crate::render::stdout().terminal;
-    let shown = (batch, args.prints(), args.top.is_some(), aligned);
+    let order = args.order(&op.result(shape))?;
+    let shown = (batch, args.prints(), order.is_some(), args.aligned());
     // An output on the disk of the graph's file goes before the result kept there (P-5).
-    let size = (u64::from(nodes), edges, directed);
+    let size = (u64::from(nodes), edges, shape);
     let out = to.map(|out| table::file_bytes(out, ids, op, size));
     let shared = to.is_some_and(|out| everygraph_io::same_disk(&args.graph, directory(out)));
     let request = Request {
         memory: asked,
         threads: args.on.threads.map(|t| (t, Origin::Argument)),
-        after: table::rows_bytes(ids, op, (rows, directed), shown, to),
+        after: table::rows_bytes(ids, op, (rows, shape), shown, to),
         output: out.filter(|_| shared).unwrap_or(0),
         keep: args.asked.keep,
         ..Request::default()
     };
-    (request, out)
+    Ok((request, out, order))
 }
 
 /// A node typed before the graph: when the graph named is not a file and the node is,
@@ -355,6 +405,8 @@ struct Opened<'a, 'g> {
     file: &'a GraphFile<MmapSource>,
     nodes: &'a Nodes<'g, Section<'g, MmapSource>>,
     op: &'a Call,
+    /// What ranks the rows printed.
+    order: Option<First>,
     parts: &'a DataParts<'g, MmapSource>,
     plan: Plan,
     /// The most bytes that the file of `--out` takes.
@@ -406,8 +458,8 @@ fn planned<T>(
     let graph = file.graph();
     let ids = nodes.form();
     let ids = ids.map_err(|e| graph::unread(&args.graph, limits, e))?;
-    let size = (graph.nodes(), graph.edges(), graph.directed());
-    let (request, out) = request(args, &op, &ids, size, asked);
+    let size = (graph.nodes(), graph.edges(), file.shape());
+    let (request, out, order) = request(args, &op, &ids, size, asked)?;
     let session = run::Session::new();
     let clock = CallClock::start();
     let parts = DataParts::of(&file, None, &op).and_then(|mut parts| {
@@ -428,6 +480,7 @@ fn planned<T>(
         file: &file,
         nodes: &nodes,
         op: &op,
+        order,
         parts: &parts,
         plan,
         out,
@@ -456,6 +509,7 @@ fn carry_out(
         file,
         nodes,
         op,
+        order,
         parts,
         plan,
         out: out_bytes,
@@ -569,7 +623,10 @@ fn carry_out(
         false => None,
     };
     let shown = (args.prints())
-        .then(|| shown(groups.as_ref().unwrap_or(&output), args, (memory, limits)))
+        .then(|| {
+            let table = groups.as_ref().unwrap_or(&output);
+            shown(table, args, order, (memory, limits))
+        })
         .transpose()?;
     if let Some(out) = &common.out {
         let nodes_written = u64::from(file.graph().nodes());
@@ -631,10 +688,11 @@ fn carry_out(
                 format!("{facts}\n\n")
             };
             let mut out = io::BufWriter::new(io::stdout().lock());
-            shown
+            let hidden = shown
                 .aligned(nodes, memory, (stdout, &head), &mut out, &corrupt)
                 .map_err(unprinted)?;
-            footer(args, op, shown, cached, stored_in.is_some());
+            let kept = stored_in.is_some().then_some(cached);
+            footer(args, op, shown, &hidden, kept);
         } else {
             let mut out = io::BufWriter::new(io::stdout().lock());
             shown
@@ -1013,7 +1071,7 @@ fn lookup<S: ByteSource>(
         .map_err(|e| graph::unread(graph, limits, e))?;
     found.map(everygraph_core::NodeId::get).ok_or_else(|| {
         let message = message::unknown_node(text, &graph.display().to_string(), None);
-        Failure::of(message, failure::UNKNOWN_NODE).on_existing_file()
+        (Failure::of_class(message).about(graph)).on_existing_file()
     })
 }
 
@@ -1072,11 +1130,10 @@ fn refused(r: &Refusal, op: &Call, graph: &Path) -> Failure {
 fn kernel_failure(e: RunError, op: &Call, graph: &Path, limits: Limits) -> Failure {
     match e {
         RunError::Unsupported(why) => {
-            let graph = graph.display().to_string();
+            let name = graph.display().to_string();
             let why = message::cannot(why);
-            let message =
-                message::unsupported(Surface::Command, op.name(), &graph, why, Vec::new());
-            Failure::of(message, failure::USAGE).on_existing_file()
+            let message = message::unsupported(Surface::Command, op.name(), &name, why, Vec::new());
+            (Failure::of_class(message).about(graph)).on_existing_file()
         }
         RunError::Threads(e) => failure::threads(&e),
         // Nothing asks for it: a signal ends the process.
@@ -1109,71 +1166,88 @@ fn shown_rows(args: &Args, rows: usize) -> usize {
     shown.min(rows)
 }
 
-/// The rows of `table` to show: with `--top N` the `N` that its operation declares to be
-/// the first ([`Table::first`]), as Python's `top` (`docs/api-sketch.md` § 2.12); without
-/// it, 10 on a terminal and every row when piped, in the order of the table, which for
-/// groups is the largest first. The order of the rows is held in `memory`, within
-/// `limits`.
+/// The rows of `table` to show, as many as [`shown_rows`] says: the first by `order`, as
+/// Python's `top` gives them (`docs/api-sketch.md` § 2.12), or those of the table. The order
+/// of the rows is held in `memory`, within `limits`.
 fn shown<'o>(
     table: &'o Table,
     args: &Args,
+    order: Option<First>,
     (memory, limits): (&Memory, Limits),
 ) -> Result<Shown<'o>, Failure> {
     let n = shown_rows(args, table.rows());
-    let ranked = args.top.is_some();
-    let rows = if ranked && table.schema().domain == Domain::Nodes {
-        let ranked = table.first(n, memory);
-        Rows::Chosen(ranked.map_err(|e| failure::overrun("--top", limits, &e, false))?)
-    } else {
-        Rows::First(n)
+    let rows = match order {
+        Some(first) if table.schema().domain == Domain::Nodes => {
+            let ranked = table.top(first, n, memory);
+            Rows::Chosen(ranked.map_err(|e| failure::overrun("--top", limits, &e, false))?)
+        }
+        _ => Rows::First(n),
     };
     Ok(Shown {
         table,
         rows,
-        ranked,
+        order,
         limits,
     })
 }
 
-/// The dim lines under a table on a terminal, on standard error (M-10, § 6.3); the first
-/// names the column that the result of `op` is weighted by.
-fn footer(args: &Args, op: &Call, shown: &Shown<'_>, cached: bool, stored: bool) {
+/// The dim lines under a table on a terminal, on standard error (M-10, § 6.3): which rows
+/// it shows of the result of `op` and by what they are weighted; the words of its columns; and
+/// the columns `hidden` for want of room, with where the whole result is, in the graph's
+/// file where that has it: `Some` of whether it was there before.
+fn footer(args: &Args, op: &Call, shown: &Shown<'_>, hidden: &[&str], kept: Option<bool>) {
     let style = crate::render::stderr();
     let dot = style.dot();
-    let mut text = format!(
-        "{} of {} shown",
-        count(shown.rows.len() as u64),
-        counted(shown.table.rows() as u64, "row", "rows")
-    );
-    if let Some(column) = op.args().column() {
-        text.push_str(&format!("{dot}{}", weighted_by(column)));
-    }
+    let schema = shown.table.schema();
     let file = progress::file_name(&args.graph);
-    if !stored {
+    let first = match shown.order {
+        Some(First::Highest(column)) => format!(", the highest {column} first"),
+        Some(First::Lowest(column)) => format!(", the lowest {column} first"),
+        Some(First::Groups(_)) | None => String::new(),
+    };
+    let rows = counted(shown.table.rows() as u64, "row", "rows");
+    let mut rows = vec![format!(
+        "{} of {rows} shown{first}",
+        count(shown.rows.len() as u64)
+    )];
+    let weight = op.args().column();
+    rows.extend(weight.map(weighted_by));
+    if kept.is_none() {
         let why = match args.asked.keep {
             Keep::Apart => ", as asked",
             Keep::Keep | Keep::Again => ": the next call computes it again",
         };
-        text.push_str(&format!("{dot}not kept in {file}{why}"));
+        rows.push(format!("not kept in {file}{why}"));
     }
-    let mut text = crate::render::wrap("", 0, &text, crate::render::WIDTH);
-    let schema = shown.table.schema();
-    let export = match schema.domain {
-        Domain::Nodes => format!("export with --out {}.parquet", op.name()),
-        // The rows are groups, and the file has a row for each node.
-        _ => format!(
-            "each node's {}: --out {}.parquet",
-            schema.columns[0].name,
-            op.name()
-        ),
-    };
-    if stored {
+    let weight = printable(weight.unwrap_or_default());
+    let words = (schema.words.iter())
+        .filter(|word| schema.columns.iter().any(|c| word.names(c.name)))
+        .map(|word| format!("{}: {}", word.name, word.of(&weight)))
+        .collect();
+    let mut whole = Vec::new();
+    if let Some(cached) = kept {
         let how = if cached { " (cached)" } else { "" };
-        text.push_str(&format!("\nfull result: {file}{how}{dot}{export}"));
-    } else {
-        text.push_str(&format!("\n{export}"));
+        whole.push(format!("full result: {file}{how}"));
     }
-    let _ = writeln!(io::stderr(), "{}", style.dim(&format!("\n{text}")));
+    let out = format!("--out {}.parquet", op.name());
+    let every = match (schema.domain, hidden) {
+        (Domain::Nodes, []) => format!("export with {out}"),
+        (Domain::Nodes, _) => {
+            whole.push(format!("not shown: {}", hidden.join(", ")));
+            format!("all with {out}")
+        }
+        // The rows are groups, and the file has a row for each node.
+        _ => format!("each node's {}: {out}", schema.columns[0].name),
+    };
+    whole.push(every);
+    let mut text = String::new();
+    for parts in [rows, words, whole] {
+        if !parts.is_empty() {
+            text.push('\n');
+            text.push_str(&everygraph_host::text::wrap_parts(&parts, dot, WIDTH));
+        }
+    }
+    let _ = writeln!(io::stderr(), "{}", style.dim(&text));
 }
 
 /// What a run did, for its document.
@@ -1431,8 +1505,8 @@ mod tests {
     /// what its refusal counts before it: to the byte, where the pieces that a call has of its
     /// own are where the most is.
     ///
-    /// It fails when the events are left out, and when a set is counted for fewer nodes than its
-    /// file has.
+    /// It fails when the events are left out, of a call that weighs a pair or that only counts its
+    /// edges, and when a set is counted for fewer nodes than its file has.
     #[test]
     fn what_a_call_opens_is_what_its_opening_counts() {
         let dir = crate::table::tests::Scratch::new("run-opens");
@@ -1453,23 +1527,33 @@ mod tests {
             from: Origin::Default,
             memory: idle.memory,
         };
-        for (more, last) in [
-            (&[][..], "adjacency events"),
-            (&["--personalize", &set], "adjacency events"),
-            (&["--personalize", &set, "--no-weight"], "set of nodes"),
+        for (name, more, last) in [
+            ("pagerank", &[][..], "adjacency events"),
+            ("pagerank", &["--personalize", &set], "adjacency events"),
+            (
+                "pagerank",
+                &["--personalize", &set, "--no-weight"],
+                "set of nodes",
+            ),
+            // It counts the edges of a pair, and does not read them.
+            ("degrees", &[], "adjacency events"),
         ] {
-            let args = asked(&[&["run", "pagerank", &graph][..], more].concat());
+            let args = asked(&[&["run", name, &graph][..], more].concat());
             let (on, file) = crate::graph::map(&args.graph).ok().unwrap();
             let opening = super::opening(&args, &idle, (&on, &file), &budgeted);
             let counted = opening.ok().unwrap().holds;
-            assert_eq!(counted.last().unwrap().0, last, "{more:?}: {counted:?}");
+            assert_eq!(
+                counted.last().unwrap().0,
+                last,
+                "{name} {more:?}: {counted:?}"
+            );
             let root = process_ledger(budget::NO_LIMIT, everygraph_io::PAGES).unwrap();
             let before = root.used();
             let ledger = (&root, budgeted.limits());
             let opened = super::planned(&args, &idle, (on, file), ledger, None, |_| Ok(()));
             assert!(opened.is_ok());
             let held: u64 = counted.iter().map(|(_, bytes)| bytes).sum();
-            assert_eq!(root.peak() - before, held, "{more:?}: {counted:?}");
+            assert_eq!(root.peak() - before, held, "{name} {more:?}: {counted:?}");
         }
     }
 

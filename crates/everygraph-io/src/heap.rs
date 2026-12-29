@@ -71,7 +71,9 @@ use crate::pages::{self, REMAP, mapped, sys};
 /// and added to the total when the thread's count has moved by more than
 /// [`LARGE_BLOCK`] bytes, as Polars and `ClickHouse` count theirs: the total is within
 /// `LARGE_BLOCK` bytes a live thread of the truth, and an allocation costs one add to a
-/// thread-local count. A thread adds
+/// thread-local count. One of 4 KiB or more, which only a larger page leaves to the system
+/// allocator (16 KiB on macOS), is added at once, as a slot is: else a kernel's per-node
+/// blocks, which the ledger counts exactly, would lag here by up to that much. A thread adds
 /// what is left when its thread-locals are destroyed. What it frees after that stays in
 /// its count, so each ended thread can leave up to `LARGE_BLOCK` bytes uncounted.
 ///
@@ -86,6 +88,9 @@ static SMALL: AtomicI64 = AtomicI64::new(0);
 
 /// Whether [`Heap`] serves this process: it has added a count.
 static SERVES: AtomicBool = AtomicBool::new(false);
+
+/// A block of the system allocator of this size or more is added to the total at once.
+const AT_ONCE: u64 = 4 << 10;
 
 /// The count of a thread that has not added to [`SMALL`] yet. Far from zero, so that the
 /// thread's first allocation adds, which registers [`AtExit`].
@@ -121,6 +126,10 @@ pub(crate) fn small() -> Option<u64> {
 /// Counts `bytes` allocated by this thread (freed, below zero).
 #[inline]
 fn count(bytes: i64) {
+    if bytes.unsigned_abs() >= AT_ONCE {
+        add(bytes);
+        return;
+    }
     // After the thread-local is gone (a destructor that frees, at thread exit) the bytes
     // go to the total at once.
     let counted = DRIFT.try_with(|drift| {
@@ -445,6 +454,34 @@ mod tests {
             // SAFETY: allocated above with this layout, and not used again.
             unsafe { Heap.dealloc(block, wide) };
         }
+    }
+
+    /// A block of 4 KiB or more is in the count as soon as it is made, and out of it as soon as
+    /// it is freed, whatever the size of a page.
+    ///
+    /// It fails on pages of 16 KiB when each thread keeps such a block to itself.
+    #[test]
+    fn a_block_of_four_kib_is_counted_at_once() {
+        let _alone = alone();
+        let counted = || {
+            let slots = i64::try_from(slabs::held()).unwrap();
+            SMALL.load(Ordering::Relaxed) + slots
+        };
+        let layout = Layout::from_size_align(5_000, 8).unwrap();
+        // The first slab adds its header.
+        // SAFETY: a layout of a size above zero.
+        let first = unsafe { Heap.alloc(layout) };
+        let before = counted();
+        // SAFETY: a layout of a size above zero.
+        let block = unsafe { Heap.alloc(layout) };
+        let more = counted() - before;
+        let most = i64::try_from(sys::page().max(8 << 10)).unwrap();
+        assert!((5_000..=most).contains(&more), "{more} bytes");
+        // SAFETY: allocated above with this layout, and not used again.
+        unsafe { Heap.dealloc(block, layout) };
+        assert_eq!(counted(), before);
+        // SAFETY: allocated above with this layout, and not used again.
+        unsafe { Heap.dealloc(first, layout) };
     }
 
     /// A child forked while other threads take and free slots and kept blocks takes

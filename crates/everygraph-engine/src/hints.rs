@@ -15,7 +15,7 @@ use everygraph_core::ByteSource;
 use everygraph_format::container::{
     Container, ContainerError, FACTS, Form, GraphIdentity, Provenance,
 };
-use everygraph_kernels::operation::{Call, Shape, Type, Value};
+use everygraph_kernels::operation::{Call, Type, Value};
 use everygraph_kernels::result::Domain;
 
 use crate::run;
@@ -149,10 +149,7 @@ fn served<S: ByteSource>(
         let Some(found) = file.find_columns(&key)? else {
             return Ok(None);
         };
-        let schema = call.result(Shape {
-            directed,
-            in_lists: false,
-        });
+        let schema = run::kept_schema(call, directed);
         match (schema.domain, schema.columns.first()) {
             (Domain::Nodes, Some(first)) => Ok(Some(
                 found.column(first.name)?.layout().rows() == u64::from(nodes),

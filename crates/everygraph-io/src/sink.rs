@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use everygraph_core::{ByteSink, ByteSource, ReadError, SEGMENT_ALIGN, WriteError};
 
 use crate::claim::{Claim, Use};
+use crate::sys::Lock;
 use crate::written::{WRITE_PIECE, Written};
 use crate::{Bounce, backend_error, check_bounds, sys};
 
@@ -376,6 +377,13 @@ impl FileSink {
         Ok(Self { file, len })
     }
 
+    /// Whether the sink holds the lock that keeps the writers of other processes away: `false`
+    /// where the file system has none.
+    #[must_use]
+    pub fn is_locked(&self) -> bool {
+        self.file.1 == Lock::Taken
+    }
+
     /// Sets the length, unless that would cut off or extend into a mapped range.
     ///
     /// With `tail_cut`, the container's cut of what lies past its new committed end
@@ -397,6 +405,24 @@ impl FileSink {
         self.len = len;
         Ok(())
     }
+}
+
+/// Whether the lock of the file at `path` says that no [`FileSink`] holds it, in this process or
+/// another: `false` where one does, and where nothing says it (a file system without locks, a
+/// file that cannot be opened). The lock is shared for a moment to ask, in which a sink that
+/// opens is refused.
+#[must_use]
+pub fn nobody_writes(path: &Path) -> bool {
+    let mut options = OpenOptions::new();
+    sys::lock_options(options.read(true));
+    let Ok(file) = options.open(path) else {
+        return false;
+    };
+    let taken = matches!(sys::try_lock(&file, true), Ok(Lock::Taken));
+    if taken {
+        sys::unlock(&file);
+    }
+    taken
 }
 
 /// Opens `path` with `options` for a [`FileSink`]: held alone in this process, and
@@ -425,14 +451,15 @@ fn open_alone(options: &mut OpenOptions, path: &Path) -> io::Result<Locked> {
         #[cfg(all(test, unix))]
         tests::opened(path);
         let claim = Claim::take(&file, Use::WriteAlone)?;
-        if !sys::try_lock(&file)? {
+        let lock = sys::try_lock(&file, false)?;
+        if lock == Lock::Held {
             let who = sys::lock_holder(&file).map_or_else(
                 || "another process is writing this file".to_owned(),
                 |pid| format!("process {pid} is writing this file"),
             );
             return Err(refused(who));
         }
-        let file = Locked(Written::new(file, Some(claim)));
+        let file = Locked(Written::new(file, Some(claim)), lock);
         if sys::same_file(file.0.file(), path)? {
             return Ok(file);
         }
@@ -447,7 +474,7 @@ fn open_alone(options: &mut OpenOptions, path: &Path) -> io::Result<Locked> {
 /// and a child process that another thread is starting holds a copy of every open file
 /// until its `exec`.
 #[derive(Debug)]
-struct Locked(Written);
+struct Locked(Written, Lock);
 
 impl Drop for Locked {
     fn drop(&mut self) {

@@ -467,6 +467,7 @@ fn unregistered<S: Source>(
                 directed: p.directed,
                 in_lists: false,
                 weighted: false,
+                repeats: false,
                 workers: config.threads as u64,
             };
             let sets = Buckets::NODE_SETS + 2;

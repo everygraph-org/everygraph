@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use everygraph_core::{Budget, ByteSource, Memory};
-use everygraph_engine::planner::{self, Fixed, IndexFacts, Machine, Refusal, Request};
+use everygraph_engine::planner::{self, Fixed, GraphFacts, IndexFacts, Machine, Refusal, Request};
 use everygraph_engine::run::Call;
 use everygraph_engine::weights::PairColumns;
 use everygraph_format::container::Container;
@@ -72,18 +72,14 @@ impl Opens {
 /// covers them.
 const AHEAD: u64 = 1 << 20;
 
-/// The refusal of `op`, as `request` asks, on `machine`, on the graph of `file`, the file `on` at
-/// its path, before it is open: `opening` is what that takes, and `recorded` what its record says.
-/// So a budget that does not open the graph is refused with what the run needs too, as its
-/// statistics give it. `None` for a run that it does not refuse, and for a file that says too little
-/// of its graph.
-pub fn refused_ahead<S: ByteSource>(
+/// What the planner reads of the graph of `file`, at `path`, before it is open: `opening` is what
+/// that takes, and `recorded` what its record says. `None` for a file that says too little of its
+/// graph.
+pub fn facts_ahead<S: ByteSource>(
     file: &Container<S>,
-    (path, on): (&Path, &File),
+    path: &Path,
     (recorded, opening): (&Recorded, &Opening),
-    (op, request): (&Call, &Request),
-    machine: &Machine,
-) -> Option<Refusal> {
+) -> Option<GraphFacts> {
     let [out, inn] = graph::stated(file).ok()?;
     let out = out?;
     let index = |data| IndexFacts {
@@ -94,7 +90,7 @@ pub fn refused_ahead<S: ByteSource>(
     };
     let memory = Memory::from(Arc::new(Budget::new(AHEAD)));
     let pairs = PairColumns::of(file, &memory).ok()?;
-    let mut facts = facts_of(
+    let facts = facts_of(
         file,
         (recorded.directed, recorded.edges),
         Some(path),
@@ -102,7 +98,23 @@ pub fn refused_ahead<S: ByteSource>(
         (inn.as_ref()).map(|inn| (index(IN_DATA), inn.degrees())),
     )
     .with_pairs(&pairs);
-    facts.held = opening.kept();
+    Some(GraphFacts {
+        held: opening.kept(),
+        ..facts
+    })
+}
+
+/// The refusal of `op`, as `request` asks, on `machine`, on the graph of `file`, the file `on` at
+/// its path, before it is open, from its `facts` ([`facts_ahead`]). So a budget that does not open
+/// the graph is refused with what the run needs too. `None` for a run that it does not refuse, and
+/// for what only the open graph tells.
+pub fn refused_ahead<S: ByteSource>(
+    file: &Container<S>,
+    facts: GraphFacts,
+    (path, on): (&Path, &File),
+    (op, request): (&Call, &Request),
+    machine: &Machine,
+) -> Option<Refusal> {
     let data = file.get(OUT_DATA)?;
     let stream = FileRange::new(on, data.offset..data.offset + data.len).ok()?;
     // What cannot be read is told when the graph is open.

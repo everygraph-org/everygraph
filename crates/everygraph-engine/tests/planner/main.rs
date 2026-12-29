@@ -65,8 +65,10 @@ use everygraph_format::adjacency::{
 use everygraph_format::container::{Container, Kind, Provenance, Writer};
 use everygraph_format::identity;
 use everygraph_io::{FileRange, MmapSource};
-use everygraph_kernels::edge_map::{EdgeMap, Raw, Settings, blocks};
-use everygraph_kernels::operation::{Fact, Holds, Representation, Shape, Usage, Value as Arg};
+use everygraph_kernels::edge_map::{EdgeMap, Error, Raw, Settings, blocks};
+use everygraph_kernels::operation::{
+    EntryValues, Fact, Holds, Representation, Shape, Usage, Value as Arg,
+};
 use everygraph_oracle::corpus::{Tier as Corpus, entries};
 use everygraph_oracle::projection::Projection;
 use everygraph_oracle::tier::{TestTier, tier};
@@ -451,6 +453,15 @@ impl Stored {
         })
     }
 
+    /// The number of edges of the entries of each adjacency, for `op` if it reads them.
+    fn edges(&self, op: &Call) -> [Option<Edges<'_>>; 2] {
+        let counts = op
+            .needs(self.directed)
+            .is_ok_and(|n| n.reads(Representation::EdgeCounts));
+        let events = self.events.each_ref().map(Option::as_ref);
+        events.map(|e| e.filter(|_| counts).map(|e| Edges(&e.weights)))
+    }
+
     /// The undirected projection of a directed graph: the sorted union of each node's
     /// two lists.
     fn projection(&self, inn: &Side) -> Side {
@@ -473,17 +484,21 @@ impl Stored {
     /// graph's projection is merged here by sorting, its degrees counted on it.
     fn in_memory(&self, op: &Call) -> Result<Output, RunError> {
         let memory = Memory::unlimited();
-        let alone = |side: &Side, op: &Call, directed, weights| {
+        let edges = self.edges(op);
+        let edges = edges
+            .each_ref()
+            .map(|e| e.as_ref().map(|e| e as &dyn EntryValues<u64>));
+        let alone = |side: &Side, op: &Call, directed, weights, edges| {
             let csr = side.csr();
             EdgeMap::with(&csr, &memory, Settings::default(), |p| {
                 let lanes = run::KernelInput::out(&p, directed).weighted([weights, None]);
-                run::run(op, &lanes, &memory)
+                run::run(op, &lanes.counted([edges, None]), &memory)
             })
         };
         let weights = self.weights(op);
         par::with_threads(threads(1), || {
             let Some(inn) = self.inn.as_ref() else {
-                return alone(&self.out, op, self.directed, weights[0]);
+                return alone(&self.out, op, self.directed, weights[0], edges[0]);
             };
             let needs = op
                 .needs(true)
@@ -498,11 +513,11 @@ impl Stored {
                         inn: Some(&i),
                         ..run::KernelInput::out(&o, true).weighted(weights)
                     };
-                    run::run(op, &lanes, &memory)
+                    run::run(op, &lanes.counted(edges), &memory)
                 })
                 .unwrap()?;
             if needs.reads(Representation::Degrees) {
-                let mut both = alone(&self.projection(inn), &degrees(), false, None)?;
+                let mut both = alone(&self.projection(inn), &degrees(), false, None, None)?;
                 output
                     .columns
                     .push((Representation::DEGREE, both.columns.remove(0).1));
@@ -510,6 +525,20 @@ impl Stored {
             Ok(output)
         })
         .unwrap()
+    }
+}
+
+/// The number of edges of each entry of an adjacency, held as its weights.
+#[derive(Debug)]
+struct Edges<'a>(&'a everygraph_core::NodeArray<f64>);
+
+impl EntryValues<u64> for Edges<'_> {
+    #[expect(clippy::cast_sign_loss, reason = "a number of edges")]
+    fn read(&self, first: u64, out: &mut [u64]) -> Result<(), Error> {
+        for (i, edges) in (first as usize..).zip(out) {
+            *edges = self.0[i] as u64;
+        }
+        Ok(())
     }
 }
 

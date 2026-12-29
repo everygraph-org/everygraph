@@ -10,13 +10,13 @@ use everygraph_core::{
     Storage, SystemMemory, widen,
 };
 use everygraph_format::adjacency::{AdjacencyIndex, DegreeProfile, InLists, union_growth};
-use everygraph_kernels::operation::{Holds, Regime, Representation};
+use everygraph_kernels::operation::{Holds, Regime, Representation, Shape};
 
 #[cfg(doc)]
 use super::{Plan, Stage};
 use crate::hints::Hints;
 use crate::represent::in_lists_bound;
-use crate::weights::PairColumns;
+use crate::weights::{PairColumns, Weighs};
 
 /// Where a setting came from (`origin` of `docs/ux-contract.md` § 3.6).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -232,6 +232,17 @@ impl GraphFacts {
             union_growth: self.union_growth.min(union_growth(degrees)),
             held: self.held.saturating_add(index.held_with(degrees)),
             ..self
+        }
+    }
+
+    /// The shape of this graph, by which the result of a call on it is declared: the one place
+    /// that says it.
+    #[must_use]
+    pub fn shape(&self) -> Shape {
+        Shape {
+            directed: self.directed,
+            in_lists: self.has_in(),
+            repeats: Weighs::edges(self) != Weighs::One,
         }
     }
 

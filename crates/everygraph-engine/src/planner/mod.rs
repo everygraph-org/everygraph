@@ -150,7 +150,7 @@ use everygraph_core::{FileBytes, ReadMode};
 pub use everygraph_format::adjacency::InLists;
 use everygraph_kernels::edge_map::Settings;
 pub use everygraph_kernels::operation::Regime;
-use everygraph_kernels::operation::{Call, Needs, Representation, Stability};
+use everygraph_kernels::operation::{Call, Needs, Representation, Shape, Stability};
 use everygraph_kernels::result::RunFacts;
 
 pub use admit::{Band, Grant, process_ledger};
@@ -465,6 +465,16 @@ impl Plan {
         Weighs::of(&self.call, &self.graph)
     }
 
+    /// Where the run reads the number of edges of a pair.
+    pub(crate) fn edges(&self) -> Weighs<'_> {
+        Weighs::edges(&self.graph)
+    }
+
+    /// The shape of its graph, by which its result is declared.
+    pub(crate) fn shape(&self) -> Shape {
+        self.graph.shape()
+    }
+
     /// What the call reads of the graph.
     #[must_use]
     pub fn needs(&self) -> &Needs {
@@ -555,12 +565,6 @@ impl Plan {
     #[must_use]
     pub fn supply(&self, rep: Representation) -> Option<Supply> {
         self.supplies.get(rep)
-    }
-
-    /// Whether the kernel reads the derived representation `rep`: not one that only a build
-    /// before it reads.
-    pub(crate) fn reads(&self, rep: Representation) -> bool {
-        self.needs.uses(rep) && self.supply(rep).is_some()
     }
 
     /// Whether the run builds `rep` first, for the session to keep, or for its call

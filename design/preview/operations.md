@@ -1,8 +1,9 @@
 # Idea: the next operations, and which rows come first
 
 `distances`, `reach` and `eigenvector` are not built (#440). This page sketches their names,
-their parameters and what they print at the edges, which rows `--top N` shows for every operation, a result that is not kept, and four small
-cases of a plan. A direction, not an obligation; most figures are invented. The numbers O1 to O8
+their parameters and what they print at the edges, which rows `--top N` shows for every operation,
+a result that is not kept, four small cases of a plan, and what `degrees` counts in each
+direction. A direction, not an obligation; most figures are invented. The numbers O1 to O10
 are those that the issues cite.
 
 ## O1. `distances`
@@ -185,7 +186,101 @@ error, only when the budget is the reason. Issue #837.
 When another cause lowers the threads, the plan says both numbers and the cause: `1 of 16 · the
 input is small`. The run says nothing.
 
-## O9. The dry run of a compressed input
+## O9. `degrees`: who receives most, and how much
+
+A person has a table of payments and asks which account receives most, and how much. The first
+table answers. It is built; `docs/ux-contract.md` § 6.6 has the rule of the first rows:
+
+```text
+$ everygraph run degrees payments.eg
+node               in_weight   in_edges   in_degree     out_weight   rank
+0x28c6…1d60   16,612,345,678      3,298       2,984   16,401,220,155      1
+0xdac1…1ec7    9,204,118,341      1,120         388      912,440,007      2
+0x7a25…488d    4,871,002,955      2,907       2,615    5,120,338,411      3
+…
+
+10 of 40,000 rows shown, the highest in_weight first · weighted by amount
+not kept in payments.eg: the next call computes it again
+degree: distinct neighbours · edges: each edge · weight: the sum of amount
+not shown: out_edges, out_degree, degree · all with --out degrees.parquet
+```
+
+`in_` is what comes to the node, `out_` what leaves it.
+
+**Three things are counted, and each has its word:**
+
+| The word | What it counts | There when |
+|---|---|---|
+| `degree` | the distinct neighbours: 2,984 accounts paid this one | always |
+| `edges` | each edge, also those that repeat: it was paid 3,298 times | the edges of a pair repeat |
+| `weight` | the sum of the weight column: it was paid 16.6 billion | the graph has a weight |
+
+| Graph | Columns, in this order |
+|---|---|
+| directed | `in_weight` · `in_edges` · `in_degree` · `out_weight` · `out_edges` · `out_degree` · `degree` |
+| undirected | `weight` · `edges` · `degree` |
+
+- **What comes in stands together,** then what goes out: a row reads "it received 16.6 billion, in
+  3,298 payments, from 2,984 accounts". `degree` alone is of both directions: who paid the node and
+  was paid by it is one neighbour.
+- **No sum of both directions** on a directed graph: it answers no question, and a person takes it
+  for what the node received.
+- An edge from a node to itself, where they are kept, is in `in_` once and in `out_` once. On an
+  undirected graph it counts twice in each column, as in `degree` today.
+- **Where no edge repeats, there is no column `edges`:** it would be `degree` again. So where
+  `in_degree` could be taken for the number of payments it is that number, or `in_edges` stands
+  beside it.
+
+**The first rows** are those with the most that comes in: the highest `in_weight`, without a weight
+the highest `in_edges`, without repeated edges the highest `in_degree`. On an undirected graph
+`weight`, `edges`, `degree`. `--by COLUMN` ranks by another column, as `by=` does in Python:
+
+```text
+$ everygraph run degrees payments.eg --top 3 --by out_edges
+node              out_edges        in_weight   in_edges   in_degree   rank
+…
+
+3 of 40,000 rows shown, the highest out_edges first · weighted by amount
+…
+```
+
+```text
+$ everygraph run degrees payments.eg --by amount
+✗ degrees has no column amount to rank by.
+
+  Ways forward:
+    --by in_weight          or in_edges, in_degree, out_weight, out_edges,
+                            out_degree, degree
+
+Nothing was changed. Exit status 2.
+```
+
+- **A terminal shows the first rows, not the first nodes of the graph,** ten accounts of no
+  interest. The same holds for each operation with a row for each
+  node, as `components` and `communities` print their largest groups already. A pipe and `--out`
+  give every row in the order of the graph, as before.
+- **What does not fit in 80 columns is named under the table.** The column that ranks is always
+  shown. Not a wider table: the terminal would break each row in two.
+
+```python
+g.degrees().top(3)                   # the same rows
+g.top("in_edges", 3)
+```
+
+**A weight that is NaN or infinite is refused,** in the words that `pagerank` has: a sum with one is
+`nan`, and `nan` would come first. Negative weights are summed: a net amount means something.
+
+**Not taken:**
+
+- `in_neighbors`, `out_neighbors`, `neighbors` for the three degrees. The word is clearer to who does
+  not know graphs. But `degree` is the name in every other tool, in `g.top("degree")` and in the
+  filters, and a kept loop adds 2 to it, which is no number of neighbours.
+- `in_amount`, or the name of the weight column (`in_value`): the names would change with the data,
+  and a weight column called `degree` would give a second `in_degree`.
+- `in_strength`: the word of the papers, which no user of a table of payments knows.
+- `payments`: the graph does not know what an edge is.
+
+## O10. The dry run of a compressed input
 
 A dry run does not decompress its input: it counts four bytes of text for each compressed one, and
 15 for each row. The dry run of com-orkut fits in 60 MB, and the run is refused there. It ends with

@@ -272,8 +272,13 @@ pub(crate) fn message(
         }
         ("InsufficientBudget", _) => catalogue::budget(&shortfall, &call),
         ("CorruptFile", _) => {
-            let path = f["path"].as_str().unwrap_or("the graph");
-            catalogue::corrupt(path, &text("why"), f["section"].as_str())
+            let path = f["path"].as_str();
+            let named = path.unwrap_or("the graph");
+            let mut message = catalogue::corrupt(named, &text("why"), f["section"].as_str());
+            if path.is_none() {
+                message.keys.remove("path");
+            }
+            message
         }
         ("OutputExists", _) => {
             catalogue::output_exists(&text("path"), text("holds") == "other graph", &call)

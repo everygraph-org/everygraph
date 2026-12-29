@@ -486,18 +486,23 @@ fn what_a_read_left_out_is_kept_with_its_graph() {
 }
 
 /// The error document of `ingest FILE` with `--json`, valid by its schema, and the words,
-/// the same with and without it; the exit status is 3 and nothing is written.
+/// the same with and without it; the exit status is 3, or 5 for a damaged file, and nothing
+/// is written.
 fn refused(dir: &Path, file: &str) -> (serde_json::Value, String) {
     let before = std::fs::read_dir(dir).unwrap().count();
     let words = run(dir, &["ingest", file]);
     let out = run(dir, &["ingest", file, "--json"]);
+    let (status, class) = match file {
+        "cut.gz" => (5, "CorruptFile"),
+        _ => (3, "InvalidInput"),
+    };
     for out in [&words, &out] {
-        assert_eq!(out.status.code(), Some(3), "{file}: {}", stderr(out));
+        assert_eq!(out.status.code(), Some(status), "{file}: {}", stderr(out));
     }
     assert_eq!(std::fs::read_dir(dir).unwrap().count(), before, "{file}");
     let document: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     schema::check("error", &document).unwrap_or_else(|e| panic!("{e}: {document}"));
-    assert_eq!(document["error"], "InvalidInput", "{document}");
+    assert_eq!(document["error"], class, "{document}");
     let words = stderr(&words);
     let error = words.find("error: ").unwrap();
     (document, words[error..].to_owned())

@@ -34,18 +34,13 @@ fn values(table: &Table) -> &[u32] {
     }
 }
 
-const UNDIRECTED: Shape = Shape {
-    directed: false,
-    in_lists: false,
-};
-
 /// The result of `call` on the undirected lists `csr` of `n` nodes.
 fn computed(call: &Call, csr: &Raw<'_>, n: u32) -> Result<Table, RunError> {
     let memory = Memory::unlimited();
     let output = EdgeMap::with(csr, &memory, Settings::default(), |plan| {
         run(call, &KernelInput::out(&plan, false), &memory)
     })?;
-    Ok(Table::new(call.result(UNDIRECTED), output, n)?)
+    Ok(Table::new(call.result(Shape::default()), output, n)?)
 }
 
 /// Every operation declares what a person sees first of its result: by a column that the
@@ -53,12 +48,19 @@ fn computed(call: &Call, csr: &Raw<'_>, n: u32) -> Result<Table, RunError> {
 /// its graph.
 #[test]
 fn every_operation_declares_its_first_rows() {
-    let shapes = [(false, false), (true, false), (true, true)];
+    let lists = [(false, false), (true, false), (true, true)];
+    let shapes = [false, true].map(|repeats| {
+        lists.map(|(directed, in_lists)| Shape {
+            directed,
+            in_lists,
+            repeats,
+        })
+    });
     for entry in everygraph_engine::operations() {
         for call in entry.variants(0) {
-            for (directed, in_lists) in shapes {
-                let schema = call.result(Shape { directed, in_lists });
-                let what = format!("{} {:?} {directed} {in_lists}", call.name(), entry.flag);
+            for shape in shapes.as_flattened() {
+                let schema = call.result(*shape);
+                let what = format!("{} {:?} {shape:?}", call.name(), entry.flag);
                 let column = schema.first.column();
                 let spec = schema.columns.iter().find(|c| c.name == column);
                 let spec = spec.unwrap_or_else(|| panic!("{what}: no column {column}"));
@@ -76,8 +78,8 @@ fn a_result_of_one_graph_is_not_stored_in_another() {
     let (offsets, targets) = ([0, 1, 2], [1, 0]);
     let csr = Raw::new(&offsets, &targets).unwrap();
     let memory = Memory::unlimited();
-    let degrees = call("degrees", []).unwrap();
-    let output = computed(&degrees, &csr, 2).unwrap();
+    let kcore = call("kcore", []).unwrap();
+    let output = computed(&kcore, &csr, 2).unwrap();
     let graph = file::undirected(&[0, 1, 2], &[1, 0])
         .graph_identity()
         .unwrap();
@@ -85,7 +87,7 @@ fn a_result_of_one_graph_is_not_stored_in_another() {
     let mut replaced = file::undirected(&[0, 1, 2], &[1, 1]);
     let refused = store(
         &mut replaced,
-        &degrees,
+        &kcore,
         (graph, false),
         &Provenance::default(),
         &output,
@@ -106,15 +108,15 @@ fn a_stored_result_is_found_under_its_own_operation_only() {
     let (offsets, targets) = ([0, 2, 4, 7, 8], [1, 2, 0, 2, 0, 1, 3, 2]);
     let csr = Raw::new(&offsets, &targets).unwrap();
     let memory = Memory::unlimited();
-    let degrees = call("degrees", []).unwrap();
-    let output = computed(&degrees, &csr, 4).unwrap();
-    assert_eq!(values(&output), [2, 2, 3, 1]);
+    let kcore = call("kcore", []).unwrap();
+    let output = computed(&kcore, &csr, 4).unwrap();
+    assert_eq!(values(&output), [2, 2, 2, 1]);
 
     let mut writer = Writer::create(MemorySource::new(Vec::new())).unwrap();
     let graph = writer.graph_identity().unwrap();
     store(
         &mut writer,
-        &degrees,
+        &kcore,
         (graph, false),
         &Provenance::default(),
         &output,
@@ -124,16 +126,12 @@ fn a_stored_result_is_found_under_its_own_operation_only() {
     writer.commit().unwrap();
     let file = Container::open(writer.into_sink()).unwrap();
     // A result is served only with one value per node.
-    assert!(
-        stored(&file, &degrees, false, 5, &memory)
-            .unwrap()
-            .is_none()
-    );
-    let found = stored(&file, &degrees, false, 4, &memory).unwrap().unwrap();
-    assert_eq!(found.columns().next().unwrap().0.name, "degree");
-    assert_eq!(values(&found), [2, 2, 3, 1]);
+    assert!(stored(&file, &kcore, false, 5, &memory).unwrap().is_none());
+    let found = stored(&file, &kcore, false, 4, &memory).unwrap().unwrap();
+    assert_eq!(found.columns().next().unwrap().0.name, "core");
+    assert_eq!(values(&found), [2, 2, 2, 1]);
     for other in [
-        call("kcore", []).unwrap(),
+        call("components", []).unwrap(),
         call("bfs", [("source", Value::Node(0))]).unwrap(),
     ] {
         assert!(stored(&file, &other, false, 4, &memory).unwrap().is_none());
@@ -188,19 +186,20 @@ fn a_stored_result_is_found_under_its_own_operation_only() {
     };
     assert_ne!(personal(&[0, 1]), personal(&[0, 2]));
     assert_eq!(personal(&[0, 2]), personal(&[0, 2]));
-    // One table per seed set, and three columns of a directed graph: never kept.
+    // One table per seed set, and what a pass over the lists gives again: never kept.
     let seeds = call("pagerank", [("personalize", nodes(&[1]))]).unwrap();
     let kept = |c: &everygraph_engine::run::Call, directed| {
         c.result(Shape {
             directed,
             in_lists: directed,
+            repeats: false,
         })
         .stored
     };
     assert!(!kept(&seeds, false) && kept(&damped(0.85, "pairs"), true));
-    assert!(kept(&degrees, false) && !kept(&degrees, true));
-    // The nodes that select the rows of degrees do not change what is computed: the
-    // result kept for every node serves them.
+    let degrees = call("degrees", []).unwrap();
+    assert!(!kept(&degrees, false) && !kept(&degrees, true));
+    // The nodes that select the rows of a result do not change what is computed.
     let some = call("degrees", [("nodes", nodes(&[2, 0]))]).unwrap();
     assert_eq!(some.entry().rows, Some("nodes"));
     assert_eq!(key(some), key(degrees));
@@ -248,7 +247,10 @@ fn the_schema_before_the_run_is_the_schema_of_the_result() {
     let memory = Memory::unlimited();
     let mut checked = 0;
     for entry in everygraph_engine::operations() {
-        let schema = entry.variants(0).into_iter().map(|c| c.result(UNDIRECTED));
+        let schema = entry
+            .variants(0)
+            .into_iter()
+            .map(|c| c.result(Shape::default()));
         for s in schema {
             assert!(
                 s.columns.iter().all(|c| !c.doc.is_empty()),
@@ -291,6 +293,7 @@ fn the_schema_before_the_run_is_the_schema_of_the_result() {
             let shape = Shape {
                 directed: true,
                 in_lists: true,
+                repeats: false,
             };
             match result {
                 // The projection's degrees are the executor's column.
@@ -608,10 +611,7 @@ fn nulls_are_a_validity_in_memory_and_on_disk() {
     let file = Container::open(&source).unwrap();
     let back = stored(&file, &mixed, false, n, &memory).unwrap().unwrap();
     assert_eq!(rows_of(&back), expected);
-    let counted = mixed.result(Shape {
-        directed: false,
-        in_lists: false,
-    });
+    let counted = mixed.result(Shape::default());
     let budget = Arc::new(Budget::new(counted.bytes(n)));
     let memory = Memory::from(budget);
     let wide = written_wide(&source, &mixed, &table, (0, true), &memory).unwrap();
@@ -738,6 +738,7 @@ fn a_result_is_kept_under_the_key_it_is_found_by() {
         let shape = Shape {
             directed: true,
             in_lists: true,
+            repeats: false,
         };
         let output = EdgeMap::with_pair(&o, &i, &memory, Settings::default(), |o, i| {
             let lanes = KernelInput {

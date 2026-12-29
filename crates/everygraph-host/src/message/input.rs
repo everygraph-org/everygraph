@@ -217,9 +217,38 @@ fn again(what: &str) -> Way {
 }
 
 /// Why the build that was `asked` for in `budget` bytes refuses its input, `e`, on both
-/// surfaces; `None` for an error that is not of the input: the budget, the disk, the scratch.
+/// surfaces, with the path of the file; `None` for an error that is not of the input: the
+/// budget, the disk, the scratch. Its class tells a damaged file (`CorruptFile`) from one that
+/// has not what was asked for (`InvalidInput`), and both from options that no file can satisfy
+/// (`UsageError`).
 #[must_use]
 pub fn invalid_input(e: &BuildError, asked: &Asked, budget: u64) -> Option<Message> {
+    let mut message = refused_input(e, asked, budget)?;
+    let of_text = |e: &TextError| match e {
+        TextError::Damaged { .. } => "CorruptFile",
+        TextError::SameColumn(_) => "UsageError",
+        _ => "InvalidInput",
+    };
+    let of_parquet = |e: &ParquetError| match e {
+        ParquetError::InvalidInput(_) => "CorruptFile",
+        ParquetError::SameColumn(_) => "UsageError",
+        _ => "InvalidInput",
+    };
+    let (class, path) = match e {
+        BuildError::Text(e) => (of_text(e), None),
+        BuildError::Parquet(ParquetError::InFile { file, cause }) => {
+            (of_parquet(cause), Some(file))
+        }
+        BuildError::Parquet(e) => (of_parquet(e), None),
+        _ => ("InvalidInput", None),
+    };
+    message.class = class;
+    let path = path.map_or_else(|| asked.path.display().to_string(), String::clone);
+    Some(message.key("path", path))
+}
+
+/// [`invalid_input`], before its class and its path.
+fn refused_input(e: &BuildError, asked: &Asked, budget: u64) -> Option<Message> {
     let read = Read::of(asked, budget, e);
     Some(match e {
         BuildError::Text(TextError::Budget(_) | TextError::Read(_)) => return None,
@@ -595,6 +624,10 @@ impl<'a> Read<'a> {
                     let way = leave_out(&format!("--ids {ids}"), &format!("ids=\"{ids}\""));
                     return (self.cannot(e).key("column", column.as_str())).ways(vec![way]);
                 }
+                ParquetError::NotParquet => vec![Way::phrase(
+                    "write it as Parquet, with DuckDB, pandas or Polars",
+                    "",
+                )],
                 ParquetError::TwoTypes(_) => vec![Way::phrase(
                     "write the two columns with one type: integers, or text",
                     "",
@@ -1206,6 +1239,25 @@ pub fn unknown_node(node: &str, graph: &str, of: Option<(u64, u64)>) -> Message 
             "check the identifier: it is matched as the input wrote it",
             "",
         )])
+}
+
+/// A column `by` that the result of `operation` does not have, or whose values have no order:
+/// its rows are ranked by one of `columns`.
+#[must_use]
+pub fn no_order(operation: &str, by: &str, columns: &[&str]) -> Message {
+    let what = format!("{operation} has no column {} to rank by.", printable(by));
+    let ways = columns.split_first().map(|(first, others)| {
+        let note = match others {
+            [] => String::new(),
+            others => format!("or {}", others.join(", ")),
+        };
+        Way::new(
+            &format!("--by {first}"),
+            &format!("by={}", python_string(first)),
+            &note,
+        )
+    });
+    Message::new("UsageError", what).ways(ways.into_iter().collect())
 }
 
 /// Identifiers of the file `file` that are not nodes of `graph`: `unknown` of the `given`

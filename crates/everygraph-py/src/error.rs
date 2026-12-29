@@ -117,7 +117,13 @@ impl Fail {
             Self::Os(e, path) => {
                 let err = PyErr::from(system(e));
                 let message = format!("{path}: {}", err.value(py));
-                match err.get_type(py).call1((message,)) {
+                // As on the engine's errors. With `filename` set and no number of the system,
+                // Python would write `[Errno None] None` in the place of the text.
+                let named = err.get_type(py).call1((message,)).and_then(|value| {
+                    value.setattr("path", &path)?;
+                    Ok(value)
+                });
+                match named {
                     Ok(value) => PyErr::from_value(value),
                     Err(_) => PyOSError::new_err(path),
                 }
@@ -180,12 +186,17 @@ pub(crate) fn document(message: &Message) -> Fail {
         .into()
 }
 
-/// A failure of the build that was `asked` for under `budget`; `in_memory` says that its
-/// scratch is held there (P-18).
-pub(crate) fn write(asked: &Asked, budget_bytes: u64, in_memory: bool, e: WriteError) -> Fail {
+/// A failure of the build that was `asked` for under `budget`; `scratch` is the folder of its
+/// scratch files, and whether memory holds it (P-18).
+pub(crate) fn write(
+    asked: &Asked,
+    budget_bytes: u64,
+    scratch: (&Path, bool),
+    e: WriteError,
+) -> Fail {
     match e {
         WriteError::Io { path, error } => Fail::Os(error, path.display().to_string()),
-        WriteError::Build(e) => build(asked, budget_bytes, in_memory, e),
+        WriteError::Build(e) => build(asked, budget_bytes, Some(scratch), e),
         WriteError::Withdrawn => Failure::new("EverygraphError")
             .text("message", "Stopped.")
             .into(),
@@ -194,7 +205,12 @@ pub(crate) fn write(asked: &Asked, budget_bytes: u64, in_memory: bool, e: WriteE
 
 /// A reservation that the ledger refused is a refusal at a checkpoint: the build has
 /// started (`docs/ux-contract.md` P-22).
-pub(crate) fn build(asked: &Asked, budget_bytes: u64, in_memory: bool, e: BuildError) -> Fail {
+pub(crate) fn build(
+    asked: &Asked,
+    budget_bytes: u64,
+    scratch: Option<(&Path, bool)>,
+    e: BuildError,
+) -> Fail {
     if let Some(message) = message::invalid_input(&e, asked, budget_bytes) {
         return document(&message);
     }
@@ -208,11 +224,15 @@ pub(crate) fn build(asked: &Asked, budget_bytes: u64, in_memory: bool, e: BuildE
         | BuildError::Memory(MemoryError::Budget(refused)) => (budget(&refused, budget_bytes)
             .text("kind", "overrun"))
         .text("operation", "ingest")
-        .count("scratch_in_memory", in_memory.into())
+        .count(
+            "scratch_in_memory",
+            scratch.is_some_and(|(_, in_memory)| in_memory).into(),
+        )
         .into(),
         BuildError::Memory(e) => memory(e, budget_bytes).text("operation", "ingest").into(),
         BuildError::Scratch(e) | BuildError::ScratchRead(e) => {
-            Fail::Os(e, "the scratch files".into())
+            let folder = scratch.map(|(folder, _)| folder.display().to_string());
+            Fail::Os(e, folder.unwrap_or_else(|| "the scratch files".into()))
         }
         BuildError::Format(e) => Failure::new("CorruptFile").text("why", e).into(),
         BuildError::Container(e) => Failure::new("CorruptFile").text("why", e).into(),
@@ -301,6 +321,7 @@ pub(crate) fn kernel(
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
 
     use everygraph_core::{InsufficientBudget, MemoryError};
     use everygraph_engine::planner::{Origin, RefusedAt};
@@ -324,7 +345,14 @@ mod tests {
             path: "edges.csv.zst".into(),
             ..super::Asked::default()
         };
-        let build = |e| super::write(input, 20_000_000, false, WriteError::Build(e));
+        let build = |e| {
+            super::write(
+                input,
+                20_000_000,
+                (Path::new("scratch"), false),
+                WriteError::Build(e),
+            )
+        };
         let other = || Fail::from(super::budget(&refused, 20_000_000));
         for (fail, key, value) in [
             (other(), "when", None),

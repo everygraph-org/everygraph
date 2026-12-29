@@ -886,7 +886,7 @@ fn the_smallest_budget_holds_the_open_graph_and_the_printed_rows() {
     // bytes for each number a group can have. The graph has this many.
     let groups = 260;
     for (call, table, printable) in [
-        (&["degrees"][..], 0, n),
+        (&["kcore"][..], 0, n),
         (&["pagerank", "--no-weight"], 0, n),
         (&["components"], 8 * n, groups),
     ] {

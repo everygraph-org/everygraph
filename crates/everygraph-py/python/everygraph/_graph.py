@@ -263,11 +263,11 @@ def read(
     }
     # A read that fails before its input is understood has no job, and sends no event;
     # the ways forward of a later error write the call with all that its caller gave.
-    with _errors.translated("read", f"eg.read({json.dumps(str(data))})", str(path), written=True):
+    with _errors.translated("read", f"eg.read({json.dumps(str(data))})", str(path), path=str(path), written=True):
         job, call = _native.inspect(str(path), asked, memory=budget, memory_from=origin)
     events = Progress("ingest", _READ_PHASES, job, progress)
     began = _clock()
-    with (_errors.translated("read", call, str(path), written=True, tell=events.error),
+    with (_errors.translated("read", call, str(path), path=str(path), written=True, tell=events.error),
           _stopping(events, "run the same call again", "nothing: no graph was made")):
         native, info = _native.read(
             str(path),
@@ -333,7 +333,7 @@ def open(  # noqa: A001 - the approved name (docs/api-sketch.md § 3.1)
     """
     _threads(threads)
     call = f"eg.open({json.dumps(str(path))})"
-    with _errors.translated("open", call):
+    with _errors.translated("open", call, path=str(path)):
         native = _native.open(pathlib.Path(path), _memory(memory), call)
     return Graph(native, memory=memory, threads=threads, temp_dir=temp_dir, given_in="eg.open")
 
@@ -470,9 +470,9 @@ class Graph(Operations):
 
     def top(self, by: str, n: int = 10, **run: Any) -> Table:
         """The `n` nodes with the highest value of a per-node measure (`"degree"`,
-        `"in_degree"`, `"out_degree"`, `"weighted"` with a weight column, `"pagerank"`,
-        `"core"`, `"triangles"`, `"clustering"`), largest first, ties in graph order, with `rank`. The same as
-        `g.pagerank().top(n)` and so on::
+        `"edges"`, `"weight"`, on a directed graph also each with `in_` and `out_`,
+        `"pagerank"`, `"core"`, `"triangles"`, `"clustering"`), largest first, ties in graph
+        order, with `rank`. The same as `g.pagerank().top(n)` and so on::
 
             >>> g.top("degree", 100)
         """
@@ -497,7 +497,10 @@ class Graph(Operations):
     def _calling(self, operation: str, tell: Callable[[dict[str, Any]], None] | None = None,
                  ) -> contextlib.AbstractContextManager[None]:
         """What a call of the extension for `operation` runs in."""
-        return _errors.translated(operation, f"g.{operation}()", self._where(), tell=tell)
+        return _errors.translated(operation, f"g.{operation}()", self._where(), path=self._path(), tell=tell)
+
+    def _path(self) -> str | None:
+        return str(self.file) if self.file else None
 
     def _settings(self, run: dict[str, Any], force: dict[str, Any] | None) -> tuple[Any, ...]:
         """How a call runs, as the planner takes it: the budget and the most threads,

@@ -51,7 +51,7 @@ use everygraph_format::container::{Container, ContainerError, Provenance, Sectio
 use everygraph_ingest::graph::{Graph, OpenError, Opening, Recorded, Stats};
 use everygraph_io::{FileRange, FileSink, FileSource, MmapSource};
 use everygraph_kernels::edge_map::Error as KernelError;
-use everygraph_kernels::operation::Representation;
+use everygraph_kernels::operation::Shape;
 
 use everygraph_engine::hints::Hints;
 use everygraph_engine::planner::{
@@ -61,7 +61,7 @@ use everygraph_engine::run::{self, Call, FileAdjacency, RunError, Session, Table
 use everygraph_engine::weights::PairColumns;
 use everygraph_format::adjacency::{DegreeProfile, InLists};
 
-pub use opening::{Opens, refused_ahead};
+pub use opening::{Opens, facts_ahead, refused_ahead};
 
 /// Why the file at a path could not be mapped.
 #[derive(Debug)]
@@ -305,6 +305,12 @@ impl<S: ByteSource + Sync> GraphFile<S> {
         &self.graph
     }
 
+    /// The shape of the graph, by which the result of a call on it is declared.
+    #[must_use]
+    pub fn shape(&self) -> Shape {
+        self.facts.shape()
+    }
+
     /// The `.eg` file, or `None` for a graph in memory.
     pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()
@@ -478,9 +484,7 @@ impl<'a, S: ByteSource + Sync> DataParts<'a, S> {
         op: &Call,
     ) -> Result<Self, OpenError> {
         let graph = &file.graph;
-        let counted = op
-            .needs(graph.directed())
-            .is_ok_and(|n| n.reads(Representation::Events));
+        let counted = op.needs(graph.directed()).is_ok_and(|n| n.counts_edges());
         let results = results.filter(|c| {
             matches!(
                 (c.graph_identity(), graph.container().graph_identity()),

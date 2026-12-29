@@ -201,7 +201,7 @@ impl<S: ByteSource> ColumnReader<'_, S> {
             ));
         }
         let width = self.layout.ty().width();
-        let mut buf = vec![0u8; CHUNK];
+        let mut buf = vec![0u8; CHUNK.min(out.len() * small(width))];
         let per = CHUNK / small(width);
         self.each(first, out.len(), |batch, at, done, rows| {
             for (k, piece) in out[done..done + rows].chunks_mut(per).enumerate() {

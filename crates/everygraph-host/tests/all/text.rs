@@ -17,7 +17,7 @@ use everygraph_host::message::not_converged;
 use everygraph_host::render::Surface;
 use everygraph_host::text::{
     PHASE_DETAIL, age, count, counted, date, duration, figure, parse_size, phase_detail, phrase,
-    printable, rough_count, rough_size, size, timestamp, typed, wrap,
+    printable, rough_count, rough_size, separated, size, timestamp, typed, wrap, wrap_parts,
 };
 use everygraph_kernels::operation::Value;
 use everygraph_kernels::result::{Fact, FactSpec, FactType};
@@ -565,4 +565,36 @@ fn text_is_escaped_and_wrapped() {
             assert!(wrapped.contains(unit), "{wrapped:?} at {width}");
         }
     }
+}
+
+/// Only the whole part of a number is separated, whatever its sign.
+#[test]
+fn a_number_has_separators_in_its_whole_part() {
+    for (number, text) in [
+        ("0", "0"),
+        ("999", "999"),
+        ("1000", "1,000"),
+        ("-999.12345", "-999.12345"),
+        ("-16612345.6789", "-16,612,345.6789"),
+        ("inf", "inf"),
+        ("NaN", "NaN"),
+    ] {
+        assert_eq!(separated(number), text);
+    }
+}
+
+/// Parts are joined while they fit the line, and a part longer than a line is broken at its
+/// words.
+#[test]
+fn parts_are_packed_in_lines() {
+    let parts = ["one two".to_owned(), "three".into(), "four five six".into()];
+    assert_eq!(
+        wrap_parts(&parts, " · ", 15),
+        "one two · three\nfour five six"
+    );
+    assert_eq!(
+        wrap_parts(&parts, " · ", 9),
+        "one two\nthree\nfour five\nsix"
+    );
+    assert_eq!(wrap_parts(&[], " · ", 9), "");
 }

@@ -45,7 +45,7 @@ use everygraph_kernels::edge_map::{Compressed, EdgeMap, Error, Raw};
 pub use everygraph_kernels::operation::Unsupported;
 use everygraph_kernels::operation::{
     Args, BuiltValue, Checkpoint, Holds, KernelRunner, KernelSource as Source, Needs, Own,
-    Representation, Shape,
+    Representation,
 };
 pub use everygraph_kernels::operation::{Call, KernelInput};
 pub use everygraph_kernels::result::{
@@ -55,6 +55,7 @@ pub use everygraph_kernels::result::{
 use crate::planner::{self, CannotRun, Request, Supply, Tier};
 use crate::represent::{self, Builder, DERIVED, Encoded};
 use crate::weights::{self, Beside, PairColumns, Weights};
+pub(crate) use results::kept_schema;
 pub use results::{kept, key, run_json, store, stored};
 use timed::Timed;
 
@@ -625,11 +626,7 @@ fn attempt<S: ByteSource + Sync>(
     // The estimate counts what the peak of the run's budget measures (P-9).
     let estimate = gate.next().as_ref().unwrap_or(plan).run_bytes();
     let call = plan.call();
-    let shape = Shape {
-        directed: lists.directed,
-        in_lists: plan.reads(Representation::InLists),
-    };
-    let mut table = Table::new(call.result(shape), ran.output, lists.index.nodes())?;
+    let mut table = Table::new(call.result(plan.shape()), ran.output, lists.index.nodes())?;
     // The digests are those of the file that the run read: the one at its path when the
     // result is stored may be another.
     if let Some(column) = weights::input(lists.file, call, lists.directed)? {
@@ -820,7 +817,14 @@ impl<S: ByteSource + Sync> Lists<'_, S> {
         let (settings, directed) = (self.plan.settings(), self.file.directed);
         let loopless = needs.asks_loopless() && self.file.loopless(self.memory)?;
         let weights = weights::reads(needs)
-            .then(|| Weights::of(self.file, self.plan.weighs(), needs, self.memory))
+            .then(|| {
+                Weights::of(
+                    self.file,
+                    [self.plan.weighs(), self.plan.edges()],
+                    needs,
+                    self.memory,
+                )
+            })
             .transpose()?;
         let beside = |inn: Option<&AdjacencyIndex>| match &weights {
             Some(weights) => weights.beside(needs, self.file.index, inn),
@@ -1026,11 +1030,7 @@ fn compute<S: ByteSource + Sync>(
         let out = adjacency(lists.index, lists.data)?;
         let inn = edges.lists(Representation::InLists, session)?;
         let degrees = represent::projection_degrees(&out, &inn, memory)?;
-        let shape = Shape {
-            directed: true,
-            in_lists: true,
-        };
-        let columns = call.result(shape).columns.iter();
+        let columns = call.result(plan.shape()).columns.iter();
         let before = columns.take_while(|c| c.name != Representation::DEGREE);
         let at = before.count().min(output.columns.len());
         let degrees = (Representation::DEGREE, Column::U32(degrees));
@@ -1063,7 +1063,7 @@ fn adjacency<'a>(index: &'a AdjacencyIndex, data: DataPart<'a>) -> Result<Adjace
 /// graph, a call that reads the projection gets it from the caller (as [`execute`]
 /// merges it), as the lists of an undirected graph; a column of the projection's degrees
 /// is the caller's too. A call that reads an edge property gets it as the lanes' weights
-/// or values.
+/// or values, and one that counts the edges of a pair as it scans, as the lanes' edges.
 ///
 /// # Errors
 ///
