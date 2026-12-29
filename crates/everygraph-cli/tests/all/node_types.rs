@@ -143,6 +143,12 @@ fn a_node_is_named_with_its_type_where_two_have_its_identifier() {
     ] {
         assert!(said.contains(part), "{said}");
     }
+    // With the options of the call, of which one has the same value.
+    let asked = ["--top", "1", "--dry-run", "1", "--memory", "1GB"];
+    let out = run(&dir, &[&["run", "bfs", "g.eg"][..], &asked].concat());
+    let said = stderr(&out);
+    let way = "    everygraph run bfs g.eg --top 1 --dry-run film:1 --memory 1GB";
+    assert!(said.contains(way), "{said}");
     assert_eq!(
         start("film:1").as_array().unwrap()[..2],
         [json!("film"), json!(1)]

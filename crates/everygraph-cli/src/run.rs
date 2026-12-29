@@ -1048,6 +1048,23 @@ fn call(
     })
 }
 
+/// The command as it was typed for `asked`, with `named` for the node `text`: not where an option
+/// has that value, as `--top 1` has.
+fn with_node(asked: &ParsedCall, text: &str, named: &str) -> String {
+    let mut words = stop::arguments();
+    let mut flags = operations::options(asked);
+    flags.extend(["--", "--json", "--dry-run", "--overwrite"].map(str::to_owned));
+    // After the verb and the name of the operation.
+    for at in 2..words.len() {
+        let before = &words[at - 1];
+        let is_value = before.starts_with('-') && !before.contains('=') && !flags.contains(before);
+        if words[at] == text && !is_value {
+            named.clone_into(&mut words[at]);
+        }
+    }
+    stop::command(&words)
+}
+
 /// The node that `text` names in the graph of the call of `args`, read within `limits`.
 fn lookup<S: ByteSource>(
     nodes: &Nodes<'_, S>,
@@ -1067,7 +1084,7 @@ fn lookup<S: ByteSource>(
                 for (_, node) in asked.nodes.iter_mut().filter(|(_, node)| node == text) {
                     *node = format!("{of_type}:{text}");
                 }
-                let command = stop::command(&words(args.verb, &asked, &args.graph));
+                let command = with_node(&args.asked, text, &format!("{of_type}:{text}"));
                 Way::new(&command, &python_call(&asked, &names), "")
             });
             let several = message::several_nodes(text, &types, &graph, ways.collect());
