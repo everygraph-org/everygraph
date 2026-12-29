@@ -172,8 +172,7 @@ pub enum ParquetError {
     /// Fewer than two of so many columns are left for the source and the target: the others
     /// were asked for in another role.
     NoColumnLeft(usize),
-    /// A column without a name may have the numbers of the rows, or be an end of each edge: the
-    /// table by each.
+    /// A column without a name may be an end of each edge, or not: the table by each.
     Nameless(Vec<Reading>),
     /// This column was asked for as the source and as the target: every row would be a
     /// self-loop.

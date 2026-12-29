@@ -292,6 +292,21 @@ fn a_column_that_the_names_leave_out_is_the_one_that_all_the_signs_say() {
         // A word is a name. The name of the last column is missing: it is a weight, a day, or what
         // no column after a number of a row would be.
         ("from,to\n1,anna,5\n2,bruno,7\n", Err(vec![rows, of(Last)])),
+        // Names in quotes are of a program that wrote those of the rows too. But the last name may
+        // be missing where the two ends after the first fields are not alike, and these do not
+        // count; and where two first fields are the same, which R never writes.
+        (
+            "\"from\",\"to\"\n\"1\",\"anna\",5\n\"2\",\"bruno\",6\n",
+            Ok(Some([1, 2])),
+        ),
+        (
+            "\"from\",\"to\"\n\"anna\",\"bruno\",5\n\"bruno\",\"carla\",6\n",
+            Err(vec![rows, of(Last)]),
+        ),
+        (
+            "\"a\",\"b\"\n\"x\",\"y\",\"n\"\n\"x\",\"z\",\"m\"\n",
+            Err(vec![rows, of(Last)]),
+        ),
         ("from to\n1 2 0.5\n2 3 0.7\n", Err(vec![of(Last)])),
         (
             "from,to\na,b,2026-01-05\nb,c,2026-01-06\n",
@@ -316,45 +331,86 @@ fn a_column_that_the_names_leave_out_is_the_one_that_all_the_signs_say() {
     assert_same_everywhere(b"who whom\n1 a b\n2 b c\n", &TextOptions::default());
 }
 
-/// A cell of the header that is blank, or `Unnamed: 0` as pandas calls it, names the rows where it
-/// is before all names and its values are the numbers of rows; else it is a column like any other.
-/// The source of truth is the table of `docs/spec/graph-semantics.md` § 2.3.
+/// A cell of the header that is blank, or `Unnamed: 0` as pandas calls it, is passed over only on a
+/// sign that its column numbers the rows, or cannot be an end, and is an end only where no two
+/// columns that have a name are left. Else the table is refused with both pairs. The source of
+/// truth is the table of `docs/spec/graph-semantics.md` § 2.3.
 #[test]
-fn a_column_with_a_blank_name_names_the_rows_only_where_its_values_do() {
-    use Nameless::{End, Rows};
+fn a_column_with_a_blank_name_is_an_end_or_passed_over_only_on_a_sign() {
+    use Nameless::{End, NoEnd, Rows};
     let auto = TextOptions::default();
+    let first = Err(vec![(Rows, [1, 2]), (End(0), [0, 1])]);
+    let second = Err(vec![(NoEnd(1), [0, 2]), (End(1), [0, 1])]);
     for (text, expected) in [
+        // It counts from 0 or 1, before all the names.
         ("Unnamed: 0,who,whom\n0,a,b\n1,b,c\n", Ok([1, 2])),
         ("Unnamed: 0,who,whom\n1,7,5\n2,5,3\n", Ok([1, 2])),
-        ("Unnamed: 0,who,whom\n3,a,b\n7,b,c\n", Ok([1, 2])),
+        (",user,item\n0,7,a\n1,5,b\n", Ok([1, 2])),
+        (",who,whom\n0,a,b\n", Ok([1, 2])),
         (
             "Unnamed: 0.1,Unnamed: 0,who,whom\n0,0,a,b\n1,1,b,c\n",
             Ok([2, 3]),
         ),
+        // Whole numbers without a repeat, in any order, before two ends of text.
+        ("Unnamed: 0,who,whom\n3,a,b\n7,b,c\n", Ok([1, 2])),
+        (",who,whom\n12,a,b\n7,b,c\n3,c,a\n", Ok([1, 2])),
+        // R wrote it: an empty name and every value in quotes.
         (
             "\"\",\"who\",\"whom\"\n\"x\",\"a\",\"b\"\n\"y\",\"b\",\"c\"\n",
             Ok([1, 2]),
         ),
-        // Nodes under a blank or a merged cell.
-        ("Name,Unnamed: 1,Amount\nanna,bruno,3\n", Ok([0, 1])),
-        ("Name,,Amount\nanna,bruno,3\n", Ok([0, 1])),
-        ("Unnamed: 0,friend,count\nanna,bruno,3\n", Ok([0, 1])),
-        ("Unnamed: 0,friend\nanna,bruno\n", Ok([0, 1])),
-        ("Unnamed: x,who,whom\na,b,c\n", Ok([0, 1])),
-        // A column without a value is between the two ends, or before them.
+        // No sign: whole numbers with a repeat, or before ends that are not both of text; names;
+        // an index of two levels; what pandas calls `Unnamed: 0` in quotes.
+        (",who,whom\n9,7,5\n4,5,3\n", first.clone()),
+        (",user,item\n33,4598,a\n12,77,b\n", first.clone()),
+        (",who,whom\n3,a,b\n3,b,c\n", first.clone()),
+        (",who,whom\nx,a,b\ny,b,c\n", first.clone()),
+        (
+            "Unnamed: 0,a,b,score\nr1,p,q,0.4\nr2,s,t,0.7\n",
+            first.clone(),
+        ),
+        ("Unnamed: 0,friend,count\nanna,bruno,3\n", first.clone()),
+        (
+            "Unnamed: 0,Unnamed: 1,who,whom\nA,0,a,b\nA,1,b,c\nB,0,a,c\n",
+            Err(vec![(Rows, [2, 3]), (End(0), [0, 1])]),
+        ),
+        (
+            "\"Unnamed: 0\",\"who\",\"whom\"\n\"x\",\"a\",\"b\"\n",
+            first.clone(),
+        ),
+        // The numbers of the rows are passed over, and the column after them is the question.
+        (
+            ",,who,whom\n0,x,a,b\n1,y,b,c\n",
+            Err(vec![(Rows, [2, 3]), (End(1), [1, 2])]),
+        ),
+        // After a name, no value says what it is: a count, a relation, a node, numbers that count.
+        ("who,,whom\nanna,3,bruno\nbruno,4,carla\n", second.clone()),
+        ("who,,whom\nanna,knows,bruno\n", second.clone()),
+        ("who,Unnamed: 1,whom\nanna,3,bruno\n", second.clone()),
+        ("Name,Unnamed: 1,Amount\nanna,bruno,3\n", second.clone()),
+        ("Name,,Amount\nanna,bruno,3\n", second.clone()),
+        ("who,,note\nanna,0,x\nbruno,1,y\n", second.clone()),
+        // A column that cannot be an end is passed over: it has no value, numbers with a fraction,
+        // or dates.
         ("who,,whom\na,,b\n", Ok([0, 2])),
         (",who,whom\n,a,b\n", Ok([1, 2])),
-        // Whole numbers that are out of order, and names, may be either. So may a column of
-        // numbers that has one column after it.
+        ("who,,whom\na,0.5,b\nb,1.5,c\n", Ok([0, 2])),
+        (",user,score,item\n0,5,0.5,a\n1,6,0.7,b\n", Ok([1, 3])),
         (
-            ",who,whom\n9,7,5\n4,5,3\n",
-            Err(vec![(Rows, [1, 2]), (End(0), [0, 1])]),
+            ",a,date,b\n0,x,2026-01-05,y\n1,z,2026-01-06,y\n",
+            Ok([1, 3]),
         ),
         (
-            ",who,whom\nx,a,b\ny,b,c\n",
-            Err(vec![(Rows, [1, 2]), (End(0), [0, 1])]),
+            ",a,date,b\nr,x,2026-01-05,y\ns,z,2026-01-06,y\n",
+            Err(vec![(Rows, [1, 3]), (End(0), [0, 1])]),
         ),
+        // No two columns that have a name are left: it is an end, but where it numbers the rows.
+        ("Unnamed: 0,friend\nanna,bruno\n", Ok([0, 1])),
+        ("Name,,Amount\nanna,bruno,3.5\n", Ok([0, 1])),
         ("Unnamed: 0,friend\n0,a\n1,b\n", Err(vec![(End(0), [0, 1])])),
+        // The names of a pair decide alone, and a name of another form is one.
+        ("from,,to\nanna,3,bruno\n", Ok([0, 2])),
+        ("Unnamed: x,who,whom\na,b,c\n", Ok([0, 1])),
     ] {
         assert_eq!(read_by_names(text, &auto), expected.map(Some), "{text}");
     }
@@ -364,6 +420,29 @@ fn a_column_with_a_blank_name_names_the_rows_only_where_its_values_do() {
     };
     let text = "Unnamed: 0,who,whom\n0,a,b\n1,b,c\n";
     assert_eq!(read_by_names(text, &asked), Ok(Some([0, 1])));
+}
+
+/// `Unnamed: 0` in a first line makes it a header, also over names of rows that have a digit as
+/// it has. The source of truth is the name that pandas gives a blank cell.
+#[test]
+fn the_name_that_pandas_gives_a_blank_cell_is_of_a_header() {
+    let auto = TextOptions::default;
+    for text in [
+        "Unnamed: 0;user;item\nr0;bruno;carla\nr7;carla;gina\n",
+        "\"user\" \"Unnamed: 1\"\n\"carla\" \"gina\"\n\"gina\" \"dario\"\n",
+    ] {
+        let source = MemorySource::new(text.as_bytes());
+        let layout = match TextReader::open_within(source, &auto(), &Memory::unlimited()) {
+            Ok(reader) => reader.layout().clone(),
+            Err(TextError::Nameless { layout, .. }) => *layout,
+            Err(error) => panic!("{text}: {error:?}"),
+        };
+        assert_eq!(
+            (layout.header.is_some(), layout.first_line),
+            (true, FirstLine::Sure),
+            "{text}"
+        );
+    }
 }
 
 /// A column without a name that is empty in the first rows, and passed over for that, is empty in

@@ -4,10 +4,17 @@
 //!
 //! Programs write the names of the columns, and leave out that of the first when it names the rows;
 //! a mark may end each row and not the names; a person leaves a cell of the header blank, or writes
-//! a title. The same bytes may be of two of these, which are then two graphs. So every answer that
-//! may be true is a candidate, [`of_short`] and [`of_blank`] take the signs of all of them
-//! together, and a table is read only when one is left. The table of the signs is in
+//! a title. The same bytes may be of two of these, which are then two graphs. So such a column is
+//! never made an end of the edges, nor passed over, by a guess: the table is read where a sign
+//! leaves one answer, and else it is refused with an option for each. [`of_short`] has the answers of
+//! a first line with one name fewer than each row has fields, and [`Head::numbers_rows`] the signs
+//! of a header that has a name or a blank for each column. The table of the signs is in
 //! `docs/spec/graph-semantics.md` § 2.3.
+//!
+//! That the two ends of an edge are alike, both of integers or both of text, is a sign only where it
+//! is asked ([`Head::two_kinds`]). Where it is not, it says nothing, for an answer or against one:
+//! whole numbers that count from 0 or 1 still number the rows, and whole numbers without order do
+//! not, so that their table is refused with both options.
 
 use super::detect::Line;
 use super::number::Numbers;
@@ -27,6 +34,8 @@ pub enum Nameless {
     LastOrTitle,
     /// This one is an end of an edge, whose cell of the header is blank.
     End(usize),
+    /// This one, which has a name before it, is no end of an edge.
+    NoEnd(usize),
 }
 
 /// A table by one of the answers.
@@ -58,16 +67,47 @@ enum Kind {
 }
 
 /// A column of the first rows.
-struct Column {
+#[derive(Clone, Copy)]
+pub(super) struct Column {
     kind: Kind,
     /// Whether its values are 0, 1, 2, or 1, 2, 3, without a gap.
     counts: bool,
-    /// Whether they are integers, each above the one before.
-    grows: bool,
     /// Whether no two are the same, and none is empty.
     is_unique: bool,
     /// Whether each is between quotes.
     is_quoted: bool,
+}
+
+impl Column {
+    fn of(mut values: Vec<&[u8]>, is_quoted: bool) -> Self {
+        let number = |value: &[u8]| std::str::from_utf8(value).ok()?.parse::<u64>().ok();
+        let first = values.first().and_then(|value| number(value));
+        let counts = first.is_some_and(|first| {
+            first < 2
+                && (first..)
+                    .zip(&values)
+                    .all(|(is, value)| number(value) == Some(is))
+        });
+        let kind = Kind::of(&values);
+        values.sort_unstable();
+        Self {
+            kind,
+            counts,
+            is_unique: values.first().is_some_and(|first| !first.is_empty())
+                && values.windows(2).all(|two| two[0] != two[1]),
+            is_quoted,
+        }
+    }
+
+    /// Whether no first row has a value in it.
+    pub(super) fn has_no_value(self) -> bool {
+        self.kind == Kind::Empty
+    }
+
+    /// Whether it cannot be an end of an edge: it has numbers with a fraction, or dates.
+    pub(super) fn has_measures(self) -> bool {
+        self.kind == Kind::Measures
+    }
 }
 
 /// The first line of a text and its first rows.
@@ -76,58 +116,39 @@ pub(super) struct Head<'a> {
     pub(super) line: &'a [u8],
     pub(super) rows: &'a [Line<'a>],
     pub(super) delimiter: Option<u8>,
+    /// Whether the text has two kinds of node, one at each end of an edge: that two ends are alike,
+    /// or are not, is then no sign.
+    pub(super) two_kinds: bool,
 }
 
 impl Head<'_> {
-    fn column(self, at: usize) -> Column {
-        let mut values: Vec<&[u8]> = Vec::with_capacity(self.rows.len());
-        let mut is_quoted = true;
-        for Line { text: row, .. } in self.rows {
-            let mut found = 0;
-            let _ = each_field(row, self.delimiter, |field| {
-                if found == at {
-                    values.push(field.value(row));
-                    is_quoted &= field.is_cell(row);
-                }
-                found += 1;
-            });
-        }
-        let number = |value: &[u8]| std::str::from_utf8(value).ok()?.parse::<u64>().ok();
-        let first = values.first().and_then(|value| number(value));
-        let numbers = values.iter().map(|value| number(value));
-        let counts = first.is_some_and(|first| {
-            first < 2 && (first..).zip(numbers.clone()).all(|(is, n)| n == Some(is))
-        });
-        let grows = first.is_some()
-            && numbers
-                .clone()
-                .zip(numbers.skip(1))
-                .all(|(a, b)| b.is_some() && a < b);
-        let kind = Kind::of(&values);
-        values.sort_unstable();
-        Column {
-            kind,
-            counts,
-            grows,
-            is_unique: values.first().is_some_and(|first| !first.is_empty())
-                && values.windows(2).all(|two| two[0] != two[1]),
-            is_quoted,
-        }
-    }
-
-    /// Which of the first `columns` columns have no value in any row.
-    pub(super) fn empty_columns(self, columns: usize) -> Vec<bool> {
-        let mut is_empty = vec![true; columns];
+    /// The columns that `place` gives one of `places` to, each from its values in the first rows.
+    fn gather(self, places: usize, place: impl Fn(usize) -> Option<usize>) -> Vec<Column> {
+        let mut values = vec![Vec::with_capacity(self.rows.len()); places];
+        let mut are_quoted = vec![true; places];
         for Line { text: row, .. } in self.rows {
             let mut at = 0;
             let _ = each_field(row, self.delimiter, |field| {
-                if let Some(is_empty) = is_empty.get_mut(at) {
-                    *is_empty &= field.value(row).is_empty();
+                if let Some(place) = place(at) {
+                    values[place].push(field.value(row));
+                    are_quoted[place] &= field.is_cell(row);
                 }
                 at += 1;
             });
         }
-        is_empty
+        let columns = values.into_iter().zip(are_quoted);
+        columns
+            .map(|(values, is_quoted)| Column::of(values, is_quoted))
+            .collect()
+    }
+
+    /// The first `columns` columns.
+    pub(super) fn columns(self, columns: usize) -> Vec<Column> {
+        self.gather(columns, |at| Some(at).filter(|&at| at < columns))
+    }
+
+    pub(super) fn column(self, at: usize) -> Column {
+        self.gather(1, |found| (found == at).then_some(0))[0]
     }
 
     /// Whether every field of the first line is between quotes.
@@ -162,25 +183,56 @@ impl Head<'_> {
         self.delimiter.is_some() && self.rows.iter().all(is_mark)
     }
 
+    /// Whether two ends of these kinds are alike, both of integers or both of text; `None` where
+    /// that is not asked.
+    fn are_alike(self, kinds: [Kind; 2]) -> Option<bool> {
+        let are_alike = matches!(
+            kinds,
+            [Kind::Integers, Kind::Integers] | [Kind::Texts, Kind::Texts]
+        );
+        (!self.two_kinds).then_some(are_alike)
+    }
+
     /// What two columns are as the ends of an edge.
     fn ends(self, [source, target]: [usize; 2]) -> Ends {
         let kinds = [source, target].map(|at| self.column(at).kind);
         Ends {
-            are_alike: matches!(
-                kinds,
-                [Kind::Integers, Kind::Integers] | [Kind::Texts, Kind::Texts]
-            ),
+            are_alike: self.are_alike(kinds),
             are_measures: kinds.contains(&Kind::Measures),
             are_empty: kinds.contains(&Kind::Empty),
         }
+    }
+
+    /// Whether `column`, which has no name and is before all the names of a header, numbers the
+    /// rows, and is no end of an edge: one that pandas gave a name where it `is_called`, else one of
+    /// an empty name. `named` are the first two columns that have a name and can be the ends, where
+    /// there are two. One of these signs says it:
+    ///
+    /// - its whole numbers count by one from 0 or 1, as `to_csv()` of pandas writes its index;
+    /// - they are whole numbers without a repeat, in any order, and both ends that have a name are
+    ///   of text: the index of a table that was sorted, or whose rows were chosen;
+    /// - R wrote it: its name is empty and in quotes, as every name, and each of its values is in
+    ///   quotes.
+    pub(super) fn numbers_rows(
+        self,
+        column: Column,
+        is_called: bool,
+        named: Option<[Column; 2]>,
+    ) -> bool {
+        let are_texts = named.is_some_and(|ends| {
+            ends[0].kind == Kind::Texts && self.are_alike(ends.map(|end| end.kind)) == Some(true)
+        });
+        column.counts
+            || column.kind == Kind::Integers && column.is_unique && are_texts
+            || !is_called && column.is_quoted && self.has_quoted_names()
     }
 }
 
 /// Two columns, as the ends of an edge.
 #[derive(Clone, Copy)]
 struct Ends {
-    /// Whether both have integers, or both have texts.
-    are_alike: bool,
+    /// Whether both have integers, or both have texts; `None` where that is not asked.
+    are_alike: Option<bool>,
     /// Whether one of them has numbers with a fraction, or dates.
     are_measures: bool,
     /// Whether one of them has no value.
@@ -220,8 +272,10 @@ impl Kind {
 /// - `Rows`: the first fields may name the rows. They count from 0 or 1, no two are the same, or a
 ///   program wrote the names: each is in quotes, and so is each first field, or the columns are
 ///   aligned. No end is then a measure. None is without a value either, but where they count.
-/// - `Last`: no program wrote the names, but where each row ends with a mark. Where the rows count,
-///   and the ends after their numbers are alike, a name that is missing is not looked for.
+/// - `Last`: a mark ends each row. Or its name is missing: it is not so that the rows count and
+///   the ends after their numbers are alike, nor that a program wrote the names of the rows too.
+///   It did where the first fields count, or the two ends after them are alike; and, for names in
+///   quotes, no two first fields are the same, as R has them.
 /// - `Title`: no program wrote the names, no word is a name, and no mark ends each row, which would
 ///   be the same graph as `Last`. Where the rows count, and the ends after their numbers are alike,
 ///   those of a title are too: `who whom` over `1 anna bruno` is no title.
@@ -232,24 +286,32 @@ pub(super) fn of_short(
 ) -> (Vec<Nameless>, bool) {
     let first = head.column(0);
     let is_marked = head.ends_with_marks();
-    let of_program = head.has_quoted_names() && first.is_quoted || head.is_aligned();
+    let is_quoted = head.has_quoted_names() && first.is_quoted;
+    let is_aligned = head.is_aligned();
+    let of_program = is_quoted || is_aligned;
     let counts = first.counts && head.rows.len() > 1;
     let after = after.map(|ends| head.ends(ends));
-    let before = before.map(|ends| head.ends(ends));
-    let numbers_edges = counts && after.is_some_and(|ends| ends.are_alike);
+    let [alike_after, alike_before] =
+        [after, before.map(|ends| head.ends(ends))].map(|ends| ends?.are_alike);
+    let numbers_edges = counts && alike_after == Some(true);
     // Row numbers that start again, as those of two tables that were put together.
-    let are_repeated = first.kind == Kind::Integers
-        && after.is_some_and(|ends| ends.are_alike)
-        && before.is_none_or(|ends| !ends.are_alike);
+    let are_repeated =
+        first.kind == Kind::Integers && alike_after == Some(true) && alike_before != Some(true);
     let rows = after.is_some_and(|ends| {
         (counts || first.is_unique || of_program || are_repeated)
             && !ends.are_measures
             && (counts || !ends.are_empty)
     });
-    let last = before.is_some() && (is_marked || !of_program && !numbers_edges);
-    let title = before.is_some_and(|ends| {
-        !of_program && !is_marked && !is_header && !(numbers_edges && !ends.are_alike)
-    });
+    // `"from","to"` over `"anna","bruno",5` may lack the name of a weight. So may names in quotes
+    // over first fields that repeat: R has no two rows of one name.
+    let names_rows =
+        (is_aligned || is_quoted && first.is_unique) && (counts || alike_after == Some(true));
+    let last = before.is_some() && (is_marked || !names_rows && !numbers_edges);
+    let title = before.is_some()
+        && !of_program
+        && !is_marked
+        && !is_header
+        && !(numbers_edges && alike_before == Some(false));
     let of_last = match (last, title) {
         (true, true) => Some(Nameless::LastOrTitle),
         (true, false) => Some(Nameless::Last),
@@ -261,42 +323,4 @@ pub(super) fn of_short(
         .collect();
     let is_read = left == [Nameless::Rows] || left == [Nameless::Last] && is_marked;
     (left, is_read)
-}
-
-/// The answers that may be true of a column whose cell of the header is blank.
-#[derive(Clone, Copy)]
-pub(super) struct Blank {
-    /// It names the rows.
-    pub(super) rows: bool,
-    /// It is an end of an edge.
-    pub(super) end: bool,
-}
-
-/// What the column `at` may be, whose name in a whole header [names
-/// nothing](super::options::has_no_name): one that pandas gave it where it `is_called`, else an empty
-/// one. `ends` are the two ends when it names the rows, `None` where no two columns are left for
-/// them, and when it is one of them. Neither answer is true where an end by it is a measure, or has
-/// no value.
-///
-/// - `rows`: it has integers, or an empty name. What pandas calls `Unnamed: 0`, and has texts, is a
-///   blank cell of a sheet over nodes.
-/// - `end`: it does not count from 0 or 1; R did not write it, with its empty name and each of its
-///   values in quotes; and it is not of integers that grow, `3 7 9`, the numbers of rows that were
-///   chosen, which are unlike the column after them where the ends after them are alike.
-pub(super) fn of_blank(
-    head: Head<'_>,
-    at: usize,
-    is_called: bool,
-    [after, with]: [Option<[usize; 2]>; 2],
-) -> Blank {
-    let column = head.column(at);
-    let [after, with] = [after, with].map(|ends| ends.map(|ends| head.ends(ends)));
-    let can = |ends: Option<Ends>| ends.is_some_and(|e| !e.are_measures && !e.are_empty);
-    let are_alike = |ends: Option<Ends>| ends.is_some_and(|ends| ends.are_alike);
-    let of_program = column.is_quoted && !is_called && head.has_quoted_names();
-    let numbers_rows = column.counts || column.grows && are_alike(after) && !are_alike(with);
-    Blank {
-        rows: can(after) && (!is_called || column.kind == Kind::Integers),
-        end: can(with) && !of_program && !numbers_rows,
-    }
 }

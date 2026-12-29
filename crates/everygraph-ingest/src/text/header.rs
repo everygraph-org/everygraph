@@ -9,7 +9,7 @@
 
 use super::detect::Line;
 use super::head::count;
-use super::options::FirstLine;
+use super::options::{FirstLine, has_no_name};
 use super::parse::each_field;
 
 /// The names, in any case, of a source and a target column that say a direction. Those of the
@@ -287,9 +287,9 @@ fn says_pair(fields: &[&[u8]]) -> bool {
     pairs(names).next().is_some()
 }
 
-/// Whether a field of the line `first` is a name that no value is: `weight`, or a name of the
-/// three pairs that programs write. Another pair of [`DIRECTIONS`] is one when it is whole:
-/// `child` alone is a word.
+/// Whether a field of the line `first` is a name that no value is: `weight`, a name of the three
+/// pairs that programs write, or `Unnamed: 0`, which pandas gives a blank cell of a header. Another
+/// pair of [`DIRECTIONS`] is one when it is whole: `child` alone is a word.
 fn has_known_name(first: &[&[u8]]) -> bool {
     let alone = DIRECTIONS[..PREFIXES]
         .iter()
@@ -300,7 +300,10 @@ fn has_known_name(first: &[&[u8]]) -> bool {
             .iter()
             .any(|v| v.eq_ignore_ascii_case(name.as_bytes()))
     };
-    alone.any(has) || says_pair(first)
+    let of_pandas = |name: &&[u8]| {
+        std::str::from_utf8(name).is_ok_and(|name| !name.trim().is_empty() && has_no_name(name))
+    };
+    alone.any(has) || says_pair(first) || first.iter().any(of_pandas)
 }
 
 /// Whether the line `first` is made of the names `named`: it has one of them, when it is the

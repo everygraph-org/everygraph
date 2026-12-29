@@ -9,7 +9,7 @@ use std::process::Output;
 use std::sync::Arc;
 
 use arrow_array::{
-    ArrayRef, BinaryArray, Float64Array, Int64Array, RecordBatch, StringArray,
+    ArrayRef, BinaryArray, Float64Array, Int64Array, NullArray, RecordBatch, StringArray,
     TimestampMicrosecondArray, TimestampMillisecondArray, UInt64Array,
 };
 use parquet::arrow::ArrowWriter;
@@ -682,9 +682,10 @@ fn what_is_no_table_of_edges_in_parquet_is_refused_with_its_way() {
     done(&dir, &["ingest", "par.txt"]);
 }
 
-/// A first column that pandas calls `Unnamed: 0` names the rows where it has integers and only the
-/// two after it have one type; where all have, the options of both graphs are offered; and it is a
-/// column like any other where it has names. The source of truth is the ends of each table.
+/// A column without a name is passed over only on a sign of its type: it cannot be an end, or it
+/// is before all the names with integers, and the two ends that have a name are of text. It is an
+/// end only where no two columns that have a name are left. Else the options of both graphs are
+/// offered. The source of truth is the ends of each table.
 #[test]
 fn a_column_without_a_name_in_parquet_is_told_by_the_types() {
     let dir = dir("parquet", "nameless");
@@ -715,6 +716,13 @@ fn a_column_without_a_name_in_parquet_is_told_by_the_types() {
             .replace(" -> source", "")
             .replace(" -> target", ""))
     };
+    let refused = |[no_end, end]: [&str; 2]| -> Vec<String> {
+        let name = "give each column a name";
+        [no_end, end, name].map(str::to_owned).into()
+    };
+    let [after, first] = ["--source 2 --target 3", "--source 1 --target 2"];
+    let rows = format!("{after}   if the first field of each row is its name");
+    let first_end = format!("{first}   if column 1 has nodes");
     let index = || {
         vec![
             ("Unnamed: 0", integers(0)),
@@ -723,18 +731,16 @@ fn a_column_without_a_name_in_parquet_is_told_by_the_types() {
         ]
     };
     assert_eq!(ends("index.eg", index(), &[]).unwrap(), "who whom");
-    let merged = vec![
-        ("who", names(1)),
-        ("Unnamed: 1", names(3)),
-        ("note", names(5)),
-    ];
-    assert_eq!(ends("merged.eg", merged, &[]).unwrap(), "who Unnamed: 1");
-    let first = vec![
+    // Names in it, or integers before ends of integers: it may be an end.
+    let texts = vec![
         ("Unnamed: 0", names(1)),
         ("friend", names(3)),
         ("note", names(5)),
     ];
-    assert_eq!(ends("first.eg", first, &[]).unwrap(), "Unnamed: 0 friend");
+    assert_eq!(
+        ends("texts.eg", texts, &[]).unwrap_err(),
+        refused([&rows, &first_end])
+    );
     let all = || {
         vec![
             ("Unnamed: 0", integers(0)),
@@ -742,15 +748,34 @@ fn a_column_without_a_name_in_parquet_is_told_by_the_types() {
             ("whom", integers(5)),
         ]
     };
-    let [rows, end] = ["--source 2 --target 3", "--source 1 --target 2"];
     assert_eq!(
         ends("all.eg", all(), &[]).unwrap_err(),
-        [
-            format!("{rows}   if the first field of each row is its name"),
-            format!("{end}   if column 1 has nodes"),
-            "give each column a name".to_owned(),
-        ]
+        refused([&rows, &first_end])
     );
-    let options: Vec<_> = rows.split(' ').collect();
+    let options: Vec<_> = after.split(' ').collect();
     assert_eq!(ends("all.eg", all(), &options).unwrap(), "who whom");
+    // After a name, its values say nothing. A pair of two types is no graph, and has no option.
+    let between = |of: ArrayRef| vec![("who", names(1)), ("", of), ("whom", names(5))];
+    let [no_end, end] = [
+        "--source 1 --target 3   if column 2 has no nodes",
+        "--source 1 --target 2   if column 2 has nodes",
+    ];
+    assert_eq!(
+        ends("between.eg", between(names(3)), &[]).unwrap_err(),
+        refused([no_end, end])
+    );
+    assert_eq!(
+        ends("count.eg", between(integers(0)), &[]).unwrap_err(),
+        [no_end, "give each column a name"]
+    );
+    // A column of no value, or of numbers with a fraction, cannot be an end.
+    let none: ArrayRef = Arc::new(NullArray::new(2));
+    let fractions: ArrayRef = Arc::new(Float64Array::from(vec![0.5, 1.5]));
+    for (n, of) in [none, fractions].into_iter().enumerate() {
+        let passed = ends(&format!("passed{n}.eg"), between(of), &[]).unwrap();
+        assert_eq!(passed, "who whom");
+    }
+    // No two columns that have a name are left: it is an end.
+    let only = vec![("Unnamed: 0", names(1)), ("friend", names(3))];
+    assert_eq!(ends("only.eg", only, &[]).unwrap(), "Unnamed: 0 friend");
 }

@@ -451,6 +451,7 @@ impl<'a> Read<'a> {
             Nameless::Title => "if the first line is a title",
             Nameless::LastOrTitle => "if it is a title, or the last column has no name",
             Nameless::End(at) => &format!("if column {} has nodes", at + 1),
+            Nameless::NoEnd(at) => &format!("if column {} has no nodes", at + 1),
         };
         Some(Way::new(&command.join(" "), &asked.again(), note))
     }

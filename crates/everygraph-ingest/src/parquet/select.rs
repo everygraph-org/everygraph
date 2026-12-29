@@ -237,8 +237,11 @@ impl<'a> Table<'a> {
 
 impl Table<'_> {
     /// The two ends, `asked` being those asked for, where the weight and the time are the columns
-    /// `others`. No value is read here: that a column without a name has the numbers of the rows is
-    /// known by the types alone, where it has integers and only the columns after it are alike.
+    /// `others`. Where a column has no name, the rule is that of a text
+    /// (`docs/spec/graph-semantics.md` § 2.3), and the types are its signs, since no value is read
+    /// here: a column whose type no identifier has cannot be an end, and one without a name
+    /// numbers the rows where it is before all the names and has integers, and both ends that have
+    /// a name are of text.
     fn ends(
         self,
         asked: [Option<usize>; 2],
@@ -246,7 +249,8 @@ impl Table<'_> {
     ) -> Result<[usize; 2], ParquetError> {
         let columns = self.fields.len();
         let names = self.names().take(columns);
-        let find = |passed: &[usize]| {
+        let is_nameless: Vec<bool> = names.clone().map(has_no_name).collect();
+        let passing = |passed: &[usize]| {
             source_and_target(
                 asked,
                 |at| others.contains(&Some(at)),
@@ -254,28 +258,30 @@ impl Table<'_> {
                 names.clone(),
             )
         };
-        let leaf = |at: usize| self.leaf(at, "a source").ok().filter(|_| at < columns);
-        let are_alike = |[source, target]: [usize; 2]| {
-            let role = |at: usize| self.id(at, "a source").ok().filter(|_| at < columns);
-            role(source).is_some_and(|of| role(target) == Some(of))
-                && (leaf(source).zip(leaf(target))).is_some_and(|(a, b)| a.is_of_type(b))
-        };
-        let mut passed = Vec::new();
-        let mut ends = find(&passed);
-        for (at, name) in names.clone().enumerate().filter(|_| columns > 1) {
-            let may_name_rows = name.trim().is_empty() || leaf(at).is_some_and(integer);
-            if !has_no_name(name) || !may_name_rows {
-                break;
-            }
-            if !ends.contains(&at) || asked.contains(&Some(at)) {
-                continue;
-            }
-            passed.push(at);
-            let after = find(&passed);
-            if !are_alike(after) || are_alike(ends) {
-                let readings = [(Nameless::Rows, after), (Nameless::End(at), ends)];
-                let are_there =
-                    |(_, ends): &(Nameless, [usize; 2])| ends.iter().all(|&at| at < columns);
+        if columns < 2 || !is_nameless.contains(&true) {
+            return Ok(passing(&[]));
+        }
+        let are_there = |ends: [usize; 2]| ends.iter().all(|&at| at < columns);
+        let role = |at: usize| self.id(at, "a source").ok();
+        let nameless = (0..columns).filter(|&at| is_nameless[at]);
+        let out: Vec<usize> = (0..columns).filter(|&at| role(at).is_none()).collect();
+        let named = passing(&[&out[..], &nameless.collect::<Vec<_>>()].concat());
+        let leaf = |at: usize| self.leaf(at, "a source").ok();
+        let are_texts = are_there(named)
+            && named.map(role) == [Some(Role::Bytes); 2]
+            && (leaf(named[0]).zip(leaf(named[1]))).is_some_and(|(a, b)| a.is_of_type(b));
+        let before_names = is_nameless.iter().take_while(|is| **is).count();
+        let numbers_rows = |at: &usize| are_texts && leaf(*at).is_some_and(integer);
+        let numbers = (0..before_names).filter(numbers_rows);
+        let with = passing(&[&out[..], &numbers.collect::<Vec<_>>()].concat());
+        // The end that has no name, and that nobody asked for.
+        let end = (with.into_iter()).find(|&at| at < columns && is_nameless[at]);
+        match end.filter(|at| !asked.contains(&Some(*at)) && are_there(named)) {
+            Some(at) => {
+                let no_end = match at < before_names {
+                    true => Nameless::Rows,
+                    false => Nameless::NoEnd(at),
+                };
                 let reading = |(nameless, [source, target]): (_, [usize; 2])| Reading {
                     nameless,
                     source,
@@ -284,12 +290,11 @@ impl Table<'_> {
                     time: others[1],
                     directed: None,
                 };
-                let readings = readings.into_iter().filter(are_there).map(reading);
-                return Err(ParquetError::Nameless(readings.collect()));
+                let readings = [(no_end, named), (Nameless::End(at), with)];
+                Err(ParquetError::Nameless(readings.map(reading).into()))
             }
-            ends = after;
+            None => Ok(with),
         }
-        Ok(ends)
     }
 }
 

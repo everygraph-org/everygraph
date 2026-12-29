@@ -3410,8 +3410,10 @@ Nothing was written.
   Where a column has no name, each answer that is left has its option, with the direction that the
   names say: `--skip-lines 1 --header no --source 2 --target 3 --directed`, `if the first field of
   each row is its name`; the same with `--source 1 --target 2`, `if the last column has no name`,
-  `if the first line is a title`, or both; where only a cell of the header is blank, `--source 1
-  --target 2`, `if column 1 has nodes`. The last way is `give each column a name`.
+  `if the first line is a title`, or both. Where a cell of the header is blank, the two pairs of
+  columns: `--source 1 --target 2`, `if column 1 has nodes`, and `--source 2 --target 3`, `if the
+  first field of each row is its name`, or, for a column after a name, `--source 1 --target 3`, `if
+  column 2 has no nodes`. The last way is `give each column a name`.
 
 ```text
 error: Cannot read sales.csv: amount has 1.500, which is 1500 or 1.5.
