@@ -315,7 +315,11 @@ fn a_terminal_shows_who_comes_first_and_names_what_it_leaves_out() {
 /// edges of each pair.
 #[test]
 fn the_smallest_budget_that_is_named_holds_every_column() {
-    let dir = graph("budget", &payments(), &["--directed", "--weight", "amount"]);
+    // Enough accounts that a column is more than what a plan rounds up.
+    let accounts = 100_000;
+    let ring = (0..accounts).map(|i| (i, (i + 1) % accounts, 4));
+    let twice: Vec<Payment> = ring.clone().chain(ring).collect();
+    let dir = graph("budget", &twice, &["--directed", "--weight", "amount"]);
     let mut smallest = Vec::new();
     for more in [&[][..], &["--no-weight"]] {
         let at = |budget: &str| {
@@ -341,5 +345,6 @@ fn the_smallest_budget_that_is_named_holds_every_column() {
         smallest.push(named);
     }
     // The sums of the amounts in and out, 8 bytes each for a node.
-    assert!(smallest[0] >= smallest[1] + 2 * 8 * 60, "{smallest:?}");
+    let sums = 2 * 8 * u64::from(accounts);
+    assert!(smallest[0] >= smallest[1] + sums, "{smallest:?}");
 }
