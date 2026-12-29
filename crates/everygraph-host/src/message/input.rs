@@ -1581,11 +1581,58 @@ pub fn no_order(operation: &str, by: &str, columns: &[&str]) -> Message {
     Message::new("UsageError", what).ways(ways.into_iter().collect())
 }
 
+/// What an identifier of a file with `\\`, `\t`, `\n` or `\r` in it is, where the file is read by
+/// the other rule.
+#[derive(Clone, Debug)]
+pub struct OtherName {
+    /// The name.
+    pub name: String,
+    /// Whether that is as it is written, since the file is read as a piped table, whose escapes are
+    /// turned back.
+    pub is_as_written: bool,
+}
+
+/// What the escapes of a piped table are.
+const ESCAPES: &str = "A table that a pipe gets has \\\\ for a backslash, and \\t, \\n and \\r for a tab \
+                       and the ends of a line.";
+
+/// The way that names each node as it is.
+fn a_table_as_csv() -> Way {
+    Way::phrase(
+        "give a CSV table, as --out FILE.csv writes it: a name is there as it is",
+        "",
+    )
+}
+
+/// An identifier on `line` of the file `file` that may be two nodes of `graph`, `node` and
+/// `other`: nothing says whether its backslashes are escapes.
+#[must_use]
+pub fn two_names_in_file(
+    node: &str,
+    other: &OtherName,
+    (file, line): (&str, u64),
+    graph: &str,
+) -> Message {
+    let (written, turned) = match other.is_as_written {
+        true => (&*other.name, node),
+        false => (node, &*other.name),
+    };
+    let [written, turned] = [written, turned].map(printable);
+    let headline = format!(
+        "{written}, on line {} of {file}, may be two nodes of {graph}: {written} and {turned}.",
+        count(line)
+    );
+    Message::new("InvalidInput", headline)
+        .key("node", node)
+        .why(vec![ESCAPES.to_owned()])
+        .ways(vec![a_table_as_csv()])
+}
+
 /// Identifiers of the file `file` that are not nodes of `graph`: `unknown` of the `given`
-/// there, the first of them `node`, on `line`.
+/// there, the first of them `node`, on `line`, with what it is by the other rule.
 #[must_use]
 pub fn unknown_in_file(
-    node: &str,
+    (node, other): (&str, Option<&OtherName>),
     (file, line): (&str, u64),
     graph: &str,
     (unknown, given): (u64, u64),
@@ -1603,10 +1650,26 @@ pub fn unknown_in_file(
         let first = format!("The first is {first}, on line {line}.");
         Message::new("UnknownNode", headline).why(vec![first])
     };
-    message.key("node", node).ways(vec![Way::phrase(
+    let check = Way::phrase(
         "check the identifiers: they are matched as the input wrote them",
         "",
-    )])
+    );
+    let message = message.key("node", node);
+    match other {
+        Some(OtherName {
+            name,
+            is_as_written,
+        }) => {
+            let read = if *is_as_written {
+                format!("The file has it as {}.", printable(name))
+            } else {
+                format!("With its escapes turned back it is {}.", printable(name))
+            };
+            let why = [message.why.clone(), vec![read, ESCAPES.to_owned()]].concat();
+            message.why(why).ways(vec![check, a_table_as_csv()])
+        }
+        None => message.ways(vec![check]),
+    }
 }
 
 /// The folder or the pattern `path` has no Parquet file.
