@@ -11,15 +11,21 @@ use everygraph_core::{ByteSink, Memory, MemoryKind, NodeArray, par};
 use everygraph_format::adjacency::{
     ListWriter, encode_events, events_section_bytes, list_bytes_bound,
 };
+use everygraph_format::columns::SectionNames;
 use everygraph_format::container::{Kind, Provenance, ResultKey, Writer};
 use everygraph_kernels::edge_map::{EdgeMap, Error, Settings, Source};
 
-use super::{HierarchyError, INTERNAL, MEMBERSHIP, NODES, PARENT, QUOTIENT, VOLUME, part};
+use super::graph::PAIR;
+use super::{
+    HierarchyError, INTERNAL, MEMBERSHIP, NODES, PARENT, PairWeight, QUOTIENT, SKEW, VOLUME,
+    WEIGHT, WEIGHT_SCALE, beyond, directed, part,
+};
 use crate::Communities;
 use crate::aggregate::{DenseRef, Quotient, quotient};
 use crate::array::{GRAIN, Whole, array};
-use crate::level::Weights;
-use crate::quality::{CommunityTable, tally};
+use crate::level::{Strengths, Weights};
+use crate::quality::{CommunityTable, skewed, tally};
+use crate::weights::{EdgeWeights, Scaled, scaled};
 
 /// Entries of a quotient encoded at a time, about: the window's buffers hold about 30
 /// bytes per entry.
@@ -63,13 +69,87 @@ pub fn store<G: Source, K: ByteSink>(
     settings: Settings,
     communities: &Communities,
 ) -> Result<(), HierarchyError> {
-    if communities.weight_scale.is_some() {
-        return Err(HierarchyError::Argument(
-            "communities: a weighted hierarchy is not stored in this version",
-        ));
-    }
+    found_with(None, communities)?;
     let maps = levels_of(source.nodes(), communities);
     store_levels(writer, key, about, source, memory, settings, &maps)
+}
+
+/// Whether `communities` were found with weights of this scale.
+fn found_with(scale: Option<i32>, communities: &Communities) -> Result<(), HierarchyError> {
+    if scale == communities.weight_scale {
+        return Ok(());
+    }
+    Err(HierarchyError::Invalid(
+        "communities: found with other weights".into(),
+    ))
+}
+
+/// [`store`] of communities that [`leiden_weighted`](crate::leiden_weighted) found on
+/// `source` with `weights`, as the result of `key` ([`weighted_key`](super::weighted_key)):
+/// with [`EdgeWeights::Directed`] for a run that read directions, and with the weight of
+/// each pair, its two arcs together, for one that did not. `about` names the column that
+/// the weights came from as an input ([`PairWeight::input`](super::PairWeight::input)).
+///
+/// # Errors
+///
+/// As [`store`]; [`HierarchyError::Argument`] for a `key` or an `about` that does not name
+/// `weights`; [`HierarchyError::Invalid`] for communities of other weights.
+pub fn store_weighted<G: Source, K: ByteSink>(
+    writer: &mut Writer<K>,
+    key: &ResultKey,
+    about: &Provenance,
+    (source, weights): (&G, EdgeWeights<'_>),
+    memory: &Memory,
+    settings: Settings,
+    communities: &Communities,
+) -> Result<(), HierarchyError> {
+    let w = scaled(source, weights)?;
+    found_with(w.scale, communities)?;
+    let about = weighed(writer, key, about, &w)?;
+    let maps = levels_of(source.nodes(), communities);
+    let run = StoreInput {
+        source,
+        w: w.w,
+        memory,
+        settings,
+        window: WINDOW,
+    };
+    store_with(writer, key, &about, &run, &maps)
+}
+
+/// `about`, the record of the result of `key` made with the weights `w` of the graph of
+/// `writer`, with their scale.
+pub(crate) fn weighed<K: ByteSink>(
+    writer: &Writer<K>,
+    key: &ResultKey,
+    about: &Provenance,
+    w: &Scaled<'_>,
+) -> Result<Provenance, HierarchyError> {
+    let refused = |what| Err(HierarchyError::Argument(what));
+    let parameters = key.parameters();
+    let named = parameters.get(WEIGHT).map(|w| PairWeight::parse(w));
+    let mut about = about.clone();
+    let Some(scale) = w.scale else {
+        return match named {
+            None => Ok(about),
+            Some(_) => refused("a key that names a weight, where each pair weighs 1"),
+        };
+    };
+    let Some(Some(weight)) = named else {
+        return refused("a key that does not name the weight of the pairs");
+    };
+    if directed(parameters) != matches!(w.w, Weights::Directed { .. }) {
+        return refused("a key and weights of which one alone has directions");
+    }
+    let graph = writer.graph_record()?.unwrap_or_default();
+    if let Some(name) = weight.column(&graph) {
+        let section = SectionNames::new(PAIR, name).column;
+        if !about.inputs.iter().any(|i| i.name == section) {
+            return refused("a record that does not name the column of the weights");
+        }
+    }
+    (about.parameters).insert(WEIGHT_SCALE.to_owned(), scale.to_string());
+    Ok(about)
 }
 
 /// [`store`] for any nested partitions: `maps[0]` is the community of each node of
@@ -79,7 +159,8 @@ pub fn store<G: Source, K: ByteSink>(
 ///
 /// # Errors
 ///
-/// As [`store`]; [`HierarchyError::Invalid`] for no map.
+/// As [`store`]; [`HierarchyError::Invalid`] for no map; [`HierarchyError::Argument`] for a
+/// `key` that names a weight.
 pub fn store_levels<G: Source, K: ByteSink>(
     writer: &mut Writer<K>,
     key: &ResultKey,
@@ -89,8 +170,11 @@ pub fn store_levels<G: Source, K: ByteSink>(
     settings: Settings,
     maps: &[&[u32]],
 ) -> Result<(), HierarchyError> {
+    let w = scaled(source, EdgeWeights::Unit)?;
+    let about = &weighed(writer, key, about, &w)?;
     let run = StoreInput {
         source,
+        w: w.w,
         memory,
         settings,
         window: WINDOW,
@@ -101,6 +185,7 @@ pub fn store_levels<G: Source, K: ByteSink>(
 /// The graph a hierarchy is stored from, and how.
 pub(crate) struct StoreInput<'a, G> {
     pub(crate) source: &'a G,
+    pub(crate) w: Weights<'a>,
     pub(crate) memory: &'a Memory,
     pub(crate) settings: Settings,
     /// Entries of a quotient encoded at a time, about.
@@ -145,17 +230,18 @@ fn write_levels<G: Source, K: ByteSink>(
         MEMBERSHIP,
         first.parts.map.iter().map(|&c| first.new_of[c as usize]),
     )?;
-    let mut below: Option<Quotient> = None;
+    let mut below: Option<(Quotient, Option<Strengths>)> = None;
     let mut total = None;
     for ((j, at), level) in levels.iter().enumerate().zip((1..=top).rev()) {
-        let (q, table) = match &below {
+        let (q, mut k, mut table) = match &below {
             None => EdgeMap::with(run.source, memory, settings, |plan| {
-                aggregate(&plan, memory, Weights::Unit, at.parts)
+                let k = skewed(&plan, memory, run.w)?;
+                aggregate(&plan, memory, run.w, k.as_ref(), at.parts)
             }),
-            Some(b) => {
+            Some((b, k)) => {
                 let csr = b.csr()?;
                 EdgeMap::with(&csr, memory, settings, |plan| {
-                    aggregate(&plan, memory, b.weights(), at.parts)
+                    aggregate(&plan, memory, b.weights(), k.as_ref(), at.parts)
                 })
             }
         }?;
@@ -169,7 +255,10 @@ fn write_levels<G: Source, K: ByteSink>(
         }
         write_level(writer, key, level, at, levels.get(j + 1), &table)?;
         write_quotient(writer, key, run, level, &q, at, &table)?;
-        below = Some(q);
+        // The skews of this level's communities are those of the next one's nodes.
+        k.skew = table.skew.take();
+        let k = k.skew.is_some().then_some(k);
+        below = Some((q, k));
     }
     Ok(())
 }
@@ -262,14 +351,16 @@ fn numbered<'c>(memory: &Memory, maps: &[DenseRef<'c>]) -> Result<Vec<Level<'c>>
 }
 
 /// The quotient graph of `parts` and its table, checked against each other: the
-/// volume and the internal weight of every community, by two separate passes.
+/// volume and the internal weight of every community, by two separate passes. With `k`,
+/// the table has the sums of its skews.
 fn aggregate<S: Source>(
     plan: &EdgeMap<'_, '_, S>,
     memory: &Memory,
     w: Weights<'_>,
+    k: Option<&Strengths>,
     parts: DenseRef<'_>,
-) -> Result<(Quotient, CommunityTable), Error> {
-    let table = tally(plan, memory, w, None, None, parts.map, parts.count)?;
+) -> Result<(Quotient, Strengths, CommunityTable), Error> {
+    let table = tally(plan, memory, w, k, None, parts.map, parts.count)?;
     let (q, k) = quotient(plan, memory, w, parts)?;
     let agree = par::map_ranges(parts.count as usize, GRAIN, |r| {
         r.into_iter().all(|c| {
@@ -283,7 +374,7 @@ fn aggregate<S: Source>(
             "conservation: a quotient row does not hold its community's volume and internal weight",
         ));
     }
-    Ok((q, table))
+    Ok((q, k, table))
 }
 
 /// The table parts of a level, in its new numbering, and its parents one level up.
@@ -311,6 +402,13 @@ fn write_level<K: ByteSink>(
         &part(level, VOLUME),
         at.old_of.iter().map(|r| table.volume[old(r)]),
     )?;
+    if let Some(skew) = &table.skew {
+        writer.add_result_part(
+            key,
+            &part(level, SKEW),
+            at.old_of.iter().map(|r| skew[old(r)].cast_unsigned()),
+        )?;
+    }
     if let Some(up) = up {
         writer.add_result_part(
             key,
@@ -328,14 +426,15 @@ struct Piece {
     lists: ListWriter,
     /// What `lists` gave: bytes of the data part.
     data: Vec<u8>,
-    /// The weight of each entry, as events: `A`, and half of it on the diagonal.
+    /// The events of each entry, which give its weight: `A`, and half of it on the diagonal.
     events: Vec<u64>,
 }
 
-/// Rows `rows` of the quotient in the new numbering, each sorted by neighbour.
+/// Rows `rows` of the quotient in the new numbering, each sorted by neighbour. An entry has
+/// `beyond` events more than its weight.
 fn encode(
     memory: &Memory,
-    q: &Quotient,
+    (q, beyond): (&Quotient, u64),
     at: &Level<'_>,
     rows: std::ops::Range<usize>,
 ) -> Result<Piece, HierarchyError> {
@@ -356,7 +455,7 @@ fn encode(
         row.sort_unstable_by_key(|&(t, _)| t);
         let list = row.iter().map(|&(t, _)| t);
         piece.lists.push(list, &mut piece.data)?;
-        piece.events.extend(row.iter().map(|&(_, x)| x));
+        piece.events.extend(row.iter().map(|&(_, x)| x + beyond));
     }
     Ok(piece)
 }
@@ -375,7 +474,9 @@ fn write_quotient<G, K: ByteSink>(
     let (memory, window) = (run.memory, run.window);
     let count = at.parts.count;
     let entries = q.targets.len() as u64;
-    let events = table.volume.iter().sum::<u64>() - table.internal.iter().sum::<u64>();
+    let beyond = beyond(key.parameters());
+    let weight = table.volume.iter().sum::<u64>() - table.internal.iter().sum::<u64>();
+    let events = weight + beyond * entries;
     let mut lists = ListWriter::new(memory, 0)?;
     lists.reserve(count, 0)?;
     let mut data = writer.begin_result_part(
@@ -416,7 +517,7 @@ fn write_quotient<G, K: ByteSink>(
                 );
                 let grain = NonZeroUsize::new((next - start).div_ceil(64)).expect("a row");
                 let pieces = par::map_ranges(next - start, grain, |r| {
-                    encode(memory, q, at, start + r.start..start + r.end)
+                    encode(memory, (q, beyond), at, start + r.start..start + r.end)
                 });
                 let mut out = Vec::new();
                 for piece in pieces {

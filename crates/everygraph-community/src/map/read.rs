@@ -5,7 +5,6 @@
 use everygraph_core::{
     ByteSource, Memory, MemoryError, MemoryKind, MemorySource, NodeArray, index, le,
 };
-use everygraph_format::adjacency::AdjacencyEvents;
 use everygraph_format::columns::{
     BatchLayout, ColumnError, ColumnLayout, ColumnReader, SectionNames,
 };
@@ -21,9 +20,9 @@ use super::store::{
 };
 use crate::array::{Whole, array};
 use crate::hierarchy::read::{
-    adjacency, adjacency_bytes, column, in_memory, typed, with_adjacency,
+    adjacency_bytes, column, in_memory, typed, weight_scale, with_adjacency,
 };
-use crate::hierarchy::{HierarchyError, StoredQuotient};
+use crate::hierarchy::{HierarchyError, StoredWeights};
 use crate::quality::CommunityTable;
 
 /// The counts of a region of a stored map.
@@ -47,6 +46,7 @@ pub struct StoredMap<'f, S> {
     regions: u32,
     nodes: u32,
     built: bool,
+    weight_scale: Option<i32>,
 }
 
 impl<'f, S: ByteSource> StoredMap<'f, S> {
@@ -79,12 +79,14 @@ impl<'f, S: ByteSource> StoredMap<'f, S> {
         if regions == 0 || head[2] > 1 {
             return Err(invalid("a root that cannot be"));
         }
+        let weight_scale = weight_scale(root.provenance())?;
         let m = Self {
             file,
             root,
             regions,
             nodes,
             built: head[2] == 1,
+            weight_scale,
         };
         let lengths = [
             (
@@ -129,6 +131,12 @@ impl<'f, S: ByteSource> StoredMap<'f, S> {
     #[must_use]
     pub fn nodes(&self) -> u32 {
         self.nodes
+    }
+
+    /// The scale of its weights, which are in units of `2^-s`; `None` when each pair weighed 1.
+    #[must_use]
+    pub fn weight_scale(&self) -> Option<i32> {
+        self.weight_scale
     }
 
     /// Whether the map has a super level: the decision a rebuild keeps within its band.
@@ -179,7 +187,7 @@ impl<'f, S: ByteSource> StoredMap<'f, S> {
             internal: column(self.file, &self.root, memory, INTERNAL)?,
             volume: column(self.file, &self.root, memory, VOLUME)?,
             skew: None,
-            weight_scale: None,
+            weight_scale: self.weight_scale,
         })
     }
 
@@ -285,17 +293,6 @@ impl<'f, S: ByteSource> StoredMap<'f, S> {
             .collect()
     }
 
-    /// The sibling graph: an entry between two children of one region, weighted by the
-    /// pairs of nodes between them, read from a file held in memory.
-    ///
-    /// # Errors
-    ///
-    /// [`HierarchyError::Invalid`] when the file is not in memory or the parts break
-    /// the adjacency format.
-    pub fn siblings(&self) -> Result<StoredQuotient<'f>, HierarchyError> {
-        adjacency(self.file, &self.root, SIBLINGS, self.regions)
-    }
-
     /// The most that [`read_siblings`](Self::read_siblings) holds, and the most that one
     /// reader of its lists holds, made for `window`, for batches of `batch` entries and for
     /// calls of at most 64 lists, when no region has more than `widest` children.
@@ -315,11 +312,11 @@ impl<'f, S: ByteSource> StoredMap<'f, S> {
         Ok((held, reader))
     }
 
-    /// Calls `f` with the sibling graph: its lists, and the weight of each entry as its
-    /// events, `None` when every entry weighs 1. The file may be in memory, mapped or
-    /// neither: lists that are not in memory are read in windows of `window` bytes
-    /// ([`Compressed::streamed`]). The index and the weights are held in `memory`
-    /// meanwhile.
+    /// Calls `f` with the sibling graph, an entry between two children of one region where a
+    /// pair of nodes joins them: its lists, and the weight of each entry, of the pairs
+    /// between the two. The file may be in memory, mapped or neither: lists that are not in
+    /// memory are read in windows of `window` bytes ([`Compressed::streamed`]). The index and
+    /// the weights are held in `memory` meanwhile.
     ///
     /// # Errors
     ///
@@ -329,7 +326,7 @@ impl<'f, S: ByteSource> StoredMap<'f, S> {
         &self,
         memory: &Memory,
         window: usize,
-        f: impl FnOnce(&Compressed<'_>, Option<&AdjacencyEvents<'_>>) -> Result<R, HierarchyError>,
+        f: impl FnOnce(&Compressed<'_>, StoredWeights<'_>) -> Result<R, HierarchyError>,
     ) -> Result<R, HierarchyError>
     where
         S: Sync,
@@ -436,14 +433,14 @@ pub(super) fn same<T: PartialEq>(
 
 /// The rows of a property column of a file in memory.
 #[derive(Debug)]
-pub(super) struct Rows<'f> {
-    pub(super) layout: ColumnLayout,
+pub(crate) struct Rows<'f> {
+    pub(crate) layout: ColumnLayout,
     pub(super) bytes: &'f [u8],
 }
 
 impl<'f> Rows<'f> {
     /// Column `column` of `scope`, its layout and its bytes checked against each other.
-    pub(super) fn open<S: ByteSource>(
+    pub(crate) fn open<S: ByteSource>(
         file: &'f Container<S>,
         scope: &str,
         column: &str,
@@ -488,7 +485,7 @@ impl<'f> Rows<'f> {
     }
 
     /// The integer of row `row` in `N` bytes, `signed` or not, and whether it is negative.
-    pub(super) fn integer<const N: usize>(&self, row: u64, signed: bool) -> ([u8; N], bool) {
+    pub(crate) fn integer<const N: usize>(&self, row: u64, signed: bool) -> ([u8; N], bool) {
         let raw = self.raw(row);
         let negative = signed && raw.last().is_some_and(|&b| b >= 0x80);
         let mut out = [if negative { 0xff } else { 0 }; N];
@@ -497,7 +494,7 @@ impl<'f> Rows<'f> {
     }
 
     /// The float of row `row`, of a column of floats.
-    pub(super) fn float(&self, row: u64) -> f64 {
+    pub(crate) fn float(&self, row: u64) -> f64 {
         let raw = self.raw(row);
         if raw.len() == 4 {
             f32::from_le_bytes(le::array(raw, 0)).into()
@@ -509,7 +506,7 @@ impl<'f> Rows<'f> {
 
 /// The input that a result computed from column section `section` names: its digest, or the
 /// section itself for a column of a result, which has none (`docs/spec/eg-container.md` § 6).
-pub(super) fn column_input<S: ByteSource>(
+pub(crate) fn column_input<S: ByteSource>(
     file: &Container<S>,
     section: &str,
 ) -> Result<Option<Input>, HierarchyError> {

@@ -7,19 +7,17 @@ use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering::Relaxed;
 
 use everygraph_core::rng::{Purpose, draw};
-use everygraph_core::{ByteSource, Memory, MemoryError, MemoryKind, NodeArray, Reservation};
-use everygraph_format::adjacency::{Adjacency, ListError};
+use everygraph_core::{ByteSource, Memory, NodeArray};
 use everygraph_format::container::{Container, Provenance, StoredResult};
-use everygraph_kernels::edge_map::{Compressed, EdgeMap, Error, Settings, Source, all};
+use everygraph_kernels::edge_map::Source;
 
 use super::Kind;
 use super::read::{Regions, StoredMap};
 use super::store::{conserved, invalid};
 use crate::array::{Whole, array};
 use crate::hierarchy::HierarchyError;
-use crate::hierarchy::check::{PRIME, add, undirected};
-use crate::level::Weights;
-use crate::quality::tally;
+use crate::hierarchy::check::{PRIME, add, add_to, times};
+use crate::hierarchy::graph::Graph;
 
 /// Whether a community is on the path once a region of kind `kind` follows a path with
 /// one (`under`) or without; `None` when the kind may not follow it.
@@ -32,9 +30,9 @@ fn ordered(under: bool, kind: Kind) -> Option<bool> {
 }
 
 /// The rules of a stored map tree (`docs/spec/eg-communities.md` § 6) that
-/// `everygraph verify --deep` checks. Returns whether the graph of the file was in
-/// memory to check the leaves and the sibling graph against.
-pub(crate) fn check<S: ByteSource>(
+/// `everygraph verify --deep` checks. Returns whether the graph of the file was there to
+/// check the leaves and the sibling graph against.
+pub(crate) fn check<S: ByteSource + Sync>(
     file: &Container<S>,
     root: StoredResult<'_, S>,
     record: &Provenance,
@@ -94,48 +92,31 @@ pub(crate) fn check<S: ByteSource>(
         ));
     }
     // The sibling graph: entries between siblings only, and its random-weight sums.
-    let s = m.siblings()?;
-    let adjacency = s.adjacency()?;
-    let events = s.events()?;
     let h = weights(memory, m.regions())?;
     let mut stored_h = array(memory, "map check", r, |_| 0_u64)?;
-    let mut buf = Vec::new();
-    let mut held = Reservation::empty(memory, "map check", MemoryKind::Anonymous);
-    let mut entry = 0_u64;
     let mut sibling = array(memory, "map check", r, |_| 0_u64)?;
-    for a in 0..m.regions() {
-        let row = adjacency
-            .neighbors(everygraph_core::NodeId::new(a), &mut buf, &mut held)
-            .map_err(|e| match e {
-                ListError::Decode(e) => e.into(),
-                ListError::Budget(e) => Error::Memory(MemoryError::Budget(e)),
-                ListError::OutOfMemory { bytes } => Error::Memory(MemoryError::AllocationFailed {
-                    purpose: "map check",
-                    bytes,
-                }),
-            })?;
-        for &b in row {
-            let w = match events {
-                Some(e) => {
-                    let range = e.event_range(entry)?;
-                    range.end - range.start
-                }
-                None => 1,
-            };
-            entry += 1;
-            let (a, b) = (a as usize, b as usize);
-            if a == 0 || b == a || b >= r || parent[b] != parent[a] {
-                return Err(invalid(
-                    "a sibling entry between regions that are not siblings",
-                ));
-            }
-            let term = u128::from(w % PRIME) * u128::from(h[b]) % u128::from(PRIME);
-            stored_h[a] = add(stored_h[a], u64::try_from(term).unwrap_or(0));
-            let p = &mut sibling[parent[a] as usize];
-            *p = p.saturating_add(w);
+    // The file is in memory: its lists are read without a window.
+    m.read_siblings(memory, 0, |lists, weights| {
+        if weights.too_heavy() {
+            return Err(invalid("a sibling graph of total weight 2^62 or more"));
         }
-    }
-    drop((buf, held));
+        let mut reader = lists.reader(memory, 1, 1)?;
+        for a in 0..m.regions() {
+            let (first, row) = lists.list(&mut reader, a)?;
+            let a = a as usize;
+            for (&b, w) in row.iter().zip(weights.starting_at(first)?) {
+                let b = b as usize;
+                if a == 0 || b == a || b >= r || parent[b] != parent[a] {
+                    return Err(invalid(
+                        "a sibling entry between regions that are not siblings",
+                    ));
+                }
+                stored_h[a] = add(stored_h[a], times(w, h[b]));
+                sibling[parent[a] as usize] += w;
+            }
+        }
+        Ok(())
+    })?;
     let mut made = m.table(memory)?;
     let conserved = conserved(
         memory,
@@ -154,39 +135,40 @@ pub(crate) fn check<S: ByteSource>(
         ));
     }
     drop(made);
-    let Some(lists) = undirected(file)? else {
+    let Some(graph) = Graph::of(file, record, memory)? else {
         return Ok(false);
     };
-    let source = Compressed::new(Adjacency::new(&lists.index, lists.data)?);
-    if source.nodes() != m.nodes() {
+    if graph.nodes() != m.nodes() {
         return Err(invalid("a membership of another length than the graph"));
     }
-    let made_h = array(memory, "map check", r, |_| AtomicU64::new(0))?;
-    let leaves = EdgeMap::with(&source, memory, Settings::default(), |plan| {
-        plan.scan((), all, |(): &mut (), (), _, row, _| {
-            let lu = membership[row.node.index()];
-            for &v in row.list {
-                let lv = membership[v.index()];
-                if lu != lv {
-                    let (a, b) = tree.siblings(lu, lv);
-                    let cell = &made_h[a as usize];
-                    let _ = cell.try_update(Relaxed, Relaxed, |old| Some(add(old, h[b as usize])));
-                }
+    if graph.weight_scale != table.weight_scale {
+        return Err(invalid("a scale that is not that of its weights"));
+    }
+    let zeros = || array(memory, "map check", r, |_| AtomicU64::new(0));
+    let (internal, volume, made_h) = (zeros()?, zeros()?, zeros()?);
+    graph.each(
+        memory,
+        |(inside, all): &mut (u64, u64), (u, v), a, _| {
+            *all += a;
+            let (lu, lv) = (membership[u as usize], membership[v as usize]);
+            if lu == lv {
+                *inside += a;
+            } else {
+                let (x, y) = tree.siblings(lu, lv);
+                add_to(&made_h[x as usize], times(a, h[y as usize]));
             }
-        })?;
-        tally(
-            &plan,
-            memory,
-            Weights::Unit,
-            None,
-            None,
-            membership.whole(),
-            m.regions(),
-        )
-    })?;
-    let same_leaves = (0..r)
-        .filter(|&x| children[x] == 0)
-        .all(|x| leaves.internal[x] == table.internal[x] && leaves.volume[x] == table.volume[x]);
+        },
+        |u, (inside, all)| {
+            let l = membership[u as usize] as usize;
+            internal[l].fetch_add(inside, Relaxed);
+            volume[l].fetch_add(all, Relaxed);
+        },
+    )?;
+    // Every pair inside was counted from both ends. Nothing bounds what the file holds.
+    let same_leaves = (0..r).filter(|&x| children[x] == 0).all(|x| {
+        table.internal[x].checked_mul(2) == Some(internal[x].load(Relaxed))
+            && volume[x].load(Relaxed) == table.volume[x]
+    });
     if !same_leaves {
         return Err(invalid("leaves whose counts are not those of the graph"));
     }

@@ -29,7 +29,7 @@
 mod amount;
 mod check;
 pub mod measure;
-mod read;
+pub(crate) mod read;
 mod split;
 mod store;
 pub mod summary;
@@ -44,13 +44,15 @@ use everygraph_kernels::edge_map::{EdgeMap, Error, Settings, Source, all};
 
 use crate::aggregate::{DenseRef, Members, ix};
 use crate::array::{Whole, array};
-use crate::quality::communities;
-use crate::{Objective, Options, modularity};
+use crate::level::Weights;
+use crate::quality::{communities, tally};
+use crate::weights::{Scaled, scaled};
+use crate::{EdgeWeights, Objective, Options};
 
 pub use amount::AmountType;
 pub(crate) use check::check;
 pub use read::{RegionCounts, StoredMap};
-pub use store::{OPERATION, VERSION, key, store};
+pub use store::{OPERATION, VERSION, key, store, store_weighted, weighted_key};
 pub use upper::coarse_leiden;
 
 /// What a region of the map tree is, and so how the map draws it.
@@ -109,8 +111,8 @@ pub struct MapOptions {
     /// resolution 1 with the region's own null model. [`Objective::Modularity`], the
     /// default, is modularity on the region's subgraph. [`Objective::Cpm`] is the
     /// Constant Potts Model at the region's edge density, `γ = L / (n(n − 1)/2)` with
-    /// `L` its pairs, a kept loop once, and the penalty counts no pair of a node with
-    /// itself. On a region without loops this is `leidenalg`'s `RBERVertexPartition`;
+    /// `L` the weight of its pairs, a kept loop once, and the penalty counts no pair of a
+    /// node with itself. On a region without loops this is `leidenalg`'s `RBERVertexPartition`;
     /// with loops it is not, because `leidenalg` then adds a self-pair per node to both
     /// the density and the penalty. CPM is free of the resolution limit (Traag, Van
     /// Dooren and Nesterov 2011), so the communities it finds at `γ` do not depend on
@@ -148,6 +150,9 @@ pub struct MapTree {
     pub leaf: NodeArray<u32>,
     /// What the shaping achieved.
     pub shape: Shape,
+    /// The scale of the weights that it was built with, as in
+    /// [`Communities`](crate::Communities).
+    pub weight_scale: Option<i32>,
 }
 
 /// What [`build`] achieved: the fan-out, the levels, and the top level's modularity.
@@ -269,8 +274,8 @@ impl Children {
 }
 
 /// The map tree of `partition` (one community per node, below the node count), found
-/// on `source` by Leiden with `options.leiden`. Deterministic Leiden gives the same tree
-/// at any thread count, chunking and source (ADR 0014).
+/// on `source`, where each pair weighs 1, by Leiden with `options.leiden`. Deterministic
+/// Leiden gives the same tree at any thread count, chunking and source (ADR 0014).
 ///
 /// # Errors
 ///
@@ -288,6 +293,28 @@ pub fn build<S: Source>(
     partition: &[u32],
     options: &MapOptions,
 ) -> Result<MapTree, Error> {
+    let graph = (source, EdgeWeights::Unit);
+    build_weighted(graph, memory, settings, partition, options)
+}
+
+/// [`build`] of a partition that [`leiden_weighted`](crate::leiden_weighted) found on
+/// `source` with `weights`. A split reads the integers that they were rounded to, and no
+/// directions.
+///
+/// # Errors
+///
+/// As [`build`]; the errors of [`leiden_weighted`](crate::leiden_weighted).
+///
+/// # Panics
+///
+/// As [`build`].
+pub fn build_weighted<S: Source>(
+    (source, weights): (&S, EdgeWeights<'_>),
+    memory: &Memory,
+    settings: Settings,
+    partition: &[u32],
+    options: &MapOptions,
+) -> Result<MapTree, Error> {
     let fan_out = *options.fan_out.end();
     if fan_out < 4 || options.fan_out.start() > options.fan_out.end() || options.leaf == 0 {
         return Err(Error::Invalid(
@@ -297,6 +324,11 @@ pub fn build<S: Source>(
     }
     let n = source.nodes();
     let count = communities(n, partition)?;
+    let Scaled {
+        w,
+        scale: weight_scale,
+        ..
+    } = scaled(source, weights)?;
     let t = Members::new(
         memory,
         DenseRef {
@@ -317,7 +349,7 @@ pub fn build<S: Source>(
     })?;
     let groups = if upper::wanted(cover, fan_out, options.super_level) {
         Some(upper::groups(
-            source,
+            (source, weights),
             memory,
             settings,
             &options.leiden,
@@ -397,7 +429,7 @@ pub fn build<S: Source>(
         ..options.leiden
     };
     let done = split::split(
-        source,
+        (source, w),
         memory,
         settings,
         &sub,
@@ -413,7 +445,7 @@ pub fn build<S: Source>(
         super_resolution: resolution,
         rounds: done.rounds,
         whole: done.whole,
-        ..measure(source, memory, settings, &tree, leaf.whole())?
+        ..measure((source, w), memory, settings, &tree, leaf.whole())?
     };
     Ok(MapTree {
         parent: tree.parent,
@@ -421,6 +453,7 @@ pub fn build<S: Source>(
         nodes: tree.nodes,
         leaf,
         shape,
+        weight_scale,
     })
 }
 
@@ -458,7 +491,7 @@ fn edgeless<S: Source>(
 
 /// The parts of the shape that come from the tree alone.
 fn measure<S: Source>(
-    source: &S,
+    (source, w): (&S, Weights<'_>),
     memory: &Memory,
     settings: Settings,
     tree: &Tree,
@@ -502,6 +535,10 @@ fn measure<S: Source>(
     let top = array(memory, "map top level", leaf.len(), |v| {
         at[leaf[v] as usize].1
     })?;
+    let count = u32::try_from(kids.of(0).len()).expect("a fan-out");
+    let table = EdgeMap::with(source, memory, settings, |plan| {
+        tally(&plan, memory, w, None, None, top.whole(), count)
+    })?;
     Ok(Shape {
         fan_out,
         target: 0..=0,
@@ -511,6 +548,6 @@ fn measure<S: Source>(
         rounds: 0,
         whole: (0, 0),
         under_aggregate,
-        top_modularity: modularity(source, memory, settings, top.whole(), 1.0)?,
+        top_modularity: table.modularity(1.0),
     })
 }

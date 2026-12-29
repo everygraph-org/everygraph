@@ -2,14 +2,22 @@
 
 //! [`Hierarchy`]: a stored hierarchy, read part by part.
 
+use std::iter;
+
 use everygraph_core::{ByteSource, Memory, MemoryKind, NodeArray, SEGMENT_ALIGN, par, widen};
-use everygraph_format::adjacency::{Adjacency, AdjacencyEvents, AdjacencyIndex};
-use everygraph_format::container::{Container, Entry, Kind, ResultKey, StoredResult, Value};
+use everygraph_format::adjacency::{AdjacencyEvents, AdjacencyIndex};
+use everygraph_format::container::{
+    Container, Entry, Kind, Provenance, ResultKey, StoredResult, Value,
+};
 use everygraph_kernels::edge_map::{Compressed, Error};
 
-use super::{HierarchyError, INTERNAL, MEMBERSHIP, NODES, PARENT, QUOTIENT, VOLUME, part};
+use super::{
+    HierarchyError, INTERNAL, MEMBERSHIP, NODES, PARENT, QUOTIENT, SKEW, VOLUME, WEIGHT,
+    WEIGHT_SCALE, beyond, directed, part,
+};
 use crate::array::{GRAIN, Whole, array};
 use crate::quality::CommunityTable;
+use crate::weights::SCALES;
 
 /// A hierarchy found in a graph file: see [`Hierarchy::find`].
 #[derive(Debug)]
@@ -20,46 +28,50 @@ pub struct Hierarchy<'f, S> {
     nodes: u32,
     /// The communities of each level, level 1 first.
     counts: Vec<u32>,
+    weight_scale: Option<i32>,
 }
 
-/// The quotient graph of a level: an adjacency over the level's communities, a loop
-/// at each community that has an internal pair. An entry's events are its weight: the
-/// pairs between two communities, or inside one on the loop.
-#[derive(Debug)]
-pub struct StoredQuotient<'f> {
-    index: AdjacencyIndex,
-    data: &'f [u8],
-    events: Option<AdjacencyEvents<'f>>,
+/// What the entries of a stored quotient or sibling graph weigh, in units of `2^-s`.
+#[derive(Clone, Copy, Debug)]
+pub struct StoredWeights<'a> {
+    /// `None` when every entry has one.
+    events: Option<&'a AdjacencyEvents<'a>>,
+    /// The events that an entry has beyond its weight ([`beyond`]).
+    beyond: u64,
 }
 
-impl StoredQuotient<'_> {
-    /// Its lists.
-    ///
-    /// # Errors
-    ///
-    /// When the data part does not belong to the index.
-    pub fn adjacency(&self) -> Result<Adjacency<'_>, HierarchyError> {
-        Ok(Adjacency::new(&self.index, self.data)?)
-    }
-
-    /// The weights of its entries, checked whole; `None` when every entry weighs 1.
+impl StoredWeights<'_> {
+    /// The weights of the entries from `entry` on, in their order.
     ///
     /// # Errors
     ///
     /// When the section is damaged.
-    pub fn events(&self) -> Result<Option<&AdjacencyEvents<'_>>, HierarchyError> {
-        if let Some(e) = &self.events {
-            e.check()?;
-        }
-        Ok(self.events.as_ref())
+    pub fn starting_at(
+        &self,
+        entry: u64,
+    ) -> Result<impl Iterator<Item = u64> + '_, HierarchyError> {
+        let mut counted = match self.events {
+            Some(events) => Some(events.multiplicities_from(entry)?),
+            None => None,
+        };
+        let beyond = self.beyond;
+        Ok(iter::from_fn(move || {
+            let events = match &mut counted {
+                Some(counted) => counted.next()?,
+                None => 1,
+            };
+            Some(events - beyond)
+        }))
     }
 
-    /// The index.
-    #[must_use]
-    pub fn index(&self) -> &AdjacencyIndex {
-        &self.index
+    /// Whether their sums could pass a `u64`.
+    pub(crate) fn too_heavy(&self) -> bool {
+        self.events.is_some_and(|e| e.events() >= MAX_EVENTS)
     }
 }
+
+/// The events of a stored graph past which its sums could overflow: Leiden's limit.
+const MAX_EVENTS: u64 = 1 << 62;
 
 impl<'f, S: ByteSource> Hierarchy<'f, S> {
     /// The hierarchy stored under `key` ([`key`](super::key)); `None` when there is none
@@ -91,12 +103,14 @@ impl<'f, S: ByteSource> Hierarchy<'f, S> {
         if levels == 0 || u64::from(levels) > u64::from(nodes).max(1) {
             return Err(invalid("a number of levels that cannot be"));
         }
+        let weight_scale = weight_scale(root.provenance())?;
         let mut h = Self {
             file,
             root,
             levels,
             nodes,
             counts: Vec::new(),
+            weight_scale,
         };
         for level in 1..=levels {
             let count = h.typed::<u32>(&part(level, NODES))?.len();
@@ -110,6 +124,9 @@ impl<'f, S: ByteSource> Hierarchy<'f, S> {
                     return Err(invalid("a table column of another length than the level"));
                 }
             }
+            if h.skewed() && h.typed::<u64>(&part(level, SKEW))?.len() != count {
+                return Err(invalid("skews of another length than the level"));
+            }
             if level > 1 && h.typed::<u32>(&part(level, PARENT))?.len() != count {
                 return Err(invalid("parents of another length than the level"));
             }
@@ -118,6 +135,11 @@ impl<'f, S: ByteSource> Hierarchy<'f, S> {
             return Err(invalid("a membership of another length than the graph"));
         }
         Ok(h)
+    }
+
+    /// Whether its run read the directions of the weights.
+    fn skewed(&self) -> bool {
+        self.weight_scale.is_some() && directed(&self.root.provenance().parameters)
     }
 
     /// Part `name`, holding values of type `T`.
@@ -160,22 +182,26 @@ impl<'f, S: ByteSource> Hierarchy<'f, S> {
     }
 
     /// The community table of `level`, one row per community in id order: input nodes,
-    /// internal weight and volume ([`CommunityTable::cut`] gives the weight to the rest). On an
-    /// unweighted graph the weights are counts of pairs, a kept loop inside.
+    /// internal weight and volume ([`CommunityTable::cut`] gives the weight to the rest), and
+    /// the skew where the run read directions. On an unweighted graph the weights are counts of
+    /// pairs, a kept loop inside.
     ///
     /// # Errors
     ///
     /// [`HierarchyError::Argument`] for a level that does not exist;
     /// [`HierarchyError::Invalid`] for a row whose internal weight is above half its
-    /// volume; the file's errors and the budget's.
+    /// volume, or its skew above it; the file's errors and the budget's.
     pub fn table(&self, level: u32, memory: &Memory) -> Result<CommunityTable, HierarchyError> {
         self.count(level)?;
         let table = CommunityTable {
             nodes: self.column(memory, &part(level, NODES))?,
             internal: self.column(memory, &part(level, INTERNAL))?,
             volume: self.column(memory, &part(level, VOLUME))?,
-            skew: None,
-            weight_scale: None,
+            skew: self
+                .skewed()
+                .then(|| self.skews(level, memory))
+                .transpose()?,
+            weight_scale: self.weight_scale,
         };
         if table
             .internal
@@ -185,7 +211,22 @@ impl<'f, S: ByteSource> Hierarchy<'f, S> {
         {
             return Err(invalid("an internal weight above half its volume"));
         }
+        if let Some(skew) = &table.skew
+            && skew
+                .iter()
+                .zip(table.volume.iter())
+                .any(|(d, &s)| d.unsigned_abs() > s)
+        {
+            return Err(invalid("a skew above its volume"));
+        }
         Ok(table)
+    }
+
+    /// The skews of `level`, stored as their bits.
+    fn skews(&self, level: u32, memory: &Memory) -> Result<NodeArray<i64>, HierarchyError> {
+        let bits: NodeArray<u64> = self.column(memory, &part(level, SKEW))?;
+        let of = |c: usize| bits[c].cast_signed();
+        Ok(array(memory, "community skews", bits.len(), of)?)
     }
 
     /// The community at `level − 1` of each community at `level`; `None` at level 1.
@@ -334,15 +375,42 @@ impl<'f, S: ByteSource> Hierarchy<'f, S> {
         Ok(out)
     }
 
-    /// The quotient graph of `level`, read from a file held in memory (a memory map).
+    /// Calls `f` with the quotient graph of `level`, an adjacency over the level's
+    /// communities with a loop at each that has an internal pair: its lists, and the weight
+    /// of each entry, of the pairs between two communities or inside one. As
+    /// [`StoredMap::read_siblings`](crate::map::StoredMap::read_siblings) reads the sibling
+    /// graph.
     ///
     /// # Errors
     ///
-    /// [`HierarchyError::Invalid`] when the file is not in memory or the parts break
-    /// the adjacency format or the level; as [`count`](Self::count).
-    pub fn quotient(&self, level: u32) -> Result<StoredQuotient<'f>, HierarchyError> {
+    /// As [`count`](Self::count) and
+    /// [`StoredMap::read_siblings`](crate::map::StoredMap::read_siblings).
+    pub fn read_quotient<R>(
+        &self,
+        level: u32,
+        memory: &Memory,
+        window: usize,
+        f: impl FnOnce(&Compressed<'_>, StoredWeights<'_>) -> Result<R, HierarchyError>,
+    ) -> Result<R, HierarchyError>
+    where
+        S: Sync,
+    {
         let count = self.count(level)?;
-        adjacency(self.file, &self.root, &part(level, QUOTIENT), count)
+        let name = part(level, QUOTIENT);
+        with_adjacency(self.file, &self.root, &name, count, (memory, window), f)
+    }
+}
+
+/// The scale of the weights of the result of `record`; `None` when each pair weighed 1.
+pub(crate) fn weight_scale(record: &Provenance) -> Result<Option<i32>, HierarchyError> {
+    let given = |name: &str| record.parameters.get(name);
+    if given(WEIGHT).is_none() {
+        return Ok(None);
+    }
+    let scale = given(WEIGHT_SCALE).and_then(|s| s.parse().ok());
+    match scale.filter(|s| SCALES.contains(s)) {
+        Some(scale) => Ok(Some(scale)),
+        None => Err(invalid("no scale of its weights in its record")),
     }
 }
 
@@ -433,31 +501,6 @@ fn index_of<S: ByteSource>(
     Ok(index)
 }
 
-/// The adjacency stored as the part `name` of the result `root` over `count` nodes, read
-/// from a file held in memory.
-pub(crate) fn adjacency<'f, S: ByteSource>(
-    file: &'f Container<S>,
-    root: &StoredResult<'f, S>,
-    name: &str,
-    count: u32,
-) -> Result<StoredQuotient<'f>, HierarchyError> {
-    let (index, data, events) = sections(file, root, name)?;
-    let bytes =
-        |e: &Entry| in_memory(file, &e.name)?.ok_or_else(|| invalid("the file is not in memory"));
-    let index = index_of(file, index, count, events.is_some(), &Memory::unlimited())?;
-    let data = bytes(data)?;
-    let events = match events {
-        Some(e) => Some(AdjacencyEvents::parse(bytes(e)?, &index)?),
-        None => None,
-    };
-    Adjacency::new(&index, data)?;
-    Ok(StoredQuotient {
-        index,
-        data,
-        events,
-    })
-}
-
 /// The bytes of a section: where the file holds them in memory, or a copy.
 enum Bytes<'f> {
     Lent(&'f [u8]),
@@ -489,7 +532,7 @@ impl<'f> Bytes<'f> {
 
 /// The most that parsed events hold: their section again, and 8 bytes for each 64 values, of which
 /// each has a bit of its own in the section.
-fn parsed_bytes(section: &Entry) -> u64 {
+pub(crate) fn parsed_bytes(section: &Entry) -> u64 {
     section.len.saturating_mul(2)
 }
 
@@ -509,28 +552,30 @@ pub(crate) fn adjacency_bytes<S: ByteSource>(
         parsed_bytes(e).saturating_add(copy)
     });
     // The index is read into a buffer of its own, which starts at a page.
-    let index = index.len.saturating_add(widen(SEGMENT_ALIGN));
+    let index = index.len.saturating_add(widen(SEGMENT_ALIGN) - 1);
     Ok((index.saturating_add(events), data.len))
 }
 
 /// Calls `f` with the lists of the adjacency stored as the part `name` of the result
-/// `root` over `count` nodes, and their events, whatever holds the file: lists in memory
+/// `root` over `count` nodes, and their weights, whatever holds the file: lists in memory
 /// are decoded in place, others are read in windows of `window` bytes. The index and the
-/// events are held in `memory` meanwhile.
+/// weights are held in `memory` meanwhile.
 pub(crate) fn with_adjacency<S: ByteSource + Sync, R>(
     file: &Container<S>,
     root: &StoredResult<'_, S>,
     name: &str,
     count: u32,
     (memory, window): (&Memory, usize),
-    f: impl FnOnce(&Compressed<'_>, Option<&AdjacencyEvents<'_>>) -> Result<R, HierarchyError>,
+    f: impl FnOnce(&Compressed<'_>, StoredWeights<'_>) -> Result<R, HierarchyError>,
 ) -> Result<R, HierarchyError> {
+    let beyond = beyond(&root.provenance().parameters);
     let (index, data, events) = sections(file, root, name)?;
     let index = index_of(file, index, count, events.is_some(), memory)?;
     let data = file.section(&data.name)?;
     let lists = Compressed::streamed(&index, data.data_part(), window)?;
     let Some(events) = events else {
-        return f(&lists, None);
+        let events = None;
+        return f(&lists, StoredWeights { events, beyond });
     };
     let _held = memory
         .reserve("parsed events", MemoryKind::Anonymous, parsed_bytes(events))
@@ -538,7 +583,8 @@ pub(crate) fn with_adjacency<S: ByteSource + Sync, R>(
     let bytes = Bytes::of(file, events, memory)?;
     let events = AdjacencyEvents::parse(bytes.get(), &index)?;
     events.check()?;
-    f(&lists, Some(&events))
+    let events = Some(&events);
+    f(&lists, StoredWeights { events, beyond })
 }
 
 fn invalid(what: &str) -> HierarchyError {

@@ -8,7 +8,7 @@ use everygraph_community::map::{RegionCounts, StoredMap};
 use everygraph_core::{ByteSource, InsufficientBudget, MAX_ALLOCATION_BYTES, Memory, MemoryError};
 
 use super::leaf::{SOLVED, words};
-use super::place;
+use super::{invalid, place};
 
 /// Bytes a region in the stage that places the regions: its first child (4), its nodes
 /// (4), its internal weight and its volume (16) and its disc (12).
@@ -105,7 +105,8 @@ impl Plan {
     /// A budget error whose `needed` is the least that the layout runs in, before
     /// anything is held; [`MemoryError::AllocationFailed`] for a tree with a region of more
     /// than 8,190 children to place, whose room is more than one allocation
-    /// ([`MAX_ALLOCATION_BYTES`]); the errors of the stored tree.
+    /// ([`MAX_ALLOCATION_BYTES`]); [`HierarchyError::Invalid`] for a tree with weights, whose
+    /// leaves give no bound on the room for their pairs; the errors of the stored tree.
     pub fn new<S: ByteSource + Sync>(
         tree: &StoredMap<'_, S>,
         memory: &Memory,
@@ -113,6 +114,11 @@ impl Plan {
         reader: u64,
         window: usize,
     ) -> Result<Self, HierarchyError> {
+        if tree.weight_scale().is_some() {
+            return Err(invalid(
+                "a map tree with weights, which do not say how many pairs a leaf has",
+            ));
+        }
         let (regions, nodes) = (u64::from(tree.regions()), u64::from(tree.nodes()));
         let (mut most, mut widest, mut turned) = (0, 0, false);
         let (mut all, mut largest) = (0_u64, 0);

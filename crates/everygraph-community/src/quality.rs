@@ -208,6 +208,23 @@ pub(crate) fn tally<S: Source>(
     })
 }
 
+/// The strengths of a graph with their skews, for [`tally`]; `None` for weights without
+/// directions.
+pub(crate) fn skewed<S: Source>(
+    plan: &EdgeMap<'_, '_, S>,
+    memory: &Memory,
+    w: Weights<'_>,
+) -> Result<Option<Strengths>, Error> {
+    let directed = Options {
+        use_direction: true,
+        ..Options::default()
+    };
+    match w {
+        Weights::Directed { .. } => strengths(plan, memory, w, &directed).map(Some),
+        _ => Ok(None),
+    }
+}
+
 /// Checks a membership column: one value per node, each below the node count. Returns
 /// the number of communities it may name (the largest value + 1).
 pub(crate) fn communities(n: u32, membership: &[u32]) -> Result<u32, Error> {
@@ -270,15 +287,8 @@ pub fn weighted_table<S: Source>(
         scale: weight_scale,
         ..
     } = scaled(source, weights)?;
-    let directed = Options {
-        use_direction: true,
-        ..Options::default()
-    };
     EdgeMap::with(source, memory, settings, |plan| {
-        let k = match w {
-            Weights::Directed { .. } => Some(strengths(&plan, memory, w, &directed)?),
-            _ => None,
-        };
+        let k = skewed(&plan, memory, w)?;
         tally(
             &plan,
             memory,
