@@ -554,6 +554,24 @@ fn a_deep_check_finds_wrong_identifiers_whose_hashes_are_right() {
     }
 }
 
+/// A name too long for an identifier leaves out its row alone, among the names of either type
+/// beside the integers of the other.
+#[test]
+fn a_name_that_is_too_long_leaves_out_its_row_alone() {
+    let long = "x".repeat(70_000);
+    let skip = [&TYPES[..], &["--skip-invalid"]].concat();
+    let films = format!("user,film\n1,m\n2,{long}\n3,n\n4,m\n");
+    assert_eq!(
+        edges(&graph("long-film", &films, &skip)),
+        ["user,1,film,m", "user,3,film,n", "user,4,film,m"]
+    );
+    let users = format!("user,film\nm,1\n{long},2\nn,3\nm,4\n");
+    assert_eq!(
+        edges(&graph("long-user", &users, &skip)),
+        ["user,m,film,1", "user,m,film,4", "user,n,film,3"]
+    );
+}
+
 /// More than one column for one end is refused, asked for in one option or in two, and the
 /// message says how to make one of them.
 #[test]

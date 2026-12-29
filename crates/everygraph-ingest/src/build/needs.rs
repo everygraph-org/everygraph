@@ -1750,6 +1750,8 @@ mod tests {
 
     use super::*;
     use crate::build::GraphOptions;
+    #[cfg(feature = "native")]
+    use crate::ids;
     use crate::text::{TextOptions, TextReader};
 
     /// The plan of a compressed input once it is read rests on nothing of its guess: at
@@ -1819,6 +1821,99 @@ mod tests {
             let of_rows = planned(threads, 10 + nodes / 2, 0);
             let of_nodes = planned(threads, 10, nodes);
             assert_eq!(of_nodes, of_rows, "on {threads} threads");
+        }
+    }
+
+    /// This many text keys of 12 bytes, read in turn this many times together, 1000 to a chunk.
+    #[cfg(feature = "native")]
+    struct Texts {
+        keys: u64,
+        reads: u64,
+    }
+
+    #[cfg(feature = "native")]
+    impl ids::KeySource for Texts {
+        fn column(&self) -> ids::IdColumnType {
+            ids::IdColumnType::Utf8
+        }
+
+        fn chunks(&self) -> usize {
+            usize_of(u32::try_from(self.reads.div_ceil(1000)).unwrap())
+        }
+
+        fn read_chunk(
+            &self,
+            chunk: usize,
+            f: &mut ids::Batches<'_>,
+        ) -> Result<(), ids::DictionaryError> {
+            let from = 1000 * widen(chunk);
+            let (mut bytes, mut ends) = (Vec::new(), Vec::new());
+            for read in from..self.reads.min(from + 1000) {
+                bytes.extend_from_slice(format!("{:012}", read % self.keys).as_bytes());
+                ends.push(bytes.len());
+            }
+            let (bytes, ends) = (&bytes[..], &ends[..]);
+            f(
+                from,
+                &[Keys::Bytes {
+                    bytes,
+                    first: 0,
+                    ends,
+                }],
+            )
+        }
+    }
+
+    /// The identifiers of a second type build in what is planned for them, with scratch held in
+    /// memory, beside those of the first, of which it is known what they hold; read once, and
+    /// read several times, which fills more runs. Once built, both types hold no more than what
+    /// the next stage counts.
+    #[cfg(feature = "native")]
+    #[test]
+    fn the_identifiers_of_a_second_type_build_beside_those_of_the_first() {
+        use crate::ids::MemoryScratch;
+        use crate::native::in_memory::InMemory;
+        use everygraph_core::{Budget, MemoryAccountant, MemoryKind, par};
+        use std::sync::Arc;
+
+        let types = TextOptions {
+            node_types: Some(["user", "film"].map(str::to_owned)),
+            ..TextOptions::default()
+        };
+        let text = MemorySource::new(&b"a\tb\n"[..]);
+        let reader = TextReader::open_within(text, &types, &Memory::unlimited()).unwrap();
+        let (keys, thread) = (400_000, NonZeroUsize::MIN);
+        // The files of the first are of a size at which those of the second are what the plan
+        // counts, not the copy of both.
+        for (reads, sections) in [(keys, 8 << 20), (6 * keys, 24 << 20)] {
+            let resident = 8 << 20;
+            let first = Known::Kept {
+                nodes: 1_000_000,
+                resident,
+                sections,
+            };
+            let mut sample = Sample::new(&reader, reads, 4);
+            sample.reader.scratch = Some(0);
+            sample.sets[1].nodes = keys;
+            sample.sets[1].lengths = KeyLengths::uniform(keys, 12);
+            let mut options = BuildOptions::new(GraphOptions::default(), thread);
+            options.ids.kind = Some(KeyKind::Bytes);
+            let plan = Dictionary::of(&sample, &options, Rounding::NONE, &[first]);
+            let working = plan.working.collecting.max(plan.working.building);
+            let ledger = Arc::new(Budget::new(working + plan.stored.building));
+            let memory = Memory::from(Arc::clone(&ledger));
+            ledger
+                .try_reserve("the first", MemoryKind::Anonymous, resident + sections)
+                .unwrap();
+            let scratch = InMemory::new(&MemoryScratch, Some(&memory));
+            let source = Texts { keys, reads };
+            let built = par::with_threads(thread, || {
+                ids::build_set(&source, &options.ids, &*ledger, &scratch).map(|b| b.set)
+            });
+            let built = built.unwrap().unwrap();
+            let (used, next) = (ledger.used(), plan.resident + plan.stored.built);
+            assert!(used <= next, "{used} of {next}");
+            drop(built);
         }
     }
 }
