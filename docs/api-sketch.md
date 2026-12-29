@@ -329,7 +329,8 @@ Each is written once and holds everywhere. § 3 says only what is particular to 
 ### 2.2 Identifiers in and out
 
 - **In.** A node is named by its identifier as the input has it: a `str`, an `int`, or
-  `bytes`. The short form (`0x28c6…1d60`) is for display and is never accepted.
+  `bytes`. An `int` and the text of its digits name the same node, also where a graph has two
+  types of node. The short form (`0x28c6…1d60`) is for display and is never accepted.
 - **Out.** Every result has the original identifiers, in a column `node` (or `neighbor`,
   `parent`, `source`, `target`, where a row is about another node or an edge). Its Arrow
   type is the type of the input column: integers of the same type, text, or binary. A

@@ -436,36 +436,20 @@ impl Shared {
             Ok((of_type, key)) => (Some(of_type), key),
             Err(_) => (None, key.clone()),
         };
-        let find = |key: Key<'_>| {
-            let Some(of_type) = &of_type else {
-                return dictionary.find(key);
-            };
-            let node = match dictionary.of_type(of_type) {
-                Some(set) => set.lookup(key)?,
-                None => None,
-            };
-            Ok(node.map_or(Found::Unknown, Found::Node))
-        };
+        let find = |key: Key<'_>| dictionary.find_in(of_type.as_deref(), key);
         let found = if let Ok(text) = key.extract::<&str>() {
             find(Key::Bytes(text.as_bytes()))
         } else if let Ok(bytes) = key.extract::<&[u8]>() {
             find(Key::Bytes(bytes))
+        } else if let Ok(v) = key.extract::<u64>() {
+            find(Key::UInt(v))
+        } else if let Ok(v) = key.extract::<i64>() {
+            find(Key::Int(v))
         } else {
-            let int = if let Ok(v) = key.extract::<u64>() {
-                find(Key::UInt(v))
-            } else if let Ok(v) = key.extract::<i64>() {
-                find(Key::Int(v))
-            } else {
-                Ok(Found::Unknown)
-            };
-            match int {
-                // A text column holds it as its decimal text (`-1`). A text that is not Unicode
-                // is no node.
-                Ok(Found::Unknown) => match key.str()?.to_str() {
-                    Ok(text) => find(Key::Bytes(text.as_bytes())),
-                    Err(_) => Ok(Found::Unknown),
-                },
-                found => found,
+            // As it is written. A text that is not Unicode is no node.
+            match key.str()?.to_str() {
+                Ok(text) => find(Key::Bytes(text.as_bytes())),
+                Err(_) => Ok(Found::Unknown),
             }
         };
         match found.map_err(|e| self.unread(e).into_err(py))? {

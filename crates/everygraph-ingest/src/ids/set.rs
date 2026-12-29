@@ -817,14 +817,22 @@ impl<'a, S: ByteSource> Set<'a, S> {
 
     /// The id of `key`, or `None` if it is not in the dictionary. Hexadecimal and UUID
     /// keys are matched in any case, among other text where a whole column of the input had
-    /// their form; integer keys may be given as integers or as decimal text.
+    /// their form. An integer may be given as one or as decimal text, whatever the column has.
     ///
     /// # Errors
     ///
     /// A section could not be read, or holds a value it cannot hold
     /// ([`DictionaryError::Corrupt`]).
     pub fn lookup(&self, key: Key<'_>) -> Result<Option<NodeId>, DictionaryError> {
-        self.id_of(key, true)
+        let is_integer = matches!(
+            self.header.column,
+            IdColumnType::Int { .. } | IdColumnType::UInt { .. }
+        );
+        match key {
+            Key::UInt(id) if !is_integer => self.id_of(Key::Bytes(id.to_string().as_bytes()), true),
+            Key::Int(id) if !is_integer => self.id_of(Key::Bytes(id.to_string().as_bytes()), true),
+            key => self.id_of(key, true),
+        }
     }
 
     /// The id of `key`, which must be one of the dictionary's keys: the key read back

@@ -1332,12 +1332,16 @@ fn three_sets_that_share_their_numbers_are_written_and_read() {
     );
     assert_eq!(dict.find_text(b"51").unwrap(), Found::Unknown);
     assert_eq!(dict.find_text(b"b:31").unwrap(), Found::Unknown);
-    // A number is no identifier of a set of texts.
-    assert_eq!(dict.find(number(41).key()).unwrap(), Found::Unknown);
-    assert_eq!(
-        dict.find(number(31).key()).unwrap(),
-        Found::Node(NodeId::new(30))
-    );
+    // An integer is the text of its digits in a set of texts, so it names what they name.
+    for i in [0, 30, 31, 41, 51] {
+        let digits = i.to_string();
+        assert_eq!(
+            dict.find(number(i).key()).unwrap(),
+            dict.find_text(digits.as_bytes()).unwrap(),
+            "{i}"
+        );
+    }
+    assert_eq!(dict.find(number(31).key()).unwrap(), several(&["a", "c"]));
     assert!(matches!(
         dict.key(NodeId::new(120)),
         Err(DictionaryError::UnknownId(_))

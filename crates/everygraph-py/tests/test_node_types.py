@@ -84,6 +84,23 @@ def test_an_identifier_of_two_types_is_refused_with_both(tmp_path):
     assert rows(films) == rows(g.pagerank(personalize=[("film", "1"), ("film", "2")], progress=False))
 
 
+def test_an_integer_is_the_text_of_its_digits_in_every_type(tmp_path):
+    """Of users with integers and films with text, `1` and `"1"` name the same: both."""
+    path = write_edges(tmp_path / "mixed.csv", [(1, 2), (2, 1), (1, "m"), (3, "m")], header="user,film")
+    g = eg.read(path, node_types=TYPES, progress=False)
+    for node in (1, "1", b"1"):
+        with pytest.raises(ValueError) as e:
+            g.bfs(node, progress=False)
+        assert f"has a user {node} and a film {node}" in str(e.value)
+        assert all(repr(node) in line for line in str(e.value).splitlines() if line.strip().startswith("("))
+        with pytest.raises(ValueError, match="has a user .* and a film "):
+            g.pagerank(personalize=[node], progress=False)
+    for of_type, key in (("user", 1), ("film", 1), ("user", 3)):
+        walks = [rows(g.bfs((of_type, name), progress=False)) for name in (key, str(key))]
+        assert walks[0] == walks[1] and (of_type, str(key), 0) in {row[:3] for row in walks[0]}, walks
+    assert rows(g.bfs(3, progress=False)) == rows(g.bfs("3", progress=False))
+
+
 @pytest.mark.parametrize("types", [("Film noir", "person"), ("Città", "电影"), ('the "best"', "a\\b")])
 def test_a_type_has_any_name(tmp_path, types):
     csv = write_edges(tmp_path / "ratings.csv", RATINGS, header="user,film")
