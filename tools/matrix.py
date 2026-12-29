@@ -11,7 +11,7 @@ For each graph and operation of the subset it asks `everygraph-bench matrix swee
 where the planner's thresholds are, then runs each cell in a process of its own with
 `everygraph-bench matrix cell`, and writes one JSON row per process: once per cell at
 the thresholds for a `thresholds` subset (the guarantees), on a grid of budgets in
-rounds for the others (the timing). The process's
+rounds for a grid (the timing). The process's
 peak is the operating system's: on Linux, where `systemd-run --user` works, the cgroup's
 `memory.peak` and its anonymous part under `MemoryMax` = the budget (through
 `everygraph-bench measure`, as the harness runs it); elsewhere the peak resident memory
@@ -40,6 +40,10 @@ The operation `build` is the build of the graph as a cell (ADR 0035): `everygrap
 of the registry's file under MemoryMax = its budget, its input dropped from the page cache
 and its scratch and output new, at the smallest budget that a bisection of runs finds it
 accepts.
+
+A subset of kind `default` shows what the default budget leaves to the rest of a machine
+(ADR 0031): a stand-in takes all of a budget beside a process that holds memory. With
+--whole-machine it takes the free memory of the machine: only on one with no other work.
 
 A thresholds subset runs PageRank for 2 iterations, a grid subset for 20. With --jobs N
 the cells of up to N graphs run at once, each graph's in order, while the memory limits
@@ -525,8 +529,8 @@ class Ballast:
 
 def hold(argv: list[str], nbytes: int, leave: int | None) -> None:
     """Holds `nbytes` of memory, or all but `leave` of what is available, while `argv`
-    runs: the other process of a cell at the default budget. Prints the child's measurement and, as `beside`, what the run did to this process and
-    to the system."""
+    runs: the other process of a cell at the default budget. Prints the child's
+    measurement and, as `beside`, what the run did to this process and to the system."""
     ballast = Ballast()
     if leave is not None:
         nbytes = max(figures()["available"] - leave, 0)
@@ -1120,13 +1124,12 @@ class Runner(Graphs):
         return cell, process, beside
 
     def default_budget(self, subset: dict, lane: Lane, ops: list[str]) -> None:
-        """The cells of a subset of kind `default` (bench/README.md, "The default budget"):
-        a stand-in that takes all of its default budget beside a process that holds a share
-        of the memory (`held`), and the runs of `leave` beside one that leaves them about
-        what they need.
-        Under each hard limit of `limits` where the system can set one, and with
-        --whole-machine on the memory of the machine. Then the runs of `ops` at budgets
-        from their smallest, for what a process holds beyond its ledger."""
+        """The cells of a subset of kind `default` (bench/README.md, "A run"). On the memory
+        of the machine with --whole-machine, and under each hard limit of `limits` where the
+        system can set one: a stand-in that takes all of its default budget beside a process
+        that holds a share of the memory (`held`). On the memory of the machine also the runs
+        of `leave`, beside a process that leaves them about what they need. Then the runs of
+        `ops` at budgets from their smallest, for what a process holds beyond its ledger."""
         plan = [str(CLI), "run", "pagerank", str(lane.source), "--dry-run", "--json"]
         limits = [size(b) for b in subset["limits"]] if self.scoped or os.name == "nt" else []
         with self.pool.hold(self.pool.limit):
