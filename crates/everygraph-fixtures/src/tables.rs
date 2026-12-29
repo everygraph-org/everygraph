@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Small tables of edges as programs save them: spreadsheets, an accounting system and banks, in
-//! the forms of several countries, with the graph that each one is. The names in them are of
+//! Small tables of edges as programs save them: spreadsheets, R, pandas, an accounting system and
+//! banks, in the forms of several countries, with the graph that each one is. The names in them are of
 //! nobody.
 
 /// A table as a program saves it, and its graph.
@@ -334,5 +334,85 @@ pub const TABLES: &[Table] = &[
         ways: &[],
         directed: false,
         edges: &[("IT001", "IT002", "1.5", ""), ("IT002", "IT003", "2.5", "")],
+    },
+    Table {
+        name: "R, write.table: the names of the columns, and rows that are numbered",
+        text: b"\"who\" \"whom\"\n\"1\" \"Anna Rossi\" \"bruno\"\n\"2\" \"bruno\" \"carla\"\n",
+        asked: &[],
+        ways: &[],
+        directed: false,
+        edges: &[("Anna Rossi", "bruno", "", ""), ("bruno", "carla", "", "")],
+    },
+    Table {
+        name: "R, write.table: columns of integers without names of their own, and a weight",
+        text: b"\"V1\" \"V2\" \"V3\"\n\"1\" 7 3 0.5\n\"2\" 3 5 1.25\n\"3\" 5 7 2\n",
+        asked: &["--weight", "V3"],
+        ways: &[],
+        directed: false,
+        edges: &[("7", "3", "0.5", ""), ("3", "5", "1.25", ""), ("5", "7", "2", "")],
+    },
+    Table {
+        name: "R, write.table with tabs and without quotes",
+        text: b"from\tto\n1\tAnna Rossi\tBianchi, B\n2\tBianchi, B\tcarla\n",
+        asked: &[],
+        ways: &[],
+        directed: true,
+        edges: &[("Anna Rossi", "Bianchi, B", "", ""), ("Bianchi, B", "carla", "", "")],
+    },
+    Table {
+        name: "R, write.csv2 without the name of the first column",
+        text: b"\"who\";\"whom\";\"w\"\n\"1\";\"anna\";\"bruno\";1,5\n\"2\";\"bruno\";\"carla\";2,25\n",
+        asked: &["--weight", "w"],
+        ways: &[],
+        directed: false,
+        edges: &[("anna", "bruno", "1.5", ""), ("bruno", "carla", "2.25", "")],
+    },
+    Table {
+        name: "R, write.table: rows that have names",
+        text: b"\"who\" \"whom\"\n\"Mazda RX4\" \"anna\" \"bruno\"\n\"Fiat 128\" \"bruno\" \"carla\"\n",
+        asked: &[],
+        ways: &[&["--skip-lines", "1", "--header", "no", "--source", "2", "--target", "3"]],
+        directed: false,
+        edges: &[("anna", "bruno", "", ""), ("bruno", "carla", "", "")],
+    },
+    Table {
+        name: "pandas, to_string: names, their index before them",
+        text: b"     who   whom\n0   anna  bruno\n1  bruno  carla\n",
+        asked: &[],
+        ways: &[],
+        directed: false,
+        edges: &[("anna", "bruno", "", ""), ("bruno", "carla", "", "")],
+    },
+    Table {
+        name: "pandas, to_string: integers, their index before them",
+        text: b"   who  whom\n0    5     2\n1    2     3\n2    3     5\n",
+        asked: &[],
+        ways: &[],
+        directed: false,
+        edges: &[("5", "2", "", ""), ("2", "3", "", ""), ("3", "5", "", "")],
+    },
+    Table {
+        name: "pandas, to_string: columns that have numbers for names",
+        text: b"       0      1\n0   anna  bruno\n1  bruno  carla\n",
+        asked: &[],
+        ways: &[],
+        directed: false,
+        edges: &[("anna", "bruno", "", ""), ("bruno", "carla", "", "")],
+    },
+    Table {
+        name: "pandas, a table written, read and written again: its index twice",
+        text: b"Unnamed: 0.1,Unnamed: 0,who,whom\n0,0,anna,bruno\n1,1,bruno,carla\n",
+        asked: &[],
+        ways: &[],
+        directed: false,
+        edges: &[("anna", "bruno", "", ""), ("bruno", "carla", "", "")],
+    },
+    Table {
+        name: "A program: a mark at the end of every row, and none at the end of the names",
+        text: b"a,b\n7,2,\n2,3,\n3,7,\n",
+        asked: &[],
+        ways: &[],
+        directed: false,
+        edges: &[("7", "2", "", ""), ("2", "3", "", ""), ("3", "7", "", "")],
     },
 ];

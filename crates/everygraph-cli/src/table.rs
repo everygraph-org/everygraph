@@ -15,7 +15,7 @@ use std::path::Path;
 use everygraph_core::{ByteSource, InsufficientBudget, Memory, MemoryKind, NodeArray, Reservation};
 use everygraph_engine::run::{Column, Table, Validity};
 use everygraph_host::message;
-use everygraph_host::table::{BATCH, Ids, Nodes, WriteError, write_rows};
+use everygraph_host::table::{BATCH, IdForm, Ids, Nodes, WriteError, write_rows};
 use everygraph_host::text::separated;
 use everygraph_ingest::ids::DictionaryError;
 use everygraph_io::table::{Format, TableError, Type};
@@ -161,7 +161,7 @@ impl Shown<'_> {
                 .columns()
                 .filter(|(_, c, _)| matches!(c, Column::Node(_)))
                 .count();
-        let text = text_of_row(nodes, ids).map_err(corrupt)?;
+        let text = text_of_row(&nodes.form().map_err(corrupt)?, ids);
         memory
             .reserve(
                 "a batch of rows",
@@ -487,12 +487,8 @@ impl fmt::Display for Line<'_> {
 
 /// The most bytes of text of `columns` columns of nodes in a row: of each the identifier, and in
 /// a graph with types the name of one.
-fn text_of_row<S: ByteSource>(
-    nodes: &Nodes<'_, S>,
-    columns: usize,
-) -> Result<usize, DictionaryError> {
-    let each = nodes.columns("node", false).len();
-    Ok(columns * each * nodes.longest()?)
+fn text_of_row(ids: &IdForm, columns: usize) -> usize {
+    columns * ids.columns("node", false).len() * ids.longest
 }
 
 /// Bytes the rows hold while they are printed, `rows` of them shown, whose identifiers
@@ -519,24 +515,20 @@ fn printing_bytes(rows: usize, text: usize, aligned: bool) -> u64 {
 /// rows are `printed`, the table of the groups, which has at most a group for each node
 /// ([`Table::groups`]), or with `ranked` the order of every row that `Table::top` sorts,
 /// where each is a node. A name of no format is refused before the plan.
-///
-/// # Errors
-///
-/// The keys of the identifiers could not be read.
-pub(crate) fn rows_bytes<S: ByteSource>(
-    nodes: &Nodes<'_, S>,
+pub(crate) fn rows_bytes(
+    ids: &IdForm,
     call: &Call,
     (rows, shape): (usize, Shape),
     (shown, printed, ranked, aligned): (usize, bool, bool, bool),
     out: Option<&Path>,
-) -> Result<u64, DictionaryError> {
-    let longest = nodes.longest()?;
+) -> u64 {
+    let longest = ids.longest;
     let schema = call.result(shape);
-    let own = schema.columns.iter().flat_map(|c| nodes.columns_of(c));
-    let columns = nodes.columns("node", false).into_iter().chain(own);
+    let own = schema.columns.iter().flat_map(|c| ids.columns_of(c));
+    let columns = ids.columns("node", false).into_iter().chain(own);
     let columns: Vec<Type> = columns.map(|(_, ty)| ty).collect();
     let of_nodes = |c: &&ColumnSpec| c.ty == ResultColumnType::Node;
-    let ids = 1 + schema.columns.iter().filter(of_nodes).count();
+    let named = 1 + schema.columns.iter().filter(of_nodes).count();
     let writer = out.and_then(Format::of).map_or(0, |format| {
         format.bound(&columns, rows as u64, BATCH, longest)
     });
@@ -546,34 +538,29 @@ pub(crate) fn rows_bytes<S: ByteSource>(
         _ if ranked => size_of::<u64>() as u64,
         _ => 0,
     };
-    let text = text_of_row(nodes, ids)?;
-    Ok(printing_bytes(shown, text, aligned) + writer + rows as u64 * order)
+    printing_bytes(shown, text_of_row(ids, named), aligned) + writer + rows as u64 * order
 }
 
 /// The bytes that `out` takes with the result of `call` on a graph of `rows` nodes and
 /// `edges` edges, of this `shape`, as its format estimates them before any value is known
 /// (`Format::file_bytes`): an integer has no more digits than the number of edges.
-///
-/// # Errors
-///
-/// The keys of the identifiers could not be read.
-pub(crate) fn file_bytes<S: ByteSource>(
+pub(crate) fn file_bytes(
     out: &Path,
-    nodes: &Nodes<'_, S>,
+    ids: &IdForm,
     call: &Call,
     (rows, edges, shape): (u64, u64, Shape),
-) -> Result<u64, DictionaryError> {
-    let identifier = nodes.average()?;
+) -> u64 {
+    let identifier = ids.average;
     let digits = |n: u64| u64::from(n.max(1).ilog10()) + 1;
     let schema = call.result(shape);
     // The name of a type counts as an identifier, and as no less than the longest name.
     let characters = |ty: ResultColumnType, of: usize| match (ty, of) {
         (ResultColumnType::Node, 1) => identifier,
-        (ResultColumnType::Node, _) => identifier.max(nodes.type_name()),
+        (ResultColumnType::Node, _) => identifier.max(ids.type_name()),
         _ => digits(rows.max(edges)),
     };
-    let of_nodes = (ResultColumnType::Node, nodes.columns("node", false));
-    let own = (schema.columns.iter()).map(|c| (c.ty, nodes.columns_of(c)));
+    let of_nodes = (ResultColumnType::Node, ids.columns("node", false));
+    let own = (schema.columns.iter()).map(|c| (c.ty, ids.columns_of(c)));
     let columns: Vec<_> = std::iter::once(of_nodes)
         .chain(own)
         .flat_map(|(ty, columns)| {
@@ -582,7 +569,7 @@ pub(crate) fn file_bytes<S: ByteSource>(
         })
         .collect();
     let bytes = |format: Format| format.file_bytes(&columns, rows, BATCH as u64);
-    Ok(Format::of(out).map_or(0, bytes))
+    Format::of(out).map_or(0, bytes)
 }
 
 /// The decimals of a floating-point column among the rows `rows` shows, 0 for another
@@ -645,7 +632,7 @@ fn shorten(text: &str, room: usize, style: Style) -> String {
 
 /// The refusal of a batch of rows within `limits`: the plan of the call counts it.
 fn past_rows(limits: Limits, e: &InsufficientBudget) -> Failure {
-    failure::overrun("Printing the rows", limits, e, None, false).on_existing_file()
+    failure::overrun("Printing the rows", limits, e, false).on_existing_file()
 }
 
 /// Writes the whole result `table`, a row for each node, to `path`, held in `memory`, within
@@ -861,13 +848,14 @@ pub(crate) mod tests {
             let path = cycle(&dir, name, (n as usize, false), id);
             let graph = crate::graph::tests::opened(&path);
             let nodes = Nodes::new(graph.dictionary(&opened).unwrap());
+            let ids = nodes.form().unwrap();
             // The groups are made where rows are printed: a file alone takes the same for
             // `components` as for the one column of `kcore`.
             let bytes = |operation, printed| {
                 let call = everygraph_engine::call(operation, []).unwrap();
                 let shown = (n as usize, printed, false, false);
                 let out = Some(Path::new("c.csv"));
-                rows_bytes(&nodes, &call, (n as usize, Shape::default()), shown, out).unwrap()
+                rows_bytes(&ids, &call, (n as usize, Shape::default()), shown, out)
             };
             assert_eq!(bytes("components", false), bytes("kcore", false));
             let groups = 2 * u64::from(n) * 4;
@@ -911,13 +899,12 @@ pub(crate) mod tests {
                     for order in [None, Some(schema.first)] {
                         let what = format!("{name} {:?} {form} by {order:?}", call.name());
                         let counted = rows_bytes(
-                            &nodes,
+                            &ids,
                             call,
                             (n as usize, Shape::default()),
                             (n as usize, true, order.is_some(), aligned),
                             None,
-                        )
-                        .unwrap();
+                        );
                         let budget = std::sync::Arc::new(Budget::new(counted));
                         let memory = Memory::from(std::sync::Arc::clone(&budget));
                         let rows = match order {

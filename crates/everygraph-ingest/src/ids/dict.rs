@@ -14,7 +14,7 @@ use everygraph_core::{ByteSource, MemoryAccountant, NodeId, ReadError, Rounding,
 use super::build::Working;
 use super::kind::{IdColumnType, Key, KeyKind, OwnedKey};
 use super::scratch::{Reservation, Scratch, read_range};
-use super::set::{Set, longest};
+use super::set::{KeyForm, Set, longest};
 use super::{DictionaryError, check_node_count};
 
 /// The section that says which sets a dictionary of several has.
@@ -120,7 +120,7 @@ pub struct NodeType {
     /// Its number of nodes.
     pub nodes: u32,
     /// What its identifiers are.
-    pub kind: KeyKind,
+    pub form: KeyForm,
 }
 
 /// The identifiers of the nodes of a graph, in both directions: one set, or one for each type of
@@ -328,8 +328,8 @@ impl<'a, S: ByteSource> Dictionary<'a, S> {
         })
     }
 
-    /// The types of node of the dictionary of these sections, from the headers of its sets
-    /// alone: one without a name for a graph without types; none where no dictionary opens.
+    /// The types of node of the dictionary of these sections, from the headers of its sets and the
+    /// sizes of their sections alone: one without a name for a graph without types; none where no dictionary opens.
     ///
     /// # Errors
     ///
@@ -337,10 +337,10 @@ impl<'a, S: ByteSource> Dictionary<'a, S> {
     pub fn types_of(
         section: impl Fn(&str) -> Result<Option<S>, ReadError>,
     ) -> Result<Vec<NodeType>, ReadError> {
-        let of = |name: Option<String>, (nodes, kind)| NodeType { name, nodes, kind };
+        let of = |name: Option<String>, (nodes, form)| NodeType { name, nodes, form };
         let Some(index) = section(SETS)? else {
-            let header = Set::header_of(section)?;
-            return Ok(header.into_iter().map(|header| of(None, header)).collect());
+            let form = Set::form_of(section)?;
+            return Ok(form.into_iter().map(|form| of(None, form)).collect());
         };
         let index = match read_range(&index, 0, index.len()) {
             Ok(bytes) => read_index(&bytes).unwrap_or_default(),
@@ -349,8 +349,8 @@ impl<'a, S: ByteSource> Dictionary<'a, S> {
         };
         let mut types = Vec::with_capacity(index.len());
         for (at, (name, ..)) in index.into_iter().enumerate() {
-            match Set::header_of(|part| section(&section_of(at, part)))? {
-                Some(header) => types.push(of(Some(name), header)),
+            match Set::form_of(|part| section(&section_of(at, part)))? {
+                Some(form) => types.push(of(Some(name), form)),
                 None => return Ok(Vec::new()),
             }
         }
@@ -380,7 +380,7 @@ impl<'a, S: ByteSource> Dictionary<'a, S> {
     /// sections: a buffer of its longest key.
     pub fn checking(section: impl Fn(&str) -> Result<Option<S>, ReadError>) -> Option<u64> {
         let types = Self::types_of(section).ok()?;
-        types.iter().map(|of| widen(longest(of.kind))).max()
+        types.iter().map(|of| widen(longest(of.form.kind))).max()
     }
 
     /// The sets, in the order of their nodes.

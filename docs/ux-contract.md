@@ -486,13 +486,27 @@ a `,` or a `;` and goes on under its value.
     MB, with `at least this; the whole run may need more`. On a machine with less, it is the
     reserve of the process and one thread (`--memory 19MB`), and below that the way is
     `a machine with at least 100 MB of memory`.
+  - *The opening of an input*, its header, its footer or its sample, comes before the plan of
+    the read, and is refused as one: `ingest needs at least 57.4 MB to open its input: …`, with
+    `cause.named` as `input`, `smallest_budget_bytes` null, and the way `at least this; opening
+    the input may need more`: the figure is for what was read of the input until then.
   - *The opening of a graph* is refused before any of its pieces is read, for all of them
     together: `pagerank needs at least 20.8 MB to open the graph: …`. The run is planned once
-    its graph is open and may need more, so the way is `opens the graph; the run may need
-    more`, `cause.named` is `opening` and `smallest_budget_bytes` is null.
+    its graph is open, so `cause.named` is `opening` and `smallest_budget_bytes` is null. The
+    way has what the run needs too, as the statistics of the file tell it before it is open:
+    `opens the graph; the run needs about this`. A run that counts what it needs has two:
+    `opens the graph; about enough for the run`, and the least, `opens the graph; the run may
+    need more`. That is also the way of a file without statistics, with what the opening needs,
+    and of a graph whose identifiers are text: how long the longest one is, only the open graph
+    tells. A call that the graph cannot do, whatever the budget, is told that and no budget.
+    In Python the nodes that a call is given come before its plan, on an open graph: `degrees()
+    needs at least 23.0 MB for the nodes that it was given: …`, `cause.named` `nodes`, with the
+    way `holds the nodes; the run may need more`.
+  - *A table that Python writes* takes what its file is written from before the first row, in the
+    budget that its graph was opened with, and is refused once, with the smallest that works.
   - *Commands that run no operation.* `info`, `export` and `verify` work on one thread, and
     what they hold is known before their work: their refusal names the smallest budget that
-    works. What a check of `verify` cannot hold beside is in its report (`unchecked`).
+    works. An `export` that cannot open its graph is refused as a run is. What a check of `verify` cannot hold beside is in its report (`unchecked`).
     A command that takes no `--memory` (`info`, `verify`) is offered the variable:
     `EVERYGRAPH_MEMORY=21MB`.
   - *No memory figure.* Linux, macOS and Windows report these figures. On a system that
@@ -801,15 +815,19 @@ user's files.
   its out-adjacency (`out_adjacency`), and the in-adjacency has a cut of its own, which names
   the exact budget. A run that goes on after a refusal uses again the plain copy and the finished
   phases (C-8). With the scratch held in memory (P-18) no sample bounds what the read
-  writes there, so an ingest may also be refused in the middle of its read. It then names no
-  budget: its way forward is a disk (`--temp-dir DIR`).
+  writes there, so an ingest may also be refused in the middle of its read. It then says why no
+  budget is named (`ingest keeps its scratch in memory, and at this point it needs at least 31.2
+  MB. What the rest of the input adds is not known.`), and its way forward is a disk
+  (`--temp-dir DIR`).
 
   *A reservation past the plan.* When the file's statistics do not match its data, or the
   operation has no bound, the ledger refuses the reservation (P-7) and the run ends with the
   same document, `when` set to `checkpoint`: `step` is the operation, `needs_bytes` what the
   run held plus what it asked for, and `smallest_budget_bytes` null. The text compares what
   the run held with what its plan counted. For a plan without a bound there is nothing to
-  compare, and the sentence stops after the first figure:
+  compare, and the sentence stops after the first figure. At a checkpoint such a run gives
+  back what it does not need only when the count bounds all that it holds; else it keeps its
+  whole budget to its end (ADR 0032, "A holder without a bound"):
 
 ```console
 ✗ Not enough memory to go on.
@@ -824,11 +842,28 @@ user's files.
 Nothing was changed.
 ```
 
+  *Memory that the system does not give.* Within its budget a run can still be refused by the
+  system: other programs took the memory, or a limit of the process is below the budget. The
+  document is the same, with the bytes that the run asked for in `needs_bytes`:
+
+```console
+✗ Not enough memory to go on.
+
+  pagerank asked for 1.2 GB for scores, within its budget of 8.0 GB, and the
+  system did not give it.
+
+  Ways forward:
+    free some memory, or give a smaller budget
+
+Nothing was changed.
+```
+
   *A compressed input.* Its read is planned on a guess of its plain text. When the plain copy
   is written, the build is planned again on a sample of the copy, and a refusal there is at
-  a checkpoint. When the copy holds more than the guess, the refusal says so first, and
-  `cause.copy` has the input, the copy's `bytes` and the `guessed_bytes` (what it says of a
-  copy that is not larger is `planned #1027`):
+  a checkpoint. A dry run does not decompress its input, and says that its plan is only a
+  guess. When the copy holds more bytes than the guess, or more rows, the refusal says so
+  first; else it begins with `on the plain copy of edges.csv.gz, which holds 680 kB,`.
+  `cause.copy` has the input, the copy's `bytes` and `rows`, and those guessed:
 
 ```text
 InsufficientBudget: read() cannot go on: the plain copy of edges.csv.gz holds
@@ -849,6 +884,25 @@ and 9.5 MB for the rest; the budget is 28.0 MB.
   budget; what stays on disk regardless; the smallest budget that would work, or where that
   is not known yet, one that is enough and the least to try (P-22); and every other way
   forward that the engine knows.
+
+  *What the other calls of a process hold.* The open graphs and the calls of a Python process
+  share its budget. When a call is refused for what they leave it, not for a budget of its own,
+  the refusal says both, and waiting is the first way. A budget given to a call goes above that
+  of the process, so the second is what the call needs beside what the others hold, on a machine
+  that has it:
+
+```text
+InsufficientBudget: read() needs at least 19.0 MB to open its input: 65.5 kB for
+the first rows of the input and 18.9 MB for the memory outside the ledger;
+16.8 MB are left for it. Other graphs and calls of this process hold 133 MB of
+its budget of 150 MB.
+
+  Ways forward:
+    run it again when another call has ended, or with fewer graphs open
+    eg.read("e.csv", memory="160MB")  at least this;
+                                      opening the input may need more
+```
+
 - **P-14** The smallest budget is what the plan needs on one thread, rounded **up** to a
   value that can be typed: two significant digits at every size (`2.9MB`, `110MB`, `84GB`),
   so it is at most a tenth above the need. The exact figure is in the machine-readable form.
@@ -2775,7 +2829,7 @@ Nothing was changed.
   | `error` | One of the classes of the table below. That list is complete. |
   | `budget_bytes`, `needs_bytes` | The memory budget, and all that the step needs: its state, its buffers and what the open graph holds. |
   | `when` | For `InsufficientBudget`: `before` any work, also when the key is absent, or at a `checkpoint` of the run (P-22). |
-  | `smallest_budget_bytes` | The exact smallest budget that would work (P-14), also when it is more than this machine has. Null when it is not known. |
+  | `smallest_budget_bytes` | The exact smallest budget that would work (P-14), also when it is more than this machine has; with what other calls hold, where `cause.elsewhere` is there. Null when it is not known. |
   | `machine_memory_bytes`, `available_bytes` | The machine's memory in all; the free disk (`InsufficientDisk`) or the free memory of the machine. |
   | `holds` | For `OutputExists`, what the file in the way holds: `other graph`; `not ours`; `the input`, the file that the call reads, which no option replaces; or `a file` in the way of a result, whose contents are not looked at. |
   | `path` | For an error about a file, its path as the command had it: the file that is damaged, that has not what was asked for, or that is in the way. |
@@ -2788,14 +2842,14 @@ Nothing was changed.
 
   | `cause.code` | What it carries |
   |---|---|
-  | `budget` | The `threads` that need `needs_bytes`; what that is made of as `parts`; what a budget named at a count promises as `named`, for a run with a count ahead what it counts there as `checkpoint` and what is enough as `at_most_bytes` (P-22); `on_disk`; `beyond_machine`; `copy`, what the plain copy showed (P-22). |
+  | `budget` | The `threads` that need `needs_bytes`; what that is made of as `parts`; what a budget named at a count promises as `named`, for a run with a count ahead what it counts there as `checkpoint` and what is enough as `at_most_bytes` (P-22); `on_disk`; `beyond_machine`; `copy`, what the plain copy showed (P-22); `elsewhere`, what the other graphs and calls of a Python process hold and the budget that they share, where that leaves the call its budget (P-13). |
   | `above_machine` | P-16: `asked_bytes`, `free_bytes`, `default_bytes`. |
   | `cannot` | For `Unsupported`, the entry's own `reason` (`declared`) or the engine's reason by name; with `no_property`, the graph's `columns` that the call could read instead, the nearest name first. For `InvalidInput`, what the weight column holds that no weight may be (`docs/spec/graph-semantics.md` § 2.7). |
   | `not_kept` | The kept result that the plan was made for is not in the file. |
 
   Its `ways` are the ways forward in the order of `ways_forward`: what each `change`s (a
-  budget, threads or both, a machine, the default, the scratch on a disk (P-18), a
-  parameter's lighter value, other parameters), what it gives (`note`) and what the run may
+  budget, threads or both, a machine, the default, the scratch on a disk (P-18), nothing but the time of the call
+  (`later`, P-13), a parameter's lighter value, other parameters), what it gives (`note`) and what the run may
   still need beyond it (`then`).
 
 ```json
@@ -2987,6 +3041,8 @@ Nothing was changed.
           "enum": [
             "exact",
             "opening",
+            "nodes",
+            "input",
             "out_adjacency",
             "identifiers",
             "first_count",
@@ -2998,11 +3054,24 @@ Nothing was changed.
         "copy": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["input", "bytes", "guessed_bytes"],
+          "required": [
+            "input", "bytes", "guessed_bytes", "rows", "guessed_rows"
+          ],
           "properties": {
             "input": {"type": "string"},
             "bytes": {"$ref": "#/$defs/count"},
-            "guessed_bytes": {"$ref": "#/$defs/count"}
+            "guessed_bytes": {"$ref": "#/$defs/count"},
+            "rows": {"$ref": "#/$defs/count"},
+            "guessed_rows": {"$ref": "#/$defs/count"}
+          }
+        },
+        "elsewhere": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["held_bytes", "process_budget_bytes"],
+          "properties": {
+            "held_bytes": {"$ref": "#/$defs/count"},
+            "process_budget_bytes": {"$ref": "#/$defs/count"}
           }
         },
         "asked_bytes": {"$ref": "#/$defs/count"},
@@ -3034,8 +3103,8 @@ Nothing was changed.
           "properties": {
             "kind": {
               "enum": [
-                "budget", "machine", "default", "scratch_on_disk", "lighter",
-                "parameters"
+                "budget", "machine", "default", "scratch_on_disk", "later",
+                "lighter", "parameters"
               ]
             },
             "memory_bytes": {"$ref": "#/$defs/count"},
@@ -3053,12 +3122,14 @@ Nothing was changed.
             "kind": {
               "enum": [
                 "none", "free", "default", "least", "least_for_all",
-                "smallest", "opens", "enough", "at_least", "for_all", "gives"
+                "smallest", "opens", "holds_nodes", "at_least_to_open",
+                "enough", "at_least", "for_all", "gives"
               ]
             },
             "bytes": {"$ref": "#/$defs/count"},
             "threads": {"type": "integer", "minimum": 1},
             "counted": {"type": "boolean"},
+            "run_needs": {"enum": ["more", "this", "less"]},
             "then": {"type": ["string", "null"]},
             "words": {"type": "string"}
           }
@@ -3154,7 +3225,7 @@ The headline of each kind of error, and its exception (the classes are in
 |---|---|
 | `InsufficientBudget` | `Not enough memory for this step.`, or at a checkpoint `Not enough memory to go on.` |
 | `InsufficientDisk` | `Not enough disk space for this step.` |
-| `InvalidInput` | `Cannot read FILE: N lines are not valid rows.`, or the one thing that is wrong: `it is a zip archive`, `it is not a Parquet file` (of one in a folder), `it is empty: there is no header and no row to read`, `it does not look like a table of edges: 97 of its first 100 lines are not valid rows`, `what separates its columns is inside brackets`, `it has 3 columns, so there is no column 7`, `when has numbers with a fraction, and no unit`. For Parquet also `its pages are compressed with LZ4, which is not read`, `from is DOUBLE, which cannot be a source`, `it has more than one column named x`; the FILE is then the one of the folder that is wrong. For a weight column: `Cannot use COLUMN as a weight: it has negative values.` (or `NaN values`, `infinite values`, `a total too large to sum`, `a total too small to sum`, `values too far apart`). For a file of nodes: `ID, on line N of FILE, may be two nodes of GRAPH: ID and ID.` |
+| `InvalidInput` | `Cannot read FILE: N lines are not valid rows.`, or the one thing that is wrong: `it is a zip archive`, `it is not a Parquet file` (of one in a folder), `it is empty: there is no header and no row to read`, `it does not look like a table of edges: 97 of its first 100 lines are not valid rows`, `what separates its columns is inside brackets or quotes`, `its first line names 2 columns, and each row has 3 fields`, `it has 3 columns, so there is no column 7`, `when has numbers with a fraction, and no unit`, `a node has at least 2,147,483,647 rows of edges, and a graph holds at most 268,435,456 for one node`. For Parquet also `its pages are compressed with LZ4, which is not read`, `from is DOUBLE, which cannot be a source`, `it has more than one column named x`; the FILE is then the one of the folder that is wrong. For a weight column: `Cannot use COLUMN as a weight: it has negative values.` (or `NaN values`, `infinite values`, `a total too large to sum`, `a total too small to sum`, `values too far apart`). For a file of nodes: `ID, on line N of FILE, may be two nodes of GRAPH: ID and ID.` |
 | `InvalidExpression`: `planned #1037` | `Cannot understand the filter.` |
 | `UnknownNode` | `ID is not in FILE.` |
 | `Unsupported` | `OPERATION cannot be done on FILE.` |
@@ -3341,6 +3412,9 @@ Nothing was written.
   it, and what to change there. A mark that a title alone has is no answer: the way is
   `--skip-lines N`, with `--separator` where the table below does not say its own. So is a first
   line that was taken for a header, where no line under it is a row and each is one without it.
+  Where that line has one name fewer than each row has fields, the ways are
+  `--skip-lines 1 --header no --source 2 --target 3`, `if the first field of each row is its name`,
+  only where no two of these are the same, and `give each column a name in the first line`.
 
 ```text
 error: Cannot read sales.csv: amount has 1.500, which is 1500 or 1.5.

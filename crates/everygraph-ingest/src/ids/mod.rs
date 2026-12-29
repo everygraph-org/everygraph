@@ -21,7 +21,8 @@
 //! ([`BuildOptions::kind`]; `ids="string"` is [`KeyKind::Bytes`]). A key that does not
 //! fit is an invalid row, left out and reported with its position
 //! ([`InvalidKeys`], `docs/spec/graph-semantics.md` § 2.3); but where the kind of text was not
-//! given, it makes every key be kept as it is written ([`KeyKind::Bytes`]). Integers are stored
+//! given, it makes every key be kept as it is written ([`KeyKind::Bytes`]), but in lowercase
+//! where it has a form, hexadecimal or UUID, that every key of one column has. Integers are stored
 //! as 8 bytes, hexadecimal text, UUIDs and base58 as their decoded bytes, fixed-size binary values
 //! as they are, all at a fixed width with no offsets; anything else as bytes (at most
 //! [`MAX_KEY_BYTES`]) with offsets. A fixed width is 1 to 64 bytes (1 to 128 hexadecimal digits): a
@@ -143,7 +144,7 @@ pub(crate) use lengths::KeyLengths;
 pub(crate) use scratch::{Buf, buf};
 pub use scratch::{MemoryScratch, Scratch};
 pub(crate) use set::{CHECK, bitmap_tried, resident_least, working_for};
-pub use set::{SECTION_NAMES, Set};
+pub use set::{KeyForm, SECTION_NAMES, Set};
 
 /// How dense ids — and so graph order — are assigned when a dictionary is built.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]

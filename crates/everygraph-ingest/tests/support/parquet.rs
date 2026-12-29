@@ -12,7 +12,7 @@ use everygraph_ingest::parquet::{Files, ParquetError, ParquetOptions, ParquetTab
 use everygraph_ingest::table::{EdgeTable, Edges, Say};
 use parquet::basic::{Compression, Encoding, GzipLevel};
 use parquet::column::writer::ColumnWriter;
-use parquet::data_type::{ByteArray, Int96};
+use parquet::data_type::{ByteArray, FixedLenByteArray, Int96};
 use parquet::file::properties::{WriterProperties, WriterVersion};
 use parquet::file::writer::SerializedFileWriter;
 use parquet::schema::parser::parse_message_type;
@@ -70,6 +70,21 @@ pub enum Ids {
     UInt32(Vec<Option<u32>>, Vec<Option<u32>>),
     /// Strings.
     Strings(Vec<Option<Vec<u8>>>, Vec<Option<Vec<u8>>>),
+    /// UUIDs, of 16 bytes each.
+    Uuids(Vec<Option<u128>>, Vec<Option<u128>>),
+}
+
+/// A UUID in its usual form.
+pub fn uuid_text(id: u128) -> String {
+    let hex = format!("{id:032x}");
+    let parts = [
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..],
+    ];
+    parts.join("-")
 }
 
 /// How a time column is stored.
@@ -137,6 +152,7 @@ impl Ids {
             Self::Int64(s, d) => Self::Int64(s[rows.clone()].to_vec(), d[rows].to_vec()),
             Self::UInt32(s, d) => Self::UInt32(s[rows.clone()].to_vec(), d[rows].to_vec()),
             Self::Strings(s, d) => Self::Strings(s[rows.clone()].to_vec(), d[rows].to_vec()),
+            Self::Uuids(s, d) => Self::Uuids(s[rows.clone()].to_vec(), d[rows].to_vec()),
         }
     }
 }
@@ -158,6 +174,7 @@ impl Table {
             Ids::Int64(s, _) => s.len(),
             Ids::UInt32(s, _) => s.len(),
             Ids::Strings(s, _) => s.len(),
+            Ids::Uuids(s, _) => s.len(),
         }
     }
 
@@ -171,6 +188,7 @@ impl Table {
             Ids::Int64(..) => ("int64", ""),
             Ids::UInt32(..) => ("int32", " (INTEGER(32,false))"),
             Ids::Strings(..) => ("binary", " (STRING)"),
+            Ids::Uuids(..) => ("fixed_len_byte_array(16)", " (UUID)"),
         };
         let mut s = format!(
             "message t {{ {rep} {0} src{1}; {rep} {0} dst{1};",
@@ -222,7 +240,7 @@ impl Table {
         let path = |name: &str| ColumnPath::new(vec![name.to_owned()]);
         if w.delta {
             let id = match self.ids {
-                Ids::Strings(..) => Encoding::DELTA_BYTE_ARRAY,
+                Ids::Strings(..) | Ids::Uuids(..) => Encoding::DELTA_BYTE_ARRAY,
                 _ => Encoding::DELTA_BINARY_PACKED,
             };
             props = props
@@ -302,6 +320,11 @@ impl Table {
                         let (v, l) = split(&[s, d][which][r]);
                         (None, None, None, Some((bytes(v), l)))
                     }
+                    Ids::Uuids(s, d) => {
+                        let (v, l) = split(&[s, d][which][r]);
+                        let v = v.into_iter().map(|id| id.to_be_bytes().to_vec());
+                        (None, None, None, Some((bytes(v.collect()), l)))
+                    }
                 }
             }
             ("w", _) => (
@@ -341,6 +364,12 @@ impl Table {
             }
             ColumnWriter::ByteArrayColumnWriter(w) => {
                 let (v, l) = write_bytes.unwrap();
+                w.write_batch(&v, optional.then_some(&l[..]), None).unwrap();
+            }
+            ColumnWriter::FixedLenByteArrayColumnWriter(w) => {
+                let (v, l) = write_bytes.unwrap();
+                let v: Vec<FixedLenByteArray> =
+                    v.into_iter().map(FixedLenByteArray::from).collect();
                 w.write_batch(&v, optional.then_some(&l[..]), None).unwrap();
             }
             _ => unreachable!("the schema's types"),

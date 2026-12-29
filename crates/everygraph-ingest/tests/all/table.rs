@@ -79,6 +79,7 @@ fn arrays(
             TableIds::Int64(s, d) => d.clone_from(s),
             TableIds::UInt32(s, d) => d.clone_from(s),
             TableIds::Strings(s, d) => d.clone_from(s),
+            TableIds::Uuids(s, d) => d.clone_from(s),
         }
         (table.weight, table.time) = (None, None);
         expected(&table).0
@@ -90,7 +91,7 @@ fn arrays(
         let mut ids = match table.ids {
             TableIds::Int64(..) => Ids::Int(Vec::new()),
             TableIds::UInt32(..) => Ids::UInt(Vec::new()),
-            TableIds::Strings(..) => Ids::Bytes(Vec::new(), Vec::new()),
+            TableIds::Strings(..) | TableIds::Uuids(..) => Ids::Bytes(Vec::new(), Vec::new()),
         };
         for row in rows {
             match (&mut ids, end(row)) {
@@ -256,6 +257,71 @@ fn blocks_that_start_inside_a_page_give_the_rows_from_there_on() {
             assert!(read == want, "{how:?}");
             assert_eq!(summary.invalid_rows, invalid, "{how:?}");
         }
+    }
+}
+
+/// A block has four times what the next one may do again of it, the values that this goes past
+/// among it: those that go up by a steady step take almost no bytes.
+#[test]
+fn a_block_has_four_times_the_rows_that_the_next_goes_past() {
+    let page = 500_u32;
+    let ids = |first| (0..16 * page).map(|row| Some(first + row)).collect();
+    let table = Table {
+        ids: TableIds::UInt32(ids(0), ids(1)),
+        weight: None,
+        time: None,
+        kind: None,
+        optional: false,
+    };
+    for delta in [false, true] {
+        let file = table.write(&Writing {
+            delta,
+            rows_per_page: page as usize,
+            ..Writing::default()
+        });
+        let tuning = ParquetTuning { step: 64, block: 1 };
+        let memory = Memory::unlimited();
+        let source = vec![MemorySource::new(file)];
+        let options = ParquetOptions::default();
+        let reader = open_parquet_tuned(source, &options, tuning, &memory).unwrap();
+        let mut buffers = reader.buffers(&memory);
+        let blocks = reader.blocks().unwrap();
+        assert_eq!(blocks, 4, "with steps: {delta}");
+        for block in 0..blocks {
+            let each = |_: Edges<'_>| Ok::<_, BuildError>(());
+            let tally = reader.read_block(block, &mut buffers, Say::All(None), each);
+            let rows = tally.unwrap().rows();
+            assert_eq!(
+                rows,
+                4 * u64::from(page),
+                "block {block}, with steps: {delta}"
+            );
+        }
+    }
+}
+
+/// A plan that has no sample counts as identifiers the values that both columns write out, those
+/// of a dictionary once.
+#[test]
+fn a_plan_without_a_sample_counts_the_identifiers_of_both_columns() {
+    let ids = |nodes: i64| (0..1_000).map(|row| Some(row % nodes)).collect();
+    let table = Table {
+        ids: TableIds::Int64(ids(300), ids(700)),
+        weight: None,
+        time: None,
+        kind: None,
+        optional: false,
+    };
+    for (dictionary, named) in [(true, 300 + 700), (false, 2 * 1_000)] {
+        let file = table.write(&Writing {
+            dictionary,
+            ..Writing::default()
+        });
+        let memory = Memory::unlimited();
+        let source = vec![MemorySource::new(file)];
+        let table = ParquetTable::open(source, &ParquetOptions::default(), &memory).unwrap();
+        let sample = table.sample(0, &memory, &Silent).unwrap();
+        assert_eq!(sample.nodes(), named, "with a dictionary: {dictionary}");
     }
 }
 

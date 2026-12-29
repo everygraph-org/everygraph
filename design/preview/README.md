@@ -23,4 +23,4 @@ that owns it.
 | [`node-types.md`](node-types.md) | the first rows of one type of node; a column that gives the type of each row | #984 |
 | [`operations.md`](operations.md) | `distances`, `reach`, `eigenvector`; which rows come first; what `degrees` counts | #440, #1027, #837, #1178 |
 | [`own-data.md`](own-data.md) | a table in memory; a dataset in Parquet and a table of nodes | #1025, #33 |
-| [`refusals.md`](refusals.md) | two drives; a graph that the budget does not open; an ingest with no memory figure, or with its scratch in memory | #1027, #874, #298, #1022 |
+| [`refusals.md`](refusals.md) | two drives; a graph that the budget does not open; an ingest with no memory figure, or with its scratch in memory; memory that the system does not give | #1027, #874, #298, #1022 |

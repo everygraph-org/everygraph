@@ -17,7 +17,8 @@ use super::build::{
 use super::dense::{DenseBits, RankBitmap, SetBytes};
 use super::hash::{KeyHash, index};
 use super::kind::{
-    IdColumnType, Key, KeyKind, MAX_FIXED_WIDTH, MAX_KEY_BYTES, dense_base, dense_index, int_code,
+    IdColumnType, Key, KeyKind, LONGEST_ADDRESS, Lowercase, MAX_FIXED_WIDTH, MAX_KEY_BYTES,
+    dense_base, dense_index, int_code,
 };
 use super::lengths::KeyLengths;
 use super::mphf::{Mphf, Part, PartRow, part_shape};
@@ -45,6 +46,19 @@ pub(crate) struct Header {
     pub(crate) hash_seed: u64,
     pub(crate) part_bits: u32,
     pub(crate) parts: u32,
+    /// The forms in lowercase in a set of [`KeyKind::Bytes`].
+    pub(crate) lowercase: Lowercase,
+}
+
+/// What the keys of a set are ([`Set::form_of`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeyForm {
+    /// Their kind.
+    pub kind: KeyKind,
+    /// The type of the column that they were read from.
+    pub column: IdColumnType,
+    /// The bytes of an average key, rounded up; 0 where they are not stored one by one.
+    pub average: u64,
 }
 
 const MAGIC: &[u8; 8] = b"EGIDDICT";
@@ -95,6 +109,7 @@ impl Header {
         h[32..40].copy_from_slice(&self.hash_seed.to_le_bytes());
         h[40..44].copy_from_slice(&self.part_bits.to_le_bytes());
         h[44..48].copy_from_slice(&self.parts.to_le_bytes());
+        h[48..].copy_from_slice(&self.lowercase.encode());
         h
     }
 
@@ -122,7 +137,7 @@ impl Header {
         if h[19] != LAYOUT {
             return Err(bad("unknown layout"));
         }
-        if h[22..24].iter().chain(&h[48..64]).any(|&b| b != 0) || h[21] > 1 {
+        if h[22..24] != [0; 2] || h[21] > 1 {
             return Err(bad("reserved header bytes are not zero"));
         }
         let header = Self {
@@ -141,7 +156,13 @@ impl Header {
             hash_seed: u64_at(h, 32),
             part_bits: u32_at(h, 40),
             parts: u32_at(h, 44),
+            lowercase: Lowercase::decode(&h[48..]).ok_or(bad("unknown form in lowercase"))?,
         };
+        if !header.lowercase.is_empty()
+            && (header.kind, header.column) != (KeyKind::Bytes, IdColumnType::Utf8)
+        {
+            return Err(bad("a form in lowercase of keys that are no text"));
+        }
         super::check_node_count(header.n)?;
         let parts_ok = match header.repr {
             Repr::Hashed => {
@@ -472,17 +493,25 @@ impl<'a, S: ByteSource> Set<'a, S> {
         Self::open_sections(accountant, &mut section)
     }
 
-    /// The number of keys of the set of these sections and what they are, from its header alone;
-    /// `None` where it has none that is valid.
+    /// The number of keys of the set of these sections and what they are, from its header and the
+    /// sizes of its sections alone; `None` where it has no valid header.
     ///
     /// # Errors
     ///
     /// Those of the read of the header.
-    pub(crate) fn header_of(
+    pub(crate) fn form_of(
         section: impl Fn(&str) -> Result<Option<S>, ReadError>,
-    ) -> Result<Option<(u32, KeyKind)>, ReadError> {
-        let header = Header::of(section)?;
-        Ok(header.map(|h| (u32::try_from(h.n).unwrap_or(u32::MAX), h.kind)))
+    ) -> Result<Option<(u32, KeyForm)>, ReadError> {
+        let Some(header) = Header::of(&section)? else {
+            return Ok(None);
+        };
+        let keys = section(SECTION_NAMES[Sec::Keys as usize])?;
+        let form = KeyForm {
+            kind: header.kind,
+            column: header.column,
+            average: keys.map_or(0, |keys| keys.len().div_ceil(header.n.max(1))),
+        };
+        Ok(Some((u32::try_from(header.n).unwrap_or(u32::MAX), form)))
     }
 
     /// The most bytes that opening the dictionary of these sections takes, and what it then
@@ -788,8 +817,8 @@ impl<'a, S: ByteSource> Set<'a, S> {
     }
 
     /// The id of `key`, or `None` if it is not in the dictionary. Hexadecimal and UUID
-    /// keys are matched in any case; integer keys may be given as integers or as
-    /// decimal text.
+    /// keys are matched in any case, among other text where a whole column of the input had
+    /// their form; integer keys may be given as integers or as decimal text.
     ///
     /// # Errors
     ///
@@ -819,6 +848,16 @@ impl<'a, S: ByteSource> Set<'a, S> {
         if let Some(bitmap) = &self.dense {
             return self.id_in(bitmap, int_code(self.header.column, key));
         }
+        if !self.header.lowercase.is_empty() {
+            let mut buf = [0; LONGEST_ADDRESS];
+            return self.id_as_stored(self.header.lowercase.key(key, &mut buf), verify);
+        }
+        self.id_as_stored(key, verify)
+    }
+
+    /// The id of `key` in the case in which it is stored.
+    #[inline]
+    fn id_as_stored(&self, key: Key<'_>, verify: bool) -> Result<Option<NodeId>, DictionaryError> {
         let mut buf = [0_u8; MAX_FIXED_WIDTH];
         match self.normalize(key, &mut buf) {
             Some(norm) => self.id_of_normalized(norm, verify),

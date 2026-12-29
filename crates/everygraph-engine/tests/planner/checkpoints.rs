@@ -596,6 +596,66 @@ fn a_run_that_begins_again_at_its_second_count_counts_twice_again() {
     assert_eq!(told, [(false, true, 16), (true, false, 15), first, second]);
 }
 
+/// A call whose budget is what other calls leave it: of each entry with a checkpoint, the
+/// registry's and two made here, about the budgets that a count decides in. Each refusal, before
+/// any work or at a count, says what the others hold and offers to wait for them; and the
+/// budgets that it names complete beside them. Kills a refusal at a count that names what the run
+/// needs alone.
+#[test]
+fn a_call_beside_others_completes_at_the_budgets_that_its_counts_name() {
+    const OTHERS: u64 = 10_000_000;
+    let mut entries = everygraph_engine::operations();
+    entries.extend([&counting::COUNTING, &counting::SPLITTING]);
+    let mut at_a_count = 0;
+    for s in [small(), band(2000), one_way(3000, 4000, 7)] {
+        let held = s.graph().held;
+        let counting = entries.iter().filter(|e| e.checkpoint.is_some());
+        for op in counting.flat_map(|e| e.variants(s.nodes() / 2)) {
+            let what = format!("{} {:?} on {} nodes", op.name(), op.parameters(), s.nodes());
+            let wide =
+                admitted(&s, &op, (PLENTY, Force::default()), &process(PLENTY, held)).unwrap();
+            let (least, high) = (wide.plan.counting_bytes(), wide.plan.peak_bytes());
+            let expected = wide.out.unwrap();
+            for left in [least - 1, least, least.midpoint(high), high - 1] {
+                let root = process(left + OTHERS, held + OTHERS);
+                let (mut budget, mut tries) = (root.limit(), 0);
+                loop {
+                    let refused = match admitted(&s, &op, (budget, Force::default()), &root) {
+                        Err(refused) => *refused,
+                        Ok(run) => match run.out {
+                            Ok(bits) => break assert_eq!(bits, expected, "{what} at {budget}"),
+                            Err(RunError::Refused(refused)) => *refused,
+                            Err(e) => panic!("{what} at {budget}: {e}"),
+                        },
+                    };
+                    tries += 1;
+                    assert!(tries < 4, "{what} at {budget}: {refused:?}");
+                    at_a_count += u32::from(refused.when == planner::RefusedAt::Checkpoint);
+                    let shortfall = refused.shortfall.as_ref().unwrap();
+                    assert_eq!(
+                        shortfall.elsewhere_bytes,
+                        Some(OTHERS),
+                        "{what} at {budget}"
+                    );
+                    let [later, ways @ ..] = &refused.ways_forward[..] else {
+                        panic!("{what} at {budget}: no way forward")
+                    };
+                    assert_eq!(later.change, Change::Later, "{what} at {budget}");
+                    let named = ways.iter().filter_map(|way| way.needs_bytes);
+                    // The least of what a call that is not deterministic needed is of that run alone.
+                    let next = match op.deterministic() {
+                        true => named.min(),
+                        false => named.max(),
+                    };
+                    assert!(next.unwrap() > budget, "{what} at {budget}: {refused:?}");
+                    budget = next.unwrap();
+                }
+            }
+        }
+    }
+    assert!(at_a_count > 5, "{at_a_count} were refused at a count");
+}
+
 /// A call with a checkpoint ahead and a holder of no bound is decided at its checkpoint
 /// at every budget, on a claim of its whole budget: its peak counts that holder at
 /// nothing, so a claim of the peak would leave what the run counts to whichever call

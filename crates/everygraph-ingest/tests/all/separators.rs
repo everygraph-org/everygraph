@@ -1013,6 +1013,34 @@ fn a_table_is_read_by_its_separator_or_refused_with_each_that_it_may_have() {
             Edges("anna>bruno ; bruno>carla"),
         ),
         (
+            "three columns, a tab after each comma",
+            "1,\t2,\t5\n\
+            2,\t3,\t6\n",
+            &[],
+            Edges("1>2 ; 2>3"),
+        ),
+        (
+            "tab, every first name ends with a comma and has one in it",
+            "Verdi, Inc.,\tElodie Bianchi\n\
+            Rossi, Inc.,\tAnna Neri\n",
+            &[],
+            Refused(&["tab", ","]),
+        ),
+        (
+            "tab, every first field is a list that ends with a comma",
+            "1,2,\t3\n\
+            4,5,\t6\n",
+            &[],
+            Refused(&["tab", ","]),
+        ),
+        (
+            ", a part of a name in quotes with a comma",
+            "Acme \"Foo, Bar\" Inc,Beta\n\
+            Zed \"Foo, Bar\" Inc,Acme\n",
+            &[],
+            InBrackets,
+        ),
+        (
             "tab, a name that ends with a comma",
             "Rossi Inc.,\tVerdi\n\
             Verdi\tNeri\n",

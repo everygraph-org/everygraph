@@ -155,7 +155,7 @@ impl ResultKey {
     ///
     /// # Errors
     ///
-    /// [`ContainerError::TooLarge`] for a key whose record would exceed 16 MiB.
+    /// [`ContainerError::TooLarge`] for a key whose record would exceed 64 KiB.
     pub fn section_name(&self) -> Result<String, ContainerError> {
         let key = Provenance {
             operation: self.operation.clone(),

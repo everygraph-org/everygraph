@@ -221,6 +221,72 @@ pub(super) fn under_title<'a>(
     is_header.then_some((named, at))
 }
 
+/// The column that a first line of names leaves out, where each line under it has a field more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Unnamed {
+    /// The first, which has the number of each row: 1, 2, 3, or from 0. `write.table` of R and
+    /// `to_string` of pandas write it so.
+    RowNumbers,
+    /// One that nothing shows: the first where it `may_be_rows`, the names of the rows as
+    /// `"Mazda RX4"`, of which no two are the same.
+    Unclear { may_be_rows: bool },
+    /// The last, which is empty: a mark ends each row.
+    Last,
+}
+
+/// Which column the first of `lines` leaves out, if one is. That line is a header where
+/// `has_header` says so, or where it may be: it has no figure, or it numbers the columns from 0
+/// over rows that are numbered from 0, as pandas writes a table without names.
+pub(super) fn unnamed<'a>(
+    mut lines: impl Iterator<Item = &'a [u8]>,
+    delimiter: Option<u8>,
+    has_header: bool,
+) -> Option<Unnamed> {
+    let line = lines.next()?;
+    let names = count(line, delimiter).filter(|&names| names > 1)?;
+    let mut rows = Vec::new();
+    let mut all_empty = true;
+    for line in lines {
+        let (mut first, mut last): (&[u8], &[u8]) = (b"", b"");
+        let mut fields = 0;
+        let read = each_field(line, delimiter, |field| {
+            last = field.value(line);
+            if fields == 0 {
+                first = last;
+            }
+            fields += 1;
+        });
+        if read.is_err() || fields != names + 1 {
+            return None;
+        }
+        rows.push(first);
+        all_empty &= last.is_empty();
+    }
+    if rows.is_empty() {
+        return None;
+    }
+    let from = |start: u64| {
+        let numbers = (start..).map(Some);
+        let of = |row: &&[u8]| std::str::from_utf8(row).ok()?.parse::<u64>().ok();
+        rows.len() > 1 && rows.iter().map(of).eq(numbers.take(rows.len()))
+    };
+    let fields = fields_of(line, delimiter);
+    let numbered = (0..).map(|at: usize| at.to_string()).zip(&fields);
+    let has_numbers = from(0) && { numbered }.all(|(at, name)| at.as_bytes() == *name);
+    if !has_header && !has_numbers && fields.iter().any(|value| is_figure(value)) {
+        return None;
+    }
+    if all_empty {
+        return has_header.then_some(Unnamed::Last);
+    }
+    if from(0) || from(1) {
+        return Some(Unnamed::RowNumbers);
+    }
+    rows.sort_unstable();
+    let may_be_rows = !rows[0].is_empty() && rows.windows(2).all(|two| two[0] != two[1]);
+    Some(Unnamed::Unclear { may_be_rows })
+}
+
 /// The columns that are looked at, whose memory no ledger holds.
 const COLUMNS: usize = 128;
 

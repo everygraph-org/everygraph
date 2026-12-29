@@ -126,8 +126,10 @@ pub(crate) const MIN_PADDING: u64 = 16;
 pub const MAX_TOC_BYTES: u64 = 16 << 20;
 /// The longest section name, in bytes of UTF-8.
 pub const MAX_NAME_BYTES: usize = 1024;
-/// The largest provenance record a reader accepts: 16 MiB.
-pub const MAX_PROVENANCE_BYTES: u64 = 16 << 20;
+/// The largest provenance record a reader accepts, and a writer writes: 64 KiB. It holds less
+/// than 1 MiB while it is read: a holder of a fixed size, which the process's part of the reserve
+/// covers (ADR 0035, decision 1).
+pub const MAX_PROVENANCE_BYTES: u64 = 64 << 10;
 /// Required feature bit 0, `segments` (spec § 10, § 13): set exactly when the graph of
 /// the file is the union of more than one adjacency run. Reserved: this version does
 /// not know it, so it refuses a file that sets it ([`ContainerError::UnsupportedFeatures`])

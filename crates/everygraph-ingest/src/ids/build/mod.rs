@@ -32,7 +32,8 @@ pub use phases::Distinct;
 use super::dense::{DenseBits, PURPOSE as BITMAP};
 use super::hash::{FINE, index};
 use super::kind::{
-    Detector, IdColumnType, Key, KeyKind, Keys, MAX_KEY_BYTES, check_stored, dense_index, int_code,
+    Detector, Forms, IdColumnType, Key, KeyKind, Keys, Lowercase, MAX_KEY_BYTES, check_stored,
+    dense_index, int_code,
 };
 pub(super) use super::lengths::SKETCH_BYTES;
 use super::scratch::{Reservation, Scratch, WRITE_BUFFER, filled};
@@ -341,8 +342,9 @@ pub struct Built<'a, S> {
 /// Builds the set of the keys of `source`: chooses the key kind from the first
 /// [`SAMPLE_SIZE`](super::SAMPLE_SIZE) keys (unless the options give it), reads every
 /// chunk in parallel through a [`Collector`], and builds. A key of text that does not fit the
-/// kind of the first keys makes the kind [`KeyKind::Bytes`], and the chunks are read again:
-/// so one address in two cases is one node only where every key is an address. Any other key
+/// kind of the first keys makes the kind [`KeyKind::Bytes`], and the chunks are read again: one
+/// address in two cases is then one node where every key of a column is an address of its form.
+/// Any other key
 /// that does not fit is an invalid row, reported in [`Built::invalid`]. When two keys collide on
 /// their 128-bit hash or a part cannot be solved, the build is repeated with the next
 /// hash seed. The ids and the sections are the same at any thread count and any budget:
@@ -368,8 +370,8 @@ pub fn build_set<'a, Sc: Scratch>(
 ) -> Result<Built<'a, Sc::Source>, DictionaryError> {
     let column = source.column();
     check_stored(column, options.kind)?;
-    let (mut kind, sample_dense) = match options.kind {
-        Some(kind) if kind.fits_column(column) => (kind, true),
+    let (mut kind, sample_dense, mut lowercase) = match options.kind {
+        Some(kind) if kind.fits_column(column) => (kind, true, Lowercase::default()),
         Some(_) => {
             return Err(DictionaryError::Unsupported(
                 "the kind given does not fit the column",
@@ -401,6 +403,7 @@ pub fn build_set<'a, Sc: Scratch>(
     loop {
         scratch.set_aside(0)?;
         let mut collector = Collector::new(column, kind, &options, accountant, scratch)?;
+        collector.lower(lowercase);
         collector.leave_rooms()?;
         if bitmap_refused.is_some() {
             collector.count();
@@ -469,11 +472,15 @@ pub fn build_set<'a, Sc: Scratch>(
                 continue;
             }
         };
-        // Text whose first keys had one form: it is kept as it is written once another has not.
-        let is_text = column == IdColumnType::Utf8 && kind != KeyKind::Bytes;
-        if !is_given && is_text && distinct.invalid().count > 0 {
-            (kind, told) = (KeyKind::Bytes, None);
-            continue;
+        // Text whose first keys had one form: once another has not, it is kept as it is written,
+        // but for the columns whose keys all have theirs.
+        if !is_given && column == IdColumnType::Utf8 {
+            let is_all = kind != KeyKind::Bytes && distinct.invalid().count == 0;
+            let whole = distinct.of_whole_columns;
+            if !is_all && (kind, lowercase) != (KeyKind::Bytes, whole) {
+                (kind, lowercase, told) = (KeyKind::Bytes, whole, None);
+                continue;
+            }
         }
         if let Some((refusal, largest)) = refused {
             // A sketch that disagrees with its sample is not read again: the bitmap of
@@ -590,23 +597,27 @@ fn tell(
     Ok(threads != read_in.0 || available > read_in.1)
 }
 
-/// The kind of the column, from its first keys, and whether those keys allow the
-/// bitmap (integers in `0..2^32`). The keys are looked at as they are read, row by row, not
-/// kept.
-fn detect_from(source: &dyn KeySource) -> Result<(KeyKind, bool), DictionaryError> {
+/// The kind of the column, from its first keys, whether those keys allow the
+/// bitmap (integers in `0..2^32`), and the forms that whole columns of text of other forms have.
+/// The keys are looked at as they are read, row by row, not kept.
+fn detect_from(source: &dyn KeySource) -> Result<(KeyKind, bool, Lowercase), DictionaryError> {
     let column = source.column();
     let mut detector = Detector::new(column);
+    let forms = Forms::default();
     // Whether every key that is an integer is in `0..2^32`.
     let mut dense = true;
     for chunk in 0..source.chunks() {
         let r = source.read_chunk(chunk, &mut |_, columns| {
             for row in 0..columns.first().map_or(0, |keys| keys.len()) {
-                for keys in columns {
+                for (at, keys) in columns.iter().enumerate() {
                     if detector.is_full() {
                         return Err(DictionaryError::NotDense);
                     }
                     let key = keys.key(row);
                     detector.add(key);
+                    if column == IdColumnType::Utf8 {
+                        forms.see(Forms::place(at, columns.len()), key);
+                    }
                     dense &= int_code(column, key)
                         .is_none_or(|code| dense_index(column, code).is_some());
                 }
@@ -620,7 +631,11 @@ fn detect_from(source: &dyn KeySource) -> Result<(KeyKind, bool), DictionaryErro
         }
     }
     let kind = detector.kind();
-    Ok((kind, dense && kind == KeyKind::Integers))
+    let lowercase = match kind {
+        KeyKind::Bytes => forms.of_whole_columns(),
+        _ => Lowercase::default(),
+    };
+    Ok((kind, dense && kind == KeyKind::Integers, lowercase))
 }
 
 pub(super) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {

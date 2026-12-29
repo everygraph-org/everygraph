@@ -64,7 +64,7 @@ fn run(path: &Path, json: bool) -> Result<u8, Failure> {
     let asked = Machine::probe().budget(given.as_ref());
     let opened = asked.and_then(|asked| {
         graph::open(path, &asked, |file| {
-            Opens::default().planned(file, ("info", false), false)
+            Opens::default().planned(file, "info", false)
         })
     });
     let (graph, _budget) = opened.map_err(Failure::by_variable)?;
@@ -220,12 +220,12 @@ impl Info<'_> {
         let Some(first) = self.types.first() else {
             return "unknown".into();
         };
-        if self.types.iter().all(|of| of.kind == first.kind) {
-            return kind_text(first.kind);
+        if self.types.iter().all(|of| of.form.kind == first.form.kind) {
+            return kind_text(first.form.kind);
         }
         let each = self
             .named_types()
-            .map(|(name, of)| format!("{name}: {}", kind_text(of.kind)));
+            .map(|(name, of)| format!("{name}: {}", kind_text(of.form.kind)));
         each.collect::<Vec<_>>().join("; ")
     }
 
@@ -543,9 +543,9 @@ impl Info<'_> {
             "sections": sections,
             "results": results,
         });
-        let types = self
-            .named_types()
-            .map(|(name, of)| json!({"name": name, "nodes": of.nodes, "ids": kind_text(of.kind)}));
+        let types = self.named_types().map(
+            |(name, of)| json!({"name": name, "nodes": of.nodes, "ids": kind_text(of.form.kind)}),
+        );
         let types: Vec<Value> = types.collect();
         if !types.is_empty() {
             document["graph"]["node_types"] = types.into();

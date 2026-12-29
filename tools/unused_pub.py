@@ -48,8 +48,6 @@ KEPT = {
     "main_measure": "#72", "is_of": "#74",
     # The tests and the benchmark of the map read every tile with it.
     "for_each_tile": "the tests of the map",
-    # The probe of a graph file goes on to the map of its range.
-    "with_source": "#874",
     # A breadth-first search from many sources, which gets its entry in the registry.
     "multi_bfs": "#440",
     # Only tests call them: the reader of a source in segments, and three parts of the

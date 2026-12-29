@@ -4,7 +4,7 @@
 
 use super::format::Format;
 use super::head::{DELIMITERS, Head, count};
-use super::header::{first_line, names_ends, source_and_target, under_title};
+use super::header::{Unnamed, first_line, names_ends, source_and_target, under_title, unnamed};
 use super::number::{Numbers, Unclear};
 use super::options::{column_at, column_name, position};
 use super::output::leading_zero;
@@ -162,9 +162,23 @@ pub(super) fn detect(
             line: head.lines + widen(lines[at].index) + 1,
         });
     }
-    let header = has_header
+    let left_out = (options.header != Header::Absent && !declares_types)
+        .then(|| unnamed(lines.iter().map(|line| line.text), delimiter, has_header))
+        .flatten();
+    let (has_header, first_line) = match left_out {
+        Some(_) if !has_header => (true, FirstLine::Sure),
+        _ => (has_header, first_line),
+    };
+    let mut header = has_header
         .then(|| names(lines[0].text, delimiter, hold))
         .transpose()?;
+    if let (Some(names), Some(left_out)) = (&mut header, left_out) {
+        let at = match left_out {
+            Unnamed::Last => names.len(),
+            Unnamed::RowNumbers | Unnamed::Unclear { .. } => 0,
+        };
+        names.insert(at, String::new());
+    }
     let end = (ROWS + usize::from(has_header)).min(lines.len());
     let rows = Rows {
         lines: &lines[usize::from(has_header)..end],
@@ -279,6 +293,20 @@ pub(super) fn detect(
     layout.one_set = layout.node_types.is_none()
         && !layout.names_direction()
         && rows.may_share_ids(ids_at, layout.ids[0].read);
+    // With the numbers of the rows first, the end of an edge is no weight and no time: then the
+    // last column is the one without a name, `from to` over `1 2 0.5`.
+    let has_ends = !ids_at.into_iter().any(|at| rows.is_measured(at));
+    let may_be_rows = match left_out {
+        Some(Unnamed::Unclear { may_be_rows }) => Some(may_be_rows && has_ends),
+        Some(Unnamed::RowNumbers) if !has_ends => Some(false),
+        _ => None,
+    };
+    if let Some(may_be_rows) = may_be_rows {
+        return Err(TextError::NameLeftOut {
+            may_be_rows,
+            layout: Box::new(layout),
+        });
+    }
     let line_of = |index: usize| head_lines + widen(index) + 1;
     let text = |value: &[u8]| String::from_utf8_lossy(value).into_owned();
     if let Some(at) = weight {
@@ -442,6 +470,18 @@ impl<'a> Rows<'a> {
         }
     }
 
+    /// Whether every value of the column `at` is a number with a fraction, or a date.
+    fn is_measured(self, at: usize) -> bool {
+        let is_so = |value: &[u8]| {
+            let is_integer = decimal_id(value).is_some() || signed(value, false).is_ok();
+            let is_number = Numbers::is_one(value) && !is_digits(value) && !is_integer;
+            is_number || matches!(written(value), Some(Written::Date | Written::Fraction))
+        };
+        let mut values = self.column(at);
+        values.retain(|(_, value)| !value.is_empty());
+        !values.is_empty() && values.iter().all(|(_, value)| is_so(value))
+    }
+
     /// The values of the column `at`, each with the place of its row's line.
     fn column(self, at: usize) -> Vec<(usize, &'a [u8])> {
         let mut values = Vec::with_capacity(self.lines.len());
@@ -602,8 +642,11 @@ struct Read {
     can: bool,
     /// Whether it could but for the brackets.
     is_in_brackets: bool,
-    /// Whether it is a tab [after another mark](follows_a_mark) in every record.
-    follows_a_mark: bool,
+    /// Whether it could but for the brackets, and [more than half of the records](is_outside) have
+    /// one outside them.
+    is_outside_too: bool,
+    /// Whether it is a tab after another mark in every record.
+    after_a_mark: AfterMark,
     /// The columns of the first record; 0 for a malformed one.
     first: usize,
     /// Whether it makes a table: more than half of the records have as many columns as the
@@ -642,11 +685,17 @@ impl Read {
             }
         }
         let is_most = |records: usize| 2 * records > lines.len();
+        let is_in_brackets = is_most(separated) && !is_most(separated - cut);
+        let outside = |line: &&Line<'_>| mark.is_some_and(|mark| is_outside(line.text, mark));
         Self {
             mark,
             can: is_most(separated - cut),
-            is_in_brackets: is_most(separated) && !is_most(separated - cut),
-            follows_a_mark: mark == Some(b'\t') && lines.iter().all(|l| follows_a_mark(l.text)),
+            is_in_brackets,
+            is_outside_too: is_in_brackets && is_most(lines.iter().filter(outside).count()),
+            after_a_mark: match mark {
+                Some(b'\t') => AfterMark::of(lines),
+                _ => AfterMark::No,
+            },
             first: counts.first().copied().flatten().unwrap_or(0),
             is_table: has_most(&counts, first),
             is_whole: first > 1 && counts.iter().all(|&columns| columns == Some(first)),
@@ -672,14 +721,15 @@ enum NoSeparator<'a> {
 
 /// The separator of a text among `separators`, and its first records with it, as `records`
 /// gives them: the only mark that can separate them ([`Read::can`]), else blanks. A malformed row
-/// changes neither: it is reported. A tab [after another mark](follows_a_mark) is a blank of it.
+/// changes neither: it is reported. A tab [after each](AfterMark::Each) other mark is a blank of it.
 ///
 /// Between two marks, or a mark and blanks, the text must show which one it is, or a wrong graph
 /// would come out with nothing said. One of these signs is enough, when it holds for one mark
 /// alone:
 ///
 /// 1. the first record names both ends by it, as `names_ends` says: `from,to,note`;
-/// 2. it is a tab, and every record has as many columns: text has few tabs;
+/// 2. it is a tab, and every record has as many columns: text has few tabs. Not where another mark
+///    is right before the first of each: `Verdi, Inc.,<tab>Bianchi`;
 /// 3. it is blanks, beside the comma only, and each record has [integer ends](has_integer_ends):
 ///    `1 2 a,b`. Where one has [no more than digits](has_groups_of_digits) before its first
 ///    comma, it may be a phone number, `333 123 4567,347 765 4321`, and then this is a sign of
@@ -719,7 +769,7 @@ fn settle_delimiter<'a>(
     }
     let read = |mark| Read::new(mark, &records(mark), &names_ends, ends);
     let all: Vec<Read> = (separators.filter(Option::is_some).map(read))
-        .filter(|read| !read.follows_a_mark)
+        .filter(|read| read.after_a_mark != AfterMark::Each)
         .collect();
     let in_first = all.iter().filter(|read| read.first > 1).count();
     let marks: Vec<&Read> = all.iter().filter(|read| read.can).collect();
@@ -740,11 +790,17 @@ fn settle_delimiter<'a>(
     let has_groups = by_blanks.iter().any(|line| has_groups_of_digits(line.text));
     let has_commas_in_numbers = |read: &Read| has_commas && read.has_commas_in_numbers;
 
+    let in_brackets_by = |mark| {
+        let mut lines = records(mark).into_iter();
+        let line = lines.find(|line| cuts_a_bracket(line.text, mark));
+        NoSeparator::InBrackets(line.expect("some are in brackets"))
+    };
+
     let is_strong = |read: &&&Read| {
         read.names_ends
             || match read.mark {
                 None => has_only_commas && has_integers && !has_groups,
-                Some(b'\t') if read.is_whole => true,
+                Some(b'\t') if read.is_whole && read.after_a_mark == AfterMark::No => true,
                 Some(_) => has_commas_in_numbers(read),
             }
     };
@@ -773,11 +829,7 @@ fn settle_delimiter<'a>(
                 can.retain(has_asked);
             }
             match (&can[..], in_brackets) {
-                ([], Some(mark)) => {
-                    let mut lines = records(mark).into_iter();
-                    let line = lines.find(|line| cuts_a_bracket(line.text, mark));
-                    return Err(NoSeparator::InBrackets(line.expect("some are in brackets")));
-                }
+                ([], Some(mark)) => return Err(in_brackets_by(mark)),
                 ([], None) => None,
                 ([one], _) => one.mark,
                 _ => {
@@ -789,14 +841,64 @@ fn settle_delimiter<'a>(
             }
         }
     };
+    // A mark that is in names and between them too: `Acme "Foo, Bar" Inc,Beta`.
+    let outside = all.iter().find(|read| read.is_outside_too);
+    if let (None, Some(read)) = (settled, outside) {
+        return Err(in_brackets_by(read.mark));
+    }
     Ok((settled, records(settled)))
 }
 
-/// Whether another mark is right before the first tab of `line`: `1,<tab>2`, as a program prints
-/// `"%d,\t%d"`.
-fn follows_a_mark(line: &[u8]) -> bool {
-    let before = find(b'\t', line).map(|at| line[..at].trim_ascii_end());
-    before.is_some_and(|name| matches!(name.last(), Some(b',' | b';' | b'|')))
+/// What is right before the tabs of the first records.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AfterMark {
+    /// Another mark before the first tab of each, and a tab, or the end, after each such mark:
+    /// `1,<tab>2`, as a program prints `"%d,\t%d"`.
+    Each,
+    /// Another mark before the first tab of each: `Verdi, Inc.,<tab>Bianchi`.
+    First,
+    No,
+}
+
+impl AfterMark {
+    fn of(lines: &[Line<'_>]) -> Self {
+        let before = |line: &Line<'_>| {
+            let before = line.text[..find(b'\t', line.text)?].trim_ascii_end();
+            let mark = before.last().copied();
+            mark.filter(|mark| matches!(mark, b',' | b';' | b'|'))
+        };
+        let is_each = |line: &Line<'_>, mark: u8| {
+            let (mut past, mut all) = (None, true);
+            fields(line.text, Some(mark), |field| {
+                if let Some(past) = past.replace(field.past(line.text)) {
+                    // The mark itself is after what is past.
+                    let after = line.text[past..].trim_ascii_start().get(1..);
+                    let after = after.unwrap_or_default().iter().find(|b| **b != b' ');
+                    all &= after.is_none_or(|b| matches!(b, b'\t' | b'\r'));
+                }
+            });
+            all
+        };
+        let mut found = Self::Each;
+        for line in lines {
+            match before(line) {
+                None => return Self::No,
+                Some(mark) if !is_each(line, mark) => found = Self::First,
+                Some(_) => {}
+            }
+        }
+        found
+    }
+}
+
+/// Whether `line` has a `mark` that is in no bracket and in no text in quotes.
+fn is_outside(line: &[u8], mark: u8) -> bool {
+    let mut within = Within::default();
+    line.iter().any(|&b| {
+        let is_in = within.quote.is_some() || within.brackets.iter().any(|&open| open > 0);
+        within.pass(b);
+        b == mark && !is_in
+    })
 }
 
 /// Whether one of the first two fields of `line` ends inside a bracket, or a text in quotes, that

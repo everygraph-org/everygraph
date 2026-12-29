@@ -1074,9 +1074,9 @@ def test_every_read_sends_its_plan_first_and_one_final_event(tmp_path, validate)
     assert error["when"] == "checkpoint" and error["needs_bytes"] > least == error["budget_bytes"]
     # Its plan is of a sample of the copy, with its parts: what the copy showed against the
     # model's guess, then the words of P-13.
-    copy = error["cause"]["copy"]
+    copy, guessed = error["cause"]["copy"], 4 * keys.stat().st_size
     assert copy == {"input": str(keys), "bytes": len(gzip.decompress(keys.read_bytes())),
-                    "guessed_bytes": 4 * keys.stat().st_size}, copy
+                    "guessed_bytes": guessed, "rows": 3000, "guessed_rows": guessed // 15}, copy
     assert error["message"].startswith(f"read() cannot go on: the plain copy of {keys} holds "), error["message"]
     assert ", so it needs " in error["message"] and error["cause"]["parts"]["holders"]
     assert error == refused.to_dict() and not (tmp_path / "k.eg").exists()
@@ -1187,44 +1187,41 @@ def test_a_served_read_that_cannot_open_its_file_offers_the_same_read(tmp_path):
     """A read that its graph file serves, in a budget that does not hold the open graph:
     the error names the budget as it was given, not the 0 B that the reserve leaves, and
     its way forward is the same read with more memory, `out`, the threads and every option
-    included, which, evaluated as written, opens the file. Swept from the reserve of the
-    process to the first budget that opens the file; every larger budget opens it."""
+    included, which, evaluated as written, opens the file: the first refusal has the whole
+    opening. Tried at the reserve of the process and about it, and at one byte below the
+    budget that it names."""
     path = write_edges(tmp_path / "e.csv", [(i, (i * 7) % 5000) for i in range(1, 50_000)])
     out = tmp_path / "e.eg"
     eg.read(path, out=out, directed=True, duplicates="collapse", progress=False)
     stamp = out.stat().st_mtime_ns
     asked = dict(out=out, directed=True, duplicates="collapse")
+
+    def refused(budget, threads):
+        events = []
+        with pytest.raises(eg.InsufficientBudget) as e:
+            eg.read(path, **asked, memory=budget, threads=threads, progress=events.append)
+        e = e.value
+        assert [ev["event"] for ev in events] == ["error"], "no plan was sent"
+        assert e.budget_bytes == budget and f"the budget is {eg._native.size(budget)}." in str(e)
+        assert "the budget is 0 B" not in str(e)
+        assert max(len(line) for line in str(e).splitlines()[:2]) <= 80
+        return e
+
     for threads in (1, 4):
         call = f'eg.read("{path}", directed=True, duplicates="collapse", out="{out}", threads={threads}, memory='
         # One thread opens the file.
         reserve = (16 + 2) * 2**20
-        budgets, opened = [reserve - 1, reserve, reserve + 1], None
-        while opened is None:
-            budget = budgets.pop(0)
-            events = []
-            try:
-                g = eg.read(path, **asked, memory=budget, threads=threads, progress=events.append)
-            except eg.InsufficientBudget as e:
-                assert [ev["event"] for ev in events] == ["error"], "no plan was sent"
-                assert e.budget_bytes == budget and f"the budget is {eg._native.size(budget)}." in str(e)
-                assert "the budget is 0 B" not in str(e)
-                way = e.ways_forward[0]
-                assert way.python.startswith(call) and way.note.startswith("at least this"), str(e)
-                assert budget < way.needs_bytes
-                assert max(len(line) for line in str(e).splitlines()[:2]) <= 80
-                budgets.append(way.needs_bytes)
-                try:
-                    again = eval(way.python, {"eg": eg})  # noqa: S307 - the way as a user types it
-                except eg.InsufficientBudget as more:
-                    # "At least this": a larger budget may still be needed.
-                    assert more.ways_forward[0].needs_bytes > way.needs_bytes, str(more)
-                else:
-                    assert again._info["cached"]
-            else:
-                opened = budget
-                assert g._info["cached"] and g.num_nodes == 50_000
-        assert opened > reserve + 1, "the file opened at the reserve"
-        for budget in (opened + 1, opened + 4096, 2 * opened, 10**9):
+        named = {refused(budget, threads).smallest_budget_bytes for budget in (reserve - 1, reserve, reserve + 1)}
+        assert len(named) == 1, f"the smallest budget of one opening is one: {named}"
+        smallest = named.pop()
+        assert smallest > reserve + 1, "the file opened at the reserve"
+        e = refused(smallest - 1, threads)
+        way = e.ways_forward[0]
+        assert way.python.startswith(call) and way.note == "the smallest budget that works", str(e)
+        assert smallest <= way.needs_bytes and e.smallest_budget_bytes == smallest
+        again = eval(way.python, {"eg": eg})  # noqa: S307 - the way as a user types it
+        assert again._info["cached"] and again.num_nodes == 50_000
+        for budget in (smallest, smallest + 1, 2 * smallest, 10**9):
             assert eg.read(path, **asked, memory=budget, threads=threads, progress=False)._info["cached"]
     assert out.stat().st_mtime_ns == stamp
 

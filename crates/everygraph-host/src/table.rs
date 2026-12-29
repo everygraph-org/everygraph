@@ -13,8 +13,10 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 
 use everygraph_core::{ByteSource, Memory, MemoryKind, NodeArray, NodeId};
+use everygraph_engine::planner::Refusal;
 use everygraph_engine::run::{self, Validity};
-use everygraph_ingest::ids::{Dictionary, DictionaryError, IdColumnType, KeyKind};
+use everygraph_format::container::Container;
+use everygraph_ingest::ids::{Dictionary, DictionaryError, IdColumnType, KeyKind, Named};
 use everygraph_io::table::{Format, TableError, TableWriter, Type, Values};
 use everygraph_kernels::result::{ColumnSpec, Domain, ResultColumnType, is_valid};
 use serde_json::Value;
@@ -30,6 +32,47 @@ enum Kind {
     Unsigned,
     Signed,
     Text,
+}
+
+/// How a column of nodes is written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Form {
+    /// The identifiers of every type.
+    kind: Kind,
+    /// The bytes of the longest name of a type of node; `None` in a graph without.
+    type_name: Option<usize>,
+}
+
+impl Form {
+    /// That of sets of identifiers whose keys are `keys`, read from columns of these types, with
+    /// the names of their types where they have one.
+    fn of<'n>(
+        sets: impl Iterator<Item = (KeyKind, IdColumnType)>,
+        names: impl Iterator<Item = &'n str>,
+    ) -> Self {
+        let kinds = sets.map(|(keys, column)| match (keys, column) {
+            (KeyKind::Integers, IdColumnType::Int { .. }) => Kind::Signed,
+            (KeyKind::Integers, _) => Kind::Unsigned,
+            _ => Kind::Text,
+        });
+        let of_both = |one, other| if one == other { one } else { Kind::Text };
+        Self {
+            kind: kinds.reduce(of_both).unwrap_or(Kind::Text),
+            type_name: names.map(str::len).max(),
+        }
+    }
+
+    fn columns(self, name: &str, nullable: bool) -> Vec<(String, Type)> {
+        let keys = match self.kind {
+            Kind::Unsigned => Type::U64(nullable),
+            Kind::Signed => Type::I64(nullable),
+            Kind::Text => Type::Text(nullable),
+        };
+        let types = self
+            .type_name
+            .map(|_| (of_type(name), Type::Text(nullable)));
+        types.into_iter().chain([(name.to_owned(), keys)]).collect()
+    }
 }
 
 /// The name of the column of the types of the nodes of the column `name`.
@@ -107,58 +150,62 @@ impl Keys {
     }
 }
 
-/// The identifiers of a graph's nodes.
-#[derive(Debug)]
-pub struct Nodes<'a, S> {
-    dictionary: Dictionary<'a, S>,
-    /// How the identifiers of every type are written.
-    kind: Kind,
-    /// The bytes of the longest identifier as text, and of an average one, rounded up;
-    /// for integers, held as numbers, 0 and the longest of a sample.
-    text: OnceCell<(usize, u64)>,
-    /// The bytes of the longest name of a type of node; `None` in a graph without.
-    type_name: Option<usize>,
+/// How the identifiers of a graph are written: what sizes the rows that hold them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IdForm {
+    written: Form,
+    /// The bytes that the longest one takes as text, or the longest name of a type of node, as
+    /// [`Nodes::ids`] holds them; 0 for integers without types, held as numbers.
+    pub longest: usize,
+    /// The characters of an average one as text, rounded up; of integers, the most of a sample.
+    pub average: u64,
 }
 
-impl<'a, S: ByteSource> Nodes<'a, S> {
-    /// Those of `dictionary`.
-    #[must_use]
-    pub fn new(dictionary: Dictionary<'a, S>) -> Self {
-        let kinds = dictionary
-            .sets()
-            .iter()
-            .map(|of| match (of.set().kind(), of.set().column()) {
-                (KeyKind::Integers, IdColumnType::Int { .. }) => Kind::Signed,
-                (KeyKind::Integers, _) => Kind::Unsigned,
-                _ => Kind::Text,
-            });
-        let of_both = |one, other| if one == other { one } else { Kind::Text };
-        Self {
-            kind: kinds.reduce(of_both).unwrap_or(Kind::Text),
-            text: OnceCell::new(),
-            type_name: dictionary.types().map(str::len).max(),
-            dictionary,
-        }
+/// How many times the average identifier the longest one is taken for, before any is read: of the
+/// graphs of names that were measured, 4.3 times in DBLP and 9.7 in the titles of Wikipedia
+/// (`dblp-author-paper`, `wiki-clickstream`). One of 64 KiB is not foreseen, so a refusal that this
+/// decides says that the run may need more ([`IdForm::ahead`]).
+const LONGEST: u64 = 10;
+
+impl IdForm {
+    /// About the form of those of the graph of `file`, before any of them is read; `None` where it
+    /// has no dictionary.
+    pub fn about<S: ByteSource>(file: &Container<S>) -> Option<Self> {
+        let types = Dictionary::types_of(|name| file.find(name)).ok()?;
+        let nodes: u64 = types.iter().map(|of| u64::from(of.nodes)).sum();
+        let bytes: u64 = (types.iter())
+            .map(|of| u64::from(of.nodes) * of.form.average)
+            .sum();
+        let average = bytes.div_ceil(nodes.max(1));
+        let written = Form::of(
+            types.iter().map(|of| (of.form.kind, of.form.column)),
+            types.iter().filter_map(|of| of.name.as_deref()),
+        );
+        let longest = match written.kind {
+            Kind::Text => usize::try_from(LONGEST * average).ok()?,
+            Kind::Unsigned | Kind::Signed => 0,
+        };
+        (!types.is_empty()).then(|| Self {
+            written,
+            longest: longest.max(written.type_name.unwrap_or(0)),
+            average,
+        })
     }
 
-    /// The dictionary of the identifiers.
+    /// `refused`, the refusal of work on identifiers of [`about`](Self::about) this form: where they
+    /// are text, its budgets are the least that it needs.
     #[must_use]
-    pub const fn dictionary(&self) -> &Dictionary<'a, S> {
-        &self.dictionary
+    pub fn ahead(&self, refused: Refusal) -> Refusal {
+        match self.written.kind {
+            Kind::Text => refused.at_least(),
+            Kind::Unsigned | Kind::Signed => refused,
+        }
     }
 
     /// The columns of a table that the column `name` of nodes is, with their types in a file.
     #[must_use]
     pub fn columns(&self, name: &str, nullable: bool) -> Vec<(String, Type)> {
-        let keys = match self.kind {
-            Kind::Unsigned => Type::U64(nullable),
-            Kind::Signed => Type::I64(nullable),
-            Kind::Text => Type::Text(nullable),
-        };
-        let types = self
-            .type_name
-            .map(|_| (of_type(name), Type::Text(nullable)));
-        types.into_iter().chain([(name.to_owned(), keys)]).collect()
+        self.written.columns(name, nullable)
     }
 
     /// The columns of a table that the result column `spec` is, with their types in a file.
@@ -177,39 +224,73 @@ impl<'a, S: ByteSource> Nodes<'a, S> {
         vec![(spec.name.to_owned(), ty)]
     }
 
-    /// The most bytes that a value of a column of nodes takes as text: the longest identifier,
-    /// 0 for integers, held as numbers, or the longest name of a type. Every key is read, once.
+    /// The bytes of the longest name of a type of node; 0 in a graph without.
+    #[must_use]
+    pub fn type_name(&self) -> u64 {
+        self.written.type_name.unwrap_or(0) as u64
+    }
+
+    /// Bytes [`Nodes::ids`] holds for `rows` rows at most.
+    #[must_use]
+    pub fn ids_bytes(&self, rows: usize) -> u64 {
+        let text = size_of::<Option<String>>() + self.longest;
+        let row = match self.written.kind {
+            Kind::Text => text,
+            Kind::Unsigned | Kind::Signed => size_of::<Option<u64>>(),
+        };
+        let of_type = self.written.type_name.map_or(0, |_| text);
+        rows as u64 * (size_of::<Option<u32>>() + row + of_type) as u64
+    }
+}
+
+/// The identifiers of a graph's nodes.
+#[derive(Debug)]
+pub struct Nodes<'a, S> {
+    dictionary: Dictionary<'a, S>,
+    written: Form,
+    form: OnceCell<IdForm>,
+}
+
+impl<'a, S: ByteSource> Nodes<'a, S> {
+    /// Those of `dictionary`.
+    #[must_use]
+    pub fn new(dictionary: Dictionary<'a, S>) -> Self {
+        let sets = dictionary.sets().iter().map(Named::set);
+        let written = Form::of(
+            sets.map(|set| (set.kind(), set.column())),
+            dictionary.types(),
+        );
+        Self {
+            written,
+            dictionary,
+            form: OnceCell::new(),
+        }
+    }
+
+    /// The dictionary of the identifiers.
+    #[must_use]
+    pub const fn dictionary(&self) -> &Dictionary<'a, S> {
+        &self.dictionary
+    }
+
+    /// The columns of a table that the column `name` of nodes is, with their types in a file.
+    #[must_use]
+    pub fn columns(&self, name: &str, nullable: bool) -> Vec<(String, Type)> {
+        self.written.columns(name, nullable)
+    }
+
+    /// The form of the identifiers. Every key that is text is read, once.
     ///
     /// # Errors
     ///
     /// A key could not be read.
-    pub fn longest(&self) -> Result<usize, DictionaryError> {
-        Ok(self.sizes()?.0.max(self.type_name.unwrap_or(0)))
-    }
-
-    /// The bytes of the longest name of a type of node; 0 in a graph without.
-    #[must_use]
-    pub fn type_name(&self) -> u64 {
-        self.type_name.unwrap_or(0) as u64
-    }
-
-    /// The characters of an average identifier as text, rounded up; of integers, the most of
-    /// a sample.
-    ///
-    /// # Errors
-    ///
-    /// As [`longest`](Self::longest).
-    pub fn average(&self) -> Result<u64, DictionaryError> {
-        Ok(self.sizes()?.1)
-    }
-
-    fn sizes(&self) -> Result<(usize, u64), DictionaryError> {
-        if let Some(&sizes) = self.text.get() {
-            return Ok(sizes);
+    pub fn form(&self) -> Result<IdForm, DictionaryError> {
+        if let Some(&form) = self.form.get() {
+            return Ok(form);
         }
         let nodes = self.dictionary.len();
         let (mut longest, mut average) = (0, 0);
-        if self.kind == Kind::Text {
+        if self.written.kind == Kind::Text {
             let mut total = 0;
             for id in 0..nodes {
                 let text = self.text(id)?;
@@ -222,7 +303,11 @@ impl<'a, S: ByteSource> Nodes<'a, S> {
                 average = average.max(self.text(id)?.len() as u64);
             }
         }
-        Ok(*self.text.get_or_init(|| (longest, average)))
+        Ok(*self.form.get_or_init(|| IdForm {
+            written: self.written,
+            longest: longest.max(self.written.type_name.unwrap_or(0)),
+            average,
+        }))
     }
 
     /// The identifier of `id`, as text.
@@ -234,11 +319,11 @@ impl<'a, S: ByteSource> Nodes<'a, S> {
     ///
     /// # Errors
     ///
-    /// As [`longest`](Self::longest).
+    /// As [`form`](Self::form).
     pub fn ids(&self, ids: impl Iterator<Item = Option<u32>>) -> Result<Ids, DictionaryError> {
         let mut buf = Vec::new();
         let ids: Vec<Option<u32>> = ids.collect();
-        let types = self.type_name.map(|_| {
+        let types = self.written.type_name.map(|_| {
             each(&ids, |id| {
                 let name = self.dictionary.type_of(NodeId::new(id))?;
                 Ok(name.unwrap_or_default().to_owned())
@@ -253,7 +338,7 @@ impl<'a, S: ByteSource> Nodes<'a, S> {
                 .map_err(|_| DictionaryError::Corrupt("an integer key that is not 8 bytes"))?;
             Ok(u64::from_be_bytes(bytes))
         };
-        let keys = match self.kind {
+        let keys = match self.written.kind {
             Kind::Unsigned => Keys::Unsigned(each(&ids, &mut integer)?),
             Kind::Signed => Keys::Signed(each(&ids, |id| Ok((integer(id)? ^ SIGN).cast_signed()))?),
             Kind::Text => Keys::Text(each(&ids, |id| self.text(id))?),
@@ -262,22 +347,6 @@ impl<'a, S: ByteSource> Nodes<'a, S> {
             types: types.transpose()?,
             keys,
         })
-    }
-
-    /// Bytes [`ids`](Self::ids) holds for `rows` rows at most.
-    ///
-    /// # Errors
-    ///
-    /// As [`longest`](Self::longest).
-    pub fn ids_bytes(&self, rows: usize) -> Result<u64, DictionaryError> {
-        let row = match self.kind {
-            Kind::Text => size_of::<Option<String>>() + self.sizes()?.0,
-            Kind::Unsigned | Kind::Signed => size_of::<Option<u64>>(),
-        };
-        let of_type = self
-            .type_name
-            .map_or(0, |len| size_of::<Option<String>>() + len);
-        Ok(rows as u64 * (size_of::<Option<u32>>() + row + of_type) as u64)
     }
 }
 
@@ -385,6 +454,37 @@ impl From<DictionaryError> for WriteError {
     }
 }
 
+/// What [`write_rows`] holds beside `nodes`, at the most: a batch of rows, and what its file is
+/// written from.
+///
+/// # Errors
+///
+/// As [`Nodes::form`].
+pub fn written_from<S: ByteSource>(
+    format: Format,
+    nodes: &Nodes<'_, S>,
+    (columns, rows): (&[Column<'_>], usize),
+) -> Result<[(&'static str, u64); 2], DictionaryError> {
+    let most = rows.min(BATCH);
+    let (mut batch, mut longest) = (0, 0);
+    for (_, _, cells) in columns {
+        batch += match cells {
+            Cells::Node(_) => {
+                let ids = nodes.form()?;
+                longest = ids.longest;
+                ids.ids_bytes(most)
+            }
+            _ => (most * size_of::<Option<u64>>()) as u64,
+        };
+    }
+    let of_column = |(name, nullable, cells): &Column<'_>| cells.columns((name, *nullable), nodes);
+    let types: Vec<Type> = (columns.iter().flat_map(of_column))
+        .map(|(_, ty)| ty)
+        .collect();
+    let file = format.bound(&types, rows as u64, BATCH, longest);
+    Ok([("batch of rows", batch), ("buffers of the file", file)])
+}
+
 /// Writes `columns`, of `rows` rows, to `path` in `format`, with the identifiers of `nodes`,
 /// a batch at a time, each held in `memory`. `written` hears of the rows of each batch, and
 /// stops the writing with `false`. Returns the bytes of the file.
@@ -401,14 +501,7 @@ pub fn write_rows<S: ByteSource>(
 ) -> Result<u64, WriteError> {
     let of_column = |(name, nullable, cells): &Column<'_>| cells.columns((name, *nullable), nodes);
     let schema: Vec<_> = columns.iter().flat_map(of_column).collect();
-    let most = rows.min(BATCH);
-    let mut bytes = 0;
-    for (_, _, cells) in columns {
-        bytes += match cells {
-            Cells::Node(_) => nodes.ids_bytes(most)?,
-            _ => (most * size_of::<Option<u64>>()) as u64,
-        };
-    }
+    let [(_, bytes), _] = written_from(format, nodes, (columns, rows))?;
     let _batch = memory
         .reserve("a batch of rows", MemoryKind::Anonymous, bytes)
         .map_err(TableError::Memory)?;

@@ -155,3 +155,39 @@ fn a_title_with_a_mark_of_its_own_is_passed_over_by_the_option_that_is_offered()
         assert_eq!(found.join("/"), edges, "{text}");
     }
 }
+
+/// A line that names the columns is never offered to be passed over with the next line as what
+/// follows it, where each row has a field more than it; and a title of one column over a header
+/// with years is.
+#[test]
+fn the_names_of_the_columns_are_not_passed_over_as_a_title() {
+    let rows = "--skip-lines 1 --header no --source 2 --target 3";
+    let name = "give each column a name in the first line";
+    let [yes, no] = ["yes", "no"].map(|header| format!("--skip-lines 1 --header {header}"));
+    for (n, (text, expected)) in [
+        ("from to\n1 2 0.5\n2 3 0.7\n", vec![name]),
+        ("who whom\nx anna bruno\ny bruno carla\n", vec![rows, name]),
+        (
+            "who\twhom\nRome\tanna\tbruno\nRome\tbruno\tcarla\n",
+            vec![name],
+        ),
+        (
+            "Vendite 2026\nda;a;2025;2026\nanna;bruno;1;2\nbruno;carla;3;4\n",
+            vec![&*yes, &*no],
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let dir = dir("names", &n.to_string());
+        fs::write(dir.join("table.csv"), text).unwrap();
+        let out = run(&dir, &["ingest", "table.csv", "--json"]);
+        assert_eq!(out.status.code(), Some(3), "{text}");
+        let document = document(&out);
+        let ways = document["ways_forward"].as_array().unwrap();
+        let ways: Vec<_> = (ways.iter())
+            .map(|way| way["command"].as_str().or(way["text"].as_str()).unwrap())
+            .collect();
+        assert_eq!(ways, expected, "{text}: {document}");
+    }
+}

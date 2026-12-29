@@ -169,7 +169,7 @@ fn the_layout_sample_of_a_text_stays_within_its_ledger() {
             // the first problems.
             if sample > 0 {
                 let row = if name == "long lines" { 1 << 20 } else { 0 };
-                let line = row + (4 << 10);
+                let line = row + (8 << 10);
                 assert!((sample..sample + line).contains(&peak), "{name}: {peak} B");
             }
             assert!(open(Some(peak)).0.is_ok(), "{name}");

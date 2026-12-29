@@ -380,6 +380,20 @@ def test_a_set_with_an_unknown_node_stops_the_call(small):
     assert g.pagerank(personalize=[known], dry_run=True).to_dict()["parameters"]["personalize"] is True
 
 
+@pytest.mark.parametrize("node", ["zz", 10**9, -1, 2**70, b"\xff", "\udc80"])
+def test_a_node_that_the_graph_does_not_have_ends_the_events_with_its_error(small, node):
+    """An argument that the engine refuses, alone or in a set (`docs/ux-contract.md` G-16)."""
+    _, path = small
+    g = eg.read(path, progress=False)
+    for call in (g.bfs, lambda node, progress: g.pagerank(personalize=[node], progress=progress)):
+        events = []
+        with pytest.raises(eg.UnknownNode) as e:
+            call(node, progress=events.append)
+        assert [event["event"] for event in events] == ["error"]
+        shown = str(node).encode(errors="surrogatepass").decode(errors="replace")
+        assert events[0]["error"] == e.value.to_dict() and e.value.node == shown
+
+
 def test_a_set_of_nodes_is_held_once(tmp_path):
     """The run holds no more beyond its ledger with a set of every node, each given twice,
     than with one node, and the ranks are those of the set."""
@@ -494,7 +508,7 @@ def test_explain_is_the_plan_of_a_dry_run(small, validate):
 def test_a_plan_says_where_its_budget_was_set_and_the_node_as_given(tmp_path, small, monkeypatch):
     # The place to change the budget; the headline gives a node as the call gave it, not by
     # its number in the graph.
-    nx_graph, path = small
+    _, path = small
     read = eg.read(path, out=tmp_path / "g.eg", memory="1GB", progress=False)
     opened = eg.open(tmp_path / "g.eg", memory="1GB")
     fits = lambda plan: repr(plan).splitlines()[1]  # noqa: E731
@@ -504,8 +518,7 @@ def test_a_plan_says_where_its_budget_was_set_and_the_node_as_given(tmp_path, sm
     monkeypatch.setenv("EVERYGRAPH_MEMORY", "2GB")
     assert fits(eg.open(tmp_path / "g.eg").explain("pagerank")).endswith(" of 2.0 GB budget (EVERYGRAPH_MEMORY)")
     # A node whose number in the graph is not its identifier.
-    first = next(iter(nx_graph.nodes()))
-    source = next((n for n in nx_graph.nodes() if opened._native.lookup(n) != n), first)
+    source = next((n for i, n in enumerate(pa.table(opened.nodes())["node"].to_pylist()) if i != n), 0)
     plan = opened.explain("bfs", source=source)
     assert repr(plan).splitlines()[0] == f"Plan for bfs() on g.eg — source {source}"
     assert plan.to_dict()["parameters"]["source"] == source

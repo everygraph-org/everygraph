@@ -169,7 +169,7 @@ fn statistics_that_lie_low_give_a_typed_refusal_or_a_run_within_the_ledger() {
         assert!(accountant.budget.peak() <= ledger, "{}", op.name());
         match out {
             Ok(_) => {}
-            Err(RunError::Kernel(everygraph_kernels::edge_map::Error::Memory(_))) => refused += 1,
+            Err(RunError::BeyondPlan { .. }) => refused += 1,
             Err(e) => panic!("{}: {e}", op.name()),
         }
     }

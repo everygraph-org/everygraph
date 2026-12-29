@@ -283,9 +283,9 @@ fn subject(dir: &Path, i: usize, family: Family) -> Subject {
 }
 
 fn open(path: &Path) -> Result<GraphFile<MmapSource>, FileError> {
-    let (handle, map) = map(path).unwrap_or_else(|e: MapError| panic!("{e:?}"));
-    let disk = Some((path.to_path_buf(), handle));
-    GraphFile::open(map, disk, &Memory::unlimited())
+    let (on, file) = map(path).unwrap_or_else(|e: MapError| panic!("{e:?}"));
+    let disk = Some((path.to_path_buf(), on));
+    GraphFile::open(file, disk, &Memory::unlimited())
 }
 
 fn computed(
@@ -302,8 +302,8 @@ fn computed(
         threads: Some(threads),
         ..Force::default()
     };
-    let memory = Memory::unlimited();
-    let parts = DataParts::of(file, None, call, &memory).map_err(Failure::Parts)?;
+    let mut parts = DataParts::of(file, None, call).map_err(Failure::Parts)?;
+    parts.open(&Memory::unlimited()).map_err(Failure::Parts)?;
     let root = planner::process_ledger(1 << 40, everygraph_io::PAGES).unwrap();
     let mut session = Session::new();
     static MACHINE: OnceLock<Machine> = OnceLock::new();

@@ -42,7 +42,7 @@ pub fn typed<'a>(doc: &mut Value, nodes: impl IntoIterator<Item = (&'a str, Valu
 #[must_use]
 pub fn build(plan: &BuildPlan, site: &BuildSite<'_>, again: &str) -> Value {
     let engine = serde_json::from_str(&plan.to_json(site)).expect("a plan document is JSON");
-    worded(engine, PythonCall::Read(again))
+    worded(engine, PythonCall::Written(again))
 }
 
 /// The engine's plan document `engine`, with its words, for a call asked as `asked`.
@@ -50,7 +50,7 @@ pub fn build(plan: &BuildPlan, site: &BuildSite<'_>, again: &str) -> Value {
 pub fn worded(mut engine: Value, asked: PythonCall<'_>) -> Value {
     let regime = &engine["regime"];
     let ratio = regime["ratio"].as_f64().unwrap_or(0.0);
-    let build = matches!(asked, PythonCall::Read(_));
+    let build = matches!(asked, PythonCall::Written(_));
     let reason = message::regime_because(&regime["because"], ratio, build);
     let read = message::read_because(&regime["read_mode_because"]);
     engine["regime"] = after(&engine["regime"], "name", "reason", reason.into());

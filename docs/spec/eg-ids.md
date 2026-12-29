@@ -85,7 +85,7 @@ The header:
 | 8 | the seed of the hash, `u64` |
 | 4 | `part_bits`, `u32`, at most 16 |
 | 4 | the number of parts, `u32`: `2^part_bits`, or 0 when dense |
-| 16 | zeros |
+| 16 | of a set of bytes (kind 6) from a column of UTF-8 text, the forms whose keys are in lowercase (§ 3): at most four, each as the kind `2 p d 0` or `3 0 0 0`, then zeros; else zeros |
 
 **The graph position** of an id is its place in the order that the header names. It is the id,
 until a set is renumbered (#179), which gives the keys other ids and keeps their positions. A set is
@@ -114,9 +114,11 @@ A key is **normalized** before it is hashed, stored and compared:
   the high half of the first byte zero. It is given back in lowercase, with `0x` where `p` is 1;
 - a UUID: the 16 bytes of its 32 digits. It is given back in lowercase, with its hyphens;
 - base58, of the Bitcoin alphabet: the decoded bytes, one zero byte for each `1` at the start;
-- binary and bytes: the bytes as they are, 65,536 at the most.
+- binary and bytes: the bytes as they are, 65,536 at the most. A text of one of the forms that the
+  header has at its end is in lowercase: a form is there when every identifier of one column of the
+  input had it, beside another column with other identifiers.
 
-So a look-up of a hexadecimal key or a UUID is in any case.
+So a look-up of a hexadecimal key or a UUID is in any case, and one of a text in one of these forms.
 
 ## 4. The hash function of a hashed set
 

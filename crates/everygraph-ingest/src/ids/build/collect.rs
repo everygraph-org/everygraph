@@ -20,8 +20,8 @@ use super::{
 use crate::ids::dense::{DenseBits, Near, SetBytes};
 use crate::ids::hash::{FINE, KeyHash};
 use crate::ids::kind::{
-    IdColumnType, Key, KeyKind, Keys, MAX_FIXED_WIDTH, MAX_KEY_BYTES, check_stored, dense_index,
-    int_code,
+    Forms, IdColumnType, Key, KeyKind, Keys, LONGEST_ADDRESS, Lowercase, MAX_FIXED_WIDTH,
+    MAX_KEY_BYTES, check_stored, dense_index, int_code,
 };
 use crate::ids::lengths::{KeyLengths, KeySketch};
 use crate::ids::scratch::{Reservation, Scratch, Spill, buf, filled};
@@ -179,6 +179,10 @@ pub struct Collector<'a, Sc: Scratch> {
     rooms: Option<Mutex<u64>>,
     /// [`Built::lowered`](super::Built::lowered), from the keys until now.
     lowered: AtomicBool,
+    /// The forms whose keys are put in lowercase, where the kind is [`KeyKind::Bytes`].
+    lowercase: Lowercase,
+    /// What the columns of text have.
+    forms: Forms,
 }
 
 /// The count of the keys of a refused bitmap.
@@ -263,7 +267,14 @@ impl<'a, Sc: Scratch> Collector<'a, Sc> {
             counting: None,
             rooms: None,
             lowered: AtomicBool::new(false),
+            lowercase: Lowercase::default(),
+            forms: Forms::of(kind),
         })
+    }
+
+    /// From here on the keys of the forms `lowercase` are in lowercase.
+    pub(super) fn lower(&mut self, lowercase: Lowercase) {
+        self.lowercase = lowercase;
     }
 
     /// From here on the pass counts the keys of a bitmap that the budget refused.
@@ -679,6 +690,8 @@ impl<'a, Sc: Scratch> Collector<'a, Sc> {
             dense: self.dense.map(DenseBits::settle).transpose()?,
             invalid,
             lowered: self.lowered.into_inner(),
+            lowercase: self.lowercase,
+            of_whole_columns: self.forms.of_whole_columns(),
         })
     }
 }
@@ -802,31 +815,67 @@ impl<'a, Sc: Scratch> Worker<'_, 'a, Sc> {
         columns: &[Keys<'_>],
     ) -> Result<(), DictionaryError> {
         let row = widen(columns.len());
+        let place = |column| Forms::place(column, columns.len());
         for ((column, keys), first) in columns.iter().enumerate().zip(position..) {
             match *keys {
-                Keys::Coded { values, codes } => self.add_coded(column, first, row, *values, codes),
-                Keys::UInt(keys) => self.add_column(first, row, keys.iter().map(|&k| Key::UInt(k))),
-                Keys::Int(keys) => self.add_column(first, row, keys.iter().map(|&k| Key::Int(k))),
+                Keys::Coded { values, codes } => {
+                    self.add_coded((column, place(column)), (first, row), *values, codes)
+                }
+                Keys::UInt(keys) => {
+                    let keys = keys.iter().map(|&k| Key::UInt(k));
+                    self.add_column(first, row, keys, Self::add)
+                }
+                Keys::Int(keys) => {
+                    let keys = keys.iter().map(|&k| Key::Int(k));
+                    self.add_column(first, row, keys, Self::add)
+                }
                 Keys::Bytes { .. } => {
-                    self.add_column(first, row, (0..keys.len()).map(|row| keys.key(row)))
+                    let keys = (0..keys.len()).map(|row| keys.key(row));
+                    let place = place(column);
+                    self.add_column(first, row, keys, |worker, position, key| {
+                        worker.add_text(place, position, key)
+                    })
                 }
             }?;
         }
         Ok(())
     }
 
-    /// Adds `keys`, the first at `position`, each `row` positions after the one before it.
+    /// [`add`](Self::add) of `key`, of the column at `place` of [`Forms`]: what the keys of a
+    /// column of text are says which are put in lowercase.
+    fn add_text(
+        &mut self,
+        place: usize,
+        position: u64,
+        key: Key<'_>,
+    ) -> Result<Added, DictionaryError> {
+        let c = self.collector;
+        if c.column != IdColumnType::Utf8 {
+            return self.add(position, key);
+        }
+        if c.kind == KeyKind::Bytes {
+            c.forms.see(place, key);
+        }
+        let added = self.add(position, key)?;
+        if added == Added::Invalid {
+            c.forms.mark_mixed(place);
+        }
+        Ok(added)
+    }
+
+    /// `add`s `keys`, the first at `position`, each `row` positions after the one before it.
     #[inline]
     fn add_column<'k>(
         &mut self,
         position: u64,
         row: u64,
         keys: impl Iterator<Item = Key<'k>>,
+        add: impl Fn(&mut Self, u64, Key<'k>) -> Result<Added, DictionaryError>,
     ) -> Result<(), DictionaryError> {
         let mut last = None;
         for (key, n) in keys.zip(0..) {
             if last != Some(key) {
-                last = match self.add(position + n * row, key)? {
+                last = match add(self, position + n * row, key)? {
                     Added::Kept => Some(key),
                     Added::Invalid => None,
                 };
@@ -835,13 +884,13 @@ impl<'a, Sc: Scratch> Worker<'_, 'a, Sc> {
         Ok(())
     }
 
-    /// Adds the keys that `codes` names in the dictionary `values` of column `column`, each of
+    /// Adds the keys that `codes` names in the dictionary `values` of column `column`, at `place` of
+    /// [`Forms`], each of
     /// them once: an invalid one at every row that has it, which are as many invalid rows.
     fn add_coded(
         &mut self,
-        column: usize,
-        position: u64,
-        row: u64,
+        (column, place): (usize, usize),
+        (position, row): (u64, u64),
         values: Keys<'_>,
         codes: &[u32],
     ) -> Result<(), DictionaryError> {
@@ -850,7 +899,7 @@ impl<'a, Sc: Scratch> Worker<'_, 'a, Sc> {
         }
         let mut added = std::mem::take(&mut self.coded[column]);
         let done = once(codes, values.len(), &mut added, |n, code| {
-            self.add(position + n * row, values.key(code))
+            self.add_text(place, position + n * row, values.key(code))
         });
         self.coded[column] = added;
         done
@@ -873,16 +922,36 @@ impl<'a, Sc: Scratch> Worker<'_, 'a, Sc> {
     /// Adds a key to the worker's table.
     fn add_hashed(&mut self, position: u64, key: Key<'_>) -> Result<Added, DictionaryError> {
         let c = self.collector;
+        if c.lowercase.is_empty() {
+            self.lowers(c.kind.is_address(), key);
+            return self.add_as_stored(position, key);
+        }
+        let mut lower = [0; LONGEST_ADDRESS];
+        let stored = c.lowercase.key(key, &mut lower);
+        self.lowers(stored != key, key);
+        self.add_as_stored(position, stored)
+    }
+
+    /// Notes that `key`, which is an address, has a letter that is not kept as it is.
+    #[inline]
+    fn lowers(&self, is_address: bool, key: Key<'_>) {
+        let lowered = &self.collector.lowered;
+        if is_address
+            && !lowered.load(Ordering::Relaxed)
+            && matches!(key, Key::Bytes(text) if text.iter().any(u8::is_ascii_uppercase))
+        {
+            lowered.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Adds a key, in the case in which it is stored, to the worker's table.
+    #[inline]
+    fn add_as_stored(&mut self, position: u64, key: Key<'_>) -> Result<Added, DictionaryError> {
+        let c = self.collector;
         let mut copy = [0_u8; MAX_FIXED_WIDTH];
         let Some(norm) = c.kind.normalize(c.column, key, &mut copy) else {
             return Ok(self.invalid(position, key));
         };
-        if matches!(c.kind, KeyKind::Hex { .. } | KeyKind::Uuid)
-            && !c.lowered.load(Ordering::Relaxed)
-            && matches!(key, Key::Bytes(text) if text.iter().any(u8::is_ascii_uppercase))
-        {
-            c.lowered.store(true, Ordering::Relaxed);
-        }
         if let Some(counting) = &c.counting {
             let bit = c.dense_bit(int_code(c.column, key).ok_or(DictionaryError::NotDense)?)?;
             let st = self.held();

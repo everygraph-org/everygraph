@@ -13,7 +13,14 @@ const PURPOSE: &str = "a set of nodes";
 
 /// Nodes by their dense ids, held once in their reservation. A clone is the same list.
 #[derive(Clone)]
-pub struct NodeList(Arc<SegVec<u32>>);
+pub struct NodeList(Ids);
+
+#[derive(Clone)]
+enum Ids {
+    Held(Arc<SegVec<u32>>),
+    /// For a plan alone: the bytes that they would take.
+    Counted(u64),
+}
 
 impl NodeList {
     /// The list `ids`, in its order and with what repeats in it, held in `memory`.
@@ -31,13 +38,23 @@ impl NodeList {
         for id in ids {
             list.try_push(id)?;
         }
-        Ok(Self(Arc::new(list)))
+        Ok(Self(Ids::Held(Arc::new(list))))
     }
 
-    /// Bytes that it holds of its budget.
+    /// A list of `nodes` nodes for a plan alone, which reads none of them: it says the bytes that
+    /// they take, and holds none. It reads as an empty one.
+    #[must_use]
+    pub const fn counted(nodes: u64) -> Self {
+        Self(Ids::Counted(nodes * size_of::<u32>() as u64))
+    }
+
+    /// Bytes that it takes of its budget.
     #[must_use]
     pub fn bytes(&self) -> u64 {
-        self.0.reserved_bytes()
+        match &self.0 {
+            Ids::Held(list) => list.reserved_bytes(),
+            Ids::Counted(bytes) => *bytes,
+        }
     }
 }
 
@@ -45,9 +62,10 @@ impl Deref for NodeList {
     type Target = [u32];
 
     fn deref(&self) -> &[u32] {
-        self.0
-            .as_slice()
-            .expect("the nodes of a call in one segment")
+        match &self.0 {
+            Ids::Held(list) => list.as_slice().expect("the nodes of a call in one segment"),
+            Ids::Counted(_) => &[],
+        }
     }
 }
 
@@ -126,7 +144,7 @@ impl NodeSetBuilder {
                 left &= left - 1;
             }
         }
-        Ok(NodeList(Arc::new(list)))
+        Ok(NodeList(Ids::Held(Arc::new(list))))
     }
 }
 

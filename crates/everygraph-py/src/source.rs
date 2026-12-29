@@ -17,6 +17,12 @@ pub(crate) enum Bytes {
     Read(FileSource),
 }
 
+impl From<MmapSource> for Bytes {
+    fn from(map: MmapSource) -> Self {
+        Self::File(map)
+    }
+}
+
 impl ByteSource for Bytes {
     fn len(&self) -> u64 {
         match self {

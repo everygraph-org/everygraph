@@ -942,7 +942,7 @@ struct Follow {
     /// mapped ([`keeps_rows_from`]).
     mapped: bool,
     /// Whether it asks for the least that holds what the cut counted ([`Followed::counted`]).
-    tight: bool,
+    counted: bool,
 }
 
 /// How a build ends from the least budget it is admitted in ([`from_its_least`]).
@@ -954,6 +954,8 @@ struct Followed {
     /// The least budget that the plan of what its cut counted fits, though the build is not
     /// admitted in it.
     counted: u64,
+    /// The least that it completes in, of those that it follows.
+    completes: u64,
 }
 
 /// Follows the build of `text` as `input` on `host` (P-14, P-22) from the least budget it is
@@ -1010,7 +1012,7 @@ fn from_its_least(
             let fits = points.filter(|&b| b >= budget);
             let fits = fits.map(|b| (b, at(b).fits(), b >= first)).collect();
             let keeps = follow.mapped.then(|| keeps_rows_from(&at, first));
-            let counts = follow.tight.then(|| least_of(0, first, |b| at(b).fits()));
+            let counts = follow.counted.then(|| least_of(0, first, |b| at(b).fits()));
             let of_plan = (keeps.unwrap_or_default(), counts.unwrap_or(first));
             *counted.lock().unwrap() = (fits, of_plan);
         };
@@ -1101,6 +1103,7 @@ fn from_its_least(
         refused,
         keeps,
         counted,
+        completes: budget,
     })
 }
 
@@ -1152,6 +1155,8 @@ struct Row {
     chosen: bool,
     /// Whether the last plan counts no byte that the build does not hold ([`Row::tight`]).
     tight: bool,
+    /// Whether the cut knows how many pairs the in-adjacency has ([`Row::distinct`]).
+    distinct: bool,
     /// Whether the build keeps the rows that it mapped from a budget above the least on.
     mapped: bool,
 }
@@ -1176,6 +1181,7 @@ impl Row {
             guess: None,
             chosen: false,
             tight: false,
+            distinct: false,
             mapped: false,
         }
     }
@@ -1226,6 +1232,13 @@ impl Row {
     /// plan fits, and not in a byte less.
     fn tight(mut self) -> Self {
         self.tight = true;
+        self
+    }
+
+    /// Its pairs are as many as its nodes ask for at the least, in lists of one: the plan of its
+    /// first cut knows what the in-adjacency holds but for the bytes of its lists.
+    fn distinct(mut self) -> Self {
+        self.distinct = true;
         self
     }
 
@@ -1527,8 +1540,9 @@ fn limit_cases() -> Vec<Row> {
         all.push(hub.guessed(rows, blocks));
     }
 
-    // Pairs collapsed or summed whose lists the first cut gives: refused there at most, and
-    // not again once the out-adjacency is written, for what the first cut knew.
+    // Pairs collapsed or summed whose longest list decides at the first cut: refused there at
+    // most, for the in-adjacency has short lists.
+    const IN_LISTS: &[At] = &[Identifiers, Transposed];
     let one_row = || b"1 2\n".to_vec();
     let repeated = || b"1 2\n".repeat(400_000);
     let one_source = move || rows(&mut (1..400_000).map(|i| (0, i)), "");
@@ -1553,11 +1567,16 @@ fn limit_cases() -> Vec<Row> {
         )));
     }
 
+    // Pairs collapsed that all are distinct, on many nodes and in small blocks: the in-adjacency
+    // decides, for it holds the index of the out-adjacency beside its own.
+    let apart = move || rows(&mut (0..1_200_000).map(|i| (i, i + 2_000_000)), "");
+    let apart = Row::new("apart", (4_096, &[1]), IN_LISTS, apart).directed(Collapse);
+    all.push(apart.guessed(1_000, 1).distinct());
+
     // Long lists at the end of the input. One hub binds on any number of threads; eight take
     // more on eight threads, which hash a list each, than on one, where the dictionary's
     // working set can bind instead.
     const LISTS: &[At] = &[Identifiers, Counted];
-    const IN_LISTS: &[At] = &[Identifiers, Transposed];
     for (nodes, pad, (hubs, rows), (block, cores), directed, refused) in [
         (2_000, None, (1, 600_000), (MIB, &[4]), false, LISTS),
         (40_000, None, (1, 400_000), (4_096, &[8]), false, &[Counted]),
@@ -1657,7 +1676,7 @@ fn the_budgets_a_build_names_complete_where_each_part_of_it_decides() {
                     above: 150_000,
                     chosen: row.chosen,
                     mapped: row.mapped && cores == 1,
-                    tight: row.tight,
+                    counted: row.tight || row.distinct,
                 };
                 let followed = from_its_least(&text, &input, row.block, host, follow);
                 let followed = followed.unwrap_or_else(|e| panic!("{what}: {e}"));
@@ -1665,6 +1684,12 @@ fn the_budgets_a_build_names_complete_where_each_part_of_it_decides() {
                 if follow.mapped {
                     // Of the counting pass, and of the one after the cut.
                     assert_eq!(followed.keeps.len(), 4, "{what}");
+                }
+                if row.distinct {
+                    let ledger = |b| everygraph_core::ledger_within(b, 1, FileBytes::NONE);
+                    let [least, needs] = [followed.counted, followed.completes].map(ledger);
+                    let near = needs - needs / 20..needs;
+                    assert!(near.contains(&least), "{what}: {least} counted of {needs}");
                 }
                 if row.tight {
                     let alone =

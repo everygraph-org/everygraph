@@ -45,7 +45,7 @@ enumerations of `docs/ux-contract.md` § 3.6 (`detected.edges`).
 
 `weight=` and `time=` name the weight and time columns (§ 2.6). A column of a text or a table
 is asked for by its name in the header, or by its position from 1; a name that is a number
-wins. A column without a name is `column 3`.
+wins. A column without a name is `column 3`, and so is one whose name has more than 512 bytes.
 
 The options are not in the graph's identity, which keys the stored results; what they make of
 the input is (`eg-container.md` § 6): the number of nodes, the direction, the pairs with the
@@ -128,8 +128,9 @@ Every other kind of identifier is in the order in which the input first names it
 
 - When neither is asked for, they are the first pair of the list of § 2.2 that the names hold, the
   whole names before those that go on; else the first two that have a name. A column without a name,
-  as the index that `to_csv()` of pandas writes first, is an end only when it is asked for by
-  its position. In a table without a header every column counts.
+  as the index that `to_csv()` of pandas writes first, or `Unnamed: 0`, as pandas calls it when it
+  writes that table again, is an end only when it is asked for. In a table without a header every
+  column counts.
 - A column asked for in another role (the weight, the time, the edge type, one to keep) is left
   out of these: with `user,time,item`, `--time time` reads `user` and `item`.
 - When only one of the two is asked for, the other is its counterpart in the pair of names that
@@ -181,14 +182,30 @@ hold. A title is no header and no row: where the first line has one name for sev
 leaves two or more without one, and a later line names every one, the file is refused with the N
 that reads it. A line `sep=;`, which Excel writes for itself, says the separator and is no row.
 
+**A header with one name fewer than the fields of every row**, by the first 100 lines, follows the
+rule of `read.table` in R: the first field of a row is its name. A column without a name is then
+put before those of the header:
+
+- the first fields count up by one from 0 or from 1, over two rows or more: they are the numbers of
+  the rows, as `write.table` of R and `to_string()` of pandas write them. Without names of its own
+  pandas numbers the columns, `0 1`, which is a header where the rows count from 0;
+- the last field of every row is empty: a mark ends each row, and the column without a name is the
+  last;
+- in every other case the file is refused, and so is one of the first form where an end is then a
+  number with a fraction or a date, `from to` over `1 2 0.5`: the name of the weight is the one that
+  is missing. Where no two first fields are the same, `"Mazda RX4"`, the options that read the
+  columns after them are offered. No other option that passes over the names is.
+
 **The fields of a line** are separated by the mark that the caller gives (`separator=` /
 `--separator`: a character, `tab` or `space`), else by the one of tab, comma, semicolon and `|`
 that can separate them: it gives more than half of the first lines two fields or more, and none of
 the first two ends inside a bracket that is closed after it, or inside a text in quotes that starts
-after a blank (`anna bruno "hello, world"`). A tab right after another mark in every line is a blank
-of that mark (`1,<tab>2`). Where none can, they are separated by runs of blanks, and then those at
-the ends of a line are no field. Where blanks are inside brackets too, the file is refused:
-`(1, 2)`, as Python prints a pair, `Boston (MA, USA),Portland (OR, USA)`. A file whose first line is
+after a blank (`anna bruno "hello, world"`). Where every line has a tab right after another mark, and
+no such mark without one, the tab is a blank of that mark (`1,<tab>2`). Where none can, they are
+separated by runs of blanks, and then those at the ends of a line are no field. Where blanks are
+inside brackets too, the file is refused: `(1, 2)`, as Python prints a pair,
+`Boston (MA, USA),Portland (OR, USA)`. So is one where a mark is inside brackets or quotes and
+outside them too, `Acme "Foo, Bar" Inc,Beta`. A file whose first line is
 one of KONECT (`% sym`, `% asym`, `% bip`) is separated by blanks and tabs, whatever else it holds.
 
 Where two marks or more can, or a mark and blanks, one is taken only by a sign, and else the file
@@ -198,7 +215,8 @@ looked at first:
 
 1. The first line names both ends by it: a whole pair of case 1 (`from,to,note`), or the two names
    that `source=` and `target=` ask for.
-2. It is a tab, and every one of the first lines has as many fields: text has few tabs.
+2. It is a tab, and every one of the first lines has as many fields: text has few tabs. Not where
+   each has another mark before its first tab: `Verdi, Inc.,<tab>Bianchi` may be three columns.
 3. It is blanks, against the comma alone, and in every line both ends are integers and another
    field follows: `1 2 a,b`. Where a line has only digits before its first comma, this is a weak
    sign: `333 123 4567,347 765 4321` may be two phone numbers. Against `;` and `|` it is a reason
@@ -262,7 +280,7 @@ chooses one from the sources and targets of the first 100 lines (`docs/api-sketc
 | decimal integers, some negative and some above 2^63 − 1 | text | `Utf8`; the bytes of the text. The summary says why |
 | decimal integers, some of whose digits start with a zero (`00100`, `00`, `-01`; not `0` or `-0`) | text | `Utf8`; the bytes of the text. The summary says why, with the first of them |
 | in one of the two columns, only decimal integers with a fraction of zeros (`10.0`, `10,0`; not `1.000`, which may be a thousand), as pandas writes a column of integers with a missing value | that of the values, with each of these as its integer | as theirs: `10.0` is 10 in both columns, which name the same nodes, also beside a word or `2.5` in the other; the summary says so. One of 2^53 or more may have lost its last digits: the file is refused |
-| anything else | text | `Utf8`; the kind that every identifier of the file has: hexadecimal with one number of digits, in lowercase; UUIDs, in lowercase; base58; else the bytes of the text. The first 4,096 say which one, and a later one of another form makes it the bytes, for all of them: the file is read again |
+| anything else | text | `Utf8`; the kind that every identifier of the file has: hexadecimal with one number of digits, in lowercase; UUIDs, in lowercase; base58; else the bytes of the text, where each form of hexadecimal or UUID that every identifier of one column has is in lowercase, in whichever column it stands. The first 4,096 say which one, and a later one of another form makes it the bytes: the file is read again |
 
 A value after the first lines that does not fit the chosen type is an invalid row (step 1).
 `00100` does not fit an integer type: `00100` and `100` are two identifiers, and one would
@@ -270,7 +288,7 @@ disappear. A Parquet column has a type: its integers have no zeros to lose, and 
 stays text. An empty identifier makes its row one that cannot be read, in a text and in a
 table. The columns of the two ends, and that of a table of nodes, have one type: else 1 and `1`
 would be two nodes, or one. The caller cannot ask for another. A UUID column, of 16 bytes, is
-read as the text of its UUIDs.
+read as the text of its UUIDs, and is refused beside one of 16 bytes that nothing says to be UUIDs.
 
 Of a text the caller can give the type instead (`ids=` / `--ids`: `uint64`, `int64`, `string`). Every
 value is checked against it. An integer type that was given reads `00100` as 100, because the

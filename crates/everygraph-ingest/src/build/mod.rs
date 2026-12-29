@@ -426,8 +426,13 @@ where
         let kind = |at: usize| built.0.get(at).unwrap_or(&built.0[0]).kind();
         let kinds = [kind(0), kind(1)];
         keys.only(kinds);
+        // Text is looked at again without those rows.
+        let again = [0, 1].map(|at| match kinds[at] {
+            KeyKind::Bytes => given[at],
+            kind => Some(kind),
+        });
         drop(built);
-        built = build(kinds.map(Some))?;
+        built = build(again)?;
     }
     let (sets, invalid, lowered) = built;
     if blocks == 0 {
@@ -778,6 +783,7 @@ where
             blocks: widen(input.fingerprints.blocks()),
             block: sizes,
             rows: input.rows,
+            node_rows: input.table.node_rows(),
             rounding: memory.pages().rounding(),
             cache_rows: cx.tuning.cache_rows,
         },

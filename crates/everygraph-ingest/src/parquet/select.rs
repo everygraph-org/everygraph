@@ -276,20 +276,24 @@ pub(super) fn edges(
         return Err(ParquetError::SameColumn(table.name(source)));
     }
     let roles = [table.id(source, "a source")?, table.id(target, "a target")?];
+    let leaves = [
+        table.leaf(source, "a source")?,
+        table.leaf(target, "a target")?,
+    ];
     // The identifiers of two types of node are each of their own type.
-    if options.node_types.is_none() && roles[0] != roles[1] {
-        let typed =
-            |at, role| Ok::<_, ParquetError>((table.name(at), describe(table.leaf(at, role)?)));
+    let is_one_type = roles[0] == roles[1] && leaves[0].is_of_type(leaves[1]);
+    if options.node_types.is_none() && !is_one_type {
+        let [of_source, of_target] = leaves.map(describe);
         return Err(ParquetError::TwoTypes([
-            typed(source, "a source")?,
-            typed(target, "a target")?,
+            (table.name(source), of_source),
+            (table.name(target), of_target),
         ]));
     }
-    for (at, role) in [source, target].into_iter().zip(roles) {
+    for ((at, role), leaf) in [source, target].into_iter().zip(roles).zip(leaves) {
         if ![IdType::Auto, role.ids()].contains(&options.ids) {
             return Err(ParquetError::IdsOfType {
                 column: table.name(at),
-                of: describe(table.leaf(at, "an identifier")?),
+                of: describe(leaf),
             });
         }
     }

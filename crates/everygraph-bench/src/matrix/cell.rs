@@ -27,6 +27,7 @@ use everygraph_engine::planner::{
     self, Force, GraphFacts, Machine, Origin, Plan, Refusal, Regime, Request, WayNote,
 };
 use everygraph_engine::run::{self, Call, Column, FileAdjacency, RunError, Session, Table};
+use everygraph_format::container::Container;
 use everygraph_host::message::{self, PythonCall, refused_document};
 use everygraph_host::{FileError, GraphFile, MapError};
 use everygraph_ingest::graph::Graph;
@@ -186,8 +187,8 @@ fn fail(what: &str, path: &Path) -> impl Fn(&dyn std::fmt::Display) -> String {
     move |e| format!("{at}: {e}")
 }
 
-/// The file at `path`, held open, and its committed part, memory-mapped.
-fn map(path: &Path) -> Result<(File, MmapSource), String> {
+/// The file at `path`, held open, and the commit that it is now, memory-mapped.
+fn map(path: &Path) -> Result<(File, Container<MmapSource>), String> {
     everygraph_host::map(path).map_err(|e| match e {
         MapError::Io(e) => fail("cannot open", path)(&e),
         MapError::Container(e) => fail("cannot read", path)(&e),
@@ -196,14 +197,14 @@ fn map(path: &Path) -> Result<(File, MmapSource), String> {
 
 /// The graph file at `path`, its committed part memory-mapped, opened under `memory`.
 pub(crate) fn open_graph(path: &Path, memory: &Memory) -> Result<Graph<MmapSource>, String> {
-    let (_, map) = map(path)?;
-    Graph::open(map, memory).map_err(|e| fail("cannot open", path)(&e))
+    let (_, file) = map(path)?;
+    Graph::of(file, memory).map_err(|e| fail("cannot open", path)(&e))
 }
 
 fn open(path: &Path, memory: &Memory) -> Result<Opened, String> {
-    let (handle, map) = map(path)?;
+    let (on, file) = map(path)?;
     let file =
-        GraphFile::open(map, Some((path.to_path_buf(), handle)), memory).map_err(|e| match e {
+        GraphFile::open(file, Some((path.to_path_buf(), on)), memory).map_err(|e| match e {
             FileError::Open(e) => fail("cannot open", path)(&e),
             FileError::Io(e) => fail("cannot read", path)(&e),
         })?;

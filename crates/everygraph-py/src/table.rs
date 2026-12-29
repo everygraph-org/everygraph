@@ -21,7 +21,7 @@ use arrow_schema::ffi::FFI_ArrowSchema;
 use arrow_schema::{ArrowError, DataType, Field, Schema, SchemaRef};
 use everygraph_core::{Memory, MemoryError, MemoryKind, NodeArray, Reservation};
 use everygraph_host::message;
-use everygraph_host::table::{Cells, Nodes, Read, WriteError, of_type, write_rows};
+use everygraph_host::table::{Cells, Nodes, Read, WriteError, of_type, write_rows, written_from};
 use everygraph_ingest::ids::DictionaryError;
 use everygraph_io::table::{Format, TableError};
 use everygraph_kernels::result::{First, Validity};
@@ -645,14 +645,13 @@ impl Table {
                     false
                 }
             };
-            write_rows(
-                (&path, format),
-                &nodes,
-                memory,
-                (&columns, self.rows),
-                signal,
-            )
-            .map_err(|e| match e {
+            let rows = (&columns[..], self.rows);
+            let holds = written_from(format, &nodes, rows).map_err(ids)?;
+            let written = self.graph.with_table(&holds, |budget| {
+                let memory = Memory::from(Arc::clone(budget));
+                write_rows((&path, format), &nodes, &memory, rows, signal)
+            })?;
+            written.map_err(|e| match e {
                 WriteError::Table(TableError::Io(e)) => failed(e),
                 WriteError::Table(TableError::Memory(e)) => error::budget(&e, budget).into(),
                 WriteError::Ids(e) => ids(e),

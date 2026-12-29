@@ -29,7 +29,7 @@ use crate::ids::{
     Working, bitmap_limit, bitmap_tried, held_by, resident_least, working_for,
 };
 use crate::table::{BlockSizes, Column, EdgeTable, Edges, SAMPLED_ROWS, Say};
-use crate::text::{IdType, ReaderBytes, SCRATCH_IN_MEMORY, sampled_blocks};
+use crate::text::{IdType, ReaderBytes, SAMPLED, SCRATCH_IN_MEMORY, sampled_blocks};
 
 /// The input as sampled before the build.
 #[derive(Clone, Copy, Debug)]
@@ -60,9 +60,9 @@ pub struct Sample {
     /// What the reader holds beside the build: the names of the input's header, and the
     /// plain copy of a compressed one where that is held in memory.
     pub(crate) reader: ReaderBytes,
-    /// What was held before the build, which its budget holds too: the sample's own buffers
-    /// ([`within`](Self::within)), or what writes the plain copy of a compressed input,
-    /// where that is still to be written.
+    /// What was held before the build, which its budget holds too: what opened the input, or
+    /// what writes the plain copy of a compressed one, or the sample's own buffers
+    /// ([`within`](Self::within)) where these take more.
     pub(crate) before: BuildNeed,
 }
 
@@ -96,6 +96,7 @@ impl Sample {
         let columns = table.columns();
         let name = |column: Option<Column>| column.map(|column| column.name.len());
         let reader = table.holds();
+        let (opening, bytes) = table.opening();
         Self {
             rows,
             node_rows: 0,
@@ -109,7 +110,7 @@ impl Sample {
             sets: Default::default(),
             has_types: columns.node_types.is_some(),
             reader,
-            before: BuildNeed::exact(COPYING, table.copying_bytes() + reader.header),
+            before: BuildNeed::exact(opening, bytes.saturating_add(reader.header)),
         }
     }
 
@@ -142,13 +143,13 @@ impl Sample {
     #[must_use]
     pub fn scratch_in_memory(mut self) -> Self {
         self.reader.scratch.get_or_insert(0);
-        if self.before.name == COPYING {
+        if self.guess {
             let block = self.block;
             let parts = 2 * block.pages;
             // An identifier of 8 bytes for each two bytes of a block.
             let sample = block.memory + block.problems + 4 * block.pages;
             let copying = self.before.least.max(self.reader.header + sample);
-            self.before = BuildNeed::exact(COPYING, copying + parts);
+            self.before = BuildNeed::exact(self.before.name, copying + parts);
         }
         self
     }
@@ -569,12 +570,6 @@ fn often(sorted: &[u64]) -> (Vec<u64>, u64) {
     (often, widen(rest))
 }
 
-/// What [`Sample::within`] reserves: the buffers of a block and the identifiers of the first.
-const SAMPLED: &str = "first rows, read for the plan";
-
-/// The holder of what writes the plain copy of a compressed input.
-const COPYING: &str = "decompression";
-
 /// How often the values of `sorted` are seen; `each` is called with every distinct value.
 fn frequencies(sorted: &[u64], mut each: impl FnMut(u64)) -> Frequencies {
     let mut seen = Frequencies::default();
@@ -774,6 +769,8 @@ pub(super) struct Shape {
     /// What reading a block holds.
     pub(super) block: BlockSizes,
     pub(super) rows: u64,
+    /// Rows of the table of nodes: each names one that may have no edge.
+    pub(super) node_rows: u64,
     /// How the budget's pages round a buffer the build reserves whole pages for.
     pub(super) rounding: Rounding,
     /// Whether the build may keep the mapped rows (`Tuning::cache_rows`).
@@ -862,8 +859,8 @@ pub fn needs(
     ledger: u64,
     rounding: Rounding,
 ) -> BuildNeeds {
-    let found = Found::of(sample, options, rounding, &[]);
-    staged(sample, options, (ledger, rounding), found)
+    let ahead = Dictionary::of(sample, options, rounding, &[]);
+    staged(sample, options, (ledger, rounding), &ahead)
 }
 
 /// The distinct identifiers of a set at a checkpoint of the build that makes it.
@@ -969,8 +966,8 @@ impl Identifiers<'_> {
             },
             ..*sample
         };
-        let found = Found::of(&read, options, self.rounding, self.sets);
-        staged(&read, options, (ledger, self.rounding), found)
+        let dictionary = Dictionary::of(&read, options, self.rounding, self.sets);
+        staged(&read, options, (ledger, self.rounding), &dictionary)
     }
 }
 
@@ -986,25 +983,25 @@ impl SampledIds {
 }
 
 /// What the dictionary of an input holds once built, the page tables of its mapped sections
-/// with it, and what building it needs at the least.
+/// with it, and what building it needs at the least. It follows no budget.
 #[derive(Clone, Copy, Debug, Default)]
-struct Found {
-    /// Whether the input was read, for its first set at the least.
-    read: bool,
+struct Dictionary {
+    /// Whether the input was read, for its first set at the least; else it is as the sample shows.
+    known: bool,
     nodes: u64,
     resident: u64,
     working: Working,
     stored: Stored,
 }
 
-impl Found {
+impl Dictionary {
     /// Of the input of `sample`, whose first sets are `known`, and the others as it says. They
     /// are made one after the other, each beside those before it.
     fn of(sample: &Sample, options: &BuildOptions, rounding: Rounding, known: &[Known]) -> Self {
         let threads = widen(options.threads.get());
         let sets = sample.sets();
         let mut all = Self {
-            read: !known.is_empty(),
+            known: !known.is_empty(),
             resident: if sample.has_types {
                 held_by(sets.len())
             } else {
@@ -1054,7 +1051,7 @@ impl Found {
                 }
             };
             all = Self {
-                read: all.read,
+                known: all.known,
                 nodes: all.nodes.saturating_add(nodes),
                 working: all.working.or(working.beside(all.resident)),
                 resident: all.resident.saturating_add(resident),
@@ -1065,7 +1062,7 @@ impl Found {
     }
 }
 
-/// [`needs`], with what is `found` or known ahead of the identifiers. In the least ledger that
+/// [`needs`], with what the `dictionary` of the input takes. In the least ledger that
 /// holds the build, and in one that does not, it is what the build holds in that least one, the
 /// mapped rows given back; in a larger one it is no less, so that what the plan holds never falls
 /// below what admits it. The items take what the other holders leave of that least.
@@ -1073,9 +1070,9 @@ fn staged(
     sample: &Sample,
     options: &BuildOptions,
     (ledger, rounding): (u64, Rounding),
-    found: Found,
+    dictionary: &Dictionary,
 ) -> BuildNeeds {
-    let given_back = |ledger| staged_in(sample, options, (ledger, rounding), false, found);
+    let given_back = |ledger| staged_in(sample, options, (ledger, rounding), false, dictionary);
     let fits = |needs: &BuildNeeds, ledger| needs.most_held(rounding) <= ledger;
     let (mut below, mut least) = (0, 1);
     while !fits(&given_back(least), least) {
@@ -1089,9 +1086,15 @@ fn staged(
             below = ledger;
         }
     }
-    let mut needs = Some(staged_in(sample, options, (ledger, rounding), true, found))
-        .filter(|kept| ledger > least && fits(kept, ledger))
-        .unwrap_or_else(|| given_back(least));
+    let mut needs = Some(staged_in(
+        sample,
+        options,
+        (ledger, rounding),
+        true,
+        dictionary,
+    ))
+    .filter(|kept| ledger > least && fits(kept, ledger))
+    .unwrap_or_else(|| given_back(least));
     let filling = &mut needs.stages[FILLING];
     let left = least.saturating_sub(filling.held(rounding));
     for items in filling.needs.iter_mut().filter(|n| n.name == ITEMS) {
@@ -1111,7 +1114,13 @@ fn staged_in(
     options: &BuildOptions,
     (ledger, rounding): (u64, Rounding),
     keep: bool,
-    found: Found,
+    &Dictionary {
+        known,
+        nodes,
+        resident,
+        working,
+        stored,
+    }: &Dictionary,
 ) -> BuildNeeds {
     let (threads, graph) = (options.threads.get(), options.graph);
     let events = graph.duplicates == Duplicates::Events;
@@ -1127,17 +1136,12 @@ fn staged_in(
         blocks: sample.blocks,
         block: sample.block,
         rows: sample.rows,
+        node_rows: sample.node_rows,
         rounding,
         cache_rows: TUNING.cache_rows,
     };
-    let Found {
-        nodes,
-        resident,
-        stored,
-        ..
-    } = found;
     // Before the read, the holders that grow with the nodes have no bound.
-    let per_node = if found.read {
+    let per_node = if known {
         BuildNeed::exact
     } else {
         BuildNeed::per_node
@@ -1161,17 +1165,15 @@ fn staged_in(
         0
     };
     let read = shape.sets(threads).saturating_mul(shape.set(0));
-    let Working {
-        collecting,
-        building,
-    } = found.working;
-    let (read, working) = if found.read {
+    let (read, working) = if known {
         // The blocks read are given back. The dictionary's working set is no less than
         // what the read takes on these threads, the blocks and what is collected beside
         // them: a budget named from here reads the input again.
-        (0, read.saturating_add(collecting).max(building))
+        let reading = read.saturating_add(working.collecting);
+        (0, reading.max(working.building))
     } else {
-        (read, collecting.max(building.saturating_sub(read)))
+        let building = working.building.saturating_sub(read);
+        (read, working.collecting.max(building))
     };
     let working = BuildNeed {
         name: RESIDENT,
@@ -1194,14 +1196,14 @@ fn staged_in(
     );
     // The budget that admits the build held the sample or the plain copy first.
     let before = sample.before.least.saturating_add(copy);
-    if !found.read && before > identifiers.held(rounding) {
+    if !known && before > identifiers.held(rounding) {
         identifiers.needs = [sample.before].into_iter().chain(in_memory(copy)).collect();
         identifiers.arrays = 0;
     }
     counting.needs.push(per_node(COUNTS, counts));
     counting.arrays += 2;
     // Before the read, an input that was only guessed at has no items to count on.
-    let sampled = if found.read || !sample.guess {
+    let sampled = if known || !sample.guess {
         shape.items(graph.directed, sample.loops, graph.self_loops)
     } else {
         0
@@ -1643,11 +1645,11 @@ impl Cut<'_> {
 
     /// The least pairs of a directed graph that its items make, and the least that the
     /// longest list of them has: every node is an end of one, but those whose rows are all
-    /// loops, dropped, and a node with an item is the source of one.
+    /// loops, dropped, or of the table of nodes, and a node with an item is the source of one.
     pub(super) fn least_pairs(&self) -> (u64, u64) {
         let items = self.lengths.items();
         let loops = self.shape.rows.saturating_sub(items);
-        let ends = u64::from(self.nodes).saturating_sub(loops);
+        let ends = u64::from(self.nodes).saturating_sub(loops + self.shape.node_rows);
         let sources = match self.lengths {
             Lengths::Counted(counts) => widen(values(counts).filter(|&d| d > 0).count()),
             Lengths::Known(_) | Lengths::Least(_) => ends.div_ceil(2),
@@ -1806,8 +1808,8 @@ mod tests {
             sample.sets[0].lengths = KeyLengths::uniform(nodes, 12);
             let mut options = BuildOptions::new(GraphOptions::default(), threads);
             options.ids.kind = Some(KeyKind::Bytes);
-            let found = Found::of(&sample, &options, Rounding::NONE, &[]);
-            let plan = staged_in(&sample, &options, (1 << 40, Rounding::NONE), false, found);
+            let found = Dictionary::of(&sample, &options, Rounding::NONE, &[]);
+            let plan = staged_in(&sample, &options, (1 << 40, Rounding::NONE), false, &found);
             let mut needs = plan.stages[0].needs.iter();
             let scratch = needs.find(|need| need.name == SCRATCH_IN_MEMORY);
             scratch.unwrap().least

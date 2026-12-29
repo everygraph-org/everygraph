@@ -27,7 +27,9 @@ pub use input::{
     over_input, result_exists, several_in_file, several_nodes, tolerance, two_names_in_file,
     unkept, unknown_in_file, unknown_node, unreadable,
 };
-pub use memory::{Shortfall, budget, budget_above_machine, memory_note, overrun, process};
+pub use memory::{
+    Shortfall, budget, budget_above_machine, memory_note, not_given, overrun, process,
+};
 pub(crate) use plan::{read_because, regime_because, work};
 pub(crate) use warning::read_again;
 pub use warning::{AtCounts, Warning, of_plan};

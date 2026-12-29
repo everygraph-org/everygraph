@@ -134,7 +134,6 @@ fn a_refusal_before_the_first_count_says_both_figures() {
         Surface::Python,
         &Refused {
             document: &doc,
-            held_elsewhere: None,
             operation: "communities",
             graph: "com-orkut.eg",
         },

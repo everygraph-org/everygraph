@@ -337,12 +337,14 @@ Each is written once and holds everywhere. § 3 says only what is particular to 
   negative. A column that mixes negative integers with integers above 2^63 − 1, or that
   has one that starts with a zero (`00100`), gives text, and the summary says why
   (`docs/spec/graph-semantics.md` § 2.3).
-- **Hexadecimal and UUIDs.** When every identifier is hexadecimal with one number of digits,
-  and has a prefix or 16 digits or more, or every one is a UUID, one in two cases is one node.
+- **Hexadecimal and UUIDs.** When every identifier of a column is hexadecimal with one number of
+  digits, and has a prefix or 16 digits or more, or every one is a UUID, one in two cases is one
+  node, whatever the other column has (`wallet,exchange`).
   It comes back in lowercase, with `0x` when the input used a prefix, a UUID with hyphens. Both
   are looked up in any case, and the summary says when some had uppercase letters. A UUID column
-  of Parquet, of 16 bytes, is the same as its text. One identifier of another form leaves all
-  of them as they are written, and so does `ids="string"`. A table of the user's with the same
+  of Parquet, of 16 bytes, is the same as its text. One identifier of another form leaves those of
+  its column as they are written, unless the other column has their form alone, and so does
+  `ids="string"` with all. A table of the user's with the same
   addresses in mixed case (EIP-55) must be put in lowercase before a join.
 - **Two types of node in one table** (ADR 0038), such as users and films that both count
   from 1. `node_types=("user", "film")`, `--node-types user,film`: each column has its own
@@ -374,8 +376,8 @@ Each is written once and holds everywhere. § 3 says only what is particular to 
     in it, unless it is in quotes. In a table whose columns tabs separate, `\t`, `\n`,
     `\r` and `\\` are turned back into what a pipe wrote them for: every node that `run`
     prints is the same node again. In a graph with two nodes for one row, `c\d` and `c\\d`,
-    a table that no pipe wrote (`\\srv\x`: a pipe writes no `\x`), and one whose only column may
-    be the first of a piped one, `c\\d`, stop the call.
+    a table that no pipe wrote (`\\srv\x` in any of its rows: a pipe writes no `\x`), and one
+    whose only column may be the first of a piped one, `c\\d`, stop the call.
 - **Unknown identifiers.** A call about one node raises `UnknownNode`. A call about many
   returns a row of nulls for each unknown one and counts them in `meta["unknown"]`. A set
   that is the input of a calculation (`personalize=`, and the sources of `reach`, planned
@@ -424,7 +426,7 @@ at its first instant, `t <= '2024-03-31'` ends at its last, and `t == d` is insi
 
 | Parameter | Command line | Default | Taken by | Meaning |
 |---|---|---|---|---|
-| `memory` | `--memory SIZE` | the smallest of four fifths of the memory that the process may use (its cgroup or job limit, else the machine's), what the machine has free less 1 GiB for the other programs, and what the limit leaves (`docs/ux-contract.md` P-11) | everything that is planned | The most memory that the engine may own. One call's value limits that call. It does not count what the program around the engine allocates, nor the pages of the graph file that the system maps from disk and can drop at any moment. An operation that cannot fit is refused before it starts, and one that starts stays inside. A budget above all the memory of the machine is an error; one above what is free is honoured, and the plan says so (P-16, P-17). It changes how an operation runs, never its result. |
+| `memory` | `--memory SIZE` | the smallest of four fifths of the memory that the process may use (its cgroup or job limit, else the machine's), what the machine has free less 1 GiB for the other programs, and what the limit leaves (`docs/ux-contract.md` P-11) | everything that is planned | The most memory that the engine may own. One call's value limits that call. It does not count what the program around the engine allocates, nor the pages of the graph file that the system maps from disk and can drop at any moment. An operation that cannot fit is refused before it starts, and one that starts stays inside. The nodes that a call is given are held in its budget, and an open graph in that of the process. A budget above all the memory of the machine is an error; one above what is free is honoured, and the plan says so (P-16, P-17). It changes how an operation runs, never its result. |
 | `threads` | `--threads N` | the physical cores that the process may use | everything that is planned | The most threads. The planner may use fewer: a small graph, or a budget that does not hold them all. It never uses the second hardware thread of a core by itself (ADR 0013). It never changes a deterministic result. |
 | `temp_dir` | `--temp-dir DIR` | the directory of the output file; for an operation that writes no file, the directory of the graph; for a graph in memory, the temporary directory of the system | `eg.read`, `eg.open`, `ingest`; `run` and `export` (planned #247) | The scratch root: where a job makes its hidden directory `.everygraph-ID`. In Python a graph keeps the one that it was read or opened with. Scratch on a file system in memory counts against the budget (P-18). |
 | `dry_run` | `--dry-run` | `False` | the whole-graph algorithms, `ingest`; `eg.read` (planned #464) | Return the `Plan` (§ 3.9), or print it. Run nothing, write nothing. |
@@ -1155,7 +1157,7 @@ class Table:
 | `top(n, by=…)` | The `n` rows with the largest `by`, with a column `rank`. `by` left out: the first rows that the operation declares (`docs/ux-contract.md` § 6.6), which for components and communities are a row for each group. |
 | `sizes()` | For components, core numbers and communities: one row per value with its number of nodes, largest first. |
 | `to_arrow()`, `to_pandas()` | They need `pyarrow` or `pandas`; neither is a dependency of `everygraph`. |
-| `write(path)` | The Python form of `--out`: `.parquet`, `.arrow`, `.csv` or `.json`, by the extension, with no other package. It writes the rows of this table, prints nothing and returns the path. It holds a batch of rows, in the budget that the graph was opened with, so it has no plan. |
+| `write(path)` | The Python form of `--out`: `.parquet`, `.arrow`, `.csv` or `.json`, by the extension, with no other package. It writes the rows of this table, prints nothing and returns the path. It holds a batch of rows and the buffers of the file, in the budget that the graph was opened with, so it has no plan: a budget without room for them is refused once, before the first row. |
 | `on_map()` (planned #76) | `g.map().highlight(t)`, and returns the map. |
 
 **The columns of every table.** `node`, `neighbor`, `source`, `target` and the `parent` of
