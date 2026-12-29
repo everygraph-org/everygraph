@@ -19,6 +19,14 @@ use super::kind::MAX_FIXED_WIDTH;
 use super::*;
 use everygraph_core::Budget;
 
+/// The options of a dictionary of keys of `kind`.
+fn of_kind(kind: KeyKind) -> BuildOptions {
+    BuildOptions {
+        kind: Some(kind),
+        ..BuildOptions::default()
+    }
+}
+
 /// One identifier as the tests hold it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 enum In {
@@ -602,7 +610,7 @@ fn a_stray_key_is_an_invalid_row_of_the_kind_given_and_changes_no_other_node() {
     let built = build_all(
         IdColumnType::Utf8,
         &dirty,
-        BuildOptions::default().with_kind(HEX40),
+        of_kind(HEX40),
         &budget,
         &MemoryScratch,
     );
@@ -618,7 +626,7 @@ fn a_stray_key_is_an_invalid_row_of_the_kind_given_and_changes_no_other_node() {
     let as_text = build_all(
         IdColumnType::Utf8,
         &dirty,
-        BuildOptions::default().with_kind(KeyKind::Bytes),
+        of_kind(KeyKind::Bytes),
         &budget,
         &MemoryScratch,
     );
@@ -643,7 +651,7 @@ fn a_stray_key_is_an_invalid_row_of_the_kind_given_and_changes_no_other_node() {
     let as_text = build_all(
         IdColumnType::Utf8,
         &most,
-        BuildOptions::default().with_kind(KeyKind::Bytes),
+        of_kind(KeyKind::Bytes),
         &budget,
         &MemoryScratch,
     );
@@ -658,7 +666,7 @@ fn a_stray_key_is_an_invalid_row_of_the_kind_given_and_changes_no_other_node() {
         keys: dirty,
         chunk: 100,
     };
-    let options = BuildOptions::default().with_kind(KeyKind::Fixed { width: 3 });
+    let options = of_kind(KeyKind::Fixed { width: 3 });
     assert!(matches!(
         build_set(&source, &options, &budget, &MemoryScratch),
         Err(DictionaryError::Unsupported(_))
@@ -1826,7 +1834,7 @@ fn builds_in_its_least(keys: Vec<In>) -> Result<(), String> {
         keys,
         chunk: 4096,
     };
-    let options = BuildOptions::default().with_kind(KeyKind::Bytes);
+    let options = of_kind(KeyKind::Bytes);
     build_set(&source, &options, &budget, &MemoryScratch)
         .map(|_| ())
         .map_err(|e| format!("in {least:?}: {e}"))
@@ -1981,7 +1989,7 @@ fn a_sketch_of_keys_chosen_against_its_hash_is_not_believed() {
     let n = 75_000;
     let top = |h: u64| h >> 63 == 1;
     let source = Told::new(crafted(n, |h| top(h.hi)), |_| false);
-    let options = BuildOptions::default().with_kind(KeyKind::Bytes);
+    let options = of_kind(KeyKind::Bytes);
     let unlimited = Budget::unlimited();
     let built = build_set(&source, &options, &unlimited, &MemoryScratch).unwrap();
     assert_eq!(built.set.len(), u32::try_from(n).unwrap());
@@ -2021,7 +2029,7 @@ fn a_build_that_fails_after_a_sketch_is_told_the_keys_read() {
     let mut keys = crafted(many, |h| !low(h) && h.lo.trailing_zeros() < 10);
     keys.extend(crafted(few, low));
     let read = lengths_of(&keys).keys();
-    let options = BuildOptions::default().with_kind(KeyKind::Bytes);
+    let options = of_kind(KeyKind::Bytes);
     let believed = Told::new(keys.clone(), |_| false);
     build_set(&believed, &options, &Budget::unlimited(), &MemoryScratch).unwrap();
     let sketch = believed.first();
@@ -2101,7 +2109,7 @@ fn a_build_that_goes_on_with_fewer_threads_holds_the_runs_of_those_alone() {
         reads: 0.into(),
         all: std::sync::Barrier::new(4),
     };
-    let options = BuildOptions::default().with_kind(KeyKind::Bytes);
+    let options = of_kind(KeyKind::Bytes);
     let (budget, scratch) = (Budget::unlimited(), CountingScratch::default());
     let built = build_set(&source, &options, &budget, &scratch).unwrap();
     assert_eq!(built.set.len(), n);
@@ -2384,7 +2392,7 @@ fn the_workers_of_a_bitmap_beyond_its_base_give_their_room_back() {
             all: std::sync::Barrier::new(54),
         };
         // The kind is given: no chunk is read alone to find it.
-        let options = BuildOptions::default().with_kind(KeyKind::Integers);
+        let options = of_kind(KeyKind::Integers);
         let built = build_set(&source, &options, &budget, &MemoryScratch);
         let built = built.map(|b| u64::from(b.set.len()));
         (built, source.blocks.told.told())
@@ -2477,7 +2485,7 @@ fn a_worker_beyond_the_base_keeps_its_room_until_it_ends() {
         go: (Mutex::new(false), std::sync::Condvar::new()),
     };
     let column = IdColumnType::UInt { bits: 64 };
-    let options = BuildOptions::default().with_kind(KeyKind::Integers);
+    let options = of_kind(KeyKind::Integers);
     let collector = Collector::new(
         column,
         KeyKind::Integers,
@@ -2519,7 +2527,7 @@ fn a_worker_beyond_the_base_keeps_its_room_until_it_ends() {
 #[test]
 fn a_thread_that_holds_workers_beyond_the_base_does_not_wait_for_their_room() {
     let budget = Budget::new(64 << 20);
-    let options = BuildOptions::default().with_kind(KeyKind::Integers);
+    let options = of_kind(KeyKind::Integers);
     let column = IdColumnType::UInt { bits: 64 };
     let collector =
         Collector::new(column, KeyKind::Integers, &options, &budget, &MemoryScratch).unwrap();
@@ -2556,9 +2564,7 @@ fn a_thread_that_holds_workers_beyond_the_base_does_not_wait_for_their_room() {
 fn two_threads_that_hold_workers_beyond_the_base_do_not_wait_for_each_other() {
     for _ in 0..20 {
         let budget: &'static Budget = Box::leak(Box::new(Budget::new(64 << 20)));
-        let options = Box::leak(Box::new(
-            BuildOptions::default().with_kind(KeyKind::Integers),
-        ));
+        let options = Box::leak(Box::new(of_kind(KeyKind::Integers)));
         let column = IdColumnType::UInt { bits: 64 };
         let collector: &'static Collector<'static, MemoryScratch> = Box::leak(Box::new(
             Collector::new(column, KeyKind::Integers, options, budget, &MemoryScratch).unwrap(),
@@ -2606,7 +2612,7 @@ fn two_threads_that_hold_workers_beyond_the_base_do_not_wait_for_each_other() {
 #[test]
 fn a_build_whose_sample_does_not_fit_is_told_the_keys_read() {
     let keys: Vec<In> = (0..20_000).map(|i| text(format!("k{i}"))).collect();
-    let options = BuildOptions::default().with_kind(KeyKind::Bytes);
+    let options = of_kind(KeyKind::Bytes);
     let budget = Budget::new(hashed_least(&lengths_of(&keys)).collecting);
     let source = Told::new(keys, |c| !c.likely());
     let failed = build_set(&source, &options, &budget, &MemoryScratch);
@@ -2712,7 +2718,7 @@ proptest! {
             let pad = if key < long { pad } else { 0 };
             text(format!("{:0>w$}", key, w = width + pad))
         };
-        let options = BuildOptions::default().with_kind(KeyKind::Bytes);
+        let options = of_kind(KeyKind::Bytes);
         let source = Told::new((0..2 * n).map(name).collect(), |_| false);
         build_set(&source, &options, &Budget::unlimited(), &MemoryScratch).unwrap();
         let collected = source.first();
@@ -2757,7 +2763,7 @@ proptest! {
             }
             In::Bytes(bytes)
         };
-        let options = BuildOptions::default().with_kind(KeyKind::Bytes);
+        let options = of_kind(KeyKind::Bytes);
         let source = Told::new((0..n + n / 2).map(name).collect(), |_| false);
         let lengths = lengths_of(&source.keys.keys);
         let unknown = build::Sampled::Unknown;
@@ -2811,7 +2817,7 @@ fn a_dictionary_in_scratch_held_in_memory_builds_in_what_is_planned() {
             keys: read,
             chunk: 1000,
         };
-        let options = BuildOptions::default().with_kind(KeyKind::Bytes);
+        let options = of_kind(KeyKind::Bytes);
         for threads in [1, 2, 4, 8] {
             let files = Stored::ahead(&lengths, None, (reads, threads));
             let planned = files.building + least.collecting.max(least.building);
@@ -2853,7 +2859,7 @@ fn a_worker_without_room_for_its_next_run_goes_on_with_one_returned() {
         let budget = Arc::new(Budget::new(64 << 20));
         let memory = Memory::from(Arc::clone(&budget));
         let scratch = InMemory::new(&MemoryScratch, Some(&memory));
-        let options = BuildOptions::default().with_kind(KeyKind::Bytes);
+        let options = of_kind(KeyKind::Bytes);
         let mut collector = Collector::new(
             IdColumnType::Utf8,
             KeyKind::Bytes,

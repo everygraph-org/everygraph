@@ -165,13 +165,6 @@ impl BuildOptions {
         self.order = order;
         self
     }
-
-    /// These options with the kind given instead of detected.
-    #[must_use]
-    pub fn with_kind(mut self, kind: KeyKind) -> Self {
-        self.kind = Some(kind);
-        self
-    }
 }
 
 /// What takes the batches of a chunk ([`KeySource::read_chunk`]).

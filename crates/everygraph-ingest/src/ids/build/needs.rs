@@ -1056,7 +1056,10 @@ mod tests {
             budget: everygraph_core::Budget::unlimited().with_pages(PAGES),
             largest: AtomicU64::new(0),
         };
-        let options = BuildOptions::default().with_kind(KeyKind::Bytes);
+        let options = BuildOptions {
+            kind: Some(KeyKind::Bytes),
+            ..BuildOptions::default()
+        };
         let built = super::super::build_set(&Many, &options, &ranges, &MemoryScratch);
         assert_eq!(built.unwrap().set.len(), 50_000);
         let (keys, records) = (50_000, 50_000 * 8);

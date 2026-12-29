@@ -217,7 +217,7 @@ impl Case {
         let mut options = BuildOptions::new(graph, threads(1));
         options.in_adjacency = self.in_adjacency;
         if matches!(self.names, Names::Text { .. }) {
-            options.ids = options.ids.with_kind(KeyKind::Bytes);
+            options.ids.kind = Some(KeyKind::Bytes);
         }
         let input = input_of(&text, self.block, options);
         (text, input)
@@ -1181,7 +1181,7 @@ impl Row {
     /// Its identifiers are text, whatever they look like.
     fn text_ids(mut self) -> Self {
         use everygraph_ingest::ids::KeyKind;
-        self.options.ids = self.options.ids.with_kind(KeyKind::Bytes);
+        self.options.ids.kind = Some(KeyKind::Bytes);
         self
     }
 

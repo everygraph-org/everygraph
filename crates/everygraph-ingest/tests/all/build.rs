@@ -93,7 +93,7 @@ impl Run<'_> {
         options.in_adjacency = self.in_adjacency;
         if self.ids == IdType::String {
             // Text that looks like integers is kept as text, as `--ids string` does.
-            options.ids = options.ids.with_kind(KeyKind::Bytes);
+            options.ids.kind = Some(KeyKind::Bytes);
         }
         let unfinished = build_tuned(
             &reader,
@@ -2205,7 +2205,8 @@ fn widths_the_header_cannot_store_are_refused_before_a_key_is_read() {
     )
     .unwrap();
     for (column, kind) in refused {
-        let options = ids::BuildOptions::default().with_kind(kind);
+        let mut options = ids::BuildOptions::default();
+        options.kind = Some(kind);
         let built = build_set(&Unread(column), &options, &budget, &MemoryScratch);
         assert!(unsupported(built.map(|_| ())), "{kind:?}");
         let collector = Collector::new(column, kind, &options, &budget, &MemoryScratch);
