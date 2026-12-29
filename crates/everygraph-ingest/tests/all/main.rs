@@ -25,6 +25,7 @@ mod read_back;
 mod records;
 mod resume;
 mod retention;
+mod separators;
 mod spreadsheet;
 #[path = "../support/mod.rs"]
 mod support;

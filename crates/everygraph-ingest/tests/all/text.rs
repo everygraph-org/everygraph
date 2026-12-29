@@ -824,12 +824,12 @@ fn two_kinds_of_node_are_read_when_a_prefix_tells_them_apart() {
     let (layout, rows, _) = read(b"% bip\n0 -0\n0 -1\n1 -1\n1 -0\n", &TextOptions::default());
     assert_eq!(layout.ids, IdType::String);
     assert_eq!((&*rows[0].0, &*rows[0].1), ("0", "-0"));
-    let early: String = (1..=120).map(|i| format!("{i},-{i}\n")).collect();
-    let text = format!("% bip\n{early}0,-0\n");
+    let early: String = (1..=120).map(|i| format!("{i} -{i}\n")).collect();
+    let text = format!("% bip\n{early}0 -0\n");
     let (_, rows, _) = read(text.as_bytes(), &TextOptions::default());
     assert_eq!((&*rows[120].0, &*rows[120].1), ("0", "-0"));
     // An empty field says nothing of its column, and is what is wrong with its row.
-    let text = format!("1,f1\n,f2\n{},f1\n", "2,f2\n".repeat(120));
+    let text = format!("1 f1\n\"\" f2\n{}\"\" f1\n", "2 f2\n".repeat(120));
     let reader = open(&text, IdType::Auto).unwrap();
     let Err(TextError::InvalidRows(summary)) = reader.read(|b| b.len()) else {
         panic!("empty identifiers are read");

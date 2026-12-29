@@ -173,27 +173,47 @@ that reads it. A line `sep=;`, which Excel writes for itself, says the separator
 
 **The fields of a line** are separated by the mark that the caller gives (`separator=` /
 `--separator`: a character, `tab` or `space`), else by the one of tab, comma, semicolon and `|`
-that can separate them: it gives more than half of the first lines two fields or more, whatever
-their number. Where none can, they are separated by runs of blanks, and then those at the ends of
-a line are no field.
+that can separate them: it gives more than half of the first lines two fields or more, and none of
+the first two ends inside a bracket that is closed after it. Where none can, they are separated by
+runs of blanks, and then those at the ends of a line are no field. A file whose first line is one
+of KONECT (`% sym`, `% asym`, `% bip`) is separated by blanks and tabs, whatever else it holds.
 
-Where two marks or more can, one is taken only with a proof, and else the file is refused, with
-every one of them: a refusal costs one more command, and the wrong mark makes a wrong graph with
-nothing said. A proof counts when it holds for one mark alone:
+Where two marks or more can, or a mark and blanks, one is taken only by a sign, and else the file
+is refused, with every one of them: a refusal costs one more command, and the wrong mark makes a
+wrong graph with nothing said. A sign decides when it holds for one mark alone. The strong ones are
+looked at first:
 
-- by another mark than the comma, every comma is in a number, and none is in one of the two ends,
-  but that of an integer with a fraction of zeros (`10,0`): `anna;bruno;1,50`. `1,5;2,5` proves
-  nothing;
-- the first line names both ends by it: a whole pair of case 1 (`from,to,note`), or the two names
-  that `source=` and `target=` ask for;
-- it is a tab, and every one of the first lines has as many fields: text has few tabs.
+1. The first line names both ends by it: a whole pair of case 1 (`from,to,note`), or the two names
+   that `source=` and `target=` ask for.
+2. It is a tab, and every one of the first lines has as many fields: text has few tabs.
+3. It is blanks, against the comma alone, and in every line both ends are integers and another
+   field follows: `1 2 a,b`. Where a line has only digits before its first comma, this is a weak
+   sign: `333 123 4567,347 765 4321` may be two phone numbers. Against `;` and `|` it is a reason
+   to refuse.
+4. It is no comma, every comma is in a number by it, and none is in one of the two ends, but that
+   of an integer with a fraction of zeros (`10,0`): `anna;bruno;1,50`. `1,5;2,5` shows nothing.
 
-The name of one end proves nothing, nor `weight` or `time`: `Date, Time` may be the name of one
-column. Nor does it that one mark gives every line as many fields: one malformed row of the other
+The weak ones decide only where no mark has a strong one:
+
+5. It is the only mark in the first line, and more than half of the lines have as many fields by it
+   as the first: `Payer;Payee;Note` over notes with commas. It does not count where the first line
+   may be a title, `Payments, December 2026`: it has two fields, or another number than the second
+   line, and another mark gives more than half of the lines after it one number of fields.
+6. It is blanks, and sign 4 holds for them: `anna bruno 1,50`. `Via Roma 12,45` has the same form,
+   so a file with this sign for blanks and sign 5 for the comma is refused.
+
+The name of one end is no sign, nor `weight` or `time`: `Date, Time` may be the name of one
+column. Nor is it one that a mark gives every line as many fields: one malformed row of the other
 would then choose it. Blanks are in names too, so they count beside a mark only where the first
 line and more than half of the lines have one number of fields between them, and no tab does the
-same: with one of these proofs (`anna bruno 1,50`), or where no mark does that, and then the file
-is refused with the mark and with blanks.
+same: with a sign, or where no mark does that.
+
+Two forms are read wrongly, with nothing said but the first row in the summary: `anna bruno a,b`
+in every row without a header is split at the comma, and a tab after another mark (`1,<tab>2`) is
+the one that is taken, so that the mark stays in the name. `separator=` reads both.
+
+Between blanks, a last field that starts with `{` goes on to the `}` that ends its line: NetworkX
+writes the attributes of an edge so (`1 2 {'weight': 3, 'year': 2020}`), as many as that edge has.
 
 Every row has as many fields as the header, or without one as the first row; a list of neighbours
 (`a,b,c`, `b,c`) has rows of different lengths, and is refused for that.

@@ -1476,7 +1476,7 @@ fn direction_is_inferred_from_a_comment_and_the_column_names() {
         (true, DirectedFrom::Caller)
     );
     assert_eq!(
-        infer_direction(&layout("% asym\na,b"), None),
+        infer_direction(&layout("% asym\n3 4"), None),
         (true, DirectedFrom::Comment("% asym"))
     );
 }

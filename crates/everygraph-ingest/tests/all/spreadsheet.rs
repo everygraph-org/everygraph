@@ -220,8 +220,6 @@ fn a_separator_is_asked_for_or_written_or_found_beside_decimal_commas() {
         // Every row has a field more than the first line, or half of them have.
         (longer, b",;"),
         ("a,b,x;y\nc,d,z;w, v\ne,f,x;y\ng,h,z;w, v\n", b",;"),
-        // A tab that is not in every row may be in a value.
-        ("Da,A,Nota\na,b,x\ty\nb,c,z\tw\n", b"\t,"),
         // Blanks make a table where the comma makes rows of several lengths.
         ("a 1,2\nb 1,2,3\nc 1,2,3,4\n", b", "),
         ("one two note\na b x,y\nc d z,w\n", b", "),
@@ -236,8 +234,6 @@ fn a_separator_is_asked_for_or_written_or_found_beside_decimal_commas() {
         });
         assert_eq!(found, marks.collect::<Vec<_>>(), "{text}");
     }
-    let (edges, _) = rows("anna bruno 1,50\nbruno carla 2,75\n", &auto);
-    assert_eq!(edges[0], "anna>bruno");
     // The caller is before the line of Excel, which is no row either way.
     let asked = with(|o| o.delimiter = Delimiter::Byte(b','));
     let (edges, _) = rows("sep=;\n1,2\n", &asked);
@@ -251,15 +247,16 @@ fn a_separator_is_asked_for_or_written_or_found_beside_decimal_commas() {
 }
 
 proptest! {
-    /// A table by one mark, whose header says no pair, and whose cells have other marks beside
+    /// A table by one mark or by blanks, whose header says no pair, and whose cells have other marks beside
     /// the ends or in them: its edges, or a refusal that names the mark. Never another graph.
     #[test]
     fn another_mark_in_the_cells_never_makes_another_graph(
-        mark in 0..3_usize,
+        mark in 0..4_usize,
         columns in 2..5_usize,
         cells in proptest::collection::vec("[a-c]{1,2}|[0-9]{1,2}|[ab] ?[,;|] ?[a-c0-9]|[0-9][,;|][0-9]", 5..40),
     ) {
-        let mark = [",", ";", "|"][mark];
+        let mark = [",", ";", "|", " "][mark];
+        let name = if mark == " " { "space" } else { mark };
         let cells: Vec<_> = cells
             .iter()
             .map(|cell| if cell.contains(mark) { "x" } else { cell })
@@ -283,7 +280,7 @@ proptest! {
         match TextReader::open_within(source, &options, &Memory::unlimited()) {
             Ok(_) => prop_assert_eq!(rows(&text, &options).0, expected, "{}", text),
             Err(TextError::UnclearSeparator(marks)) => {
-                prop_assert!(marks.contains(&Delimiter::named(mark).unwrap()), "{}", text);
+                prop_assert!(marks.contains(&Delimiter::named(name).unwrap()), "{}", text);
             }
             Err(error) => prop_assert!(false, "{}: {:?}", text, error),
         }

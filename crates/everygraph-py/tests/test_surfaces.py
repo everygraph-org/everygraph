@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import bz2
 import collections
+import csv
 import gzip
 import json
 import lzma
@@ -25,6 +26,7 @@ import shutil
 import subprocess
 import tempfile
 
+import networkx as nx
 import pyarrow as pa
 import pyarrow.ipc
 import pytest
@@ -689,3 +691,38 @@ def test_a_result_of_a_replaced_file_is_not_kept_in_the_one_that_replaced_it(tmp
     again = eg.open(tmp_path / "g.eg").pagerank(progress=False)
     assert again.meta["cached"] is True
     assert first(again) == {"node": "a", "pagerank": pytest.approx(0.25676, abs=5e-6)}
+
+
+@pytest.mark.parametrize("nodes", [[1, 2, 3], ["anna", "bruno", "carla"]])
+@pytest.mark.parametrize(
+    "attributes",
+    [[], ["weight"], ["weight", "year"], ["weight", "year", "note"], None],
+)
+def test_an_edge_list_of_networkx_gives_its_edges(tmp_path, nodes, attributes):
+    """As `write_edgelist` writes it, each edge with these attributes, or with another number of
+    them (`None`)."""
+    values = {"weight": 1.5, "year": 2020, "note": "a, b; {c} | d"}
+    a, b, c = nodes
+    written = nx.DiGraph()
+    for number, ends in enumerate([(a, b), (b, c), (c, a), (a, c)]):
+        names = list(values)[:number] if attributes is None else attributes
+        written.add_edge(*ends, **{name: values[name] for name in names})
+
+    def edges(name, **asked):
+        eg.read(tmp_path / name, out=tmp_path / f"{name}.eg", directed=True, progress=False, **asked)
+        out = command(tmp_path, "export", f"{name}.eg", "--out", f"{name}.edges.csv")
+        assert out.returncode == 0, out.stderr
+        return sorted(csv.reader((tmp_path / f"{name}.edges.csv").open(newline="")))[:-1]
+
+    expected = sorted([str(source), str(target)] for source, target in written.edges())
+    nx.write_edgelist(written, tmp_path / "blanks")
+    assert edges("blanks") == expected
+    if attributes is None:
+        # By a comma its rows are of different lengths.
+        return
+    for name, mark in [("commas", ","), ("tabs", "\t")]:
+        nx.write_edgelist(written, tmp_path / name, delimiter=mark)
+        assert edges(name) == expected
+    if attributes == ["weight"]:
+        nx.write_weighted_edgelist(written, tmp_path / "weights")
+        assert edges("weights", weight=3) == expected

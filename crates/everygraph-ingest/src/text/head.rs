@@ -2,7 +2,7 @@
 
 //! The head of a text: the lines before its header or its first row.
 
-use super::format::konect;
+use super::format::{is_konect, konect};
 use super::parse::{EXCERPT, each_field, is_blank, is_empty};
 use super::{Comments, Compression, Delimiter, Direction, TextOptions, find};
 
@@ -19,7 +19,8 @@ pub(super) struct Head {
     skip: u64,
     /// Whether lines that start with `#` or `%` are comments.
     comments: bool,
-    /// The separator: the one asked for, else the one that Excel wrote in the first line.
+    /// The separator: the one asked for, else the one that the first line says, of Excel or of
+    /// KONECT.
     pub(super) delimiter: Delimiter,
     /// Whether the start of the text is inside a comment, longer than all that is looked at.
     within: bool,
@@ -96,7 +97,11 @@ impl Head {
             let start = &line[..line.len().min(EXCERPT)];
             self.first = Some(String::from_utf8_lossy(start).into_owned());
         }
-        // KONECT says it on the first line of a file.
+        // KONECT writes blanks and tabs in one row: both separate its fields.
+        if self.lines == 0 && self.delimiter == Delimiter::Auto && is_konect(line) {
+            self.delimiter = Delimiter::Whitespace;
+        }
+        // It says the direction on the first line of a file too.
         self.direction = (self.direction)
             .or_else(|| (self.lines == 0).then(|| of_konect(line)).flatten())
             .or_else(|| of_snap(line));
