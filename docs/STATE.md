@@ -29,22 +29,27 @@ comparisons once, at the end (#100).
 - **The blocks before the trial of the package** (`docs/ROADMAP.md`, "The queues"): a pull request
   takes one mechanism from every issue that has some. At least two of the four themes are of these.
   - *A budget that is named always works* (#298, #874, #1022, #1027; `everygraph-engine`). What a plan
-    counts is in (#1182). The second pull request, on the branch `874-opening-a-graph-is-refused-once`,
-    is the strong components, Python, #874 and #1027, with the mutants of `planner/build` before and
-    after the table that took the place of 21 tests. The third is the disk (#1022).
-  - *Text and identifiers* (`everygraph-ingest`): #1142, PR #1180, one round of fixes (7 must-fixes);
-    then #984 on the branch made from it.
-  - *Results and options*: #1024 is done. #1178, PR #1184: `degrees` in each direction, an error that
-    names its file, and two bugs of a file that lost its newest commit.
-  - *The trial on three systems*: #852, draft PR #1183. The default budget leaves 25 MB to the rest of
-    the machine, and the system then swaps out up to 3 GB of another program. It will leave what the
-    system needs. #450 is last.
+    counts is in (#1182). PR #1187, one round of fixes (4 must-fixes: budgets named that then do not
+    work): one refusal for an opening, from Python too (#874, parts of #298, #1022 and #1027); the
+    mutants of `planner/build` still run for it. The third pull request is the disk (#1022; its design
+    is `scratch/lane298/disk-design.txt`).
+  - *Text and identifiers* (`everygraph-ingest`): #1142, PR #1180, the last fix: the separator of a
+    table is taken only on signs in an order, or the file is refused with a command that reads it. About
+    80 real forms of tables become a test (`scratch/window/tables1180`). Then #984 on the branch made
+    from it: it changes the format to 0.3, and the files of `data/` are built again once, after #839.
+  - *Results and options* is done (#1024, #1178).
+  - *The trial on three systems*: #852, PR #1183, one round of fixes: the default budget leaves 1 GiB
+    to the rest of the machine; the evidence under a limit with swap allowed, and the figures of Windows
+    and macOS, are measured again. #450 is last.
   - Then *columns and values* (#839, U+FFFD of #837) and #1025.
 - **The format is 0.2** (#1170), and the files of `data/` are all in it. The next time that the format
   changes: `scratch/window/again5.sh`, with the program of before in `scratch/rebuild-old`. The times
   of the check of the blocks on a quiet host are a box of #100: the branch `measure-blocks` and
   `scratch/blocks-data` stay for it.
-- **#1047** is open for its box of mutants only; then #1124, the two bugs of the map.
+- **#1047** is open for its box of mutants only. #1124, the two bugs of the map, is PR #1188 (map
+  format 0.3), one round of fixes (2 must-fixes).
+- **#1125** (the command line to download) is on the branch `1125-a-person-downloads-the-command-line`:
+  nothing of it publishes, and the upload and the attestation stay off.
 - **#838** is open for one time only (strong components), a `time` job of the queue.
 - **#866:** the slow tests, which set the length of every gate, when their crates are free.
 - **#1134** (its rule is in `dev`): com-friendster at three budgets is measured
@@ -57,20 +62,20 @@ comparisons once, at the end (#100).
 - **The graph files of `scratch/lane1134/data-old`** have the format before #1154, for the two `time`
   jobs of #1134.
 - **The long queue** (`tools/longrun.sh`, the unit `everygraph-queue`; `scratch/longrun/queue` and
-  `results.txt`): `sizes` and three `time` jobs. On 28 December `matrix
-  validation` (875 cells), `sizes` and the planner's builds were green. The mutants of the map are
-  done: 433 missed of 5,806, in a comment of #1047.
-- **Red:** nothing. `main` is at #1181. GitHub gives the macOS job no machine now and then.
+  `results.txt`): the seeded oracle and three `time` jobs. On 28 December `matrix validation` (875
+  cells), `sizes` and the planner's builds were green, and `sizes` again on the 29th. The mutants of the
+  map are done: 433 missed of 5,806, in a comment of #1047.
+- **Red:** nothing. `main` is at #1186. GitHub gives the macOS job no machine now and then.
 
 ## What a session must know
 
 - **Memory of a lane:** 12G for a build, 16G for its gate, 20G for the merge gate. When the compile
-  cache holds nothing of a change, `everygraph-community` takes 3.4 GB in each of three forms at
-  once. The cache's server is the unit `everygraph-sccache`: when a command has started it, it
-  compiles inside that command's limit (`scratch/window/sccache-own.sh` moves it). The crate with the feature
-  `arms` takes 4.7 GB for one compile, and nextest makes two at once. All that runs is under one
-  cap (`tools/bound.sh`); on Linux 7.0 the kernel often ends two processes for one (the header of
-  the script): look there before this host changes its kernel.
+  cache holds nothing of a change, `everygraph-community` takes 3.4 GB in each of three forms at once.
+  The cache's server is the unit `everygraph-sccache`: when a command has started it, it compiles inside
+  that command's limit (`scratch/window/sccache-own.sh` moves it). The crate with the feature `arms`
+  takes 4.7 GB for one compile, and nextest makes two at once. All that runs is under one cap
+  (`tools/bound.sh`); on Linux 7.0 the kernel often ends two processes for one (the header of the
+  script): look there before this host changes its kernel.
 - **The graph files of `data/` are read-only** (`docs/WORKER.md` § 4): a trial works on a
   copy.
 - **`main`** follows a CI run on `dev` with a green `ci-ok` at the next merge (`tools/promote.sh`).

@@ -296,9 +296,9 @@ fn a_compaction_that_fails_leaves_no_file_or_the_whole_copy() {
 /// is swept over every write of [`work`]. The promise is "never a silent mix": the file
 /// as a crash leaves it reads as one whole commit, or a reader reports the damage
 /// (opening refuses or falls back, or a deep `verify` finds a problem or a lost
-/// generation). One loss is not detected: a lost header block write of the last commit,
-/// after the sync that acknowledged it, leaves the previous commit whole, and the file
-/// reads as that commit (spec § 8, "A lost write").
+/// generation). A lost header block write of the last commit, after the sync that
+/// acknowledged it, leaves the previous commit whole: `verify` finds the table of the lost one
+/// (spec § 8, "A lost write").
 #[test]
 fn a_write_lost_after_its_sync_is_reported_or_leaves_one_whole_commit() {
     let mut states = Vec::new();
@@ -328,29 +328,27 @@ fn a_write_lost_after_its_sync_is_reported_or_leaves_one_whole_commit() {
             }
         };
         let report = verify(&source, Depth::Deep, &Memory::unlimited()).unwrap();
-        if file.recovered_from().is_some() || report.lost_generation.is_some() {
+        if file.recovered_from().is_some() {
             paths.insert("open fell back".to_owned());
+            continue;
+        }
+        if report.lost_generation.is_some() {
+            paths.insert("header lost: verify names the lost commit".to_owned());
             continue;
         }
         if !report.is_intact() {
             paths.insert("verify found damage".to_owned());
             continue;
         }
-        let seen = state(&file);
-        assert!(states.contains(&seen), "k = {k}: a silent mix {seen:?}");
-        if Some(&seen) == states.last() {
-            paths.insert("lost in bytes the last commit does not use".to_owned());
-            continue;
-        }
-        let header_only = durable.len() == last.len() && durable[8192..] == last[8192..];
-        assert!(
-            header_only,
-            "k = {k}: the file reads as an older commit, silently"
+        assert_eq!(
+            Some(&state(&file)),
+            states.last(),
+            "k = {k}: the file reads as another state, silently"
         );
-        paths.insert("header lost: older commit, silently".to_owned());
+        paths.insert("lost in bytes the last commit does not use".to_owned());
     }
     report("lost write", usize::try_from(ops).unwrap(), &paths);
-    assert!(paths.contains("header lost: older commit, silently"));
+    assert!(paths.contains("header lost: verify names the lost commit"));
     assert!(paths.contains("verify found damage"));
 }
 

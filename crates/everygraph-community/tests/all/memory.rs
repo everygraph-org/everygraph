@@ -230,6 +230,7 @@ fn a_run_holds_what_its_entry_declares() {
                 directed: false,
                 in_lists: false,
                 weighted,
+                repeats: false,
                 workers: threads as u64,
             };
             let (work, mut exact, mut most) = (call.work(&counts), 0, 0);
@@ -307,6 +308,7 @@ fn only_the_tables_grow_with_the_threads() {
         directed: false,
         in_lists: false,
         weighted: false,
+        repeats: false,
         workers,
     };
     for call in entry.variants(0) {

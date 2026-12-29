@@ -753,6 +753,7 @@ fn every_operation_reads_its_counted_passes() {
                     directed,
                     in_lists: inn.is_some(),
                     weighted,
+                    repeats: false,
                     workers: 4,
                 };
                 // What it reads: the builds of the representations its entry declares, then

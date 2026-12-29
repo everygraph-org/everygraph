@@ -33,7 +33,7 @@ fn table(values: &[Option<u32>]) -> Table {
 }
 
 fn top(t: &Table, n: usize, memory: &Memory) -> Vec<u64> {
-    t.top(0, n, memory).unwrap().rows
+    t.top(First::Highest("score"), n, memory).unwrap().rows
 }
 
 #[test]
@@ -54,7 +54,7 @@ fn the_top_is_largest_first_ties_in_row_order_nulls_out() {
     assert!(top(&t, 0, &memory).is_empty());
     let small = Memory::from(std::sync::Arc::new(Budget::new(8)));
     assert!(
-        t.top(0, 1, &small).is_err(),
+        t.top(First::Highest("score"), 1, &small).is_err(),
         "the array of every row is budgeted"
     );
 }
@@ -109,7 +109,7 @@ fn the_first_rows_are_those_the_schema_declares() {
             Output::column("score", Column::U32(column)).with_valid(vec![("score", valid)]);
         let table = Table::new(Schema::nodes(&SCORE, first), output, 5).unwrap();
         assert!(table.groups(&memory).unwrap().is_none());
-        table.first(3, &memory).unwrap().rows
+        table.top(first, 3, &memory).unwrap().rows
     };
     assert_eq!(first(First::Highest("score")), [0, 3, 2]);
     assert_eq!(first(First::Lowest("score")), [2, 4, 3]);

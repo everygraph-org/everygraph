@@ -15,12 +15,14 @@ use super::{
 use crate::edge_map::Error;
 
 /// The graph a call's result and needs depend on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Shape {
     /// Whether the graph is directed.
     pub directed: bool,
     /// Whether the run reads its in-lists.
     pub in_lists: bool,
+    /// Whether some pair has more than one edge, and the file says how many.
+    pub repeats: bool,
 }
 
 /// The result of an entry's calls.

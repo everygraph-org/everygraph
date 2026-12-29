@@ -122,7 +122,9 @@ pub use memory_probe::{
 pub use mmap::MmapSource;
 pub use monitor::{Monitor, Reading, Seen, own_anon, own_group};
 pub use pages::{KEPT_BLOCKS, LARGE_BLOCK, PAGES, kept_blocks};
-pub use sink::{AppendSink, BlockWriter, FileSink, ScratchFile, can_create, partial, persist};
+pub use sink::{
+    AppendSink, BlockWriter, FileSink, ScratchFile, can_create, nobody_writes, partial, persist,
+};
 pub use system::{KernelHeld, System};
 pub use written::{WRITE_PIECE, unsynced};
 

@@ -22,7 +22,9 @@ use everygraph_core::{ByteSource, WriteError};
 use everygraph_format::container::{
     Container, ContainerError, Kind, Provenance, ResultKey, Writer,
 };
-use everygraph_io::{FileSink, FileSource, MmapSource, can_create, partial, persist};
+use everygraph_io::{
+    FileSink, FileSource, MmapSource, can_create, nobody_writes, partial, persist,
+};
 use everygraph_oracle::rng::SplitMix64;
 
 /// Set in the child process of the kill test, to the file it writes.
@@ -396,12 +398,17 @@ fn a_second_writer_is_refused_while_the_first_lives_and_not_after_kill_9() {
     }
     let refused = FileSink::create(&path).unwrap_err();
     assert_eq!(refused.kind(), ErrorKind::ResourceBusy);
-    // Nothing was truncated, and readers are not stopped.
+    // Nothing was truncated, and readers are not stopped: they can tell that it is written.
     assert_eq!(check_file(&path), 1);
+    assert!(!nobody_writes(&path));
     // `Child::kill` is SIGKILL on Unix, sent to this child's PID.
     child.kill().unwrap();
     child.wait().unwrap();
+    // To ask leaves no lock, and what cannot be asked is not known.
+    assert!(nobody_writes(&path) && nobody_writes(&path));
+    assert!(!nobody_writes(&dir.join("missing.eg")));
     let mut w = Writer::update(FileSink::open(&path).unwrap()).unwrap();
+    assert!(w.sink().is_locked() && !nobody_writes(&path));
     w.add_section("s1", kind(), &SplitMix64::new(1).bytes(len_of(1)), None)
         .unwrap();
     w.commit().unwrap();

@@ -255,6 +255,30 @@ each run. Papers and scripts have no browser. Its page in `preview/` comes first
 
 ---
 
+# What `degrees` counts
+
+The preview is [`preview/operations.md`](preview/operations.md) O9.
+
+- **Each direction stands by itself, and three things have three words:** `degree` is distinct
+  neighbours, `edges` is each edge, `weight` is the sum of the weight column. `in_` is what comes to
+  the node, `out_` what leaves it. The sum of both directions, `weighted` before, is no column: a
+  person took it for what a node received.
+- **A column is there only when the graph has what it counts:** no `edges` where no edge repeats, no
+  `weight` without one.
+- Not `in_neighbors` for `in_degree`: `degree` is the word of every other tool, of `top` and of the
+  filters, and a kept loop adds 2 to it. Not the name of the weight column (`in_value`): the names
+  would change with the data.
+- **The first rows are those that receive most:** by weight, else by edges, else by neighbours.
+  `--by COLUMN` ranks by another one.
+- **No graph file keeps this result.** Its columns follow from what the file holds, and one pass
+  over the lists and the weights gives them again.
+- **A terminal shows the first rows of a result, not the first nodes of the graph,** for every
+  operation. A pipe and a file have the order of the graph.
+- **A table wider than 80 columns leaves columns out and names them under it.** The one that ranks
+  stays.
+
+---
+
 # How the product is checked
 
 ## Checks that need people or hardware

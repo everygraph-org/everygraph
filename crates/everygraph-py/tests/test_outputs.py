@@ -124,7 +124,7 @@ def test_a_file_that_is_no_whole_graph_is_said_as_what_it_is(table: pathlib.Path
     assert any("eg.read(" in way.python for way in refused.value.ways_forward)
     for call in (eg.open, eg.read):
         # A folder is read when it has Parquet files.
-        with pytest.raises((eg.EverygraphError, OSError), match="directory|it has no Parquet file"):
+        with pytest.raises((eg.EverygraphError, OSError), match=r"directory|it\s+has\s+no\s+Parquet\s+file"):
             call(here)
 
 
@@ -180,9 +180,9 @@ def test_a_table_writes_what_it_shows(tmp_path: pathlib.Path, monkeypatch: pytes
         (parts.sizes(), "component,nodes\n0,3\n1,2\n"),
         (parts.top(1), "component,nodes,rank\n0,3,1\n"),
         # The rank of the rows as they are now, once.
-        (g.degrees(progress=False).top(3).top(2, by="rank"), "node,degree,weighted,rank\nz,1,2,1\nx,1,1.5,2\n"),
+        (g.degrees(progress=False).top(3).top(2), "node,weight,degree,rank\ny,3.5,2,1\nz,2,1,2\n"),
         (parts.head(0), "node,component\n"),
-        (strength, "node,degree,weighted\ny,2,3.5\n,,\n"),
+        (strength, "node,weight,degree\ny,3.5,2\n,,\n"),
     ]
     for table, text in cases:
         path = table.write(tmp_path / "t.csv", overwrite=True)
@@ -214,7 +214,7 @@ def test_a_table_is_never_written_over_what_is_there(tmp_path: pathlib.Path) -> 
     assert refused.value.holds == "the input"
     assert [way.python for way in refused.value.ways_forward] == ['table.write(path="FILE")']
     assert (tmp_path / "g.eg").read_bytes() == before
-    with pytest.raises(ValueError, match="its name ends in .txt"):
+    with pytest.raises(ValueError, match=r"its\s+name\s+ends\s+in\s+.txt"):
         table.write(tmp_path / "t.txt")
     with pytest.raises(FileNotFoundError):
         table.write(tmp_path / "none" / "t.csv")

@@ -126,6 +126,8 @@ pub enum ParquetError {
     Read(ReadError),
     /// The file changed after it was opened.
     Changed,
+    /// The file is of another kind: it does not start with the magic of Parquet.
+    NotParquet,
     /// The file is not valid Parquet, or declares sizes its bytes do not justify.
     InvalidInput(String),
     /// The file uses a feature this reader does not read.
@@ -221,6 +223,7 @@ impl fmt::Display for ParquetError {
         match self {
             Self::Read(cause) => write!(f, "{cause}"),
             Self::Changed => f.write_str("it changed while it was read"),
+            Self::NotParquet => f.write_str("it is not a Parquet file"),
             Self::InvalidInput(reason) => write!(f, "it is not a valid Parquet file ({reason})"),
             Self::Unsupported(what) => write!(f, "{what} is not supported"),
             Self::Codec(name) => {
