@@ -390,11 +390,13 @@ impl FastRow {
     }
 
     /// The bytes before the delimiter or the line end that is after the field at the start of
-    /// `rest`, when no quote starts it.
+    /// `rest`, when no quote starts it, and no brace between blanks.
     #[inline(always)]
     fn field_len(&self, rest: &[u8]) -> Option<usize> {
-        if rest.first() == Some(&b'"') {
-            return None;
+        match rest.first() {
+            Some(b'"') => return None,
+            Some(b'{') if self.delimiter.is_none() => return None,
+            _ => {}
         }
         match self.delimiter {
             Some(delimiter) => find_any([delimiter, b'\n'], rest),

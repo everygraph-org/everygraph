@@ -371,6 +371,32 @@ fn a_row_of_another_length_than_the_first_is_invalid() {
     }
 }
 
+/// Between blanks a last field in braces, as `NetworkX` writes the attributes of an edge, is one
+/// field however many blanks it has; two such fields are two, and one that is not closed is none.
+#[test]
+fn a_last_field_in_braces_is_one_field_between_blanks() {
+    for (text, columns, invalid) in [
+        (
+            "1 2 {}\n2 3 {'a': 1}\n3 1 {'a': {'b': 2}, 'c': 3} \r\n",
+            3,
+            0,
+        ),
+        // A row of the first form alone has as many fields as this one has by its blanks.
+        ("1 2 a b\n1 2 {a b}\n", 4, 1),
+        ("{1} {2} {3}\n{2} {3} {4}\n", 3, 0),
+        ("1 2 {a b\n2 3 {c d\n", 4, 0),
+    ] {
+        let (_, layout, summary) = edges(text.as_bytes(), &TextOptions::default());
+        assert_eq!(
+            (layout.columns, summary.invalid_rows),
+            (columns, invalid),
+            "{text}"
+        );
+    }
+    let (found, ..) = edges(b"1,2,{'a': 1, 'b': 2}\n", &TextOptions::default());
+    assert_eq!(found, ["#1>#2"]);
+}
+
 /// With tabs and with blanks a field is quoted when it is whole between two quotes, and is
 /// as it is written with any other quote; with another separator a quote out of place makes
 /// the row invalid.
