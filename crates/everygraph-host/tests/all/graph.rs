@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! A graph file as both surfaces open it: [`map`] holds the commit that it read first, so a
-//! later commit changes no mapped byte and nothing of what is opened; [`GraphFile`] knows its path, its data part and the
-//! file for the results committed after it was mapped; [`keep`] commits a result under
-//! the identity of the graph it was computed on, and refuses a file that holds another
-//! graph or another writer, at once. The source of truth is the container read again
-//! from the file.
+//! later commit changes no mapped byte and nothing of what is opened; [`GraphFile`] knows its
+//! path, its data part and the file for the results committed after it was mapped; [`keep`]
+//! commits a result under the identity of the graph it was computed on, and refuses a file that
+//! holds another graph or another writer, at once. The source of truth is the container read
+//! again from the file.
 
 use std::path::{Path, PathBuf};
 

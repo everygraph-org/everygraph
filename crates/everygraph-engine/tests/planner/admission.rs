@@ -47,7 +47,9 @@ fn a_call_whose_memory_another_took_is_planned_again_in_what_is_left() {
                 let refusal = refused.refusal().unwrap();
                 let shortfall = refusal.shortfall.as_ref().unwrap();
                 assert_eq!(shortfall.budget_bytes, left);
-                assert_eq!(shortfall.smallest_budget_bytes, Some(smallest));
+                // It has room for the other call too.
+                assert_eq!(shortfall.elsewhere_bytes, Some(taken));
+                assert_eq!(shortfall.smallest_budget_bytes, Some(smallest + taken));
                 assert_eq!(refusal.when, planner::RefusedAt::Before);
                 assert_eq!(root.used(), own + taken);
             }

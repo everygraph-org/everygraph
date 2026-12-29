@@ -517,8 +517,10 @@ fn two_calls_in_a_ledger_that_fits_one_never_fail_during_their_run() {
                     Err(plan) => {
                         let r = plan.refusal().unwrap();
                         assert_eq!(r.when, RefusedAt::Before, "{what}");
-                        let named = r.shortfall.as_ref().unwrap().smallest_budget_bytes;
-                        assert!(named.is_some_and(|n| n <= alone[b].1), "{what}: {r:?}");
+                        let shortfall = r.shortfall.as_ref().unwrap();
+                        let others = shortfall.elsewhere_bytes.unwrap();
+                        let named = shortfall.smallest_budget_bytes.unwrap();
+                        assert!(named - others <= alone[b].1, "{what}: {r:?}");
                         refused += 1;
                     }
                 }

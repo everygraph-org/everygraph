@@ -216,13 +216,12 @@ impl Shared {
         self.file.graph()
     }
 
-    /// The budget the graph was opened with: its indexes, the events a call counts, and
-    /// what its tables derive (`sizes`).
+    /// The budget the graph was opened with: its indexes, and what its tables derive (`sizes`).
     pub(crate) fn memory(&self) -> &Memory {
         &self.memory
     }
 
-    /// Bytes that budget holds now: the graph's indexes, and the events a call counts.
+    /// Bytes that budget holds now: the graph's indexes.
     pub(crate) fn held(&self) -> u64 {
         self.budget.used()
     }

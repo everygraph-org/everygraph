@@ -1033,8 +1033,8 @@ fn the_smallest_budget_holds_the_open_graph_and_the_printed_rows() {
 
 /// A run that the system gives no memory within its budget says so, with the bytes that it asked
 /// for and the exit status of memory, and never that the graph file is damaged. The limit of the
-/// address space rises until the run ends well: below the first that starts it the runtime has no
-/// memory of its own, and ends the process.
+/// address space rises until the run ends well: below the first that starts it the loader finds no
+/// room for the libraries, or the runtime none for itself, and ends the process.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_run_that_the_system_gives_no_memory_says_so() {
@@ -1058,7 +1058,7 @@ fn a_run_that_the_system_gives_no_memory_says_so() {
     let mut refused = 0;
     for kib in (1..=1_000).map(|step| step << 12) {
         let out = limited(kib);
-        let Some(status) = out.status.code() else {
+        let Some(status) = out.status.code().filter(|&status| status != 127) else {
             continue;
         };
         let done = document(&out);

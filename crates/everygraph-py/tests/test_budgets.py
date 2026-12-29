@@ -116,20 +116,60 @@ def test_every_operation_completes_at_the_budget_that_its_refusal_names(graph):
     assert cannot == (set() if g.directed else undefined), cannot
 
 
+_BESIDE_A_CALL = """
+import sys
+
+import everygraph as eg
+
+path, smallest = sys.argv[1], int(sys.argv[2])
+g, h = eg.open(path), eg.open(path, memory=smallest)
+
+
+def beside(event):
+    if event["event"] == "plan":
+        print(h.pagerank(memory="1GB", keep=False, progress=False).num_rows)
+
+
+try:
+    g.pagerank(threads=1, keep=False, progress=beside)
+except eg.InsufficientBudget as e:
+    print(e.smallest_budget_bytes)
+"""
+
+
 def test_a_graph_in_its_smallest_budget_runs_in_the_budget_of_the_call(files, tmp_path):
-    """The events that a call counts are of the call. It kills a run that holds them in the budget of the
-    graph, which no `memory=` of the call makes larger."""
+    """The events that a call counts are of the call: its graph has what its opening takes, and another
+    call has all that the process has. It kills a run that holds them in the budget of the graph, which no
+    `memory=` of the call makes larger, and one that holds them in what the process had before the call."""
     path = tmp_path / "events.eg"
-    eg.read(files / "e.csv", out=path, progress=False)
+    nodes = eg.read(files / "e.csv", out=path, progress=False).num_nodes
     with pytest.raises(eg.InsufficientBudget) as refusal:
         eg.open(path, memory=1)
-    g = eg.open(path, memory=refusal.value.smallest_budget_bytes)
-    assert followed(lambda memory: g.pagerank(memory=memory, keep=False, progress=False), "pagerank") == 1
+    smallest = str(refusal.value.smallest_budget_bytes)
+
+    def printed(process):
+        done = subprocess.run([sys.executable, "-c", _BESIDE_A_CALL, str(path), smallest],
+                              env={**os.environ, "EVERYGRAPH_MEMORY": process}, capture_output=True, text=True)
+        assert done.returncode == 0, done.stderr
+        return done.stdout.split()
+
+    # Room to open both graphs, and none for a call.
+    both, needed = printed("20MB")
+    assert (both, printed(needed)) == (str(nodes), [str(nodes)])
 
 
 def test_a_graph_opens_at_the_budget_that_its_refusal_names(graph):
     """Its opening is refused once, for all of its pieces together."""
     assert followed(lambda memory: eg.open(graph, memory=memory), "open") == 1
+
+
+def test_a_graph_of_names_opens_at_the_budget_that_its_refusal_names(tmp_path):
+    """The names of 400,000 nodes take more than the statistics that are read before them. It kills a
+    refusal that leaves them out."""
+    rows = "".join(f"name{v * 7919},name{(v + 1) * 7919}\n" for v in range(400_000))
+    (tmp_path / "names.csv").write_text(rows)
+    eg.read(tmp_path / "names.csv", out=tmp_path / "names.eg", progress=False)
+    assert followed(lambda memory: eg.open(tmp_path / "names.eg", memory=memory), "open") == 1
 
 
 @pytest.mark.parametrize("name", ["e.csv", "e.csv.gz", "e.parquet"])
