@@ -15,7 +15,8 @@ libSystem on macOS.
 `tools/check_wheel.py` lists what it links.
 
 The bytes of the command do not depend on the builder's directories or on the time of the
-build (`tools/check_reproducible.sh`), so anybody can make the same ones.
+build (`tools/check_reproducible.sh`), so anybody can make the same ones. On macOS two builds
+were not compared yet.
 
 Run it in a checkout that is thrown away: `.github/workflows/wheels.yml` does.
 

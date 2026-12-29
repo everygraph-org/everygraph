@@ -16,6 +16,8 @@ an identity, each year.
   for byte. `tools/programs.py` takes it out of the wheel, with the licences of what it links.
 - **Its bytes depend only on the commit and the compiler.** The build keeps the directories of the
   builder and the time out of them, and `tools/check_reproducible.sh` builds twice and compares.
+  That is shown for Linux and Windows. No two builds of macOS were compared yet, so the page does
+  not say it of macOS.
 - **Two checks:** `SHA256SUMS`, and an attestation of GitHub that names the commit and the
   workflow. The attestation is made for a release only, because its public log forgets nothing.
 - **A clean machine does what the page says:** `.github/workflows/wheels.yml` takes the lines of

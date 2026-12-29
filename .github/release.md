@@ -73,5 +73,5 @@ which commit. With the [command line of GitHub](https://cli.github.com):
 gh attestation verify everygraph-VERSION-linux-x86_64.tar.gz --repo everygraph-org/everygraph
 ```
 
-Anybody can build the same program again, byte for byte: `tools/check_reproducible.sh` in the source
-says how.
+Anybody can build the programs for Linux and Windows again, byte for byte:
+`tools/check_reproducible.sh` in the source says how.
