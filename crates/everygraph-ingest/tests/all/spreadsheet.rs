@@ -120,6 +120,9 @@ fn a_title_above_a_table_is_not_read_as_its_header() {
 #[test]
 fn a_separator_is_asked_for_or_written_or_found_beside_decimal_commas() {
     let auto = TextOptions::default();
+    let skip = with(|o| o.on_invalid = OnInvalid::Skip);
+    let short_of_one = "source,target,at (lat;lon)\nanna,bruno,45.1;9.2\nbruno,carla,45.2;9.3\n\
+                        carla,dan,45.3;9.4\ndan,anna,Rome, 45.4;9.5\n";
     let none = with(|o| o.header = Header::Absent);
     for (text, options, delimiter, found) in [
         (
@@ -151,9 +154,10 @@ fn a_separator_is_asked_for_or_written_or_found_beside_decimal_commas() {
             b';',
             "anna>bruno",
         ),
-        // The mark that gives every row as many fields, before one that does not.
-        ("a,b;c,d\ne;f\ng,h;i,j\n", &none, b';', "a,b>c,d"),
+        // The other mark gives half of the rows as many fields, not more.
         ("a,b,c;d\ne,f,g\n", &none, b',', "a>b"),
+        // One malformed row, whichever mark gives every row as many fields.
+        (short_of_one, &skip, b',', "anna>bruno"),
         // A tab is no part of a name.
         ("a, b\tc, d\ne, f\tg, h\n", &none, b'\t', "a, b>c, d"),
         // The names of one of the two say it, those asked for too.
@@ -177,8 +181,15 @@ fn a_separator_is_asked_for_or_written_or_found_beside_decimal_commas() {
         assert_eq!(layout.delimiter, Delimiter::Byte(delimiter), "{text}");
         assert_eq!(edges[0], found, "{text}");
     }
-    // Two marks make a table of every row, and nothing says which one.
+    // Two marks make a table of more than half of the rows, and nothing says which one. A mark
+    // that gives every row as many fields is not it: one row of the other may be malformed, and
+    // one may have a comma in a word beside those in numbers.
+    let no_amount = "Cognome, Nome;Cliente, Nome;Importo\nRossi, Anna;Bianchi, Luca;10\n\
+                     Verdi, Ugo;Rossi, Anna;20\nVerdi, Carla;Rossi, Anna\n";
     for (text, marks) in [
+        (no_amount, *b",;"),
+        ("a,b;c,d\ne;f\ng,h;i,j\n", *b",;"),
+        ("anna;bruno;1,50\nbruno, jr;carla;2\n", *b",;"),
         ("x,1;2;3\ny,4;5;6\n", *b",;"),
         ("a, b;c, d;5\ne, f;g, h;6\n", *b",;"),
         ("a;b|c\nd;e|f\n", *b";|"),
