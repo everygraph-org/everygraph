@@ -419,6 +419,29 @@ runner. When a download of a graph fails, the gate says so and does not run. Onl
 verdicts are results, not its times. With `EVERYGRAPH_GATE_BASE=HEAD` both builds are of one
 source, and the gate must find nothing.
 
+## The check of growth
+
+`everygraph-bench growth` finds an operation whose work grows faster than the graph. It
+counts the user instructions of the whole call, `everygraph run`, over four sizes of three
+families: R-MAT, planted groups and a long chain. The exponent is the slope of the logarithm
+of the instructions over that of the edges, and 1 is work in proportion to the graph. What
+the same call costs on a graph of one edge is taken off first.
+
+- **The operations are those of the registry,** each at its defaults, and the build of the
+  graph. `growth.toml` has the graphs and the limit of each exponent. A new operation without
+  a limit is an error, which a test of the crate finds in the pull request that declares it.
+- **A call has one thread,** and the least of five counts is taken when it is short: a thread
+  that waits for another adds to the count. From run to run, on a busy machine, an exponent
+  then moves by at most 0.016 (components), and most by 0.001 or less. With 8 or 16 threads
+  (`--threads`) it differs by up to 0.021.
+- **A call that needs more than `cpu_seconds`** counts as one that does not end, and is red.
+- **A defect that an open issue holds** is a `[[known]]` case: the check names the issue and
+  is not red for it. When the case is within its limit, the check is red until the entry is
+  removed.
+- **It needs the counter of the processor** (`perf stat -e instructions:u`). A machine without
+  one, as most hosted runners, is an error and never a pass. So the long-run queue of the
+  maintainer's machine runs it (`docs/checks.md`).
+
 ## The validation matrix
 
 A default, a constant or a planner rule enters the product only after it passes the matrix

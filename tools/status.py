@@ -347,7 +347,7 @@ SIZES_PATHS = ("crates/everygraph-core/src/memory", "crates/everygraph-core/src/
 # merge that reaches SIZES_PATHS, the mutants at the milestone close).
 PLANNER_BUILDS = "tier nightly -E package(=everygraph-engine)&test(/^builds::/)"
 CADENCE = {"mutants diff": None, "oracle seeded": DAY, PLANNER_BUILDS: DAY, "tier release": 7 * DAY,
-           "matrix validation (whole)": 7 * DAY, "matrix": None, "sizes": None}
+           "matrix validation (whole)": 7 * DAY, "matrix": None, "growth": DAY, "sizes": None}
 # The jobs queued only at the end of a session (docs/checks.md, "The long-run queue").
 SESSION_END = ("tier release", "matrix validation (whole)")
 

@@ -176,6 +176,7 @@ class Cadence(unittest.TestCase):
         "2026-12-09T11:00:00 eee5 gate merge --only oracle-seeded: ok steps=1 failed=0 exit=0 wall=1s log=x",
         "2026-12-09T12:00:00 ggg7 sizes: ok tests=9 failed=0 exit=0 wall=1s log=x",
         "2026-12-09T13:00:00 hhh8 fuzz text 600: ok runs=9 exit=0 wall=1s log=x",
+        "2026-12-09T10:00:00 jjj1 growth: ok cases=30 failed=0 exit=0 wall=99s log=x",
         "2026-12-08T12:00:00 iii9 tier release: ok tests=900 passed=900 exit=0 wall=1s log=x",
     ]
 
@@ -212,6 +213,7 @@ class Cadence(unittest.TestCase):
             "  tier release: 2d ago at iii9, ok",
             "  matrix validation (whole): 9d ago at ccc3, ok - due at the session's end",
             "  matrix: 24h ago at ddd4, ok",
+            "  growth: 26h ago at jjj1, ok - due",
             "  sizes: 24h ago at ggg7, ok - due"])
         # Daily jobs wait for product code to merge, the sizes for a memory, planner or
         # ingest merge; weekly jobs do not wait.
@@ -222,6 +224,7 @@ class Cadence(unittest.TestCase):
             "  tier release: 2d ago at iii9, ok",
             "  matrix validation (whole): 9d ago at ccc3, ok - due at the session's end",
             "  matrix: 24h ago at ddd4, ok",
+            "  growth: 26h ago at jjj1, ok",
             "  sizes: 24h ago at ggg7, ok"])
         seeded = status.cadence(last, now, lambda c, paths: "oracle/" in paths)
         self.assertEqual(seeded[:2], ["  mutants diff: 26h ago at aaa1, ok",

@@ -15,6 +15,8 @@
 # A job runs on origin/dev as fetched when it starts, or on origin's REF. Jobs:
 #
 #   sizes                      the no-OOM nightly sizes (memtest's ignored tests, release)
+#   growth                     how the instructions of each operation grow with the graph
+#                              (everygraph-bench growth, release)
 #   fuzz TARGET [SECONDS]      tools/fuzz.sh run (default 1800 s); a find is copied to finds/.
 #                              Only to reproduce a find: fuzz.yml fuzzes each target nightly
 #   mutants crate PACKAGE [k/n]  tools/mutants.sh crate
@@ -56,12 +58,12 @@
 #
 #   DATE COMMIT JOB...: ok|failed|empty EVIDENCE exit=N wall=Ns log=PATH
 #
-# `ok` is exit 0 with evidence that the job ran something: tests=, runs=, mutants=, steps= or
-# lines= (of the output of a `time` job) above zero. `empty` is exit 0 without it: the job
-# counts as not run. `failed` is any other exit (a failed test or run, a fuzz find, a missed
-# mutant, a build error). The log of a mutant job ends with its missed mutants and, apart,
-# those that timed out. A job stays in the queue until its line is written, so a runner that
-# dies leaves it for the next one.
+# `ok` is exit 0 with evidence that the job ran something: tests=, runs=, mutants=, steps=,
+# cases= or lines= (of the output of a `time` job) above zero. `empty` is exit 0 without it:
+# the job counts as not run. `failed` is any other exit (a failed test or run, a fuzz find, a
+# missed mutant, a build error, an operation that grows too fast). The log of a mutant job
+# ends with its missed mutants and, apart, those that timed out. A job stays in the queue
+# until its line is written, so a runner that dies leaves it for the next one.
 #
 # `ok` for a matrix job is exit 0 with cells= above zero; `failed` includes a broken
 # guarantee outside the known list of bench/matrix.toml (--check). A matrix job's cells
@@ -76,7 +78,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 root=$PWD
 
-usage() { sed -n '7,34p' "$root/tools/longrun.sh" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '7,36p' "$root/tools/longrun.sh" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 dir=${EVERYGRAPH_LONGRUN:-}
 if [ -z "$dir" ]; then
   dir=${EVERYGRAPH_SCRATCH:-$(dirname "${EVERYGRAPH_DATA:?set EVERYGRAPH_LONGRUN, EVERYGRAPH_SCRATCH or EVERYGRAPH_DATA}")/scratch}/longrun
@@ -88,7 +90,7 @@ touch "$queue" "$results"
 # check JOB...: status 0 when the job's words are a job of the list above.
 check() {
   case "${1:-} $#" in
-    "sizes 1" | "fuzz 2" | "fuzz 3" | "mutants 3" | "mutants 4" | "repeat 5") ;;
+    "sizes 1" | "growth 1" | "fuzz 2" | "fuzz 3" | "mutants 3" | "mutants 4" | "repeat 5") ;;
     tier\ * | gate\ * | matrix\ * | time\ *) [ $# -ge 2 ] ;;
     *) return 1 ;;
   esac
@@ -189,6 +191,7 @@ evidence() {
   local log=$2
   case $1 in
     sizes) awk '/^test result:/ { p += $4; f += $6 } END { printf "tests=%d failed=%d", p + f, f }' "$log" ;;
+    growth) sed -n 's/^growth: //p' "$log" | grep . || echo cases=0 ;;
     # libFuzzer's status lines start with the run count (#N); "Done N runs" ends only a
     # run that found nothing.
     fuzz) awk '/^#[0-9]+[ \t]/ { n = substr($1, 2) + 0; if (n > r) r = n }
@@ -222,6 +225,9 @@ job() {
   local kind=$2; shift 2
   case $kind in
     sizes) cargo test --release -p everygraph-memtest --locked -- --ignored --test-threads 1 ;;
+    growth)
+      cargo build --release --locked -p everygraph-cli -p everygraph-bench
+      "$CARGO_TARGET_DIR/release/everygraph-bench" growth --work "$TMPDIR" ;;
     fuzz) CARGO_TARGET_DIR=$CARGO_TARGET_DIR/fuzz tools/fuzz.sh run "$1" "${2:-1800}" ;;
     mutants)
       rm -rf target/mutants/mutants.out  # the evidence of an earlier run
