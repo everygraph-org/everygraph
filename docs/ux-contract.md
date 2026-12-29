@@ -473,7 +473,8 @@ a `,` or a `;` and goes on under its value.
     charge left. A system swaps the memory of other programs before nothing is available:
     macOS with about 0.8 GB left, Windows with 0.4 GB, Linux with 0.3 GB (ADR 0031).
   - *The limit:* what the limit of the container or the job leaves. Nothing comes off it: the
-    peak of a plan has its reserve already (P-21).
+    peak of a plan has its reserve already (P-21). A program in the same limit that then grows
+    by more than that needs room that only a budget can leave (ADR 0031).
   - *Too little free.* When less than the reserve is free, the default is 0, and both the
     `budget` line and the refusal say why: `info needs 20.6 MB on 1 thread: … The default
     budget is 0 B: the 17 MB free now is less than the process's reserve.` The document has

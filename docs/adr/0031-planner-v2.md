@@ -159,30 +159,59 @@ default is wrong, is off by default, is always shown by `explain`, and changes n
   what certainly does not fit.
 - **The room of the others is 1 GiB.** A stand-in took a budget level by level, down to nothing
   left, beside a process that held 0 to 75 % of the memory
-  (`bench/results/matrix/exploratory/20261229T*-default-*`). What was swapped out, but for less
-  than 1 MB:
+  (`bench/results/matrix/exploratory/20261229T*-default-*`). What was swapped out from the start
+  of the run, but for less than 1 MB:
 
   | Machine | Runs | Nothing out with | One level down |
   |---|---|---|---|
   | macOS on arm64, 7.5 GB | 24 | 1,074 MB left | 805 MB: up to 230 MB in 3 runs. 537 MB: up to 856 MB in 17 |
-  | Windows Server 2025, 17 GB | 24 | 537 MB left, but for up to 138 MB in the first run of each machine | 403 MB: up to 626 MB in 5 more. 268 MB: up to 1.6 GB in all |
-  | Linux on x86-64 and arm64, 17 GB | 48 | 403 MB left, but for 6 MB in the first run of one machine | 268 MB: up to 75 MB in 2 more |
+  | Windows Server 2025, 17 GB | 48 on 4 machines | 537 MB left, but for the first run of each machine (below) | 403 MB: up to 626 MB in 11. 268 MB: up to 1.7 GB in all 44 later ones |
+  | Linux on x86-64 and arm64, 17 GB | 72 | 403 MB left, but for 6 MB in the first run of one machine | 268 MB: up to 75 MB in 4 |
   | Linux on x86-64, 5.2, 6.2 and 8.6 GB | 36 | 134 MB left | 67 MB: up to 125 MB in 20 |
 
+  - *The first run of a Windows machine* pushed out 211 to 401 MB with 1 GiB left, though nothing
+    was held. Of it, 114 to 365 MB had gone with 2.1 GB still left, so no room of up to 2 GB keeps
+    it in. In the 44 later runs on the same machines, with nothing held too, nothing went out down
+    to 537 MB left: so the first run pushes out what was idle since the boot, once, and does not
+    change the room.
   - With 21 to 25 MB left, the reserve, the system swapped out up to 3.0 GB on Linux, 2.6 GB on
     Windows and 1.3 GB on macOS. It killed no process.
   - *One figure for every size,* because on Linux the part that grows with the machine is already
     off: `MemAvailable` leaves out the watermarks of the kernel. With the watermarks of a machine
-    of 64 GB, and of one of 1 TB, set on one of 17 GB, nothing was swapped out with 134 MB left.
+    of 64 GB, and of one of 1 TB, set by hand on one of 17 GB
+    (`1e9380c24:.github/workflows/lane852.yml`), nothing was swapped out with 134 MB left. The
+    machines of 5.2, 6.2 and 8.6 GB are hosted ones of 17 GB with blocks of memory taken offline
+    (`96d49c73f:.github/workflows/lane852.yml`).
   - *One figure for the three systems:* that of the system that needs most.
   - *Half of what is available,* when less than 2 GiB is: a machine of 2 GB with 700 MB free gets
-    350 MB, and not a refusal of every run. There the system can still swap: up to 0.8 GB went out
-    in 10 of 12 builds that started with 0.4 to 1.6 GB available, and all ended.
-- **Nothing comes off a limit.** In a control group and in a job object of 2 GB, shared with a
-  process that held 0 to 75 % of it, a stand-in took all that was left: 24 runs on Windows and on
-  each of the two Linux machines, none killed and nothing swapped out.
-- **The share** is four fifths, the default of DuckDB. It decides on an idle machine: a fifth is
-  more than the room above 5 GiB.
+    350 MB, and not a refusal of every run. There the system can still swap. Of 24 builds that
+    started with 0.4 to 1.6 GB available, some pushed out up to 0.8 GB. Of 24 runs of
+    `communities --fast` that started with 0.9 to 1.1 GB, one on macOS pushed out 1.1 GB: the
+    other process fell from 4.3 to 0.2 GB in memory. All ended.
+- **Nothing comes off a limit,** because a run leaves its reserve unspent. In a control group of 2
+  GB, shared with a process that took 0, 16 or 64 MB more during the run, with swap and without,
+  6 runs of each kind on the two Linux machines
+  (`bench/results/matrix/exploratory/20261229T060429Z-default-crowded-*`):
+
+  | The other process takes | A stand-in with all that is left, to 1 MB | The same, less 24 MB | A build with all that is left | The same, less 24 MB |
+  |---|---|---|---|---|
+  | nothing more | runs, nothing swapped out | the same | the same | the same |
+  | 16 MB | killed in 6 of 6; with swap, 17 to 44 MB out | runs, nothing out | runs, nothing out | runs, nothing out |
+  | 64 MB | killed in 6 of 6; with swap, 85 to 209 MB out | killed in 6 of 6; with swap, 46 to 259 MB out | killed in 6 of 6; with swap, 194 to 460 MB out | killed in 5 of 6; with swap, 55 to 348 MB out |
+
+  - Only a process that spends its whole reserve needs a second one, and no run did: in 92 builds
+    and community runs on Linux under a limit of their own, the anonymous and kernel memory was at
+    most 1.2 MB above the peak of the ledger, where the reserve is 21 to 25 MB. So a build with all
+    that is left (128 MB here) stands what the stand-in stands with a reserve to spare. A second
+    reserve does not help against 64 MB either.
+  - A process that grows by more than the reserve in a full limit gets one of the two killed, or
+    swapped where the limit allows swap. No default can know that: a person who runs such a
+    process beside this one gives a budget.
+  - In a job object of 2 GB on Windows, beside a process that did not grow, 48 runs ended 19
+    to 20 MB below the limit, and none failed.
+- **The share** is four fifths, the default of DuckDB. It decides only when more than the share and
+  1 GiB is available. With nothing held that was so on the Linux machines of 17 GB, and not on
+  those of Windows and macOS.
 - **The checkpoint** is there because some sizes are known only after a pass. A refusal on the
   upper bound refused runs that fit: the named budget of communities was up to 3.95 times their
   peak.
@@ -223,9 +252,9 @@ All exploratory.
 - Most runs that go to a checkpoint are refused there, or the pass that counts is a large part
   of the run: then the band in between is refused before any work.
 - Calls fail during a run because another call took their memory: then an arbiter enters.
-- The subset `default` of the matrix finds a machine that swaps with 1 GiB left: then the room
-  grows, or becomes a share of the memory if it grows with the machine. No macOS above 7.5 GB and
-  no Windows above 17 GB was measured.
+- The subset `default` of the matrix finds a machine that swaps with 1 GiB left after its first
+  run: then the room grows, or becomes a share of the memory if it grows with the machine. No
+  macOS above 7.5 GB and no Windows above 17 GB was measured.
 - Short runs lose too much because the first pass is spent on measuring: then a stored profile of
   the measured rates enters, for each machine and drive, and goes when they change.
 - To fill all the budget that is left is as good as the rule of the measured rates: then that

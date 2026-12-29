@@ -122,8 +122,8 @@ impl SystemMemory {
     /// - what the machine has available, of physical memory and of commit charge, less the
     ///   room of the other processes: 1 GiB, but at most half of what is available. A
     ///   system starts to swap before nothing is available;
-    /// - what the process's limit leaves: nothing swaps there, and every plan's peak holds
-    ///   its own [`reserve`] (P-21).
+    /// - what the process's limit leaves, all of it: the peak of every plan holds its own
+    ///   [`reserve`] (P-21), which no run measured under a limit spent (ADR 0031).
     ///
     /// So the default is never above what is available when it is taken. It is 0 when that
     /// is less than the reserve.
@@ -132,7 +132,7 @@ impl SystemMemory {
     /// use everygraph_core::SystemMemory;
     ///
     /// let gib = 1 << 30;
-    /// // An idle machine: the share of its memory.
+    /// // Nearly all of the memory is available: the share of it.
     /// let idle = SystemMemory::new(64 * gib, 60 * gib, None, None);
     /// assert_eq!(idle.default_budget(8), 64 * gib / 5 * 4);
     /// // A busy one: what is available, less the room of the others.
