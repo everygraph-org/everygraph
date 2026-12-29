@@ -140,9 +140,7 @@ pub(crate) fn open_parts(
     asked: CallOptions,
 ) -> Result<(), Failure> {
     let root = graph::root();
-    if let Some((memory, _)) = asked.memory {
-        root.raise_to(memory);
-    }
+    planner::raise_to_given(root, asked.memory);
     let memory = Memory::from(Arc::clone(root));
     parts.open(&memory).map_err(|e| unopened(g, e))
 }

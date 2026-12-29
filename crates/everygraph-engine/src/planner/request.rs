@@ -309,20 +309,28 @@ pub struct Request {
     pub force: Force,
 }
 
+/// Raises the limit of `root`, the process's ledger, to the budget that a call `asked` for, where
+/// that is more and its caller gave it: a default is what the process has.
+pub fn raise_to_given(root: &Budget, asked: Option<(u64, Origin)>) {
+    if let Some((asked, _)) = asked.filter(|&(_, from)| from != Origin::Default) {
+        root.raise_to(asked);
+    }
+}
+
 impl Request {
     /// The same request, of a call inside the process's ledger `root`, which holds
     /// `own` bytes already for the call's graph and its session: the call plans against
-    /// what the ledger has left (ADR 0031, "The guarantee of memory"). A budget asked for above
-    /// the ledger's limit counts as the limit: [`Plan::admit`] raises it.
+    /// what the ledger has left (ADR 0031, "The guarantee of memory"). A budget given above
+    /// the ledger's limit counts as the limit: [`raise_to_given`] raises it when the call is
+    /// admitted.
     #[must_use]
     pub fn within(self, root: &Budget, own: u64) -> Self {
         // The root holds the process's part of the reserve once; every plan counts it.
         let elsewhere = root
             .used()
             .saturating_sub(own.saturating_add(PROCESS_RESERVE));
-        let limit = self
-            .memory
-            .map_or(root.limit(), |(asked, _)| asked.max(root.limit()));
+        let given = self.memory.filter(|&(_, from)| from != Origin::Default);
+        let limit = given.map_or(root.limit(), |(asked, _)| asked.max(root.limit()));
         Self {
             elsewhere,
             room: Some(limit.saturating_sub(elsewhere)),

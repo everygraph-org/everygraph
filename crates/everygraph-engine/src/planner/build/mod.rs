@@ -50,7 +50,10 @@ use everygraph_ingest::build::{
 use everygraph_ingest::text::Layout;
 
 use super::document::too_much;
-use super::{Machine, NamedBudget, OPENING, Origin, PlanHolder, Refusal, Request, Stage, total};
+use super::{
+    Machine, NamedBudget, OPENING, Origin, PlanHolder, Refusal, Request, Stage, raise_to_given,
+    total,
+};
 pub use checkpoint::Checkpoint;
 use refusal::refusal;
 
@@ -611,8 +614,8 @@ impl BuildPlan {
     /// Admits the build into `root`, the process's ledger, which already holds the
     /// process's part of the reserve: reserves at once the whole budget less that part,
     /// which the build's elastic holders use until its cut, where its [`Checkpoint`]
-    /// lowers the claim to the plan of what it counted. A budget the caller asked for above the
-    /// ledger's limit raises the limit first (P-17). When the ledger does not have the
+    /// lowers the claim to the plan of what it counted. A budget the caller gave above the
+    /// ledger's limit raises the limit first. When the ledger does not have the
     /// claim, another graph or call took it since the plan was made: the build is planned
     /// again in what the ledger had left, and that plan is admitted, or is refused.
     ///
@@ -632,9 +635,7 @@ impl BuildPlan {
             if plan.refusal.is_some() {
                 return Err(Box::new(plan));
             }
-            if let Some((asked, _)) = plan.request.memory {
-                root.raise_to(asked);
-            }
+            raise_to_given(root, plan.request.memory);
             match Budget::within(root, plan.ledger(), claim(plan.budget, plan.threads)) {
                 Ok(budget) => return Ok((plan, Arc::new(budget))),
                 Err(refused) => {

@@ -158,9 +158,7 @@ struct Opening {
 
 impl Opening {
     fn of(asked: (u64, Origin)) -> Self {
-        if asked.1 != Origin::Default {
-            graph::root().raise_to(asked.0);
-        }
+        planner::raise_to_given(graph::root(), Some(asked));
         let budget = graph::budget(build::opening(asked.0));
         Self {
             asked,
@@ -256,10 +254,8 @@ pub(crate) fn read<'py>(
     on_event: Bound<'py, PyAny>,
 ) -> PyResult<(Graph, Bound<'py, PyDict>)> {
     let ask = asked.of(path);
-    let budget = graph::budget_of_graph(memory);
     let run_on = Run {
         memory: (memory, crate::kernels::origin(memory_from)),
-        budget: Arc::clone(&budget),
         build: BuildPeak::default(),
         threads,
         temp_dir,
@@ -273,7 +269,7 @@ pub(crate) fn read<'py>(
         py,
         // The parts of the read that have work for its threads make their own pools.
         NonZeroUsize::MIN,
-        || run_on.peak(),
+        || run_on.build.peak(),
         &on_event,
         |events| make(&ask, &run_on, events, &left),
     );
@@ -305,7 +301,8 @@ pub(crate) fn read<'py>(
         info.set_item("dropped", dropped)?;
         info.set_item("changes", made.changes)?;
     }
-    info.set_item("peak_memory_bytes", run_on.peak())?;
+    let peak = run_on.build.peak().max(graph.peak());
+    info.set_item("peak_memory_bytes", peak)?;
     info.set_item("estimate", run_on.build.estimate())?;
     info.set_item("untracked_peak_bytes", untracked.peak())?;
     Ok((Graph(Arc::new(graph)), info))
@@ -341,11 +338,8 @@ fn failed(py: Python<'_>, e: Fail, on_event: &Bound<'_, PyAny>) -> PyErr {
 
 /// How the build runs: these never change the graph.
 struct Run {
-    /// The budget asked for, and where it came from; the read's ledger is `budget`,
-    /// this less the reserve of one thread.
+    /// The budget asked for, and where it came from.
     memory: (u64, Origin),
-    /// What the read holds beside the build: the graph it opens.
-    budget: Arc<Budget>,
     /// The build's own budget, which its admission takes from the process's ledger.
     build: BuildPeak,
     threads: NonZeroUsize,
@@ -359,11 +353,6 @@ struct Run {
 }
 
 impl Run {
-    /// The most bytes the read's budget or the build's has held.
-    fn peak(&self) -> u64 {
-        self.budget.peak().max(self.build.peak())
-    }
-
     /// What opens the graph of the read that `again` writes again, before or after its work.
     fn opener<'a>(&self, again: &'a str, when: RefusedAt) -> Opener<'a> {
         Opener {
@@ -484,8 +473,6 @@ fn make(
     left: &Mutex<Option<Leftover>>,
 ) -> Result<(Shared, Option<Made>), Fail> {
     let limit = run.memory.0;
-    // A ledger of its own, inside the process's: `Run::budget` holds what stays beside the
-    // build, and its peak is the figure of a read that its graph file serves (P-9).
     let opening = Opening::of(run.memory);
     let mut opened = open_input(ask, &opening)?;
     if events.stopped() {
@@ -534,11 +521,7 @@ fn make(
         };
         match held {
             Held::Same => {
-                let graph = graph::open_path(
-                    out,
-                    Arc::clone(&run.budget),
-                    run.opener(&ask.again, RefusedAt::Before),
-                )?;
+                let graph = graph::open_path(out, run.opener(&ask.again, RefusedAt::Before))?;
                 build.served(&opened.input, &sample, out, &graph)?;
                 return Ok((graph, None));
             }
@@ -611,8 +594,8 @@ fn make(
     drop(job);
     let opener = run.opener(&ask.again, RefusedAt::Checkpoint);
     let graph = match written {
-        Written::File(path, _) => open_written(&path, Arc::clone(&run.budget), opener),
-        Written::Memory(bytes) => graph::in_memory(bytes, Arc::clone(&run.budget), opener),
+        Written::File(path, _) => open_written(&path, opener),
+        Written::Memory(bytes) => graph::in_memory(bytes, opener),
     }
     .map_err(Fail::begun)?;
     Ok((graph, Some(made)))
@@ -620,12 +603,8 @@ fn make(
 
 /// Opens the graph file `out`, which the call has just written. Other calls may have taken
 /// the memory that its build gave back: a refusal then says that the file is there.
-pub(crate) fn open_written(
-    out: &Path,
-    budget: Arc<Budget>,
-    by: Opener<'_>,
-) -> Result<Shared, Fail> {
-    graph::open_path(out, budget, by).map_err(|failed| {
+pub(crate) fn open_written(out: &Path, by: Opener<'_>) -> Result<Shared, Fail> {
+    graph::open_path(out, by).map_err(|failed| {
         let file = out.file_name().unwrap_or_default().to_string_lossy();
         let line = format!("{file} is written: open it with a larger budget.");
         let refused =
@@ -750,7 +729,7 @@ impl Build<'_> {
     /// text sampled as `sample` with every phase kept (`BuildPlan::served`), and each
     /// phase as kept (G-16, G-17). Nothing is admitted: no phase runs, so the plan fits
     /// and its figures are those of the opening, which the result compares with what
-    /// the read's budget held (P-9).
+    /// the graph's budget held (P-9).
     fn served(
         &self,
         input: &Prepared,
@@ -758,7 +737,7 @@ impl Build<'_> {
         out: &Path,
         graph: &Shared,
     ) -> Result<(), Fail> {
-        let peak = self.run.budget.peak();
+        let peak = graph.peak();
         let bytes = graph.file().container().source().len();
         let plan = self.plan(input, sample)?.served(peak, bytes);
         self.run.build.served(plan.run_bytes(), peak);

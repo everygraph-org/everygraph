@@ -108,7 +108,8 @@ pub fn not_opened(
         ),
         Some(root) => {
             let room = most.saturating_add(refused.available) + PROCESS_RESERVE;
-            let limit = root.limit().max(memory);
+            let given = if from == Origin::Default { 0 } else { memory };
+            let limit = root.limit().max(given);
             let request = Request {
                 elsewhere: limit.saturating_sub(room),
                 room: Some(room.min(memory)),

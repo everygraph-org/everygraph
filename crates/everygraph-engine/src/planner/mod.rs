@@ -169,6 +169,7 @@ pub use refusal::{
 };
 pub use request::{
     Force, GraphFacts, Held, IndexFacts, Keep, Machine, Origin, Request, RunCounts, Stored, Tier,
+    raise_to_given,
 };
 pub use stage::{Estimate, Phase, PlanHolder, Stage};
 use stage::{OPENING, RESULT, total};

@@ -21,8 +21,8 @@ use arrow_array::builder::{
     StringBuilder, UInt8Builder, UInt16Builder, UInt32Builder, UInt64Builder,
 };
 use arrow_schema::{ArrowError, DataType};
-use everygraph_core::{Budget, ByteSource, FileBytes, Memory, MemorySource, NodeId};
-use everygraph_engine::planner::{self, Before, Fixed, Origin, Refusal, RefusedAt, Request};
+use everygraph_core::{Budget, ByteSource, Memory, MemorySource, NodeId};
+use everygraph_engine::planner::{self, Before, Fixed, Origin, Refusal, RefusedAt};
 use everygraph_engine::run::{Call, Session};
 use everygraph_format::container::{Container, Section};
 use everygraph_host::budget::{self, NO_LIMIT};
@@ -96,16 +96,10 @@ pub(crate) fn process_budget(py: Python<'_>, bytes: Option<u64>) -> PyResult<Opt
     Ok(limit(ROOT.get_or_init(|| root)))
 }
 
-/// A budget of `limit` bytes inside the process's ledger: a graph's, or a build's.
+/// A budget of `limit` bytes inside the process's ledger.
 pub(crate) fn budget(limit: u64) -> Arc<Budget> {
     let root = root();
     Arc::new(Budget::within(root, limit, 0).expect("a budget that claims nothing is never refused"))
-}
-
-/// The budget of a graph that is opened, or read, with `memory` bytes: that less the reserve of
-/// the one thread that opens it, which no ledger of a graph counts (P-21).
-pub(crate) fn budget_of_graph(memory: u64) -> Arc<Budget> {
-    budget(everygraph_core::ledger_within(memory, 1, FileBytes::NONE))
 }
 
 /// What a graph and its results share.
@@ -137,45 +131,33 @@ impl Opener<'_> {
         self.memory.map_or(NO_LIMIT, |(limit, _)| limit)
     }
 
-    /// Refuses `work` where its budget has no room for it in what the ledger of the process has
-    /// left beside other graphs and calls: of what it holds the ledger has `own` bytes already.
-    /// Else that ledger goes up to the budget, if it is less (`docs/ux-contract.md` P-17).
-    fn admit(&self, work: &Fixed, own: u64) -> Result<(), Failure> {
-        let request = Request {
-            memory: self.memory,
-            ..Request::default()
-        };
-        let request = request.within(root(), own);
-        let from = self.memory.map_or(Origin::Default, |(_, from)| from);
+    /// What `work` gives in its budget once it has all that it `takes` of the ledger of the process,
+    /// which holds `own` bytes of that already ([`Fixed::within`]).
+    fn with<T>(
+        &self,
+        takes: &Fixed,
+        own: u64,
+        work: impl FnOnce(&Arc<Budget>) -> T,
+    ) -> Result<T, Failure> {
         let machine = everygraph_host::machine(None);
-        match work.refusal((self.limit(), from), &request, machine.memory) {
-            Some(refused) => {
-                let refused = Refusal {
-                    when: self.when,
-                    ..refused
-                };
-                Err(kernels::refused(&refused, self.call))
-            }
-            None => {
-                if let Some((limit, _)) = self.memory {
-                    root().raise_to(limit);
-                }
-                Ok(())
-            }
-        }
+        (takes.within(self.memory, (root(), own), machine.memory, work)).map_err(|refused| {
+            let refused = Refusal {
+                when: self.when,
+                ..*refused
+            };
+            kernels::refused(&refused, self.call)
+        })
     }
 }
 
 impl Shared {
-    /// Opens the graph of `bytes` under `budget` for `by`, whose budget holds all that it takes
-    /// before any of it is read: the file at `path`, open as `file`, or a graph in memory.
+    /// Opens the graph of `file` for `by`, whose budget takes all that this needs before any of it is
+    /// read: the file open on the `disk`, at its path, or a graph in memory.
     pub(crate) fn open(
         file: Container<Bytes>,
         disk: Option<(PathBuf, File)>,
-        budget: Arc<Budget>,
         by: Opener<'_>,
     ) -> Result<Self, Fail> {
-        let memory = Memory::from(Arc::clone(&budget));
         let name = disk
             .as_ref()
             .map_or_else(|| PathBuf::from(IN_MEMORY), |(p, _)| p.clone());
@@ -185,25 +167,27 @@ impl Shared {
             identifiers: true,
             ..Opens::default()
         };
-        let work = opens.planned(&file, by.operation, disk.is_none());
-        by.admit(&work, budget.used())?;
-        let file = GraphFile::open(file, disk, &memory).map_err(|e| match e {
-            FileError::Open(e) => error::open(&name, e, limit),
-            FileError::Io(e) => Fail::Os(e, name.display().to_string()),
-        })?;
-        let ids = file
-            .graph()
-            .dictionary(&memory)
-            .map_err(|e| error::dictionary(file.path(), e, limit))?
-            .column();
-        Ok(Self {
-            file,
-            given: limit,
-            budget,
-            memory,
-            ids,
-            sessions: Sessions::default(),
-        })
+        let takes = opens.planned(&file, by.operation, disk.is_none());
+        by.with(&takes, 0, |budget| {
+            let memory = Memory::from(Arc::clone(budget));
+            let file = GraphFile::open(file, disk, &memory).map_err(|e| match e {
+                FileError::Open(e) => error::open(&name, e, limit),
+                FileError::Io(e) => Fail::Os(e, name.display().to_string()),
+            })?;
+            let ids = file
+                .graph()
+                .dictionary(&memory)
+                .map_err(|e| error::dictionary(file.path(), e, limit))?
+                .column();
+            Ok(Self {
+                file,
+                given: limit,
+                budget: Arc::clone(budget),
+                memory,
+                ids,
+                sessions: Sessions::default(),
+            })
+        })?
     }
 
     /// The graph, opened for calls.
@@ -224,6 +208,11 @@ impl Shared {
     /// Bytes that budget holds now: the graph's indexes.
     pub(crate) fn held(&self) -> u64 {
         self.budget.used()
+    }
+
+    /// The most bytes that budget has held.
+    pub(crate) fn peak(&self) -> u64 {
+        self.budget.peak()
     }
 
     /// The limit of that budget, as it was given.
@@ -329,16 +318,16 @@ impl Shared {
         })
     }
 
-    /// Refuses the `given` nodes of the call `operation` where its budget `memory` has no room for
-    /// them beside the graph, before any of them is looked up: as `rows`, 4 bytes each, else a
-    /// set.
-    fn admit_nodes(
+    /// What `work` gives of the `given` nodes of the call `operation` in its budget `memory`, which
+    /// takes all that they need beside the graph before any of them is looked up: as `rows`, 4 bytes
+    /// each, else a set.
+    fn with_nodes<T>(
         &self,
-        given: usize,
-        rows: bool,
+        (given, rows): (usize, bool),
         operation: &str,
         memory: Option<(u64, Origin)>,
-    ) -> Result<(), Failure> {
+        work: impl FnOnce(&Arc<Budget>) -> T,
+    ) -> Result<T, Failure> {
         let entry = everygraph_engine::operation(operation, []);
         let call = format!("g.{operation}()");
         let (nodes, given) = (self.file().nodes(), given as u64);
@@ -350,19 +339,19 @@ impl Shared {
         let own = self.held();
         let container = self.file().container();
         let data = self.opened().facts().data_bytes;
-        let work = Fixed {
+        let takes = Fixed {
             operation: entry.map_or("run", |entry| entry.name),
             holds: vec![("open graph", own), ("nodes given", most)],
             files: planner::opened_files(container.source().len(), data, self.path().is_none()),
             before: Some(Before::Nodes),
         };
         let by = Opener {
-            operation: work.operation,
+            operation: takes.operation,
             memory,
             call: PythonCall::Written(&call),
             when: RefusedAt::Before,
         };
-        by.admit(&work, own)
+        by.with(&takes, own, work)
     }
 
     /// The error of a call that the dictionary of the graph failed.
@@ -431,11 +420,6 @@ impl Shared {
     ) -> PyResult<(NodeList, usize)> {
         let py = keys.py();
         let CallArgs(memory, memory_from, _, _, dry_run, ..) = run_as;
-        if !dry_run {
-            let memory = budget_from(*memory, memory_from);
-            let admitted = self.admit_nodes(keys.len(), rows, operation, memory);
-            admitted.map_err(|e| e.into_err(py))?;
-        }
         let dictionary = self.dictionary(py)?;
         let (mut unknown, mut first, mut failed) = (0, None, None);
         let ids = keys.iter().map(|key| {
@@ -453,24 +437,27 @@ impl Shared {
             }
             id
         });
-        let memory = Memory::from(Arc::clone(root()));
         let nodes = if *dry_run {
             let found = ids.flatten().count();
-            let most = if rows {
+            NodeList::counted(if rows {
                 keys.len()
             } else {
                 found.min(self.nodes())
-            };
-            Ok(NodeList::counted(most as u64))
-        } else if rows {
-            NodeList::new(ids.map(|id| id.unwrap_or(NULL)), &memory)
+            } as u64)
         } else {
-            NodeSetBuilder::new(dictionary.len(), &memory).and_then(|mut set| {
+            let memory = budget_from(*memory, memory_from);
+            let made = self.with_nodes((keys.len(), rows), operation, memory, |budget| {
+                let memory = Memory::from(Arc::clone(budget));
+                if rows {
+                    return NodeList::new(ids.map(|id| id.unwrap_or(NULL)), &memory);
+                }
+                let mut set = NodeSetBuilder::new(dictionary.len(), &memory)?;
                 ids.flatten().for_each(|id| set.insert(id));
                 set.finish()
-            })
+            });
+            let made = made.map_err(|e| e.into_err(py))?;
+            made.map_err(|e| error::memory(e, root().limit()).into_err(py))?
         };
-        let nodes = nodes.map_err(|e| error::memory(e, root().limit()).into_err(py))?;
         if let Some(e) = failed {
             return Err(e);
         }
@@ -507,7 +494,7 @@ pub(crate) fn open(py: Python<'_>, path: PathBuf, memory: Asked, call: &str) -> 
         call: PythonCall::Written(call),
         when: RefusedAt::Before,
     };
-    let opened = py.detach(|| open_path(&path, budget_of_graph(by.limit()), by));
+    let opened = py.detach(|| open_path(&path, by));
     opened
         .map(|s| Graph(Arc::new(s)))
         .map_err(|e| e.into_err(py))
@@ -516,7 +503,7 @@ pub(crate) fn open(py: Python<'_>, path: PathBuf, memory: Asked, call: &str) -> 
 /// Opens the graph file at `path`, mapped by its stable range (`docs/spec/eg-container.md`
 /// § 11), so that a commit by another writer never changes a mapped byte, as
 /// [`Shared::open`].
-pub(crate) fn open_path(path: &Path, budget: Arc<Budget>, by: Opener<'_>) -> Result<Shared, Fail> {
+pub(crate) fn open_path(path: &Path, by: Opener<'_>) -> Result<Shared, Fail> {
     let (on, file) = everygraph_host::map(path).map_err(|e| match e {
         MapError::Io(e) => Fail::Os(e, path.display().to_string()),
         MapError::Container(e) => match message::not_opened(&path.display().to_string(), &e) {
@@ -524,18 +511,14 @@ pub(crate) fn open_path(path: &Path, budget: Arc<Budget>, by: Opener<'_>) -> Res
             None => error::open(path, e.into(), by.limit()),
         },
     })?;
-    Shared::open(file, Some((path.to_path_buf(), on)), budget, by)
+    Shared::open(file, Some((path.to_path_buf(), on)), by)
 }
 
 /// A graph of the bytes `bytes`, built in memory, as [`Shared::open`].
-pub(crate) fn in_memory(
-    bytes: Vec<u8>,
-    budget: Arc<Budget>,
-    by: Opener<'_>,
-) -> Result<Shared, Fail> {
+pub(crate) fn in_memory(bytes: Vec<u8>, by: Opener<'_>) -> Result<Shared, Fail> {
     let file = Container::open(Bytes::Memory(MemorySource::new(bytes)));
     let file = file.map_err(|e| error::open(Path::new(IN_MEMORY), e.into(), by.limit()))?;
-    Shared::open(file, None, budget, by)
+    Shared::open(file, None, by)
 }
 
 /// The session of a graph, lent to one call at a time: a call on another Python thread

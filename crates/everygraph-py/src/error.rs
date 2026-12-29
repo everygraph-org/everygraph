@@ -301,9 +301,8 @@ pub(crate) fn kernel(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
 
-    use everygraph_core::{Budget, InsufficientBudget, MemoryError};
+    use everygraph_core::{InsufficientBudget, MemoryError};
     use everygraph_engine::planner::{Origin, RefusedAt};
     use everygraph_host::message::PythonCall;
     use everygraph_ingest::build::BuildError;
@@ -381,7 +380,7 @@ mod tests {
         let graph = everygraph_fixtures::file::undirected(&[0, 1, 2], &[1, 0]);
         std::fs::write(&file, graph.into_sink().into_inner()).unwrap();
         let said = "g.eg is written: open it with a larger budget.";
-        let budget = Arc::new(Budget::within(test_root(), 1 << 30, 0).unwrap());
+        test_root();
         for (bytes, class, kept) in [(1, "Refusal", Some(said)), (1 << 30, "CorruptFile", None)] {
             let by = Opener {
                 operation: "ingest",
@@ -389,7 +388,7 @@ mod tests {
                 call: PythonCall::Written("eg.read()"),
                 when: RefusedAt::Checkpoint,
             };
-            let opened = open_written(&file, Arc::clone(&budget), by);
+            let opened = open_written(&file, by);
             let Err(Fail::Engine(failure)) = opened else {
                 panic!("an error of the engine");
             };

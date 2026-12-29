@@ -4,12 +4,16 @@
 //! operation. What it holds is known before any of it is taken, and it runs on one thread, so
 //! the budget that its refusal names is the smallest that works.
 
-use everygraph_core::{FileBytes, SystemMemory};
+use std::sync::Arc;
+
+use everygraph_core::{
+    Budget, Claim, FileBytes, PROCESS_RESERVE, SystemMemory, ledger_within, reserve,
+};
 
 use super::document::{free_for_none, largest};
 use super::{
     Breakdown, Cause, Change, NamedBudget, Origin, PlanHolder, Refusal, RefusedAt, Request,
-    RunNeeds, Shortfall, Stage, Way, WayNote,
+    RunNeeds, Shortfall, Stage, Way, WayNote, raise_to_given, total,
 };
 
 /// What work whose memory is known goes before: a run, which is planned once the work is done and
@@ -76,6 +80,50 @@ impl Fixed {
     #[must_use]
     pub fn smallest(&self) -> u64 {
         self.stage().bytes
+    }
+
+    /// What `work` gives in the budget `asked`, or in the process's, inside `root`, the process's
+    /// ledger, which holds `own` bytes of what this holds already. The rest is taken of the ledger in
+    /// one step, before any of the work, so no other call takes it from under that; what is left of
+    /// it once the work is done goes back.
+    ///
+    /// # Errors
+    ///
+    /// Its refusal, before any of the work, on a machine of `memory`: for what the other graphs and
+    /// calls hold, where that is why.
+    pub fn within<T>(
+        &self,
+        asked: Option<(u64, Origin)>,
+        (root, own): (&Arc<Budget>, u64),
+        memory: Option<SystemMemory>,
+        work: impl FnOnce(&Arc<Budget>) -> T,
+    ) -> Result<T, Box<Refusal>> {
+        let (budget, from) = asked.unwrap_or((u64::MAX, Origin::Default));
+        let ledger = total(self.holds.iter().map(|&(_, bytes)| bytes));
+        let claim = Claim {
+            ledger: ledger.saturating_sub(own),
+            reserve: (self.smallest() - PROCESS_RESERVE).saturating_sub(ledger),
+        };
+        let inside = loop {
+            let request = Request {
+                memory: asked,
+                ..Request::default()
+            };
+            let request = request.within(root, own);
+            if let Some(refused) = self.refusal((budget, from), &request, memory) {
+                return Err(Box::new(refused));
+            }
+            raise_to_given(root, asked);
+            // Another call may take it from under this step: then this looks again.
+            if let Ok(inside) =
+                Budget::within(root, ledger_within(budget, 1, FileBytes::NONE), claim)
+            {
+                break Arc::new(inside);
+            }
+        };
+        let made = work(&inside);
+        inside.settle(reserve(0, FileBytes::NONE, inside.used()) - PROCESS_RESERVE);
+        Ok(made)
     }
 
     /// Its refusal in a budget of `budget` bytes, which came `from` there, within what the

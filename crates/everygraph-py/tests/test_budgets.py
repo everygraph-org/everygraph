@@ -50,6 +50,16 @@ def graph(request, files):
     return out
 
 
+@pytest.fixture(scope="module")
+def names(tmp_path_factory):
+    """A graph of 400,000 nodes that have names."""
+    root = tmp_path_factory.mktemp("names")
+    rows = "".join(f"name{v * 7919},name{(v + 1) * 7919}\n" for v in range(400_000))
+    (root / "names.csv").write_text(rows)
+    eg.read(root / "names.csv", out=root / "names.eg", progress=False)
+    return root / "names.eg"
+
+
 def refused(call, memory):
     """The refusal of `call(memory)`, or `None` when it completes."""
     try:
@@ -163,13 +173,10 @@ def test_a_graph_opens_at_the_budget_that_its_refusal_names(graph):
     assert followed(lambda memory: eg.open(graph, memory=memory), "open") == 1
 
 
-def test_a_graph_of_names_opens_at_the_budget_that_its_refusal_names(tmp_path):
+def test_a_graph_of_names_opens_at_the_budget_that_its_refusal_names(names):
     """The names of 400,000 nodes take more than the statistics that are read before them. It kills a
     refusal that leaves them out."""
-    rows = "".join(f"name{v * 7919},name{(v + 1) * 7919}\n" for v in range(400_000))
-    (tmp_path / "names.csv").write_text(rows)
-    eg.read(tmp_path / "names.csv", out=tmp_path / "names.eg", progress=False)
-    assert followed(lambda memory: eg.open(tmp_path / "names.eg", memory=memory), "open") == 1
+    assert followed(lambda memory: eg.open(names, memory=memory), "open") == 1
 
 
 @pytest.mark.parametrize("name", ["e.csv", "e.csv.gz", "e.parquet"])
@@ -342,26 +349,32 @@ def test_a_call_that_other_calls_leave_too_little_is_offered_a_way_that_helps(gr
     assert counted.startswith(f"{g.num_nodes} before checkpoint"), done.stdout
 
 
-_FOUR_READS = """
+_AT_ONCE = """
 import sys
 import threading
 
 import everygraph as eg
 
-path, out = sys.argv[1:]
-start, refused, read = threading.Barrier(4), [], []
+path, out, count, memory = sys.argv[1:]
+start, refused, made = threading.Barrier(int(count)), [], []
 later = "run it again when another call has ended, or with fewer graphs open"
+
+
+def call(name):
+    if path.endswith(".eg"):
+        return eg.open(path, memory=memory).num_edges
+    return eg.read(path, out=f"{out}/{name}.eg", memory=memory, threads=1, progress=False).num_edges
 
 
 def one(name):
     start.wait()
     try:
-        read.append(eg.read(path, out=f"{out}/{name}.eg", memory="90MB", threads=1, progress=False).num_edges)
+        made.append(call(name))
     except eg.InsufficientBudget as e:
         refused.append((name, e))
 
 
-threads = [threading.Thread(target=one, args=(name,)) for name in "abcd"]
+threads = [threading.Thread(target=one, args=(name,)) for name in range(int(count))]
 for thread in threads:
     thread.start()
 for thread in threads:
@@ -370,19 +383,63 @@ for name, e in refused:
     said = " ".join(str(e).split())
     assert "are left for it. Other graphs and calls of this process hold" in said, said
     assert e.ways_forward[0].python == later, said
-    read.append(eg.read(path, out=f"{out}/{name}.eg", memory="90MB", threads=1, progress=False).num_edges)
-print(len(read), len(set(read)))
+    made.append(call(name))
+print(len(made), len(set(made)))
 """
 
 
-def test_four_reads_at_once_complete_or_say_what_the_others_hold(files, tmp_path):
-    """Four reads of 90 MB in a process of 150 MB, which does not hold two of them: each completes, in
-    what the others leave, or is refused for that and completes once they have ended."""
-    env = {**os.environ, "EVERYGRAPH_MEMORY": "150MB"}
-    done = subprocess.run([sys.executable, "-c", _FOUR_READS, str(files / "e.csv"), str(tmp_path)],
-                          env=env, capture_output=True, text=True)
+def test_calls_at_once_complete_or_say_what_the_others_hold(files, names, tmp_path):
+    """Four reads in a process that does not hold two of them, and eight openings of a graph of names in
+    one that holds a few: each completes, in what the others leave, or is refused for that before any
+    work, and completes once they have ended."""
+    with pytest.raises(eg.InsufficientBudget) as refusal:
+        eg.open(names, memory=1)
+    least = refusal.value.smallest_budget_bytes
+    for path, count, memory, process in [(files / "e.csv", 4, "90MB", "150MB"),
+                                         (names, 8, str(least), str(2 * least))]:
+        done = subprocess.run([sys.executable, "-c", _AT_ONCE, str(path), str(tmp_path), str(count), memory],
+                              env={**os.environ, "EVERYGRAPH_MEMORY": process}, capture_output=True, text=True)
+        assert done.returncode == 0, done.stderr
+        assert done.stdout.split() == [str(count), "1"], done.stdout
+
+
+_DEFAULT = """
+import os
+import sys
+
+import everygraph as eg
+
+graph, path = sys.argv[1:]
+g = eg.open(graph)
+del os.environ["EVERYGRAPH_MEMORY"]
+calls = {
+    "open": lambda: [eg.open(graph) for _ in range(100)],
+    "read": lambda: eg.read(path, progress=False),
+    "pagerank": lambda: g.pagerank(keep=False, progress=False),
+}
+for name, call in calls.items():
+    try:
+        call()
+        print(name, "completed")
+    except eg.InsufficientBudget as e:
+        beside = e.to_dict()["cause"].get("elsewhere")
+        print(name, beside["process_budget_bytes"] if beside else e.budget_bytes)
+eg.open(graph, memory="1GB")
+print(calls["read"]().num_edges)
+"""
+
+
+def test_only_a_budget_that_is_given_raises_that_of_the_process(files, graph):
+    """The default of a call may be more than the process has, as when its variable is gone: the call has
+    what the process has. A budget that is given raises it for all."""
+    with pytest.raises(eg.InsufficientBudget) as refusal:
+        eg.open(graph, memory=1)
+    process = str(refusal.value.smallest_budget_bytes)
+    done = subprocess.run([sys.executable, "-c", _DEFAULT, str(graph), str(files / "e.csv")],
+                          env={**os.environ, "EVERYGRAPH_MEMORY": process}, capture_output=True, text=True)
     assert done.returncode == 0, done.stderr
-    assert done.stdout.split() == ["4", "1"], done.stdout
+    told = [f"{name} {process}" for name in ("open", "read", "pagerank")]
+    assert done.stdout.splitlines() == [*told, str(eg.open(graph).num_edges)], done.stdout
 
 
 def replace_section(path, name, data):
