@@ -1970,15 +1970,16 @@ fn keeping_a_result_never_waits_for_another_writer() {
     use everygraph_engine::planner::{self, Request};
     use everygraph_engine::run::{self as engine, Session};
     use everygraph_host::{DataParts, GraphFile};
+    use everygraph_io::MmapSource;
 
     let dir = graph("commands", "busy-now");
     let path = dir.join("g.eg");
     let budget = Arc::new(Budget::new(u64::MAX));
     let memory = Memory::from(Arc::clone(&budget));
-    let (handle, map) = everygraph_host::map(&path).unwrap();
-    let file = GraphFile::open(map, Some((path.clone(), handle)), &memory).unwrap();
+    let (on, file) = everygraph_host::map::<MmapSource>(&path).unwrap();
+    let file = GraphFile::open(file, Some((path.clone(), on)), &memory).unwrap();
     let op = everygraph_engine::call("degrees", []).unwrap();
-    let parts = DataParts::of(&file, None, &op, &memory).unwrap();
+    let parts = DataParts::of(&file, None, &op).unwrap();
     let root = planner::process_ledger(1 << 40, everygraph_io::PAGES).unwrap();
     let mut session = Session::new();
     let machine = everygraph_host::machine(None);

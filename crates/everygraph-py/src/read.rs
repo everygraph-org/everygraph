@@ -11,8 +11,8 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use everygraph_core::{Budget, ByteSource, FileBytes, Memory, par};
-use everygraph_engine::planner::{self, Origin, Request};
+use everygraph_core::{Budget, ByteSource, Memory, par};
+use everygraph_engine::planner::{self, Origin, RefusedAt, Request};
 use everygraph_engine::weights::Total;
 use everygraph_format::container::Provenance;
 use everygraph_host::build::{self, Asked, AskedRun, NotAdmitted, PrepareError, Prepared};
@@ -29,7 +29,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
 use crate::error::{self, Fail, Failure};
-use crate::graph::{self, Graph, Shared};
+use crate::graph::{self, Graph, Opener, Shared};
 use crate::run::{Event, Events, run};
 
 /// Plain text at least this large is built into `NAME.eg` beside the input when `out`
@@ -178,18 +178,43 @@ struct Opened {
     output: String,
 }
 
-/// The budget in which the input of a call of `memory` bytes is opened and sampled
-/// (`build::opening`), inside the process's.
-fn opening(memory: u64) -> Memory {
-    Memory::from(graph::budget(build::opening(memory)))
+/// The budget in which the input of a call is opened and sampled (`build::opening`), inside the
+/// process's, which it takes above its own limit to that of the call (P-17).
+struct Opening {
+    asked: (u64, Origin),
+    budget: Arc<Budget>,
+    memory: Memory,
 }
 
-/// Opens the input of `ask`, whose budget is `limit`, within `memory`.
-fn open_input(ask: &Ask, limit: u64, memory: &Memory) -> Result<Opened, Fail> {
+impl Opening {
+    fn of(asked: (u64, Origin)) -> Self {
+        planner::raise_to_given(graph::root(), Some(asked));
+        let budget = graph::budget(build::opening(asked.0));
+        Self {
+            asked,
+            memory: Memory::from(Arc::clone(&budget)),
+            budget,
+        }
+    }
+
+    /// The failure `e` of the opening of the input of `ask`, or of its sample.
+    fn failed(&self, ask: &Ask, e: BuildError) -> Fail {
+        let BuildError::Budget(refused) = e else {
+            return error::build(&ask.read, self.asked.0, None, e);
+        };
+        let machine = everygraph_host::machine(None).memory;
+        let root = Some(&**graph::root());
+        let refused = build::not_opened(&refused, &self.budget, self.asked, root, machine);
+        crate::kernels::refused(&refused, PythonCall::Written(&ask.again)).into()
+    }
+}
+
+/// Opens the input of `ask` in `opening`.
+fn open_input(ask: &Ask, opening: &Opening) -> Result<Opened, Fail> {
     let path = &ask.read.path;
-    let input = build::prepare(&ask.read, memory).map_err(|e| match e {
+    let input = build::prepare(&ask.read, &opening.memory).map_err(|e| match e {
         PrepareError::Open(path, e) => Fail::Os(e, path.display().to_string()),
-        PrepareError::Read(e) => error::read(&ask.read, limit, e),
+        PrepareError::Read(e) => opening.failed(ask, e),
         PrepareError::Refused(message) => error::document(&message),
     })?;
     let target = match &ask.read.out {
@@ -220,19 +245,20 @@ fn open_input(ask: &Ask, limit: u64, memory: &Memory) -> Result<Opened, Fail> {
 
 /// The job of a read of the table of edges at `path` with the arguments `asked`, from its
 /// first lines, before any work: its fingerprint, and the call as the ways forward of its
-/// errors write it again ([`Asked::again`]). The read is given `memory` bytes.
+/// errors write it again ([`Asked::again`]). The read is given `memory` bytes, which came
+/// `memory_from` there.
 #[pyfunction]
-#[pyo3(signature = (path, asked, *, memory))]
+#[pyo3(signature = (path, asked, *, memory, memory_from))]
 pub(crate) fn inspect(
     py: Python<'_>,
     path: PathBuf,
     asked: Arguments,
     memory: u64,
+    memory_from: &str,
 ) -> PyResult<(String, String)> {
     let ask = asked.of(path);
-    let job = open_input(&ask, memory, &opening(memory))
-        .map_err(|e| e.into_err(py))?
-        .job;
+    let opening = Opening::of((memory, crate::kernels::origin(memory_from)));
+    let job = open_input(&ask, &opening).map_err(|e| e.into_err(py))?.job;
     Ok((job, ask.again))
 }
 
@@ -258,13 +284,8 @@ pub(crate) fn read<'py>(
     on_event: Bound<'py, PyAny>,
 ) -> PyResult<(Graph, Bound<'py, PyDict>)> {
     let ask = asked.of(path);
-    // The ledger of the graph it opens, which one thread does, leaves out the reserve, which
-    // no ledger counts (P-21).
-    let ledger = everygraph_core::ledger_within(memory, 1, FileBytes::NONE);
-    let budget = graph::budget(ledger);
     let run_on = Run {
         memory: (memory, crate::kernels::origin(memory_from)),
-        budget: Arc::clone(&budget),
         build: BuildPeak::default(),
         threads,
         temp_dir,
@@ -278,7 +299,7 @@ pub(crate) fn read<'py>(
         py,
         // The parts of the read that have work for its threads make their own pools.
         NonZeroUsize::MIN,
-        || run_on.peak(),
+        || run_on.build.peak(),
         &on_event,
         |events| make(&ask, &run_on, events, &left),
     );
@@ -310,7 +331,8 @@ pub(crate) fn read<'py>(
         info.set_item("dropped", dropped)?;
         info.set_item("changes", made.changes)?;
     }
-    info.set_item("peak_memory_bytes", run_on.peak())?;
+    let peak = run_on.build.peak().max(graph.peak());
+    info.set_item("peak_memory_bytes", peak)?;
     info.set_item("estimate", run_on.build.estimate())?;
     info.set_item("untracked_peak_bytes", untracked.peak())?;
     Ok((Graph(Arc::new(graph)), info))
@@ -346,11 +368,8 @@ fn failed(py: Python<'_>, e: Fail, on_event: &Bound<'_, PyAny>) -> PyErr {
 
 /// How the build runs: these never change the graph.
 struct Run {
-    /// The budget asked for, and where it came from; the read's ledger is `budget`,
-    /// this less the reserve of one thread.
+    /// The budget asked for, and where it came from.
     memory: (u64, Origin),
-    /// What the read holds beside the build: the graph it opens.
-    budget: Arc<Budget>,
     /// The build's own budget, which its admission takes from the process's ledger.
     build: BuildPeak,
     threads: NonZeroUsize,
@@ -364,9 +383,14 @@ struct Run {
 }
 
 impl Run {
-    /// The most bytes the read's budget or the build's has held.
-    fn peak(&self) -> u64 {
-        self.budget.peak().max(self.build.peak())
+    /// What opens the graph of the read that `again` writes again, before or after its work.
+    fn opener<'a>(&self, again: &'a str, when: RefusedAt) -> Opener<'a> {
+        Opener {
+            operation: "ingest",
+            memory: Some(self.memory),
+            call: PythonCall::Written(again),
+            when,
+        }
     }
 }
 
@@ -479,20 +503,18 @@ fn make(
     left: &Mutex<Option<Leftover>>,
 ) -> Result<(Shared, Option<Made>), Fail> {
     let limit = run.memory.0;
-    // A ledger of its own, inside the process's: `Run::budget` holds what stays beside the
-    // build, and its peak is the figure of a read that its graph file serves (P-9).
-    let opening = opening(limit);
-    let mut opened = open_input(ask, limit, &opening)?;
+    let opening = Opening::of(run.memory);
+    let mut opened = open_input(ask, &opening)?;
     if events.stopped() {
         return Err(stopped());
     }
     // The input is sampled once: for its summary, which a read always prints (P-3), and
     // for the plan of its build. A compressed input has no blocks to sample before its
     // plain copy is written: its plan takes the model's guess, as the command's does.
-    let sampled = opened.input.sample(&opening, events);
+    let sampled = opened.input.sample(&opening.memory, events);
     let (sample, exact) = sampled.map_err(|e| match e {
         BuildError::Stopped => stopped(),
-        e => error::read(&ask.read, limit, e),
+        e => opening.failed(ask, e),
     })?;
     // Sent with the first plan, once the job says whether this read continues another.
     let text = run.summary.then(|| {
@@ -529,7 +551,7 @@ fn make(
         };
         match held {
             Held::Same => {
-                let graph = graph::open_path(out, Arc::clone(&run.budget), limit)?;
+                let graph = graph::open_path(out, run.opener(&ask.again, RefusedAt::Before))?;
                 build.served(&opened.input, &sample, out, &graph)?;
                 return Ok((graph, None));
             }
@@ -557,11 +579,7 @@ fn make(
     let mut admitted = build.admit(input, &plan).map_err(|refused| {
         // Before any work: the plan refused is sent first (G-16).
         build.send(input, &refused.plan, &target, None);
-        crate::kernels::refused(
-            &refused.refusal,
-            build.asked(),
-            build.elsewhere(refused.held),
-        )
+        crate::kernels::refused(&refused.refusal, build.asked())
     })?;
     if let Target::File(out) = &output {
         everygraph_io::can_create(out).map_err(|e| Fail::Os(e, out.display().to_string()))?;
@@ -595,19 +613,21 @@ fn make(
         events.send(Event::Begin(BuildPhase::Reading.name(), None));
     }
     while input.compressed() {
-        admitted = build.copy(&job, input, admitted, &opening)?;
+        admitted = build.copy(&job, input, admitted, &opening.memory)?;
     }
     let (written, report) = build.write(&job, input, admitted, target)?;
     let phases = native::written(&job.wrote(), report.edges).to_string();
     drop(job);
+    let opener = run.opener(&ask.again, RefusedAt::Checkpoint);
     let graph = match written {
-        Written::File(path, _) => open_written(&path, Arc::clone(&run.budget), limit),
-        Written::Memory(bytes) => graph::in_memory(bytes, Arc::clone(&run.budget), limit),
+        Written::File(path, _) => open_written(&path, opener),
+        Written::Memory(bytes) => graph::in_memory(bytes, opener),
     }
     .map_err(Fail::begun)?;
     // What cannot be read of the graph now is not said.
-    let memory = Memory::from(Arc::clone(&run.budget));
-    let weights = Total::of(graph.file().container(), &memory).ok().flatten();
+    let weights = Total::of(graph.file().container(), graph.memory())
+        .ok()
+        .flatten();
     let (layout, path) = (input.reader.layout(), &ask.read.path);
     let made = Made {
         written: phases,
@@ -619,11 +639,12 @@ fn make(
 
 /// Opens the graph file `out`, which the call has just written. Other calls may have taken
 /// the memory that its build gave back: a refusal then says that the file is there.
-pub(crate) fn open_written(out: &Path, budget: Arc<Budget>, limit: u64) -> Result<Shared, Fail> {
-    graph::open_path(out, budget, limit).map_err(|failed| {
+pub(crate) fn open_written(out: &Path, by: Opener<'_>) -> Result<Shared, Fail> {
+    graph::open_path(out, by).map_err(|failed| {
         let file = out.file_name().unwrap_or_default().to_string_lossy();
         let line = format!("{file} is written: open it with a larger budget.");
-        let refused = matches!(&failed, Fail::Engine(f) if f.class == "InsufficientBudget");
+        let refused =
+            matches!(&failed, Fail::Engine(f) if ["InsufficientBudget", "Refusal"].contains(&f.class));
         failed.kept(refused.then_some(line))
     })
 }
@@ -691,7 +712,7 @@ impl Build<'_> {
         };
         let options = input.options(run.threads);
         build::plan(*sample, options, &everygraph_host::machine(None), &request)
-            .map_err(|r| crate::kernels::refused(&r, self.asked(), 0).into())
+            .map_err(|r| crate::kernels::refused(&r, self.asked()).into())
     }
 
     /// Takes the budget of `plan`, the build of `input`, from the process's ledger in one
@@ -707,12 +728,6 @@ impl Build<'_> {
         Ok(Admitted { build, _peak: peak })
     }
 
-    /// Of the `held` bytes that the process's ledger held before the build took its own,
-    /// those of other graphs and calls: all but the reserve and the read's own budget.
-    fn elsewhere(&self, held: u64) -> u64 {
-        held.saturating_sub(everygraph_core::PROCESS_RESERVE + self.run.budget.used())
-    }
-
     /// Writes the plain copy of the compressed input `input` in the budget `admitted` on the
     /// guess of its plain text (`Prepared::copied`, with the budget `opening`); then admits
     /// the build again, on the sample of the copy.
@@ -723,7 +738,6 @@ impl Build<'_> {
         admitted: Admitted<'_>,
         opening: &Memory,
     ) -> Result<Admitted<'_>, Fail> {
-        let guessed = input.plain_bytes();
         let sample = par::with_threads(admitted.build.plan.threads(), || {
             input.copied(job, &admitted.build, opening, self.events)
         })
@@ -734,31 +748,16 @@ impl Build<'_> {
             return Err(self.end(job, WriteError::Build(BuildError::Stopped)));
         }
         let plan = self.plan(input, &sample)?;
-        self.admit(input, &plan).map_err(|refused| {
-            let NotAdmitted { refusal, held, .. } = *refused;
-            self.refused(job, input, refusal, (held, Some(guessed)))
-        })
+        let admitted = self.admit(input, &plan);
+        admitted.map_err(|refused| self.refused(job, input, refused.refusal))
     }
 
-    /// Ends `job` after `refusal`, of the build of `input` once it has its plain text, which
-    /// was `guessed` before: at a checkpoint, with the work kept for the same call again
-    /// (C-8). The process's ledger held `held` bytes before the build.
-    fn refused(
-        &self,
-        job: &native::Job,
-        input: &Prepared,
-        refusal: planner::Refusal,
-        (held, guessed): (u64, Option<u64>),
-    ) -> Fail {
+    /// Ends `job` after `refusal`, of the build of `input` once it has its plain text: at a
+    /// checkpoint, with the work kept for the same call again (C-8).
+    fn refused(&self, job: &native::Job, input: &Prepared, refusal: planner::Refusal) -> Fail {
         let kept = build::kept_line(&job.fail(true), Surface::Python);
-        let (refusal, document) =
-            input.refused(refusal, self.asked(), &self.ask.read.path, guessed);
-        Fail::from(crate::kernels::refusal(
-            &refusal,
-            &document,
-            self.elsewhere(held),
-        ))
-        .kept(kept)
+        let (refusal, document) = input.refused(refusal, self.asked(), &self.ask.read.path);
+        Fail::from(crate::kernels::refusal(&refusal, &document)).kept(kept)
     }
 
     /// The events of a read that the graph file `out` serves, built from the same input
@@ -766,7 +765,7 @@ impl Build<'_> {
     /// text sampled as `sample` with every phase kept (`BuildPlan::served`), and each
     /// phase as kept (G-16, G-17). Nothing is admitted: no phase runs, so the plan fits
     /// and its figures are those of the opening, which the result compares with what
-    /// the read's budget held (P-9).
+    /// the graph's budget held (P-9).
     fn served(
         &self,
         input: &Prepared,
@@ -774,7 +773,7 @@ impl Build<'_> {
         out: &Path,
         graph: &Shared,
     ) -> Result<(), Fail> {
-        let peak = self.run.budget.peak();
+        let peak = graph.peak();
         let bytes = graph.file().container().source().len();
         let plan = self.plan(input, sample)?.served(peak, bytes);
         self.run.build.served(plan.run_bytes(), peak);
@@ -788,7 +787,7 @@ impl Build<'_> {
     /// The read as it was asked in Python, which the ways forward of a refusal write
     /// again.
     fn asked(&self) -> PythonCall<'_> {
-        PythonCall::Read(&self.ask.again)
+        PythonCall::Written(&self.ask.again)
     }
 
     /// Sends the plan document of `plan`, the build of `input` into `target`, with the
@@ -852,7 +851,7 @@ impl Build<'_> {
         admitted: Admitted<'_>,
         target: Output<'_>,
     ) -> Result<(Written, Report), Fail> {
-        let build::Admitted { plan, budget, held } = &admitted.build;
+        let build::Admitted { plan, budget } = &admitted.build;
         let memory = Memory::from(Arc::clone(budget));
         let provenance = Provenance {
             engine: format!("everygraph {}", env!("CARGO_PKG_VERSION")),
@@ -867,7 +866,7 @@ impl Build<'_> {
         // budget it was admitted in (P-9).
         self.run.build.counted(checkpoint.run_bytes());
         built.map_err(|e| match checkpoint.refusal() {
-            Some(refusal) => self.refused(job, input, refusal.clone(), (*held, None)),
+            Some(refusal) => self.refused(job, input, refusal.clone()),
             None => self.end(job, e),
         })
     }

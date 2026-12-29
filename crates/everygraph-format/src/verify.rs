@@ -193,28 +193,43 @@ pub fn verify<S: ByteSource + Sync>(
     depth: Depth,
     memory: &Memory,
 ) -> Result<Report, ReadError> {
-    let mut report = Report::default();
-    let file = match Container::open(source) {
-        Ok(file) => file,
-        Err(ContainerError::Read(e @ ReadError::Backend(_))) => return Err(e),
+    match Container::open(source) {
+        Ok(file) => check(&file, depth, memory),
+        Err(ContainerError::Read(e @ ReadError::Backend(_))) => Err(e),
         Err(e) => {
+            let mut report = Report::default();
             report.problem(None, e.to_string());
-            return Ok(report);
+            Ok(report)
         }
+    }
+}
+
+/// As [`verify`], of the commit that `file` was opened at.
+///
+/// # Errors
+///
+/// As [`verify`].
+pub fn check<S: ByteSource + Sync>(
+    file: &Container<S>,
+    depth: Depth,
+    memory: &Memory,
+) -> Result<Report, ReadError> {
+    let mut report = Report {
+        generation: Some(file.generation()),
+        sections: file.entries().len(),
+        reclaimable_bytes: file.reclaimable_bytes(),
+        ..Report::default()
     };
-    report.generation = Some(file.generation());
-    report.sections = file.entries().len();
-    report.reclaimable_bytes = file.reclaimable_bytes();
-    check_commit(&file, &mut report)?;
-    check_sections(&file, depth, memory, &mut report)?;
-    check_names(&file, &mut report);
-    crate::columns::check_declared(&file, &mut report)?;
+    check_commit(file, &mut report)?;
+    check_sections(file, depth, memory, &mut report)?;
+    check_names(file, &mut report);
+    crate::columns::check_declared(file, &mut report)?;
     if depth == Depth::Deep {
-        check_adjacencies(&file, memory, &mut report)?;
+        check_adjacencies(file, memory, &mut report)?;
         let adjacencies = std::mem::take(&mut report.adjacencies);
-        crate::columns::verify_columns(&file, &adjacencies, memory, &mut report)?;
-        crate::container::verify_results(&file, &adjacencies, &mut report)?;
-        check_records(&file, &mut report)?;
+        crate::columns::verify_columns(file, &adjacencies, memory, &mut report)?;
+        crate::container::verify_results(file, &adjacencies, &mut report)?;
+        check_records(file, &mut report)?;
         report.adjacencies = adjacencies;
     }
     Ok(report)

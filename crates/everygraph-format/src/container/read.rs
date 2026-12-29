@@ -537,7 +537,7 @@ pub(super) fn read_record<S: ByteSource>(
     }
     if entry.len > MAX_PROVENANCE_BYTES {
         return Err(ContainerError::TooLarge(
-            "a provenance record exceeds 16 MiB",
+            "a provenance record exceeds 64 KiB",
         ));
     }
     let mut bytes = vec![0u8; small(entry.len)];

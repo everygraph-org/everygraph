@@ -78,7 +78,7 @@ pub const MAX_LAYOUT_BYTES: u64 = 16 << 20;
 /// where the default batches of 2^32 rows of 8 bytes are 64 (`eg-container.md` § 6).
 pub(crate) const MAX_RESULT_LAYOUT_BYTES: u64 = 64 << 10;
 /// The longest column name, in bytes of UTF-8.
-pub(crate) const MAX_NAME_BYTES: usize = 512;
+pub const MAX_NAME_BYTES: usize = 512;
 /// The largest batch row count: 2^30 rows (§ 3.1).
 pub(crate) const MAX_BATCH_ROWS: u64 = 1 << 30;
 /// A batch body, and the dictionary's, is below this: 2 GiB (§ 3.1).

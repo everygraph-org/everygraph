@@ -40,7 +40,7 @@ pub(super) struct Malformed(pub(super) &'static str);
 pub(super) type Result<T> = std::result::Result<T, Malformed>;
 
 /// A position in bytes of Thrift.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct Input<'a> {
     bytes: &'a [u8],
     pos: usize,
@@ -61,7 +61,7 @@ impl<'a> Input<'a> {
         self.pos
     }
 
-    const fn left(&self) -> usize {
+    pub(super) const fn left(&self) -> usize {
         self.bytes.len() - self.pos
     }
 

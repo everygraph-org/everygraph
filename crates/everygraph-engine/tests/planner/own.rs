@@ -172,7 +172,10 @@ fn a_work_of_two_stages_is_planned_at_the_larger() {
     assert!(state >= Some(24 * n), "{state:?}");
     assert_eq!(plan(&hoarding).peak_bytes(), smallest);
     let (_, got, _) = planned_budget(&s, &hoarding, smallest, force, &mut Session::new());
-    assert!(matches!(got, Err(RunError::Kernel(_))), "{got:?}");
+    let RunError::BeyondPlan { counted, .. } = got.unwrap_err() else {
+        panic!("a reservation that the plan did not count");
+    };
+    assert_eq!(counted, Some(smallest));
 }
 
 /// The forward lists of triangles on a directed graph whose file lacks its in-lists: the

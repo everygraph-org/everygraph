@@ -33,7 +33,7 @@ use everygraph_format::columns::{
     Values, write_column,
 };
 use everygraph_format::container::{
-    Container, Domain, GraphIdentity, Kind, Provenance, ResultKey, Role, Writer,
+    Container, Domain, GraphIdentity, Input, Kind, Provenance, ResultKey, Role, Writer,
 };
 use everygraph_format::identity::{compute, seal};
 use everygraph_format::verify::{Depth, verify};
@@ -456,6 +456,58 @@ fn a_column_of_a_result_is_opened_in_a_small_fixed_size() {
             column.open().unwrap();
         });
         assert!((64 << 10..=256 << 10).contains(&peak), "{peak} B");
+    });
+}
+
+/// A provenance record of the largest size a reader accepts, 64 KiB, is read in less than 1 MiB, a
+/// fixed size that needs no reservation (ADR 0035): also one of the fields that take the most memory
+/// for their bytes, inputs without a name and parameters of short names.
+#[test]
+fn a_record_is_read_in_a_small_fixed_size() {
+    counted(|| {
+        let inputs = |count| Provenance {
+            inputs: vec![Input::default(); count],
+            ..Provenance::default()
+        };
+        let parameters = |count: usize| Provenance {
+            parameters: (0..count)
+                .map(|i| (format!("{i:x}"), String::new()))
+                .collect(),
+            ..Provenance::default()
+        };
+        let text = |count| Provenance {
+            engine: "e".repeat(count),
+            ..Provenance::default()
+        };
+        let records: [(&str, &dyn Fn(usize) -> Provenance); 3] = [
+            ("inputs", &inputs),
+            ("parameters", &parameters),
+            ("text", &text),
+        ];
+        for (what, record) in records {
+            // The most of them that a record holds.
+            let holds = |count| {
+                let mut w = Writer::create(Mem::default()).unwrap();
+                w.add_provenance("p", &record(count)).ok()?;
+                w.commit().unwrap();
+                Some(w.into_sink())
+            };
+            let (mut some, mut none) = (0, 64 << 10);
+            while some + 1 < none {
+                let middle = usize::midpoint(some, none);
+                match holds(middle) {
+                    Some(_) => some = middle,
+                    None => none = middle,
+                }
+            }
+            let file = Container::open(Unmapped(holds(some).unwrap())).unwrap();
+            assert!(
+                file.get("p").unwrap().len > (64 << 10) - 64,
+                "{what}: {some}"
+            );
+            let (_, peak) = peak_of(|| file.read_provenance("p").unwrap());
+            assert!((64 << 10..1 << 20).contains(&peak), "{what}: {peak} B");
+        }
     });
 }
 
