@@ -23,6 +23,6 @@ that owns it.
 | [`overview.html`](overview.html) | the matrix: how a region's parts are connected, beside the map | #504 |
 | [`map.md`](map.md) | `map` and `open` on the command line and in Python: names, layers, summaries, the embed | #722, #1031, #1032, #1033, #75, #196 |
 | [`node-types.md`](node-types.md) | two types of node in one table | #984 |
-| [`operations.md`](operations.md) | `distances`, `reach`, `eigenvector`; which rows come first; a result that is not kept | #440, #1024, #837 |
+| [`operations.md`](operations.md) | `distances`, `reach`, `eigenvector`; which rows come first | #440, #1027, #837 |
 | [`own-data.md`](own-data.md) | a table in memory; a dataset in Parquet and a table of nodes | #1025, #33 |
 | [`refusals.md`](refusals.md) | two drives; a graph that the budget does not open; an ingest with no memory figure, or with its scratch in memory; memory that the system does not give | #1027, #874, #298, #1022 |

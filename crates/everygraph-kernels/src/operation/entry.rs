@@ -69,9 +69,6 @@ pub struct Entry {
     /// those nodes, in that order. It does not change what the kernel computes, so it
     /// is not in the key of a stored result.
     pub rows: Option<&'static str>,
-    /// The column that ranks the rows a person asks to see first, the largest first;
-    /// `None`: the last one that is not of nodes.
-    pub ranked_by: Option<&'static str>,
     /// Its kernel.
     pub kernel: &'static dyn KernelRunner,
 }
@@ -111,17 +108,7 @@ impl Entry {
             work,
             checkpoint: None,
             rows: None,
-            ranked_by: None,
             kernel,
-        }
-    }
-
-    /// The same, its first rows ranked by `column`.
-    #[must_use]
-    pub const fn ranked_by(self, column: &'static str) -> Self {
-        Self {
-            ranked_by: Some(column),
-            ..self
         }
     }
 

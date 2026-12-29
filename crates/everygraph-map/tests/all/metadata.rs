@@ -160,7 +160,7 @@ fn a_map_matches_the_graph_it_was_built_from_and_no_other() {
     again.remove("x.private").unwrap();
     again.commit().unwrap();
     let again = Container::open(again.into_sink()).unwrap();
-    let encoded = compact(&again, MemorySource::new(Vec::new())).unwrap();
+    let encoded = compact(&again, MemorySource::new(Vec::new()), |_| true).unwrap();
     let encoded = Container::open(encoded).unwrap();
     let offset = |c: &Container<Mem>| c.entries()[0].offset;
     assert_ne!(offset(&encoded), offset(&again));

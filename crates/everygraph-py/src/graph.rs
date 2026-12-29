@@ -22,21 +22,22 @@ use arrow_array::builder::{
 };
 use arrow_schema::DataType;
 use everygraph_core::ByteSource;
-use everygraph_core::{Budget, Memory, MemorySource, NodeId};
+use everygraph_core::{Budget, Memory, MemoryError, MemorySource, NodeId};
 use everygraph_engine::planner;
 use everygraph_engine::run::{Call, Session};
+use everygraph_format::container::Section;
 use everygraph_host::budget::{self, NO_LIMIT};
 use everygraph_host::explain::explain;
 use everygraph_host::message;
 use everygraph_host::render::Surface;
 use everygraph_host::{FileError, GraphFile, MapError};
 use everygraph_ingest::graph::Graph as Opened;
-use everygraph_ingest::ids::{IdColumnType, Key, OwnedKey};
-use everygraph_kernels::operation::{Representation, Value};
+use everygraph_ingest::ids::{Dictionary, IdColumnType, Key, OwnedKey};
+use everygraph_kernels::operation::{NodeList, NodeSetBuilder, Representation, Value};
 use everygraph_kernels::result::Fact;
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::PyDict;
+use pyo3::types::{PyDict, PyList};
 
 use crate::error::{self, Fail};
 use crate::kernels::{self, CallOptions};
@@ -260,38 +261,52 @@ impl Shared {
         })
     }
 
-    /// The dense ids of `keys`, `None` for each unknown one.
-    fn lookup(&self, keys: &[Bound<'_, PyAny>]) -> PyResult<Vec<Option<u32>>> {
-        let dictionary = self
-            .file()
-            .dictionary(&self.memory)
-            .map_err(|e| error::dictionary(e, self.budget.limit()).into_err(keys[0].py()))?;
-        keys.iter()
-            .map(|key| {
-                let int = if let Ok(v) = key.extract::<u64>() {
-                    Some(dictionary.lookup(Key::UInt(v)))
-                } else if let Ok(v) = key.extract::<i64>() {
-                    Some(dictionary.lookup(Key::Int(v)))
-                } else {
-                    None
-                };
-                // An integer that a text column holds as its decimal text (`-1`).
-                let found = if let Some(found) = int {
-                    match found {
-                        Ok(None) => dictionary.lookup(Key::Bytes(key.str()?.to_str()?.as_bytes())),
-                        other => other,
-                    }
-                } else if let Ok(v) = key.extract::<&str>() {
-                    dictionary.lookup(Key::Bytes(v.as_bytes()))
-                } else {
-                    let bytes = key.extract::<&[u8]>().map_err(|_| no_node(key))?;
-                    dictionary.lookup(Key::Bytes(bytes))
-                };
-                found
-                    .map(|id| id.map(NodeId::get))
-                    .map_err(|e| error::dictionary(e, self.budget.limit()).into_err(key.py()))
-            })
-            .collect()
+    /// The dictionary of the identifiers.
+    fn dictionary(&self, py: Python<'_>) -> PyResult<Dictionary<'_, Section<'_, Bytes>>> {
+        (self.file().dictionary(&self.memory))
+            .map_err(|e| error::dictionary(e, self.budget.limit()).into_err(py))
+    }
+
+    /// The dense id of `key` in `dictionary`, the graph's; `None` when no node has it.
+    fn lookup(
+        &self,
+        dictionary: &Dictionary<'_, Section<'_, Bytes>>,
+        key: &Bound<'_, PyAny>,
+    ) -> PyResult<Option<u32>> {
+        let int = if let Ok(v) = key.extract::<u64>() {
+            Some(dictionary.lookup(Key::UInt(v)))
+        } else if let Ok(v) = key.extract::<i64>() {
+            Some(dictionary.lookup(Key::Int(v)))
+        } else {
+            None
+        };
+        // An integer that a text column holds as its decimal text (`-1`).
+        let found = if let Some(found) = int {
+            match found {
+                Ok(None) => dictionary.lookup(Key::Bytes(key.str()?.to_str()?.as_bytes())),
+                other => other,
+            }
+        } else if let Ok(v) = key.extract::<&str>() {
+            dictionary.lookup(Key::Bytes(v.as_bytes()))
+        } else {
+            let bytes = key.extract::<&[u8]>().map_err(|_| no_node(key))?;
+            dictionary.lookup(Key::Bytes(bytes))
+        };
+        found
+            .map(|id| id.map(NodeId::get))
+            .map_err(|e| error::dictionary(e, self.budget.limit()).into_err(key.py()))
+    }
+}
+
+/// Nodes that a call takes, held in the ledger of the process: they are of the call, whose
+/// budget may be larger than that of the graph.
+#[pyclass(frozen, module = "everygraph._native")]
+pub(crate) struct Nodes(NodeList);
+
+impl Nodes {
+    /// The list, shared.
+    pub(crate) fn list(&self) -> NodeList {
+        self.0.clone()
     }
 }
 
@@ -418,13 +433,16 @@ impl Drop for Lent<'_> {
 
 /// How the package asks a call to run: the budget and its origin, the most threads and
 /// their origin (`argument`, `graph`, `environment`, `default`), whether only to plan,
-/// and the choices a test forces ([`kernels::force`]).
+/// whether it uses the results that the file keeps, whether it computes one again, and the
+/// choices a test forces ([`kernels::force`]).
 #[derive(FromPyObject)]
 pub(crate) struct CallArgs(
     Option<u64>,
     String,
     Option<NonZeroUsize>,
     String,
+    bool,
+    bool,
     bool,
     Option<HashMap<String, String>>,
 );
@@ -449,7 +467,8 @@ impl Shared {
         on_event: &Bound<'py, PyAny>,
         typed: Option<&serde_json::Value>,
     ) -> PyResult<(Option<Table>, Bound<'py, PyDict>)> {
-        let CallArgs(memory, memory_from, threads, threads_from, dry_run, force) = run_as;
+        let CallArgs(memory, memory_from, threads, threads_from, dry_run, keep, again, force) =
+            run_as;
         let given_in = memory_from
             .starts_with("eg.")
             .then_some(memory_from.as_str());
@@ -460,6 +479,11 @@ impl Shared {
         let asked = CallOptions {
             memory: memory.map(|m| (m, kernels::origin(memory_from))),
             threads: threads.map(|t| (t, kernels::origin(threads_from))),
+            keep: match (keep, again) {
+                (false, _) => planner::Keep::Apart,
+                (true, true) => planner::Keep::Again,
+                (true, false) => planner::Keep::Keep,
+            },
             force,
         };
         // The call's time starts once no other call holds the graph: the wait is not its
@@ -502,7 +526,7 @@ impl Shared {
             Ok(grant) => grant,
             Err(refused) => {
                 note(&refused)?;
-                let elsewhere = kernels::held_elsewhere(self, &session);
+                let elsewhere = kernels::held_elsewhere(self, op, &session);
                 let refusal = refused.refusal().expect("a plan that was not admitted");
                 let asked = everygraph_host::message::PythonCall::Call(op);
                 return Err(kernels::refused(refusal, asked, elsewhere).into_err(py));
@@ -559,8 +583,8 @@ impl Shared {
             info.set_item("unkept", why)?;
         }
         let table = match out.rows {
-            None => Table::per_node(Arc::clone(self), out.columns),
-            Some(rows) => Table::new(Arc::clone(self), rows, out.columns),
+            None => Table::per_node(Arc::clone(self), out.columns, Some(out.first)),
+            Some(rows) => Table::new(Arc::clone(self), rows, out.columns, Some(out.first)),
         };
         for (name, fact) in out.facts {
             match fact {
@@ -629,22 +653,65 @@ impl Graph {
 
     /// One row per node, in graph order: `node`.
     fn nodes(&self) -> Table {
-        Table::per_node(Arc::clone(&self.0), Vec::new())
+        Table::per_node(Arc::clone(&self.0), Vec::new(), None)
     }
 
-    /// The dense ids of `keys`, `None` for an unknown one.
-    fn lookup(&self, keys: Vec<Bound<'_, PyAny>>) -> PyResult<Vec<Option<u32>>> {
-        if keys.is_empty() {
-            return Ok(Vec::new());
-        }
-        self.0.lookup(&keys)
+    /// The dense id of `key`, `None` when no node has it.
+    fn lookup(&self, key: &Bound<'_, PyAny>) -> PyResult<Option<u32>> {
+        self.0.lookup(&self.0.dictionary(key.py())?, key)
+    }
+
+    /// The nodes of `keys` as a call takes them, how many of `keys` are not in the graph,
+    /// and the place of the first of those. They are a set, or with `rows` a row for each of
+    /// `keys` in their order, of nulls where no node has it.
+    fn node_list(
+        &self,
+        keys: &Bound<'_, PyList>,
+        rows: bool,
+    ) -> PyResult<(Nodes, usize, Option<usize>)> {
+        let (graph, py) = (&self.0, keys.py());
+        let refused = |e: MemoryError| error::memory(e, root().limit()).into_err(py);
+        let memory = Memory::from(Arc::clone(root()));
+        let dictionary = graph.dictionary(py)?;
+        let (mut unknown, mut first) = (0, None);
+        let mut find = |(i, key): (usize, Bound<'_, PyAny>)| {
+            let id = graph.lookup(&dictionary, &key)?;
+            if id.is_none() {
+                unknown += 1;
+                first.get_or_insert(i);
+            }
+            PyResult::Ok(id)
+        };
+        let nodes = if rows {
+            let mut failed = Ok(());
+            let ids = keys.iter().enumerate().map(|key| {
+                if failed.is_err() {
+                    return NULL;
+                }
+                find(key).map(|id| id.unwrap_or(NULL)).unwrap_or_else(|e| {
+                    failed = Err(e);
+                    NULL
+                })
+            });
+            let list = NodeList::new(ids, &memory).map_err(refused)?;
+            failed?;
+            list
+        } else {
+            let mut set = NodeSetBuilder::new(dictionary.len(), &memory).map_err(refused)?;
+            for key in keys.iter().enumerate() {
+                if let Some(id) = find(key)? {
+                    set.insert(id);
+                }
+            }
+            set.finish().map_err(refused)?
+        };
+        Ok((Nodes(nodes), unknown, first))
     }
 
     /// The operation `name` of the registry with `params`, each a value of its type
-    /// there: a node by its dense id, a choice by its name, `None` for a value left
+    /// there: a node by its dense id, nodes as `node_list` gives them, a choice by its name, `None` for a value left
     /// unset, a weight as `True`, `False` or a column's name. The parameter that selects
-    /// the rows of the result gives the rows of those dense ids, in that order; `None`
-    /// among them gives a row of nulls. `typed` holds each node parameter as the caller
+    /// the rows of the result gives those rows. `typed` holds each node parameter as the caller
     /// gave it, as a JSON object: the plan shows those.
     #[pyo3(signature = (name, params, run, on_event, typed=None))]
     fn run<'py>(

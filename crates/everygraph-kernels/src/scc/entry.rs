@@ -10,10 +10,17 @@ use crate::components::entry::{FACTS, numbered};
 use crate::components::number;
 use crate::edge_map::{Error, NodeSet, Source, blocks, set_tasks_bytes};
 use crate::operation::{
-    Args, Bytes, Capabilities, Category, ColumnSpec, Counts, Entry, Holder, Kernel, KernelInput,
-    Literal, Needs, Output, Pass, Representation, ResultColumnType, Returns, Schema, Times,
-    Unsupported, Usage, Work,
+    Args, Bytes, Capabilities, Category, ColumnSpec, Counts, Entry, First, Holder, Kernel,
+    KernelInput, Literal, Needs, Output, Pass, Representation, ResultColumnType, Returns, Schema,
+    Times, Unsupported, Usage, Work,
 };
+
+const COMPONENT: ColumnSpec = ColumnSpec::new(
+    "component",
+    ResultColumnType::U32,
+    "the number of the node's strong component, from 0 by decreasing size",
+);
+static GROUPS: [ColumnSpec; 2] = COMPONENT.groups();
 
 /// Strongly connected components, numbered by decreasing size.
 pub(crate) static ENTRY: Entry = Entry::new(
@@ -21,14 +28,7 @@ pub(crate) static ENTRY: Entry = Entry::new(
     Category::Structure,
     "the strongly connected component of each node of a directed graph, numbered from 0 \
      by decreasing size; of two of equal size, the one with the earlier node first",
-    Returns::Fixed(
-        Schema::nodes(&[ColumnSpec::new(
-            "component",
-            ResultColumnType::U32,
-            "the number of the node's strong component, from 0 by decreasing size",
-        )])
-        .facts(&FACTS),
-    ),
+    Returns::Fixed(Schema::nodes(&[COMPONENT], First::Groups(&GROUPS)).facts(&FACTS)),
     work,
     &Strong,
 )

@@ -377,7 +377,7 @@ fn the_identity_changes_with_the_graph_and_with_nothing_else() {
     w.remove("x.private").unwrap();
     w.commit().unwrap();
     let file = Container::open(w.into_sink()).unwrap();
-    let copy = Container::open(compact(&file, Mem::default()).unwrap()).unwrap();
+    let copy = Container::open(compact(&file, Mem::default(), |_| true).unwrap()).unwrap();
     assert_ne!(copy.entries()[0].offset, file.entries()[0].offset);
     let again = compute(
         copy.source(),

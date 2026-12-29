@@ -378,7 +378,7 @@ def test_another_thread_goes_on_while_a_call_is_admitted(tmp_path):
     thread = threading.Thread(target=look)
     thread.start()
     try:
-        settings = g._settings(None, None, False, None)
+        settings = g._settings({"memory": None, "threads": None, "dry_run": False, "keep": True, "recompute": False}, None)
         for _ in range(20_000):
             events.clear()
             native(g._native.run, "components", {"strong": False}, settings, lambda *e: events.append(e))

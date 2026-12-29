@@ -148,7 +148,7 @@ fn file(bytes: &[u8], seen: &mut Outcome) {
             }
         }
     }
-    if let Ok(copy) = compact(&file, Mem::default()) {
+    if let Ok(copy) = compact(&file, Mem::default(), |_| true) {
         let copy = Container::open(copy).expect("a compacted file opens");
         assert!(copy.verify_all().is_ok());
         assert_eq!(contents(&copy, seen), contents(&file, seen));

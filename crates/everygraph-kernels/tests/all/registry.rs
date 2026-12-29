@@ -35,8 +35,8 @@ use everygraph_core::{Memory, NodeArray, par};
 use everygraph_format::adjacency::{Adjacency, AdjacencyIndex, encode};
 use everygraph_kernels::edge_map::{Compressed, EdgeMap, Raw, Settings};
 use everygraph_kernels::operation::{
-    Call, Entry, Fact, KernelInput, KernelSource as Runs, Needs, Output, Representation, Usage,
-    Value,
+    Call, Entry, Fact, KernelInput, KernelSource as Runs, Needs, NodeList, Output, Representation,
+    Usage, Value,
 };
 use everygraph_kernels::result::is_valid;
 use everygraph_oracle::compare::{Tolerance, tolerance};
@@ -260,7 +260,7 @@ fn expected(call: &Call, p: &Projection, in_lists: bool) -> Option<Expected> {
                 unreachable!("pagerank has a damping")
             };
             let seeds = match arg(call, "personalize") {
-                Some(Value::Nodes(s)) => s.clone(),
+                Some(Value::Nodes(s)) => s.to_vec(),
                 _ => Vec::new(),
             };
             let weighted = arg(call, "weight") == Some(&Value::Choice("edges"));
@@ -623,7 +623,11 @@ fn calls(entry: &'static Entry, n: u32, k: &Knobs) -> Vec<Call> {
         .map(|c| match &seeds[..] {
             _ if n == 0 => c,
             [] => c,
-            s => set(c, "personalize", Value::Nodes(s.to_vec())),
+            s => set(
+                c,
+                "personalize",
+                Value::Nodes(NodeList::new(s.iter().copied(), &Memory::unlimited()).unwrap()),
+            ),
         })
         .map(|c| match k.max_hops {
             Some(h) => set(c, "max_hops", Value::Count(h)),

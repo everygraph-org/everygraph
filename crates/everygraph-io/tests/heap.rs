@@ -315,8 +315,9 @@ fn table_batches_are_reserved(
         ("u", Type::U64(true)),
         ("k", Type::U32(true)),
         ("n", Type::U32(false)),
-        ("x", Type::F64),
-        ("y", Type::F32),
+        ("x", Type::F64(false)),
+        ("y", Type::F32(false)),
+        ("b", Type::Bool(true)),
     ];
     let formats: &[Format] = match batches {
         ..=4 => &[Format::Parquet, Format::Arrow, Format::Csv],
@@ -338,18 +339,24 @@ fn table_batches_are_reserved(
                 .collect();
             let unsigned: Vec<Option<u64>> =
                 (0..rows).map(|i| Some(u64::from(value(i) / 64))).collect();
-            let ids: Vec<u32> = (0..rows).map(value).collect();
-            let valid: Vec<bool> = (0..rows).map(|i| i % 5 != 0).collect();
-            let reals: Vec<f64> = (0..rows).map(|i| f64::from(value(i)) * 0.37).collect();
-            let small: Vec<f32> = (0..rows).map(|i| (value(i) % 100) as f32).collect();
+            let ids: Vec<_> = (0..rows).map(|i| Some(value(i))).collect();
+            let few: Vec<_> = (0..rows).map(|i| (i % 5 != 0).then(|| value(i))).collect();
+            let reals: Vec<_> = (0..rows)
+                .map(|i| Some(f64::from(value(i)) * 0.37))
+                .collect();
+            let small: Vec<_> = (0..rows).map(|i| Some((value(i) % 100) as f32)).collect();
+            let flags: Vec<_> = (0..rows)
+                .map(|i| (i % 5 != 0).then_some(i % 3 == 0))
+                .collect();
             let batch = [
                 Values::Text(&text),
                 Values::I64(&signed),
                 Values::U64(&unsigned),
-                Values::U32(&ids, Some(&valid)),
-                Values::U32(&ids, None),
+                Values::U32(&few),
+                Values::U32(&ids),
                 Values::F64(&reals),
                 Values::F32(&small),
+                Values::Bool(&flags),
             ];
             let before = now();
             let first = *first.get_or_insert(before);
@@ -384,15 +391,15 @@ fn export_batches_are_reserved(memory: &Memory) {
     let mut table = TableWriter::create(file, Format::Parquet, &columns, memory).unwrap();
     let rows = 1_u32 << 16;
     for b in 0..6 {
-        let sources: Vec<u32> = (0..rows).map(|i| b * rows + i).collect();
-        let targets: Vec<u32> = sources
+        let sources: Vec<_> = (0..rows).map(|i| Some(b * rows + i)).collect();
+        let targets: Vec<_> = sources
             .iter()
-            .map(|v| v.wrapping_mul(2_654_435_761))
+            .map(|v| v.map(|v| v.wrapping_mul(2_654_435_761)))
             .collect();
         let before = now();
         let measure = untracked::Measure::start();
         table
-            .write(&[Values::U32(&sources, None), Values::U32(&targets, None)])
+            .write(&[Values::U32(&sources), Values::U32(&targets)])
             .unwrap();
         let peak = measure.peak().unwrap();
         drop(measure);
@@ -411,16 +418,17 @@ struct Column {
     ty: Type,
     text: Vec<Option<String>>,
     wide: Vec<Option<u64>>,
-    narrow: Vec<u32>,
-    valid: Vec<bool>,
-    reals: Vec<f64>,
+    narrow: Vec<Option<u32>>,
+    reals: Vec<Option<f64>>,
+    flags: Vec<Option<bool>>,
 }
 
 impl Column {
     fn new(ty: Type, rows: u32, long: usize, among: u32) -> Self {
         // No value repeats its neighbour's bits.
         let value = |i: u32| (i % among).wrapping_mul(2_654_435_761);
-        let valid = |i: u32| i % 64 != 0;
+        let nullable = !matches!(ty, Type::U32(false) | Type::F64(false) | Type::Bool(false));
+        let valid = |i: u32| !nullable || i % 64 != 0;
         let of = |is: bool| 0..if is { rows } else { 0 };
         Self {
             ty,
@@ -430,10 +438,14 @@ impl Column {
             wide: of(matches!(ty, Type::U64(_)))
                 .map(|i| valid(i).then(|| u64::from(value(i)) << 20))
                 .collect(),
-            narrow: of(matches!(ty, Type::U32(_))).map(value).collect(),
-            valid: of(ty == Type::U32(true)).map(valid).collect(),
-            reals: of(ty == Type::F64)
-                .map(|i| f64::from(value(i)) * 0.37)
+            narrow: of(matches!(ty, Type::U32(_)))
+                .map(|i| valid(i).then(|| value(i)))
+                .collect(),
+            reals: of(matches!(ty, Type::F64(_)))
+                .map(|i| valid(i).then(|| f64::from(value(i)) * 0.37))
+                .collect(),
+            flags: of(matches!(ty, Type::Bool(_)))
+                .map(|i| valid(i).then(|| value(i) % 3 == 0))
                 .collect(),
         }
     }
@@ -442,8 +454,8 @@ impl Column {
         match self.ty {
             Type::Text(_) => Values::Text(&self.text),
             Type::U64(_) => Values::U64(&self.wide),
-            Type::U32(true) => Values::U32(&self.narrow, Some(&self.valid)),
-            Type::U32(false) => Values::U32(&self.narrow, None),
+            Type::U32(_) => Values::U32(&self.narrow),
+            Type::Bool(_) => Values::Bool(&self.flags),
             _ => Values::F64(&self.reals),
         }
     }
@@ -466,8 +478,10 @@ fn a_parquet_batch_takes_what_it_reserves() {
         (Type::U32(true), 1 << 18, 0, 103),
         (Type::U64(true), 57_000, 0, 112),
         (Type::U64(true), 1 << 16, 0, 103),
-        (Type::F64, 1 << 16, 0, 103),
-        (Type::F64, 101 * 10_240, 0, 103),
+        (Type::F64(false), 1 << 16, 0, 103),
+        (Type::F64(false), 101 * 10_240, 0, 103),
+        (Type::Bool(false), 1 << 14, 0, 110),
+        (Type::Bool(true), 101 * 10_240, 0, 103),
         (Type::Text(true), 17_000, 40, 130),
         (Type::Text(true), 4 * 17_408, 58, 110),
         (Type::Text(true), 1 << 16, 100, 124),

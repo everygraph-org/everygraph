@@ -22,6 +22,13 @@ pub fn run_with(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
     command(dir, args, env).output().unwrap()
 }
 
+/// `word`, which has a space, as a suggested command writes it: in the quotes that the shells
+/// of the system read.
+pub fn quoted(word: &str) -> String {
+    let quote = if cfg!(windows) { '"' } else { '\'' };
+    format!("{quote}{word}{quote}")
+}
+
 /// [`run`] of a call that says little and could wait for ever: one that has not ended after
 /// a minute is killed, and fails the test.
 pub fn run_to_its_end(dir: &Path, args: &[&str]) -> Output {

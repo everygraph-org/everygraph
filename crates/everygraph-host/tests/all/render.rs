@@ -19,7 +19,7 @@ use everygraph_host::message::{self, Call, LastLine, Shortfall, Way};
 use everygraph_host::render::{Event, Input, MadeReport, NodeTable, Surface, left_out, render};
 #[cfg(unix)]
 use everygraph_host::text::command;
-use everygraph_host::text::{Style, parse_size, typed};
+use everygraph_host::text::{Style, parse_size, shell_word, typed};
 use everygraph_ingest::build::{BuildError, Duplicates, SelfLoops};
 use everygraph_ingest::ids::InvalidKeys;
 use everygraph_ingest::parquet::{self, ParquetError};
@@ -111,9 +111,16 @@ fn messages() -> Vec<message::Message> {
         ),
         message::output_exists("transfers.eg", true, &call),
         message::output_exists("out.csv", false, &Call::default()),
-        message::over_input(Path::new("Cargo.toml"), Path::new("./Cargo.toml"), &call).unwrap(),
+        message::over_input(
+            Path::new("Cargo.toml"),
+            Path::new("./Cargo.toml"),
+            "eg.read(out=\"FILE\")",
+        )
+        .unwrap(),
         message::corrupt("g.eg", "the table of contents is cut short", Some("toc")),
         message::unknown_node("zz", "g.eg", Some((2, 3))),
+        message::unknown_in_file("zz", ("seeds.txt", 3), "g.eg", (2, 4)),
+        message::unknown_in_file("zz", ("seeds.txt", 3), "g.eg", (1, 4)),
         message::no_files(Path::new(".")),
         message::no_files(Path::new("day=*/*.parquet")),
         message::nodes_of_text(Path::new("people.csv")),
@@ -653,9 +660,14 @@ fn the_options_of_a_read_are_written_as_each_surface_takes_them() {
     };
     assert_eq!(
         asked.command(),
-        "everygraph ingest a.csv --nodes 'my nodes' --node-id 2 --source 'the \"from\"' \
-         --target 03 --weight 4 --time=-when --time-unit ns --undirected --self-loops keep --duplicates sum --ids int64 \
-         --no-comments --skip-invalid --out 'b c.eg'"
+        format!(
+            "everygraph ingest a.csv --nodes {} --node-id 2 --source {} \
+             --target 03 --weight 4 --time=-when --time-unit ns --undirected --self-loops keep \
+             --duplicates sum --ids int64 --no-comments --skip-invalid --out {}",
+            shell_word("my nodes"),
+            shell_word("the \"from\""),
+            shell_word("b c.eg")
+        )
     );
     assert_eq!(
         asked.python(),

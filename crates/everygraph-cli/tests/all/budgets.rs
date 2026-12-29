@@ -240,7 +240,8 @@ fn named(refusal: &Value, variable: bool) -> Vec<Named> {
 
 /// Makes `u.eg`, undirected, of 40,000 integers 63 apart, and `d.eg`, directed, of as many
 /// names with a weight, where a third of the pairs repeat, in `dir`: an open graph of each
-/// holds some hundred kilobytes, and no list is long.
+/// holds some hundred kilobytes, and no list is long; and `s.eg`, of three nodes, where what
+/// does not grow with the graph is all.
 fn graphs(dir: &Path) {
     let n = 40_000_u64;
     let far = |i: u64| (i * 7 + 1) % n;
@@ -251,8 +252,18 @@ fn graphs(dir: &Path) {
     let head = std::iter::once("source,target,weight\n".to_owned());
     let text = head.chain(names).chain(again).collect::<String>();
     std::fs::write(dir.join("d.csv"), text).unwrap();
+    // Half of the nodes of each, for a call that takes a set of them.
+    let half = |name: &str, step: u64, n: u64| {
+        let nodes = (0..n / 2).map(|i| format!("{name}{}\n", i * step));
+        nodes.collect::<String>()
+    };
+    std::fs::write(dir.join("u.eg.nodes"), half("", 63, n)).unwrap();
+    std::fs::write(dir.join("d.eg.nodes"), half("n", 1, n)).unwrap();
+    std::fs::write(dir.join("s.txt"), "0 1\n1 2\n").unwrap();
+    std::fs::write(dir.join("s.eg.nodes"), half("", 1, 3)).unwrap();
     for args in [
         &["ingest", "u.txt", "--undirected"][..],
+        &["ingest", "s.txt", "--undirected"],
         &["ingest", "d.csv", "--directed", "--weight", "weight"],
     ] {
         let out = run(dir, args);
@@ -348,9 +359,10 @@ fn every_command_on_a_graph_completes_at_the_budget_that_its_refusal_names() {
     assert!(seen.len() >= 4, "{seen:?}");
 }
 
-/// Every call of the registry on `graph`, whose node `node` it takes, with its rows in a
-/// document and, one kind a call, ranked or in a file: it completes at the budgets that its
-/// refusals name.
+/// Every call of the registry on `graph`, whose node `node` it takes, with each of its flags
+/// and with a set of nodes for the option that reads one, its rows in a document and, one kind
+/// a call, ranked or in a file: it completes at the budgets that its refusals name, and is
+/// refused before its work.
 fn every_operation(name: &str, graph: &str, node: &str) {
     let dir = support::dir("budgets", name);
     graphs(&dir);
@@ -363,13 +375,20 @@ fn every_operation(name: &str, graph: &str, node: &str) {
     let mut ran = 0;
     for op in usage["operations"].as_array().unwrap() {
         let flags = op["flags"].as_array().unwrap().iter();
-        let variants = std::iter::once(None).chain(flags.map(|f| f[1]["option"].as_str()));
-        for flag in variants {
+        let params = || op["params"].as_array().unwrap().iter();
+        let nodes = dir.join(format!("{graph}.nodes")).display().to_string();
+        let sets = params().filter(|p| p["type"] == "nodes");
+        let sets = sets.filter_map(|p| Some(vec![p["option"].as_str()?, &nodes]));
+        let flags = flags.filter_map(|f| Some(vec![f[1]["option"].as_str()?]));
+        for options in std::iter::once(Vec::new()).chain(flags).chain(sets) {
             let mut args = vec!["run", op["name"].as_str().unwrap(), "g.eg"];
-            let params = op["params"].as_array().unwrap().iter();
-            args.extend(params.filter(|p| p.get("argument").is_some()).map(|_| node));
-            args.extend(flag);
-            let what = format!("{}{}", args[1], flag.unwrap_or_default());
+            args.extend(
+                params()
+                    .filter(|p| p.get("argument").is_some())
+                    .map(|_| node),
+            );
+            args.extend(&options);
+            let what = format!("{}{}", args[1], options.first().unwrap_or(&""));
             let of = |more: &[&str]| {
                 let args = [&args[..], more].concat();
                 let args = args.into_iter().map(str::to_owned).collect();
@@ -381,8 +400,12 @@ fn every_operation(name: &str, graph: &str, node: &str) {
                 assert_eq!(document(&out)["error"], "Unsupported", "{plain}");
                 continue;
             }
-            plain.completes(5);
-            of(outputs[ran % outputs.len()]).completes(5);
+            for case in [plain, of(outputs[ran % outputs.len()])] {
+                let refusals = case.completes(5);
+                // Only the lists of the next level are not known before the run.
+                let before = refusals.iter().all(|refusal| refusal["when"].is_null());
+                assert!(before || args[1] == "communities", "{case}: {refusals:?}");
+            }
             ran += 1;
         }
     }
@@ -392,6 +415,11 @@ fn every_operation(name: &str, graph: &str, node: &str) {
 #[test]
 fn every_operation_on_an_undirected_graph_completes_at_the_budget_that_is_named() {
     every_operation("undirected", "u.eg", "63");
+}
+
+#[test]
+fn every_operation_on_a_graph_of_three_nodes_completes_at_the_budget_that_is_named() {
+    every_operation("three-nodes", "s.eg", "1");
 }
 
 #[test]
@@ -788,18 +816,24 @@ fn the_smallest_budget_holds_the_open_graph_and_the_printed_rows() {
     let buffer = everygraph_io::table::Format::Csv.bound(&[], 0, 0, 0);
     let all = n.to_string();
     let mut after_the_run = 0;
-    for call in [
-        &["degrees"][..],
-        &["pagerank", "--no-weight"],
-        &["components"],
+    // What is printed of `components` is a row for each group, whose table is a holder: 8
+    // bytes for each number a group can have. The graph has this many.
+    let groups = 260;
+    for (call, table, printable) in [
+        (&["degrees"][..], 0, n),
+        (&["pagerank", "--no-weight"], 0, n),
+        (&["components"], 8 * n, groups),
     ] {
         // The rows ranked, the 10 rows of a document, and every row written to a file:
         // a batch holds the rows the call shows, not every row of the result. A Parquet
         // file runs at the smallest budget its plan names.
         for (rows, printed) in [
             (&["--top", &all][..], Some(batch + 8 * n)),
-            (&[], Some(10 * 256)),
-            (&["--out", "rows.csv", "--overwrite"], Some(batch + buffer)),
+            (&[], Some(10 * 256 + table)),
+            (
+                &["--out", "rows.csv", "--overwrite"],
+                Some(batch + buffer + table),
+            ),
             (&["--out", "rows.parquet", "--overwrite"], None),
         ] {
             let what = format!("{call:?} {rows:?}");
@@ -872,7 +906,7 @@ fn the_smallest_budget_holds_the_open_graph_and_the_printed_rows() {
                     let lines = if rows.first() == Some(&"--out") {
                         0
                     } else {
-                        n + 1
+                        printable + 1
                     };
                     assert_eq!(stdout(&out).lines().count() as u64, lines, "{what}");
                     continue;
@@ -881,7 +915,7 @@ fn the_smallest_budget_holds_the_open_graph_and_the_printed_rows() {
                 assert_eq!(done["cached"], false, "{what}");
                 // A document holds the rows asked for with `--top`, else the first 10.
                 let returned = if rows.first() == Some(&"--top") {
-                    n
+                    printable
                 } else {
                     10
                 };

@@ -235,7 +235,7 @@ pub(crate) fn can_create(path: &Path) -> Result<(), Failure> {
 pub(crate) fn can_write(path: &Path, overwrite: bool) -> Result<(), Failure> {
     can_create(path)?;
     if path.exists() && !overwrite {
-        let message = message::result_exists(&path.display().to_string());
+        let message = message::result_exists(&path.display().to_string(), &Call::default());
         return Err(Failure::of(message, FAILED));
     }
     Ok(())
@@ -260,7 +260,7 @@ pub(crate) fn output_exists(output: &Path, ours: bool) -> Failure {
 /// Checks, before the work, that the output `out` is not the file `input`, which the
 /// command reads: no option replaces it (`docs/ux-contract.md` § 6.1).
 pub(crate) fn over_input(input: &Path, out: &Path) -> Result<(), Failure> {
-    match message::over_input(input, out, &Call::default()) {
+    match message::over_input(input, out, "") {
         Some(message) => Err(Failure::of(message, FAILED).on_existing_file()),
         None => Ok(()),
     }

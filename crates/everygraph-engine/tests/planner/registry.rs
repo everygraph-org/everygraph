@@ -8,9 +8,9 @@ mod toy {
     use everygraph_core::{Memory, NodeArray};
     use everygraph_kernels::edge_map::{Error, Source, all, one_segment, one_segment_mut};
     use everygraph_kernels::operation::{
-        Arg, Args, Bytes, Category, Column, ColumnSpec, Counts, Entry, Holder, Kernel, KernelInput,
-        Needs, Output, Param, Pass, Range, Representation, ResultColumnType, Returns, Schema,
-        Times, Usage, Work, kind,
+        Arg, Args, Bytes, Category, Column, ColumnSpec, Counts, Entry, First, Holder, Kernel,
+        KernelInput, Needs, Output, Param, Pass, Range, Representation, ResultColumnType, Returns,
+        Schema, Times, Usage, Work, kind,
     };
 
     /// Bytes the toy declares per worker.
@@ -31,11 +31,10 @@ mod toy {
         "toy",
         Category::Structure,
         "each node's weighted degree, plus a number",
-        Returns::Fixed(Schema::nodes(&[ColumnSpec::new(
-            "toy",
-            ResultColumnType::F64,
-            "a toy",
-        )])),
+        Returns::Fixed(Schema::nodes(
+            &[ColumnSpec::new("toy", ResultColumnType::F64, "a toy")],
+            First::Highest("toy"),
+        )),
         work,
         &Toy,
     )
@@ -53,11 +52,10 @@ mod toy {
         "spilling",
         Category::Structure,
         "the toy, with an elastic holder",
-        Returns::Fixed(Schema::nodes(&[ColumnSpec::new(
-            "toy",
-            ResultColumnType::F64,
-            "a toy",
-        )])),
+        Returns::Fixed(Schema::nodes(
+            &[ColumnSpec::new("toy", ResultColumnType::F64, "a toy")],
+            First::Highest("toy"),
+        )),
         |_, _| {
             work_of(vec![Holder::elastic(
                 "runs",

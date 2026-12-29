@@ -352,11 +352,18 @@ Each is written once and holds everywhere. § 3 says only what is particular to 
   - an Arrow or Polars array (planned #840);
   - any table with a column `node`: an Everygraph table, a Polars or pandas DataFrame, a
     pyarrow table, a DuckDB relation (planned #840);
-  - a `Community`, `c[0]` (planned #281), or a `Selection`, `m.selection` (planned #1039).
+  - a `Community`, `c[0]` (planned #281), or a `Selection`, `m.selection` (planned #1039);
+  - on the command line a file: one identifier on each line, or a table whose header has a
+    column `node`: a CSV file, such as `--out` writes, or a TSV file, such as a pipe gets.
+    An empty line is skipped. The fields of a table are read as those of an edge list:
+    a row with another number of fields than the header stops the call, with its
+    line. Where `node` is the only column, a row is one identifier, whole, also with a comma
+    in it. A `\t` or `\\` that a pipe wrote for a tab or a backslash is not turned back:
+    `--out FILE.csv` keeps both.
 - **Unknown identifiers.** A call about one node raises `UnknownNode`. A call about many
   returns a row of nulls for each unknown one and counts them in `meta["unknown"]`. A set
   that is the input of a calculation (`personalize=`, and the sources of `reach`, planned
-  #440) raises `UnknownNode`: the result for other nodes than the ones asked for would be
+  #440) raises `UnknownNode` before any work: the result for other nodes than the ones asked for would be
   another result.
 - **Graph order** is the order of the rows of `g.nodes()`. It is fixed when the graph is
   built, and is the same whenever the same input is read with the same parameters, at any
@@ -406,6 +413,8 @@ at its first instant, `t <= '2024-03-31'` ends at its last, and `t == d` is insi
 | `temp_dir` | `--temp-dir DIR` | the directory of the output file; for an operation that writes no file, the directory of the graph; for a graph in memory, the temporary directory of the system | `eg.read`, `eg.open`, `ingest`; `run` and `export` (planned #247) | The scratch root: where a job makes its hidden directory `.everygraph-ID`. In Python a graph keeps the one that it was read or opened with. Scratch on a file system in memory counts against the budget (P-18). |
 | `dry_run` | `--dry-run` | `False` | the whole-graph algorithms, `ingest`; `eg.read` (planned #464) | Return the `Plan` (§ 3.9), or print it. Run nothing, write nothing. |
 | `progress` | `--progress plain` | `True` | everything that is planned | `True` prints the plan and the progress. `False` prints nothing. A function receives the events of `docs/ux-contract.md` § 4.6 instead, on the calling thread. |
+| `keep` | `--no-keep` | `True` | the operations whose result the graph's file keeps (§ 2.8) | `False`: neither read a kept result nor keep this one. The file does not change. |
+| `recompute` | `--recompute` | `False` | the same | `True`: compute the result although the file has it, and keep it in place of that one. Not with `keep=False`, which computes it anyway. |
 | `overwrite` | `--overwrite` | `False` | everything that writes a file | Replace a file that is in the way (§ 2.7). |
 | `deterministic` | `--deterministic`, `--fast` | `True` | `communities`; `map` (planned #1033) | `True`: repeatable, as § 2.11 promises. `False` is faster, as good on average, and not repeatable. Its result is labelled `fast`, and is never given in place of a deterministic one. Every other operation is always deterministic. |
 | `seed` | `--seed N` | `0` | `communities`; `map` (planned #1033) | Selects one of the equally valid answers. The same seed gives the same answer. |
@@ -415,7 +424,7 @@ at its first instant, `t <= '2024-03-31'` ends at its last, and `t == d` is insi
 | `timeout` | `--timeout SECONDS` | § 3.2 | `khop` (planned #840), `path` (planned #1043) | The most time a traversal may take. A result cut by time is not repeatable. |
 
 "Everything that is planned" is `eg.read`, `eg.from_edges`, every whole-graph algorithm,
-the first count of a view, `g.map()`, `g.save()`, `t.write()` and `m.export()`.
+the first count of a view, `g.map()`, `g.save()` and `m.export()`.
 `memory`, `threads`, `dry_run` and `progress` are `**run` in the signatures of § 3.
 
 **Where a default comes from**, first match wins: the argument of the call; the value
@@ -534,9 +543,9 @@ written (C-1).
 | What | Where | For how long |
 |---|---|---|
 | The graph | `NAME.eg`: always from `ingest`; from `eg.read`, when the input has 100 MB or more (a compressed one counts as 4 times its size) or `out=` is given. Otherwise in memory; above 100 MB in a hidden `.eg` in scratch (planned #1025) | until it is deleted |
-| PageRank, components, core numbers, triangles and degrees of the whole graph of a file, with the parameters asked for | inside the graph file, with a record of what produced them (ADR 0027, `docs/spec/eg-container.md` § 8) | until the result is replaced (`compact` then reclaims its bytes) or the file is deleted |
+| PageRank, components, core numbers, triangles and, of an undirected graph, degrees, all of the whole graph of a file, with the parameters asked for | inside the graph file, with a record of what produced them (ADR 0027, `docs/spec/eg-container.md` § 8) | until the result is replaced (`compact` then reclaims its bytes) or the file is deleted |
 | Communities with their levels (planned #281); the hierarchy and the layout of the map (planned #1033) | inside the graph file | the same |
-| `bfs()`, `pagerank(personalize=…)`, `degrees()` with a weight, and today `communities()` | nowhere: the next call computes them again. For the session in the process (planned #464) | |
+| `bfs()`, `pagerank(personalize=…)`, `degrees()` of a directed graph, and today `communities()` | nowhere: the next call computes them again. For the session in the process (planned #464) | |
 | Results on a view | nowhere; for the session (planned #464) | |
 | Results of a graph in memory | in memory | while the graph lives |
 | The working map | `NAME.egmap` beside the graph; for a view or a graph in memory, in scratch until exported (planned #1033) | until it is deleted |
@@ -546,10 +555,16 @@ written (C-1).
   not make it grow. `bfs()` is not either: it is one table for each source.
 - A result is looked up before it is computed. Its key is the content of the graph, the
   definition of the view, the algorithm and its version, and every parameter that can
-  change the result. `memory`, `threads`, `temp_dir` and `progress` are not in the key.
+  change the result. `memory`, `threads`, `temp_dir`, `progress`, `keep` and `recompute` are
+  not in the key.
 - A hit is not silent: the phase says `kept`, `meta["cached"]` is `True`, and the command
-  prints `full result: transfers.eg (cached)`. `keep=False` and `--no-keep` neither read
-  nor write a kept result (planned #1024).
+  prints `full result: transfers.eg (cached)`.
+- To keep a result is the default. `keep=False` and `--no-keep` neither read nor write one, so
+  the file stays the same byte for byte: for a file under a checksum, or shared by many.
+  `recompute=True` and `--recompute` compute a kept result again and put it in the place of
+  the one there. `run --help` says which operations have them.
+- `everygraph compact FILE --drop-results` leaves the results out: the graph alone, to give
+  away. What the graph was built with stays, such as its lists of incoming edges.
 - There is no hidden cache directory in a home folder.
 - If the graph file cannot be written or its disk has no room, the result is returned and
   not kept, and a warning says so, before the work when the plan knows it.
@@ -635,7 +650,7 @@ the same set of rows. Ties are broken by graph order (§ 2.2).
 | The numbers of communities | today from 0 by the earliest node of each; by decreasing size at every level, as components (planned #281) |
 | Levels of `Communities` (planned #281) | from 1 at the coarsest, so level 1 is the partition. The printed `levels` line runs the other way: `68,304 nodes → 5,120 → 412` is the nodes, level 2, level 1 |
 | `.sizes()`, `c.table()` | by number of nodes, largest first; equal sizes by the first column |
-| `g.top()`, `t.top()` | the largest value first, ties in graph order. `rank` is 1, 2, 3 …, with no shared rank. Rows with a null value are left out |
+| `g.top()`, `t.top()` | the largest value first, and of `bfs()` the smallest distance; ties in graph order. `rank` is 1, 2, 3 …, with no shared rank. Rows with a null value are left out |
 | `bfs()`, the column `parent` | the earliest node in graph order among those one hop closer to the source that have an edge to the node, in the direction searched |
 | `neighbors()` (planned #840) | graph order. With several nodes, one block for each in the order given (a node given twice appears once), and `limit` is for each |
 | `khop()` (planned #840) | by distance, then in the order of discovery: the parents in the order of the hop before, and the neighbours of a parent in graph order. It stops when `limit` rows exist: the same nodes on every run, at a cost bounded by what it returns |
@@ -682,7 +697,7 @@ Size      = str | int                        # "8GB", or bytes (§ 2.3)
 Time      = str | int | datetime.date | datetime.datetime | numpy.datetime64
 Direction = Literal["out", "in", "both"]
 Measure   = Literal["degree", "in_degree", "out_degree", "weighted", "pagerank", "core",
-                    "triangles", "clustering"]      # the last two: planned #1024
+                    "triangles", "clustering"]
 TableLike = ...   # anything with the Arrow PyCapsule stream interface:
                   # pyarrow, Polars, pandas, a DuckDB relation, an eg.Table
 
@@ -691,6 +706,8 @@ class Run(TypedDict, total=False):           # written **run below (§ 2.4)
     threads: int
     dry_run: bool
     progress: bool | Callable[[dict], None]
+    keep: bool                               # these two: the operations whose result
+    recompute: bool                          # the graph's file keeps (§ 2.8)
 ```
 
 A call that takes `**run` returns a `Plan` and not its usual result when `dry_run=True`.
@@ -917,7 +934,7 @@ file most results are kept in the file (§ 2.8).
 | `reach(sources)` (planned #440) | `node`, `reached_by`, `distance_sum` | How many of the `sources` reach each node, and the sum of its hops from them; `direction` and `max_hops` as in `bfs`. On the command line `--sources FILE`. |
 | `eigenvector()` (planned #440) | `node`, `eigenvector` | `tol` is compared with an estimate of the error, not with the last change, which can be much smaller. The summary prints `estimated error X`, or that the values are not settled. |
 | `communities()` | `node`, `community` | By Leiden, the only `method`. A larger `resolution` gives more and smaller communities. `objective`: `"modularity"`, or `"cpm"`, the Constant Potts Model. `meta` has `communities`, `modularity`, `iterations` and `levels`. Direction is ignored, and the result says so; `use_direction=True` uses it (planned #1036). It returns a `Communities` (planned #281, § 3.5). |
-| `top(by, n)` | the columns of the measure, `rank` | The `n` nodes with the highest `by`, as `g.pagerank().top(n)` gives them. It computes the measure with its defaults when it is not kept. `"triangles"`, `"clustering"`: planned #1024. |
+| `top(by, n)` | the columns of the measure, `rank` | The `n` nodes with the highest `by`, as `g.pagerank().top(n)` gives them. It computes the measure with its defaults when it is not kept. |
 | `explain(operation, …)` | a `Plan` (§ 3.9) | `g.explain("communities", memory="4GB")` is `g.communities(memory="4GB", dry_run=True)`. It never raises a refusal: the plan says that it does not fit. |
 | `map()` (planned #1033) | a `Map` (§ 3.8) | Does what is missing (communities, hierarchy, layout, tiles) after printing the plan, and writes `NAME.egmap` beside the graph. `communities=`: draw these. `layers=`: the results or columns to colour by. `label=`: the column whose values name the groups. |
 
@@ -1075,8 +1092,8 @@ class Table:
     def sizes(self) -> Table: ...
     def to_arrow(self) -> "pyarrow.Table": ...
     def to_pandas(self) -> "pandas.DataFrame": ...
-    def write(self, path: str | os.PathLike, *, overwrite: bool = False,
-              **run: Unpack[Run]) -> pathlib.Path: ...       # planned #1025
+    def write(self, path: str | os.PathLike, *, overwrite: bool = False
+              ) -> pathlib.Path: ...
     def on_map(self) -> Map: ...                             # planned #76
 
     def __len__(self) -> int: ...
@@ -1088,10 +1105,10 @@ class Table:
 | Member | Notes |
 |---|---|
 | `meta` | A read-only mapping. Always: `operation`, `parameters`, `graph`, `view`, `engine`, `deterministic`, `seed`, `precision`, `weight`, `direction`, `took_seconds`, `peak_memory_bytes`, `cached`, `plan`, `truncated`; `run`, what the run measured; and what the operation adds (`iterations`, `modularity`, …). It is the metadata of the Arrow schema, under the key `everygraph`. |
-| `top(n, by=…)` | The `n` rows with the largest `by`, with a column `rank`. `by` left out: the column that the operation ranks by (`degree` for `degrees`), else the last numeric one. |
+| `top(n, by=…)` | The `n` rows with the largest `by`, with a column `rank`. `by` left out: the first rows that the operation declares (`docs/ux-contract.md` § 6.6), which for components and communities are a row for each group. |
 | `sizes()` | For components, core numbers and communities: one row per value with its number of nodes, largest first. |
 | `to_arrow()`, `to_pandas()` | They need `pyarrow` or `pandas`; neither is a dependency of `everygraph`. |
-| `write(path)` (planned #1025) | The Python form of `--out`: `.parquet`, `.arrow`, `.csv` or `.json`, by the extension. |
+| `write(path)` | The Python form of `--out`: `.parquet`, `.arrow`, `.csv` or `.json`, by the extension, with no other package. It writes the rows of this table, prints nothing and returns the path. It holds a batch of rows, in the budget that the graph was opened with, so it has no plan. |
 | `on_map()` (planned #76) | `g.map().highlight(t)`, and returns the map. |
 
 **The columns of every table.** `node`, `neighbor`, `source`, `target` and the `parent` of
@@ -1619,7 +1636,7 @@ everygraph run NAME GRAPH [NODE]      [options of NAME] [--top N] [--out FILE]
 everygraph explain NAME GRAPH [NODE]  [options of NAME] [--top N] [--out FILE]
 everygraph export GRAPH  [--topology-only] --out FILE
 everygraph verify FILE   [--deep] [--strict]
-everygraph compact FILE  [--out NEW]
+everygraph compact FILE  [--drop-results] [--out NEW]
 
 everygraph query NAME GRAPH NODE [NODE] [options of NAME] [--out FILE]
 everygraph map GRAPH     [--out FILE --reveal full|summary]
@@ -1636,7 +1653,7 @@ everygraph completions SHELL
 | `explain NAME GRAPH` | The plan of `run NAME GRAPH` with the same options, as `run … --dry-run` prints it. It runs and writes nothing. | `g.explain("NAME", …)` | yes |
 | `export GRAPH --out FILE` | Writes one row for each stored edge, in the format of the extension: `.parquet`, `.arrow`, `.csv` or `.json`. It says what it leaves out: today the property columns (planned #839) and the nodes without an edge. `--topology-only` writes each connected pair once and no column, to share a failing case. That output is **not anonymized**, and the command says so: the structure alone can identify people. | `g.save(path)` (planned #1025) | yes |
 | `verify FILE` | Checks that a `.eg` is intact: quickly, or with `--deep` every byte and every invariant. A `.egmap`: planned #247. | | yes |
-| `compact FILE` | Writes a copy that holds only what the newest commit uses, and so reclaims the bytes of replaced results. Without `--out` the copy replaces `FILE` once it is complete, so a stop leaves `FILE` as it was. `info` says how much it would reclaim. | | yes |
+| `compact FILE` | Writes a copy that holds only what the newest commit uses, and so reclaims the bytes of replaced results. Without `--out` the copy replaces `FILE` once it is complete, so a stop leaves `FILE` as it was. `info` says how much it would reclaim. With `--drop-results` it leaves out every kept result too. | | yes |
 | `query NAME GRAPH NODE …` | A question about particular nodes: `neighbors`, `khop`, `path` (two nodes). | `g.NAME(…)` | planned #840; `path`, planned #1043 |
 | `map GRAPH` | Builds what is missing and writes the working map beside the graph. With `--out FILE`, a map to share, and `--reveal` is required. A map of a view needs `--out`. | `g.map()`, `m.export(…)` | planned #722; `--out`, planned #75 |
 | `open GRAPH` | Serves the map to a browser on this computer only (`127.0.0.1`), until `Ctrl-C`. | `m.show()` | planned #722 |
@@ -1663,7 +1680,7 @@ An option means on every command what § 2.4 says of its parameter.
 | `--weight NAME`, `--no-weight` | `weight=` | `run` and `explain` of `pagerank`, `communities`, `degrees`; on `ingest`, `--weight` names the weight column |
 | `--deterministic`, `--fast`, `--seed N` | `deterministic=`, `seed=` | `run communities`; `map` (planned #722) |
 | `--temp-dir DIR` | `temp_dir=` | `ingest`; `run`, `export` (planned #247); `map` (planned #722) |
-| `--no-keep` | `keep=False` | `run` (planned #1024) |
+| `--no-keep`, `--recompute` | `keep=False`, `recompute=True` | `run` and `explain` of the operations whose result the graph's file keeps |
 | `--edges EXPRESSION`, `--nodes EXPRESSION` | `g.filter(…)` | `run`, `query`, `map`, `export` (planned #1037) |
 | `--window START END` | `g.window(…)` | the same (planned #1037) |
 | `--limit N`, `--timeout SECONDS` | `limit=`, `timeout=` | `query` (planned #840) |
@@ -1674,13 +1691,13 @@ An option means on every command what § 2.4 says of its parameter.
 | Command | Its own options |
 |---|---|
 | `ingest` | `--nodes FILE`, `--node-id COLUMN`: a table of nodes. `--source`, `--target`, `--weight`, `--time COLUMN`: each a name in the header or a position from 1. `--time-unit s\|ms\|us\|ns`, `--directed`, `--undirected`, `--self-loops drop\|keep`, `--duplicates events\|collapse\|sum`, `--ids auto\|uint64\|int64\|string`, `--no-comments`, `--skip-invalid` |
-| `run pagerank` | `--damping X`, `--tol X`, `--max-iter N`, `--precision full\|low`; `--personalize FILE`, one identifier per line or a table with a column `node` (planned #1024) |
+| `run pagerank` | `--damping X`, `--tol X`, `--max-iter N`, `--precision full\|low`; `--personalize FILE`, a set of nodes (§ 2.2) |
 | `run components` | `--strong` |
 | `run bfs` | `--direction out\|in\|both`, `--max-hops N` |
 | `run communities` | `--method leiden`, `--resolution X`, `--objective modularity\|cpm`, `--iterations N`; `--use-direction` (planned #1036) |
 | `run triangles` | `--use-direction` |
 | `export` | `--topology-only` |
-| `compact` | `--drop-results`: the graph alone, for who gives it away (planned #1024) |
+| `compact` | `--drop-results`: the graph alone, for who gives it away |
 | `verify` | `--deep`; `--strict`: status 5 also when the newest commit cannot be read |
 | `query neighbors`, `query khop` | `--direction out\|in\|both`; `--k N` for `khop` (planned #840) |
 | `query path` | `--weight NAME`, `--max-hops N` (planned #1043); `--avoid-hubs N`, which is `avoid=g.top("degree", N)` (planned #91) |
@@ -1726,12 +1743,11 @@ standard error says what was written.
 table: `2 components · the largest has 3 nodes`. The summary of `run communities` is that of
 § 3.5 (planned #281).
 
-**The first rows.** `--top N` ranks by the last column of the table, or by `degree` for
-`degrees`, the largest first. That each operation shows the rows that it is about is planned
-#1024: `communities` and `components` one row for each group, the largest first; `bfs` the
-nearest nodes; `triangles` the most triangles. Today `communities` shows the nodes with the
-highest community number, and `bfs` the farthest nodes. `--node-type film`, the first rows of
-one type, is planned #984.
+**The first rows.** Each operation declares the rows that its result is about, and `--top N`
+shows the first `N` of them, with a column `rank`: `docs/ux-contract.md` § 6.6. `components`
+and `communities` print a row for each group, the largest first, with and without `--top`:
+the group of each node leaves through `--out`. `--node-type film`, the first rows of one
+type, is planned #984.
 
 **The result document** holds the summary and the first rows, never the whole table. Its
 schema is closed, under the rules of compatibility of `docs/ux-contract.md` § 3.6. The
@@ -1755,6 +1771,10 @@ open places are `summary` and `meta`, whose keys depend on the operation, and th
   "rows_returned": 5,
   "rows_total": 212418907,
   "stored_in": "transfers.eg",
+  "whole": {
+    "rows": 212418907,
+    "command": "everygraph run pagerank transfers.eg --out pagerank.parquet"
+  },
   "cached": true,
   "truncated": null,
   "meta": {
@@ -1810,6 +1830,20 @@ open places are `summary` and `meta`, whose keys depend on the operation, and th
     "rows_returned": {"type": "integer", "minimum": 0},
     "rows_total": {"type": "integer", "minimum": 0},
     "stored_in": {"type": ["string", "null"]},
+    "whole": {
+      "oneOf": [
+        {"type": "null"},
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["rows", "command"],
+          "properties": {
+            "rows": {"type": "integer", "minimum": 0},
+            "command": {"type": "string"}
+          }
+        }
+      ]
+    },
     "cached": {"type": "boolean"},
     "truncated": {
       "oneOf": [
@@ -1839,8 +1873,9 @@ open places are `summary` and `meta`, whose keys depend on the operation, and th
 | `result`, `graph`, `view` | The operation, the graph file, and the definition of the view or `null`. |
 | `summary` | The facts printed above the table, or `null`: `components` and `largest`; `largest_core`; `reached` and `hops`; `triangles_total`; `communities` and `modularity`. |
 | `columns`, `rows` | The first `--top N` rows (10 without it), in the order of § 2.12. |
-| `rows_returned`, `rows_total` | How many rows are in `rows`, and how many the whole result has. |
+| `rows_returned`, `rows_total` | How many rows are in `rows`, and how many there are of them in all: a row for each node, or for each group. |
 | `stored_in` | Where the whole result is: the graph file, the `--out` file, or `null` when it is kept nowhere. |
+| `whole` | How many rows the result has, one for each node, and the `command` that writes them all; `null` when `--out` wrote them. |
 | `cached`, `truncated` | § 2.8 and § 2.5. |
 | `meta` | The `meta` of the table (§ 3.4), without its plan. |
 
@@ -2160,7 +2195,7 @@ stubs of § 3 and against `everygraph --json-usage`.
 | `distances()`, `reach()`, `eigenvector()` of a graph | planned #440 | — |
 | `g.triangles()` | yes | 10 |
 | `g.degrees()` | yes | — |
-| `g.top()` | yes; `"triangles"` and `"clustering"`, planned #1024 | 3 |
+| `g.top()` | yes | 3 |
 | `g.communities()` | yes, as a table; `Communities`, planned #281 | 1, 4, 6, 7, 8 |
 | `g.explain()` | yes | 8 |
 | `g.map()` | planned #1033 | 5 |
@@ -2180,7 +2215,7 @@ stubs of § 3 and against `everygraph --json-usage`.
 | `Table.columns`, `Table.num_rows`, `len(t)`, `Table.truncated`, `Table.meta` | yes | 3 |
 | `Table.head()`, `Table.top()`, `Table.sizes()` | yes | 1, 2, 5, 6 |
 | `Table.to_arrow()`, `Table.to_pandas()` | yes | — |
-| `Table.write()` | planned #1025 | 1 |
+| `Table.write()` | yes | 1 |
 | `Table.on_map()` | planned #76 | — |
 | the Arrow interface of `Table` | yes | 6 |
 | the Arrow interface of `Communities` | planned #281 | 6 |
@@ -2219,14 +2254,14 @@ stubs of § 3 and against `everygraph --json-usage`.
 | `node_types=`, `--node-types`; `node_type=` of `top()`, `--node-type` | planned #984 | — |
 | `sources=`, `--sources` of `reach` | planned #440 | — |
 | `damping=`, `tol=`, `max_iter=`, `precision=`; `--damping`, `--tol`, `--max-iter`, `--precision` | yes | — |
-| `personalize=`; `--personalize` | yes; the option, planned #1024 | — |
+| `personalize=`; `--personalize` | yes | — |
 | `strong=`, `--strong` | yes | — |
 | `direction=`, `max_hops=` of `bfs`; `--direction`, `--max-hops` | yes | — |
 | `method=`, `resolution=`, `objective=`, `iterations=`; `--method`, `--resolution`, `--objective`, `--iterations` | yes | — |
 | `deterministic=`, `seed=`; `--deterministic`, `--fast`, `--seed` | yes | — |
 | `use_direction=`, `--use-direction` | on `triangles`, yes; on `communities`, planned #1036 | — |
 | `by=` of `Table.top()` | yes | — |
-| `keep=`, `--no-keep`; `--drop-results` | planned #1024 | — |
+| `keep=`, `--no-keep`; `recompute=`, `--recompute`; `--drop-results` | yes | — |
 | `k=`, `limit=`, `timeout=`; `--k`, `--limit`, `--timeout` | planned #840 | 3, 7 |
 | `avoid=`; `--avoid-hubs` | planned #1043; planned #91 | 3 |
 | `edges=`, `nodes=` of `g.filter()`; `--edges`, `--nodes` | planned #1037 | 4, 7 |

@@ -8,7 +8,7 @@ use std::fs::File;
 use std::path::Path;
 use std::sync::Arc;
 
-use everygraph_core::{Budget, InsufficientBudget, Memory, MemoryError, ReadError};
+use everygraph_core::{Budget, Memory, MemoryError, ReadError};
 use everygraph_engine::planner::Fixed;
 use everygraph_format::container::{Container, ContainerError, Section};
 use everygraph_host::text::command;
@@ -84,15 +84,15 @@ fn open_error(path: &Path, e: OpenError, limits: Limits) -> Failure {
         OpenError::Read(e) => {
             failure::io("read", path, &std::io::Error::other(e.to_string())).on_existing_file()
         }
-        OpenError::Budget(e) => past_opening(limits, &e),
+        OpenError::Budget(e) => past_opening(limits, e),
         other => failure::corrupt(path, &other),
     }
 }
 
 /// The refusal of a piece of the opening of a graph within `limits`, which hold all that it
 /// counted.
-pub(crate) fn past_opening(limits: Limits, e: &InsufficientBudget) -> Failure {
-    failure::overrun("The opening of the graph", limits, e, None, false).on_existing_file()
+pub(crate) fn past_opening(limits: Limits, e: impl Into<MemoryError>) -> Failure {
+    failure::memory("The opening of the graph", limits, &e.into(), None, false).on_existing_file()
 }
 
 /// The identifiers of `graph`, the graph file at `path`, held under `memory`, within
@@ -122,7 +122,7 @@ pub(crate) fn unread(path: &Path, limits: Limits, e: DictionaryError) -> Failure
         },
         e => return failure::corrupt(path, &e),
     };
-    failure::memory("The opening of the graph", limits, &e, None, false).on_existing_file()
+    past_opening(limits, e)
 }
 
 /// The failure for a container that cannot be opened or read.

@@ -399,7 +399,8 @@ fn a_run_says_that_the_file_of_the_graph_keeps_its_result() {
     }
     let help = stdout(&ok(&dir, &["run", "--help"]));
     let (before, _) = help.split_once("\nOptions\n").unwrap();
-    let line = "The result is kept in GRAPH, and the same call reads it from there.\n";
+    let before = before.split_whitespace().collect::<Vec<_>>().join(" ");
+    let line = "is kept in GRAPH, and the same call reads it from there.";
     assert!(before.contains(line), "{help}");
 }
 

@@ -11,7 +11,7 @@ use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
-use crate::table::NULL;
+use crate::graph::Nodes;
 
 /// Every operation of the registry, in the order the help lists them, as one JSON array
 /// of `everygraph_engine::Listed::to_json`, which the command line's `--json-usage`
@@ -26,8 +26,7 @@ pub(crate) fn operations() -> String {
 }
 
 /// The call of the operation `name` with `params` by name, the others at their
-/// defaults, on a graph whose weight column is `declared`. The parameter that selects the
-/// rows of the result takes `None` for a node that is not in the graph.
+/// defaults, on a graph whose weight column is `declared`.
 ///
 /// # Errors
 ///
@@ -56,11 +55,7 @@ pub(crate) fn call(
                     .then_some(Type::Bool)
             })
             .ok_or_else(|| PyValueError::new_err(format!("{name} has no parameter {key}")))?;
-        // The rows of a node that is not in the graph are null (`Table::take`).
-        let value = if entries.iter().any(|e| e.rows == Some(key.as_str())) && !value.is_none() {
-            let ids: Vec<Option<u32>> = value.extract()?;
-            Value::Nodes(ids.into_iter().map(|id| id.unwrap_or(NULL)).collect())
-        } else if let Some(p) = param.filter(|p| p.column) {
+        let value = if let Some(p) = param.filter(|p| p.column) {
             weight(p, &value, declared)?
         } else {
             self::value(ty, &value)?
@@ -98,7 +93,7 @@ fn value(ty: Type, value: &Bound<'_, PyAny>) -> PyResult<Value> {
         Type::Int => Value::Int(value.extract()?),
         Type::Real => Value::Real(value.extract()?),
         Type::Node => Value::Node(value.extract()?),
-        Type::Nodes => Value::Nodes(value.extract()?),
+        Type::Nodes => Value::Nodes(value.cast::<Nodes>()?.get().list()),
         Type::Choice(choices) => {
             let chosen: String = value.extract()?;
             let found = choices.iter().find(|c| **c == chosen);

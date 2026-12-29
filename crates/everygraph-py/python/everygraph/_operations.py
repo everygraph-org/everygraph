@@ -27,6 +27,12 @@ RUN = (
     ("progress", "ProgressArg", True),
 )
 
+# The parameters of a call whose result a graph file keeps (§ 2.8).
+KEEP = (
+    ("keep", "bool", True),
+    ("recompute", "bool", False),
+)
+
 _TYPES = {"bool": "bool", "count": "int", "int": "int", "real": "float", "node": "Node", "nodes": "Nodes",
           "property": "str"}
 
@@ -60,6 +66,11 @@ def default(param: dict[str, Any]) -> Any:
     return True if is_weight(param) else param["default"]
 
 
+def keeps(op: Op) -> bool:
+    """Whether a graph file keeps a result of `op`, of some graph."""
+    return any(any(entry["kept"]) for entry in (op, *(flagged for _, flagged in op["flags"])))
+
+
 def signature(op: Op) -> inspect.Signature:
     """The signature of the method of `op`: the parameters a call gives first, in order,
     and the one that selects the rows, then the others, the flags and the run parameters by
@@ -70,7 +81,7 @@ def signature(op: Op) -> inspect.Signature:
                annotation=annotation(q))
              for q in op["params"] if not q["required"]]
     flags = [p(f, p.KEYWORD_ONLY, default=False, annotation="bool") for f, _ in op["flags"]]
-    run = [p(name, p.KEYWORD_ONLY, default=value, annotation=kind) for name, kind, value in RUN]
+    run = [p(name, p.KEYWORD_ONLY, default=value, annotation=kind) for name, kind, value in (*RUN, *(KEEP if keeps(op) else ()))]
     return inspect.Signature([p("self", p.POSITIONAL_ONLY), *given, *named, *flags, *run],
                              return_annotation="Table | Plan")
 
@@ -116,6 +127,14 @@ def docstring(op: Op) -> str:
             changed += _facts(flagged) or ["`meta` has none of the facts above."]
         if changed:
             lines += ["", f"With `{flag}=True`:", *(f"    {line}" for line in changed)]
+    if keeps(op):
+        lines += ["", "The file of the graph keeps the result, and the same call reads it from there. With",
+                  "`keep=False` it is neither read nor kept; with `recompute=True` it is computed again,",
+                  "and takes the place of the one that is there."]
+        never = [kind for kind, kept in zip(("an undirected", "a directed"), op["kept"], strict=True) if not kept]
+        lines += [f"The result on {kind} graph is not kept." for kind in never]
+    else:
+        lines += ["", "The file of the graph does not keep the result: the next call computes it again."]
     lines += ["", "With `memory`, `threads`, `dry_run` and `progress` as every planned call."]
     return "\n".join(lines)
 
@@ -131,7 +150,7 @@ def method(op: Op) -> Callable[..., Any]:
         bound.apply_defaults()
         values = dict(bound.arguments)
         del values["self"]
-        run = tuple(values.pop(name) for name, _, _ in RUN)
+        run = {name: values.pop(name, value) for name, _, value in (*RUN, *KEEP)}
         return self._operation(op, values, run, force=force)
 
     call.__name__ = op["name"]

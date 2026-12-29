@@ -171,7 +171,7 @@ fn open_input(ask: &Ask, limit: u64, memory: &Memory) -> Result<Opened, Fail> {
         Target::File(out) => {
             let call = message::Call(ask.again.clone());
             for input in [Some(path), ask.read.nodes.as_ref()].into_iter().flatten() {
-                if let Some(message) = message::over_input(input, out, &call) {
+                if let Some(message) = message::over_input(input, out, &call.with("out=\"FILE\"")) {
                     return Err(error::document(&message));
                 }
             }
