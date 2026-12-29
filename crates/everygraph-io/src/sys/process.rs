@@ -182,14 +182,14 @@ pub(crate) fn windows_peak_commit() -> io::Result<u64> {
 /// answers it with old ones. macOS has no memory limit of a process to read.
 #[cfg(target_os = "macos")]
 pub(crate) fn macos_memory() -> io::Result<everygraph_core::SystemMemory> {
-    let total = u64::from_ne_bytes(sysctl(c"hw.memsize")?);
+    let total = sysctl(c"hw.memsize")?;
     let mut pages = 0;
     for name in [
         c"vm.page_free_count",
         c"vm.page_pageable_external_count",
         c"vm.page_purgeable_count",
     ] {
-        pages += u64::from(u32::from_ne_bytes(sysctl(name)?));
+        pages += sysctl(name)?;
     }
     let page = everygraph_core::widen(crate::pages::page_size());
     let available = pages.saturating_mul(page).min(total);
@@ -198,11 +198,11 @@ pub(crate) fn macos_memory() -> io::Result<everygraph_core::SystemMemory> {
     ))
 }
 
-/// A number of `N` bytes that the kernel of macOS states by its name.
+/// A number that the kernel of macOS states by its name, in 4 bytes or in 8.
 #[cfg(target_os = "macos")]
-fn sysctl<const N: usize>(name: &std::ffi::CStr) -> io::Result<[u8; N]> {
-    let mut value = [0; N];
-    let mut len = N;
+fn sysctl(name: &std::ffi::CStr) -> io::Result<u64> {
+    let mut value = [0; 8];
+    let mut len = value.len();
     // SAFETY: `name` is a C string; `value` is a live array of `len` bytes, which the call
     // writes at most; no new value is set.
     let read = unsafe {
@@ -219,13 +219,14 @@ fn sysctl<const N: usize>(name: &std::ffi::CStr) -> io::Result<[u8; N]> {
     if read != 0 {
         return Err(io::Error::new(error.kind(), format!("{name}: {error}")));
     }
-    if len != N {
-        return Err(io::Error::new(
+    match (len, value) {
+        (4, [a, b, c, d, ..]) => Ok(u64::from(u32::from_ne_bytes([a, b, c, d]))),
+        (8, _) => Ok(u64::from_ne_bytes(value)),
+        _ => Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            format!("{name}: {len} bytes, not {N}"),
-        ));
+            format!("{name}: {len} bytes, not 4 or 8"),
+        )),
     }
-    Ok(value)
 }
 
 /// The first revision of a task's virtual-memory counts (`task_vm_info` of
