@@ -8,7 +8,7 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use everygraph_ingest::build::{DirectedFrom, Duplicates, Report, SelfLoops};
+use everygraph_ingest::build::{Duplicates, Report, SelfLoops};
 use everygraph_ingest::parquet::Place;
 use everygraph_ingest::text::{Comments, IdType, Layout, TimeUnit, Times};
 use serde_json::Value;
@@ -16,6 +16,7 @@ use serde_json::Value;
 use crate::build::{Asked, Prepared};
 use crate::message::{LastLine, Warning, Way};
 use crate::progress::Reached;
+use crate::reading::Reading;
 use crate::text::{
     Style, command, converted, count, counted, cut, duration, printable, rough_count, rough_size,
     size, size_up, way_note, wrap, wrap_clauses,
@@ -48,8 +49,10 @@ pub struct Input {
     pub node_table: Option<NodeTable>,
     /// That the two columns are one set of nodes, when they may be two kinds of node.
     pub nodes: Option<String>,
-    /// `directed`, with where the direction came from when the caller did not say.
-    pub direction: String,
+    /// How its first line and its direction were read.
+    pub reading: Reading,
+    /// How its weights are written, when that is not as a program writes them.
+    pub numbers: Option<Vec<String>>,
     /// What happens to repeated edges: `kept as events`, `collapsed`, `summed`.
     pub duplicates: &'static str,
     /// What happens to self-loops: `dropped`, `kept`.
@@ -114,10 +117,16 @@ impl Input {
             IdType::Hex => "hex addresses",
             _ => "integers",
         };
-        let ids = match layout.ids_note() {
-            Some(note) => format!("{kind} ({})", printable(note)),
+        let ids = match layout.ids_said() {
+            Some(note) => format!("{kind} ({})", printable(&note)),
             None => kind.to_owned(),
         };
+        let numbers = layout.numbers.as_ref().map(|numbers| {
+            let example = numbers.example.as_ref();
+            let example = example.map(|(text, value)| format!("{} is {value}", printable(text)));
+            let sign = (numbers.currency.as_ref()).map(|sign| format!("{sign} is left out"));
+            example.into_iter().chain(sign).collect::<Vec<_>>()
+        });
         let nodes = layout.one_set.then(|| {
             // An identifier of each column, as the user would say it.
             let id = if layout.ids == IdType::String {
@@ -133,17 +142,6 @@ impl Input {
             });
             format!("one set: {source} and {target} are the same node")
         });
-        let directed = if graph.directed {
-            "directed"
-        } else {
-            "undirected"
-        };
-        let direction = match input.from {
-            DirectedFrom::ColumnNames => format!("{directed} (from the column names)"),
-            DirectedFrom::Comment(words) => format!("{directed} (from the comment {words})"),
-            DirectedFrom::Default => format!("{directed} (the column names give no direction)"),
-            DirectedFrom::Caller => directed.to_owned(),
-        };
         let roles = [
             ("source", Some(layout.source)),
             ("target", Some(layout.target)),
@@ -171,7 +169,8 @@ impl Input {
             ids,
             node_table,
             nodes,
-            direction,
+            reading: input.reading.clone(),
+            numbers: numbers.filter(|said| !said.is_empty()),
             duplicates: match graph.duplicates {
                 Duplicates::Events => "kept as events",
                 Duplicates::Collapse => "collapsed",
@@ -362,7 +361,7 @@ pub fn changes(report: &Report, layout: &Layout, input: &Path) -> (Vec<String>, 
     // The line of a text, and the program that converts it.
     let [one, first] = remarks.not_utf8_line.map_or_else(Default::default, |line| {
         let file = input.display().to_string();
-        let convert = converted(&file, layout.compression, "iconv -f LATIN1 -t UTF-8", "");
+        let convert = converted(&file, layout.compression, "iconv -f CP1252 -t UTF-8", "");
         [", at", ", the first at"].map(|at| format!("{at} line {line}; to convert: {convert}"))
     });
     let unit = match layout.times {
@@ -466,6 +465,12 @@ fn input_text(out: &mut String, input: &Input, surface: Surface, style: Style, w
         style.bold(&printable(&input.name)),
         size(input.bytes)
     );
+    let under = format!("\n{}", " ".repeat(12));
+    // Two columns for the mark of a cut in ASCII.
+    if let Some((line, other)) = input.reading.header(surface, width - 14) {
+        let other = other.map_or_else(String::new, |other| format!("{under}{other}"));
+        let _ = writeln!(out, "  {}    {line}{other}", style.dim("header"));
+    }
     let _ = writeln!(out, "  {}       {}", style.dim("ids"), input.ids);
     let ignored = |columns: &[String]| match columns.len() {
         0 => None,
@@ -492,15 +497,13 @@ fn input_text(out: &mut String, input: &Input, surface: Surface, style: Style, w
         let _ = writeln!(out, "  {}     {nodes}", style.dim("nodes"));
     }
     let (duplicates, loops) = (input.duplicates, input.self_loops);
-    let value = format!(
-        "{}{dot}duplicates {duplicates}{dot}self-loops {loops}",
-        input.direction
-    );
+    let direction = input.reading.direction(surface);
+    let value = format!("{direction}{dot}duplicates {duplicates}{dot}self-loops {loops}");
     if 12 + value.chars().count() <= width {
         let _ = writeln!(out, "  {}     {value}", style.dim("edges"));
     } else {
         // A second line, aligned with the first value, when one does not fit.
-        let _ = writeln!(out, "  {}     {}", style.dim("edges"), input.direction);
+        let _ = writeln!(out, "  {}     {direction}", style.dim("edges"));
         let _ = writeln!(
             out,
             "            duplicates {duplicates}{dot}self-loops {loops}"
@@ -525,7 +528,7 @@ fn input_text(out: &mut String, input: &Input, surface: Surface, style: Style, w
             " (whole numbers, as written; a unit: --time-unit ms)",
             " (whole numbers, as written; a unit: time_unit=\"ms\")",
         ),
-        Some(Times::Dates) | None => "",
+        Some(Times::Dates | Times::As(_)) | None => "",
     };
     // The time is the last of the columns that are read.
     if let Some(time) = columns.last_mut() {
@@ -550,8 +553,10 @@ fn input_text(out: &mut String, input: &Input, surface: Surface, style: Style, w
         );
         lines.push(ends.to_owned());
     }
-    let under = format!("\n{}", " ".repeat(12));
     let _ = writeln!(out, "  {}   {}", style.dim("columns"), lines.join(&under));
+    if let Some(numbers) = &input.numbers {
+        let _ = writeln!(out, "  {}   {}", style.dim("numbers"), numbers.join(dot));
+    }
     let Some(first) = &input.comments.first else {
         return;
     };

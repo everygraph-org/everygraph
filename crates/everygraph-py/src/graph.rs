@@ -632,6 +632,14 @@ impl Graph {
         self.0.file().directed()
     }
 
+    /// The lines that say how its table was read: its first line, and its direction.
+    fn reading(&self) -> String {
+        let file = self.0.file();
+        let record = file.container().graph_record();
+        let parameters = record.map(|record| record.parameters).unwrap_or_default();
+        everygraph_host::reading::graph_text(&parameters, file.directed())
+    }
+
     /// The `.eg` file, or `None` for a graph in memory.
     #[getter]
     fn file(&self) -> Option<PathBuf> {

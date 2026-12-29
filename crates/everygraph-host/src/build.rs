@@ -35,12 +35,13 @@ use everygraph_ingest::parquet::{
 };
 use everygraph_ingest::table::EdgeTable as _;
 use everygraph_ingest::text::{
-    IdType, Layout, OnInvalid, ReaderBytes, TextError, TextOptions, TextReader, TimeUnit,
+    Header, IdType, Layout, OnInvalid, ReaderBytes, TextError, TextOptions, TextReader, TimeUnit,
 };
 use everygraph_io::FileSource;
 use serde_json::Value;
 
 use crate::message::{self, Message, PlainCopy, PythonCall};
+use crate::reading::{Reading, header_option};
 use crate::render::Surface;
 use crate::text::{command, option, python_string};
 
@@ -124,7 +125,7 @@ impl Asked {
                 options.push((python, command.to_owned()));
             }
         };
-        if let Some((python, command)) = text.time_unit.map(unit_option) {
+        for (python, command) in form_options(text) {
             say(true, python, &command);
         }
         say(
@@ -202,6 +203,38 @@ impl Asked {
     }
 }
 
+/// The option `name` with the text `value`, as Python takes it and as the command does.
+pub(crate) fn text_option(name: &str, value: &str) -> (String, String) {
+    let python = format!("{name}={}", python_string(value));
+    (python, option(&name.replace('_', "-"), value))
+}
+
+/// The options that say how a text is written, each as Python takes it and as the command does.
+fn form_options(text: &TextOptions) -> Vec<(String, String)> {
+    let header = match text.header {
+        Header::Auto => None,
+        Header::Present => Some(true),
+        Header::Absent => Some(false),
+    };
+    let header = header.map(|is| {
+        let of = |surface| header_option(is, surface).to_owned();
+        (of(Surface::Python), of(Surface::Command))
+    });
+    let skip = (text.skip_lines > 0).then_some(text.skip_lines);
+    let format = text.time_format.map(|format| format.to_string());
+    [
+        header,
+        skip.map(|n| (format!("skip_lines={n}"), format!("--skip-lines {n}"))),
+        (text.delimiter.name()).map(|separator| text_option("separator", &separator)),
+        (text.decimal).map(|decimal| text_option("decimal", decimal.name())),
+        text.time_unit.map(unit_option),
+        format.map(|format| text_option("time_format", &format)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
 /// The option that asks for times in `unit`, as Python takes it and as the command does.
 pub(crate) fn unit_option(unit: TimeUnit) -> (String, String) {
     let unit = unit.name();
@@ -211,20 +244,62 @@ pub(crate) fn unit_option(unit: TimeUnit) -> (String, String) {
     )
 }
 
-/// How the text that is `asked` for, which a call of `budget` bytes opened before, is read, by
-/// its first lines; `None` when they refuse it. What that holds is given back before it
-/// returns.
-pub(crate) fn settled(asked: &Asked, budget: u64) -> Option<Layout> {
+/// How an input is read by its first lines or its footers.
+#[derive(Clone, Debug)]
+pub(crate) struct Settled {
+    pub(crate) layout: Layout,
+    /// Of the first rows of a text, those that are valid and those that are not; none of a table
+    /// in Parquet.
+    first_rows: [u64; 2],
+}
+
+impl Settled {
+    /// What `e` says of a text whose columns were settled, and the form of whose values was not.
+    pub(crate) fn of(e: &TextError) -> Option<Self> {
+        let (TextError::FractionOfTime { layout, .. }
+        | TextError::OtherDates { layout, .. }
+        | TextError::UnclearNumbers { layout, .. }) = e
+        else {
+            return None;
+        };
+        Some(Self {
+            layout: Layout::clone(layout),
+            first_rows: [1, 0],
+        })
+    }
+
+    /// Whether the first rows are of a table read so: 9 in 10 are valid at the least.
+    pub(crate) fn is_table(&self) -> bool {
+        let [valid, invalid] = self.first_rows;
+        valid > 0 && valid >= invalid.saturating_mul(9)
+    }
+}
+
+/// How the input that is `asked` for, which a call of `budget` bytes opened before, is read;
+/// `None` when it is refused, but for the form of its values. What that holds is given back before it returns.
+pub(crate) fn settled(asked: &Asked, budget: u64) -> Option<Settled> {
     let memory = Memory::from(Arc::new(Budget::new(opening(budget))));
+    let of_files = || {
+        let layout = dataset(asked, &memory).ok()?.layout().clone();
+        Some(Settled {
+            layout,
+            first_rows: [0; 2],
+        })
+    };
     if Place::of(&asked.path).is_some() {
-        return Some(dataset(asked, &memory).ok()?.layout().clone());
+        return of_files();
     }
     let (source, _) = native::open_input(&asked.path).ok()?;
     if parquet::is_parquet(&asked.path, &source) {
-        return Some(dataset(asked, &memory).ok()?.layout().clone());
+        return of_files();
     }
-    let reader = TextReader::open_again(ReadBack::Stream(source), &asked.text, &memory).ok()?;
-    Some(reader.layout().clone())
+    match TextReader::open_again(ReadBack::Stream(source), &asked.text, &memory) {
+        Ok(reader) => Some(Settled {
+            layout: reader.layout().clone(),
+            first_rows: reader.first_rows(),
+        }),
+        Err(e) => Settled::of(&e),
+    }
 }
 
 /// The option that asks for the column `column`, a name or a position, as `name`: as Python
@@ -316,8 +391,10 @@ pub struct Prepared {
     pub graph: GraphOptions,
     /// Where `graph.directed` came from.
     pub from: DirectedFrom,
-    /// The parameters its build records (`build::parameters`): the cache's key, with the
-    /// input's identity.
+    /// How its first line and its direction were read.
+    pub reading: Reading,
+    /// The parameters its build records: the cache's key (`build::parameters`), with the
+    /// input's identity, and [`reading`](Self::reading).
     pub parameters: BTreeMap<String, String>,
 }
 
@@ -440,7 +517,10 @@ pub fn prepare(asked: &Asked, memory: &Memory) -> Result<Prepared, PrepareError>
         self_loops: asked.self_loops,
         duplicates: asked.duplicates,
     };
-    let parameters = build::parameters(&graph, reader.layout());
+    let is_text = matches!(reader, Reader::Text(_));
+    let reading = Reading::of(reader.layout(), is_text, directed, from);
+    let mut parameters = build::parameters(&graph, reader.layout());
+    reading.record(&mut parameters);
     let beside = place.map_or_else(|| asked.path.clone(), |place| place.folder);
     Ok(Prepared {
         reader,
@@ -456,6 +536,7 @@ pub fn prepare(asked: &Asked, memory: &Memory) -> Result<Prepared, PrepareError>
         },
         graph,
         from,
+        reading,
         parameters,
     })
 }

@@ -13,6 +13,8 @@ use std::path::{Path, PathBuf};
 use everygraph_core::ByteSource;
 use everygraph_format::container::{FACTS, FORMAT, Form, Kind, ListedResult, Provenance};
 use everygraph_host::explain::shown_parameter;
+use everygraph_host::reading::Reading;
+use everygraph_host::render::Surface;
 use everygraph_host::render::dropped;
 use everygraph_host::text::{FORMAT_NOTE, command, format_of_file, phrases};
 use everygraph_ingest::graph::Graph;
@@ -258,6 +260,11 @@ impl Info<'_> {
             }
             _ => String::new(),
         };
+        let reading = Reading::recorded(&self.record.parameters);
+        let (header, of_edges) = reading
+            .map(|reading| reading.of_a_graph(Surface::Command, WIDTH - 12))
+            .unzip();
+        let (direction, other) = of_edges.unwrap_or_else(|| (direction.to_owned(), None));
         let edges = format!("{edges:>width$}{between}{dot}{direction}");
         let rows = rows.join(dot);
         let one_line = 12 + edges.chars().count() + dot.chars().count() + rows.chars().count();
@@ -267,7 +274,13 @@ impl Info<'_> {
             (_, true) => format!("{dot}{rows}"),
             (_, false) => format!("\n{}{rows}", " ".repeat(12)),
         };
-        let _ = writeln!(t, "  {}{edges}{and}", label("edges"));
+        let under = |other: Option<String>| {
+            other.map_or_else(String::new, |other| format!("\n{}{other}", " ".repeat(12)))
+        };
+        let _ = writeln!(t, "  {}{edges}{and}{}", label("edges"), under(other));
+        if let Some((line, other)) = header.flatten() {
+            let _ = writeln!(t, "  {}{line}{}", label("header"), under(other));
+        }
         let _ = writeln!(t, "  {}{}", label("ids"), self.ids_text());
         let columns = self.columns_text();
         if !columns.is_empty() {
@@ -460,6 +473,7 @@ impl Info<'_> {
                 "finished": record.finished.map(timestamp),
                 "seconds": seconds(record.started, record.finished),
                 "inputs": inputs,
+                "read": Reading::recorded(&record.parameters).map(|reading| reading.document()),
                 "counts": counts("counts."),
                 "dropped": counts("dropped."),
             },

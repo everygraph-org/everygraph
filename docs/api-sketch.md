@@ -2016,7 +2016,8 @@ and `"version"` for one of another version of its algorithm. `self_loops`, `dupl
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "engine", "finished", "seconds", "inputs", "counts", "dropped"
+        "engine", "finished", "seconds", "inputs", "read", "counts",
+        "dropped"
       ],
       "properties": {
         "engine": {"type": "string"},
@@ -2033,6 +2034,12 @@ and `"version"` for one of another version of its algorithm. `self_loops`, `dupl
               "bytes": {"$ref": "#/$defs/count"}
             }
           }
+        },
+        "read": {
+          "oneOf": [
+            {"type": "null"},
+            {"$ref": "urn:everygraph:schema:file:1#/properties/read"}
+          ]
         },
         "counts": {"$ref": "#/$defs/counts"},
         "dropped": {"$ref": "#/$defs/counts"}

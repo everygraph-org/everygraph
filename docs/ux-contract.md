@@ -253,7 +253,7 @@ Python text forms (`docs/api-sketch.md` § 3) use them, with these fallbacks: `�
 | `operation`, `parameters`, `call` | What was asked, with every default resolved; the call and the command that reproduce it. | — |
 | `input` | For an operation that reads a file: path, size, format, compression, rows. | headline |
 | `graph` | For an operation on a graph: path, size, nodes, edges, direction. Also `hints`: the counts that only a kept result gives, each with the result that it came from, else `null`: the nodes of the largest component and their share, and the levels of a breadth-first search (a search cut by `max_hops` gives none). | headline; `known` |
-| `detected` | What was understood from the input: the kind of identifier; the direction and where it came from (the caller, a comment at the head of the file, the column names, the default); how repeated edges and self-loops are treated; whether two columns that may be two types of node are read as one set; each column and its role, with the first 100 that are not read; the comments that were passed over. | `ids`, `edges`, `nodes`, `columns`, `comments` |
+| `detected` | What was understood from the input: of a text, whether its first line is a header, and how that is known (the caller, its words, a guess); the kind of identifier; the decimal mark and the currency sign of the weight; the direction and where it came from (the caller, a comment at the head of the file, the column names, the default); how repeated edges and self-loops are treated; whether two columns that may be two types of node are read as one set; each column and its role, with the first 100 that are not read; the comments that were passed over. | `header`, `ids`, `edges`, `nodes`, `columns`, `numbers`, `comments` |
 | `machine` | Physical cores and hardware threads; memory installed and free, and a container limit if there is one; free disk. | `machine` |
 | `budget` | The memory budget and where it came from (the argument, the environment, the default); threads. | `budget`, `threads` |
 | `regime` | How the operation will run, as one of four names, with the reason and its arithmetic; the read mode; the resident share. | `plan`; `reads` |
@@ -1178,8 +1178,29 @@ this contract (plan, error, event, stop, file) and for the result document of
     "detected": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["ids", "edges", "nodes", "columns", "comments"],
+      "required": [
+        "header", "ids", "edges", "nodes", "columns", "numbers", "comments"
+      ],
       "properties": {
+        "header": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": ["names", "first_row", "from"],
+          "properties": {
+            "names": {"type": ["array", "null"], "items": {"type": "string"}},
+            "first_row": {"type": ["string", "null"]},
+            "from": {"enum": ["caller", "words", "guess"]}
+          }
+        },
+        "numbers": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": ["decimal", "currency"],
+          "properties": {
+            "decimal": {"enum": [".", ",", null]},
+            "currency": {"type": ["string", "null"]}
+          }
+        },
         "ids": {
           "type": "object",
           "additionalProperties": false,
@@ -1544,6 +1565,9 @@ output):
   },
   "graph": null,
   "detected": {
+    "header": {
+      "names": ["from", "to", "value", "gas"], "first_row": null, "from": "words"
+    },
     "ids": {
       "kind": "text", "note": null,
       "distinct": {
@@ -1560,6 +1584,7 @@ output):
       {"name": "value", "role": "weight", "type": "float64"},
       {"name": "gas", "role": "ignored"}
     ],
+    "numbers": {"decimal": ".", "currency": null},
     "comments": {"lines": 0, "first": null, "may_be_rows": false}
   },
   "machine": {
@@ -2299,6 +2324,22 @@ The continued ingest of § 5.4, with `--json`:
         "columns": {"type": "array", "items": {"type": "string"}},
         "nodes": {"$ref": "#/$defs/count"},
         "rows": {"$ref": "#/$defs/count"}
+      }
+    },
+    "read": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "header", "first_row", "header_from", "directed", "directed_from"
+      ],
+      "properties": {
+        "header": {"type": ["string", "null"]},
+        "first_row": {"type": ["string", "null"]},
+        "header_from": {"enum": ["caller", "words", "guess", null]},
+        "directed": {"type": "boolean"},
+        "directed_from": {
+          "enum": ["caller", "comment", "column names", "default"]
+        }
       }
     },
     "kept": {"type": "array", "items": {"type": "string"}},

@@ -26,7 +26,9 @@ use everygraph_ingest::build::{BuildError, BuildPhase, Duplicates, Progress, Rep
 use everygraph_ingest::native::{
     self, Call, Held, Job, JobError, Leftover, Spec, StaleScratch, WriteError,
 };
-use everygraph_ingest::text::{IdType, OnInvalid, TextOptions, TimeUnit};
+use everygraph_ingest::text::{
+    Decimal, Delimiter, Header, IdType, OnInvalid, TextOptions, TimeFormat, TimeUnit,
+};
 use everygraph_kernels::result::RunFacts;
 use serde_json::{Map, Value, json};
 
@@ -79,6 +81,18 @@ pub(crate) struct Args {
     #[arg(long, value_parser = PossibleValuesParser::new(["s", "ms", "us", "ns"])
         .map(|s| TimeUnit::named(&s).expect("each value names a unit")))]
     time_unit: Option<TimeUnit>,
+    #[arg(long, value_name = "FORMAT", value_parser = time_format)]
+    time_format: Option<TimeFormat>,
+    #[arg(long, value_parser = PossibleValuesParser::new(["yes", "no"])
+        .map(|s| if s == "yes" { Header::Present } else { Header::Absent }))]
+    header: Option<Header>,
+    #[arg(long, value_name = "N", default_value_t = 0, hide_default_value = true)]
+    skip_lines: u64,
+    #[arg(long, value_name = "MARK", value_parser = separator)]
+    separator: Option<Delimiter>,
+    #[arg(long, value_parser = PossibleValuesParser::new([".", ","])
+        .map(|s| Decimal::named(&s).expect("each value names a mark")))]
+    decimal: Option<Decimal>,
     #[arg(long)]
     no_comments: bool,
     #[arg(long)]
@@ -98,6 +112,18 @@ impl Args {
             let what = "--time-unit is the unit of a time column: name it with --time.";
             return Err(failure::usage(what.to_owned(), "ingest"));
         }
+        if self.time_format.is_some() && self.time.is_none() {
+            let what = "--time-format is the form of a time column: name it with --time.";
+            return Err(failure::usage(what.to_owned(), "ingest"));
+        }
+        if self.time_format.is_some() && self.time_unit.is_some() {
+            let what = "--time-format is of dates and --time-unit of numbers: give one of them.";
+            return Err(failure::usage(what.to_owned(), "ingest"));
+        }
+        if self.decimal.is_some() && self.weight.is_none() {
+            let what = "--decimal is the mark in the numbers of a weight: name it with --weight.";
+            return Err(failure::usage(what.to_owned(), "ingest"));
+        }
         Ok(())
     }
 
@@ -114,6 +140,11 @@ impl Args {
                 weight: self.weight.clone(),
                 time: self.time.clone(),
                 time_unit: self.time_unit,
+                time_format: self.time_format,
+                header: self.header.unwrap_or_default(),
+                skip_lines: self.skip_lines,
+                delimiter: self.separator.unwrap_or_default(),
+                decimal: self.decimal,
                 ids: self.ids,
                 comments: !self.no_comments,
                 on_invalid: match self.skip_invalid {
@@ -141,6 +172,19 @@ impl Args {
     }
 }
 
+/// The separator that `--separator` names.
+fn separator(name: &str) -> Result<Delimiter, String> {
+    Delimiter::named(name)
+        .ok_or_else(|| "it takes one mark, as ; or :, or the word tab or space".to_owned())
+}
+
+/// The format that `--time-format` gives.
+fn time_format(text: &str) -> Result<TimeFormat, String> {
+    TimeFormat::new(text).ok_or_else(|| {
+        "it takes a day, a month and a year, as %d/%m/%Y or %d/%m/%Y %H:%M".to_owned()
+    })
+}
+
 /// Runs the command; returns the exit status.
 pub(crate) fn main(args: &Args) -> u8 {
     run(args, &everygraph_host::machine(None))
@@ -157,26 +201,36 @@ FILE is a text (CSV, TSV or spaces; plain, .gz or .zst) or Parquet: a file, a fo
 of files, or a pattern between quotes (\"transfers/day=2024-*/*.parquet\").
 
 Options
-  --source COLUMN       the source column (default: from, source or src, else the
-                        first)
-  --target COLUMN       the target column (default: to, target or dst, else the
-                        second)
+  --source COLUMN       the source column (default: the first of two names that
+                        say a direction, as from and to, or payer and payee;
+                        else the first column)
+  --target COLUMN       the target column (default: the other of the two, else the
+                        second column)
   --weight COLUMN       a weight column, stored with the edges
   --time COLUMN         a time column, stored with the edges
   --time-unit s|ms|us|ns    the unit of its numbers since 1970 (default: none,
                         whole numbers stay as they are written)
+  --time-format FORMAT  the form of its dates when that is not ISO 8601, as
+                        %d/%m/%Y or \"%m/%d/%y %I:%M %p\"
+  --decimal .|,         the mark before the decimals of the weight (default: as its
+                        numbers say)
   --nodes FILE          a table of nodes, when FILE is Parquet: each of its
                         identifiers is a node, also without an edge
   --node-id COLUMN      its column of identifiers (default: id, node, else the
                         first)
   --directed            the edges have a direction
   --undirected          they do not (default unless a comment at the head says
-                        directed, or the columns are named from/to)
+                        directed, or the names of the two columns do)
   --self-loops drop|keep    edges from a node to itself (default: drop)
   --duplicates events|collapse|sum
                         repeated edges (default: events)
   --ids auto|uint64|int64|string
                         how identifiers are read (default: auto)
+  --header yes|no       whether the first line names the columns (default: as its
+                        words say)
+  --skip-lines N        pass over the first N lines, as a title above the table
+  --separator MARK      what is between two columns: a mark, as ;, or the word tab
+                        or space (default: as the first lines say)
   --no-comments         read the lines at the head that start with # or % as rows
   --skip-invalid        leave out the rows that are not valid, and count them
   --out FILE            where the graph goes (default: NAME.eg beside FILE)
@@ -357,6 +411,7 @@ fn up_to_date(
             "dropped": {},
             "kept": kept,
             "elapsed_seconds": started.elapsed().as_secs_f64(),
+            "read": prepared.reading.document(),
         });
         output::document(&document).map_err(Failure::on_existing_file)?;
     }
@@ -640,6 +695,7 @@ impl Run<'_> {
         if args.common.json {
             let kept: Vec<&str> = job.found().kept.iter().map(|p| p.name()).collect();
             let mut document = file_document(job.id(), output, bytes, &report, &kept, elapsed);
+            document["read"] = prepared.reading.document();
             document["written"] = native::written(&job.wrote(), report.edges);
             document["run"] = self.facts(on, &budget);
             output::document(&document).map_err(|failure| failure.written(output))?;

@@ -446,10 +446,22 @@ pub struct NodesLayout {
 }
 
 impl Layout {
-    /// Why the identifiers are read as they are, when the summary must say it.
+    /// Why the identifiers are text, when each is a decimal integer.
     #[must_use]
     pub fn ids_note(&self) -> Option<&str> {
         self.ids_note.as_deref()
+    }
+
+    /// What the summary must say of how the identifiers are read: [`ids_note`](Self::ids_note),
+    /// and what one written as a decimal is.
+    #[must_use]
+    pub fn ids_said(&self) -> Option<String> {
+        let decimal = self.decimal_id.as_ref().map(|id| {
+            let integer = id.split('.').next().unwrap_or(id);
+            format!("{id} is read as {integer}")
+        });
+        let said: Vec<String> = self.ids_note.clone().into_iter().chain(decimal).collect();
+        (!said.is_empty()).then(|| said.join("; "))
     }
 
     /// Whether identifiers that start with a zero are read as the integers without it.

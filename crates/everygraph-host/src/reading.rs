@@ -1,0 +1,215 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! How a table was read where its file may say otherwise: what its first line was taken for, and
+//! the direction. The summary of a read says it, and so does the graph for as long as it exists:
+//! its record keeps it ([`Reading::recorded`]).
+
+use std::collections::BTreeMap;
+
+use everygraph_ingest::build::DirectedFrom;
+use everygraph_ingest::text::{FirstLine, Layout};
+use serde_json::{Value, json};
+
+use crate::render::Surface;
+use crate::text::{WIDTH, cut, printable};
+
+/// The parameters of a graph's record that keep it. They do not name the graph: the cache does
+/// not compare them.
+const HEADER: &str = "read.header";
+const HEADER_FROM: &str = "read.header_from";
+const DIRECTED: &str = "directed";
+const DIRECTED_FROM: &str = "read.directed_from";
+
+/// The most characters of a line that the record keeps.
+const KEPT: usize = 160;
+
+/// A line, and the one under it where the file did not say what the line does.
+pub type Said = (String, Option<String>);
+
+/// How a table was read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reading {
+    /// The names of the header, or what the first row is; `None` for a table whose format has
+    /// the names of its columns.
+    first_line: Option<String>,
+    /// How that is known ([`FirstLine::name`]).
+    header_from: String,
+    has_header: bool,
+    directed: bool,
+    /// How that is known ([`DirectedFrom::name`]).
+    directed_from: String,
+    /// The comment that says it, while the file is read.
+    comment: Option<&'static str>,
+}
+
+impl Reading {
+    /// The reading of a table of `layout`, `is_text` or Parquet, whose graph is `directed`.
+    pub(crate) fn of(layout: &Layout, is_text: bool, directed: bool, from: DirectedFrom) -> Self {
+        let names = layout.header.as_ref().map(|names| {
+            let shown = names.iter().enumerate().map(|(at, name)| {
+                let nameless = layout.is_nameless(at);
+                if nameless { "(no name)" } else { name }
+            });
+            shown.collect::<Vec<_>>().join(", ")
+        });
+        let has_header = names.is_some();
+        let first_line = names.or_else(|| layout.first_row.clone());
+        Self {
+            first_line: first_line
+                .filter(|_| is_text)
+                .map(|line| cut(&printable(&line), KEPT)),
+            header_from: layout.first_line.name().to_owned(),
+            has_header,
+            directed,
+            directed_from: from.name().to_owned(),
+            comment: match from {
+                DirectedFrom::Comment(words) => Some(words),
+                _ => None,
+            },
+        }
+    }
+
+    /// The reading that the record `parameters` of a graph keeps; `None` where it keeps none.
+    #[must_use]
+    pub fn recorded(parameters: &BTreeMap<String, String>) -> Option<Self> {
+        let of = |key: &str| parameters.get(key).cloned();
+        let is = |key: &str| of(key).is_some_and(|value| value == "true");
+        Some(Self {
+            first_line: of(HEADER),
+            header_from: of(HEADER_FROM).unwrap_or_default(),
+            has_header: is("header"),
+            directed: is(DIRECTED),
+            directed_from: of(DIRECTED_FROM)?,
+            comment: None,
+        })
+    }
+
+    /// Puts it in the record `parameters`, which has the graph's direction and whether the table
+    /// has a header.
+    pub(crate) fn record(&self, parameters: &mut BTreeMap<String, String>) {
+        let header = self.first_line.clone().map(|line| (HEADER, line));
+        let from = header.is_some().then(|| self.header_from.clone());
+        let kept = [
+            header,
+            from.map(|from| (HEADER_FROM, from)),
+            Some((DIRECTED_FROM, self.directed_from.clone())),
+        ];
+        parameters.extend(kept.into_iter().flatten().map(|(k, v)| (k.to_owned(), v)));
+    }
+
+    /// The lines of the label `header`: what the first line was taken for, within `width`
+    /// characters, and where nothing said it, when it is the other and the option for that.
+    #[must_use]
+    pub fn header(&self, surface: Surface, width: usize) -> Option<Said> {
+        let line = self.first_line.as_ref()?;
+        let line = match self.has_header {
+            true => cut(line, width),
+            false => cut(&format!("none: the first row is {line}"), width),
+        };
+        let guessed = self.header_from == FirstLine::Guessed.name();
+        let other = guessed.then(|| {
+            let option = header_option(!self.has_header, surface);
+            match self.has_header {
+                true => ("if this is a row", option),
+                false => ("if this names the columns", option),
+            }
+        });
+        Some((
+            line,
+            other.map(|(when, option)| format!("{when}: {option}")),
+        ))
+    }
+
+    /// The direction, and what said it.
+    fn direction_and(&self, more: &str) -> String {
+        let directed = match self.directed {
+            true => "directed",
+            false => "undirected",
+        };
+        let from = match (&*self.directed_from, self.comment) {
+            ("comment", Some(words)) => format!("from {words}"),
+            ("comment", None) => "from a comment in the file".to_owned(),
+            ("column names", _) => "from the column names".to_owned(),
+            ("default", _) => "nothing says a direction".to_owned(),
+            _ => return directed.to_owned(),
+        };
+        format!("{directed} ({from}{more})")
+    }
+
+    /// The direction, what said it, and unless the caller did, the option for the other.
+    #[must_use]
+    pub fn direction(&self, surface: Surface) -> String {
+        let option = direction_option(!self.directed, surface);
+        self.direction_and(&format!("; to change: {option}"))
+    }
+
+    /// What a graph that was read before says of itself: [`header`](Self::header), and its
+    /// direction with what said it, each with the option for the other where nothing did.
+    #[must_use]
+    pub fn of_a_graph(&self, surface: Surface, width: usize) -> (Option<Said>, Said) {
+        let header = self.header(surface, width).map(|(line, other)| {
+            let again = |other: String| other.replacen(": ", ": read it again with ", 1);
+            (line, other.map(again))
+        });
+        let default = self.directed_from == DirectedFrom::Default.name();
+        let other = default.then(|| {
+            let option = direction_option(!self.directed, surface);
+            format!("to change: read it again with {option}")
+        });
+        (header, (self.direction_and(""), other))
+    }
+
+    /// Its part of the document of what was made.
+    #[must_use]
+    pub fn document(&self) -> Value {
+        let line = self.first_line.as_ref();
+        json!({
+            "header": line.filter(|_| self.has_header),
+            "first_row": line.filter(|_| !self.has_header),
+            "header_from": line.map(|_| &self.header_from),
+            "directed": self.directed,
+            "directed_from": self.directed_from,
+        })
+    }
+}
+
+/// The lines that a graph in Python shows of how its table was read, by the record `parameters`
+/// of the graph; its direction alone where the record keeps no more.
+#[must_use]
+pub fn graph_text(parameters: &BTreeMap<String, String>, directed: bool) -> String {
+    let Some(reading) = Reading::recorded(parameters) else {
+        let direction = if directed { "directed" } else { "undirected" };
+        return format!("  edges     {direction}");
+    };
+    let (header, edges) = reading.of_a_graph(Surface::Python, WIDTH - LABEL);
+    let line = |(label, (line, other)): (&str, Said)| {
+        let other = other.map_or_else(String::new, |other| format!("\n{:LABEL$}{other}", ""));
+        format!("  {label:<10}{line}{other}")
+    };
+    let lines = header.map(|header| ("header", header)).into_iter();
+    let lines: Vec<String> = lines.chain([("edges", edges)]).map(line).collect();
+    lines.join("\n")
+}
+
+/// The columns that a label takes before its line.
+const LABEL: usize = 12;
+
+/// The option that says whether the first line `is` a header.
+pub(crate) fn header_option(is: bool, surface: Surface) -> &'static str {
+    match (surface, is) {
+        (Surface::Command, true) => "--header yes",
+        (Surface::Command, false) => "--header no",
+        (Surface::Python, true) => "header=True",
+        (Surface::Python, false) => "header=False",
+    }
+}
+
+/// The option that says whether the edges have a direction.
+fn direction_option(directed: bool, surface: Surface) -> &'static str {
+    match (surface, directed) {
+        (Surface::Command, true) => "--directed",
+        (Surface::Command, false) => "--undirected",
+        (Surface::Python, true) => "directed=True",
+        (Surface::Python, false) => "directed=False",
+    }
+}
