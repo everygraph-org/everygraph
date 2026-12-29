@@ -333,7 +333,7 @@ fn the_smallest_budget_that_is_named_holds_every_column() {
             ];
             run(&dir, &[&call[..], more].concat())
         };
-        let refused = document(&at("18MB"));
+        let refused = document(&at("20MB"));
         let named = refused["smallest_budget_bytes"]
             .as_u64()
             .unwrap_or_else(|| panic!("{more:?}: {refused}"));
