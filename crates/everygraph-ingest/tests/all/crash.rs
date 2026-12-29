@@ -184,12 +184,7 @@ impl ByteSource for ModelFile {
 
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), ReadError> {
         let live = self.model.live();
-        let file = live
-            .image
-            .inodes
-            .get(&self.ino)
-            .cloned()
-            .unwrap_or_default();
+        let file = live.image.inodes.get(&self.ino).map_or(&[][..], |f| f);
         MemorySource::new(file).read_at(offset, buf)
     }
 }
@@ -457,10 +452,14 @@ fn continues_from_every_crash_state(compressed: bool, kept: usize) {
         .filter(|o| matches!(o, Op::Rename(_, b) if b.ends_with("manifest.json")))
         .count();
     assert_eq!(manifests, kept, "manifests written");
-    let mut states = 0;
+    // A state is tried once: that of a crash before an operation is also one of the states
+    // after it, without it.
+    let mut tried = BTreeSet::new();
     for k in 0..=log.len() {
         for image in crash_states(&start(), &log, k) {
-            states += 1;
+            if !tried.insert(image.clone()) {
+                continue;
+            }
             if let Some(out) = image.read(&root().join("out.eg")) {
                 assert_eq!(out, &reference, "k = {k}: a damaged graph took its name");
             }
@@ -500,6 +499,7 @@ fn continues_from_every_crash_state(compressed: bool, kept: usize) {
             );
         }
     }
+    let states = tried.len();
     assert!(states > log.len(), "{states} crash states");
     #[expect(
         clippy::print_stderr,
