@@ -7,10 +7,9 @@
 //! is taken for a header; the table of its cases is there and in
 //! `docs/spec/graph-semantics.md` § 2.3.
 
-use std::iter::repeat;
-
+use super::detect::Line;
 use super::head::count;
-use super::options::{FirstLine, has_no_name};
+use super::options::FirstLine;
 use super::parse::each_field;
 
 /// The names, in any case, of a source and a target column that say a direction. Those of the
@@ -92,13 +91,13 @@ fn pair_of<'n>(names: impl Iterator<Item = &'n str> + Clone, at: usize) -> Optio
 
 /// Where the source and the target columns are, `asked` being those asked for: at a pair of
 /// columns whose `names` say a direction, the one that holds a column asked for before another,
-/// else the first two that have a name. A column that was not asked for is never the one that
-/// was: it is then the other of the pair. Nor is it one that `has_other_role`, or one that a
-/// header leaves without a name, as pandas does with the index that it writes first. An end for
+/// else the first two that are not `passed` over. A column that was not asked for is never the one
+/// that was: it is then the other of the pair. Nor is it one that `has_other_role`. An end for
 /// which no column is left is past the last column, and the opening is refused.
 pub(crate) fn source_and_target<'n>(
     asked: [Option<usize>; 2],
     has_other_role: impl Fn(usize) -> bool,
+    passed: &[usize],
     names: impl Iterator<Item = &'n str> + Clone,
 ) -> [usize; 2] {
     let is_asked = |at: &usize| asked.contains(&Some(*at));
@@ -108,11 +107,8 @@ pub(crate) fn source_and_target<'n>(
     let [source, target] = (of_asked.chain(pairs(names.clone())))
         .find(is_free)
         .unwrap_or_else(|| {
-            let nameless = names.clone().map(has_no_name).chain(repeat(false));
-            let mut columns = (0..)
-                .zip(nameless)
-                .filter(|(at, nameless)| is_asked(at) || !nameless && free(at));
-            std::array::from_fn(|_| columns.next().expect("the columns are without end").0)
+            let mut columns = (0..).filter(|at| is_asked(at) || !passed.contains(at) && free(at));
+            std::array::from_fn(|_| columns.next().expect("the columns are without end"))
         });
     let or = |asked: Option<usize>, own, other, taken| {
         asked.unwrap_or(if taken == Some(own) { other } else { own })
@@ -149,7 +145,7 @@ pub(super) fn first_line<'a>(
 ) -> (bool, FirstLine) {
     let line = lines.next().unwrap_or_default();
     let first = fields_of(line, delimiter);
-    if has_known_name(&first) || is_named(&first, only, named) {
+    if is_of_names(line, delimiter, only, named) {
         return (true, FirstLine::Sure);
     }
     let has_figure = first.iter().any(|value| is_figure(value));
@@ -192,6 +188,12 @@ pub(super) fn first_line<'a>(
     }
 }
 
+/// The first case of [`first_line`]: whether a word of `line` is a name, whatever is under it.
+pub(super) fn is_of_names(line: &[u8], delimiter: Option<u8>, only: bool, named: &[&str]) -> bool {
+    let fields = fields_of(line, delimiter);
+    has_known_name(&fields) || is_named(&fields, only, named)
+}
+
 /// The columns that the first of `lines` names, and the place of the first that names every
 /// one, when the lines before it are a title: they leave out all names but one, or two or more
 /// beside that of the first column, which pandas leaves out for its index, and that line has a
@@ -221,74 +223,36 @@ pub(super) fn under_title<'a>(
     is_header.then_some((named, at))
 }
 
-/// The column that a first line of names leaves out, where each line under it has a field more.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Unnamed {
-    /// The first, which has the number of each row: 1, 2, 3, or from 0. `write.table` of R and
-    /// `to_string` of pandas write it so.
-    RowNumbers,
-    /// One that nothing shows: the first where it `may_be_rows`, the names of the rows as
-    /// `"Mazda RX4"`, of which no two are the same.
-    Unclear { may_be_rows: bool },
-    /// The last, which is empty: a mark ends each row.
-    Last,
-}
-
-/// Which column the first of `lines` leaves out, if one is. That line is a header where
-/// `has_header` says so, or where it may be: it has no figure, or it numbers the columns from 0
-/// over rows that are numbered from 0, as pandas writes a table without names.
-pub(super) fn unnamed<'a>(
-    mut lines: impl Iterator<Item = &'a [u8]>,
+/// Whether `line` may be the names of all the columns but one of the `rows` under it, each of which
+/// has a field more: it `is_header`, or one of its fields is no figure, or it numbers the columns
+/// from 0 over rows that are numbered from 0, as pandas writes a table without names.
+pub(super) fn is_short(
+    line: &[u8],
+    rows: &[Line<'_>],
     delimiter: Option<u8>,
-    has_header: bool,
-) -> Option<Unnamed> {
-    let line = lines.next()?;
-    let names = count(line, delimiter).filter(|&names| names > 1)?;
-    let mut rows = Vec::new();
-    let mut all_empty = true;
-    for line in lines {
-        let (mut first, mut last): (&[u8], &[u8]) = (b"", b"");
-        let mut fields = 0;
-        let read = each_field(line, delimiter, |field| {
-            last = field.value(line);
-            if fields == 0 {
-                first = last;
-            }
-            fields += 1;
-        });
-        if read.is_err() || fields != names + 1 {
-            return None;
-        }
-        rows.push(first);
-        all_empty &= last.is_empty();
+    is_header: bool,
+) -> bool {
+    let Some(names) = count(line, delimiter).filter(|&names| names > 1) else {
+        return false;
+    };
+    let has_one_more = |row: &Line<'_>| count(row.text, delimiter) == Some(names + 1);
+    if rows.is_empty() || !rows.iter().all(has_one_more) {
+        return false;
     }
-    if rows.is_empty() {
-        return None;
-    }
-    let from = |start: u64| {
-        let numbers = (start..).map(Some);
-        let of = |row: &&[u8]| std::str::from_utf8(row).ok()?.parse::<u64>().ok();
-        rows.len() > 1 && rows.iter().map(of).eq(numbers.take(rows.len()))
+    let numbers = |fields: &mut dyn Iterator<Item = &[u8]>| {
+        (0..).zip(fields).all(|(at, field): (usize, _)| {
+            std::str::from_utf8(field).is_ok_and(|field| field == at.to_string())
+        })
     };
     let fields = fields_of(line, delimiter);
-    let numbered = (0..).map(|at: usize| at.to_string()).zip(&fields);
-    let has_numbers = from(0) && { numbered }.all(|(at, name)| at.as_bytes() == *name);
-    if !has_header && !has_numbers && fields.iter().any(|value| is_figure(value)) {
-        return None;
-    }
-    if all_empty {
-        return has_header.then_some(Unnamed::Last);
-    }
-    if from(0) || from(1) {
-        return Some(Unnamed::RowNumbers);
-    }
-    rows.sort_unstable();
-    let may_be_rows = !rows[0].is_empty() && rows.windows(2).all(|two| two[0] != two[1]);
-    Some(Unnamed::Unclear { may_be_rows })
+    let mut firsts = rows.iter().map(|row| fields_of(row.text, delimiter)[0]);
+    is_header
+        || fields.iter().any(|value| !is_figure(value))
+        || rows.len() > 1 && numbers(&mut fields.iter().copied()) && numbers(&mut firsts)
 }
 
 /// The columns that are looked at, whose memory no ledger holds.
-const COLUMNS: usize = 128;
+pub(super) const COLUMNS: usize = 128;
 
 /// The first [`COLUMNS`] fields of `line`, those before the fault of a malformed one.
 fn fields_of(line: &[u8], delimiter: Option<u8>) -> Vec<&[u8]> {
@@ -400,7 +364,7 @@ mod tests {
                 let looked_at = Cell::new(0);
                 let read = names.iter().map(String::as_str);
                 let read = read.inspect(|_| looked_at.set(looked_at.get() + 1));
-                let ends = source_and_target(asked, |_| false, read);
+                let ends = source_and_target(asked, |_| false, &[], read);
                 let expected = if asked[0].is_some() {
                     [columns / 2, 1]
                 } else {

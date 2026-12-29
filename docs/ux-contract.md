@@ -3407,9 +3407,11 @@ Nothing was written.
   it, and what to change there. A mark that a title alone has is no answer: the way is
   `--skip-lines N`, with `--separator` where the table below does not say its own. So is a first
   line that was taken for a header, where no line under it is a row and each is one without it.
-  Where that line has one name fewer than each row has fields, the ways are
-  `--skip-lines 1 --header no --source 2 --target 3`, `if the first field of each row is its name`,
-  only where no two of these are the same, and `give each column a name in the first line`.
+  Where a column has no name, each answer that is left has its option, with the direction that the
+  names say: `--skip-lines 1 --header no --source 2 --target 3 --directed`, `if the first field of
+  each row is its name`; the same with `--source 1 --target 2`, `if the last column has no name`,
+  `if the first line is a title`, or both; where only a cell of the header is blank, `--source 1
+  --target 2`, `if column 1 has nodes`. The last way is `give each column a name`.
 
 ```text
 error: Cannot read sales.csv: amount has 1.500, which is 1500 or 1.5.

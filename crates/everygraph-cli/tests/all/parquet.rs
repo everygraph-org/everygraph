@@ -681,3 +681,76 @@ fn what_is_no_table_of_edges_in_parquet_is_refused_with_its_way() {
     std::fs::write(dir.join("par.txt"), "PAR1 b\nb c\n").unwrap();
     done(&dir, &["ingest", "par.txt"]);
 }
+
+/// A first column that pandas calls `Unnamed: 0` names the rows where it has integers and only the
+/// two after it have one type; where all have, the options of both graphs are offered; and it is a
+/// column like any other where it has names. The source of truth is the ends of each table.
+#[test]
+fn a_column_without_a_name_in_parquet_is_told_by_the_types() {
+    let dir = dir("parquet", "nameless");
+    let names = |first: u64| text_ends(vec![first, first + 1]);
+    let integers = |first: u64| -> ArrayRef { Arc::new(UInt64Array::from(vec![first, first + 1])) };
+    let ends = |name: &str, columns, options: &[&str]| {
+        table(&dir.join("t.parquet"), 100, columns);
+        let args = [&["ingest", "t.parquet", "--out", name], options].concat();
+        let out = run(&dir, &args);
+        if out.status.code() != Some(0) {
+            assert_eq!(out.status.code(), Some(3), "{}", stderr(&out));
+            let said = stderr(&out);
+            let ways = said.split_once("Ways forward:\n").unwrap().1;
+            let ways = ways.lines().take_while(|line| !line.is_empty());
+            return Err(ways.map(|way| way.trim().to_owned()).collect::<Vec<_>>());
+        }
+        let said = stderr(&out);
+        let columns = said
+            .split_once("  columns   ")
+            .unwrap()
+            .1
+            .lines()
+            .next()
+            .unwrap();
+        let ends: Vec<_> = columns.split(" | ").take(2).collect();
+        Ok(ends
+            .join(" ")
+            .replace(" -> source", "")
+            .replace(" -> target", ""))
+    };
+    let index = || {
+        vec![
+            ("Unnamed: 0", integers(0)),
+            ("who", names(3)),
+            ("whom", names(5)),
+        ]
+    };
+    assert_eq!(ends("index.eg", index(), &[]).unwrap(), "who whom");
+    let merged = vec![
+        ("who", names(1)),
+        ("Unnamed: 1", names(3)),
+        ("note", names(5)),
+    ];
+    assert_eq!(ends("merged.eg", merged, &[]).unwrap(), "who Unnamed: 1");
+    let first = vec![
+        ("Unnamed: 0", names(1)),
+        ("friend", names(3)),
+        ("note", names(5)),
+    ];
+    assert_eq!(ends("first.eg", first, &[]).unwrap(), "Unnamed: 0 friend");
+    let all = || {
+        vec![
+            ("Unnamed: 0", integers(0)),
+            ("who", integers(3)),
+            ("whom", integers(5)),
+        ]
+    };
+    let [rows, end] = ["--source 2 --target 3", "--source 1 --target 2"];
+    assert_eq!(
+        ends("all.eg", all(), &[]).unwrap_err(),
+        [
+            format!("{rows}   if the first field of each row is its name"),
+            format!("{end}   if column 1 has nodes"),
+            "give each column a name".to_owned(),
+        ]
+    );
+    let options: Vec<_> = rows.split(' ').collect();
+    assert_eq!(ends("all.eg", all(), &options).unwrap(), "who whom");
+}

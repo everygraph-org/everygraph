@@ -322,7 +322,7 @@ impl Settled {
     pub(crate) fn of(e: &TextError) -> Option<Self> {
         let (TextError::FractionOfTime { layout, .. }
         | TextError::OtherDates { layout, .. }
-        | TextError::NameLeftOut { layout, .. }
+        | TextError::Nameless { layout, .. }
         | TextError::UnclearNumbers { layout, .. }) = e
         else {
             return None;
@@ -338,6 +338,12 @@ impl Settled {
     pub(crate) fn is_table(&self) -> bool {
         let [valid, invalid] = self.first_rows;
         valid > 0 && (valid >= invalid.saturating_mul(9) || invalid <= valid.min(2))
+    }
+
+    /// Whether nothing shows that it [is no table](Self::is_table): the rows of one in Parquet are
+    /// not read here.
+    pub(crate) fn may_be_table(&self) -> bool {
+        self.first_rows == [0; 2] || self.is_table()
     }
 
     /// Those of the first rows that are not valid.

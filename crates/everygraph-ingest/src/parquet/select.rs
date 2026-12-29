@@ -5,7 +5,9 @@
 
 use super::meta::{Field, Leaf, Logical, Physical, Unit};
 use super::{ParquetError, ParquetOptions, Part, Plan, Role, Time, Value};
-use crate::text::{IdType, TimeUnit, Times, column_at, source_and_target};
+use crate::text::{
+    IdType, Nameless, Reading, TimeUnit, Times, column_at, has_no_name, source_and_target,
+};
 
 /// What was picked in the columns of a file: how they are read, and where each one is among
 /// them.
@@ -233,6 +235,64 @@ impl<'a> Table<'a> {
     }
 }
 
+impl Table<'_> {
+    /// The two ends, `asked` being those asked for, where the weight and the time are the columns
+    /// `others`. No value is read here: that a column without a name has the numbers of the rows is
+    /// known by the types alone, where it has integers and only the columns after it are alike.
+    fn ends(
+        self,
+        asked: [Option<usize>; 2],
+        others: [Option<usize>; 2],
+    ) -> Result<[usize; 2], ParquetError> {
+        let columns = self.fields.len();
+        let names = self.names().take(columns);
+        let find = |passed: &[usize]| {
+            source_and_target(
+                asked,
+                |at| others.contains(&Some(at)),
+                passed,
+                names.clone(),
+            )
+        };
+        let leaf = |at: usize| self.leaf(at, "a source").ok().filter(|_| at < columns);
+        let are_alike = |[source, target]: [usize; 2]| {
+            let role = |at: usize| self.id(at, "a source").ok().filter(|_| at < columns);
+            role(source).is_some_and(|of| role(target) == Some(of))
+                && (leaf(source).zip(leaf(target))).is_some_and(|(a, b)| a.is_of_type(b))
+        };
+        let mut passed = Vec::new();
+        let mut ends = find(&passed);
+        for (at, name) in names.clone().enumerate().filter(|_| columns > 1) {
+            let may_name_rows = name.trim().is_empty() || leaf(at).is_some_and(integer);
+            if !has_no_name(name) || !may_name_rows {
+                break;
+            }
+            if !ends.contains(&at) || asked.contains(&Some(at)) {
+                continue;
+            }
+            passed.push(at);
+            let after = find(&passed);
+            if !are_alike(after) || are_alike(ends) {
+                let readings = [(Nameless::Rows, after), (Nameless::End(at), ends)];
+                let are_there =
+                    |(_, ends): &(Nameless, [usize; 2])| ends.iter().all(|&at| at < columns);
+                let reading = |(nameless, [source, target]): (_, [usize; 2])| Reading {
+                    nameless,
+                    source,
+                    target,
+                    weight: others[0],
+                    time: others[1],
+                    directed: None,
+                };
+                let readings = readings.into_iter().filter(are_there).map(reading);
+                return Err(ParquetError::Nameless(readings.collect()));
+            }
+            ends = after;
+        }
+        Ok(ends)
+    }
+}
+
 /// The refusal of the folder `name=value` in the role `role`.
 pub(super) fn folder(name: &str, value: &str, role: &'static str) -> ParquetError {
     ParquetError::Folder {
@@ -258,8 +318,7 @@ pub(super) fn edges(
     let time = find(&asked.time)?;
     let asked = [find(&asked.source)?, find(&asked.target)?];
     let of_fields = table.fields.len();
-    let has_other_role = |at| [weight, time].contains(&Some(at));
-    let [source, target] = source_and_target(asked, has_other_role, table.names().take(of_fields));
+    let [source, target] = table.ends(asked, [weight, time])?;
     if let Some(at) = [source, target]
         .into_iter()
         .find(|at| *at >= of_fields && !asked.contains(&Some(*at)))

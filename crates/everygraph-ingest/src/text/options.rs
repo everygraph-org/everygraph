@@ -119,8 +119,8 @@ pub(super) fn position(asked: &str) -> Option<usize> {
 }
 
 /// Whether a header's `name` names nothing: it is empty, or `Unnamed: 0`, `Unnamed: 0.1`, as
-/// pandas calls a column without a name when it writes again a table that it read.
-pub(super) fn has_no_name(name: &str) -> bool {
+/// pandas calls a column whose name is a blank cell in a table that it read.
+pub(crate) fn has_no_name(name: &str) -> bool {
     let name = name.trim();
     let of_pandas = name.strip_prefix("Unnamed: ").is_some_and(|place| {
         !place.is_empty() && place.bytes().all(|b| b.is_ascii_digit() || b == b'.')
@@ -435,6 +435,9 @@ pub struct Layout {
     pub kind: Option<usize>,
     /// Positions of the extra columns, in the order of [`Batch::extra`].
     pub extra: Vec<usize>,
+    /// Columns without a name that no first row has a value in, and that are passed over for that:
+    /// a row with a value in one is invalid ([`ProblemKind::NoName`](super::ProblemKind::NoName)).
+    pub empty: Vec<usize>,
     /// [`IdType::Integer`], [`IdType::Signed`], [`IdType::Hex`] or [`IdType::String`].
     pub ids: IdType,
     /// Whether the caller asked for that type, and not [`IdType::Auto`].

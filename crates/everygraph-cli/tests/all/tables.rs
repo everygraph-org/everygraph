@@ -162,14 +162,19 @@ fn a_title_with_a_mark_of_its_own_is_passed_over_by_the_option_that_is_offered()
 #[test]
 fn the_names_of_the_columns_are_not_passed_over_as_a_title() {
     let rows = "--skip-lines 1 --header no --source 2 --target 3";
-    let name = "give each column a name in the first line";
+    let last = "--skip-lines 1 --header no --source 1 --target 2";
+    let directed = format!("{last} --directed");
+    let name = "give each column a name";
     let [yes, no] = ["yes", "no"].map(|header| format!("--skip-lines 1 --header {header}"));
     for (n, (text, expected)) in [
-        ("from to\n1 2 0.5\n2 3 0.7\n", vec![name]),
-        ("who whom\nx anna bruno\ny bruno carla\n", vec![rows, name]),
+        ("from to\n1 2 0.5\n2 3 0.7\n", vec![&*directed, name]),
+        (
+            "who whom\nx anna bruno\ny bruno carla\n",
+            vec![rows, last, name],
+        ),
         (
             "who\twhom\nRome\tanna\tbruno\nRome\tbruno\tcarla\n",
-            vec![name],
+            vec![last, name],
         ),
         (
             "Vendite 2026\nda;a;2025;2026\nanna;bruno;1;2\nbruno;carla;3;4\n",
