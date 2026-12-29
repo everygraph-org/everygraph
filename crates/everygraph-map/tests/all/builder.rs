@@ -231,6 +231,22 @@ fn a_graph_of_summed_pairs_has_the_map_of_its_events() {
     }
 }
 
+/// A map does without the number of events where no pair repeats, and names a measure that it was
+/// asked for and has not.
+#[test]
+fn a_measure_that_is_not_stored_is_asked_for_only_where_it_says_something() {
+    let path = [(0, 1, 1), (1, 2, 1), (2, 3, 1)];
+    let of = || Mapped::new(Graph::new(4, false, &path), None, &small());
+    let unlimited = Memory::unlimited();
+    let without = of().without(&Counted::Events);
+    let (whole, _) = of().map(&[1], &unlimited);
+    assert!(without.map(&[1], &unlimited) == (whole.clone(), vec![]));
+    let (file, left) = without.map(&[1, 2], &unlimited);
+    let left: Vec<_> = left.iter().map(|l| &l.counted).collect();
+    assert_eq!(left, [&Counted::Events]);
+    assert!(file == whole);
+}
+
 /// A map says which graph it is of, all of it, and which stored tree its regions are. A field of
 /// another graph, or a key that no result has, fails here.
 #[test]

@@ -328,6 +328,17 @@ impl Mapped {
         self
     }
 
+    /// The same whose file has not the measure `of`.
+    pub fn without(mut self, of: &Counted) -> Self {
+        let key = measure::key(self.tree.graph(), &self.tree, of).unwrap();
+        let name = key.section_name().unwrap();
+        let mut w = Writer::update(MemorySource::new(self.bytes)).unwrap();
+        w.remove(&name).unwrap();
+        w.commit().unwrap();
+        self.bytes = w.into_sink().into_inner();
+        self
+    }
+
     /// Calls `f` with the request for its map with the measures `which`, by their places in
     /// [`measures`].
     pub fn asked<R>(
