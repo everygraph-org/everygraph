@@ -377,11 +377,16 @@ pub(crate) fn column<T: Value + Default + Send, S: ByteSource>(
     Ok(out)
 }
 
-/// Section `name` of a file held in memory; `None` when the file has no such section or is
-/// not in memory.
-pub(crate) fn in_memory<'f, S: ByteSource>(file: &'f Container<S>, name: &str) -> Option<&'f [u8]> {
-    let e = file.get(name)?;
-    file.source().slice(e.offset..e.offset + e.len)
+/// Section `name` of a file held in memory, checked; `None` when the file has no such section
+/// or is not in memory.
+pub(crate) fn in_memory<'f, S: ByteSource>(
+    file: &'f Container<S>,
+    name: &str,
+) -> Result<Option<&'f [u8]>, HierarchyError> {
+    match file.find(name)? {
+        Some(section) => Ok(section.in_memory()?),
+        None => Ok(None),
+    }
 }
 
 /// The sections of the adjacency stored as the parts `<name>.index`, `.data` and
@@ -438,7 +443,7 @@ pub(crate) fn adjacency<'f, S: ByteSource>(
 ) -> Result<StoredQuotient<'f>, HierarchyError> {
     let (index, data, events) = sections(file, root, name)?;
     let bytes =
-        |e: &Entry| in_memory(file, &e.name).ok_or_else(|| invalid("the file is not in memory"));
+        |e: &Entry| in_memory(file, &e.name)?.ok_or_else(|| invalid("the file is not in memory"));
     let index = index_of(file, index, count, events.is_some(), &Memory::unlimited())?;
     let data = bytes(data)?;
     let events = match events {
@@ -465,14 +470,12 @@ impl<'f> Bytes<'f> {
         section: &Entry,
         memory: &Memory,
     ) -> Result<Self, HierarchyError> {
-        if let Some(bytes) = in_memory(file, &section.name) {
+        if let Some(bytes) = in_memory(file, &section.name)? {
             return Ok(Self::Lent(bytes));
         }
         let len = usize::try_from(section.len).map_err(|_| invalid("a part too large"))?;
         let mut out = array(memory, "adjacency part", len, |_| 0_u8)?;
-        file.section(&section.name)?
-            .read_at(0, out.whole_mut())
-            .map_err(Error::from)?;
+        file.section(&section.name)?.read_at(0, out.whole_mut())?;
         Ok(Self::Read(out))
     }
 
@@ -499,7 +502,7 @@ pub(crate) fn adjacency_bytes<S: ByteSource>(
 ) -> Result<(u64, u64), HierarchyError> {
     let (index, data, events) = sections(file, root, name)?;
     let events = events.map_or(0, |e| {
-        let copy = match in_memory(file, &e.name) {
+        let copy = match file.source().slice(e.offset..e.offset + e.len) {
             Some(_) => 0,
             None => e.len,
         };
@@ -525,7 +528,7 @@ pub(crate) fn with_adjacency<S: ByteSource + Sync, R>(
     let (index, data, events) = sections(file, root, name)?;
     let index = index_of(file, index, count, events.is_some(), memory)?;
     let data = file.section(&data.name)?;
-    let lists = Compressed::streamed(&index, &data, window)?;
+    let lists = Compressed::streamed(&index, data.data_part(), window)?;
     let Some(events) = events else {
         return f(&lists, None);
     };

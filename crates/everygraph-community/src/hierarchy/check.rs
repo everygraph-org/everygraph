@@ -82,7 +82,7 @@ pub fn check<S: ByteSource + Sync>(
             ));
             continue;
         }
-        if in_memory(file, &result.name).is_none() {
+        if file.source().slice(0..0).is_none() {
             let what = format!("{}: the file is not in memory", result.name);
             report.unchecked.push(what);
             continue;
@@ -357,8 +357,8 @@ pub(crate) fn out_lists<S: ByteSource>(
         .flatten()
         .and_then(|p| p.parameters.get("directed").map(|d| d != "false"));
     let (Some(index), Some(data), Some(directed)) = (
-        in_memory(file, "adjacency.out.index"),
-        in_memory(file, "adjacency.out.data"),
+        in_memory(file, "adjacency.out.index")?,
+        in_memory(file, "adjacency.out.data")?,
         directed,
     ) else {
         return Ok(None);

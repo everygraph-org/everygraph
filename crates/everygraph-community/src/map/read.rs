@@ -454,7 +454,7 @@ impl<'f> Rows<'f> {
                 let what = format!("no column {column} in {scope}");
                 return Err(HierarchyError::Invalid(what));
             }
-            in_memory(file, name).ok_or_else(|| invalid("the file is not in memory"))
+            in_memory(file, name)?.ok_or_else(|| invalid("the file is not in memory"))
         };
         let (layout, bytes) = (bytes(&names.layout)?, bytes(&names.column)?);
         let broken = |e: ColumnError| match e {

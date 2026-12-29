@@ -3,12 +3,14 @@
 //! A graph file opened as the build wrote it, and files it refuses or reads without
 //! their optional parts.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::ops::Range;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use everygraph_core::{ByteSource, Memory, MemorySource, NodeId, ReadError};
+use everygraph_core::{Budget, ByteSource, Memory, MemorySource, NodeId, ReadError};
 use everygraph_format::adjacency::{DegreeProfile, MAX_SECTION_BYTES};
 use everygraph_format::container::{Container, Kind, Provenance, Writer};
 
@@ -18,7 +20,7 @@ use everygraph_ingest::build::{
     OUT_STATS, PROVENANCE, Silent,
 };
 use everygraph_ingest::graph::*;
-use everygraph_ingest::ids::{DictionaryError, MemoryScratch, OwnedKey};
+use everygraph_ingest::ids::{Dictionary, DictionaryError, MemoryScratch, OwnedKey};
 use everygraph_ingest::text::{TextOptions, TextReader};
 
 use crate::support::build::all_options;
@@ -125,6 +127,105 @@ impl ByteSource for Flaky<'_> {
     }
 }
 
+/// Each piece that an [`Opening`] counts is what its reader reserves in a ledger of its own: the
+/// most while it is opened, and what it then keeps. The files have a dense and a hashed
+/// dictionary, events, both adjacencies, and statistics that can be used, that are of a later
+/// version, or that are not there.
+///
+/// It fails when a piece leaves out a part of what its reader holds, such as the part table of a
+/// hashed dictionary or the counts of a file without statistics.
+#[test]
+fn each_piece_of_an_opening_is_what_its_reader_reserves() {
+    let as_written = |_: &mut BTreeMap<String, String>| ();
+    let numbers = built("0 1\n1 2\n2 0\n5 1\n", false);
+    let names = built("a b\na b\nb c\nc a\nd a\nd a\n", true);
+    let uncounted = rewritten(&names, &as_written, &|name, bytes| {
+        (!name.ends_with(".stats")).then_some(bytes)
+    });
+    let later = rewritten(&names, &as_written, &|name, mut bytes| {
+        if name.ends_with(".stats") {
+            bytes[8] += 1;
+        }
+        Some(bytes)
+    });
+    for (what, bytes, recorded) in [
+        ("numbers", &numbers, true),
+        ("names", &names, true),
+        ("no statistics", &uncounted, false),
+        ("later statistics", &later, false),
+    ] {
+        // The peak of the ledger of `read`, and what it holds when `read` says so.
+        let reserved = |read: &dyn Fn(&Memory, &dyn Fn())| {
+            let (budget, kept) = (Arc::new(Budget::new(u64::MAX)), Cell::new(0));
+            read(&Memory::from(Arc::clone(&budget)), &|| {
+                kept.set(budget.used());
+            });
+            (budget.peak(), kept.get())
+        };
+        // Of the opening of one piece, seen as what it adds to a larger piece after it.
+        let counted = |opening: Opening| {
+            let after = 1 << 40;
+            (
+                opening.peak(),
+                opening.with("after", after, 0).peak() - after,
+            )
+        };
+        let of = Opening::default;
+        let source = || MemorySource::new(&bytes[..]);
+        let file = Container::open(source()).expect("a container");
+        let graph = Graph::open(source(), &Memory::unlimited()).expect("a graph");
+
+        let checks = reserved(&|memory, kept| {
+            let _file = Container::open(source()).unwrap().within(memory).unwrap();
+            kept();
+        });
+        assert_eq!(counted(of().checks(&file)), checks, "{what}");
+        assert!(checks.0 > 0, "{what}");
+        let opened = reserved(&|memory, kept| {
+            let _graph = Graph::open(source(), memory).unwrap();
+            kept();
+        });
+        assert_eq!(counted(of().graph(&file)), opened, "{what}");
+        let (most, stays) = reserved(&|memory, kept| {
+            let _stats = (
+                graph.stats(memory).unwrap(),
+                graph.in_stats(memory).unwrap(),
+            );
+            kept();
+        });
+        let stats = counted(of().stats(&file));
+        assert_eq!(stats.1, stays, "{what}");
+        assert!(
+            stats.0 >= most && (recorded || stats.0 == most),
+            "{what}: {most} of {stats:?}"
+        );
+        let events = reserved(&|memory, kept| {
+            let _events = (
+                graph.events(memory).unwrap(),
+                graph.in_events(memory).unwrap(),
+            );
+            kept();
+        });
+        assert_eq!(counted(of().events(&file)), events, "{what}");
+        assert_eq!(events.0 > 0, what != "numbers", "{what}");
+        let identifiers = reserved(&|memory, kept| {
+            let _dictionary = graph.dictionary(memory).unwrap();
+            kept();
+        });
+        assert_eq!(counted(of().identifiers(&file)), identifiers, "{what}");
+        // From a source that is not in memory, also the buffer that it is read into.
+        let read = Container::open(Flaky::new(bytes, usize::MAX, false)).unwrap();
+        let (most, _) = reserved(&|memory, _| {
+            Dictionary::open(memory.accountant(), |name| read.find(name)).unwrap();
+        });
+        assert!(of().identifiers(&read).peak() >= most, "{what}: {most}");
+        let checked = reserved(&|memory, _| graph.dictionary(memory).unwrap().verify().unwrap());
+        let count = of().checked_identifiers(&file).peak();
+        assert_eq!(count, checked.0, "{what}");
+        assert!(checked.0 > identifiers.1, "{what}");
+    }
+}
+
 #[test]
 fn opens_what_the_build_wrote() {
     let bytes = built("5 7\n7 9\n9 5\n5 7\n", false);
@@ -190,9 +291,33 @@ fn refuses_what_is_not_a_whole_graph() {
     bytes[at] ^= 0xFF;
     let damaged = Graph::open(MemorySource::new(&bytes[..]), &memory);
     assert!(
-        matches!(&damaged, Err(OpenError::Corrupt { section: Some(s), .. }) if s == OUT_INDEX),
+        matches!(&damaged, Err(OpenError::Read(ReadError::Damaged { section })) if **section == *OUT_INDEX),
         "{damaged:?}"
     );
+}
+
+/// Fails if the counts of a `.stats` section are read without a check of their blocks: a plan
+/// would then count with another number.
+#[test]
+fn changed_statistics_are_named_and_give_no_count() {
+    let memory = Memory::unlimited();
+    let whole = built("1 2\n2 3\n3 1\n", true);
+    for name in [OUT_STATS, IN_STATS] {
+        let mut bytes = whole.clone();
+        let file = Container::open(MemorySource::new(&bytes[..])).expect("a container");
+        let offset = file.get(name).expect("a section").offset;
+        // `gap_bits` (docs/spec/eg-adjacency.md § 3.3), which no other field contradicts.
+        bytes[usize::try_from(offset).expect("small") + 80] ^= 1;
+        let g = Graph::open(MemorySource::new(&bytes[..]), &memory).expect("a graph");
+        let read = match name {
+            OUT_STATS => g.stats(&memory).map(|_| ()),
+            _ => g.in_stats(&memory).map(|_| ()),
+        };
+        assert!(
+            matches!(&read, Err(OpenError::Read(ReadError::Damaged { section })) if **section == *name),
+            "{read:?}"
+        );
+    }
 }
 
 /// A file without `.stats` sections reads the degree counts that the sections
@@ -478,7 +603,7 @@ fn a_file_without_a_column_that_its_record_names_is_refused() {
                     w.commit().unwrap();
                     let without = w.into_sink().into_inner();
                     let source = MemorySource::new(&without[..]);
-                    for depth in [Depth::Fast, Depth::Deep] {
+                    for depth in [Depth::Bytes, Depth::Deep] {
                         let found = verify(&source, depth, &memory).unwrap().problems;
                         let named = found.iter().any(|p| {
                             p.section.as_deref() == Some(&index)
@@ -532,7 +657,7 @@ fn the_columns_of_a_graph_are_those_of_the_record_of_its_index() {
     let none = referring(None, "/w");
     let what = "it refers to no provenance record";
     let found = (Some(OUT_INDEX.to_owned()), what.to_owned());
-    for depth in [Depth::Fast, Depth::Deep] {
+    for depth in [Depth::Bytes, Depth::Deep] {
         assert!(problems(&none, depth).any(|p| p == found), "{depth:?}");
     }
     let refused = Graph::open(MemorySource::new(&none[..]), &memory).unwrap_err();

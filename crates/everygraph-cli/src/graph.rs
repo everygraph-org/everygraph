@@ -77,14 +77,33 @@ pub(crate) fn for_call(
     })
 }
 
+/// The failure of a read of the graph file at `path`: of bytes that are not those that were
+/// written, or of the system.
+pub(crate) fn read_error(path: &Path, e: &ReadError) -> Failure {
+    match e {
+        ReadError::Damaged { section } => failure::corrupt(path, e).key("section", &**section),
+        e => failure::io("read", path, &std::io::Error::other(e.to_string())).on_existing_file(),
+    }
+}
+
+/// The failure of the identifiers of the graph file at `path`.
+pub(crate) fn dictionary_error(path: &Path, e: &DictionaryError) -> Failure {
+    match e {
+        DictionaryError::Read(e) => read_error(path, e),
+        e => failure::corrupt(path, e),
+    }
+}
+
 /// The failure for a graph file that cannot be opened within `limits`, which hold what its
 /// opening counted.
-fn open_error(path: &Path, e: OpenError, limits: Limits) -> Failure {
+pub(crate) fn open_error(path: &Path, e: OpenError, limits: Limits) -> Failure {
     match e {
-        OpenError::Read(e) => {
-            failure::io("read", path, &std::io::Error::other(e.to_string())).on_existing_file()
-        }
+        OpenError::Read(e) => read_error(path, &e),
         OpenError::Budget(e) => past_opening(limits, &e),
+        OpenError::Corrupt {
+            section: Some(ref section),
+            ..
+        } => failure::corrupt(path, &e).key("section", &**section),
         other => failure::corrupt(path, &other),
     }
 }
@@ -109,7 +128,7 @@ pub(crate) fn dictionary<'g>(
 ) -> Result<Dictionary<'g, Section<'g, MmapSource>>, Failure> {
     graph.dictionary(memory).map_err(|e| match e {
         DictionaryError::Budget(refused) => past_opening(limits, &refused),
-        e => failure::corrupt(path, &e),
+        e => dictionary_error(path, &e),
     })
 }
 
@@ -120,9 +139,7 @@ pub(crate) fn container_error(path: &Path, e: &ContainerError) -> Failure {
         return Failure::of(message, failure::DAMAGED).on_existing_file();
     }
     match e {
-        ContainerError::Read(ReadError::Backend(e)) => {
-            failure::io("read", path, &std::io::Error::other(e.to_string())).on_existing_file()
-        }
+        ContainerError::Read(e) => read_error(path, e),
         ContainerError::NoSuchSection(_) => Failure::new(
             "CorruptFile",
             format!("{file} holds no graph."),

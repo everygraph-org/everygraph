@@ -71,6 +71,15 @@ fn decoded(list: Result<&[u32], ListError>) -> Outcome {
     }
 }
 
+/// The nodes of a range whose records are corrupt: the lists of the check are in no file, so
+/// there is no other error.
+fn corrupt(e: &DecodeError) -> (u32, u32) {
+    match *e {
+        DecodeError::Corrupt { first, end } => (first, end),
+        DecodeError::Damaged { .. } => unreachable!("lists that no file holds"),
+    }
+}
+
 fn outcomes(adj: Adjacency<'_>) -> Vec<Outcome> {
     let index = adj.index();
     let mut out = Vec::new();
@@ -89,7 +98,7 @@ fn outcomes(adj: Adjacency<'_>) -> Vec<Outcome> {
         while at < index.nodes() {
             let got = adj.decode_nodes(at..index.nodes(), budget, &mut batch);
             // After an error, from the list after the corrupt one on.
-            at = got.unwrap_or_else(|e| e.end);
+            at = got.as_ref().map_or_else(|e| corrupt(e).1, |&end| end);
             out.push(got.map(|_| batch.targets().to_vec()));
         }
     }
@@ -97,7 +106,7 @@ fn outcomes(adj: Adjacency<'_>) -> Vec<Outcome> {
     let mut at = 0;
     while at < some.len() {
         let got = adj.decode_picked(&some[at..], 6, 500, &mut batch);
-        at += got.unwrap_or(1);
+        at += *got.as_ref().unwrap_or(&1);
         out.push(got.map(|_| batch.targets().to_vec()));
     }
     let mut offsets = vec![0; index.nodes() as usize + 1];
@@ -156,7 +165,7 @@ pub fn check(seed: u64, graphs: u32, nodes: u32) -> Report {
             for o in &reference {
                 match o {
                     Ok(words) => fnv1a(&mut report.hash, words.iter().copied()),
-                    Err(e) => fnv1a(&mut report.hash, [u32::MAX, e.first]),
+                    Err(e) => fnv1a(&mut report.hash, [u32::MAX, corrupt(e).0]),
                 }
             }
             for &d in &decoders[1..] {

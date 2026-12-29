@@ -86,11 +86,12 @@ impl NodeSetBuilder {
         })
     }
 
-    /// The most bytes that a set of at most `given` nodes of a graph of `nodes` holds, from its
-    /// start to the list that is its end: its bits, and the list beside them.
+    /// The most bytes that a set of at most `given` nodes of a graph of `nodes` takes while it is
+    /// read, its bits and the list beside them at its end, and then those of the list alone.
     #[must_use]
-    pub fn most_bytes(nodes: u32, given: u32) -> u64 {
-        u64::from(nodes.div_ceil(64)) * 8 + u64::from(given.min(nodes)) * 4
+    pub fn bytes(nodes: u32, given: u32) -> (u64, u64) {
+        let list = u64::from(given.min(nodes)) * 4;
+        (u64::from(nodes.div_ceil(64)) * 8 + list, list)
     }
 
     /// Adds the node `id`.
@@ -156,8 +157,8 @@ mod tests {
             assert!(set.iter().eq(&expected));
             let bytes = 4 * u64::from(given);
             assert_eq!((set.bytes(), budget.used()), (bytes, bytes));
-            let most = NodeSetBuilder::most_bytes(nodes, given);
-            assert_eq!(budget.peak(), most, "{given} of {nodes}");
+            let known = NodeSetBuilder::bytes(nodes, given);
+            assert_eq!((budget.peak(), bytes), known, "{given} of {nodes}");
             let shared = set.clone();
             assert_eq!((budget.used(), shared.as_ptr()), (bytes, set.as_ptr()));
             drop((set, shared));

@@ -231,9 +231,9 @@ fn large_pages() -> Rounding {
 }
 
 /// Builds the dictionary of `source` under a counting ledger of `budget` bytes in
-/// [`large_pages`] (the kind detected), searches it by prefix, looks every key of the input up and checks it as
-/// `verify --deep` does; then renumbers it, each id to the one after it, and checks the
-/// result: returns the heap held beyond the ledger, by phase.
+/// [`large_pages`] (the kind detected), searches it by prefix, looks every key of the input
+/// up and checks it as `verify --deep` does; then renumbers it, each id to the one after
+/// it, and checks the result: returns the heap held beyond the ledger, by phase.
 fn untracked_in_dictionary(source: &dyn KeySource, budget: u64) -> Vec<(&'static str, u64)> {
     let scratch = Files::new(
         std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
@@ -272,13 +272,13 @@ fn untracked_in_dictionary(source: &dyn KeySource, budget: u64) -> Vec<(&'static
 }
 
 /// Every reservation of a dictionary build covers its heap, its blocks as whole pages: the
-/// heap held beyond the ledger stays within a few KiB at every allocation, in every phase, on
-/// short keys (one more than 2^20 of them, spilled, for which the set of the ids that a
-/// renumbering has seen is just above a whole page, and 2^17 of them, renumbered in one range),
-/// on keys up to one byte above the longest allowed and on fixed-width keys; on integers the bitmap holds, as bitmaps (from 0, kept),
-/// as tables (1,000 apart) and as one table and one group a key (2^25 apart), both
-/// hashed from it; and so do the prefix index, the look-ups, the check of every key and
-/// the renumbering that follow.
+/// heap held beyond the ledger stays within a few KiB at every allocation, in every phase,
+/// on short keys (one more than 2^20 of them, spilled, for which the set of the ids that a
+/// renumbering has seen is just above a whole page, and 2^17 of them, renumbered in one
+/// range), on keys up to one byte above the longest allowed and on fixed-width keys; on
+/// integers the bitmap holds, as bitmaps (from 0, kept), as tables (1,000 apart) and as one
+/// table and one group a key (2^25 apart), both hashed from it; and so do the prefix index,
+/// the look-ups, the check of every key and the renumbering that follow.
 #[test]
 fn every_reservation_of_a_dictionary_covers_its_heap() {
     let _alone = alone();
@@ -444,7 +444,7 @@ fn opening_a_dictionary_holds_its_part_table_inside_its_ledger() {
         let memory = Memory::from(ledger.clone());
         let start = counting::start();
         let opened = Dictionary::open(memory.accountant(), |name| {
-            sections.get(name).map(|b| MemorySource::new(b.as_slice()))
+            Ok(sections.get(name).map(|b| MemorySource::new(b.as_slice())))
         });
         let phases = counting::untracked_by_phase();
         let opened = opened.unwrap();
@@ -614,7 +614,7 @@ fn a_check_of_a_dictionary_holds_no_heap_per_range() {
 fn prefix_index_peaks(built: &Dictionary<'_, Sealed>, prefix: &[u8], budget: u64) -> (u64, u64) {
     let sections: BTreeMap<&str, &Sealed> = built.sections().collect();
     let ledger = Budget::new(budget);
-    let dict = Dictionary::open(&ledger, |name| sections.get(name).copied()).unwrap();
+    let dict = Dictionary::open(&ledger, |name| Ok(sections.get(name).copied())).unwrap();
     let opened = ledger.used();
     let table = sections.get("ids.parts").map_or(0, ByteSource::len);
     assert_eq!(

@@ -130,7 +130,8 @@ def net_meta(meta: dict) -> dict:
     return meta
 
 
-def plans_of_both(tmp_path: pathlib.Path, edges: str, directed: bool, budget: str) -> tuple[eg.Graph, list, list]:
+def plans_of_both(tmp_path: pathlib.Path, edges: str, directed: bool,
+                  budget: str) -> tuple[eg.Graph, list, list]:
     """The graph of `edges`, open; every call of every operation, whose plan is the same on both
     surfaces, as (name, words, keywords, plan); and how a call runs, for each surface."""
     weighted = edges is WEIGHTED

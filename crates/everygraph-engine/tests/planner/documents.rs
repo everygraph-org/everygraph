@@ -277,12 +277,15 @@ fn the_plan_document_matches_the_contract_without_a_predicted_time() {
     // The index, which starts at a multiple of 4 KiB; the entries of a reader's batch, and where
     // each of 256 lists starts, ends and is.
     let (indexes, buffers) = (4095 + 248, 4 * (15 + 19) + 256 * 28);
+    // The writer of the result holds two pages of values of blocks, in the place of the reader.
+    let writer = 2 * 4096 - buffers;
     let least = indexes + 56 + 168;
-    let most = least + 16 + buffers;
+    let most = least + 16 + buffers + writer;
     let outside = |ledger| reserve(1, FileBytes::mapped(14), ledger);
     let figures = [
         ("INDEXES", indexes),
         ("BUFFERS", buffers),
+        ("WRITER", writer),
         ("OUTSIDE_LEAST", outside(least)),
         ("OUTSIDE_MOST", outside(most)),
         ("PEAK_LEAST", least + outside(least)),
@@ -290,7 +293,9 @@ fn the_plan_document_matches_the_contract_without_a_predicted_time() {
     ];
     assert_eq!(
         figures.map(|(_, bytes)| bytes),
-        [4_343, 7_304, 18_874_378, 18_874_393, 18_878_945, 18_886_280]
+        [
+            4_343, 7_304, 888, 18_874_378, 18_874_395, 18_878_945, 18_887_170
+        ]
     );
     let golden = |text: &str| {
         let filled = figures.iter().fold(text.to_owned(), |text, (name, bytes)| {
@@ -347,6 +352,8 @@ fn the_plan_document_matches_the_contract_without_a_predicted_time() {
                 {"name":"read buffers","stage":"ranking","least_bytes":0,"most_bytes":BUFFERS,
                     "elastic":false,"reclaimable":false,"counted":false,"count":1,
                     "each_bytes":BUFFERS},
+                {"name":"write buffers","stage":"ranking","least_bytes":0,"most_bytes":WRITER,
+                    "elastic":false,"reclaimable":false,"counted":false},
                 {"name":"memory outside the ledger","stage":"ranking",
                     "least_bytes":OUTSIDE_LEAST,"most_bytes":OUTSIDE_MOST,"elastic":false,"reclaimable":false,"counted":false}],
             "stages":[{"name":"ranking","bytes":PEAK,"counting_bytes":PEAK}],

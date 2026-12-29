@@ -92,20 +92,20 @@ const LARGEST: f64 = f64::from_bits((1023 + 1022) << 52);
 #[derive(Debug)]
 pub struct PairColumns {
     columns: Arc<[PairColumn]>,
-    /// Of each column, by the entries of the out- and of the in-lists; `None` for one that
-    /// is damaged, or that the file does not hold.
-    layouts: Vec<[Option<ColumnLayout>; 2]>,
+    /// Of each column, by the entries of the out-lists, and of the in-lists where the file has
+    /// them.
+    layouts: Vec<(ColumnLayout, Option<ColumnLayout>)>,
     held: Reservation,
 }
 
 impl PairColumns {
     /// Those of `file`, held in `memory`. Reads their layouts and statistics, not their
-    /// values. A damaged one is listed with nothing known of it: a run that weighs by it
-    /// fails.
+    /// values.
     ///
     /// # Errors
     ///
-    /// [`ContainerError::Read`] when the source fails; [`MemoryError`] when they do not fit.
+    /// [`RunError::Stored`] when the source fails, or a layout or statistics are damaged;
+    /// [`MemoryError`] when they do not fit.
     pub fn of<S: ByteSource>(file: &Container<S>, memory: &Memory) -> Result<Self, RunError> {
         let (most, _) = Self::opening(file);
         let held = memory.reserve(LAYOUTS, MemoryKind::Anonymous, most);
@@ -117,18 +117,16 @@ impl PairColumns {
         let read_with = names.peek().map(|_| ReadWith::of(file)).transpose()?;
         let read_with = read_with.unwrap_or_default();
         for name in names {
-            let sides = PAIRS.map(|scope| SectionNames::new(scope, name));
-            let [out, inn] = sides.each_ref().map(|names| layout(file, names));
-            let (out, inn) = (sound(out)?, sound(inn)?);
-            if out
-                .as_ref()
-                .is_some_and(|out| number(out.ty(), &[0; 32]).is_none())
-            {
+            let [out, inn] = PAIRS.map(|scope| SectionNames::new(scope, name));
+            let bytes = framed(file, &out) + framed(file, &inn);
+            let out = layout(file, &out)?;
+            if number(out.ty(), &[0; 32]).is_none() {
                 continue;
             }
-            kept += sides.iter().map(|names| framed(file, names)).sum::<u64>();
-            let stated = out.as_ref().map(|out| Stated::of(file, name, out));
-            let stated = stated.map_or(Ok(None), sound)?.unwrap_or_default();
+            let inn = file.get(&inn.layout).map(|_| layout(file, &inn));
+            let inn = inn.transpose()?;
+            kept += bytes;
+            let stated = Stated::of(file, name, &out)?;
             columns.push(PairColumn {
                 name: name.to_owned(),
                 counts: read_with.sums && name == COUNTS,
@@ -136,7 +134,7 @@ impl PairColumns {
                 ones: stated.ones,
                 refused: stated.refused,
             });
-            layouts.push([out, inn]);
+            layouts.push((out, inn));
         }
         held.shrink(most - kept);
         Ok(Self {
@@ -147,24 +145,25 @@ impl PairColumns {
     }
 
     /// The most bytes that reading the columns of `file` takes, and what they then hold at the
-    /// most, from the sizes of their sections alone: the layouts, and one section at a time
-    /// while it is parsed.
+    /// most, from the sizes of their sections alone: the layouts, and beside them one section at
+    /// a time while it is parsed.
     #[must_use]
     pub fn opening<S: ByteSource>(file: &Container<S>) -> (u64, u64) {
         let (mut parsing, mut kept) = (0, 0);
         for name in names(file) {
             let sides = PAIRS.map(|scope| SectionNames::new(scope, name));
-            let events = SectionNames::new(EVENTS, name);
             kept += sides.iter().map(|names| framed(file, names)).sum::<u64>();
-            // The layout of the events is held while their statistics are parsed.
-            let one = |section: &str| match section_bytes(file, section) {
+            // The bytes of the section. No reader has framed a column yet: the count of nulls of
+            // each batch fits where that goes.
+            let beside = |section: &str| match section_bytes(file, section) {
                 0 => 0,
-                bytes => (1 + PARSE) * bytes + widen(SEGMENT_ALIGN) - 1,
+                bytes => bytes + widen(SEGMENT_ALIGN) - 1,
             };
-            let [out, inn] = &sides;
-            let of_pairs = [&out.layout, &inn.layout, &out.stats].map(|s| one(s));
-            let of_events = one(&events.layout).max(framed(file, &events) + one(&events.stats));
-            parsing = of_pairs.into_iter().fold(of_events.max(parsing), u64::max);
+            let either = |names: &SectionNames| beside(&names.layout).max(beside(&names.stats));
+            // Of the events, the statistics alone are kept: their layout is given back.
+            let events = SectionNames::new(EVENTS, name);
+            let events = framed(file, &events) + either(&events);
+            parsing = sides.iter().map(either).fold(events.max(parsing), u64::max);
         }
         (kept + parsing, kept)
     }
@@ -185,7 +184,8 @@ impl PairColumns {
     /// the in-lists.
     fn layout(&self, name: &str, inn: bool) -> Option<&ColumnLayout> {
         let at = self.columns.iter().position(|c| c.name == name)?;
-        self.layouts[at][usize::from(inn)].as_ref()
+        let (out, in_lists) = &self.layouts[at];
+        if inn { in_lists.as_ref() } else { Some(out) }
     }
 }
 
@@ -212,18 +212,7 @@ fn framed<S: ByteSource>(file: &Container<S>, names: &SectionNames) -> u64 {
     }
 }
 
-/// `read`, or `None` for a damaged section: only a source that fails, and memory that runs
-/// out, are errors.
-fn sound<T>(read: Result<T, RunError>) -> Result<Option<T>, RunError> {
-    match read {
-        Ok(value) => Ok(Some(value)),
-        Err(e @ (RunError::Stored(ContainerError::Read(_)) | RunError::Kernel(_))) => Err(e),
-        Err(_) => Ok(None),
-    }
-}
-
-/// How a graph was read, as the record of its out-adjacency says; a record that does not
-/// decode says nothing.
+/// How a graph was read, as the record of its out-adjacency says.
 #[derive(Default)]
 struct ReadWith {
     /// With `duplicates="sum"`.
@@ -234,19 +223,15 @@ struct ReadWith {
 
 impl ReadWith {
     fn of<S: ByteSource>(file: &Container<S>) -> Result<Self, ContainerError> {
-        match file.provenance("adjacency.out.index") {
-            Ok(Some(mut p)) => Ok(Self {
-                sums: p.parameters.get("duplicates").is_some_and(|d| d == "sum"),
-                weight: p.parameters.remove("weight"),
-            }),
-            Err(e @ ContainerError::Read(_)) => Err(e),
-            Ok(None) | Err(_) => Ok(Self::default()),
-        }
+        let mut record = file.provenance("adjacency.out.index")?.unwrap_or_default();
+        Ok(Self {
+            sums: (record.parameters.get("duplicates")).is_some_and(|d| d == "sum"),
+            weight: record.parameters.remove("weight"),
+        })
     }
 }
 
 /// What the statistics of a column of the pairs say.
-#[derive(Default)]
 struct Stated {
     ones: bool,
     refused: Option<BadWeights>,
@@ -344,10 +329,6 @@ fn parsed<S: ByteSource, T>(
     (section.read_at(0, buffer.as_mut_slice())).map_err(ContainerError::from)?;
     Ok(parse(buffer.as_slice())?)
 }
-
-/// The most that parsing a layout holds beside its bytes, in lengths of its section: what
-/// it is parsed to, and what the column's framing takes beside it.
-const PARSE: u64 = 3;
 
 /// The layout of the column of these `names`.
 fn layout<S: ByteSource>(
@@ -581,8 +562,8 @@ impl<'a, S: ByteSource + Sync> Weights<'a, S> {
             Weighs::Column(name) => {
                 let names = SectionNames::new(PAIRS[at], name);
                 let section = self.lists.file.section(&names.column)?;
-                let layout = self.lists.pairs.ok_or(missing)?.layout(name, inn);
-                let layout = layout.ok_or(ContainerError::Damaged { name: names.layout })?;
+                let layout = self.lists.pairs.and_then(|pairs| pairs.layout(name, inn));
+                let layout = layout.ok_or(missing)?;
                 let column = ColumnReader::open(layout, section)?;
                 (Side::Column(layout.ty(), column), layout.rows())
             }

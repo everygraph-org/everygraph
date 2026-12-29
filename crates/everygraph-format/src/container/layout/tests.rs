@@ -10,6 +10,7 @@ fn entry(name: &str, offset: u64, len: u64) -> Entry {
         offset,
         len,
         hash: [7; 32],
+        values: 0x0807_0605_0403_0201,
         provenance: None,
     }
 }
@@ -20,6 +21,25 @@ fn padding_is_at_least_16_bytes_to_the_next_block() {
     assert_eq!(pad_end(8192, 4080), Some(8192 + 4096));
     assert_eq!(pad_end(8192, 4081), Some(8192 + 8192));
     assert_eq!(pad_end(u64::MAX - 10, 0), None);
+}
+
+/// The values that check a section start at a multiple of 8, at least 16 zero bytes past it:
+/// 8 bytes for each 4096 of the section, then 8 for each 4096 of those.
+#[test]
+fn a_section_ends_after_the_values_that_check_it() {
+    for (len, start, end) in [
+        (0, 16, 4096),
+        (1, 24, 4096),
+        (4096 - 16 - 16, 4080, 4096),
+        (4096 - 16 - 15, 4088, 8192),
+        // 513 blocks: two pages of values.
+        (512 * 4096 + 1, 512 * 4096 + 24, 514 * 4096),
+    ] {
+        assert_eq!(values_start(8192, len), 8192 + start, "{len}");
+        assert_eq!(section_end(8192, len), Some(8192 + end), "{len}");
+    }
+    assert_eq!(section_end(8192, u64::MAX - 8192), None);
+    assert_eq!(section_end(8192, u64::MAX - 8192 - 4096), None);
 }
 
 #[test]
@@ -151,9 +171,9 @@ fn a_toc_round_trips_and_an_entry_has_one_size() {
     assert_eq!(toc.len(), TOC_HEADER + 2 * ENTRY + 4);
     assert_eq!(decode_toc(&toc, 1 << 20).unwrap(), entries);
 
-    // The same table with entries of 80 bytes.
+    // The same table with entries of 88 bytes.
     let mut wide = toc[..TOC_HEADER].to_vec();
-    wide[12..16].copy_from_slice(&80u32.to_le_bytes());
+    wide[12..16].copy_from_slice(&88u32.to_le_bytes());
     for i in 0..2 {
         wide.extend_from_slice(&toc[TOC_HEADER + i * ENTRY..][..ENTRY]);
         wide.extend_from_slice(&[0xEE; 8]);

@@ -15,10 +15,10 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use everygraph_core::{
-    Budget, ByteSource, FileBytes, InsufficientBudget, Memory, MemoryKind, NodeId, widen,
+    Budget, ByteSource, FileBytes, InsufficientBudget, Memory, MemoryKind, NodeId, ReadError, widen,
 };
 use everygraph_engine::planner::Fixed;
-use everygraph_format::adjacency::{Adjacency, AdjacencyEvents, Batch, FormatError};
+use everygraph_format::adjacency::{Adjacency, AdjacencyEvents, Batch, DecodeError, FormatError};
 use everygraph_format::container::{Container, Provenance, Section};
 use everygraph_host::Opens;
 use everygraph_host::message;
@@ -121,20 +121,20 @@ fn run(path: &Path, common: &Common, topology: bool) -> Result<u8, Failure> {
         );
     }
     let data = graph.data().map_err(|e| graph::container_error(path, &e))?;
-    let bytes = ByteSource::as_slice(&data)
-        .ok_or_else(|| failure::internal("The adjacency data is not in memory."))?;
-    let adjacency = Adjacency::new(graph.index(), bytes).map_err(|e| failure::corrupt(path, &e))?;
+    let data_part = data.data_part();
+    let adjacency =
+        Adjacency::of(graph.index(), data_part).map_err(|e| failure::corrupt(path, &e))?;
     let events = if topology {
         None
     } else {
         graph.events(&memory).map_err(|e| match e {
             OpenError::Budget(refused) => graph::past_opening(limits, &refused),
-            other => failure::corrupt(path, &other),
+            other => graph::open_error(path, other, limits),
         })?
     };
     let events = events.as_ref().map(|(events, _)| events);
     let lists = Lists::of(&adjacency, events, &nodes, format);
-    let unread = |e: DictionaryError| failure::corrupt(path, &e);
+    let unread = |e: DictionaryError| graph::dictionary_error(path, &e);
     let least = lists.batch(0).map_err(unread)?;
     let batch = lists.batch(memory.available()).map_err(unread)?;
     // All that the export holds beside its open graph is counted before a row is written.
@@ -153,7 +153,7 @@ fn run(path: &Path, common: &Common, topology: bool) -> Result<u8, Failure> {
     }
     // Every list is read once; an undirected graph writes about half of its entries.
     let style = crate::render::stderr().progress(common.plain());
-    let lines = Lines::of_bytes(style, widen(bytes.len()));
+    let lines = Lines::of_bytes(style, data_part.len());
     let total = match topology {
         true => pairs_of(&graph, &memory),
         false => graph.edges(),
@@ -274,7 +274,7 @@ fn names_come_back<S: ByteSource + Sync>(
     let (mut name, mut not_text, mut with_nul) = (Vec::new(), (0, None), (0, None));
     for id in 0..graph.nodes() {
         (dictionary.normalized_key(NodeId::new(id), &mut name))
-            .map_err(|e| failure::corrupt(path, &e))?;
+            .map_err(|e| graph::dictionary_error(path, &e))?;
         let (count, first) = if !are_text && std::str::from_utf8(&name).is_err() {
             &mut not_text
         } else if csv && name.contains(&0) {
@@ -361,11 +361,11 @@ fn edges<S: ByteSource>(
     nodes: &Nodes<'_, S>,
     (sizes, memory, limits): (&Sizes, &Memory, Limits),
     (writer, failed): (&mut TableWriter, &dyn Fn(TableError) -> Failure),
-    (graph, lines): (&Path, &Lines),
+    (path, lines): (&Path, &Lines),
 ) -> Result<u64, Failure> {
     let index = adjacency.index();
     let n = index.nodes();
-    let corrupt = |e| failure::corrupt(graph, &e);
+    let corrupt = |e| graph::dictionary_error(path, &e);
     let (most, capacity) = (sizes.lists, sizes.rows);
     // Declared first, the reservation is released after what it covers is freed.
     let _held = memory
@@ -389,20 +389,25 @@ fn edges<S: ByteSource>(
     let mut repeats = events
         .map(|events| events.multiplicities_from(0))
         .transpose()
-        .map_err(|e| failure::corrupt(graph, &e))?;
+        .map_err(|e| failure::corrupt(path, &e))?;
     let lists = u32::try_from(most).expect("at most 2^16");
     let mut next = 0;
     while next < n {
         let range = next..n.min(next.saturating_add(lists));
         next = adjacency
             .decode_nodes(range, most, &mut batch)
-            .map_err(|e| failure::corrupt(graph, &e))?;
+            .map_err(|e| match e {
+                DecodeError::Damaged { section } => {
+                    graph::read_error(path, &ReadError::Damaged { section })
+                }
+                e => failure::corrupt(path, &e),
+            })?;
         for list in batch.iter() {
             let u = list.node;
             for &v in list.targets {
                 let mut left = match &mut repeats {
                     Some(repeats) => repeats.next().ok_or_else(|| {
-                        failure::corrupt(graph, &FormatError::Invalid("events that end early"))
+                        failure::corrupt(path, &FormatError::Invalid("events that end early"))
                     })?,
                     None => 1,
                 };
@@ -792,14 +797,14 @@ mod tests {
         assert!(seen > 3, "{seen}");
     }
 
-    /// An export holds what it reserves, and its file does not depend on the budget. Pairs of identifiers of 4,000 bytes, on a directed graph, whose
-    /// two columns differ, and an undirected one: a batch's rows and what the writer
-    /// holds for it take at most 64 MiB in each format, and twice its rows more; a CSV
-    /// or JSON export, whose file the batch does not shape, takes a smaller batch where
-    /// the budget asks it to and runs where a Parquet export, whose batch follows from
-    /// the graph alone, is refused. A star of 300,000 leaves has a list longer than a
-    /// batch, written in every format in more than one batch, and so has a pair that the
-    /// input repeats 200,000 times.
+    /// An export holds what it reserves, and its file does not depend on the budget. Pairs
+    /// of identifiers of 4,000 bytes, on a directed graph, whose two columns differ, and an
+    /// undirected one: a batch's rows and what the writer holds for it take at most 64 MiB
+    /// in each format, and twice its rows more; a CSV or JSON export, whose file the batch
+    /// does not shape, takes a smaller batch where the budget asks it to and runs where a
+    /// Parquet export, whose batch follows from the graph alone, is refused. A star of
+    /// 300,000 leaves has a list longer than a batch, written in every format in more than
+    /// one batch, and so has a pair that the input repeats 200,000 times.
     #[test]
     fn an_export_holds_its_rows_in_its_budget() {
         let dir = Scratch::new("export");

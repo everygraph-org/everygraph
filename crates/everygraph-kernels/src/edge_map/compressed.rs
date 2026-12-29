@@ -40,7 +40,8 @@
 //! [`ReadMode`](everygraph_core::ReadMode), which the engine opens as its plan says). The
 //! bits never depend on it. Reads start and end at multiples of 4 KiB of the data part,
 //! which starts at a multiple of 4 KiB in a `.eg` file, and the window is aligned, so a
-//! direct read needs no copy. The stream counts the bytes it reads
+//! direct read needs no copy, and holds whole each block that the file has a value of: a
+//! stream checks it at its first read ([`DataPart`]). The stream counts the bytes it reads
 //! ([`Compressed::bytes_read`]). It advises
 //! [`AccessHint::Sequential`] before scans and [`AccessHint::Normal`] before frontiers:
 //! advice per phase (ADR 0011).
@@ -54,7 +55,7 @@ use everygraph_core::{
     NodeId, Reservation, SEGMENT_ALIGN, SegVec, widen,
 };
 use everygraph_format::adjacency::{
-    Adjacency, AdjacencyIndex, Batch, FormatError, list_bytes_bound, window_bytes_bound,
+    Adjacency, AdjacencyIndex, Batch, DataPart, FormatError, list_bytes_bound, window_bytes_bound,
 };
 
 use super::source::{bad_target, in_range};
@@ -110,7 +111,7 @@ enum Backing<'a> {
 /// The data part of a [`Compressed`] source read through a [`ByteSource`] in windows.
 struct Stream<'a> {
     index: &'a AdjacencyIndex,
-    data: &'a (dyn ByteSource + Sync),
+    data: DataPart<'a>,
     /// Bytes per read ahead, a multiple of 4 KiB.
     window: u64,
     advice: AtomicU8,
@@ -138,22 +139,20 @@ impl<'a> Compressed<'a> {
         Self::resident(adjacency, None)
     }
 
-    /// The adjacency of `index` over the data part held by `source` (a memory map,
-    /// typically), which also receives prefetch advice.
+    /// The adjacency of `index` over the data part `data` (in a memory map, typically), whose
+    /// source also receives prefetch advice.
     ///
     /// # Errors
     ///
-    /// [`Error::Invalid`] if `source` does not hold its bytes in memory, and
+    /// [`Error::Invalid`] if `data` does not hold its bytes in memory, and
     /// [`Error::Format`] if they are not the data part of `index`.
-    pub fn mapped(
-        index: &'a AdjacencyIndex,
-        source: &'a (dyn ByteSource + Sync),
-    ) -> Result<Self, Error> {
-        let data = source
-            .as_slice()
-            .ok_or(Error::Invalid("the data part is not in memory"))?;
-        let adjacency = Adjacency::new(index, data).map_err(Error::Format)?;
-        Ok(Self::resident(adjacency, Some(source)))
+    pub fn mapped(index: &'a AdjacencyIndex, data: impl Into<DataPart<'a>>) -> Result<Self, Error> {
+        let data = data.into();
+        if !data.in_memory() {
+            return Err(Error::Invalid("the data part is not in memory"));
+        }
+        let adjacency = Adjacency::of(index, data).map_err(Error::Format)?;
+        Ok(Self::resident(adjacency, Some(data.source())))
     }
 
     /// The adjacency of `index` whose data part `data` holds, read in windows of
@@ -166,16 +165,17 @@ impl<'a> Compressed<'a> {
     /// [`Error::Format`] if `data` does not have the length of the data part.
     pub fn streamed(
         index: &'a AdjacencyIndex,
-        data: &'a (dyn ByteSource + Sync),
+        data: impl Into<DataPart<'a>>,
         window: usize,
     ) -> Result<Self, Error> {
+        let data = data.into();
         if data.len() != index.data_bytes() {
             return Err(Error::Format(FormatError::Length {
                 expected: index.data_bytes(),
                 actual: data.len(),
             }));
         }
-        if data.as_slice().is_some() {
+        if data.in_memory() {
             return Self::mapped(index, data);
         }
         Ok(Self {
@@ -430,7 +430,7 @@ impl Buffer {
 impl Stream<'_> {
     fn advise(&self, phase: u8, hint: AccessHint) {
         if self.advice.swap(phase, Relaxed) != phase {
-            self.data.advise(0..self.data.len(), hint);
+            self.data.source().advise(0..self.data.len(), hint);
         }
     }
 
@@ -495,8 +495,10 @@ impl Stream<'_> {
         };
         let kept = b.shift(len, keep)?;
         let read = &mut b.buf.as_mut_slice()[kept..ix(len)];
-        self.data.read_at(start + kept as u64, read)?;
-        self.read.fetch_add(read.len() as u64, Relaxed);
+        let from = start + widen(kept);
+        self.data.source().read_at(from, read)?;
+        self.read.fetch_add(widen(read.len()), Relaxed);
+        self.data.check(&(from..end), read)?;
         b.bytes = start..end;
         Ok(())
     }
@@ -985,7 +987,7 @@ unsafe impl Source for Compressed<'_> {
         let index = self.index;
         let source = match &self.backing {
             Backing::Memory { hints, .. } => *hints,
-            Backing::Stream(s) => Some(s.data),
+            Backing::Stream(s) => Some(s.data.source()),
         };
         if let Some(source) = source {
             // The bytes of one list are one range.

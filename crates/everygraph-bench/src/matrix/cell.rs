@@ -21,8 +21,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 use everygraph_core::{
-    Budget, ByteSource, Memory, MemoryAccountant, MemoryKind, NodeArray, ReadMode, ReadModes,
-    SystemMemory,
+    Budget, Memory, MemoryAccountant, MemoryKind, NodeArray, ReadMode, ReadModes, SystemMemory,
 };
 use everygraph_engine::planner::{
     self, Force, GraphFacts, Machine, Origin, Plan, Refusal, Regime, Request, WayNote,
@@ -452,12 +451,12 @@ pub fn run(cell: &Cell) -> Result<Value, String> {
         let lists = FileAdjacency {
             file: graph.container(),
             index: graph.index(),
-            data: &data,
+            data: data.data_part(),
             stream: Some(&throttled),
             inn: graph
                 .in_index()
                 .zip(inn.as_ref())
-                .map(|(i, d)| (i, d as &(dyn ByteSource + Sync))),
+                .map(|(i, d)| (i, d.data_part())),
             events: [None, None],
             pairs: None,
             directed: graph.directed(),

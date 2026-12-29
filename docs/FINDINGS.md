@@ -244,6 +244,72 @@ The present format, lines of 48 nodes, and its own measurements are in
   each share measured (1 to 90 %): 0.09 at 1 %. The copy takes 47 to 135 ms to make. So the
   number of passes decides (#834).
 
+### The check of the blocks
+
+What a check of each block at its first read adds to whole operations, by hash and by size of
+the block ([ADR 0004](adr/0004-compressed-adjacency-default.md)). Six graphs of six families:
+roadNet-CA, web-google, cit-patents, com-livejournal, com-orkut and ldbc-dota-league. One
+thread; the least and the most of the six, over the same operation without a check. Counts of one
+round, exploratory: `5849f45c6:lab/blocks/first/`.
+
+Instructions of the first pass, in memory:
+
+| Hash and block | PageRank, one iteration | Components | 16 searches | 10,000 look-ups of a list |
+|---|--:|--:|--:|--:|
+| **XXH3-64, 4 KiB** | +0.9 to 4.2 % | +1.7 to 6.9 % | +0.1 to 49 % | 1.2 to 4.3 times |
+| XXH3-64, 16 KiB | +0.9 to 4.0 % | +1.7 to 6.6 % | +0.3 to 58 % | 1.3 to 7.9 times |
+| XXH3-64, 64 KiB | +0.9 to 3.9 % | +1.6 to 6.5 % | +0.8 to 73 % | 1.4 to 14.5 times |
+| XXH3-64, 256 KiB | +0.9 to 3.9 % | +1.6 to 6.5 % | +1.0 to 77 % | 1.4 to 19.7 times |
+| BLAKE3, 16 KiB | +3.5 to 19.1 % | +6.5 to 31.3 % | +1.6 to 287 % | 2.5 to 35 times |
+| BLAKE3, 64 KiB | +3.4 to 18.5 % | +6.3 to 30.3 % | +4.0 to 355 % | 3.0 to 67 times |
+| BLAKE3, 256 KiB | +3.3 to 18.3 % | +6.2 to 30.1 % | +4.2 to 370 % | 3.0 to 92 times |
+
+Bytes read by the first pass, from the drive, for either hash:
+
+| Block | PageRank, one iteration | Components | One search | 10,000 look-ups of a list |
+|---|--:|--:|--:|--:|
+| **4 KiB** | +0 % | +0 % | +0 % | +0 % |
+| 16 KiB | +0 to 27 % | +0 to 0.1 % | +0.9 to 60 % | +16 to 236 % |
+| 64 KiB | +0 to 27 % | +0 to 0.6 % | +1.2 to 189 % | +20 to 735 % |
+| 256 KiB | +0 to 27 % | +0 to 1.6 % | +1.3 to 254 % | +21 to 1,079 % |
+
+- **A second pass costs nothing** on PageRank and components, and one test of a bit for each
+  look-up: 0.2 to 9 % of its instructions.
+- **The search that pays the most is that of ldbc-dota-league:** it reads a few of its lists, and
+  they are long. The 27 % of PageRank is web-google; the other graphs are below 6 %.
+- **A byte costs 0.65 instructions with XXH3-64, 3.2 with BLAKE3 and AVX2,** and 15.9 with BLAKE3
+  without vector code.
+- **Whole commands of the product,** one thread, against the same commands without the check
+  (`dev` at `f5c3c6942`; roadNet-CA, web-google, cit-patents and com-livejournal, directed):
+
+  | PageRank, one iteration | Components | Core numbers | Triangles | Degrees | Ingest |
+  |--:|--:|--:|--:|--:|--:|
+  | +0.5 to 2.3 % | +0.1 to 3.6 % | +4 to 5 % | −4 to +6 % | +4 to 14 % | +0.1 to 0.4 % |
+
+  Core numbers, triangles and degrees read the out-list and the in-list of each node one by
+  one, to merge them. There the test of the block takes some 45 instructions a list, beside the
+  230 to find and read it, until all the blocks are checked. A file is 0.2 % longer.
+- **The times of the first pass say the same of the two hashes,** in memory, at one thread. Five
+  paired rounds, exploratory; the geometric mean of the six graphs, over no check:
+
+  | Hash and block | PageRank, one iteration | Components | 16 searches | 10,000 look-ups of a list |
+  |---|--:|--:|--:|--:|
+  | **XXH3-64, 4 KiB** | +3 % | +5 % | +12 % | 3.5 times |
+  | XXH3-64, 16 KiB | +1 % | +2 % | +12 % | 4.2 times |
+  | XXH3-64, 64 KiB | −2 % | +1 % | +12 % | 3.4 times |
+  | XXH3-64, 256 KiB | +0 % | +3 % | +11 % | 3.1 times |
+  | BLAKE3, 16 to 256 KiB | +12 to 13 % | +20 to 22 % | +45 to 55 % | 11 to 17 times |
+
+  The host had other work. On the second pass of PageRank, where a check runs the same
+  instructions as no check, one graph moves by −7 to +11 % and the mean by −2 to +2 %: the four
+  sizes with XXH3-64 are too near to be told apart on the full passes. The 10,000 look-ups take
+  0.2 to 10 ms without a check.
+- **From the drive, at one thread, the noise is larger than the cost of XXH3-64.** The mean of the
+  six graphs is −4 to +4 % on the first pass of PageRank and −2 to +3 % on that of components
+  (BLAKE3: −1 to +12 % and +10 to +19 %), where one graph moves by −15 to +15 % on the second
+  pass, which checks nothing. Searches and look-ups move by more, and are not in a table. At
+  16 threads the noise was larger than the cost in memory too (#100).
+
 ## Communities: order, sub-rounds, refinement
 
 The rule of the algorithm is [ADR 0015](adr/0015-leiden-visiting-order.md). Exploratory unless a

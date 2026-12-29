@@ -12,7 +12,7 @@ use super::{ColumnType, MAX_BATCH_ROWS, MAX_BODY_BYTES, MAX_NAME_BYTES};
 use crate::container::layout::small;
 
 /// Buffers start at multiples of this, counted from the start of the section (which is
-/// itself a multiple of 4096 in the file). As [`BLOCK`](crate::container::BLOCK), a
+/// itself a multiple of 4096 in the file). As [`ALIGN`](crate::container::ALIGN), a
 /// constant of the format, not the system's page size.
 pub(super) const PAGE: u64 = 4096;
 /// The first 8 bytes of an Arrow IPC file: `ARROW1` and two zero bytes.

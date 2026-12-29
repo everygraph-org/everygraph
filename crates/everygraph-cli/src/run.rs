@@ -30,8 +30,7 @@ use everygraph_host::explain::{explain, weighted_by};
 use everygraph_host::message::{self, AtCounts, Warning};
 use everygraph_host::render::{Event, MadeReport, Surface};
 use everygraph_host::table::Nodes;
-use everygraph_host::{DataParts, GraphFile, Opens, PartsError, PlanError};
-use everygraph_ingest::graph::OpenError;
+use everygraph_host::{DataParts, GraphFile, Opens, PlanError};
 use everygraph_ingest::ids::{DictionaryError, Key, KeyKind};
 use everygraph_ingest::native;
 use everygraph_io::{CallClock, MmapSource};
@@ -228,8 +227,11 @@ fn opening(args: &Args, map: &MmapSource) -> Result<Fixed, Failure> {
     let weight = record.parameters.get("weight").map(String::as_str);
     let nodes = record.parameters.get("counts.nodes");
     let nodes = nodes.and_then(|n| n.parse().ok()).unwrap_or(u32::MAX);
-    let sets = args.asked.files.iter();
-    let sets = sets.map(|(_, set)| node_set::most_bytes(set, nodes)).sum();
+    // Each is read beside those before it.
+    let sets = (args.asked.files.iter()).fold((0, 0), |(most, kept), (_, set)| {
+        let (reading, list) = node_set::bytes(set, nodes);
+        (most.max(kept + reading), kept + list)
+    });
     // What a call reads does not follow which nodes it names.
     let op = call(&args.asked, Vec::new(), weight, |_| Ok(0))?;
     let needs = op.needs(directed);
@@ -350,20 +352,20 @@ fn planned<T>(
         (batch, args.prints(), args.top.is_some(), aligned),
         args.common.out.as_deref(),
     )
-    .map_err(|e| failure::corrupt(&args.graph, &e))?;
+    .map_err(|e| graph::dictionary_error(&args.graph, &e))?;
     // An output on the disk of the graph's file goes before the result kept there (P-5).
     let graph = file.graph();
     let size = (u64::from(graph.nodes()), graph.edges(), graph.directed());
     let out = (args.common.out.as_deref())
         .map(|out| table::file_bytes(out, &nodes, &op, size))
         .transpose()
-        .map_err(|e| failure::corrupt(&args.graph, &e))?;
+        .map_err(|e| graph::dictionary_error(&args.graph, &e))?;
     let shared = (args.common.out.as_deref())
         .is_some_and(|out| everygraph_io::same_disk(&args.graph, directory(out)));
     let session = run::Session::new();
     let clock = CallClock::start();
     let parts = DataParts::of(&file, None, &op, &memory)
-        .map_err(|e| parts_failure(e, &args.graph, limits))?
+        .map_err(|e| graph::open_error(&args.graph, e, limits))?
         .one_call(&budget, printing);
     let request = Request {
         memory: asked,
@@ -421,7 +423,7 @@ fn carry_out(
         clock,
     } = call;
     let common = &args.common;
-    let corrupt = |e: DictionaryError| failure::corrupt(&args.graph, &e);
+    let corrupt = |e: DictionaryError| graph::dictionary_error(&args.graph, &e);
     let integers = nodes.dictionary().kind() == KeyKind::Integers;
     lock(&at.at).integers = Some(integers);
     let no_room =
@@ -962,7 +964,7 @@ fn lookup<S: ByteSource>(nodes: &Nodes<'_, S>, text: &str, graph: &Path) -> Resu
     let found = nodes
         .dictionary()
         .lookup(Key::from(text))
-        .map_err(|e| failure::corrupt(graph, &e))?;
+        .map_err(|e| graph::dictionary_error(graph, &e))?;
     found.map(everygraph_core::NodeId::get).ok_or_else(|| {
         let message = message::unknown_node(text, &graph.display().to_string(), None);
         Failure::of(message, failure::UNKNOWN_NODE).on_existing_file()
@@ -1020,15 +1022,6 @@ fn refused(r: &Refusal, op: &Call, graph: &Path) -> Failure {
     failure::refused(r, message::PythonCall::Call(op), graph).on_existing_file()
 }
 
-/// The failure of a part of the graph that a call reads, within `limits`.
-fn parts_failure(e: PartsError, path: &Path, limits: Limits) -> Failure {
-    match e {
-        PartsError::Events(OpenError::Budget(refused)) => graph::past_opening(limits, &refused),
-        PartsError::Events(other) => failure::corrupt(path, &other),
-        PartsError::Section(_, e) => graph::container_error(path, &e),
-    }
-}
-
 /// What a kernel's failure means for the person who ran it within `limits`: in the run
 /// of `plan`, a reservation the ledger refused is a run that needs more than its plan
 /// counted (P-22).
@@ -1063,8 +1056,9 @@ fn kernel_failure(
         )
         .ways(vec![("everygraph run --help".into(), String::new())])
         .on_existing_file(),
+        RunError::Kernel(Error::Read(e)) => graph::read_error(graph, &e),
         RunError::Kernel(other) => failure::corrupt(graph, &other),
-        RunError::Stored(e) => failure::corrupt(graph, &e),
+        RunError::Stored(e) => graph::container_error(graph, &e),
     }
 }
 
@@ -1276,12 +1270,14 @@ mod tests {
     use std::path::Path;
 
     use everygraph_core::{FileBytes, PROCESS_RESERVE, SystemMemory, reserve};
-    use everygraph_engine::planner::Machine;
+    use everygraph_engine::planner::{Machine, Origin, process_ledger};
+    use everygraph_host::budget;
     use everygraph_host::text::shell_word;
     use serde_json::Value;
 
     use crate::args::{self, Command};
     use crate::failure;
+    use crate::machine::Budgeted;
 
     /// The command `line` asks for.
     fn command(line: &[&str]) -> Command {
@@ -1390,6 +1386,51 @@ mod tests {
             way["command"].as_str().unwrap(),
             way["note"].as_str().unwrap(),
         )
+    }
+
+    /// What a call takes to open its graph, its set of nodes and the events of its entries is
+    /// what its refusal counts before it: to the byte, where the pieces that a call has of its
+    /// own are where the most is.
+    ///
+    /// It fails when the events are left out, and when a set is counted for fewer nodes than its
+    /// file has.
+    #[test]
+    fn what_a_call_opens_is_what_its_opening_counts() {
+        let dir = crate::table::tests::Scratch::new("run-opens");
+        let path = |name: &str| dir.join(name).display().to_string();
+        // 30,000 pairs, each eight times.
+        let n = 30_000_u64;
+        let rows = (0..8 * n).map(|i| format!("{} {}\n", i % n, (i % n * 7 + 1) % n));
+        std::fs::write(path("g.txt"), rows.collect::<String>()).unwrap();
+        let set: String = (0..n).map(|i| format!("{i}\n")).collect();
+        std::fs::write(path("set"), set).unwrap();
+        let Command::Ingest(ingest) = command(&["ingest", &path("g.txt"), "--directed"]) else {
+            panic!("not an ingest");
+        };
+        assert_eq!(crate::ingest::main(&ingest), 0);
+        let (graph, set, idle) = (path("g.eg"), path("set"), machine(64 << 30, 60 << 30));
+        let budgeted = Budgeted {
+            bytes: budget::NO_LIMIT,
+            from: Origin::Default,
+            memory: idle.memory,
+        };
+        for (more, last) in [
+            (&[][..], "adjacency events"),
+            (&["--personalize", &set], "adjacency events"),
+            (&["--personalize", &set, "--no-weight"], "set of nodes"),
+        ] {
+            let args = asked(&[&["run", "pagerank", &graph][..], more].concat());
+            let (file, map) = crate::graph::map(&args.graph).ok().unwrap();
+            let counted = super::opening(&args, &map).ok().unwrap().holds;
+            assert_eq!(counted.last().unwrap().0, last, "{more:?}: {counted:?}");
+            let root = process_ledger(budget::NO_LIMIT, everygraph_io::PAGES).unwrap();
+            let before = root.used();
+            let ledger = (&root, budgeted.limits());
+            let opened = super::planned(&args, &idle, (file, map), ledger, None, |_| Ok(()));
+            assert!(opened.is_ok());
+            let held: u64 = counted.iter().map(|(_, bytes)| bytes).sum();
+            assert_eq!(root.peak() - before, held, "{more:?}: {counted:?}");
+        }
     }
 
     /// A default budget that holds no call (P-11) is refused with the figure of a budget that

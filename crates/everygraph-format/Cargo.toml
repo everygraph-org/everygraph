@@ -17,6 +17,8 @@ publish.workspace = true
 blake3 = { version = "1.8", default-features = false, features = ["std", "pure"] }
 # A library does not decide whether threads exist (CONTRIBUTING.md, "Crates").
 everygraph-core = { path = "../everygraph-core", default-features = false }
+# XXH3-64, the value of each block of a section, which a run checks at its first read.
+xxhash-rust = { version = "0.8.21", default-features = false, features = ["xxh3"] }
 
 [dev-dependencies]
 # The fault-injecting sink and source of the error-path sweeps (tests/all/faults.rs).
