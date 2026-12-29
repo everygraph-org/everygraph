@@ -600,7 +600,7 @@ impl<'a, Sc: Scratch> Distinct<'a, Sc> {
         failed.map_or(Ok(()), |(_, e)| Err(e))?;
         let mut distinct = collector.finish()?;
         distinct.invalid = invalid;
-        distinct.build_hashed()
+        distinct.build()
     }
 }
 
