@@ -134,12 +134,12 @@ each change is at once.
   circle that holds nodes, "link" for what joins two nodes, in every count too, and "joined" for
   what it does. "Region" and "edge" are words of the format, of the code, of the API and of these
   documents: on a road network a region would be a place. A sum has the name of its column.
-- **"Links" are always the joined pairs of nodes,** each once however often it is in the data, in the
-  bar, the panel and the line under the map. Where the main measure of a map is how often, its amounts
-  are "events": a link that is in the data five times is one link with five events. A sentence about
-  links that is counted by another measure says by which: "82 % of the links stay inside a group, by
-  minutes". Where a part of the measure is no share, since some of it is or may be below 0 or all of it
-  is 0, the parts, the bars and the numbers beside them are of the links.
+- **"Links" are always the joined pairs of nodes,** each once however often it is in the data, in
+  the bar, the panel and the line under the map. Where the main measure of a map is how often, its
+  amounts are "events": a link that is in the data five times is one link with five events. A
+  sentence about links that is counted by another measure says by which: "82 % of the links stay
+  inside a group, by minutes". Where a part of the measure is no share, since some of it is or may
+  be below 0 or all of it is 0, the parts, the bars and the numbers beside them are of the links.
 
 ## The map
 
@@ -186,7 +186,8 @@ A reader must always tell apart what was found and what was made for the picture
 - **a weak split** (#78): its parts have a dashed outline over half the tint. When its parts
   are not drawn yet, a dashed line of 1 px stands 5 px inside its outline. The caption and the
   panel say it. A dash is the usual sign of "uncertain"; the lighter fill tells it from a
-  subdivision. Dots were not readable on small circles.
+  subdivision. Dots were not readable on small circles. Today the caption and the panel say it,
+  and no map has the numbers yet (#456).
 
 ### Fill
 
@@ -199,12 +200,16 @@ shown, and none when it covers the view: nested tints would colour the canvas.
   same colour as "related", so it has to be true.
 - The name, the outline and the count say which region it is; the hue does not. An aggregate
   is grey, and so is what has no group: colour does not name what has no name.
-- **Nine hues, `--d1` to `--d9`, so that two regions that touch never look alike** (#1124):
-  a colouring of the regions that touch, the most bound one first, that keeps each touching
-  pair at ΔE 15 for normal vision and 8 under each simulated deficiency. A region inside
-  moves the hue a little for each sibling and goes toward the canvas with depth, always with
-  3:1. `pages/assets/region-family.js` is a working draft of the rule. Today a map has five
-  hues, given by the number of the region.
+- **Nine hues, `--d1` to `--d9`, so that two regions that touch never look alike:** a colouring
+  of the regions that touch, the most bound one first. It keeps the closest touching pair as far
+  apart as it can, for the reader and the theme that part it worst, by ΔE 15 for normal vision and
+  8 under each simulated deficiency where the map allows it. Two touch when less than the
+  radius of the smaller one is between them: no third one of half its size has room there.
+  `pages/assets/region-family.js` is the reference; the builder writes its choice in the map
+  (`docs/spec/egmap.md` § 3.2).
+- **A region inside has the hue of its top region,** 7 % nearer to the dark canvas at each depth,
+  at most 26 %, always with 3:1. On the light canvas the hues have no room for that. A hue that
+  moved a little for each sibling would come near to that of a region beside it.
 
 ### Lines
 
@@ -213,7 +218,8 @@ shown, and none when it covers the view: nested tints would colour the canvas.
 - A band has a halo of 1.5 px of the canvas. It passes under the discs that it only crosses,
   with a quarter of its ink there. The stronger band lies above.
 - **At rest a band has nothing at its ends.** It says that two groups are joined, and how much.
-  With a hundred of them the ends were all that one saw. A line between two nodes always has its ends.
+  With a hundred of them the ends were all that one saw. A line between two nodes always has its
+  ends.
 - Under the pointer and in a selection a band from 2.5 px on ends in a dot. On a graph with
   directions an arrowhead takes the place of the dot, on each line between two nodes too: at the end
   that receives more, or at both ends when the smaller amount is at least half of the larger.
@@ -227,8 +233,15 @@ shown, and none when it covers the view: nested tints would colour the canvas.
 
 ### Names
 
-- Inter 600 at 12 px, the count below in monospace, a halo of the canvas around both. Fewer
-  names, all readable: no text on the map is smaller.
+- Inter 600 at 12 px, the count in monospace, a halo of the canvas around both. Fewer names, all
+  readable: no text on the map is smaller.
+- **One name for each region.** While what it holds is not drawn, the name is in the middle, with
+  the count below. Then, from a radius of 60 px on, the two stand in one line on the highest point
+  of the outline, 8 px from each other, or, where that has no room, inside at the top. A smaller
+  circle keeps its name in the middle.
+- **Behind a name is a box of the canvas:** it covers 80 % inside the region, where one still sees
+  what is below, and all on the outline, which opens for the name. The name of a node below its
+  disc has its halo alone. So each name and count has 4.5:1 over every hue.
 - The size of a name never says anything. People read a large name as an important one.
 - A name comes, goes or moves in 190 ms, in time and not by the zoom: a name that fades with
   the zoom is grey at rest. A picture has its names whole.
