@@ -234,4 +234,9 @@ def translated(operation: str, call: str, where: str = "this graph", *, written:
                            machine_memory=machine[0] if machine else None)
         if tell is not None:
             tell(to_dict(error))
-        raise error from None
+        # Its traceback holds this frame, and the frame would hold it: what the call held would then
+        # wait for a collection once the caller lets it go.
+        try:
+            raise error from None
+        finally:
+            del error

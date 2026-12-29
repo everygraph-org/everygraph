@@ -205,59 +205,141 @@ def test_the_nodes_of_a_call_are_held_in_the_budget_of_the_call(graph):
     assert re.fullmatch(r"\d{8} True\n1000000\n", done.stdout), done.stdout
 
 
+_REFUSED_WITH_NODES = """
+import gc
+import sys
+import weakref
+
+import everygraph as eg
+
+gc.disable()
+g, other = eg.open(sys.argv[1]), eg.open(sys.argv[1])
+kept = []
+
+
+def refused(call):
+    try:
+        print(call().num_rows)
+    except eg.InsufficientBudget as e:
+        kept.append(e)
+        return e.to_dict()
+
+
+for name, nodes in (("degrees", {"nodes": [0] * 1_000_000}), ("pagerank", {"personalize": range(0, 20_000, 3)})):
+    budget, tries = 1, 0
+    call = lambda: getattr(g, name)(**nodes, memory=budget, threads=2, keep=False, progress=False)
+    while (error := refused(call)) is not None:
+        tries += 1
+        assert error == refused(call), error
+        if error["cause"].get("named") != "nodes":
+            planned = g.explain(name, **nodes, memory=budget, threads=2, keep=False).refusal
+            assert (planned["cause"], planned["ways_forward"]) == (error["cause"], error["ways_forward"]), planned
+        budget = min(way["needs_bytes"] for way in error["ways_forward"] if "needs_bytes" in way)
+    assert 1 < tries < 4, tries
+let_go = [weakref.ref(e) for e in kept]
+kept.clear()
+print([e() for e in let_go].count(None) == len(let_go))
+"""
+
+
+def test_a_refused_call_gives_its_nodes_back(graph):
+    """The nodes of a call that is refused go with it, whoever keeps the exception: the same call has the
+    same refusal again, and completes at the budget that it names. A plan of the call alone says the
+    same, and holds nothing. The exception, and what its frames hold, go when the caller lets it go.
+    No collection runs. It kills a list of nodes that the package holds, one that a plan alone counts as
+    held, and a cycle through the exception."""
+    done = subprocess.run([sys.executable, "-c", _REFUSED_WITH_NODES, str(graph)],
+                          env={**os.environ, "EVERYGRAPH_MEMORY": "20MB"}, capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.split() == ["1000000", str(eg.open(graph).num_nodes), "True"], done.stdout
+
+
+def test_a_plan_with_nodes_is_returned_whatever_its_budget(graph):
+    """Of each operation that takes a set of nodes, in a budget that does not hold the set either: the plan
+    says that it does not fit, for budgets that its run completes at. With more it is the plan that runs. A
+    node that is not in the graph is told in both."""
+    g = eg.open(graph)
+    nodes = list(range(0, NODES, 3))
+    for op in LISTING.values():
+        for param in (p["name"] for p in op["params"] if p["type"] == "nodes"):
+            method = functools.partial(getattr(g, op["name"]), threads=2, keep=False, progress=False)
+            planned = method(**{param: nodes}, memory=1, dry_run=True)
+            explained = g.explain(op["name"], **{param: nodes}, memory=1, threads=2, keep=False)
+            assert planned.refusal == explained.refusal and planned.refusal["error"] == "InsufficientBudget"
+            assert "nodes given" in str(planned.to_dict())
+            for way in planned.refusal["ways_forward"]:
+                assert "needs_bytes" not in way or method(**{param: nodes}, memory=way["needs_bytes"]).num_rows
+            run = method(**{param: nodes}, memory="1GB")
+            planned = method(**{param: nodes}, memory="1GB", dry_run=True).to_dict()
+            # What is free on the machine changes from call to call.
+            assert {**planned, "machine": 0, "scratch": 0} == {**run.meta["plan"], "machine": 0, "scratch": 0}
+            for asked in ({}, {"dry_run": True}):
+                call = functools.partial(method, **{param: [0, "none", 0]}, memory="1GB", **asked)
+                if param == op["rows"]:
+                    assert asked or call().meta["unknown"] == 1
+                    continue
+                with pytest.raises(eg.UnknownNode, match="none is not in"):
+                    call()
+
+
 _BESIDE = """
 import sys
 
 import everygraph as eg
 
 graph, path, out = sys.argv[1:]
-told = []
 later = "run it again when another call has ended, or with fewer graphs open"
+g, h = eg.open(graph), eg.open(graph)
 
 
-def read(name, memory=None):
-    return eg.read(path, out=f"{out}/{name}.eg", memory=memory, threads=1, progress=False).num_edges
+def read(memory=None):
+    return eg.read(path, out=f"{out}/{memory}.eg", memory=memory, threads=1, progress=False).num_edges
+
+
+def communities(memory=None):
+    return h.communities(memory=memory, threads=1, progress=False).num_rows
 
 
 def beside(event):
     # The call has its memory from here to its end.
-    if event["event"] == "plan":
-        try:
-            read("none")
-        except eg.InsufficientBudget as e:
-            told.append(e)
-        tried = told[0]
-        for _ in range(4):
-            wait, *ways = tried.ways_forward
-            assert wait.command == wait.python == later, tried
-            assert "Other graphs and calls of this process hold" in " ".join(str(tried).split()), tried
+    if event["event"] != "plan":
+        return
+    for call in read, communities:
+        budget, told = None, []
+        while True:
             try:
-                print(read("beside", ways[0].needs_bytes))
+                print(call(budget), *told)
                 break
             except eg.InsufficientBudget as e:
-                assert e.budget_bytes > tried.budget_bytes, e
-                tried = e
+                wait, *ways = e.ways_forward
+                assert wait.command == wait.python == later, e
+                assert "Other graphs and calls of this process hold" in " ".join(str(e).split()), e
+                told.append(e.to_dict().get("when", "before"))
+                assert len(told) < 4 and e.budget_bytes < min(way.needs_bytes for way in ways), e
+                budget = min(way.needs_bytes for way in ways)
 
 
-g = eg.open(graph)
 g.communities(threads=1, progress=beside)
 # Its own budget is enough, once the other call has ended.
-print(told[0].to_dict()["cause"]["named"], read("after"))
+print(read())
 """
 
 
-def test_a_read_that_other_calls_leave_too_little_is_offered_a_way_that_helps(graph, files, tmp_path):
-    """Refused while it opens its input, for what the calculation of the process holds: the budget that it
-    names works beside that, and the one it had works after. It kills a refusal for what the read needs
-    alone, and one that does not say what the others hold."""
+def test_a_call_that_other_calls_leave_too_little_is_offered_a_way_that_helps(graph, files, tmp_path):
+    """Refused for what the calculation of the process holds, a read while it opens its input, and an
+    operation at its count too: the budget that each refusal names works beside that, and the one it had
+    works after. It kills a refusal for what the call needs alone, and one that does not say what the others
+    hold."""
     plan = eg.open(graph).communities(threads=1, dry_run=True, progress=False)
     peak = plan.estimate["peak_memory_bytes"]["value"]
     env = {**os.environ, "EVERYGRAPH_MEMORY": str(peak + 20_000)}
     done = subprocess.run([sys.executable, "-c", _BESIDE, str(graph), str(files / "e.csv"), str(tmp_path)],
                           env=env, capture_output=True, text=True)
     assert done.returncode == 0, done.stderr
-    edges = eg.open(graph).num_edges
-    assert done.stdout.split() == [str(edges), "input", str(edges)], done.stdout
+    g = eg.open(graph)
+    beside, counted, after = done.stdout.splitlines()
+    assert (beside.split()[0], after) == (str(g.num_edges), str(g.num_edges)), done.stdout
+    assert counted.startswith(f"{g.num_nodes} before checkpoint"), done.stdout
 
 
 _FOUR_READS = """

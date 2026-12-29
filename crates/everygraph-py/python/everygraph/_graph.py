@@ -346,16 +346,66 @@ def _kind(value: Any) -> str:
     return f"{'an' if kind[0].lower() in 'aeiou' else 'a'} {kind}"
 
 
+def _is_node(kind: type) -> bool:
+    """Whether a value of the type `kind` is an identifier; NumPy's integers are integers too."""
+    return issubclass(kind, (str, bytes, numbers.Integral))
+
+
 def _keys(nodes: Node | Iterable[Node], operation: str) -> list[Any]:
     """The identifiers of a node set given as identifiers."""
-    if isinstance(nodes, (str, int, bytes)):
+    if _is_node(type(nodes)):
         return [nodes]
     if hasattr(nodes, "__arrow_c_stream__") or hasattr(nodes, "columns"):
         raise TypeError(f"{operation}: give the nodes as identifiers, not as a table")
     if isinstance(nodes, Mapping):
         raise TypeError(f"{operation}: a set of nodes takes no weights, every node in it counts "
                         "the same: give the identifiers alone, as in list(nodes)")
-    return list(nodes)
+    keys = list(nodes)
+    for kind in set(map(type, keys)):
+        if not _is_node(kind):
+            raise TypeError(f"a node is an integer, a text or bytes, not of the type {kind.__name__}")
+    return keys
+
+
+def _value(op: Op, param: dict[str, Any], value: Any) -> tuple[Any, Any]:
+    """The value of `param`, one of the operation `op`, as the result records it, and as the engine takes
+    it: a set of nodes as the list of its identifiers. Checks it against the parameter's type and range."""
+    name, kind = param["name"], param["type"]
+    if param["column"]:
+        return value, value
+    if kind == "nodes":
+        keys = None if value is None else _keys(value, op["name"])
+        if keys == [] and name != op["rows"]:
+            raise ValueError(f"{name}: an empty node set")
+        return keys is not None, keys
+    if value is None and not param["required"] and param["default"] is None:
+        return None, None
+    if kind == "choice":
+        return _choice(name, value, tuple(param["choices"])), value
+    if kind == "bool":
+        if not isinstance(value, bool):
+            raise TypeError(f"{name} must be True or False")
+        return value, value
+    if kind in ("count", "int", "real"):
+        whole = kind != "real"
+        low, high = param["range"] or (None, None)
+        if kind == "count":
+            low, high = max(low or 0, 0), min(2**32 - 1 if high is None else high, 2**32 - 1)
+        # NumPy's scalars are numbers too; a `bool` is not one here.
+        typed = isinstance(value, numbers.Integral if whole else numbers.Real) \
+            and not isinstance(value, bool) and type(value).__name__ != "bool_"
+        number = (int(value) if whole else float(value)) if typed else None
+        if number is None or not ((low is None or low <= number) and (high is None or number <= high)):
+            within = param["range_text"] or ("at least 0" if kind == "count" else None)
+            what = "a whole number" if whole else "a number"
+            raise ValueError(f"{name}={value!r}: {what}" + (f", {within}" if within else ""))
+        return number, number
+    if kind == "node":
+        if not _is_node(type(value)):
+            raise TypeError(f"{op['name']}() takes one node, not {_kind(value)}.")
+    elif not isinstance(value, str):
+        raise TypeError(f"{name} must be the name of an edge column")
+    return value, value
 
 
 class Graph(Operations):
@@ -449,22 +499,6 @@ class Graph(Operations):
         """What a call of the extension for `operation` runs in."""
         return _errors.translated(operation, f"g.{operation}()", self._where(), tell=tell)
 
-    def _nodes(self, nodes: Node | Iterable[Node], operation: str, name: str, memory: Size | None, *,
-               rows: bool = False) -> tuple[_native.Nodes, int]:
-        """The nodes `nodes`, the parameter `name` of `operation`, as the engine takes them within the `memory` of
-        the call, and how many of them are not in the graph: with `rows` each is a row of the
-        result; else they are a set, in which an unknown one raises."""
-        keys = _keys(nodes, operation)
-        budget = self._budget(memory)
-        with self._calling(operation):
-            found, unknown, first = self._native.node_list(keys, rows, operation, budget)
-        if first is not None and not rows:
-            fields = {"node": str(keys[first]), "unknown": unknown, "given": len(keys)}
-            raise _errors.native("UnknownNode", fields, operation, f"g.{operation}()", self._where())
-        if not keys and not rows:
-            raise ValueError(f"{name}: an empty node set")
-        return found, unknown
-
     def _settings(self, run: dict[str, Any], force: dict[str, Any] | None) -> tuple[Any, ...]:
         """How a call runs, as the planner takes it: the budget and the most threads,
         each from the argument, the value given when the graph was obtained, the
@@ -480,7 +514,8 @@ class Graph(Operations):
         if force is not None and not isinstance(force, dict):
             raise TypeError("_force must be a dict of the choices to force")
 
-        budget = self._budget(run["memory"])
+        _process()
+        budget = self._pick(run["memory"], self._memory, "EVERYGRAPH_MEMORY", _parse_size)
         pool = self._pick(run["threads"], self._threads, "EVERYGRAPH_THREADS", _thread_count)
         forced = None if force is None else {str(k): str(v) for k, v in force.items()}
         return (*budget, *pool, run["dry_run"], run["keep"], run["recompute"], forced)
@@ -493,11 +528,6 @@ class Graph(Operations):
             if value is not None:
                 return parse(value), origin
         return None, "default"
-
-    def _budget(self, memory: Size | None) -> tuple[int | None, str]:
-        """The budget of a call given `memory`."""
-        _process()
-        return self._pick(memory, self._memory, "EVERYGRAPH_MEMORY", _parse_size)
 
     def _meta(self, operation: str, parameters: dict[str, Any], took: float, peak: int, projection: bool = False,
               weight: str | None = None, **more: Any) -> dict[str, Any]:
@@ -538,18 +568,12 @@ class Graph(Operations):
         native: dict[str, Any] = {}
         parameters = dict(public or {})
         for param in op["params"]:
-            value = values[param["name"]]
-            if param["name"] == op["rows"] and value is not None:
-                parameters[param["name"]] = True
-                native[param["name"]], more["unknown"] = \
-                    self._nodes(value, name, param["name"], run["memory"], rows=True)
-            else:
-                parameters[param["name"]], native[param["name"]] = self._value(name, param, value, run["memory"])
+            parameters[param["name"]], native[param["name"]] = _value(op, param, values[param["name"]])
         for flag, _ in op["flags"]:
             if not isinstance(values[flag], bool):
                 raise TypeError(f"{flag} must be True or False")
             parameters[flag] = native[flag] = values[flag]
-        if "unknown" in more:
+        if native.get(op["rows"]) is not None:
             order = "in the order of the nodes given"
         else:
             order = "in graph order" if op["domain"] == "nodes" else "in the order of the result"
@@ -560,51 +584,6 @@ class Graph(Operations):
         return self._call(name, parameters, run, force,
                           lambda settings, events: self._native.run(name, native, settings, events, typed),
                           order, **more)
-
-    def _value(self, operation: str, param: dict[str, Any], value: Any, memory: Size | None) -> tuple[Any, Any]:
-        """The value of `param` as the result records it, and as the engine takes it: a
-        node by its dense id, a node set by theirs, within the `memory` of the call. Checks it
-        against the parameter's type and range."""
-        name, kind = param["name"], param["type"]
-        if param["column"]:
-            return value, value
-        if kind == "nodes":
-            return value is not None, None if value is None else self._nodes(value, operation, name, memory)[0]
-        if value is None and not param["required"] and param["default"] is None:
-            return None, None
-        if kind == "choice":
-            return _choice(name, value, tuple(param["choices"])), value
-        if kind == "bool":
-            if not isinstance(value, bool):
-                raise TypeError(f"{name} must be True or False")
-            return value, value
-        if kind in ("count", "int", "real"):
-            whole = kind != "real"
-            low, high = param["range"] or (None, None)
-            if kind == "count":
-                low, high = max(low or 0, 0), min(2**32 - 1 if high is None else high, 2**32 - 1)
-            # NumPy's scalars are numbers too; a `bool` is not one here.
-            typed = isinstance(value, numbers.Integral if whole else numbers.Real) \
-                and not isinstance(value, bool) and type(value).__name__ != "bool_"
-            number = (int(value) if whole else float(value)) if typed else None
-            if number is None or not ((low is None or low <= number) and (high is None or number <= high)):
-                within = param["range_text"] or ("at least 0" if kind == "count" else None)
-                what = "a whole number" if whole else "a number"
-                raise ValueError(f"{name}={value!r}: {what}" + (f", {within}" if within else ""))
-            return number, number
-        if kind == "node":
-            try:
-                with self._calling(operation):
-                    found = self._native.lookup(value)
-            except TypeError:
-                raise TypeError(f"{operation}() takes one node, not {_kind(value)}.") from None
-            if found is None:
-                raise _errors.native("UnknownNode", {"node": str(value)}, operation, f"g.{operation}()",
-                                     self._where())
-            return value, found
-        if not isinstance(value, str):
-            raise TypeError(f"{name} must be the name of an edge column")
-        return value, value
 
     def _call(
         self,

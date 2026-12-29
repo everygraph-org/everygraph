@@ -56,13 +56,15 @@ pub(crate) struct Computed {
 }
 
 /// How a call was asked to run (`docs/api-sketch.md` § 2.4): the budget and the most
-/// threads, each with where it came from, and the choices a test forces.
+/// threads, each with where it came from, the choices a test forces, and whether it is only
+/// planned.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct CallOptions {
     pub(crate) memory: Option<(u64, Origin)>,
     pub(crate) threads: Option<(NonZeroUsize, Origin)>,
     pub(crate) keep: Keep,
     pub(crate) force: Force,
+    pub(crate) dry_run: bool,
 }
 
 /// The choices of `fields`, each a field of the engine's `Force` with its value by its
@@ -176,7 +178,14 @@ pub(crate) fn plan(
         force: asked.force,
         ..Request::default()
     };
-    let own = own(g, op, session);
+    // What the process's ledger holds for the call before it runs: the graph, its session and
+    // the nodes that it is given, which a dry run only counts.
+    let nodes = if asked.dry_run {
+        0
+    } else {
+        op.args().nodes_bytes()
+    };
+    let own = g.held() + session.ledger_bytes() + nodes;
     let machine = everygraph_host::machine(g.path());
     parts
         .plan(op, session, request, (graph::root(), own), &machine)
@@ -187,12 +196,6 @@ pub(crate) fn plan(
                 message::refused_document(&r, message::PythonCall::Call(op)).to_string(),
             ),
         })
-}
-
-/// Bytes the process's ledger holds for the call `op` of `g` before it runs: the graph, its
-/// session and the nodes that the call was given.
-fn own(g: &Shared, op: &Call, session: &Session) -> u64 {
-    g.held() + session.ledger_bytes() + op.args().nodes_bytes()
 }
 
 /// Runs `plan` on `g` within `memory`, the accountant of `budget`, in `session`, sending

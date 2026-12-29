@@ -21,7 +21,7 @@ use arrow_array::builder::{
     StringBuilder, UInt8Builder, UInt16Builder, UInt32Builder, UInt64Builder,
 };
 use arrow_schema::{ArrowError, DataType};
-use everygraph_core::{Budget, ByteSource, FileBytes, Memory, MemoryError, MemorySource, NodeId};
+use everygraph_core::{Budget, ByteSource, FileBytes, Memory, MemorySource, NodeId};
 use everygraph_engine::planner::{self, Before, Fixed, Origin, Refusal, RefusedAt, Request};
 use everygraph_engine::run::{Call, Session};
 use everygraph_format::container::{Container, Section};
@@ -32,9 +32,9 @@ use everygraph_host::render::Surface;
 use everygraph_host::{FileError, GraphFile, MapError, Opens};
 use everygraph_ingest::graph::Graph as Opened;
 use everygraph_ingest::ids::{Dictionary, DictionaryError, IdColumnType, Key, OwnedKey};
-use everygraph_kernels::operation::{NodeList, NodeSetBuilder, Representation, Value};
+use everygraph_kernels::operation::{NodeList, NodeSetBuilder, Representation, Type, Value};
 use everygraph_kernels::result::Fact;
-use pyo3::exceptions::{PyTypeError, PyValueError};
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 
@@ -375,56 +375,113 @@ impl Shared {
         (self.file().dictionary(&self.memory)).map_err(|e| self.unread(e).into_err(py))
     }
 
-    /// The dense id of `key` in `dictionary`, the graph's; `None` when no node has it.
+    /// The dense id of `key`, a text, bytes or an integer, in `dictionary`, the graph's; `None`
+    /// when no node has it.
     fn lookup(
         &self,
         dictionary: &Dictionary<'_, Section<'_, Bytes>>,
         key: &Bound<'_, PyAny>,
     ) -> PyResult<Option<u32>> {
-        let int = if let Ok(v) = key.extract::<u64>() {
-            Some(dictionary.lookup(Key::UInt(v)))
-        } else if let Ok(v) = key.extract::<i64>() {
-            Some(dictionary.lookup(Key::Int(v)))
-        } else {
-            None
-        };
-        // An integer that a text column holds as its decimal text (`-1`).
-        let found = if let Some(found) = int {
-            match found {
-                Ok(None) => dictionary.lookup(Key::Bytes(key.str()?.to_str()?.as_bytes())),
-                other => other,
-            }
-        } else if let Ok(v) = key.extract::<&str>() {
-            dictionary.lookup(Key::Bytes(v.as_bytes()))
-        } else {
-            let bytes = key.extract::<&[u8]>().map_err(|_| no_node(key))?;
+        let found = if let Ok(text) = key.extract::<&str>() {
+            dictionary.lookup(Key::Bytes(text.as_bytes()))
+        } else if let Ok(bytes) = key.extract::<&[u8]>() {
             dictionary.lookup(Key::Bytes(bytes))
+        } else {
+            let int = if let Ok(v) = key.extract::<u64>() {
+                dictionary.lookup(Key::UInt(v))
+            } else if let Ok(v) = key.extract::<i64>() {
+                dictionary.lookup(Key::Int(v))
+            } else {
+                Ok(None)
+            };
+            match int {
+                // A text column holds it as its decimal text (`-1`). A text that is not Unicode
+                // is no node.
+                Ok(None) => match key.str()?.to_str() {
+                    Ok(text) => dictionary.lookup(Key::Bytes(text.as_bytes())),
+                    Err(_) => Ok(None),
+                },
+                found => found,
+            }
         };
         found
             .map(|id| id.map(NodeId::get))
             .map_err(|e| self.unread(e).into_err(key.py()))
     }
-}
 
-/// Nodes that a call takes, held in the ledger of the process: they are of the call, whose
-/// budget may be larger than that of the graph.
-#[pyclass(frozen, module = "everygraph._native")]
-pub(crate) struct Nodes(NodeList);
-
-impl Nodes {
-    /// The list, shared.
-    pub(crate) fn list(&self) -> NodeList {
-        self.0.clone()
+    /// The node `key`.
+    fn node(&self, key: &Bound<'_, PyAny>) -> PyResult<u32> {
+        let found = self.lookup(&self.dictionary(key.py())?, key)?;
+        found.ok_or_else(|| match key.str() {
+            Ok(name) => (Failure::new("UnknownNode").text("node", name)).into_err(key.py()),
+            Err(e) => e,
+        })
     }
-}
 
-/// The error of a `value` that is no identifier of a node.
-fn no_node(value: &Bound<'_, PyAny>) -> PyErr {
-    match value.get_type().name() {
-        Ok(kind) => PyTypeError::new_err(format!(
-            "a node is an integer, a text or bytes, not of the type {kind}"
-        )),
-        Err(e) => e,
+    /// The nodes of `keys` for the call `operation` that is run as `run_as`, held in the ledger of
+    /// the process once its budget has room for them, or only counted where it is only planned; and
+    /// how many of `keys` are not in the graph. With `rows` they are a row for each of `keys` in
+    /// their order, of nulls where no node has it; else a set, in which each must be a node.
+    fn nodes_given(
+        &self,
+        keys: &Bound<'_, PyList>,
+        rows: bool,
+        operation: &str,
+        run_as: &CallArgs,
+    ) -> PyResult<(NodeList, usize)> {
+        let py = keys.py();
+        let CallArgs(memory, memory_from, _, _, dry_run, ..) = run_as;
+        if !dry_run {
+            let memory = budget_from(*memory, memory_from);
+            let admitted = self.admit_nodes(keys.len(), rows, operation, memory);
+            admitted.map_err(|e| e.into_err(py))?;
+        }
+        let dictionary = self.dictionary(py)?;
+        let (mut unknown, mut first, mut failed) = (0, None, None);
+        let ids = keys.iter().map(|key| {
+            let found = match failed {
+                None => self.lookup(&dictionary, &key),
+                Some(_) => Ok(None),
+            };
+            let id = found.unwrap_or_else(|e| {
+                failed = Some(e);
+                None
+            });
+            if id.is_none() {
+                unknown += 1;
+                first.get_or_insert(key);
+            }
+            id
+        });
+        let memory = Memory::from(Arc::clone(root()));
+        let nodes = if *dry_run {
+            let found = ids.flatten().count();
+            let most = if rows {
+                keys.len()
+            } else {
+                found.min(self.nodes())
+            };
+            Ok(NodeList::counted(most as u64))
+        } else if rows {
+            NodeList::new(ids.map(|id| id.unwrap_or(NULL)), &memory)
+        } else {
+            NodeSetBuilder::new(dictionary.len(), &memory).and_then(|mut set| {
+                ids.flatten().for_each(|id| set.insert(id));
+                set.finish()
+            })
+        };
+        let nodes = nodes.map_err(|e| error::memory(e, root().limit()).into_err(py))?;
+        if let Some(e) = failed {
+            return Err(e);
+        }
+        match first {
+            Some(key) if !rows => Err(Failure::new("UnknownNode")
+                .text("node", key.str()?)
+                .count("unknown", unknown as u64)
+                .count("given", keys.len() as u64)
+                .into_err(py)),
+            _ => Ok((nodes, unknown)),
+        }
     }
 }
 
@@ -436,8 +493,8 @@ pub(crate) struct Graph(pub(crate) Arc<Shared>);
 /// reports no memory figure.
 type Asked = (Option<u64>, String);
 
-/// The budget `asked`, as the planner takes it.
-fn given((memory, from): &Asked) -> Option<(u64, Origin)> {
+/// The budget of `memory` bytes that came `from` there, as the planner takes it.
+fn budget_from(memory: Option<u64>, from: &str) -> Option<(u64, Origin)> {
     memory.map(|memory| (memory, kernels::origin(from)))
 }
 
@@ -446,7 +503,7 @@ fn given((memory, from): &Asked) -> Option<(u64, Origin)> {
 pub(crate) fn open(py: Python<'_>, path: PathBuf, memory: Asked, call: &str) -> PyResult<Graph> {
     let by = Opener {
         operation: "open",
-        memory: given(&memory),
+        memory: budget_from(memory.0, &memory.1),
         call: PythonCall::Written(call),
         when: RefusedAt::Before,
     };
@@ -600,7 +657,7 @@ impl Shared {
             None => planner::Force::default(),
         };
         let asked = CallOptions {
-            memory: memory.map(|m| (m, kernels::origin(memory_from))),
+            memory: budget_from(*memory, memory_from),
             threads: threads.map(|t| (t, kernels::origin(threads_from))),
             keep: match (keep, again) {
                 (false, _) => planner::Keep::Apart,
@@ -608,6 +665,7 @@ impl Shared {
                 (true, false) => planner::Keep::Keep,
             },
             force,
+            dry_run: *dry_run,
         };
         // The call's time starts once no other call holds the graph: the wait is not its
         // own (P-20).
@@ -781,68 +839,11 @@ impl Graph {
         Table::per_node(Arc::clone(&self.0), Vec::new(), None)
     }
 
-    /// The dense id of `key`, `None` when no node has it.
-    fn lookup(&self, key: &Bound<'_, PyAny>) -> PyResult<Option<u32>> {
-        self.0.lookup(&self.0.dictionary(key.py())?, key)
-    }
-
-    /// The nodes of `keys` as the call `operation` takes them in its budget `memory`, how many of
-    /// `keys` are not in the graph, and the place of the first of those. They are a set, or with
-    /// `rows` a row for each of `keys` in their order, of nulls where no node has it.
-    fn node_list(
-        &self,
-        keys: &Bound<'_, PyList>,
-        rows: bool,
-        operation: &str,
-        memory: Asked,
-    ) -> PyResult<(Nodes, usize, Option<usize>)> {
-        let (graph, py) = (&self.0, keys.py());
-        graph
-            .admit_nodes(keys.len(), rows, operation, given(&memory))
-            .map_err(|e| e.into_err(py))?;
-        let refused = |e: MemoryError| error::memory(e, root().limit()).into_err(py);
-        let memory = Memory::from(Arc::clone(root()));
-        let dictionary = graph.dictionary(py)?;
-        let (mut unknown, mut first) = (0, None);
-        let mut find = |(i, key): (usize, Bound<'_, PyAny>)| {
-            let id = graph.lookup(&dictionary, &key)?;
-            if id.is_none() {
-                unknown += 1;
-                first.get_or_insert(i);
-            }
-            PyResult::Ok(id)
-        };
-        let nodes = if rows {
-            let mut failed = Ok(());
-            let ids = keys.iter().enumerate().map(|key| {
-                if failed.is_err() {
-                    return NULL;
-                }
-                find(key).map(|id| id.unwrap_or(NULL)).unwrap_or_else(|e| {
-                    failed = Err(e);
-                    NULL
-                })
-            });
-            let list = NodeList::new(ids, &memory).map_err(refused)?;
-            failed?;
-            list
-        } else {
-            let mut set = NodeSetBuilder::new(dictionary.len(), &memory).map_err(refused)?;
-            for key in keys.iter().enumerate() {
-                if let Some(id) = find(key)? {
-                    set.insert(id);
-                }
-            }
-            set.finish().map_err(refused)?
-        };
-        Ok((Nodes(nodes), unknown, first))
-    }
-
-    /// The operation `name` of the registry with `params`, each a value of its type
-    /// there: a node by its dense id, nodes as `node_list` gives them, a choice by its name, `None` for a value left
-    /// unset, a weight as `True`, `False` or a column's name. The parameter that selects
-    /// the rows of the result gives those rows. `typed` holds each node parameter as the caller
-    /// gave it, as a JSON object: the plan shows those.
+    /// The operation `name` of the registry with `params`, each a value of its type there: a
+    /// node by its identifier, nodes as a list of theirs, a choice by its name, `None` for a value
+    /// left unset, a weight as `True`, `False` or a column's name. The parameter that selects
+    /// the rows of the result gives those rows, and `unknown` says how many are of no node.
+    /// `typed` holds each node parameter as the plan shows it, as a JSON object.
     #[pyo3(signature = (name, params, run, on_event, typed=None))]
     fn run<'py>(
         &self,
@@ -853,12 +854,27 @@ impl Graph {
         on_event: Bound<'py, PyAny>,
         typed: Option<&str>,
     ) -> Called<'py> {
-        let call = operations::call(name, params, self.0.file().weight())?;
+        let selects = everygraph_engine::operation(name, []).and_then(|entry| entry.rows);
+        let mut unknown = None;
+        let call = operations::call(name, params, self.0.file().weight(), |param, ty, value| {
+            if ty == Type::Node {
+                return self.0.node(value).map(Value::Node);
+            }
+            let rows = selects == Some(param);
+            let (nodes, missing) = self.0.nodes_given(value.cast()?, rows, name, &run)?;
+            if rows {
+                unknown = Some(missing);
+            }
+            Ok(Value::Nodes(nodes))
+        })?;
         let typed = typed
             .map(serde_json::from_str::<serde_json::Value>)
             .transpose()
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
         let (table, info) = self.0.call(py, &call, &run, &on_event, typed.as_ref())?;
+        if let Some(unknown) = unknown {
+            info.set_item("unknown", unknown)?;
+        }
         let rows = call.entry().rows.and_then(|p| match call.args().value(p) {
             Some(Value::Nodes(ids)) => Some(ids),
             _ => None,
