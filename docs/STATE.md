@@ -28,20 +28,20 @@ comparisons once, at the end (#100).
 
 - **The blocks before the trial of the package** (`docs/ROADMAP.md`, "The queues"): a pull request
   takes one mechanism from every issue that has some. At least two of the four themes are of these.
-  - *A budget that is named always works* (#298, #874, #1022, #1027; `everygraph-engine`), a branch
-    that takes #1155 in; its second pull request is the disk.
-  - *Results and options* (#1024, `Table.write` of #1025), PR #1171: one round of fixes (2 must-fixes:
-    `--personalize FILE` cuts a name at a comma, and the set of nodes is copied outside the budget).
-  - Next: *text and identifiers* (#1142, #984; `everygraph-ingest`) when #1170 is in review, because
-    #1170 changes 17 files of that crate; *columns and values* (#839, U+FFFD of #837) when it is in;
-    then #1025 and #450 with #852.
-- **#1141** (`everygraph-format`), draft PR #1170: a damaged file never gives a number. Each block of 4 KiB has its
+  - *A budget that is named always works* (#298, #874, #1022, #1027; `everygraph-engine`): the first
+    pull request is what a plan counts, the second the strong components, Python and #874. One heap
+    test of the ingest fails now and then: a build holds 17 to 34 KB that nothing reserved while
+    it copies the dictionary. The cause is sought there.
+  - *Text and identifiers* (#1142, then #984; `everygraph-ingest`), draft PR #1180.
+  - *Results and options*: #1024 is done. Next is #1178 (`everygraph-kernels`): `degrees` in each
+    direction, and an error that names its file.
+  - Then *columns and values* (#839, U+FFFD of #837) when #1170 is in, #1025, and #450 with #852.
+- **#1141** (`everygraph-format`), PR #1170: a damaged file never gives a number. Each block of 4 KiB has its
   XXH3-64, checked before it is used; the format goes to 0.2, so the files of `data/` are built
   again after the merge (`tools/matrix.py rebuild`; twitter-2010 and sk-2005 by
   `scratch/window/again3.py`: the text of sk-2005 with its 14 lone nodes is in `window/again3`).
-- **#1021**, PR #1174 (in review): the red of `gate (tests)` that holds `main` (#1172). Two readings of
-  the free memory differ by what the kernel counts for each processor, so a plan named again what
-  was already free.
+  One round of fixes (2 must-fixes: `verify` calls a file that lost a commit intact, and a function of
+  Python raises an error of no public class), then the check of the fixes and one hosted run.
 - **#1047** is open for its box of mutants only; then #1124, the two bugs of the map.
 - **#838** is open for one time only (strong components), a `time` job of the queue.
 - **#866:** the slow tests, which set the length of every gate, when their crates are free.
@@ -55,10 +55,11 @@ comparisons once, at the end (#100).
 - **The graph files of `data/`** are all in the format of #1154. The old ones are in
   `scratch/lane1134/data-old`, for the two `time` jobs of #1134.
 - **The long queue** (`tools/longrun.sh`, the unit `everygraph-queue`; `scratch/longrun/queue` and
-  `results.txt`): the planner's builds, `sizes`, the mutants, two `time` jobs. On 28 December `matrix
+  `results.txt`): `sizes` and three `time` jobs. On 28 December `matrix
   validation` (875 cells), `sizes` and the planner's builds were green. The mutants of the map are
   done: 433 missed of 5,806, in a comment of #1047.
-- **Red:** `gate (tests)` on `dev` (#1172, above). `main` moves after #1174.
+- **Red:** nothing of ours. `main` moves after the first green run on `dev` that has #1174. GitHub gives
+  the macOS job no machine now and then (#1177).
 
 ## What a session must know
 

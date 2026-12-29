@@ -202,7 +202,8 @@ fn the_dictionary_holds_no_untracked_heap_while_it_chooses_the_kind() {
 }
 
 /// One `u32` per node outside any budget, next to the state of WCC, must fail the slope
-/// test, at about 4 bytes per node.
+/// test. It adds 4 bytes per node, less what hides under a reservation whose buffer is not
+/// there at that moment, which depends on the threads.
 #[test]
 fn the_slope_test_catches_the_lab_wcc_state() {
     alone(|| {
@@ -227,7 +228,7 @@ fn the_slope_test_catches_the_lab_wcc_state() {
         let (canary, clean) = (top_slope(&with), top_slope(&without));
         eprintln!("WCC with the untracked state: {canary:.3} B/node; without: {clean:.3} B/node");
         assert!(
-            (3.5..=8.0).contains(&canary),
+            canary > SLOPE_LIMIT && canary <= 8.0,
             "the canary shows {canary:.3} B/node"
         );
         assert!(clean <= SLOPE_LIMIT, "WCC alone shows {clean:.3} B/node");
