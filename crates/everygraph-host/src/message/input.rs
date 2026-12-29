@@ -389,6 +389,29 @@ impl<'a> Read<'a> {
         Some((lines, Way::new(&command, &asked.again(), &note)))
     }
 
+    /// The ways past a first line that names too few columns, `Sales 2026;;;`, where the line under
+    /// it may name them with figures, `from;to;2025;2026`, or be a row.
+    fn below_first_line(&self) -> Vec<Way> {
+        let lines = self.asked.text.skip_lines + 1;
+        let read = |header, note: &str| {
+            let (asked, then) = self.table_of(|asked| {
+                asked.text.skip_lines = lines;
+                asked.text.header = header;
+            })?;
+            let option = header_option(header == Header::Present, Surface::Command);
+            let command = format!("--skip-lines {lines} {option}");
+            let note = format!("if line {} {note}", lines + 1);
+            (then.invalid() == 0).then(|| Way::new(&command, &asked.again(), &note))
+        };
+        [
+            read(Header::Present, "names the columns"),
+            read(Header::Absent, "is an edge"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
     /// The ways that make a table of a file whose first rows are of none: past the title above
     /// it ([`below_title`](Self::below_title)), else by a separator that is not looked for.
     fn other_table(&self, to_its_end: bool) -> Vec<Way> {
@@ -471,18 +494,21 @@ impl<'a> Read<'a> {
     /// by itself, or below a title that has no column by it. A mark that finds the table further
     /// down than another reads a header as a title too, and one that leaves rows that are not
     /// valid is of the title and not of the table.
-    fn separators(&self, marks: &[Delimiter]) -> Vec<Way> {
+    /// With the marks that these are of.
+    fn separators(&self, marks: &[Delimiter]) -> (Vec<Delimiter>, Vec<Way>) {
         let (mut ways, mut below) = (Vec::new(), Vec::new());
         for &mark in marks {
             match self.separated(mark) {
-                Some(way) => ways.push(way),
-                None => below.extend(self.below_title(false, Some(mark))),
+                Some((invalid, way)) => ways.push((invalid, (mark, way))),
+                None => below.extend(
+                    (self.below_title(false, Some(mark))).map(|(lines, way)| (lines, (mark, way))),
+                ),
             }
         }
         let first = below.iter().map(|&(lines, _)| lines).min();
         ways.retain(|&(invalid, _)| invalid == 0 || first.is_none());
         below.retain(|&(lines, _)| Some(lines) == first);
-        ways.into_iter().chain(below).map(|(_, way)| way).collect()
+        ways.into_iter().chain(below).map(|(_, way)| way).unzip()
     }
 
     /// The way that separates the columns by `mark`, with what these then are; and the first rows
@@ -676,8 +702,23 @@ impl<'a> Read<'a> {
                     "separator=\"MARK\"",
                     "the mark between its columns",
                 );
-                let ways = or(self.separators(marks), by_hand);
-                self.cannot(e).key("reason", e.to_string()).ways(ways)
+                let (read, ways) = self.separators(marks);
+                // One by which the table cannot be read is not named.
+                let e =
+                    TextError::UnclearSeparator(if read.is_empty() { marks.clone() } else { read });
+                (self.cannot(&e).key("reason", e.to_string())).ways(or(ways, by_hand))
+            }
+            TextError::InBrackets { line, row } => {
+                let shown = format!("{}:{line} is {}.", self.file, cut(&printable(row), 60));
+                (self.cannot(e).key("reason", e.to_string()))
+                    .why(vec![shown])
+                    .ways(vec![
+                        Way::phrase("take the brackets off, one edge in each line: 1,2", ""),
+                        Way::phrase(
+                            "put a name that has a comma or a blank in quotes: \"Boston (MA, USA)\"",
+                            "",
+                        ),
+                    ])
             }
             TextError::Title { .. } => {
                 let mut ways = self.other_table(false);
@@ -738,7 +779,10 @@ impl<'a> Read<'a> {
                     2 => self.leave_out(&[Role::Weight, Role::Time]),
                     _ => None,
                 };
-                let ways = self.other_table(false);
+                let mut ways = self.other_table(false);
+                if ways.is_empty() && *columns > 2 {
+                    ways.extend(self.below_first_line());
+                }
                 self.cannot(e)
                     .key("reason", e.to_string())
                     .ways(or(ways, way.unwrap_or(ends)))

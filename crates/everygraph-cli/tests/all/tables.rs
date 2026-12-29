@@ -65,6 +65,9 @@ fn a_table_as_a_program_saves_it_gives_its_graph_or_the_option_that_reads_it() {
             let [_, name] = asked.windows(2).find(|w| w[0] == "--weight").unwrap() else {
                 unreachable!()
             };
+            // A column that is asked for by its position has the name of the header.
+            let of_header = || document["weight"]["name"].clone();
+            let name = (name.parse::<usize>()).map_or_else(|_| json!(name), |_| of_header());
             let total = json!({"name": name, "sum": sum, "min": min, "max": max});
             assert_eq!(document["weight"], total, "{name}");
         }

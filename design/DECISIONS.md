@@ -283,7 +283,14 @@ the opposite. The page is D11 of `preview/own-data.md`.
   comma in one note was refused, and that is what a bank writes most.
 - **No mark separates inside a bracket that is open where an end of an edge would close.** NetworkX
   writes `1 2 {'weight': 3, 'year': 2020}`, whose commas are as regular as those of a table. A
-  bracket decides it for names as for integers, and for a `;` in the text of an attribute.
+  bracket decides it for names as for integers, and for a `;` in the text of an attribute. A text in
+  quotes is the same. Where blanks are inside brackets too, `(1, 2)`, no separator helps, so the
+  refusal says to take the brackets off, or to put the names in quotes.
+- **Four forms of a table stay wrong, and the specification lists them.** `anna bruno a,b` has the
+  form of `Anna Rossi,Bruno Verdi`: to refuse both would refuse a table that people have.
+- **A backslash in a file of nodes is never one of two nodes in silence.** A piped table is read
+  back as it was written. Where another program may have written the file, and the graph has a node
+  for each reading, it is refused, with what the escapes are.
 - **`10.0` is 10 in both columns or in none.** The source and the target name the same nodes, and
   the decision of one column alone made two nodes of one.
 - **A title is refused, and not passed over.** Whether the lines above a table matter is for its

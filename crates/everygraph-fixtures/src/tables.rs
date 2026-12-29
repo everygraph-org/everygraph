@@ -303,4 +303,20 @@ pub const TABLES: &[Table] = &[
             ("cy@example.org", "ann@example.org", "3", "2026-12-26 00:00:00"),
         ],
     },
+    Table {
+        name: "A pivot of a spreadsheet, Italy: a title over columns that are years",
+        text: b"Vendite 2026;;;\r\nda;a;2025;2026\r\nAnna;Bruno;10;20\r\nBruno;Carla;3;4\r\n",
+        asked: &["--weight", "4"],
+        ways: &[&["--skip-lines", "1", "--header", "yes"]],
+        directed: false,
+        edges: &[("Anna", "Bruno", "20", ""), ("Bruno", "Carla", "4", "")],
+    },
+    Table {
+        name: "A bank, Italy: a comma in the name of a column",
+        text: b"IBAN payer;IBAN payee;amount, EUR\r\nIT001;IT002;1,50\r\nIT002;IT003;2,50\r\n",
+        asked: &["--weight", "3"],
+        ways: &[],
+        directed: false,
+        edges: &[("IT001", "IT002", "1.5", ""), ("IT002", "IT003", "2.5", "")],
+    },
 ];

@@ -432,8 +432,8 @@ pub struct Layout {
     pub ids: IdType,
     /// Whether the caller asked for that type, and not [`IdType::Auto`].
     pub ids_asked: bool,
-    /// Why [`IdType::Auto`] chose [`IdType::String`] for columns of decimal integers.
-    /// The dictionary then keeps every key as text, so that none is an invalid row.
+    /// Why [`IdType::Auto`] chose [`IdType::String`] for columns of decimal integers, or of lists
+    /// of them. The dictionary then keeps every key as text, so that none is an invalid row.
     pub(crate) ids_note: Option<String>,
     /// The first integer that a program wrote as a decimal, `10.0`, when every value of the
     /// source or of the target is one: in both columns each is then read as the integer, since
@@ -466,7 +466,7 @@ pub struct NodesLayout {
 }
 
 impl Layout {
-    /// Why the identifiers are text, when each is a decimal integer.
+    /// Why the identifiers are text, when each is a decimal integer or a list of them.
     #[must_use]
     pub fn ids_note(&self) -> Option<&str> {
         self.ids_note.as_deref()

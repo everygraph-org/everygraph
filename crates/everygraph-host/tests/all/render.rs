@@ -420,6 +420,10 @@ fn refused_inputs() -> Vec<BuildError> {
             value: "9007199254740992.0".to_owned(),
         },
         TextError::UnclearSeparator(vec![Delimiter::Byte(b','), Delimiter::Byte(b';')]),
+        TextError::InBrackets {
+            line: 1,
+            row: "(1, \u{1b}[31m2)".repeat(20),
+        },
         TextError::Title {
             named: 1,
             columns: 4,

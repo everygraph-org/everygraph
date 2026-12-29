@@ -396,6 +396,7 @@ fn the_numbers_and_the_times_of_a_table_as_a_program_saves_it() {
                 "--separator" => options.delimiter = Delimiter::named(value()).unwrap(),
                 "--decimal" => options.decimal = Decimal::named(value()),
                 "--skip-lines" => options.skip_lines = value().parse().unwrap(),
+                "--header" if value() == "yes" => options.header = Header::Present,
                 "--skip-invalid" => options.on_invalid = OnInvalid::Skip,
                 "--directed" => {}
                 other => panic!("{other}"),

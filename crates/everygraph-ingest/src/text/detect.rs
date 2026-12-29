@@ -9,8 +9,8 @@ use super::number::{Numbers, Unclear};
 use super::options::{column_at, column_name, position};
 use super::output::leading_zero;
 use super::parse::{
-    EXCERPT, Field, decimal_id, each_field, is_blank, is_digits, is_empty, lines_of, signed,
-    starts_with_zero, unsigned,
+    EXCERPT, Field, Within, decimal_id, each_field, is_blank, is_digits, is_empty, lines_of,
+    signed, starts_with_zero, unsigned,
 };
 use super::records::{End, Records};
 use super::time::{Written, written};
@@ -123,9 +123,15 @@ pub(super) fn detect(
         separators(head.delimiter),
         |delimiter| records_of(sample, complete, delimiter, ROWS + 1, tuning),
         |line, delimiter| names_ends(line, delimiter, asked),
-        ends,
+        (ends, last_asked_for(options)),
     )
-    .map_err(TextError::UnclearSeparator)?;
+    .map_err(|unclear| match unclear {
+        NoSeparator::Several(marks) => TextError::UnclearSeparator(marks),
+        NoSeparator::InBrackets(line) => TextError::InBrackets {
+            line: head.lines + widen(line.index) + 1,
+            row: String::from_utf8_lossy(&line.text[..line.text.len().min(EXCERPT)]).into_owned(),
+        },
+    })?;
     if lines.is_empty() && !complete {
         return Err(TextError::FirstLineTooLong {
             line: head.lines + 1,
@@ -396,8 +402,36 @@ impl<'a> Rows<'a> {
             let note = zero.unwrap_or_else(|| {
                 "negative and above 2^63 - 1: no 64-bit integer type holds both".to_owned()
             });
-            (IdType::String, all_integers.then_some(note))
+            let note = all_integers.then_some(note);
+            (IdType::String, note.or_else(|| self.a_list_in(ids)))
         }
+    }
+
+    /// That a list of neighbours is one node: `1,2,3`, where every identifier of a column of `ids`
+    /// is a list of integers, or one of them; and `1: 2`, the start of one, where each is so.
+    fn a_list_in(self, ids: [usize; 2]) -> Option<String> {
+        let (mut are_lists, mut are_starts) = ([true; 2], [true; 2]);
+        let (mut list, mut start) = (None, None);
+        self.each(ids, |k, id| {
+            let numbers = list_of_integers(id);
+            are_lists[k] &= numbers.is_some();
+            // Two may be a number and its decimals.
+            if numbers.is_some_and(|numbers| numbers > 2) {
+                list.get_or_insert((k, id));
+            }
+            let is_start = find(b':', id).is_some_and(|at| {
+                is_digits(&id[..at]) && id.get(at + 1).is_some_and(|&b| is_blank(b))
+            });
+            are_starts[k] &= is_start;
+            start.get_or_insert((k, id));
+        });
+        let (list, start) = (
+            list.filter(|&(k, _)| are_lists[k]),
+            start.filter(|&(k, _)| are_starts[k]),
+        );
+        let (_, id): (usize, &[u8]) = list.or(start)?;
+        let id = String::from_utf8_lossy(&id[..id.len().min(EXCERPT)]);
+        Some(format!("{id} is one node, and no list of nodes"))
     }
 
     /// Whether two types of node may have identifiers of the columns `ids` in common, read as
@@ -571,6 +605,10 @@ struct Read {
     /// Whether it can separate the columns: more than half of the records have two or more, and
     /// none of the first two ends [inside a bracket](cuts_a_bracket).
     can: bool,
+    /// Whether it could but for the brackets.
+    is_in_brackets: bool,
+    /// Whether it is a tab [after another mark](follows_a_mark) in every record.
+    follows_a_mark: bool,
     /// The columns of the first record; 0 for a malformed one.
     first: usize,
     /// Whether it makes a table: more than half of the records have as many columns as the
@@ -601,14 +639,19 @@ impl Read {
         };
         let first = counts.iter().flatten().next().copied().unwrap_or(0);
         let under_first = counts.get(1).copied().flatten();
-        let separated = (lines.iter().zip(&counts))
-            .filter(|(line, count)| {
-                count.is_some_and(|c| c > 1) && !cuts_a_bracket(line.text, mark)
-            })
-            .count();
+        let (mut separated, mut cut) = (0, 0);
+        for (line, count) in lines.iter().zip(&counts) {
+            if count.is_some_and(|columns| columns > 1) {
+                separated += 1;
+                cut += usize::from(cuts_a_bracket(line.text, mark));
+            }
+        }
+        let is_most = |records: usize| 2 * records > lines.len();
         Self {
             mark,
-            can: 2 * separated > lines.len(),
+            can: is_most(separated - cut),
+            is_in_brackets: is_most(separated) && !is_most(separated - cut),
+            follows_a_mark: mark == Some(b'\t') && lines.iter().all(|l| follows_a_mark(l.text)),
             first: counts.first().copied().flatten().unwrap_or(0),
             is_table: has_most(&counts, first),
             is_whole: first > 1 && counts.iter().all(|&columns| columns == Some(first)),
@@ -617,11 +660,24 @@ impl Read {
             names_ends: (lines.first()).is_some_and(|line| names_ends(line.text, mark)),
         }
     }
+
+    /// The most columns of the first two records.
+    fn columns(&self) -> usize {
+        self.first.max(self.under_first.unwrap_or_default())
+    }
+}
+
+/// Why no separator is taken.
+enum NoSeparator<'a> {
+    /// These can be it, and no sign tells one of them from the others.
+    Several(Vec<Delimiter>),
+    /// Those that could are in brackets, as in this record: `(1, 2)`.
+    InBrackets(Line<'a>),
 }
 
 /// The separator of a text among `separators`, and its first records with it, as `records`
 /// gives them: the only mark that can separate them ([`Read::can`]), else blanks. A malformed row
-/// changes neither: it is reported.
+/// changes neither: it is reported. A tab [after another mark](follows_a_mark) is a blank of it.
 ///
 /// Between two marks, or a mark and blanks, the text must show which one it is, or a wrong graph
 /// would come out with nothing said. One of these signs is enough, when it holds for one mark
@@ -648,27 +704,37 @@ impl Read {
 /// Blanks are in values too, and a tab is one of them. So they count beside a mark only where
 /// they make a table and no tab does: with a sign, or when no mark makes one.
 ///
+/// Of the marks that no sign tells apart, one that gives fewer columns than the last that is
+/// `asked` for by its position is not it.
+///
 /// The records of one separator are there at once, and no ledger holds them.
 ///
 /// # Errors
 ///
-/// The separators that can be it, when no sign tells one of them from the others.
+/// Why none is taken.
 fn settle_delimiter<'a>(
     separators: impl Iterator<Item = Option<u8>> + Clone,
     records: impl Fn(Option<u8>) -> Vec<Line<'a>>,
     names_ends: impl Fn(&[u8], Option<u8>) -> bool,
-    ends: [usize; 2],
-) -> Result<(Option<u8>, Vec<Line<'a>>), Vec<Delimiter>> {
+    (ends, asked): ([usize; 2], usize),
+) -> Result<(Option<u8>, Vec<Line<'a>>), NoSeparator<'a>> {
     let mut one = separators.clone();
     if let (Some(only), None) = (one.next(), one.next()) {
         return Ok((only, records(only)));
     }
     let read = |mark| Read::new(mark, &records(mark), &names_ends, ends);
-    let all: Vec<Read> = separators.filter(Option::is_some).map(read).collect();
+    let all: Vec<Read> = (separators.filter(Option::is_some).map(read))
+        .filter(|read| !read.follows_a_mark)
+        .collect();
     let in_first = all.iter().filter(|read| read.first > 1).count();
     let marks: Vec<&Read> = all.iter().filter(|read| read.can).collect();
     let has_tabs = (marks.iter()).any(|read| read.mark == Some(b'\t') && read.is_table);
-    let blanks = Some(read(None)).filter(|blanks| blanks.is_table && !has_tabs);
+    let blanks = read(None);
+    // What is looked at where nothing can separate them.
+    let in_brackets = (all.iter().chain([&blanks]))
+        .find(|read| read.is_in_brackets && !blanks.can)
+        .map(|read| read.mark);
+    let blanks = Some(blanks).filter(|blanks| blanks.can && blanks.is_table && !has_tabs);
     let has_commas = marks.iter().any(|read| read.mark == Some(b','));
     let has_only_commas = marks.iter().all(|read| read.mark == Some(b','));
     let by_blanks = blanks.as_ref().map_or(Vec::new(), |_| records(None));
@@ -706,18 +772,24 @@ fn settle_delimiter<'a>(
             let has_table = marks.iter().any(|read| read.is_table);
             let has_sign = |read: &&Read| is_strong(&read) || is_weak(&read);
             let can_be = |read: &&Read| read.mark.is_some() || !has_table || has_sign(read);
-            let can: Vec<_> = both
-                .into_iter()
-                .filter(can_be)
-                .map(|read| read.mark)
-                .collect();
-            match can[..] {
-                [] => None,
-                [one] => one,
+            let mut can: Vec<&Read> = both.into_iter().filter(can_be).collect();
+            let has_asked = |read: &&Read| read.columns() >= asked;
+            if can.iter().all(|read| read.mark.is_some()) && can.iter().any(has_asked) {
+                can.retain(has_asked);
+            }
+            match (&can[..], in_brackets) {
+                ([], Some(mark)) => {
+                    let mut lines = records(mark).into_iter();
+                    let line = lines.find(|line| cuts_a_bracket(line.text, mark));
+                    return Err(NoSeparator::InBrackets(line.expect("some are in brackets")));
+                }
+                ([], None) => None,
+                ([one], _) => one.mark,
                 _ => {
                     let named =
                         |mark: Option<u8>| mark.map_or(Delimiter::Whitespace, Delimiter::Byte);
-                    return Err(can.into_iter().map(named).collect());
+                    let marks = can.into_iter().map(|read| named(read.mark));
+                    return Err(NoSeparator::Several(marks.collect()));
                 }
             }
         }
@@ -725,22 +797,42 @@ fn settle_delimiter<'a>(
     Ok((settled, records(settled)))
 }
 
-/// Whether one of the first two fields of `line` ends inside a bracket that is closed after it: no
-/// table has such a name, and `1 2 {'weight': 3, 'year': 2020}`, as `NetworkX` writes it, is no
-/// row of the comma.
+/// Whether another mark is right before the first tab of `line`: `1,<tab>2`, as a program prints
+/// `"%d,\t%d"`.
+fn follows_a_mark(line: &[u8]) -> bool {
+    let before = find(b'\t', line).map(|at| line[..at].trim_ascii_end());
+    before.is_some_and(|name| matches!(name.last(), Some(b',' | b';' | b'|')))
+}
+
+/// Whether one of the first two fields of `line` ends inside a bracket, or a text in quotes, that
+/// is closed after it: no table has such a name. `1 2 {'weight': 3, 'year': 2020}`, as `NetworkX`
+/// writes it, and `anna bruno "hello, world"` are no rows of the comma, and `(1, 2)` is none of
+/// blanks.
 fn cuts_a_bracket(line: &[u8], delimiter: Option<u8>) -> bool {
-    const BRACKETS: [[u8; 2]; 3] = [*b"()", *b"[]", *b"{}"];
-    let (mut at, mut cuts, mut is_open) = (0, false, [false; 3]);
+    let (mut at, mut ends) = (0, [line.len(); 2]);
     fields(line, delimiter, |field| {
-        let value = field.value(line);
-        for ([open, close], is_open) in BRACKETS.into_iter().zip(&mut is_open) {
-            let count = |mark| value.iter().filter(|&&b| b == mark).count();
-            cuts |= *is_open && value.contains(&close);
-            *is_open |= at < 2 && count(open) > count(close);
+        if let Some(end) = ends.get_mut(at) {
+            *end = field.past(line);
         }
         at += 1;
     });
-    cuts
+    let (mut within, mut at_ends) = (Within::default(), [None::<Within>; 2]);
+    for (at, &b) in line.iter().enumerate() {
+        for (end, at_end) in ends.iter().zip(&mut at_ends) {
+            if *end == at {
+                *at_end = Some(within);
+            }
+        }
+        within.pass(b);
+        if at_ends
+            .iter()
+            .flatten()
+            .any(|at_end| at_end.is_left_at(&within))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Whether `line`, separated by blanks, has an integer at both `ends`, and another field.
@@ -751,6 +843,20 @@ fn has_integer_ends(line: &[u8], ends: [usize; 2]) -> bool {
         columns += 1;
     });
     integers == 2 && columns > 2
+}
+
+/// How many integers `id` is a list of, `1,2,3`; `None` for no list, and for `1,234,567`, which may
+/// be one number.
+fn list_of_integers(id: &[u8]) -> Option<usize> {
+    let (mut numbers, mut of_three) = (0, true);
+    for number in id.split(|&b| b == b',') {
+        if !is_digits(number) {
+            return None;
+        }
+        of_three &= numbers == 0 || number.len() == 3;
+        numbers += 1;
+    }
+    (numbers == 1 || !of_three).then_some(numbers)
 }
 
 /// Whether `line` has only digits and blanks before a comma.
@@ -782,6 +888,22 @@ fn has_carriage_return(sample: &[u8]) -> bool {
         quoted ^= b == b'"';
         b == b'\r' && !quoted
     })
+}
+
+/// The last of the positions, from 1, that `options` ask for; 0 without one.
+fn last_asked_for(options: &TextOptions) -> usize {
+    let one = [
+        &options.source,
+        &options.target,
+        &options.weight,
+        &options.time,
+        &options.kind,
+    ];
+    let asked = one.into_iter().flatten().chain(&options.extra);
+    asked
+        .filter_map(|name| position(name))
+        .max()
+        .unwrap_or_default()
 }
 
 /// The columns that `options` ask for, of a line of `columns` fields: the names of those asked

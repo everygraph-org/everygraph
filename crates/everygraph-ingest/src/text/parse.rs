@@ -157,6 +157,12 @@ pub(super) struct Field {
 }
 
 impl Field {
+    /// The place after it in `line`, and after the quote that closes a cell.
+    pub(super) fn past(self, line: &[u8]) -> usize {
+        let is_cell = self.start > 0 && line[self.start - 1] == b'"';
+        self.end + usize::from(is_cell)
+    }
+
     /// The bytes of the field; `""` stands for `"` in one that is [`escaped`](Self::escaped).
     pub(super) fn value(self, line: &[u8]) -> &[u8] {
         &line[self.start..self.end]
@@ -290,15 +296,59 @@ fn are_braced(rest: &[u8]) -> bool {
     let Some(inner) = rest.trim_ascii_end().strip_suffix(b"}") else {
         return false;
     };
-    let mut depth = 0_usize;
-    inner.iter().all(|b| {
-        match b {
-            b'{' => depth += 1,
-            b'}' => depth = depth.saturating_sub(1),
-            _ => {}
-        }
-        depth > 0
+    let mut within = Within::default();
+    inner.iter().all(|&b| {
+        within.pass(b);
+        within.brackets[Within::BRACES] > 0
     })
+}
+
+/// What a place of a line is within: brackets, and a text in quotes. A bracket in quotes is text.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Within {
+    /// How many of each kind of [`KINDS`](Self::KINDS) are open.
+    pub(super) brackets: [usize; 3],
+    /// The quote that ends the text.
+    pub(super) quote: Option<u8>,
+    /// The byte before is a `\` in a text of a program.
+    is_escaped: bool,
+    before: Option<u8>,
+}
+
+impl Within {
+    const KINDS: [[u8; 2]; 3] = [*b"()", *b"[]", *b"{}"];
+    const BRACES: usize = 2;
+
+    /// Goes past the byte `b`. A quote opens a text where no word goes on (`5"` and `it's` have
+    /// none), `'` only in brackets, where a program writes its texts so.
+    pub(super) fn pass(&mut self, b: u8) {
+        let in_brackets = self.brackets.iter().any(|&open| open > 0);
+        let in_word = |b: u8| b.is_ascii_alphanumeric() || !b.is_ascii();
+        match self.quote {
+            Some(_) if take(&mut self.is_escaped) => {}
+            Some(_) if b == b'\\' && in_brackets => self.is_escaped = true,
+            Some(quote) => self.quote = Some(quote).filter(|&quote| b != quote),
+            None if b == b'"' || b == b'\'' && in_brackets => {
+                self.quote = (!self.before.is_some_and(in_word)).then_some(b);
+            }
+            None => {
+                for ([open, close], count) in Self::KINDS.into_iter().zip(&mut self.brackets) {
+                    if b == open {
+                        *count += 1;
+                    } else if b == close {
+                        *count = count.saturating_sub(1);
+                    }
+                }
+            }
+        }
+        self.before = Some(b);
+    }
+
+    /// Whether one that is open here was closed at `later`, a place after it.
+    pub(super) fn is_left_at(&self, later: &Self) -> bool {
+        self.quote.is_some() && later.quote.is_none()
+            || (self.brackets.iter().zip(&later.brackets)).any(|(here, later)| later < here)
+    }
 }
 
 /// A decimal integer below 2^64.

@@ -174,9 +174,12 @@ that reads it. A line `sep=;`, which Excel writes for itself, says the separator
 **The fields of a line** are separated by the mark that the caller gives (`separator=` /
 `--separator`: a character, `tab` or `space`), else by the one of tab, comma, semicolon and `|`
 that can separate them: it gives more than half of the first lines two fields or more, and none of
-the first two ends inside a bracket that is closed after it. Where none can, they are separated by
-runs of blanks, and then those at the ends of a line are no field. A file whose first line is one
-of KONECT (`% sym`, `% asym`, `% bip`) is separated by blanks and tabs, whatever else it holds.
+the first two ends inside a bracket that is closed after it, or inside a text in quotes that starts
+after a blank (`anna bruno "hello, world"`). A tab right after another mark in every line is a blank
+of that mark (`1,<tab>2`). Where none can, they are separated by runs of blanks, and then those at
+the ends of a line are no field. Where blanks are inside brackets too, the file is refused:
+`(1, 2)`, as Python prints a pair, `Boston (MA, USA),Portland (OR, USA)`. A file whose first line is
+one of KONECT (`% sym`, `% asym`, `% bip`) is separated by blanks and tabs, whatever else it holds.
 
 Where two marks or more can, or a mark and blanks, one is taken only by a sign, and else the file
 is refused, with every one of them: a refusal costs one more command, and the wrong mark makes a
@@ -208,15 +211,28 @@ would then choose it. Blanks are in names too, so they count beside a mark only 
 line and more than half of the lines have one number of fields between them, and no tab does the
 same: with a sign, or where no mark does that.
 
-Two forms are read wrongly, with nothing said but the first row in the summary: `anna bruno a,b`
-in every row without a header is split at the comma, and a tab after another mark (`1,<tab>2`) is
-the one that is taken, so that the mark stays in the name. `separator=` reads both.
+Of the marks that no sign tells apart, one that gives fewer fields than the last column that the
+caller asks for by its position is not it: `--weight 3` over `payer;payee;amount, EUR`.
+
+Four forms are read wrongly, with nothing said but the first row in the summary, since another
+table has the same form:
+
+- `anna bruno a,b`, one comma in every row and no header, is split at the comma, as
+  `Anna Rossi,Bruno Verdi` is;
+- `12 5 Main St,45`, names that start with two integers, is split at the blanks, as `1 2 a,b` is;
+- a title with as many commas as every row has, `Network, December, 2026`, over rows separated by
+  another mark and without a header, makes the comma the mark;
+- `New York Los Angeles {'w': 1}`, names with blanks in them between blanks, has five fields.
+
+`separator=` reads the first two, and `skip_lines=` the third. Nothing reads the last.
 
 Between blanks, a last field that starts with `{` goes on to the `}` that ends its line: NetworkX
 writes the attributes of an edge so (`1 2 {'weight': 3, 'year': 2020}`), as many as that edge has.
+A bracket in a text in quotes there, `{'note': 'a } b'}`, is text.
 
 Every row has as many fields as the header, or without one as the first row; a list of neighbours
-(`a,b,c`, `b,c`) has rows of different lengths, and is refused for that.
+(`a,b,c`, `b,c`) has rows of different lengths, and is refused for that. A list in one field
+(`0<tab>1,2,3`) is one node, and the summary says so.
 
 A field between two quotes is what is between them, with `""` for a quote, any separator and any
 line end: a note of several lines is one field of one row, wherever the file is divided for the
