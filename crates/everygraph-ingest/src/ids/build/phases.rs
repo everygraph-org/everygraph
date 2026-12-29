@@ -211,7 +211,7 @@ impl<'a, Sc: Scratch> Distinct<'a, Sc> {
             + size_of::<Splitter<'_>>()
             + 3 * 8;
         debug_assert!(per_bucket <= WRITE_BUFFER + BUCKET_SMALL);
-        let _bucket_buffers = Reservation::new(
+        let mut bucket_buffers = Reservation::new(
             self.accountant,
             "id dictionary write buffers",
             buckets * widen(per_bucket),
@@ -286,6 +286,7 @@ impl<'a, Sc: Scratch> Distinct<'a, Sc> {
         for spill in bucket_spills {
             bucket_sources.push(spill.seal(self.scratch)?);
         }
+        bucket_buffers.shrink_to(buckets * widen(per_bucket - WRITE_BUFFER));
         let mut bucket_base = Vec::with_capacity(bucket_count);
         let mut acc = 0_u64;
         for c in &bucket_counts {
@@ -436,9 +437,9 @@ impl<'a, Sc: Scratch> Distinct<'a, Sc> {
         }
         drop(window);
         credit.give(widen(READ_WINDOW));
-        // Everything else the task holds, now that its keys are known: the hashes by
-        // part, the solver's working memory for the largest part, the solved parts,
-        // and the records for phase C — each allocated at its exact size.
+        // Everything else the task holds, now that its keys are known: the solved parts, and
+        // the hashes by part with the solver's working memory for the largest part, then in
+        // their place the records for phase C — each allocated at its exact size.
         let parts_per_unit = 1_usize << (part_bits - unit_bits);
         let part_of = |h: KeyHash| top_bits(h.hi, part_bits) - (unit << (part_bits - unit_bits));
         let mut part_sizes = vec![0_u32; parts_per_unit];
@@ -452,13 +453,12 @@ impl<'a, Sc: Scratch> Distinct<'a, Sc> {
         let largest = part_sizes.iter().copied().max().unwrap_or(0);
         let parts_bytes: u64 = part_sizes.iter().map(|&p| Part::bytes_for(p)).sum();
         let hashes = part_sizes.iter().map(|&p| u64::from(p) * HASH);
-        let records = bucket_sizes.iter().map(|&s| widen(s));
-        let blocks = hashes.chain(records).map(|bytes| rounding.block(bytes));
+        let hashes: u64 = hashes.map(|bytes| rounding.block(bytes)).sum();
+        let records = bucket_sizes.iter().map(|&s| rounding.block(widen(s)));
         let lists =
             widen(parts_per_unit) * (BUF + PART_LISTS) + widen(bucket_sizes.len()) * BUCKET_LISTS;
-        credit.require(
-            blocks.sum::<u64>() + Part::solver_bytes(largest, rounding) + parts_bytes + lists,
-        )?;
+        let solving = hashes + Part::solver_bytes(largest, rounding);
+        credit.require(solving.max(records.sum()) + parts_bytes + lists)?;
         let mut by_part = part_sizes
             .iter()
             .map(|&s| buf(pages, index(u64::from(s))))

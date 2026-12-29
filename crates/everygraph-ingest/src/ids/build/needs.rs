@@ -271,10 +271,10 @@ fn range_records(key: u64, task: u64) -> u64 {
 }
 
 /// The write buffers phase C holds with phase D's ranges, `ranges` of them: one for each
-/// range and four for the sections, each with its entries in the scatter's lists, which
+/// range and at most three for the sections, each with its entries in the scatter's lists, which
 /// are fewer than a bucket's.
 fn writers(ranges: u64) -> u64 {
-    (ranges + 4) * widen(WRITE_BUFFER + BUCKET_SMALL)
+    (ranges + 3) * widen(WRITE_BUFFER + BUCKET_SMALL)
 }
 
 /// The passes of the hashed form of keys of some lengths, once the keys are collected:
@@ -377,19 +377,20 @@ impl<'a> Passes<'a> {
         // The first id of each unit, until phase C ends.
         let unit_bases =
             ((1_u64 << bits.unwrap_or(part_bits_range(keys).1).min(FINE_BITS)) + 1) * 4;
-        let held = sample
-            + buckets * widen(WRITE_BUFFER + BUCKET_SMALL)
-            + hashed_resident(keys, bits)
-            + unit_bases;
+        let held =
+            sample + buckets * widen(BUCKET_SMALL) + hashed_resident(keys, bits) + unit_bases;
+        // Until the last key is in its bucket.
+        let buffers = buckets * widen(WRITE_BUFFER);
         let (unit_keys, unit_bytes) = placed(units);
         let part_keys = u32::try_from(part_keys).unwrap_or(u32::MAX);
         let header = widen(located_header(IdOrder::FirstAppearance, None));
         let (table, growing) = KeyTable::bytes_for(unit_keys, unit_bytes);
         let blocks = |count, bytes| bytes + self.rounding.most_of(count, bytes);
-        let solved = blocks(per_unit, unit_keys * HASH)
-            + Part::solver_bytes(part_keys, self.rounding)
+        let solving =
+            blocks(per_unit, unit_keys * HASH) + Part::solver_bytes(part_keys, self.rounding);
+        let sent = blocks(buckets + 1, unit_keys * header + unit_bytes);
+        let solved = solving.max(sent)
             + per_unit * Part::bytes_for(part_keys)
-            + blocks(buckets + 1, unit_keys * header + unit_bytes)
             + per_unit * (BUF + PART_LISTS)
             + (buckets + 1) * BUCKET_LISTS
             + widen(UNIT_ENTRY);
@@ -407,7 +408,7 @@ impl<'a> Passes<'a> {
         let bucket = [records, bucket_keys, keys, bucket_keys];
         let bucket = bucket_bytes(bucket, ranges, self.rounding);
         finish
-            .max(held + unit)
+            .max(held + buffers + unit)
             .max(held + writers(ranges) + bucket.max(self.range(range_keys)))
     }
 

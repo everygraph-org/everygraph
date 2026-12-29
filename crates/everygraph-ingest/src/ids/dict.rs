@@ -232,7 +232,7 @@ pub(crate) struct SectionWriters<'a, W: std::io::Write> {
     pub(crate) key_offsets: Option<Spill<W>>,
     /// What phase D fills.
     pub(crate) slot_to_id: Option<Spill<W>>,
-    /// The write buffers of the writers above and of the ones `finish` makes.
+    /// The write buffers of the writers above.
     _buffers: Option<Reservation<'a>>,
 }
 
@@ -242,10 +242,11 @@ impl<'a, W: std::io::Write + Send> SectionWriters<'a, W> {
         accountant: &'a dyn MemoryAccountant,
         width: Option<usize>,
     ) -> Result<Self, DictionaryError> {
+        let writers = 2 + usize::from(width.is_none());
         let buffers = Reservation::new(
             accountant,
             "id dictionary write buffers",
-            widen(4 * WRITE_BUFFER),
+            widen(writers * WRITE_BUFFER),
         )?;
         let spill = || Spill::new(scratch, "id dictionary section");
         let mut w = Self {

@@ -198,6 +198,29 @@ impl KeySource for Long {
     }
 }
 
+/// `n` keys of `width` bytes, each once.
+struct Each {
+    n: u64,
+    width: usize,
+}
+
+impl KeySource for Each {
+    fn column(&self) -> IdColumnType {
+        IdColumnType::Utf8
+    }
+    fn chunks(&self) -> usize {
+        usize::try_from(self.n.div_ceil(1 << 14)).unwrap()
+    }
+    fn read_chunk(&self, chunk: usize, f: &mut Batches<'_>) -> Result<(), DictionaryError> {
+        let start = widen(chunk) << 14;
+        for i in start..(start + (1 << 14)).min(self.n) {
+            let key = format!("u{i:0>digits$}", digits = self.width - 1);
+            f(i, &[one(key.as_bytes(), &key.len())])?;
+        }
+        Ok(())
+    }
+}
+
 /// The largest pages of a system that Everygraph runs on: a block of 128 KiB or more holds
 /// whole ones.
 fn large_pages() -> Rounding {
@@ -249,9 +272,10 @@ fn untracked_in_dictionary(source: &dyn KeySource, budget: u64) -> Vec<(&'static
 }
 
 /// Every reservation of a dictionary build covers its heap, its blocks as whole pages: the
-/// heap held beyond the ledger stays within a few KiB at every allocation, in every phase, on short keys
-/// (more than 2^20 of them, spilled, and 2^17 of them, renumbered in one range), on keys up to one byte above the longest allowed
-/// and on fixed-width keys; on integers the bitmap holds, as bitmaps (from 0, kept),
+/// heap held beyond the ledger stays within a few KiB at every allocation, in every phase, on
+/// short keys (one more than 2^20 of them, spilled, for which the set of the ids that a
+/// renumbering has seen is just above a whole page, and 2^17 of them, renumbered in one range),
+/// on keys up to one byte above the longest allowed and on fixed-width keys; on integers the bitmap holds, as bitmaps (from 0, kept),
 /// as tables (1,000 apart) and as one table and one group a key (2^25 apart), both
 /// hashed from it; and so do the prefix index, the look-ups, the check of every key and
 /// the renumbering that follow.
@@ -279,14 +303,17 @@ fn every_reservation_of_a_dictionary_covers_its_heap() {
     let utf8 = IdColumnType::Utf8;
     let integers = |n, make| source(IdColumnType::UInt { bits: 64 }, n, make);
     let cases = [
-        (
-            "short",
-            source(utf8, (1 << 20) + (1 << 16), short),
-            48 << 20,
-        ),
         // Few enough to renumber in one range, whose records are mostly heads.
         ("few short", source(utf8, 1 << 17, short), 256 << 20),
         ("long", Box::new(Long::new(600)), 64 << 20),
+        (
+            "short",
+            Box::new(Each {
+                n: (1 << 20) + 1,
+                width: 8,
+            }),
+            48 << 20,
+        ),
         ("url", source(utf8, 200_000, url), 48 << 20),
         ("hex", source(utf8, 200_000, hex), 16 << 20),
         (
@@ -324,6 +351,37 @@ fn every_reservation_of_a_dictionary_covers_its_heap() {
                 .filter(|p| p.1 > if p.0 == SET.0 { SET.1 } else { UNRESERVED })
                 .map(|p| format!("{name}: {} B beyond the ledger in {:?}", p.1, p.0)),
         );
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// A task of each phase of a build reserves each of its blocks as whole pages: the one that
+/// solves the hash function of the keys and sends them to a bucket, and the one that puts the
+/// bucket in order. One thread builds from 2^14 + 1 keys, for one task of each phase, whose
+/// blocks are all just above a whole page: one that is reserved as its bytes lacks near
+/// 64 KiB. Short keys take the most while the function is solved, longer ones in the bucket.
+#[test]
+fn a_task_of_each_phase_reserves_its_blocks_as_pages() {
+    let _alone = alone();
+    /// The small vectors of the control flow.
+    const UNRESERVED: u64 = 8 << 10;
+
+    if cfg!(miri) {
+        return;
+    }
+    let mut failures = Vec::new();
+    for width in [12, 64] {
+        let source = Each {
+            n: (1 << 14) + 1,
+            width,
+        };
+        let phases = counting::in_pages(large_pages(), || {
+            counting::scope(NonZeroUsize::MIN, || {
+                untracked_in_dictionary(&source, 256 << 20)
+            })
+        });
+        let beyond = phases.iter().filter(|p| p.1 > UNRESERVED);
+        failures.extend(beyond.map(|p| format!("{width}: {} B in {:?}", p.1, p.0)));
     }
     assert!(failures.is_empty(), "{failures:#?}");
 }
