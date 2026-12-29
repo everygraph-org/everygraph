@@ -322,6 +322,7 @@ impl Settled {
     pub(crate) fn of(e: &TextError) -> Option<Self> {
         let (TextError::FractionOfTime { layout, .. }
         | TextError::OtherDates { layout, .. }
+        | TextError::NameLeftOut { layout, .. }
         | TextError::UnclearNumbers { layout, .. }) = e
         else {
             return None;

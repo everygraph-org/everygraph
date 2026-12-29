@@ -118,9 +118,14 @@ pub(super) fn position(asked: &str) -> Option<usize> {
     asked.parse().ok().filter(|&p| digits && p > 0)
 }
 
-/// Whether a header's `name` names nothing.
+/// Whether a header's `name` names nothing: it is empty, or `Unnamed: 0`, `Unnamed: 0.1`, as
+/// pandas calls a column without a name when it writes again a table that it read.
 pub(super) fn has_no_name(name: &str) -> bool {
-    name.trim().is_empty()
+    let name = name.trim();
+    let of_pandas = name.strip_prefix("Unnamed: ").is_some_and(|place| {
+        !place.is_empty() && place.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+    });
+    name.is_empty() || of_pandas
 }
 
 /// How the source and target fields are read.
@@ -525,7 +530,7 @@ impl Layout {
 /// [`Layout::column_name`] of a text with the names `header`.
 pub(crate) fn column_name(header: Option<&[String]>, index: usize) -> String {
     match header.and_then(|names| names.get(index)) {
-        Some(name) if !has_no_name(name) && name.len() <= MAX_NAME_BYTES => name.clone(),
+        Some(name) if !name.trim().is_empty() && name.len() <= MAX_NAME_BYTES => name.clone(),
         _ => format!("column {}", index + 1),
     }
 }

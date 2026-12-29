@@ -407,6 +407,34 @@ impl<'a> Read<'a> {
         Some((lines, Way::new(&command, &asked.again(), &note)))
     }
 
+    /// The way that reads the rows under a header without it, by the positions that the columns
+    /// have in `layout`: the first field of each row is its name.
+    fn by_position(&self, layout: &Layout) -> Option<Way> {
+        let lines = self.asked.text.skip_lines + 1;
+        let place = |at: usize| Some((at + 1).to_string());
+        let (asked, _) = self.table_of(|asked| {
+            let text = &mut asked.text;
+            (text.skip_lines, text.header) = (lines, Header::Absent);
+            (text.source, text.target) = (place(layout.source), place(layout.target));
+            text.weight = layout.weight.and_then(place);
+            text.time = layout.time.and_then(place);
+        })?;
+        let columns = [
+            ("source", &asked.text.source),
+            ("target", &asked.text.target),
+            ("weight", &asked.text.weight),
+            ("time", &asked.text.time),
+        ];
+        let columns = columns
+            .into_iter()
+            .filter_map(|(name, at)| Some(column_option(name, at.as_ref()?).1));
+        let header = header_option(false, Surface::Command).to_owned();
+        let options = [format!("--skip-lines {lines}"), header];
+        let command: Vec<_> = options.into_iter().chain(columns).collect();
+        let note = "if the first field of each row is its name";
+        Some(Way::new(&command.join(" "), &asked.again(), note))
+    }
+
     /// The ways past a first line that is a title of rows: one where what is under it says whether
     /// it names the columns, else one for each answer (`from;to;2025;2026`).
     fn below_first_line(&self) -> Vec<Way> {
@@ -766,6 +794,15 @@ impl<'a> Read<'a> {
                 }
                 self.cannot(e).key("reason", e.to_string()).ways(ways)
             }
+            TextError::NameLeftOut {
+                may_be_rows,
+                layout,
+            } => {
+                let rows = may_be_rows.then(|| self.by_position(layout)).flatten();
+                let name = Way::phrase("give each column a name in the first line", "");
+                (self.cannot(e).key("reason", e.to_string()))
+                    .ways(rows.into_iter().chain([name]).collect())
+            }
             TextError::UnitOfDates { column } => {
                 let unit = self.asked.text.time_unit.map(unit_option);
                 let left = unit.map(|(python, command)| leave_out(&command, &python));
@@ -790,7 +827,13 @@ impl<'a> Read<'a> {
                     n => format!("give a position from 1 to {n}"),
                 };
                 let ways = match columns {
-                    1 => self.other_table(false),
+                    1 => {
+                        let table = self.other_table(false);
+                        match table.is_empty() {
+                            true => self.below_first_line(),
+                            false => table,
+                        }
+                    }
                     _ => Vec::new(),
                 };
                 self.cannot(e)

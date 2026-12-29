@@ -4,7 +4,7 @@
 
 use super::format::Format;
 use super::head::{DELIMITERS, Head, count};
-use super::header::{first_line, names_ends, source_and_target, under_title};
+use super::header::{Unnamed, first_line, names_ends, source_and_target, under_title, unnamed};
 use super::number::{Numbers, Unclear};
 use super::options::{column_at, column_name, position};
 use super::output::leading_zero;
@@ -161,9 +161,23 @@ pub(super) fn detect(
             line: head.lines + widen(lines[at].index) + 1,
         });
     }
-    let header = has_header
+    let left_out = (options.header != Header::Absent && !two_kinds)
+        .then(|| unnamed(lines.iter().map(|line| line.text), delimiter, has_header))
+        .flatten();
+    let (has_header, first_line) = match left_out {
+        Some(_) if !has_header => (true, FirstLine::Sure),
+        _ => (has_header, first_line),
+    };
+    let mut header = has_header
         .then(|| names(lines[0].text, delimiter, hold))
         .transpose()?;
+    if let (Some(names), Some(left_out)) = (&mut header, left_out) {
+        let at = match left_out {
+            Unnamed::Last => names.len(),
+            Unnamed::RowNumbers | Unnamed::Unclear { .. } => 0,
+        };
+        names.insert(at, String::new());
+    }
     let end = (ROWS + usize::from(has_header)).min(lines.len());
     let rows = Rows {
         lines: &lines[usize::from(has_header)..end],
@@ -269,6 +283,20 @@ pub(super) fn detect(
     };
     layout.one_set =
         !layout.names_direction() && digits.is_none() && rows.may_share_ids(ids_at, ids);
+    // With the numbers of the rows first, the end of an edge is no weight and no time: then the
+    // last column is the one without a name, `from to` over `1 2 0.5`.
+    let has_ends = !ids_at.into_iter().any(|at| rows.is_measured(at));
+    let may_be_rows = match left_out {
+        Some(Unnamed::Unclear { may_be_rows }) => Some(may_be_rows && has_ends),
+        Some(Unnamed::RowNumbers) if !has_ends => Some(false),
+        _ => None,
+    };
+    if let Some(may_be_rows) = may_be_rows {
+        return Err(TextError::NameLeftOut {
+            may_be_rows,
+            layout: Box::new(layout),
+        });
+    }
     let line_of = |index: usize| head_lines + widen(index) + 1;
     let text = |value: &[u8]| String::from_utf8_lossy(value).into_owned();
     if let Some(at) = weight {
@@ -446,6 +474,18 @@ impl<'a> Rows<'a> {
             }
             _ => true,
         }
+    }
+
+    /// Whether every value of the column `at` is a number with a fraction, or a date.
+    fn is_measured(self, at: usize) -> bool {
+        let is_so = |value: &[u8]| {
+            let is_integer = decimal_id(value).is_some() || signed(value, false).is_ok();
+            let is_number = Numbers::is_one(value) && !is_digits(value) && !is_integer;
+            is_number || matches!(written(value), Some(Written::Date | Written::Fraction))
+        };
+        let mut values = self.column(at);
+        values.retain(|(_, value)| !value.is_empty());
+        !values.is_empty() && values.iter().all(|(_, value)| is_so(value))
     }
 
     /// The values of the column `at`, each with the place of its row's line.

@@ -128,8 +128,9 @@ Every other kind of identifier is in the order in which the input first names it
 
 - When neither is asked for, they are the first pair of the list of § 2.2 that the names hold, the
   whole names before those that go on; else the first two that have a name. A column without a name,
-  as the index that `to_csv()` of pandas writes first, is an end only when it is asked for by
-  its position. In a table without a header every column counts.
+  as the index that `to_csv()` of pandas writes first, or `Unnamed: 0`, as pandas calls it when it
+  writes that table again, is an end only when it is asked for. In a table without a header every
+  column counts.
 - A column asked for in another role (the weight, the time, the edge type, one to keep) is left
   out of these: with `user,time,item`, `--time time` reads `user` and `item`.
 - When only one of the two is asked for, the other is its counterpart in the pair of names that

@@ -468,6 +468,14 @@ pub enum TextError {
         /// The line that names them all, from 1.
         line: u64,
     },
+    /// The first line names one column fewer than each row has fields: the one that is left out
+    /// is the first, whose fields are then the names of the rows, or it is another.
+    NameLeftOut {
+        /// Whether it may be the first.
+        may_be_rows: bool,
+        /// How the text is read when it is the first, which has an empty name there.
+        layout: Box<Layout>,
+    },
     /// Fewer than two of so many columns are left for the source and the target: the others
     /// were asked for in another role.
     NoColumnLeft(usize),
@@ -545,6 +553,12 @@ impl fmt::Display for TextError {
             } => write!(
                 f,
                 "its first line names {named} of {columns} columns, and line {line} all of them"
+            ),
+            Self::NameLeftOut { layout, .. } => write!(
+                f,
+                "its first line names {} columns, and each row has {} fields",
+                layout.columns - 1,
+                layout.columns
             ),
             Self::NoColumnLeft(columns) => f.write_str(&no_column_left(*columns)),
             Self::SameColumn(name) => f.write_str(&same_column(name)),
