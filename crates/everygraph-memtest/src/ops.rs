@@ -219,6 +219,27 @@ impl Input {
         everygraph_core::ledger_within(budget, op.threads().get(), self.files(op))
     }
 
+    /// The ledger of `op` in a process whose budget is `budget` bytes (`None`: no limit), and
+    /// the process's root. The operation runs as every call does, inside the root, on a claim
+    /// of its whole ledger and of its part of the reserve, so that its reservations take the
+    /// claim's path (`Budget::within`).
+    ///
+    /// # Panics
+    ///
+    /// Never: the root is made for the claim.
+    #[must_use]
+    pub fn admit(&self, op: Op, budget: Option<u64>) -> (Arc<Budget>, Arc<Ledger>) {
+        let limit = budget.map_or(u64::MAX, |b| self.ledger_within(b, op));
+        let claim = budget.map_or(Claim::from(0), |b| Claim {
+            ledger: limit,
+            reserve: b.saturating_sub(PROCESS_RESERVE + limit),
+        });
+        let room = budget.map_or(u64::MAX, |_| claim.ledger + claim.reserve);
+        let root = Arc::new(Budget::new(room).with_pages(everygraph_io::PAGES));
+        let call = Budget::within(&root, limit, claim).expect("the root holds the claim");
+        (root, Arc::new(Ledger::over(call)))
+    }
+
     /// The graph file that `op` reads through its map.
     fn files(&self, op: Op) -> FileBytes {
         FileBytes::mapped(self.graph_of(op).map.len())
@@ -838,10 +859,8 @@ impl Op {
         };
         let system = everygraph_io::SystemMemoryProbe::new().probe();
         let system = system.expect("the system's memory");
-        let memory = Memory::from(Arc::new(
-            Budget::new(ledger).with_pages(everygraph_io::PAGES),
-        ));
-        let plan = run_call(called, regime, input, &memory, Some(system)).expect("the run");
+        let ledger = Arc::new(Ledger::new(Some(ledger), everygraph_io::PAGES, None));
+        let plan = run_call(called, regime, input, &ledger, Some(system)).expect("the run");
         plan.read_again()
     }
 
@@ -880,7 +899,7 @@ impl Op {
                     Err(e) => Err(Failure::of(matches!(e, DictionaryError::Budget(_)), e)),
                 }
             }
-            Self::Call(c, r) => run_call(c, r, input, memory, None).map(drop),
+            Self::Call(c, r) => run_call(c, r, input, ledger, None).map(drop),
             Self::Sssp(r) => {
                 let g = Graph::open(&input.graph.map, memory)
                     .map_err(|e| Failure::of(matches!(e, OpenError::Budget(_)), e))?;
@@ -1012,23 +1031,24 @@ fn plan(
     planner::plan(&call, facts, &machine, &request).map_err(other)
 }
 
-/// Runs `called` in `regime` on its graph file of `input` within `memory`, as `everygraph
-/// run` does: the graph opened in the budget, the call planned in the budget whose ledger
-/// `memory` is (refused before any work below the plan's peak), then carried out. Returns the
-/// plan.
+/// Runs `called` in `regime` on its graph file of `input` within `ledger`, as `everygraph
+/// run` does: the graph opened in it, the call planned in the budget whose ledger it is
+/// (refused before any work below the plan's peak), then carried out. Returns the plan.
 fn run_call(
     called: Called,
     regime: Regime,
     input: &Input,
-    memory: &Memory,
+    ledger: &Arc<Ledger>,
     system: Option<SystemMemory>,
 ) -> Result<planner::Plan, Failure> {
     let op = Op::Call(called, regime);
+    let memory = &Memory::from(Arc::clone(ledger));
     let file = input.graph_of(op);
     let mut g = Opened::open(file, memory)
         .map_err(|e| Failure::of(matches!(e, OpenError::Budget(_)), e))?;
     let graph = &g.graph;
     let events = events(called, graph, &mut g.facts, memory)?;
+    ledger.holds_open(g.facts.held);
     // The ledger is what is left and what the open file holds.
     let budget = input.budget_for(memory.available().saturating_add(g.facts.held), op);
     let plan = plan(called, regime, &g.facts, budget, system)?;

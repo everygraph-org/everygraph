@@ -22,7 +22,7 @@
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
-use everygraph_core::par;
+use everygraph_core::{MemoryAccountant as _, par};
 
 use everygraph_memtest::counting::Counting;
 use everygraph_memtest::graphs::{FAMILIES, Recipe, SPARSE_PATH};
@@ -442,6 +442,34 @@ fn a_long_search_finds_no_graph_where_untracked_heap_grows() {
     alone(|| {
         let dir = Dir::new("search-nightly");
         search(&[1 << 12, 1 << 14, 1 << 16], true, 200, &dir.0);
+    });
+}
+
+/// A measured run gives back what its count finds that it does not need, as every call does:
+/// the root has it for other calls. What stays claimed holds all that the run reserved. What
+/// a plan claims and may hold is beside the open graph, which a measured run has in the same
+/// ledger.
+#[test]
+fn a_measured_run_of_communities_gives_back_what_it_does_not_need() {
+    alone(|| {
+        let dir = Dir::new("trim");
+        let op = Op::named("communities on undirected/mapped").expect("communities");
+        let input = Input::prepare(&FAMILIES[0].at(1 << 14), &dir.0.join("input"));
+        let (root, ledger) = input.admit(op, Some(64 << 20));
+        assert_eq!(root.used(), root.limit(), "the call claims all");
+        op.run(&input, &ledger, &dir.0).expect("the run");
+        let (claimed, peak) = (root.used(), ledger.budget().peak());
+        eprintln!("{claimed} of {} claimed, {peak} reserved", root.limit());
+        assert!(claimed < root.limit() / 2 && peak <= claimed);
+
+        let (root, ledger) = input.admit(op, Some(64 << 20));
+        ledger.holds_open(1000);
+        ledger.trim_claim(5000.into());
+        ledger.raise_to(root.limit());
+        assert_eq!(
+            (root.used(), ledger.budget().limit()),
+            (6000, root.limit() + 1000)
+        );
     });
 }
 

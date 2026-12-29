@@ -13,7 +13,7 @@
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
-use everygraph_core::{Budget, InsufficientBudget, MemoryAccountant, MemoryKind, Pages};
+use everygraph_core::{Budget, Claim, InsufficientBudget, MemoryAccountant, MemoryKind, Pages};
 
 use crate::counting;
 
@@ -24,6 +24,7 @@ pub struct Ledger {
     fail_at: Option<u64>,
     calls: AtomicU64,
     refused: OnceLock<&'static str>,
+    open: AtomicU64,
 }
 
 impl Ledger {
@@ -34,10 +35,8 @@ impl Ledger {
     pub fn new(limit: Option<u64>, pages: Pages, fail_at: Option<u64>) -> Self {
         let budget = limit.map_or_else(Budget::unlimited, Budget::new);
         Self {
-            budget: budget.with_pages(pages),
             fail_at,
-            calls: AtomicU64::new(0),
-            refused: OnceLock::new(),
+            ..Self::over(budget.with_pages(pages))
         }
     }
 
@@ -49,7 +48,14 @@ impl Ledger {
             fail_at: None,
             calls: AtomicU64::new(0),
             refused: OnceLock::new(),
+            open: AtomicU64::new(0),
         }
+    }
+
+    /// Says that `bytes` of what this ledger holds are the open graph's. In a process the
+    /// root holds those, so the claim of a run leaves them out; here they stay beside it.
+    pub fn holds_open(&self, bytes: u64) {
+        self.open.store(bytes, Relaxed);
     }
 
     /// The budget underneath, for its peak and its report.
@@ -110,5 +116,17 @@ impl MemoryAccountant for Ledger {
 
     fn pages(&self) -> Pages {
         self.budget.pages()
+    }
+
+    fn trim_claim(&self, claim: Claim) {
+        self.budget.trim_claim(Claim {
+            ledger: claim.ledger.saturating_add(self.open.load(Relaxed)),
+            ..claim
+        });
+    }
+
+    fn raise_to(&self, bytes: u64) {
+        let bytes = bytes.saturating_add(self.open.load(Relaxed));
+        self.budget.raise_to(bytes);
     }
 }
