@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! `everygraph verify FILE [--quick | --deep] [--json]` (`docs/api-sketch.md` § 5.1). Only
-//! a file whose every byte was read, and that lost no commit, is said to be intact.
+//! a file whose every byte was read, that lost no commit and that nobody writes to, is said to
+//! be intact.
 //!
 //! The report is the command's result, intact or not, so it goes to standard output;
 //! a file that is damaged or that lost its newest commit exits with status 5. A file that
@@ -27,6 +28,7 @@ use everygraph_map::layout;
 use serde_json::{Value, json};
 
 use crate::failure::{self, Failure};
+use crate::graph::{self, Newest, has_lost};
 use crate::machine::Machine;
 use crate::output;
 use crate::render::{Style, WIDTH, count, counted, printable, size, wrap};
@@ -115,7 +117,10 @@ fn run(path: &Path, options: &Args) -> u8 {
     let checked = par::with_threads(NonZeroUsize::MIN, || check(path, depth, &memory));
     let report = match checked {
         Err(e) => return failure::threads(&e).report(options.json),
-        Ok(Ok(report)) => report,
+        Ok(Ok(report)) => match settled(path, report) {
+            Ok(report) => report,
+            Err(failure) => return failure.report(options.json),
+        },
         Ok(Err(Stop::Io(e))) => {
             return (failure::io("read", path, &e).on_existing_file()).report(options.json);
         }
@@ -175,6 +180,25 @@ fn check(path: &Path, depth: Depth, memory: &Memory) -> Result<Report, Stop> {
         check_dictionary(&file, memory, &mut report)?;
         hierarchy::check(&file, memory, &mut report).map_err(io)?;
         layout::check(&file, memory, &mut report).map_err(io)?;
+    }
+    Ok(report)
+}
+
+/// `report`, which says that the file at `path` lost its newest commit only where no commit was
+/// being written.
+fn settled(path: &Path, mut report: Report) -> Result<Report, Failure> {
+    if report.notes.is_empty() {
+        return Ok(report);
+    }
+    let newest = graph::newest(path, None)?;
+    if matches!(newest, Newest::Lost(_)) {
+        return Ok(report);
+    }
+    report.notes.clear();
+    report.lost_generation = None;
+    if newest == Newest::Unsettled {
+        report.being_written = true;
+        report.unchecked.push(graph::UNSETTLED.to_owned());
     }
     Ok(report)
 }
@@ -261,6 +285,8 @@ fn right(path: &str, depth: Depth, report: &Report, style: Style) -> String {
             // To make the file smaller would remove what is left of a lost commit.
             let what = if lost {
                 ", where the lost commit may be".to_owned()
+            } else if report.being_written {
+                String::new()
             } else {
                 let compact = command("compact", path, &[]);
                 format!(", and nothing reads; {compact} reclaims them")
@@ -279,15 +305,15 @@ fn right(path: &str, depth: Depth, report: &Report, style: Style) -> String {
     }
     let generation = report.generation.map(count).unwrap_or_default();
     let (mark, headline) = if lost {
-        let lost = match report.lost_generation {
-            Some(lost) => format!("has lost its newest commit, generation {}", count(lost)),
-            None => "may have lost its newest commit".to_owned(),
-        };
+        let lost = has_lost(report.lost_generation);
         let left = match whole {
             true => format!("generation {generation} is whole"),
             false => format!("it reads as generation {generation}"),
         };
         ("error: ", format!("{path_shown} {lost}: {left}."))
+    } else if report.being_written && whole {
+        let left = format!("Generation {generation} of {path_shown} is whole.");
+        ("ok ", left)
     } else if whole {
         ("ok ", format!("{path_shown} is intact."))
     } else {

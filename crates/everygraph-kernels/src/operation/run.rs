@@ -13,9 +13,11 @@ use crate::weights::{Extent, Weights};
 /// The lists a kernel reads, by plans of one brand: the out-lists, and the in-lists of a
 /// directed graph when the call reads them; with one weight per entry of each, when the
 /// call reads [`Representation::Events`] or [`Representation::Property`], or a reader of
-/// them, when it reads [`Representation::Values`]; the representations its entry declares;
-/// the settings the plans were made with; and the checkpoint of the run.
+/// them, when it reads [`Representation::Values`] or [`Representation::EdgeCounts`]; the
+/// representations its entry declares; the settings the plans were made with; and the
+/// checkpoint of the run.
 ///
+/// [`Representation::EdgeCounts`]: super::Representation::EdgeCounts
 /// [`Representation::Events`]: super::Representation::Events
 /// [`Representation::Property`]: super::Representation::Property
 /// [`Representation::Values`]: super::Representation::Values
@@ -40,7 +42,9 @@ pub struct KernelInput<'p, 's, 'g, S: Source> {
     /// [`Needs::loopless`]: super::Needs::loopless
     pub loopless: bool,
     /// Where the kernel reads the value of each entry of `out` and of `inn`.
-    pub values: [Option<&'p dyn EntryValues>; 2],
+    pub values: [Option<&'p dyn EntryValues<f64>>; 2],
+    /// Where it reads the number of edges of each: none where each has one.
+    pub edges: [Option<&'p dyn EntryValues<u64>>; 2],
     /// The representations that the call's entry declares: [`own`](Self::own).
     pub own: &'p [Own<'p>],
     /// How the plans cut and read, for a kernel that makes plans of its own.
@@ -49,15 +53,15 @@ pub struct KernelInput<'p, 's, 'g, S: Source> {
     pub checkpoint: &'p dyn Checkpoint,
 }
 
-/// The values of the entries of a graph's lists in a column of the edges, one per entry in
-/// node order.
-pub trait EntryValues: Sync + fmt::Debug {
+/// A value of each entry of a graph's lists, in node order: that of a column of the edges, or
+/// the number of edges.
+pub trait EntryValues<T>: Sync + fmt::Debug {
     /// Writes the values of the entries from `first` on to `out`.
     ///
     /// # Errors
     ///
     /// The column could not be read, or its reader does not fit in the budget.
-    fn read(&self, first: u64, out: &mut [f64]) -> Result<(), Error>;
+    fn read(&self, first: u64, out: &mut [T]) -> Result<(), Error>;
 }
 
 /// The checkpoint of a run (ADR 0031, step 1; `docs/ux-contract.md` P-22): the point
@@ -137,6 +141,7 @@ impl<'p, 's, 'g, S: Source> KernelInput<'p, 's, 'g, S> {
             extents: [None; 2],
             loopless: false,
             values: [None; 2],
+            edges: [None; 2],
             own: &[],
             settings: Settings::default(),
             checkpoint: &Unplanned,
@@ -185,8 +190,14 @@ impl<'p, 's, 'g, S: Source> KernelInput<'p, 's, 'g, S> {
 
     /// The same, with `values`.
     #[must_use]
-    pub fn valued(self, values: [Option<&'p dyn EntryValues>; 2]) -> Self {
+    pub fn valued(self, values: [Option<&'p dyn EntryValues<f64>>; 2]) -> Self {
         Self { values, ..self }
+    }
+
+    /// The same, with `edges`.
+    #[must_use]
+    pub fn counted(self, edges: [Option<&'p dyn EntryValues<u64>>; 2]) -> Self {
+        Self { edges, ..self }
     }
 
     /// The same, with `own`, the representations that the call's entry declares.

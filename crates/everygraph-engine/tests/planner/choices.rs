@@ -1024,11 +1024,7 @@ fn what_a_caller_takes_after_the_run_is_a_stage_of_its_own() {
     };
     let ledger = |p: &Plan| p.peak_bytes() - p.reserve();
     let alone = plan(0, 0, PLENTY);
-    let shape = Shape {
-        directed: false,
-        in_lists: false,
-    };
-    let result = op.result(shape).bytes(s.nodes());
+    let result = op.result(Shape::default()).bytes(s.nodes());
     let working = ledger(&alone) - held - result;
     assert!(working > 0 && alone.stages().iter().all(|s| s.name != "result"));
     let within = plan(working, 0, PLENTY);

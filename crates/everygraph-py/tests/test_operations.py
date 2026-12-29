@@ -62,9 +62,9 @@ def test_every_operation_of_the_registry_is_a_method_with_its_parameters_and_def
 
 def test_every_operation_runs_with_its_columns_facts_and_run(tmp_path):
     for directed in (False, True):
-        # With a weight, a result has all the columns that the listing names.
+        # With a weight and a pair that repeats, a result has all the columns that the listing names.
         path = write_edges(tmp_path / f"g{directed}.csv",
-                           [(u, f"{v},2") for u, v in [*nx.barbell_graph(5, 2).edges(), (20, 21)]],
+                           [(u, f"{v},2") for u, v in [*nx.barbell_graph(5, 2).edges(), (20, 21), (20, 21)]],
                            header="from,to,amount" if directed else "a,b,amount")
         g = eg.read(path, weight="amount", progress=False)
         # The module's allocator counts, so the read and every run say how much heap the
@@ -226,9 +226,9 @@ TOY = {
                          "flags": [],
                          "columns": [("other", "the node's other score")],
                          "directed_columns": [("other", "the node's other score")], "facts": [],
-                         "kept": [False, False]})],
+                         "kept": [False, False], "words": []})],
     "columns": [("score", "the node's score")],
-    "directed_columns": [("score", "the node's score")], "kept": [False, False],
+    "directed_columns": [("score", "the node's score")], "kept": [False, False], "words": [],
     "facts": [("rounds", "the rounds run")],
 }
 
@@ -328,12 +328,12 @@ def test_the_measures_of_top_are_those_of_the_docs(tmp_path):
     literal = re.search(r"^Measure\s*= (Literal\[.*?\])", sketch, re.M | re.S).group(1)
     measures = ast.literal_eval(re.sub(r"#.*", "", literal).removeprefix("Literal"))
     assert set(_graph._MEASURES) == set(measures)
-    path = write_edges(tmp_path / "w.csv", [(0, 1), (1, 2), (2, 0), (2, 3), (3, 4)],
-                       header="from,to")
-    g = eg.read(path, progress=False)
+    path = tmp_path / "w.csv"
+    path.write_text("from,to,w\n0,1,2\n1,2,3\n0,1,1\n2,0,5\n2,3,4\n3,4,9\n")
+    # Pairs that repeat and a weight: the graph of one kind or the other has each column.
+    directed, undirected = (eg.read(path, weight="w", directed=d, progress=False) for d in (True, False))
     for by in measures:
-        if by == "weighted":  # Without a weight column it is refused (test_kernels.py).
-            continue
+        g = undirected if by in ("weight", "edges") else directed
         ranked = pa.table(g.top(by, 5, progress=False)).to_pydict()
         whole = pa.table(getattr(g, _graph._MEASURES[by])(progress=False)).to_pydict()
         values = dict(zip(whole["node"], whole[by], strict=True))

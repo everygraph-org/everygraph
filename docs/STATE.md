@@ -28,21 +28,27 @@ comparisons once, at the end (#100).
 
 - **The blocks before the trial of the package** (`docs/ROADMAP.md`, "The queues"): a pull request
   takes one mechanism from every issue that has some. At least two of the four themes are of these.
-  - *A budget that is named always works* (#298, #874, #1022, #1027; `everygraph-engine`). The first
-    pull request is #1182, what a plan counts: one round of fixes (2 must-fixes: an `export` to CSV or
-    JSON goes above its budget, and a test that passes without its fix). The second, on a branch
-    made from it, is the strong components, Python and #874.
-  - *Text and identifiers* (#1142, then #984; `everygraph-ingest`), draft PR #1180.
-  - *Results and options*: #1024 is done. #1178 (`everygraph-kernels`, `degrees/`): `degrees` in each
-    direction, an error that names its file, and two bugs of a file that lost its newest commit.
-  - *The trial on three systems*: #852 (draft PR #1183), the default budget by measurement. #450 is last.
+  - *A budget that is named always works* (#298, #874, #1022, #1027; `everygraph-engine`). What a plan
+    counts is in (#1182). PR #1187, in review: one refusal for an opening, from Python too (#874, parts
+    of #298, #1022 and #1027); the mutants of `planner/build` still run for it. The third pull request
+    is the disk (#1022; its design is `scratch/lane298/disk-design.txt`).
+  - *Text and identifiers* (`everygraph-ingest`): #1142, PR #1180: one must-fix is left, a
+    title such as `Date, Time` that chooses the comma. When two marks can separate a table, the program
+    chooses only with a proof, else it refuses and names them. Then #984 on the branch made from it: it
+    changes the format to 0.3, and the files of `data/` are built again once, after #839.
+  - *Results and options*: #1024 is done. #1178, PR #1184: `degrees` in each direction, an error that
+    names its file, and two bugs of a file that lost its newest commit. It was approved, then the merge
+    gate found about 50 KB of heap in `degrees` that no reservation counts (`on_hubs` of `no_oom`: red 7
+    times of 12, `dev` 0 of 12): its author repairs the cause.
+  - *The trial on three systems*: #852, PR #1183, in review: the default budget leaves 1 GiB to the
+    rest of the machine, by measurements on the three systems. #450 is last.
   - Then *columns and values* (#839, U+FFFD of #837) and #1025.
-- **#1141 is done** (#1170): the format is 0.2, and each block of 4 KiB is checked at its first read. The
-  files of `data/` are built again (`scratch/window/again5.sh`, log `again5.log`): from their own
-  edges by the program of before (`scratch/rebuild-old`), and those with columns from their first
-  files. The times of the check on a quiet host are a box of #100: the branch `measure-blocks` and
+- **The format is 0.2** (#1170), and the files of `data/` are all in it. The next time that the format
+  changes: `scratch/window/again5.sh`, with the program of before in `scratch/rebuild-old`. The times
+  of the check of the blocks on a quiet host are a box of #100: the branch `measure-blocks` and
   `scratch/blocks-data` stay for it.
-- **#1047** is open for its box of mutants only; then #1124, the two bugs of the map.
+- **#1047** is open for its box of mutants only. #1124, the two bugs of the map, is on the branch
+  `1124-a-map-says-what-was-not`.
 - **#838** is open for one time only (strong components), a `time` job of the queue.
 - **#866:** the slow tests, which set the length of every gate, when their crates are free.
 - **#1134** (its rule is in `dev`): com-friendster at three budgets is measured
@@ -55,10 +61,10 @@ comparisons once, at the end (#100).
 - **The graph files of `scratch/lane1134/data-old`** have the format before #1154, for the two `time`
   jobs of #1134.
 - **The long queue** (`tools/longrun.sh`, the unit `everygraph-queue`; `scratch/longrun/queue` and
-  `results.txt`): `sizes` and three `time` jobs. On 28 December `matrix
-  validation` (875 cells), `sizes` and the planner's builds were green. The mutants of the map are
+  `results.txt`): the seeded oracle and three `time` jobs. On 28 December `matrix
+  validation` (875 cells), `sizes` and the planner's builds were green, and `sizes` again on the 29th. The mutants of the map are
   done: 433 missed of 5,806, in a comment of #1047.
-- **Red:** nothing. `main` is at #1174. GitHub gives the macOS job no machine now and then.
+- **Red:** nothing. `main` is at #1186. GitHub gives the macOS job no machine now and then.
 
 ## What a session must know
 
@@ -70,8 +76,7 @@ comparisons once, at the end (#100).
   cap (`tools/bound.sh`); on Linux 7.0 the kernel often ends two processes for one (the header of
   the script): look there before this host changes its kernel.
 - **The graph files of `data/` are read-only** (`docs/WORKER.md` § 4): a trial works on a
-  copy. Those of the validation matrix are built by `tools/matrix.py rebuild`; the five small ones
-  with weights or dates from their first files, by `scratch/window/renewed/again.py`.
+  copy.
 - **`main`** follows a CI run on `dev` with a green `ci-ok` at the next merge (`tools/promote.sh`).
   A macOS job that finds no machine is cancelled and leaves `ci-ok` green. Run it again
   (`gh run rerun ID --failed`, once) only when `main` is already at that commit: before, the new

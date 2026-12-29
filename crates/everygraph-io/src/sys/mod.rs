@@ -65,7 +65,8 @@ pub(crate) use file::{
 #[cfg(windows)]
 pub(crate) use identity::same_path;
 pub(crate) use lock::{
-    is_sharing_violation, is_user_mapped, lock_holder, lock_options, same_file, try_lock, unlock,
+    Lock, is_sharing_violation, is_user_mapped, lock_holder, lock_options, same_file, try_lock,
+    unlock,
 };
 #[cfg(target_os = "macos")]
 pub(crate) use process::{mach_peak_resident, macos_memory};
