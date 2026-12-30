@@ -6,8 +6,9 @@ One line of JSON for each; a refusal is `{"error": …}` in the place of the val
 - `{"map": NAME, …}` for a map of the fixtures that breaks a rule, and with `"patch":
   [OFFSET, BASE64]` for one of them with other bytes there:
   `error` when the open refuses it, else `names` of its arrays and the `tiles` and `arrays`,
-  each asked for alone, and with a search of its nodes `search`, all of them in its order. The viewer never makes the whole-file check, so what only that check
-  sees is no refusal here. Of a patched map, what the patch did not change is left out.
+  each asked for alone, and with a search of its nodes `search`, all names in its order. The
+  viewer never makes the whole-file check, so what only that check sees is no refusal here. Of
+  a patched map, what the patch did not change is left out.
 - `{"part": KIND, "map": NAME, "bytes": BASE64, "is": …}` for one part alone: a `payload`, a
   `tile` (a payload in that map), a `directory`, or the `metadata` of that map.
 - `{"ids": [[Z, X, Y, ID], …]}`: ids of tiles.

@@ -1052,7 +1052,7 @@ fn searched_wrong(out: &mut Refused, summary: &Raw) {
     // The readers find what is wrong with the index from its two sides.
     const ANY: &str = "a page of search";
     type Edit = fn(&mut Page);
-    let pages: [(&str, &'static str, (usize, usize), Edit); 34] = [
+    let pages: [(&str, &'static str, (usize, usize), Edit); 36] = [
         ("before", "other names", (0, 1), |p| p.head[0] += 1),
         ("count", ANY, (0, 1), |p| p.head[1] -= 1),
         ("no-name", "no text", (0, 1), |p| p.head[1] = 0),
@@ -1068,6 +1068,10 @@ fn searched_wrong(out: &mut Refused, summary: &Raw) {
         ("length", "the bytes that it says", (0, 1), |p| {
             p.parts[1][0] += 1;
         }),
+        // Without its last letter the name is in order, and all others are as they were.
+        ("last-length", "the bytes that it says", (0, 1), |p| {
+            p.parts.last_mut().unwrap()[0] -= 1;
+        }),
         ("shares-more", "shares more", (0, 1), |p| {
             p.parts[1][1] = 1 << 40;
         }),
@@ -1075,6 +1079,11 @@ fn searched_wrong(out: &mut Refused, summary: &Raw) {
             p.parts[0][1] = 1;
         }),
         ("too-long", "too long", (0, 1), |p| p.parts[0] = [1029, 0]),
+        ("beginning-too-long", "longer than the least", (0, 5), |p| {
+            p.parts[1][0] += 1;
+            p.head[3] += 1;
+            p.texts.insert(1024, b'x');
+        }),
         // One length more and the next one less: no name of the page is as it was.
         ("lengths-shift", ANY, (0, 1), |p| {
             p.parts[0][0] += 1;

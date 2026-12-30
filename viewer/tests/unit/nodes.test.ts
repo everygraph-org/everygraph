@@ -3,13 +3,15 @@
 // tools/egmap.py reads of them, and the requests that this takes of a server.
 
 import assert from "node:assert/strict";
+import { readdir } from "node:fs/promises";
 import { test, type TestContext } from "node:test";
 import { EgmapError } from "../../src/format/bytes.ts";
 import type { NodeHits } from "../../src/format/search.ts";
 import type { Source } from "../../src/source/source.ts";
 import { openMap } from "../../src/source/static.ts";
 import { answerRange, serve, type Server } from "../server.ts";
-import { dumpOf, mapFile } from "./expected.ts";
+import { tried } from "./agrees.ts";
+import { dumpOf, mapFile, OUT } from "./expected.ts";
 
 const CACHE = 1 << 24;
 const ALL = 1000;
@@ -124,6 +126,26 @@ test("a page that did not come is the error of that look-up alone, and one that 
   assert.equal((await map.find!("roma", 5)).total, 5);
   const damaged = await openMap(await mapFile("refused-whole-search-lengths-shift.egmap"), CACHE);
   await assert.rejects(damaged.find!("", ALL), EgmapError);
+});
+
+test("each look-up in a table with one thing wrong is right or an error", async (t) => {
+  const names = await namesOf("searched");
+  let [right, wrong] = [0, 0];
+  for (const file of await readdir(new URL("maps/", OUT))) {
+    // Nothing in the pages says that a node is in the place of another.
+    if (!file.startsWith("refused-whole-search-") || /node-twice|name-of-another/.test(file)) continue;
+    for (const [text] of names) {
+      const map = await openMap(await mapFile(file), CACHE);
+      const found = await tried(async () => (await map.find!(text, ALL)).hits.filter(({ as }) => as !== "spelled").map(({ text, node }) => [text, node]));
+      if (found instanceof EgmapError) wrong++;
+      else {
+        right++;
+        assert.deepEqual(found, names.filter(([own]) => own.startsWith(text)), `${file}: ${text.slice(0, 20)}`);
+      }
+    }
+  }
+  assert.ok(right > 100 && wrong > 100);
+  t.diagnostic(`${right} right, ${wrong} errors`);
 });
 
 test("a map without a search of its nodes has no such question", async () => {

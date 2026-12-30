@@ -841,6 +841,30 @@ wiki-clickstream the title of its page. Counts (`map_bench` of `everygraph-map`)
 - **The pairs of siblings with a link between them are 539,217** on com-livejournal and 399,893 on
   com-orkut, for 236,624 and 158,555 regions.
 
+### The search of the nodes
+
+`search.*` of a map (`docs/spec/egmap.md` § 5.7), built on 8 threads. Counts (`map_bench map` and
+`find`); the addresses are 40 hexadecimal digits that nothing compresses. The peak is that of the
+ledger in the stage of the names, and what the plan says of it.
+
+| Graph | Identifiers | Bytes | A node | Of the file | Levels | Peak, and planned | First search |
+|---|---|--:|--:|--:|--:|--:|--:|
+| com-livejournal | whole numbers | 2.1 MB | 0.52 | 0.6 % | 2 | 57 of 87 MB | 6,935 bytes |
+| com-livejournal | addresses | 104.9 MB | 26.2 | 16.1 % | 3 | 205 of 236 MB | 18,023 bytes |
+| com-orkut | whole numbers | 1.5 MB | 0.50 | 0.2 % | 2 | 48 of 72 MB | 5,442 bytes |
+| com-orkut | addresses | 80.6 MB | 26.2 | 9.1 % | 3 | 163 of 190 MB | 18,019 bytes |
+| wiki-clickstream | titles | 4.9 MB | 10.4 | 12.7 % | 2 | 32 of 40 MB | 15,602 bytes |
+| a tree of 120 million nodes | whole numbers | 75.6 MB | 0.63 | 1.8 % | 3 | at most 2.2 GB | 8,942 bytes |
+
+- **A first search is one request for each level,** for a whole identifier and for the first letters
+  of others, and the next letter reads one page or none. A trial with blocks of a fixed number of
+  whole numbers took 16 bytes a node and 47 KiB for a first search of com-livejournal.
+- **The digits of an address are most of its index.** 20 bytes are in them that nothing can leave
+  out, and the node id is 3 more.
+- **The plan says the most that the index can have in the file,** and is far above it for whole
+  numbers: 28.5 MB where 2.1 MB are there on com-livejournal, 177 MB for 105 MB of addresses. It is
+  counted from the lengths of the names alone, before they are sorted.
+
 ### The work of a map
 
 - **The labels, the links and the tiles are the long stages:** the labels on com-livejournal, the
