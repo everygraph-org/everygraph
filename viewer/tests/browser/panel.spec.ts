@@ -693,7 +693,8 @@ const contents = async function* (viewer: Page, server: Server): AsyncGenerator<
     }
   }
   // Several things, a notice, a view with nothing in it, the focus, and a map that the browser took the graphics from.
-  await serves(server, TREE);
+  // A name can be one long word.
+  await serves(server, TREE, { node: (id) => `0x${String(id).padStart(64, "4a")}` });
   await drawn(viewer, server, "meeting", open);
   await viewer.evaluate(() => window.map.set({
     notice: "", selection: [["region", 4, "or"], ["region", 6, "or"], ["region", 7, "and not"]].map(([kind, id, join]) => ({ kind: "point", value: { kind, id }, join }) as Clause),
@@ -748,6 +749,7 @@ test("axe-core finds nothing on the bar and on each content of the panel, dark a
     });
     expect(found, what).toEqual([]);
     expect(passes, what).toBeGreaterThan(5);
+    expect(await viewer.locator(".panel").evaluate((one) => one.scrollWidth <= one.clientWidth), `${what}: the panel is as wide as what it says`).toBe(true);
     const levels = await viewer.locator(".panel :is(h1, h2, h3, h4)").evaluateAll((all) => all.map(({ tagName }) => tagName));
     expect(levels.join(), what).toMatch(/^H2(,H3)*$/);
     checked++;

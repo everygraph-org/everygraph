@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Idea: the map by hand and by key, what is selected, and a screen reader</title>
+<title>Idea: the list of the groups beside the focus, and a screen reader</title>
 <!-- Static drawings with invented data; colours and sizes come from design/system/tokens.css. -->
 <link rel="stylesheet" href="../system/fonts.css">
 <link rel="stylesheet" href="../system/tokens.css">
@@ -19,8 +19,6 @@ a { color: var(--accent-ink); text-underline-offset: 3px; }
 .muted { color: var(--muted); }
 .num, kbd, code { font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-variant-ligatures: none; font-size: 0.95em; }
 kbd { display: inline-block; min-width: 20px; padding: 1px 5px; text-align: center; border: 1px solid var(--line-strong); border-bottom-width: 2px; border-radius: var(--radius-xs, 3px); }
-.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
-@media (max-width: 900px) { .pair { grid-template-columns: 1fr; } }
 figure { margin: 0; border: 1px solid var(--line); border-radius: var(--radius-md, 6px); overflow: hidden; background: var(--surface); }
 figcaption { padding: 10px 12px; border-top: 1px solid var(--line); font-size: var(--text-sm); }
 figcaption b { font-weight: var(--weight-semibold); }
@@ -29,164 +27,21 @@ figcaption b { font-weight: var(--weight-semibold); }
 .disc.b { border-color: var(--d6); background: color-mix(in srgb, var(--d6) 12%, transparent); }
 .disc.sub { border-width: 1.5px; }
 .disc.focus { outline: 2px solid var(--focus); outline-offset: 3px; }
-.lab { position: absolute; font-size: var(--text-sm); text-shadow: 0 0 3px var(--map-bg), 0 0 3px var(--map-bg); white-space: nowrap; }
-.ctx { position: absolute; padding: 4px 8px; border-radius: var(--radius-sm, 4px); background: var(--surface); border: 1px solid var(--line-strong); font-size: var(--text-sm); box-shadow: var(--shadow-pop, none); white-space: nowrap; }
-.strip { position: absolute; left: 0; right: 0; bottom: 0; padding: 5px 10px; font-size: var(--text-xs); background: var(--surface); border-top: 1px solid var(--line); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .side { position: absolute; top: 0; right: 0; bottom: 0; width: 46%; background: var(--surface); border-left: 1px solid var(--line); padding: 10px 12px; font-size: var(--text-sm); overflow: hidden; }
 .side h4 { margin: 0 0 6px; font-size: var(--text-sm); font-weight: var(--weight-semibold); }
 table { border-collapse: collapse; width: 100%; font-size: var(--text-sm); }
 th, td { text-align: left; padding: 3px 6px; border-bottom: 1px solid var(--line); }
 td.n, th.n { text-align: right; }
 tr.cur td { background: var(--accent-soft); }
-.btn { display: inline-flex; align-items: center; height: 32px; padding: 0 12px; border-radius: var(--radius-sm, 4px); border: 1px solid var(--line-strong); background: var(--surface); font-size: var(--text-sm); }
 .say { font-family: var(--font-mono); font-size: var(--text-sm); border-left: 2px solid var(--line-strong); padding: 2px 0 2px 10px; margin: 4px 0; }
-.bar { display: flex; align-items: center; gap: 12px; padding: 7px 12px; background: var(--surface); border-bottom: 1px solid var(--line); font-size: var(--text-sm); white-space: nowrap; }
-.bar .grow { flex: 1; color: var(--accent-ink); }
-.zoom { display: inline-flex; border: 1px solid var(--line-strong); border-radius: var(--radius-sm, 4px); }
-.zoom span { width: 32px; height: 30px; display: grid; place-items: center; }
-.zoom span + span { border-left: 1px solid var(--line); }
-.canvas.p { height: 420px; }
-.sheet { padding: 12px 16px; font-size: var(--text-sm); }
-.sheet .kind { color: var(--ink-2); }
-.sheet h4 { margin: 0 0 2px; font-size: var(--text-xl); line-height: 1.3; font-weight: var(--weight-semibold); }
-.sheet .t { display: flex; justify-content: space-between; margin: 14px 0 6px; padding-top: 10px; border-top: 1px solid var(--line); color: var(--muted); font-size: var(--text-xs); }
-.sheet .r { display: grid; grid-template-columns: 1fr auto 24px; gap: 8px; align-items: center; min-height: 28px; }
-.sheet .r.two { grid-template-columns: 1fr auto; }
-.sheet .r small { color: var(--muted); margin-left: 6px; }
-.sheet .m { height: 3px; background: var(--surface-2); margin-bottom: 4px; }
-.sheet .m i { display: block; height: 100%; background: var(--ink-2); }
-.x { width: 24px; height: 24px; display: grid; place-items: center; color: var(--ink-2); }
-.acts { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 0; }
-.acts .btn { height: 28px; }
-.wires { display: grid; grid-template-columns: 72px 1fr; gap: 6px 12px; align-items: center; }
-.wires i { display: block; background: var(--ink); }
-.pick { outline: 1px solid var(--map-ink); outline-offset: 3px; box-shadow: 0 0 0 7px var(--map-bg), 0 0 0 8px var(--map-ink); }
 </style>
 </head>
 <body>
 <main>
-<h1>The map by hand and by key, what is selected, and a screen reader</h1>
-<p class="muted">An idea for what is not built (<a href="https://github.com/everygraph-org/everygraph/issues/197">#197</a>, <a href="https://github.com/everygraph-org/everygraph/issues/72">#72</a>). A direction, not an obligation: the builder may do better. The data are invented. The keys and the rules that hold are in <a href="../DECISIONS.md">DECISIONS.md</a>, “The keyboard and the screen reader”.</p>
+<h1>The list of the groups beside the focus, and a screen reader</h1>
+<p class="muted">An idea for what is not built (<a href="https://github.com/everygraph-org/everygraph/issues/197">#197</a>). A direction, not an obligation: the builder may do better. The data are invented. The keys and the rules that hold are in <a href="../DECISIONS.md">DECISIONS.md</a>, “The keyboard and the screen reader”.</p>
 
-<h2 id="s1">S1. The first minutes</h2>
-<p>Who opens a map for the first time moves it, gets lost and asks what a word on it means. Three buttons, one sentence and one way back answer that, by pointer, by key and by touch (<a href="https://github.com/everygraph-org/everygraph/issues/72">#72</a>).</p>
-<div class="pair">
-<figure>
-  <div class="bar"><b>transfers</b> <span class="grow">Whole map › Lending hub</span><span class="zoom"><span title="Zoom in (+)">+</span><span title="Zoom out (−)">−</span><span title="Show the whole graph (0)">⛶</span></span><span class="btn" style="height:32px">Links: automatic</span></div>
-  <div class="canvas">
-    <div class="disc" style="left:40px;top:20px;width:210px;height:210px"></div>
-    <div class="disc b" style="left:290px;top:56px;width:140px;height:140px"></div>
-    <div class="lab" style="left:108px;top:104px;text-align:center"><b>Lending hub</b><br><span class="num muted">41,207</span></div>
-    <div class="lab" style="left:332px;top:104px;text-align:center"><b>Bridge 7</b><br><span class="num muted">12,044</span></div>
-    <div class="strip">Distance is not a measurement · bold: the main node of the group · light: how many nodes it has · 100 of 120 connected pairs drawn …</div>
-  </div>
-  <figcaption><b>Three buttons, in the bar.</b> On the map they would hide a name or a marker of the border, as the button of the panel would. The keys <kbd>+</kbd> <kbd>-</kbd> <kbd>0</kbd> do the same while the map has the focus. <b>The caption says what the lines of a name are,</b> while such a name is in view. Where a user named the groups it says “the name of the group, or of its main node”.</figcaption>
-</figure>
-<figure>
-  <div class="canvas">
-    <div class="ctx" style="left:50%;top:50%;transform:translate(-50%,-50%);display:flex;align-items:center;gap:10px">Nothing here <span class="btn" style="height:28px">Show Lending hub, <span class="num">&nbsp;3,312</span>&nbsp;nodes</span></div>
-    <div class="strip">Distance is not a measurement · 875,713 nodes · 4,322,051 links</div>
-  </div>
-  <figcaption><b>An empty view</b> at rest offers one way: the innermost group around it, or the whole map. It goes away when something comes into view. The view never moves by itself.</figcaption>
-</figure>
-<figure>
-  <div class="canvas">
-    <div class="disc" style="left:110px;top:16px;width:210px;height:210px"></div>
-    <div style="position:absolute;left:180px;top:80px;width:12px;height:12px;border-radius:50%;background:var(--d1);outline:1px solid var(--map-ink);outline-offset:2px"></div>
-    <div style="position:absolute;left:236px;top:140px;width:12px;height:12px;border-radius:50%;background:var(--d1)"></div>
-    <div style="position:absolute;left:176px;top:166px;width:12px;height:12px;border-radius:50%;background:var(--d1)"></div>
-    <div class="ctx" style="left:132px;top:104px"><b class="num">0x28c6…1d60</b></div>
-    <div class="strip">Distance is not a measurement · …</div>
-  </div>
-  <figcaption><b>A node says its name</b> under the pointer and under the focus, also where the map has no room for it. A group whose name is not drawn does so too. The tag is text of the page, so it grows with the zoom of the browser.</figcaption>
-</figure>
-<figure style="max-width:320px">
-  <div class="bar" style="gap:6px"><span class="grow">Whole map</span><span class="zoom"><span>+</span><span>−</span><span>⛶</span></span></div>
-  <div class="canvas">
-    <div class="disc pick" style="left:80px;top:50px;width:130px;height:130px"></div>
-    <div class="ctx" style="left:84px;top:200px"><b>Lending hub</b> · <span class="num">41,207</span> nodes</div>
-    <div class="strip">One group selected: 1,204 links leave it …</div>
-  </div>
-  <figcaption><b>By touch</b> one finger moves, two zoom, a tap selects. What is selected has the tag that a pointer would show, and its panel has the rest.</figcaption>
-</figure>
-</div>
-
-<h2 id="s2">S2. The panel of one group</h2>
-<div class="pair">
-<figure>
-  <div class="sheet">
-    <div class="kind">Group of</div><h4>Lending hub</h4>
-    <div>41,207 nodes, 4 % of the graph. Most joined to the group of Bridge 7: 31 % of its links to the outside.</div>
-    <div class="acts"><span class="btn">Show what is around it</span><span class="btn">Show what is beside it</span></div>
-    <div class="t"><span>Its links</span><span>links</span></div>
-    <div class="r two"><span>Inside it</span><span class="num">212,407 <small>83 %</small></span></div><div class="m"><i style="width:83%"></i></div>
-    <div class="r two"><span>To the outside</span><span class="num">43,512 <small>17 %</small></span></div><div class="m"><i style="width:17%"></i></div>
-    <div class="t"><span>Groups inside it</span><span>nodes</span></div>
-    <div class="r two"><span>0x9e12…07aa <small>not drawn</small></span><span class="num">40,102</span></div>
-    <div class="r two"><span>Market makers</span><span class="num">1,105</span></div>
-    <div class="muted">Showing 2 of 2. Not drawn: it fills the circle around it, or it is one of the small groups in a circle of them. Select it to see it.</div>
-  </div>
-  <figcaption><b>New: how much stays inside,</b> as a bar. It takes the place of the glyph on the map, a meter of the links kept inside and a tick toward the strongest partner: a name in the file has no room beside it, and at 12 px nobody reads a share from a mark. The partner is the first row of “Joined most to”. <b>New: the groups inside it,</b> with those that the map does not draw. To select one draws its circle.</figcaption>
-</figure>
-<figure>
-  <div class="sheet">
-    <div class="kind">At a glance</div><h4>83 groups</h4>
-    <div class="t"><span>How to read the lines</span><span>links</span></div>
-    <div class="wires"><i style="height:1.5px"></i><span>Thin: <span class="num">1</span></span><i style="height:4.5px"></i><span>Wide: <span class="num">1,902,774</span>, on one scale for the whole map</span>
-    <i style="height:3px;opacity:.3"></i><span>Pale: a weak line among those of its group</span><i style="height:3px;opacity:.95"></i><span>Strong: the strongest there</span></div>
-  </div>
-  <figcaption><b>What the width and the ink of a line are.</b> At the end of the first content of the panel, where one looks once. Not in the caption, which is full; not a legend on the map, which hides it.</figcaption>
-</figure>
-</div>
-
-<h2 id="s3">S3. Several groups, and the group around one</h2>
-<div class="pair">
-<figure>
-  <div class="canvas">
-    <div class="disc pick" style="left:40px;top:40px;width:120px;height:120px"></div>
-    <div class="disc b pick" style="left:230px;top:90px;width:90px;height:90px"></div>
-    <div class="disc" style="left:350px;top:30px;width:70px;height:70px"></div>
-    <div class="strip">Distance is not a measurement · 2 groups selected: 53,251 nodes · …</div>
-  </div>
-  <div class="sheet">
-    <div class="kind">Selected</div><h4>2 groups</h4>
-    <div>The group of Lending hub and the group of Bridge 7.</div>
-    <div class="t"><span>Remove one, or go there</span><span>nodes</span></div>
-    <div class="r"><span>Lending hub</span><span class="num">41,207</span><span class="x" title="Remove Lending hub">×</span></div>
-    <div class="r"><span>Bridge 7</span><span class="num">12,044</span><span class="x" title="Remove Bridge 7">×</span></div>
-    <div class="t"><span>Together</span><span></span></div>
-    <div class="r two"><span>Nodes</span><span class="num">53,251</span></div>
-    <div class="r two"><span>links inside</span><span class="num">301,118</span></div>
-    <div class="r two"><span>links to the outside</span><span class="num">60,902</span></div>
-    <div class="muted">What it is joined to is listed for one thing alone.</div>
-  </div>
-  <figcaption><kbd>Shift</kbd> and a click, or <kbd>Shift</kbd> <kbd>Enter</kbd>, adds a group or a node, and takes it away when it is there. Beside everything it does nothing. A node in two of them counts once. A row goes there, its × of 24 px removes it.</figcaption>
-</figure>
-<figure>
-  <div class="sheet">
-    <div class="kind">Group of</div><h4>Lending hub</h4>
-    <div>The group of Lending hub, 2 levels above node 0x28c6…1d60: 41,207 nodes.</div>
-    <div class="acts"><span class="btn">Select the group around it</span><span class="btn">Show what is around it</span><span class="btn">Show what is beside it</span></div>
-  </div>
-  <figcaption><b>Select the group around it,</b> from a node: it changes what is selected, and the two buttons beside it move the view. Each step takes the next larger group, up to the top. The sentence says where the step began: a wider choice without words is often read wrongly.</figcaption>
-</figure>
-</div>
-
-<h2 id="v1">V1. The name beside the focus</h2>
-<p>A person who magnifies the screen sees a small part of it: the caption and the panel are out of view. So a tag beside the focused group says its name, its exact count and its position among its siblings. It is there while a group has the keyboard focus, and under the pointer after a short rest. It follows the ring and never covers it. It is the sentence that a screen reader hears.</p>
-<figure style="max-width:560px">
-  <div class="canvas">
-    <div class="disc" style="left:30px;top:24px;width:200px;height:200px"></div>
-    <div class="disc sub focus" style="left:70px;top:70px;width:90px;height:90px"></div>
-    <div class="disc b" style="left:250px;top:60px;width:150px;height:150px"></div>
-    <div class="lab" style="left:262px;top:122px">Bridges <span class="num">1,204,118</span></div>
-    <div class="ctx" style="left:40px;top:172px"><b>Deposit addresses</b> · <span class="num">4,118,306</span> nodes · 2 of 14 in Exchanges</div>
-    <div class="strip">Distance is not a measurement · 212,418,907 nodes · 1,830,397,917 links</div>
-  </div>
-  <figcaption>Not in the caption: at a zoom of 400 % the caption is out of view, which is the problem.</figcaption>
-</figure>
-
-<h2 id="v2">V2. The focus ring and the list of siblings</h2>
+<h2 id="v2">The focus ring and the list of siblings</h2>
 <p>Every group can be reached and described without the picture. A person who sees the screen and uses the keyboard has the ring on the map, and in the panel the siblings of the focused group: a table that a header sorts, with the focused one marked. It is the structure that a screen reader walks, shown. A helper who sees and a person who listens are then in the same place.</p>
 <figure style="max-width:560px">
   <div class="canvas">
@@ -215,26 +70,6 @@ tr.cur td { background: var(--accent-soft); }
 <p class="say"><kbd>?</kbd>: “Deposit addresses, a group, 2 of 14 inside Exchanges, level 2 of 6. 4,118,306 nodes. 12 % of its links leave it; the strongest connection is to Hot wallets, 1,902,774 links. Zooming in shows 9 groups.”</p>
 <p class="say">Of the interface, in words that no data has: “End of the list.”</p>
 <p class="muted">Open: an ARIA tree or a live region. A small comparison in Chromium and Firefox of what each announces decides it (#197).</p>
-
-<h2 id="notices">Two notices over a map that stays</h2>
-<div class="pair">
-<figure>
-  <div class="canvas">
-    <div class="disc" style="left:60px;top:30px;width:190px;height:190px"></div>
-    <div class="disc b" style="left:270px;top:60px;width:130px;height:130px"></div>
-    <div class="ctx" style="left:16px;top:12px;white-space:normal;max-width:420px">This link was made on another map. What it points to may not be here: this is the whole map. <span class="btn" style="height:24px;margin-left:6px">Dismiss</span></div>
-    <div class="strip">Distance is not a measurement · 212,418,907 nodes · 1,830,397,917 links</div>
-  </div>
-  <figcaption><b>A link made on another map</b> (#72). A link holds the map's short identifier, so the viewer knows it. It shows the whole map and says why.</figcaption>
-</figure>
-<figure>
-  <div class="canvas">
-    <div class="ctx" style="left:50%;top:50%;transform:translate(-50%,-50%);white-space:normal;max-width:360px">The browser took the graphics away from this map. The map comes back when the browser gives them back.</div>
-    <div class="strip">Distance is not a measurement · 875,713 nodes · 4,322,051 links</div>
-  </div>
-  <figcaption><b>The graphics are lost</b> (<a href="https://github.com/everygraph-org/everygraph/issues/1032">#1032</a>). It happens after sleep, or with many maps open. The view, the selection and the panel stay, and nothing is loaded again.</figcaption>
-</figure>
-</div>
 </main>
 </body>
 </html>

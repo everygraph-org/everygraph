@@ -132,6 +132,7 @@ test("each step takes the next larger group up to the top, says where it began, 
   await select(viewer, { kind: "region", id: 7 });
   await expect(said).toContainText("1 level above node 31");
   await select(viewer, null);
+  await atRest(viewer);
   await select(viewer, { kind: "region", id: 7 });
   await atRest(viewer);
   await widen.click();
@@ -229,6 +230,23 @@ test("a group that the map does not draw is in the list of the one around it, an
   await select(viewer, null);
   await atRest(viewer);
   await expect(steps).toHaveText(["Whole map", "Group of 30", "Group of 10 nodes"]);
+
+  // Beside one that is drawn.
+  await serves(server, {
+    nodes: 24, maxZoom: 6, links: [[0, 1], [0, 20], [20, 21]],
+    regions: [{ parent: 0, x: 0.5, y: 0.5, r: 0.4, from: 0, to: 24 }, { parent: 1, x: 0.48, y: 0.5, r: 0.365, from: 0, to: 20 }, { parent: 1, x: 0.872, y: 0.5, r: 0.02, from: 20, to: 24 }],
+    place: (node) => (node < 20 ? [0.3 + 0.02 * node, 0.5] : [0.865 + 0.004 * (node - 20), 0.5]),
+  });
+  await drawn(viewer, server, "meeting", open);
+  await select(viewer, { kind: "region", id: 1 });
+  await atRest(viewer);
+  await expect(inside.locator(".row")).toHaveText([`0${PANEL.hidden}20`, "204"]);
+  expect(await viewer.evaluate(() => window.map.shown.regions.map(({ id }) => id))).toEqual([1, 3]);
+  await inside.locator(".row").first().click();
+  await atRest(viewer);
+  expect(await selection(viewer)).toEqual({ kind: "region", id: 2 });
+  await isFitted(viewer, [{ x: 0.48, y: 0.5, r: 0.365 }]);
+  await expect(steps).toHaveText(["Whole map", "Group of 0", "Group of 20 nodes"]);
 });
 
 test("every number of the panel and of the caption is in the file, or is the sum of two that are", async ({ viewer, server }) => {

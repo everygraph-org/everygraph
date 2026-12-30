@@ -410,7 +410,7 @@ html('width-legend', (function () { const most = 1e6, ws = [[1, .25], [1e2, .35]
   const steps = [
     { o: { labels: 'names' }, t: 'Whole graph', a: 'The regions of the top level, and what they hold as soon as it is large enough. Bands join them.', d: 'What is too small: the caption counts it.' },
     { o: { at: '1', zf: .9 }, t: 'A region', a: 'Its sub-regions with their names and counts, and the bands between them.', d: 'The name of the region, when its contents carry names; its tint drops from 12 % to 5 %.' },
-    { o: { at: '1.1', zf: 1.1 }, t: 'A sub-region', a: 'Communities inside “Lending”, with a name where there is one, else with their key.', d: 'The other regions leave the view. The breadcrumb (#72) keeps them one click away.' },
+    { o: { at: '1.1', zf: 1.1 }, t: 'A sub-region', a: 'Communities inside “Lending”, with a name where there is one, else with their key.', d: 'The other regions leave the view. The way in the bar keeps them one click away.' },
     { o: { at: '1.1.1', zf: 1.1 }, t: 'Communities', a: 'Regions without a name: outline, tint, key and exact count. Aggregates stay hatched.', d: 'The tint of a region that covers the view.' },
     { o: { at: '1.1.1.1.1.1', zf: 1.7, dy: -20, addrMin: 8 }, t: 'Single nodes', a: 'A disc for each node, sized by its links, at most 14 px in radius. A band gives way to the links that it stood for.', d: 'Outlines that say nothing: a part made for reading, a region of one node.' }
   ];

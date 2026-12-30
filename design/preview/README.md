@@ -16,10 +16,10 @@ that owns it.
 
 | Page | What it sketches | Issues |
 |---|---|---|
-| [`viewer.html`](viewer.html) | the whole viewer: search, colour by a result, legend, time, share, compact density, phone | #72, #1129, #78, #79, #74, #75 |
-| [`map-states.html`](map-states.html) | the first minutes on a map; the panel of a group, of several things; the map for the keyboard and a screen reader; the notices over a map | #72, #1032, #197 |
+| [`viewer.html`](viewer.html) | the whole viewer: search, colour by a result, legend, time, share, compact density, phone | #1129, #78, #79, #74, #75 |
+| [`map-states.html`](map-states.html) | the list of the groups beside the focus, and what a screen reader hears | #197 |
 | [`overview.html`](overview.html) | the matrix: how a region's parts are connected, beside the map | #504 |
-| [`map.md`](map.md) | `map` and `open` on the command line and in Python: names, layers, summaries, the embed | #722, #1031, #1032, #1033, #75, #196 |
+| [`map.md`](map.md) | `map` and `open` on the command line and in Python: names, layers, summaries | #722, #1031, #1033, #75, #196 |
 | [`node-types.md`](node-types.md) | two types of node in one table | #984 |
 | [`operations.md`](operations.md) | `distances`, `reach`, `eigenvector`; which rows come first; what `degrees` counts | #440, #1027, #837, #1178 |
 | [`own-data.md`](own-data.md) | a table in memory; a dataset in Parquet and a table of nodes | #1025, #33 |

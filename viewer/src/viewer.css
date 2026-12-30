@@ -121,6 +121,7 @@
 .panel .kind { color: var(--ink-2); font-size: var(--text-sm); line-height: var(--lh-sm); }
 .panel :is(small, .shown, h3) { color: var(--muted); }
 .panel h2 { font-size: var(--text-xl); line-height: var(--lh-xl); font-weight: var(--weight-semibold); overflow-wrap: anywhere; padding-right: var(--space-6); }
+.panel .said { overflow-wrap: anywhere; }
 .panel .clear {
   position: absolute; right: var(--space-2); top: var(--space-2); width: var(--control-sm); height: var(--control-sm);
   border: 0; border-radius: var(--radius-sm); background: none; color: var(--ink-2); font: inherit; font-size: var(--text-xl); cursor: pointer;

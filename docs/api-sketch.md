@@ -1303,8 +1303,8 @@ Path · none within 1 hop · searched in 0.4 ms
 ### 3.8 `Map` and `Selection`
 
 `Map` is planned #1033 and `Selection` planned #1039. What needs the map shown in a
-notebook (`highlight`, `selection`, the widget) is planned #76, the export planned #75,
-and the viewer's side of the selection planned #72.
+notebook (`highlight`, `selection`, the widget) is planned #76, the export planned #75.
+Of the clauses, the viewer has the `point` ones, with every join.
 
 ```python
 class Map:
@@ -1459,6 +1459,24 @@ another share one name (`also=10,7`). `layer:start..end` an interval; `~text` a 
 its clauses, so a link needs no name that its reader lacks. A highlight is not in the URL.
 `g.filter(nodes=clause.value)` is the view of a `predicate` clause, and `m.where(text)`
 goes the other way.
+
+Beside the clauses the URL has `view=X,Y,ZOOM`, the place on the map and the zoom, where the
+view is not the whole map; `links=selection` or `links=none`; and `of=`, eight digits of the
+map that the link was made on. They come from the graph and from what its tree was made with, so
+a map that was written again with other names keeps its links. A link of another map shows the
+whole map and says why. With several clauses the view is widened until each is in it.
+
+The module that `viewer/` builds shows a map in any page, as an element whose attributes have the names of the URL,
+with `src` and `theme`, or from a script:
+
+```html
+<script type="module" src="viewer.js"></script>
+<everygraph-map src="shared.egmap" select="5" style="height: 520px"></everygraph-map>
+```
+```js
+import { show } from "./viewer.js";
+const { map, stop } = await show(document.querySelector("#here"), "shared.egmap");
+```
 
 ### 3.9 `Plan`
 
