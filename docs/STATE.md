@@ -3,7 +3,7 @@
 Read this first. It says where the project is now; it is not a journal: what was merged
 is in `git log`. Replace what is no longer true, in at most one commit per tick.
 
-## Where we are (2026-12-30)
+## Where we are (2026-12-31)
 
 - **Repository** `everygraph-org/everygraph` (public). `dev` is the fast default branch;
   `main` is the verified branch (`CLAUDE.md` § 2).
@@ -22,9 +22,10 @@ The owner's word of 30 December in the evening, by the monitor session: the deve
 pauses. There is no date any more. Each theme below is finished in its final form, with its review and its
 merge; a lane that ends takes no next theme, and no new agent takes its place.
 
-- **To finish:** #1242 (the disk), #1232 (the first part of #450), #1245 (the slow test, #1243), #1246 (the last of
-  #455), #1247 (the map file, #459), #1216 (the layout of a text), #722 (the map from the command line), and of #1226 the
-  decision alone (ADR 0047, #1234).
+- **To finish:** #1242 (the disk), #1246 (the last of #455), #1247 (the map file, #459), #1216 (the layout of a text,
+  #1248), #722 (the map from the command line), and of #1226 the decision (ADR 0047, #1234) and one bug: a budget that is
+  named and then fails. Both halves of its repair come in one small pull request after #1242, or none if they need the
+  table of the stages.
 - **Then one theme more: no wrong result with nothing said.** One lane, one pull request, after #1242 and #1216, on the same
   files: of #839 two columns of one name, a position read by name in the other files of a Parquet folder, and the
   weight 9007199254740993; of #837 `run --out` that writes U+FFFD, and the weights that round to 0 in communities when
@@ -55,32 +56,30 @@ merge; a lane that ends takes no next theme, and no new agent takes its place.
   room and is refused before the read. One fix round is on: a refusal rests only on bytes that are surely written, and each
   other figure warns.
 - **The memory of a build, declared once** (#1226, ADR 0047 in #1234): a stage is a table of terms, the plan sums them
-  and the run can reserve only through one. The author ends the comparison and writes the record in this one form; then
-  its review.
-- **The layout of a text in one form** (#1216): the code is written in new files (`text/layout/`). It joins the old files
-  when the disk is in.
-- **The first part of #450** (#1232: licences in the wheels, the tests of Python on Windows and macOS), a draft: the first
-  run on macOS found two tests that assume a machine; they are repaired, and both systems run again.
+  and the run can reserve only through one. The author ends the record in this one form; then its review.
+- **The layout of a text in one form** (#1216, the draft #1248): the code is written in new files (`text/layout/`), and is
+  compared with `dev` on 180,000 tables. It joins the old files when the disk is in.
+- **#450:** its first part is in (#1232). The licences in the wheels of ARM and of macOS on Intel are checked by a run of
+  `wheels.yml` on `dev`; then that box is ticked by hand.
 - **The previews** of #1027, #839, #837, #1025, #722 and #1022 are in (#1233): `design/preview/`.
 - **#722**, the map from the command line, comes in two pull requests: the engine side (a run of communities kept with its
   levels, the room of a leaf), ready, after #1246 and #1247; then the commands `map` and `open`, the server on 127.0.0.1 with a
   secret in its address and the page inside the program, whose shared files wait for #1242.
 - **The format is 0.3** (#1191). The files of `data/` have 0.2, which `dev` refuses: they are built again once,
-  after #839 (`scratch/window/again5.sh`, with the program of before in `scratch/rebuild-old`); until then a
-  trial on them uses a program of before #1191. The times of the check of the blocks on a quiet host are a
+  as the first run of the baseline (`scratch/window/again5.sh`, with the program of before in `scratch/rebuild-old`); until
+  then a trial on them uses a program of before #1191. The times of the check of the blocks on a quiet host are a
   box of #100: the branch `measure-blocks` and `scratch/blocks-data` stay for it.
 - **The map:** the layers and the names of a map are in (#1212), and so is the index of the names (#70, #1230, format 0.4
-  of the map file), with the search for a node in the viewer. #1247 finishes the file (format 0.5: `regions.partner`
-  leaves it, a checksum of the head) and is in review. #1209 comes after #455.
+  of the map file), with the search for a node in the viewer. #1247 finishes the file (format 0.5) and is approved; two
+  browser tests are red in its merge trial, and its author looks for the cause. #1209 comes after #455.
 - **#840:** `everygraph query` with five questions, and the same from Python, is in (#1214, #1238). Its open boxes are
   times and the dictionary kept open for Python.
 - **The viewer:** the search by the names of groups and by the identifiers of nodes, the colours and the figure are in
   (#1217, #1230). Now only bugs and what #722 needs.
-- **#455:** the last pull request, #1246, is in review: the memory of a level is planned by its largest sub-round (51 bytes a
-  node for 89 on com-livejournal). The joint gain with the edges was tried and does not enter.
-- **Red on `dev`:** one test of the planner that can reach its time limit on a slow hosted runner (#1243). #1245 writes it with
-  less work; its review found a fault that the new form misses, and the repair is on. `main` is at c5ed6ade4. The
-  mutants of the last diff run in the queue (#621).
+- **#455:** the last pull request, #1246, is approved: the memory of a level is planned by its largest sub-round (51 bytes a
+  node for 89 on com-livejournal). Its fix round is on, with an older bug of the same count; then the check of the reviewer.
+- **`main`** is at 1fbc60560, green on every system. The slow test of the planner is repaired (#1245). The mutants of the
+  last diff run in the queue (#621).
 - **#1125** (the command line to download): the archives and their check are in (#1189, ADR 0045), and
   nothing publishes. Two boxes are left: the attestation, and the words of macOS and of Windows, which a
   person must see.
@@ -103,6 +102,7 @@ merge; a lane that ends takes no next theme, and no new agent takes its place.
 
 ## What a session must know
 
+- **`CLAUDE.md` § 4 changed in #1235:** a session that began before it ends at the next quiet point (`CLAUDE.md` § 9).
 - **Memory of a lane:** 12G for a build, 16G for its gate, 20G for the merge gate. When the compile
   cache holds nothing of a change, `everygraph-community` takes 3.4 GB in each of three forms at once.
   The cache's server is the unit `everygraph-sccache`: when a command has started it, it compiles inside
