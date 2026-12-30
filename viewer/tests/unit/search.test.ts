@@ -7,6 +7,8 @@ import type { Values } from "../../src/format/arrays.ts";
 import { EgmapError } from "../../src/format/bytes.ts";
 import { findAll, findersOf, matchOf, NEARNESS, type Finder, type Hit } from "../../src/links/search.ts";
 import type { Source } from "../../src/source/source.ts";
+import { openMap } from "../../src/source/static.ts";
+import { mapFile } from "./expected.ts";
 
 const { signal } = new AbortController();
 
@@ -58,6 +60,24 @@ test("a map without names has nothing to search, and offsets that break the rule
   assert.deepEqual(findersOf(named(["", ""], [1, 1])), []);
   const [finder] = findersOf(named(["one", "two"], [1, 1], (offsets) => { offsets[2] = 99n; })) as [Finder];
   await assert.rejects(finder.find("one", 8, signal), EgmapError);
+});
+
+test("a node is found by its identifier, with its type, and never said to be the one where the map has cut that", async () => {
+  const [numbers] = findersOf(await openMap(await mapFile("typed.egmap"), 1 << 20)) as [Finder];
+  const [titles] = findersOf(await openMap(await mapFile("searched.egmap"), 1 << 20)) as [Finder];
+  assert.deepEqual([numbers.of, titles.of], ["nodes", "nodes"]);
+  const said = async (finder: Finder, text: string): Promise<unknown[]> => {
+    const { hits, total } = await finder.find(text, 8, signal);
+    return [total, ...hits.map(({ name, text, part: [from, to], nearness, type }) => [name.kind, name.id, type, text.slice(0, 7), text.slice(from, to).length, nearness])];
+  };
+  assert.deepEqual(await said(numbers, "1"), [3, ["node", 0, "user", "1", 1, NEARNESS.same], ["node", 4, "film", "1", 1, NEARNESS.same], ["node", 3, "user", "10", 1, NEARNESS.begins]]);
+  assert.deepEqual(await said(numbers, "film:1"), [1, ["node", 4, "film", "1", 1, NEARNESS.same]]);
+  // The other spellings come after those that begin so.
+  assert.deepEqual(await said(titles, "roma"), [5, ["node", 1, null, "roma", 4, NEARNESS.same], ["node", 4, null, "roman", 4, NEARNESS.begins],
+    ["node", 2, null, "ROMA", 4, NEARNESS.begins], ["node", 0, null, "Roma", 4, NEARNESS.begins], ["node", 3, null, "Romania", 4, NEARNESS.begins]]);
+  const long = "Ä long title ".repeat(150);
+  const { hits } = await titles.find(`${long}a`, 8, signal);
+  assert.deepEqual(hits.map(({ text, nearness }) => [text.endsWith("…"), nearness]), [[true, NEARNESS.begins], [true, NEARNESS.begins]]);
 });
 
 test("two finders are joined by how near their names are, those of the groups first, with both totals", async () => {

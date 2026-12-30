@@ -205,6 +205,24 @@ test("every number of a hit is in the file, and the total is that of all names",
   expect(checked).toBeGreaterThan(20);
 });
 
+test("a node is found by its identifier in the file, with its type, and one goes there", async ({ viewer, server }) => {
+  await drawn(viewer, server, "typed", open);
+  await expect(field(viewer)).toHaveAccessibleName("Find a group or a node");
+  await field(viewer).fill("1");
+  await expect(status(viewer)).toHaveText("3 found.");
+  // The user 1, the film 1 and the user 10.
+  await expect.poll(async () => (await hits(viewer)).map(([name, , where]) => [name, where!.split(" · ")[0]])).toEqual([["1", "user"], ["1", "film"], ["10", "user"]]);
+  await field(viewer).fill("film:1");
+  await expect(status(viewer)).toHaveText("1 found.");
+  await expect(viewer.locator(".hits b")).toHaveText(["1"]);
+  await field(viewer).press("Enter");
+  await atRest(viewer);
+  expect(await selection(viewer)).toEqual({ kind: "node", id: 4 });
+  expect(await isInView(viewer, { x: 0.6, y: 0.2, r: 0.02 }), "the fifth node of `named` in fixtures.rs").toBe(true);
+  await field(viewer).fill("film:9");
+  await expect(status(viewer)).toHaveText(FIND.nothing("film:9", ["nodes"]));
+});
+
 test("on a narrow map the field is a lens that opens over the bar, and names that cannot be read are said to be so", async ({ viewer, server }) => {
   await serves(server, TREE, NAMED);
   await drawn(viewer, server, "meeting", { ...open, width: 390, height: 640 });

@@ -87,8 +87,27 @@ const groupNames = (source: Source): Finder => ({
 const nearest = (hits: readonly Hit[], most: number): Hit[] =>
   hits.toSorted((a, b) => a.nearness - b.nearness || b.size - a.size || a.name.id - b.name.id).slice(0, most);
 
+/** The identifiers of all nodes, from the index in the map: those that are or begin so as they are written, then in other spellings. */
+const nodeNames = (find: NonNullable<Source["find"]>): Finder => ({
+  of: "nodes",
+  async find(text, most, stop) {
+    const { hits, total } = await find(text, most, stop);
+    return {
+      hits: hits.map(({ node, text: name, isWhole, type, as }) => ({
+        name: { kind: "node", id: node }, type, size: 1,
+        // Of a name after its type, and of one that the map has cut, all is what was asked for.
+        text: isWhole ? name : `${name}…`, part: matchOf(name, text)?.part ?? [0, name.length],
+        nearness: as === "same" ? NEARNESS.same : NEARNESS.begins,
+      })),
+      total,
+    };
+  },
+});
+
 /** All that can be found in a map; none where no thing has a name that is listed. */
-export const findersOf = (source: Source): Finder[] => ((source.about.arrays.get("regions.name.bytes")?.count ?? 0) > 0 ? [groupNames(source)] : []);
+export const findersOf = (source: Source): Finder[] => [
+  ...((source.about.arrays.get("regions.name.bytes")?.count ?? 0) > 0 ? [groupNames(source)] : []), ...(source.find ? [nodeNames(source.find)] : []),
+];
 
 /** What all finders have, the nearest first: of equals those of the first finder. */
 export async function findAll(finders: readonly Finder[], text: string, most: number, stop: AbortSignal): Promise<Hits> {
