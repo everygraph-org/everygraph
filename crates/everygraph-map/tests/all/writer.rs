@@ -114,6 +114,24 @@ fn the_writer_refuses_what_breaks_its_order() {
     let most = 10_i128.pow(38);
     w.write_values(Values::I128(&[most - 1, 1 - most])).unwrap();
     invalid(w.write_values(Values::I128(&[-most])), "more digits");
+    let mut w = writer(map.info);
+    w.begin_array("wide", Element::I256, 32).unwrap();
+    // The number of these digits, in 32 bytes.
+    let number = |digits: String| {
+        digits.bytes().fold([0; 32], |mut number, digit| {
+            let mut carry = u16::from(digit - b'0');
+            for byte in &mut number {
+                let next = 10 * u16::from(*byte) + carry;
+                [*byte, _] = next.to_le_bytes();
+                carry = next >> 8;
+            }
+            number
+        })
+    };
+    w.write_values(Values::I256(&[number("9".repeat(76))]))
+        .unwrap();
+    let above = number(format!("1{}", "0".repeat(76)));
+    invalid(w.write_values(Values::I256(&[above])), "more digits");
     let w = MapWriter::create(Mem::new(vec![0]), &Memory::unlimited(), map.info);
     invalid(w, "an empty sink");
     for info in [
