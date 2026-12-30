@@ -18,7 +18,7 @@ use flate2::Compression;
 use flate2::write::GzEncoder;
 use serde_json::{Value, json};
 
-use crate::support::{dir, document, quoted, run, stderr, stdout};
+use crate::support::{dir, document, in_terminal, quoted, run, stderr, stdout};
 
 const RATINGS: &str = "user,film\n1,1\n1,2\n2,2\n3,1\n";
 const TYPES: [&str; 2] = ["--node-types", "user,film"];
@@ -116,6 +116,53 @@ fn a_file_of_konect_with_two_types_is_read_with_no_option() {
             .collect();
         expected.sort();
         assert_eq!(edges(&dir), expected);
+    }
+}
+
+/// A table on a terminal is 80 columns wide at the most, also with a long name of a type.
+#[test]
+fn a_long_name_of_a_type_is_shortened_as_an_identifier_is() {
+    let long = "member_of_the_national_library_of_the_city_of_rome";
+    let types = format!("{long},film");
+    let rows = "0x28c6c06298d514db089934071355e5743bf21d60,1\n";
+    let dir = graph("long", rows, &["--node-types", &types]);
+    let asked = ["run", "pagerank", "g.eg", "--top", "2"];
+    let Some(shown) = in_terminal(&dir, &asked, &[("TERM", "dumb")]) else {
+        return;
+    };
+    let (_, table) = shown.split_once("node_type").expect(&shown);
+    assert!(table.contains("member") && !table.contains(long), "{table}");
+    assert!(
+        table.lines().all(|line| line.chars().count() <= 80),
+        "{table}"
+    );
+}
+
+/// A header that a person wrote under `% bip` is no edge, and gives the types where they have its
+/// names. Two types that are numbers are no names of the columns of a row.
+#[test]
+fn the_first_line_is_a_header_or_a_row_beside_two_types() {
+    for (name, text, options, expected) in [
+        (
+            "bip-header",
+            "% bip\nfilm user\n1 2\n2 3\n",
+            &[][..],
+            ["left,1,right,2", "left,2,right,3"],
+        ),
+        (
+            "bip-types",
+            "% bip\nfilm user\n1 2\n2 3\n",
+            &["--node-types", "user,film"],
+            ["user,2,film,1", "user,3,film,2"],
+        ),
+        (
+            "numbers",
+            "1,2,5\n3,4,6\n",
+            &["--node-types", "1,2"],
+            ["1,1,2,2", "1,3,2,4"],
+        ),
+    ] {
+        assert_eq!(edges(&graph(name, text, options)), expected, "{name}");
     }
 }
 

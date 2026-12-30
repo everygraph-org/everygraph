@@ -134,10 +134,10 @@ Python text forms (`docs/api-sketch.md` § 3) use them, with these fallbacks: `�
 - **W-3** Some fallbacks are wider (§ 2.3), so the Unicode form of a line leaves room for
   them. Where it cannot (a path of several identifiers), the ASCII form wraps before a
   `->`, never inside an identifier.
-- **W-4** An identifier too long for its place is shortened in the middle on a terminal: as
-  many of its first characters as fit, at least six, then `…` and its last four, as in
-  `0x28c6…1d60`. It is never shortened in piped or machine output, nor in what a command
-  accepts.
+- **W-4** An identifier, or the name of a type, too long for its place is shortened in the
+  middle on a terminal: as many of its first characters as fit, at least six, then `…` and its
+  last four, as in `0x28c6…1d60`. It is never shortened in piped or machine output, nor in what a
+  command accepts.
 - **W-5** Machine output is exempt: tab-separated rows and JSON are as long as the data.
 - **W-6** In a terminal narrower than 80 columns a progress line gives up its bar first,
   then its detail. The terminal wraps the other lines.
