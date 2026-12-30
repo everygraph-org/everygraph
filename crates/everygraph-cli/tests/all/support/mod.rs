@@ -117,7 +117,7 @@ pub fn ran_on(facts: &serde_json::Value) {
 }
 
 /// Runs `args` in a pseudo-terminal through util-linux `script`, with `env`; returns
-/// what the terminal showed, or `None` where `script` is not there.
+/// what the terminal showed, or `None` where `script` is not there. The command succeeds.
 pub fn in_terminal(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Option<String> {
     let command = std::iter::once(env!("CARGO_BIN_EXE_everygraph"))
         .chain(args.iter().copied())
@@ -129,7 +129,11 @@ pub fn in_terminal(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Option<St
         .envs(env.iter().copied())
         .output()
         .ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    let shown = String::from_utf8_lossy(&out.stdout).into_owned();
+    // The `script` of another system than Linux has other options.
+    if cfg!(not(target_os = "linux")) && !out.status.success() {
+        return None;
+    }
+    assert!(out.status.success(), "{command}: {shown}");
+    Some(shown)
 }
