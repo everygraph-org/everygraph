@@ -4,7 +4,7 @@
 - **Open:** #1134, what refinement reads on com-friendster at three budgets
 - **Open:** #60, Leiden out of core
 - **Open:** #455, a mode of higher quality, block order against id order on more families, and the
-  nodes that join one community at once
+  results below single nodes at a high resolution ("Consequences")
 - **Open:** #61, our quality against the reference tools on six families of graphs
 - **Open:** #259, where the time goes
 
@@ -197,6 +197,14 @@ long on a graph with few communities.
 
 ## Consequences
 
+- **At a high resolution the deterministic mode can end below single nodes, and says nothing.** All
+  the nodes of a sub-round decide on the state at its start, so many can join one community at once,
+  each with a gain that is true only alone. On eight small graphs with 21 seeds each: at a resolution
+  of 1 and of 5 no run does. At 1.834 the stars do: 9 runs of 21 on 10 nodes, 19 on 100 and 21 on
+  1,000. At 20, all 21 on ego-facebook; at 100, 16 there and all 21 on planted-20x100-80-8. The loss
+  is not small: ego-facebook at 20 has a mean modularity of −0.65, where single nodes have −0.012
+  and the fast mode 0.196. The default before had this too, and worse on that graph (−2.87 with
+  seed 1, against −1.09). The next change of #455 repairs it.
 - Out of core, a sweep of local moving and the refinement read the file about once each. What
   reads it most is the build of the first quotient graph: it takes the lists of the members of each
   community, and nearly every list costs a page of its own. It reads 24 to 541 times the file,

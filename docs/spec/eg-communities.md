@@ -137,7 +137,7 @@ is not served.
 
 The **map tree** of a partition (ADR 0016) is a tree of regions: the root is
 the graph, and the regions without children, the leaves, partition its nodes. It is
-the result `results/map/<key>` (operation `map`, version 4). Its key holds the options
+the result `results/map/<key>` (operation `map`, version 5). Its key holds the options
 of the Leiden run that found the partition (as in § 1, `weight` and the scale of the record
 included), and `fan_out` (the most children
 of a region), `leaf` (a region of more nodes is split where Leiden finds more than one
