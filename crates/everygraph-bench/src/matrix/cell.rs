@@ -63,7 +63,7 @@ pub enum Op {
     Strong,
     /// Degrees.
     Degrees,
-    /// Communities, with their defaults: one iteration.
+    /// Communities, with their defaults.
     Communities,
 }
 

@@ -66,8 +66,9 @@ run. `tools/status.py` shows which job is due.
   --limit 32G --ops OP…` on the operations that it reaches. One queued job covers every merge
   before it starts.
 - **Mutants** of a whole crate run before a version ("How strict"); those of changed lines, `mutants
-  diff last`, when no other job waits: the memory accounting of the core, and the crates io, format,
-  ingest and engine, where an error is silent. They cost hours. No pull request waits for them.
+  diff last`, when no other job waits: the memory accounting of the core, the crates io, format,
+  ingest and engine, and of `everygraph-map` the file (`egmap/`) and the names and layers that it
+  takes, where an error is silent. They cost hours. No pull request waits for them.
 - **`fuzz`** only reproduces a find of `fuzz.yml`.
 
 A missed mutant or a broken guarantee fails its job and becomes a box that day. The next `mutants
@@ -109,6 +110,9 @@ cores, and the gates the other half.
   More than a minute here asks for a smaller size under Miri, unless only that size
   reaches its `unsafe` code. A runner takes 2 to 3 times as long, and has 65 minutes for
   all its binaries.
+- **A red test ends the run of nextest here,** and the next run shows the others. On a hosted runner,
+  where a run is long to wait for, every test runs and the end of the log has all that failed
+  (`EVERYGRAPH_GATE_EVERY_TEST`, set in `.github/actions/gate`).
 - **A test that a tool names** must exist (`tools/check_test_names.py`): rename it in both.
 
 ## The viewer
@@ -139,7 +143,8 @@ Every run refuses one allocation above 64 MiB and an input of more than 10 secon
 heap it holds beside its ledger, by `a × input length + b`, set per target from its
 format. `compare` requires the same digest with and without overflow checks. `canary`
 must find an off-by-one planted in the adjacency encoder. `tools/check_fuzz_readers.py`
-gives the files to the Rust and the Python readers, which must agree.
+gives the files to the Rust and the Python readers, and the map files to that of the viewer:
+they must agree.
 
 The fault-injection sweep, `everygraph_io::faults` (feature `faults`), fails the k-th
 operation of any source or sink; a test runs the work for every k

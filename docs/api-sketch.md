@@ -926,7 +926,7 @@ class Graph:
     def communities(self, *, method: Literal["leiden"] = "leiden",
                     resolution: float = 1.0,
                     objective: Literal["modularity", "cpm"] = "modularity",
-                    iterations: int = 1,
+                    iterations: int = 3,
                     weight: bool | str = True,
                     use_direction: bool = False,             # planned #1036
                     deterministic: bool = True, seed: int = 0,
@@ -1331,8 +1331,8 @@ Path · none within 1 hop · searched in 0.4 ms
 ### 3.8 `Map` and `Selection`
 
 `Map` is planned #1033 and `Selection` planned #1039. What needs the map shown in a
-notebook (`highlight`, `selection`, the widget) is planned #76, the export planned #75,
-and the viewer's side of the selection planned #72.
+notebook (`highlight`, `selection`, the widget) is planned #76, the export planned #75.
+Of the clauses, the viewer has the `point` ones, with every join.
 
 ```python
 class Map:
@@ -1424,7 +1424,10 @@ second one; the browser's history gets one entry when the gesture ends.
 
 *Resolution.* A gesture with no modifier replaces the selection. A clause that joins by
 "or" adds its nodes, by "and" keeps only the common ones, by "and not" takes its nodes
-away. Clauses resolve in order: `select=5&also=10&not=5.2` is (5 or 10) and not 5.2.
+away. Clauses resolve in order: `select=5&also=10&not=5.2` is (5 or 10) and not 5.2. The
+first one starts from nothing, so it joins by "or", and an "and not" there is left out. The same
+clause again is left out where it changes nothing: where no clause between the two did the
+opposite, added or took away.
 
 *Crossfilter.* A view beside the map, such as a histogram, shows the selection without the
 clauses that it made itself, so it keeps all its bars while its brush moves. The map shows
@@ -1452,19 +1455,22 @@ clause and not a node: Shift+click on a node inside a selected region adds nothi
 the panel says so. The viewer has the clicks and the search; the brush, the lasso and the
 visible modes come after a preview.
 
-*"More like this."* From a selected node, each step widens the selection to the region
-that holds it, then to its parent, up to the top: the `point` clause is replaced by one on
-the larger region. The panel always says the region in words, "Region *Lending hub* (2
-levels above 0x28c6…1d60): 41,207 addresses", because a relaxed range without words is
-often read wrongly. Neighbours, components and paths need the engine; a static map offers
+*"Select the group around it."* From a selected node, each step widens the selection to the
+region that holds it, then to its parent, up to the top: the `point` clause is replaced by
+one on the larger region. The panel always says the region in words, "The group of Lending
+hub, 2 levels above node 0x28c6…1d60: 41,207 nodes", because a relaxed range without words
+is often read wrongly. Neighbours, components and paths need the engine; a static map offers
 the neighbours that it holds.
 
 *The sentence.* The panel says the selection in one sentence, which is `str(selection)`
 and the accessible description of the map (planned #197): a region or node by its name; a
 `list` by its count and origin ("100 nodes from Python"); an `interval` by its layer and
 ends ("pagerank from 0.001 to 0.01"); a `match` by its text; a `predicate` by its
-expression; a `set` by its name. Joins read "or", "and", "but not". An approximate count
-says why ("about: 0.001 falls inside a bin").
+expression; a `set` by its name. For a person a region is a "group", and the joins are not the
+words of the model: what "or" adds is joined by "and", since the person picked one and the
+other; "and" reads "of these, only those in …", and "and not" reads "without …". So "The group
+of A and the group of B; of these, only those in the group of C; without node D" is
+`select=A&also=B&and=C&not=D`. An approximate count says why ("about: 0.001 falls inside a bin").
 
 *In the files.* A resolved selection is a sorted list of half-open intervals of map
 positions (`docs/spec/egmap.md` § 5.5): a region is one interval, a node one position.
@@ -1474,13 +1480,35 @@ reads those chunks. A union of value ranges does not merge from bins: a static m
 whole regions, and the sentence says so. A summary map has no nodes: it refuses a clause
 on a node with a message.
 
-*Where it travels.* The URL holds clauses only, each once, in the order that they resolve:
-`select=` the first `point`, `also=` those joined by "or", `and=`, `not=`. A value is a
-region key or a node identifier; `layer:start..end` an interval; `~text` a match;
-`where:expression` a predicate; `win=` the time window. A saved selection is written as
-its clauses, so a link needs no name that its reader lacks. A highlight is not in the URL.
-`g.filter(nodes=clause.value)` is the view of a `predicate` clause, and `m.where(text)`
-goes the other way.
+*Where it travels.* The URL holds clauses only, in the order that they resolve, and at most
+256 of them: with more it has no selection, and the panel says so, as the map does of a link
+that has more. `select=` is the first `point`, `also=` those joined by "or", `and=`, `not=`.
+A value is the key of a region, its place among its siblings from the outermost region in
+(`5.2` is the second one in the fifth), or a node of the graph, `n` and its number in the
+graph (`n17`); values that join in the same way and follow one another share one name
+(`also=10,7`). `layer:start..end` an interval; `~text` a match; `where:expression` a
+predicate; `win=` the time window. A saved selection is written as its clauses, so a link
+needs no name that its reader lacks. A highlight is not in the URL.
+`g.filter(nodes=clause.value)` is the view of a `predicate` clause, and `m.where(text)` goes
+the other way.
+
+Beside the clauses the URL has `view=X,Y,ZOOM`, the place on the map and the zoom, where the
+view is not the whole map; `links=selection` or `links=none`; and `of=`, eight digits of the
+map that the link was made on. They come from the graph and from what its tree was made with, so
+a map that was written again with other names keeps its links. A link of another map shows the
+whole map and says why. With several clauses the view is widened until each is in it.
+
+The module that `viewer/` builds shows a map in any page: as an element, whose attributes have
+the names of the URL, with `src` and `theme`; or from a script.
+
+```html
+<script type="module" src="viewer.js"></script>
+<everygraph-map src="shared.egmap" select="5" style="height: 520px"></everygraph-map>
+```
+```js
+import { show } from "./viewer.js";
+const { map, stop } = await show(document.querySelector("#here"), "shared.egmap");
+```
 
 ### 3.9 `Plan`
 

@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
-// Moves the view by a mouse, a trackpad and fingers, and says what is under the pointer.
+// Moves the view by a mouse, a trackpad and fingers, and says what is under the pointer. The keys
+// are in keys.ts.
 
 import type { MapHandle, Tool } from "../core/map.ts";
-import { capital, said } from "../words.ts";
+import { capital, MAP, said } from "../words.ts";
+import { only, toggled, type Selection } from "../view/selection.ts";
 import { panned, zoomed, type Camera, type Entity } from "../view/view.ts";
+import { keys } from "./keys.ts";
 
 /** Pixels of a wheel for one zoom. A pinch on a trackpad comes as small steps with `ctrlKey`. */
 const WHEEL_PX = 300;
@@ -24,24 +27,29 @@ const spread = (points: readonly Point[]): number =>
 
 export const gestures: Tool = (map: MapHandle, place) => {
   place.className = "gestures";
+  place.tabIndex = 0;
+  // A screen reader leaves the arrows to it.
+  place.setAttribute("role", "application");
+  place.setAttribute("aria-label", MAP);
   /** Where each finger, or the mouse with its button, is now. */
   const down = new Map<number, Point>();
   /** Where the button or the finger went down, until it moves away or a second one comes: then it is no click. */
   let click: Point | null = null;
   /** The selection before the first click of what may be a double one. */
-  let before: Entity | null = null;
+  let before: Selection = [];
   let looking = 0;
   const at = ({ clientX, clientY }: MouseEvent): Point => {
     const { left, top } = place.getBoundingClientRect();
     return [clientX - left, clientY - top];
   };
-  const markerAt = (x: number, y: number) => map.shown.selected?.markers?.find(({ left, top, width, height }) =>
+  const markerAt = (x: number, y: number) => map.shown.markers.find(({ left, top, width, height }) =>
     left <= x && x <= left + width && top <= y && y <= top + height);
-  /** Selects what is there; a point with nothing clears the selection. */
-  const choose = (point: Point): void => {
+  /** Selects what is there; a point with nothing clears the selection, but where one adds to it. */
+  const choose = (point: Point, isMore: boolean): void => {
     const found = markerAt(...point) === undefined ? map.at(...point) : undefined;
-    if (found === null) map.set({ selection: null }, "step");
-    else if (found !== undefined && !("ends" in found)) map.set({ selection: nameOf(found) }, "step");
+    if (found === null && !isMore) map.set({ selection: [] }, "step");
+    if (!found || "ends" in found) return;
+    map.set({ selection: isMore ? toggled(map.state.selection, nameOf(found)) : only(nameOf(found)) }, "step");
   };
   const go = (camera: Camera): void => map.set({ camera }, "move");
   const look = (point: Point | null): void => {
@@ -51,6 +59,8 @@ export const gestures: Tool = (map: MapHandle, place) => {
       // The marker has the short name alone.
       const marker = point && markerAt(...point);
       place.title = marker ? capital(said(marker.called)) : "";
+      // What the keyboard reached stays until a button is pressed.
+      if (found === undefined || map.state.isFocus) return;
       map.set({ pointer: found && ("ends" in found ? { kind: "line", ends: [nameOf(found.ends[0]), nameOf(found.ends[1])] } : nameOf(found)) }, "move");
     });
   };
@@ -65,16 +75,18 @@ export const gestures: Tool = (map: MapHandle, place) => {
     dblclick(event) {
       const { goal } = map.state;
       const to = zoomed(goal, map.size, ...at(event), goal.zoom + (event.shiftKey ? -1 : 1), map.limits);
-      map.set({ goal: to, selection: before }, "step");
+      // The first click was the step: Back undoes the two together.
+      map.set({ goal: to, selection: before }, "move");
     },
     click(event) {
-      if (click === null || event.detail > 1) return;
+      if (event.detail > 1) return;
       before = map.state.selection;
-      choose(click);
+      if (click !== null) choose(click, event.shiftKey);
     },
     pointerdown(event) {
       if (event.button !== 0) return;
       place.setPointerCapture(event.pointerId);
+      if (map.state.isFocus) map.set({ pointer: null }, "move");
       down.set(event.pointerId, at(event));
       click = down.size === 1 ? at(event) : null;
     },
@@ -100,6 +112,10 @@ export const gestures: Tool = (map: MapHandle, place) => {
   for (const [name, listener] of Object.entries(on)) {
     place.addEventListener(name, listener as EventListener, { passive: false });
   }
+  const end = keys(map, place);
   // The element, and what listens on it, goes with the map.
-  return () => cancelAnimationFrame(looking);
+  return () => {
+    cancelAnimationFrame(looking);
+    end();
+  };
 };

@@ -171,7 +171,7 @@ fn a_plan_says_that_its_run_is_decided_twice() {
         flat(fits),
         format!(
             "{} of 4.0 GB budget (--memory) to count the first quotient graph, then up to {}: \
-             decided once it is counted, and again at the second",
+             decided once it is counted, and again at the next quotient graphs",
             size(p.counting_bytes()),
             size(p.peak_bytes())
         )
@@ -179,11 +179,11 @@ fn a_plan_says_that_its_run_is_decided_twice() {
     assert!(fits.lines().all(|l| l.chars().count() <= 80), "{fits}");
     let doc = everygraph_host::document::plan(&p);
     assert_eq!(doc["checkpoint"]["counts"], "the first quotient graph");
-    assert_eq!(doc["checkpoint"]["then"], "the second");
-    // A later iteration makes a new quotient graph each time.
-    let more = op.with("iterations", Arg::Count(3)).unwrap();
-    let doc = everygraph_host::document::plan(&plan_of(&more, &orkut(), None, Some(4 * GB)));
-    assert_eq!(doc["checkpoint"]["then"], "the next ones");
+    // Each iteration makes a new quotient graph.
+    assert_eq!(doc["checkpoint"]["then"], "the next quotient graphs");
+    let one = op.with("iterations", Arg::Count(1)).unwrap();
+    let doc = everygraph_host::document::plan(&plan_of(&one, &orkut(), None, Some(4 * GB)));
+    assert_eq!(doc["checkpoint"]["then"], "the second quotient graph");
 }
 
 /// At the first of two counts the run is refused only when what it counted does not fit. Its
@@ -207,8 +207,8 @@ fn at_the_first_count_a_run_goes_on_or_says_why_not() {
     assert_eq!(
         words(&doc, "why"),
         format!(
-            "splitting needs at least {}, now its first half of the kept lists is counted. The \
-             size of the other half is known only late in the run. The budget is 1.1 GB.",
+            "splitting needs at least {}, by what it has counted so far. The size of \
+             the other half is known only late in the run. The budget is 1.1 GB.",
             size(x)
         )
     );
@@ -240,7 +240,7 @@ fn at_the_first_count_a_run_goes_on_or_says_why_not() {
         flat(&shown),
         format!(
             "! splitting may need more than its budget, late in the run. It needs at least {x}, \
-             now its first half of the kept lists is counted, and at most {y}, by the size of \
+             by what it has counted so far, and at most {y}, by the size of \
              the other half. The budget is 1.1 GB. To be sure: --memory {enough} enough, \
              whatever the size of the other half The run goes on. Ctrl-C stops it safely."
         )
@@ -405,7 +405,7 @@ fn a_call_whose_counts_change_says_what_is_enough_for_any_run() {
     for (holds, now) in [
         (
             open,
-            " at least {} in this run, now its first quotient graph is counted",
+            " at least {} in this run, by what it has counted so far",
         ),
         (Holds::exactly(1_200 * MB), " {} in this run"),
     ] {

@@ -277,8 +277,8 @@ never that of the system. The canvas of the map stays dark. The traceback is fol
 
 ## Figures and exported pages
 
-`pages/export.html` shows them. #1062 makes the figures, #75 the shared page and its image,
-#1032 the embed.
+`pages/export.html` shows them. #1062 makes the figures, #75 the shared page and its image. The
+embed is the viewer in another page.
 
 - **A figure** has white paper, black ink (`--print-paper`, `--print-ink`) and data colours.
   No control, no accent. The caption and a scale of counts are inside it, because a figure is
