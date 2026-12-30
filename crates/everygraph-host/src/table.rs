@@ -541,8 +541,8 @@ pub fn file_bytes(
     format.file_bytes(&columns, rows, BATCH as u64)
 }
 
-/// [`file_bytes`] of what [`write_rows`] writes, with the digits of the integers that it has: they
-/// are read once.
+/// [`file_bytes`] of what [`write_rows`] writes, where that is text with the digits of the integers
+/// that it has: they are read once.
 ///
 /// # Errors
 ///
@@ -557,10 +557,12 @@ pub fn written_bytes<S: ByteSource>(
             .max()
             .map_or(0, |most| u64::from(most.max(1).ilog10()) + 1)
     }
+    let as_text = matches!(format, Format::Csv | Format::Json);
     let columns = (columns.iter())
         .map(|(name, nullable, cells)| {
             let characters = match cells {
                 Cells::Node(_) => nodes.form()?.characters(),
+                _ if !as_text => 0,
                 Cells::U32(read) => digits((0..rows).filter_map(read).map(u64::from)),
                 Cells::U64(read) => digits((0..rows).filter_map(read)),
                 // With its sign.

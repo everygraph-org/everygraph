@@ -278,7 +278,9 @@ fn disk_full(step: &str, what: Written<'_>, e: &io::Error) -> Option<Failure> {
 /// (P-5).
 pub(crate) fn no_room(step: &str, out: &Path, bytes: u64, known: Known) -> Option<Failure> {
     let short = short_of_file(out, bytes, known)?;
-    Some(Failure::of_class(short.refusal(step, None)))
+    let mut failure = Failure::of_class(short.refusal(step, None));
+    failure.0.full = true;
+    Some(failure)
 }
 
 /// Checks, before the work, that the disk of the output `out` of `step` has room for it: it takes

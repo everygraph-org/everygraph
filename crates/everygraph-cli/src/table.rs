@@ -15,8 +15,10 @@ use std::path::Path;
 
 use everygraph_core::{ByteSource, InsufficientBudget, Memory, MemoryKind, NodeArray, Reservation};
 use everygraph_engine::run::{Column, Table, Validity};
-use everygraph_host::message;
-use everygraph_host::table::{BATCH, IdForm, Ids, Nodes, WriteError, time_form, write_rows};
+use everygraph_host::message::{self, Known};
+use everygraph_host::table::{
+    BATCH, IdForm, Ids, Nodes, WriteError, time_form, write_rows, written_bytes,
+};
 use everygraph_host::text::separated;
 use everygraph_ingest::ids::DictionaryError;
 use everygraph_io::table::{Format, TableError, TimeForm, Type};
@@ -636,7 +638,7 @@ pub(crate) fn rows_bytes(
 
 /// The bytes that `out` takes with the result of `call` on a graph of `rows` nodes and
 /// `edges` edges, of this `shape`, as its format estimates them before any value is known
-/// (`Format::file_bytes`).
+/// (`Format::file_bytes`): an integer has no more digits than the number of edges.
 pub(crate) fn file_bytes(
     out: &Path,
     ids: &IdForm,
@@ -646,13 +648,15 @@ pub(crate) fn file_bytes(
     let Some(format) = Format::of(out) else {
         return 0;
     };
+    let of_nodes = ids.characters();
+    let digits = u64::from(rows.max(edges).max(1).ilog10()) + 1;
     let schema = call.result(shape);
-    let own = schema.columns.iter().map(|c| {
-        let of_nodes = c.ty == ResultColumnType::Node;
-        (ids.columns_of(c), of_nodes.then_some(*ids))
+    let own = schema.columns.iter().map(|c| match c.ty {
+        ResultColumnType::Node => (ids.columns_of(c), of_nodes),
+        _ => (ids.columns_of(c), digits),
     });
-    let columns = std::iter::once((ids.columns("node", false), Some(*ids))).chain(own);
-    everygraph_host::table::file_bytes(format, columns, (rows, rows.max(edges)))
+    let columns = std::iter::once((ids.columns("node", false), of_nodes)).chain(own);
+    everygraph_host::table::file_bytes(format, columns, rows)
 }
 
 /// The decimals of a floating-point column among the rows `rows` shows, 0 for another
@@ -718,14 +722,15 @@ fn past_rows(limits: Limits, e: &InsufficientBudget) -> Failure {
     failure::overrun("Printing the rows", limits, e, false).on_existing_file()
 }
 
-/// Writes the whole result `table` of `operation`, whose edges have these `names`, to `path`, held in `memory`,
-/// within `limits`, with `meta`, what it says of itself; `lines` hears of the rows as they are
-/// written. Returns the bytes written.
+/// Writes the whole result `table` of `operation`, whose edges have these `names`, to `path`, held
+/// in `memory`, within `limits`, with `meta`, what it says of itself; `lines` hears of the rows as
+/// they are written. Returns the bytes written.
 ///
 /// # Errors
 ///
 /// `UsageError` for an extension that names no format; `IoError`; `InsufficientBudget`;
-/// `CorruptFile` when an identifier cannot be read.
+/// `InsufficientDisk`, before anything is written where its disk has no room; `CorruptFile` when an
+/// identifier cannot be read.
 pub(crate) fn write_result<S: ByteSource>(
     (operation, path): (&str, &Path),
     nodes: &Nodes<'_, S>,
@@ -736,8 +741,14 @@ pub(crate) fn write_result<S: ByteSource>(
 ) -> Result<u64, Failure> {
     let refused = |e: &InsufficientBudget| past_rows(limits, e);
     let columns = everygraph_host::table::of_result(table, names);
-    let file = (path, format_of(path)?, meta);
-    let written = write_rows(file, nodes, memory, (&columns, table.rows()), |rows| {
+    let format = format_of(path)?;
+    let rows = (&columns[..], table.rows());
+    // The rows of a query are counted only now, and a long run leaves time for its disk to fill.
+    let bytes = written_bytes(format, nodes, rows).map_err(corrupt)?;
+    if let Some(refused) = failure::no_room(operation, path, bytes, Known::UpTo) {
+        return Err(refused);
+    }
+    let written = write_rows((path, format, meta), nodes, memory, rows, |rows| {
         lines.advance(rows);
         true
     });

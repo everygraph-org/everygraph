@@ -389,6 +389,55 @@ fn a_disk_too_small_for_a_table_or_a_copy_is_told_before_the_work() {
     }
 }
 
+/// A query knows how many rows it has once it has its answer: their file is then compared with the
+/// free bytes of its disk, and none of it is written where it has no room. The source of truth is
+/// the size of the file on a disk that has room for it. It fails when a query has no check, or when
+/// the check counts too few bytes.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_disk_too_small_for_the_answer_of_a_query_is_told_before_it_is_written() {
+    const TEST: &str =
+        "disk::a_disk_too_small_for_the_answer_of_a_query_is_told_before_it_is_written";
+    let Some(disk) = small_disk(env!("CARGO_TARGET_TMPDIR"), TEST) else {
+        return;
+    };
+    let disk = disk.as_path();
+    let edges: String = (0..5000)
+        .map(|i| format!("7 {}\n", 4_000_000_000_u64 + i))
+        .collect();
+    let home = graph_of("query", &edges);
+    let ask = |out: &str, form| {
+        let args = ["query", "neighbors", "g.eg", "7", "--limit", "10000"];
+        json(&home, &[&args[..], &["--out", out]].concat(), form)
+    };
+    let (status, _, said) = ask("rows.csv", "result");
+    assert_eq!(status, Some(0), "{said}");
+    let size = fs::metadata(home.join("rows.csv")).unwrap().len();
+    let target = disk.join("rows.csv");
+    let fill = leave(disk, 4096);
+    let (status, doc, said) = ask(target.to_str().unwrap(), "error");
+    assert_eq!(
+        (status, &doc["error"], &doc["step"]),
+        (Some(4), &"InsufficientDisk".into(), &"neighbors".into())
+    );
+    assert_eq!(doc["available_bytes"], 4096);
+    assert!(
+        doc["needs_bytes"].as_u64().unwrap() >= size,
+        "{size}: {doc}"
+    );
+    assert!(
+        said.contains("rows.csv takes up to ") && said.ends_with("\nNothing was written.\n"),
+        "{said}"
+    );
+    assert!(files(disk).into_keys().eq([fill.clone()]), "{said}");
+    leave(disk, blocks(&doc["needs_bytes"]));
+    let (status, _, said) = ask(target.to_str().unwrap(), "result");
+    assert_eq!(status, Some(0), "{said}");
+    assert_eq!(fs::metadata(&target).unwrap().len(), size);
+    fs::remove_file(target).unwrap();
+    fs::remove_file(fill).unwrap();
+}
+
 /// With the scratch on another disk than the graph file, the plan of an ingest gives the free
 /// bytes of both, each with its name, and with one disk the one figure (P-2). The source of truth
 /// is what the system says of the two file systems, the project's disk and a small one. It fails

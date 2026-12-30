@@ -216,8 +216,10 @@ Python text forms (`docs/api-sketch.md` § 3) use them, with these fallbacks: `�
   3. the output directory has room for the output, and the output can be created there.
 
   Of the output of `run` and of `Table.write`, whose rows are counted, the upper estimate has to
-  fit. What `ingest`, `export` and `compact` write is known only as a range before the work, so
-  they refuse when its low end does not fit (`compact`, the bytes of the sections that it copies).
+  fit. The rows of a `query` are counted once it has its answer: their file is compared then, and
+  none of it is written where it has no room. What `ingest`, `export` and `compact` write is known
+  only as a range before the work, so they refuse when its low end does not fit (`compact`, the
+  bytes of the sections that it copies).
   An ingest warns when its likely size does not, and an `export` when its high end does not
   (`low-disk`, § 6.2).
 
