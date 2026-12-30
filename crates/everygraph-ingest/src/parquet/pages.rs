@@ -8,12 +8,13 @@
 //! file rewritten under the reader is refused, not trusted.
 
 use std::io::Read;
+use std::ops::Range;
 
 use everygraph_core::{ByteSource, MemorySource, index, widen};
 use flate2::read::MultiGzDecoder;
 
 use super::meta::{Chunk, Codec, Leaf, Physical};
-use super::thrift::{Input, Malformed};
+use super::thrift::{Bytes, Input, Malformed};
 use super::values::{self, Hybrid};
 use super::{ParquetError, invalid, unsupported};
 use crate::zstd::{Frame, FrameReader, decoder_bytes, walk_frame};
@@ -59,12 +60,61 @@ enum Kind {
     Other,
 }
 
+/// What a page header is read in: few take more.
+const WINDOW: usize = 256;
+
+/// The bytes of a column chunk from a page header on, up to its end, of which only a few are held
+/// at once. The statistics of a page can take megabytes, and are passed over.
+struct HeaderBytes<'s, S> {
+    source: &'s S,
+    /// Where the bytes after those held are, and the end of the chunk.
+    at: u64,
+    end: u64,
+    held: [u8; WINDOW],
+    /// The bytes of `held` that come next.
+    next: Range<usize>,
+}
+
+impl<S: ByteSource> Bytes for HeaderBytes<'_, S> {
+    type Error = ParquetError;
+
+    fn left(&self) -> u64 {
+        widen(self.next.len()) + self.end - self.at
+    }
+
+    fn byte(&mut self) -> Result<u8, ParquetError> {
+        if self.next.is_empty() {
+            let bytes = (self.end - self.at).min(widen(WINDOW));
+            self.next = 0..index(bytes);
+            self.source
+                .read_at(self.at, &mut self.held[..index(bytes)])?;
+            self.at += bytes;
+        }
+        let next = self.next.next().ok_or_else(past)?;
+        Ok(self.held[next])
+    }
+
+    fn pass(&mut self, n: u64) -> Result<(), ParquetError> {
+        if n > self.left() {
+            return Err(past());
+        }
+        let held = n.min(widen(self.next.len()));
+        self.next.start += index(held);
+        self.at += n - held;
+        Ok(())
+    }
+}
+
+fn past() -> ParquetError {
+    invalid("a page header runs past its column chunk")
+}
+
 /// What a page header says.
 #[derive(Clone, Copy, Debug)]
 struct Header {
     kind: Kind,
-    /// Bytes of the header itself.
-    len: usize,
+    /// Where the bytes of the page are, after it.
+    body: u64,
     uncompressed: usize,
     compressed: usize,
     values: u32,
@@ -81,12 +131,18 @@ struct Header {
 }
 
 impl Header {
-    /// The header at the start of `bytes`, or `None` if `bytes` end inside it.
-    fn parse(bytes: &[u8]) -> Result<Option<Self>, ParquetError> {
-        let mut input = Input::new(bytes);
+    /// The header at `at` of `source`, in a column chunk that ends at `end`.
+    fn read<S: ByteSource>(source: &S, at: u64, end: u64) -> Result<Self, ParquetError> {
+        let mut input = Input::new(HeaderBytes {
+            source,
+            at,
+            end,
+            held: [0; WINDOW],
+            next: 0..0,
+        });
         let mut h = Header {
             kind: Kind::Other,
-            len: 0,
+            body: 0,
             uncompressed: 0,
             compressed: 0,
             values: 0,
@@ -100,7 +156,7 @@ impl Header {
         };
         let (mut kind, mut uncompressed, mut compressed) = (None, None, None);
         let mut body = false;
-        let parsed = input.fields(|input, id, t| {
+        input.fields(|input, id, t| {
             match id {
                 1 => kind = Some(input.i32(t)?),
                 2 => uncompressed = Some(input.i32(t)?),
@@ -114,7 +170,7 @@ impl Header {
                             3 => h.def_encoding = input.i32(t)?,
                             _ => input.skip(t)?,
                         }
-                        Ok::<_, Malformed>(())
+                        Ok::<_, ParquetError>(())
                     })?;
                 }
                 7 => {
@@ -125,7 +181,7 @@ impl Header {
                             2 => h.encoding = input.i32(t)?,
                             _ => input.skip(t)?,
                         }
-                        Ok::<_, Malformed>(())
+                        Ok::<_, ParquetError>(())
                     })?;
                 }
                 8 => {
@@ -142,7 +198,7 @@ impl Header {
                             7 => h.values_compressed = input.bool(t)?,
                             _ => input.skip(t)?,
                         }
-                        Ok::<_, Malformed>(())
+                        Ok::<_, ParquetError>(())
                     })?;
                     h.def_levels = def as usize;
                     h.levels = (def as usize)
@@ -151,17 +207,13 @@ impl Header {
                 }
                 _ => input.skip(t)?,
             }
-            Ok::<_, Malformed>(())
-        });
-        match parsed {
-            Err(Malformed(m)) if m == super::thrift::END => return Ok(None),
-            other => other?,
-        }
+            Ok::<_, ParquetError>(())
+        })?;
         let size = |v: Option<i32>| {
             v.and_then(|v| usize::try_from(v).ok())
                 .ok_or_else(|| invalid("a page header lacks a valid size"))
         };
-        h.len = input.pos();
+        h.body = end - input.rest().left();
         h.uncompressed = size(uncompressed)?;
         h.compressed = size(compressed)?;
         h.kind = match kind {
@@ -174,7 +226,7 @@ impl Header {
         if h.kind != Kind::Other && !body {
             return Err(invalid("a page header lacks the header of its kind"));
         }
-        Ok(Some(h))
+        Ok(h)
     }
 }
 
@@ -186,18 +238,14 @@ fn count(v: i32) -> Result<u32, Malformed> {
 /// block) holds at most 128 KiB (RFC 8878 § 3.1.1.2).
 const MOST_PER_BYTE: u64 = 32 << 10;
 
-/// The longest page header read, as Arrow C++ bounds it (`kDefaultMaxPageHeaderSize`).
-const MAX_HEADER: u64 = 16 << 20;
-
-/// The most a page of `compressed` bytes can decompress to with `codec`. Snappy's
+/// The most that `c` compressed bytes can decompress to with `codec`. Snappy's
 /// densest element is a 3-byte copy of 64 bytes; DEFLATE's densest code expands 1032
 /// times (zlib's technical details, "Maximum compression factor"); zstd
 /// [`MOST_PER_BYTE`].
-fn most_from(codec: Codec, compressed: usize) -> u64 {
-    let c = widen(compressed);
+pub(super) fn most_from(codec: Codec, c: u64) -> u64 {
     match codec {
         Codec::Uncompressed => c,
-        Codec::Snappy => (c * 64).div_ceil(3),
+        Codec::Snappy => c.saturating_mul(64).div_ceil(3),
         Codec::Gzip => c.saturating_mul(1032),
         Codec::Zstd => c.saturating_mul(MOST_PER_BYTE),
     }
@@ -207,8 +255,6 @@ fn most_from(codec: Codec, compressed: usize) -> u64 {
 /// more is of a file that changed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Room {
-    /// The bytes read to parse a page header ([`read_header`]).
-    header: usize,
     /// A compressed page, read before it is decompressed (0 when no page is compressed: they
     /// are read where they are decoded).
     pub(super) compressed: usize,
@@ -227,7 +273,6 @@ impl Room {
     /// The room of the pages of both.
     pub(super) fn both(self, other: Self) -> Self {
         Self {
-            header: self.header.max(other.header),
             compressed: self.compressed.max(other.compressed),
             dictionary: self.dictionary.max(other.dictionary),
             entries: self.entries.max(other.entries),
@@ -257,7 +302,7 @@ impl Room {
             }
         });
         let decompressor = codecs.into_iter().max().unwrap_or(0);
-        [self.header, self.compressed, self.page, self.dictionary]
+        [self.compressed, self.page, self.dictionary]
             .into_iter()
             .fold(decompressor, |sum, bytes| sum.saturating_add(widen(bytes)))
     }
@@ -269,39 +314,6 @@ const fn bit(codec: Codec) -> u8 {
         Codec::Snappy => 1,
         Codec::Gzip => 2,
         Codec::Zstd => 4,
-    }
-}
-
-/// Reads the header at `at`, not past `end` nor longer than [`MAX_HEADER`], into
-/// `buf`: a few bytes first, then twice as many until it fits. `grow` is told of each
-/// new capacity of `buf` before it grows.
-fn read_header<S: ByteSource>(
-    source: &S,
-    at: u64,
-    end: u64,
-    buf: &mut Vec<u8>,
-    grow: &mut dyn FnMut(usize) -> Result<(), ParquetError>,
-) -> Result<Header, ParquetError> {
-    let left = (end - at).min(MAX_HEADER);
-    let mut want = 64.min(left);
-    loop {
-        let n = usize::try_from(want).map_err(|_| invalid("a page header is too large"))?;
-        if n > buf.capacity() {
-            grow(n)?;
-            buf.reserve_exact(n - buf.len());
-        }
-        buf.resize(n, 0);
-        source.read_at(at, buf)?;
-        if let Some(header) = Header::parse(buf)? {
-            return Ok(header);
-        }
-        if want == left && left == MAX_HEADER {
-            return Err(invalid("a page header is longer than 16 MiB"));
-        }
-        if want == left {
-            return Err(invalid("a page header runs past its column chunk"));
-        }
-        want = (want * 2).min(left);
     }
 }
 
@@ -319,19 +331,18 @@ fn encoding_fits(encoding: i32, physical: Physical) -> bool {
     }
 }
 
-/// Checks the page of `h`, whose bytes start at `body`, in `chunk` of `leaf`, before anything is
+/// Checks the page of `h`, in `chunk` of `leaf`, before anything is
 /// decoded or allocated from it: it lies inside the chunk; its declared sizes are ones that its
 /// codec can produce from its bytes; a dictionary holds no more values than its bytes; a data
 /// page holds at most the `left` values of the chunk, in an encoding that the column's type
 /// allows, or with a dictionary, where the chunk `has` one.
 fn check(
     h: &Header,
-    body: u64,
     (chunk, leaf): (Chunk, Leaf),
     left: u64,
     has: bool,
 ) -> Result<(), ParquetError> {
-    if widen(h.compressed) > chunk.end - body {
+    if widen(h.compressed) > chunk.end - h.body {
         return Err(invalid("a page runs past its column chunk"));
     }
     check_sizes(chunk.codec, h)?;
@@ -422,7 +433,6 @@ pub(super) struct Walk {
     dictionary: Option<u64>,
     /// Whether a data page was met.
     data: bool,
-    header: Vec<u8>,
     room: Room,
     /// The most that a data page met costs a block that starts inside it.
     page: u64,
@@ -439,7 +449,6 @@ impl Walk {
             left: chunk.values,
             dictionary: None,
             data: false,
-            header: Vec::new(),
             room: Room::default(),
             page: 0,
             named: Named::default(),
@@ -481,23 +490,20 @@ impl Walk {
     }
 
     /// Goes past the next data page, and those that hold no values before it; `None` after the
-    /// last. `grow` is told of each new size of the buffer of a header.
+    /// last.
     pub(super) fn next<S: ByteSource>(
         &mut self,
         source: &S,
-        grow: &mut dyn FnMut(usize) -> Result<(), ParquetError>,
     ) -> Result<Option<Walked>, ParquetError> {
         while self.left > 0 {
             if self.at >= self.chunk.end {
                 return Err(invalid("a column chunk ends before its values"));
             }
-            let h = read_header(source, self.at, self.chunk.end, &mut self.header, grow)?;
-            let body = self.at + widen(h.len);
+            let h = Header::read(source, self.at, self.chunk.end)?;
             let has = self.dictionary.is_some();
-            check(&h, body, (self.chunk, self.leaf), self.left, has)?;
+            check(&h, (self.chunk, self.leaf), self.left, has)?;
             let page = self.at;
-            self.at = body + widen(h.compressed);
-            self.room.header = self.room.header.max(self.header.len());
+            self.at = h.body + widen(h.compressed);
             if h.kind == Kind::Other {
                 continue;
             }
@@ -574,7 +580,6 @@ impl Start {
 pub(super) struct Cursor {
     start: Start,
     room: Room,
-    header: Vec<u8>,
     compressed: Vec<u8>,
 }
 
@@ -605,7 +610,6 @@ impl Cursor {
                 skip: 0,
             },
             room,
-            header: Vec::new(),
             compressed: Vec::new(),
         }
     }
@@ -613,7 +617,6 @@ impl Cursor {
     /// Goes to `start`.
     pub(super) fn go_to(&mut self, start: Start) -> Result<(), ParquetError> {
         self.start = start;
-        super::column::reserve(&mut self.header, self.room.header)?;
         super::column::reserve(&mut self.compressed, self.room.compressed)
     }
 
@@ -624,13 +627,11 @@ impl Cursor {
         if at >= end {
             return Err(ParquetError::Changed);
         }
-        let most = self.room.header;
         let changed = |e| match e {
             ParquetError::InvalidInput(_) | ParquetError::Unsupported(_) => ParquetError::Changed,
             e => e,
         };
-        let mut grow = |n: usize| (n <= most).then_some(()).ok_or(ParquetError::Changed);
-        let h = read_header(source, at, end, &mut self.header, &mut grow).map_err(changed)?;
+        let h = Header::read(source, at, end).map_err(changed)?;
         let chunk = Chunk {
             start: 0,
             end,
@@ -638,8 +639,7 @@ impl Cursor {
             values: left,
         };
         let has = self.start.dictionary.is_some();
-        let body = at + widen(h.len);
-        check(&h, body, (chunk, self.start.leaf), left, has).map_err(changed)?;
+        check(&h, (chunk, self.start.leaf), left, has).map_err(changed)?;
         let room = self.room;
         let fits = match h.kind {
             Kind::Other => true,
@@ -655,21 +655,20 @@ impl Cursor {
         Ok(h)
     }
 
-    /// Decompresses the page of `h`, whose bytes are at `body`, into `out`.
+    /// Decompresses the page of `h` into `out`.
     fn load<S: ByteSource>(
         &mut self,
         source: &S,
         h: &Header,
-        body: u64,
         out: &mut Vec<u8>,
     ) -> Result<(), ParquetError> {
         out.resize(h.uncompressed, 0);
         let codec = self.start.codec;
         if codec == Codec::Uncompressed {
-            return Ok(source.read_at(body, out)?);
+            return Ok(source.read_at(h.body, out)?);
         }
         self.compressed.resize(h.compressed, 0);
-        source.read_at(body, &mut self.compressed)?;
+        source.read_at(h.body, &mut self.compressed)?;
         let (levels, codec) = match h.kind {
             Kind::DataV2 if !h.values_compressed => (h.levels, Codec::Uncompressed),
             Kind::DataV2 => (h.levels, codec),
@@ -691,7 +690,7 @@ impl Cursor {
         if h.kind != Kind::Dictionary {
             return Err(ParquetError::Changed);
         }
-        self.load(source, &h, at + widen(h.len), out)?;
+        self.load(source, &h, out)?;
         Ok(h.values as usize)
     }
 
@@ -706,13 +705,12 @@ impl Cursor {
                 return Err(ParquetError::Changed);
             }
             let h = self.read(source, self.start.at)?;
-            let body = self.start.at + widen(h.len);
-            self.start.at = body + widen(h.compressed);
+            self.start.at = h.body + widen(h.compressed);
             if matches!(h.kind, Kind::Other | Kind::Dictionary) || h.values == 0 {
                 continue;
             }
             self.start.left -= u64::from(h.values);
-            self.load(source, &h, body, out)?;
+            self.load(source, &h, out)?;
             let (levels, values) = match h.kind {
                 Kind::DataV2 => ((h.levels - h.def_levels, h.levels), h.levels),
                 _ if self.start.leaf.optional => {
@@ -756,7 +754,7 @@ fn check_sizes(codec: Codec, h: &Header) -> Result<(), ParquetError> {
     } else {
         (h.compressed, h.uncompressed, codec)
     };
-    let most = most_from(codec, compressed);
+    let most = most_from(codec, widen(compressed));
     if widen(uncompressed) > most || (codec == Codec::Uncompressed && uncompressed != compressed) {
         return Err(ParquetError::InvalidInput(format!(
             "a page of {compressed} bytes declares {uncompressed} bytes of data"

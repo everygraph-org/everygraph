@@ -631,7 +631,7 @@ fn make(
     let phases = native::written(&job.wrote(), report.edges).to_string();
     drop(job);
     // The reader gives back what it holds before the graph is opened.
-    let layout = input.reader.layout().clone();
+    let changes = render::changes(&report, input.reader.layout(), &ask.read.path);
     drop(opened);
     let opener = run.opener(&ask.again, RefusedAt::Checkpoint);
     let graph = match written {
@@ -645,7 +645,7 @@ fn make(
         .flatten();
     let made = Made {
         written: phases,
-        changes: render::changes(&report, &layout, &ask.read.path, weights.as_ref()),
+        changes: changes(weights.as_ref()),
         report,
     };
     Ok((graph, Some(made)))

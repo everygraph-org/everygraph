@@ -261,11 +261,91 @@ fn the_heap_of_a_parquet_read_stays_within_its_ledger() {
     });
 }
 
+/// The opening of a table holds no heap beyond its ledger, on one thread and on more: of a file whose
+/// names take megabytes, of four of them, and of row groups of many blocks, whose lists grow: of
+/// these, one with long names too. What
+/// the table says that it keeps is what its ledger counts then, and what it says of its opening, of
+/// one file on one thread, is the most that this had. It fails when the names are in no budget, in none of the
+/// two or in one of them alone, and when a list that grows gives back more than it had.
+#[test]
+fn the_opening_of_a_table_holds_no_heap_beyond_its_ledger() {
+    let _alone = alone();
+    use std::num::NonZeroUsize;
+
+    use everygraph_core::{Memory, MemorySource, Pages};
+    use everygraph_ingest::hooks::{ParquetTuning, open_parquet_tuned};
+    use everygraph_ingest::parquet::ParquetOptions;
+    use everygraph_ingest::table::EdgeTable as _;
+    use support::parquet::{Ids, Table, Values, Writing, columns, wide};
+
+    if cfg!(miri) {
+        return;
+    }
+    let ids = |of: i64| (0..100_000).map(|row| Some(row * of)).collect();
+    let table = Table {
+        ids: Ids::Int64(ids(1), ids(7)),
+        weight: None,
+        time: None,
+        types: None,
+        optional: false,
+    };
+    let blocks = table.write(&Writing {
+        rows_per_page: 30,
+        ..Writing::default()
+    });
+    // Two columns, whose blocks take more than the footer.
+    let [source, target] = ["s", "t"].map(|name| name.repeat(800));
+    let of_two = columns(
+        &format!("message m {{ required int32 {source}; required int32 {target}; }}"),
+        &[1, 2].map(|id| Values::Int32(vec![id; 1_000_000])),
+    );
+    let names = wide(4_000, &"c".repeat(1_000));
+    for (name, files, block) in [
+        ("long names", vec![names.clone()], 4 << 20),
+        ("a folder of long names", vec![names; 4], 4 << 20),
+        ("many blocks", vec![blocks], 2_160),
+        ("long names and blocks", vec![of_two], 2_160),
+    ] {
+        let files: Vec<_> = files.into_iter().map(MemorySource::new).collect();
+        let alone = files.len() == 1;
+        let tuning = ParquetTuning {
+            step: 1 << 15,
+            block,
+        };
+        for threads in [1, 4] {
+            counting::scope(NonZeroUsize::new(threads).unwrap(), || {
+                let ledger = std::sync::Arc::new(ledger::Ledger::new(None, Pages::HEAP, None));
+                let memory = Memory::from(ledger.clone());
+                let files = files.clone();
+                counting::start();
+                let options = ParquetOptions::default();
+                let table = open_parquet_tuned(files, &options, tuning, &memory).unwrap();
+                let beyond = counting::untracked_by_phase();
+                assert!(
+                    beyond.iter().all(|p| p.1 <= crate::build::UNRESERVED),
+                    "{name}, {threads} threads: {beyond:?}"
+                );
+                let (kept, (_, opening)) = (table.holds().header, table.opening());
+                let budget = ledger.budget();
+                assert_eq!(budget.used(), kept, "{name}, {threads} threads");
+                if threads == 1 && alone {
+                    // It counts the list of the files that are opened, which the first is not in.
+                    let more = (kept + opening).checked_sub(budget.peak());
+                    assert!(more.is_some_and(|more| more < 4 << 10), "{name}: {more:?}");
+                }
+                drop(table);
+                assert_eq!(budget.used(), 0, "{name}");
+            });
+        }
+    }
+}
+
 /// A build from a Parquet file holds no heap beyond its ledger, on one thread and on more: the
 /// blocks in flight with what is found of the values of their dictionaries, the tallies with the
 /// problems of their invalid rows, and what the build makes of the rows; of a file of many row
-/// groups, what the table keeps of each. It fails when a buffer of rows, what is found of a
-/// dictionary, or the lists of the table are in no budget, these also while the build takes them.
+/// groups, what the table keeps of each, and of one of long names, these. It fails when a buffer of
+/// rows, what is found of a dictionary, or the lists of the table are in no budget, these also while
+/// the build takes them.
 #[test]
 fn a_build_from_parquet_holds_no_heap_beyond_its_ledger() {
     let _alone = alone();
@@ -276,7 +356,7 @@ fn a_build_from_parquet_holds_no_heap_beyond_its_ledger() {
     use everygraph_ingest::build::{BuildOptions, GraphOptions, Silent, build};
     use everygraph_ingest::parquet::{ParquetOptions, ParquetTable};
     use everygraph_ingest::text::OnInvalid;
-    use support::parquet::{Ids, Table, TimeType, Writing};
+    use support::parquet::{Ids, Table, TimeType, Writing, wide};
 
     if cfg!(miri) {
         return;
@@ -299,7 +379,7 @@ fn a_build_from_parquet_holds_no_heap_beyond_its_ledger() {
             (0..n).map(|i| id(2 * i + 1)).collect(),
         )
     };
-    let mut failures = Vec::new();
+    let mut files = vec![("long names", wide(4_000, &"c".repeat(1_000)), 1, false)];
     // Of a dictionary as large as a page can be, what is found of it is the most of a block.
     for (name, ids, values, rows_per_group) in [
         ("integers", integers(20_000), false, 30_000),
@@ -321,6 +401,10 @@ fn a_build_from_parquet_holds_no_heap_beyond_its_ledger() {
             rows_per_group,
             ..Writing::default()
         });
+        files.push((name, file, n, values));
+    }
+    let mut failures = Vec::new();
+    for (name, file, rows, values) in files {
         for threads in [4, 1] {
             let threads = NonZeroUsize::new(threads).unwrap();
             counting::scope(threads, || {
@@ -340,7 +424,7 @@ fn a_build_from_parquet_holds_no_heap_beyond_its_ledger() {
                 let built = build(&reader, &options, &memory, &scratch, sink, &Silent);
                 let (_sink, report) = built.unwrap().commit(Provenance::default()).unwrap();
                 let phases = counting::untracked_by_phase();
-                assert_eq!(report.rows, n);
+                assert_eq!(report.rows, rows);
                 assert_eq!(report.rejected > 0, values);
                 #[expect(clippy::print_stderr, reason = "the peaks are the test's report")]
                 {

@@ -7,8 +7,9 @@
 
 use everygraph_core::{ByteSource, InsufficientBudget, Memory, MemoryKind, Reservation, widen};
 
+use super::pages::most_from;
 use super::thrift::{Input, Malformed, ty};
-use super::{ParquetError, invalid, unsupported};
+use super::{ParquetError, TABLE, invalid, unsupported};
 
 /// `PAR1`, at both ends of a file.
 pub(super) const MAGIC: &[u8; 4] = b"PAR1";
@@ -120,12 +121,15 @@ pub(super) enum Logical {
     Other,
 }
 
-/// A column at the top of the schema.
+/// The columns of a file: those at the top of its schema, and then those that the names of its
+/// folders give (`day=2024-03-01`).
 #[derive(Debug)]
-pub(super) struct Field {
-    pub(super) name: String,
-    /// `None` for a group: a nested column, which this reader does not read.
-    pub(super) leaf: Option<Leaf>,
+pub(super) struct Columns {
+    pub(super) names: Vec<String>,
+    /// The ledger's count of the names, which a table keeps.
+    pub(super) held: Reservation,
+    /// Those of the schema: `None` for a group, a nested column, which this reader does not read.
+    pub(super) leaves: Vec<Option<Leaf>>,
 }
 
 /// A column of values: what decoding it needs.
@@ -188,13 +192,13 @@ pub(super) struct RowGroup {
 /// What the reader keeps of a footer.
 #[derive(Debug)]
 pub(super) struct Footer {
-    pub(super) fields: Vec<Field>,
+    pub(super) columns: Columns,
     pub(super) row_groups: Vec<RowGroup>,
     /// `row_groups.len() × read.len()` chunks, row group after row group.
     pub(super) chunks: Vec<Chunk>,
-    /// The leaves read, as indices into `fields`.
+    /// The columns read.
     pub(super) read: Vec<usize>,
-    /// The ledger's count of the vectors above.
+    /// The ledger's count of the lists above, but for the names.
     pub(super) held: Reservation,
     /// The most that reading it held, with its bytes.
     pub(super) most: u64,
@@ -218,9 +222,7 @@ impl Footer {
 
     /// The leaf of column `slot`.
     pub(super) fn leaf(&self, slot: usize) -> Leaf {
-        self.fields[self.read[slot]]
-            .leaf
-            .expect("only leaves are read")
+        self.columns.leaves[self.read[slot]].expect("only leaves are read")
     }
 }
 
@@ -235,8 +237,10 @@ const LISTS: u64 = 64 << 10;
 pub(super) struct Takes<'m> {
     memory: &'m Memory,
     pub(super) bytes: u64,
-    /// Of that, what the table keeps.
+    /// Of that, what the table keeps, and the names of the columns, of which it keeps those of the
+    /// first file.
     pub(super) kept: u64,
+    pub(super) names: u64,
 }
 
 impl<'m> Takes<'m> {
@@ -245,6 +249,7 @@ impl<'m> Takes<'m> {
             memory,
             bytes: 0,
             kept: 0,
+            names: 0,
         }
     }
 
@@ -355,79 +360,98 @@ fn footer_bytes(
     Ok((bytes, start))
 }
 
-/// The columns at the top of the schema (`FileMetaData.schema`, a tree in pre-order).
-fn schema(
-    input: &mut Input<'_>,
+/// The columns of a file of the footer `bytes`, which is in `folders`.
+fn columns(
+    bytes: &[u8],
+    folders: &[(String, String)],
     lists: &mut Lists,
     takes: &mut Takes<'_>,
-) -> Result<Vec<Field>, ParquetError> {
-    let buffer = widen(input.left());
-    let mut fields = Vec::new();
-    // Children left to read in each open group, the root's first.
-    let mut open: Vec<u64> = Vec::new();
-    let mut leaves = 0_usize;
-    let mut found = false;
-    input.fields(|input, id, t| {
-        if id != 2 || found {
+) -> Result<Columns, ParquetError> {
+    let mut found = None;
+    Input::new(bytes).fields(|input, id, t| {
+        if id != 2 || found.is_some() {
             return input.skip(t).map_err(ParquetError::from);
         }
-        found = true;
-        // What they take is counted before any is kept: beside the bytes of the footer, and then
-        // beside the names that the table keeps.
-        let (mut columns, mut names) = (0_usize, 0_u64);
-        input.clone().elements(t, |input, t| {
-            columns += 1;
-            names += widen(
-                kept(Element::read(input, t)?.name)
-                    .map(str::len)
-                    .sum::<usize>(),
-            );
-            Ok::<_, ParquetError>(())
+        // What they take is counted before any is kept, beside the bytes of the footer.
+        let (mut count, mut of_names) = (0, 0);
+        let mut more = |name: usize| of_names += widen(name + size_of::<String>());
+        folders.iter().for_each(|(name, _)| more(name.len()));
+        at_the_top(&mut input.clone(), t, takes.memory, |name, _| {
+            count += 1;
+            more(kept(name).map(str::len).sum());
         })?;
-        let [fields_bytes, of_table] = [size_of::<Field>(), size_of::<String>()]
-            .map(|each| widen(columns) * widen(each) + names);
-        takes.at_least(fields_bytes + buffer.max(of_table) + LISTS);
-        lists.make_room(&mut fields, columns)?;
-        input.elements(t, |input, t| {
-            let e = Element::read(input, t)?;
-            let Some(left) = open.last_mut() else {
-                if leaves > 0 || e.children == 0 {
-                    return Err(invalid("the schema is not a tree of columns"));
-                }
-                return Ok(push(lists, &mut open, e.children)?);
-            };
-            *left -= 1;
-            let top = open.len() == 1;
-            let leaf = if e.children > 0 {
-                push(lists, &mut open, e.children)?;
-                None
-            } else {
-                let physical = e
-                    .physical
-                    .ok_or_else(|| invalid("a column has no physical type"))?;
-                leaves += 1;
-                Some(Leaf {
-                    index: leaves - 1,
-                    physical: Physical::of(physical, e.type_length)?,
-                    logical: e.logical,
-                    optional: e.repetition == 1,
-                    repeated: e.repetition == 2,
-                })
-            };
-            if top {
-                let name = name(lists, e.name)?;
-                fields.push(Field { name, leaf });
-            }
-            while open.last() == Some(&0) {
-                open.pop();
-            }
-            Ok(())
-        })
+        let of_leaves = widen(count) * widen(size_of::<Option<Leaf>>());
+        takes.names = of_names;
+        takes.at_least(widen(bytes.len()) + of_names + of_leaves + LISTS);
+        let held = (takes.memory).reserve(TABLE, MemoryKind::Anonymous, of_names)?;
+        let mut names = Vec::with_capacity(count + folders.len());
+        let mut leaves = Vec::new();
+        lists.make_room(&mut leaves, count)?;
+        at_the_top(input, t, takes.memory, |bytes, leaf| {
+            names.push(name(bytes));
+            leaves.push(leaf);
+        })?;
+        names.extend(folders.iter().map(|(name, _)| name.clone()));
+        found = Some(Columns {
+            names,
+            held,
+            leaves,
+        });
+        Ok(())
     })?;
-    if !found || !open.is_empty() || leaves == 0 {
-        return Err(invalid("the schema is not a tree of columns"));
+    found.ok_or_else(|| invalid(NO_TREE))
+}
+
+const NO_TREE: &str = "the schema is not a tree of columns";
+
+/// Reads the elements of a schema (`FileMetaData.schema`, a tree in pre-order), and gives `column`
+/// the name of each column at the top and its leaf, `None` for a group.
+fn at_the_top<'a>(
+    input: &mut Input<&'a [u8]>,
+    t: u8,
+    memory: &Memory,
+    mut column: impl FnMut(&'a [u8], Option<Leaf>),
+) -> Result<(), ParquetError> {
+    let mut lists = Lists::new(memory, FOOTER);
+    // Children left to read in each open group, the root's first.
+    let mut open: Vec<u64> = Vec::new();
+    let mut leaves = 0;
+    input.elements(t, |input, t| {
+        let e = Element::read(input, t)?;
+        let top = open.len() == 1;
+        match open.last_mut() {
+            Some(left) => *left -= 1,
+            None if leaves == 0 && e.children > 0 => {}
+            None => return Err(invalid(NO_TREE)),
+        }
+        let leaf = if e.children > 0 {
+            push(&mut lists, &mut open, e.children)?;
+            None
+        } else {
+            let physical = e
+                .physical
+                .ok_or_else(|| invalid("a column has no physical type"))?;
+            leaves += 1;
+            Some(Leaf {
+                index: leaves - 1,
+                physical: Physical::of(physical, e.type_length)?,
+                logical: e.logical,
+                optional: e.repetition == 1,
+                repeated: e.repetition == 2,
+            })
+        };
+        if top {
+            column(e.name, leaf);
+        }
+        while open.last() == Some(&0) {
+            open.pop();
+        }
+        Ok(())
+    })?;
+    if !open.is_empty() || leaves == 0 {
+        return Err(invalid(NO_TREE));
     }
-    Ok(fields)
+    Ok(())
 }
 
 /// The parts of a column's name, each sequence of `bytes` that is not UTF-8 replaced with U+FFFD.
@@ -442,13 +466,11 @@ fn kept(bytes: &[u8]) -> impl Iterator<Item = &str> {
     })
 }
 
-/// The name of a column that is kept.
-fn name(lists: &mut Lists, bytes: &[u8]) -> Result<String, InsufficientBudget> {
-    let len = kept(bytes).map(str::len).sum();
-    lists.try_grow(widen(len))?;
-    let mut name = String::with_capacity(len);
+/// The name of a column, which holds no more than its bytes.
+fn name(bytes: &[u8]) -> String {
+    let mut name = String::with_capacity(kept(bytes).map(str::len).sum());
     name.extend(kept(bytes));
-    Ok(name)
+    name
 }
 
 /// The fields of a `SchemaElement` this reader uses.
@@ -462,7 +484,7 @@ struct Element<'a> {
 }
 
 impl<'a> Element<'a> {
-    fn read(input: &mut Input<'a>, t: u8) -> Result<Self, Malformed> {
+    fn read(input: &mut Input<&'a [u8]>, t: u8) -> Result<Self, Malformed> {
         expect_struct(t)?;
         let mut e = Element {
             physical: None,
@@ -512,7 +534,7 @@ fn expect_struct(t: u8) -> Result<(), Malformed> {
 }
 
 /// A `LogicalType` union.
-fn logical_type(input: &mut Input<'_>, t: u8) -> Result<Logical, Malformed> {
+fn logical_type(input: &mut Input<&[u8]>, t: u8) -> Result<Logical, Malformed> {
     expect_struct(t)?;
     let mut out = Logical::Other;
     input.fields(|input, id, t| {
@@ -531,7 +553,7 @@ fn logical_type(input: &mut Input<'_>, t: u8) -> Result<Logical, Malformed> {
 }
 
 /// A `TimestampType`: its unit.
-fn timestamp(input: &mut Input<'_>, t: u8) -> Result<Logical, Malformed> {
+fn timestamp(input: &mut Input<&[u8]>, t: u8) -> Result<Logical, Malformed> {
     expect_struct(t)?;
     let mut unit = None;
     input.fields(|input, id, t| {
@@ -553,7 +575,7 @@ fn timestamp(input: &mut Input<'_>, t: u8) -> Result<Logical, Malformed> {
 }
 
 /// An `IntType`: signed or not.
-fn integer(input: &mut Input<'_>, t: u8) -> Result<Logical, Malformed> {
+fn integer(input: &mut Input<&[u8]>, t: u8) -> Result<Logical, Malformed> {
     expect_struct(t)?;
     let mut signed = true;
     input.fields(|input, id, t| {
@@ -571,40 +593,38 @@ fn integer(input: &mut Input<'_>, t: u8) -> Result<Logical, Malformed> {
     })
 }
 
-/// Reads the footer of `source` within the memory of `takes`, and the chunks of the columns that
-/// `select` picks among its fields (indices into them, each a leaf), with what else
-/// `select` returns. `walk` is what the table keeps of such row groups, of so many columns each, and
-/// what walking them takes, beside the lists of the footer.
+/// Reads the footer of `source`, a file in `folders`, within the memory of `takes`, and the chunks
+/// of the columns that `select` picks (each a leaf), with what else `select` returns. `walk` is what
+/// the table keeps of such row groups, of so many columns each, and what walking them takes, beside
+/// the lists of the footer.
 pub(super) fn footer<S: ByteSource, T>(
     source: &S,
+    folders: &[(String, String)],
     takes: &mut Takes<'_>,
-    select: impl FnOnce(&[Field]) -> Result<(T, Vec<usize>), ParquetError>,
+    select: impl FnOnce(&Columns) -> Result<(T, Vec<usize>), ParquetError>,
     walk: impl Fn(&Sizes, usize) -> (u64, u64),
 ) -> Result<(Footer, T), ParquetError> {
     let memory = takes.memory;
     let mut lists = Lists::new(memory, FOOTER);
     let mut buffer = Reservation::empty(memory, FOOTER, MemoryKind::Anonymous);
     let (bytes, data_end) = footer_bytes(source, &mut buffer, takes)?;
-    let fields = schema(&mut Input::new(&bytes), &mut lists, takes)?;
-    let (selection, selected) = select(&fields)?;
+    let columns = columns(&bytes, folders, &mut lists, takes)?;
+    let (selection, selected) = select(&columns)?;
     let mut read = Vec::new();
     let mut leaves = Vec::new();
     let mut found = Vec::new();
-    for &field in &selected {
-        push(&mut lists, &mut read, field)?;
-        push(
-            &mut lists,
-            &mut leaves,
-            fields[field].leaf.expect("a leaf is selected"),
-        )?;
+    for &column in &selected {
+        push(&mut lists, &mut read, column)?;
+        let leaf = columns.leaves[column].expect("a leaf is selected");
+        push(&mut lists, &mut leaves, leaf)?;
         push(&mut lists, &mut found, None)?;
     }
-    let all_leaves = fields.iter().filter(|f| f.leaf.is_some()).count();
+    let all_leaves = columns.leaves.iter().flatten().count();
     let mut row_groups = Vec::new();
     let mut chunks = Vec::new();
     let mut sizes = Sizes::default();
     let (mut seen, mut declared) = (false, None);
-    Input::new(&bytes).fields(|input, id, t| {
+    Input::new(&bytes[..]).fields(|input, id, t| {
         if id == 3 {
             declared = Some(input.i64(t)?);
             return Ok(());
@@ -618,7 +638,7 @@ pub(super) fn footer<S: ByteSource, T>(
         let count = groups * leaves.len();
         let of_groups = widen(groups) * widen(size_of::<RowGroup>());
         let each = of_groups + widen(count) * widen(size_of::<Chunk>());
-        let with = lists.held.bytes() + each;
+        let with = columns.held.bytes() + lists.held.bytes() + each;
         // Where they do not fit, their sizes are still read, for the walk over them is refused too.
         let fit = lists.try_grow(each);
         if fit.is_ok() {
@@ -678,11 +698,11 @@ pub(super) fn footer<S: ByteSource, T>(
     drop(found);
     let ranges = disjoint(&chunks, memory)?;
     let footer = Footer {
-        fields,
+        most: buffer.bytes() + columns.held.bytes() + most.max(held.bytes() + ranges),
+        columns,
         row_groups,
         chunks,
         read,
-        most: buffer.bytes() + most.max(held.bytes() + ranges),
         held,
         sizes,
     };
@@ -723,7 +743,7 @@ struct GroupCounts {
 
 /// A `RowGroup`: puts the chunk of `leaves[i]` into `found[i]`.
 fn row_group(
-    input: &mut Input<'_>,
+    input: &mut Input<&[u8]>,
     t: u8,
     leaves: &[Leaf],
     data_end: u64,
@@ -775,7 +795,7 @@ fn row_group(
 /// A `ColumnChunk` of `leaf`, its byte range checked to lie before `data_end` (the
 /// footer's start), and what it declares that its pages take once they are decompressed.
 fn column_chunk(
-    input: &mut Input<'_>,
+    input: &mut Input<&[u8]>,
     t: u8,
     leaf: Leaf,
     data_end: u64,
@@ -839,7 +859,9 @@ fn column_chunk(
         codec,
         values,
     };
-    Ok((chunk, u64::try_from(m.decompressed).unwrap_or(0)))
+    // No other reader refuses a file for this size: it is trusted as far as its bytes allow it.
+    let decompressed = u64::try_from(m.decompressed).unwrap_or(0);
+    Ok((chunk, decompressed.min(most_from(codec, end - start))))
 }
 
 /// The fields of a `ColumnMetaData` this reader uses.
@@ -853,7 +875,7 @@ struct ColumnMeta {
     dictionary_page_offset: Option<i64>,
 }
 
-fn column_meta(input: &mut Input<'_>, t: u8) -> Result<ColumnMeta, Malformed> {
+fn column_meta(input: &mut Input<&[u8]>, t: u8) -> Result<ColumnMeta, Malformed> {
     expect_struct(t)?;
     let (mut physical, mut codec, mut values, mut size, mut data) = (None, None, None, None, None);
     let (mut dictionary, mut decompressed) = (None, 0);
@@ -887,18 +909,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_name_that_is_not_utf8_is_reserved_as_it_is_kept() {
-        let memory = Memory::unlimited();
+    fn a_name_that_is_not_utf8_holds_no_more_than_its_bytes() {
         for bytes in [
             &b"src"[..],
             b"a\xff\xfeb",
             b"\xe2\x82",
             b"\xf0\x9f\x98\x80!",
         ] {
-            let mut lists = Lists::new(&memory, FOOTER);
-            let kept = name(&mut lists, bytes).unwrap();
-            assert_eq!(kept, String::from_utf8_lossy(bytes));
-            assert_eq!(lists.held.bytes(), widen(kept.capacity()));
+            let name = name(bytes);
+            assert_eq!(name, String::from_utf8_lossy(bytes));
+            let len: usize = kept(bytes).map(str::len).sum();
+            assert_eq!(name.capacity(), len);
         }
     }
 }

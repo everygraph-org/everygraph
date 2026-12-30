@@ -460,6 +460,15 @@ pub fn gzip() -> Compression {
     Compression::GZIP(GzipLevel::default())
 }
 
+/// A file of one row, whose `count` columns are integers with the names `name` and a number.
+pub fn wide(count: i32, name: &str) -> Vec<u8> {
+    let fields: String = (0..count)
+        .map(|i| format!("required int32 {name}{i}; "))
+        .collect();
+    let row: Vec<_> = (0..count).map(|i| Values::Int32(vec![i])).collect();
+    columns(&format!("message m {{ {fields} }}"), &row)
+}
+
 /// The Thrift compact protocol, written.
 #[derive(Default)]
 pub struct Compact {
@@ -570,6 +579,9 @@ pub struct Crafted {
     pub page: Vec<u8>,
     pub declared_uncompressed: i32,
     pub declared_compressed: i32,
+    /// The bytes that the footer declares for the pages of a chunk, decompressed, if not those that
+    /// it takes.
+    pub declared_pages: Option<i64>,
     pub values: i32,
     /// The nulls that a data page of version 2 declares; `None` for a page of version 1.
     pub nulls: Option<i32>,
@@ -607,6 +619,7 @@ impl Crafted {
             page,
             declared_uncompressed: len,
             declared_compressed: len,
+            declared_pages: None,
             values: i32::try_from(values.len()).unwrap(),
             nulls: None,
             dictionary: None,
@@ -787,7 +800,7 @@ impl Crafted {
                 c.list(3, 8, 1).element_binary(name);
                 c.i32(4, self.codec)
                     .i64(5, self.rows)
-                    .i64(6, total)
+                    .i64(6, self.declared_pages.unwrap_or(total))
                     .i64(7, total)
                     .i64(9, data_offset);
                 if let Some(d) = dictionary_offset {

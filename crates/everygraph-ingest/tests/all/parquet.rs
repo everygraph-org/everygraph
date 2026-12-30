@@ -33,7 +33,7 @@ use parquet::basic::{Compression, LogicalType, Type as PhysicalType};
 use proptest::prelude::*;
 use support::parquet::{
     Crafted, Ids as TableIds, InMemory, Table, TimeType, Values, Writing, columns, delta_run,
-    empty, empty_of, gzip, read_blocks, uuid_text, wrapping_lengths,
+    empty, empty_of, gzip, read_blocks, uuid_text, wide, wrapping_lengths,
 };
 
 /// One row as the tests compare it.
@@ -639,12 +639,35 @@ fn sizes_the_bytes_do_not_justify_are_refused() {
         ..file.clone()
     };
     assert!(is_invalid(open(twice.bytes())));
-    // A page header longer than 16 MiB.
-    let long = Crafted {
-        header_padding: 16 << 20,
-        ..file
+}
+
+/// A page header of any size is read, and is not held: a budget far below the statistics in it
+/// opens the file. The source of truth is the values that were written. One that has no end stops at
+/// that of its column chunk, and the file is refused: fields one after the other, or a length of
+/// more bytes than are left.
+#[test]
+fn a_long_page_header_is_not_held() {
+    let file = Crafted {
+        header_padding: 17 << 20,
+        ..Crafted::of(&(0..100).collect::<Vec<i64>>())
     };
-    assert!(is_invalid(open(long.bytes())));
+    let open = |bytes| {
+        let memory = Memory::from(Arc::new(Budget::new(256 << 10)));
+        let files = vec![MemorySource::new(bytes)];
+        ParquetTable::open(files, &ParquetOptions::default(), &memory)
+    };
+    let table = open(file.bytes()).unwrap();
+    assert_eq!(read_all(&table).unwrap(), 100);
+    // Field 1, a true, again and again; and text of 2^63 bytes.
+    let text = [&[0x18][..], &[0xff; 8], &[0x7f, 0]].concat();
+    for no_end in [&[1, 2][..], &text] {
+        let mut bytes = file.bytes();
+        let columns = 4..bytes.len() - 1_000;
+        for bytes in bytes[columns].chunks_mut(no_end.len()) {
+            bytes.copy_from_slice(&no_end[..bytes.len()]);
+        }
+        assert!(is_invalid(open(bytes)), "{no_end:?}");
+    }
 }
 
 /// The rows that the footer declares are those of its row groups, and both are there: a file
@@ -820,14 +843,16 @@ fn long_fixed_length_values_are_reserved_as_they_are_held() {
 }
 
 /// The opening of a table is refused twice at the most: for the length of a footer, and then for
-/// all that the counts of the footers say. So it is for a file of many columns or of long names; of
-/// many row groups, of the two columns that are read and of more, whose footer takes more than the
-/// walk over its pages; and of many blocks, in one row group and in many. So it is for a folder of
-/// files, with a table of nodes and without, whose lists the table keeps. The source of truth is the
-/// table, opened in the budget that was named; on one thread, a twentieth less refuses it. It kills
-/// an opening that is refused for one of its lists after the other, for one of its files after the
-/// other, or before it has read how large its row groups are, and a count without the schema, the
-/// names, the chunks, the walk over their pages or the blocks.
+/// all that the counts of the footers say. So it is for a file of many columns, at the top of its
+/// schema or in one of them, or of long names; of many row groups, of the two columns that are read
+/// and of more, whose footer takes more than the walk over its pages; of many blocks, in one row
+/// group and in many; of long page headers; and of a footer that declares more than its bytes hold.
+/// So it is for a folder of files, with a table of nodes and without, whose lists the table keeps,
+/// with the names of the first. The source of truth is the table, opened in the budget that was
+/// named; on one thread, a twentieth less refuses it. It kills an opening that is refused for one
+/// of its lists after the other, for one of its files after the other, or before it has read how
+/// large its row groups are, and a count without the schema, the names, the chunks, the walk over
+/// their pages or the blocks, or with what is not kept: the columns inside others, the headers.
 #[test]
 fn a_table_opens_in_the_budget_that_its_second_refusal_names() {
     let table = |rows: i64, more: bool| {
@@ -864,24 +889,46 @@ fn a_table_opens_in_the_budget_that_its_second_refusal_names() {
         step: 1 << 15,
         block,
     };
-    let wide = |count: i32, name: &str| {
-        let fields: String = (0..count)
-            .map(|i| format!("required int32 {name}{i}; "))
-            .collect();
-        let one_row: Vec<_> = (0..count).map(|i| Values::Int32(vec![i])).collect();
-        vec![columns(&format!("message m {{ {fields} }}"), &one_row)]
+    let nested: String = (0..30_000)
+        .map(|i| format!("required int32 c{i}; "))
+        .collect();
+    let one_row: Vec<_> = (0..30_002).map(|i| Values::Int32(vec![i])).collect();
+    let ends = "required int32 src; required int32 dst;";
+    let nested = columns(
+        &format!("message m {{ required group g {{ {nested} }} {ends} }}"),
+        &one_row,
+    );
+    let long_names = wide(1_000, &"c".repeat(1_000));
+    let crafted = Crafted::of(&[1, 2, 3]);
+    let headers = Crafted {
+        header_padding: 600 << 10,
+        ..crafted.clone()
+    };
+    let declared = Crafted {
+        declared_pages: Some(1 << 60),
+        ..crafted
     };
     let group = table(10_000, false).write(&one);
     let folder = || vec![group.clone(); 6];
     for (name, files, node_files, block, exact) in [
-        ("a schema", wide(30_000, "c"), 0, 4 << 20, true),
+        ("a schema", vec![wide(30_000, "c")], 0, 4 << 20, true),
+        ("a schema of one column", vec![nested], 0, 4 << 20, true),
+        ("long names", vec![long_names.clone()], 0, 4 << 20, true),
         (
-            "long names",
-            wide(1_000, &"c".repeat(1_000)),
+            "a folder of long names",
+            vec![long_names; 4],
             0,
             4 << 20,
             true,
         ),
+        (
+            "long page headers",
+            vec![headers.bytes(); 4],
+            0,
+            4 << 20,
+            true,
+        ),
+        ("a size", vec![declared.bytes()], 0, 4 << 20, true),
         (
             "row groups",
             vec![table(20_000, false).write(&one)],
@@ -935,8 +982,8 @@ fn a_table_opens_in_the_budget_that_its_second_refusal_names() {
                 assert!(tries < 3 && budget < named, "{name}, {threads}: {named} B");
                 budget = named;
             }
-            assert_eq!(tries, 2, "{name}, {threads}");
-            let less = opened(budget - budget / 20);
+            // A refusal counts 64 KiB for small lists.
+            let less = opened((budget - budget / 20).saturating_sub(64 << 10));
             assert!(
                 less.is_some() || !exact || threads > 1,
                 "{name}: {budget} B"

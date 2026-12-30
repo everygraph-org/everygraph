@@ -344,6 +344,12 @@ impl<F: Files> ParquetTable<F> {
         &self.layout
     }
 
+    /// Its [`layout`](Self::layout) alone: what else it holds is given back.
+    #[must_use]
+    pub fn into_layout(self) -> Layout {
+        self.layout
+    }
+
     /// The files.
     #[must_use]
     pub const fn files(&self) -> &F {
