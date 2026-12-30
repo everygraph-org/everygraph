@@ -340,13 +340,14 @@ fn a_column_that_the_names_leave_out_is_the_one_that_all_the_signs_say() {
     assert_same_everywhere(b"who whom\n1 a b\n2 b c\n", &TextOptions::default());
 }
 
-/// A cell of the header that is blank, or `Unnamed: 0` as pandas calls it, is passed over only on a
-/// sign that its column numbers the rows, or cannot be an end, and is an end only where no other
-/// two columns can be. Else the table is refused with each pair, and with every column without a
-/// name that the pair counts on. A column that has a name is never passed over. The source of
-/// truth is the table of `docs/spec/graph-semantics.md` § 2.3.
+/// A cell of the header that is blank, or `Unnamed: 0` as pandas calls it, is passed over only in
+/// the forms of a closed list: its column is the first and counts from 0 or 1, or R wrote it, or it
+/// has no value. It is an end only where two columns are all that is left. Every other table that
+/// has one before an end is refused with each pair, and with every column without a name that the
+/// pair counts on. A column that has a name is never passed over. The source of truth is the list
+/// of `docs/spec/graph-semantics.md` § 2.3.
 #[test]
-fn a_column_with_a_blank_name_is_an_end_or_passed_over_only_on_a_sign() {
+fn a_column_with_a_blank_name_is_passed_over_only_in_the_forms_of_the_list() {
     use Nameless::{Ends, Rows};
     let auto = TextOptions::default();
     let ends = |with: &[usize], without: &[usize]| Ends {
@@ -355,6 +356,11 @@ fn a_column_with_a_blank_name_is_an_end_or_passed_over_only_on_a_sign() {
     };
     let first = Err(vec![(Rows, [1, 2]), (ends(&[0], &[]), [0, 1])]);
     let second = Err(vec![(ends(&[], &[1]), [0, 2]), (ends(&[1], &[]), [0, 1])]);
+    // The first names the rows, and the one after it may have nodes, or none.
+    let after_rows = Err(vec![
+        (ends(&[], &[0, 1]), [2, 3]),
+        (ends(&[1], &[0]), [1, 2]),
+    ]);
     // Two columns without a name before the names: each may have nodes, or none.
     let two = |named: Option<[usize; 2]>| {
         let named = named.map(|named| (ends(&[], &[0, 1]), named));
@@ -366,19 +372,12 @@ fn a_column_with_a_blank_name_is_an_end_or_passed_over_only_on_a_sign() {
         Err(named.into_iter().chain(others).collect())
     };
     for (text, expected) in [
-        // It counts from 0 or 1, before all the names.
+        // The first column counts from 0 or 1.
         ("Unnamed: 0,who,whom\n0,a,b\n1,b,c\n", Ok([1, 2])),
         ("Unnamed: 0,who,whom\n1,7,5\n2,5,3\n", Ok([1, 2])),
         (",user,item\n0,7,a\n1,5,b\n", Ok([1, 2])),
         (",who,whom\n0,a,b\n", Ok([1, 2])),
-        (
-            "Unnamed: 0.1,Unnamed: 0,who,whom\n0,0,a,b\n1,1,b,c\n",
-            Ok([2, 3]),
-        ),
-        // Whole numbers without a repeat, in any order, before two ends of text.
-        ("Unnamed: 0,who,whom\n3,a,b\n7,b,c\n", Ok([1, 2])),
-        (",who,whom\n12,a,b\n7,b,c\n3,c,a\n", Ok([1, 2])),
-        // R wrote it: an empty name and every value in quotes, no two the same.
+        // R wrote the first column: an empty name and every value in quotes, no two the same.
         (
             "\"\",\"who\",\"whom\"\n\"x\",\"a\",\"b\"\n\"y\",\"b\",\"c\"\n",
             Ok([1, 2]),
@@ -387,10 +386,13 @@ fn a_column_with_a_blank_name_is_an_end_or_passed_over_only_on_a_sign() {
             "\"\",\"friend\",\"c2\"\n\"elena\",\"gina\",\"2\"\n\"elena\",\"rita\",\"2\"\n",
             first.clone(),
         ),
-        // No sign: whole numbers with a repeat, or before ends that are not both of text; names;
-        // what pandas calls `Unnamed: 0` in quotes.
+        // No other first column is passed over: whole numbers that do not count, as those of a
+        // table that was sorted or whose rows were chosen; names; codes with a point; dates; what
+        // pandas calls `Unnamed: 0` in quotes.
+        ("Unnamed: 0,who,whom\n3,a,b\n7,b,c\n", first.clone()),
+        (",who,whom\n12,a,b\n7,b,c\n3,c,a\n", first.clone()),
         (",who,whom\n9,7,5\n4,5,3\n", first.clone()),
-        (",user,item\n33,4598,a\n12,77,b\n", first.clone()),
+        (",who,whom\n2,a,b\n3,b,c\n", first.clone()),
         (",who,whom\n3,a,b\n3,b,c\n", first.clone()),
         (",who,whom\nx,a,b\ny,b,c\n", first.clone()),
         (
@@ -402,6 +404,15 @@ fn a_column_with_a_blank_name_is_an_end_or_passed_over_only_on_a_sign() {
             "\"Unnamed: 0\",\"who\",\"whom\"\n\"x\",\"a\",\"b\"\n",
             first.clone(),
         ),
+        (
+            ",icd_b,patients\n250.00,401.9,12\n401.9,272.4,7\n",
+            first.clone(),
+        ),
+        (",who,whom\n2026-01-05,a,b\n2026-01-06,b,c\n", first.clone()),
+        (
+            ",icd_a,icd_b\nr,250.00,401.9\ns,401.9,272.4\n",
+            first.clone(),
+        ),
         // An index of two levels, and a blank cell over nodes after one over the names of the rows.
         (
             "Unnamed: 0,Unnamed: 1,who,whom\nA,0,a,b\nA,1,b,c\nB,0,a,c\n",
@@ -411,14 +422,24 @@ fn a_column_with_a_blank_name_is_an_end_or_passed_over_only_on_a_sign() {
             ",,friend,amount\nr1,a,b,0.5\nr2,b,c,1.5\n",
             two(Some([2, 3])),
         ),
-        (",Unnamed: 0,friend\n3,a,b\n7,b,c\n", two(None)),
-        // The numbers of the rows are passed over, and the column after them is the question.
         (
-            ",,who,whom\n0,x,a,b\n1,y,b,c\n",
-            Err(vec![(ends(&[], &[1]), [2, 3]), (ends(&[1], &[]), [1, 2])]),
+            "Unnamed: 0,Unnamed: 1,patients,ward\n3,250.00,401.9,a\n",
+            two(Some([2, 3])),
         ),
-        (",Unnamed: 0,friend\n0,a,b\n1,b,c\n", Ok([1, 2])),
-        // After a name, no value says what it is: a count, a relation, a node, numbers that count.
+        (",Unnamed: 0,friend\n3,a,b\n7,b,c\n", two(None)),
+        // The first names the rows, and is passed over. The one after it is not the first: it is
+        // the question, also where it counts as the first does, in a table that pandas wrote twice.
+        (",,who,whom\n0,x,a,b\n1,y,b,c\n", after_rows.clone()),
+        (
+            "Unnamed: 0.1,Unnamed: 0,who,whom\n0,0,a,b\n1,1,b,c\n",
+            after_rows.clone(),
+        ),
+        (
+            ",Unnamed: 0,icd_b,patients\n0,250.00,401.9,12\n",
+            after_rows.clone(),
+        ),
+        // After a name, no value says what it is: a count, a relation, a node, numbers that count,
+        // numbers with a fraction, codes with a point, dates.
         ("who,,whom\nanna,3,bruno\nbruno,4,carla\n", second.clone()),
         ("who,,whom\nanna,knows,bruno\n", second.clone()),
         ("who,Unnamed: 1,whom\nanna,3,bruno\n", second.clone()),
@@ -426,6 +447,20 @@ fn a_column_with_a_blank_name_is_an_end_or_passed_over_only_on_a_sign() {
         ("Name,,Amount\nanna,bruno,3\n", second.clone()),
         ("Name,,Amount\nanna,bruno,3.5\n", second.clone()),
         ("who,,note\nanna,0,x\nbruno,1,y\n", second.clone()),
+        ("who,,whom\na,0.5,b\nb,1.5,c\n", second.clone()),
+        ("who,,whom\na,2026-01-05,b\n", second.clone()),
+        (
+            "Diagnoses,,patients\n250.00,401.9,12\n401.9,272.4,7\n",
+            second.clone(),
+        ),
+        (
+            "Diagnoses,Unnamed: 1,patients\n250.00,401.9,12\n401.9,272.4,7\n",
+            second.clone(),
+        ),
+        (
+            "Section,Unnamed: 1,Pages\n1.2,3.4,17\n1.3,3.4,18\n",
+            second.clone(),
+        ),
         // Two of them after a name: the second is an end where the first has no nodes.
         (
             "Name,Unnamed: 1,Unnamed: 2,Amount\nanna,3,bruno,0.5\n",
@@ -435,12 +470,9 @@ fn a_column_with_a_blank_name_is_an_end_or_passed_over_only_on_a_sign() {
                 (ends(&[2], &[1]), [0, 2]),
             ]),
         ),
-        // One without a name that cannot be an end is passed over: it has no value, numbers with a
-        // fraction, or dates.
+        // One that has no value is passed over, wherever it is.
         ("who,,whom\na,,b\n", Ok([0, 2])),
         (",who,whom\n,a,b\n", Ok([1, 2])),
-        ("who,,whom\na,0.5,b\nb,1.5,c\n", Ok([0, 2])),
-        ("who,,whom\na,2026-01-05,b\n", Ok([0, 2])),
         // One that has a name is never passed over: codes with a point, and dates, may be nodes, as
         // in a table whose columns all have a name.
         (
@@ -459,19 +491,31 @@ fn a_column_with_a_blank_name_is_an_end_or_passed_over_only_on_a_sign() {
             ",date,store,customer\n0,2026-01-05,rome,anna\n1,2026-01-06,rome,bruno\n",
             Err(vec![(ends(&[], &[1]), [2, 3]), (ends(&[1], &[]), [1, 2])]),
         ),
-        (
-            ",icd_a,icd_b\nr,250.00,401.9\ns,401.9,272.4\n",
-            first.clone(),
-        ),
-        // No other two columns can be the ends: it is an end, but where it numbers the rows.
+        // Two columns are all that is left: they are the ends, whatever they hold. Where the first
+        // names the rows, one column is left, and nothing says that the first is an end.
         ("Unnamed: 0,friend\nanna,bruno\n", Ok([0, 1])),
         ("Unnamed: 0,friend,\nanna,bruno,\n", Ok([0, 1])),
+        ("Unnamed: 0,icd_b\n250.00,401.9\n", Ok([0, 1])),
+        (",Unnamed: 0,friend\n0,a,b\n1,b,c\n", Ok([1, 2])),
         (
             "Unnamed: 0,friend\n0,a\n1,b\n",
             Err(vec![(ends(&[0], &[]), [0, 1])]),
         ),
-        // The names of a pair decide alone, and a name of another form is one.
+        // A column without a name after both ends is as any column there.
+        ("who,whom,\na,b,3\nb,c,4\n", Ok([0, 1])),
+        // The names of a pair decide before all of this: the first column is one of a table whose
+        // rows were chosen, were put in another order, or have a date each. A name of another
+        // form is a name.
         ("from,,to\nanna,3,bruno\n", Ok([0, 2])),
+        (",source,target,amount\n3,a,b,0.5\n7,b,c,1.5\n", Ok([1, 2])),
+        (
+            ",source,target,amount\n2,a,b,0.5\n0,b,c,1.5\n1,c,a,2.5\n",
+            Ok([1, 2]),
+        ),
+        (
+            ",source,target,amount\n2026-01-05,a,b,0.5\n2026-01-06,b,c,1.5\n",
+            Ok([1, 2]),
+        ),
         ("Unnamed: x,who,whom\na,b,c\n", Ok([0, 1])),
     ] {
         assert_eq!(read_by_names(text, &auto), expected.map(Some), "{text}");

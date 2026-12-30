@@ -265,13 +265,12 @@ impl Table<'_> {
 
     /// The two ends, `asked` being those that `options` ask for, where the weight and the time are
     /// the columns `others`, and the types of the nodes are asked for in the columns `of_types`.
-    /// Where a column has no name, the rule is that of a text ([`of_whole`]), and the types are its
-    /// signs, since no value is read here: a column without a name whose type no identifier has
-    /// cannot be an end, and it numbers the rows where it is before all the names and has integers,
-    /// and both ends that have a name are of text; not where these are of two types of node, which
-    /// may be alike or not. Where the types make a graph of no answer, the ends are those of the
-    /// first, whose types are then the refusal: it is what the file is without its columns that have
-    /// no name.
+    /// Where a column has no name, the rule is that of a text ([`of_whole`]). No value is read here,
+    /// and a type is no form of its list: no column is passed over, so that a column without a name
+    /// is an end only where two columns are all that is left, and the file is refused where one is
+    /// before an end. Where the types make a graph of no answer, the ends are those of the first,
+    /// whose types are then the refusal: it is what the file is without its columns that have no
+    /// name.
     fn ends(
         self,
         asked: [Option<usize>; 2],
@@ -298,19 +297,6 @@ impl Table<'_> {
             let are_there = ends.iter().all(|&at| at < columns);
             are_there.then_some(ends).ok_or(())
         };
-        let role = |at: usize| self.id(at, "a source").ok();
-        let leaf = |at: usize| self.leaf(at, "a source").ok();
-        let mut out = nameless.clone();
-        out.retain(|&at| role(at).is_none());
-        let are_texts = types.is_none()
-            && of_types.is_none()
-            && passing(&nameless).is_ok_and(|named| {
-                named.map(role) == [Some(Role::Bytes); 2]
-                    && (leaf(named[0]).zip(leaf(named[1]))).is_some_and(|(a, b)| a.is_of_type(b))
-            });
-        let before_names = is_nameless.iter().take_while(|is| **is).count();
-        let mut numbers = nameless.clone();
-        numbers.retain(|&at| at < before_names && are_texts && leaf(at).is_some_and(integer));
         let reading = |(nameless, [source, target]): (Nameless, [usize; 2])| Reading {
             nameless,
             source,
@@ -327,7 +313,7 @@ impl Table<'_> {
         let read = if nameless.is_empty() {
             ends(&[])
         } else {
-            match of_whole(&nameless, [&out, &numbers], passing, |ends| *ends) {
+            match of_whole(&nameless, [&[], &[]], passing, |ends| *ends) {
                 Ok((tables, is_read))
                     if is_read || !tables.iter().any(|(_, ends)| is_graph(ends)) =>
                 {
@@ -338,7 +324,7 @@ impl Table<'_> {
                     return Err(ParquetError::Nameless(readings));
                 }
                 // Fewer than two columns are left: the refusal of the one that is not there says it.
-                Err(()) => return Ok(ends(&out)),
+                Err(()) => return Ok(ends(&[])),
             }
         };
         let name = |at: usize| names.clone().nth(at).unwrap_or_default();

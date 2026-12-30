@@ -346,6 +346,7 @@ fn layout(edges: &Opened, options: &ParquetOptions) -> Result<Layout, ParquetErr
         weight: picked.weight,
         numbers: None,
         empty: Vec::new(),
+        row_names: None,
         time: picked.time,
         times: picked.times,
         types: picked.types,

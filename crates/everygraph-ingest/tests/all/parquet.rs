@@ -1959,11 +1959,10 @@ fn ends_of(
 /// refused, and then each answer whose condition is true has them, and one is true. No other
 /// column is ever an end.
 ///
-/// In one file of three whose two ends are the first two columns, one of them or both lose their
-/// names, and stay the ends. The file then has those ends, or it is refused. The only reasons to
-/// pass such a column over are the signs that `docs/spec/graph-semantics.md` § 2.3 gives the
-/// types: no identifier has its type; or it has integers before all the names, and the first two
-/// columns that have a name are of text. The ends are then those of the file without it.
+/// In one file of three, one of the two ends or both lose their names, and stay the ends. The file
+/// then has those ends, or it is refused. No type is a reason to pass such a column over, nor one
+/// that was put in: decimals, which pandas writes for integers when one is missing, and dates are
+/// of nodes without a name as they are under one, where the file is refused for them.
 ///
 /// One file of three has two types of node, by the names of its columns or by others: the ends may
 /// then be of integers and of text, that both are of text is no sign, and each pair of an answer has
@@ -1973,20 +1972,21 @@ fn ends_of(
 #[test]
 fn columns_without_a_name_give_the_ends_of_the_file_without_them_or_a_refusal() {
     const NAMES: [&str; 6] = ["who", "whom", "note", "amount", "times", "mark"];
+    const OF_ENDS: [Of; 4] = [Of::Integers, Of::Texts, Of::Fractions, Of::Dates];
     let mut rng = SplitMix64::new(0x0984_0003);
     let mut below = |bound: usize| usize::try_from(rng.below(bound as u64)).unwrap();
-    let (mut read, mut refused, mut by_sign) = (0, 0, 0);
+    let (mut read, mut refused, mut of_no_id) = (0, 0, 0);
     for case in 0..20_000 {
-        // Two ends of one type that an identifier has, in three files of four: a pair of two
-        // types, or of a type that no identifier has, is no graph. The other columns are of text
-        // in one file of two, where a column of integers before them numbers the rows.
-        let ends = [Of::Integers, Of::Texts][below(2)];
-        let (are_ends, are_texts) = (below(4) > 0, below(2) == 0);
+        // Two ends of one type that an identifier has, in two files of three: a pair of two
+        // types, or of a type that no identifier has, is no graph.
+        let ends = match below(3) {
+            0 => [OF_ENDS[below(4)], OF_ENDS[below(4)]],
+            _ => [[Of::Integers, Of::Texts][below(2)]; 2],
+        };
         let mut named = Vec::new();
         for (at, name) in NAMES[..2 + below(4)].iter().enumerate() {
             let of = match at {
-                0 | 1 if are_ends => ends,
-                2.. if are_texts => Of::Texts,
+                0 | 1 => ends[at],
                 _ => Of::ALL[below(Of::ALL.len())],
             };
             named.push(Put {
@@ -2010,11 +2010,14 @@ fn columns_without_a_name_give_the_ends_of_the_file_without_them_or_a_refusal() 
         // Where the names have the types in another order than the columns are, the file without
         // them has other nodes.
         let in_order = with_types([0, 1], types.map(|types| types.map(str::to_owned)).as_ref());
-        if ends_of(&named, weight, types).is_ok_and(|ends| ends == in_order) && below(3) == 0 {
+        let are_in_order =
+            types.is_none() || ends_of(&named, weight, types).is_ok_and(|ends| ends == in_order);
+        if are_in_order && below(3) == 0 {
             let lose = [[true, false], [false, true], [true, true]][below(3)];
             for at in (0..2).filter(|&at| lose[at]) {
                 (columns[at].name, columns[at].end) = (None, Some(at));
                 columns[at].is_called = below(2) == 0;
+                of_no_id += usize::from(!columns[at].of.is_of_nodes());
             }
         }
         for _ in 0..=below(3) {
@@ -2026,22 +2029,10 @@ fn columns_without_a_name_give_the_ends_of_the_file_without_them_or_a_refusal() 
             };
             columns.insert(below(columns.len() + 1), put);
         }
-        // The signs that a column without a name is no end.
-        let is_end = |column: &&Put| column.name.is_some() && column.name != weight;
-        let mut ends = columns.iter().filter(is_end);
-        let mut is_text = || ends.next().map(|end| end.of) == Some(Of::Texts);
-        let are_texts = types.is_none() && is_text() && is_text();
-        let has_nodes = |at: usize| {
-            let column = &columns[at];
-            let numbers_rows = column.of == Of::Integers
-                && are_texts
-                && columns[..at].iter().all(|before| before.name.is_none());
-            column.end.is_some() && column.of.is_of_nodes() && !numbers_rows
-        };
+        let has_nodes = |at: usize| columns[at].end.is_some();
         let meant = (0..columns.len()).filter(|&at| has_nodes(at)).count();
-        by_sign += columns.iter().filter(|column| column.end.is_some()).count() - meant;
-        // The file without its columns that have no name and no nodes: where each column of it
-        // is in the file with them, and what it was before.
+        // The file without the columns that were put in: where each column of it is in the file
+        // with them, and what it was before.
         let kept: Vec<usize> = (0..columns.len())
             .filter(|&at| columns[at].name.is_some() || has_nodes(at))
             .collect();
@@ -2094,15 +2085,45 @@ fn columns_without_a_name_give_the_ends_of_the_file_without_them_or_a_refusal() 
             // answers may be the refusal.
             (Err(_), Err(_)) => {}
             (Err(e), Ok(_)) => assert!(meant > 0, "{said}: {e}, and without them it is a graph"),
-            // Fewer than two columns are left without them: a file of two columns has no other
-            // ends than these, and the rule reads it.
-            (Ok(_), Err(_)) if without.len() < 2 + usize::from(weight.is_some()) => {}
             (Ok(ends), Err(e)) => panic!("{said}: {ends:?}, and without them {e}"),
         }
     }
-    // Most files are a graph without those columns, and each sign is met.
+    // Many files are a graph without those columns, and many ends without a name are of a type
+    // that no identifier has.
     assert!(
-        read > 5_000 && refused > 3_000 && by_sign > 100,
-        "{read} {refused} {by_sign}"
+        read > 2_000 && refused > 5_000 && of_no_id > 500,
+        "{read} {refused} {of_no_id}"
     );
+}
+
+/// Two columns whose names say a direction are the ends before any column without a name is a
+/// question, whatever its type and its place. The source of truth is the list of the pairs in
+/// `docs/spec/graph-semantics.md` § 2.2.
+#[test]
+fn the_names_of_a_direction_decide_before_a_column_without_a_name() {
+    let column = |name: Option<&'static str>, of: Of| Put {
+        name,
+        of,
+        is_called: true,
+        end: None,
+    };
+    for of in Of::ALL {
+        for (source, target) in [("source", "target"), ("from", "to"), ("payer", "payee")] {
+            let named = [
+                column(Some(source), Of::Texts),
+                column(Some(target), Of::Texts),
+                column(Some("amount"), Of::Fractions),
+            ];
+            for at in 0..2 {
+                let mut columns = named.to_vec();
+                columns.insert(at, column(None, of));
+                let ends = [0, 1 + at].map(|end| end + usize::from(at == 0));
+                assert_eq!(
+                    ends_of(&columns, None, None).unwrap(),
+                    with_types(ends, None),
+                    "{of:?} {source} {at}"
+                );
+            }
+        }
+    }
 }
