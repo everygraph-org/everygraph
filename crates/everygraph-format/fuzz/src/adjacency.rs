@@ -220,7 +220,8 @@ fn events(index: &AdjacencyIndex, (described, damage): (&[u8], &[u8]), prefix: u
         let (mut got, mut want) = (vec![0; some], vec![0; some]);
         let read = few.offsets(from, &mut got);
         if whole.is_ok() {
-            all.offsets(from, &mut want).expect("offsets that are right");
+            all.offsets(from, &mut want)
+                .expect("offsets that are right");
             assert_eq!((read, &got), (Ok(()), &want), "from {from}");
         } else if read.is_ok() {
             assert!(got.is_sorted_by(|a, b| a < b), "from {from}: {got:?}");
