@@ -328,6 +328,7 @@ fn a_query_holds_nearly_what_its_plan_counts() {
         file(N, read(directed), &rows, true)
     };
     let every: Vec<u32> = (0..N).collect();
+    let unknown: Vec<u32> = (0..4 * N).map(|_| Asked::UNKNOWN).collect();
     let (half, third) = (N / 2, N / 3);
     // Two nodes that share all the others; a hub of edges both ways; and a cycle.
     let two = of(false, (2..N).flat_map(|v| [(0, v), (1, v)]).collect());
@@ -382,6 +383,12 @@ fn a_query_holds_nearly_what_its_plan_counts() {
             40 * n,
             &cycle,
             near(nodes(&[&every[..], &every].concat()), "both", ALL),
+        ),
+        (
+            "the rows of nodes that the graph does not have, and the validity of their columns",
+            6 * (4 * n / 8),
+            &cycle,
+            near(nodes(&unknown), "out", ALL),
         ),
         (
             "the set of the nodes met",

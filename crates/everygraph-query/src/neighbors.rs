@@ -7,9 +7,9 @@ use std::ops::ControlFlow;
 use everygraph_core::{Memory, SegVec, widen};
 use everygraph_kernels::edge_map::{Error, Source};
 use everygraph_kernels::operation::{
-    Arg, Args, Asked, Column, ColumnSpec, Counts, Cut, Deadline, Domain, Entry, First, Holder,
-    Output, Param, QueryInput, Reached, ResultColumnType, Returns, Schema, Shape, Truncated, Work,
-    kind,
+    Arg, Args, Asked, Bytes, Column, ColumnSpec, Counts, Cut, Deadline, Domain, Entry, First,
+    Holder, Output, Param, QueryInput, Reached, ResultColumnType, Returns, Schema, Shape,
+    Truncated, Work, kind,
 };
 
 use crate::entries::{self, DIRECTION, LIMIT_OF_EACH};
@@ -228,10 +228,11 @@ fn neighbors_work(args: &Args, counts: &Counts) -> Work {
     let asked = args.get(NODES);
     let nodes = asked.nodes();
     let given = nodes.len();
-    let limit = args.get(MOST).unsigned_abs().saturating_mul(widen(given));
     // A node that is given again has no more rows; one that the graph does not have has one.
-    let every = u64::from(counts.nodes) * u64::from(counts.max_degree);
     let unknown = nodes.iter().filter(|&&v| v == Asked::UNKNOWN).count();
+    let limit = args.get(MOST).unsigned_abs();
+    let limit = limit.saturating_mul(widen(given - unknown));
+    let every = u64::from(counts.nodes) * u64::from(counts.max_degree);
     let rows = counts.entries.min(limit).min(every);
     let rows = rows.saturating_add(widen(unknown));
     let mut holders = vec![EdgeRows::holder(rows, args.shown())];
@@ -276,12 +277,15 @@ pub(crate) static HAS_EDGE: Entry = Entry::query(
         domain: Domain::One,
         ..Schema::nodes(&HAS_EDGE_COLUMNS, First::Order("has_edge")).unstored()
     }),
-    |_, _| entries::work("search the shorter list", Vec::<Holder>::new()),
+    |_, _| {
+        let row = Holder::upper("rows", Bytes::fixed(1));
+        entries::work("search the shorter list", vec![row])
+    },
     |args, input, memory| {
         let graph = QueryGraph::of(input)?;
         let has = (graph.reader(memory)?).has_edge(args.get(SOURCE), args.get(TARGET))?;
         let mut one = SegVec::new(memory, ROWS);
-        one.try_push(has)?;
+        one.try_resize(1, has)?;
         Ok(Output::column("has_edge", Column::Bool(one.into())))
     },
 )

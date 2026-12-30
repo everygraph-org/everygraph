@@ -502,7 +502,9 @@ fn a_cut_says_what_was_left_out_and_an_unknown_node_is_a_null_row() {
         let e = r.neighbors(nodes, direction, limit, &NEVER).unwrap();
         (
             rows(&e),
-            e.nulls.iter().copied().collect::<Vec<_>>(),
+            (0..e.len())
+                .filter(|&i| e.edges[i] == 0)
+                .collect::<Vec<_>>(),
             e.truncated,
         )
     };

@@ -498,17 +498,21 @@ impl Validity {
         Ok(Self { words, rows })
     }
 
-    /// The validity of `rows` rows, all but the rows `nulls`, written on this thread.
+    /// The validity of `rows` rows, all but the rows that `nulls` gives, written on this thread.
     ///
     /// # Errors
     ///
     /// The bitmap does not fit the budget.
-    pub fn without(memory: &Memory, rows: usize, nulls: &[u64]) -> Result<Self, MemoryError> {
+    pub fn without(
+        memory: &Memory,
+        rows: usize,
+        nulls: impl Iterator<Item = usize>,
+    ) -> Result<Self, MemoryError> {
         let mut words = SegVec::new(memory, "validity");
         words.try_resize(rows.div_ceil(64), u64::MAX)?;
         let words = words.into();
         let mut all = Self { words, rows };
-        for i in (rows..rows.next_multiple_of(64)).chain(nulls.iter().map(|&null| row(null))) {
+        for i in (rows..rows.next_multiple_of(64)).chain(nulls) {
             all.set(i, false);
         }
         Ok(all)

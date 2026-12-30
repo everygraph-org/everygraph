@@ -4,7 +4,7 @@
 //! the graph has (`docs/api-sketch.md` § 3.4). All of them, or the first ones by a column.
 
 use everygraph_core::{Memory, NodeArray, SegVec, usize_of, widen};
-use everygraph_kernels::edge_map::{Error, one_segment, one_segment_mut};
+use everygraph_kernels::edge_map::{Error, one_segment_mut};
 use everygraph_kernels::operation::{Bytes, Column, First, Holder, Output, Shown, Truncated};
 use everygraph_kernels::result::Validity;
 
@@ -12,9 +12,10 @@ use crate::graph::{Has, Value};
 
 pub(crate) const ROWS: &str = "query rows";
 
-/// The bytes of a row at the most: two nodes, the edges, the weight, two times, and a bit of the
-/// validity of each.
-const ROW_BYTES: u64 = 2 * 4 + 4 * 8 + 1;
+/// The columns of a row at the most, two nodes, the edges, the weight and two times, and their
+/// bytes.
+const COLUMNS: u64 = 6;
+const ROW_BYTES: u64 = 2 * 4 + 4 * 8;
 
 /// Rows of pairs: the result of `neighbors`, whose columns are `node` (`source`) and
 /// `neighbor` (`target`), and of `edges_between`.
@@ -24,7 +25,8 @@ pub struct EdgeRows {
     pub source: SegVec<u32>,
     /// The neighbour, or the pair's target.
     pub target: SegVec<u32>,
-    /// The pair's edges.
+    /// The pair's edges, one at the least: 0 says that the row has no value, for a node that the
+    /// graph does not have.
     pub edges: SegVec<u64>,
     /// The sum of the pair's weights, when the graph has a weight.
     pub weight: Option<SegVec<f64>>,
@@ -32,10 +34,10 @@ pub struct EdgeRows {
     pub first: Option<SegVec<i64>>,
     /// The pair's last time.
     pub last: Option<SegVec<i64>>,
-    /// The rows without a value, in order: one for each node that the graph does not have.
-    pub nulls: SegVec<u64>,
     /// Whether, and how, the result was cut short.
     pub truncated: Option<Truncated>,
+    /// Whether a row has no value.
+    nulls: bool,
     ranking: Option<Ranking>,
     memory: Memory,
 }
@@ -96,8 +98,8 @@ impl EdgeRows {
             weight: has.weight.then(|| SegVec::new(memory, ROWS)),
             first: has.time.then(|| SegVec::new(memory, ROWS)),
             last: has.time.then(|| SegVec::new(memory, ROWS)),
-            nulls: SegVec::new(memory, ROWS),
             truncated: None,
+            nulls: false,
             ranking: None,
             memory: memory.clone(),
         }
@@ -132,7 +134,11 @@ impl EdgeRows {
     /// `shown` ones.
     pub(crate) fn holder(rows: u64, shown: Option<Shown>) -> Holder {
         let bytes = match shown {
-            None => rows.saturating_mul(ROW_BYTES),
+            None => {
+                // A bit of each column, in words.
+                let validity = COLUMNS * 8 * rows.div_ceil(64);
+                rows.saturating_mul(ROW_BYTES).saturating_add(validity)
+            }
             Some(Shown { rows: keep, .. }) => {
                 let held = rows.min(widen(Ranking::room(keep)));
                 // The numbers of the rows held, and a second copy of a column of those kept.
@@ -169,7 +175,7 @@ impl EdgeRows {
         for c in [&mut self.first, &mut self.last].into_iter().flatten() {
             empty(c, room)?;
         }
-        self.nulls.clear();
+        self.nulls = false;
         self.truncated = None;
         Ok(())
     }
@@ -221,7 +227,7 @@ impl EdgeRows {
             ranking.found += 1;
             return Ok(());
         }
-        self.nulls.try_push(widen(self.len()))?;
+        self.nulls = true;
         self.push(0, 0, Value::default())
     }
 
@@ -308,7 +314,6 @@ impl EdgeRows {
         let ranked = self.ranking.map(|r| r.found);
         let mut columns = Vec::new();
         let nodes = |c: SegVec<u32>| Column::Node(NodeArray::from(c));
-        let rows = self.source.len();
         columns.extend(source.map(|name| (name, nodes(self.source))));
         columns.push((target, nodes(self.target)));
         columns.push(("edges", Column::U64(self.edges.into())));
@@ -316,10 +321,11 @@ impl EdgeRows {
         columns.extend(self.first.map(|c| ("first", Column::I64(c.into()))));
         columns.extend(self.last.map(|c| ("last", Column::I64(c.into()))));
         let mut valid = Vec::new();
-        if !self.nulls.is_empty() {
-            let nulls = one_segment(&self.nulls)?;
+        let edges = columns.iter().find(|(name, _)| *name == "edges");
+        if let (true, Some((_, Column::U64(edges)))) = (self.nulls, edges) {
             for (name, _) in &columns {
-                valid.push((*name, Validity::without(&self.memory, rows, nulls)?));
+                let nulls = (0..edges.len()).filter(|&row| edges[row] == 0);
+                valid.push((*name, Validity::without(&self.memory, edges.len(), nulls)?));
             }
         }
         Ok(Output {

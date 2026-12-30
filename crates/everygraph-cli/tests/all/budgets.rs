@@ -474,6 +474,26 @@ fn a_long_file_of_nodes_completes_at_the_budget_that_is_named() {
     assert!(last.unwrap() < 3 * least + (64 << 20), "{refusals:?}");
 }
 
+/// A node that the graph does not have is a row too, counted in every column that a graph can have.
+#[test]
+fn a_file_of_unknown_nodes_completes_at_the_budget_that_is_named() {
+    let dir = support::dir("budgets", "unknown-nodes");
+    let rows = (0..2_000).map(|i| format!("{i},{},1.5,{i}\n", i + 1));
+    let text = ["from,to,weight,time\n".to_owned()].into_iter().chain(rows);
+    std::fs::write(dir.join("e.csv"), text.collect::<String>()).unwrap();
+    let out = run(&dir, &["ingest", "e.csv", "--out", "g.eg", "--directed"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    for lines in [40_000, 70_000, 100_000, 1_048_577, 1_500_000] {
+        std::fs::write(dir.join("unknown"), "zz\n".repeat(lines)).unwrap();
+        let nodes = dir.join("unknown").display().to_string();
+        let args = ["query", "neighbors", "g.eg", "--nodes-from", &nodes];
+        let args = args.map(str::to_owned).to_vec();
+        let refusals = case(&dir, &lines.to_string(), (args, false), "g.eg").completes(3);
+        let last = refusals.last().unwrap()["smallest_budget_bytes"].as_u64();
+        assert!(last.unwrap() > 40 * lines as u64, "{lines}: {refusals:?}");
+    }
+}
+
 /// How long the longest name is, no one knows before the graph is open: here one of 20,000 bytes
 /// among 1,000 short ones. A run and an export that write every name say that they may need more than
 /// the budget that opens the graph, and are refused once more there, for what then completes. Of
