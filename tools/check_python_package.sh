@@ -55,4 +55,6 @@ mkdir -p "$TMPDIR"
 # ignores it, and the Ctrl-C tests then wait for a stop that never comes.
 run=(env RAYON_NUM_THREADS="${RAYON_NUM_THREADS:-8}")
 if env --default-signal=INT true 2>/dev/null; then run=(env --default-signal=INT "${run[@]:1}"); fi
-"${run[@]}" "$bin/python" -m pytest -q crates/everygraph-py/tests
+# A file or a pipe read as text without an encoding is an error: it would be read in that of
+# the system, which on Windows is not UTF-8.
+"${run[@]}" "$bin/python" -X warn_default_encoding -m pytest -q -W error::EncodingWarning crates/everygraph-py/tests

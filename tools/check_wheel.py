@@ -3,7 +3,8 @@
 """Checks an installed wheel of the Python package, with nothing but the standard library.
 
 `run`, by the interpreter that the wheel is installed for: looks for the licence of each
-crate and library that the wheel holds, ingests a small file, runs PageRank and the connected components, and prints one line per result,
+crate and library that the wheel holds, ingests a small file, runs PageRank and the
+connected components, and prints one line per result,
 
     wheel-hash PLATFORM PYTHON OPERATION SHA-256
 
@@ -11,8 +12,8 @@ then reads the same graph from many threads at once, does the same work with the
 `everygraph` command that the wheel installed, and lists the libraries that command
 links. It fails when two of its own results differ, when a free-threaded interpreter
 took the GIL back, when the command links more than the system's C library, or when a
-licence is missing. With --no-command it checks what the source distribution installs, which
-has neither the command nor the licences of the crates.
+licence is missing. With --no-command it checks what the source distribution installs,
+which has neither the command nor the licences of the crates.
 
 `compare`, once: reads the logs of every platform and fails unless each platform and
 Python named has each result, with the hash of the first platform.

@@ -36,7 +36,7 @@ def files(tmp_path_factory, rows):
     """The rows as text, compressed text and Parquet."""
     root = tmp_path_factory.mktemp("budgets")
     text = "from,to,w\n" + "".join(f"{a},{b},{w}\n" for a, b, w in rows)
-    (root / "e.csv").write_text(text)
+    (root / "e.csv").write_text(text, encoding="utf-8")
     (root / "e.csv.gz").write_bytes(gzip.compress(text.encode(), 1))
     pq.write_table(pa.table(dict(zip(("from", "to", "w"), zip(*rows, strict=True), strict=True))), root / "e.parquet")
     return root
@@ -55,7 +55,7 @@ def names(tmp_path_factory):
     """A graph of 400,000 nodes that have names."""
     root = tmp_path_factory.mktemp("names")
     rows = "".join(f"name{v * 7919},name{(v + 1) * 7919}\n" for v in range(400_000))
-    (root / "names.csv").write_text(rows)
+    (root / "names.csv").write_text(rows, encoding="utf-8")
     eg.read(root / "names.csv", out=root / "names.eg", progress=False)
     return root / "names.eg"
 
@@ -167,7 +167,7 @@ def test_a_graph_in_its_smallest_budget_runs_in_the_budget_of_the_call(files, tm
 
     def printed(process):
         done = subprocess.run([sys.executable, "-c", _BESIDE_A_CALL, str(path), smallest],
-                              env={**os.environ, "EVERYGRAPH_MEMORY": process}, capture_output=True, text=True)
+                              env={**os.environ, "EVERYGRAPH_MEMORY": process}, capture_output=True, encoding="utf-8")
         assert done.returncode == 0, done.stderr
         return done.stdout.split()
 
@@ -232,7 +232,7 @@ def test_a_read_opens_its_graph_in_a_process_that_has_the_least_of_the_read(file
         assert budget < named(error), error
         budget = named(error)
     done = subprocess.run([sys.executable, "-c", script, str(path)],
-                          env={**os.environ, "EVERYGRAPH_MEMORY": str(budget)}, capture_output=True, text=True)
+                          env={**os.environ, "EVERYGRAPH_MEMORY": str(budget)}, capture_output=True, encoding="utf-8")
     assert done.returncode == 0, done.stderr
     assert int(done.stdout) == eg.read(path, progress=False).num_edges
 
@@ -251,7 +251,7 @@ def test_the_nodes_of_a_call_are_held_in_the_budget_of_the_call(graph):
         "print(g.degrees(nodes=nodes, memory='1GB').num_rows)\n"
     )
     env = {**os.environ, "EVERYGRAPH_MEMORY": "20MB"}
-    done = subprocess.run([sys.executable, "-c", script, str(graph)], env=env, capture_output=True, text=True)
+    done = subprocess.run([sys.executable, "-c", script, str(graph)], env=env, capture_output=True, encoding="utf-8")
     assert done.returncode == 0, done.stderr
     assert re.fullmatch(r"\d{8} True\n1000000\n", done.stdout), done.stdout
 
@@ -314,7 +314,7 @@ def test_a_refused_call_gives_its_nodes_back(graph):
     lets it go. No collection runs. It kills a list of nodes that the package holds, one that a plan
     alone counts as held, and a cycle through the exception or the one of the extension."""
     done = subprocess.run([sys.executable, "-c", _REFUSED_WITH_NODES, str(graph)],
-                          env={**os.environ, "EVERYGRAPH_MEMORY": "20MB"}, capture_output=True, text=True)
+                          env={**os.environ, "EVERYGRAPH_MEMORY": "20MB"}, capture_output=True, encoding="utf-8")
     assert done.returncode == 0, done.stderr
     assert done.stdout.split() == ["1000000", str(eg.open(graph).num_nodes), "True"], done.stdout
 
@@ -400,7 +400,7 @@ def test_a_call_that_other_calls_leave_too_little_is_offered_a_way_that_helps(gr
     peak = plan.estimate["peak_memory_bytes"]["value"]
     env = {**os.environ, "EVERYGRAPH_MEMORY": str(peak + 20_000)}
     done = subprocess.run([sys.executable, "-c", _BESIDE, str(graph), str(files / "e.csv"), str(tmp_path)],
-                          env=env, capture_output=True, text=True)
+                          env=env, capture_output=True, encoding="utf-8")
     assert done.returncode == 0, done.stderr
     g = eg.open(graph)
     beside, counted, after = done.stdout.splitlines()
@@ -457,7 +457,7 @@ def test_calls_at_once_complete_or_say_what_the_others_hold(files, names, tmp_pa
     for path, count, memory, process in [(files / "e.csv", 4, "90MB", "150MB"),
                                          (names, 8, str(least), str(2 * least))]:
         done = subprocess.run([sys.executable, "-c", _AT_ONCE, str(path), str(tmp_path), str(count), memory],
-                              env={**os.environ, "EVERYGRAPH_MEMORY": process}, capture_output=True, text=True)
+                              env={**os.environ, "EVERYGRAPH_MEMORY": process}, capture_output=True, encoding="utf-8")
         assert done.returncode == 0, done.stderr
         assert done.stdout.split() == [str(count), "1"], done.stdout
 
@@ -495,7 +495,7 @@ def test_only_a_budget_that_is_given_raises_that_of_the_process(files, graph):
         eg.open(graph, memory=1)
     process = str(refusal.value.smallest_budget_bytes)
     done = subprocess.run([sys.executable, "-c", _DEFAULT, str(graph), str(files / "e.csv")],
-                          env={**os.environ, "EVERYGRAPH_MEMORY": process}, capture_output=True, text=True)
+                          env={**os.environ, "EVERYGRAPH_MEMORY": process}, capture_output=True, encoding="utf-8")
     assert done.returncode == 0, done.stderr
     told = [f"{name} {process}" for name in ("open", "read", "pagerank")]
     assert done.stdout.splitlines() == [*told, str(eg.open(graph).num_edges)], done.stdout
@@ -545,7 +545,7 @@ def test_a_run_that_needs_more_than_its_plan_counted_blames_the_statistics(tmp_p
     records = []
     for name, line in [("path", "{0} {1}\n"), ("star", "0 {1}\n")]:
         text = tmp_path / f"{name}.txt"
-        text.write_text("".join(line.format(v - 1, v) for v in range(1, 300_001)))
+        text.write_text("".join(line.format(v - 1, v) for v in range(1, 300_001)), encoding="utf-8")
         eg.read(text, out=tmp_path / f"{name}.eg", directed=False, progress=False)
     # The words 16..48 bind a record to the lists that it was counted from.
     replace_section(tmp_path / "path.eg", "adjacency.out.stats", lambda path: records.append(path) or path)

@@ -18,7 +18,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[3]
 def write_edges(path: pathlib.Path, edges, header: str | None = "a,b", sep: str = ",") -> pathlib.Path:
     lines = [] if header is None else [header]
     lines += [f"{u}{sep}{v}" for u, v in edges]
-    path.write_text("\n".join(lines) + "\n")
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return path
 
 
@@ -60,7 +60,7 @@ def schemas():
     """The schemas of `docs/ux-contract.md`, by `$id`, as a `referencing` registry."""
     from referencing import Registry, Resource
 
-    text = (ROOT / "docs" / "ux-contract.md").read_text()
+    text = (ROOT / "docs" / "ux-contract.md").read_text(encoding="utf-8")
     found = {}
     for block in re.findall(r"```json\n(.*?)```", text, flags=re.S):
         try:
