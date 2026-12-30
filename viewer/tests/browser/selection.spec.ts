@@ -669,6 +669,25 @@ test("the caption counts the weak splits when it knows all of them, and no part 
   expect([...new Set(counts)]).toEqual([CAPTION.weak(5)]);
 });
 
+test("what one leaves is not waited for: a group or a node under the pointer, or selected, whose answer never comes", async ({ viewer, server }) => {
+  const map = await graphFile(WHEEL);
+  const things = [{ kind: "region", id: 40 }, { kind: "node", id: 90 }] as const;
+  for (const entity of things) {
+    for (const [what, there, gone] of [
+      ["pointer", { pointer: entity }, { pointer: null }], ["selection", { selection: [{ kind: "point", value: entity, join: "or" }] }, { selection: [] }],
+    ] as const) {
+      answersWith(server, map);
+      await drawn(viewer, server, "meeting", { hasOwnLines: true, width: 1300 });
+      const before = await text(viewer, ".caption");
+      server.answer = () => {};
+      await viewer.evaluate((state) => window.map.set(state, "move"), there);
+      await expect.poll(() => text(viewer, ".caption"), `${what}, ${entity.kind}`).toContain(CAPTION.loading);
+      await viewer.evaluate((state) => window.map.set(state, "move"), gone);
+      await expect.soft.poll(() => text(viewer, ".caption"), { message: `${what}, ${entity.kind}`, timeout: 5000 }).toBe(before);
+    }
+  }
+});
+
 test("what is no longer asked for is not waited for: the caption says that it loads no more, though no answer ever comes", async ({ viewer, server }) => {
   const map = await graphFile(WHEEL);
   // Without lines the name is asked for alone; with them, what the region is joined to as well.

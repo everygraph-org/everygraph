@@ -393,6 +393,12 @@ class DrawnMap implements MapHandle {
       this.#forgetPointed();
       if (this.#state.links !== "automatic") this.#scene = null;
     }
+    // An answer that is late, or never comes, is not waited for when one left what it was asked for:
+    // all that the next picture needs is asked for again, and the rest is dropped.
+    if ((this.#state.pointer !== before.pointer || this.#state.selection !== before.selection) && this.#links?.isSettled === false) {
+      this.#links.begin();
+      this.#scene = null;
+    }
     if (links !== undefined && links !== before.links) {
       this.#state = { ...this.#state, links };
       this.#scene = null;

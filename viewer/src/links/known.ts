@@ -48,6 +48,11 @@ export class Known<V, K extends number | string = number> {
     if (entry !== undefined && !entry.isLoading) void this.#fill(id, entry);
   }
 
+  /** Counts nothing as asked for since the last `sweep`, so that the next one leaves all that is not asked for again. */
+  begin(): void {
+    for (const entry of this.#entries.values()) entry.isUsed = false;
+  }
+
   /** Leaves what nobody asked for since the last time, and says whether some of it was loading or had failed: no call comes for that. */
   sweep(): boolean {
     let isOther = false;
@@ -98,4 +103,4 @@ export class Known<V, K extends number | string = number> {
 }
 
 /** One of any kind, for what is done with all of them. */
-export type AnyKnown = Pick<Known<unknown>, "sweep" | "stop" | "retry" | "isSettled" | "failure" | "isMissing">;
+export type AnyKnown = Pick<Known<unknown>, "begin" | "sweep" | "stop" | "retry" | "isSettled" | "failure" | "isMissing">;

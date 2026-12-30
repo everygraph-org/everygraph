@@ -208,6 +208,8 @@ export interface LineLayer {
   /** Whether something failed that may come if it is asked for again, which `retry` lets the next `of` do. */
   readonly isMissing: boolean;
   retry(): void;
+  /** What was asked for until now counts no more for the next `sweep`. */
+  begin(): void;
   /** Forgets what nobody asked for since the last time: called when all that show the tiles of the last `of` have asked. */
   sweep(): boolean;
   stop(): void;

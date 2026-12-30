@@ -135,6 +135,9 @@ export class Places implements LineLayer {
     return way;
   }
 
+  begin(): void {
+    for (const known of this.#asides) known.begin();
+  }
   sweep(): boolean {
     return this.#asides.map((known) => known.sweep()).includes(true);
   }
