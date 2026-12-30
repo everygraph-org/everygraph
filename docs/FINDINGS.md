@@ -970,14 +970,17 @@ draw over its seeds; p is of a paired permutation test. Rows: `20261230-order-*`
 | Graph | What ran | Draw | Ids | Draw / ids |
 |---|---|--:|--:|--:|
 | com-friendster, level 0 of three iterations | memory map, hard limit of 8 GB, 8 threads: bytes from the disk | 398.5 GB | 258.1 GB | 1.54 |
+| com-friendster, the same | windows of 64 KiB, hard limit of 8 GB, 8 threads: bytes from the disk | 220.8 GB | 188.5 GB | 1.17 |
+| com-friendster, one sweep | the same: times the file | 1.20 to 1.23 | 1.04 to 1.08 | 1.1 to 1.2 |
 | web-google, one sweep | windows of 64 KiB, 4 threads: times the file | 1.16 to 1.17 | 1.04 to 1.08 | 1.1 |
 | com-youtube, one sweep | the same | 1.58 to 1.65 | 1.04 to 1.08 | 1.5 to 1.6 |
 | web-google, the whole run | the same | 479.7 | 480.2 | 1.00 |
 | com-youtube, the whole run | the same | 632.4 | 625.0 | 1.01 |
 
 The ids read less in each sweep. A whole run hardly shows it, because about 97 % of its reads are for
-the first quotient graphs. On com-friendster the run took 1,081 s with the draw and 1,122 s with the
-ids, and Q after level 0 was 0.1280 and 0.1222: one seed, which decides nothing.
+the first quotient graphs. On com-friendster the runs took 1,081 s with the draw and 1,122 s with the
+ids through a memory map, and 1,773 s and 2,583 s in windows; the host had other work, so the times
+decide nothing. Q after level 0 was 0.1280 and 0.1222: one seed, which decides nothing either.
 
 ## The map
 

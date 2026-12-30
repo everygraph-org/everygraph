@@ -151,10 +151,10 @@ by 0.023 on soc-epinions1 and by 0.00001 on web-google.
 **In the deterministic mode the draw is no reason for quality.** On the same 18 graphs neither order
 is better by more than the spread on any: the largest gaps are 0.0032 on w-karate and 0.0021 on
 com-youtube, both for the ids. The draw is kept so that both modes have one rule. The reads speak
-for the ids: 1.54 times less on level 0 of com-friendster through a memory map, with a hard limit of
-8 GB, and 1.1 to 1.6 times less for a sweep in windows of 64 KiB. But a whole run reads 1.2 % less
-at the most today, because about 97 % of its reads are for the first quotient graphs. So the choice
-is made again when these are built in one pass (#60).
+for the ids: 1.54 times less on level 0 of com-friendster through a memory map and 1.17 times less
+in windows, with a hard limit of 8 GB, and 1.1 to 1.6 times less for a sweep in windows of 64 KiB.
+But a whole run reads 1.2 % less at the most today, because about 97 % of its reads are for the
+first quotient graphs. So the choice is made again when these are built in one pass (#60).
 
 **Blocks and swap prevention.** A 4 KiB page of Friendster holds the lists of about 26 nodes, so a
 draw for each node reads each page again in many sub-rounds. With blocks, local moving reads the
