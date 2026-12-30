@@ -300,6 +300,11 @@ the opposite. The page is D11 of `preview/own-data.md`.
   back as it was written. Where another program may have written the file, and the graph has a node
   for each reading, it is refused, with what the escapes are. One row that no pipe writes is
   enough to say so of all the others.
+- **Numbered rows without a sign of their program are read with a warning.** `write.table(quote=FALSE)`
+  of R is common, and a last name that is missing (`source,target` over `1,2,1217567877`) is seldom: a
+  refusal would take the first from many, and silence would give the second a wrong graph. So the read
+  says what it took the first column for, with the command of the other table. It is the only form that
+  is read with two answers left: a warning for each likely guess would not be read.
 - **Names that leave one column out are read by the rule of R.** `write.table` and `to_string()`
   number their rows and give that column no name, and R and pandas write most of the tables that
   people have. Rows that do not count up are refused: a weight without a name has the same form.

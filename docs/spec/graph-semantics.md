@@ -209,11 +209,15 @@ that reads it. A line `sep=;`, which Excel writes for itself, says the separator
 **A column without a name.** Programs leave out the name of the column that names the rows, a mark may
 end each row and not the names, and a person leaves a cell of the header blank or writes a title. The
 same bytes may be of two of these, and are then of two graphs. So a column without a name is never made
-an end of the edges, nor passed over, by a guess. The table is read where the first 100 lines leave one
-answer (`text/nameless.rs`). Else it is refused, with an option for each answer that is left. The option
-says the columns by their positions, and keeps what the names say of the weight, the time and the
-direction. A pair of names of § 2.2, or the columns that the caller asks for, decide before all of this:
-`,source,target,amount` has its two ends whatever its first column holds.
+an end of the edges, nor passed over, by a guess. An end is read with nothing said only where a name of §
+2.2 or an option says it, or where the first 100 lines leave one answer (`text/nameless.rs`). An answer
+is left out by a mark that a program or the text itself writes, never because another is more likely. In
+one form alone, where of two answers one is much more common and the other is seldom, the table is read
+by the common one, with a warning that has the command of the other (`row-numbers`, `docs/ux-contract.md`
+§ 6.2): the numbered rows below. In every other the table is refused, with an option for each answer that
+is left. The option says the columns by their positions, and keeps what the names say of the weight, the
+time and the direction. A pair of names of § 2.2, or the columns that the caller asks for, decide before
+all of this: `,source,target,amount` has its two ends whatever its first column holds.
 
 Where the first line has a name or a blank for each column, a column without a name is passed over only
 in the three forms of a closed list, which are the first three rows of the table. Nothing else that a
@@ -223,9 +227,9 @@ was sorted, or whose rows were chosen, before `to_csv()` wrote it, and an index 
 with the pair after the first column as the first option. A column that has a name is never passed over
 in silence, and what such an end is, is the question of the next rule.
 
-**An end that only its place says.** Where no pair of names of § 2.2 and no option says an end, it is
-one of the first two columns that are left. Such a column may be no end where one value of it in the
-first 100 lines is a number that is no whole one or a date, where it is the type of the column beside it
+**An end that only its place says.** Where no pair of names of § 2.2 and no option says an end, it is one
+of the first two columns that are left. Such a column may be no end where one value of it in the first
+100 lines is a number that is no whole one or a date, where it is the type of the column beside it
 (`user_type` of `user`), or where its name, in any case, is one of `id`, `index`, `weight`, `score`,
 `rating`, `amount`, `price`, `quantity`, `count`, `time`, `timestamp`, `date`, `datetime`, `year`. What
 is such a number or a date is what the readers of the weights and of the times take: `0.5`, `1e-05`,
@@ -258,8 +262,8 @@ that is no end (`anna,bruno,a -> b`) says nothing.
 | | has no value, and is passed over | no first row has a value in it, wherever it is |
 | | is an end | it is one of the first two columns that are left after those three forms, and these two are the only ones left: `Unnamed: 0,friend` over names, `Unnamed: 0,icd_b` over codes. Where two are left only with a first column of the first two forms, the table is refused with that one pair |
 | | is an end, or is none: refused | it is one of the first two columns that are left, and another column is left. Its place and its values do not matter: `who,,whom` over `anna,3,bruno` or over `anna,0.5,bruno`; `Diagnoses,,patients` over `250.00,401.9,12`; `,who,whom` over names of rows, over dates, or over whole numbers that do not count; `Unnamed: 0.1,Unnamed: 0,who,whom`, whose second column is not the first; an index of two levels; `,Unnamed: 0,friend` over `3,anna,bruno` |
-| has one name fewer than each row has fields | is the first, and has the name of each row | the first fields count up by one from 0 or 1 over two rows or more; or no two are the same, as `read.table` of R asks; or a program wrote the names. No end is then a number with a fraction or a date, and none is empty in every row, but where the rows count |
-| | is the last | a mark ends each row, with not even `""` after it: this alone is read. Or its name is missing, which is never read, since a weight would be left out in silence. It is not missing where the rows count and the two ends after their numbers are alike, nor where a program wrote the names of the rows too |
+| has one name fewer than each row has fields | is the first, and has the name of each row | the first fields count up by one from 0 or 1 over two rows or more; or no two are the same, as `read.table` of R asks; or a program wrote the names. Where it did not write the names of the rows too, no end is then one that says how much or when (the rule above), and none is empty in every row, but where the rows count |
+| | is the last | a mark ends each row, with not even `""` after it: this alone is read. Or its name is missing, which is never read, since a weight would be left out in silence. It is not missing where a program wrote the names of the rows too |
 | | is none: the first line is a title | no program wrote the names, no word of it is a name (case 1 above), no mark ends each row, and it is not so that the rows count and only the ends after their numbers are alike |
 
 The first two columns that are left are the ends. Where one of them has no name, it may have no nodes,
@@ -290,11 +294,20 @@ A program wrote the names where each is in quotes and so is each first field, as
 them, or where every line is as long as the first, which starts with blanks: `to_string()` of pandas and
 `print()` of R align the columns so. It wrote the names of the rows too where the first fields count, or
 the two ends after them are alike; and R, whose signs are the quotes, has no two rows of one name. Two
-ends are alike where both have integers, or both have text. So `who whom` over `1 anna bruno` has
-numbered rows. `My network` over `1 2 5`, `2 3 4` may be a title. `from,to` over `1,anna,5`, and
-`"from","to"` over `"anna","bruno",5`, may lack the name of a weight. Without names pandas numbers the
-columns, `0 1`, which is such a first line where the rows count from 0. A first line that has
-`Unnamed: 0` is a header (case 1 above).
+ends are alike where both have integers, or both have text. `My network` over `1 2 5`, `2 3 4` may be a
+title. `from,to` over `1,anna,5`, and `"from","to"` over `"anna","bruno",5`, may lack the name of a
+weight. Without names pandas numbers the columns, `0 1`, which is such a first line where the rows count
+from 0. A first line that has `Unnamed: 0` is a header (case 1 above).
+
+**The numbered rows.** R writes them without a sign with `write.table(quote=FALSE)`: `who whom` over
+`1 anna bruno`, `2 bruno carla`. The first fields count, the two ends after them are alike, no mark ends
+each row, and it is not so that the line may be a title and the first two columns are alike too. The first
+column is then taken for the numbers of the rows. The last name may be missing all the same, as that of
+the times is in `source,target` over `1,2,1217567877`, `2,3,1217567878`: so the read warns of it, with the
+command that reads the first two columns as the ends, but where both answers are one table, as they are
+with `source=2, target=3`. An end of the numbered rows with a value that says how much or when (the rule
+above) leaves the other answer alone, which is refused as every other: `source,target` over
+`1,anna,3 Jan 2020`.
 
 That two ends are alike is a sign of a first line with one name fewer, and only where one type of node
 is at both ends. In a table of two types (`node_types=`, § 2.2, or a first line `% bip`) it says nothing,

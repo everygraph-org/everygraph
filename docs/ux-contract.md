@@ -253,7 +253,7 @@ Python text forms (`docs/api-sketch.md` § 3) use them, with these fallbacks: `�
 | `operation`, `parameters`, `call` | What was asked, with every default resolved; the call and the command that reproduce it. | — |
 | `input` | For an operation that reads a file: path, size, format, compression, rows. | headline |
 | `graph` | For an operation on a graph: path, size, nodes, edges, direction. Also `hints`: the counts that only a kept result gives, each with the result that it came from, else `null`: the nodes of the largest component and their share, and the levels of a breadth-first search (a search cut by `max_hops` gives none). | headline; `known` |
-| `detected` | What was understood from the input: of a text, whether its first line is a header, and how that is known (the caller, its words, a guess); the kind of identifier; the decimal mark and the currency sign of the weight; the direction and where it came from (the caller, a comment at the head of the file, the column names, the default); how repeated edges and self-loops are treated; the two types of node of the two columns, the two columns that give the types of each row, or whether two that may be are read as one set; each column and its role, with the first 100 that are not read; the comments that were passed over. | `header`, `ids`, `edges`, `nodes`, `columns`, `numbers`, `comments` |
+| `detected` | What was understood from the input: of a text, whether its first line is a header, and how that is known (the caller, its words, a guess), and the warning `row-numbers` of § 6.2 (`header.note`); the kind of identifier; the decimal mark and the currency sign of the weight; the direction and where it came from (the caller, a comment at the head of the file, the column names, the default); how repeated edges and self-loops are treated; the two types of node of the two columns, the two columns that give the types of each row, or whether two that may be are read as one set; each column and its role, with the first 100 that are not read; the comments that were passed over. | `header`, `ids`, `edges`, `nodes`, `columns`, `numbers`, `comments` |
 | `machine` | Physical cores and hardware threads; memory installed and free, and a container limit if there is one; free disk. | `machine` |
 | `budget` | The memory budget and where it came from (the argument, the environment, the default); threads. | `budget`, `threads` |
 | `regime` | How the operation will run, as one of four names, with the reason and its arithmetic; the read mode; the resident share. | `plan`; `reads` |
@@ -1161,6 +1161,21 @@ this contract (plan, error, event, stop, file) and for the result document of
   },
   "$defs": {
     "count": {"type": "integer", "minimum": 0},
+    "reading_note": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["code", "message", "why", "ways_forward", "continuing"],
+      "properties": {
+        "code": {"const": "row-numbers"},
+        "message": {"type": "string"},
+        "why": {"type": ["string", "null"]},
+        "ways_forward": {
+          "type": "array",
+          "items": {"$ref": "urn:everygraph:schema:error:1#/$defs/way"}
+        },
+        "continuing": {"type": ["string", "null"]}
+      }
+    },
     "origin": {
       "enum": ["argument", "graph", "environment", "default"]
     },
@@ -1257,11 +1272,12 @@ this contract (plan, error, event, stop, file) and for the result document of
         "header": {
           "type": ["object", "null"],
           "additionalProperties": false,
-          "required": ["names", "first_row", "from"],
+          "required": ["names", "first_row", "from", "note"],
           "properties": {
             "names": {"type": ["array", "null"], "items": {"type": "string"}},
             "first_row": {"type": ["string", "null"]},
-            "from": {"enum": ["caller", "words", "guess"]}
+            "from": {"enum": ["caller", "words", "guess"]},
+            "note": {"$ref": "#/$defs/reading_note"}
           }
         },
         "numbers": {
@@ -1657,7 +1673,7 @@ output):
   "detected": {
     "header": {
       "names": ["from", "to", "value", "gas"], "first_row": null,
-      "from": "words"
+      "from": "words", "note": null
     },
     "ids": {
       "kind": "text", "note": null,
@@ -2104,7 +2120,7 @@ and, by kind:
 | | `detail` | string or null | the finished detail of § 4.1, for final states |
 | | `peak_memory_bytes` | integer | peak so far in this phase |
 | | `bytes_read` | integer | only in a run that reads its graph file again (P-23), on Linux: the bytes that the process has read from the disk since the run said so |
-| `warning` | `code` | string | a stable identifier: `slow-gzip`, `read-only`, `old-scratch`, `read-again`, `memory-open`, `begins-again` (§ 6.2) |
+| `warning` | `code` | string | a stable identifier: `slow-gzip`, `read-only`, `old-scratch`, `read-again`, `memory-open`, `begins-again`, `row-numbers` (§ 6.2) |
 | | `message` | string | the headline sentence |
 | | `why` | string or null | the consequence, with its numbers |
 | | `ways_forward` | array | ways, as in § 6.1 |
@@ -2206,7 +2222,7 @@ The same, as a schema. The stop object is defined here and used by the stop docu
         "code": {
           "enum": [
             "slow-gzip", "read-only", "old-scratch",
-            "read-again", "memory-open", "begins-again"
+            "read-again", "memory-open", "begins-again", "row-numbers"
           ]
         },
         "message": {"type": "string"},
@@ -2438,7 +2454,8 @@ The continued ingest of § 5.4, with `--json`:
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "header", "first_row", "header_from", "directed", "directed_from"
+        "header", "first_row", "header_from", "directed", "directed_from",
+        "note"
       ],
       "properties": {
         "header": {"type": ["string", "null"]},
@@ -2447,6 +2464,9 @@ The continued ingest of § 5.4, with `--json`:
         "directed": {"type": "boolean"},
         "directed_from": {
           "enum": ["caller", "comment", "column names", "default"]
+        },
+        "note": {
+          "$ref": "urn:everygraph:schema:plan:1#/$defs/reading_note"
         }
       }
     },
@@ -2488,7 +2508,7 @@ The continued ingest of § 5.4, with `--json`:
 | `made.kind` | `graph` for a `.eg`; `file` for what `export` writes; `map` for a `.egmap`, with `reveal` when it was written for sharing, `planned #722` |
 | `kept` | The phases kept from an earlier run: empty when every phase ran, every phase for a graph that was up to date and only opened (§ 6.3). |
 | `written` | For `ingest`, as measured when each phase ran: the bytes that the build wrote in all, per stored edge, and for each phase that wrote, its bytes, its seconds and its write rate (null when no time was measured). |
-| `read` | For `ingest`, how the table was read: the names in its `header` or its `first_row`, and who said which it is (`header_from`: `caller`, `words`, `guess`; the three are `null` for Parquet); `directed`, and what said it. |
+| `read` | For `ingest`, how the table was read: the names in its `header` or its `first_row`, and who said which it is (`header_from`: `caller`, `words`, `guess`; the three are `null` for Parquet); `directed`, and what said it; `note`, the warning `row-numbers` (§ 6.2), `null` where there is none. |
 | `weight` | For an `ingest` that built a graph with a weight, its `name`, `sum`, `min` and `max` (G-25), else `null`. |
 | `run` | For an `ingest` that built the graph, what was measured of this run, with the keys of a result's `meta.run`: `threads`, `peak_memory_bytes`, `untracked_peak_bytes`, `reserved_bytes`, `wall_ns`, `system` and `kernel_start`, each absent when it was not measured. |
 | `left_out` | For `export`, what the graph has and the file does not (G-23). |
@@ -3478,6 +3498,7 @@ Nothing was written.
 | `read-again` | The edges do not fit in the memory that is free beside a run on the memory map, so it reads the file again and again (P-23). Said before the work, or at a count that makes it so. | both |
 | `memory-open` | At a count, a run with another ahead: its budget holds what it needs at least and not what is enough (P-22). | both |
 | `begins-again` | At a count, what was counted fits the budget only on fewer threads, or without what the session keeps beside the run, which begins again so (P-22). | both |
+| `row-numbers` | The first line of a text has one name fewer than each row has fields, the first column counts from 0 or 1, and nothing says that a program numbered the rows (`docs/spec/graph-semantics.md` § 2.3). Said with the summary; the graph keeps it (`info --json`). | both |
 
 A direction that was guessed is not a warning: the `edges` line of the summary states it
 (§ 3.4).
@@ -3526,6 +3547,17 @@ to run, and 1.9 GB is enough for any. The budget is 620 MB.`, and the way is `en
 **A run that begins again** says it in one line: `communities begins again on 4 threads: what
 it counted does not fit its budget on 16.`, or where the threads stay, `communities begins again
 in less memory: what it counted does not fit its budget.`
+
+**Rows that may be numbered.** The way reads the other table, `skip_lines=1, header=False, …` in
+Python:
+
+```console
+! Column 1 was taken for row numbers: the first line has one name fewer.
+
+  Ways forward:
+    --skip-lines 1 --header no --source 1 --target 2 --directed
+                            if the last column has no name
+```
 
 **Scratch left by another run:**
 

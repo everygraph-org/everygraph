@@ -32,9 +32,7 @@ pub enum Nameless {
     Rows,
     /// The last: a mark ends each row, or its name is missing.
     Last,
-    /// None, since the first line is a title and no header.
-    Title,
-    /// The last, or none: the graph is the same.
+    /// The last, or none, since the first line is a title and no header: the graph is the same.
     LastOrTitle,
     /// Of the columns whose cell of the header is blank, those `with` nodes are ends of an edge,
     /// and those `without` are none: all that are before the last end and have a value. An answer
@@ -76,6 +74,15 @@ pub struct Reading {
     pub node_types: Option<[String; 2]>,
     /// Positions of the columns that give the type of each of the two.
     pub types: Option<[usize; 2]>,
+}
+
+impl Reading {
+    /// Whether each column has the role that it has in `other`: the graphs then differ at most in
+    /// what the names say of the direction.
+    pub(super) fn has_the_columns_of(&self, other: &Self) -> bool {
+        let columns = |of: &Self| (of.source, of.target, of.weight, of.time, of.types);
+        columns(self) == columns(other)
+    }
 }
 
 /// A column of a table that is one of its first two, and that no name and no option calls an end:
@@ -327,7 +334,9 @@ impl<'a> Head<'a> {
         let kinds = [source, target].map(|at| self.column(at).kind);
         Ends {
             are_alike: self.are_alike(kinds),
-            are_measures: kinds.contains(&Kind::Measures),
+            are_of_no_nodes: [source, target]
+                .iter()
+                .any(|&at| self.no_node(at).is_some()),
             are_empty: kinds.contains(&Kind::Empty),
         }
     }
@@ -350,8 +359,8 @@ impl<'a> Head<'a> {
 struct Ends {
     /// Whether both have integers, or both have texts; `None` where that is not asked.
     are_alike: Option<bool>,
-    /// Whether one of them has numbers with a fraction, or dates.
-    are_measures: bool,
+    /// Whether one of them is [of no node](Head::no_node).
+    are_of_no_nodes: bool,
     /// Whether one of them has no value.
     are_empty: bool,
 }
@@ -572,22 +581,26 @@ pub(crate) fn of_doubtful<T, E>(
     Err(tables.into_iter().map(answer).collect())
 }
 
-/// The answers that may be true of a first line with one name fewer than each row has fields.
-/// `ends` are the two ends when the first column has no name, and when the last has none or the
-/// line is a title; `None` where the columns asked for are not there. `is_header` where its words, or
-/// the caller, say that it is no title. One answer alone is true, unless it is the last column and
-/// this has values: a weight would be left out with nothing said.
+/// The answers that may be true of a first line with one name fewer than each row has fields, the
+/// first of them the most common, and whether the table is read by it. `ends` are the two ends when
+/// the first column has no name, and when the last has none or the line is a title; `None` where the
+/// columns asked for are not there. `is_header` where its words, or the caller, say that it is no
+/// title. The table is read where one answer alone is true, unless it is the last column and this
+/// has values: a weight would be left out with nothing said. And it is read where the rows count and
+/// their name, or that of the last column, is missing, but nothing tells which: R writes numbered
+/// rows so (`write.table(quote=FALSE)`), and a last name is seldom missing. The caller then says
+/// both.
 ///
 /// - `Rows`: the first fields may name the rows. They count from 0 or 1, no two are the same, or a
 ///   program wrote the names: each is in quotes, and so is each first field, or the columns are
-///   aligned. No end is then a measure. None is without a value either, but where they count.
-/// - `Last`: a mark ends each row. Or its name is missing: it is not so that the rows count and
-///   the ends after their numbers are alike, nor that a program wrote the names of the rows too.
-///   It did where the first fields count, or the two ends after them are alike; and, for names in
-///   quotes, no two first fields are the same, as R has them.
-/// - `Title`: no program wrote the names, no word is a name, and no mark ends each row, which would
-///   be the same graph as `Last`. Where the rows count, and the ends after their numbers are alike,
-///   those of a title are too: `who whom` over `1 anna bruno` is no title.
+///   aligned. Where that program did not write the names of the rows too, no end is then
+///   [of no node](Head::no_node), and none is without a value either, but where they count.
+/// - `Last`: a mark ends each row, or its name is missing: it is not so that a program wrote the
+///   names of the rows too. It did where the first fields count, or the two ends after them are
+///   alike; and, for names in quotes, no two first fields are the same, as R has them.
+/// - `LastOrTitle`: beside that, no program wrote the names, no word is a name, and no mark ends each
+///   row. Where the rows count, and the ends after their numbers are alike, those of a title are too:
+///   `who whom` over `1 anna bruno` is no title.
 pub(super) fn of_short(
     head: Head<'_>,
     is_header: bool,
@@ -602,34 +615,36 @@ pub(super) fn of_short(
     let after = after.map(|ends| head.ends(ends));
     let [alike_after, alike_before] =
         [after, before.map(|ends| head.ends(ends))].map(|ends| ends?.are_alike);
-    let numbers_edges = counts && alike_after == Some(true);
+    let has_nodes = after.is_some_and(|ends| !ends.are_of_no_nodes);
+    let numbers_edges = counts && has_nodes && alike_after == Some(true);
     // Row numbers that start again, as those of two tables that were put together.
     let are_repeated =
         first.kind == Kind::Integers && alike_after == Some(true) && alike_before != Some(true);
-    let rows = after.is_some_and(|ends| {
-        (counts || first.is_unique || of_program || are_repeated)
-            && !ends.are_measures
-            && (counts || !ends.are_empty)
-    });
     // `"from","to"` over `"anna","bruno",5` may lack the name of a weight. So may names in quotes
     // over first fields that repeat: R has no two rows of one name.
     let names_rows =
         (is_aligned || is_quoted && first.is_unique) && (counts || alike_after == Some(true));
-    let last = before.is_some() && (is_marked || !names_rows && !numbers_edges);
-    let title = before.is_some()
-        && !of_program
-        && !is_marked
-        && !is_header
-        && !(numbers_edges && alike_before == Some(false));
-    let of_last = match (last, title) {
-        (true, true) => Some(Nameless::LastOrTitle),
-        (true, false) => Some(Nameless::Last),
-        (false, true) => Some(Nameless::Title),
-        (false, false) => None,
-    };
+    let rows = after.is_some_and(|ends| {
+        names_rows
+            || (counts || first.is_unique || of_program || are_repeated)
+                && !ends.are_of_no_nodes
+                && (counts || !ends.are_empty)
+    });
+    let last = before.is_some() && (is_marked || !names_rows);
+    let title =
+        !of_program && !is_marked && !is_header && !(numbers_edges && alike_before == Some(false));
+    let of_last = last.then_some(match title {
+        true => Nameless::LastOrTitle,
+        false => Nameless::Last,
+    });
     let left: Vec<_> = (rows.then_some(Nameless::Rows).into_iter())
         .chain(of_last)
         .collect();
-    let is_read = left == [Nameless::Rows] || left == [Nameless::Last] && is_marked;
+    let is_read = match left[..] {
+        [Nameless::Rows] => true,
+        [Nameless::Last] => is_marked,
+        [Nameless::Rows, Nameless::Last] => numbers_edges && !is_marked,
+        _ => false,
+    };
     (left, is_read)
 }

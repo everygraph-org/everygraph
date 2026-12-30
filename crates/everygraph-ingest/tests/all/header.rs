@@ -268,7 +268,7 @@ fn read_by_names(text: &str, options: &TextOptions) -> Read {
 /// `docs/spec/graph-semantics.md` § 2.3.
 #[test]
 fn a_column_that_the_names_leave_out_is_the_one_that_all_the_signs_say() {
-    use Nameless::{Last, LastOrTitle, Rows, Title};
+    use Nameless::{Last, LastOrTitle, Rows};
     let rows = || (Rows, [1, 2]);
     let of = |nameless| (nameless, [0, 1]);
     for (text, expected) in [
@@ -293,8 +293,14 @@ fn a_column_that_the_names_leave_out_is_the_one_that_all_the_signs_say() {
         ("a;b\n1;2;\n2;3;\n", Err(vec![rows(), of(Last)])),
         ("a;b;n\n1;x;y;\n2;y;z;\n", Err(vec![rows(), of(Last)])),
         // A title over edges with a weight.
-        ("My network\n1 2 5\n2 3 4\n", Err(vec![rows(), of(Title)])),
-        ("who whom\n0 7 5\n1 5 3\n", Err(vec![rows(), of(Title)])),
+        (
+            "My network\n1 2 5\n2 3 4\n",
+            Err(vec![rows(), of(LastOrTitle)]),
+        ),
+        (
+            "who whom\n0 7 5\n1 5 3\n",
+            Err(vec![rows(), of(LastOrTitle)]),
+        ),
         (
             "My network\nanna bruno 1\nbruno carla 2\n",
             Err(vec![rows(), of(LastOrTitle)]),
@@ -350,6 +356,75 @@ fn a_column_that_the_names_leave_out_is_the_one_that_all_the_signs_say() {
     let (layout, ..) = read(b"who whom\n1 a b\n2 b c\n", &absent);
     assert_eq!((layout.header, layout.source, layout.target), (None, 0, 1));
     assert_same_everywhere(b"who whom\n1 a b\n2 b c\n", &TextOptions::default());
+}
+
+/// Rows that count, under one name fewer than they have fields, have their numbers in the first
+/// column, or lack the name of the last. Where neither the program that wrote them nor the text says
+/// which, the table is read as the first, and the layout has the other. The source of truth is
+/// `docs/spec/graph-semantics.md` § 2.3.
+#[test]
+fn numbered_rows_under_one_name_fewer_have_the_other_table_beside_them() {
+    let other = |text: &str, options: &TextOptions| {
+        let (layout, ..) = read(text.as_bytes(), options);
+        let table = |(line, table): (u64, Box<Reading>)| {
+            assert_eq!(table.nameless, Nameless::Last, "{text}");
+            (
+                line,
+                [table.source, table.target],
+                table.weight,
+                table.directed,
+            )
+        };
+        ([layout.source, layout.target], layout.if_last.map(table))
+    };
+    let auto = TextOptions::default();
+    let edges_and_times = "source,target\n1,2,1217567877\n2,3,1217567878\n";
+    for (text, expected) in [
+        // Edges and their times, or edges of numbered rows, or what `write.table(quote=FALSE)`
+        // of R writes.
+        (edges_and_times, Some((1, [0, 1], None, Some(true)))),
+        ("who whom\n1 a b\n2 b c\n", Some((1, [0, 1], None, None))),
+        (
+            "# a\n\nwho whom\n0 a b\n1 b c\n",
+            Some((3, [0, 1], None, None)),
+        ),
+        (
+            "from,to,weight\n1,7,5,3\n2,5,3,1\n",
+            Some((1, [0, 1], None, Some(true))),
+        ),
+        // R and pandas leave a sign, and so does a mark that ends each row.
+        ("\"who\" \"whom\"\n\"1\" 7 5\n\"2\" 5 3\n", None),
+        ("  who whom\n0   7    5\n1   5    3\n", None),
+        // The rows do not count.
+        ("\"who\" \"whom\"\n\"3\" 7 5\n\"8\" 5 3\n", None),
+    ] {
+        assert_eq!(other(text, &auto), ([1, 2], expected), "{text}");
+        assert_same_everywhere(text.as_bytes(), &auto);
+    }
+    let weighted = TextOptions {
+        weight: Some("weight".to_owned()),
+        ..TextOptions::default()
+    };
+    assert_eq!(
+        other("from,to,weight\n1,7,5,3\n2,5,3,1\n", &weighted),
+        ([1, 2], Some((1, [0, 1], Some(2), Some(true))))
+    );
+    // The columns that are asked for by their places are the ends of both.
+    let asked = TextOptions {
+        source: Some("2".to_owned()),
+        target: Some("3".to_owned()),
+        ..TextOptions::default()
+    };
+    assert_eq!(other(edges_and_times, &asked), ([1, 2], None));
+    // A date or a number with a fraction is no end, whatever the names say.
+    for third in ["3 Jan 2020", "1/2/2020", "EUR 5", "0.5"] {
+        for names in ["source,target", "who,whom"] {
+            let text = format!("{names}\n1,anna,{third}\n2,bruno,{third}\n");
+            let found = read_by_names(&text, &auto).unwrap_err();
+            let ends: Vec<_> = found.into_iter().map(|(_, ends)| ends).collect();
+            assert_eq!(ends, [[0, 1]], "{text}");
+        }
+    }
 }
 
 /// A first line with one name fewer than each row has fields, and with a name that is blank too,

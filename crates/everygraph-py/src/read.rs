@@ -819,8 +819,13 @@ impl Build<'_> {
         self.summary.send(found);
         let kept = found.map_or(&[][..], |f| &f.kept);
         let site = self.site(input, target, kept);
-        let document = everygraph_host::document::build(plan, &site, &self.ask.again);
+        let document =
+            everygraph_host::document::build(plan, &site, &input.reading, &self.ask.again);
         self.events.send(Event::Plan(document.to_string()));
+        if let Some(warning) = input.reading.warning() {
+            let (document, text) = crate::text::warning(&warning);
+            self.events.send(Event::Warning(document, text));
+        }
     }
 
     /// What the plan document says of `input`, the scratch and `target`

@@ -2225,7 +2225,7 @@ After `run pagerank`, with the sections of the dictionary left out:
     "seconds": 4.2,
     "inputs": [{"name": "com-lj.ungraph.txt.gz", "bytes": 123969047}],
     "read": {"header": null, "first_row": "0, 1", "header_from": "words",
-             "directed": false, "directed_from": "comment"},
+             "directed": false, "directed_from": "comment", "note": null},
     "counts": {"nodes": 3997962, "edges": 34681189, "rows": 34681189},
     "dropped": {"self_loops": 0}
   },

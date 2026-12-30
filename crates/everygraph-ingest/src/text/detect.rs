@@ -257,6 +257,7 @@ pub(super) fn detect(
         nameless,
         empty,
         row_names,
+        if_last,
         ..
     } = answer;
     if is_short {
@@ -366,6 +367,10 @@ pub(super) fn detect(
         extra,
         empty,
         row_names,
+        if_last: if_last.map(|table| {
+            let line = head_lines + widen(lines[0].index) + 1;
+            (line, Box::new(table))
+        }),
         ids,
         ids_asked: options.ids != IdType::Auto,
         node_types,
@@ -1174,6 +1179,9 @@ struct Answer {
     passed: Vec<usize>,
     /// [`Layout::row_names`].
     row_names: Option<RowNames>,
+    /// The table if the last column has no name, where the first line may lack that name or that of
+    /// the first column, and is read as the common one: the first numbers the rows.
+    if_last: Option<Reading>,
 }
 
 /// Gives where the columns are when this name is the one that is left out, and these columns are
@@ -1220,7 +1228,11 @@ fn short_header(
     let is_open = is_open || left.iter().filter_map(of).any(is_doubted);
     let answers = (left.iter().filter(|_| !is_open))
         .filter_map(|at| Some(of(at)?.0.reading(at.clone(), direction)));
-    let others = (!is_read).then(|| answers.collect());
+    let mut answers: Vec<Reading> = answers.collect();
+    let if_last = (is_read && answers.len() > 1)
+        .then(|| answers.swap_remove(1))
+        .filter(|last| !last.has_the_columns_of(&answers[0]));
+    let others = (!is_read).then_some(answers);
     let is_last = match left.first() {
         Some(first) => *first != Nameless::Rows,
         None => rows.is_err() && last.is_ok(),
@@ -1235,6 +1247,7 @@ fn short_header(
         nameless: Some(if is_last {
             Nameless::Last
         } else {
+        if_last,
             Nameless::Rows
         }),
         // A mark ends each row.
@@ -1271,6 +1284,7 @@ fn whole_header(
         });
     }
     let columns = head.columns(looked_at);
+            if_last: None,
     let mut empty = nameless.clone();
     empty.retain(|&at| columns[at].has_no_value());
     let is_called = !names[0].trim().is_empty();
@@ -1335,6 +1349,7 @@ fn whole_header(
             .collect(),
         places,
     })
+        if_last: None,
 }
 
 /// Whether the column `at` seldom has nodes, by the names or by its values. The first of the `names`
