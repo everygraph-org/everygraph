@@ -2,6 +2,7 @@
 // The one line under the map.
 
 import type { MapHandle, Selected, Shown, Tool } from "../core/map.ts";
+import { saidOfColour } from "./key.ts";
 import { calledAll } from "./parts.ts";
 import { CAPTION, linkCount, LINKS, percent, severalOf, unitOf, writtenAmount } from "../words.ts";
 
@@ -32,8 +33,9 @@ export function saidOfSelected({ called, entity, isHere, total, unlisted, dashes
   const said = [what + (total.ways === null ? CAPTION.leaving(withUnit(total.amount, measure), isOne(total.amount, measure))
     : CAPTION.both(withUnit(total.ways[0], measure), withUnit(total.ways[1], measure)))];
   if (!hasLines) return said;
-  const here = ends.filter(({ where }) => where === "here").length;
-  if (here > 0) said.push(CAPTION[total.ways === null ? "here" : "hereBoth"](written(drawn), isOne(drawn, measure), here));
+  const here = ends.filter(({ where }) => where === "here");
+  const nodes = here.filter(({ isNode }) => isNode).length;
+  if (here.length > 0) said.push(CAPTION[total.ways === null ? "here" : "hereBoth"](written(drawn), isOne(drawn, measure), here.length - nodes, nodes));
   if (dashes > 0) said.push(CAPTION.dashes(dashes));
   if (markers !== undefined && markers.length > 0) said.push(CAPTION.markers(markers.length, written(marked)));
   if (markers !== undefined && Number(rest) !== 0) said.push(CAPTION.listed(written(rest)));
@@ -82,6 +84,7 @@ export const caption: Tool = (map, place) => {
       ...(summary > 0 ? [CAPTION.merged(summary)] : undrawn_nodes > 0 ? [CAPTION.tooSmall(undrawn_nodes)] : []),
       ...(weak === 0 ? [] : [CAPTION.weak(weak)]),
       ...(!hasLinks ? [] : links === "none" ? [CAPTION.hidden] : links === "selection" && selection.length === 0 ? [CAPTION.untilSelected] : []),
+      ...(map.state.colour === 1 ? [] : [saidOfColour(map)]),
       ...(selection.length > 0 || sums === null ? [] : saidOf(sums)),
       ...(degree === null ? [] : [CAPTION.tooMany(degree)]),
       ...(failure !== undefined ? [CAPTION.failed] : isSettled ? [] : [CAPTION.loading]),

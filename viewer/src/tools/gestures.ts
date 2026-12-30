@@ -30,7 +30,7 @@ export const gestures: Tool = (map: MapHandle, place) => {
   place.tabIndex = 0;
   // A screen reader leaves the arrows to it.
   place.setAttribute("role", "application");
-  place.setAttribute("aria-label", MAP);
+  place.setAttribute("aria-label", MAP(map.named.length > 0));
   /** Where each finger, or the mouse with its button, is now. */
   const down = new Map<number, Point>();
   /** Where the button or the finger went down, until it moves away or a second one comes: then it is no click. */

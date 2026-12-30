@@ -118,12 +118,19 @@ export const panel: Tool = (map, place) => {
         return act;
       })));
     }
-    return [head, ...sections.map(({ title, unit, wires = [], stats = [], rows = [], shown, more: next = 0 }) => {
+    return [head, ...sections.map(({ title, unit, wires = [], keys = [], stats = [], rows = [], shown, more: next = 0 }) => {
       const section = make("section", "", "", make("h3", "", title, make("span", "", unit)));
       for (const { px, ink, text } of wires) {
         const wire = make("i", "");
         [wire.style.height, wire.style.opacity] = [`${px.toFixed(1)}px`, String(ink)];
         section.append(make("div", "wire", "", wire, make("span", "", text)));
+      }
+      if (keys.length > 0) {
+        section.append(make("ul", "key", "", ...keys.map(({ token, name, amount, small }) => {
+          const swatch = make("i", token === null ? "none" : "");
+          if (token !== null) swatch.style.background = `var(${token})`;
+          return make("li", "", "", swatch, make("span", "", name), make("span", "amount", amount), make("small", "", small));
+        })));
       }
       for (const { name, amount, small, part } of stats) {
         const stat = make("div", "stat", "", make("span", "", name), make("span", "amount", amount));

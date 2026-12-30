@@ -4,17 +4,21 @@
 
 import { forgetWidths, Labels, type LabelPlace, type LabelStyle, type Plate, type Under } from "../draw/labels.ts";
 import { leastInk, raised } from "../draw/contrast.ts";
+import { cssOf, figureOf } from "../draw/figure.ts";
 import { markerBoxes, mostMarkers } from "../draw/markers.ts";
 import { Renderer, type Colours, type Frame, type Rgb } from "../draw/renderer.ts";
 import { CLOSER } from "../format/directory.ts";
 import type { Tile } from "../format/tile.ts";
 import { INK, LIT_INK, type Area, type Drawn, type Far, type Line, type LineLayer, type LineRule, type Lit, type Overview, type Placed } from "../links/line.ts";
 import { add, restOf } from "../links/amounts.ts";
+import type { Key } from "../links/colour.ts";
 import type { Main, Split } from "../links/names.ts";
 import type { Amount } from "../links/rule.ts";
+import { findAll, type Finder, type Hits } from "../links/search.ts";
 import { isInBox, type Sums } from "../links/sums.ts";
 import type { Thing, Way } from "../links/things.ts";
 import type { Together } from "../links/together.ts";
+import { NO_VALUE, tokenOf } from "../links/values.ts";
 import { Loader } from "../load/loader.ts";
 import { Parents, readAhead } from "../load/parents.ts";
 import { Tries } from "../load/tries.ts";
@@ -24,7 +28,7 @@ import { nameOf, writtenAmount, type Called } from "../words.ts";
 import { clean, isSameSelection, oneOf, resolved } from "../view/selection.ts";
 import {
   fade, fit, flight, isSameThing, kept, NODE_PX, scaleOf, toMap, toScreen, type Camera, type Entity, type Flight, type Limits, type Size,
-  type Disc, type Pointed, type ViewState, zoomIn,
+  type Disc, type Pointed, type ViewState, zoomIn, type ColourChoice,
 } from "../view/view.ts";
 
 /** Where an entity is on the screen: a node as large as it is drawn. */
@@ -78,6 +82,15 @@ export interface Shown {
   readonly failure: unknown;
 }
 
+/** The picture as the elements of an SVG, one of its units for each pixel, in the colours of paper whatever the theme is. */
+export interface Figure {
+  readonly elements: string;
+  /** The colours and the fonts of its labels. */
+  readonly style: LabelStyle;
+  /** The colour of an entry of the key. */
+  colourOf(colour: number): string;
+}
+
 /** A camera alone moves the view there; a goal alone flies there. A pointer is the focus of the keyboard only if it says so. */
 export type Change = Partial<ViewState>;
 
@@ -126,6 +139,14 @@ export interface MapHandle {
   mains(region: number): readonly Main[] | undefined;
   /** How strong the split of a region into smaller ones is, 0 for the whole map; null where nobody computed it. */
   split(region: number): Split | null | undefined;
+  /** While a layer colours the map, what its colours stand for and how many nodes have each: those of one thing, of the selection, or of the whole map. Null where the file does not say it, and for a level. */
+  key(of?: Entity | "selection"): Key | null | undefined;
+  /** What the names are of that `search` knows; none for a map without a name. */
+  readonly named: readonly Finder["of"][];
+  /** The things with a name that has this text in it, the nearest first, and how many there are. */
+  search(text: string, most: number, stop: AbortSignal): Promise<Hits>;
+  /** The picture as it is at rest, for paper. */
+  figure(): Figure;
   /** What is seen at a point of the map, in pixels from its top left. */
   at(x: number, y: number): Entity | Line | null;
 }
@@ -173,6 +194,10 @@ export async function showMap(place: HTMLElement, source: Source, options: MapOp
 /** A region is on the way to where one is when it is so wide, a part of the shorter side of the view. */
 const WAY_PART = 0.4;
 
+/** How much of its colour a closed disc has inside: of a value it is what one looks at, not the outline. */
+const LEVEL_TINT = 0.12;
+const LAYER_TINT = 0.4;
+
 const NO_LINES: Drawn = { lines: [], bandsEnd: new Map(), loops: [] };
 
 const isSame = (a: Camera, b: Camera): boolean => a.x === b.x && a.y === b.y && a.zoom === b.zoom;
@@ -215,6 +240,8 @@ class DrawnMap implements MapHandle {
   readonly #hasContrast: boolean;
   #style: LabelStyle;
   #scene: Scene | null = null;
+  /** The last scene, and what its colours are of. */
+  #before: { readonly scene: Scene; readonly colour: ColourChoice } | null = null;
   /** Whether the tools have not asked yet for what they show with this scene. */
   #isSceneNew = false;
   /** What is lit with the pointer on this scene; undefined until it is asked for. */
@@ -258,7 +285,7 @@ class DrawnMap implements MapHandle {
     [this.#colours, this.#style, this.#duration, this.#labelMs, this.#hasContrast] = [colours, style, duration, labelMs, hasContrast];
     this.#seenInk = leastInk(colours.canvas, colours.ink);
     const { home } = this;
-    this.#state = { camera: home, goal: home, pointer: null, isFocus: false, selection: [], links: "automatic", notice: null };
+    this.#state = { camera: home, goal: home, pointer: null, isFocus: false, selection: [], links: "automatic", colour: 1, notice: null };
     const changed = (): void => {
       this.#scene = null;
       this.#tries.see(this.#isMissing);
@@ -337,7 +364,7 @@ class DrawnMap implements MapHandle {
     return this.#shown ??= this.#see();
   }
 
-  set({ camera, goal, pointer, isFocus = false, selection, links, notice }: Change, how: "step" | "move"): void {
+  set({ camera, goal, pointer, isFocus = false, selection, links, colour, notice }: Change, how: "step" | "move"): void {
     const { limits } = this;
     const before = this.#state;
     if (camera !== undefined) {
@@ -368,6 +395,10 @@ class DrawnMap implements MapHandle {
     }
     if (links !== undefined && links !== before.links) {
       this.#state = { ...this.#state, links };
+      this.#scene = null;
+    }
+    if (colour !== undefined && colour !== before.colour) {
+      this.#state = { ...this.#state, colour };
       this.#scene = null;
     }
     if (notice !== undefined && notice !== before.notice) this.#state = { ...this.#state, notice };
@@ -444,10 +475,36 @@ class DrawnMap implements MapHandle {
   }
 
   get together(): Together | undefined {
+    const chosen = this.#chosen;
+    return chosen && this.#links?.together(...chosen);
+  }
+
+  /** The things that are selected, and their nodes together. */
+  get #chosen(): Parameters<LineLayer["together"]> | undefined {
     const { selection } = this.#state;
     const things = selection.flatMap(({ value }) => this.thing(value) ?? []);
     if (things.length < selection.length) return undefined;
-    return this.#links?.together(things, resolved(selection.map(({ join }) => join), things.map(({ from, to }) => [from, to])));
+    return [things, resolved(selection.map(({ join }) => join), things.map(({ from, to }) => [from, to]))];
+  }
+
+  key(of?: Entity | "selection"): Key | null | undefined {
+    const { colour } = this.#state;
+    if (typeof colour === "number") return null;
+    if (of === undefined) return this.#links?.key(colour, [], null);
+    if (of === "selection") {
+      const chosen = this.#chosen;
+      return chosen && this.#links?.key(colour, ...chosen);
+    }
+    const thing = this.thing(of);
+    return thing && this.#links?.key(colour, [thing], [[thing.from, thing.to]]);
+  }
+
+  get named(): readonly Finder["of"][] {
+    return this.#links?.finders.map((finder) => finder.of) ?? [];
+  }
+
+  search(text: string, most: number, stop: AbortSignal): Promise<Hits> {
+    return findAll(this.#links?.finders ?? [], text, most, stop);
   }
 
   homeOf(node: number): number | undefined {
@@ -464,6 +521,16 @@ class DrawnMap implements MapHandle {
 
   called(entity: Entity): Called | undefined {
     return this.#links?.called(entity);
+  }
+
+  figure(): Figure {
+    const paper = document.createElement("div");
+    paper.dataset["theme"] = "light";
+    this.#place.append(paper);
+    const { colours, style } = lookOf(paper, "--print-paper", "--print-ink");
+    paper.remove();
+    const frame = { ...this.#theFrame(false), colours };
+    return { elements: figureOf(this.#theScene(), frame, this.#placed, this.#labels.plates, style), style, colourOf: (colour) => cssOf(colours.regions[colour]!) };
   }
 
   stop(): void {
@@ -580,11 +647,13 @@ class DrawnMap implements MapHandle {
   #theScene(): Scene {
     if (this.#scene === null) {
       const { held } = this.#loader;
-      const { links, selection } = this.#state;
+      const { links, selection, colour } = this.#state;
       // Those of the selection come from them, also while they are not drawn.
       const drawn = links === "automatic" || selection.length > 0 ? this.#links?.of(held) : undefined;
       this.#scene = sceneOf(held.tiles, this.source.about, this.#parents.of, (links === "automatic" ? drawn : undefined) ?? NO_LINES,
-        this.#hasContrast ? raised(INK, this.#seenInk) : undefined);
+        this.#hasContrast ? raised(INK, this.#seenInk) : undefined,
+        colour === 1 ? undefined : (tile) => this.#links?.painted(tile, colour), this.#before?.colour === colour ? this.#before.scene : null);
+      this.#before = { scene: this.#scene, colour };
       this.#parents.read();
       this.#isSceneNew = true;
       this.#forgetPointed();
@@ -690,10 +759,12 @@ class DrawnMap implements MapHandle {
   #theFrame(isCoarse: boolean): Frame {
     const all = this.#theLit();
     const lit = all?.list ?? null;
-    const { pointer, selection } = this.#state;
+    const { pointer, selection, colour } = this.#state;
     return {
       camera: this.#state.camera, size: this.#size, ratio: window.devicePixelRatio,
       colours: this.#colours, isCoarse, lit, leastInk: this.#hasContrast ? this.#seenInk : 0,
+      // A layer has a colour for each value, and no lighter one for what is deeper.
+      ...(typeof colour === "number" ? { level: colour, tint: LEVEL_TINT } : { level: null, tint: LAYER_TINT }),
       rings: this.#rings ??= ringsFor(
         this.#theScene(), (pointer !== null && pointer.kind !== "line" && this.#ringed(pointer, pointer.kind === "node", false)[0]) || null, lit?.list ?? [],
         selection.flatMap(({ value, join }) => this.#ringed(value, this.thing(value)?.isNode ?? value.kind === "node", join === "and not")),
@@ -741,7 +812,7 @@ class DrawnMap implements MapHandle {
 }
 
 /** The colours, the fonts and the times of a flight and of a label, from the tokens that the element has. */
-function lookOf(place: HTMLElement): { colours: Colours; style: LabelStyle; duration: number; labelMs: number; hasContrast: boolean } {
+function lookOf(place: HTMLElement, ground = "--map-bg", ink = "--map-ink"): { colours: Colours; style: LabelStyle; duration: number; labelMs: number; hasContrast: boolean } {
   const style = getComputedStyle(place);
   const token = (name: string): string => style.getPropertyValue(name).trim();
   const probe = document.createElement("canvas").getContext("2d")!;
@@ -761,11 +832,11 @@ function lookOf(place: HTMLElement): { colours: Colours; style: LabelStyle; dura
   };
   return {
     colours: {
-      canvas: rgb("--map-bg"), ink: rgb("--map-ink"), regions: Array.from({ length: 10 }, (_, i) => rgb(`--d${i + 1}`)),
+      canvas: rgb(ground), ink: rgb(ink), regions: Array.from({ length: NO_VALUE + 1 }, (_, colour) => rgb(tokenOf(colour))),
       deepen: isDark ? 0.07 : 0,
     },
     style: {
-      canvas: token("--map-bg"), ink: token("--map-ink"), soft: token("--ink-2"),
+      canvas: token(ground), ink: token(ink), soft: token("--ink-2"),
       name: `${token("--weight-semibold")} ${px} ${token("--font-sans")}`, node: `${px} ${token("--font-sans")}`,
       figure: `${px} ${token("--font-mono")}`,
     },

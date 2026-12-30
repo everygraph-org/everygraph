@@ -8,7 +8,7 @@ import { clean, only, toggled, without, type Clause } from "../../src/view/selec
 import type { Entity } from "../../src/view/view.ts";
 import { sentenceOf, severalOf, type Called } from "../../src/words.ts";
 
-const NONE: Address = { of: null, view: null, clauses: [], links: "automatic" };
+const NONE: Address = { of: null, view: null, clauses: [], links: "automatic", colour: 1 };
 
 test("a link has each clause in its order, and is read as it was written", () => {
   for (const [text, clauses] of [
@@ -21,10 +21,15 @@ test("a link has each clause in its order, and is read as it was written", () =>
     assert.equal(writeAddress(address), text);
     assert.deepEqual(readAddress(text), address);
   }
-  const all: Address = { of: "0badf00d", view: { x: 0.25, y: 0.625, zoom: 3.5 }, clauses: [{ key: "5", join: "or" }], links: "none" };
+  const all: Address = { of: "0badf00d", view: { x: 0.25, y: 0.625, zoom: 3.5 }, clauses: [{ key: "5", join: "or" }], links: "none", colour: "a & b = c #é" };
   assert.deepEqual(readAddress(writeAddress(all)), all);
   assert.equal(writeAddress(NONE), "");
   assert.equal(writeAddress({ ...NONE, of: "0badf00d", links: "selection" }), "links=selection");
+  for (const [text, colour] of [["level=2", 2], ["layer=2", "2"], ["layer=a%20%26%20b", "a & b"], ["layer=", ""]] as const) {
+    assert.equal(writeAddress({ ...NONE, of: "0badf00d", colour }), text);
+    assert.equal(readAddress(text).colour, colour);
+  }
+  assert.equal(readAddress("level=1").colour, 1);
 });
 
 test("a view in a link is that of the screen to a tenth of a pixel, at every zoom", () => {

@@ -7,10 +7,12 @@ import type { Tile } from "../format/tile.ts";
 import type { Source } from "../source/source.ts";
 import type { Called } from "../words.ts";
 import type { Both, Ways } from "./amounts.ts";
+import type { Key, Painted } from "./colour.ts";
 import type { Span } from "./contents.ts";
 import type { Main, Split } from "./names.ts";
 import type { Where } from "./reach.ts";
 import type { Amount } from "./rule.ts";
+import type { Finder } from "./search.ts";
 import type { Sums } from "./sums.ts";
 import type { Thing, Way } from "./things.ts";
 import type { Together } from "./together.ts";
@@ -185,6 +187,12 @@ export interface LineLayer {
   thing(name: Name): Thing | undefined;
   /** What a selection has, by the keys of its things: `spans` are its nodes by their map positions. */
   together(things: readonly Thing[], spans: readonly Span[]): Together | undefined;
+  /** The colours of a tile by a level or a layer; undefined while they are not known. */
+  painted(tile: Tile, choice: number | string): Painted | undefined;
+  /** What the colours of a layer stand for, and how many nodes of a selection have each; of the whole map where `spans` is null. Null where the file does not say it. */
+  key(layer: string, things: readonly Thing[], spans: readonly Span[] | null): Key | null | undefined;
+  /** The lists of names that the map has; none where nothing can be found by its name. */
+  readonly finders: readonly Finder[];
   /** What is there from a thing or the whole map; null for nothing. */
   next(name: Name, way: Way): Promise<Thing | null>;
   /** The discs of all that is in the region around it, itself among them, or of that region; none stands for the whole map. */

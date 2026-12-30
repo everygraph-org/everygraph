@@ -9,6 +9,7 @@ import {
   capital, columnOf, isolated, JOINED, NODES, nameOf, NO_NODES, ofGroup, ofNode, ofSplit, ofWhole, PANEL, percent, sentenceOf, severalOf, titleOf, unitOf,
   written, writtenAmount, type Called, type MostSaid,
 } from "../words.ts";
+import { keySection } from "./key.ts";
 import { calledAll, goTo, placeOf, viewOf, whenRead } from "./parts.ts";
 
 /** How many rows a list has at first, and how many of the largest groups. */
@@ -31,12 +32,14 @@ interface Row {
   readonly go: () => void;
   readonly remove?: { readonly text: string; readonly click: () => void };
 }
-interface Section {
+export interface Section {
   readonly title: string;
   /** A line as it is drawn, so wide and with so much ink, and what it says. */
   readonly wires?: readonly { readonly px: number; readonly ink: number; readonly text: string }[];
   readonly unit: string;
   readonly stats?: readonly { readonly name: string; readonly amount: string; readonly small?: string; readonly part?: number }[];
+  /** What a colour stands for: its token, or null for what is hollow. */
+  readonly keys?: readonly { readonly token: string | null; readonly name: string; readonly amount: string; readonly small: string }[];
   readonly rows?: readonly Row[];
   readonly shown?: string;
   /** How many rows a click adds. */
@@ -359,6 +362,14 @@ function ofLinks(map: MapHandle, held: Held, hasSmall: boolean): { inside: strin
 
 /** What the panel says now; null while it is not known. */
 export function contentOf(map: MapHandle, asked: Asked): View | null {
+  const [view, key] = [viewOfState(map, asked), keySection(map)];
+  const { colour, selection } = map.state;
+  // The counts of a layer are what one asked for, and what the groups have is said to who looks for it.
+  if (view === null || (colour === 1 && selection.length > 0)) return view;
+  return { ...view, sections: typeof colour === "string" ? [key, ...view.sections] : [...view.sections, key] };
+}
+
+function viewOfState(map: MapHandle, asked: Asked): View | null {
   const { state: { selection }, shown: { selected }, source: { about: { arrays } } } = map;
   if (selection.length > 1) return ofSeveral(map);
   const one = oneOf(selection);

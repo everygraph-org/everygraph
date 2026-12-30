@@ -32,7 +32,7 @@ async function selected(viewer: Page, entity: Entity | null): Promise<void> {
   }
   await atRest(viewer);
 }
-interface End { name: string; where: string; amount: string; part: number }
+interface End { name: string; isNode: boolean; where: string; amount: string; part: number }
 interface Found {
   isHere: boolean; total: string; unlisted: string; dashes: number; lines: number;
   ends: End[];
@@ -45,7 +45,7 @@ const found = (viewer: Page): Promise<Found> => viewer.evaluate(() => {
   const nameOf = ({ kind, id }: { kind: string; id: number }): string => `${kind} ${id}`;
   return {
     isHere, total: String(total?.amount), unlisted: String(unlisted.amount), dashes, lines: lines.length, ...size,
-    ends: ends.map(({ name, where, amount, part }) => ({ name: nameOf(name), where, amount: String(amount), part })),
+    ends: ends.map(({ name, isNode, where, amount, part }) => ({ name: nameOf(name), isNode, where, amount: String(amount), part })),
     markers: markers!.map(({ entity, called, end, text, left, top, width, height }) => ({
       text, left, top, width, height, name: nameOf(entity), called: called.name, amount: String(end?.amount),
     })),
@@ -112,7 +112,7 @@ test("the ends of a selection outside the view have markers on the border, at mo
       const [drawnSum, marked] = [sum(here.map(({ amount }) => amount)), sum(markers.map(({ amount }) => amount))];
       const amounts = [
         `${CAPTION.first} · One ${entity.kind === "node" ? "node" : "group"} selected${CAPTION.leaving(`${written(total)} links`, false)}`,
-        ...(here.length > 0 ? [CAPTION.here(written(drawnSum), drawnSum === 1, here.length)] : []),
+        ...(here.length > 0 ? [CAPTION.here(written(drawnSum), drawnSum === 1, here.filter(({ isNode }) => !isNode).length, here.filter(({ isNode }) => isNode).length)] : []),
         CAPTION.markers(markers.length, written(marked)), CAPTION.listed(written(total - drawnSum - marked)),
       ];
       expect((await text(viewer, ".caption"))!.startsWith(amounts.join(" · ")), `${what}: ${await text(viewer, ".caption")}`).toBe(true);
@@ -206,7 +206,7 @@ test("a node has at most 105 lines around it, each other leaf a dash, and the ca
     const { total, lines, dashes, ends, isHere } = await found(viewer);
     expect([isHere, total, ends.length, lines, dashes], `${leaves} leaves`).toEqual([true, String(leaves), leaves, shown, Math.max(shown - 105, 0)]);
     const caption = (await text(viewer, ".caption"))!;
-    expect(caption).toContain(`One node selected: ${written(leaves)} links leave it · ${CAPTION.here(written(shown), false, shown)}`);
+    expect(caption).toContain(`One node selected: ${written(leaves)} links leave it · ${CAPTION.here(written(shown), false, 0, shown)}`);
     if (shown > 105) expect(caption).toContain(CAPTION.dashes(shown - 105));
     else expect(caption).not.toContain("dash");
     if (leaves > shown) expect(caption).toContain(CAPTION.listed(written(leaves - shown)));

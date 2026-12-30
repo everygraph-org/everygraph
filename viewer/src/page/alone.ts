@@ -16,7 +16,7 @@ const isFolder = location.protocol === "file:";
 const WRITE_MS = 250;
 
 /** What an entry of the history has: all of it, while the address waits for the key of what is selected. */
-interface Entry extends Pick<ViewState, "selection" | "links"> {
+interface Entry extends Pick<ViewState, "selection" | "links" | "colour"> {
   readonly of: string;
   /** Null for the whole map, which another window has at another zoom. */
   readonly goal: ViewState["goal"] | null;
@@ -26,11 +26,11 @@ interface Entry extends Pick<ViewState, "selection" | "links"> {
 function keep({ map }: Showing): void {
   if (map === null) return;
   const of = idOf(map.source.about);
-  const entryOf = ({ selection, links, goal }: ViewState): Entry => ({ of, selection, links, goal: isHome(map, goal) ? null : goal });
+  const entryOf = ({ selection, links, colour, goal }: ViewState): Entry => ({ of, selection, links, colour, goal: isHome(map, goal) ? null : goal });
   const back = async (how: "camera" | "goal"): Promise<void> => {
     const entry = history.state as Entry | null;
     if (entry?.of !== of) return follow(map, readAddress(location.hash.slice(1)), how);
-    map.set({ selection: entry.selection, links: entry.links, notice: null, [how]: entry.goal ?? map.home }, "move");
+    map.set({ selection: entry.selection, links: entry.links, colour: entry.colour, notice: null, [how]: entry.goal ?? map.home }, "move");
   };
   /** Undefined is the address that is there. */
   const urlOf = (state: ViewState): string | undefined => {
