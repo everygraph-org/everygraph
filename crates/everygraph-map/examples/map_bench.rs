@@ -860,7 +860,8 @@ fn about_tiles(map: &MapReader<FileSource>) {
     map.for_each_tile(each).expect("the tiles");
     let each = |t: Tile| {
         let bytes = t.encode().expect("a tile");
-        let gzip = flate2::Compression::new(6);
+        // As the writer does.
+        let gzip = flate2::Compression::new(9);
         let mut gzip = flate2::write::GzEncoder::new(Vec::new(), gzip);
         gzip.write_all(&bytes).expect("a buffer");
         let gzip = gzip.finish().expect("a buffer").len();

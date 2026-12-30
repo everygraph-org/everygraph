@@ -56,9 +56,10 @@ major version after it.
   TileJSON asks a reader to show a key that it does not know. GeoParquet says if edges are
   planar or spherical. OME-Zarr has open lists of names. The one difference: in GeoParquet a
   missing `crs` means a default, and here a missing `view` is an error, not "the whole graph".
-- **The cost is small.** By arithmetic, before compression, one `uint64` measure of an
-  undirected graph takes 6.6 MB on com-livejournal and 112 MB on com-friendster, next to maps of
-  0.85 GB and 6.8 GB made by a prototype.
+- **The cost is small.** One measure of com-livejournal is 7.1 MB of a map of 372 MB, and one of
+  com-orkut 10.2 MB of 683 MB (`docs/FINDINGS.md`, "The bytes of a map"). By arithmetic,
+  before compression and without the amounts to the regions around, one is 6.6 MB on
+  com-livejournal, where the built map has 8.1, and 112 MB on com-friendster.
 
 Weighed, and not taken:
 

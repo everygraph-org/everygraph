@@ -102,7 +102,7 @@ fn a_root_with_little_room_points_to_larger_leaves() {
         assert!(reader.tile(last.z, last.x, last.y).unwrap().is_some());
         (root.len(), entries[0])
     };
-    let mut map = corners(120, 10);
+    let mut map = corners(160, 10);
     let wide = root_of(&map);
     // Those of the measures are one entry.
     let own = map.arrays.keys().filter(|n| !n.starts_with("measures."));
@@ -112,7 +112,7 @@ fn a_root_with_little_room_points_to_larger_leaves() {
     let narrow = root_of(&map);
     assert!(narrow.0 <= 81 && wide.0 > 81, "{narrow:?} {wide:?}");
     // The root's first number is that of its entries: leaves of 4096 tiles, then of 8192.
-    assert_eq!((wide.1, narrow.1), (15, 8));
+    assert_eq!((wide.1, narrow.1), (26, 13));
 }
 
 #[test]

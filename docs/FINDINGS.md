@@ -544,6 +544,31 @@ Exploratory; record: `3ee50142d:docs/FINDINGS.md`, sections M1-05 to M1-12 and M
   layout 69.6 s with 17.7 GiB, tiles 244.5 s with 29.1 GiB, 847,925 tiles of 6.84 GB. #1034
   measures the product.
 
+### The bytes of a map
+
+The maps of the builder, with its default options, one node a name of its number, or for
+wiki-clickstream the title of its page. Counts (`map_bench` of `everygraph-map`).
+
+- **The level of the gzip is 9.** Against 6, the default of zlib, a map is 5.5 to 13.3 % smaller,
+  for 33 to 47 % more instructions of its build. To check the whole file takes the same
+  instructions within 0.6 %, so a reader pays nothing. The levels 7 and 8 save at most 0.8 %.
+
+  | Graph | Level 6 | Level 9 | Smaller | Instructions of the build |
+  |---|--:|--:|--:|--:|
+  | roadNet-CA | 111.6 MB | 96.7 MB | 13.3 % | 176 → 240 G |
+  | web-google | 67.4 MB | 63.7 MB | 5.5 % | 104 → 153 G |
+  | wiki-clickstream, names as text | 37.4 MB | 34.2 MB | 8.6 % | 48 → 71 G |
+  | com-livejournal | 410.4 MB | 371.6 MB | 9.5 % | 549 → 730 G |
+  | com-orkut | 742.8 MB | 682.7 MB | 8.1 % | 608 → 867 G |
+
+- **A measure is 1.5 to 1.9 % of a map.** The one of com-livejournal, the pairs, takes 66.7 MB in
+  its arrays and 7.1 MB in the file; that of com-orkut 68.9 and 10.2 MB. Most of it is the amounts
+  from each region to those around it, 7.3 M and 7.9 M of them. Without these it is 8.1 and 5.7 MB
+  before compression, beside the 6.6 MB by arithmetic of
+  [ADR 0037](adr/0037-what-a-map-says-of-its-data.md) for com-livejournal.
+- **The pairs of siblings with a link between them are 539,217** on com-livejournal and 399,893 on
+  com-orkut, for 236,624 and 158,555 regions.
+
 ### Small graphs
 
 The rules of [ADR 0017](adr/0017-layout-disc-packing.md) for a leaf and for the turn of a group,
