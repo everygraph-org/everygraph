@@ -26,7 +26,7 @@ export interface Items {
   names: string[];
   tiles: [Place, Said][];
   arrays: { [name: string]: Said };
-  /** The identifiers of the nodes in the order of the search, each with its node. */
+  /** The identifiers of the nodes in the order of the search, each with its node and the type of that. */
   search?: Said;
 }
 export type Expected =

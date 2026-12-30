@@ -182,7 +182,9 @@ fn dump(bytes: Vec<u8>) -> Result<Value, EgmapError> {
         .collect::<Result<Vec<_>, _>>()?;
     let found = reader.search().map(|mut search| {
         let names = search.names(0..info.nodes)?;
-        let names = names.into_iter().map(|n| json!([n.text, n.node]));
+        let type_of = |node| metadata.type_of(node).map(|t| &t.name);
+        let names = names.into_iter();
+        let names = names.map(|n| json!([n.text, n.node, type_of(n.node)]));
         Ok::<_, EgmapError>(names.collect::<Vec<_>>())
     });
     Ok(json!({

@@ -42,7 +42,7 @@ const UNSEEN = /^(?:a node is twice in search\.0|a page of search\.\*: (?:it is 
 
 /** All names, one page after the other: a page that breaks a rule is refused with what it says. */
 async function assertSearch(map: Source, search: Said, at: string): Promise<void> {
-  const is = await tried(async () => (await map.find!("", Infinity)).hits.map(({ text, node }): Said => [text, node]));
+  const is = await tried(async () => (await map.find!("", Infinity)).hits.map(({ text, node, type }): Said => [text, node, type]));
   if (is instanceof EgmapError || !UNSEEN.test(errorOf(search) ?? "")) assertAgrees(is, search, `${at} search`);
 }
 

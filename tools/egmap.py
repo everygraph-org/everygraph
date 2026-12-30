@@ -476,6 +476,14 @@ class Metadata:
     what a reader shows: a step, a unit, an origin or a layout whole, a measure or a layer
     by its name; `unknown` lists those names."""
 
+    def type_of(self, node):
+        """The name of the type of a node, or None in a map without types (§ 2.2)."""
+        for t in self.said.get("node_types", []):
+            if node < t["nodes"]:
+                return t["name"]
+            node -= t["nodes"]
+        return None
+
     def __init__(self, meta, table):
         self.unknown = []
         self.summary = table["summary"] > 0
@@ -1884,7 +1892,7 @@ def check_index(pages, places, names, below):
 
 
 def check_search(m, tiles):
-    """The names of the nodes in the order of the search, and what its pages say of one another
+    """The names of the nodes with their types in the order of the search, and what its pages say of one another
     (§ 5.7)."""
     levels = [m.arrays[f"search.{k}"] for k in range(16) if f"search.{k}" in m.arrays]
     if not levels:
@@ -1898,7 +1906,7 @@ def check_search(m, tiles):
     of = dict(map(reversed, names))
     need(all(t["strings"][v[5]] == in_tile(of[v[0]]) for t in tiles for v in t["nodes"]),
          "a tile gives a node another name than search.*")
-    return [[text.decode(), node] for text, node in names]
+    return [[text.decode(), node, m.metadata.type_of(node)] for text, node in names]
 
 
 def dump(path):
