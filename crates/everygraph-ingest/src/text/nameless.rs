@@ -615,8 +615,7 @@ pub(super) fn of_short(
     let after = after.map(|ends| head.ends(ends));
     let [alike_after, alike_before] =
         [after, before.map(|ends| head.ends(ends))].map(|ends| ends?.are_alike);
-    let has_nodes = after.is_some_and(|ends| !ends.are_of_no_nodes);
-    let numbers_edges = counts && has_nodes && alike_after == Some(true);
+    let numbers_edges = counts && alike_after == Some(true);
     // Row numbers that start again, as those of two tables that were put together.
     let are_repeated =
         first.kind == Kind::Integers && alike_after == Some(true) && alike_before != Some(true);
