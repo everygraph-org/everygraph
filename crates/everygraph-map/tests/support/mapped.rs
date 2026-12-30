@@ -3,15 +3,18 @@
 //! A graph file with its map tree, its layout and its measures, all stored, as the builder of a
 //! map reads them: for the tests of the builder, and for those of what it holds.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use everygraph_community::map::measure::{self, Counted};
+use everygraph_community::map::summary::{self, By, Kept};
 use everygraph_community::map::{self, MapOptions, StoredMap};
 use everygraph_community::{Options, leiden};
 use everygraph_core::{Budget, ByteSource, InsufficientBudget, Memory, MemoryError, MemorySource};
 use everygraph_format::adjacency::{AdjacencyIndex, ListWriter, encode_events};
-use everygraph_format::columns::{self, ColumnSpec, ColumnType, write_column};
+use everygraph_format::columns::{
+    self, CodeWidth, ColumnSpec, ColumnType, ColumnWriter, Dictionary, write_column,
+};
 use everygraph_format::container::{Container, Kind, Provenance, ResultKey, Writer};
 use everygraph_format::identity;
 use everygraph_kernels::edge_map::Settings;
@@ -328,6 +331,36 @@ impl Mapped {
         self
     }
 
+    /// The same whose file has more; each column has its digest.
+    pub fn with(mut self, add: impl FnOnce(&mut Writer<Mem>)) -> Self {
+        let mut w = Writer::update(MemorySource::new(self.bytes)).unwrap();
+        add(&mut w);
+        let record = Provenance {
+            engine: "everygraph test".into(),
+            operation: "columns".into(),
+            ..Provenance::default()
+        };
+        let name = format!("provenance/{}", w.entries().count());
+        let memory = Memory::unlimited();
+        identity::seal(&mut w, &name, record, self.graph.directed, &memory).unwrap();
+        w.commit().unwrap();
+        self.bytes = w.into_sink().into_inner();
+        self
+    }
+
+    /// The same whose file has the `k` most common values of the node column `column` in each
+    /// region.
+    pub fn summed_up(self, column: &str, k: u32) -> Self {
+        let kept = by(column, k);
+        let bytes = self.bytes.clone();
+        let source = MemorySource::new(&bytes[..]);
+        let file = Container::open(&source).unwrap();
+        let tree = StoredMap::find(&file, &self.tree).unwrap().unwrap();
+        let made = summary::summarize(&file, &tree, &kept, &Memory::unlimited()).unwrap();
+        let key = summary::key(self.tree.graph(), &self.tree, &kept).unwrap();
+        self.with(|w| summary::store(w, &key, &about(), &made).unwrap())
+    }
+
     /// The same whose file has not the measure `of`.
     pub fn without(mut self, of: &Counted) -> Self {
         let key = measure::key(self.tree.graph(), &self.tree, of).unwrap();
@@ -368,6 +401,9 @@ impl Mapped {
             tree: &self.tree,
             counted: &counted,
             weight: &self.counted[WEIGHT],
+            layers: &[],
+            label: None,
+            stored: true,
             names: &|v, out| {
                 out.push_str(&name(v as usize));
                 Ok(())
@@ -541,6 +577,118 @@ impl Mapped {
         )
     }
 }
+
+/// The `k` most common values of a node column of text.
+pub fn by(column: &str, k: u32) -> Kept<'_> {
+    Kept {
+        by: By::Category,
+        scope: "nodes",
+        column,
+        k,
+    }
+}
+
+/// The rows of a column of numbers of any type, each a null or not.
+pub enum Rows {
+    I8(Vec<Option<i8>>),
+    I16(Vec<Option<i16>>),
+    I32(Vec<Option<i32>>),
+    I64(Vec<Option<i64>>),
+    U8(Vec<Option<u8>>),
+    U16(Vec<Option<u16>>),
+    U32(Vec<Option<u32>>),
+    U64(Vec<Option<u64>>),
+    F32(Vec<Option<f32>>),
+    F64(Vec<Option<f64>>),
+    Bool(Vec<Option<bool>>),
+    I128(Vec<Option<i128>>),
+    /// 32 bytes each.
+    I256(Vec<Option<[u8; 32]>>),
+    Text(Vec<Option<String>>),
+    /// The codes of texts, which may repeat one.
+    Codes(Vec<Option<u32>>, Vec<String>),
+}
+
+/// The rows of a batch of the columns of the tests: more than one, and no whole bytes.
+const PER: usize = 64;
+
+impl Rows {
+    /// Writes them as the column `name` of the type `ty` that `begin` starts.
+    pub fn write<'w>(
+        self,
+        (name, ty): (&str, ColumnType),
+        begin: impl FnOnce(&ColumnSpec<'_>) -> ColumnWriter<'w, Mem>,
+    ) {
+        let (codes, texts) = match self {
+            Self::Text(rows) => {
+                let texts: BTreeSet<String> = rows.iter().flatten().cloned().collect();
+                let texts: Vec<String> = texts.into_iter().rev().collect();
+                let code = |row: &String| texts.iter().position(|t| t == row).unwrap() as u32;
+                let codes = rows.iter().map(|row| row.as_ref().map(code)).collect();
+                (Self::U32(codes), texts)
+            }
+            Self::Codes(codes, texts) => (Self::U32(codes), texts),
+            rows => (rows, Vec::new()),
+        };
+        let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+        let (offsets, bytes) = Dictionary::parts(&texts);
+        let dictionary = Dictionary {
+            offsets: &offsets,
+            bytes: &bytes,
+        };
+        macro_rules! put {
+            ($rows:expr, $row:ident => $values:expr) => {{
+                let rows = $rows;
+                let mut column = begin(&ColumnSpec {
+                    nullable: true,
+                    batch_rows: PER as u64,
+                    dictionary: matches!(ty, ColumnType::Dictionary(_)).then_some(dictionary),
+                    ..ColumnSpec::new(name, ty, rows.len() as u64)
+                });
+                for batch in rows.chunks(PER) {
+                    let mut bits = [0; PER / 8];
+                    for (i, _) in batch.iter().enumerate().filter(|(_, row)| row.is_some()) {
+                        bits[i / 8] |= 1 << (i % 8);
+                    }
+                    let bits = columns::Bits {
+                        bytes: &bits,
+                        offset: 0,
+                        len: batch.len() as u64,
+                    };
+                    let $row: Vec<_> = batch.iter().map(|row| row.unwrap_or_default()).collect();
+                    column.write_batch(&[$values], &[bits]).unwrap();
+                }
+                column.finish().unwrap();
+            }};
+        }
+        match codes {
+            Self::I8(rows) => put!(rows, row => (&row[..]).into()),
+            Self::I16(rows) => put!(rows, row => (&row[..]).into()),
+            Self::I32(rows) => put!(rows, row => (&row[..]).into()),
+            Self::I64(rows) => put!(rows, row => (&row[..]).into()),
+            Self::U8(rows) => put!(rows, row => (&row[..]).into()),
+            Self::U16(rows) => put!(rows, row => (&row[..]).into()),
+            Self::U32(rows) => put!(rows, row => (&row[..]).into()),
+            Self::U64(rows) => put!(rows, row => (&row[..]).into()),
+            Self::F32(rows) => put!(rows, row => (&row[..]).into()),
+            Self::F64(rows) => put!(rows, row => (&row[..]).into()),
+            Self::Bool(rows) => put!(rows, row => (&row[..]).into()),
+            Self::I128(rows) => put!(rows, row => (&row[..]).into()),
+            Self::I256(rows) => put!(rows, row => columns::Values::Bytes(row.as_flattened())),
+            Self::Text(_) | Self::Codes(..) => panic!("codes are numbers"),
+        }
+    }
+
+    /// Writes them as the column `name` of the nodes.
+    pub fn of_nodes(self, w: &mut Writer<Mem>, name: &str, ty: ColumnType) {
+        self.write((name, ty), |spec| {
+            ColumnWriter::begin(w, "nodes", spec, None).unwrap()
+        });
+    }
+}
+
+/// A column of text.
+pub const TEXT: ColumnType = ColumnType::Dictionary(CodeWidth::U32);
 
 /// The name of node `v`: as in the other maps of the tests, but the longest are without a space,
 /// so that a short form shows whether a tile has all of it.

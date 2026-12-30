@@ -8,19 +8,18 @@
 //! fits: in units of 1, or for floats of the lowest bit of any of them. So sums do not depend
 //! on an order, and a float is rounded once.
 
-use std::num::NonZeroUsize;
 use std::ops::Range;
 
 use everygraph_community::hierarchy::HierarchyError;
 use everygraph_community::map::measure::Counted;
-use everygraph_core::{
-    ByteSource, ExactSum, Held, Memory, MemoryError, MemoryKind, index, le, par, widen,
-};
+use everygraph_core::{ByteSource, Held, Memory, MemoryError, MemoryKind, widen};
 use everygraph_format::adjacency::{AdjacencyEvents, AdjacencyIndex};
-use everygraph_format::columns::{ColumnLayout, ColumnType, SectionNames};
-use everygraph_format::container::{Container, ContainerError};
+use everygraph_format::columns::{ColumnType, SectionNames};
+use everygraph_format::container::Container;
 
+use super::column::{Column, Form, in_memory};
 use super::{BuildError, invalid};
+use crate::egmap::sums::{plus, plus_float, rounded};
 use crate::egmap::{Amount, Element, MeasureKind, Values, Wide};
 
 /// The per-pair columns of the out-adjacency, and that of the multiplicities when the build
@@ -33,10 +32,6 @@ const EDGES: &str = "edges";
 const SOURCES: [&str; 3] = ["adjacency.out.event", PAIR, "edges"];
 /// The most words that a pair takes in all the measures of a map.
 const PAIR_WORDS: usize = 32;
-/// Rows of a column that a task reads.
-const ROWS: NonZeroUsize = NonZeroUsize::new(1 << 16).expect("not zero");
-/// `2^-1074`, the unit of every float.
-const LOWEST: i32 = -1074;
 
 /// A measure of the map.
 #[derive(Clone, Debug)]
@@ -78,13 +73,18 @@ impl Known {
     ) -> Result<Self, BuildError> {
         let (unit, bits) = match column_of(counted, &duplicates(file)?) {
             Some(name) => {
-                let column = Column::open(file, lists, name)?;
-                match column.form {
-                    Form::Float => column.exponents()?,
-                    _ => (
-                        0,
-                        8 * u32::try_from(column.layout.ty().width()).unwrap_or(0),
-                    ),
+                let column = of_pairs(file, lists, name)?;
+                if column.form() == Some(Form::Float) {
+                    let floats = column.floats();
+                    if floats.nan || floats.infinite {
+                        return Err(invalid(format!(
+                            "the column {name} holds a value that is not finite: it has no sum"
+                        )));
+                    }
+                    let (least, most) = floats.exponents;
+                    (least, 53 + most - least)
+                } else {
+                    (0, 8 * u32::try_from(column.ty().width()).unwrap_or(0))
                 }
             }
             None if *counted == Counted::Events && file.get(EVENTS).is_some() => (0, u64::BITS),
@@ -96,6 +96,20 @@ impl Known {
             bits,
         })
     }
+}
+
+/// The column of numbers `name` of the pairs of `lists`; a null row is 0, as it is stored.
+fn of_pairs<'f, S: ByteSource>(
+    file: &'f Container<S>,
+    lists: &AdjacencyIndex,
+    name: &str,
+) -> Result<Column<'f>, BuildError> {
+    let pairs = ("the pairs of the graph", lists.entries());
+    let column = Column::open(file, &SectionNames::new(PAIR, name), pairs)?;
+    if column.form().is_none() {
+        return Err(invalid(format!("the column {name} holds no numbers")));
+    }
+    Ok(column)
 }
 
 /// What the graph file says that its build did with the repeated pairs.
@@ -181,11 +195,8 @@ impl<'f> Amounts<'f> {
             let from = file.get(EVENTS).map_or(From::One, |_| From::Events);
             return Ok((from, MeasureKind::Events));
         };
-        let column = Column::open(file, lists, name)?;
-        let (from, ty) = (
-            From::Column(self.columns.len(), known.unit),
-            column.layout.ty(),
-        );
+        let column = of_pairs(file, lists, name)?;
+        let (from, ty) = (From::Column(self.columns.len(), known.unit), column.ty());
         self.columns.push(column);
         if known.counted == Counted::Events {
             return Ok((from, MeasureKind::Events));
@@ -269,12 +280,26 @@ impl<'f> Amounts<'f> {
                         let next = events.as_mut().and_then(Iterator::next);
                         out[0] = next.ok_or_else(|| invalid("a pair without its events"))?;
                     }
-                    From::Column(at, _) => self.columns[at].read(first + widen(i), out),
+                    From::Column(at, _) => {
+                        let (column, row) = (&self.columns[at], first + widen(i));
+                        if column.form() == Some(Form::Float) {
+                            out[0] = column.float(row).to_bits();
+                        } else {
+                            let bytes = column.number(row);
+                            for (word, bytes) in out.iter_mut().zip(bytes.as_chunks().0) {
+                                *word = u64::from_le_bytes(*bytes);
+                            }
+                        }
+                    }
                 }
             }
             body(i, &pair[..words])?;
         }
         Ok(())
+    }
+
+    fn is_float(&self, column: usize) -> bool {
+        self.columns[column].form() == Some(Form::Float)
     }
 
     /// Adds the amounts `pair` of a pair to the sums `to`.
@@ -283,17 +308,8 @@ impl<'f> Amounts<'f> {
             let (to, x) = (&mut to[k.sum.clone()], &pair[k.pair.clone()]);
             match k.from {
                 From::One => plus(to, &[1], 0),
-                From::Column(at, lowest) if self.columns[at].form == Form::Float => {
-                    let (mantissa, exponent, negative) = split(f64::from_bits(x[0]));
-                    if mantissa == 0 {
-                        continue;
-                    }
-                    let shift = exponent - lowest;
-                    let at = (shift / u64::BITS) as usize;
-                    let wide = u128::from(mantissa) << (shift % u64::BITS);
-                    let wide = if negative { wide.wrapping_neg() } else { wide };
-                    let fill = if negative { u64::MAX } else { 0 };
-                    plus(&mut to[at..], &halves(wide), fill);
+                From::Column(at, lowest) if self.is_float(at) => {
+                    plus_float(to, f64::from_bits(x[0]), lowest);
                 }
                 _ => {
                     let signed = !matches!(k.of, MeasureKind::Events);
@@ -319,9 +335,7 @@ impl<'f> Amounts<'f> {
     pub(super) fn settle(&self, kind: &Kind, sums: &[u64]) -> Option<Wide> {
         let sum = &sums[kind.sum.clone()];
         let sum = match kind.from {
-            From::Column(at, lowest) if self.columns[at].form == Form::Float => {
-                Wide::of_float(rounded(sum, lowest)?)
-            }
+            From::Column(at, lowest) if self.is_float(at) => Wide::of_float(rounded(sum, lowest)?),
             _ => Wide::of_words(sum),
         };
         kind.fits(sum)
@@ -431,208 +445,9 @@ fn amount(ty: ColumnType, summed: bool) -> Option<Amount> {
     })
 }
 
-/// How the bytes of a value are read.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Form {
-    Unsigned,
-    Signed,
-    Float,
-}
-
-impl Form {
-    /// That of a type of numbers.
-    fn of(ty: ColumnType) -> Option<Self> {
-        match ty {
-            ColumnType::UInt8 | ColumnType::UInt16 | ColumnType::UInt32 | ColumnType::UInt64 => {
-                Some(Self::Unsigned)
-            }
-            ColumnType::Int8
-            | ColumnType::Int16
-            | ColumnType::Int32
-            | ColumnType::Int64
-            | ColumnType::Decimal128 { .. }
-            | ColumnType::Decimal256 { .. } => Some(Self::Signed),
-            ColumnType::Float32 | ColumnType::Float64 => Some(Self::Float),
-            _ => None,
-        }
-    }
-}
-
-/// A column with one value a pair, of a file in memory; a null row is 0, as it is stored.
-#[derive(Debug)]
-struct Column<'f> {
-    layout: ColumnLayout,
-    bytes: &'f [u8],
-    form: Form,
-}
-
-impl<'f> Column<'f> {
-    fn open<S: ByteSource>(
-        file: &'f Container<S>,
-        lists: &AdjacencyIndex,
-        name: &str,
-    ) -> Result<Self, BuildError> {
-        let names = SectionNames::new(PAIR, name);
-        let bytes = |section: &str| {
-            in_memory(file, section)?
-                .ok_or_else(|| invalid(format!("the pairs of the graph have no column {name}")))
-        };
-        let layout = ColumnLayout::parse(bytes(&names.layout)?)
-            .map_err(|e| invalid(format!("the column {name}: {e}")))?;
-        let bytes = bytes(&names.column)?;
-        let form = Form::of(layout.ty())
-            .ok_or_else(|| invalid(format!("the column {name} holds no numbers")))?;
-        if layout.rows() != lists.entries() {
-            return Err(invalid("a column of another length than the pairs"));
-        }
-        if layout.column_len() != widen(bytes.len()) {
-            return Err(invalid(format!(
-                "the column {name} is of another length than its layout says"
-            )));
-        }
-        Ok(Self {
-            layout,
-            bytes,
-            form,
-        })
-    }
-
-    /// Puts the value of row `row` into the words `out` of an amount.
-    fn read(&self, row: u64, out: &mut [u64]) {
-        let per = self.layout.batch_rows();
-        let batch = &self.layout.batches()[index(row / per)];
-        let width = index(self.layout.ty().width());
-        let at = index(batch.values.start) + index(row % per) * width;
-        let raw = &self.bytes[at..][..width];
-        if self.form == Form::Float {
-            let value = match raw.len() {
-                4 => f32::from_le_bytes(le::array(raw, 0)).into(),
-                _ => f64::from_le_bytes(le::array(raw, 0)),
-            };
-            out[0] = value.to_bits();
-            return;
-        }
-        let negative = self.form == Form::Signed && raw.last().is_some_and(|&b| b >= 0x80);
-        let mut all = [if negative { 0xFF } else { 0 }; 32];
-        all[..width].copy_from_slice(raw);
-        for (word, bytes) in out.iter_mut().zip(all.as_chunks::<8>().0) {
-            *word = u64::from_le_bytes(*bytes);
-        }
-    }
-
-    /// The least exponent (as [`split`]) of a value of a column of floats that is not 0, and
-    /// the bits of the largest value from there.
-    fn exponents(&self) -> Result<(u32, u32), BuildError> {
-        let parts = par::map_ranges(index(self.layout.rows()), ROWS, |rows| {
-            let (mut least, mut most, mut finite) = (u32::MAX, 0, true);
-            for row in rows {
-                let mut bits = [0];
-                self.read(widen(row), &mut bits);
-                let value = f64::from_bits(bits[0]);
-                finite &= value.is_finite();
-                if value != 0.0 {
-                    let (_, exponent, _) = split(value);
-                    (least, most) = (least.min(exponent), most.max(exponent));
-                }
-            }
-            (least, most, finite)
-        });
-        let all =
-            |a: (u32, u32, bool), b: (u32, u32, bool)| (a.0.min(b.0), a.1.max(b.1), a.2 && b.2);
-        let (least, most, finite) = parts.into_iter().fold((u32::MAX, 0, true), all);
-        if !finite {
-            let name = self.layout.name();
-            return Err(invalid(format!(
-                "the column {name} holds a value that is not finite: it has no sum"
-            )));
-        }
-        let least = least.min(most);
-        Ok((least, 53 + most - least))
-    }
-}
-
-/// The section `name` of a file in memory, checked; `None` when the file has none.
-pub(super) fn in_memory<'f, S: ByteSource>(
-    file: &'f Container<S>,
-    name: &str,
-) -> Result<Option<&'f [u8]>, BuildError> {
-    let Some(section) = file.find(name).map_err(ContainerError::from)? else {
-        return Ok(None);
-    };
-    let bytes = section.in_memory().map_err(ContainerError::from)?;
-    let missing = || {
-        invalid(format!(
-            "the section {name} of the graph file is not in memory"
-        ))
-    };
-    bytes.map(Some).ok_or_else(missing)
-}
-
-/// The integer `m` below 2^53 and the exponent `e` with `|x| = m · 2^(e − 1074)`, for a finite
-/// `x`, and whether it is below 0.
-fn split(x: f64) -> (u64, u32, bool) {
-    let bits = x.to_bits();
-    let exponent = u32::try_from(bits >> 52 & 0x7FF).unwrap_or(0);
-    let fraction = bits & ((1 << 52) - 1);
-    match exponent {
-        0 => (fraction, 0, x < 0.0),
-        e => (fraction | 1 << 52, e - 1, x < 0.0),
-    }
-}
-
-fn halves(x: u128) -> [u64; 2] {
-    let (low, high) = (x.to_le_bytes(), (x >> 64).to_le_bytes());
-    [le::array(&low, 0), le::array(&high, 0)].map(u64::from_le_bytes)
-}
-
-/// Adds `x`, whose words after the last are `fill`, to `to`, in two's complement.
-fn plus(to: &mut [u64], x: &[u64], fill: u64) {
-    let mut carry = false;
-    for (i, to) in to.iter_mut().enumerate() {
-        let x = x.get(i).copied().unwrap_or(fill);
-        let (sum, over) = to.overflowing_add(x);
-        let (sum, again) = sum.overflowing_add(u64::from(carry));
-        (*to, carry) = (sum, over || again);
-    }
-}
-
-/// The float nearest to `sum` units of `2^(lowest − 1074)`; `None` when it is not finite.
-#[allow(clippy::cast_precision_loss)]
-fn rounded(sum: &[u64], lowest: u32) -> Option<f64> {
-    let negative = sum.last().is_some_and(|w| w >> 63 == 1);
-    let mut size = [0; 40];
-    let size = &mut size[..sum.len()];
-    if negative {
-        // Its complement and 1.
-        let not = sum.iter().map(|w| !w);
-        size.iter_mut().zip(not).for_each(|(s, w)| *s = w);
-        plus(size, &[1], 0);
-    } else {
-        size.copy_from_slice(sum);
-    }
-    let mut all = ExactSum::new();
-    let first = LOWEST + i32::try_from(lowest).ok()?;
-    for (word, at) in size.iter().zip((first..).step_by(64)) {
-        for (half, at) in [(word & 0xFFFF_FFFF, at), (word >> 32, at + 32)] {
-            if half != 0 {
-                // Exact: 32 bits, the lowest of which is not below 2^-1074.
-                all.add(half as f64 * power(at / 2) * power(at - at / 2));
-            }
-        }
-    }
-    let value = all.value();
-    let value = if negative { -value } else { value };
-    value.is_finite().then_some(value)
-}
-
-/// `2^e`, for a power whose float is normal.
-fn power(e: i32) -> f64 {
-    f64::from_bits(u64::try_from(e + 1023).unwrap_or(0) << 52)
-}
-
 #[cfg(test)]
 mod tests {
-    use everygraph_core::MemorySource;
+    use everygraph_core::{MemorySource, index};
     use everygraph_format::adjacency::{ListWriter, encode_events, events_section_bytes};
     use everygraph_format::columns::{self, ColumnSpec, write_column};
     use everygraph_format::container::{self, Writer};
@@ -778,6 +593,7 @@ mod tests {
     #[test]
     fn a_sum_of_floats_is_the_exact_one_rounded_once() {
         const TINY: f64 = f64::from_bits(1);
+        let power = |e: u32| (1_u64 << e) as f64;
         let most = -(power(53) - 1.0) * 256.0;
         for (values, exact) in [
             (vec![1e300, 1.0, -1e300, TINY], 1.0),

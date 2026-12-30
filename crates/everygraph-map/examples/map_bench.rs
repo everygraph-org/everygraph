@@ -665,6 +665,9 @@ fn built<S: ByteSource + Sync>(a: &Args, source: &Watched<'_, S>) {
         counted: &counted(a, "counted", Vec::new()),
         // `tree` runs Leiden without weights.
         weight: &Counted::Pairs,
+        layers: &[],
+        label: None,
+        stored: true,
         names: &|v, out| {
             std::fmt::Write::write_fmt(out, format_args!("{v:0filled$}")).expect("a text");
             Ok(())

@@ -34,6 +34,7 @@ use std::sync::atomic::{AtomicU8, AtomicU32, Ordering::Relaxed};
 use everygraph_core::{Memory, MemoryError, MemoryKind, NodeArray, index, par, widen};
 
 use super::frame::{Places, Regions, id};
+use super::given::Given;
 use super::links::Degrees;
 use super::runs::locked;
 use super::shown::{RULE, Shown};
@@ -156,12 +157,18 @@ pub(super) struct Content<'a> {
     /// The map positions of the main members of each region.
     pub(super) main: &'a NodeArray<[u32; MOST]>,
     pub(super) name: &'a Name<'a>,
+    /// The names that a column gives to the regions.
+    pub(super) given: Option<&'a Given<'a>>,
     pub(super) stop: &'a Stop<'a>,
 }
 
 impl Content<'_> {
     /// The name on the label of region `g` (§ 3.4), empty when it has none.
     pub(super) fn region_name(&self, g: usize) -> Result<String, BuildError> {
+        let given = self.given.map(|given| given.name(g)).transpose()?;
+        if let Some(name) = given.filter(|name| !name.is_empty()) {
+            return Ok(short(&name));
+        }
         let main = self.main[g][0];
         if main == NONE {
             return Ok(String::new());
