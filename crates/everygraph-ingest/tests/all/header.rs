@@ -43,6 +43,10 @@ fn the_first_line_is_a_header_or_a_row_by_one_table_of_cases() {
         ("1,2\n2,3\n", &auto, false, Sure),
         ("0 1\n2 3\n", &auto, false, Sure),
         ("1,2,NA\n2,3,4\n", &auto, false, Sure),
+        // A line of tabs alone is empty: what is under it is the first line.
+        ("\t\nwho\twhom\n1\t2\n", &auto, true, Sure),
+        ("\t\n1\t2\n2\t3\n", &auto, false, Sure),
+        ("\t\nanna\tbruno\ndora\tcarla\n", &auto, true, Guessed),
         // 3. The only line; an end that is a figure.
         ("anna,bruno\n", &auto, false, Guessed),
         ("anna,bruno,12\n", &auto, false, Guessed),

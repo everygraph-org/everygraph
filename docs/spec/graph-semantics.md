@@ -205,6 +205,10 @@ it is one only by its words, since KONECT writes none.
 hold. A title is no header and no row: where the first line has one name for several columns, or
 leaves two or more without one, and a later line names every one, the file is refused with the N
 that reads it. A line `sep=;`, which Excel writes for itself, says the separator and is no row.
+A first line of tabs alone is an empty line. It may be an empty row that a spreadsheet has above its
+table, or the names of columns that are all blank, and no sign tells the two apart. The next line is then
+the first: of names over names (`anna<tab>bruno`) it is taken for the header, which is a guess, and the
+summary has the option for the opposite.
 
 **A column without a name.** Programs leave out the name of the column that names the rows, a mark may
 end each row and not the names, and a person leaves a cell of the header blank or writes a title. The
