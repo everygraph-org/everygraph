@@ -108,6 +108,14 @@ fn block_bytes(entries: u64, lists: u64, read: u64, columns: u64, rounding: Roun
     decoded + rounding.block(read) + pieces
 }
 
+/// The entries, the lists and the bytes of the largest [`part`] of the lists of `nodes` nodes, at
+/// the most, when the longest of them has `longest` of their `items` entries.
+fn largest_bound(nodes: u32, items: u64, longest: u64) -> (u64, u64, u64) {
+    let entries = items.min(BATCH_ENTRIES.max(longest.min(nodes.into())));
+    let lists = nodes.min(BATCH_NODES);
+    (entries, lists.into(), window_bytes_bound(entries))
+}
+
 /// A column of the out-adjacency, as the transposition reads it: 8-byte values without
 /// nulls (`docs/spec/eg-columns.md` § 3), batch after batch.
 struct OutColumn {
@@ -532,6 +540,30 @@ fn out_adjacency<K: ByteSink>(
     Ok((index, data))
 }
 
+/// What [`count_in_lists`] holds beside the `held` bytes of the build, for `nodes` nodes and `items`
+/// entries at the most, whose longest list has `longest`: every holder is exact but the block, which
+/// is the largest that such lists can have.
+pub(super) fn counting_in_lists(
+    held: u64,
+    (nodes, items): (u32, u64),
+    longest: u64,
+    rounding: Rounding,
+) -> BuildStage {
+    let (entries, lists, read) = largest_bound(nodes, items, longest);
+    let block = block_bytes(entries, lists, read, 0, rounding);
+    BuildStage {
+        name: "counting",
+        needs: vec![
+            BuildNeed::exact(HELD, held),
+            BuildNeed::exact(OUT, index_bytes_bound(nodes.into(), items)),
+            BuildNeed::exact(IN_FLIGHT, block),
+            BuildNeed::exact(COUNTS, InListsCounter::bytes_for(nodes)),
+        ],
+        // Those of its counter.
+        arrays: 2,
+    }
+}
+
 /// The size of the in-lists of the out-adjacency that `writer` holds, for a directed
 /// graph built without them: its lists read in node order, on one thread
 /// ([`InListsCounter`]).
@@ -899,9 +931,7 @@ impl<'a> Transposition<'a> {
         // the mean of the most parts there are.
         let list = out.longest.first().map_or(0, |&list| list.min(nodes));
         let (entries, lists, read) = if events {
-            let entries = out.items.min(BATCH_ENTRIES.max(list));
-            let lists = nodes.min(BATCH_NODES.into());
-            (entries, lists, window_bytes_bound(entries))
+            largest_bound(out.nodes, out.items, list)
         } else {
             let parts = 2 * out.items / BATCH_ENTRIES + nodes / u64::from(BATCH_NODES) + 1;
             let entries = (out.items / parts).max(list);
@@ -1273,7 +1303,7 @@ mod tests {
             *self.ahead.lock().unwrap() = ledgers
                 .take_while(|&ledger| ledger < 1 << 26)
                 .map(|ledger| {
-                    let stages = cut.transposition(self.threads, ledger);
+                    let stages = cut.after_the_lists(self.threads, ledger);
                     let fits = |stage: &BuildStage| stage.held(Rounding::NONE) <= ledger;
                     (ledger, stages.iter().all(fits))
                 })

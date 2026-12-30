@@ -19,7 +19,7 @@ use super::layout::{
 };
 use super::lists::{batch_bytes, list_buffers, stats_bytes, tuned};
 use super::rows::{Ends, ItemCounts, cache_bytes_per_row, kept_bytes};
-use super::transpose::{OutPass, Transposition};
+use super::transpose::{OutPass, Transposition, counting_in_lists};
 use super::types::{Found, Sets};
 use super::{
     BuildError, BuildOptions, Duplicates, Progress, Resources, SLACK_SHIFT, SelfLoops, TUNING,
@@ -1323,11 +1323,11 @@ fn staged_in(
     filling.needs.extend(of_filling.into_iter().map(planned));
     writing.needs.extend(of_writing.into_iter().map(planned));
     filling.arrays += FILLING_ARRAYS;
-    let mut next = cut.transposition(threads, ledger);
+    let mut next = cut.after_the_lists(threads, ledger);
     for stage in &mut next {
         stage.needs = stage.needs.iter().copied().map(planned).collect();
     }
-    let stages = with_transposition([identifiers, counting, filling, writing], next, rounding);
+    let stages = with_next([identifiers, counting, filling, writing], next, rounding);
     BuildNeeds {
         stages: stages.into(),
         working_bytes,
@@ -1339,10 +1339,10 @@ fn staged_in(
     }
 }
 
-/// `stages`, those of the transposition that follows, `next`, each in the place of the one
-/// of its moment where it holds more: its items are sent to their buckets as those of the
-/// out-adjacency are, and its other stages come once those are written.
-fn with_transposition(
+/// `stages`, and those that follow the out-adjacency, `next`, each in the place of the one of its
+/// moment where it holds more: the items of a transposition are sent to their buckets as those of
+/// the out-adjacency are, and the other stages come once those are written.
+fn with_next(
     mut stages: [BuildStage; 4],
     next: Vec<BuildStage>,
     rounding: Rounding,
@@ -1599,8 +1599,11 @@ impl Cut<'_> {
         for (stage, arrays) in stages.iter_mut().zip([0, 0, FILLING_ARRAYS, 0]) {
             stage.arrays = arrays;
         }
-        let stages =
-            with_transposition(stages, self.transposition(threads, ledger), shape.rounding);
+        let stages = with_next(
+            stages,
+            self.after_the_lists(threads, ledger),
+            shape.rounding,
+        );
         let items = self.lengths.items();
         BuildNeeds {
             stages: stages.into(),
@@ -1648,12 +1651,23 @@ impl Cut<'_> {
         needs
     }
 
-    /// The transposition that writes the in-adjacency, if it follows, on `threads` threads
-    /// ([`Transposition::ahead`]), stage by stage. When the pairs are collapsed, its items
-    /// are not known: it is counted for the least there are.
-    pub(super) fn transposition(&self, threads: usize, ledger: u64) -> Vec<BuildStage> {
-        if !self.in_adjacency() {
+    /// What follows the out-adjacency of a directed graph on `threads` threads, stage by stage: the
+    /// transposition that writes the in-adjacency ([`Transposition::ahead`]), or without one the
+    /// count of the in-lists. When the pairs are collapsed, the items of the transposition are not
+    /// known: it is counted for the least there are.
+    pub(super) fn after_the_lists(&self, threads: usize, ledger: u64) -> Vec<BuildStage> {
+        let held = self.held.digests + self.held.dictionary + stats_bytes(self.nodes);
+        if !self.directed {
             return Vec::new();
+        }
+        if !self.in_adjacency {
+            let longest = self.lengths.longest(self.nodes, 1);
+            return vec![counting_in_lists(
+                held,
+                (self.nodes, self.lengths.items()),
+                longest.first().copied().unwrap_or(0),
+                self.shape.rounding,
+            )];
         }
         let (items, longest, in_lengths, columns) = if let Some(lengths) = self.in_lengths {
             let longest = self.lengths.longest(self.nodes, threads);
@@ -1679,7 +1693,7 @@ impl Cut<'_> {
             columns,
             tuning: self.tuning,
             rounding: self.shape.rounding,
-            held: self.held.digests + self.held.dictionary + stats_bytes(self.nodes),
+            held,
             copy: self.held.copy,
             scratch_in_memory: self.held.scratch.is_some(),
         });
@@ -1701,22 +1715,22 @@ impl Cut<'_> {
         (pairs, pairs.div_ceil(sources.max(1)))
     }
 
-    /// Checks the transposition that follows, on `threads` threads within a ledger of
-    /// `ledger` bytes, before the out-adjacency is written.
+    /// Checks what follows the out-adjacency, on `threads` threads within a ledger of `ledger`
+    /// bytes, before that is written.
     ///
     /// # Errors
     ///
     /// [`BuildError::Budget`] for the first of its stages that `ledger` does not hold.
-    pub(super) fn check_transposition(
-        &self,
-        threads: usize,
-        ledger: u64,
-    ) -> Result<(), BuildError> {
+    pub(super) fn check_what_follows(&self, threads: usize, ledger: u64) -> Result<(), BuildError> {
         let rounding = self.shape.rounding;
-        let stages = self.transposition(threads, ledger);
+        let stages = self.after_the_lists(threads, ledger);
         match stages.iter().find(|stage| stage.held(rounding) > ledger) {
             Some(stage) => Err(BuildError::Budget(InsufficientBudget::new(
-                "the in-adjacency",
+                if self.in_adjacency {
+                    "the in-adjacency"
+                } else {
+                    "the sizes of the in-lists"
+                },
                 stage.held(rounding),
                 ledger,
             ))),
