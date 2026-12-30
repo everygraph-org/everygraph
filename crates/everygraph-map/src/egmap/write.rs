@@ -713,3 +713,71 @@ impl<K: ByteSink> MapWriter<K> {
         )))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use everygraph_core::{Budget, MemorySource};
+    use everygraph_oracle::rng::SplitMix64;
+
+    use super::*;
+
+    /// An array that waits in a scratch space is there again chunk by chunk, and holds what
+    /// [`array_bytes`] says: no byte more, and less by the index of the chunks at most. The bytes
+    /// do not shrink, so that each chunk takes its whole bound.
+    #[test]
+    fn a_spooled_array_is_whole_and_holds_what_the_plan_says() {
+        const MIB: usize = 1 << 20;
+        // One flush, some, a chunk that is no power of two, one that is as large as may be, and a
+        // part of one.
+        for (chunk, count) in [
+            (1024, 2 * MIB),
+            (1024, 6 * MIB + 7),
+            (1000 * 8, 5 * MIB),
+            (1 << 20, 3 * MIB + 5),
+            (1024, 1),
+        ] {
+            let mut rng = SplitMix64::new(count as u64);
+            let values: Vec<u64> = (0..count.div_ceil(8)).map(|_| rng.next_u64()).collect();
+            let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+            let what = format!("{} bytes in chunks of {chunk}", bytes.len());
+            let budget = Arc::new(Budget::unlimited());
+            let memory = Memory::from(budget.clone());
+            let per = u32::try_from(chunk / 8).unwrap();
+            // It does not start with the scratch space.
+            let mut scratch = MemorySource::new(vec![0]);
+            let mut spooled = Spooled::new(&memory, ("a", Element::U64, per), 1).unwrap();
+            spooled.write(Values::U64(&values), &mut scratch).unwrap();
+            let sink = MemorySource::new(Vec::new());
+            let unlimited = Memory::unlimited();
+            let mut writer = MapWriter::create(sink, &unlimited, MapInfo::default()).unwrap();
+            writer.add_spooled(spooled, &mut scratch).unwrap();
+
+            let chunks = bytes.len().div_ceil(chunk);
+            let most = array_bytes(widen(values.len()), 8, per);
+            let index_most = widen(24 * (chunks + 64));
+            let peak = budget.peak();
+            assert!(peak <= most, "{what}: {peak} of {most}");
+            if bytes.len() >= WAITING {
+                assert!(most - peak <= index_most, "{what}: {peak} of {most}");
+            }
+            let scratch = scratch.into_inner().len() as u64 - 1;
+            assert!(scratch <= Spooled::scratch(widen(values.len()), 8, per));
+
+            let section = &writer.sections[0];
+            assert_eq!(section.count, widen(values.len()), "{what}");
+            let written = writer.sink.into_inner();
+            let data = &written[index(section.offset)..][..index(section.len)];
+            let (data, ends) = data.split_at(data.len() - 8 * (chunks + 1));
+            let ends: Vec<usize> = (ends.as_chunks().0.iter())
+                .map(|&end| index(u64::from_le_bytes(end)))
+                .collect();
+            assert_eq!((ends[0], ends[chunks]), (0, data.len()), "{what}");
+            for (own, ends) in bytes.chunks(chunk).zip(ends.windows(2)) {
+                let read = gzip::decompress(&data[ends[0]..ends[1]], chunk, "a chunk").unwrap();
+                assert!(read == own, "{what}");
+            }
+        }
+    }
+}

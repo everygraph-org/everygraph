@@ -47,7 +47,7 @@ fn the_first_line_is_a_header_or_a_row_by_one_table_of_cases() {
         ("anna,bruno,12\n", &auto, false, Guessed),
         (
             "anna,2024-01-02,bruno\ncarla,x,dora\n",
-            &auto,
+            &by_place,
             false,
             Guessed,
         ),
@@ -450,6 +450,14 @@ fn a_column_with_a_blank_name_is_passed_over_only_in_the_forms_of_the_list() {
         ];
         Err(named.into_iter().chain(others).collect())
     };
+    // A third column whose name is seldom that of nodes is in the condition of the option that has it.
+    let or_amount = Err(vec![(ends(&[1], &[]), [0, 1]), (ends(&[2], &[1]), [0, 2])]);
+    // So is a first one of codes with a point.
+    let of_codes = Err(vec![
+        (ends(&[0], &[1]), [0, 2]),
+        (ends(&[1], &[0]), [1, 2]),
+        (ends(&[0, 1], &[]), [0, 1]),
+    ]);
     for (text, expected) in [
         // The first column counts from 0 or 1.
         ("Unnamed: 0,who,whom\n0,a,b\n1,b,c\n", Ok([1, 2])),
@@ -478,32 +486,34 @@ fn a_column_with_a_blank_name_is_passed_over_only_in_the_forms_of_the_list() {
             "Unnamed: 0,a,b,score\nr1,p,q,0.4\nr2,s,t,0.7\n",
             first.clone(),
         ),
-        ("Unnamed: 0,friend,count\nanna,bruno,3\n", first.clone()),
+        // A column with a name that may be none is in the condition too.
+        (
+            "Unnamed: 0,friend,count\nanna,bruno,3\n",
+            Err(vec![(ends(&[0], &[]), [0, 1]), (ends(&[2], &[0]), [1, 2])]),
+        ),
         (
             "\"Unnamed: 0\",\"who\",\"whom\"\n\"x\",\"a\",\"b\"\n",
             first.clone(),
         ),
         (
             ",icd_b,patients\n250.00,401.9,12\n401.9,272.4,7\n",
-            first.clone(),
+            of_codes.clone(),
         ),
         (",who,whom\n2026-01-05,a,b\n2026-01-06,b,c\n", first.clone()),
         (
+            // Three columns that may be none have no option.
             ",icd_a,icd_b\nr,250.00,401.9\ns,401.9,272.4\n",
-            first.clone(),
+            Err(Vec::new()),
         ),
         // An index of two levels, and a blank cell over nodes after one over the names of the rows.
         (
             "Unnamed: 0,Unnamed: 1,who,whom\nA,0,a,b\nA,1,b,c\nB,0,a,c\n",
             two(Some([2, 3])),
         ),
-        (
-            ",,friend,amount\nr1,a,b,0.5\nr2,b,c,1.5\n",
-            two(Some([2, 3])),
-        ),
+        (",,friend,amount\nr1,a,b,0.5\nr2,b,c,1.5\n", Err(Vec::new())),
         (
             "Unnamed: 0,Unnamed: 1,patients,ward\n3,250.00,401.9,a\n",
-            two(Some([2, 3])),
+            Err(Vec::new()),
         ),
         (",Unnamed: 0,friend\n3,a,b\n7,b,c\n", two(None)),
         // The first names the rows, and is passed over. The one after it is not the first: it is
@@ -515,39 +525,44 @@ fn a_column_with_a_blank_name_is_passed_over_only_in_the_forms_of_the_list() {
         ),
         (
             ",Unnamed: 0,icd_b,patients\n0,250.00,401.9,12\n",
-            after_rows.clone(),
+            Err(Vec::new()),
         ),
         // After a name, no value says what it is: a count, a relation, a node, numbers that count,
         // numbers with a fraction, codes with a point, dates.
         ("who,,whom\nanna,3,bruno\nbruno,4,carla\n", second.clone()),
         ("who,,whom\nanna,knows,bruno\n", second.clone()),
         ("who,Unnamed: 1,whom\nanna,3,bruno\n", second.clone()),
-        ("Name,Unnamed: 1,Amount\nanna,bruno,3\n", second.clone()),
-        ("Name,,Amount\nanna,bruno,3\n", second.clone()),
-        ("Name,,Amount\nanna,bruno,3.5\n", second.clone()),
+        ("Name,Unnamed: 1,Amount\nanna,bruno,3\n", or_amount.clone()),
+        ("Name,,Amount\nanna,bruno,3\n", or_amount.clone()),
+        ("Name,,Amount\nanna,bruno,3.5\n", or_amount.clone()),
         ("who,,note\nanna,0,x\nbruno,1,y\n", second.clone()),
         ("who,,whom\na,0.5,b\nb,1.5,c\n", second.clone()),
         ("who,,whom\na,2026-01-05,b\n", second.clone()),
         (
             "Diagnoses,,patients\n250.00,401.9,12\n401.9,272.4,7\n",
-            second.clone(),
+            of_codes.clone(),
         ),
         (
             "Diagnoses,Unnamed: 1,patients\n250.00,401.9,12\n401.9,272.4,7\n",
-            second.clone(),
+            of_codes.clone(),
         ),
         (
             "Section,Unnamed: 1,Pages\n1.2,3.4,17\n1.3,3.4,18\n",
-            second.clone(),
+            of_codes.clone(),
         ),
-        // Two of them after a name: the second is an end where the first has no nodes.
+        // Two of them after a name: the second is an end where the first has no nodes. With a third
+        // column that may be none there is no option.
         (
-            "Name,Unnamed: 1,Unnamed: 2,Amount\nanna,3,bruno,0.5\n",
+            "Name,Unnamed: 1,Unnamed: 2,Friend\nanna,3,bruno,carla\n",
             Err(vec![
                 (ends(&[], &[1, 2]), [0, 3]),
                 (ends(&[1], &[]), [0, 1]),
                 (ends(&[2], &[1]), [0, 2]),
             ]),
+        ),
+        (
+            "Name,Unnamed: 1,Unnamed: 2,Amount\nanna,3,bruno,0.5\n",
+            Err(Vec::new()),
         ),
         // One that has no value is passed over, wherever it is.
         ("who,,whom\na,,b\n", Ok([0, 2])),
@@ -740,6 +755,106 @@ fn an_end_that_only_its_place_says_may_be_none() {
         ("Time,who,whom\n1700000000,5,7\n", &auto, first.clone()),
         ("index,who,whom\n0,a,b\n", &auto, first.clone()),
         ("user,rating,item\n5,4,7\n", &auto, second.clone()),
+        // One value of a column says it, as the readers of the weights and of the times take it; what
+        // stands for none says nothing.
+        (
+            "user,sim,item\n5,0.5,a\n6,1e-05,b\n7,0.25,c\n",
+            &auto,
+            second.clone(),
+        ),
+        ("user,stars,item\n5,0.5,a\n6,NA,b\n", &auto, second.clone()),
+        ("user,stars,item\n5,4,a\n6,inf,b\n", &auto, second.clone()),
+        ("user,stars,item\n5,low,a\n6,0.5,b\n", &auto, second.clone()),
+        (
+            "when,who,whom\n1/2/2020,a,b\n2/2/2020,b,c\n",
+            &auto,
+            first.clone(),
+        ),
+        (
+            "when,who,whom\n03 Jan 2020,a,b\n,b,c\n",
+            &auto,
+            first.clone(),
+        ),
+        ("pay,who,whom\nEUR 5,a,b\nEUR 7,b,c\n", &auto, first.clone()),
+        // Names with the form of an amount, whole numbers beside a missing one, and forms that no
+        // reader has.
+        (
+            "gene,other,x\nSOX2,TP53,a\nABC1,NANOG,b\n",
+            &auto,
+            Ok(Some([0, 1])),
+        ),
+        ("user,item,x\n5,7,a\nNA,8,b\n", &auto, Ok(Some([0, 1]))),
+        (
+            "line,stop,x\nBUS 5,Roma,a\nNight,Pisa,b\n",
+            &auto,
+            Ok(Some([0, 1])),
+        ),
+        (
+            "ip,host,x\n192.168.100.100,a,5\n10.0.0.1,b,6\n",
+            &auto,
+            Ok(Some([0, 1])),
+        ),
+        ("user,share,item\n5,5%,a\n6,7%,b\n", &auto, Ok(Some([0, 1]))),
+        (
+            "user,at,item\n5,10:30,a\n6,11:05,b\n",
+            &auto,
+            Ok(Some([0, 1])),
+        ),
+        // A column of types beside its nodes, on either side.
+        (
+            "customer_type,customer,shop_type,shop\ngold,anna,food,s1\n",
+            &auto,
+            Err(vec![
+                (ends(&[], &[0, 2]), [1, 3]),
+                (ends(&[0], &[]), [0, 1]),
+            ]),
+        ),
+        ("user,User_Type,item\n5,a,7\n", &auto, second.clone()),
+        ("user,item_type,price\n5,a,7\n", &auto, Ok(Some([0, 1]))),
+        // A column without a name is a question too: each option says what both are.
+        (
+            ",user,score,item\n7,5,0.5,a\n3,6,0.7,b\n1,7,0.9,c\n",
+            &auto,
+            Err(vec![
+                (ends(&[], &[0, 2]), [1, 3]),
+                (ends(&[0], &[]), [0, 1]),
+                (ends(&[2], &[0]), [1, 2]),
+            ]),
+        ),
+        (
+            ",rating,user,item\n7,5,1,a\n3,6,2,b\n1,7,3,c\n",
+            &auto,
+            Err(vec![
+                (ends(&[], &[0, 1]), [2, 3]),
+                (ends(&[0], &[1]), [0, 2]),
+                (ends(&[1], &[0]), [1, 2]),
+                (ends(&[0, 1], &[]), [0, 1]),
+            ]),
+        ),
+        (
+            "who,,amount,whom\na,3,5,b\nb,4,6,c\n",
+            &auto,
+            Err(vec![
+                (ends(&[], &[1, 2]), [0, 3]),
+                (ends(&[1], &[]), [0, 1]),
+                (ends(&[2], &[1]), [0, 2]),
+            ]),
+        ),
+        (
+            "amount,,who,whom\n5,3,a,b\n6,4,b,c\n",
+            &auto,
+            Err(vec![
+                (ends(&[], &[0, 1]), [2, 3]),
+                (ends(&[0], &[1]), [0, 2]),
+                (ends(&[1], &[0]), [1, 2]),
+                (ends(&[0, 1], &[]), [0, 1]),
+            ]),
+        ),
+        (
+            "Unnamed: 0,Unnamed: 1,score,who,whom\n5,3,4,a,b\n7,4,5,b,c\n",
+            &auto,
+            Err(Vec::new()),
+        ),
         // Three columns that say no node, of which the pair that is left passes over all.
         (
             "id,when,who,score,whom\n1,2026-01-05,a,0.5,b\n2,2026-01-06,b,0.7,c\n",

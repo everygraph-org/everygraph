@@ -3436,9 +3436,10 @@ Nothing was written.
   `if column 1 has nodes`, or, for a column after a name, `--source 1 --target 3`, `if column 2 has
   no nodes`. Where two cells are blank, the condition says both columns, so that an option whose
   condition is true gives the graph: `if columns 1 and 2 have no nodes`, `if column 2 has nodes and
-  column 1 has none`. Where an option passes over the first column of a text, the next way is that
-  of pandas, `df.to_csv(path, index=False)`, `in pandas, when it writes the file`. The last way is
-  `give each column a name`.
+  column 1 has none`. So it says a column with a name that may have no nodes too, and where three
+  columns are in question no pair is an option. Where an option passes over the first column of a
+  text, the next way is that of pandas, `df.to_csv(path, index=False)`, `in pandas, when it writes
+  the file`. The last way is `name the two columns of an edge with --source and --target`.
 
 ```text
 error: Cannot read sales.csv: amount has 1.500, which is 1500 or 1.5.

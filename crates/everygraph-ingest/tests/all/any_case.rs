@@ -145,6 +145,41 @@ fn one_address_in_two_cases_is_one_node() {
     }
 }
 
+/// So is one of a type that only the second end of each row has, beside names of another type.
+#[test]
+fn an_address_of_a_type_of_one_end_is_one_node_in_any_case() {
+    let rows: Vec<_> = (0..300_u32)
+        .map(|n| [format!("User {}", n % 7), address(n % 40)])
+        .collect();
+    let table = |rows: &[[String; 2]]| {
+        let rows = rows.iter().map(|[s, t]| format!("user,{s},account,{t}\n"));
+        let rows: String = rows.collect();
+        of_text(
+            &format!("source_type,source,target_type,target\n{rows}"),
+            &TextOptions::default(),
+        )
+    };
+    let mut two_cases = rows.clone();
+    for [_, id] in two_cases.iter_mut().step_by(2) {
+        *id = id.to_uppercase().replacen("0X", "0x", 1);
+    }
+    for (rows, is_lowered) in [(rows, false), (two_cases, true)] {
+        let (bytes, report) = table(&rows);
+        assert_eq!((report.nodes, report.rejected), (47, 0));
+        assert_eq!(report.remarks.lowered, is_lowered);
+        // Each address takes its 20 bytes, as in a table without types.
+        let file = Container::open(MemorySource::new(&bytes[..])).unwrap();
+        let budget = Budget::unlimited();
+        let ids = Dictionary::open(&budget, |name| file.find(name)).unwrap();
+        let kinds = ids.sets().iter().map(|of| of.set().kind());
+        let of_address = KeyKind::Hex {
+            prefixed: true,
+            digits: 40,
+        };
+        assert_eq!(kinds.collect::<Vec<_>>(), [of_address, KeyKind::Bytes]);
+    }
+}
+
 /// The nodes of `rows`, each in the case of `written`.
 fn nodes(rows: &[[String; 2]], written: impl Fn(&String) -> String) -> Vec<String> {
     let nodes: std::collections::BTreeSet<_> = rows.iter().flatten().map(written).collect();

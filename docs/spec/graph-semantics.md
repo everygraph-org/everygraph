@@ -221,17 +221,22 @@ was sorted, or whose rows were chosen, before `to_csv()` wrote it, and an index 
 with the pair after the first column as the first option. A column that has a name is never passed over
 in silence, and what such an end is, is the question of the next rule.
 
-**An end that only its place says.** Where no pair of names of § 2.2 and no option says an end, it is one
-of the first two columns that are left. Such a column may be no end where it has numbers with a fraction or
-dates in the first 100 lines, or where its name, in any case, is one of `id`, `index`, `weight`, `score`,
-`rating`, `amount`, `price`, `quantity`, `count`, `time`, `timestamp`, `date`, `datetime`, `year`. The
-table is then refused, with an option for each answer: the first two columns that have no such sign, and
-the first two of all (`user,score,item` over `5,0.5,a`: `--source user --target item`, or `--source user
---target score`). Where both of the first two have such a sign, as codes with a point do, that pair is
-the first option. A table whose only columns are these two is read, and its summary has them. In Parquet
-the names are the same signs, and a type that no identifier has is one: that column is in no option. A
-column with another name and with integers or text is an end by its place, and the line `columns` of the
-summary says which are the ends and how to choose others.
+**An end that only its place says.** Where no pair of names of § 2.2 and no option says an end, it is
+one of the first two columns that are left. Such a column may be no end where one value of it in the
+first 100 lines is a number that is no whole one or a date, where it is the type of the column beside it
+(`user_type` of `user`), or where its name, in any case, is one of `id`, `index`, `weight`, `score`,
+`rating`, `amount`, `price`, `quantity`, `count`, `time`, `timestamp`, `date`, `datetime`, `year`. What
+is such a number or a date is what the readers of the weights and of the times take: `0.5`, `1e-05`,
+`inf`, `1/2/2020`, `3 Jan 2020`. A cell that stands for no value, empty or `NA`, says nothing, and
+neither does a form that those readers do not have: with `5%` or `10:30` the column is an end by its
+place. A whole amount, `EUR 5`, may be a name, `BUS 5`, and counts only where every value of the column
+is a number. The table is then refused, with an option for each answer: the first two columns that have
+no such sign, and the first two of all (`user,score,item` over `5,0.5,a`: `--source user --target item`,
+or `--source user --target score`). Where both of the first two have such a sign, as codes with a point
+do, that pair is the first option. A table whose only columns are these two is read, and its summary has
+them. In Parquet the names are the same signs, and a type that no identifier has is one: that column is
+in no option. A column with another name and with integers or text is an end by its place, and the line
+`columns` of the summary says which are the ends and how to choose others.
 
 | The first line | The column without a name | Where |
 |---|---|---|
@@ -249,18 +254,23 @@ and the ends are then the first two of the other columns. So the answers of a re
 the first three columns that are left, but a pair that passes over a column with a name, and the first
 two columns that have a name: four at most, those with more names first. The condition of each names
 every column without a name that it counts on, the ones that are ends and the ones before its last end
-that are none, also a first column that the list passes over: `if column 3 has nodes and column 2 has
-none`, and `if column 1 numbers or names the rows` where the first column alone is passed over. So an
-option whose condition is true gives the graph. Where more than three columns are left, the pair may be in no option: the last way is
-always to give each column a name. A column without a name that was passed over
-for no value must be empty in every row: a later row with a value there, or after the mark that ends each
-row, is not valid, and the refusal has no option that leaves such rows out. One name alone among two blank
-cells or more is a title. Where a first line that has one name fewer has a blank cell too, and that
-column is an end by an answer though nobody asked for it, the table is refused with the one way `give
-each column a name`: no form of the list is looked for there, two names of § 2.2 decide before it
-(`source,,target` with a mark at the end of each row), and a blank cell after both ends changes nothing.
-So is a table whose first line has one name fewer and more than one answer, where an end of one may be
-none by its name or its values (the rule above): `who,score,whom` over `anna,0.5,bruno,3`.
+that are none, also a first column that the list passes over:
+`if column 3 has nodes and column 2 has none`, and `if column 1 numbers or names the rows` where the
+first column alone is passed over. So an option whose condition is true gives the graph. Where one of
+these ends has a name and may be none too, by the rule above, both are questions, and each option
+answers both: `,user,score,item` over `7,5,0.5,a` has `if columns 1 and 3 have no nodes`,
+`if column 1 has nodes`, and `if column 3 has nodes and column 1 has none`. Of three questions or more
+there is no option, for nobody reads a condition of so many parts. The pair may be in no option: the
+last way is always to name the two columns of an edge with `--source` and `--target`. A column without a
+name that was passed over for no value must be empty in every row: a later row with a value there, or
+after the mark that ends each row, is not valid, and the refusal has no option that leaves such rows
+out. One name alone among two blank cells or more is a title. Where a first line that has one name fewer
+has a blank cell too, and that column is an end by an answer though nobody asked for it, the table is
+refused with that last way alone: no form of the list is looked for there, two names of § 2.2 decide
+before it (`source,,target` with a mark at the end of each row), and a blank cell after both ends
+changes nothing. So is a table whose first line has one name fewer and more than one answer, where an
+end of one may be none by its name or its values (the rule above): `who,score,whom` over
+`anna,0.5,bruno,3`.
 
 A program wrote the names where each is in quotes and so is each first field, as `write.table` of R has
 them, or where every line is as long as the first, which starts with blanks: `to_string()` of pandas and
