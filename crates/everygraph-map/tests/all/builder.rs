@@ -13,7 +13,7 @@ use everygraph_community::map::measure::Counted;
 use everygraph_community::map::{MapOptions, SuperLevel};
 use everygraph_core::{
     Budget, ByteSource, InsufficientBudget, Memory, MemoryAccountant, MemoryKind, MemorySource,
-    Pages, par,
+    NodeArray, Pages, par,
 };
 use everygraph_format::columns::ColumnType;
 use everygraph_io::faults::{FaultPlan, Faults, Faulty};
@@ -965,6 +965,40 @@ fn a_measure_with_a_sum_past_its_type_is_left_out_and_named() {
     }
 }
 
+/// A stored measure with one region or one pair of siblings more than the map tree is refused: its
+/// amounts are of other pairs.
+#[test]
+fn a_measure_of_another_map_tree_is_refused() {
+    let rows = random(50, 90, 2);
+    let made = |part: usize| {
+        let m = Mapped::new(Graph::new(50, false, &rows), None, &small());
+        let events = m.counted[2].clone();
+        let m = m.remeasured(&events, |measure| {
+            for (name, amounts) in &mut measure.parts {
+                if (*name == "matrix") == (part == 1) {
+                    let more = |i| amounts.get(i).copied().unwrap_or(1);
+                    let len = amounts.len() + 1;
+                    *amounts =
+                        NodeArray::try_from_fn(&Memory::unlimited(), "amounts", len, more).unwrap();
+                }
+            }
+        });
+        m.asked(&[2], |request| {
+            let memory = Memory::unlimited();
+            let plan = Plan::new(request, &memory, 1).unwrap();
+            let mut sink = Mem::new(Vec::new());
+            build(request, &memory, &plan, &mut sink, None::<&mut Mem>).map(drop)
+        })
+    };
+    for part in [0, 1] {
+        let said = made(part).unwrap_err().to_string();
+        assert!(
+            said.ends_with("a stored measure of another map tree"),
+            "{said}"
+        );
+    }
+}
+
 /// The layer of the column `name` of the nodes.
 fn of_column(name: &str) -> Layer<'_> {
     Layer {
@@ -1062,18 +1096,19 @@ impl MemoryAccountant for Stages {
 }
 
 /// Each stage holds what the plan says, in each of its parts; and the plan counts no array of a
-/// region or a node that is not there. The first tree has more regions than nodes, the second few.
+/// region or a node that is not there. The first tree has more regions than nodes, the second few,
+/// and the third so many pairs of siblings that the matrix takes more than the table of the tree.
 ///
-/// Of one part of a stage the plan is not exact, so that a byte a region too few does not fail: of
-/// the matrix, which is more than the table of the tree only under a parent of thousands of
-/// children. What the plan has for the stored sibling graph is there up to two bytes a region more
-/// than its index takes. And of the names of the nodes: the bytes that their pages take follow from
-/// what they share, which the plan bounds.
+/// Of two parts of a stage the plan is not exact. What it has for the stored sibling graph is up to
+/// two bytes a region more than its index takes, so that a byte a region too few for the matrix does
+/// not fail. And the bytes that the pages of the names of the nodes take follow from what they share,
+/// which the plan bounds.
 /// Where each array is of whole pages, the plan has room for these.
 #[test]
 fn each_stage_holds_what_the_plan_says() {
     let n = 4_100;
-    for (leaf, partition) in [(1, None), (n, Some((0..n).map(|v| v / 400).collect()))] {
+    let groups = |of: u32| Some((0..n).map(|v| v / of).collect());
+    for (leaf, partition) in [(1, None), (n, groups(400)), (n, groups(41))] {
         for directed in [false, true] {
             let rows = random(n, 3 * n, 11);
             let o = MapOptions { leaf, ..small() };
@@ -1123,7 +1158,7 @@ fn each_stage_holds_what_the_plan_says() {
                     let planned = [state, stage.workers, stage.part, of_tiles];
                     assert!(held.iter().zip(planned).all(|(&h, p)| h <= p), "{what}");
                     // A byte a region, or an eighth of one a node, too many or too few fails in one of
-                    // the two trees.
+                    // the trees.
                     let spare = held[0] + no_leaves..held[0] + no_leaves + u64::from(n / 8);
                     let is_exact = !paged && stage.name != "names";
                     assert!(

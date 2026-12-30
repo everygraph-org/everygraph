@@ -23,8 +23,8 @@
 
 Both readers refuse each map of the fixtures that breaks a rule, each with the words of
 the fixture that name the rule. So they do each damaged copy that this script makes:
-header counts that disagree, a section table of another magic, a cut file, a run length of
-2, and a tile block numbered 0.
+header counts that disagree, a header with one bit changed, a section table of another
+magic, a cut file, a run length of 2, and a tile block numbered 0.
 
 Usage: uv run --script tools/check_egmap_readers.py
 Exit status 0 if the check passes, 1 otherwise.

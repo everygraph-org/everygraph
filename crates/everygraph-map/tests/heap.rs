@@ -397,24 +397,27 @@ fn a_build_holds_no_more_than_its_ledger() {
         let _ = write!(out, "{begins:05}{:z<1018}{}", "", place - begins);
         Ok(())
     };
-    for (n, directed, which, layers) in [
-        (20_000, false, &[1][..], &[][..]),
-        (20_000, true, &[4, 1, 2], &["count", "word"]),
-        (40_000, false, &[1], &["far"]),
-        // More values and more statistics of regions than wait at once.
-        (150_000, false, &[1], &["wide"]),
-        (300, false, &[1], &vec!["letter"; most]),
-        (30_000, false, &[1], &[]),
+    // The nodes of a leaf, when the graph is given its leaves.
+    for (n, directed, which, layers, leaf) in [
+        (20_000, false, &[1][..], &[][..], None),
+        (20_000, true, &[4, 1, 2], &["count", "word"], None),
+        // In each leaf a sum of floats that are far apart.
+        (40_000, false, &[1], &["far"], Some(2)),
+        // More values than wait at once, in few leaves.
+        (300_000, false, &[1], &["wide"], Some(200)),
+        // More leaves than wait at once, and more statistics of regions.
+        (150_000, false, &[1], &["wide"], Some(1)),
+        (300, false, &[1], &vec!["letter"; most], None),
+        (30_000, false, &[1], &[], None),
     ] {
-        let wide = layers == ["wide"];
-        let rows = random(n, if wide { n } else { 10 * n }, 11);
-        // Leaves of two nodes, each with a sum of floats that are far apart.
-        let pairs = (wide || layers == ["far"]).then(|| (0..n).map(|v| v / 2).collect());
-        let m = Mapped::new(
-            Graph::new(n, directed, &rows),
-            pairs,
-            &MapOptions::default(),
-        );
+        let rows = random(n, if layers == ["wide"] { n } else { 10 * n }, 11);
+        let of_leaves = leaf.map(|leaf| (0..n).map(|v| v / leaf).collect());
+        let options = MapOptions::default();
+        let options = MapOptions {
+            leaf: options.leaf.max(leaf.unwrap_or(0)),
+            ..options
+        };
+        let m = Mapped::new(Graph::new(n, directed, &rows), of_leaves, &options);
         let text = |of: &dyn Fn(u32) -> String| Rows::Text((0..n).map(|v| Some(of(v))).collect());
         let m = m.with(|w| {
             let count = (0..n).map(|v| (v % 9 > 0).then(|| i64::from(v)));

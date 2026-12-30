@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use everygraph_community::map::measure::{self, Counted};
+use everygraph_community::map::measure::{self, Counted, Measure};
 use everygraph_community::map::summary::{self, By, Kept, Summary};
 use everygraph_community::map::{self, MapOptions, StoredMap};
 use everygraph_community::{Options, leiden};
@@ -365,6 +365,22 @@ impl Mapped {
         change(&mut made);
         let key = summary::key(self.tree.graph(), &self.tree, &kept).unwrap();
         self.with(|w| summary::store(w, &key, &about(), &made).unwrap())
+    }
+
+    /// The same whose file has the measure `of` as `change` leaves it.
+    pub fn remeasured(mut self, of: &Counted, change: impl FnOnce(&mut Measure)) -> Self {
+        let source = MemorySource::new(&self.bytes[..]);
+        let file = Container::open(&source).unwrap();
+        let tree = StoredMap::find(&file, &self.tree).unwrap().unwrap();
+        let memory = Memory::unlimited();
+        let mut made = measure::measure(&file, &tree, of, &memory, Settings::default()).unwrap();
+        change(&mut made);
+        let key = measure::key(self.tree.graph(), &self.tree, of).unwrap();
+        let mut w = Writer::update(MemorySource::new(self.bytes.clone())).unwrap();
+        measure::store(&mut w, &key, &about(), &made).unwrap();
+        w.commit().unwrap();
+        self.bytes = w.into_sink().into_inner();
+        self
     }
 
     /// The same whose file has not the measure `of`.

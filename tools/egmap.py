@@ -1892,8 +1892,8 @@ def check_index(pages, places, names, below):
 
 
 def check_search(m, tiles):
-    """The names of the nodes with their types in the order of the search, and what its pages say of one another
-    (§ 5.7)."""
+    """The names of the nodes with their types in the order of the search, and what its
+    pages say of one another (§ 5.7)."""
     levels = [m.arrays[f"search.{k}"] for k in range(16) if f"search.{k}" in m.arrays]
     if not levels:
         return None

@@ -1421,7 +1421,8 @@ those. The whole-file check refuses a map where, adding integers and decimals ex
   every pair of `links`.
 
 A measure whose `kind` or `type` a reader does not know, it leaves out and says so. If it
-is the main one, the reader shows the first that it knows. When it knows none, it shows the map with its counts of nodes only.
+is the main one, the reader shows the first that it knows. When it knows none, it shows the
+map with its counts of nodes only.
 
 **Nodes and links**, required in every full map with nodes and in no other map, but for the
 last two, which say when they are there. All but `nodes.graph` are in **map order** (§ 5.5):
