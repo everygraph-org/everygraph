@@ -37,8 +37,8 @@ pub(crate) fn call(
     declared: Option<&str>,
     mut nodes: impl FnMut(&str, Type, &Bound<'_, PyAny>) -> PyResult<Value>,
 ) -> PyResult<Call> {
-    let entries: Vec<_> = everygraph_engine::operations()
-        .into_iter()
+    let all = everygraph_engine::operations().into_iter();
+    let entries: Vec<_> = (all.chain(everygraph_engine::queries()))
         .filter(|e| e.name == name)
         .collect();
     let mut given = Vec::with_capacity(params.len());

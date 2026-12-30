@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The engine: whole-graph operations by name, and the planner that decides how each
-//! runs and how a text edge list is built into a graph. It sits above the crates of
-//! algorithms (`everygraph-kernels` and `everygraph-community`) and of the build
-//! (`everygraph-ingest`, whose holders it plans), and the command line and Python reach
-//! every operation and every build through it.
+//! The engine: whole-graph operations and queries by name, and the planner that decides how
+//! each runs and how a text edge list is built into a graph. It sits above the crates of
+//! algorithms (`everygraph-kernels`, `everygraph-community` and `everygraph-query`) and of
+//! the build (`everygraph-ingest`, whose holders it plans), and the command line and Python
+//! reach every operation and every build through it.
 //!
 //! What lives here:
 //!
 //! - The registry (ADR 0032): [`operations`] collects the entries each crate of
-//!   algorithms declares beside its kernels (`everygraph_kernels::operation::Entry`), and
-//!   [`call`] makes a call of one by name, checked against its parameters. The engine has
-//!   no code per operation: it dispatches, plans and keeps results through the entries.
+//!   algorithms declares beside its kernels (`everygraph_kernels::operation::Entry`),
+//!   [`queries`] those that answer about the nodes they are given, and [`call`] makes a call
+//!   of one by name, checked against its parameters. The engine has no code per operation: it
+//!   dispatches, plans and keeps results through the entries.
 //! - [`run`]: a call's run on the lists of a graph file, and its result kept in the file.
 //! - [`hints`]: counts of a graph that only its kept results give (the largest
 //!   component, the levels of a breadth-first search), for the planner's view of it.
@@ -57,12 +58,26 @@ pub mod represent;
 pub mod run;
 pub mod weights;
 
-/// Every operation, in the order the help lists them: each crate's `operations()`.
+/// Every operation on a whole graph, in the order the help lists them: each crate's
+/// `operations()`.
 #[must_use]
 pub fn operations() -> Vec<&'static Entry> {
     let mut all = everygraph_kernels::operations();
     all.extend(everygraph_community::operations());
     all
+}
+
+/// Every query, in the order the help lists them: an operation that answers about the nodes it
+/// is given, from their lists alone (ADR 0021). It is planned, admitted and run as the others.
+#[must_use]
+pub fn queries() -> Vec<&'static Entry> {
+    everygraph_query::operations()
+}
+
+/// Every operation and every query that is named `name`.
+fn named(name: &str) -> Vec<&'static Entry> {
+    let all = operations().into_iter().chain(queries());
+    all.filter(|e| e.name == name).collect()
 }
 
 /// The operation named `name` that made a result whose key holds `parameters`: the
@@ -72,10 +87,7 @@ pub fn operation<'p>(
     name: &str,
     parameters: impl IntoIterator<Item = (&'p str, &'p str)>,
 ) -> Option<&'static Entry> {
-    let named: Vec<&'static Entry> = operations()
-        .into_iter()
-        .filter(|e| e.name == name)
-        .collect();
+    let named = named(name);
     let set: Vec<&str> = parameters
         .into_iter()
         .filter(|(_, v)| *v == "true")
@@ -99,7 +111,7 @@ pub enum CallError {
     Args(ArgError),
 }
 
-/// A call of the operation `name` with the parameters `given` by name, the others at
+/// A call of the operation or the query `name` with the parameters `given` by name, the others at
 /// their defaults. A flag that selects an entry of this name (`Entry::flag`) reaches that
 /// entry when it is set, and the entry without a flag when it is not.
 ///
@@ -111,10 +123,7 @@ pub fn call<'n>(
     name: &str,
     given: impl IntoIterator<Item = (&'n str, Value)>,
 ) -> Result<Call, CallError> {
-    let named: Vec<&'static Entry> = operations()
-        .into_iter()
-        .filter(|e| e.name == name)
-        .collect();
+    let named = named(name);
     let mut given: Vec<(&str, Value)> = given.into_iter().collect();
     let mut chosen: Option<&'static Entry> = None;
     for e in &named {
@@ -173,7 +182,8 @@ impl Listed {
     /// the edges too), `required`, `default`, `doc`, `range` (its two
     /// ends, `null` for an end at infinity, or `null`) and `range_text`; `rows`, the
     /// parameter that selects the rows of its result, or `null`; `first`, `[end, column]` of what
-    /// a person sees first ([`First`]), an end `highest`, `lowest` or `groups`; `kept`,
+    /// a person sees first ([`First`]), an end `highest`, `lowest`, `groups` or `order`; `query`,
+    /// whether it answers about the nodes that it is given ([`queries`]); `kept`,
     /// whether a file keeps the result of an undirected graph, and of a directed one; `flags`, each
     /// `[flag, the entry it selects, listed the same way]`; `columns` and
     /// `directed_columns`, each `[name, doc]`; `words`, each `[word, what it counts]`; and
@@ -230,6 +240,7 @@ impl Listed {
             "params": params,
             "rows": entry.rows,
             "first": [self.first.name(), self.first.column()],
+            "query": entry.is_query(),
             "kept": self.kept,
             "flags": self
                 .flags
@@ -246,11 +257,13 @@ impl Listed {
     }
 }
 
-/// Every operation, by category, as the command line and Python derive their forms from
-/// it.
+/// Every operation, by category, and every query, as the command line and Python derive their
+/// forms from it.
 #[must_use]
 pub fn listing() -> Vec<Listed> {
-    list(operations())
+    let mut all = operations();
+    all.extend(queries());
+    list(all)
 }
 
 /// `entries`, as [`listing`] lists them: one item per name.
@@ -300,6 +313,8 @@ fn listed(entry: &'static Entry, flags: Vec<(&'static str, Listed)>) -> Listed {
             directed,
             in_lists: directed,
             repeats: true,
+            weight: true,
+            time: true,
         })
     };
     let undirected = schema(false);

@@ -290,24 +290,22 @@ impl Holder {
 }
 
 /// How a kernel reads its lists (ADR 0011).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Access {
     /// Whole passes in node order.
     Scan,
+    /// The lists of nodes by name, one at a time, on one thread: a query.
+    Named,
     /// Frontiers by random access, and scans.
     Mixed,
 }
 
 impl Access {
-    /// How `passes` read: by frontiers when one does.
+    /// How `passes` read: by frontiers when one does, by name when they do.
     #[must_use]
     pub fn of<'a>(passes: impl IntoIterator<Item = &'a Pass>) -> Self {
-        let mut passes = passes.into_iter();
-        if passes.any(|p| p.access == Self::Mixed) {
-            Self::Mixed
-        } else {
-            Self::Scan
-        }
+        let access = passes.into_iter().map(|p| p.access);
+        access.max().unwrap_or(Self::Scan)
     }
 }
 
@@ -391,6 +389,17 @@ impl Pass {
             what,
             access: Access::Mixed,
             times,
+            lists: Lists::All,
+        }
+    }
+
+    /// `what`, by the lists of nodes by name.
+    #[must_use]
+    pub const fn named(what: &'static str) -> Self {
+        Self {
+            what,
+            access: Access::Named,
+            times: Times::Open("the nodes given set the lists it reads"),
             lists: Lists::All,
         }
     }

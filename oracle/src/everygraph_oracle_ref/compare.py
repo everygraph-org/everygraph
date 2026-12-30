@@ -45,6 +45,10 @@ def compare(kernel: str, n: int, got: dict, want: dict) -> str | None:
             return f"{a} vs {b}"
         bad = [i for i, (x, y) in enumerate(zip(a, b)) if x != y]
         return f"length {len(a)} vs {len(b)}; {len(bad)} differ, first at {bad[:5]}"
+    if shape_g == "csr":
+        lists = [[x["targets"][i:j] for i, j in zip(x["offsets"], x["offsets"][1:])] for x in (a, b)]
+        bad = [v for v, (x, y) in enumerate(zip(*lists)) if x != y]
+        return None if a == b else f"{len(lists[0])} vs {len(lists[1])} lists; {len(bad)} differ, first at {bad[:5]}"
     tol = tolerance(kernel)
     if shape_g == "real":
         return None if close(a, b, n, tol) else f"{a!r} vs {b!r}"

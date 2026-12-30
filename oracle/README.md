@@ -66,6 +66,7 @@ rejected.
 | SSSP | the source is at 0; d(v) ≤ d(u) + w on every edge; every node with a distance is reached along edges with d(u) + w = d(v), and that path has the stated length (this catches cycles of weight 0) | relabel, union, cut, scale, zero-arc, reroot |
 | core numbers | each node has at least core(v) neighbours with core ≥ core(v); by increasing core, each node can be removed with at most core(v) neighbours left | relabel, union, cut, reverse |
 | degrees | the length of the list in the analytic graph; the sum is 2m | relabel, union, cut, reverse |
+| has edge, common neighbours, edges between two sets | none: a node has as many edges as its degree; the lists of common neighbours are as long as the paths of two edges from the node; each edge has its ends in the two sets | reverse (common neighbours; the others undirected), relabel (has edge) |
 | PageRank | one more step moves the answer by at most (1 + α) × its tolerance, so it is within the residual / (1 − α) of the fixed point | relabel, union, scale (weighted), reverse (undirected) |
 | eigenvector centrality | none: no negative value and a unit norm only | relabel, scale (weighted), diagonal, reverse (undirected) |
 | communities (`everygraph-community`) | none for the optimum; each community is connected, and the modularity equals the formula of the oracle and that of the quotient graph | no community spans two parts of a union, and isolated nodes change nothing else; on clear planted partitions, relabel and union keep the partition |
@@ -248,7 +249,7 @@ by external kernels (`exchange.rs`, `graph.py`):
 | `labels` | one label per node, compared after relabelling each class by its smallest member |
 | `count` | a single count |
 | `real` | a single real |
-| `csr` | `offsets` and `targets` of an adjacency |
+| `csr` | `offsets` and `targets` of an adjacency, or of one list of nodes per node |
 | `counts` | named counts of the ingest report (`counts.rows`, `dropped.self_loops`, …); the answer of Python is under the name `python` |
 | `quotient` | community `sizes` and weighted `edges` |
 

@@ -45,7 +45,7 @@ use crate::weights::{self, Weighs};
 pub(super) struct Cost {
     /// The phase's name: the operation's.
     pub phase: &'static str,
-    /// How the run reads: by frontiers when its kernel or a build does.
+    /// How the run reads: by frontiers when its kernel or a build does, or by name.
     pub access: Access,
     /// Nodes.
     pub nodes: u64,
@@ -283,14 +283,10 @@ impl Cost {
             let open = s.holders.iter().filter(open);
             open.map(|h| h.scratch(counts)).fold(0, u64::saturating_add)
         };
-        let mut every = builds.iter().map(|b| &b.stage).chain(&stages);
+        let every = builds.iter().map(|b| &b.stage).chain(&stages);
         Self {
             phase: call.name(),
-            access: if every.all(|s| s.access == Access::Scan) {
-                Access::Scan
-            } else {
-                Access::Mixed
-            },
+            access: every.map(|s| s.access).max().unwrap_or(Access::Scan),
             nodes: graph.nodes.into(),
             // A kept column, and the validity of a nullable one, is read into an array.
             output: output.bytes(graph.nodes) + pages.most(2 * output.columns.len() as u64),
@@ -435,6 +431,8 @@ struct Reader<'a> {
     /// Where it reads the weights and the numbers of edges of its entries as its scan goes
     /// on.
     streamed: [Weighs<'a>; 2],
+    /// Whether it reads the weight or the times of its entries.
+    columns: bool,
 }
 
 impl<'a> Reader<'a> {
@@ -459,12 +457,25 @@ impl<'a> Reader<'a> {
         let inn = inn.filter(|_| !merged);
         let [out, in_lists] = in_file(on, supplies);
         let reads_in = merged || needs.uses(Representation::InLists);
+        // A query reads the lists of the nodes it is given: those of one node in both
+        // directions are together the longest that it merges.
+        let asked = on.graph.asked.map(|asked| {
+            let ([out, of_inn], [longest, in_longest]) = (asked.entries, asked.longest);
+            match inn {
+                Some(_) => (
+                    out.saturating_add(of_inn),
+                    longest.saturating_add(in_longest),
+                ),
+                None => (out, longest),
+            }
+        });
+        let (entries, max_degree) = asked.unwrap_or((graph.entries, graph.max_degree));
         Self {
             data: [out, if reads_in { in_lists } else { 0 }],
             counts: Counts {
                 nodes: graph.nodes,
-                entries: graph.entries,
-                max_degree: graph.max_degree,
+                entries,
+                max_degree,
                 directed: graph.directed,
                 in_lists: inn.is_some(),
                 weighted: on.weighs.read_by(needs, merged),
@@ -476,6 +487,7 @@ impl<'a> Reader<'a> {
                 (Representation::EdgeCounts, Weighs::edges(on.graph)),
             ]
             .map(|(rep, from)| if needs.uses(rep) { from } else { Weighs::One }),
+            columns: needs.reads_pairs() && (graph.shape().weight || graph.shape().time),
             on,
             graph,
             inn,
@@ -535,6 +547,9 @@ impl<'a> Reader<'a> {
         (readers, adds): (u64, u64),
         passes: &[Pass],
     ) -> StageCost {
+        if Access::of(passes) == Access::Named {
+            return self.named(words, holders.iter().map(plan).collect(), passes);
+        }
         let (graph, threads) = (&*self.graph, self.on.threads.get() as u64);
         let n = u64::from(graph.nodes);
         // A reader per task running at once: the tasks of a scan hold `chunk_entries`
@@ -622,6 +637,46 @@ impl<'a> Reader<'a> {
             pages: self.on.pages.most(holders.iter().map(blocks).sum()),
             passes: Times::of(passes),
             file: file.fold(FileReads::NONE, FileReads::then),
+            ..StageCost::empty(words)
+        }
+    }
+}
+
+impl Reader<'_> {
+    /// The stage of a query, of these `words`, which holds `state`: on the thread that runs it,
+    /// a reader of the out-lists and one of the in-lists, and one column at a time. It starts no
+    /// edge map, whose plan and partial values it does not hold.
+    fn named(
+        &self,
+        words: (&'static str, &'static str),
+        mut state: Vec<PlanHolder>,
+        passes: &[Pass],
+    ) -> StageCost {
+        let graph = &*self.graph;
+        let [out, inn] = match graph.asked {
+            Some(asked) => asked.longest,
+            None => [graph.max_degree, self.inn.map_or(0, |inn| inn.max_degree)],
+        };
+        let beside = self.inn.map_or(0, |_| reader_bytes(graph, inn));
+        let column = |w: &Weighs<'_>| matches!(w, Weighs::Column(_));
+        if self.columns || self.streamed.iter().any(column) {
+            let reader = PlanHolder::upper("weight buffers", weights::READER_BYTES);
+            state.push(reader);
+        }
+        let file = FileReads::of(self.bytes(Lists::All), Times::of(passes));
+        let buffers = reader_bytes(graph, out) + beside;
+        StageCost {
+            access: Access::Named,
+            state,
+            buffers,
+            readers: 1,
+            per_reader: buffers,
+            passes: Times::of(passes),
+            file: if self.from_file {
+                file
+            } else {
+                FileReads::NONE
+            },
             ..StageCost::empty(words)
         }
     }

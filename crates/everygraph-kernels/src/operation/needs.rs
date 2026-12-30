@@ -119,6 +119,8 @@ pub struct Needs {
     uses: [Usage; Representation::ALL.len()],
     own: &'static [&'static Derived],
     loopless: bool,
+    of_nodes: bool,
+    pairs: bool,
 }
 
 impl Needs {
@@ -127,6 +129,8 @@ impl Needs {
         uses: [Usage::Never; Representation::ALL.len()],
         own: &[],
         loopless: false,
+        of_nodes: false,
+        pairs: false,
     };
 
     /// The same, using `rep` as `how` says.
@@ -167,6 +171,39 @@ impl Needs {
     #[must_use]
     pub const fn asks_loopless(&self) -> bool {
         self.loopless
+    }
+
+    /// The same, of a query that reads the lists of the nodes given and no others.
+    #[must_use]
+    pub const fn of_nodes(self) -> Self {
+        Self {
+            of_nodes: true,
+            ..self
+        }
+    }
+
+    /// Whether it reads the lists of the nodes given and no others.
+    #[must_use]
+    pub const fn reads_given(&self) -> bool {
+        self.of_nodes
+    }
+
+    /// The same, of a query whose rows say all that the graph has of a pair: its number of
+    /// edges, the sum of the weight, the first and the last time ([`PairValues`]).
+    ///
+    /// [`PairValues`]: super::PairValues
+    #[must_use]
+    pub const fn pairs(self) -> Self {
+        Self {
+            pairs: true,
+            ..self.with(Representation::EdgeCounts, Usage::Reads)
+        }
+    }
+
+    /// Whether it reads the weight and the times of a pair.
+    #[must_use]
+    pub const fn reads_pairs(&self) -> bool {
+        self.pairs
     }
 
     /// The representations that its entry declares and its kernel needs.

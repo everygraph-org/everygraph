@@ -87,6 +87,7 @@ pub const NAMED: &[Named] = &[
     named("twitter-sym", "twitter-2010", Lists::Both),
     named("twitter-dir", "twitter-2010", Lists::Out),
     named("twitter-dir-in", "twitter-2010", Lists::In),
+    named("sk-2005-sym", "sk-2005", Lists::Both),
     // Its crawl leaves 5,462 nodes without a link; the reference tools differ on them.
     Named {
         drop_isolated: true,

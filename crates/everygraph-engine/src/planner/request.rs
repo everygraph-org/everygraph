@@ -6,11 +6,11 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use everygraph_core::{
-    AccessHint, Budget, FileBytes, NoDirect, PROCESS_RESERVE, ReadMode, ReadModes, Rounding,
-    Storage, SystemMemory, widen,
+    AccessHint, Budget, FileBytes, NoDirect, NodeId, PROCESS_RESERVE, ReadMode, ReadModes,
+    Rounding, Storage, SystemMemory, widen,
 };
 use everygraph_format::adjacency::{AdjacencyIndex, DegreeProfile, InLists, union_growth};
-use everygraph_kernels::operation::{Holds, Regime, Representation, Shape};
+use everygraph_kernels::operation::{Call, Holds, Regime, Representation, Shape};
 
 #[cfg(doc)]
 use super::{Plan, Stage};
@@ -96,12 +96,17 @@ pub struct GraphFacts {
     /// The size of the in-lists, which building them makes when the file does not hold them:
     /// as the out-adjacency's statistics count it, else at most ([`in_lists_bound`]).
     pub in_size: InLists,
+    /// Of a query that reads the lists of the nodes it is given alone, what the index says of
+    /// those ([`with_asked`](Self::with_asked)); `None` counts it as if it read them all.
+    pub asked: Option<AskedLists>,
     /// What the lists can grow by when each is joined with one in the other direction
     /// ([`union_growth`]).
     pub union_growth: u64,
     /// What the file's kept results say of the graph ([`Hints::of`]); unknown when the
     /// caller does not read them.
     pub hints: Hints,
+    /// Whether its edges have times.
+    pub times: bool,
     /// Whether the graph was never written: the process holds its bytes, which have page
     /// tables and no index of the page cache, and no stream reads them. `of` says a
     /// file, the side that counts more: the caller of a graph in memory says so.
@@ -114,6 +119,15 @@ pub struct GraphFacts {
     /// What the data part of the file offers a stream; `None` where the caller offers
     /// none, and for a graph in memory.
     pub stored: Option<Stored>,
+}
+
+/// The lists of the nodes that a query is given, in the out-adjacency and in the in-adjacency.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AskedLists {
+    /// Their entries, a node given twice counted twice.
+    pub entries: [u64; 2],
+    /// The entries of the longest.
+    pub longest: [u32; 2],
 }
 
 /// What the data part of a graph file offers a stream ([`ReadModes`]).
@@ -192,8 +206,10 @@ impl GraphFacts {
             opened: 0,
             inn: None,
             in_size: in_lists_bound(degrees.nodes(), degrees.entries()),
+            asked: None,
             union_growth: union_growth(degrees),
             hints: Hints::default(),
+            times: false,
             in_memory: false,
             read_only: false,
             table_bytes: 0,
@@ -206,6 +222,7 @@ impl GraphFacts {
     pub fn with_pairs(mut self, pairs: &PairColumns) -> Self {
         self.held = self.held.saturating_add(pairs.held());
         self.hints.pairs = Arc::clone(pairs.columns());
+        self.times = pairs.names().time.is_some();
         self
     }
 
@@ -235,6 +252,35 @@ impl GraphFacts {
         }
     }
 
+    /// The same graph, for a plan of `call`, whose lists in `out`, and in `inn` when the file
+    /// holds the in-lists, their indexes tell. A node that the graph does not have has none.
+    #[must_use]
+    pub fn with_asked(
+        self,
+        call: &Call,
+        out: &AdjacencyIndex,
+        inn: Option<&AdjacencyIndex>,
+    ) -> Self {
+        let given = call.needs(self.directed).is_ok_and(|n| n.reads_given());
+        let mut asked = AskedLists::default();
+        for v in call.args().given().filter(|&v| given && v < self.nodes) {
+            let v = NodeId::new(v);
+            let inn = match inn {
+                Some(inn) => inn.degree(v),
+                None if self.directed => self.in_size.max_degree,
+                None => 0,
+            };
+            for (at, degree) in [out.degree(v), inn].into_iter().enumerate() {
+                asked.entries[at] = asked.entries[at].saturating_add(degree.into());
+                asked.longest[at] = asked.longest[at].max(degree);
+            }
+        }
+        Self {
+            asked: given.then_some(asked),
+            ..self
+        }
+    }
+
     /// The shape of this graph, by which the result of a call on it is declared: the one place
     /// that says it.
     #[must_use]
@@ -243,6 +289,8 @@ impl GraphFacts {
             directed: self.directed,
             in_lists: self.has_in(),
             repeats: Weighs::edges(self) != Weighs::One,
+            weight: self.hints.pairs.iter().any(|c| c.declared),
+            time: self.times,
         }
     }
 

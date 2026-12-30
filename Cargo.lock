@@ -558,6 +558,7 @@ dependencies = [
  "everygraph-io",
  "everygraph-kernels",
  "everygraph-oracle",
+ "everygraph-query",
  "proptest",
  "rustix",
  "serde_json",
@@ -724,10 +725,8 @@ name = "everygraph-query"
 version = "0.0.0"
 dependencies = [
  "everygraph-core",
- "everygraph-engine",
  "everygraph-fixtures",
  "everygraph-format",
- "everygraph-ingest",
  "everygraph-io",
  "everygraph-kernels",
  "everygraph-oracle",

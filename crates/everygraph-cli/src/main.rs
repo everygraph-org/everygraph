@@ -54,6 +54,8 @@ Commands
   ingest FILE           read a file of edges and build a graph (.eg) beside it
   run NAME GRAPH        analyze the whole graph: pagerank, components, …
   explain NAME GRAPH    how run NAME GRAPH would run, without running it
+  query NAME GRAPH NODE...
+                        ask about nodes: neighbors, khop, has-edge, …
   info GRAPH            what a graph file holds and what was computed so far
   export GRAPH          write the graph's edges in another format
   verify FILE           check that a graph file is intact
@@ -86,6 +88,7 @@ fn main() -> ExitCode {
             Command::Ingest(a) => ingest::main(&a),
             Command::Run(a) => run::main(&a.0),
             Command::Explain(a) => run::main(&a.0),
+            Command::Query(a) => run::main(&a.0),
             Command::Info(a) => info::main(&a),
             Command::Export(a) => export::main(&a),
             Command::Verify(a) => verify::main(&a),

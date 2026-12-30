@@ -734,6 +734,50 @@ fn eigenvector_unit_norm() {
     rejects(&g, &EIGEN, &Output::Reals(doubled), "eigenvector_unit_norm");
 }
 
+#[test]
+fn edges_of_the_node_add_up() {
+    let g = sample();
+    let kernel = Kernel::HasEdge { node: 0 };
+    let mut has = ints(good(&g, &kernel));
+    let at = has.iter().position(|h| *h == Some(0)).unwrap();
+    has[at] = Some(1);
+    rejects(&g, &kernel, &Output::Ints(has), "edges_of_the_node_add_up");
+}
+
+/// The lists of `n` nodes that `offsets` and `targets` hold, without the last entry.
+fn one_less(o: Output) -> Output {
+    let Output::Csr {
+        mut offsets,
+        mut targets,
+    } = o
+    else {
+        panic!("{o:?}")
+    };
+    targets.pop().expect("an entry");
+    for at in &mut offsets {
+        *at = (*at).min(targets.len() as u64);
+    }
+    Output::Csr { offsets, targets }
+}
+
+#[test]
+fn paths_of_two_edges_add_up() {
+    let g = sample();
+    let kernel = Kernel::CommonNeighbors { node: 0 };
+    let wrong = one_less(good(&g, &kernel));
+    rejects(&g, &kernel, &wrong, "paths_of_two_edges_add_up");
+}
+
+#[test]
+fn ends_in_their_sets() {
+    let g = sample();
+    // All edges, where those between the multiples of 2 and of 3 are asked for.
+    let all = good(&g, &Kernel::EdgesBetween { a: 1, b: 1 });
+    let kernel = Kernel::EdgesBetween { a: 2, b: 3 };
+    good(&g, &kernel);
+    rejects(&g, &kernel, &all, "ends_in_their_sets");
+}
+
 /// The list of invariants above is complete: every name the checker can report has a test.
 #[test]
 fn every_invariant_has_a_negative_test() {
@@ -752,7 +796,7 @@ fn every_invariant_has_a_negative_test() {
         .collect();
     names.sort_unstable();
     names.dedup();
-    assert_eq!(names.len(), 37, "36 invariants plus `shape`: {names:?}");
+    assert_eq!(names.len(), 40, "39 invariants plus `shape`: {names:?}");
     for name in names {
         assert!(
             this.contains(&format!("fn {name}()")),

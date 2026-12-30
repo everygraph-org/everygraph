@@ -20,8 +20,7 @@ use everygraph_determinism::{
     Lists, Stored, communities_hash, corpus, full, grid, kernels, planted, same,
     weighted_communities, wide_weight, with_source,
 };
-use everygraph_engine::planner::ViewForm;
-use everygraph_kernels::edge_map::{Settings, Source, View};
+use everygraph_kernels::edge_map::{Settings, Source, View, ViewForm};
 use everygraph_kernels::operation::KernelSource as Dispatched;
 use everygraph_oracle::rng::SplitMix64;
 use everygraph_query::{Filtered, Predicate, Test, Values, ViewSpec};
@@ -59,9 +58,9 @@ where
 {
     let memory = Memory::unlimited();
     let w = weights(f);
-    assert_eq!(f.hold(1, &memory).unwrap(), ViewForm::Mask);
+    f.hold(ViewForm::Mask, &memory).unwrap();
     let mask = hashes(f.view(), settings, &w);
-    assert_eq!(f.hold(u32::MAX, &memory).unwrap(), ViewForm::Materialized);
+    f.hold(ViewForm::Materialized, &memory).unwrap();
     assert_eq!(weights(f), w, "the view's weights");
     let materialized = hashes(f.view(), settings, &w);
     assert_eq!(mask, materialized, "mask against materialized");

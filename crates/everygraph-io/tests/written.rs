@@ -291,7 +291,7 @@ fn written_bytes_not_on_the_drive_stay_within_the_room_beside_the_ledger() {
     for format in [Format::Parquet, Format::Arrow, Format::Csv] {
         let path = dir.join(format!("table-{format:?}"));
         let file = File::create(&path).expect("a file");
-        let mut table = TableWriter::create(file, format, &[("v", Type::U64(false))], &memory)
+        let mut table = TableWriter::create(file, format, &[("v", Type::U64(false))], &[], &memory)
             .expect("a table");
         for _ in 0..8 {
             table.write(&[Values::U64(&values)]).expect("a batch");

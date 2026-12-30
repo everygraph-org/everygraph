@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 """Writes the type stubs of the `Graph` methods that the Python package makes from the
 registry (`crates/everygraph-py/python/everygraph/_operations.pyi`), from the same
-listing and with the same signatures and docstrings. With `--check`, fails when the
-checked-in file differs. Runs in the environment where the package is installed
+listing and with the same signatures and docstrings. Fails when Python does not parse them,
+and with `--check` when the checked-in file differs. Runs in the environment where the package is installed
 (`tools/check_python_package.sh`).
 
     python tools/python_stubs.py [--check]
@@ -12,6 +12,7 @@ checked-in file differs. Runs in the environment where the package is installed
 from __future__ import annotations
 
 import argparse
+import ast
 import inspect
 import json
 import pathlib
@@ -52,7 +53,7 @@ def method(op: _operations.Op) -> str:
     params = list(sig.parameters.values())[1:]
     given = [parameter(p) for p in params if p.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD]
     named = [parameter(p) for p in params if p.kind is inspect.Parameter.KEYWORD_ONLY]
-    args = ", ".join(["self", *given, "*", *named])
+    args = ", ".join(["self", *given, *(["*"] if named else []), *named])
     doc = _operations.docstring(op).replace("\n", "\n        ").replace("\n        \n", "\n\n")
     return f'    def {op["name"]}({args}) -> {sig.return_annotation}:\n        """{doc}\n        """\n'
 
@@ -65,6 +66,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--check", action="store_true", help="fail when the checked-in stubs differ")
     text = stub()
+    ast.parse(text, str(STUB))
     if parser.parse_args().check:
         if STUB.read_text() != text:
             print(f"FAILED: {STUB} differs from the registry: run tools/python_stubs.py", file=sys.stderr)

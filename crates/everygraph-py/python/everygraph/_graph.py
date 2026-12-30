@@ -21,7 +21,8 @@ from ._table import Table
 
 Identifier = str | int | bytes
 Node = Identifier | tuple[str, Identifier]
-Nodes = Node | Iterable[Node]
+Nodes = Node | Iterable[Node] | Any
+"""A node, a sequence or an array of nodes, or a table with a column `node`."""
 Size = str | int
 ProgressArg = bool | Callable[[dict[str, Any]], None]
 
@@ -29,7 +30,7 @@ _READ_PHASES = ["reading", "identifiers", "building", "checking"]
 
 _MEASURES = {
     column: op["name"] for op in LISTING.values()
-    if op["first"][0] != "groups" and not any(p["required"] for p in op["params"])
+    if not op["query"] and op["first"][0] != "groups" and not any(p["required"] for p in op["params"])
     for column, _ in op["columns"] + op["directed_columns"]
 }
 """The columns that rank the nodes, each with the operation that gives it: those of every
@@ -106,9 +107,7 @@ def _process() -> None:
         if budget is None:
             # The command line's words, as the variable is set in a shell.
             raise ValueError(f"EVERYGRAPH_MEMORY={value} is not a size, such as 8GB.")
-    machine = _machine()
-    if budget is not None:
-        budget = _on_machine(f"EVERYGRAPH_MEMORY={value}", budget, machine)
+        budget = _on_machine(f"EVERYGRAPH_MEMORY={value}", budget, _machine())
     with _errors.translated("process", ""):
         _native.process_budget(budget)
 
@@ -438,20 +437,55 @@ def _kind_of(node: Any, types: list[str] | None) -> type:
     return type(node[1] if is_pair else node)
 
 
-def _keys(nodes: Node | Iterable[Node], operation: str, types: list[str] | None) -> list[Any]:
-    """The identifiers of a node set given as identifiers, in a graph with these types of node.
-    A pair that starts with one of them is a node."""
-    if _is_node(type(nodes)):
+def _is_one(nodes: Any, types: list[str] | None) -> bool:
+    """Whether `nodes` is one node, in a graph with these types of node: an identifier, or the pair of a
+    type and one."""
+    return _is_node(type(nodes)) or bool(types and isinstance(nodes, tuple) and len(nodes) == 2 and nodes[0] in types)
+
+
+def _column(values: Any) -> list[Any]:
+    """The values of an array or of a column, as Python's: pyarrow, Polars and pandas, NumPy and DuckDB have a
+    method each for it."""
+    for method in ("to_pylist", "to_list", "tolist"):
+        if hasattr(values, method):
+            return getattr(values, method)()
+    return [value for value, in values.fetchall()] if hasattr(values, "fetchall") else list(values)
+
+
+def _of_table(nodes: Any, operation: str, types: list[str] | None) -> list[Any]:
+    """The identifiers in the column `node` of the table `nodes`, in a graph with types of node each with its
+    type of the column `node_type`, where it has one."""
+    names = list(getattr(nodes, "column_names", nodes.columns))
+    if "node" not in names:
+        raise ValueError(f"{operation}: a table of nodes has a column node, and this one has {', '.join(map(str, names))}")
+    wanted = ["node", *(["node_type"] if types and "node_type" in names else [])]
+    if isinstance(nodes, Table):
+        rows = nodes._rows(0, nodes.num_rows)
+        columns = [[row[names.index(name)] for row in rows] for name in wanted]
+    else:
+        columns = [_column(nodes[name]) for name in wanted]
+    if len(columns) == 1:
+        return columns[0]
+    return [node if of_type is None else (of_type, node) for node, of_type in zip(*columns, strict=True)]
+
+
+def _keys(nodes: Node | Iterable[Node], operation: str, types: list[str] | None, rows: bool) -> list[Any]:
+    """The identifiers of a node set, in a graph with these types of node: a sequence, an array, or a table
+    with a column `node`. A pair that starts with one of the types is a node. Where each node is asked for its
+    own `rows`, `None` is one that is not in the graph."""
+    if _is_one(nodes, types):
         return [nodes]
-    if types and isinstance(nodes, tuple) and len(nodes) == 2 and nodes[0] in types:
-        return [nodes]
-    if hasattr(nodes, "__arrow_c_stream__") or hasattr(nodes, "columns"):
-        raise TypeError(f"{operation}: give the nodes as identifiers, not as a table")
     if isinstance(nodes, Mapping):
         raise TypeError(f"{operation}: a set of nodes takes no weights, every node in it counts "
                         "the same: give the identifiers alone, as in list(nodes)")
-    keys = list(nodes)
+    if hasattr(nodes, "collect") and hasattr(nodes, "collect_schema"):
+        raise TypeError(f"{operation}: a LazyFrame has no rows yet: give the table that its .collect() makes")
+    if getattr(nodes, "ndim", 1) == 0:
+        raise TypeError(f"{operation}: an array with no dimension is no set of nodes: give the node that its .item() is")
+    keys = _of_table(nodes, operation, types) if hasattr(nodes, "columns") else _column(nodes)
     kinds = set(map(type, keys))
+    if rows:
+        kinds.discard(type(None))
     if types and tuple in kinds:
         kinds = {_kind_of(key, types) for key in keys}
     for kind in kinds:
@@ -468,8 +502,13 @@ def _value(op: Op, param: dict[str, Any], value: Any, graph: _native.Graph) -> t
     if param["column"]:
         return value, value
     if kind == "nodes":
-        keys = None if value is None else _keys(value, op["name"], graph.node_types)
-        if keys == [] and name != op["rows"]:
+        if param["required"] and value is None:
+            raise TypeError(f"{op['name']}() takes a node or several, not None.")
+        if op["query"] and _is_one(value, graph.node_types):
+            return value, value
+        rows = op["query"] or name == op["rows"]
+        keys = None if value is None else _keys(value, op["name"], graph.node_types, rows)
+        if keys == [] and not rows:
             raise ValueError(f"{name}: an empty node set")
         return keys is not None, keys
     if value is None and not param["required"] and param["default"] is None:
@@ -581,7 +620,7 @@ class Graph(Operations):
 
             >>> g.explain("pagerank", memory="4GB")
         """
-        _choice("operation", operation, tuple(LISTING))
+        _choice("operation", operation, tuple(name for name, op in LISTING.items() if not op["query"]))
         return getattr(self, operation)(**parameters, dry_run=True)
 
     # --- plumbing -----------------------------------------------------------
@@ -684,6 +723,30 @@ class Graph(Operations):
         return self._call(name, parameters, run, force,
                           lambda settings, events: self._native.run(name, native, settings, events, typed),
                           order, **more)
+
+    def _query(self, op: Op, values: dict[str, Any]) -> Table | bool:
+        """Asks the query `op` of the registry with `values`, its parameters by name: at once, with no
+        plan and no progress, in the budget of the graph. A node that a set of nodes does not find is
+        counted in `meta["unknown"]`; an answer that is one value is that value."""
+        name = op["name"]
+        given = {param["name"]: _value(op, param, values[param["name"]], self._native) for param in op["params"]}
+        _process()
+        memory = self._pick(None, self._memory, "EVERYGRAPH_MEMORY", _parse_size)
+        began = _clock()
+        with self._calling(name):
+            table, info = self._native.query(name, {p: native for p, (_, native) in given.items()}, memory)
+        took = _clock() - began
+        if op["domain"] == "one":
+            return table.rows(0, 1)[0][0]
+        cut, info["run"] = info.pop("cut"), json.loads(info["run"])
+        last = None
+        if cut is not None:
+            info["truncated"], last = json.loads(cut[0]), cut[1]
+            # The caller of the method, which `_operations.method` made.
+            warnings.warn(cut[2], _errors.TruncatedWarning, stacklevel=3)
+        meta = self._meta(name, {p: public for p, (public, _) in given.items()}, took, info.pop("peak_memory_bytes"),
+                          **info)
+        return Table(table, meta, "in the order of the result", last=last)
 
     def _call(
         self,

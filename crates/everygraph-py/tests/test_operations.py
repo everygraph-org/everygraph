@@ -6,6 +6,7 @@ method with no code of its own."""
 from __future__ import annotations
 
 import ast
+import functools
 import inspect
 import json
 import pathlib
@@ -25,31 +26,35 @@ REPO = CRATE.parents[1]
 RUN = [name for name, _, _ in _operations.RUN]
 
 
-def listing():
-    return json.loads(_native.operations())
+def listing(queries=False):
+    """The operations on the whole graph, or the questions about nodes."""
+    return [op for op in json.loads(_native.operations()) if op["query"] == queries]
 
 
 def required(g, op):
-    """Values for the parameters a call of `op` must give: the first node."""
+    """Values for the parameters a call of `op` must give: the first node, and the number 1."""
     first = pa.table(g.nodes())["node"][0].as_py()
-    return {p["name"]: first for p in op["params"] if p["required"]}
+    return {p["name"]: first if p["type"] in ("node", "nodes") else 1 for p in op["params"] if p["required"]}
 
 
 def test_every_operation_of_the_registry_is_a_method_with_its_parameters_and_defaults():
-    names = [op["name"] for op in listing()]
-    assert "communities" in names and len(names) == len(set(names))
-    for op in listing():
+    names = [op["name"] for op in [*listing(), *listing(queries=True)]]
+    assert {"communities", "khop"} <= set(names) and len(names) == len(set(names))
+    for op in [*listing(), *listing(queries=True)]:
         sig = inspect.signature(getattr(eg.Graph, op["name"]))
         params = [p for p in sig.parameters.values() if p.name != "self"]
-        want = [p["name"] for p in op["params"] if p["required"]]
+        nodes = ("node", "nodes")
+        want = [p["name"] for p in op["params"] if p["required"] and p["type"] in nodes]
+        want += [p["name"] for p in op["params"] if p["required"] and p["type"] not in nodes]
         want += [p["name"] for p in op["params"] if not p["required"]]
         want += [f for f, _ in op["flags"]]
         kept = [name for name, _, _ in _operations.KEEP] if _operations.keeps(op) else []
-        assert [p.name for p in params] == [*want, *RUN, *kept], op["name"]
+        assert [p.name for p in params] == [*want, *([] if op["query"] else [*RUN, *kept])], op["name"]
         for p in op["params"]:
             got = sig.parameters[p["name"]]
             if p["required"]:
-                assert got.default is inspect.Parameter.empty and got.kind is got.POSITIONAL_OR_KEYWORD
+                kind = got.POSITIONAL_OR_KEYWORD if p["type"] in nodes else got.KEYWORD_ONLY
+                assert got.default is inspect.Parameter.empty and got.kind is kind
             else:
                 expected = True if _operations.is_weight(p) else p["default"]
                 kind = got.POSITIONAL_OR_KEYWORD if p["name"] == op["rows"] else got.KEYWORD_ONLY
@@ -170,8 +175,8 @@ def test_communities_runs_leiden_from_its_entry(tmp_path):
 def test_a_value_outside_its_type_or_range_is_refused_before_any_work(small):
     _, path = small
     g = eg.read(path, progress=False)
-    for op in listing():
-        method = getattr(g, op["name"])
+    for op in [*listing(), *listing(queries=True)]:
+        method = functools.partial(getattr(g, op["name"]), **required(g, op), **({} if op["query"] else {"progress": False}))
         for p in op["params"]:
             if p["type"] in ("count", "int", "real"):
                 low, high = p["range"] or (0, None)
@@ -179,17 +184,17 @@ def test_a_value_outside_its_type_or_range_is_refused_before_any_work(small):
                                        high + 1 if high is not None and high < 2**62 else None) if v is not None]
                 for value in outside:
                     with pytest.raises(ValueError, match=re.escape(f"{p['name']}=")):
-                        method(**required(g, op), **{p["name"]: value}, progress=False)
+                        method(**{p["name"]: value})
                 with pytest.raises(ValueError):
-                    method(**required(g, op), **{p["name"]: "1"}, progress=False)
+                    method(**{p["name"]: "1"})
             if p["type"] == "choice" and not _operations.is_weight(p):
                 with pytest.raises(ValueError, match=f"{p['name']} takes"):
-                    method(**required(g, op), **{p["name"]: "none of these"}, progress=False)
+                    method(**{p["name"]: "none of these"})
             if p["type"] == "node":
                 with pytest.raises(eg.UnknownNode):
-                    method(**{**required(g, op), p["name"]: 10**12}, progress=False)
+                    method(**{p["name"]: 10**12})
         with pytest.raises(TypeError):
-            method(**required(g, op), no_such_parameter=1)
+            method(no_such_parameter=1)
 
 
 class _Recorder:
@@ -211,6 +216,7 @@ TOY = {
     "name": "toy",
     "doc": "a toy that scores each node",
     "domain": "nodes",
+    "query": False,
     "params": [
         {"name": "rounds", "type": "count", "choices": [], "column": False, "required": False, "default": 3,
          "doc": "rounds to run", "range": (1, 2**63 - 1), "range_text": "at least 1"},
@@ -275,7 +281,7 @@ NATIVE = {"NativeError", "Graph", "Table", "open", "operations", "process_budget
           "weighted_by",
           "duration", "parse_size", "message", "unkept",
           "budget_above_machine", "budget_on_machine", "nearest", "are_node_types", "is_separator", "is_time_format"}
-NATIVE_GRAPH = {"num_nodes", "num_edges", "directed", "file", "pages", "bytes", "nodes", "node_types", "run", "reading"}
+NATIVE_GRAPH = {"num_nodes", "num_edges", "directed", "file", "pages", "bytes", "nodes", "node_types", "query", "run", "reading"}
 GRAPH = {"num_nodes", "num_edges", "directed", "file", "nodes", "top", "explain"}
 
 
@@ -284,7 +290,7 @@ def test_the_native_module_and_graph_have_no_method_per_operation():
     assert public(dir(_native)) - {"__version__"} == NATIVE
     assert public(dir(_native.Graph)) == NATIVE_GRAPH
     assert public(vars(eg.Graph)) == GRAPH
-    assert public(vars(_operations.Operations)) == {op["name"] for op in listing()}
+    assert public(vars(_operations.Operations)) == {op["name"] for op in [*listing(), *listing(queries=True)]}
 
 
 def _names(tree):
@@ -306,7 +312,7 @@ def _names(tree):
 
 
 def test_the_crate_has_no_code_per_operation():
-    names = {op["name"] for op in listing()}
+    names = {op["name"] for op in [*listing(), *listing(queries=True)]}
     word = re.compile(r"\b(" + "|".join(sorted(names)) + r")\b")
     found = []
     for path in sorted((CRATE / "src").rglob("*.rs")):

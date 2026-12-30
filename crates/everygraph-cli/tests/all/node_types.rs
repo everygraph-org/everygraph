@@ -130,18 +130,24 @@ fn a_file_of_konect_with_two_types_is_read_with_no_option() {
 fn a_long_name_of_a_type_is_shortened_as_an_identifier_is() {
     let long = "member_of_the_national_library_of_the_city_of_rome";
     let types = format!("{long},film");
-    let rows = "0x28c6c06298d514db089934071355e5743bf21d60,1\n";
-    let dir = graph("long", rows, &["--node-types", &types]);
-    let asked = ["run", "pagerank", "g.eg", "--top", "2"];
-    let Some(shown) = in_terminal(&dir, &asked, &[("TERM", "dumb")]) else {
-        return;
-    };
-    let (_, table) = shown.split_once("node_type").expect(&shown);
-    assert!(table.contains("member") && !table.contains(long), "{table}");
-    assert!(
-        table.lines().all(|line| line.chars().count() <= 80),
-        "{table}"
-    );
+    let node = "0x28c6c06298d514db089934071355e5743bf21d60";
+    let dir = graph("long", &format!("{node},1\n"), &["--node-types", &types]);
+    for (asked, first) in [
+        (&["run", "pagerank", "g.eg", "--top", "2"][..], "node_type"),
+        // A row that names two nodes.
+        (&["query", "edges-between", "g.eg", node, "1"], "source"),
+    ] {
+        let Some(shown) = in_terminal(&dir, asked, &[("TERM", "dumb")]) else {
+            return;
+        };
+        let (_, table) = shown.split_once(first).expect(&shown);
+        assert!(table.contains("member") && !table.contains(long), "{table}");
+        assert!(table.contains("film") && table.contains("1d60"), "{table}");
+        assert!(
+            table.lines().all(|line| line.chars().count() <= 80),
+            "{table}"
+        );
+    }
 }
 
 /// A header that a person wrote under `% bip` is no edge, and gives the types where they have its
