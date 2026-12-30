@@ -46,14 +46,14 @@ fn graphs() -> impl Strategy<Value = Model> {
 
 /// Graphs of up to 400 nodes and two hubs, whose lists are longer than a first prefix
 /// and overlap, so that `khop` decodes longer prefixes of a hub whose first neighbours
-/// it has seen.
+/// it has seen, and a search of a hub reads several parts of it.
 fn hub_graphs() -> impl Strategy<Value = Model> {
     (50_u32..400, any::<bool>()).prop_flat_map(|(n, directed)| {
         let row = (0..n, 0..n, 0_u32..4);
         proptest::collection::vec(row, 0..1500).prop_map(move |rows| {
             let rows: Vec<_> = rows
                 .into_iter()
-                .map(|(s, d, hub)| (if hub < 2 { hub } else { s }, d, 1.0, 0))
+                .map(|(s, d, hub)| (if hub < 2 { hub } else { s }, d, f64::from(d), i64::from(s)))
                 .collect();
             Model::new(n, directed, &rows)
         })
@@ -435,6 +435,23 @@ proptest! {
             b: b.iter().map(|x| x % n).collect(),
             limit,
         };
+        let f = Fixture::new(m);
+        prop_assert_eq!(on_every_source(&f, &q), pairs_of(&f.model, &q));
+    }
+
+    #[test]
+    fn pairs_on_hubs_follow_the_model(
+        m in hub_graphs(),
+        a in proptest::collection::vec(any::<u32>(), 0..200),
+        b in proptest::collection::vec(any::<u32>(), 0..200),
+        (x, y) in (0_u32..3, 0_u32..3),
+        limit in 1_u64..400,
+    ) {
+        let n = m.n;
+        let nodes = |hub: u32, more: &[u32]| {
+            std::iter::once(hub).chain(more.iter().map(|x| x % n)).collect()
+        };
+        let q = Pairs { a: nodes(x, &a), b: nodes(y, &b), limit };
         let f = Fixture::new(m);
         prop_assert_eq!(on_every_source(&f, &q), pairs_of(&f.model, &q));
     }

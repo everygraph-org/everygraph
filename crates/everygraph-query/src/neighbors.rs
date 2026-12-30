@@ -2,6 +2,8 @@
 
 //! `neighbors`, `degrees` and `has_edge` (`docs/api-sketch.md` § 3.2).
 
+use std::ops::ControlFlow;
+
 use everygraph_core::{Memory, SegVec, widen};
 use everygraph_kernels::edge_map::Source;
 
@@ -316,8 +318,8 @@ impl<S: Source> Reader<'_, '_, S> {
     }
 
     /// Whether `source` has an edge to `target` (either way on an undirected graph);
-    /// `has_edge(a, a)` is true exactly when `a` has a kept loop. Reads the shorter of
-    /// the two lists that can tell.
+    /// `has_edge(a, a)` is true exactly when `a` has a kept loop. Looks in the shorter
+    /// of the two lists that can tell.
     ///
     /// # Errors
     ///
@@ -360,8 +362,12 @@ impl<S: Source> Reader<'_, '_, S> {
         let mut out = column(&self.memory, sources.len())?;
         for (&a, &b) in sources.iter().zip(targets) {
             let (read, find, direction) = self.side_for(a, b);
-            let (_, list) = self.list(read, direction)?;
-            out.try_push(list.binary_search(&find).is_ok())?;
+            let mut has = false;
+            self.search(read, direction, &[find], Shape::default(), |_, _| {
+                has = true;
+                Ok(ControlFlow::Break(()))
+            })?;
+            out.try_push(has)?;
         }
         Ok(out)
     }

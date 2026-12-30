@@ -2,6 +2,8 @@
 
 //! `common_neighbors` and `edges_between` (`docs/api-sketch.md` § 3.2).
 
+use std::ops::ControlFlow;
+
 use everygraph_core::{Memory, SegVec, usize_of, widen};
 use everygraph_kernels::edge_map::{Source, one_segment, one_segment_mut};
 
@@ -34,7 +36,9 @@ fn cut_at(limit: u64, rows: usize) -> Option<Truncated> {
 
 impl<S: Source> Reader<'_, '_, S> {
     /// The neighbours that `a` and `b` share in the undirected projection, in graph
-    /// order, at most `limit`; never `a` or `b` themselves.
+    /// order, at most `limit`; never `a` or `b` themselves. The shorter list is looked up in
+    /// the longer one, so a hub costs no more than a search in its list for each neighbour of
+    /// the other node, and where its list is decoded, that up to the last of them.
     ///
     /// # Errors
     ///
@@ -46,12 +50,43 @@ impl<S: Source> Reader<'_, '_, S> {
         let g = self.graph;
         let (a, b) = (g.node(a)?, g.node(b)?);
         let direction = g.lists(Direction::Both)?;
-        let (da, db) = (g.degree(a, direction), g.degree(b, direction));
-        let rows = u64::from(da.min(db)).min(limit);
-        // A row: the neighbour (4 bytes) and its events from each side (8 + 8).
-        let state = 12 * u64::from(da) + 20 * rows;
-        self.admit(state, direction, u64::from(da.max(db)), u64::MAX)?;
+        // The shorter list is looked up in the longer one.
+        let (short, long, swapped) = if g.degree(b, direction) < g.degree(a, direction) {
+            (b, a, true)
+        } else {
+            (a, b, false)
+        };
+        let few = g.degree(short, direction);
+        let rows = u64::from(few).min(limit);
+        // A neighbour of `short` (4 bytes), its events there and with `long` (8 + 8); a row has
+        // the same.
+        let state = 20 * (u64::from(few) + rows);
+        let longest = u64::from(g.degree(long, direction));
+        self.admit(state, direction, longest, u64::MAX)?;
         let memory = self.memory.clone();
+        let mut near = column(&memory, usize_of(few))?;
+        let mut events: SegVec<u64> = column(&memory, usize_of(few))?;
+        self.gather(
+            short,
+            direction,
+            usize::MAX,
+            Shape::default(),
+            |u, value| {
+                // Neither of the two is a neighbour that they share.
+                if u != a && u != b {
+                    near.try_push(u)?;
+                    events.try_push(value.edges)?;
+                }
+                Ok(())
+            },
+        )?;
+        let near = one_segment(&near)?;
+        let mut shared: SegVec<u64> = SegVec::new(&memory, "point query rows");
+        shared.try_resize(near.len(), 0)?;
+        self.search(long, direction, near, Shape::default(), |i, value| {
+            shared[i] += value.edges;
+            Ok(ControlFlow::Continue(()))
+        })?;
         let rows = usize::try_from(rows).unwrap_or(usize::MAX);
         let mut out = Common {
             neighbor: column(&memory, rows)?,
@@ -59,60 +94,19 @@ impl<S: Source> Reader<'_, '_, S> {
             edges_b: column(&memory, rows)?,
             truncated: None,
         };
-        let (mut near, mut events) = (
-            column(&memory, usize_of(da))?,
-            SegVec::new(&memory, "point query rows"),
-        );
-        let mut cut = false;
-        let mut keep = |u, x, y, out: &mut Common| -> Result<(), QueryError> {
-            if u == a || u == b {
-                return Ok(());
-            }
+        for (i, &u) in near.iter().enumerate().filter(|&(i, _)| shared[i] > 0) {
             if out.neighbor.len() == k {
-                cut = true;
-                return Ok(());
+                out.truncated = cut_at(limit, k);
+                break;
             }
+            let (of_a, of_b) = if swapped {
+                (shared[i], events[i])
+            } else {
+                (events[i], shared[i])
+            };
             out.neighbor.try_push(u)?;
-            out.edges_a.try_push(x)?;
-            Ok(out.edges_b.try_push(y)?)
-        };
-        if direction == Direction::Out {
-            // One adjacency: the two lists, merged as slices.
-            let (first_a, list) = self.list(a, direction)?;
-            near.try_extend_from_slice(list)?;
-            let near = one_segment(&near)?;
-            let (first_b, list) = self.list(b, direction)?;
-            let mut i = 0;
-            for (e, &u) in (first_b..).zip(list) {
-                while near.get(i).is_some_and(|&x| x < u) {
-                    i += 1;
-                }
-                if near.get(i) == Some(&u) {
-                    let x = g.value(false, first_a + widen(i), Shape::default())?.edges;
-                    let y = g.value(false, e, Shape::default())?.edges;
-                    keep(u, x, y, &mut out)?;
-                }
-            }
-        } else {
-            events.try_reserve(usize_of(da))?;
-            self.gather(a, direction, usize::MAX, Shape::default(), |u, value| {
-                near.try_push(u)?;
-                Ok(events.try_push(value.edges)?)
-            })?;
-            let (near, events) = (one_segment(&near)?, one_segment(&events)?);
-            let mut i = 0;
-            self.gather(b, direction, usize::MAX, Shape::default(), |u, value| {
-                while near.get(i).is_some_and(|&x| x < u) {
-                    i += 1;
-                }
-                if near.get(i) == Some(&u) {
-                    keep(u, events[i], value.edges, &mut out)?;
-                }
-                Ok(())
-            })?;
-        }
-        if cut {
-            out.truncated = cut_at(limit, out.neighbor.len());
+            out.edges_a.try_push(of_a)?;
+            out.edges_b.try_push(of_b)?;
         }
         Ok(out)
     }
@@ -137,11 +131,13 @@ impl<S: Source> Reader<'_, '_, S> {
         for &v in a.iter().chain(b) {
             g.node(v)?;
         }
-        let sets = 8 * widen(a.len() + b.len());
+        // The two sets, and the nodes of either.
+        let given = widen(a.len() + b.len());
+        let sets = 8 * given;
         let (mut rows, mut longest) = (0_u64, 0);
         for &v in a.iter().chain(b) {
             let d = g.degree(v, Direction::Out);
-            rows = rows.saturating_add(u64::from(d));
+            rows = rows.saturating_add(u64::from(d).min(given));
             longest = longest.max(d);
         }
         let rows = rows.min(limit);
@@ -152,41 +148,46 @@ impl<S: Source> Reader<'_, '_, S> {
             u64::from(longest),
             u64::MAX,
         )?;
-        let (a, b) = (sorted(&self.memory, a)?, sorted(&self.memory, b)?);
-        let (a, b) = (one_segment(&a)?, one_segment(&b)?);
+        let memory = self.memory.clone();
+        let either = sorted(&memory, a, b)?;
+        let (a, b) = (sorted(&memory, a, &[])?, sorted(&memory, b, &[])?);
+        let (a, b, either) = (one_segment(&a)?, one_segment(&b)?, one_segment(&either)?);
         let has = |set: &[u32], v: u32| set.binary_search(&v).is_ok();
-        let mut out = EdgeRows::new(&self.memory, shape, usize::try_from(rows).unwrap_or(0))?;
-        let (mut i, mut j) = (0, 0);
-        while i < a.len() || j < b.len() {
-            let u = a
-                .get(i)
-                .copied()
-                .unwrap_or(u32::MAX)
-                .min(b.get(j).copied().unwrap_or(u32::MAX));
-            let (in_a, in_b) = (a.get(i) == Some(&u), b.get(j) == Some(&u));
-            i += usize::from(in_a);
-            j += usize::from(in_b);
-            let (first, list) = self.list(u, Direction::Out)?;
-            for (e, &t) in (first..).zip(list) {
-                let keep = (in_a && has(b, t)) || (in_b && has(a, t));
-                if !keep || (!g.is_directed() && t < u) {
-                    continue;
-                }
+        let mut out = EdgeRows::new(&memory, shape, usize::try_from(rows).unwrap_or(0))?;
+        for &u in either {
+            let others = match (has(a, u), has(b, u)) {
+                (true, true) => either,
+                (true, false) => b,
+                _ => a,
+            };
+            // A pair of an undirected graph is in two lists: it is taken from its first node's.
+            let from = match g.is_directed() {
+                true => 0,
+                false => others.partition_point(|&t| t < u),
+            };
+            let others = &others[from..];
+            self.search(u, Direction::Out, others, shape, |i, value| {
                 if out.len() == k {
                     out.truncated = cut_at(limit, k);
-                    return Ok(out);
+                    return Ok(ControlFlow::Break(()));
                 }
-                out.push(u, t, g.value(false, e, shape)?)?;
+                out.push(u, others[i], value)?;
+                Ok(ControlFlow::Continue(()))
+            })?;
+            if out.truncated.is_some() {
+                break;
             }
         }
         Ok(out)
     }
 }
 
-/// `nodes`, sorted, each once.
-fn sorted(memory: &Memory, nodes: &[u32]) -> Result<SegVec<u32>, QueryError> {
+/// The nodes of `one` and of `other`, sorted, each once.
+fn sorted(memory: &Memory, one: &[u32], other: &[u32]) -> Result<SegVec<u32>, QueryError> {
     let mut set = SegVec::new(memory, "point query sets");
-    set.try_extend_from_slice(nodes)?;
+    set.try_reserve(one.len() + other.len())?;
+    set.try_extend_from_slice(one)?;
+    set.try_extend_from_slice(other)?;
     let s = one_segment_mut(&mut set)?;
     s.sort_unstable();
     let mut len = 0;

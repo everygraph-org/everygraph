@@ -314,13 +314,6 @@ impl<'a, S: Source> QueryGraph<'a, S> {
         columns.weight.map_or(0.0, |w| w[index(e)])
     }
 
-    /// The value of entry `e` of the out-lists (`inn` false) or the in-lists.
-    pub(crate) fn value(&self, inn: bool, e: u64, want: Shape) -> Result<Value, QueryError> {
-        let side = if inn { self.inn.as_ref() } else { None };
-        side.map_or(&self.out.columns, |s| &s.columns)
-            .value(e, want)
-    }
-
     /// The checked node `v`.
     pub(crate) fn node(&self, v: u32) -> Result<u32, QueryError> {
         if v < self.nodes() {
@@ -510,6 +503,31 @@ impl<S: Source> Reader<'_, '_, S> {
         }
     }
 
+    /// Calls `f(i, value)` for each node `targets[i]` that is in the list of `v` in
+    /// `direction`, with the value of its entry there; under `Both` for its entry in each of
+    /// the two lists, the out-list first. The targets rise, each once. The shorter of a list
+    /// and the targets is looked up in the other ([`common`]), and the list is read in parts,
+    /// only as far as the last target.
+    pub(crate) fn search(
+        &mut self,
+        v: u32,
+        direction: Direction,
+        targets: &[u32],
+        want: Shape,
+        mut f: impl FnMut(usize, Value) -> Result<ControlFlow<()>, QueryError>,
+    ) -> Result<(), QueryError> {
+        let g = self.graph;
+        if direction != Direction::In {
+            search_one(&g.out, &mut self.out, v, targets, want, &mut f)?;
+        }
+        if direction != Direction::Out {
+            let inn = g.inn.as_ref().zip(self.inn.as_mut());
+            let (inn, reader) = inn.ok_or(QueryError::Unsupported(NO_IN_LISTS))?;
+            search_one(inn, reader, v, targets, want, &mut f)?;
+        }
+        Ok(())
+    }
+
     /// The first entry and the whole list of `v` in `direction`, `Out` or `In`.
     pub(crate) fn list(
         &mut self,
@@ -592,6 +610,90 @@ fn walk_one<S: Source, B>(
             }
         }
     }
+}
+
+/// The entries of the first part of a list that is searched: a smaller part costs about the
+/// same.
+const FIRST_PART: usize = 128;
+
+/// [`Reader::search`] on one adjacency.
+fn search_one<S: Source>(
+    side: &Side<'_, S>,
+    reader: &mut S::Reader,
+    v: u32,
+    mut targets: &[u32],
+    want: Shape,
+    f: &mut impl FnMut(usize, Value) -> Result<ControlFlow<()>, QueryError>,
+) -> Result<(), QueryError> {
+    let mut parts = Parts::new(side.lists, v, FIRST_PART);
+    let (mut entry, mut before) = (side.lists.entry_offset(v), 0);
+    while !targets.is_empty() {
+        let part = parts.next(side.lists, reader)?;
+        if part.is_empty() {
+            break;
+        }
+        let mut done = false;
+        let passed = common(part, targets, |i, j| {
+            let value = side.columns.value(entry + widen(i), want)?;
+            let flow = f(before + j, value)?;
+            done = flow.is_break();
+            Ok::<_, QueryError>(flow)
+        })?;
+        if done {
+            break;
+        }
+        targets = &targets[passed..];
+        before += passed;
+        entry += widen(part.len());
+    }
+    Ok(())
+}
+
+/// Calls `f(i, j)` for each `list[i] == targets[j]`, in order, until it breaks. Both rise,
+/// each value once. Returns the targets that are at or below the last of `list`. Each step
+/// passes over what is smaller by [`gallop`], so that the cost is that of the shorter one
+/// times a search in the longer.
+fn common<E>(
+    list: &[u32],
+    targets: &[u32],
+    mut f: impl FnMut(usize, usize) -> Result<ControlFlow<()>, E>,
+) -> Result<usize, E> {
+    let (mut i, mut j) = (0, 0);
+    while let Some(&t) = targets.get(j) {
+        i = gallop(i, list.len(), |i| list[i] < t);
+        match list.get(i) {
+            None => break,
+            Some(&u) if u == t => {
+                if f(i, j)?.is_break() {
+                    break;
+                }
+                (i, j) = (i + 1, j + 1);
+            }
+            Some(&u) => j = gallop(j, targets.len(), |j| targets[j] < u),
+        }
+    }
+    Ok(j)
+}
+
+/// The first of `from..len` that is not `less`, or `len`; `less` holds up to one place and not
+/// after it. It looks 1, 2, 4, … places on, then between the last two: twice the logarithm of
+/// the way that it goes.
+fn gallop(from: usize, len: usize, less: impl Fn(usize) -> bool) -> usize {
+    let (mut low, mut step) = (from, 1);
+    while low < len && less((low + step - 1).min(len - 1)) {
+        low = (low + step).min(len);
+        step = step.saturating_mul(2);
+    }
+    let mut high = (low + step - 1).min(len);
+    while low < high {
+        let middle = low + (high - low) / 2;
+        if less(middle) {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    low
 }
 
 /// The list of one node, read in parts by `Source::list_part`: the first `first`
@@ -680,5 +782,53 @@ impl Iterator for Union<'_> {
         self.j += usize::from(j.is_some());
         let j = j.filter(|_| u != self.v || i.is_none());
         Some((u, i, j))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::convert::Infallible;
+
+    use super::*;
+
+    /// A search finds the first place that is not less, wherever it starts, in about twice the
+    /// logarithm of the way: a few nodes are looked up in a list of a million at the cost of the
+    /// few.
+    #[test]
+    fn a_search_costs_the_logarithm_of_its_way() {
+        for len in [0, 1, 2, 3, 7, 8, 9, 100] {
+            for from in 0..=len {
+                for to in from..=len {
+                    let looks = Cell::new(0_u32);
+                    let less = |i: usize| {
+                        assert!((from..len).contains(&i), "{i} of {from}..{len}");
+                        looks.set(looks.get() + 1);
+                        i < to
+                    };
+                    assert_eq!(gallop(from, len, less), to, "{from}..{len}");
+                    assert!(looks.get() <= 2 * (to - from + 1).ilog2() + 2);
+                }
+            }
+        }
+    }
+
+    /// The common values of two lists are found with their places, and the targets that a part
+    /// passed are not looked up again in the next one.
+    #[test]
+    fn common_values_are_found_part_by_part() {
+        let list: Vec<u32> = (0..1000).map(|i| 3 * i).collect();
+        let targets = [0, 1, 3, 4, 299, 300, 301, 2996, 2997, 3000];
+        for part in [1, 7, 100, 1000] {
+            let (mut found, mut passed) = (Vec::new(), 0);
+            for (k, part_of) in list.chunks(part).enumerate() {
+                let next = common(part_of, &targets[passed..], |i, j| {
+                    found.push((k * part + i, passed + j));
+                    Ok::<_, Infallible>(ControlFlow::Continue(()))
+                });
+                passed += next.unwrap();
+            }
+            assert_eq!(found, [(0, 0), (1, 2), (100, 5), (999, 8)], "{part}");
+        }
     }
 }
