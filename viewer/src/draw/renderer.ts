@@ -15,7 +15,7 @@ export type Rgb = readonly [red: number, green: number, blue: number];
 export interface Colours {
   readonly canvas: Rgb;
   readonly ink: Rgb;
-  /** The nine hues of the regions, and the grey. */
+  /** The nine hues of the regions and the grey, the five steps of a number, and what has no value. */
   readonly regions: readonly Rgb[];
   /** How much nearer to the canvas each deeper region is. */
   readonly deepen: number;
@@ -30,6 +30,10 @@ export interface Frame {
   readonly rings: Rings;
   /** The lines that are lit with it, above every disc; null for none. */
   readonly lit: Lines | null;
+  /** The depth from which each deeper region is nearer to the canvas; null where none is. */
+  readonly level: number | null;
+  /** The part of its colour that a closed disc has inside. */
+  readonly tint: number;
   /** No line has less ink. */
   readonly leastInk: number;
   /** The discs of regions and the lines at half the size, and the first nodes alone. */
@@ -238,7 +242,7 @@ export class Renderer {
   }
 
   /** Makes a program the current one, with the view and the colours, of which it takes what it has. */
-  #use({ program, at }: Program, { camera, size, colours }: Frame, ratio: number): void {
+  #use({ program, at }: Program, { camera, size, colours, level, tint }: Frame, ratio: number): void {
     const gl = this.#gl;
     const [x, y] = [Math.fround(camera.x), Math.fround(camera.y)];
     gl.useProgram(program);
@@ -250,7 +254,8 @@ export class Renderer {
     gl.uniform1f(at("u_ratio"), ratio);
     gl.uniform3fv(at("u_colours"), colours.regions.flat());
     gl.uniform3fv(at("u_canvas"), colours.canvas);
-    gl.uniform1f(at("u_deepen"), colours.deepen);
+    gl.uniform2f(at("u_deepen"), level === null ? 0 : colours.deepen, level ?? 0);
+    gl.uniform1f(at("u_tint"), tint);
   }
 
   /** Points an attribute at a channel, from its value `from` on, one for each instance. */

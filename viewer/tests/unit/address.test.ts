@@ -3,14 +3,15 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { idOf } from "../../src/page/state.ts";
+import type { MapHandle } from "../../src/core/map.ts";
+import { coloured, idOf, writtenColour } from "../../src/page/state.ts";
 import type { About } from "../../src/source/source.ts";
 import { readAddress, writeAddress, type Address } from "../../src/view/address.ts";
 import { clean, only, resolved, toggled, without, type Clause, type Span } from "../../src/view/selection.ts";
 import type { Entity } from "../../src/view/view.ts";
-import { sentenceOf, severalOf, type Called } from "../../src/words.ts";
+import { NOTICE, sentenceOf, severalOf, type Called } from "../../src/words.ts";
 
-const NONE: Address = { of: null, view: null, clauses: [], links: "automatic" };
+const NONE: Address = { of: null, view: null, clauses: [], links: "automatic", colour: 1 };
 
 test("a link has each clause in its order, and is read as it was written", () => {
   for (const [text, clauses] of [
@@ -23,10 +24,26 @@ test("a link has each clause in its order, and is read as it was written", () =>
     assert.equal(writeAddress(address), text);
     assert.deepEqual(readAddress(text), address);
   }
-  const all: Address = { of: "0badf00d", view: { x: 0.25, y: 0.625, zoom: 3.5 }, clauses: [{ key: "5", join: "or" }], links: "none" };
+  const all: Address = { of: "0badf00d", view: { x: 0.25, y: 0.625, zoom: 3.5 }, clauses: [{ key: "5", join: "or" }], links: "none", colour: "a & b = c #é" };
   assert.deepEqual(readAddress(writeAddress(all)), all);
   assert.equal(writeAddress(NONE), "");
   assert.equal(writeAddress({ ...NONE, of: "0badf00d", links: "selection" }), "links=selection");
+  for (const [text, colour] of [["level=2", 2], ["layer=2", "2"], ["layer=a%20%26%20b", "a & b"], ["layer=", ""]] as const) {
+    assert.equal(writeAddress({ ...NONE, of: "0badf00d", colour }), text);
+    assert.equal(readAddress(text).colour, colour);
+  }
+  assert.equal(readAddress("level=1").colour, 1);
+});
+
+test("a layer comes back from what an address calls it, whatever the titles are, and a colour that the map has not is that of the groups", () => {
+  // Two layers have one title, and a third one has the name of the second as its title.
+  const layers = new Map([["l1", { title: "risk" }], ["l2", { title: "risk" }], ["l3", { title: "l2" }], ["l4", { title: "l4" }], ["l5", { title: "age" }]]);
+  const map = { source: { about: { metadata: { layers, levels: [{}, {}] } } } } as unknown as MapHandle;
+  for (const colour of [...layers.keys(), 1, 2]) assert.deepEqual(coloured(map, writtenColour(map, colour)), { colour, notice: null });
+  assert.deepEqual([...layers.keys()].map((name) => writtenColour(map, name)), ["risk", "l2", "l3", "l4", "age"]);
+  for (const colour of [0, 1.5, 3, "speed"]) assert.deepEqual(coloured(map, colour), { colour: 1, notice: NOTICE.noColour });
+  // Why the rest of a link does not hold says more.
+  assert.equal(coloured(map, 3, NOTICE.otherMap).notice, NOTICE.otherMap);
 });
 
 test("a view in a link is that of the screen to a tenth of a pixel, at every zoom", () => {

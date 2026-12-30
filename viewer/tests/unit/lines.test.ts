@@ -519,6 +519,34 @@ test("a far view reads nothing of what is in closed regions, and a band that gav
   assert.ok(seen.slice(gone).every(({ isBand }) => !isBand), JSON.stringify(seen.slice(gone)));
 });
 
+test("a pointer that comes and goes while the lines and the colours load takes nothing from them", async () => {
+  const [{ source }, tile] = [graphSource(twoOf30), graphTile(twoOf30)];
+  /** What is there when no more is waited for. */
+  const whole = async (between: (layer: LineLayer) => void): Promise<{ lines: readonly Line[]; colours: unknown }> => {
+    let told = Promise.withResolvers<void>();
+    const layer = everyLine(source, () => told.resolve());
+    for (;;) {
+      const [{ lines }, colours] = [layer.of({ tiles: [tile], zoom: 6, area: ALL }), layer.painted(tile, 2)];
+      between(layer);
+      if (layer.isSettled) {
+        layer.stop();
+        return { lines, colours };
+      }
+      await told.promise;
+      told = Promise.withResolvers();
+    }
+  };
+  const calm = await whole(() => {});
+  assert.ok(calm.lines.length > 100 && calm.colours !== undefined);
+  assert.deepEqual(await whole((layer) => {
+    for (const what of [{ kind: "region", id: 1 }, null] as const) {
+      layer.begin();
+      layer.lit(what, ALL, 6);
+      layer.sweep(false);
+    }
+  }), calm);
+});
+
 test("what is outside the area of the view has the lines that are known, and nothing is read for it", async () => {
   const { source, asked } = graphSource(twoOf30);
   let told = Promise.withResolvers<void>();

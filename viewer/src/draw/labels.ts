@@ -27,6 +27,8 @@ export interface LabelPlace extends Box {
   readonly stand: Look["stand"];
   /** What it says: its name, and the count. */
   readonly says: readonly string[];
+  /** These as they are written: each by the middle of its base line. */
+  readonly lines: readonly { readonly text: string; readonly font: string; readonly isSoft: boolean; readonly x: number; readonly y: number; readonly width: number }[];
   /** A node's name, over its disc and maybe others. */
   readonly isOnBox: boolean;
   readonly part: number;
@@ -146,10 +148,10 @@ export class Labels {
       const [x, y] = toScreen(camera, size, label.x, label.y);
       const r = label.r * k;
       if (part === 0 || y + Math.max(r, NODE_PX) + 2 * LINE_PX < 0 || y - r - 2 * LINE_PX > size.height) continue;
-      const [font, colour] = isNode ? [style.node, style.soft] : [style.name, style.ink];
+      const font = isNode ? style.node : style.name;
       const texts = [
-        { text: name, font: isFigure(name) ? style.figure : font, colour, wide: 0 },
-        ...(count === null ? [] : [{ text: count, font: style.figure, colour: style.soft, wide: 0 }]),
+        { text: name, font: isFigure(name) ? style.figure : font, isSoft: isNode, wide: 0 },
+        ...(count === null ? [] : [{ text: count, font: style.figure, isSoft: true, wide: 0 }]),
       ];
       for (const [i, text] of texts.entries()) text.wide = widthOf(on, text.font, text.text, i > 0);
       const wides = texts.map(({ wide }) => wide);
@@ -174,13 +176,16 @@ export class Labels {
       on.lineWidth = 3;
       on.strokeStyle = style.canvas;
       let left = place.left;
-      for (const [i, { text, font, colour, wide }] of texts.entries()) {
-        const at = [isRow ? left + wide / 2 : x, top + (isRow ? 1 : i + 1) * LINE_PX - 3] as const;
-        on.font = font;
-        on.strokeText(text, ...at, wide);
-        on.fillStyle = colour;
-        on.fillText(text, ...at, wide);
+      const lines = texts.map(({ text, font, isSoft, wide }, i) => {
+        const line = { text, font, isSoft, x: isRow ? left + wide / 2 : x, y: top + (isRow ? 1 : i + 1) * LINE_PX - 3, width: wide };
         left += wide + BESIDE_PX;
+        return line;
+      });
+      for (const { text, font, isSoft, x, y, width } of lines) {
+        on.font = font;
+        on.strokeText(text, x, y, width);
+        on.fillStyle = isSoft ? style.soft : style.ink;
+        on.fillText(text, x, y, width);
       }
       const isOnBox = isNode && stand === "middle";
       if (isOnBox && under?.kind === "node" && under.id !== label.id) {
@@ -194,7 +199,7 @@ export class Labels {
         on.fill();
         on.restore();
       }
-      drawn.push({ label, stand, says: texts.map(({ text }) => text), isOnBox, ...place, part });
+      drawn.push({ label, stand, says: texts.map(({ text }) => text), lines, isOnBox, ...place, part });
     }
     on.globalAlpha = 1;
     for (const { left, top, width, height, text } of plates) {

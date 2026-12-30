@@ -61,6 +61,8 @@ export const SMALL = (n: number): string => COUNT(n, "small group", "small group
 export const GROUPS = (n: number): string => COUNT(n, "group", "groups");
 export const LINKS = (n: LinkCount): string => COUNT(n, "link", "links");
 export const NODES = (n: number | bigint): string => COUNT(n, "node", "nodes");
+/** Of both kinds together. */
+const THINGS = (groups: number, nodes: number): string => (nodes === 0 ? GROUPS(groups) : groups === 0 ? NODES(nodes) : `${written(groups + nodes)} groups and nodes`);
 /** What stands for it in a list, at the border and on the way to it. */
 export function nameOf({ kind, id, name, groups, nodes }: Called, isShort = false): string {
   if (name !== null) return isolated(isShort ? short(name) : name);
@@ -144,16 +146,71 @@ export const CAPTION = {
   selected: (called: Pick<Called, "kind" | "groups">): string => `One ${called.kind === "small" ? `circle of ${SMALL(called.groups)}` : called.kind === "ungrouped" ? "circle of nodes in no group" : called.kind} selected`,
   several: (what: string, nodes: number): string => `${capital(what)} selected: ${NODES(nodes)}`,
   /** What the two parts of a label are; a group can have a name that a user gave it. */
-  label: (isGiven: boolean): string => `bold: ${isGiven ? "the name of the group, or of its main node" : "the main node of the group"} · light: how many nodes it has`,
+  label: (isGiven: boolean): string => `a label: ${isGiven ? "the name of the group, or of its main node" : "the main node of the group"}, then how many nodes it has`,
   leaving: (amount: string, isOne: boolean): string => `: ${amount} ${isOne ? "leaves" : "leave"} it`,
   both: (out: string, into: string): string => `: ${out} out of it and ${into} into it`,
   outside: ", outside the view",
-  here: (amount: string, isOne: boolean, things: number): string => `${amount} ${isOne ? "goes" : "go"} to ${COUNT(things, "thing", "things")} on the screen`,
-  hereBoth: (amount: string, isOne: boolean, things: number): string => `${amount} ${isOne ? "joins" : "join"} it to ${COUNT(things, "thing", "things")} on the screen`,
+  here: (amount: string, isOne: boolean, groups: number, nodes: number): string => `${amount} ${isOne ? "goes" : "go"} to ${THINGS(groups, nodes)} on the screen`,
+  hereBoth: (amount: string, isOne: boolean, groups: number, nodes: number): string => `${amount} ${isOne ? "joins" : "join"} it to ${THINGS(groups, nodes)} on the screen`,
   markers: (n: number, amount: string): string => `${COUNT(n, "marker", "markers")} on the border ${n === 1 ? "holds" : "hold"} ${amount} more`,
   listed: (amount: string): string => `the panel lists the other ${amount}`,
+  /** The same in a figure, which has no panel. */
+  notDrawn: (amount: string): string => `the other ${amount} not drawn`,
   unlisted: (amount: string): string => `${amount} not listed`,
   failed: "a part of the map could not be loaded",
+  /** What the colours are of. */
+  level: (level: number): string => `colour: the groups ${level === 1 ? "at the top" : `of level ${level}`}`,
+  layer: ({ title, legend }: LayerSaid): string => `colour: ${isolated(title)}, ${legend === undefined ? "the mean of a circle" : "that of most nodes of a circle"}`,
+};
+
+/** What a word needs of a layer of values. */
+export interface LayerSaid {
+  readonly title: string;
+  readonly unit?: string;
+  readonly scale?: number;
+  /** Of a layer of kinds, these; without it the values are numbers. */
+  readonly legend?: readonly string[];
+}
+type Amount = number | bigint;
+/** A value of a layer of numbers, with its unit if it stands alone. */
+export const valueOf = ({ unit, scale }: LayerSaid, value: Amount, isAlone = false): string =>
+  writtenAmount(value, scale) + (isAlone && unit !== undefined && unit !== "" ? ` ${isolated(unit)}` : "");
+/** The mean of `count` values: exact where it is one that the layer can have. */
+export function meanOf(layer: LayerSaid, sum: Amount, count: number, isAlone = false): string {
+  const isExact = typeof sum === "bigint" && sum % BigInt(count) === 0n;
+  return valueOf(isExact ? layer : { ...layer, scale: 0 }, isExact ? sum / BigInt(count) : Number(sum) / count / 10 ** (layer.scale ?? 0), isAlone);
+}
+
+/** What the key of the colours says, and the choice of them. */
+export const COLOUR = {
+  choice: "Colour of the map",
+  level: (level: number): string => (level === 1 ? "Colour: groups" : `Colour: level ${level}`),
+  layer: (title: string): string => `Colour: ${isolated(title)}`,
+  title: "Colour",
+  ofLevel: (level: number): string => (level === 1
+    ? "Each group at the top has a colour, and all that is in it has the same one. Two groups can share a colour, but not two that touch. Grey stands for what is in no group, or in many small ones."
+    : `Each group of level ${level} has a colour, and all that is in it has the same one. Two that touch inside one group have two colours. What is above that level is grey.`),
+  ofKinds: "A circle has the colour of the kind that most of its nodes have.",
+  ofNumbers: "A circle has the colour of the mean of its nodes.",
+  approximate: "Its statistics are not exact.",
+  /** From a value to the last one before the next step; of a number that is rounded there is none, and the last step has no end. */
+  step(layer: LayerSaid, from: Amount, until: Amount | null): string {
+    if (until === null) return `from ${valueOf(layer, from)}`;
+    if (typeof until === "number") return `${valueOf(layer, from)} to under ${valueOf(layer, until)}`;
+    return until - 1n === from ? valueOf(layer, from) : `${valueOf(layer, from)} to ${valueOf(layer, until - 1n)}`;
+  },
+  /** Of the kinds after the ninth. */
+  others: (n: number): string => `${written(n)} other kinds`,
+  /** A kind that is the empty text. */
+  noName: "(empty)",
+  none: "no value",
+  value: "Value",
+  mean: "Mean",
+  least: "Least",
+  largest: "Largest",
+  most: "Most nodes are in",
+  ofCircle: (mean: string): string => `mean ${mean}`,
+  mostly: (kind: string, part: string): string => `${part} ${kind}`,
 };
 
 type Kind = { readonly kind: string; readonly column?: string };
@@ -180,14 +237,64 @@ export const BAR = {
   choices: { automatic: "Links: automatic", selection: "Links: selection", none: "Links: none" },
 };
 
+/** The button that saves the view, and what the figure says around it. */
+export const FIGURE = {
+  save: "Save",
+  about: "Save this view as a figure",
+  kinds: { png: "PNG, a picture", svg: "SVG, a drawing" },
+  file: (name: string, kind: string): string => `${name.replace(/[^\p{L}\p{M}\p{N}._-]+/gu, "-").replace(/^[-.]+|-+$/g, "").slice(0, 60) || "everygraph"}-map.${kind}`,
+  /** Of which nodes the counts of the key are. */
+  key: (title: string, unit: string | undefined, isSelection: boolean): string => `${title}${unit === undefined || unit === "" ? "" : ` (${isolated(unit)})`}, nodes of ${isSelection ? "what is selected" : "the whole map"}:`,
+  /** Only the circles beside each other can be measured with one scale; null for those at the top. */
+  scale: (around: Called | null): string => `Size of the groups ${around === null ? "at the top" : `in ${said(around)}`}:`,
+};
+
 /** What the map itself says to who cannot see it, or sees a part of it. */
-export const MAP = "Map. The arrows move through its groups and nodes, Enter selects, plus and minus zoom, 0 shows the whole graph";
-/** The tag beside a thing: its name, how many nodes it has, and its place among its siblings. */
-export function tagOf(called: Called, place: { readonly rank: number; readonly of: number } | null): string {
+export const MAP = (hasNames: boolean): string =>
+  `Map. The arrows move through its groups and nodes, Enter selects, plus and minus zoom, 0 shows the whole graph${hasNames ? ", slash finds by a name" : ""}`;
+
+type Named = readonly ("groups" | "nodes")[];
+/** A group that has the name of its main node. */
+export interface NamedBy {
+  readonly nodes: number;
+}
+/** Where a hit is, and what there is to say of it. */
+export interface WhereSaid {
+  /** What a node is called in general, null for a group. */
+  readonly type: string | null;
+  readonly names: NamedBy | null;
+  /** The names of the groups around it, the outermost first. */
+  readonly around: readonly string[];
+  readonly isDrawn: boolean;
+  readonly isSelected: boolean;
+}
+/** What the search says. */
+export const FIND = {
+  field: (named: Named): string => (named.includes("nodes") ? "Find a group or a node" : "Find a group"),
+  hits: "Found",
+  node: "node",
+  where({ type, names, around, isDrawn, isSelected }: WhereSaid): string {
+    const [first, ...inner] = around;
+    // Of a long way the ends tell the most.
+    const way = first === undefined ? "at the top" : `in ${(inner.length > 2 ? [first, "…", inner.at(-1)!] : around).join(" › ")}`;
+    return [
+      ...(isSelected ? ["selected"] : []), ...(type === null ? [] : [type]), ...(names === null ? [] : [`names its group of ${NODES(names.nodes)}`]), way,
+      ...(isDrawn ? [] : ["not drawn: it fills the circle around it"]),
+    ].join(" · ");
+  },
+  shown: (n: number, all: number): string => (n < all ? `Showing ${written(n)} of ${written(all)}. More letters show fewer.` : `${written(n)} found.`),
+  nothing: (text: string, named: Named): string => (named.includes("nodes")
+    ? `Nothing here is called “${isolated(text)}”. The names of the groups and of the nodes were searched.`
+    : `No group is called “${isolated(text)}”. This map has no list of its nodes: a node is found on the map alone.`),
+  unread: "The names could not be loaded. Try again.",
+};
+/** The tag beside a thing: its name, how many nodes it has, what the colour says of it, and its place among its siblings. */
+export function tagOf(called: Called, place: { readonly rank: number; readonly of: number } | null, value: string | null = null): string {
   const { kind, name, nodes } = called;
   return [
     // A number alone would be an amount.
     kind === "node" && name !== null && /^\d+$/.test(name) ? `node ${name}` : titleOf(called), ...(kind === "node" || (kind === "group" && name === null) ? [] : [NODES(nodes)]),
+    ...(value === null ? [] : [value]),
     ...(place === null ? [] : [`${written(place.rank)} of ${written(place.of)}`]),
   ].join(" · ");
 }
@@ -198,10 +305,12 @@ export const NOTICE = {
     (called === null ? BAR.all : `Show ${titleOf(called, true)}${called.kind === "group" && called.name === null ? "" : `, ${NODES(called.nodes)}`}`),
   dismiss: "Dismiss",
   otherMap: "This link was made on another map. What it points to may not be here: this is the whole map.",
+  noColour: "This link colours the map by something that this map does not have: these are the colours of its groups.",
   tooMany: (most: number): string => `This link names more than ${written(most)} groups and nodes, which is more than a link can hold: this is the whole map.`,
   notHere: "This link points to something that this map does not have: this is the whole map.",
   lost: "The browser took the graphics away from this map. The map comes back when the browser gives them back.",
   unread: "A part of the map could not be loaded. Try again.",
+  noFigure: "The figure could not be made. Try again, or in a smaller window.",
 };
 
 /** What the panel says. */

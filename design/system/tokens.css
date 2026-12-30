@@ -90,8 +90,9 @@
      the closest pair has ΔE 15.1 for normal vision and 7.3 for protan and deutan */
   --d1: #7861cb; --d2: #604100; --d3: #739400; --d4: #522e95; --d5: #c36f8b;
   --d6: #0091bc; --d7: #007122; --d8: #005369; --d9: #8e1953; --d10: #766d5f;
-  /* a sequence in equal steps of lightness; a diverging scale with equal arms, rust to blue */
+  /* a sequence in equal steps of lightness, the same for marks on the map, each with 3:1 there; a diverging scale with equal arms, rust to blue */
   --s1: #dde4f9; --s2: #b9c6ef; --s3: #97a8e4; --s4: #768ad8; --s5: #576bcb; --s6: #3d4cb8; --s7: #2a3590;
+  --m1: #2e8eb9; --m2: #007098; --m3: #005372; --m4: #00374d; --m5: #001e2c;
   --v1: #8c3700; --v2: #c16d45; --v3: #e2ad96; --v4: #e8e4dc; --v5: #a7bae9; --v6: #6782ce; --v7: #324ca7;
 
   /* code has its own hues, never the accent or a status colour */
@@ -135,6 +136,7 @@
   --d1: #9383dc; --d2: #f1b959; --d3: #6e8a25; --d4: #d9d0ff; --d5: #c26083;
   --d6: #52c0eb; --d7: #a0eca6; --d8: #008bad; --d9: #fa94bb; --d10: #a69b89;
   --s1: #222741; --s2: #343b6a; --s3: #475195; --s4: #5c69bc; --s5: #7483e0; --s6: #90a0f9; --s7: #b3c0ff;
+  --m1: #0979a2; --m2: #2799c9; --m3: #4fb9eb; --m4: #8dd8ff; --m5: #dcf3ff;
   --v1: #f2ab83; --v2: #c67544; --v3: #864d2b; --v4: #35332e; --v5: #4a5996; --v6: #7186db; --v7: #a7baff;
 
   --syn-keyword: #b79bff; --syn-string: #6fcfb0; --syn-number: #e6a86a; --syn-comment: var(--muted);

@@ -35,12 +35,16 @@ export interface ViewState {
   readonly selection: Selection;
   /** Which lines there are: those of the zoom, those of the selection alone, or none. */
   readonly links: LinkChoice;
+  readonly colour: ColourChoice;
   /** What is said over the map until the reader takes it away. */
   readonly notice: string | null;
 }
 
 export const LINK_CHOICES = ["automatic", "selection", "none"] as const;
 export type LinkChoice = (typeof LINK_CHOICES)[number];
+
+/** What has the hues: the groups of a level, 1 for those at the top, or by its name in the file a layer of values. */
+export type ColourChoice = number | string;
 
 export interface Entity {
   readonly kind: "region" | "node";

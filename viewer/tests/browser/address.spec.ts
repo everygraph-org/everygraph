@@ -311,7 +311,7 @@ test("<everygraph-map> is a map in a page with no build step, shows what its att
   // The styles of the page and of the map do not meet, and the address of the page is its own.
   await page.locator(".toggle").click();
   await expect(page.locator(".panel .said")).toHaveText("The group of 20 and the group of 30.");
-  expect(await page.locator(".panel .said").evaluate((one) => getComputedStyle(one).color)).not.toBe("rgb(255, 0, 0)");
+  await expect(page.locator(".panel .said")).not.toHaveCSS("color", "rgb(255, 0, 0)");
   expect(new URL(page.url()).hash).toBe("");
   // Several that change together are one change.
   await element(page).evaluate((one) => {

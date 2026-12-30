@@ -5,7 +5,7 @@
 import type { MapHandle, Tool } from "../core/map.ts";
 import { oneOf, only, toggled } from "../view/selection.ts";
 import { isSameThing, isWhole, panned, scaleOf, type Entity } from "../view/view.ts";
-import { goTo, viewOf, whenRead, zoomBy } from "./parts.ts";
+import { focusSearch, goTo, viewOf, whenRead, zoomBy } from "./parts.ts";
 
 type Thing = NonNullable<ReturnType<MapHandle["thing"]>>;
 type Way = Parameters<MapHandle["next"]>[1];
@@ -77,6 +77,7 @@ export const keys: Tool = (map, place) => {
     } else if (key === "+" || key === "=") zoomBy(map, 1);
     else if (key === "-") zoomBy(map, -1);
     else if (key === "0") map.set({ goal: map.home }, "step");
+    else if (key === "/" && focusSearch(place)) { /* What is typed next goes there, and this key does not. */ }
     else return;
     event.preventDefault();
   };
