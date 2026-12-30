@@ -4,7 +4,7 @@
 # Tests of tools/bound.sh, in a slice of its own with a cap of 300 MiB: a command keeps its
 # status; one above its own limit is ended; and when two pass the cap together, the one
 # without --first is ended, whichever came first, and the other lives on where it does not
-# grow at that moment (see the header of bound.sh). Without a systemd of the user (a
+# grow at that moment (see the header of bound.sh). A whole test suite is refused. Without a systemd of the user (a
 # container) only the way without a limit is tested.
 #
 #   tools/test_bound.sh
@@ -29,8 +29,28 @@ status() { local s=0; "$@" >/dev/null 2>&1 || s=$?; echo "$s"; }
 expect "a limit that is no size is refused" 2 "$(status "$bound" many true)"
 expect "a call without a command is refused" 2 "$(status "$bound" 1G)"
 expect "a command keeps its status" 7 "$(status "$bound" 1G sh -c 'exit 7')"
-mkdir "$tmp/bin"
-for tool in bash sh env sed; do ln -s "$(command -v $tool)" "$tmp/bin/"; done
+mkdir "$tmp/bin" "$tmp/stub"
+printf '#!/bin/sh\nexit 7\n' >"$tmp/stub/cargo"; chmod +x "$tmp/stub/cargo"
+runs() { PATH=$tmp/stub:$PATH status "$bound" 1G "$@"; }  # 7 when cargo is reached
+while read -r wanted command; do
+  read -ra words <<<"$command"
+  expect "a whole suite is refused, other calls of cargo run: $command" "$wanted" "$(runs "${words[@]}")"
+done <<'EOF'
+2 cargo nextest run
+2 cargo nextest run --locked -p a -p b --no-fail-fast
+2 cargo nextest run -p a --test planner -E binary(planner)
+2 env A=b timeout 3000 cargo test -p a --lib -- --nocapture --test-threads 1
+2 cargo +nightly test
+7 cargo nextest run -p a a_test
+7 cargo nextest run -p a -E test(/^builds::/)
+7 cargo nextest run -p a --no-run
+7 timeout 3000 cargo test -p a --test planner -- --nocapture --test-threads=1 lab
+7 cargo test --doc
+7 cargo build -p a
+7 cargo mutants --in-diff d
+EOF
+expect "a job of the long-run queue has its turn" 7 "$(EVERYGRAPH_HOST_CLASS=long runs cargo nextest run)"
+for tool in bash sh env sed basename; do ln -s "$(command -v $tool)" "$tmp/bin/"; done
 expect "without systemd the command runs, and a line says that it has no limit" \
   "ran bound: no systemd of the user: sh runs without a memory limit" \
   "$(PATH=$tmp/bin "$bound" 1G sh -c 'echo ran' 2>"$tmp/said") $(cat "$tmp/said")"

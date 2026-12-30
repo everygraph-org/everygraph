@@ -66,7 +66,7 @@ there is one, and opens one pull request, on a branch `sweep-DATE` that starts f
   `CARGO_BUILD_JOBS=6`: other agents compile too.
 - **By hand, run tests that you choose by name.** A whole suite, of one crate or more, slows
   every gate and test of the host down: it takes its turn with `tools/bound.sh 16G
-  tools/suite.sh -p CRATE`.
+  tools/suite.sh -p CRATE`, and `tools/bound.sh` refuses it without that.
 - **The host has a public IP.** A server binds to `127.0.0.1` only.
 - No `sudo`.
 - **Remove by a literal path,** with no `*` and no `cd` before it, never through a variable
