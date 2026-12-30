@@ -529,7 +529,7 @@ impl BuildPlan {
     /// checkpoint, with the least that reaches its cut on one thread and on all, not called
     /// the smallest: at the cut the build is decided with the items of each node.
     #[must_use]
-    pub fn identified(&self, read: &Identifiers) -> Self {
+    pub fn identified(&self, read: &Identifiers<'_>) -> Self {
         let (input, machine, request) = (&self.input, &self.machine, &self.request);
         // The rows the counting pass maps are kept past the cut only where the plan fits
         // with them.

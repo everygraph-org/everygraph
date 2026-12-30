@@ -8,9 +8,9 @@
 use everygraph_core::{ByteSource, MemoryAccountant, NodeId, usize_of, widen};
 
 use super::DictionaryError;
-use super::dict::Dictionary;
 use super::hash::index;
 use super::scratch::Reservation;
+use super::set::Set;
 
 const BLOCK: usize = 16;
 
@@ -93,7 +93,7 @@ fn front_code<'k>(
 
 impl<'a> PrefixIndex<'a> {
     pub(crate) fn build<S: ByteSource>(
-        dict: &Dictionary<'_, S>,
+        dict: &Set<'_, S>,
         accountant: &'a dyn MemoryAccountant,
     ) -> Result<Self, DictionaryError> {
         let n = dict.len();

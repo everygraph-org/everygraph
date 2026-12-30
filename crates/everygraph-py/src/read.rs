@@ -19,6 +19,7 @@ use everygraph_host::build::{self, Asked, AskedRun, NotAdmitted, PrepareError, P
 use everygraph_host::message::{self, PythonCall};
 use everygraph_host::render::{self, Surface};
 use everygraph_ingest::build::{BuildError, BuildPhase, Duplicates, Report, Sample, SelfLoops};
+use everygraph_ingest::ids;
 use everygraph_ingest::native::{
     self, Call, Held, Leftover, Output, ResumePoint, Spec, WriteError, Written,
 };
@@ -82,6 +83,7 @@ pub(crate) struct Arguments {
     self_loops: String,
     duplicates: String,
     ids: String,
+    node_types: Option<(String, String)>,
     time_format: Option<String>,
     header: Option<bool>,
     skip_lines: u64,
@@ -120,6 +122,7 @@ impl Arguments {
                     .unwrap_or_default(),
                 decimal: self.decimal.as_deref().and_then(Decimal::named),
                 ids: IdType::named(&self.ids).unwrap_or_default(),
+                node_types: self.node_types.map(Into::into),
                 comments: self.comments,
                 on_invalid: match self.skip_invalid {
                     true => OnInvalid::Skip,
@@ -152,6 +155,12 @@ impl Arguments {
 #[pyfunction]
 pub(crate) fn is_separator(name: &str) -> bool {
     Delimiter::named(name).is_some()
+}
+
+/// Whether `eg.read` takes `source` and `target` as the names of two types of node.
+#[pyfunction]
+pub(crate) fn are_node_types(source: &str, target: &str) -> bool {
+    ids::are_types(&[source, target])
 }
 
 /// Whether `eg.read` takes `text` as a format of times.

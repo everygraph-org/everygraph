@@ -82,7 +82,8 @@ class Table:
         triangles, the nodes nearest to the source of a search, and of components and
         communities a row for each group, the largest first, as `sizes()` gives them.
         `by` takes any numeric column, the largest value first. Ties keep the table's
-        order; rows whose value is null are left out::
+        order; rows whose value is null are left out, and those of every type of node are
+        together::
 
             >>> g.pagerank().top(5)
         """

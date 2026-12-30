@@ -289,11 +289,6 @@ def test_an_identifier_that_starts_with_a_zero_is_text_or_refused(tmp_path, caps
             "it is a Matrix Market file, which is not read yet",
             "remove the lines that start with % and the line of sizes after them",
         ),
-        (
-            "% bip unweighted\n1 1\n1 2\n2 2\n3 1\n",
-            "its first line, % bip, declares two kinds of node",
-            "put a prefix on the identifiers of one column",
-        ),
     ],
 )
 def test_a_format_that_looks_like_an_edge_list_is_refused(tmp_path, validate, text, reason, way):

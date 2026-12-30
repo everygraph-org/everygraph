@@ -27,8 +27,9 @@ use everygraph_ingest::build::{BuildError, Duplicates, SelfLoops};
 use everygraph_ingest::ids::{DictionaryError, InvalidKeys};
 use everygraph_ingest::parquet::{self, ParquetError};
 use everygraph_ingest::text::{
-    Comments, Compression, Decimal, Delimiter, Header, IdType, Layout, LeadingZeros, OnInvalid,
-    Problem, ProblemKind, Summary, TextError, TextOptions, TimeFormat, TimeUnit, Times, Unclear,
+    Comments, Compression, CrossedType, Decimal, Delimiter, Header, IdType, Layout, LeadingZeros,
+    OnInvalid, Problem, ProblemKind, Summary, TextError, TextOptions, TimeFormat, TimeUnit, Times,
+    Unclear,
 };
 use everygraph_io::{PeakKind, ProcessPeak};
 use serde_json::{Value, json};
@@ -281,6 +282,10 @@ fn refused_parquet() -> Vec<BuildError> {
             },
             ParquetError::NoColumnLeft(2),
             ParquetError::SameColumn(column.clone()),
+            ParquetError::CrossedType(CrossedType {
+                column: column.clone(),
+                is_source: true,
+            }),
             ParquetError::FractionOfTime(column.clone()),
             ParquetError::UnitOfDates(column.clone()),
             ParquetError::IdsOfType {
@@ -347,7 +352,6 @@ fn refused_inputs() -> Vec<BuildError> {
         Json,
         Dimacs,
         MatrixMarket,
-        TwoKinds,
         CarriageReturns,
         Binary,
     ];
@@ -442,6 +446,10 @@ fn refused_inputs() -> Vec<BuildError> {
         TextError::NoColumnLeft(2),
         TextError::NoColumnLeft(3),
         TextError::SameColumn(name.clone()),
+        TextError::CrossedType(CrossedType {
+            column: name.clone(),
+            is_source: false,
+        }),
     ]);
     let mut out: Vec<BuildError> = texts.into_iter().map(BuildError::Text).collect();
     out.extend([
@@ -458,6 +466,7 @@ fn refused_inputs() -> Vec<BuildError> {
         }),
         BuildError::ColumnClash("edges".to_owned()),
         BuildError::ColumnClash(name),
+        BuildError::TypeColumn("node_type".to_owned()),
         BuildError::LongList {
             items: 2_147_483_647,
             most: 1 << 28,
@@ -503,6 +512,7 @@ fn input() -> Input {
         rows: (1_830_402_118, false),
         ids: "text".to_owned(),
         nodes: Some("one set: user 1 and film 1 are the same node".to_owned()),
+        types_to_name: Some(["user", "film"].map(str::to_owned)),
         reading: reading([
             (
                 "read.header",
@@ -516,7 +526,7 @@ fn input() -> Input {
             "CHF is left out".to_owned(),
         ]),
         duplicates: "kept as events",
-        self_loops: "dropped",
+        self_loops: Some("dropped"),
         columns: vec![("from".to_owned(), "source"), ("to".to_owned(), "target")],
         times: Some(Times::Numbers),
         ignored: vec!["gas".to_owned(), "nonce".to_owned()],
@@ -660,7 +670,8 @@ fn both_surfaces_say_each_error_with_the_same_ways() {
 /// nothing that the file holds reaches the terminal as an instruction.
 #[test]
 fn a_refused_input_has_a_way_forward_that_can_be_typed() {
-    let asked = asked();
+    let mut asked = asked();
+    asked.text.node_types = Some(["user", "film"].map(str::to_owned));
     let call = "eg.read(\"my data/calls.csv\", weight=\"minutes\", time=3, ";
     let end = ", threads=2, memory=\"8GB\", temp_dir=\"tmp\", overwrite=True)";
     for e in refused_inputs() {
@@ -733,6 +744,11 @@ fn the_options_of_a_read_are_written_as_each_surface_takes_them() {
             shell_word("b c.eg")
         )
     );
+    // The program gets each word as it is, whatever quotes the shell of the system takes off.
+    let words = everygraph_fixtures::command::words(&asked.command());
+    for word in ["my nodes", "the \"from\"", ",", "%d/%m/%Y %H:%M", "b c.eg"] {
+        assert!(words.iter().any(|found| found == word), "{word}: {words:?}");
+    }
     assert_eq!(
         asked.python(),
         "eg.read(\"a.csv\", nodes=\"my nodes\", node_id=2, source=\"the \\\"from\\\"\", \

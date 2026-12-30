@@ -70,7 +70,7 @@ impl Opens {
 
 /// The most bytes held to plan a run before its graph is open: the process's part of the reserve
 /// covers them.
-const AHEAD: u64 = 1 << 20;
+pub(crate) const AHEAD: u64 = 1 << 20;
 
 /// What the planner reads of the graph of `file`, at `path`, before it is open: `opening` is what
 /// that takes, and `recorded` what its record says. `None` for a file that says too little of its

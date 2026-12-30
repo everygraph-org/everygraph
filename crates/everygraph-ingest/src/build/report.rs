@@ -55,6 +55,9 @@ pub struct Report {
     pub pairs: u64,
     /// Nodes.
     pub nodes: u64,
+    /// Those of the type of the sources, where the ends of the edges are of two types: the
+    /// others are of the type of the targets.
+    pub sources: Option<u64>,
     /// Nodes with no stored edge.
     pub isolates: u64,
     /// Entries of the out-adjacency.
@@ -155,6 +158,10 @@ pub enum BuildError {
     /// or `last` under `duplicates="sum"`, or one column read as the weight and the time
     /// (`docs/spec/eg-columns.md` § 6). Refused before any work.
     ColumnClash(String),
+    /// A column of the input has the name that a table gives to the types of a column of nodes
+    /// ([`TYPE_COLUMNS`](super::TYPE_COLUMNS)), and the graph has types of node. Refused before
+    /// any work.
+    TypeColumn(String),
     /// The system refused the build's threads.
     Threads(ThreadsError),
     /// The caller asked to stop ([`Progress::stopped`]).
@@ -191,6 +198,12 @@ impl fmt::Display for BuildError {
             Self::Undirected => f.write_str("an undirected graph has no in-adjacency"),
             Self::Column(e) => e.fmt(f),
             Self::ColumnClash(name) => write!(f, "two stored columns would be named {name}"),
+            Self::TypeColumn(name) => {
+                write!(
+                    f,
+                    "{name} is the name of the column of the types of the nodes"
+                )
+            }
             Self::Threads(e) => e.fmt(f),
             Self::Stopped => f.write_str("stopped at the caller's request"),
             Self::Digest(e) => write!(f, "the graph identity cannot be computed: {e}"),

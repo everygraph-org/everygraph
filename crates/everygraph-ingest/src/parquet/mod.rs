@@ -214,7 +214,8 @@ impl<T, F> Value<T, F> {
 /// how.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Plan {
-    role: Role,
+    /// How the identifiers of the source and of the target are read.
+    roles: [Role; 2],
     source: usize,
     /// That of the source in a table of nodes.
     target: usize,
@@ -314,7 +315,7 @@ pub struct ParquetTable<F> {
     /// The most rows of a block.
     most_rows: u64,
     /// What the row group that names the most identifiers does.
-    named: Named,
+    named: [Named; 2],
     /// The ledger's count of what is kept, until [`release`](Self::release).
     held: Reservation,
     /// The most that opening it takes beside what is kept.
@@ -360,16 +361,20 @@ impl<F: Files> ParquetTable<F> {
     ) -> Result<Sample, BuildError> {
         let first = self.blocks.get(self.node_blocks);
         if first.is_some_and(|first| Sample::bytes_within(self, first.rows, memory) > most) {
-            // Of integers the plan counts 8 bytes, whatever their column takes.
-            let bytes = match self.layout.ids {
-                IdType::String => self.named.bytes,
-                _ => self.named.values.saturating_mul(8),
+            let named = [0, 1].map(|end| {
+                let Named { values, bytes, .. } = self.named[end];
+                // Of integers the plan counts 8 bytes, whatever their column takes.
+                match self.layout.ids[end].read {
+                    IdType::String => (values, bytes),
+                    _ => (values, values.saturating_mul(8)),
+                }
+            });
+            // Without types of node the two columns have one set.
+            let named = match self.layout.node_types {
+                Some(_) => named,
+                None => [(named[0].0 + named[1].0, named[0].1 + named[1].1), (0, 0)],
             };
-            return Ok(Sample::declared(
-                self,
-                self.rows,
-                (self.named.values, bytes),
-            ));
+            return Ok(Sample::declared(self, self.rows, named));
         }
         let sample = Sample::within(self, memory, progress)?;
         let mut sample = sample.expect("no Parquet file has to be decompressed first");
@@ -595,14 +600,15 @@ impl<F: Files> ParquetTable<F> {
         if remarks.contains(&true)
             && let Say::All(only) = say
         {
-            let of = self.layout.ids.column();
             let fits = |row: usize| {
-                only.is_none_or(|kind| {
-                    let fits = |slot: usize| match columns[slot].cell(row) {
-                        Some(cell) => kind.accepts(of, cell.key()),
+                only.is_none_or(|kinds| {
+                    let mut ends = [plan.source, plan.target].into_iter().enumerate();
+                    ends.all(|(end, slot)| match columns[slot].cell(row) {
+                        Some(cell) => {
+                            kinds[end].accepts(self.layout.ids[end].read.column(), cell.key())
+                        }
                         None => false,
-                    };
-                    fits(plan.source) && fits(plan.target)
+                    })
                 })
             };
             for row in (0..n).filter(|&row| valid[row] && fits(row)) {

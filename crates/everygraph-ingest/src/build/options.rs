@@ -116,14 +116,15 @@ impl BuildOptions {
 
 /// The parameters that a build of a table read as `columns` with `graph` records in its
 /// provenance, before what the build itself finds (graph order, isolated nodes): the
-/// direction, self-loops, duplicates, the identifier type, the source and target
-/// columns, the weight and time columns when there are, the column of the identifiers of a
-/// table of nodes, whether these are names of a header and their positions, since two columns
-/// may have one name, how the times are read, what the caller said of the form of a text, and
-/// the rules that change which rows and identifiers there are: comments passed over, invalid
-/// rows skipped, and zeros at the start of an integer dropped. Two builds with the same
-/// parameters from the same input make the same graph, so a file whose provenance holds these
-/// is the cache of that build (`docs/api-sketch.md` § 2.7).
+/// direction, self-loops, duplicates, the identifier type (two, where the source and the target are
+/// nodes of two types with identifiers of two types, whose names are there then), the source and
+/// target columns, the weight and time columns when there are, the column of the identifiers of a
+/// table of nodes, whether these are names of a header and their positions, since two columns may
+/// have one name, how the times are read, what the caller said of the form of a text, and the rules
+/// that change which rows and identifiers there are: comments passed over, invalid rows skipped,
+/// and zeros at the start of an integer dropped. Two builds with the same parameters from the same
+/// input make the same graph, so a file whose provenance holds these is the cache of that build
+/// (`docs/api-sketch.md` § 2.7).
 #[must_use]
 pub fn parameters(graph: &GraphOptions, columns: impl Into<Columns>) -> BTreeMap<String, String> {
     let columns = columns.into();
@@ -141,6 +142,10 @@ pub fn parameters(graph: &GraphOptions, columns: impl Into<Columns>) -> BTreeMap
         Times::Dates => "dates".to_owned(),
         Times::As(format) => format.to_string(),
         Times::Since1970(unit) => unit.name().to_owned(),
+    });
+    let ids = [0, 1].map(|end| match (columns.ids[end], columns.kinds[end]) {
+        (IdType::String, Some(_)) => "as_written",
+        (ids, _) => ids.name(),
     });
     let read = [
         Some(columns.source),
@@ -162,9 +167,10 @@ pub fn parameters(graph: &GraphOptions, columns: impl Into<Columns>) -> BTreeMap
         Some(duplicates.into()),
         // The reader has settled which: never `auto`. Text whose addresses and UUIDs are joined
         // in any case is another one than text kept as it is written.
-        Some(match (columns.ids, columns.kind) {
-            (IdType::String, Some(_)) => "as_written".into(),
-            (ids, _) => ids.name().into(),
+        Some(if ids[0] == ids[1] {
+            ids[0].to_owned()
+        } else {
+            ids.join(",")
         }),
         source,
         target,
@@ -178,6 +184,7 @@ pub fn parameters(graph: &GraphOptions, columns: impl Into<Columns>) -> BTreeMap
         Some(columns.drops_zeros.to_string()),
         columns.node.map(|column| column.name),
         columns.form,
+        columns.node_types.map(|types| types.join(",")),
     ];
     PARAMETERS
         .into_iter()

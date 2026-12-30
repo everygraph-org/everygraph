@@ -10,11 +10,12 @@ use std::sync::{Arc, Mutex};
 
 use everygraph_core::{
     ByteSource, InsufficientBudget, MemoryAccountant, MemoryKind, MemorySource, NodeId, Pages,
-    Rounding, widen,
+    ReadError, Rounding, widen,
 };
 use everygraph_io::faults::{FaultPlan, Faults, Faulty};
 use proptest::prelude::*;
 
+use super::dict::{held_by, index_of, read_index};
 use super::kind::MAX_FIXED_WIDTH;
 use super::*;
 use everygraph_core::Budget;
@@ -235,7 +236,7 @@ impl Scratch for CountingScratch {
 /// Whether one worker's table cannot grow to the distinct keys of `keys`, those of
 /// `dict`, in `budget`, which gives one worker: a build that succeeds there spilled a
 /// table before the end of its pass.
-fn spills<S: ByteSource + Sync>(dict: &Dictionary<'_, S>, keys: &[In], budget: u64) -> bool {
+fn spills<S: ByteSource + Sync>(dict: &Set<'_, S>, keys: &[In], budget: u64) -> bool {
     let bytes: usize = match dict.kind().width() {
         Some(width) => usize::try_from(dict.len()).unwrap() * width,
         None => {
@@ -280,7 +281,7 @@ fn reference(
 
 /// Checks every key and every id of `dict` against the reference.
 fn check<S: ByteSource + Sync>(
-    dict: &Dictionary<'_, S>,
+    dict: &Set<'_, S>,
     column: IdColumnType,
     keys: &[In],
     order: IdOrder,
@@ -334,7 +335,7 @@ fn build_all<'a, Sc: Scratch>(
         keys: keys.to_vec(),
         chunk: 97,
     };
-    build_dictionary(&source, &options, budget, scratch).unwrap()
+    build_set(&source, &options, budget, scratch).unwrap()
 }
 
 fn build<'a, Sc: Scratch>(
@@ -343,15 +344,15 @@ fn build<'a, Sc: Scratch>(
     options: BuildOptions,
     budget: &'a Budget,
     scratch: &'a Sc,
-) -> Dictionary<'a, Sc::Source> {
-    build_all(column, keys, options, budget, scratch).dictionary
+) -> Set<'a, Sc::Source> {
+    build_all(column, keys, options, budget, scratch).set
 }
 
 /// Sections by name.
 type Sections = BTreeMap<&'static str, Vec<u8>>;
 
 /// Every section's bytes, by name.
-fn section_bytes<S: ByteSource>(dict: &Dictionary<'_, S>) -> Vec<(&'static str, Vec<u8>)> {
+fn section_bytes<S: ByteSource>(dict: &Set<'_, S>) -> Vec<(&'static str, Vec<u8>)> {
     dict.sections()
         .map(|(name, s)| {
             let mut b = vec![0; usize::try_from(s.len()).unwrap()];
@@ -364,16 +365,16 @@ fn section_bytes<S: ByteSource>(dict: &Dictionary<'_, S>) -> Vec<(&'static str, 
 fn open_bytes<'a>(
     bytes: &Sections,
     budget: &'a Budget,
-) -> Result<Dictionary<'a, MemorySource<Vec<u8>>>, DictionaryError> {
-    Dictionary::open(budget, |name| {
+) -> Result<Set<'a, MemorySource<Vec<u8>>>, DictionaryError> {
+    Set::open(budget, |name| {
         Ok(bytes.get(name).map(|b| MemorySource::new(b.clone())))
     })
 }
 
 fn reopen<'a>(
-    dict: &Dictionary<'_, MemorySource<Vec<u8>>>,
+    dict: &Set<'_, MemorySource<Vec<u8>>>,
     budget: &'a Budget,
-) -> Dictionary<'a, MemorySource<Vec<u8>>> {
+) -> Set<'a, MemorySource<Vec<u8>>> {
     open_bytes(&section_bytes(dict).into_iter().collect(), budget).unwrap()
 }
 
@@ -539,7 +540,7 @@ fn every_kind_and_order_matches_the_reference_and_survives_reopening() {
             let budget = Budget::new(1 << 30);
             let options = BuildOptions::default().with_order(order);
             let built = build_all(*column, keys, options, &budget, &MemoryScratch);
-            let dict = built.dictionary;
+            let dict = built.set;
             assert_eq!(built.invalid.count, 0);
             assert_eq!(dict.kind(), *kind);
             assert_eq!(dict.order(), order.resolve(*kind));
@@ -614,19 +615,14 @@ fn a_stray_key_is_an_invalid_row_of_the_kind_given_and_changes_no_other_node() {
         &budget,
         &MemoryScratch,
     );
-    assert_eq!(built.dictionary.kind(), HEX40);
-    assert_eq!(built.dictionary.len(), reference.len());
+    assert_eq!(built.set.kind(), HEX40);
+    assert_eq!(built.set.len(), reference.len());
     assert_eq!(built.invalid.count, 5);
     let positions: Vec<u64> = built.invalid.first.iter().map(|k| k.position).collect();
     assert_eq!(positions, [5000, 200_001, 200_002, 200_003, 200_004]);
     assert_eq!(built.invalid.first[0].key, "0x");
     assert_eq!(built.invalid.too_long, 0);
-    check(
-        &built.dictionary,
-        IdColumnType::Utf8,
-        &dirty,
-        IdOrder::Natural,
-    );
+    check(&built.set, IdColumnType::Utf8, &dirty, IdOrder::Natural);
     // `ids="string"` keeps every key as text: case matters, nothing is invalid.
     let as_text = build_all(
         IdColumnType::Utf8,
@@ -635,9 +631,9 @@ fn a_stray_key_is_an_invalid_row_of_the_kind_given_and_changes_no_other_node() {
         &budget,
         &MemoryScratch,
     );
-    assert_eq!(as_text.dictionary.kind(), KeyKind::Bytes);
+    assert_eq!(as_text.set.kind(), KeyKind::Bytes);
     assert_eq!(as_text.invalid.count, 0);
-    assert!(as_text.dictionary.len() > reference.len());
+    assert!(as_text.set.len() > reference.len());
     // As one that is met only after the sample does.
     let late = [&clean[..], &dirty].concat();
     let [found, given] = [None, Some(KeyKind::Bytes)].map(|kind| {
@@ -648,10 +644,7 @@ fn a_stray_key_is_an_invalid_row_of_the_kind_given_and_changes_no_other_node() {
         build_all(IdColumnType::Utf8, &late, options, &budget, &MemoryScratch)
     });
     assert_eq!(found.invalid.count, 0);
-    assert_eq!(
-        section_bytes(&found.dictionary),
-        section_bytes(&given.dictionary)
-    );
+    assert_eq!(section_bytes(&found.set), section_bytes(&given.set));
     drop((found, given));
     // But a key longer than any kind takes, which is told from one that does not fit.
     let long = |bytes| text("k".repeat(bytes));
@@ -663,7 +656,7 @@ fn a_stray_key_is_an_invalid_row_of_the_kind_given_and_changes_no_other_node() {
         &budget,
         &MemoryScratch,
     );
-    assert_eq!(as_text.dictionary.len(), 2);
+    assert_eq!(as_text.set.len(), 2);
     let invalid = &as_text.invalid;
     assert_eq!((invalid.count, invalid.too_long), (1, 1));
     assert_eq!(invalid.first[0].position, 2);
@@ -676,7 +669,7 @@ fn a_stray_key_is_an_invalid_row_of_the_kind_given_and_changes_no_other_node() {
     };
     let options = of_kind(KeyKind::Fixed { width: 3 });
     assert!(matches!(
-        build_dictionary(&source, &options, &budget, &MemoryScratch),
+        build_set(&source, &options, &budget, &MemoryScratch),
         Err(DictionaryError::Unsupported(_))
     ));
 }
@@ -823,7 +816,7 @@ fn a_failed_read_is_of_the_scratch_or_of_a_section() {
     let mut reads = 0;
     loop {
         let scratch = FailingScratch(Faults::new(FaultPlan::at(reads)));
-        let built = build_dictionary(&source, &options, &budget, &scratch).map(drop);
+        let built = build_set(&source, &options, &budget, &scratch).map(drop);
         if scratch.0.failed().is_none() {
             built.expect("a build with no failed read");
             break;
@@ -846,7 +839,7 @@ fn a_failed_read_is_of_the_scratch_or_of_a_section() {
             let bytes = sections.get(name).map(|b| MemorySource::new(b.clone()));
             Ok(bytes.map(|bytes| Faulty::sharing(bytes, Arc::clone(&faults))))
         };
-        let looked = Dictionary::open(&budget, section).and_then(|dict| {
+        let looked = Set::open(&budget, section).and_then(|dict| {
             let id = dict.lookup(keys[0].key())?.expect("a key of the input");
             dict.key(id).map(drop)
         });
@@ -879,8 +872,7 @@ fn a_budget_that_cannot_hold_the_work_is_refused() {
         keys,
         chunk: 100,
     };
-    let err =
-        build_dictionary(&source, &BuildOptions::default(), &budget, &MemoryScratch).unwrap_err();
+    let err = build_set(&source, &BuildOptions::default(), &budget, &MemoryScratch).unwrap_err();
     assert!(matches!(err, DictionaryError::Budget(_)), "{err}");
     assert!(caused_by::<InsufficientBudget>(&err));
     assert_eq!(budget.available(), budget.limit());
@@ -1065,7 +1057,7 @@ fn fill_u32(bytes: &mut [u8], value: u32) {
 
 /// Every look-up of every key and every id, which must end in a value or an error,
 /// never an abort, and never in an id at or above `len`.
-fn probe<S: ByteSource>(dict: &Dictionary<'_, S>, keys: &[In]) -> Result<(), DictionaryError> {
+fn probe<S: ByteSource>(dict: &Set<'_, S>, keys: &[In]) -> Result<(), DictionaryError> {
     probe_lookups(dict, keys)?;
     // Renumbering reads every section too; then the renumbered dictionary is probed.
     let budget = Budget::new(1 << 28);
@@ -1074,10 +1066,7 @@ fn probe<S: ByteSource>(dict: &Dictionary<'_, S>, keys: &[In]) -> Result<(), Dic
     probe_lookups(&renumbered, keys)
 }
 
-fn probe_lookups<S: ByteSource>(
-    dict: &Dictionary<'_, S>,
-    keys: &[In],
-) -> Result<(), DictionaryError> {
+fn probe_lookups<S: ByteSource>(dict: &Set<'_, S>, keys: &[In]) -> Result<(), DictionaryError> {
     for k in keys {
         for id in [dict.lookup(k.key())?, dict.id_of_member(k.key())?]
             .into_iter()
@@ -1128,17 +1117,16 @@ fn hostile_sections_are_refused_without_aborting() {
         .renumber(&dense_perm, &MemoryScratch, &budget)
         .unwrap();
 
-    let refused = |dict: &Dictionary<'_, MemorySource<Vec<u8>>>,
-                   keys: &[In],
-                   edit: &dyn Fn(&mut Sections)| {
-        let mut bytes: Sections = section_bytes(dict).into_iter().collect();
-        edit(&mut bytes);
-        let result = open_bytes(&bytes, &budget).and_then(|d| probe(&d, keys));
-        assert!(
-            matches!(result, Err(DictionaryError::Corrupt(_))),
-            "{result:?}"
-        );
-    };
+    let refused =
+        |dict: &Set<'_, MemorySource<Vec<u8>>>, keys: &[In], edit: &dyn Fn(&mut Sections)| {
+            let mut bytes: Sections = section_bytes(dict).into_iter().collect();
+            edit(&mut bytes);
+            let result = open_bytes(&bytes, &budget).and_then(|d| probe(&d, keys));
+            assert!(
+                matches!(result, Err(DictionaryError::Corrupt(_))),
+                "{result:?}"
+            );
+        };
     // Offsets past their section (2^40), and a key store cut in half.
     refused(&split, &keys, &|b| {
         fill_u64(b.get_mut("ids.key_offsets").unwrap(), 8, 1 << 40);
@@ -1257,6 +1245,261 @@ fn verify_finds_ids_and_keys_that_are_not_a_bijection() {
     first.swap_with_slice(&mut second[..4]);
     let swapped = open_bytes(&bytes, &budget).unwrap();
     assert!(matches!(swapped.verify(), Err(DictionaryError::Corrupt(_))));
+}
+
+/// The sections of a dictionary of several sets, by name.
+type Named = BTreeMap<String, Vec<u8>>;
+
+fn open_named<'a>(
+    bytes: &Named,
+    budget: &'a Budget,
+) -> Result<Dictionary<'a, MemorySource<Vec<u8>>>, DictionaryError> {
+    Dictionary::open(budget, |name| {
+        Ok(bytes.get(name).map(|b| MemorySource::new(b.clone())))
+    })
+}
+
+/// Three types whose identifiers share their numbers, one of them a text: `a`, `b` and `c`, with
+/// 40, 30 and 50 nodes.
+fn three_sets(budget: &Budget) -> Named {
+    let ints = |n| (1..=n).map(In::UInt).collect::<Vec<_>>();
+    let texts: Vec<In> = (1..=50).map(|i| text(format!("{i}"))).collect();
+    let uint = IdColumnType::UInt { bits: 64 };
+    let of = |column, keys: &[In]| {
+        build(
+            column,
+            keys,
+            BuildOptions::default(),
+            budget,
+            &MemoryScratch,
+        )
+    };
+    let sets = vec![
+        of(uint, &ints(40)),
+        of(uint, &ints(30)),
+        of(IdColumnType::Utf8, &texts),
+    ];
+    let names = ["a", "b", "c"].map(str::to_owned);
+    let before = budget.used();
+    let dict = Dictionary::of_sets(&names, sets, budget, &MemoryScratch).unwrap();
+    // What a plan counts for them, beside the sets.
+    let held = budget.used() - before;
+    assert!((1..=held_by(3)).contains(&held), "{held}");
+    let bytes = |s: &MemorySource<Vec<u8>>| {
+        let mut b = vec![0; usize::try_from(s.len()).unwrap()];
+        s.read_at(0, &mut b).unwrap();
+        b
+    };
+    dict.sections()
+        .map(|(name, s)| (name.into_owned(), bytes(s)))
+        .collect()
+}
+
+#[test]
+fn three_sets_that_share_their_numbers_are_written_and_read() {
+    let budget = Budget::new(1 << 28);
+    let bytes = three_sets(&budget);
+    let before = budget.available();
+    let dict = open_named(&bytes, &budget).unwrap();
+    assert_eq!(dict.len(), 120);
+    assert_eq!(dict.types().collect::<Vec<_>>(), ["a", "b", "c"]);
+    let number = |i: u32| In::UInt(u64::from(i));
+    for (name, first, nodes) in [("a", 0, 40), ("b", 40, 30), ("c", 70, 50)] {
+        for i in 1..=nodes {
+            let node = NodeId::new(first + i - 1);
+            let of_type = dict.of_type(name).unwrap();
+            let key = format!("{i}");
+            assert_eq!(
+                of_type.lookup(Key::Bytes(key.as_bytes())).unwrap(),
+                Some(node)
+            );
+            let typed = format!("{name}:{i}");
+            assert_eq!(dict.find_text(typed.as_bytes()).unwrap(), Found::Node(node));
+            assert_eq!(dict.type_of(node).unwrap(), Some(name));
+            let expected = match name {
+                "c" => OwnedKey::Text(key),
+                _ => OwnedKey::UInt(u64::from(i)),
+            };
+            assert_eq!(dict.key(node).unwrap(), expected);
+        }
+    }
+    let several = |names: &[&str]| Found::Several(names.iter().map(|&n| n.to_owned()).collect());
+    assert_eq!(dict.find_text(b"30").unwrap(), several(&["a", "b", "c"]));
+    assert_eq!(dict.find_text(b"40").unwrap(), several(&["a", "c"]));
+    assert_eq!(
+        dict.find_text(b"50").unwrap(),
+        Found::Node(NodeId::new(119))
+    );
+    assert_eq!(dict.find_text(b"51").unwrap(), Found::Unknown);
+    assert_eq!(dict.find_text(b"b:31").unwrap(), Found::Unknown);
+    // An integer is the text of its digits in a set of texts, so it names what they name.
+    for i in [0, 30, 31, 41, 51] {
+        let digits = i.to_string();
+        assert_eq!(
+            dict.find(number(i).key()).unwrap(),
+            dict.find_text(digits.as_bytes()).unwrap(),
+            "{i}"
+        );
+    }
+    assert_eq!(dict.find(number(31).key()).unwrap(), several(&["a", "c"]));
+    assert!(matches!(
+        dict.key(NodeId::new(120)),
+        Err(DictionaryError::UnknownId(_))
+    ));
+    dict.verify().unwrap();
+    // What it is planned to take is what it takes.
+    let section = |name: &str| Ok(bytes.get(name).map(|b| MemorySource::new(b.clone())));
+    let (_, held) = Dictionary::opening(section).unwrap();
+    assert_eq!(before - budget.available(), held);
+}
+
+/// A section longer than any list of sets, or than one of the number of sets that it says, is
+/// refused by its length: no reader takes a byte of the budget for it, nor reads past its head.
+#[test]
+fn a_list_of_sets_is_as_long_as_its_sets() {
+    /// The head of a list of this many sets, and then bytes that nobody may read.
+    struct Long(u32, u64);
+
+    impl ByteSource for Long {
+        fn len(&self) -> u64 {
+            self.1
+        }
+
+        fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), ReadError> {
+            assert_eq!((offset, buf.len()), (0, 16), "past the head");
+            let mut head = index_of(&[("a", 1)]).unwrap();
+            head[12..16].copy_from_slice(&self.0.to_le_bytes());
+            buf.copy_from_slice(&head[..16]);
+            Ok(())
+        }
+    }
+
+    let most = u32::try_from(MAX_SETS).unwrap();
+    let longest = |sets: u32| 16 + u64::from(sets) * (24 + 255);
+    for (sets, len) in [
+        (1, longest(1) + 1),
+        (1, 39),
+        (2, 3 << 30),
+        (most, longest(most) + 1),
+        (most + 1, longest(most + 1)),
+    ] {
+        let budget = Budget::new(0);
+        let section = |name: &str| Ok((name == "ids.sets").then_some(Long(sets, len)));
+        let opened = Dictionary::open(&budget, section);
+        assert!(
+            matches!(opened, Err(DictionaryError::Corrupt(_))),
+            "{sets} {len}: {opened:?}"
+        );
+        let types = Dictionary::types_of(&budget, section).unwrap();
+        assert!(types.is_empty(), "{sets} {len}");
+        assert_eq!(Dictionary::opening(section), None);
+        assert_eq!(Dictionary::checking(section), None);
+    }
+    // One that can be so long is refused by the budget, before it is read.
+    let budget = Budget::new(longest(most));
+    let section = |name: &str| Ok((name == "ids.sets").then_some(Long(most, longest(most))));
+    assert!(matches!(
+        Dictionary::open(&budget, section),
+        Err(DictionaryError::Budget(_))
+    ));
+    assert!(matches!(
+        Dictionary::types_of(&budget, section),
+        Err(DictionaryError::Budget(_))
+    ));
+}
+
+/// A name of a type is any text of 1 to 255 bytes without a control character, `:` and `,`.
+#[test]
+fn a_type_is_named_with_any_text() {
+    let longest = "\u{e9}".repeat(127) + "x";
+    for name in [
+        "Film noir",
+        "Citt\u{e0}",
+        "\u{96fb}\u{5f71}",
+        "a\\b",
+        " ",
+        "\"",
+        &longest,
+    ] {
+        assert!(is_type_name(name), "{name:?}");
+    }
+    let longer = "\u{e9}".repeat(128);
+    for name in ["", "a:b", "a,b", "a\tb", "a\u{7f}", "\u{85}", &longer] {
+        assert!(!is_type_name(name), "{name:?}");
+    }
+    // Of a user: `user, film` is two names and a blank that nobody sees.
+    assert!(are_types(&["Film noir", "user"]));
+    assert!(!are_types(&["user", " film"]));
+    assert!(!are_types(&["user\u{a0}", "film"]));
+}
+
+/// The list of sets holds the most that there may be, and one more is refused.
+#[test]
+fn a_list_of_sets_has_its_limit() {
+    let names: Vec<String> = (0..MAX_SETS).map(|at| format!("type {at}")).collect();
+    let rows: Vec<(&str, u32)> = names.iter().map(|name| (&**name, 2)).collect();
+    let mut bytes = index_of(&rows).unwrap();
+    let read = read_index(&bytes).unwrap();
+    let count = u32::try_from(MAX_SETS).unwrap();
+    let last = (names[MAX_SETS - 1].clone(), 2 * (count - 1), 2);
+    assert_eq!((read.len(), read.last()), (MAX_SETS, Some(&last)));
+    bytes[12..16].copy_from_slice(&(count + 1).to_le_bytes());
+    assert!(matches!(
+        read_index(&bytes),
+        Err(DictionaryError::Corrupt("ids.sets has too many sets"))
+    ));
+}
+
+/// A set damaged beside sound ones, and a list of sets that says what they are not, are refused
+/// when they are opened or by `verify`; the sound ones stand.
+#[test]
+fn a_damaged_set_of_several_is_found() {
+    let budget = Budget::new(1 << 28);
+    let bytes = three_sets(&budget);
+    let checked = |edit: &dyn Fn(&mut Named)| {
+        let mut b = bytes.clone();
+        edit(&mut b);
+        open_named(&b, &budget).and_then(|dict| dict.verify())
+    };
+    checked(&|_| {}).unwrap();
+    let refused = |edit: &dyn Fn(&mut Named)| {
+        let result = checked(edit);
+        assert!(
+            matches!(result, Err(DictionaryError::Corrupt(_))),
+            "{result:?}"
+        );
+    };
+    // Two identifiers of the last set in each other's place.
+    refused(&|b| {
+        let ids = b.get_mut("ids.2.slot_to_id").unwrap();
+        let (first, second) = ids.split_at_mut(4);
+        first.swap_with_slice(&mut second[..4]);
+    });
+    for at in 0..3 {
+        refused(&|b| {
+            b.remove(&format!("ids.{at}.header"));
+        });
+    }
+    // The first two sets, of 40 and of 30, in each other's place.
+    refused(&|b| {
+        let other = |name: &str| match name.split_at_checked(6) {
+            Some(("ids.0.", part)) => format!("ids.1.{part}"),
+            Some(("ids.1.", part)) => format!("ids.0.{part}"),
+            _ => name.to_owned(),
+        };
+        *b = b.iter().map(|(name, s)| (other(name), s.clone())).collect();
+    });
+    // Any byte of the list but those of the names, which end it.
+    let names = bytes[SETS].len() - "abc".len();
+    for at in 0..names {
+        refused(&|b| b.get_mut(SETS).unwrap()[at] ^= 0x80);
+    }
+    // One name for two sets, none, and a byte more.
+    refused(&|b| b.get_mut(SETS).unwrap()[names] = b'b');
+    refused(&|b| b.get_mut(SETS).unwrap()[names] = b':');
+    refused(&|b| b.get_mut(SETS).unwrap().push(b'd'));
+    refused(&|b| b.get_mut(SETS).unwrap().truncate(names - 1));
+    refused(&|b| b.get_mut(SETS).unwrap().truncate(16));
 }
 
 /// `verify` returns the error of the first id that fails, in id order, whatever the
@@ -1463,7 +1706,7 @@ fn builds_under(budget: u64) -> bool {
     };
     let budget = Budget::new(budget);
     let options = BuildOptions::default();
-    match build_dictionary(&source, &options, &budget, &MemoryScratch) {
+    match build_set(&source, &options, &budget, &MemoryScratch) {
         Ok(_) => true,
         Err(DictionaryError::Budget(_)) => false,
         Err(e) => panic!("{e}"),
@@ -1697,7 +1940,7 @@ fn builds_in_its_least(keys: Vec<In>) -> Result<(), String> {
         chunk: 4096,
     };
     let options = of_kind(KeyKind::Bytes);
-    build_dictionary(&source, &options, &budget, &MemoryScratch)
+    build_set(&source, &options, &budget, &MemoryScratch)
         .map(|_| ())
         .map_err(|e| format!("in {least:?}: {e}"))
 }
@@ -1853,8 +2096,8 @@ fn a_sketch_of_keys_chosen_against_its_hash_is_not_believed() {
     let source = Told::new(crafted(n, |h| top(h.hi)), |_| false);
     let options = of_kind(KeyKind::Bytes);
     let unlimited = Budget::unlimited();
-    let built = build_dictionary(&source, &options, &unlimited, &MemoryScratch).unwrap();
-    assert_eq!(built.dictionary.len(), u32::try_from(n).unwrap());
+    let built = build_set(&source, &options, &unlimited, &MemoryScratch).unwrap();
+    assert_eq!(built.set.len(), u32::try_from(n).unwrap());
     let told = source.told();
     let n = u64::try_from(n).unwrap();
     assert!(
@@ -1871,11 +2114,11 @@ fn a_sketch_of_keys_chosen_against_its_hash_is_not_believed() {
         .collect();
     let read = u64::try_from(keys.len()).unwrap();
     let source = Told::new(keys, |_| false);
-    build_dictionary(&source, &options, &unlimited, &MemoryScratch).unwrap();
+    build_set(&source, &options, &unlimited, &MemoryScratch).unwrap();
     assert_eq!(source.told(), [(read, false)]);
     let sure = source.first();
     let budget = Budget::new(sure.needs(Rounding::NONE).1.building);
-    build_dictionary(&source, &options, &budget, &MemoryScratch).unwrap();
+    build_set(&source, &options, &budget, &MemoryScratch).unwrap();
 }
 
 /// Keys chosen against both halves of the seed-0 hash pass the sketch's checks with a
@@ -1893,7 +2136,7 @@ fn a_build_that_fails_after_a_sketch_is_told_the_keys_read() {
     let read = lengths_of(&keys).keys();
     let options = of_kind(KeyKind::Bytes);
     let believed = Told::new(keys.clone(), |_| false);
-    build_dictionary(&believed, &options, &Budget::unlimited(), &MemoryScratch).unwrap();
+    build_set(&believed, &options, &Budget::unlimited(), &MemoryScratch).unwrap();
     let sketch = believed.first();
     assert!(
         sketch.likely() && sketch.keys() < read / 2,
@@ -1902,7 +2145,7 @@ fn a_build_that_fails_after_a_sketch_is_told_the_keys_read() {
     );
     let budget = Budget::new(sketch.needs(Rounding::NONE).1.building);
     let source = Told::new(keys.clone(), |c| !c.likely());
-    let failed = build_dictionary(&source, &options, &budget, &MemoryScratch);
+    let failed = build_set(&source, &options, &budget, &MemoryScratch);
     assert!(
         matches!(&failed, Err(DictionaryError::Budget(e)) if e.purpose == "told"),
         "{failed:?}"
@@ -1912,7 +2155,7 @@ fn a_build_that_fails_after_a_sketch_is_told_the_keys_read() {
     assert!(sure.needs(Rounding::NONE).1.building > sketch.needs(Rounding::NONE).1.building);
     let source = Told::new(keys, |_| false);
     let budget = Budget::new(sure.needs(Rounding::NONE).1.building);
-    build_dictionary(&source, &options, &budget, &MemoryScratch).unwrap();
+    build_set(&source, &options, &budget, &MemoryScratch).unwrap();
     assert_eq!(source.told(), [(sketch.keys(), true)]);
 }
 
@@ -1973,8 +2216,8 @@ fn a_build_that_goes_on_with_fewer_threads_holds_the_runs_of_those_alone() {
     };
     let options = of_kind(KeyKind::Bytes);
     let (budget, scratch) = (Budget::unlimited(), CountingScratch::default());
-    let built = build_dictionary(&source, &options, &budget, &scratch).unwrap();
-    assert_eq!(built.dictionary.len(), n);
+    let built = build_set(&source, &options, &budget, &scratch).unwrap();
+    assert_eq!(built.set.len(), n);
     assert_eq!(source.told.told().len(), 1);
     assert_eq!(source.reads.load(Ordering::Relaxed), 8);
     // For the dictionary, once its keys are read.
@@ -2002,15 +2245,15 @@ fn sparse_integers_chosen_against_the_hash_build_in_the_least_their_bitmap_names
     let mut source = Told::new(keys, |_| false);
     source.keys.column = IdColumnType::UInt { bits: 64 };
     let options = BuildOptions::default();
-    build_dictionary(&source, &options, &Budget::unlimited(), &MemoryScratch).unwrap();
+    build_set(&source, &options, &Budget::unlimited(), &MemoryScratch).unwrap();
     let exact = source.first();
     let n = u64::try_from(n).unwrap();
     assert_eq!(source.told(), [(n, true)]);
     source.told.lock().unwrap().clear();
     let (_, working) = exact.needs(Rounding::NONE);
     let budget = Budget::new(working.collecting.max(working.building));
-    let built = build_dictionary(&source, &options, &budget, &MemoryScratch).unwrap();
-    assert_eq!(u64::from(built.dictionary.len()), n);
+    let built = build_set(&source, &options, &budget, &MemoryScratch).unwrap();
+    assert_eq!(u64::from(built.set.len()), n);
     assert_eq!(source.told(), [(n, true)]);
 }
 
@@ -2078,7 +2321,7 @@ fn a_bitmap_the_budget_does_not_hold_is_planned_from_a_count_of_its_keys() {
         };
         let spread = |i: u64| key(i.wrapping_mul(2_654_435_761) % n);
         let keys: Vec<u64> = (0..n).map(key).chain((0..n).map(spread)).collect();
-        let held = dict::bitmap_tried(&(0..n).map(key).collect::<Vec<_>>());
+        let held = set::bitmap_tried(&(0..n).map(key).collect::<Vec<_>>());
         let passes = hashed_least(&KeyLengths::uniform(n, 8));
         let build = |keys: &[u64], room: u64, beside: u64, refuse| {
             let budget = Budget::new(room);
@@ -2090,8 +2333,8 @@ fn a_bitmap_the_budget_does_not_hold_is_planned_from_a_count_of_its_keys() {
                 bytes: room - beside,
             };
             let scratch = CountingScratch::default();
-            let built = build_dictionary(&source, &options, &budget, &scratch);
-            let built = built.map(|b| u64::from(b.dictionary.len()));
+            let built = build_set(&source, &options, &budget, &scratch);
+            let built = built.map(|b| u64::from(b.set.len()));
             assert_eq!(budget.used(), 0, "all given back, built or refused");
             (
                 built,
@@ -2151,7 +2394,7 @@ fn a_bitmap_the_budget_does_not_hold_is_planned_from_a_count_of_its_keys() {
         // and its bytes in the bitmap's refusal.
         let mut ranges: Vec<u64> = (0..n).map(|i| key(i) >> 16 << 16).collect();
         ranges.dedup();
-        let tables = dict::bitmap_tried(&ranges);
+        let tables = set::bitmap_tried(&ranges);
         if tables.filled < held.filled {
             let beside = passes.collecting + tables.filled;
             let (failed, told, counted, _) = build(&keys, small + tables.filled, beside, |_| true);
@@ -2235,7 +2478,7 @@ impl KeySource for Together<'_> {
 fn the_workers_of_a_bitmap_beyond_its_base_give_their_room_back() {
     let n = 300_000_u64;
     let keys: Vec<u64> = (0..2 * n).map(|i| i % n).collect();
-    let held = dict::bitmap_tried(&(0..n).collect::<Vec<_>>());
+    let held = set::bitmap_tried(&(0..n).collect::<Vec<_>>());
     let least = build::bitmap_least(held, u32::try_from(n - 1).unwrap());
     let room = least.building.max(2 * least.collecting);
     let threads = std::num::NonZeroUsize::new(64).unwrap();
@@ -2255,8 +2498,8 @@ fn the_workers_of_a_bitmap_beyond_its_base_give_their_room_back() {
         };
         // The kind is given: no chunk is read alone to find it.
         let options = of_kind(KeyKind::Integers);
-        let built = build_dictionary(&source, &options, &budget, &MemoryScratch);
-        let built = built.map(|b| u64::from(b.dictionary.len()));
+        let built = build_set(&source, &options, &budget, &MemoryScratch);
+        let built = built.map(|b| u64::from(b.set.len()));
         (built, source.blocks.told.told())
     })
     .unwrap();
@@ -2477,7 +2720,7 @@ fn a_build_whose_sample_does_not_fit_is_told_the_keys_read() {
     let options = of_kind(KeyKind::Bytes);
     let budget = Budget::new(hashed_least(&lengths_of(&keys)).collecting);
     let source = Told::new(keys, |c| !c.likely());
-    let failed = build_dictionary(&source, &options, &budget, &MemoryScratch);
+    let failed = build_set(&source, &options, &budget, &MemoryScratch);
     assert!(
         matches!(&failed, Err(DictionaryError::Budget(e)) if e.purpose == "told"),
         "{failed:?}"
@@ -2502,7 +2745,7 @@ proptest! {
         ..everygraph_oracle::strategies::config(12)
     })]
     /// A dictionary builds in the least its model names (`build::hashed_least`,
-    /// `dict::working_for`): text keys of 1 to 15 bytes, the first `long` of them 200
+    /// `set::working_for`): text keys of 1 to 15 bytes, the first `long` of them 200
     /// bytes longer, and sparse integers (hashed), up to 200,000 keys;
     /// and integers `step` apart collected in a bitmap, which the dense rule keeps, or
     /// gives up for the hashed form, or which ends at a key of 2^32 or more; the source
@@ -2545,8 +2788,8 @@ proptest! {
             _ => {
                 let held: Vec<u64> = (0..n).map(|i| i * step).filter(|&k| k < 1 << 32).collect();
                 let largest = Some((n - 1) * step).filter(|&k| k < 1 << 32);
-                let tried = dict::bitmap_tried(&held);
-                dict::working_for(&KeyLengths::uniform(n, 8), largest, tried, true, rounding)
+                let tried = set::bitmap_tried(&held);
+                set::working_for(&KeyLengths::uniform(n, 8), largest, tried, true, rounding)
             }
         };
         let source = Listed { column, keys, chunk: 4096 };
@@ -2557,7 +2800,7 @@ proptest! {
             ..BuildOptions::default()
         };
         let scratch = CountingScratch::default();
-        let built = build_dictionary(&source, &options, &budget, &scratch);
+        let built = build_set(&source, &options, &budget, &scratch);
         prop_assert!(built.is_ok(), "{:?} in {:?}: {:?}", n, least, built.err());
     }
 
@@ -2582,7 +2825,7 @@ proptest! {
         };
         let options = of_kind(KeyKind::Bytes);
         let source = Told::new((0..2 * n).map(name).collect(), |_| false);
-        build_dictionary(&source, &options, &Budget::unlimited(), &MemoryScratch).unwrap();
+        build_set(&source, &options, &Budget::unlimited(), &MemoryScratch).unwrap();
         let collected = source.first();
         let building = collected.needs(pages.rounding()).1.building;
         let least = building.max(hashed_least(&KeyLengths::default()).collecting);
@@ -2590,7 +2833,7 @@ proptest! {
             source.told.lock().unwrap().clear();
             let budget = Budget::new(room).with_pages(pages);
             let scratch = CountingScratch::default();
-            let built = build_dictionary(&source, &options, &budget, &scratch);
+            let built = build_set(&source, &options, &budget, &scratch);
             prop_assert!(built.is_ok(), "{} keys in {}: {:?}", n, room, built.err());
             prop_assert_eq!(source.told().len(), 1);
         }
@@ -2639,7 +2882,7 @@ proptest! {
             let room = rooms[i / 2] + (i as u64 % 2) * above;
             source.told.lock().unwrap().clear();
             let budget = Budget::new(room).with_pages(pages);
-            let built = build_dictionary(&source, &options, &budget, &MemoryScratch);
+            let built = build_set(&source, &options, &budget, &MemoryScratch);
             prop_assert!(built.is_ok(), "{} keys in {} ({:?}): {:?}", n, room, rooms, built.err());
             prop_assert_eq!(source.told().len(), 1);
         }
@@ -2690,8 +2933,8 @@ fn a_dictionary_in_scratch_held_in_memory_builds_in_what_is_planned() {
                 let scratch = InMemory::new(&MemoryScratch, Some(&memory));
                 let on = std::num::NonZeroUsize::new(usize::try_from(threads).unwrap()).unwrap();
                 let built = par::with_threads(on, || {
-                    build_dictionary(&source, &options, &*ledger, &scratch)
-                        .map(|built| u64::from(built.dictionary.len()))
+                    build_set(&source, &options, &*ledger, &scratch)
+                        .map(|built| u64::from(built.set.len()))
                 });
                 let built = built.unwrap();
                 assert!(
