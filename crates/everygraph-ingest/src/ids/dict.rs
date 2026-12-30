@@ -7,7 +7,7 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt;
 use std::io::Write;
-use std::ops::Deref;
+use std::ops::{Deref, Range};
 
 use everygraph_core::le::{u32_at, u64_at};
 use everygraph_core::{ByteSource, MemoryAccountant, NodeId, ReadError, Rounding, usize_of, widen};
@@ -72,6 +72,12 @@ impl<'a, S: ByteSource> Named<'a, S> {
     #[must_use]
     pub fn name(&self) -> Option<&str> {
         Some(&*self.name).filter(|name| !name.is_empty())
+    }
+
+    /// The nodes of this type: they follow each other.
+    #[must_use]
+    pub fn nodes(&self) -> Range<u32> {
+        self.first..self.first + self.set.len()
     }
 
     /// The identifiers, whose ids are from 0.
@@ -510,12 +516,6 @@ impl<'a, S: ByteSource> Dictionary<'a, S> {
     /// The names of the types of node, in the order of their nodes; none for a graph without.
     pub fn types(&self) -> impl Iterator<Item = &str> {
         self.sets.iter().filter_map(Named::name)
-    }
-
-    /// The sets of the source and of the target of an edge, in a graph whose ends are of two
-    /// types, or of none.
-    pub(crate) fn ends(&self) -> [&Named<'a, S>; 2] {
-        [&self.sets[0], self.sets.get(1).unwrap_or(&self.sets[0])]
     }
 
     /// The set of the type `name`.

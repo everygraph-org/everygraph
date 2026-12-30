@@ -55,6 +55,7 @@ mod report;
 mod rows;
 pub(crate) mod transpose;
 pub(crate) mod tuning;
+mod types;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -64,7 +65,7 @@ use everygraph_core::{ByteSink, ByteSource, Memory, MemoryError, MemoryKind, par
 use everygraph_format::container::{Kind, Provenance, Writer, writing_bytes};
 use everygraph_format::identity;
 
-use crate::ids::{self, Buf, Dictionary, IdOrder, InvalidKeys, KeyKind, Scratch, build_set};
+use crate::ids::{self, Buf, Dictionary, IdOrder, InvalidKeys, KeyKind, Scratch, Set, build_set};
 use crate::table::EdgeTable;
 use crate::text::{OnInvalid, Remarks};
 
@@ -86,6 +87,7 @@ pub use report::{BuildError, Regime, Report};
 use rows::{InFlight, Rows, TableKeys};
 pub use transpose::{Transposition, add_in_adjacency};
 pub(crate) use tuning::{TUNING, Tuning};
+pub use types::MAX_TYPES;
 
 pub(crate) const ONE: NonZeroUsize = NonZeroUsize::MIN;
 
@@ -381,7 +383,7 @@ where
     if let Some(name) = columns::clash(&columns) {
         return Err(BuildError::ColumnClash(name.to_owned()));
     }
-    if read.node_types.is_some()
+    if (read.node_types.is_some() || read.types.is_some())
         && let Some(name) = columns::of_types(&columns)
     {
         return Err(BuildError::TypeColumn(name.to_owned()));
@@ -401,17 +403,16 @@ where
     // at any budget; the plan's sample counts the bitmap up to there.
     let most = table.ids_at_most();
     of_set.max_keys = Some(of_set.max_keys.map_or(most, |keys| keys.min(most)));
-    let given = read.kinds.map(|kind| of_set.kind.or(kind));
-    let mut build = |kinds: [Option<KeyKind>; 2]| {
-        let ends: &[Option<usize>] = match read.node_types {
-            Some(_) => &[Some(0), Some(1)],
-            None => &[None],
-        };
-        let (mut sets, mut known) = (Vec::with_capacity(2), Vec::with_capacity(2));
+    let of_table = keys.sets()?;
+    let given: Vec<_> = (0..of_table.count())
+        .map(|set| of_set.kind.or(read.kinds[of_table.end(set).unwrap_or(0)]))
+        .collect();
+    let mut build = |kinds: &[Option<KeyKind>]| {
+        let (mut sets, mut known) = (Vec::new(), Vec::new());
         let (mut invalid, mut lowered) = (InvalidKeys::default(), false);
-        for &end in ends {
-            of_set.kind = kinds[end.unwrap_or(0)];
-            let source = keys.of(end, &known);
+        for (set, &kind) in kinds.iter().enumerate() {
+            of_set.kind = kind;
+            let source = keys.of((&of_table, set), &known);
             let built = build_set(&source, &of_set, memory.accountant(), scratch)?;
             invalid.merge(&source.in_the_table(built.invalid));
             lowered |= built.lowered;
@@ -420,19 +421,19 @@ where
         }
         Ok::<_, BuildError>((sets, invalid, lowered))
     };
-    let mut built = build(given)?;
+    let mut built = build(&given)?;
     if built.1.count > 0 && read.on_invalid == OnInvalid::Skip {
         // A row that is left out for one of its identifiers has no other.
-        let kind = |at: usize| built.0.get(at).unwrap_or(&built.0[0]).kind();
-        let kinds = [kind(0), kind(1)];
-        keys.only(kinds);
+        let kinds: Vec<_> = built.0.iter().map(Set::kind).collect();
         // Text is looked at again without those rows.
-        let again = [0, 1].map(|at| match kinds[at] {
-            KeyKind::Bytes => given[at],
+        let again = kinds.iter().zip(&given).map(|(&kind, &given)| match kind {
+            KeyKind::Bytes => given,
             kind => Some(kind),
         });
+        let again: Vec<_> = again.collect();
+        keys.only(kinds);
         drop(built);
-        built = build(again)?;
+        built = build(&again)?;
     }
     let (sets, invalid, lowered) = built;
     if blocks == 0 {
@@ -444,12 +445,7 @@ where
     if invalid.count > 0 {
         return Err(BuildError::InvalidKeys(invalid));
     }
-    let dictionary = Dictionary::of_sets(
-        read.node_types.as_ref().map_or(&[][..], |names| names),
-        sets,
-        memory.accountant(),
-        scratch,
-    )?;
+    let dictionary = Dictionary::of_sets(of_table.names(), sets, memory.accountant(), scratch)?;
     finish(
         progress,
         BuildPhase::Identifiers,
@@ -629,7 +625,9 @@ where
         repeated,
         pairs: pairs.pairs,
         nodes: u64::from(nodes),
-        sources: (dictionary.has_types()).then(|| dictionary.sets()[0].set().len().into()),
+        types: (dictionary.sets().iter())
+            .filter_map(|named| Some((named.name()?.to_owned(), named.set().len().into())))
+            .collect(),
         isolates,
         entries: pairs.entries,
         events: pairs.events,
@@ -843,7 +841,7 @@ where
 }
 
 /// The keys of [`parameters`].
-pub(crate) const PARAMETERS: [&str; 17] = [
+pub(crate) const PARAMETERS: [&str; 19] = [
     "directed",
     "self_loops",
     "duplicates",
@@ -861,6 +859,8 @@ pub(crate) const PARAMETERS: [&str; 17] = [
     "node_id",
     "form",
     "node_types",
+    "source_type",
+    "target_type",
 ];
 
 /// What [`copy_dictionary`] reserves: a piece of a section.

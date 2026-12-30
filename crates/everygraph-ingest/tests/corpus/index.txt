@@ -48,7 +48,7 @@ semicolon-bom.csv:3  target is empty
 semicolon-bom.csv:4  2 fields where the header has 3
 semicolon-bom.csv:5  weight is not a number
 
-@ titles.tsv kind=3 extra=4
+@ titles.tsv extra=3 extra=4
 titles.tsv:3  1 field where the first row has 4
 
 @ header-only.csv

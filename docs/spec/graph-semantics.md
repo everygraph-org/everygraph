@@ -78,7 +78,9 @@ The caller gives it. When `directed=None`, the first of these that speaks decide
 | `parent` | `child` | |
 
 A name of the first three pairs may go on after a blank, `_`, `-` or `.`, both in the same way:
-`from_account` and `to_account`. The same list finds the two columns and the header (§ 2.3).
+`from_account` and `to_account`. The same list finds the two columns and the header (§ 2.3). Before
+all of them come `:START_ID` and `:END_ID`, the ends of an edge in the headers of `neo4j-admin`,
+alone or after a name (`buyer:START_ID(User)`).
 
 The summary says which and why, with the option for the opposite unless the caller gave the
 direction: `directed (from the comment # Directed graph; to change: --undirected)`, `directed (from
@@ -139,7 +141,8 @@ Every other kind of identifier is in the order in which the input first names it
 - One column asked for as both is refused with `InvalidInput`, because every row would be a
   self-loop, and so is a table whose other roles leave fewer than two columns.
 
-A text and a table follow one rule.
+A text and a table follow one rule. A header with `:ID` and without `:START_ID` and `:END_ID` is that
+of a table of nodes, in which no edge is read unless an end is asked for.
 
 **Two types of node.** By default the source and the target are one set of nodes: the same
 identifier in the two columns is one node. `node_types=("user", "film")` / `--node-types user,film`
@@ -147,12 +150,30 @@ names the nodes of the source and those of the target, and then each type has a 
 (`eg-ids.md` § 1): user 1 and film 1 are two nodes, and no row is a self-loop. Where both names are
 those of columns, in any case, and neither end is asked for, these two columns are the ends, in the
 order of the names; but where the header says the opposite direction, the edges and the types go in
-that one. A type with the name of the column of the other end is refused. The nodes of the
+that one. A type with the name of a column of another role, the other end, the weight or the time, is refused. The nodes of the
 source come first in graph order. Each type has its own kind of identifier, chosen from its column
 alone. The rest of this document does not depend on it: a type changes no calculation. The first
 line `% bip` of a KONECT file says that its columns are two types: they are `left` and `right`,
-where the caller gives no names. A table of nodes does not say the type of each, so it is refused
-beside two types.
+where the caller gives no names. So does a header of `neo4j-admin` that gives the ends two groups of
+identifiers, `:START_ID(User)` and `:END_ID(Film)`: the types have the names of the groups. An end
+without a group, or whose group cannot be the name of a type, is of the type `START_ID` or `END_ID`.
+One group for both, or none, is one set. A table of nodes does not say the type of each, so it is
+refused beside types of node.
+
+**The type of each row.** `source_type=` and `target_type=` / `--source-type` and `--target-type`
+name two columns that give the type of the source and that of the target of each row. Without the
+options they are the columns `X_type` right before the column `X` of each end, in any case, where both
+are there, neither has another role and `node_types=` is not given.
+
+- The types of the graph are the values of the two columns, in the order of their bytes, and this is
+  also the order of the sets of nodes. So a graph of two types that `node_types=` gave in another
+  order comes back from its export with the same edges, and its nodes in this order.
+- One value in both columns is one type. An edge is a self-loop where both ends have one type and
+  one identifier.
+- The identifiers of the two columns are read as those of one set are: as integers where all of them
+  are integers, else as text.
+- A value that is empty or cannot be the name of a type (`docs/api-sketch.md` § 2.2) makes its row
+  invalid (§ 2.3). A table with more than 64 types is refused.
 
 **The lines of a text file.** The head of the file is its empty lines and its comments, the
 lines that start with `#` or `%` after any blanks, up to the header or the first row. After
@@ -164,7 +185,7 @@ first of these cases that holds decides what the first line is, by the first 100
 
 | | The first line | It is | Known by |
 |---|---|---|---|
-| 1 | has `weight`, `time`, a name of the first three pairs of § 2.2, a whole pair of that list, or `Unnamed: 0`, as pandas calls a blank cell; or a column is asked for by its name, and a field of the line is not a number, or its fields are exactly the names asked for | a header | its words |
+| 1 | has `weight`, `time`, a name of the first three pairs of § 2.2, `:START_ID`, `:END_ID`, `:ID`, a whole pair of that list, or `Unnamed: 0`, as pandas calls a blank cell; or a column is asked for by its name, and a field of the line is not a number, or its fields are exactly the names asked for | a header | its words |
 | 2 | has a figure, a number, a date or an amount, and no word | a row | its words |
 | 3 | is the only line, or has a quote out of its place, or a figure at an end, the source or the target | a row | a guess |
 | 4 | has at an end what an end of another line is | a row | a guess |
@@ -197,7 +218,25 @@ in the three forms of a closed list, which are the first three rows of the table
 column holds is a reason, under a name or without one: codes with a point (`250.00`), dates, numbers with
 a fraction and whole numbers in any order are nodes in real tables of pairs. So the index of a table that
 was sorted, or whose rows were chosen, before `to_csv()` wrote it, and an index of times, are refused
-with the pair after the first column as the first option. A column that has a name is never passed over.
+with the pair after the first column as the first option. A column that has a name is never passed over
+in silence, and what such an end is, is the question of the next rule.
+
+**An end that only its place says.** Where no pair of names of § 2.2 and no option says an end, it is
+one of the first two columns that are left. Such a column may be no end where one value of it in the
+first 100 lines is a number that is no whole one or a date, where it is the type of the column beside it
+(`user_type` of `user`), or where its name, in any case, is one of `id`, `index`, `weight`, `score`,
+`rating`, `amount`, `price`, `quantity`, `count`, `time`, `timestamp`, `date`, `datetime`, `year`. What
+is such a number or a date is what the readers of the weights and of the times take: `0.5`, `1e-05`,
+`inf`, `1/2/2020`, `3 Jan 2020`. A cell that stands for no value, empty or `NA`, says nothing, and
+neither does a form that those readers do not have: with `5%` or `10:30` the column is an end by its
+place. A whole amount, `EUR 5`, may be a name, `BUS 5`, and counts only where every value of the column
+is a number. The table is then refused, with an option for each answer: the first two columns that have
+no such sign, and the first two of all (`user,score,item` over `5,0.5,a`: `--source user --target item`,
+or `--source user --target score`). Where both of the first two have such a sign, as codes with a point
+do, that pair is the first option. A table whose only columns are these two is read, and its summary has
+them. In Parquet the names are the same signs, and a type that no identifier has is one: that column is
+in no option. A column with another name and with integers or text is an end by its place, and the line
+`columns` of the summary says which are the ends and how to choose others.
 
 | The first line | The column without a name | Where |
 |---|---|---|
@@ -215,16 +254,23 @@ and the ends are then the first two of the other columns. So the answers of a re
 the first three columns that are left, but a pair that passes over a column with a name, and the first
 two columns that have a name: four at most, those with more names first. The condition of each names
 every column without a name that it counts on, the ones that are ends and the ones before its last end
-that are none, also a first column that the list passes over: `if column 3 has nodes and column 2 has
-none`, and `if column 1 numbers or names the rows` where the first column alone is passed over. So an
-option whose condition is true gives the graph. Where more than three columns are left, the pair may be in no option: the last way is
-always to give each column a name. A column without a name that was passed over
-for no value must be empty in every row: a later row with a value there, or after the mark that ends each
-row, is not valid, and the refusal has no option that leaves such rows out. One name alone among two blank
-cells or more is a title. Where a first line that has one name fewer has a blank cell too, and that
-column is an end by an answer though nobody asked for it, the table is refused with the one way `give
-each column a name`: no form of the list is looked for there, two names of § 2.2 decide before it
-(`source,,target` with a mark at the end of each row), and a blank cell after both ends changes nothing.
+that are none, also a first column that the list passes over:
+`if column 3 has nodes and column 2 has none`, and `if column 1 numbers or names the rows` where the
+first column alone is passed over. So an option whose condition is true gives the graph. Where one of
+these ends has a name and may be none too, by the rule above, both are questions, and each option
+answers both: `,user,score,item` over `7,5,0.5,a` has `if columns 1 and 3 have no nodes`,
+`if column 1 has nodes`, and `if column 3 has nodes and column 1 has none`. Of three questions or more
+there is no option, for nobody reads a condition of so many parts. The pair may be in no option: the
+last way is always to name the two columns of an edge with `--source` and `--target`. A column without a
+name that was passed over for no value must be empty in every row: a later row with a value there, or
+after the mark that ends each row, is not valid, and the refusal has no option that leaves such rows
+out. One name alone among two blank cells or more is a title. Where a first line that has one name fewer
+has a blank cell too, and that column is an end by an answer though nobody asked for it, the table is
+refused with that last way alone: no form of the list is looked for there, two names of § 2.2 decide
+before it (`source,,target` with a mark at the end of each row), and a blank cell after both ends
+changes nothing. So is a table whose first line has one name fewer and more than one answer, where an
+end of one may be none by its name or its values (the rule above): `who,score,whom` over
+`anna,0.5,bruno,3`.
 
 A program wrote the names where each is in quotes and so is each first field, as `write.table` of R has
 them, or where every line is as long as the first, which starts with blanks: `to_string()` of pandas and

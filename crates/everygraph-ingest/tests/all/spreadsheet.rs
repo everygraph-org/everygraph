@@ -416,8 +416,11 @@ fn the_numbers_and_the_times_of_a_table_as_a_program_saves_it() {
         let expected = table.edges.iter().map(|&(source, target, weight, time)| {
             let weight = Some(weight).filter(|weight| !weight.is_empty());
             let weight = weight.map_or(String::new(), |weight| format!(" {weight}"));
-            let time = iso.read(time.as_bytes());
-            let time = time.map_or(String::new(), |time| format!(" @{time}"));
+            let time = match iso.read(time.as_bytes()) {
+                Some(time) => format!(" @{time}"),
+                None if time.is_empty() => String::new(),
+                None => format!(" @{time}"),
+            };
             format!("{source}>{target}{weight}{time}")
         });
         // `#` says that an identifier is an integer.

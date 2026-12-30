@@ -102,14 +102,13 @@ pub enum TimeType {
     Seconds,
 }
 
-/// An edge table: ids, and optional weight and time columns, and one that no reader is asked
-/// for.
+/// An edge table: ids, and optional weight and time columns, and the types of the two ends.
 #[derive(Clone, Debug)]
 pub struct Table {
     pub ids: Ids,
     pub weight: Option<Vec<Option<f64>>>,
     pub time: Option<(TimeType, Vec<Option<i64>>)>,
-    pub kind: Option<Vec<Option<Vec<u8>>>>,
+    pub types: Option<[Vec<Option<Vec<u8>>>; 2]>,
     /// Whether the columns are `optional` (they hold nulls) or `required`.
     pub optional: bool,
 }
@@ -166,7 +165,8 @@ impl Table {
             ids: self.ids.of(rows.clone()),
             weight: self.weight.as_ref().map(|w| w[rows.clone()].to_vec()),
             time: (self.time.as_ref()).map(|(ty, t)| (*ty, t[rows.clone()].to_vec())),
-            kind: self.kind.as_ref().map(|k| k[rows.clone()].to_vec()),
+            types: (self.types.as_ref())
+                .map(|types| types.each_ref().map(|names| names[rows.clone()].to_vec())),
             optional: self.optional,
         }
     }
@@ -209,8 +209,8 @@ impl Table {
             };
             s += &format!(" {rep} {ty} t{logical};");
         }
-        if self.kind.is_some() {
-            s += &format!(" {rep} binary k (STRING);");
+        if self.types.is_some() {
+            s += &format!(" {rep} binary k (STRING); {rep} binary l (STRING);");
         }
         s + " }"
     }
@@ -295,7 +295,7 @@ impl Table {
         let mut names = vec!["src", "dst"];
         names.extend(self.weight.as_ref().map(|_| "w"));
         names.extend(self.time.as_ref().map(|_| "t"));
-        names.extend(self.kind.as_ref().map(|_| "k"));
+        names.extend(self.types.iter().flat_map(|_| ["k", "l"]));
         let r = rows;
         /// The values present of a column, and its definition levels.
         type Values<T> = Option<(Vec<T>, Vec<i16>)>;
@@ -345,8 +345,9 @@ impl Table {
                     (Some((v, l)), None, None, None)
                 }
             }
-            _ => {
-                let (v, l) = split(&self.kind.as_ref().unwrap()[r]);
+            (name, _) => {
+                let end = usize::from(name == "l");
+                let (v, l) = split(&self.types.as_ref().unwrap()[end][r]);
                 (None, None, None, Some((bytes(v), l)))
             }
         };

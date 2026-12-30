@@ -17,8 +17,8 @@ use super::{
 };
 use crate::table::EdgeTable as _;
 use crate::text::{
-    Comments, Compression, Delimiter, FirstLine, IdType, Layout, NodeTypes, NodesLayout, time_of,
-    types_of_ends, weight_of,
+    Comments, Compression, Delimiter, FirstLine, IdType, Layout, NodeTypes, NodesLayout, TypesFrom,
+    time_of, types_by_role, types_of_ends, weight_of,
 };
 
 const ONE: NonZeroUsize = NonZeroUsize::MIN;
@@ -308,15 +308,28 @@ fn grow<T>(v: &mut Vec<T>, more: usize) {
 /// The layout that the first file of `edges` settles, read as `options` ask.
 fn layout(edges: &Opened, options: &ParquetOptions) -> Result<Layout, ParquetError> {
     let picked = &edges.picked;
-    let node_types = options.node_types.as_ref().map(|types| {
-        let ends = [picked.source, picked.target].map(|at| edges.names[at].as_str());
-        let asked = options.source.is_some() || options.target.is_some();
-        let names = types_of_ends(types, ends, asked).map_err(ParquetError::CrossedType)?;
-        Ok::<_, ParquetError>(NodeTypes {
+    let ends = [picked.source, picked.target].map(|at| edges.names[at].as_str());
+    let is_asked = options.source.is_some() || options.target.is_some();
+    let node_types = match &options.node_types {
+        Some(types) => Some(NodeTypes {
+            names: types_of_ends(
+                types,
+                ([picked.source, picked.target], [picked.weight, picked.time]),
+                edges.names.iter().map(String::as_str),
+                is_asked,
+            )
+            .map_err(ParquetError::CrossedType)?,
+            from: TypesFrom::Caller,
+        }),
+        None if picked.types.is_some() => None,
+        None => types_by_role(ends).map(|names| NodeTypes {
             names,
-            declared: false,
-        })
-    });
+            from: TypesFrom::Header,
+        }),
+    };
+    if (node_types.is_some() || picked.types.is_some()) && options.node_files > 0 {
+        return Err(ParquetError::TypesAndNodes);
+    }
     let mut layout = Layout {
         compression: Compression::None,
         delimiter: Delimiter::Auto,
@@ -336,16 +349,17 @@ fn layout(edges: &Opened, options: &ParquetOptions) -> Result<Layout, ParquetErr
         row_names: None,
         time: picked.time,
         times: picked.times,
-        kind: None,
+        types: picked.types,
         extra: Vec::new(),
         ids: picked.plan.roles.map(|role| role.ids().into()),
         ids_asked: options.ids == IdType::String,
-        node_types: node_types.transpose()?,
+        node_types,
         one_set: false,
         on_invalid: options.on_invalid,
         nodes: None,
     };
-    layout.one_set = layout.node_types.is_none() && !layout.names_direction();
+    layout.one_set =
+        layout.node_types.is_none() && layout.types.is_none() && !layout.names_direction();
     Ok(layout)
 }
 
@@ -359,6 +373,10 @@ fn asked_again(options: &ParquetOptions, layout: &Layout) -> Asked {
         target: Some(again(&options.target, layout.target)),
         weight: layout.weight.map(|at| again(&options.weight, at)),
         time: layout.time.map(|at| again(&options.time, at)),
+        types: layout.types.map(|types| {
+            let asked = options.types.as_ref().map(<[String; 2]>::each_ref);
+            [0, 1].map(|end| select::again(asked.map(|asked| asked[end]), types[end], names))
+        }),
         node: nodes.map(|nodes| select::again(options.node_id.as_ref(), nodes.id, &nodes.columns)),
     }
 }

@@ -707,20 +707,19 @@ fn an_export_of_two_types_with_two_kinds_of_identifiers_reads_back() {
     let (_, next) = said.split_once("everygraph ingest e.csv").expect(&said);
     let options = words(next.lines().next().unwrap());
     let options: Vec<&str> = options.iter().map(String::as_str).collect();
-    assert_eq!(
-        options,
-        [
-            "--node-types",
-            "user,film",
-            "--undirected",
-            "--ids",
-            "string"
-        ]
-    );
+    assert_eq!(options, ["--undirected", "--ids", "string"]);
     ok(&[&["ingest", "e.csv", "--out", "again.eg"][..], &options].concat());
     ok(&["export", "again.eg", "--out", "again.csv"]);
-    let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
-    assert_eq!(read("again.csv"), read("e.csv"));
+    // The film comes first in the second: the types are in the order of their names.
+    let read = |name: &str, [a, b]: [usize; 2]| {
+        let text = std::fs::read_to_string(dir.join(name)).unwrap();
+        let rows = text.lines().skip(1).map(|line| {
+            let fields: Vec<_> = line.split(',').collect();
+            [a, a + 1, b, b + 1].map(|at| fields[at].to_owned())
+        });
+        rows.collect::<std::collections::BTreeSet<_>>()
+    };
+    assert_eq!(read("again.csv", [2, 0]), read("e.csv", [0, 2]));
 }
 
 /// A column without a name is never passed over for its type: where it is before an end, the file
@@ -758,7 +757,7 @@ fn a_column_without_a_name_in_parquet_is_refused_with_the_pairs() {
             .replace(" -> target", ""))
     };
     let refused = |[no_end, end]: [&str; 2]| -> Vec<String> {
-        let name = "give each column a name";
+        let name = "name the two columns of an edge with --source and --target";
         [no_end, end, name].map(str::to_owned).into()
     };
     let [after, first] = ["--source 2 --target 3", "--source 1 --target 2"];
@@ -775,7 +774,10 @@ fn a_column_without_a_name_in_parquet_is_refused_with_the_pairs() {
     let options: Vec<_> = after.split(' ').collect();
     assert_eq!(
         ends("index.eg", index(), &[]).unwrap_err(),
-        [&rows, "give each column a name"]
+        [
+            &rows,
+            "name the two columns of an edge with --source and --target"
+        ]
     );
     assert_eq!(ends("index.eg", index(), &options).unwrap(), "who whom");
     // Names in it, or integers before ends of integers: it may be an end.
@@ -812,7 +814,10 @@ fn a_column_without_a_name_in_parquet_is_refused_with_the_pairs() {
     );
     assert_eq!(
         ends("count.eg", between(integers(0)), &[]).unwrap_err(),
-        [no_end, "give each column a name"]
+        [
+            no_end,
+            "name the two columns of an edge with --source and --target"
+        ]
     );
     // So do those of a type that no identifier has: no value, or numbers with a fraction, which
     // pandas writes for integers when one is missing.
@@ -821,7 +826,10 @@ fn a_column_without_a_name_in_parquet_is_refused_with_the_pairs() {
     for (n, of) in [none, fractions()].into_iter().enumerate() {
         assert_eq!(
             ends(&format!("passed{n}.eg"), between(of), &[]).unwrap_err(),
-            [no_end, "give each column a name"]
+            [
+                no_end,
+                "name the two columns of an edge with --source and --target"
+            ]
         );
     }
     let missing: ArrayRef = Arc::new(Float64Array::from(vec![Some(7.0), None]));
@@ -832,7 +840,10 @@ fn a_column_without_a_name_in_parquet_is_refused_with_the_pairs() {
     ];
     assert_eq!(
         ends("missing.eg", buyers, &[]).unwrap_err(),
-        [no_end, "give each column a name"]
+        [
+            "--source 1 --target 3   if column 3 has nodes and column 2 has none",
+            "name the two columns of an edge with --source and --target"
+        ]
     );
     // Two names that say a direction are the ends, whatever is before them.
     let directed = vec![
@@ -873,7 +884,7 @@ fn a_column_without_a_name_in_parquet_is_refused_with_the_pairs() {
             "--source 2 --target 3   if column 2 has nodes and column 1 has none",
             "--source 1 --target 3   if column 1 has nodes and column 2 has none",
             "--source 1 --target 2   if columns 1 and 2 have nodes",
-            "give each column a name",
+            "name the two columns of an edge with --source and --target",
         ]
     );
 }

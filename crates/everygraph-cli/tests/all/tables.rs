@@ -171,7 +171,7 @@ fn the_names_of_the_columns_are_not_passed_over_as_a_title() {
     let rows = "--skip-lines 1 --header no --source 2 --target 3";
     let last = "--skip-lines 1 --header no --source 1 --target 2";
     let directed = format!("{last} --directed");
-    let name = "give each column a name";
+    let name = "name the two columns of an edge with --source and --target";
     let [yes, no] = ["yes", "no"].map(|header| format!("--skip-lines 1 --header {header}"));
     for (n, (text, expected)) in [
         ("from to\n1 2 0.5\n2 3 0.7\n", vec![&*directed, name]),
