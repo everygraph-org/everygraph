@@ -170,16 +170,17 @@ viewer:
 
 ## The search
 
-`preview/map-states.html` draws it (#1129).
+Built for the names of groups; the nodes wait for their index (#70).
 
-- **A field in the bar, and `/` from the map.** On a map of at most 720 px it is a button with a lens,
-  and opens over the bar. A map that has no name to search has no field: one that says "not found" of
+- **A field in the bar, and `/` from the map.** On a map of at most 1,120 px it is a lens, and opens
+  over the bar. A map that has no name to search has no field: one that says "not found" of
   a name that stands on the map would be false.
 - **It finds a group by a name that a user gave it, drawn or not, and a node by its identifier**
   (#70). A group that has the name of its main node is found with that node. It asks each of the two
   for its hits and its total, and knows nothing else of them.
 - **The same name comes first, then the names that begin so, then those that have it inside;** of
-  equals the larger group. Upper and lower case are one.
+  equals the larger group. Upper and lower case are one. A node that gives its group a name says so:
+  who looks for the group finds it there.
 - **A hit says where it is and how large the group is that it opens,** so that two of one name are
   told apart before one goes there.
 - **Eight rows and the exact total:** "Showing 8 of 214. More letters show fewer." No button for more:
@@ -190,7 +191,7 @@ viewer:
 
 ## The colour
 
-`preview/map-states.html` draws it (#1129), and `system/SPEC.md` has the colours.
+Built. `system/SPEC.md` has the colours.
 
 - **One choice in the bar: the groups, a level below, or a layer of the file.** It changes what the
   picture means, so it is in the address, the caption and a figure. Light or dark is a taste, and is
@@ -207,7 +208,9 @@ viewer:
 - **Nine kinds have a hue, those with the most nodes, and the others share the grey.** What has no
   value is hollow: grey would read as a kind.
 - **The key is a part of the panel, and counts what one looks at:** the whole map, or what is selected.
-  Not a card over the map, which would hide names and markers.
+  Not a card over the map, which would hide names and markers. Of a layer it is the first part: its
+  counts are what one asked for. Of numbers it says the step that most nodes are in, beside the mean:
+  the mean of a few large values and many small ones is that of no node.
 - **The tag under the pointer says the value** while the map has the colour of a layer.
 
 ## The connections
@@ -228,8 +231,9 @@ Which lines the map draws is ADR 0040. In the panel, for what is selected:
 **One line under the map, always of the same height.** A caption that grows moves the map.
 
 - Its order: "Distance is not a measurement"; what is selected and how much joins it to the rest;
-  what the two parts of a name are, while one is in view (`bold: the main node of the group · light:
-  how many nodes it has`, or `the name of the group, or of its main node` where a user named them);
+  what a label says, while one is in view (`a label: the main node of the group, then how many nodes
+  it has`, or `the name of the group, or of its main node` where a user named them). Not "bold": a
+  number has the font of numbers, which has no bold;
   what is too small to draw, or merged in a summary map; the lines, and how much they leave out;
   `loading`, or what could not be loaded; the nodes and the links. These two are the first that are
   cut, since the bar has them too.
@@ -312,10 +316,17 @@ None is built. Each one gets a page in `preview/` first.
 
 ## Figures
 
-**The viewer saves the view as PNG and as SVG** (#1129), by one button in the bar: its groups, names
+**The viewer saves the view as PNG and as SVG,** by one button in the bar: its groups, names
 and counts, its selection, the whole caption, the key of the colour and a scale of counts. It is black
 on white in a dark viewer too. Not a picture of the screen: that would carry the theme and leave out
-the caption. An SVG keeps its text as text, with the widths of the page.
+the caption. An SVG keeps its text as text, with the widths of the page. The credit of the data is the
+last part of the caption, since a figure goes without its page.
+
+- **The scale is of the groups that one looks at,** and names them: "Size of the groups at the top", or
+  in the group that holds the middle of the view. The areas are as the nodes only among groups that are
+  beside each other. A file whose areas are not has no scale.
+- **What the panel would say is said without it:** "the other 320,365 not drawn", not "the panel lists
+  them".
 
 **The command line and Python write a map as SVG or PNG, without a browser** (#1062): dark,
 light or for print, with the caption, by the viewer's own rules of drawing, and the same bytes at

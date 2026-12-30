@@ -6,7 +6,7 @@ import axe from "axe-core";
 import { expect, type Locator, type Page } from "@playwright/test";
 import type { Clause } from "../../src/view/selection.ts";
 import type { Camera, Entity } from "../../src/view/view.ts";
-import { BAR, NOTICE, ofSplit, PANEL, percent, written } from "../../src/words.ts";
+import { BAR, COLOUR, FIND, NOTICE, ofSplit, PANEL, percent, written } from "../../src/words.ts";
 import { answerRange, type Server } from "../server.ts";
 import { counted, dumpOf } from "../unit/expected.ts";
 import type { Graph } from "../unit/graph.ts";
@@ -692,6 +692,25 @@ const contents = async function* (viewer: Page, server: Server): AsyncGenerator<
       yield `${name}, ${entity === null ? "all" : `${entity.kind} ${entity.id}`}`;
     }
   }
+  // The colour by a level, by a layer of numbers and by one of kinds, with its key; the search with hits and without one; the choices of a figure.
+  await drawn(viewer, server, "full", open);
+  const colour = viewer.getByRole("combobox", { name: COLOUR.choice });
+  for (const said of [COLOUR.level(2), COLOUR.layer("layer l1"), COLOUR.layer("layer l11")]) {
+    await colour.selectOption({ label: said });
+    for (const entity of [null, { kind: "region", id: 1 }] as const) {
+      await select(viewer, entity);
+      yield `${said}, ${entity === null ? "all" : "a group"}`;
+    }
+  }
+  const field = viewer.getByRole("combobox", { name: /^Find/ });
+  for (const [text, says] of [["1", /^Showing 8 of/], ["nobody", FIND.nothing("nobody", ["groups"])]] as const) {
+    await field.fill(text);
+    await expect(viewer.locator(".hits [role=status]")).toHaveText(says);
+    await atRest(viewer);
+    yield `the search of ${text}`;
+  }
+  await viewer.locator(".save summary").click();
+  yield "the choices of a figure";
   // Several things, a notice, a view with nothing in it, the focus, and a map that the browser took the graphics from.
   // A name can be one long word.
   await serves(server, TREE, { node: (id) => `0x${String(id).padStart(64, "4a")}` });
@@ -699,7 +718,7 @@ const contents = async function* (viewer: Page, server: Server): AsyncGenerator<
   await viewer.evaluate(() => window.map.set({
     notice: "", selection: [["region", 4, "or"], ["region", 6, "or"], ["region", 7, "and not"]].map(([kind, id, join]) => ({ kind: "point", value: { kind, id }, join }) as Clause),
   }, "step"));
-  for (const notice of [NOTICE.otherMap, NOTICE.notHere, NOTICE.tooMany(256), NOTICE.unread]) {
+  for (const notice of [NOTICE.otherMap, NOTICE.notHere, NOTICE.tooMany(256), NOTICE.unread, NOTICE.noColour, NOTICE.noFigure]) {
     await viewer.evaluate((notice) => window.map.set({ notice }, "move"), notice);
     await atRest(viewer);
     yield `several, ${notice}`;
