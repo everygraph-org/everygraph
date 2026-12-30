@@ -186,8 +186,9 @@ pub struct Arms {
     pub levels: u32,
     /// The share in percent of its nodes above which a level ends; 0 for the default.
     pub keep: u32,
-    /// A level where no node moved makes its communities the nodes of the next.
-    pub whole: bool,
+    /// After so many levels in a row where no node moved, a level makes its communities the
+    /// nodes of the next; 0 for never.
+    pub whole: u32,
 }
 
 /// The steps that the runs of this process began: each sweep of local moving, each
@@ -431,7 +432,8 @@ fn level<S: Source>(
         st.relabel(plan, k, parts)?;
     }
     st.end(memory, ctx)?;
-    let whole = ctx.options.arms().whole && stats.moves == 0 && ctx.level > 0;
+    let after = ctx.options.arms().whole;
+    let whole = after > 0 && stats.moves == 0 && ctx.level > 0 && ctx.still + 1 >= after;
     let schedule = match schedule {
         Schedule::Rounds { .. } => {
             drop(schedule);
@@ -747,12 +749,18 @@ pub(crate) fn leiden_with<S: Source>(
             stage: 0,
             coarsening,
             q: q_now,
+            still: 0,
         };
         let mut out = EdgeMap::with(source, outer, settings, |plan| {
             level(&plan, memory, &tables, (w0, &k0), bound, &ctx, Some(ledger))
         })?;
         loop {
             result.stats.push(out.stats);
+            ctx.still = if out.stats.moves == 0 {
+                ctx.still + 1
+            } else {
+                0
+            };
             ctx.q += out.stats.gain as f64 / 1_125_899_906_842_624.0;
             if let Some(map) = out.map.take() {
                 par::for_each_chunk_mut(membership.whole_mut(), GRAIN, |first, chunk| {

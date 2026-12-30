@@ -256,6 +256,7 @@ fn refinement_against_a_reference(
             stage: 0,
             coarsening: crate::leiden::Coarsening::USUAL,
             q: 0.0,
+            still: 0,
         };
         let ranks = Ranks::new(k.of.whole());
         let one: Vec<u32> = (0..n).map(|_| 0).collect();
@@ -502,6 +503,7 @@ fn local_moving_against_a_reference(n: u32, seed: u64, resolution: f64, tol: f64
             stage: 0,
             coarsening: crate::leiden::Coarsening::USUAL,
             q: 0.0,
+            still: 0,
         };
         let ranks = Ranks::new(k.of.whole());
         let st = Moving::new(&plan, &memory, &k, &ranks, None, &ctx).unwrap();
@@ -670,6 +672,7 @@ fn commit_case(bound: &[u32], moves: &[(u32, u32, u32, u64)]) -> (Vec<u32>, Vec<
             stage: 0,
             coarsening: crate::leiden::Coarsening::USUAL,
             q: 0.0,
+            still: 0,
         };
         let ranks = Ranks::new(k.of.whole());
         let st = Moving::new(&plan, &memory, &k, &ranks, Some(bound), &ctx).unwrap();
@@ -750,6 +753,7 @@ fn moving_rounds(offsets: &[u64], targets: &[u32], weights: &[u64]) -> Vec<(usiz
             stage: 0,
             coarsening: crate::leiden::Coarsening::USUAL,
             q: 0.0,
+            still: 0,
         };
         let ranks = Ranks::new(k.of.whole());
         let g = LevelGraph::new(&plan, w, &k);
@@ -803,6 +807,7 @@ fn the_schedule_of_refinement_holds_the_lists_that_it_is_made_from() {
                 stage: 0,
                 coarsening: crate::leiden::Coarsening::USUAL,
                 q: 0.0,
+                still: 0,
             };
             let ranks = Ranks::new(k.of.whole());
             let g = LevelGraph::new(&plan, Weights::Unit, &k);
@@ -929,6 +934,7 @@ fn local_moving_skips_a_candidate_with_no_weight() {
             stage: 0,
             coarsening: crate::leiden::Coarsening::USUAL,
             q: 0.0,
+            still: 0,
         };
         let ranks = Ranks::new(k.of.whole());
         let bound = [0, 0, 0, 0, 0, 0, 6];

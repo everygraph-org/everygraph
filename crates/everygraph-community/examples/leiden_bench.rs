@@ -150,7 +150,7 @@ fn options(a: &Args) -> Options {
     let number = |k: &str| a.get(k).map_or(0, |x| x.parse::<u32>().expect("a count"));
     (o.arms.sweeps, o.arms.levels, o.arms.keep) =
         (number("sweeps"), number("levels"), number("keep"));
-    o.arms.whole = number("whole") == 1;
+    o.arms.whole = number("whole");
     if let Some((rule, x)) = a.get("stop").map(|s| s.split_once(':').expect("RULE:X")) {
         let x = x.parse().expect("--stop");
         o.arms.stop = match rule {

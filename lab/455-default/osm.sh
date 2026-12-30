@@ -1,0 +1,3 @@
+L=$EVERYGRAPH_SCRATCH/lane455; B=$EVERYGRAPH_SCRATCH/wt-455-the-default-and-the-quality-mode/tools/bound.sh
+V=("c2p.5=--levels 60 --refine connected --stop first:0.5 --iterations 2 --prolong 1" "0=" "c2p=--levels 60 --refine connected --stop first:0.1 --iterations 2 --prolong 1" "c3=--levels 60 --refine connected --stop first:0.1 --iterations 3" "3=--levels 60 --iterations 3" "pr2 first.1=--levels 60 --refine random --stop first:0.1 --iterations 2 --prolong 1" "r3 first.1=--levels 60 --refine random --stop first:0.1 --iterations 3")
+exec $B --first 14G python3 $L/trial.py $L/bench-4 $L/f-osm.jsonl --graphs europe-osm --threads 10 --count --seeds 21:28 --variants "${V[@]}"

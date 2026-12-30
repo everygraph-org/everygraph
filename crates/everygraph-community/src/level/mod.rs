@@ -287,6 +287,8 @@ pub(crate) struct Ctx<'o> {
     pub(crate) coarsening: crate::leiden::Coarsening,
     /// The modularity at the start of the level, by the gains.
     pub(crate) q: f64,
+    /// The levels in a row, up to the one before, where no node moved.
+    pub(crate) still: u32,
 }
 
 impl Ctx<'_> {
