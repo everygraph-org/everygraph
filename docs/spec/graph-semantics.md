@@ -199,7 +199,7 @@ first of these cases that holds decides what the first line is, by the first 100
 | 1 | has `weight`, `time`, a name of the first three pairs of § 2.2, `:START_ID`, `:END_ID`, `:ID`, a whole pair of that list, or `Unnamed: 0`, as pandas calls a blank cell; or a column is asked for by its name, and a field of the line is not a number, or its fields are exactly the names asked for | a header | its words |
 | 2 | has a figure, a number, a date or an amount, and no word | a row | its words |
 | 3 | is the only line, or has a quote out of its place, or a figure at an end, the source or the target | a row | a guess |
-| 4 | has at an end what an end of another line is | a row | a guess |
+| 4 | has at an end what an end of another line is, or in a column the one mark that every line has there, as `anna -> bruno` | a row | a guess |
 | 5 | has a word over a column of figures, or no digit where every other line has one | a header | its words; a guess when it has a figure too, as the year in `who;whom;amount;2025` |
 | 6 | has a digit at an end where that end of another line has one (`user1`), and no empty end | a row | a guess |
 | 7 | has a figure | a row | a guess |
@@ -242,33 +242,45 @@ was sorted, or whose rows were chosen, before `to_csv()` wrote it, and an index 
 with the pair after the first column as the first option. A column that has a name is never passed over
 in silence, and what such an end is, is the question of the next rule.
 
-**An end that only its place says.** Where no pair of names of § 2.2 and no option says an end, it is one
-of the first two columns that are left. Such a column may be no end where one value of it in the first
-100 lines is a number that is no whole one or a date, where it is the type of the column beside it
+**An end that only its place says.** Where no pair of names of § 2.2 and no option says an end, it is
+one of the first two columns that are left. Such a column may be no end where one value of it in the
+first 100 lines is a number that is no whole one or a date, where it is the type of the column beside it
 (`user_type` of `user`), or where its name, in any case, is one of `id`, `index`, `weight`, `score`,
 `rating`, `amount`, `price`, `quantity`, `count`, `time`, `timestamp`, `date`, `datetime`, `year`. What
 is such a number or a date is what the readers of the weights and of the times take: `0.5`, `1e-05`,
 `inf`, `1/2/2020`, `3 Jan 2020`. A cell that stands for no value, empty or `NA`, says nothing, and
 neither does a form that those readers do not have: with `5%` or `10:30` the column is an end by its
-place. A number with a letter in it may be a name, as the hash `12e4567`, `Inf` and `ALL 5` are: it
-counts only where every value of the column is a number or a date. Three capitals before or after a whole
-number are an amount where they are a code of ISO 4217: `EUR 5` is one, and `CSE 101` is a name. The
-table is then refused, with an option for each answer: the first two columns that have no such sign, and
-the first two of all (`user,score,item` over `5,0.5,a`: `--source user --target item`, or `--source user
---target score`). Where both of the first two have such a sign, as codes with a point do, that pair is
-the first option. A table whose only columns are these two is read, and its summary has them; a column
-that has values and no name is another one, also after the two (`user,score,` over `5,0.5,a`). In Parquet
-the names are the same signs, and a type that no identifier has is one: that column is in no option. A
-column with another name and with integers or text is an end by its place, and the line `columns` of the
-summary says which are the ends and how to choose others.
+place. A number of letters and digits alone may be a name, as the hash `12e4567` is: it counts only
+where every value of the column is a number or a date. One with a point, a comma, a sign or a blank
+counts whatever is beside it, as `1.2e-15` beside `<2e-16` does, and so does `Inf`. Three capitals
+before or after a whole number are an amount where they are a code of ISO 4217: `EUR 5` is one, and `CSE
+101` is a name. The table is then refused, with an option for each answer: the first two columns that
+have no such sign, and the first two of all (`user,score,item` over `5,0.5,a`: `--source user --target
+item`, or `--source user --target score`). Where both of the first two have such a sign, as codes with a
+point do, that pair is the first option. A table whose only columns are these two is read, and its
+summary has them; a column that has values and no name is another one, also after the two (`user,score,`
+over `5,0.5,a`). In Parquet the names are the same signs, and a type that no identifier has is one: that
+column is in no option. A column with another name and with integers or text is an end by its place, and
+the line `columns` of the summary says which are the ends and how to choose others. A known limit: a
+word between the two nodes has no sign. The relation of `a pp b` (SIF of Cytoscape) and of `<a> <knows>
+<b> .` (N-Triples) is read as the target; `--source 1 --target 3` reads the nodes.
 
 **A mark between the two nodes**, as people print an edge. One of the first two columns may be no end
-too where each of its values in the first 100 lines has no letter and no digit: `0 -> 1`, `0 -- 1`,
-`- anna bruno`. The first option is then the pair without it, with `--directed` where it is an arrow
-(`->`, `=>` or `→`) between them; `<-` says no direction. Where each line has an arrow that is alone in
-none of the two columns (`Anna Rossi -> Bruno Verdi`, `0->1 5`), no two columns are the nodes, and the
-refusal says to write a comma in its place. Between commas, semicolons, `|` or tabs an arrow in a column
-that is no end (`anna,bruno,a -> b`) says nothing.
+too where each of its values in the first 100 lines has no letter and no digit: `0 -- 1`, `- anna
+bruno`. An arrow is such a mark with a head, `->`, `=>`, `→`, `>`, `<-` or `<->`. Where it is a column
+by itself between two others in each line, wherever that is (`0 -> 1`, `10:30 anna -> bruno`), the
+options are the two columns beside it, and the first two of all. The first has `--directed` where the
+arrow has a head to the right alone: `<->` and `<-` say no direction. After the first two columns an
+arrow beside a number with a fraction or a date says nothing (`TP53 d1 < 0.05`).
+
+Where each line has `->`, `=>` or `→` in a text (`Anna Rossi -> Bruno Verdi`, `0->1 5`), no two columns
+are surely the nodes, and the refusal has what to write in its place. That is the mark that separates
+the fields, a comma where blanks do, if only two names are around the arrow: a name of more than one
+word has a letter in each, so `10:30 anna -> bruno` and `0->1 5` do not have this way. It is a blank
+where the arrow is in a word between blanks. Where the first line has the arrow too, the way says that
+it is no header. Between commas, semicolons, `|` or tabs a text with an arrow in a column that is no end
+(`anna,bruno,a -> b`) says nothing, and neither does an arrow that a line does not have (`a->b 5` over
+`c 6`).
 
 | The first line | The column without a name | Where |
 |---|---|---|
@@ -339,20 +351,20 @@ can be a graph by its types, the file is refused for the types of the first answ
 columns that have no name: `Unnamed: 0`, `who`, `score` of numbers with a fraction, `whom` is refused for
 the type of `score`.
 
-**The fields of a line** are separated by the mark that the caller gives (`separator=` /
-`--separator`: a character, `tab` or `space`), else by the one of tab, comma, semicolon and `|`
-that can separate them: it gives more than half of the first lines two fields or more, and none of
-the first two ends inside a bracket that is closed after it, or inside a text in quotes that starts
-after a blank (`anna bruno "hello, world"`). Where every line has a tab right after another mark, and
-no such mark without one, the tab is a blank of that mark (`1,<tab>2`). Where none can, they are
-separated by runs of blanks, and then those at the ends of a line are no field. Where blanks are
-inside brackets too, the file is refused: `(1, 2)`, as Python prints a pair,
-`Boston (MA, USA),Portland (OR, USA)`. So is one where a mark is inside brackets or quotes and
-outside them too, `Acme "Foo, Bar" Inc,Beta`; it has the option of the blanks where these can separate the columns. And so
-is a file where the first word of every line after the first ends with `:`: `0: 1` may be an edge by the
-colon, `0: 1 2` a node and its neighbours, and `Dr: anna` a name. The refusal has the colon, the mark that
-would be taken, and what to do with a list. A file whose first line is
-one of KONECT (`% sym`, `% asym`, `% bip`) is separated by blanks and tabs, whatever else it holds.
+**The fields of a line** are separated by the mark that the caller gives (`separator=` / `--separator`:
+a character, `tab` or `space`), else by the one of tab, comma, semicolon and `|` that can separate them:
+it gives more than half of the first lines two fields or more, and none of the first two ends inside a
+bracket that is closed after it, or inside a text in quotes that starts after a blank (`anna bruno
+"hello, world"`). Where every line has a tab right after another mark, and no such mark without one, the
+tab is a blank of that mark (`1,<tab>2`). Where none can, they are separated by runs of blanks, and then
+those at the ends of a line are no field. Where blanks are inside brackets too, the file is refused:
+`(1, 2)`, as Python prints a pair, `Boston (MA, USA),Portland (OR, USA)`. So is one where a mark is
+inside brackets or quotes and outside them too, `Acme "Foo, Bar" Inc,Beta`; it has the option of the
+blanks where these can separate the columns. And so is a file where the first word of every line after
+the first ends with `:`: `0: 1` may be an edge by the colon, `0: 1 2` a node and its neighbours, and
+`Dr: anna` a name. The refusal has the colon, the mark that would be taken, and what to do with a list.
+A file whose first line is one of KONECT (`% sym`, `% asym`, `% bip`) is separated by blanks and tabs,
+whatever else it holds.
 
 Where two marks or more can, or a mark and blanks, one is taken only by a sign, and else the file
 is refused, with every one of them: a refusal costs one more command, and the wrong mark makes a

@@ -284,14 +284,14 @@ fn refused_parquet() -> Vec<BuildError> {
             ParquetError::OfNodes(column.clone()),
             ParquetError::TypesAndNodes,
             ParquetError::SameColumn(column.clone()),
-            ParquetError::CrossedType(CrossedType {
+            ParquetError::CrossedType(Box::new(CrossedType {
                 column: column.clone(),
                 role: Some("source"),
                 of_source: false,
                 right: None,
                 ends: [0, 1],
                 names: Vec::new(),
-            }),
+            })),
             ParquetError::FractionOfTime(column.clone()),
             ParquetError::UnitOfDates(column.clone()),
             ParquetError::IdsOfType {
@@ -454,22 +454,22 @@ fn refused_inputs() -> Vec<BuildError> {
         TextError::NoColumnLeft(3),
         TextError::OfNodes(name.clone()),
         TextError::SameColumn(name.clone()),
-        TextError::CrossedType(CrossedType {
+        TextError::CrossedType(Box::new(CrossedType {
             column: name.clone(),
             role: Some("target"),
             of_source: true,
             right: None,
             ends: [0, 1],
             names: Vec::new(),
-        }),
-        TextError::CrossedType(CrossedType {
+        })),
+        TextError::CrossedType(Box::new(CrossedType {
             column: name.clone(),
             role: None,
             of_source: false,
             right: Some(["film", "user"].map(str::to_owned)),
             ends: [0, 1],
             names: ["film", "user"].map(str::to_owned).into(),
-        }),
+        })),
     ]);
     let mut out: Vec<BuildError> = texts.into_iter().map(BuildError::Text).collect();
     out.extend([

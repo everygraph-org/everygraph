@@ -11,6 +11,7 @@ use std::fmt;
 
 use super::detect::Line;
 use super::head::count;
+use super::nameless::is_mark;
 use super::options::{FirstLine, has_no_name};
 use super::parse::each_field;
 use crate::ids::are_types;
@@ -269,7 +270,7 @@ pub(crate) fn types_of_ends<'n>(
     (ends, others): ([usize; 2], [Option<usize>; 2]),
     names: impl Iterator<Item = &'n str> + Clone,
     asked: [bool; 2],
-) -> Result<[String; 2], CrossedType> {
+) -> Result<[String; 2], Box<CrossedType>> {
     let is = |of_type: &str, at: usize| {
         let mut name = names.clone().skip(at);
         name.next()
@@ -318,14 +319,14 @@ pub(crate) fn types_of_ends<'n>(
         name.or_else(|| names.clone().nth(ends[end]))
             .unwrap_or_default()
     });
-    Err(CrossedType {
+    Err(Box::new(CrossedType {
         column: types[of].clone(),
         role,
         of_source: of == 0,
         right: are_types(&right).then(|| right.map(str::to_owned)),
         ends,
         names: names.clone().map(str::to_owned).collect(),
-    })
+    }))
 }
 
 /// The types of node of the source and of the target as [`types_of_ends`] gives them; where it
@@ -353,7 +354,8 @@ pub(crate) fn types_in_order<'n>(
 ///    header.
 /// 2. It has a figure, a number or a date, and no word: a row.
 /// 3. It is the only line, its quotes are out of place, or one of its ends is a figure: a row.
-/// 4. One of its ends is an end of a row too: a row.
+/// 4. One of its ends is an end of a row too, or a column has one mark in it and in every row, as
+///    the `->` of `anna -> bruno`: a row.
 /// 5. It has a word in a column where every row has a figure, or no digit where every row has
 ///    one: a header.
 /// 6. An end of it has a digit where that end of a row has one, as in `user1`, and none of its
@@ -386,9 +388,13 @@ pub(super) fn first_line<'a>(
     // Of each column: whether every row has a figure, some row one, and an end a digit.
     let mut figures = vec![(true, false); first.len()];
     let mut end_digit = false;
+    let mut same_mark: Vec<bool> = first.iter().map(|value| is_mark(value)).collect();
     for line in lines {
         every_digit &= digit(line);
         for (at, value) in fields_of(line, delimiter).iter().enumerate() {
+            if first.get(at).is_some_and(|mark| mark != value) {
+                same_mark[at] = false;
+            }
             if ends.contains(&at) && !value.is_empty() {
                 let is_first = |&end: &usize| first.get(end).is_some_and(|name| name == value);
                 end_again |= ends.iter().any(is_first);
@@ -404,7 +410,7 @@ pub(super) fn first_line<'a>(
         (first.iter().zip(&figures)).any(|(name, &(every, some))| every && some && is_word(name));
     // Without an end it is no valid row, and `user1,,` may be names.
     let lacks_end = (ends.iter()).any(|&end| first.get(end).is_some_and(|value| value.is_empty()));
-    if end_again || end_digit && !words_over_figures && !lacks_end {
+    if end_again || same_mark.contains(&true) || end_digit && !words_over_figures && !lacks_end {
         (false, FirstLine::Guessed)
     } else if has_figure {
         (words_over_figures, FirstLine::Guessed)

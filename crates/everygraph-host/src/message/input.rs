@@ -577,12 +577,17 @@ impl<'a> Read<'a> {
         // A column of integers that lacks one, as pandas writes it, has nodes.
         let as_integers = matches!(&doubt.sign, NoEnd::Type(of) if of == "DOUBLE")
             .then(|| as_integers(&doubt.column));
-        // `Anna Rossi -> Bruno Verdi`
-        let is_in_names = matches!(doubt.sign, NoEnd::Between(_)) && doubt.readings.len() == 1;
-        let commas = || Way::phrase("write a comma in place of each arrow", "");
-        let ways = (is_in_names.then(commas).into_iter())
-            .chain(ways)
-            .chain(as_integers);
+        let in_place = match &doubt.sign {
+            NoEnd::Between {
+                instead,
+                is_in_first_line,
+                ..
+            } => (instead.iter())
+                .map(|&mark| in_place_of_arrows(mark, *is_in_first_line))
+                .collect(),
+            _ => Vec::new(),
+        };
+        let ways = (in_place.into_iter()).chain(ways).chain(as_integers);
         self.cannot(e)
             .key("column", doubt.column.as_str())
             .key("reason", e.to_string())
@@ -1815,6 +1820,33 @@ fn place_ends() -> Way {
         "give the places of the two columns of an edge with source= and target=",
         "",
     )
+}
+
+/// The way that writes `mark` in place of each arrow, as in `Anna Rossi -> Bruno Verdi`. Where the
+/// arrow `is_in_first_line`, this names no column.
+fn in_place_of_arrows(mark: u8, is_in_first_line: bool) -> Way {
+    let other = char::from(mark).to_string();
+    let name = match mark {
+        b' ' => "blank",
+        b',' => "comma",
+        b';' => "semicolon",
+        b'\t' => "tab",
+        _ => &other,
+    };
+    let note = match mark {
+        b' ' => "if no name has a blank",
+        _ => "if only the two names are around it",
+    };
+    let [command, python] = [Surface::Command, Surface::Python].map(|surface| {
+        let option = header_option(false, surface);
+        let option = if is_in_first_line {
+            format!(", and give {option}")
+        } else {
+            String::new()
+        };
+        format!("write a {name} in place of each arrow{option}")
+    });
+    Way::new(&command, &python, note)
 }
 
 /// What is true of the columns at the places `at`, from 0: `column 2 has nodes`, `columns 2 and 3

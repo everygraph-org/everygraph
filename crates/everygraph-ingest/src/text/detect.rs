@@ -8,7 +8,7 @@ use super::header::{
     COLUMNS, ends_of_types, first_line, is_of_names, is_short, names_ends, of_nodes, say_direction,
     source_and_target, types_before, types_by_role, types_in_order, types_of_ends, under_title,
 };
-use super::nameless::{self, Doubt, Nameless, NoEnd, NoNode, Reading, RowNames, is_of_no_nodes};
+use super::nameless::{self, Doubt, Nameless, NoEnd, Reading, RowNames, is_of_no_nodes};
 use super::number::{Numbers, Unclear};
 use super::options::{column_at, column_name, has_no_name, position};
 use super::output::leading_zero;
@@ -1397,19 +1397,40 @@ fn doubt(
             .cloned()
             .unwrap_or_else(|| format!("column {}", at + 1))
     };
-    let are_marks = |at: usize| matches!(head.no_node(at), Some(NoNode::Mark(_)));
-    let is_between = |&(at, _): &(usize, _)| head.delimiter.is_none() || found.ends.contains(&at);
-    let arrow = (head.arrow().filter(is_between)).filter(|_| found.asked == [None; 2]);
-    // `Anna Rossi -> Bruno Verdi`: no pair of columns has the nodes.
-    if let Some((at, arrow)) = arrow.filter(|_| !found.ends.into_iter().any(are_marks)) {
-        let ends = Nameless::Ends {
-            with: found.ends.to_vec(),
+    // After the first two columns an arrow says nothing beside a number: `TP53 d1 < 0.05`.
+    let has_nodes = |at: usize| head.no_node(at).is_none();
+    let is_there = |arrow: &nameless::Arrow| {
+        found.ends.contains(&arrow.at)
+            || match arrow.is_alone {
+                true => has_nodes(arrow.at - 1) && has_nodes(arrow.at + 1),
+                false => head.delimiter.is_none(),
+            }
+    };
+    let arrow = (head.arrow().filter(is_there)).filter(|_| found.asked == [None; 2]);
+    if let Some(arrow) = arrow {
+        let at = arrow.at;
+        let with = |ends: [usize; 2]| Nameless::Ends {
+            with: ends.to_vec(),
             without: Vec::new(),
         };
+        let beside = arrow.is_alone.then(|| {
+            let others = (0..columns).filter(|&other| other + 1 != at && other != at + 1);
+            let places = places(answer.nameless.clone(), &others.collect::<Vec<_>>()).ok()?;
+            let mut reading = places.reading(with(places.ends), direction);
+            let points = arrow.is_to_second().then_some(true);
+            reading.directed = reading.directed.or(points);
+            (places.ends == [at - 1, at + 1]).then_some(reading)
+        });
+        let by_place = found.reading(with(found.ends), direction);
+        let text = arrow.text.as_bytes();
         return Some(Doubt {
             column: called(at),
-            sign: NoEnd::Between(arrow.to_owned()),
-            readings: vec![found.reading(ends, direction)],
+            readings: beside.flatten().into_iter().chain([by_place]).collect(),
+            sign: NoEnd::Between {
+                is_in_first_line: head.line.windows(text.len()).any(|part| part == text),
+                arrow: arrow.text,
+                instead: arrow.instead,
+            },
             names: names.to_vec(),
         });
     }
@@ -1440,13 +1461,8 @@ fn doubt(
         |places| places.ends,
     )
     .err()?;
-    let reading = |(nameless, places): &(Nameless, Places)| {
-        let mut reading = places.reading(nameless.clone(), direction);
-        if arrow.is_some() && (places.ends[0] + 1..places.ends[1]).contains(&first) {
-            reading.directed = reading.directed.or(Some(true));
-        }
-        reading
-    };
+    let reading =
+        |(nameless, places): &(Nameless, Places)| places.reading(nameless.clone(), direction);
     // Two options say all that they count on where no such column is before an end of one.
     let is_said = tables.len() > 1
         && (tables.iter().flat_map(|(_, places)| places.ends))
@@ -1461,8 +1477,7 @@ fn doubt(
     Some(Doubt {
         column: called(first),
         sign: match head.no_node(first) {
-            Some(NoNode::Mark(value)) => NoEnd::Between(text(value)),
-            Some(NoNode::Measure(value)) => NoEnd::Value(text(value)),
+            Some(value) => NoEnd::Value(text(value)),
             None => NoEnd::Name,
         },
         readings,

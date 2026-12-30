@@ -104,12 +104,19 @@ pub struct Doubt {
 pub enum NoEnd {
     /// Its name, such as `id`, `rating` or `date`.
     Name,
-    /// Its values are numbers with a fraction, or dates: the first of them.
+    /// Its values are numbers with a fraction, dates, or marks alone: the first of them.
     Value(String),
-    /// Its values are marks alone, or have an arrow: the first of them, or the arrow. It may be
-    /// between the two nodes of an edge, `0 -> 1`. Where no pair of columns has these,
-    /// `Anna Rossi -> Bruno Verdi`, the table by its first two columns is the only reading.
-    Between(String),
+    /// Each row has this arrow in it, which may be between the two nodes of an edge.
+    Between {
+        /// The arrow.
+        arrow: String,
+        /// The marks that make a table with the two nodes in their columns when they take the place
+        /// of the arrow: that of the fields, and a blank where the arrow is in a word. Empty where
+        /// the arrow is a column between two others, or where more than two names are around it.
+        instead: Vec<u8>,
+        /// Whether the first line of the text has it too, and so names no column.
+        is_in_first_line: bool,
+    },
     /// No identifier has its type in Parquet, which is this one.
     Type(String),
 }
@@ -120,8 +127,6 @@ enum Kind {
     /// There is none.
     Empty,
     Integers,
-    /// Numbers, some with a fraction, or dates: no end of an edge.
-    Measures,
     Texts,
 }
 
@@ -137,11 +142,22 @@ pub(super) struct Column {
     is_quoted: bool,
 }
 
-/// A value of the first rows that is seldom a node.
-#[derive(Clone, Copy)]
-pub(super) enum NoNode<'a> {
-    Measure(&'a [u8]),
-    Mark(&'a [u8]),
+/// An arrow that every row has.
+pub(super) struct Arrow {
+    /// Its column in the first row.
+    pub(super) at: usize,
+    pub(super) text: String,
+    /// Whether it is the whole column in each row, between two others.
+    pub(super) is_alone: bool,
+    /// [`NoEnd::Between`].
+    pub(super) instead: Vec<u8>,
+}
+
+impl Arrow {
+    /// Whether it points from the first of its nodes to the second.
+    pub(super) fn is_to_second(&self) -> bool {
+        self.text.ends_with(['>', '\u{2192}']) && !self.text.starts_with(['<', '\u{2190}'])
+    }
 }
 
 impl Column {
@@ -181,9 +197,32 @@ impl Column {
 }
 
 /// Whether `value` is text without a letter and without a digit: `->`, `--`, `:`.
-fn is_mark(value: &[u8]) -> bool {
+pub(super) fn is_mark(value: &[u8]) -> bool {
     let text = str::from_utf8(value);
     text.is_ok_and(|text| !text.is_empty() && !text.contains(char::is_alphanumeric))
+}
+
+/// Whether `value` is a mark with a head: `->`, `<=>`, `>`.
+fn is_arrow(value: &[u8]) -> bool {
+    const HEADS: [char; 5] = ['<', '>', '\u{2190}', '\u{2192}', '\u{2194}'];
+    is_mark(value) && str::from_utf8(value).is_ok_and(|mark| mark.contains(HEADS))
+}
+
+/// What `text` has before and after `arrow`; `None` where that is not both.
+fn sides_of<'t>(text: &'t str, arrow: &str) -> Option<[&'t str; 2]> {
+    let (before, after) = text.split_once(arrow)?;
+    let is_end = |c: char| c.is_whitespace() || "<-=".contains(c);
+    let sides = [before, after].map(|side| side.trim_matches(is_end));
+    (!sides.contains(&"")).then_some(sides)
+}
+
+/// The arrow that `text` has in it, with a head to the right and a shaft.
+fn arrow_in(text: &[u8]) -> Option<&'static str> {
+    let has = |arrow: &&str| {
+        text.windows(arrow.len())
+            .any(|part| part == arrow.as_bytes())
+    };
+    ["->", "=>", "\u{2192}"].into_iter().find(has)
 }
 
 /// The first line of a text and its first rows.
@@ -223,47 +262,85 @@ impl<'a> Head<'a> {
         self.gather(columns, |at| Some(at).filter(|&at| at < columns))
     }
 
-    /// The arrow that every row has, and its column in the first row.
-    pub(super) fn arrow(self) -> Option<(usize, &'static str)> {
-        let has = |line: &[u8], arrow: &str| {
-            line.windows(arrow.len())
-                .any(|part| part == arrow.as_bytes())
-        };
-        let is_in_all = |arrow: &&str| self.rows.iter().all(|row| has(row.text, arrow));
-        let row = self.rows.first()?.text;
-        let arrow = ["->", "=>", "\u{2192}"].into_iter().find(is_in_all)?;
-        let (mut at, mut found) = (0, None);
+    /// The value of the field `at` of `row`, if it has one.
+    fn value(self, row: &'a [u8], at: usize) -> Option<&'a [u8]> {
+        let (mut found, mut place) = (None, 0);
         let _ = each_field(row, self.delimiter, |field| {
-            if found.is_none() && has(field.value(row), arrow) {
-                found = Some(at);
+            if place == at {
+                found = Some(field.value(row));
             }
-            at += 1;
+            place += 1;
         });
-        Some((found?, arrow))
+        found
+    }
+
+    /// The arrow that every row has, between two of its columns or in its text between two names.
+    pub(super) fn arrow(self) -> Option<Arrow> {
+        let first = self.rows.first()?.text;
+        let (mut alone, mut within, mut columns) = (None, None, 0);
+        let _ = each_field(first, self.delimiter, |field| {
+            let value = field.value(first);
+            if columns > 0 && alone.is_none() && is_arrow(value) {
+                alone = str::from_utf8(value).ok().map(|arrow| (columns, arrow));
+            }
+            if within.is_none() {
+                within = arrow_in(value).map(|arrow| (columns, arrow));
+            }
+            columns += 1;
+        });
+        let rows = || self.rows.iter().map(|row| row.text);
+        let is_column = |at, arrow: &str| {
+            at + 1 < columns && rows().all(|row| self.value(row, at) == Some(arrow.as_bytes()))
+        };
+        let alone = alone.filter(|&(at, arrow)| is_column(at, arrow));
+        let (at, arrow) = alone.or(within)?;
+        // Nothing tells a name of two words from two columns between blanks.
+        let sides = rows().map(|row| {
+            let text = match self.delimiter {
+                None => row,
+                Some(_) => self.value(row, at)?,
+            };
+            sides_of(str::from_utf8(text).ok()?, arrow)
+        });
+        let sides: Option<Vec<[&str; 2]>> = sides.collect();
+        if alone.is_none() && sides.is_none() {
+            return None;
+        }
+        let sides = sides.unwrap_or_default().concat();
+        // `10:30 anna` and `1 5` are more than a name.
+        let is_name = |side: &&str| {
+            let mut words = side.split_whitespace();
+            words.clone().count() == 1 || words.all(|word| word.contains(char::is_alphabetic))
+        };
+        let is_one = sides.iter().all(|side| arrow_in(side.as_bytes()).is_none());
+        let are_names = !sides.is_empty() && is_one && sides.iter().all(is_name);
+        let has_blank = sides.iter().any(|side| side.contains(char::is_whitespace));
+        let is_in_words = |row: &[u8]| !row.split(|&b| is_blank(b)).any(is_arrow);
+        let mark =
+            (are_names && (has_blank || alone.is_none())).then(|| self.delimiter.unwrap_or(b','));
+        let blank = (self.delimiter.is_none() && is_one && rows().all(is_in_words)).then_some(b' ');
+        Some(Arrow {
+            at,
+            text: arrow.to_owned(),
+            is_alone: alone.is_some(),
+            instead: mark.into_iter().chain(blank).collect(),
+        })
     }
 
     /// The first value of a column that is seldom a node.
     ///
     /// It says how much or when: a number that is no whole one, an amount of money, or a date, as the
     /// readers of the weights and of the times take them. One is enough, whatever the others are, but
-    /// for a number with a letter, which may be a name: the hash `12e4567`, `Inf`, `ALL 5`. It counts
+    /// for a number of letters and digits alone, which may be a name: the hash `12e4567`. It counts
     /// where every value says how much or when. What stands for no value is neither.
     ///
     /// Or it is a mark, and so is every value: none has a letter or a digit, as the `->` of
     /// `0 -> 1`.
-    pub(super) fn no_node(self, at: usize) -> Option<NoNode<'a>> {
-        let mut values = Vec::with_capacity(self.rows.len());
-        for Line { text: row, .. } in self.rows {
-            let mut found = 0;
-            let _ = each_field(row, self.delimiter, |field| {
-                if found == at && !field.value(row).is_empty() {
-                    values.push(field.value(row));
-                }
-                found += 1;
-            });
-        }
+    pub(super) fn no_node(self, at: usize) -> Option<&'a [u8]> {
+        let values = self.rows.iter().filter_map(|row| self.value(row.text, at));
+        let mut values: Vec<_> = values.filter(|value| !value.is_empty()).collect();
         if values.iter().all(|value| is_mark(value)) {
-            return values.first().copied().map(NoNode::Mark);
+            return values.first().copied();
         }
         values.retain(|value| !is_none(value));
         let is_date = |value: &[u8]| {
@@ -272,15 +349,20 @@ impl<'a> Head<'a> {
         let is_number = |value: &[u8]| {
             float(value).is_ok() || Numbers::is_one(value) || Numbers::is_amount(value)
         };
-        let may_be_a_name =
-            |value: &[u8]| value.iter().any(u8::is_ascii_alphabetic) && !is_date(value);
+        let may_be_a_name = |value: &[u8]| {
+            let has = |of: fn(&u8) -> bool| value.iter().any(of);
+            value.iter().all(u8::is_ascii_alphanumeric)
+                && has(u8::is_ascii_alphabetic)
+                && has(u8::is_ascii_digit)
+                && !is_date(value)
+        };
         let is_measure =
             |value: &&&[u8]| !is_integer(value) && (is_number(value) || is_date(value));
         let are_all = || values.iter().all(|v| is_integer(v) || is_measure(&v));
         let first = (values.iter())
             .find(|value| is_measure(value) && !may_be_a_name(value))
             .or_else(|| values.iter().find(is_measure).filter(|_| are_all()));
-        first.copied().map(NoNode::Measure)
+        first.copied()
     }
 
     pub(super) fn column(self, at: usize) -> Column {
@@ -319,25 +401,18 @@ impl<'a> Head<'a> {
         self.delimiter.is_some() && self.rows.iter().all(is_mark)
     }
 
-    /// Whether two ends of these kinds are alike, both of integers or both of text; `None` where
-    /// that is not asked.
-    fn are_alike(self, kinds: [Kind; 2]) -> Option<bool> {
-        let are_alike = matches!(
-            kinds,
-            [Kind::Integers, Kind::Integers] | [Kind::Texts, Kind::Texts]
-        );
-        (!self.two_types).then_some(are_alike)
-    }
-
     /// What two columns are as the ends of an edge.
     fn ends(self, [source, target]: [usize; 2]) -> Ends {
         let kinds = [source, target].map(|at| self.column(at).kind);
+        let are_of_no_nodes = [source, target]
+            .iter()
+            .any(|&at| self.no_node(at).is_some());
+        let are_empty = kinds.contains(&Kind::Empty);
+        let are_alike = kinds[0] == kinds[1] && !are_empty && !are_of_no_nodes;
         Ends {
-            are_alike: self.are_alike(kinds),
-            are_of_no_nodes: [source, target]
-                .iter()
-                .any(|&at| self.no_node(at).is_some()),
-            are_empty: kinds.contains(&Kind::Empty),
+            are_alike: (!self.two_types).then_some(are_alike),
+            are_of_no_nodes,
+            are_empty,
         }
     }
 
@@ -357,7 +432,8 @@ impl<'a> Head<'a> {
 /// Two columns, as the ends of an edge.
 #[derive(Clone, Copy)]
 struct Ends {
-    /// Whether both have integers, or both have texts; `None` where that is not asked.
+    /// Whether both have integers, or both have texts, that may be nodes; `None` where that is not
+    /// asked.
     are_alike: Option<bool>,
     /// Whether one of them is [of no node](Head::no_node).
     are_of_no_nodes: bool,
@@ -372,22 +448,14 @@ fn is_integer(value: &[u8]) -> bool {
 
 impl Kind {
     fn of(values: &[&[u8]]) -> Self {
-        let measure = |v: &[u8]| {
-            Numbers::is_one(v) || matches!(written(v), Some(Written::Date | Written::Fraction))
-        };
-        let mut kind = Self::Empty;
-        for value in values.iter().filter(|value| !value.is_empty()) {
-            kind = match kind {
-                Self::Empty | Self::Integers if is_integer(value) => Self::Integers,
-                Self::Empty | Self::Integers | Self::Measures
-                    if is_integer(value) || measure(value) =>
-                {
-                    Self::Measures
-                }
-                _ => return Self::Texts,
-            };
+        let mut values = values.iter().filter(|value| !value.is_empty());
+        match values.next() {
+            None => Self::Empty,
+            Some(first) if is_integer(first) && values.all(|value| is_integer(value)) => {
+                Self::Integers
+            }
+            Some(_) => Self::Texts,
         }
-        kind
     }
 }
 

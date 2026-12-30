@@ -96,6 +96,146 @@ fn a_table_as_a_program_saves_it_gives_its_graph_or_the_option_that_reads_it() {
     }
 }
 
+/// A text with an arrow in each line is refused, and each way whose condition is true of the text
+/// gives the graph that a person reads in it: the option of the columns beside the arrow, and the
+/// mark that is written in its place. The ways whose condition is false of it are there too, each
+/// with its condition. No way loses the first line.
+#[test]
+fn each_way_of_a_text_with_an_arrow_gives_its_graph() {
+    let beside = |source: u8, target: u8| format!("--source {source} --target {target}");
+    let directed = |source, target| format!("{} --directed", beside(source, target));
+    let write = |mark: &str| format!("write a {mark} in place of each arrow, and give --header no");
+    let by_place = || beside(1, 2);
+    let people = "Anna Rossi>Bruno Verdi/Carla Neri>Dan Po/Elsa Neri>Ugo Po";
+    // The text; the ways, each with whether its condition is true of it; and the edges.
+    for (n, (text, ways, edges)) in [
+        (
+            "0 -> 1\n1 -> 2\n",
+            vec![(directed(1, 3), true), (by_place(), false)],
+            "0>1/1>2",
+        ),
+        (
+            "bruno\t=>\tcarla\nugo\t=>\telsa\ngina\t=>\tdino\n",
+            vec![(directed(1, 3), true), (by_place(), false)],
+            "bruno>carla/gina>dino/ugo>elsa",
+        ),
+        (
+            "10.0.0.1 <-> 10.0.0.2\n10.0.0.2 <-> 10.0.0.3\n",
+            vec![(beside(1, 3), true), (by_place(), false)],
+            "10.0.0.1>10.0.0.2/10.0.0.2>10.0.0.3",
+        ),
+        (
+            "10:30 anna -> bruno\n10:31 bruno -> carla\n",
+            vec![(directed(2, 4), true), (by_place(), false)],
+            "anna>bruno/bruno>carla",
+        ),
+        (
+            "2020-01-03 10:30:05 a -> b\n2020-01-03 10:30:07 b -> c\n",
+            vec![(directed(3, 5), true), (by_place(), false)],
+            "a>b/b>c",
+        ),
+        (
+            "Anna Rossi -> Bruno Verdi\nCarla Neri -> Dan Po\nUgo Po -> Elsa Neri\n",
+            vec![
+                (write("comma"), true),
+                (directed(2, 4), false),
+                (by_place(), false),
+            ],
+            people,
+        ),
+        (
+            "Anna Rossi->Bruno Verdi\nCarla Neri->Dan Po\nUgo Po->Elsa Neri\n",
+            vec![
+                (write("comma"), true),
+                (write("blank"), false),
+                (by_place(), false),
+            ],
+            people,
+        ),
+        (
+            "Anna Rossi -> Bruno Verdi;5\nCarla Neri -> Dan Po;6\nUgo Po -> Elsa Neri;7\n",
+            vec![(write("semicolon"), true), (by_place(), false)],
+            people,
+        ),
+        (
+            "0->1 5\n1->2 6\n",
+            vec![(write("blank"), true), (by_place(), false)],
+            "0>1/1>2",
+        ),
+        (
+            "a->b knows\nb->c likes\n",
+            vec![
+                (write("comma"), false),
+                (write("blank"), true),
+                (by_place(), false),
+            ],
+            "a>b/b>c",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let dir = dir("arrows", &n.to_string());
+        fs::write(dir.join("table.txt"), text).unwrap();
+        let out = run(&dir, &["ingest", "table.txt", "--json"]);
+        assert_eq!(out.status.code(), Some(3), "{text}");
+        let said = document(&out);
+        let said: Vec<_> = (said["ways_forward"].as_array().unwrap().iter())
+            .map(|way| {
+                [&way["command"], &way["note"]].map(|part| part.as_str().unwrap().to_owned())
+            })
+            .collect();
+        let commands: Vec<_> = said[..said.len() - 1].iter().map(|[way, _]| way).collect();
+        assert_eq!(
+            commands,
+            ways.iter().map(|(way, _)| way).collect::<Vec<_>>(),
+            "{text}"
+        );
+        assert!(
+            said[..said.len() - 1]
+                .iter()
+                .all(|[_, note]| note.starts_with("if ")),
+            "{said:?}"
+        );
+        for way in ways
+            .iter()
+            .filter(|(_, is_true)| *is_true)
+            .map(|(way, _)| way)
+        {
+            let mut written = text.to_owned();
+            let options = match way.strip_prefix("write a ") {
+                None => way.as_str(),
+                Some(mark) => {
+                    let (mark, options) = mark
+                        .split_once(" in place of each arrow, and give ")
+                        .unwrap();
+                    let mark = [("comma", ","), ("semicolon", ";"), ("blank", " ")]
+                        .into_iter()
+                        .find_map(|(name, is)| (name == mark).then_some(is));
+                    written = written.replace("->", mark.unwrap());
+                    options
+                }
+            };
+            fs::write(dir.join("table.txt"), written).unwrap();
+            let options: Vec<_> = options.split(' ').collect();
+            let given = ["ingest", "table.txt", "--out", "g.eg", "--overwrite"];
+            let out = run(&dir, &[&given, &options[..]].concat());
+            assert_eq!(out.status.code(), Some(0), "{text} {way}: {}", stderr(&out));
+            let out = run(
+                &dir,
+                &["export", "g.eg", "--out", "again.json", "--overwrite"],
+            );
+            assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+            let rows = fs::read(dir.join("again.json")).unwrap();
+            let rows: Vec<Value> = serde_json::from_slice(&rows).unwrap();
+            let found = rows.iter().map(|row| (&row["source"], &row["target"]));
+            let found = sorted(found, way.contains("--directed"));
+            let found: Vec<_> = found.iter().map(|ends| ends.join(">")).collect();
+            assert_eq!(found.join("/"), edges, "{text} {way}");
+        }
+    }
+}
+
 /// Where the marks of a title are none of its table, a refusal offers the table below it, and no
 /// mark of the title alone: each way that is offered reads the file.
 #[test]

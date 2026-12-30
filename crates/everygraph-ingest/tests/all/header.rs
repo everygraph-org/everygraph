@@ -4,7 +4,7 @@
 
 use everygraph_core::{Memory, MemorySource};
 use everygraph_ingest::text::{
-    FirstLine, Header, Nameless, ProblemKind, Reading, TextError, TextOptions, TextReader,
+    FirstLine, Header, Nameless, NoEnd, ProblemKind, Reading, TextError, TextOptions, TextReader,
 };
 use everygraph_oracle::rng::SplitMix64;
 
@@ -20,6 +20,11 @@ fn the_first_line_is_a_header_or_a_row_by_one_table_of_cases() {
     };
     let by_place = TextOptions {
         source: Some("2".into()),
+        target: Some("3".into()),
+        ..TextOptions::default()
+    };
+    let to_third = TextOptions {
+        source: Some("1".into()),
         target: Some("3".into()),
         ..TextOptions::default()
     };
@@ -39,6 +44,15 @@ fn the_first_line_is_a_header_or_a_row_by_one_table_of_cases() {
         ("payer,payee\n", &auto, true, Sure),
         // `parent` alone, or with another word, is a word.
         ("parent,house\nhouse,garden\n", &auto, false, Guessed),
+        // The mark of every row is in the first line too, unless its words are of a header.
+        (
+            "bruno\t=>\tcarla\nugo\t=>\telsa\ngina\t=>\tdino\n",
+            &to_third,
+            false,
+            Guessed,
+        ),
+        ("from\t=>\tto\nugo\t=>\telsa\n", &auto, true, Sure),
+        ("who\t-\twhom\nugo\t=>\telsa\n", &to_third, true, Guessed),
         // 2. Figures, and no word.
         ("1,2\n2,3\n", &auto, false, Sure),
         ("0 1\n2 3\n", &auto, false, Sure),
@@ -816,14 +830,16 @@ fn the_types_of_node_go_with_the_ends_of_each_answer() {
 }
 
 /// A mark that is between the two nodes of every row is no node: the table is refused, with the pair
-/// around it first, which an arrow says to be directed. Where the arrow is in the name of an end, or
-/// the names have blanks, no pair of columns has the nodes. An arrow in another column says
-/// nothing. The source of truth is `docs/spec/graph-semantics.md` § 2.3.
+/// around it first, which an arrow that points to the second says to be directed; an arrow that is a
+/// column by itself, wherever it stands. Where it is in a text, no pair of columns has the nodes, and
+/// the refusal has the marks to write in its place. An arrow in another column says nothing. The
+/// source of truth is `docs/spec/graph-semantics.md` § 2.3.
 #[test]
 fn a_mark_between_the_two_nodes_of_an_edge_is_no_node_in_silence() {
     let auto = TextOptions::default();
-    let around = |directed| Some(vec![([0, 2], directed), ([0, 1], None)]);
-    let by_place = || Some(vec![([0, 1], None)]);
+    let beside = |ends, directed| vec![(ends, directed), ([0, 1], None)];
+    let around = |directed| Some((beside([0, 2], directed), ""));
+    let by_place = |instead| Some((vec![([0, 1], None)], instead));
     for (text, expected) in [
         ("0 -> 1\n0 -> 2\n", around(Some(true))),
         (
@@ -832,28 +848,72 @@ fn a_mark_between_the_two_nodes_of_an_edge_is_no_node_in_silence() {
         ),
         ("0,=>,1\n0,=>,2\n", around(Some(true))),
         ("a \u{2192} b\nb \u{2192} c\n", around(Some(true))),
+        ("a --> b\nb --> c\n", around(Some(true))),
+        (
+            "10.0.0.1 > 10.0.0.2\n10.0.0.2 > 10.0.0.3\n",
+            around(Some(true)),
+        ),
         ("0 -- 1\n0 -- 2\n", around(None)),
         ("0 : 1\n0 : 2\n", around(None)),
         ("0 <- 1\n0 <- 2\n", around(None)),
+        // A head on both sides is no direction.
+        (
+            "10.0.0.1 <-> 10.0.0.2\n10.0.0.2 <-> 10.0.0.3\n",
+            around(None),
+        ),
+        ("a,<=>,b\nb,<=>,c\n", around(None)),
+        ("a \u{2194} b\nb \u{2194} c\n", around(None)),
         (
             "- anna bruno\n- bruno carla\n",
-            Some(vec![([1, 2], None), ([0, 1], None)]),
+            Some((beside([1, 2], None), "")),
         ),
+        // Wherever it stands: after a time, and after the column of a program.
+        (
+            "10:30 anna -> bruno\n10:31 bruno -> carla\n",
+            Some((beside([1, 3], Some(true)), "")),
+        ),
+        (
+            "2020-01-03 10:30:05 a -> b\n2020-01-03 10:30:07 b -> c\n",
+            Some((beside([2, 4], Some(true)), "")),
+        ),
+        (
+            "10:30:05 IP a.80 > b.443: Flags [S]\n10:30:06 IP b.443 > a.80: Flags [.]\n",
+            Some((beside([2, 4], Some(true)), "")),
+        ),
+        (
+            "x,anna,->,bruno\ny,bruno,->,carla\n",
+            Some((beside([1, 3], Some(true)), "")),
+        ),
+        // In a text: with the names alone, a comma; in a word, a blank.
         (
             "Anna Rossi -> Bruno Verdi\nCarla Neri -> Dan Po\n",
-            by_place(),
+            Some((beside([1, 3], Some(true)), ",")),
         ),
-        ("New York -> Rome\nParis -> New York\n", by_place()),
-        ("0->1 5\n0->2 6\n", by_place()),
+        ("New York -> Rome\nParis -> New York\n", by_place(",")),
+        ("0->1 5\n0->2 6\n", by_place(" ")),
+        ("a->b knows\nb->c likes\n", by_place(", ")),
+        ("Anna Po->Bruno Verdi\nCarla Po->Dan Po\n", by_place(", ")),
         (
             "Anna Rossi -> Bruno Verdi, 5\nBruno Verdi -> Dan Po, 7\n",
-            by_place(),
+            by_place(","),
         ),
-        // The arrow is not in every row, is of no end, or is between two names of a direction.
+        (
+            "Anna Rossi -> Bruno Verdi; 5\nBruno Verdi -> Dan Po; 7\n",
+            by_place(";"),
+        ),
+        (
+            "10:30 anna -> bruno,5\n10:31 bruno -> carla,7\n",
+            by_place(""),
+        ),
+        ("a->b->c 5\nb->c->d 6\n", by_place("")),
+        // The arrow is not in every row, is of no end, has no node beside it, has no name after it, or is between two names
+        // of a direction.
         ("a->b 5\nc 6\n", None),
+        ("TP53 d1 < 0.05\nMDM2 d2 < 0.01\n", None),
         ("anna,bruno,a -> b\nbruno,carla,b -> c\n", None),
         ("from -> to\na -> b\n", None),
         ("anna bruno -\nbruno carla -\n", None),
+        ("anna bruno ->\nbruno carla ->\n", None),
         ("anna ->\nbruno ->\n", None),
     ] {
         let source = MemorySource::new(text.as_bytes());
@@ -861,11 +921,17 @@ fn a_mark_between_the_two_nodes_of_an_edge_is_no_node_in_silence() {
             Err(TextError::Doubtful { doubt, .. }) => {
                 let reading =
                     |reading: &Reading| ([reading.source, reading.target], reading.directed);
-                Some(doubt.readings.iter().map(reading).collect::<Vec<_>>())
+                let instead = match &doubt.sign {
+                    NoEnd::Between { instead, .. } => str::from_utf8(instead).unwrap(),
+                    _ => "",
+                };
+                let readings: Vec<_> = doubt.readings.iter().map(reading).collect();
+                Some((readings, instead.to_owned()))
             }
             Err(e) => panic!("{text}: {e}"),
             Ok(_) => None,
         };
+        let expected = expected.map(|(readings, instead)| (readings, instead.to_owned()));
         assert_eq!(found, expected, "{text}");
     }
 }
@@ -964,6 +1030,35 @@ fn an_end_that_only_its_place_says_may_be_none() {
             first.clone(),
         ),
         ("pay,who,whom\nEUR 5,a,b\nEUR 7,b,c\n", &auto, first.clone()),
+        // So do small numbers with one word beside them, one with a sign that no reader has, and an
+        // amount: only letters and digits alone may be a name.
+        (
+            "gene,p.value,drug\nTP53,<2e-16,d1\nMDM2,1.2e-15,d2\nEGFR,3.4e-12,d3\n",
+            &auto,
+            second.clone(),
+        ),
+        (
+            "gene,p,drug\nTP53,1e-05,d1\nMDM2,2e-07,d2\nEGFR,low,d3\n",
+            &auto,
+            second.clone(),
+        ),
+        (
+            "shop,entry,item\na,EUR 0.50,x\nb,free,y\n",
+            &auto,
+            second.clone(),
+        ),
+        ("user,stars,item\n5,Inf,a\n6,low,b\n", &auto, second.clone()),
+        // Marks that are no arrow.
+        (
+            "\u{1f600},\u{1f601},1\n\u{1f601},\u{1f602},2\n",
+            &auto,
+            Err(vec![(ends(&[0, 1], &[]), [0, 1])]),
+        ),
+        (
+            "+ - 1\n+ + 2\n",
+            &auto,
+            Err(vec![(ends(&[0, 1], &[]), [0, 1])]),
+        ),
         // Names with the form of an amount, whole numbers beside a missing one, and forms that no
         // reader has.
         (
@@ -1095,7 +1190,7 @@ fn an_end_that_only_its_place_says_may_be_none() {
             Ok(Some([0, 1])),
         ),
         (
-            "nick,friend,x\nInf,Bob,a\nBob,Eve,b\n",
+            "nick,friend,x\nInf1,Bob,a\n1e5,Eve,b\n",
             &auto,
             Ok(Some([0, 1])),
         ),
