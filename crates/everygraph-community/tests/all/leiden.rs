@@ -36,8 +36,8 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use everygraph_community::{
-    Communities, EdgeWeights, LevelStats, Mode, Objective, Options, Quality, leiden,
-    leiden_weighted, modularity, weighted_table,
+    Communities, CommunityTable, EdgeWeights, LevelStats, Mode, Objective, Options, Quality,
+    leiden, leiden_weighted, modularity, weighted_table,
 };
 use everygraph_core::{Budget, Memory, NodeArray, par};
 use everygraph_format::adjacency::{Adjacency, encode};
@@ -827,9 +827,9 @@ proptest::proptest! {
     }
 }
 
-/// No run ends below the communities that it begins with, each node alone, and no iteration
-/// below the one before, at any resolution. Nodes that decide together can lose together:
-/// many leaves of a star join its hub at once.
+/// No run ends below the communities that it begins with, each node alone, nor below all the
+/// nodes in one, and no iteration below the one before, at any resolution. Nodes that decide
+/// together can lose together: many leaves of a star join its hub at once.
 #[test]
 fn a_run_never_ends_below_where_it_began() {
     let star = |n: u32| (n, (1..n).map(|v| (0, v)).collect());
@@ -878,15 +878,18 @@ fn a_run_never_ends_below_where_it_began() {
                 false,
             ),
         ] {
-            let table = weighted_table(&csr, w, &memory, settings(1 << 16), &alone).unwrap();
+            let table =
+                |of: &[u32]| weighted_table(&csr, w, &memory, settings(1 << 16), of).unwrap();
+            let (alone, whole) = (table(&alone), table(&vec![0; alone.len()]));
             for resolution in [0.02, 0.3, 1.0, 1.834, 5.0, 20.0, 100.0, 1_000.0] {
-                let first = match objective {
+                let worth = |table: &CommunityTable| match objective {
                     Objective::Cpm => table.cpm(resolution),
                     Objective::Modularity if use_direction => {
                         table.directed_modularity(resolution).unwrap()
                     }
                     Objective::Modularity => table.modularity(resolution),
                 };
+                let first = worth(&alone).max(worth(&whole));
                 for (mode, seed) in [Mode::Deterministic, Mode::Fast]
                     .into_iter()
                     .flat_map(|mode| (0..3).map(move |seed| (mode, seed)))
@@ -913,6 +916,41 @@ fn a_run_never_ends_below_where_it_began() {
                         before = now;
                     }
                 }
+            }
+        }
+    }
+}
+
+/// Where no cut is worth more than none, the graph is whole: every node on one side of these has
+/// the same neighbours, so each cut has a modularity of 0 at the most, as the whole has. A node
+/// with no edge is a community still.
+#[test]
+fn a_graph_is_not_cut_for_nothing() {
+    let sides = |a: u32, b: u32| (0..a).flat_map(move |u| (0..b).map(move |v| (u, a + v)));
+    for (a, b) in [(2, 100), (3, 300), (10, 1_000), (30, 30)] {
+        let graph = support::Plain::from_pairs(a + b + 1, &sides(a, b).collect::<Vec<_>>());
+        for quality in [Quality::Low, Quality::Normal, Quality::High] {
+            for (mode, seed) in [Mode::Deterministic, Mode::Fast]
+                .into_iter()
+                .flat_map(|mode| (0..8).map(move |seed| (mode, seed)))
+            {
+                let options = Options {
+                    mode,
+                    quality,
+                    seed,
+                    ..Options::default()
+                };
+                let found = leiden(
+                    &graph.csr(),
+                    &Memory::unlimited(),
+                    settings(1 << 16),
+                    &options,
+                )
+                .unwrap();
+                let what = format!("{a} and {b}, {options:?}");
+                assert_eq!((found.count, found.modularity), (2, 0.0), "{what}");
+                let want = (0..=a + b).map(|v| u32::from(v == a + b));
+                assert!(found.membership.iter().copied().eq(want), "{what}");
             }
         }
     }

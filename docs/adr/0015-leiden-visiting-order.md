@@ -43,6 +43,8 @@ found, then a quotient graph for the next level.
   of the moves of a level, what its communities are worth is counted without rounding. Where that
   is less than at the start of the level, the level takes back the communities that it began with.
   This holds in both modes, for each objective, seed and resolution.
+- **A graph is not cut for nothing.** Where the communities at the end of an iteration are worth no
+  more than all the nodes in one, the result is the connected parts of the graph.
 - **The deterministic mode is the default** (ADR 0014).
 
 **One level**
@@ -180,6 +182,11 @@ were tried, alone and together:
   shows. So the rule is both.
 - *The check at the end of a level* is what makes the rule certain, for the two others look at one
   sub-round. It adds up what the communities are worth, once for a level.
+
+**A cut for nothing.** Where all the nodes of one side have the same neighbours, as three hubs
+with the same 3,000 leaves, each cut in equal parts has a modularity of 0, as the whole graph has.
+Which one a run gave was a matter of the seed: 7 of 15 were cut before the repair and 8 of 10 after
+it, some of them below 0. Such a cut tells a person of groups that are not there.
 
 **Refinement in blocks.** It reads the file 1.1 to 1.7 times on six graphs, in place of 15 to 54
 with a draw for each node. The quality is in or above the spread between seeds of that draw in

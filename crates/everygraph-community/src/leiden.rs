@@ -28,7 +28,9 @@
 //!
 //! **No level ends below its start,** so no iteration does, and no run ends below single nodes.
 //! What the communities of a level are worth is exact ([`Worth`]): where they are worth less than
-//! those that the level began with, it takes those back.
+//! those that the level began with, it takes those back. Nor does a run cut the graph for nothing:
+//! where its communities are worth no more than all the nodes in one, they are the connected
+//! parts of the graph.
 //!
 //! [`MAX_SWEEPS`]: crate::level::MAX_SWEEPS
 
@@ -371,11 +373,9 @@ fn level<S: Source>(
     let mut refining = Refining::new(g, memory, &st)?;
     // Moves that were decided at once can lose together: then the level has the communities
     // that it began with. So no level, and no iteration, ends below its start.
+    let unit = ctx.options.resolution * ctx.coefficient;
     let start = bound.map_or(refining.alone, |b| b.1);
-    if refining
-        .worth
-        .below(start, ctx.options.resolution * ctx.coefficient)
-    {
+    if refining.worth.below(start, unit) {
         drop(refining);
         drop(st);
         st = communities()?;
@@ -405,6 +405,14 @@ fn level<S: Source>(
             d
         } else {
             drop(d);
+            // Communities that are worth no more than all the nodes in one cut the graph for
+            // nothing: then each connected part of it is one.
+            let whole = Worth::new(k.total, 1, |_| (k.total_mass(), 0));
+            if !whole.below(worth, unit) {
+                plan.vertices((), |(): &mut (), (), _, v, _| {
+                    comm.store(v, plan.node(0).expect("a node"), Relaxed);
+                })?;
+            }
             let parts = split(plan, memory, w, &comm)?;
             drop(comm);
             dense(plan, memory, |v| parts.load(v, Relaxed).get())?
