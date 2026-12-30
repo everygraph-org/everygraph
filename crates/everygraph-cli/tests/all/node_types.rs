@@ -5,20 +5,25 @@
 
 #![forbid(unsafe_code)]
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+use arrow_array::{ArrayRef, Int64Array, RecordBatch};
 use everygraph_core::{ByteSource, MemorySource};
+use everygraph_fixtures::command::words;
 use everygraph_format::container::{Container, Kind, Writer};
 use everygraph_ingest::build::TYPE_COLUMNS;
 use everygraph_kernels::operation::{Shape, Type};
 use everygraph_kernels::result::{Domain, ResultColumnType};
 use flate2::Compression;
 use flate2::write::GzEncoder;
+use parquet::arrow::ArrowWriter;
 use serde_json::{Value, json};
 
-use crate::support::{dir, document, quoted, run, stderr, stdout};
+use crate::support::{dir, document, in_terminal, quoted, run, stderr, stdout};
 
 const RATINGS: &str = "user,film\n1,1\n1,2\n2,2\n3,1\n";
 const TYPES: [&str; 2] = ["--node-types", "user,film"];
@@ -120,6 +125,53 @@ fn a_file_of_konect_with_two_types_is_read_with_no_option() {
     }
 }
 
+/// A table on a terminal is 80 columns wide at the most, also with a long name of a type.
+#[test]
+fn a_long_name_of_a_type_is_shortened_as_an_identifier_is() {
+    let long = "member_of_the_national_library_of_the_city_of_rome";
+    let types = format!("{long},film");
+    let rows = "0x28c6c06298d514db089934071355e5743bf21d60,1\n";
+    let dir = graph("long", rows, &["--node-types", &types]);
+    let asked = ["run", "pagerank", "g.eg", "--top", "2"];
+    let Some(shown) = in_terminal(&dir, &asked, &[("TERM", "dumb")]) else {
+        return;
+    };
+    let (_, table) = shown.split_once("node_type").expect(&shown);
+    assert!(table.contains("member") && !table.contains(long), "{table}");
+    assert!(
+        table.lines().all(|line| line.chars().count() <= 80),
+        "{table}"
+    );
+}
+
+/// A header that a person wrote under `% bip` is no edge, and gives the types where they have its
+/// names. Two types that are numbers are no names of the columns of a row.
+#[test]
+fn the_first_line_is_a_header_or_a_row_beside_two_types() {
+    for (name, text, options, expected) in [
+        (
+            "bip-header",
+            "% bip\nfilm user\n1 2\n2 3\n",
+            &[][..],
+            ["left,1,right,2", "left,2,right,3"],
+        ),
+        (
+            "bip-types",
+            "% bip\nfilm user\n1 2\n2 3\n",
+            &["--node-types", "user,film"],
+            ["user,2,film,1", "user,3,film,2"],
+        ),
+        (
+            "numbers",
+            "1,2,5\n3,4,6\n",
+            &["--node-types", "1,2"],
+            ["1,1,2,2", "1,3,2,4"],
+        ),
+    ] {
+        assert_eq!(edges(&graph(name, text, options)), expected, "{name}");
+    }
+}
+
 /// An identifier that two types have is refused with both ways, one that one type has is that
 /// node, and a type or an identifier that is not there is an unknown node. Without types the
 /// same text is an identifier.
@@ -141,6 +193,21 @@ fn a_node_is_named_with_its_type_where_two_have_its_identifier() {
         "g.eg has a user 1 and a film 1.",
         "    everygraph run bfs g.eg user:1",
         "    everygraph run bfs g.eg film:1",
+    ] {
+        assert!(said.contains(part), "{said}");
+    }
+    // The graph file has the name of the node.
+    std::fs::copy(dir.join("g.eg"), dir.join("1")).unwrap();
+    let said = stderr(&run(&dir, &["run", "bfs", "1", "1"]));
+    assert!(said.contains("    everygraph run bfs 1 film:1"), "{said}");
+    // A film whose name has the form of a user.
+    let other = graph("form", "user,film\nanna,user:7\nanna,Alien\n", &TYPES);
+    let out = run(&other, &["run", "bfs", "g.eg", "user:7"]);
+    let said = stderr(&out);
+    assert_eq!(out.status.code(), Some(2), "{said}");
+    for part in [
+        "g.eg has a film user:7.",
+        "    everygraph run bfs g.eg film:user:7",
     ] {
         assert!(said.contains(part), "{said}");
     }
@@ -260,6 +327,115 @@ fn the_types_are_those_of_the_columns_of_their_names() {
         other(["when,film", "film,user"], [role, "when"]);
     }
     other(["day,film", "film,user"], ["--source", "film"]);
+}
+
+/// A type with the name of a column that is no end is refused, unless its own end is asked for: that
+/// column may be there by chance or be the type. Each way gives the types that it says.
+#[test]
+fn a_type_with_the_name_of_a_column_that_is_no_end_is_refused_with_both_ways() {
+    let dir = dir("node-types", "no-end");
+    let text = "film,user,day\n1,7,2\n2,7,3\n";
+    fs::write(dir.join("t.csv"), text).unwrap();
+    // The same table with the day in the names of its folders.
+    for (film, day) in [(1, 2), (2, 3)] {
+        let folder = dir.join(format!("t/day={day}"));
+        fs::create_dir_all(&folder).unwrap();
+        let id = |id: i64| Arc::new(Int64Array::from(vec![id])) as ArrayRef;
+        let rows = RecordBatch::try_from_iter([("film", id(film)), ("user", id(7))]).unwrap();
+        let file = fs::File::create(folder.join("part-0.parquet")).unwrap();
+        let mut writer = ArrowWriter::try_new(file, rows.schema(), None).unwrap();
+        writer.write(&rows).unwrap();
+        writer.close().unwrap();
+    }
+    let read = |input: &str, options: &str| {
+        let options = words(options);
+        let options: Vec<_> = options.iter().map(String::as_str).collect();
+        let given = ["ingest", input, "--out", "g.eg", "--overwrite"];
+        let out = run(&dir, &[&given, &options[..]].concat());
+        (out.status.code(), stderr(&out))
+    };
+    let is_read_with = |input: &str, options: &str, [film, user]: [&str; 2]| {
+        let (status, said) = read(input, options);
+        assert_eq!(status, Some(0), "{input} {options}: {said}");
+        let expected = [1, 2].map(|at| format!("{film},{at},{user},7"));
+        assert_eq!(edges(&dir), expected, "{input} {options}");
+    };
+    for input in ["t.csv", "t"] {
+        // The types given and the end that is asked for; the types of the first way; and the end
+        // whose type has the name of the column.
+        for (given, asked, own, end) in [
+            (["film", "day"], "", ["film", "user"], "user"),
+            (["movie", "Day"], "", ["movie", "user"], "user"),
+            (["day", "person"], "", ["film", "person"], "film"),
+            (["film", "day"], "--source film", ["film", "user"], "user"),
+        ] {
+            let types = format!("--node-types {}", quoted(&given.join(",")));
+            // Both types are then columns of the text, and these are the ends. A folder is none.
+            if input == "t.csv" && given == ["film", "day"] && asked.is_empty() {
+                continue;
+            }
+            let (status, said) = read(input, &format!("{types} {asked}"));
+            assert_eq!(status, Some(2), "{input} {types}: {said}");
+            assert!(said.contains("is no end of an edge"), "{said}");
+            let (_, ways) = said.split_once("Ways forward:\n").unwrap();
+            let ways: Vec<_> = ways.lines().take(4).map(str::trim).collect();
+            let of_own = format!("--node-types {}", quoted(&own.join(",")));
+            let of_type = given[usize::from(end == "user")];
+            let has = |what: &str| format!("if {end} has {what} of type {of_type}");
+            // The first way takes the place of the types; the other is added to them.
+            let ends = "--source film --target user";
+            let said_ways = ways.join(" ");
+            for part in [&of_own, &has("no nodes"), ends, &has("nodes")] {
+                assert!(said_ways.contains(part), "{part}: {said}");
+            }
+            is_read_with(input, &format!("{of_own} {asked}"), own);
+            is_read_with(input, &format!("{types} {ends}"), given);
+        }
+        // Its own end is asked for.
+        is_read_with(
+            input,
+            "--node-types film,day --target user",
+            ["film", "day"],
+        );
+    }
+}
+
+/// An export has the type of each row, so types with the names of its own columns come back.
+#[test]
+fn types_with_the_names_of_the_columns_of_an_export_come_back() {
+    for (at, names) in ["target,source", "source_type,target_type", "source,target"]
+        .into_iter()
+        .enumerate()
+    {
+        let types = ["--node-types", names];
+        let dir = graph(
+            &format!("export-{at}"),
+            "user,film\n1,7\n2,7\n2,8\n",
+            &types,
+        );
+        let first = edges(&dir);
+        let [source, target] = names.split_once(',').map(<[_; 2]>::from).unwrap();
+        assert_eq!(
+            first,
+            [(1, 7), (2, 7), (2, 8)].map(|(a, b)| format!("{source},{a},{target},{b}"))
+        );
+        let said = stderr(&run(&dir, &["export", "g.eg", "--out", "x.csv"]));
+        let (_, next) = said.split_once("everygraph ingest x.csv").expect(&said);
+        let options = words(next.lines().next().unwrap());
+        let options: Vec<_> = options.iter().map(String::as_str).collect();
+        let ingest = ["ingest", "x.csv", "--out", "g.eg", "--overwrite"];
+        let out = run(&dir, &[&ingest, &options[..]].concat());
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+        // The types of the second are in the order of their names, and so are the ends of an edge.
+        let sides = |edge: &String| {
+            let fields: Vec<_> = edge.split(',').map(str::to_owned).collect();
+            let mut sides = [fields[..2].to_vec(), fields[2..].to_vec()];
+            sides.sort();
+            sides
+        };
+        let sorted = |edges: &[String]| edges.iter().map(sides).collect::<BTreeSet<_>>();
+        assert_eq!(sorted(&edges(&dir)), sorted(&first), "{names}");
+    }
 }
 
 const LINKS: &str = "source_type,source,target_type,target\n\

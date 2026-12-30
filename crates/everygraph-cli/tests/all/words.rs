@@ -358,6 +358,58 @@ fn a_summary_says_what_the_first_line_is_and_the_option_for_the_opposite() {
     }
 }
 
+/// Rows that count under one name fewer than they have fields are numbered, or the last column has no
+/// name: the ingest says what it took them for, on standard error and in its documents, the graph
+/// keeps it, and the options that it gives read the other table.
+#[test]
+fn rows_that_may_be_numbered_are_read_with_the_command_of_the_other_table() {
+    let dir = dir("words", "row-numbers");
+    fs::write(
+        dir.join("t.csv"),
+        "source,target\n1,2,1217567877\n2,3,1217567878\n",
+    )
+    .unwrap();
+    let said = "warning: Column 1 was taken for row numbers: the first line has one name fewer.\n\n  \
+                Ways forward:\n    \
+                --skip-lines 1 --header no --source 1 --target 2 --directed\n                            \
+                if the last column has no name\n";
+    let other = "--skip-lines 1 --header no --source 1 --target 2 --directed";
+    let out = run(&dir, &["ingest", "t.csv"]);
+    let summary = stderr(&out);
+    assert_eq!(out.status.code(), Some(0), "{summary}");
+    assert!(summary.starts_with(said), "{summary}");
+    let plan = run(
+        &dir,
+        &["ingest", "t.csv", "--dry-run", "--json", "--overwrite"],
+    );
+    assert_eq!(stderr(&plan), "");
+    let made = run(&dir, &["ingest", "t.csv", "--json", "--overwrite"]);
+    let read = &document(&made)["read"];
+    assert_eq!(
+        read["note"],
+        json!({
+            "code": "row-numbers",
+            "message": "Column 1 was taken for row numbers: the first line has one name fewer.",
+            "why": null,
+            "ways_forward": [{
+                "command": other,
+                "python": "skip_lines=1, header=False, source=1, target=2, directed=True",
+                "note": "if the last column has no name",
+            }],
+            "continuing": null,
+        })
+    );
+    assert_eq!(document(&plan)["detected"]["header"]["note"], read["note"]);
+    let info = document(&run(&dir, &["info", "t.eg", "--json"]));
+    assert_eq!(info["build"]["read"], *read);
+    // Two edges and three nodes, and not two edges between four.
+    let options: Vec<&str> = other.split(' ').collect();
+    let args = ["ingest", "t.csv", "--json", "--overwrite"];
+    let made = document(&run(&dir, &[&args[..], &options].concat()));
+    assert_eq!(made["counts"]["nodes"], 3, "{made}");
+    assert_eq!(made["read"]["note"], json!(null), "{made}");
+}
+
 /// The command that a summary gives for a file of Windows makes one that is read as its
 /// program shows it, the characters that Latin-1 has not with the others.
 #[cfg(unix)]

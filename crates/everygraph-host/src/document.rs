@@ -3,13 +3,14 @@
 //! The plan documents both surfaces print (`docs/ux-contract.md` § 3.6), with their
 //! words: the engine's document holds the data, and this module writes the keys that
 //! say it to people, `regime.reason`, `regime.read_mode_reason`,
-//! `regime.read_again.reason`, each step's `work`, `output.unkept.reason` and the words of
-//! the refusal ([`message::refusal`]).
+//! `regime.read_again.reason`, each step's `work`, `output.unkept.reason`, `detected.header.note`
+//! and the words of the refusal ([`message::refusal`]).
 
 use everygraph_engine::planner::{BuildPlan, BuildSite, Plan};
 use serde_json::{Map, Value};
 
 use crate::message::{self, PythonCall};
+use crate::reading::Reading;
 
 /// The plan document of `plan`, with its words.
 ///
@@ -33,16 +34,21 @@ pub fn typed<'a>(doc: &mut Value, nodes: impl IntoIterator<Item = (&'a str, Valu
     }
 }
 
-/// The plan document of the build `plan`, with what `site` says of it, and its words; `again`
-/// is the call as the ways of its refusal write it again (`build::Asked::again`).
+/// The plan document of the build `plan` of an input of this `reading`, with what `site` says of it,
+/// and its words; `again` is the call as the ways of its refusal write it again
+/// (`build::Asked::again`).
 ///
 /// # Panics
 ///
 /// Never: the engine's plan document is JSON.
 #[must_use]
-pub fn build(plan: &BuildPlan, site: &BuildSite<'_>, again: &str) -> Value {
+pub fn build(plan: &BuildPlan, site: &BuildSite<'_>, reading: &Reading, again: &str) -> Value {
     let engine = serde_json::from_str(&plan.to_json(site)).expect("a plan document is JSON");
-    worded(engine, PythonCall::Written(again))
+    let mut document = worded(engine, PythonCall::Written(again));
+    if let Some(header) = document["detected"]["header"].as_object_mut() {
+        header.insert("note".to_owned(), reading.note().into());
+    }
+    document
 }
 
 /// The engine's plan document `engine`, with its words, for a call asked as `asked`.

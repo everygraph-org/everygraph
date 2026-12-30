@@ -186,7 +186,7 @@ pub enum ParquetError {
     /// self-loop.
     SameColumn(String),
     /// A type of node has the name of the column of the other end.
-    CrossedType(CrossedType),
+    CrossedType(Box<CrossedType>),
     /// The columns of the edges give the types of the nodes, by their names or by their values, and a
     /// table of nodes, which does not say the type of each, is read with them.
     TypesAndNodes,

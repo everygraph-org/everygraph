@@ -8,7 +8,7 @@ use everygraph_format::columns::MAX_NAME_BYTES;
 
 use super::header::say_direction;
 use super::integer_of;
-use super::nameless::RowNames;
+use super::nameless::{Reading, RowNames};
 use super::number::{Decimal, Numbers};
 use super::time_format::TimeFormat;
 #[cfg(doc)]
@@ -448,6 +448,10 @@ pub struct Layout {
     pub empty: Vec<usize>,
     /// How the first column names the rows, where it has no name and is passed over for that.
     pub row_names: Option<RowNames>,
+    /// The first line, from 1, and the table if the last column has no name: where that line has
+    /// one name fewer than each row has fields, and the first column was taken for the
+    /// [numbers of the rows](RowNames::Numbers) with nothing that tells it from this.
+    pub if_last: Option<(u64, Box<Reading>)>,
     /// How the identifiers of the source and of the target are read: in one way, but where
     /// they are nodes of [two types](Self::node_types).
     pub ids: [IdsRead; 2],

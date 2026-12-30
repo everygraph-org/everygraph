@@ -32,7 +32,9 @@ fn a_list_of_neighbours_is_said_to_be_one_node() {
     for (text, note) in [
         ("0\t1,2,3\n1\t2,3\n2\t0\n", node("1,2,3")),
         ("0\t1\n1\t2,3\n2\t10,20,300\n", node("10,20,300")),
-        ("1: 2,3,5\n2: 3,4,5\n", node("1: 2")),
+        ("0\t1 2 3\n1\t2\n", node("1 2 3")),
+        ("0\t[1, 2]\n1\t[]\n2\t[0]\n", node("[1, 2]")),
+        ("0\t1;2;3\n1\t2;3\n", node("1;2;3")),
         // Numbers, and names with commas.
         ("0\t1,5\n1\t2,5\n", None),
         ("0\t1,234,567\n1\t2\n", None),
@@ -1112,6 +1114,36 @@ fn a_table_is_read_by_its_separator_or_refused_with_each_that_it_may_have() {
             Via Po 3,12\n",
             &[("weight", "3")],
             Refused(&[",", "space"]),
+        ),
+        (
+            "a colon after the first node, blanks",
+            "0: 1\n0: 2\n1: 2\n",
+            &[],
+            Refused(&[":", "space"]),
+        ),
+        (
+            "a list of neighbours, blanks",
+            "0: 1 2\n1: 2 0\n2: 0 1\n",
+            &[],
+            Refused(&[":", "space"]),
+        ),
+        (
+            "a list of neighbours, commas",
+            "0: 1, 2\n1: 2, 0\n2: 0, 1\n",
+            &[],
+            Refused(&[":", ","]),
+        ),
+        (
+            "a colon after a name, a tab, under two names",
+            "who\twhom\nanna:\tbruno\nbruno:\tcarla\n",
+            &[],
+            Refused(&[":", "tab"]),
+        ),
+        (
+            "a colon after one name alone",
+            "anna: bruno\nbruno carla\n",
+            &[],
+            Edges("anna:>bruno ; bruno>carla"),
         ),
         (
             "tab after |, with a header",

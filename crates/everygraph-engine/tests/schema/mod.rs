@@ -22,7 +22,8 @@ pub fn check_schema(name: &str, doc: &Value) {
 }
 
 /// The engine's plan document `doc` with the words `everygraph-host` writes, empty:
-/// the reasons of the regime and the read mode, each step's work, and the refusal's.
+/// the reasons of the regime and the read mode, the note on the header, each step's work, and
+/// the refusal's.
 fn worded_plan(doc: &Value) -> Value {
     let mut doc = doc.clone();
     let regime = &mut doc["regime"];
@@ -32,6 +33,9 @@ fn worded_plan(doc: &Value) -> Value {
     } else {
         "".into()
     };
+    if !doc["detected"].is_null() {
+        doc["detected"]["header"]["note"] = Value::Null;
+    }
     let steps = doc.get_mut("steps").and_then(Value::as_array_mut);
     for step in steps.into_iter().flatten() {
         step["work"] = if step["how"].is_null() {
