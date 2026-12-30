@@ -764,7 +764,7 @@ user's files.
     smaller one may do: `communities needs at least 31 GB, by what it has counted so
     far. The size of the next quotient graphs is known only late in the run. The budget is
     24 GB.`
-    Before any work it is `communities needs at least 369 MB on 16 threads to count its first
+    Before any work it is `communities needs at least 372 MB on 16 threads to count its first
     quotient graph: … Once it is counted, it needs at most 4.3 GB.`;
   - offers first the way that is enough, for who copies it comes to the end: `enough for
     sure`, or at a count `enough, whatever the size of the next quotient graphs`. What is
@@ -943,8 +943,8 @@ its budget of 150 MB.
 $ everygraph run communities com-orkut.eg --memory 300MB
 ✗ Not enough memory for this step.
 
-  communities needs at least 369 MB on 16 threads to count its first quotient
-  graph: 296 MB for per-node state (3,072,441 nodes × 96 bytes), and 72.7 MB for
+  communities needs at least 372 MB on 16 threads to count its first quotient
+  graph: 299 MB for per-node state (3,072,441 nodes × 97 bytes), and 73.5 MB for
   buffers and the graph's indexes. Once it is counted, it needs at most 4.3 GB.
   The budget is 300 MB. The edges stay on disk either way.
 
@@ -1771,34 +1771,34 @@ The `refusal` of § 3.5, inside a plan whose `fits` is `false`. It is the docume
   "schema": 1,
   "error": "InsufficientBudget",
   "message": "Not enough memory for this step.",
-  "why": "communities needs at least 369 MB on 16 threads to count its first …",
+  "why": "communities needs at least 372 MB on 16 threads to count its first …",
   "step": "communities",
-  "needs_bytes": 368840023,
+  "needs_bytes": 372073076,
   "budget_bytes": 300000000,
   "smallest_budget_bytes": null,
-  "arithmetic": {"count": 3072441, "unit": "nodes", "bytes_each": 96},
+  "arithmetic": {"count": 3072441, "unit": "nodes", "bytes_each": 97},
   "machine_memory_bytes": 61000000000,
   "cause": {
     "code": "budget",
     "threads": 16,
-    "parts": {"state_bytes": 296155246, "with": null},
-    "at_most_bytes": 4273866868,
+    "parts": {"state_bytes": 298621364, "with": null},
+    "at_most_bytes": 4277099922,
     "checkpoint": {
       "counts": "the first quotient graph",
-      "then": "the second"
+      "then": "the next quotient graphs"
     },
     "on_disk": true,
     "beyond_machine": false,
     "ways": [
       {
-        "change": {"kind": "budget", "memory_bytes": 4237540078},
+        "change": {"kind": "budget", "memory_bytes": 4240773131},
         "note": {"kind": "enough", "then": null},
-        "needs_bytes": 4237540078
+        "needs_bytes": 4240773131
       },
       {
-        "change": {"kind": "budget", "memory_bytes": 332513232},
+        "change": {"kind": "budget", "memory_bytes": 335746286},
         "note": {"kind": "at_least", "then": null},
-        "needs_bytes": 332513232
+        "needs_bytes": 335746286
       }
     ]
   },
@@ -1807,13 +1807,13 @@ The `refusal` of § 3.5, inside a plan whose `fits` is `false`. It is the docume
       "command": "--memory 4.3GB",
       "python": "g.communities(memory=\"4.3GB\")",
       "note": "enough for sure",
-      "needs_bytes": 4237540078
+      "needs_bytes": 4240773131
     },
     {
       "command": "--memory 340MB",
       "python": "g.communities(memory=\"340MB\")",
       "note": "at least this; it may be refused again once it has counted",
-      "needs_bytes": 332513232
+      "needs_bytes": 335746286
     }
   ],
   "changed": false
@@ -2840,9 +2840,9 @@ Three patterns, and no others.
   log or a traceback carries everything:
 
 ```text
-InsufficientBudget: communities() needs at least 368 MB on 16 threads to count
-its first quotient graph: 296 MB for per-node state (3,072,441 nodes × 96
-bytes), and 72.3 MB for buffers and the graph's indexes; the budget is 300 MB.
+InsufficientBudget: communities() needs at least 372 MB on 16 threads to count
+its first quotient graph: 299 MB for per-node state (3,072,441 nodes × 97
+bytes), and 73.1 MB for buffers and the graph's indexes; the budget is 300 MB.
 Once it is counted, it needs at most 4.3 GB. The edges stay on disk either way.
 
   Ways forward:

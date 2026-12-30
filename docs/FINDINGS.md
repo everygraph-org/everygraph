@@ -643,9 +643,9 @@ By family, the geometric mean over its graphs:
 | Peak memory | 1.04 | 1.06 | 1.03 | 1.05 | 1.04 | 1.03 | 1.00 |
 | Instructions of two, prolonged | 2.12 | 2.39 | 2.04 | 2.03 | 2.29 | 2.00 | 1.98 |
 
-- **The memory:** the plan has 84 bytes a node for the state of a level in place of 49: 80 for the
-  refinement and 4 for the communities of the iteration before. A run of the product reserves all
-  of them at its start. The peaks of this table are those of the kernel alone, where the state shows
+- **The memory:** the refinement holds more for each node than before
+  ([the state of a level](#the-state-of-a-level)). The peaks of this table are those of the kernel
+  alone, where the state shows
   on graphs whose peak is on level 0, and not where the quotient graphs hold more.
 - **A sooner or a better answer:** [the three qualities](#the-three-qualities).
 - **com-friendster is missing:** it has not run with the present default.
@@ -775,9 +775,43 @@ On 18 graphs with seeds 61 to 67, up or down when a paired permutation test tell
 of 1: the program of now, which judges each connected part alone, gives the same communities in all
 of these 504 runs.
 
-- **At 100 some planted graphs lose up to 0.001.** The sum of the joint gain leaves out the edges
-  between the nodes that join together, so it holds back some that would gain. planted-20x100-80-8
-  at 50 has 0.0032, and 0.0055 without that rule. What is left there is a box of #455.
+- **At 100 some planted graphs lose up to 0.001,** and planted-20x100-80-8 at 50 has 0.0032 in
+  place of the 0.0055 that it has without the rule of the joint gain.
+
+**The edges between the nodes that join together are not the cause.** The sum of the joint gain leaves
+them out, so it holds back some moves that would gain. In a trial they were counted: when the nodes
+that join a community do not all gain together without them, their lists are read once more. Seeds 61
+to 81 on 14 small graphs and 61 to 67 on com-youtube, web-google, roadnet-ca and wiki-clickstream.
+Each cell has the mean over the graphs of Q less that of now, in units of 0.00001; the other columns
+have the graphs that a paired permutation test tells apart (p < 0.05), and the geometric mean of the
+instructions. Rows: `20261230-joint-edges`.
+
+| Resolution | With the edges | Told apart, of 18 | Instructions |
+|---|--:|---|--:|
+| 1 | −0.8 | none | 1.00 |
+| 1.834 | −0.7 | none | 1.00 |
+| 5 | −0.8 | none | 1.00 |
+| 20 | +0.5 | none | 1.00 |
+| 50 | +1.0 | ego-facebook, by 0.00007 | 1.00 |
+| 100 | +2.7 | nested-sbm-0.2, by 0.0002; planted-20x100-80-8, by 0.000007 | 1.00 |
+
+The trial gave the same bits on 1, 4 and 16 threads. **It does not pay:** nothing changes at a
+resolution of 1, and the most that it gives is what no person can see. So it did not enter.
+
+What costs Q at 100 is that the rule holds moves back at all, and at 50 and 100 each stricter form
+costs more. Seeds
+61 to 67, 12 of the small graphs, the mean over them as above, and in brackets the instructions:
+
+| Of the nodes that join one community | 1 | 5 | 20 | 50 | 100 |
+|---|--:|--:|--:|--:|--:|
+| all, without the rule | +3.6 (1.00) | −2.1 (1.01) | +8.8 (1.03) | +17.3 (1.08) | +22.6 (1.14) |
+| **as many as gain together** (now) | 0 | 0 | 0 | 0 | 0 |
+| as many as gain the most together | +4.5 (1.00) | +5.9 (1.00) | +1.4 (1.00) | −9.4 (1.00) | −10.1 (0.98) |
+| each that gains beside those before it | +4.1 (1.00) | +6.5 (1.00) | +1.2 (1.00) | −10.0 (1.00) | −10.3 (0.99) |
+| the same, with the edges, in every group | +0.1 (1.06) | −2.9 (1.05) | −23.3 (1.02) | −41.4 (0.99) | −47.1 (0.93) |
+
+Without the rule nine of these graphs gain at 100, by 0.0001 to 0.0009, for more sweeps. But the
+stars and the Potts model of the table above need it, and a result there was far worse than none.
 
 **The seeds of the repair.** Seeds 61 to 81 were seen while it was made, before its fourth rule: by
 the rule of the choice, the first three together failed there on lfr-0.2 alone, by 0.000025 where
@@ -793,9 +827,9 @@ the spread is 0.000023. So they decide nothing, and seeds 101 to 121 do.
 ### The three qualities
 
 `low` is one iteration, `normal` three, and `high` ten at the most. Exploratory; the machine had
-other work, and the three ran in turn. Seeds 101 to 121; on com-livejournal and cit-patents
-101 to 105, and on dblp-author-paper the first 4 of these, or 3 for `high`. com-orkut and
-europe-osm have not run. The references are those of the last check, seeds 1 to 7. The small graphs
+other work, and the three ran in turn. Seeds 101 to 121; on com-livejournal, com-orkut,
+europe-osm, dblp-author-paper and cit-patents 101 to 105. The references are those of the last check,
+seeds 1 to 7. The small graphs
 ran on 1 thread, the others on 8. Rows: `20261230-qualities-*`.
 
 **Against the best reference.** Mean Q less that of the reference, in units of 0.00001. **Bold:**
@@ -807,10 +841,12 @@ below by more than the spread. After ± is the standard error.
 | ego-facebook | social | NetworKit Leiden 0.83570 | 31.9 | **−112.5** | +2.2 | +6.1 | +3.9 ± 1.0 |
 | com-youtube | social | NetworKit Leiden 0.73126 | 283.0 | **−1042.6** | −111.9 | −4.3 | +107.7 ± 12.9 |
 | com-livejournal | social | NetworKit Leiden 0.76705 | 538.3 | **−1543.6** | +215.4 | +514.4 | +298.9 ± 49.1 |
+| com-orkut | social | NetworKit Leiden 0.68214 | 2156.6 | −984.5 | +921.9 | +1206.8 | +284.9 ± 76.6 |
 | web-google | web | NetworKit Leiden 0.97818 | 2.1 | **−66.1** | +1.8 | +4.3 | +2.6 ± 0.2 |
 | roadnet-ca | road | NetworKit Leiden 0.99315 | 5.6 | **−85.5** | +3.8 | +28.6 | +24.8 ± 0.3 |
+| europe-osm | road | NetworKit Leiden 0.99903 | 0.1 | **−9.3** | +0.7 | +3.5 | +2.8 ± 0.0 |
 | synth-bipartite-300x200 | bipartite | leidenalg 0.26480 | 1132.2 | **−1281.1** | +327.3 | +650.9 | +323.6 ± 49.5 |
-| dblp-author-paper | bipartite | NetworKit Leiden 0.81769 | 111.2 | **−2936.2** | +332.6 | +548.6 | +197.2 ± 4.2 |
+| dblp-author-paper | bipartite | NetworKit Leiden 0.81769 | 111.2 | **−2981.2** | +314.3 | +518.8 | +204.5 ± 5.2 |
 | w-karate | weighted | GVE-Leiden 0.43120 | 0.0 | **−316.9** | +111.9 | +135.7 | +23.9 ± 23.9 |
 | wiki-clickstream | weighted | NetworKit Leiden 0.85233 | 58.3 | **−854.3** | +52.6 | +138.3 | +85.7 ± 2.7 |
 | soc-epinions1 | directed | NetworKit Leiden 0.45154 | 549.4 | **−905.5** | −28.0 | +169.2 | +197.2 ± 37.7 |
@@ -826,11 +862,11 @@ below by more than the spread. After ± is the standard error.
 | nested-sbm-0.7 | planted | NetworKit Leiden 0.72477 | 0.0 | 0 | 0 | 0 | 0 |
 
 - **`normal` fails on lfr-0.2 alone,** by 0.000024, as on the 18 graphs [above](#moves-that-lose-together).
-  `high` fails on none. `low` fails on 16 of the 21, by 0.0001 to 0.029.
+  `high` fails on none. `low` fails on 17 of the 23, by 0.00009 to 0.030.
 - **`high` gains a little:** 0.00003 to 0.0032, and nothing on karate and
   on the four nested-sbm, where `normal` finds the same communities. On w-karate the seeds do not
-  show the gain. On com-livejournal, cit-patents and dblp-author-paper each seed gains, but the
-  seeds are too few for a test.
+  show the gain. On the five graphs with five seeds each seed gains, but
+  these are too few for a test.
 - **`low` is not what the default was before #455,** though both are one iteration: it has the
   present refinement and the present stop. Against the last check, on other seeds, it is
   better by up to 0.006 on the planted graphs, and worse by up to 0.003 on most of the others.
@@ -843,10 +879,12 @@ below by more than the spread. After ± is the standard error.
 | ego-facebook | 0.45 | 2.90 | 0.41 | 2.54 | 15 → 16 → 16 | 0 → 0 → 0 |
 | com-youtube | 0.41 | 3.02 | 0.59 | 2.80 | 5,818 → 5,461 → 5,302 | 4,436 → 4,180 → 4,037 |
 | com-livejournal | 0.43 | 2.89 | 0.52 | 2.88 | 1,637 → 2,198 → 2,084 | 835 → 1,025 → 873 |
+| com-orkut | 0.42 | 2.83 | 0.41 | 2.66 | 30 → 35 → 35 | 1 → 1 → 1 |
 | web-google | 0.40 | 3.07 | 0.42 | 2.65 | 3,137 → 3,352 → 3,371 | 2,252 → 2,253 → 2,253 |
 | roadnet-ca | 0.42 | 3.01 | 0.58 | 2.35 | 3,022 → 3,035 → 3,043 | 2,595 → 2,595 → 2,595 |
+| europe-osm | 0.40 | 3.07 | 0.52 | 3.51 | 3,063 → 3,158 → 3,219 | 0 → 0 → 0 |
 | synth-bipartite-300x200 | 0.47 | 2.77 | 0.50 | 3.14 | 10 → 10 → 9 | 0 → 0 → 0 |
-| dblp-author-paper | 0.41 | 3.01 | 0.43 | 3.45 | 201,342 → 204,708 → 204,878 | 197,425 → 200,000 → 200,102 |
+| dblp-author-paper | 0.41 | 3.01 | 0.33 | 3.45 | 201,341 → 204,699 → 204,867 | 197,424 → 199,999 → 200,094 |
 | w-karate | 0.51 | 2.67 | 0.63 | 2.70 | 4 → 4 → 4 | 2 → 2 → 2 |
 | wiki-clickstream | 0.43 | 2.93 | 0.45 | 2.73 | 4,376 → 4,526 → 4,535 | 4,287 → 4,374 → 4,376 |
 | soc-epinions1 | 0.42 | 2.93 | 0.43 | 2.69 | 727 → 754 → 774 | 597 → 649 → 655 |
@@ -861,7 +899,7 @@ below by more than the spread. After ± is the standard error.
 | nested-sbm-0.6 | 0.50 | 2.77 | 0.48 | 2.25 | 10 → 10 → 10 | 0 → 0 → 0 |
 | nested-sbm-0.7 | 0.46 | 2.88 | 0.53 | 3.33 | 10 → 10 → 10 | 0 → 0 → 0 |
 
-- **`low` takes 0.40 to 0.52 of the instructions** of `normal`, with a geometric mean of 0.45, and 0.41
+- **`low` takes 0.40 to 0.52 of the instructions** of `normal`, with a geometric mean of 0.44, and 0.33
   to 0.72 of the time. **`high` takes 2.6 to 3.1 times** the instructions, with a mean of 2.9, and
   2.2 to 3.5 times the time. Its peak memory is 1.00 to 1.05 times as high.
 - **The plan says it:** `find communities, about 3 × the time of normal`, for `high`.
@@ -876,10 +914,12 @@ defaults. "–" has not run.
 | ego-facebook | 0.83457 | 0.83572 | 0.83576 | 0.83481 (+91.1 ≠) | 0.83570 (+2.2) | 0.83464 (+108.3 ≠) | 0.83566 (+5.5) | 0.83563 (+8.4 ≠) |
 | com-youtube | 0.72084 | 0.73014 | 0.73122 | 0.71065 (+1949.2 ≠) | 0.73126 (−111.9) | 0.71878 (+1136.7 ≠) | 0.72798 (+216.2 ≠) | 0.72415 (+599.6 ≠) |
 | com-livejournal | 0.75162 | 0.76921 | 0.77220 | 0.72232 (+4688.9 ≠) | 0.76705 (+215.4) | 0.74290 (+2630.9 ≠) | 0.76513 (+407.6 ≠) | – |
+| com-orkut | 0.67230 | 0.69136 | 0.69421 | 0.64986 (+4149.9 ≠) | 0.68214 (+921.9) | 0.66942 (+2194.3 ≠) | – | – |
 | web-google | 0.97751 | 0.97819 | 0.97822 | 0.97722 (+97.4 ≠) | 0.97818 (+1.8 ≠) | 0.97760 (+59.6 ≠) | 0.97816 (+3.3 ≠) | 0.97799 (+19.8 ≠) |
 | roadnet-ca | 0.99229 | 0.99319 | 0.99343 | 0.99229 (+89.4 ≠) | 0.99315 (+3.8 ≠) | 0.99229 (+89.6 ≠) | 0.99294 (+24.3 ≠) | 0.99267 (+51.4 ≠) |
+| europe-osm | 0.99894 | 0.99904 | 0.99907 | 0.99875 (+29.0 ≠) | 0.99903 (+0.7 ≠) | 0.99895 (+9.4 ≠) | – | – |
 | synth-bipartite-300x200 | 0.25199 | 0.26807 | 0.27131 | 0.23419 (+3387.7 ≠) | 0.25915 (+892.1 ≠) | 0.25221 (+1586.4 ≠) | 0.26464 (+342.6) | 0.26480 (+327.3) |
-| dblp-author-paper | 0.78833 | 0.82102 | 0.82318 | 0.73952 (+8149.7 ≠) | 0.81769 (+332.6 ≠) | 0.78880 (+3221.9 ≠) | 0.81630 (+471.9 ≠) | – |
+| dblp-author-paper | 0.78788 | 0.82084 | 0.82288 | 0.73952 (+8131.4 ≠) | 0.81769 (+314.3 ≠) | 0.78880 (+3203.5 ≠) | 0.81630 (+453.5 ≠) | – |
 | w-karate | 0.42803 | 0.43231 | 0.43255 | 0.43120 (+111.9) | 0.43080 (+151.5) | 0.42036 (+1195.1) | 0.42873 (+357.9) | 0.42722 (+509.5) |
 | wiki-clickstream | 0.84379 | 0.85286 | 0.85371 | 0.81543 (+3742.6 ≠) | 0.85233 (+52.6 ≠) | 0.84265 (+1020.4 ≠) | 0.85180 (+105.4 ≠) | 0.84792 (+494.1 ≠) |
 | soc-epinions1 | 0.44249 | 0.45126 | 0.45323 | 0.44117 (+1009.5 ≠) | 0.45154 (−28.0) | 0.43355 (+1771.4 ≠) | 0.45083 (+43.5) | 0.44491 (+634.8 ≠) |
@@ -894,22 +934,57 @@ defaults. "–" has not run.
 | nested-sbm-0.6 | 0.75144 | 0.75144 | 0.75144 | 0.75144 (0) | 0.75144 (0) | 0.75144 (0) | 0.75144 (0) | 0.75144 (0) |
 | nested-sbm-0.7 | 0.72477 | 0.72477 | 0.72477 | 0.72477 (0) | 0.72477 (0) | 0.72477 (0) | 0.72477 (0) | 0.72477 (0) |
 
-The graphs of the 21 (18 for leidenalg) where the seeds tell the two apart:
+The graphs of the 23 (21 for igraph, 18 for leidenalg) where the seeds tell the two apart:
 
 | | GVE-Leiden | NetworKit Leiden | NetworKit PLM | igraph Leiden | leidenalg |
 |---|--:|--:|--:|--:|--:|
-| `low`: above / below / not told | 9 / 1 / 11 | 1 / 12 / 8 | 5 / 3 / 13 | 0 / 15 / 6 | 0 / 9 / 9 |
-| **`normal`** | 15 / 0 / 6 | 9 / 0 / 12 | 14 / 0 / 7 | 7 / 1 / 13 | 10 / 0 / 8 |
-| `high` | 16 / 0 / 5 | 11 / 0 / 10 | 15 / 0 / 6 | 11 / 0 / 10 | 12 / 0 / 6 |
+| `low`: above / below / not told | 11 / 1 / 11 | 1 / 13 / 9 | 5 / 4 / 14 | 0 / 15 / 6 | 0 / 9 / 9 |
+| **`normal`** | 17 / 0 / 6 | 10 / 0 / 13 | 16 / 0 / 7 | 7 / 1 / 13 | 10 / 0 / 8 |
+| `high` | 18 / 0 / 5 | 13 / 0 / 10 | 17 / 0 / 6 | 11 / 0 / 10 | 12 / 0 / 6 |
 
 The one graph where `normal` is below a tool is lfr-0.4, by 0.00007 against igraph.
+
+### The state of a level
+
+Besides the graph that it reads and the one that it builds, a level holds arrays of its nodes. A run
+reserves all that they can need at its start. The refinement needs the most. Before, its plan had 80
+bytes a node, for a sub-round with every node of the level. Now a sub-round has a bound, what a node
+decides is one value in place of two, and the joins of a block are one sum for each
+community (ADR 0015, "The memory"). Level 0 from each node alone, where each pair weighs 1, seeds 101
+to 103, the most over them, in bytes a node; the plan is without the 4 of the communities of the
+iteration before. The instructions are of a whole run on 4 threads, seed 101. Rows: `20261230-level-state`.
+
+| Graph | Family | Nodes | Planned before | Held | **Planned now** | Held | Instructions |
+|---|---|--:|--:|--:|--:|--:|--:|
+| com-youtube | social | 1,134,890 | 88.6 | 49.1 | **57.5** | 41.9 | 0.91 |
+| com-livejournal | social | 3,997,962 | 89.0 | 48.6 | **51.2** | 41.0 | 0.91 |
+| web-google | web | 875,713 | 88.7 | 50.0 | **60.3** | 43.3 | 0.86 |
+| roadnet-ca | road | 1,965,206 | 88.5 | 49.0 | **53.5** | 41.7 | 0.92 |
+| europe-osm | road | 50,912,018 | 88.5 | 48.0 | **48.5** | 40.1 | – |
+| dblp-author-paper | bipartite | 13,024,681 | 88.6 | 48.1 | **49.0** | 40.2 | 0.91 |
+| wiki-clickstream | weighted | 288,605 | 88.6 | 55.2 | **84.6** | 52.0 | 0.91 |
+| cit-patents | directed | 3,774,768 | 88.7 | 48.5 | **51.1** | 40.9 | 0.90 |
+| lfr-0.4 | planted | 10,000 | 80.1 | 54.9 | **80.7** | 51.7 | 0.95 |
+| pairs-8m | – | 16,000,000 | 88.4 | 48.1 | **48.7** | 40.2 | 0.92 |
+| match-8m | – | 8,000,000 | – | – | – | – | 0.93 |
+
+- **The communities have the same bits** on each of these graphs, and the peak of a run without a plan
+  is the same or lower: 0.90 on pairs-8m, whose peak is on level 0.
+- **A small graph gains nothing:** of fewer than 262,144 nodes one sub-round can have all.
+- **What is planned and not held** is the 8 bytes a node for a row too wide for a table, which none of
+  these has in the refinement of level 0, and on the smaller ones the largest sub-round that a draw can
+  give. On the graph that asks for the most, with a seed of one in ten million that puts 17 of 20
+  blocks in one sub-round of four, a level holds 99 % of what is planned but for such a row
+  (`a_level_holds_what_its_plan_says_on_the_graph_that_asks_for_the_most`).
+- pairs-8m is 8 million separate edges, and match-8m 4 million between nodes drawn anywhere.
 
 ### The order of the visits
 
 A sweep of local moving takes the graph in blocks, in an order that the seed draws. The trial puts
 the same blocks in the order of the ids: in the deterministic mode the first sub-round has the first
 blocks, and so on; in the fast mode a sweep goes from the first node to the last. The rest is the
-same, refinement too. Seeds as above, with 101 to 107 on the four middle graphs; exploratory.
+same, refinement too. Seeds as above, with 101 to 107 on the four middle graphs, and 101 to
+105 on com-livejournal and com-orkut; exploratory.
 Q of the ids less Q of the draw, in units of 0.00001; the spread is 2.7 standard deviations of the
 draw over its seeds; p is of a paired permutation test. Rows: `20261230-order-*`.
 
@@ -920,6 +995,8 @@ draw over its seeds; p is of a paired permutation test. Rows: `20261230-order-*`
 | karate | social | 21 | 0.41979 | 0 ± 0.0 | 0.0 | 1.0000 | 0.98 | 1.15 |
 | ego-facebook | social | 21 | 0.83572 | +3.2 ± 1.3 | 11.5 | 0.0229 | 1.05 | 1.11 |
 | com-youtube | social | 7 | 0.73031 | +209.7 ± 56.6 | 361.8 | 0.0156 | 0.96 | 0.96 |
+| com-livejournal | social | 5 | 0.76921 | −137.6 ± 81.7 | 543.9 | 0.1875 | 0.97 | 0.33 |
+| com-orkut | social | 5 | 0.69136 | −72.8 ± 99.1 | 495.2 | 0.5625 | 0.94 | 0.83 |
 | web-google | web | 7 | 0.97819 | +0.4 ± 0.2 | 2.1 | 0.0781 | 0.98 | 1.03 |
 | roadnet-ca | road | 7 | 0.99319 | −1.4 ± 0.9 | 6.0 | 0.2031 | 0.98 | 1.07 |
 | synth-bipartite-300x200 | bipartite | 21 | 0.26807 | −181.4 ± 105.3 | 1081.6 | 0.1017 | 0.93 | 0.69 |
@@ -936,13 +1013,16 @@ draw over its seeds; p is of a paired permutation test. Rows: `20261230-order-*`
 | nested-sbm-0.6 | planted | 21 | 0.75144 | 0 ± 0.0 | 0.0 | 1.0000 | 1.09 | 1.08 |
 | nested-sbm-0.7 | planted | 21 | 0.72477 | 0 ± 0.0 | 0.0 | 1.0000 | 1.12 | 1.12 |
 
-**The fast mode**, whose Q changes with the threads: 1 on the small graphs, 4 on the middle ones.
+**The fast mode**, whose Q changes with the threads: 1 on the small graphs, 4 on the middle ones,
+8 on the two large ones.
 
 | Graph | Family | Seeds | Draw | Ids less draw, seed by seed | Spread | p | Instructions | Time |
 |---|---|--:|--:|--:|--:|--:|--:|--:|
 | karate | social | 21 | 0.41979 | 0 ± 0.0 | 0.0 | 1.0000 | 1.00 | 1.05 |
 | ego-facebook | social | 21 | 0.83576 | −9.3 ± 1.6 | 17.9 | 0.0000 | 0.98 | 0.65 |
 | com-youtube | social | 7 | 0.73060 | −434.6 ± 115.8 | 672.2 | 0.0156 | 0.89 | 0.91 |
+| com-livejournal | social | 5 | 0.76882 | −271.3 ± 133.5 | 183.9 | 0.1250 | 0.86 | 0.74 |
+| com-orkut | social | 5 | 0.69152 | −1099.1 ± 252.7 | 1079.3 | 0.0625 | 0.90 | 0.78 |
 | web-google | web | 7 | 0.97819 | −1.3 ± 0.3 | 1.0 | 0.0312 | 0.97 | 1.01 |
 | roadnet-ca | road | 7 | 0.99319 | −2.0 ± 1.1 | 4.8 | 0.1094 | 0.97 | 0.84 |
 | synth-bipartite-300x200 | bipartite | 21 | 0.26512 | −183.1 ± 86.9 | 949.4 | 0.0482 | 0.93 | 0.97 |
@@ -961,9 +1041,10 @@ draw over its seeds; p is of a paired permutation test. Rows: `20261230-order-*`
 
 - **In the deterministic mode neither order is better** by more than the spread on any graph. The
   largest gaps are for the ids: 0.0032 on w-karate and 0.0021 on com-youtube. p is under 0.05 on
-  these two and on ego-facebook, all for the ids; of 18 graphs chance gives one.
-- **In the fast mode the draw is better** by more than the spread on soc-epinions1, by 0.023, and on
-  web-google, by 0.00001. The ids are better by more on none.
+  these two and on ego-facebook, all for the ids; of 20 graphs chance gives one.
+- **In the fast mode the draw is better** by more than the spread on soc-epinions1, by 0.023, on
+  com-orkut, by 0.011, on com-livejournal, by 0.003, and on web-google, by 0.00001. The ids are better
+  by more on none.
 
 **What the two orders read from the disk.** Seed 101, one run for each figure.
 

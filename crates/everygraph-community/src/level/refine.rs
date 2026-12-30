@@ -141,7 +141,7 @@ impl<'a> Gained<'a> {
     /// The chain of `d`.
     fn chain(&self, d: u32) -> usize {
         let hash = u64::from(d.wrapping_mul(0x9E37_79B1));
-        index(hash * widen(self.slots.len()) >> 32)
+        index((hash * widen(self.slots.len())) >> 32)
     }
 
     /// The slot of `d`, or its chain where it has none.
@@ -302,31 +302,7 @@ impl<'g, S: Source> By<'_, '_, 'g, S> {
                 failed.keep(self.block(blocks[i], &next, room));
             });
             failed.end()?;
-            let slots = slots.whole();
-            let each = |f: &(dyn Fn(usize) + Sync)| {
-                par::for_each_range(blocks.len(), grain, |of| of.for_each(f));
-            };
-            // Of the joins into a community all are made or none, so they are added at once.
-            let stays = |d: Node<'g>| next.load(d, Relaxed) == d;
-            each(&|i| {
-                let gained = slots[places[i]..places[i + 1]].iter();
-                for slot in gained.take_while(|s| s.to != Slot::NONE) {
-                    let d = g.node(slot.to);
-                    if stays(d) {
-                        self.gain(d, slot.sums());
-                    }
-                }
-                for u in blocks[i].nodes().map(|v| g.node(v)) {
-                    let d = next.load(u, Relaxed);
-                    if d != r.rcomm.load(u, Relaxed) && stays(d) {
-                        self.leave(u, d, g.mass[u.index()]);
-                    }
-                }
-            });
-            each(&|i| {
-                let nodes = blocks[i].nodes().map(|v| g.node(v));
-                nodes.for_each(|u| next.store(u, r.rcomm.load(u, Relaxed), Relaxed));
-            });
+            self.commit(blocks, (places, slots.whole()), &next, grain);
             together.each(
                 g,
                 |u| r.key(st, u),
@@ -342,6 +318,42 @@ impl<'g, S: Source> By<'_, '_, 'g, S> {
             )?;
         }
         Ok(())
+    }
+
+    /// Makes the joins of a sub-round, those of block `i` in `slots[places[i]..places[i + 1]]`:
+    /// of the joins into a community all or none, so they are added at once. After it `next` is
+    /// the refined community of each node.
+    fn commit(
+        &self,
+        blocks: &[Block],
+        (places, slots): (&[usize], &[Slot]),
+        next: &NodeCells<'g>,
+        grain: NonZeroUsize,
+    ) {
+        let (g, rcomm) = (self.g, &self.r.rcomm);
+        let stays = |d: Node<'g>| next.load(d, Relaxed) == d;
+        let each = |f: &(dyn Fn(usize) + Sync)| {
+            par::for_each_range(blocks.len(), grain, |of| of.for_each(f));
+        };
+        each(&|i| {
+            let gained = slots[places[i]..places[i + 1]].iter();
+            for slot in gained.take_while(|s| s.to != Slot::NONE) {
+                let d = g.node(slot.to);
+                if stays(d) {
+                    self.gain(d, slot.sums());
+                }
+            }
+            for u in blocks[i].nodes().map(|v| g.node(v)) {
+                let d = next.load(u, Relaxed);
+                if d != rcomm.load(u, Relaxed) && stays(d) {
+                    self.leave(u, d, g.mass[u.index()]);
+                }
+            }
+        });
+        each(&|i| {
+            let nodes = blocks[i].nodes().map(|v| g.node(v));
+            nodes.for_each(|u| next.store(u, rcomm.load(u, Relaxed), Relaxed));
+        });
     }
 
     /// The decisions of the nodes of a block, in order, into `next`, and their joins into

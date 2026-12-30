@@ -178,9 +178,8 @@ impl Checkpoint for Watched {
 /// without communities, whose second quotient graph has most of the entries of the first; and
 /// on a path, whose iterations have the most levels: what they hold does not grow with them.
 /// Kills a second count that leaves out the first graph, a bound of an iteration that is
-/// not of the graph's while another follows, a run that takes the most at once, a level state of
-/// 66 bytes a node in place of 80 for refinement, and one without the communities of the
-/// iteration before.
+/// not of the graph's while another follows, a run that takes the most at once, and a level state
+/// without the communities of the iteration before.
 #[test]
 fn a_run_holds_what_its_entry_declares() {
     /// For the edge map's buffers, which are the planner's to count.

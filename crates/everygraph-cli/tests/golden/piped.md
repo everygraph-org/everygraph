@@ -180,7 +180,7 @@ Plan for communities() on g.eg
   plan     in memory - the graph fits the memory budget
   known    largest component 4 nodes (50.00%), from components()
 
-  1  keep per-node state  memory   2.4 kB
+  1  keep per-node state  memory   2.6 kB
   2  find communities     memory  14.6 kB  at most 79 passes
 
   stages
@@ -189,7 +189,7 @@ Plan for communities() on g.eg
       graph indexes                                             5.1 kB
       strengths                  8 x 8 bytes                      64 B
       communities                8 x 4 bytes                      32 B
-      level state                                                976 B
+      level state                                               1.1 kB
       community tables                                           320 B
       quotient graphs                                         <= 592 B
       partial values                                          <= 416 B
@@ -201,7 +201,7 @@ Plan for communities() on g.eg
       rows                                                      2.2 kB
       outside the ledger         reserve                       18.9 MB
 
-  why      2.4 kB of state, counted per holder above
+  why      2.6 kB of state, counted per holder above
            the edges (12 B) fit the memory budget
   reads    mapped | in place, through the graph file's memory map
   threads  1 | reads: communities read-ahead asked

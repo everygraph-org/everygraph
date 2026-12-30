@@ -86,7 +86,7 @@ impl Schedule {
             buckets,
             |b, sink| {
                 cuts.each(g, ranks, b, |(v, _), block| {
-                    sink.push(index(round(block).into()), v)
+                    sink.push(index(round(block).into()), v);
                 });
                 Ok::<(), Error>(())
             },
@@ -106,41 +106,21 @@ impl Schedule {
         memory: &Memory,
         ctx: &Ctx<'_>,
     ) -> Result<Self, Error> {
-        let cuts = Cuts::new(g, ranks)?;
-        // The first node of each block, with its number among those with an entry in the low
-        // half; the largest value where no list starts in the block.
-        let firsts = array(memory, "schedule", cuts.blocks(), |_| {
-            AtomicU64::new(u64::MAX)
-        })?;
-        let first = firsts.whole();
-        par::for_each_range(ranks.blocks(), NonZeroUsize::MIN, |r| {
-            for b in r {
-                let mut last = None;
-                cuts.each(g, ranks, b, |(v, rank), block| {
-                    if last.replace(block) != Some(block) {
-                        let node = u64::from(v) << 32 | u64::from(rank);
-                        first[index(block.into())].fetch_min(node, Relaxed);
-                    }
-                });
-            }
-        });
-        let halves = |x: u64| {
-            let half = |x| u32::try_from(x).expect("32 bits");
-            (half(x >> 32), half(x & u64::from(u32::MAX)))
-        };
-        let firsts = || {
-            let firsts = first.iter().map(|x| x.load(Relaxed));
-            firsts.filter(|&x| x != u64::MAX).map(halves)
+        let firsts = Cuts::new(g, ranks)?.firsts(g, ranks, memory)?;
+        // Those of the blocks that a list starts in.
+        let started = || {
+            let firsts = firsts.whole().iter().map(|x| x.load(Relaxed));
+            firsts.filter(|&x| x != NO_FIRST).map(halves)
         };
         let end = u32::try_from(ranks.k.len()).expect("a node count");
-        let ends = firsts().skip(1).chain([(end, ranks.count())]);
+        let ends = started().skip(1).chain([(end, ranks.count())]);
         let round = rounds(ranks, ctx, Purpose::LEIDEN_REFINE_ROUND);
-        let mut blocks = array(memory, "schedule", firsts().count(), |_| Block::default())?;
+        let mut blocks = array(memory, "schedule", started().count(), |_| Block::default())?;
         let places = blocks.whole_mut().iter_mut().zip(0..);
-        for ((block, number), ((v, rank), (end, next))) in places.zip(firsts().zip(ends)) {
+        for ((block, place), ((first, rank), (end, next))) in places.zip(started().zip(ends)) {
             *block = Block {
-                round: round(number),
-                first: v,
+                round: round(place),
+                first,
                 end,
                 count: next - rank,
             };
@@ -211,6 +191,32 @@ impl Cuts {
         index(self.before[self.before.len() - 1] >> self.shift) + 1
     }
 
+    /// The first node of each block in the high half of a value and its number among those with
+    /// an entry in the low half ([`halves`]); [`NO_FIRST`] where no list starts in the block.
+    fn firsts<S: Source>(
+        &self,
+        g: LevelGraph<'_, '_, '_, S>,
+        ranks: &Ranks<'_>,
+        memory: &Memory,
+    ) -> Result<NodeArray<AtomicU64>, Error> {
+        let firsts = array(memory, "schedule", self.blocks(), |_| {
+            AtomicU64::new(NO_FIRST)
+        })?;
+        let of = firsts.whole();
+        par::for_each_range(ranks.blocks(), NonZeroUsize::MIN, |r| {
+            for b in r {
+                let mut last = None;
+                self.each(g, ranks, b, |(v, rank), block| {
+                    if last.replace(block) != Some(block) {
+                        let first = u64::from(v) << 32 | u64::from(rank);
+                        of[index(block.into())].fetch_min(first, Relaxed);
+                    }
+                });
+            }
+        });
+        Ok(firsts)
+    }
+
     /// Calls `f((v, r), block)` for each node `v` with an entry in block `b` of [`Ranks`], in
     /// order, with its number `r` and the number of its block of entries.
     fn each<S: Source>(
@@ -228,6 +234,15 @@ impl Cuts {
             at += g.entries(v);
         });
     }
+}
+
+/// Above every first node of a block ([`Cuts::firsts`]).
+const NO_FIRST: u64 = u64::MAX;
+
+/// The high and the low half of `x`.
+fn halves(x: u64) -> (u32, u32) {
+    let half = |x| u32::try_from(x).expect("32 bits");
+    (half(x >> 32), half(x & u64::from(u32::MAX)))
 }
 
 /// The sub-round that `purpose` draws for each number.

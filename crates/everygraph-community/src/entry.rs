@@ -175,7 +175,7 @@ fn lists(nodes: u64) -> u64 {
 
 /// The pieces of a row too wide for a table, on a level of `entries` entries: 24 bytes a
 /// piece, and at most three pieces per 2^13 entries, while their list doubles.
-fn pieces(entries: u64) -> u64 {
+pub(crate) fn pieces(entries: u64) -> u64 {
     entries / 32 + 1024
 }
 
@@ -208,26 +208,28 @@ const ENDS: u64 = 128;
 pub(crate) fn level_state(deterministic: bool, before: bool, c: &Counts) -> Bytes {
     let nodes = u64::from(c.nodes);
     let (shared, pieces) = if table::wide(nodes, c.entries) > 0 {
-        (8 * nodes, pieces(c.entries))
+        (8, pieces(c.entries))
     } else {
         (0, 0)
     };
     let (moving, refining) = if deterministic {
         (
-            25 * nodes + moves_bytes(nodes) + shared,
-            40 * nodes + rounds_bytes(nodes, c.entries) + shared,
+            Bytes::nodes(25 + shared).and(moves_bytes(nodes) + pieces),
+            Bytes::nodes(40 + shared).and(rounds_bytes(nodes, c.entries) + pieces),
         )
     } else {
-        let heavy = 4 * nodes.min(1000);
         (
-            29 * nodes + heavy + shared,
-            (48 * nodes).max(40 * nodes + shared),
+            Bytes::nodes(29 + shared).and(4 * nodes.min(1000) + pieces),
+            Bytes::nodes(48.max(40 + shared)).and(pieces),
         )
     };
-    let merging = 32 * nodes + 2 * shared + buckets(nodes);
-    let most = moving.max(refining).max(merging) + pieces;
-    let before = if before { 4 * nodes } else { 0 };
-    Bytes::fixed(most.max(44 * nodes) + before + lists(nodes) + ENDS)
+    let merging = Bytes::nodes(32 + 2 * shared).and(buckets(nodes) + pieces);
+    let steps = [moving, refining, merging, Bytes::nodes(44)];
+    let most = steps.into_iter().max_by_key(|step| step.of(c));
+    let mut most = most.expect("four steps");
+    most.per_node += if before { 4 } else { 0 };
+    most.fixed += lists(nodes) + ENDS;
+    most
 }
 
 /// Whether the quotient graphs of a run take their weights in 4 bytes an entry.

@@ -319,7 +319,7 @@ fn a_map_holds_the_same_on_each_platform() {
             .map(|(_, m)| digest(m.map(&[1, 4], &Memory::unlimited()).0));
         digests.fold(0, |all: u64, d| all.rotate_left(1) ^ d)
     };
-    let expected = [0x65DF_1EAE_75B1_1140, 0x2540_1F07_CCD9_4AFF];
+    let expected = [0x1FB5_4DAD_39BC_B77B, 0x4838_D653_CB90_A1A7];
     assert_eq!([false, true].map(of), expected);
     // And with layers and names, of which one has fractions.
     let (m, label) = (
@@ -343,7 +343,7 @@ fn a_map_holds_the_same_on_each_platform() {
         build(request, &memory, &plan, &mut sink, None::<&mut Mem>).unwrap();
         sink.into_inner()
     });
-    assert_eq!(digest(made), 0x2167_B63C_5343_8AAB);
+    assert_eq!(digest(made), 0x3612_267F_A244_9F07);
 }
 
 /// What is stored for one graph is not taken for another, and an error gives its cause.
