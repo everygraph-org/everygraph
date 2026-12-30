@@ -373,6 +373,12 @@ fn a_query_holds_nearly_what_its_plan_counts() {
             near(Value::Node(0), "out", ALL).showing(ranked(third as usize)),
         ),
         (
+            "the rows among which those that are shown are found, as many as the limit",
+            8 * n,
+            &two,
+            near(Value::Node(0), "out", Value::Int(third.into())).showing(ranked(third as usize)),
+        ),
+        (
             "the set of the nodes answered",
             4 * n,
             &cycle,
@@ -416,9 +422,84 @@ fn a_query_holds_nearly_what_its_plan_counts() {
                 ],
             ),
         ),
+        (
+            "the pairs among which a limit finds the first ones",
+            8 * n,
+            &cycle,
+            call(
+                "edges_between",
+                [
+                    ("a", nodes(&every)),
+                    ("b", nodes(&every)),
+                    ("limit", Value::Int(third.into())),
+                ],
+            ),
+        ),
     ] {
         let (peak, plan) = file.peak(&call);
         assert!(plan - peak < holds, "{holder}: {peak} B of {plan} B");
+    }
+}
+
+/// Where each pair has one edge and no weight, all the rows of a node rank alike, and the first of
+/// its list are the answer: a query reads these alone, and holds no more than it gives. By another
+/// column, in a graph where a pair repeats, or in both directions, it looks at every row.
+#[test]
+fn rows_that_rank_alike_are_the_first_of_the_list_which_is_read_no_further() {
+    const N: u32 = 200_000;
+    let read = Read {
+        time: true,
+        ..EVENTS
+    };
+    let hub = |last: Option<Row>| {
+        let rows = (1..N).map(|v| (0, v, 1.0, i64::from(v)));
+        file(N, read, &rows.chain(last).collect::<Vec<_>>(), true)
+    };
+    let once = hub(None);
+    let repeated = hub(Some((0, N - 1, 1.0, 0)));
+    let back = hub(Some((N - 1, 0, 1.0, 0)));
+    let ask = |by, rows, limit, direction| {
+        let shown = operation::Shown {
+            by: First::Highest(by),
+            rows,
+        };
+        call(
+            "neighbors",
+            [
+                ("nodes", Value::Node(0)),
+                ("limit", Value::Int(limit)),
+                ("direction", Value::Choice(direction)),
+            ],
+        )
+        .showing(shown)
+    };
+    let third = i64::from(N / 3);
+    let first: Vec<u64> = (1..=u64::from(N / 3)).collect();
+    // A node, a number of edges, and two times: of the rows; and each neighbour that is read.
+    let few = 40 * u64::from(N / 3) + (1 << 18);
+    for (rows, limit) in [(None, third), (Some(N as usize / 3), i64::MAX)] {
+        let alike = ask("edges", rows, limit, "out");
+        let (peak, plan) = once.peak(&alike);
+        assert!(peak < few, "{peak} B");
+        // The plan has the reader of the whole list too.
+        assert!(plan < few + 5 * u64::from(N), "{plan} B");
+        let table = once.run(&alike);
+        assert_eq!(column(&table, "neighbor"), first);
+        assert_eq!(
+            table.truncated.map_or(table.ranked, |cut| cut.total),
+            Some(u64::from(N - 1))
+        );
+        for (file, by, direction) in [
+            (&once, "last", "out"),
+            (&repeated, "edges", "out"),
+            (&back, "edges", "both"),
+        ] {
+            let every = ask(by, rows, limit, direction);
+            let (peak, _) = file.peak(&every);
+            assert!(peak > few + few / 2, "{peak} B by {by}");
+            let last = column(&file.run(&every), "neighbor");
+            assert_eq!(last.last(), Some(&u64::from(N - 1)), "{by}");
+        }
     }
 }
 

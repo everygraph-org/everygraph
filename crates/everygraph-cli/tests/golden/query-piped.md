@@ -69,7 +69,7 @@ bruno	3	120	2024-03-01	2024-03-09
 carla	1	40	2024-03-02	2024-03-02
 warning: cut short: neighbors stopped at its limit of 2 rows.
 
-  There are 3. These are the highest by amount.
+  There are 3. These are the highest by amount, a tie in the order of the graph.
 
   To go further:
     --limit 3

@@ -1857,8 +1857,9 @@ rule holds for a run and for a query:
 | The whole result | a pipe, `--out`, the table of Python | all; of a query those that its limit leaves | the graph's (§ 2.12); a pipe with `--by` is ranked |
 
 **The limit of a query** leaves the first rows by that same order: of `neighbors` and
-`edges-between` the highest weight, without a weight the most `edges`, of all that there are. So
-the first rows of what it leaves are the first of the whole answer. The limit that nobody gave
+`edges-between` the highest weight, without a weight the most `edges`, of all that there are, or
+of all that each node has. So the first rows of what it leaves of a node are the first of all that
+the node has. The limit that nobody gave
 cuts only a whole result, never the first rows that a person sees; and `--top N` above it raises
 it to `N`, also for `--out`: what is asked for is written. A `--limit` that is given holds
 everywhere. The order of `khop` and of `common-neighbors` is that of their rows, with no `rank`,
@@ -2003,8 +2004,8 @@ open places are `summary` and `meta`, whose keys depend on the operation, and th
 |---|---|
 | `result`, `graph`, `view` | The operation, the graph file, and the definition of the view or `null`. |
 | `summary` | The facts printed above the table, or `null`: `components` and `largest`; `largest_core`; `reached` and `hops`; `triangles_total`; `communities` and `modularity`; of `khop`, `nodes` and `within`. |
-| `columns`, `rows` | The first rows: `--top N` of them, or ten. |
-| `rows_returned`, `rows_total` | How many rows are in `rows`, and how many there are of them in all: a row for each node, for each group, or of a query for each row that was ranked. |
+| `columns`, `rows` | The first rows: `--top N` of them, or ten. A row without a value in the column that ranks them is not among them. |
+| `rows_returned`, `rows_total` | How many rows are in `rows`, and how many there are of them in all: a row for each node, for each group, or of a query for each row that was ranked. A row without a value is counted here, so `rows` can have fewer with `truncated` null. |
 | `stored_in` | Where the whole result is: the graph file, the `--out` file, or `null` when it is kept nowhere. |
 | `whole` | How many rows the result has, one for each node, or of a query the rows that were ranked or that its limit let through, and the `command` that writes them all, with a `--limit` that has room for them; `null` when `--out` wrote them. |
 | `cached`, `truncated` | § 2.8 and § 2.5. |

@@ -54,7 +54,7 @@ pub use param::{
     Arg, ArgError, Args, Asked, Kind, Literal, Param, Range, Type, Value, Wants, Weight, kind,
 };
 pub use query::{
-    Cut, Deadline, LIMIT, PairValues, Query, QueryInput, Reached, Shown, TIMEOUT, Truncated,
+    Cut, Deadline, LIMIT, PairValues, Query, QueryInput, ROWS, Reached, Shown, TIMEOUT, Truncated,
 };
 pub use run::{
     Checkpoint, Counting, EntryValues, Holds, Kernel, KernelInput, KernelRunner, KernelSource,

@@ -71,6 +71,9 @@ pub const TIMEOUT: &str = "timeout";
 /// about when there are several.
 pub const LIMIT: &str = "limit";
 
+/// The holder of the rows that a query gives: its result, which the caller holds once it is done.
+pub const ROWS: &str = "rows";
+
 /// The rows of a query that its caller asks for: those that its limit leaves are the first by
 /// `by`, and not by the order that its operation declares ([`Schema::first`](super::Schema)).
 /// Whichever they are, a query gives them in the order of the graph.

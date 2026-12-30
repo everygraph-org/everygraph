@@ -207,8 +207,8 @@ def test_an_answer_cut_by_its_limit_says_so_everywhere(star, tmp_path):
         t = star.neighbors(0, limit=4)
     assert [(w.filename, w.lineno) for w in warned] == [(__file__, line)]
     assert str(warned[0].message) == (
-        "cut short: neighbors stopped at its limit of 4 rows. There are 30. These are the highest by amount. "
-        "To go further: limit=30.")
+        "cut short: neighbors stopped at its limit of 4 rows. There are 30. These are the highest by amount, "
+        "a tie in the order of the graph. To go further: limit=30.")
     cut = {"by": "limit", "limit": 4, "rows": 4, "where": None, "total": 30}
     assert t.truncated and t.meta["truncated"] == cut
     assert [r["neighbor"] for r in rows_of(t)] == [27, 28, 29, 30]
@@ -433,3 +433,35 @@ def test_threads_that_ask_together_have_the_same_answers(both):
     for thread in threads:
         thread.join(120)
     assert failed == [] and got == [True] * 40
+
+
+def test_an_answer_fits_in_the_budget_that_its_refusal_names(tmp_path):
+    """The rows of an answer become its table where they are, with nothing beside the plan: a graph
+    opened in the budget that the refusal of a question names answers it."""
+    n = 20_000
+    opened(tmp_path, [(hub, v, v % 89 + 1, v % 300) for hub in (0, 1) for v in range(2, n)], True, "hubs")
+    path = tmp_path / "hubs.eg"
+    asked = [
+        lambda g: g.neighbors(0),
+        lambda g: g.neighbors([0, 1, *range(-n, 0)]),
+        lambda g: g.neighbors(0, limit=n // 3),
+        lambda g: g.edges_between([0, 1], range(n), limit=n),
+        lambda g: g.common_neighbors(0, 1),
+        lambda g: g.khop(0, k=1),
+    ]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        for ask in asked:
+            whole = rows_of(ask(eg.open(path)))
+            with pytest.raises(eg.InsufficientBudget) as least:
+                eg.open(path, memory="1B")
+            bytes_, refusals = least.value.smallest_budget_bytes, 0
+            while True:
+                try:
+                    assert rows_of(ask(eg.open(path, memory=f"{bytes_}B"))) == whole
+                    break
+                except eg.InsufficientBudget as refused:
+                    refusals += 1
+                    assert refusals < 4 and refused.smallest_budget_bytes > bytes_, refused
+                    bytes_ = refused.smallest_budget_bytes
+            assert refusals > 0

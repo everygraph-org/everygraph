@@ -7,14 +7,14 @@ use std::ops::ControlFlow;
 use everygraph_core::{Memory, SegVec, usize_of, widen};
 use everygraph_kernels::edge_map::{Error, Source, one_segment, one_segment_mut};
 use everygraph_kernels::operation::{
-    Arg, Args, Asked, Bytes, Column, ColumnSpec, Counts, Cut, Deadline, Entry, First, Holder,
+    self, Arg, Args, Asked, Bytes, Column, ColumnSpec, Counts, Cut, Deadline, Entry, First, Holder,
     Needs, Output, Param, QueryInput, Representation, ResultColumnType, Returns, Schema, Shape,
     Truncated, Usage, Work, kind,
 };
 
-use crate::entries::{self, LIMIT};
+use crate::entries::{self, LIMIT, LIMIT_OF_PAIRS};
 use crate::graph::Has;
-use crate::rows::{EdgeRows, ROWS};
+use crate::rows::{EdgeRows, Most, ROWS};
 use crate::{Direction, QueryGraph, Reader, rows_of};
 
 /// `common_neighbors(a, b)`: `neighbor`, `edges_a`, `edges_b`.
@@ -55,14 +55,19 @@ impl<S: Source> Reader<'_, '_, S> {
         let memory = self.memory.clone();
         let mut near = column_of(&memory, usize_of(few))?;
         let mut events: SegVec<u64> = column_of(&memory, usize_of(few))?;
-        self.gather(short, direction, Has::default(), |u, value| {
-            // Neither of the two is a neighbour that they share.
-            if u != a && u != b {
-                near.try_push(u)?;
-                events.try_push(value.edges)?;
-            }
-            Ok(())
-        })?;
+        self.gather(
+            short,
+            direction,
+            (Has::default(), usize::MAX),
+            |u, value| {
+                // Neither of the two is a neighbour that they share.
+                if u != a && u != b {
+                    near.try_push(u)?;
+                    events.try_push(value.edges)?;
+                }
+                Ok(())
+            },
+        )?;
         let near = one_segment(&near)?;
         let mut shared: SegVec<u64> = SegVec::new(&memory, ROWS);
         shared.try_resize(near.len(), 0)?;
@@ -152,7 +157,9 @@ impl<S: Source> Reader<'_, '_, S> {
             let degree = u64::from(g.degree(g.node(v)?, Direction::Out));
             rows = rows.saturating_add(degree.min(widen(either.len())));
         }
-        out.begin(rows.min(limit), most, rows)?;
+        let left = rows.min(limit);
+        let (all, part) = (rows, rows);
+        out.begin(Most { all, left, part }, most, g.alike(Direction::Out))?;
         let has = |set: &[u32], v: u32| set.binary_search(&v).is_ok();
         let mut stopped = false;
         for &u in either {
@@ -264,8 +271,11 @@ fn common_work(args: &Args, counts: &Counts) -> Work {
     let few = counts.entries / 2;
     let rows = few.min(args.get(COMMON_MOST).unsigned_abs());
     // A neighbour, its edges with the one node and with the other; a row has the same.
-    let bytes = (few.saturating_add(rows)).saturating_mul(4 + 8 + 8);
-    let holders = vec![Holder::upper("rows", Bytes::fixed(bytes))];
+    let bytes = |entries: u64| Bytes::fixed(entries.saturating_mul(4 + 8 + 8));
+    let holders = vec![
+        Holder::upper("shorter list", bytes(few)),
+        Holder::upper(operation::ROWS, bytes(rows)),
+    ];
     entries::work("look up the shorter list in the longer", holders)
 }
 
@@ -286,7 +296,7 @@ fn common_run(args: &Args, input: &QueryInput<'_>, memory: &Memory) -> Result<Ou
 static TWO_SETS: [Param; 3] = [
     Param::asked("a", "a node, or a set of nodes"),
     Param::asked("b", "the other node, or the other set"),
-    LIMIT,
+    LIMIT_OF_PAIRS,
 ];
 const SET: Arg<kind::Asked> = Arg::new(&TWO_SETS, "a");
 const OTHER_SET: Arg<kind::Asked> = Arg::new(&TWO_SETS, "b");
@@ -321,11 +331,15 @@ fn between_work(args: &Args, counts: &Counts) -> Work {
     let given = given[0] + given[1];
     let limit = args.get(BETWEEN_MOST).unsigned_abs();
     let every = counts.entries.min(given.saturating_mul(given));
-    let holders = vec![
-        EdgeRows::holder(every.min(limit), (limit, every), args.shown()),
-        // The two sets, and the nodes of either.
-        Holder::upper("sets of nodes", Bytes::fixed(8 * given)),
-    ];
+    let rows = Most {
+        all: every,
+        left: every.min(limit),
+        part: every,
+    };
+    let rows = EdgeRows::holders(rows, (limit, !counts.repeats), args.shown());
+    // The two sets, and the nodes of either.
+    let sets = Holder::upper("sets of nodes", Bytes::fixed(8 * given));
+    let holders = rows.chain([sets]).collect();
     entries::work("search the lists of the nodes", holders)
 }
 

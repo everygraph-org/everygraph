@@ -111,7 +111,10 @@ pub fn cut_short(
         }
         (First::Order(_), None) => {}
         (first, by) => {
-            why.push(format!("These are the highest by {}.", column(by.unwrap_or(first))));
+            why.push(format!(
+                "These are the highest by {}, a tie in the order of the graph.",
+                column(by.unwrap_or(first))
+            ));
         }
     }
     let further = match cut.by {

@@ -649,7 +649,7 @@ pub(crate) fn help(listing: &[Listed], verb: Verb) -> String {
             (
                 "--top N",
                 "the first N rows, ranked: the highest scores, the nearest nodes, or the \
-                 largest communities or components (default: 10 rows, but in a pipe all)",
+                 largest communities or components (default: 10, also with --json; in a pipe all)",
             ),
             (
                 "--by COLUMN",
@@ -680,8 +680,8 @@ pub(crate) fn help(listing: &[Listed], verb: Verb) -> String {
         Verb::Query => common.extend([
             (
                 "--top N",
-                "the first N rows (default: 10 rows, but in a pipe all): the pairs with the \
-                 highest weight, or with the most edges; the nearest nodes",
+                "the first N rows (default: 10, also with --json; in a pipe all): the pairs with \
+                 the highest weight, or with the most edges; the nearest nodes",
             ),
             (
                 "--by COLUMN",
@@ -702,7 +702,8 @@ pub(crate) fn help(listing: &[Listed], verb: Verb) -> String {
         Verb::Explain => ("--json", "print the plan document, with nothing around it"),
         Verb::Run | Verb::Query => (
             "--json",
-            "print the result document, with nothing around it",
+            "print the result document, with nothing around it: the first rows and the summary; \
+             --out has every row",
         ),
     });
     if verb == Verb::Run {

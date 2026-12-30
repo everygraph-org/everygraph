@@ -37,7 +37,7 @@ use everygraph_ingest::graph::Graph as Opened;
 use everygraph_ingest::ids::{
     Dictionary, DictionaryError, Found, IdColumnType, Key, Named, OwnedKey,
 };
-use everygraph_kernels::operation::{NodeList, NodeSetBuilder, Representation, Type, Value};
+use everygraph_kernels::operation::{NodeList, NodeSetBuilder, Representation, Shown, Type, Value};
 use everygraph_kernels::result::Fact;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -974,6 +974,9 @@ impl Graph {
             Ok(Value::Nodes(nodes))
         })?;
         drop(dictionary);
+        // The rows that its limit leaves are the first by the order that it declares.
+        let by = call.result(graph.opened().shape()).first;
+        let call = call.showing(Shown { by, rows: None });
         // The session of the graph has the in-lists that a call built where its file has none. No
         // other query waits for a run of the graph that has it.
         let directed = graph.file().directed();

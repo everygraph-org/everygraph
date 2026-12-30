@@ -223,6 +223,12 @@ impl<'a, S: Source> QueryGraph<'a, S> {
         })
     }
 
+    /// Whether a row of `direction` (as [`lists`](Self::lists) gives it) has one edge, whatever
+    /// its pair.
+    pub(crate) fn alike(&self, direction: Direction) -> bool {
+        self.out.pairs.edges.is_none() && direction != Direction::Both
+    }
+
     /// The columns of its rows.
     pub(crate) fn has(&self) -> Has {
         Has::of(&self.out.pairs)
@@ -325,28 +331,29 @@ impl<S: Source> Reader<'_, '_, S> {
 
     /// Calls `f(u, value)` for the distinct neighbours `u` of `v` in `direction` (as
     /// [`QueryGraph::lists`] gives it), in graph order, with the columns of `want`. Under
-    /// `Both` a pair's two directions are one row, and a kept loop counts once.
+    /// `Both` a pair's two directions are one row, and a kept loop counts once. Of a list alone,
+    /// the first `most` are enough; returns how many it did not read.
     pub(crate) fn gather(
         &mut self,
         v: u32,
         direction: Direction,
-        want: Has,
+        (want, most): (Has, usize),
         mut f: impl FnMut(u32, Value) -> Result<(), Error>,
-    ) -> Result<(), Error> {
+    ) -> Result<u64, Error> {
         let g = self.graph;
         let out = &g.out;
         let [values, of_inn] = &mut self.values;
         let Some((inn, reader)) = g.inn.as_ref().zip(self.inn.as_mut()) else {
-            return one(out, (&mut self.out, values), v, want, f);
+            return one(out, (&mut self.out, values), v, (want, most), f);
         };
         match direction {
-            Direction::Out => one(out, (&mut self.out, values), v, want, f),
-            Direction::In => one(inn, (reader, values), v, want, f),
+            Direction::Out => one(out, (&mut self.out, values), v, (want, most), f),
+            Direction::In => one(inn, (reader, values), v, (want, most), f),
             Direction::Both => {
                 let mut of_out = ListValues::new(out, values, v, want, VALUES);
                 let mut of_inn = ListValues::new(inn, of_inn, v, want, VALUES);
-                let lo = whole(out.lists, &mut self.out, v)?;
-                let li = whole(inn.lists, reader, v)?;
+                let lo = first(out.lists, &mut self.out, v, usize::MAX)?;
+                let li = first(inn.lists, reader, v, usize::MAX)?;
                 for (u, i, j) in Union::new(lo, li, v) {
                     let value = match (i, j) {
                         (Some(i), Some(j)) => of_out.at(i)?.and(of_inn.at(j)?),
@@ -356,7 +363,7 @@ impl<S: Source> Reader<'_, '_, S> {
                     };
                     f(u, value)?;
                 }
-                Ok(())
+                Ok(0)
             }
         }
     }
@@ -436,25 +443,27 @@ fn one<S: Source>(
     side: &Side<'_, S>,
     (reader, values): (&mut S::Reader, &mut Values),
     v: u32,
-    want: Has,
+    (want, most): (Has, usize),
     mut f: impl FnMut(u32, Value) -> Result<(), Error>,
-) -> Result<(), Error> {
+) -> Result<u64, Error> {
     let mut values = ListValues::new(side, values, v, want, VALUES);
-    for (i, &u) in whole(side.lists, reader, v)?.iter().enumerate() {
+    let list = first(side.lists, reader, v, most)?;
+    for (i, &u) in list.iter().enumerate() {
         f(u, values.at(i)?)?;
     }
-    Ok(())
+    Ok(u64::from(side.lists.degree(v)) - widen(list.len()))
 }
 
-/// The list of `v`.
-fn whole<'r, S: Source>(
+/// The first entries of the list of `v`, `most` or all.
+fn first<'r, S: Source>(
     lists: &'r S,
     reader: &'r mut S::Reader,
     v: u32,
+    most: usize,
 ) -> Result<&'r [u32], Error> {
-    match usize_of(lists.degree(v)) {
+    match usize_of(lists.degree(v)).min(most) {
         0 => Ok(&[]),
-        degree => lists.list_part(reader, v, (0, 0), degree),
+        to => lists.list_part(reader, v, (0, 0), to),
     }
 }
 
