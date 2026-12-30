@@ -283,11 +283,19 @@ expect "after it the server has every core again" "$(cpus "$(host_half gate),$(h
 expect "its evidence is its output" "ok lines=1 exit=0" "$(results | cut -d'|' -f1 | cut -d' ' -f4-)"
 
 # While someone works in a worktree, it waits and the others run.
-busy() {  # a command at work in a worktree
-  git worktree add -q --detach "$tmp/lane" dev
-  (cd "$tmp/lane" && exec sleep 600) & worker=$!; pids+=("$worker")
-  await "/proc/$worker/comm" sleep  # a shell is nobody at work
+# The command at work waits longer than one look between two bursts of work.
+burst='import time
+while True:
+    t = time.process_time()
+    while time.process_time() - t < 0.05: pass
+    time.sleep(0.5)'
+busy() {  # busy [PROGRAM ARG...]: a command at work in a worktree
+  [ -e "$tmp/lane" ] || git worktree add -q --detach "$tmp/lane" dev
+  [ $# != 0 ] || set -- python3 -c "$burst"
+  (cd "$tmp/lane" && exec "$@") & worker=$!; pids+=("$worker")
+  await "/proc/$worker/comm" python  # a shell is nobody at work
 }
+export EVERYGRAPH_LONGRUN_POLL=0.2
 : >"$tmp/lr/results.txt"; : >"$tmp/ran"
 echo '     Summary [   1.000s] 3 tests run: 3 passed, 0 skipped' >"$tmp/say-nextest"
 busy
@@ -301,6 +309,24 @@ expect "list says so" "running: nothing: what is left waits until nobody works" 
 kill "$worker"
 wait "$runner" || true
 expect "it starts by itself once nobody does" "tier pr|time measure two" "$(order)"
+
+# A command that waits for a child at work elsewhere is at work; one that waits for ever is not.
+: >"$tmp/lr/results.txt"; : >"$tmp/lr/running"
+busy python3 -c 'import subprocess, sys
+p = subprocess.Popen([sys.executable, "-c", sys.argv[1]], cwd="/")
+print(p.pid, file=open(sys.argv[2], "w"), flush=True)
+p.wait()' "$burst" "$tmp/child"
+await "$tmp/child" "[0-9]"; pids+=("$(cat "$tmp/child")")
+$lr add time measure child >/dev/null
+$lr run >/dev/null 2>&1 & runner=$!; pids+=("$runner")
+await "$tmp/lr/running" "waits until nobody works"
+expect "a command is at work while its child is" "" "$(order)"
+kill "$worker" "$(cat "$tmp/child")"
+orphan=$(cd "$tmp/lane" && { sleep 600 >/dev/null 2>&1 & echo $!; }); pids+=("$orphan")
+wait "$runner" || true
+expect "an orphan that sleeps in a worktree holds no measurement" "time measure child, there" \
+  "$(order), $([ -e "/proc/$orphan" ] && echo there)"
+kill "$orphan"
 
 # So it does while a gate runs; with --now it waits for that gate alone.
 git worktree remove --force "$tmp/lane"; busy

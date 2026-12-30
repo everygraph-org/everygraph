@@ -40,12 +40,12 @@
 #
 # A measurement of time (`time`, and a `matrix` subset whose kind in bench/matrix.toml is not
 # `thresholds`) goes first in the queue, and has the half `long` of the cores for itself
-# (tools/host_lock.sh). It starts by itself when nobody works: no gate runs, and at ten looks
-# $EVERYGRAPH_LONGRUN_POLL seconds apart (default 60) no command but a shell has its directory
-# in a worktree beside the main checkout. Until then the other jobs run, and with none of them
-# the runner looks again. With --now it waits only for what holds the cores: a mutant run
-# started by hand, then the gates that run already. Those that start later stay on the other
-# half.
+# (tools/host_lock.sh). It starts by itself when nobody works: no gate runs, and between ten looks
+# $EVERYGRAPH_LONGRUN_POLL seconds apart (default 60) no command but a shell with its directory
+# in a worktree beside the main checkout uses processor time, nor its children. Until then the
+# other jobs run, and with none of them the runner looks again. With --now it waits only for
+# what holds the cores: a mutant run started by hand, then the gates that run already. Those
+# that start later stay on the other half.
 #
 # The queue keeps the words of a job, not their quotes: a word with a space in it, or an empty
 # one, is refused. Put such a command in a script.
@@ -118,29 +118,52 @@ PY
   esac
 }
 
-# at_work: a line for each command that works in a worktree of the repository: its directory
-# is there, and it is no shell (one may stay open for days) and not of the queue. The main
-# checkout, the first of the list, is no place of work.
+# at_work: a line for each command that works in a worktree of the repository, with the
+# processor time that it and its children, those that ended too, have used: its directory is
+# there, and it is no shell (one may stay open for days) and not of the queue. The main checkout,
+# the first of the list, is no place of work.
 at_work() {
-  local dir cwd w trees name
-  mapfile -t trees < <(git worktree list --porcelain | sed -n 's/^worktree //p' | tail -n +2 | grep -vxF "$wt")
-  while read -r dir cwd; do
-    for w in "${trees[@]}"; do
-      [[ $cwd/ == "$w"/* ]] || continue
-      name=$(cat "$dir/comm" 2>/dev/null) || break
-      case $name in bash | sh | dash | zsh | fish | tmux* | claude | sccache) ;; *) echo "$name (pid ${dir#/proc/}) in $w" ;; esac
-      break
-    done
-  done < <(find /proc/[0-9]*/cwd -maxdepth 0 -printf '%h %l\n' 2>/dev/null)
+  git worktree list --porcelain | sed -n 's/^worktree //p' | tail -n +2 | grep -vxF "$wt" |
+    python3 -I -c '
+import os, sys
+trees = [t.rstrip("\n") + "/" for t in sys.stdin]
+used, name, start, children = {}, {}, {}, {}
+for pid in filter(str.isdigit, os.listdir("/proc")):
+    try:
+        with open(f"/proc/{pid}/stat", errors="replace") as f:
+            head, _, tail = f.read().rpartition(")")
+    except OSError:
+        continue
+    f = tail.split()
+    name[pid], start[pid] = head.partition("(")[2], f[19]
+    used[pid] = sum(map(int, f[11:15]))  # utime, stime, cutime, cstime
+    children.setdefault(f[1], []).append(pid)
+def whole(pid):
+    return used[pid] + sum(map(whole, children.get(pid, [])))
+for pid in used:
+    if name[pid] in ("bash", "sh", "dash", "zsh", "fish", "claude", "sccache") or name[pid].startswith("tmux"):
+        continue
+    try:
+        cwd = os.readlink(f"/proc/{pid}/cwd") + "/"
+    except OSError:
+        continue
+    if any(cwd.startswith(t) for t in trees):
+        print(pid, start[pid], whole(pid))
+'
 }
 
-# quiet: status 0 when nobody works at any of ten looks, $poll seconds apart. Between two
-# commands of someone who works there is none for a while.
+# quiet: status 0 when no command at work uses processor time between any two of ten looks, $poll
+# seconds apart. One that only waits, perhaps for ever, is not at work; between two commands of
+# someone who works there is none for a while.
 quiet() {
-  local _
-  for _ in 1 2 3 4 5 6 7 8 9 10; do
-    [ -z "$(at_work)" ] || return 1
+  local _ before now
+  before=$(at_work)
+  for _ in 2 3 4 5 6 7 8 9 10; do
     sleep "$poll" 9>&-
+    now=$(at_work)
+    # A new line is a command that used time, or one that started: at work once it has used some.
+    [ -z "$(grep -vxF -e "$before" <<<"$now" | grep ' [1-9][0-9]*$')" ] || return 1
+    before=$now
   done
 }
 
