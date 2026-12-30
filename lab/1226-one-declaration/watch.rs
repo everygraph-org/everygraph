@@ -137,6 +137,10 @@ pub(super) struct Watch {
     state: Mutex<State>,
 }
 
+/// The cuts planned, refused ones too, and those that ask more for a stage that is over.
+static CUTS: [std::sync::atomic::AtomicU64; 2] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
 impl Watch {
     pub(super) fn new(budget: Arc<Budget>, before: Plan) -> Self {
         let state = State {
@@ -418,7 +422,26 @@ impl everygraph_ingest::build::Progress for Told<'_> {
         &self,
         cut: &everygraph_ingest::build::Cut<'_>,
     ) -> Result<(Resources, everygraph_ingest::build::MappedRows), InsufficientBudget> {
-        let (resources, rows) = self.checkpoint.checkpoint(cut)?;
+        let went_on = self.checkpoint.checkpoint(cut);
+        // A plan may not ask, for a stage that is over, more than the ledger in which it ran.
+        let ran = cut.resources();
+        let plan = cut.needs(
+            ran.threads.get(),
+            ran.ledger,
+            everygraph_ingest::build::MappedRows::GiveBack,
+        );
+        let over = plan.apart.iter().take(2);
+        let arrays = |stage: &BuildStage| self.watch.budget.pages().rounding().most(stage.arrays);
+        let least = |stage: &BuildStage| stage.needs.iter().map(|n| n.least).sum::<u64>();
+        for stage in over.filter(|s| least(s) + arrays(s) > ran.ledger) {
+            println!(
+                "ASKS MORE for {}: {:?} in {}",
+                stage.name, stage.needs, ran.ledger
+            );
+            CUTS[1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        CUTS[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let (resources, rows) = went_on?;
         let mut needs = cut.needs(resources.threads.get(), resources.ledger, rows);
         if !cut.counts_all() {
             // What follows is only counted at the least: its holders are open.
@@ -622,6 +645,7 @@ fn lab_1226_what_no_stage_holds() {
         }
     }
     println!("{builds} builds, {moments} moments, {told_twice} with two plans that count all");
+    println!("cuts, and those that ask more for a stage that is over: {CUTS:?}");
     println!("purposes: {names:#?}");
     for (what, (times, first)) in found {
         println!("{times:5} {what}\n      {first}");
