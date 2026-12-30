@@ -2298,13 +2298,14 @@ fn the_estimate_of_a_build_is_what_it_builds_not_its_budget() {
 
 /// The peak that the plan of a read says is what its sample shows, and not its budget: the same at
 /// 1 GiB and at 16 times that, with the budget as its high end. The source of truth is the run: of
-/// integers and of text, on one thread and on eight, it holds at most a quarter more where the
-/// input was sampled, whole or in part, half as much again where it was only guessed at, and no
-/// less than a third; and so it does where the rows are too many to be kept, and the lists hold
-/// the most while they are finished. Where the items do not fit, they take what the budget leaves:
-/// the plan says the budget, and that it is that. It fails when the plan says its budget, each
-/// holder at its least, the identifiers in one worker's table, no dictionary where the sample held
-/// more than the least of one, or lists that are finished without the items they are made of.
+/// integers and of text, on one thread and on eight, it holds at most a quarter more, and no less
+/// than a third, where the input was sampled, whole or in part, and where it was only guessed at
+/// and has the four rows for each identifier that the guess gives it; and so it does where the
+/// rows are too many to be kept, and the lists hold the most while they are finished. Where the
+/// items do not fit, they take what the budget leaves: the plan says the budget, and that it is
+/// that. It fails when the plan says its budget, each holder at its least, the identifiers in one
+/// worker's table, no dictionary where the sample held more than the least of one, or lists that
+/// are finished without the items they are made of; or when it guesses at fewer identifiers.
 #[test]
 fn the_peak_that_a_plan_says_is_what_its_sample_shows() {
     use everygraph_ingest::build::Sample;
@@ -2328,34 +2329,44 @@ fn the_peak_that_a_plan_says_is_what_its_sample_shows() {
         shape: InputShape::PLAIN,
         cores,
     };
-    let holds = |(text, input): (&[u8], &BuildInput), block, cores, budget, guess| {
-        let said = peak(input, cores, budget);
-        assert_ne!(said.basis, "budget");
+    let holds = |(text, input): (&[u8], &BuildInput), block, cores, budget| {
+        let shown = peak(input, cores, budget);
+        assert_ne!(shown.basis, "budget");
         let ran = measured(text, block, input, &How::within(cores, budget));
         assert!(matches!(ran.built, Built::Done(_)));
-        let said = everygraph_core::ledger_within(said.value, cores, FileBytes::NONE);
-        let most = if guess { said * 3 / 2 } else { said * 5 / 4 };
+        let said = everygraph_core::ledger_within(shown.value, cores, FileBytes::NONE);
         assert!(
-            ran.peak <= most && said <= 3 * ran.peak,
-            "{said} for {}, blocks of {block}, {cores} threads, guess {guess}",
+            ran.peak <= said * 5 / 4 && said <= 3 * ran.peak,
+            "{}: {said} for {}, blocks of {block}, {cores} threads",
+            shown.basis,
             ran.peak
         );
     };
     let (few, many) = ((300_000, 200_000), (2_000_000, 100_000));
     let (whole, part) = (8 << 20, 1 << 18);
-    let long = Names::Text {
+    let long = |pad| Names::Text {
         long: u64::MAX,
-        pad: 30,
+        pad,
     };
-    for (names, block) in [
+    let sampled = [
         (Names::INTEGERS, whole),
         (Names::INTEGERS, part),
         (Names::TEXT, whole),
         (Names::TEXT, part),
-        (long, whole),
-    ] {
-        for (cores, guess) in [(1, false), (8, false), (1, true), (8, true)] {
-            let (text, mut input) = case(few, names, block, cores).input();
+        (long(30), whole),
+    ];
+    let sampled = sampled.map(|(names, block)| (few, names, block, false));
+    // As the guess has it: four rows for each identifier, and text of 16 bytes.
+    let guessed = [
+        (Names::INTEGERS, whole),
+        (Names::INTEGERS, part),
+        (long(9), whole),
+        (long(9), part),
+    ];
+    let guessed = guessed.map(|(names, block)| ((400_000, 100_000), names, block, true));
+    for (of, names, block, guess) in sampled.into_iter().chain(guessed) {
+        for cores in [1, 8] {
+            let (text, mut input) = case(of, names, block, cores).input();
             if guess {
                 let text = MemorySource::new(&text[..]);
                 let reader = open_with_chunk(text, &Default::default(), block).unwrap();
@@ -2364,12 +2375,12 @@ fn the_peak_that_a_plan_says_is_what_its_sample_shows() {
             }
             let values = [small, large].map(|budget| peak(&input, cores, budget).value);
             assert_eq!(values[0], values[1], "{names:?}");
-            holds((&text, &input), block, cores, small, guess);
+            holds((&text, &input), block, cores, small);
         }
     }
     for cores in [1, 8] {
         let (text, input) = case(many, Names::INTEGERS, part, cores).input();
-        holds((&text, &input), part, cores, small / 4, false);
+        holds((&text, &input), part, cores, small / 4);
     }
     let (_, input) = case(few, Names::INTEGERS, whole, 1).input();
     let least = admitted_least(&input, 1);
