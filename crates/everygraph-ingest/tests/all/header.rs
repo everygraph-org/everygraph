@@ -492,10 +492,11 @@ fn a_column_with_a_blank_name_is_an_end_or_passed_over_only_on_a_sign() {
 #[test]
 fn the_types_of_node_go_with_the_ends_of_each_answer() {
     type Typed = ([usize; 2], [&'static str; 2]);
+    type Case = (&'static str, [&'static str; 2], Result<Typed, Vec<Typed>>);
     let film = |ends| (ends, ["film", "user"]);
     let user = |ends| (ends, ["user", "film"]);
     let reader = |ends| (ends, ["reader", "book"]);
-    let cases: [(&str, [&str; 2], Result<Typed, Vec<Typed>>); 9] = [
+    let cases: [Case; 9] = [
         // The rows are numbered, and the ends are of integers and of text.
         (
             ",user,film\n33,4598,a\n12,77,b\n",
