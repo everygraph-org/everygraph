@@ -10,6 +10,7 @@ use everygraph_core::{ByteSource, InsufficientBudget, Memory, MemoryKind, Reserv
 use super::pages::most_from;
 use super::thrift::{Input, Malformed, ty};
 use super::{ParquetError, TABLE, invalid, unsupported};
+use crate::text::name_bytes;
 
 /// `PAR1`, at both ends of a file.
 pub(super) const MAGIC: &[u8; 4] = b"PAR1";
@@ -462,18 +463,6 @@ fn kept(bytes: &[u8]) -> impl Iterator<Item = &str> {
         };
         [c.valid(), replaced]
     })
-}
-
-/// What the name of a column takes, of `len` bytes: from a page on, a block is whole pages of
-/// `page` bytes (`everygraph_io::Heap`).
-fn name_bytes(len: usize, page: u64) -> u64 {
-    let len = widen(len);
-    let held = if len < page {
-        len
-    } else {
-        len.next_multiple_of(page)
-    };
-    held + widen(size_of::<String>())
 }
 
 /// The name of a column, which holds no more than its bytes.

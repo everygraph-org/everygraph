@@ -11,7 +11,7 @@ use super::header::{
     source_and_target, types_before, types_by_role, types_in_order, types_of_ends, under_title,
 };
 use super::nameless::{self, Doubt, Nameless, NoEnd, Reading, RowNames, is_of_no_nodes};
-use super::names::{ColumnNames, UnknownColumn};
+use super::names::{ColumnNames, UnknownColumn, name_bytes};
 use super::number::{Numbers, Unclear};
 use super::options::{column_at, column_name, has_no_name, position};
 use super::output::leading_zero;
@@ -102,10 +102,18 @@ pub(super) fn holds_a_row(sample: &[u8], delimiter: Delimiter, tuning: &Tuning) 
     separators(delimiter).all(|d| records_of(sample, false, d, 2, tuning).len() == 2)
 }
 
+/// What takes the bytes of the names of a header from the budget.
+pub(super) struct Hold<'a> {
+    /// The bytes of a page, as the allocator of the budget has them.
+    pub(super) page: u64,
+    /// Takes so many bytes in all, before they are allocated.
+    pub(super) take: &'a mut dyn FnMut(u64) -> Result<(), TextError>,
+}
+
 /// Settles the layout from `sample`, the first bytes of the text after its `head`
 /// (`complete` if it is all of it). With `declares_types` the file says that its two columns
 /// are nodes of two types.
-/// The names of a header are made once `hold` has taken the most bytes they hold.
+/// The names of a header are made once `hold` has taken the most bytes that they hold.
 pub(super) fn detect(
     sample: &[u8],
     complete: bool,
@@ -113,7 +121,7 @@ pub(super) fn detect(
     head: Head,
     options: &TextOptions,
     tuning: &Tuning,
-    hold: &mut dyn FnMut(u64) -> Result<(), TextError>,
+    hold: &mut Hold<'_>,
 ) -> Result<Detected, TextError> {
     if head.carriage_returns {
         return Err(TextError::Format(Format::CarriageReturns, head.compression));
@@ -676,8 +684,8 @@ enum TimeFault<'a> {
     OtherDates(Found<'a, Vec<TimeFormat>>),
 }
 
-/// The names of the header `line`, once `hold` has taken what they hold at the most: a
-/// `String` each and its text, up to 3 bytes for each byte read (a byte that is not
+/// The names of the header `line`, once `hold` has taken what they hold at the most: what
+/// each [takes](name_bytes), of up to 3 bytes for each byte read (a byte that is not
 /// UTF-8 becomes U+FFFD); and while one is made, its bytes with `""` as `"`, in a list up
 /// to twice as long, and its text read as UTF-8, in a `String` up to twice as long, before
 /// it is cut to its length. The list has room for so many `more`.
@@ -685,18 +693,17 @@ fn names(
     line: &[u8],
     delimiter: Option<u8>,
     more: usize,
-    hold: &mut dyn FnMut(u64) -> Result<(), TextError>,
+    hold: &mut Hold<'_>,
 ) -> Result<Vec<String>, TextError> {
     let (mut count, mut bytes, mut longest) = (0, 0, 0);
     fields(line, delimiter, |f| {
         let len = f.value(line).len();
         count += 1;
-        bytes += len;
+        bytes += name_bytes(3 * len, hold.page);
         longest = longest.max(len);
     });
-    hold(widen(
-        (count + more) * size_of::<String>() + 3 * bytes + 12 * longest,
-    ))?;
+    let more_names = widen(more) * name_bytes(0, hold.page);
+    (hold.take)(bytes + more_names + widen(12 * longest))?;
     let mut names = Vec::with_capacity(count + more);
     fields(line, delimiter, |f| {
         // A name goes in one line of the summary.

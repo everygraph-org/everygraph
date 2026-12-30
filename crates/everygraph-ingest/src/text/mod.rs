@@ -142,6 +142,7 @@ pub(crate) use header::{
 };
 pub use nameless::{Doubt, Nameless, NoEnd, Reading, RowNames};
 pub(crate) use nameless::{is_of_no_nodes, of_doubtful, of_questions, of_whole};
+pub(crate) use names::name_bytes;
 pub use names::{ColumnNames, UnknownColumn};
 pub use number::{Decimal, Numbers, Unclear};
 pub use options::{
@@ -503,6 +504,7 @@ impl<S: ByteSource + Sync> TextReader<S> {
         // With the most that the names could hold; what else is held here is less than a block.
         let mut first_lines = 0;
         let mut names = reserve(0)?;
+        let page = memory.pages().rounding().page;
         let found = detect::detect(
             &sample,
             complete,
@@ -510,17 +512,19 @@ impl<S: ByteSource + Sync> TextReader<S> {
             head,
             options,
             &tuning,
-            &mut |bytes| {
-                first_lines = held.bytes() + bytes;
-                names.try_resize(bytes).map_err(TextError::Budget)
+            &mut detect::Hold {
+                page,
+                take: &mut |bytes| {
+                    first_lines = held.bytes() + bytes;
+                    names.try_resize(bytes).map_err(TextError::Budget)
+                },
             },
         )?;
         let mut layout = found.layout;
         // Of the most that the names could hold, what they hold stays reserved.
         if let Some(header) = &layout.header {
-            let text: usize = header.iter().map(String::capacity).sum();
-            let kept = header.capacity() * size_of::<String>() + text;
-            names.try_resize(widen(kept)).map_err(TextError::Budget)?;
+            let kept = header.iter().map(|name| name_bytes(name.len(), page)).sum();
+            names.try_resize(kept).map_err(TextError::Budget)?;
         }
         let plan = parse::CompiledLayout::new(&layout, options, &tuning);
         let rows = &sample[found.data..found.rows_end];
