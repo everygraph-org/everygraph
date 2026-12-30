@@ -83,7 +83,13 @@ fn the_writer_refuses_what_breaks_its_order() {
     });
     refuses(ended, "no array is open", &|w| w.end_array());
     refuses(open, "another type", &|w| w.write_values(Values::U32(&[1])));
-    refuses(open, "a NaN", &|w| w.write_values(Values::F32(&[f32::NAN])));
+    for bad in [f32::NAN, f32::INFINITY, -0.0] {
+        refuses(open, "a NaN", &|w| w.write_values(Values::F32(&[bad])));
+        refuses(none, "a NaN", &|w| {
+            w.begin_array("wide", Element::F64, 1024)?;
+            w.write_values(Values::F64(&[bad.into()]))
+        });
+    }
     refuses(open, "still open", &begin("other", Element::U8, 1024));
     // The names of the second-level tables are the writer's.
     for name in ["positions", "Bad name", "", "measures"] {

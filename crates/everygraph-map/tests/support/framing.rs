@@ -298,6 +298,13 @@ fn head(file: &[u8]) -> Refused {
     edited("whole-chunks-short-of-the-index", "do not fill it", &|f| {
         put(f, end - 8, (first - at(entry + 48) - 1) as u64);
     });
+    edited(
+        "whole-chunks-past-the-index",
+        "the chunk index does not increase",
+        &|f| {
+            put(f, end - 8, (first - at(entry + 48) + 1) as u64);
+        },
+    );
     // One bit of the head is another, and every other rule holds: the deepest zoom, the bounds,
     // the count of the links and the checksum itself.
     for (name, at) in [
