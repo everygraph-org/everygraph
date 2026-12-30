@@ -87,8 +87,8 @@ names no host path (`tools/check_host_paths.py`).
 **One function, one step.** A function does one thing, which its name says, and reads from top to
 bottom without a search for where a value was set. A change that adds a step to a function that
 already has several splits it first, in a commit of its own with no change of behaviour. Length is
-a sign and not a rule: a list of cases, or a loop that is slower when it is cut, stays whole, with
-its reason beside it. No file or crate has a line limit.
+a sign and not a rule, and nothing has a line limit. A function is not cut only to be short: a piece
+that has no meaning of its own is worse than the length.
 
 **The best form known today.** Who works on a module of the product leaves it as one would write
 it now, with all that it must do. To rewrite a part that has become hard to read or to change is
