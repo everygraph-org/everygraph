@@ -5,8 +5,8 @@
 use super::format::Format;
 use super::head::{DELIMITERS, Head, count};
 use super::header::{
-    COLUMNS, first_line, is_of_names, is_short, names_ends, say_direction, source_and_target,
-    under_title,
+    COLUMNS, ends_of_types, first_line, is_of_names, is_short, names_ends, say_direction,
+    source_and_target, types_in_order, types_of_ends, under_title,
 };
 use super::nameless::{self, Nameless, Reading, RowNames};
 use super::number::{Numbers, Unclear};
@@ -21,8 +21,8 @@ use super::time::{Written, written};
 use super::time_format::TimeFormat;
 use super::tuning::Tuning;
 use super::{
-    Delimiter, Direction, FirstLine, Header, IdType, Layout, TextError, TextOptions, TimeUnit,
-    Times, find, widen,
+    Delimiter, Direction, FirstLine, Header, IdType, IdsRead, Layout, NodeTypes, TextError,
+    TextOptions, TimeUnit, Times, find, widen,
 };
 use crate::ids::{Detector, IdColumnType, Key, KeyKind};
 
@@ -100,12 +100,13 @@ pub(super) fn holds_a_row(sample: &[u8], delimiter: Delimiter, tuning: &Tuning) 
 }
 
 /// Settles the layout from `sample`, the first bytes of the text after its `head`
-/// (`complete` if it is all of it). With `two_kinds` the file declares two kinds of node.
+/// (`complete` if it is all of it). With `declares_types` the file says that its two columns
+/// are nodes of two types.
 /// The names of a header are made once `hold` has taken the most bytes they hold.
 pub(super) fn detect(
     sample: &[u8],
     complete: bool,
-    two_kinds: bool,
+    declares_types: bool,
     head: Head,
     options: &TextOptions,
     tuning: &Tuning,
@@ -149,8 +150,17 @@ pub(super) fn detect(
         _ if lines.is_empty() => (false, FirstLine::Asked),
         Header::Present => (true, FirstLine::Asked),
         Header::Absent => (false, FirstLine::Asked),
-        // KONECT, whose files declare two kinds, writes no header.
-        Header::Auto if two_kinds => (false, FirstLine::Sure),
+        // KONECT, whose files declare two types, writes no header.
+        Header::Auto if declares_types => (false, FirstLine::Sure),
+        // Both types have the name of a column.
+        Header::Auto
+            if options.node_types.as_ref().is_some_and(|types| {
+                let types = types.each_ref().map(|name| Some(name.as_str()));
+                names_ends(lines[0].text, delimiter, types)
+            }) =>
+        {
+            (true, FirstLine::Sure)
+        }
         Header::Auto => {
             let only = complete && lines.len() == 1;
             first_line(texts.clone(), delimiter, only, &named, first_ends)
@@ -168,7 +178,7 @@ pub(super) fn detect(
     let line = lines.first().map_or(&b""[..], |line| line.text);
     let first_rows = lines.get(1..).unwrap_or_default();
     let is_short = options.header != Header::Absent
-        && !two_kinds
+        && !declares_types
         && is_short(line, first_rows, delimiter, has_header);
     let (has_header, first_line) = match is_short && !has_header {
         true => (true, FirstLine::Sure),
@@ -178,7 +188,7 @@ pub(super) fn detect(
         line,
         rows: first_rows,
         delimiter,
-        two_kinds,
+        two_types: declares_types || options.node_types.is_some(),
     };
     let mut header = has_header
         .then(|| names(line, delimiter, usize::from(is_short), hold))
@@ -252,35 +262,55 @@ pub(super) fn detect(
             ids_at[0],
         )));
     }
-    let digits = if two_kinds {
-        let column = rows.column_of_digits(ids_at);
-        Some(column.ok_or(TextError::Format(Format::TwoKinds, head.compression))?)
+    let node_types = match &options.node_types {
+        Some(names) => {
+            let header = header.as_deref().unwrap_or_default();
+            let ends = ids_at.map(|at| header.get(at).map_or("", String::as_str));
+            let asked = options.source.is_some() || options.target.is_some();
+            let names = match others.as_ref().and_then(|readings| readings.first()) {
+                // The refusal has the types in the order of each pair of ends.
+                Some(_) => types_in_order(names, ends, asked),
+                None => types_of_ends(names, ends, asked).map_err(TextError::CrossedType)?,
+            };
+            Some(NodeTypes {
+                names,
+                declared: false,
+            })
+        }
+        None => declares_types.then(|| NodeTypes {
+            names: ["left", "right"].map(str::to_owned),
+            declared: true,
+        }),
+    };
+    let read = |at: &[usize]| -> Result<IdsRead, TextError> {
+        let decimal = match options.ids {
+            // Text is kept as it is written.
+            IdType::String => None,
+            _ => rows
+                .decimal_ids(at)
+                .map_err(|found| TextError::LostDigits {
+                    column: column_name(header.as_deref(), found.what),
+                    line: head.lines + widen(found.line) + 1,
+                    value: String::from_utf8_lossy(found.value).into_owned(),
+                })?,
+        };
+        let (read, note) = match options.ids {
+            IdType::Auto => rows.guess_ids(at, decimal.is_some()),
+            given => (given, None),
+        };
+        Ok(IdsRead {
+            read,
+            note,
+            decimal,
+        })
+    };
+    // The two columns name the same nodes, so what is true of one is of the other; not where
+    // they are nodes of two types.
+    let ids = if node_types.is_some() {
+        [read(&ids_at[..1])?, read(&ids_at[1..])?]
     } else {
-        None
-    };
-    let decimal_id = match options.ids {
-        // Text is kept as it is written.
-        IdType::String => None,
-        _ if two_kinds => None,
-        _ => rows.decimal_ids(ids_at).map_err(|found| {
-            let of_none = |at| column_name(header.as_deref(), at);
-            TextError::LostDigits {
-                column: of_none(found.what),
-                line: head.lines + widen(found.line) + 1,
-                value: String::from_utf8_lossy(found.value).into_owned(),
-            }
-        })?,
-    };
-    let (ids, ids_note) = match options.ids {
-        IdType::Auto => match rows.guess_ids(ids_at, decimal_id.is_some()) {
-            // `-` is a prefix here: `-0` and `0` are two nodes.
-            (IdType::Signed, _) if digits.is_some() => {
-                let note = "the file declares two kinds of node";
-                (IdType::String, Some(note.to_owned()))
-            }
-            guessed => guessed,
-        },
-        given => (given, None),
+        let ids = read(&ids_at)?;
+        [ids.clone(), ids]
     };
     let skipped = head_lines.min(options.skip_lines);
     let mut layout = Layout {
@@ -307,15 +337,14 @@ pub(super) fn detect(
         row_names,
         ids,
         ids_asked: options.ids != IdType::Auto,
-        ids_note,
-        decimal_id,
+        node_types,
         one_set: false,
-        digits,
         on_invalid: options.on_invalid,
         nodes: None,
     };
-    layout.one_set =
-        !layout.names_direction() && digits.is_none() && rows.may_share_ids(ids_at, ids);
+    layout.one_set = layout.node_types.is_none()
+        && !layout.names_direction()
+        && rows.may_share_ids(ids_at, layout.ids[0].read);
     if let Some(readings) = others {
         return Err(TextError::Nameless {
             names: is_short.then(|| columns - 1),
@@ -398,7 +427,7 @@ struct Rows<'a> {
 impl<'a> Rows<'a> {
     /// Calls `visit` with each field of each row in one of `columns`: which of them, and its
     /// value.
-    fn each<const N: usize>(self, columns: [usize; N], mut visit: impl FnMut(usize, &'a [u8])) {
+    fn each(self, columns: &[usize], mut visit: impl FnMut(usize, &'a [u8])) {
         for &Line { text: line, .. } in self.lines {
             let mut at = 0;
             fields(line, self.delimiter, |f| {
@@ -412,26 +441,10 @@ impl<'a> Rows<'a> {
         }
     }
 
-    /// Of the columns `ids` of a file of two kinds of node, the one that has digits only,
-    /// when a prefix tells the two apart: every row has only digits there, and none has only
-    /// digits in the other. An empty field says nothing of its column.
-    fn column_of_digits(self, ids: [usize; 2]) -> Option<usize> {
-        let (mut every, mut some) = ([true; 2], [false; 2]);
-        self.each(ids, |k, id| {
-            if !id.is_empty() {
-                every[k] &= is_digits(id);
-                some[k] |= is_digits(id);
-            }
-        });
-        (0..2)
-            .find(|&k| every[k] && some[k] && !some[1 - k])
-            .map(|k| ids[k])
-    }
-
     /// The type of the identifiers of the columns `ids`, those that a program wrote as decimals
-    /// read as integers where they `are_decimal`, and why it is text when each of them is a decimal integer. An empty field says
-    /// nothing: its row is invalid.
-    fn guess_ids(self, ids: [usize; 2], are_decimal: bool) -> (IdType, Option<String>) {
+    /// read as integers where they `are_decimal`, and why it is text when each of them is a decimal
+    /// integer or a list of them. An empty field says nothing: its row is invalid.
+    fn guess_ids(self, ids: &[usize], are_decimal: bool) -> (IdType, Option<String>) {
         let (mut all_unsigned, mut all_signed, mut all_integers) = (true, true, true);
         let mut zero = None;
         self.each(ids, |_, id| {
@@ -464,7 +477,7 @@ impl<'a> Rows<'a> {
 
     /// That a list of neighbours is one node: `1,2,3`, where every identifier of a column of `ids`
     /// is a list of integers, or one of them; and `1: 2`, the start of one, where each is so.
-    fn a_list_in(self, ids: [usize; 2]) -> Option<String> {
+    fn a_list_in(self, ids: &[usize]) -> Option<String> {
         let (mut are_lists, mut are_starts) = ([true; 2], [true; 2]);
         let (mut list, mut start) = (None, None);
         self.each(ids, |k, id| {
@@ -496,7 +509,7 @@ impl<'a> Rows<'a> {
             IdType::Hex => false,
             IdType::String => {
                 let mut detector = Detector::new(IdColumnType::Utf8);
-                self.each(ids, |_, id| detector.add(Key::Bytes(id)));
+                self.each(&ids, |_, id| detector.add(Key::Bytes(id)));
                 detector.kind() == KeyKind::Bytes
             }
             _ => true,
@@ -511,24 +524,25 @@ impl<'a> Rows<'a> {
                 lines: std::slice::from_ref(line),
                 ..self
             };
-            one.each([at], |_, value| values.push((line.index, value)));
+            one.each(&[at], |_, value| values.push((line.index, value)));
         }
         values
     }
 
     /// The first integer that a program wrote as a decimal, `10.0`, when all those of a column
-    /// of `ids` are. The two name the same nodes, so what is true of one is of the other: `11.0`
+    /// of `ids`, the columns of the same nodes, are. What is true of one is of the other: `11.0`
     /// is then `11` in both, also where the other has words or fractions.
     ///
     /// # Errors
     ///
     /// The column, and the place and the value of the first of these whose last digits are lost.
-    fn decimal_ids(self, ids: [usize; 2]) -> Result<Option<String>, Found<'a, usize>> {
-        let columns = ids.map(|at| {
+    fn decimal_ids(self, ids: &[usize]) -> Result<Option<String>, Found<'a, usize>> {
+        let columns = ids.iter().map(|&at| {
             let mut values = self.column(at);
             values.retain(|(_, id)| !id.is_empty());
             values
         });
+        let columns: Vec<_> = columns.collect();
         let is_decimal = |values: &Vec<(usize, &[u8])>| {
             !values.is_empty() && values.iter().all(|(_, id)| decimal_id(id).is_some())
         };
@@ -536,7 +550,7 @@ impl<'a> Rows<'a> {
             return Ok(None);
         }
         let mut first = None;
-        for (at, values) in ids.into_iter().zip(columns) {
+        for (&at, values) in ids.iter().zip(columns) {
             for (line, value) in values {
                 match decimal_id(value) {
                     Some(id) if id.is_lost => {
@@ -1210,6 +1224,8 @@ struct Places {
     extra: Vec<usize>,
     /// Whether the names of the ends say a direction.
     name_direction: bool,
+    /// [`Reading::node_types`].
+    types: Option<[String; 2]>,
 }
 
 impl Places {
@@ -1223,17 +1239,18 @@ impl Places {
     ) -> Result<Self, TextError> {
         let resolve = |asked: &String| resolve(asked, names.clone(), columns);
         let optional = |asked: &Option<String>| asked.as_ref().map(resolve).transpose();
-        let asked = [optional(&options.source)?, optional(&options.target)?];
+        let mut asked = [optional(&options.source)?, optional(&options.target)?];
         let (weight, time) = (optional(&options.weight)?, optional(&options.time)?);
         let kind = optional(&options.kind)?;
         let extra = (options.extra.iter().map(resolve)).collect::<Result<Vec<_>, _>>()?;
         let given = names.into_iter().flatten();
-        let ends = source_and_target(
-            asked,
-            |at| [weight, time, kind].contains(&Some(at)) || extra.contains(&at),
-            passed,
-            given.clone(),
-        );
+        let has_other_role = |at| [weight, time, kind].contains(&Some(at)) || extra.contains(&at);
+        if let Some(types) = options.node_types.as_ref().filter(|_| asked == [None; 2])
+            && let Some(ends) = ends_of_types(types, has_other_role, given.clone())
+        {
+            asked = ends.map(Some);
+        }
+        let ends = source_and_target(asked, has_other_role, passed, given.clone());
         if let Some(at) = ends.into_iter().find(|&at| at >= columns) {
             return Err(match columns {
                 0 | 1 => TextError::BeyondColumns {
@@ -1243,8 +1260,13 @@ impl Places {
                 _ => TextError::NoColumnLeft(columns),
             });
         }
-        let [source, target] = ends.map(|at| given.clone().nth(at));
-        let names = source.zip(target);
+        let of_ends = ends.map(|at| given.clone().nth(at));
+        let is_asked = options.source.is_some() || options.target.is_some();
+        let types = options
+            .node_types
+            .as_ref()
+            .map(|types| types_in_order(types, of_ends.map(Option::unwrap_or_default), is_asked));
+        let names = of_ends[0].zip(of_ends[1]);
         Ok(Self {
             ends,
             asked,
@@ -1253,6 +1275,7 @@ impl Places {
             kind,
             extra,
             name_direction: names.is_some_and(|(source, target)| say_direction(source, target)),
+            types,
         })
     }
 
@@ -1271,6 +1294,7 @@ impl Places {
             weight: self.weight,
             time: self.time,
             directed: directed.or(self.name_direction.then_some(true)),
+            node_types: self.types.clone(),
         }
     }
 
@@ -1316,7 +1340,7 @@ mod tests {
     use super::Line;
     use super::nameless::{Head, Nameless, of_short};
 
-    /// Where the two ends are of two kinds of node, that they are alike is no sign, for an answer
+    /// Where the two ends are of two types of node, that they are alike is no sign, for an answer
     /// or against one: whole numbers that count from 0 or 1 still number the rows, and names in
     /// quotes under a short first line do not. Whole numbers without order never do. The source of
     /// truth is the rule as `docs/spec/graph-semantics.md` § 2.3 says it.
@@ -1331,14 +1355,14 @@ mod tests {
             };
             lines.map(line).collect()
         }
-        for two_kinds in [false, true] {
+        for two_types in [false, true] {
             let names_rows = |text: &str| {
                 let lines = lines(text);
                 let head = Head {
                     line: lines[0].text,
                     rows: &lines[1..],
                     delimiter: Some(b','),
-                    two_kinds,
+                    two_types,
                 };
                 head.names_rows(head.column(0), false)
             };
@@ -1351,7 +1375,7 @@ mod tests {
                     line: lines[0].text,
                     rows: &lines[1..],
                     delimiter: None,
-                    two_kinds,
+                    two_types,
                 };
                 of_short(head, false, [Some([1, 2]), Some([0, 1])])
             };
@@ -1360,7 +1384,7 @@ mod tests {
             let by_count = "\"who\" \"whom\"\n\"1\" \"a\" \"b\"\n\"2\" \"b\" \"c\"";
             assert_eq!(short(by_count), rows);
             let by_name = "\"who\" \"whom\"\n\"x\" \"a\" \"b\"\n\"y\" \"b\" \"c\"";
-            assert_eq!(short(by_name), if two_kinds { either } else { rows });
+            assert_eq!(short(by_name), if two_types { either } else { rows });
         }
     }
 }

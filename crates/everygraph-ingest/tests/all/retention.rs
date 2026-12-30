@@ -34,7 +34,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use everygraph_core::{Budget, Pages};
-use everygraph_ingest::ids::{BuildOptions, IdColumnType, build_dictionary};
+use everygraph_ingest::ids::{BuildOptions, IdColumnType, build_set};
 use support::dictionary::{Files, Synthetic, url};
 
 /// The budget of every build.
@@ -147,8 +147,8 @@ fn one_build() {
         make: url,
     };
     let baseline = rss_anon();
-    let built = build_dictionary(&source, &BuildOptions::default(), &budget, &scratch).unwrap();
-    assert!(!built.dictionary.is_empty());
+    let built = build_set(&source, &BuildOptions::default(), &budget, &scratch).unwrap();
+    assert!(!built.set.is_empty());
     let above = i64::try_from(rss_anon()).unwrap() - i64::try_from(baseline).unwrap();
     let excess = above - i64::try_from(budget.used()).unwrap();
     #[expect(clippy::print_stdout, reason = "the parent reads the result here")]

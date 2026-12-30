@@ -15,8 +15,7 @@ use everygraph_format::adjacency::encode;
 use everygraph_format::container::{Container, Kind, Provenance, Writer};
 use everygraph_format::identity;
 use everygraph_ingest::ids::{
-    Batches, BuildOptions, DictionaryError, IdColumnType, KeySource, Keys, MemoryScratch,
-    build_dictionary,
+    Batches, BuildOptions, DictionaryError, IdColumnType, KeySource, Keys, MemoryScratch, build_set,
 };
 use everygraph_io::FileSink;
 use everygraph_kernels::edge_map::{Raw, Settings};
@@ -93,17 +92,17 @@ fn graph_file(dir: &Path, keys: usize) -> PathBuf {
     )
     .unwrap();
     let budget = Budget::unlimited();
-    let built = build_dictionary(
+    let built = build_set(
         &Names(keys),
         &BuildOptions::default(),
         &budget,
         &MemoryScratch,
     )
     .unwrap();
-    for (name, section) in built.dictionary.sections() {
+    for (name, section) in built.set.sections() {
         let mut bytes = vec![0; usize::try_from(section.len()).unwrap()];
         section.read_at(0, &mut bytes).unwrap();
-        w.add_section(name, Kind::ID_DICTIONARY, &bytes, None)
+        w.add_section(name.as_ref(), Kind::ID_DICTIONARY, &bytes, None)
             .unwrap();
     }
     w.commit().unwrap();

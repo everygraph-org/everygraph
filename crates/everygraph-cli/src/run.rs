@@ -29,13 +29,13 @@ use everygraph_format::container::{Container, Section};
 use everygraph_host::budget;
 use everygraph_host::build::directory;
 use everygraph_host::explain::{explain, weighted_by};
-use everygraph_host::message::{self, AtCounts, Warning};
+use everygraph_host::message::{self, AtCounts, Warning, Way};
 use everygraph_host::render::{Event, MadeReport, Surface};
 use everygraph_host::table::{IdForm, Nodes};
 use everygraph_host::text::printable;
 use everygraph_host::{DataParts, GraphFile, Opens, PlanError};
 use everygraph_ingest::graph::Recorded;
-use everygraph_ingest::ids::{DictionaryError, Key, KeyKind};
+use everygraph_ingest::ids::{DictionaryError, Found};
 use everygraph_ingest::native;
 use everygraph_io::{CallClock, MmapSource};
 use everygraph_kernels::edge_map::Error;
@@ -51,7 +51,7 @@ use crate::failure::{self, Failure};
 use crate::graph;
 use crate::machine::{Budgeted, Limits, RanOn};
 use crate::node_set;
-use crate::operations::{self, ParsedCall, Verb, Weight};
+use crate::operations::{self, Names, ParsedCall, Verb, Weight};
 use crate::output::{self, Pipe};
 use crate::progress::{self, Lines, Phase, SharedNow};
 use crate::render::{WIDTH, count, counted, size};
@@ -453,7 +453,7 @@ fn planned<T>(
         ));
     }
     let op = call(&args.asked, sets, file.graph().weight(), |text| {
-        lookup(&nodes, text, &args.graph, limits)
+        lookup(&nodes, text, args, limits)
     })?;
     let graph = file.graph();
     let ids = nodes.form();
@@ -519,12 +519,12 @@ fn carry_out(
     } = call;
     let common = &args.common;
     let corrupt = |e: DictionaryError| graph::unread(&args.graph, limits, e);
-    let integers = nodes.dictionary().kind() == KeyKind::Integers;
-    lock(&at.at).integers = Some(integers);
+    let names = Names::of(nodes.dictionary());
+    lock(&at.at).names = names.clone();
     let no_room =
         (common.out.as_deref().zip(out_bytes)).and_then(|(out, needs)| no_room(op, out, needs));
     if args.dry_run {
-        return dry_run(&plan, args, integers, no_room);
+        return dry_run(&plan, args, &names, no_room);
     }
     // The refusal is that of the refused plan, also when another call took memory since
     // the plan was made.
@@ -761,12 +761,12 @@ enum Stage {
     Print,
 }
 
-/// What the watch of a call knows of it: its stage, whether the graph's identifiers are
-/// integers, once the graph is open, its phases, and whether its stop block was printed.
+/// What the watch of a call knows of it: its stage, how the graph's nodes are named, once the
+/// graph is open, its phases, and whether its stop block was printed.
 #[derive(Debug, Default)]
 struct At {
     stage: Stage,
-    integers: Option<bool>,
+    names: Names,
     /// Its phases, once it runs.
     now: Option<SharedNow>,
     stopped: bool,
@@ -884,7 +884,7 @@ impl Stop {
             "scratch": null,
             "partial": partial,
             "written": made,
-            "resume": {"python": self.python(at.integers), "command": self.command},
+            "resume": {"python": self.python(&at.names), "command": self.command},
             "discard": partial.iter().collect::<Vec<_>>(),
         });
         let style = crate::render::stderr();
@@ -898,8 +898,8 @@ impl Stop {
     }
 
     /// The call in Python: [`python_call`], with the budget given.
-    fn python(&self, integers: Option<bool>) -> String {
-        let call = python_call(&self.asked, integers);
+    fn python(&self, names: &Names) -> String {
+        let call = python_call(&self.asked, names);
         match &self.memory {
             Some(memory) => {
                 let given = if call.ends_with("()") { "" } else { ", " };
@@ -937,28 +937,12 @@ fn watch(at: &Watched) -> io::Result<stop::Watch> {
     })
 }
 
-/// A node as typed on the command line, as Python gives it: a number where the graph's
-/// identifiers are `integers`, else text.
-fn typed_node(text: &str, integers: bool) -> Value {
-    let number = text
-        .parse::<i64>()
-        .map(Value::from)
-        .or_else(|_| text.parse::<u64>().map(Value::from));
-    match number {
-        Ok(number) if integers => number,
-        _ => Value::from(text),
-    }
-}
-
 /// The Python call that `asked` makes, as the stop block's `resume` writes it (§ 5.4):
-/// its nodes, typed as the graph's identifiers (`integers`; as typed, text, before the
-/// graph is open), then each option given, by name, after the import that one needs.
-fn python_call(asked: &ParsedCall, integers: Option<bool>) -> String {
-    let mut given: Vec<String> = asked
-        .nodes
-        .iter()
-        .map(|(_, text)| typed_node(text, integers.unwrap_or(false)).to_string())
-        .collect();
+/// its nodes, as `names` says of the graph (as typed, text, before the graph is open), then
+/// each option given, by name, after the import that one needs.
+fn python_call(asked: &ParsedCall, names: &Names) -> String {
+    let nodes = asked.nodes.iter();
+    let mut given: Vec<String> = nodes.map(|(_, text)| names.python(text)).collect();
     for (name, value) in &asked.given {
         let value = match value {
             Arg::Real(x) => format!("{x:?}"),
@@ -973,7 +957,7 @@ fn python_call(asked: &ParsedCall, integers: Option<bool>) -> String {
     }
     let mut import = String::new();
     for (name, file) in &asked.files {
-        let (nodes, module) = node_set::python(file, integers.unwrap_or(false));
+        let (nodes, module) = node_set::python(file, names);
         given.push(format!("{name}={nodes}"));
         import = module.map_or(import, |module| format!("import {module}; "));
     }
@@ -990,16 +974,22 @@ fn python_call(asked: &ParsedCall, integers: Option<bool>) -> String {
     format!("{import}g.{}({})", asked.name, given.join(", "))
 }
 
-/// The command that writes every row of the result of `asked` on `graph`: a row for each
-/// node, where what is printed is the first ones.
-fn whole_command(asked: &ParsedCall, graph: &Path) -> String {
+/// The words of the command of `verb` that makes the call `asked` on `graph`.
+fn words(verb: Verb, asked: &ParsedCall, graph: &Path) -> Vec<String> {
     let mut words = vec![
-        "run".to_owned(),
+        verb.word().to_owned(),
         asked.name.to_owned(),
         graph.display().to_string(),
     ];
     words.extend(asked.nodes.iter().map(|(_, text)| text.clone()));
     words.extend(operations::options(asked));
+    words
+}
+
+/// The command that writes every row of the result of `asked` on `graph`: a row for each
+/// node, where what is printed is the first ones.
+fn whole_command(asked: &ParsedCall, graph: &Path) -> String {
+    let mut words = words(Verb::Run, asked, graph);
     words.extend(["--out".to_owned(), format!("{}.parquet", asked.name)]);
     stop::command(&words)
 }
@@ -1058,36 +1048,65 @@ fn call(
     })
 }
 
-/// The node `text` names, as the dictionary resolves it within `limits`.
+/// The command as it was typed for `asked`, with `named` for the node `text`: not where an option
+/// has that value, as `--top 1` has.
+fn with_node(asked: &ParsedCall, text: &str, named: &str) -> String {
+    let mut words = stop::arguments();
+    let mut flags = operations::options(asked);
+    flags.extend(["--", "--json", "--dry-run", "--overwrite"].map(str::to_owned));
+    // After the verb and the name of the operation.
+    for at in 2..words.len() {
+        let before = &words[at - 1];
+        let is_value = before.starts_with('-') && !before.contains('=') && !flags.contains(before);
+        if words[at] == text && !is_value {
+            named.clone_into(&mut words[at]);
+        }
+    }
+    stop::command(&words)
+}
+
+/// The node that `text` names in the graph of the call of `args`, read within `limits`.
 fn lookup<S: ByteSource>(
     nodes: &Nodes<'_, S>,
     text: &str,
-    graph: &Path,
+    args: &Args,
     limits: Limits,
 ) -> Result<u32, Failure> {
-    let found = nodes
-        .dictionary()
-        .lookup(Key::from(text))
-        .map_err(|e| graph::unread(graph, limits, e))?;
-    found.map(everygraph_core::NodeId::get).ok_or_else(|| {
-        let message = message::unknown_node(text, &graph.display().to_string(), None);
-        (Failure::of_class(message).about(graph)).on_existing_file()
-    })
+    let graph = args.graph.display().to_string();
+    let found = nodes.dictionary().find_text(text.as_bytes());
+    let failure = match found.map_err(|e| graph::unread(&args.graph, limits, e))? {
+        Found::Node(id) => return Ok(id.get()),
+        Found::Unknown => Failure::of_class(message::unknown_node(text, &graph, None)),
+        Found::Several(types) => {
+            let names = Names::of(nodes.dictionary());
+            let ways = types.iter().map(|of_type| {
+                let mut asked = args.asked.clone();
+                for (_, node) in asked.nodes.iter_mut().filter(|(_, node)| node == text) {
+                    *node = format!("{of_type}:{text}");
+                }
+                let command = with_node(&args.asked, text, &format!("{of_type}:{text}"));
+                Way::new(&command, &python_call(&asked, &names), "")
+            });
+            let several = message::several_nodes(text, &types, &graph, ways.collect());
+            Failure::of_class(several)
+        }
+    };
+    Err(failure.about(&args.graph).on_existing_file())
 }
 
 /// Prints the plan and what would happen, writes nothing, and returns the exit status
 /// (`docs/ux-contract.md` § 2.1: all of it on standard output; with `--json` the plan
 /// document alone, S-2). A plan that does not fit is followed by its refusal, which is
-/// `no_room` where its output does not fit its disk. A node is shown as typed: a number
-/// where the graph's identifiers are `integers`.
+/// `no_room` where its output does not fit its disk. A node is shown as `names` says of the
+/// graph.
 fn dry_run(
     plan: &Plan,
     args: &Args,
-    integers: bool,
+    names: &Names,
     no_room: Option<Failure>,
 ) -> Result<u8, Failure> {
     let mut document = everygraph_host::document::plan(plan);
-    let typed = (args.asked.nodes.iter()).map(|(name, text)| (*name, typed_node(text, integers)));
+    let typed = (args.asked.nodes.iter()).map(|(name, text)| (*name, names.document(text)));
     let sets = args
         .asked
         .files
@@ -1195,7 +1214,7 @@ fn shown<'o>(
 /// it shows of the result of `op` and by what they are weighted; the words of its columns; and
 /// the columns `hidden` for want of room, with where the whole result is, in the graph's
 /// file where that has it: `Some` of whether it was there before.
-fn footer(args: &Args, op: &Call, shown: &Shown<'_>, hidden: &[&str], kept: Option<bool>) {
+fn footer(args: &Args, op: &Call, shown: &Shown<'_>, hidden: &[String], kept: Option<bool>) {
     let style = crate::render::stderr();
     let dot = style.dot();
     let schema = shown.table.schema();
@@ -1348,7 +1367,7 @@ impl Done<'_> {
             "graph": args.graph.display().to_string(),
             "view": null,
             "summary": summary_json(self.output),
-            "columns": self.shown.names(),
+            "columns": self.shown.names(nodes),
         });
         let after = json!({
             "rows_returned": self.shown.rows.len(),
@@ -1391,6 +1410,7 @@ mod tests {
     use crate::args::{self, Command};
     use crate::failure;
     use crate::machine::Budgeted;
+    use crate::operations::Names;
 
     /// The command `line` asks for.
     fn command(line: &[&str]) -> Command {
@@ -1431,13 +1451,27 @@ mod tests {
         };
         let bfs = asked(&["run", "bfs", "g.eg", "5", "--max-hops", "3"]);
         assert_eq!(
-            super::python_call(&bfs, Some(false)),
+            super::python_call(&bfs, &Names::default()),
             r#"g.bfs("5", max_hops=3)"#
         );
-        assert_eq!(super::python_call(&bfs, Some(true)), "g.bfs(5, max_hops=3)");
+        let integers = Names(vec![(None, true)]);
+        assert_eq!(super::python_call(&bfs, &integers), "g.bfs(5, max_hops=3)");
+        // In a graph with types of node, the type is a part of the name.
+        let types = [("user", true), ("film", false)];
+        let types = Names(types.map(|(name, of)| (Some(name.to_owned()), of)).into());
+        for (node, python) in [
+            ("5", "5"),
+            ("user:5", r#"("user", 5)"#),
+            ("film:5", r#"("film", "5")"#),
+            ("actor:5", r#""actor:5""#),
+        ] {
+            let bfs = asked(&["run", "bfs", "g.eg", node]);
+            let call = super::python_call(&bfs, &types);
+            assert_eq!(call, format!("g.bfs({python})"));
+        }
         let line = ["run", "pagerank", "g.eg", "--damping", "0.5", "--no-weight"];
         assert_eq!(
-            super::python_call(&asked(&line), None),
+            super::python_call(&asked(&line), &Names::default()),
             "g.pagerank(damping=0.5, weight=False)"
         );
         // The command that a result document names has every option, spelled as typed.
@@ -1450,11 +1484,12 @@ mod tests {
         );
         let line = ["run", "pagerank", "g.eg", "--personalize", "no such file"];
         assert!(
-            super::python_call(&asked(&line), None).starts_with("g.pagerank(personalize=[line for")
+            super::python_call(&asked(&line), &Names::default())
+                .starts_with("g.pagerank(personalize=[line for")
         );
         let line = ["explain", "components", "g.eg", "--strong"];
         assert_eq!(
-            super::python_call(&asked(&line), None),
+            super::python_call(&asked(&line), &Names::default()),
             "g.components(strong=True)"
         );
         for (option, python, command) in [
@@ -1463,7 +1498,7 @@ mod tests {
         ] {
             let kcore = asked(&["run", "kcore", "g.eg", option]);
             let call = format!("g.kcore({python})");
-            assert_eq!(super::python_call(&kcore, None), call);
+            assert_eq!(super::python_call(&kcore, &Names::default()), call);
             assert_eq!(
                 super::whole_command(&kcore, Path::new("g.eg")),
                 format!("everygraph run kcore g.eg{command} --out kcore.parquet")
@@ -1471,7 +1506,7 @@ mod tests {
         }
         let line = ["run", "communities", "g.eg", "--fast", "--method", "leiden"];
         assert_eq!(
-            super::python_call(&asked(&line), None),
+            super::python_call(&asked(&line), &Names::default()),
             r#"g.communities(method="leiden", deterministic=False)"#
         );
         assert_eq!(

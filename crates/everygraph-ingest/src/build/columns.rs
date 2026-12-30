@@ -497,6 +497,23 @@ pub(super) fn clash(columns: &[Out]) -> Option<&str> {
     })
 }
 
+/// The columns that hold the types of the nodes of another one, in every table of a graph with
+/// types of node: before `node` the column `node_type`. A column of the input takes none of these
+/// names in such a graph.
+pub const TYPE_COLUMNS: [&str; 5] = [
+    "node_type",
+    "parent_type",
+    "neighbor_type",
+    "source_type",
+    "target_type",
+];
+
+/// The first of `columns` that has a name of [`TYPE_COLUMNS`].
+pub(super) fn of_types(columns: &[Out]) -> Option<&str> {
+    let mut names = columns.iter().map(|column| column.name.as_str());
+    names.find(|name| TYPE_COLUMNS.contains(name))
+}
+
 /// The values of each column of [`outputs`], kept in a scratch file per column as
 /// they come, bucket by bucket, as little-endian `u64` (the bits of an `f64`, of an
 /// `i64`, or a `u64`).

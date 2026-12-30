@@ -85,7 +85,7 @@ g.eg · 156 kB · created <date> UTC from g.txt
   ids       text
   dropped   1 self-loop
   file      generation 1 · 30 sections
-  format    0.2: a later version may not open this file; keep your data
+  format    0.3: a later version may not open this file; keep your data
   checked   each block of 4.1 kB, when a run first reads it
 
   computed so far, dates in UTC

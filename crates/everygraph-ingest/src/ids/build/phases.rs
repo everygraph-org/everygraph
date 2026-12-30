@@ -20,7 +20,6 @@ use super::{
     lock, refused,
 };
 use crate::ids::dense::{DenseBits, PURPOSE as BITMAP, RankBitmap, Settled};
-use crate::ids::dict::{Dictionary, Header, Repr, SectionWriters};
 use crate::ids::hash::{FINE, FINE_BITS, KeyHash, index, top_bits};
 use crate::ids::kind::{IdColumnType, KeyKind, Lowercase, dense_base};
 use crate::ids::lengths::{KeyLengths, KeySketch};
@@ -29,6 +28,7 @@ use crate::ids::scratch::{
     Buf, Reservation, Scatter, Scratch, Spill, WRITE_BUFFER, buf, filled, in_rounds, read_all,
     round_entry,
 };
+use crate::ids::set::{Header, Repr, SectionWriters, Set};
 use crate::ids::table::{Credit, Inserted, KeyTable};
 use crate::ids::{DictionaryError, IdOrder, check_node_count};
 
@@ -170,7 +170,7 @@ impl<'a, Sc: Scratch> Distinct<'a, Sc> {
     /// [`DictionaryError::Unsolvable`] if a part cannot be solved and
     /// [`DictionaryError::Uneven`] if a unit holds far more than its share (retry with
     /// another seed in each case); budget, read and scratch errors.
-    pub fn build(mut self) -> Result<Dictionary<'a, Sc::Source>, DictionaryError> {
+    pub fn build(mut self) -> Result<Set<'a, Sc::Source>, DictionaryError> {
         self.sketch.0 = KeySketch::default();
         self.sketch.1.shrink_to(0);
         if self.dense.is_some() {
@@ -180,7 +180,7 @@ impl<'a, Sc: Scratch> Distinct<'a, Sc> {
         }
     }
 
-    fn build_hashed(mut self) -> Result<Dictionary<'a, Sc::Source>, DictionaryError> {
+    fn build_hashed(mut self) -> Result<Set<'a, Sc::Source>, DictionaryError> {
         let width = self.kind.width();
         let sampled = widen(self.sample.items.len());
         let estimate = sampled << SAMPLE_BITS;
@@ -525,7 +525,7 @@ impl<'a, Sc: Scratch> Distinct<'a, Sc> {
         ))
     }
 
-    fn build_dense(mut self) -> Result<Dictionary<'a, Sc::Source>, DictionaryError> {
+    fn build_dense(mut self) -> Result<Set<'a, Sc::Source>, DictionaryError> {
         let bits = self.dense.take().expect("dense path");
         // The rule first, from the containers in place: a sparse set is never copied
         // into a bitmap spanning its largest key.
@@ -576,7 +576,7 @@ impl<'a, Sc: Scratch> Distinct<'a, Sc> {
         scratch: &'a Sc,
         invalid: InvalidKeys,
         bits: &Settled<'a>,
-    ) -> Result<Dictionary<'a, Sc::Source>, DictionaryError> {
+    ) -> Result<Set<'a, Sc::Source>, DictionaryError> {
         let options = BuildOptions {
             order: IdOrder::SortedKey,
             kind: Some(kind),

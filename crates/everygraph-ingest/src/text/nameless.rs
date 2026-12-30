@@ -14,7 +14,7 @@
 //! `docs/spec/graph-semantics.md` § 2.3.
 //!
 //! That the two ends of an edge are alike, both of integers or both of text, is a sign of a short
-//! first line only, and only where it is asked ([`Head::two_kinds`]). Where it is not, it says
+//! first line only, and only where it is asked ([`Head::two_types`]). Where it is not, it says
 //! nothing, for an answer or against one.
 
 use super::detect::Line;
@@ -69,6 +69,8 @@ pub struct Reading {
     pub time: Option<usize>,
     /// What the names of the ends, or a comment, say of the direction.
     pub directed: Option<bool>,
+    /// The types of node of the source and of the target, where the caller gives two.
+    pub node_types: Option<[String; 2]>,
 }
 
 /// What every value of a column is, but for the empty ones.
@@ -136,9 +138,9 @@ pub(super) struct Head<'a> {
     pub(super) line: &'a [u8],
     pub(super) rows: &'a [Line<'a>],
     pub(super) delimiter: Option<u8>,
-    /// Whether the text has two kinds of node, one at each end of an edge: that two ends are alike,
+    /// Whether the text has two types of node, one at each end of an edge: that two ends are alike,
     /// or are not, is then no sign.
-    pub(super) two_kinds: bool,
+    pub(super) two_types: bool,
 }
 
 impl Head<'_> {
@@ -210,7 +212,7 @@ impl Head<'_> {
             kinds,
             [Kind::Integers, Kind::Integers] | [Kind::Texts, Kind::Texts]
         );
-        (!self.two_kinds).then_some(are_alike)
+        (!self.two_types).then_some(are_alike)
     }
 
     /// What two columns are as the ends of an edge.

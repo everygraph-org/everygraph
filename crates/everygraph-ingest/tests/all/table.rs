@@ -321,7 +321,7 @@ fn a_plan_without_a_sample_counts_the_identifiers_of_both_columns() {
         let source = vec![MemorySource::new(file)];
         let table = ParquetTable::open(source, &ParquetOptions::default(), &memory).unwrap();
         let sample = table.sample(0, &memory, &Silent).unwrap();
-        assert_eq!(sample.nodes, named, "with a dictionary: {dictionary}");
+        assert_eq!(sample.nodes(), named, "with a dictionary: {dictionary}");
     }
 }
 

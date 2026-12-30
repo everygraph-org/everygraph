@@ -230,7 +230,10 @@ None is built. Each one gets a page in `preview/` first.
 - **The matrix of a region's parts, and an icicle of the region tree** (#504). The icicle is the
   tree that a screen reader walks (#197).
 - **Two partitions side by side**: a table first, and a picture if a trial says yes (#64).
-- **Places that the user gives,** such as a geographic map, are research (#985).
+- **Each node where the data says:** airports, roads, an embedding (#985). A road network without its
+  geography looks wrong to everybody. A trial decides the form: what a region is, what a tile leaves
+  out, which keys say the axes. To move groups by hand stays out: a place on the map says who is near
+  whom.
 - No raster of the density of edges: no evidence of its value.
 
 ## Figures
@@ -322,6 +325,27 @@ the opposite. The page is D11 of `preview/own-data.md`.
 - **Names that say a direction are in English.** In another language two words are as often the
   two sides of one tie; the line of the direction has the option.
 - **`--header yes|no`, one option with a value,** and not `--no-header`: the opposite has a name.
+
+---
+
+# Two types of node in one table
+
+- **One option names both, `--node-types user,film`.** The names are needed anyway, to name a node
+  and to show it. Not `--bipartite`: it says what the graph is, not what the identifiers mean, and
+  has no place for the names. Not `--source-ids` and `--target-ids`: two options where one is
+  enough. Not `--kinds`: `kind` is already what a region of a map is.
+- **A name is any text but `:` and `,`,** `Film noir` and `Città` too: these two part it from an
+  identifier and from the other name. A shell needs quotes for a blank, and a command that is printed
+  has them.
+- **One set is the default, and the summary says so,** with the option in its words. Two types are
+  never guessed, but where the file declares them (`% bip`).
+- **`film:1` where the type is needed, `1` where it is not.** `user:alice` where only `alice` exists
+  adds a word for nothing. An identifier that two types have is refused with both. Not an option
+  `--node-type` for the node of a call: a file of nodes needs the form anyway.
+- **A result has a column of the type before each column of identifiers.** Not one text column,
+  `film:1`: it joins with nothing. Not a column for each type: the columns of a result would change
+  with the graph.
+- **What goes out can come back.** The column `node_type` of a table is read with its column `node`.
 
 ---
 

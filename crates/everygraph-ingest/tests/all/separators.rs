@@ -40,7 +40,7 @@ fn a_list_of_neighbours_is_said_to_be_one_node() {
         ("0,1\n1,2\n", None),
     ] {
         let (layout, ..) = read(text.as_bytes(), &TextOptions::default());
-        assert_eq!(layout.ids_note(), note.as_deref(), "{text}");
+        assert_eq!(layout.ids_said(), note, "{text}");
     }
 }
 

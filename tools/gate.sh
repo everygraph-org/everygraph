@@ -416,7 +416,7 @@ s full release list-cost python3 tools/check_list_cost.py
 s full release ingest-cost python3 tools/check_ingest_cost.py
 s full fuzz-replay fuzz-replay env CARGO_TARGET_DIR="$target/fuzz" tools/fuzz.sh replay
 s full fuzz-release fuzz-compare-format tools/fuzz.sh compare adjacency container columns hierarchy egmap
-s full fuzz-release fuzz-compare-ingest tools/fuzz.sh compare text parquet
+s full fuzz-release fuzz-compare-ingest tools/fuzz.sh compare text parquet ids
 s full fuzz-release fuzz-compare-engine tools/fuzz.sh compare stats
 s full fuzz-release fuzz-readers python3 tools/check_fuzz_readers.py
 
