@@ -37,9 +37,9 @@ const MAX_DEPTH: u32 = 64;
 /// The most characters of the `<name>` of a measure or a layer.
 const MAX_NAME: usize = 12;
 /// The most bytes of a kind in the legend of a category, and of a region's name.
-pub(super) const MAX_TEXT: usize = 1024;
+pub(crate) const MAX_TEXT: usize = 1024;
 /// The most kinds of a category and bins of a layer of numbers.
-pub(super) const MAX_BINS: usize = 256;
+pub(crate) const MAX_BINS: usize = 256;
 
 /// The metadata of a map (§ 2.2).
 #[derive(Clone, Debug, PartialEq)]
@@ -399,11 +399,7 @@ impl LayerType {
 
     /// The element of the sum over a region's nodes.
     pub(super) const fn sum(&self) -> Element {
-        match self.element() {
-            Element::F32 | Element::F64 => Element::F64,
-            Element::I128 | Element::I256 => Element::I256,
-            _ => Element::I128,
-        }
+        self.element().sum()
     }
 
     const fn name(&self) -> &'static str {

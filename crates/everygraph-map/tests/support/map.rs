@@ -6,7 +6,6 @@
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::iter::repeat_n;
-use std::ops::Add;
 
 use everygraph_core::{ByteSink, Memory, MemorySource};
 use everygraph_map::egmap::{
@@ -916,6 +915,15 @@ fn column(element: Element, v: &[i64]) -> Data {
     }
 }
 
+/// The float nearest to `num / den`.
+fn ratio(num: u128, den: u128) -> f64 {
+    let shift = num.leading_zeros().min(127);
+    let num = num << shift;
+    // More bits than a float has, and whether anything is after them.
+    let all = num / den | u128::from(!num.is_multiple_of(den));
+    all as f64 / (1_u128 << shift) as f64
+}
+
 /// Adds the layer `name` of numbers of the type `values`: the value of the node at map
 /// position `p` is `at(p)`, `None` for no value. With `bins`, a histogram too.
 pub fn add_numbers(
@@ -943,17 +951,20 @@ pub fn add_numbers(
     };
     let least = of(&|v| v.iter().min().copied().unwrap_or(0));
     let most = of(&|v| v.iter().max().copied().unwrap_or(0));
-    // The unit of the values that `column` stores, squared (§ 5.6): a decimal's integer.
-    let unit = match element {
-        Element::F32 | Element::F64 => 0.25,
-        Element::I128 => 1e20,
-        Element::I256 => (1_u128 << 120) as f64,
-        _ => 1.0,
+    // The square of the unit of the values that `column` stores (§ 5.6): an integer, and a power
+    // of two. That of 10^20 is 5^40 and 2^40.
+    let two = |bits: u32| (1_u128 << bits) as f64;
+    let (unit, scale) = match element {
+        Element::F32 | Element::F64 => (1, 1.0 / 16.0),
+        Element::I128 => (5_u128.pow(40), two(40)),
+        Element::I256 => (1, two(120) * two(120)),
+        _ => (1, 1.0),
     };
     let spread = |v: &Vec<i64>| {
-        let mean = v.iter().sum::<i64>() as f64 / v.len().max(1) as f64;
-        let far = v.iter().map(|&x| (x as f64 - mean) * unit);
-        far.map(|d| d * d).fold(0.0, f64::add)
+        let sum = |of: &dyn Fn(i128) -> i128| v.iter().map(|&x| of(x.into())).sum::<i128>();
+        let count = v.len().max(1) as i128;
+        let far = count * sum(&|x| x * x) - sum(&|x| x).pow(2);
+        ratio(far.unsigned_abs() * unit, count.unsigned_abs()) * scale
     };
     map.set(&format!("layers.{name}.region.sum"), sum);
     map.set(

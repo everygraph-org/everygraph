@@ -17,7 +17,7 @@ shows). The format is not frozen (§ 8).
 
 Contents: 1 Conventions · 2 The container · 3 What the map holds · 4 The tile payload ·
 5 Arrays · 6 What a view shows · 7 Summary maps · 8 Versions · 9 Hostile input ·
-10 Decided here · 11 Not settled.
+10 Decided here.
 
 ```
 offset 0       PMTiles v3 header          127 bytes
@@ -240,6 +240,13 @@ in silence would let the map claim more than it holds.
 each layer come from; the weight of the grouping, where no measure of the map is of its kind and
 column; and of data from outside, that the graph does not hold them.
 
+**The room of the layers.** The metadata is at most the cap (§ 1), and a map can be asked for more
+than that holds: a legend alone has up to 256 KiB of texts. A writer takes the layers in the order
+in which they were asked for. It leaves out each one with which the text of the metadata could be
+longer than 1,048,576 bytes, whatever the numbers are that it does not know before the map is made,
+and says so (§ 5.6): it never writes a legend in part. It refuses a map whose metadata is longer
+without any layer. A reader has nothing to do: a layer that is not in the metadata is not in the map.
+
 No metadata key holds a path or a modification time. The metadata describes; it does not
 locate anything: everything a reader needs to find tiles and arrays is in the header and
 the section table. The amounts are in the arrays: of them the JSON has the least and the
@@ -328,10 +335,10 @@ itself in all that these sections say. It need not be true, and these may still 
   its children share its own.
 - `between_nodes` of a measure other than `pairs` and the main one, whose links the file does
   not hold.
-- Rounded values: `region.m2`; for a float, `region.sum` below the root; the sums of a
+- Rounded values below the root: `region.m2`, and for a float `region.sum`; and the sums of a
   `float64` measure.
 - In a layer, the `min`, the `max`, the `sum` and the bins of a region without children
-  against the values of its nodes, but for its count: they are checked against its parent.
+  against the values of its nodes: they are checked against its parent.
 - `regions.partner` when the main measure is `float64`, in a summary map, or under a parent of
   more than 65,535 children, whose pairs the matrix leaves out; and in a summary map, the
   matrix and the outer rows against the amounts of the regions.
@@ -1543,7 +1550,7 @@ for):
 | `layers.<name>.region.count` | u64 | `regions` | how many of the region's nodes have a value |
 | `layers.<name>.region.sum` | numbers only: i128 for an integer type, i256 for a decimal one (with its scale), f64 for a float | `regions` | their sum, exact, or for a float exact and rounded once |
 | `layers.<name>.region.min`, `.max` | numbers only: that of `type` | `regions` | the smallest, the largest |
-| `layers.<name>.region.m2` | numbers only: f64 | `regions` | the sum of the squares of their distances from their mean; for a decimal, of the integers as stored, without the scale |
+| `layers.<name>.region.m2` | numbers only: f64 | `regions` | the sum of the squares of their distances from their mean, rounded once (below); for a decimal, of the integers as stored, without the scale |
 | `layers.<name>.bins` | numbers only: that of `type` | `B`, 1 to 256 | the lowest value of each bin, increasing strictly, the first at most the smallest value of the layer: bin `b` holds the values from `bins[b]` up to, not including, `bins[b + 1]`, and the last bin all from its lowest value on |
 | `layers.<name>.hist` | u64 | `regions · B` | entry `r · B + b`: how many nodes of region `r` are in bin `b`, or of the kind `legend[b]` (`B` is then the number of kinds) |
 
@@ -1551,7 +1558,17 @@ The `.region` arrays are the **sufficient statistics** of a region, required in 
 any union of regions has an exact count, and its mean and variance follow from them. For a
 decimal of scale `s`, `sum` is an integer with that scale and `m2` is of the same
 integers: the amount is `sum · 10^−s`, and `m2 · 10^−2s`. Where a region's count is 0, the
-other four are 0. `.hist` is required for a `category`; for numbers it is optional, and
+other four are 0.
+
+**The rounding.** The `sum` of a float and every `m2` are the binary64 value nearest to the exact
+one, of two as near the one whose last bit is 0. The exact `m2` of the values `x₁ … xₙ` is
+`Σ xᵢ² − (Σ xᵢ)² / n`, where neither sum is rounded: so its bits depend on the values alone, in no
+order, and the same rule gives those of a union from its nodes. A program adds the squares, and the
+values, as integers of enough bits (of a float, in units of the last bit of the least). To add up
+running means in binary64 instead gives other last bits for each order and for each number of
+threads.
+
+`.hist` is required for a `category`; for numbers it is optional, and
 `.bins` comes with it. The bins of a region add up to its count, so a union of regions has
 an exact histogram. The bins are in an array and not in the JSON, so that a 64-bit integer
 or a decimal keeps its digits. Where a bit of `valid` is clear, the value is 0 and a
@@ -1559,8 +1576,9 @@ reader shows "no value", not 0.
 
 A layer changes no count and no measure of the map. A writer leaves out a layer with an
 infinite value, with a statistic that does not fit its element or is not finite, with more
-than 256 kinds or a kind of more than 1,024 bytes, or of a type that the table does not
-have (a time, bytes), and says so. A reader leaves out one whose `type` it does not know,
+than 256 kinds or a kind of more than 1,024 bytes, of a type that the table does not have (a time,
+bytes), or for which the metadata (§ 2.2) or the table of the layers (§ 5.4) has no room, and says
+so. A reader leaves out one whose `type` it does not know,
 and says so. The whole-file check refuses a map where, for any other layer:
 
 - an array is missing, or is there against the table, or has another element or count;
@@ -1571,9 +1589,8 @@ and says so. The whole-file check refuses a map where, for any other layer:
   kinds;
 - a region's `count` is above its `nodes`, or is 0 where another statistic is not; or its
   `min` is above its `max`;
-- in a full map, the root's `min`, `max`, `sum` or bins are not those of the values in
-  `.node`, the `sum` of a float rounded once (past the largest binary64 value it is none
-  that a map can hold);
+- in a full map, the root's `min`, `max`, `sum`, `m2` or bins are not those of the values in
+  `.node`, bit by bit (a sum past the largest binary64 value is none that a map can hold);
 - the `count` or a bin of a region is less than its children's together, its `min` above or
   its `max` below one of theirs; or, where the children hold all its nodes, one of these is
   not exactly what the children give, or the `sum` of a type other than a float is not
@@ -1829,6 +1846,10 @@ A map file comes from anywhere: a URL, a mail. What bounds a reader's work and m
   legend shows with the layer's title. Bin after bin within a region, so that one region, or the
   children of one, are one read. At most 256 kinds, one byte a node: a column of more is no
   legend that a person can read.
+- **A layer that the metadata has no room for is left out, and said** (§ 2.2). The 1 MiB is a
+  promise to every reader, which holds a text of that size at most before it knows the map. To keep
+  long legends elsewhere would give a reader two places to look for a kind, for a case that no map
+  that a person reads has: 1 MiB is about 1,000 kinds of the longest names there are.
 - **Layers hold sufficient statistics** (§ 5.6), not means: a file written with means could
   never give an exact union.
 
@@ -1838,8 +1859,3 @@ A map file comes from anywhere: a URL, a mail. What bounds a reader's work and m
   any grouping, the layout's kind, the view, the origins.
 - **`source.graph` is the logical graph identity** (§ 2.2) of `eg-container.md` § 6: a map still
   matches its graph after the graph file is encoded again or compacted, or gains a column.
-
-## 11. Not settled
-
-- **How `layers.<name>.region.m2` is rounded**, so that its bits follow from the values whatever
-  the order and the threads (#1031). No writer writes layers yet.

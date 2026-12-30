@@ -190,9 +190,9 @@ fn a_map_of_the_same_format_holds_the_same() {
     let maps = [full(), directed(), summary(grouped(), 5)];
     let format = maps[0].metadata.to_json()["version"].clone();
     let expected = [
-        0xEF85_0DBD_2B28_AC42,
+        0x8252_A846_B568_DFE2,
         0xD75C_6BE6_4316_72F9,
-        0x87D3_334A_E900_1641,
+        0x8580_B059_EE9C_A44D,
     ];
     assert_eq!(
         (format, maps.map(|m| digest(m.write(64)))),
