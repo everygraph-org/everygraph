@@ -22,7 +22,7 @@ pub(super) const NAME: usize = 32;
 /// The families whose arrays are listed in a second-level table (§ 5.4).
 pub(super) const FAMILIES: [&str; 4] = ["attributes", "layers", "measures", "time"];
 /// The most entries of a second-level table, which is one chunk.
-pub(super) const TABLE_ENTRIES: u32 = 16_384;
+pub(crate) const TABLE_ENTRIES: u32 = 16_384;
 
 /// The bytes that a chunk decodes to, but the last, which may hold fewer (§ 5.1).
 pub(super) const CHUNK_BYTES: RangeInclusive<usize> = MIN_CHUNK_BYTES..=MAX_DECODED_BYTES;
@@ -87,8 +87,21 @@ impl Element {
         })
     }
 
+    pub(crate) const fn is_float(self) -> bool {
+        matches!(self, Self::F32 | Self::F64)
+    }
+
+    /// The type of the sum of a region's values of this type in a layer (§ 5.6).
+    pub(crate) const fn sum(self) -> Self {
+        match self {
+            Self::F32 | Self::F64 => Self::F64,
+            Self::I128 | Self::I256 => Self::I256,
+            _ => Self::I128,
+        }
+    }
+
     /// The integer that `bytes` start with, for an integer or decimal type.
-    pub(super) fn integer(self, bytes: &[u8]) -> Wide {
+    pub(crate) fn integer(self, bytes: &[u8]) -> Wide {
         let bytes = &bytes[..self.width()];
         match self {
             Self::U8 | Self::U16 | Self::U32 | Self::U64 => Wide::unsigned(bytes),
@@ -97,7 +110,7 @@ impl Element {
     }
 
     /// The number that `bytes` start with, when this is a type of floats.
-    pub(super) fn float(self, bytes: &[u8]) -> Option<f64> {
+    pub(crate) fn float(self, bytes: &[u8]) -> Option<f64> {
         match self {
             Self::F32 => Some(f32::from_le_bytes(le::array(bytes, 0)).into()),
             Self::F64 => Some(f64::from_le_bytes(le::array(bytes, 0))),
@@ -106,7 +119,7 @@ impl Element {
     }
 
     /// Whether the value in `a` is above that in `b`.
-    pub(super) fn above(self, a: &[u8], b: &[u8]) -> bool {
+    pub(crate) fn above(self, a: &[u8], b: &[u8]) -> bool {
         match (self.float(a), self.float(b)) {
             (Some(a), Some(b)) => a > b,
             _ => self.integer(a).above(self.integer(b)),
@@ -115,7 +128,7 @@ impl Element {
 
     /// Why `bytes`, whole values of this type, hold one that § 1 forbids, if one does: a
     /// float that is not finite or is −0.0, or a decimal of too many digits.
-    pub(super) fn refuses(self, bytes: &[u8]) -> Option<&'static str> {
+    pub(crate) fn refuses(self, bytes: &[u8]) -> Option<&'static str> {
         let mut values = bytes.chunks_exact(self.width());
         let bad = match self {
             Self::F32 => values.any(|c| {
@@ -162,12 +175,16 @@ pub enum Values<'a> {
     I128(&'a [i128]),
     /// Decimals of 32 bytes, each little-endian in two's complement.
     I256(&'a [[u8; 32]]),
+    /// The little-endian bytes of whole values of a type.
+    Raw(Element, &'a [u8]),
 }
 
-/// Runs `$body` with `$v` bound to the slice of `$values`, whatever its type.
+/// Runs `$body` with `$v` bound to the slice of `$values`, whatever its type, and `$raw` with
+/// `$bytes` bound to their bytes where that is what they are.
 macro_rules! each {
-    ($values:expr, $v:ident => $body:expr) => {
+    ($values:expr, $v:ident => $body:expr, $bytes:ident => $raw:expr) => {
         match $values {
+            Values::Raw(_, $bytes) => $raw,
             Values::U8($v) => $body,
             Values::U16($v) => $body,
             Values::U32($v) => $body,
@@ -226,18 +243,26 @@ impl Values<'_> {
             Self::F64(_) => Element::F64,
             Self::I128(_) => Element::I128,
             Self::I256(_) => Element::I256,
+            Self::Raw(element, _) => *element,
         }
     }
 
     /// How many there are.
     pub(super) const fn len(&self) -> usize {
-        each!(self, v => v.len())
+        each!(self, v => v.len(), bytes => bytes.len() / self.element().width())
     }
 
     /// Puts the little-endian bytes of values `range` in `out`, which is as long.
     pub(super) fn put(&self, range: Range<usize>, out: &mut [u8]) -> Result<(), EgmapError> {
-        let cells = out.chunks_exact_mut(self.element().width());
-        each!(self, v => v[range].iter().zip(cells).for_each(|(x, cell)| x.put(cell)));
+        let width = self.element().width();
+        each!(
+            self,
+            v => {
+                let cells = out.chunks_exact_mut(width);
+                v[range].iter().zip(cells).for_each(|(x, cell)| x.put(cell));
+            },
+            bytes => out.copy_from_slice(&bytes[range.start * width..range.end * width])
+        );
         self.element().refuses(out).map_or(Ok(()), |what| {
             Err(invalid(format!("an array holds {what}")))
         })

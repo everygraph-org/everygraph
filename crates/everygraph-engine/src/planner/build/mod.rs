@@ -123,8 +123,8 @@ pub struct BuildPlan {
     budget: u64,
     budget_from: Origin,
     threads: NonZeroUsize,
-    /// The smallest budget that holds the build on the threads asked, where it runs on
-    /// fewer.
+    /// A budget that holds the build on the threads asked, where it runs on fewer
+    /// ([`BuildPlan::all_need`]).
     all_need: Option<u64>,
     stages: Vec<Stage>,
     working: u64,
@@ -184,8 +184,8 @@ fn asked(machine: &Machine, request: &Request) -> NonZeroUsize {
 /// A build planned by `plan_at`, its plan on some threads within some budget: on the most
 /// threads, at most `threads`, whose least `budget` holds: fewer hold no more, for each has
 /// its buffers and its part of the reserve. On fewer than those `asked` the plan says what
-/// these need: the smallest budget that holds them, at a checkpoint at most 0.1 % above it,
-/// no less than `all_need`, which an earlier plan of the build found. When `budget` does not
+/// these need: a budget that holds them, the smallest or, at a checkpoint, at most 0.1 % above
+/// it, and no less than `all_need`, which an earlier plan of the build found. When `budget` does not
 /// hold one thread, it is the refusal, whose budgets are `named` (`None` before any work).
 fn decide(
     asked: NonZeroUsize,
@@ -318,15 +318,16 @@ fn holder(n: &BuildNeed) -> PlanHolder {
 
 /// The smallest budget, above `refused`, at which `plan_at` gives a plan that fits, or one
 /// above it by less than a part in `parts` of itself: its stages at that budget hold no more.
-/// About two times log2 of the range cuts. The cut
-/// of a larger budget spills fewer rounds, and the rows the counting pass keeps are kept
-/// only where they fit, so that once a budget fits every larger one does.
+/// The cut of a larger budget spills fewer rounds, and the rows the counting pass keeps are kept
+/// only where they fit, so that once a budget fits every larger one does. It makes at most 128
+/// plans, whatever they count: until one fits, each is at least twice as far as the one before.
 fn smallest(refused: u64, parts: u64, plan_at: &dyn Fn(u64) -> BuildPlan) -> BuildPlan {
-    let mut high = plan_at(refused.saturating_add(1));
+    let (mut low, mut high) = (refused, plan_at(refused.saturating_add(1)));
     while !high.holds() {
-        high = plan_at(high.peak_bytes().max(high.budget.saturating_add(1)));
+        low = high.budget;
+        let further = low.saturating_add(low - refused);
+        high = plan_at(high.peak_bytes().max(further));
     }
-    let mut low = refused;
     while high.budget - low > 1.max(high.budget / parts) {
         let mid = plan_at(low + (high.budget - low) / 2);
         if mid.holds() {
@@ -375,8 +376,9 @@ impl BuildPlan {
         asked(&self.machine, &self.request)
     }
 
-    /// On fewer threads than [asked](Self::threads_asked): the smallest budget that holds
-    /// all of them, as far as the build has counted, when the plan knows it.
+    /// On fewer threads than [asked](Self::threads_asked): a budget that holds all of them,
+    /// when the plan knows it. It is the smallest before any work, and at most 0.1 % above it
+    /// where the build has counted all; what it has not counted yet is as much as it can be.
     #[must_use]
     pub fn all_need(&self) -> Option<u64> {
         self.all_need
@@ -573,7 +575,7 @@ impl BuildPlan {
     /// holder exact and the cut of the items the build makes there. The rows its counting
     /// pass kept mapped are kept only when the plan fits with them on the threads that
     /// mapped them, else given back. It fits, or it is the refusal at the checkpoint, with
-    /// the smallest budget on one thread and on all.
+    /// the smallest budget on one thread, and one for all.
     #[must_use]
     pub fn counted(&self, cut: &Cut<'_>) -> Self {
         let (input, machine, request) = (&self.input, &self.machine, &self.request);
@@ -600,7 +602,7 @@ impl BuildPlan {
     /// read the out-adjacency and counted what `cut` gives: the transposition planned
     /// again within the build's budget, on the most of its threads whose least it holds,
     /// every holder exact. It fits, or it is the refusal at the checkpoint, with the exact
-    /// smallest budget on one thread and on all.
+    /// smallest budget on one thread, and one for all.
     #[must_use]
     pub fn transposed(&self, cut: &Transposition<'_>) -> Self {
         let (input, machine, request) = (&self.input, &self.machine, &self.request);
@@ -686,6 +688,23 @@ mod tests {
             pages: Rounding::NONE,
         };
         choose(&input, &machine, &Request::default(), budget, threads)
+    }
+
+    /// The search for a budget ends, and finds the smallest, also where what a plan counts grows
+    /// with its budget: here, up to 2^50 bytes, it is a byte more.
+    #[test]
+    fn the_search_for_a_budget_ends_whatever_a_plan_counts() {
+        let plans = std::cell::Cell::new(0);
+        let plan_at = |budget| {
+            plans.set(plans.get() + 1);
+            assert!(plans.get() <= 128, "no end after 128 plans");
+            let mut plan = at(1, budget, None);
+            for stage in &mut plan.stages {
+                stage.bytes = budget.min(1 << 50) + u64::from(budget < 1 << 50);
+            }
+            plan
+        };
+        assert_eq!(smallest(1 << 20, u64::MAX, &plan_at).budget, 1 << 50);
     }
 
     /// The ways forward of a refusal (P-14, P-22), before any work and for each thing the

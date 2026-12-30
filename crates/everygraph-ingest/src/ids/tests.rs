@@ -2742,19 +2742,21 @@ proptest! {
     // The same cases in every run, after those of `proptest-regressions`.
     #![proptest_config(ProptestConfig {
         rng_seed: proptest::test_runner::RngSeed::Fixed(0),
-        ..everygraph_oracle::strategies::config(12)
+        ..everygraph_oracle::strategies::config(15)
     })]
     /// A dictionary builds in the least its model names (`build::hashed_least`,
     /// `set::working_for`): text keys of 1 to 15 bytes, the first `long` of them 200
     /// bytes longer, and sparse integers (hashed), up to 200,000 keys;
     /// and integers `step` apart collected in a bitmap, which the dense rule keeps, or
-    /// gives up for the hashed form, or which ends at a key of 2^32 or more; the source
+    /// gives up for the hashed form, or which ends at a key of 2^32 or more, or below 0; the source
     /// holds no block in the budget. Its files hold no more than was set aside for them.
-    /// The blocks of the passes are of whole pages, or not.
+    /// The blocks of the passes are of whole pages, or not. The set that was built says what it
+    /// needed ([`Set::working`]): no more, as much while its keys were collected in a bitmap, and
+    /// it builds in that too.
     #[test]
     fn a_dictionary_builds_in_the_least_its_model_names(
         n in 1_u64..200_000,
-        form in 0_u8..4,
+        form in 0_u8..5,
         width in 1_usize..16,
         long in 0_u64..2_000,
         step in prop_oneof![Just(1_u64), 2_u64..200, 1_000_u64..100_000],
@@ -2769,9 +2771,13 @@ proptest! {
             let pad = if spread(i) < long { 200 } else { 0 };
             text(format!("{:0>w$}", spread(i), w = width + pad))
         };
+        // Of form 4, a third are below 0.
+        let below = if form == 4 { n / 3 } else { 0 };
+        let apart = |i: u64| (i.cast_signed() - below.cast_signed()) * step.cast_signed();
         let (column, keys): (IdColumnType, Vec<In>) = match form {
             0 => (IdColumnType::Utf8, (0..2 * n).map(name).collect()),
             1 => (IdColumnType::UInt { bits: 64 }, (0..2 * n).map(|i| In::UInt(spread(i) * 1_000_003)).collect()),
+            4 => (IdColumnType::Int { bits: 64 }, (0..2 * n).map(|i| In::Int(apart(spread(i)))).collect()),
             _ => (IdColumnType::UInt { bits: 64 }, (0..2 * n).map(|i| In::UInt(spread(i) * step)).collect()),
         };
         // Text of digits may be detected as integers, of 8 bytes once normalized.
@@ -2786,10 +2792,11 @@ proptest! {
             }
             1 => hashed_least(&KeyLengths::uniform(n, 8)),
             _ => {
-                let held: Vec<u64> = (0..n).map(|i| i * step).filter(|&k| k < 1 << 32).collect();
-                let largest = Some((n - 1) * step).filter(|&k| k < 1 << 32);
+                let held = (0..n).filter_map(|i| u64::try_from(apart(i)).ok());
+                let held: Vec<u64> = held.filter(|&k| k < 1 << 32).collect();
+                let largest = held.last().copied().filter(|_| widen(held.len()) == n);
                 let tried = set::bitmap_tried(&held);
-                set::working_for(&KeyLengths::uniform(n, 8), largest, tried, true, rounding)
+                set::working_for(n, hashed_least(&KeyLengths::uniform(n, 8)), (largest, tried), true)
             }
         };
         let source = Listed { column, keys, chunk: 4096 };
@@ -2802,6 +2809,14 @@ proptest! {
         let scratch = CountingScratch::default();
         let built = build_set(&source, &options, &budget, &scratch);
         prop_assert!(built.is_ok(), "{:?} in {:?}: {:?}", n, least, built.err());
+        if form >= 2 {
+            let said = built.unwrap().set.working(rounding).unwrap();
+            prop_assert_eq!(said.collecting, least.collecting);
+            prop_assert!(said.building <= least.building, "{:?} of {:?}", said, least);
+            let budget = Budget::new(said.collecting.max(said.building)).with_pages(pages);
+            let built = build_set(&source, &options, &budget, &scratch);
+            prop_assert!(built.is_ok(), "{:?} in {:?}: {:?}", n, said, built.err());
+        }
     }
 
     /// A dictionary builds in the least named once its keys are collected

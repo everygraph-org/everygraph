@@ -303,7 +303,9 @@ fn shapes() -> impl Strategy<Value = InputShape> {
 /// 300,000 identifiers named as [`names`] says, shaped as [`shapes`] says, directed with
 /// and without the in-adjacency, on 1 to 8 threads. Rows into one identifier come by the
 /// 100,000 at least, with the in-adjacency that holds them: the transposition's cut
-/// binds.
+/// binds. A build reads its rows once for each type that they give, and from its least budget it
+/// may be refused once for each: the more rows, the fewer types, so that a case reads 25,000,000
+/// rows or so for them, as the largest inputs without types do.
 fn inputs() -> impl Strategy<Value = Case> {
     (
         (
@@ -329,6 +331,12 @@ fn inputs() -> impl Strategy<Value = Case> {
                 let (rows, directed, in_adjacency) = match shape.hubs {
                     Some(Hubs::In) => (rows.max(100_000 + rows % 200_000), true, true),
                     _ => (rows, directed, in_adjacency),
+                };
+                let names = match names {
+                    Names::TypesOfRows(types) => {
+                        Names::TypesOfRows(types.min((25_000_000 / rows).isqrt()))
+                    }
+                    names => names,
                 };
                 Case {
                     rows,
@@ -973,6 +981,8 @@ struct Followed {
     counted: u64,
     /// The least that it completes in, of those that it follows.
     completes: u64,
+    /// How much more than all its threads need it named for them, in millionths of that need.
+    beyond: u64,
 }
 
 /// Follows the build of `text` as `input` on `host` (P-14, P-22) from the least budget it is
@@ -984,9 +994,11 @@ struct Followed {
 ///   of the process's ledger ([`Rival`]); and so it does at a larger one;
 /// - the plan of what its cut counted fits every budget from the one it names, and none below;
 /// - it runs on the most threads that its budget holds: where they are fewer than those asked,
-///   it names a budget for all of them. There it runs on them all, and below on fewer;
+///   it names a budget for all of them. There it runs on them all, and below on fewer, where it
+///   names one again;
 /// - where the system reports no memory figure it is not refused: it takes the least that all
-///   its threads need, or the most that a refusal named for them.
+///   its threads need, and no more than was named for them. A budget that was named and is not
+///   enough is an error; how far one is above the need is what [`Followed::beyond`] says.
 fn from_its_least(
     text: &[u8],
     input: &BuildInput,
@@ -1093,11 +1105,23 @@ fn from_its_least(
         );
         // At most 0.1 % below: nearer to it all the threads may run.
         let below = (all - all / 1_000).saturating_sub(budget);
-        let (fewer, threads) = completes(budget + below * follow.between / 1_000)?;
+        let between = budget + below * follow.between / 1_000;
+        let fewer = ran(Some(between));
         prop_assert!(
-            fewer == bytes && (on..cores).contains(&threads),
-            "{} threads",
-            threads
+            matches!(&fewer.built, Built::Done(built) if *built == bytes)
+                && (on..cores).contains(&fewer.threads),
+            "{} threads at {}",
+            fewer.threads,
+            between
+        );
+        let needs = fewer.all_need.expect("it runs on fewer than all");
+        let (_, threads) = completes(needs)?;
+        prop_assert!(
+            threads == cores,
+            "{} threads at {}, named at {}",
+            threads,
+            needs,
+            between
         );
     }
     let found = ran(None);
@@ -1109,7 +1133,7 @@ fn from_its_least(
         format!("{:?}", found.built)
     );
     prop_assert!(
-        (all - all / 1_000..=all.max(named_for_all)).contains(&found.budget),
+        found.budget <= all.max(named_for_all),
         "{} found to be needed of {}",
         found.budget,
         all
@@ -1119,6 +1143,7 @@ fn from_its_least(
         keeps,
         counted,
         completes: budget,
+        beyond: all.saturating_sub(found.budget) * 1_000_000 / found.budget,
     })
 }
 
@@ -1527,6 +1552,11 @@ fn limit_cases() -> Vec<Row> {
     ] {
         all.push(Row::case(case, cores, &[]));
     }
+    // The last identifier ends the bitmap, whose room is given back before the dictionary's
+    // passes: its cut names for all the threads what they need, not the bitmap beside the passes.
+    let mut ended = case(261_296, 81_046, 19_874, (true, true), Names::Tail);
+    ended.shape.hubs = Some(Hubs::In);
+    all.push(Row::case(ended, &[4], &[]));
     // Each of the sets of 64 types is made beside those before it; and 9 types of which the sample
     // has two, for the rows are sorted by them, each with one number at both ends, which is no loop.
     let of_types = case(
@@ -1719,6 +1749,9 @@ fn the_budgets_a_build_names_complete_where_each_part_of_it_decides() {
                 let followed = from_its_least(&text, &input, row.block, host, follow);
                 let followed = followed.unwrap_or_else(|e| panic!("{what}: {e}"));
                 assert_eq!(followed.refused, row.refused, "{what}");
+                // The search at a checkpoint ends within a part in 1,024 of the least.
+                let beyond = followed.beyond;
+                assert!(beyond < 1_000, "{what}: {beyond} millionths too many");
                 if follow.mapped {
                     // Of the counting pass, and of the one after the cut.
                     assert_eq!(followed.keeps.len(), 4, "{what}");
@@ -1753,7 +1786,10 @@ fn the_budgets_a_build_names_complete_where_each_part_of_it_decides() {
 
 /// [`from_its_least`] on random inputs ([`inputs`]), in four runs at once: a case
 /// builds its graph about ten times, and a case of a million rows takes seconds for each.
-/// The first run alone replays the cases that failed once; each saves the one that fails.
+/// The first run alone replays the cases that failed once; each saves the one that fails, made
+/// smaller in at most 8 tries, for each is a whole case. How far the budgets named for all the
+/// threads are above the need is printed, and is no error: what a build has not counted yet is as
+/// much as it can be. That they are near it is for the inputs of the test above.
 #[test]
 fn a_build_is_decided_at_its_cut_with_the_exact_smallest_budget() {
     use everygraph_oracle::strategies::{config, config_without_replay};
@@ -1762,18 +1798,20 @@ fn a_build_is_decided_at_its_cut_with_the_exact_smallest_budget() {
     const AT_ONCE: u32 = 4;
     let cases = tier().pick(8_u32, 24, 240).div_ceil(AT_ONCE);
     let budgets = (0_u64..1_000, 0_u64..(4 << 20));
+    let beyond = AtomicU64::new(0);
     std::thread::scope(|scope| {
         let runs: Vec<_> = (0..AT_ONCE)
             .map(|run| {
                 let config = Config {
                     source_file: Some(file!()),
+                    max_shrink_iters: 8,
                     ..if run == 0 {
                         config(cases)
                     } else {
                         config_without_replay(cases)
                     }
                 };
-                let budgets = budgets.clone();
+                let (budgets, beyond) = (budgets.clone(), &beyond);
                 scope.spawn(move || {
                     let mut runner = TestRunner::new(config);
                     let run = runner.run(
@@ -1790,7 +1828,9 @@ fn a_build_is_decided_at_its_cut_with_the_exact_smallest_budget() {
                                 above,
                                 ..Follow::default()
                             };
-                            from_its_least(&text, &input, case.block, host, follow).map(drop)
+                            let followed = from_its_least(&text, &input, case.block, host, follow)?;
+                            beyond.fetch_max(followed.beyond, Ordering::Relaxed);
+                            Ok(())
                         },
                     );
                     if let Err(failed) = run {
@@ -1805,6 +1845,8 @@ fn a_build_is_decided_at_its_cut_with_the_exact_smallest_budget() {
             }
         }
     });
+    let beyond = beyond.into_inner();
+    eprintln!("all the threads need at most {beyond} millionths less than was named for them");
 }
 
 /// Text of 300,000 identifiers `<prefix><i>`, one in 700 of them 60,000 bytes long (429):

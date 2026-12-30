@@ -11,7 +11,7 @@
 //! map_bench measures --eg FILE.eg [--threads T] [--leaf L] [--fan-out F] [--sums A,B]
 //! map_bench map --eg FILE.eg --out FILE.egmap [--scratch FILE] [--threads T]
 //!     [--leaf L] [--fan-out F] [--source mmap|file|direct] [--budget-mib M | --budget B]
-//!     [--plan 1] [--counted events,pairs,A] [--names CHARACTERS]
+//!     [--plan 1] [--counted events,pairs,A] [--names CHARACTERS|ids]
 //! map_bench about|check --map FILE.egmap
 //! ```
 //!
@@ -35,8 +35,9 @@
 //!
 //! `measures` stores what the map counts: the pairs, the events and the columns of `--sums`.
 //! `map` builds the map file of the stored tree, layout and measures, with the numbers of the
-//! nodes as their names, filled up to `--names` characters, and prints one JSON line: as
-//! `layout`, and the seconds of each stage and the bytes that it read of the lists. `about`
+//! nodes as their names, filled up to `--names` characters, or the text of their identifiers in
+//! the graph file, and prints one JSON line: as `layout`, and the seconds of each stage and the
+//! bytes that it read of the lists. `about`
 //! prints what is in a map file: the bytes of its arrays and its tiles, what the labels leave
 //! out, and which regions the rule of 9/10 (ADR 0043) does not draw. `check` runs the
 //! whole-file check.
@@ -587,7 +588,7 @@ impl Run for Built {
 struct Staged {
     ledger: Budget,
     read: Arc<AtomicU64>,
-    began: Mutex<[Option<(Instant, u64)>; 4]>,
+    began: Mutex<[Option<(Instant, u64)>; 5]>,
 }
 
 impl MemoryAccountant for Staged {
@@ -602,6 +603,7 @@ impl MemoryAccountant for Staged {
             &["map matrix"],
             &["map discs"],
             &["map tile pairs"],
+            &["map metadata"],
         ];
         if let Some(stage) = first.iter().position(|of| of.contains(&purpose)) {
             let mut began = self.began.lock().expect("no panic");
@@ -641,6 +643,37 @@ impl Staged {
     }
 }
 
+/// The texts that the nodes of a graph are identified by (`everygraph_ingest::ids`).
+struct Texts {
+    ends: Vec<u64>,
+    bytes: Vec<u8>,
+}
+
+impl Texts {
+    /// Those in `file`, `None` where the identifiers are numbers.
+    fn of<S: ByteSource>(file: &Container<S>) -> Option<Self> {
+        let read = |name: &str| {
+            let section = file.section(name).ok()?;
+            let mut bytes = vec![0; section.len() as usize];
+            section.read_at(0, &mut bytes).expect("the identifiers");
+            Some(bytes)
+        };
+        let ends = read("ids.key_offsets")?;
+        let ends = ends.chunks_exact(8);
+        Some(Self {
+            ends: ends
+                .map(|c| u64::from_le_bytes(c.try_into().expect("8 bytes")))
+                .collect(),
+            bytes: read("ids.keys")?,
+        })
+    }
+
+    fn of_node(&self, v: u32) -> std::borrow::Cow<'_, str> {
+        let [from, to] = [0, 1].map(|i| self.ends[v as usize + i] as usize);
+        String::from_utf8_lossy(&self.bytes[from..to])
+    }
+}
+
 fn built<S: ByteSource + Sync>(a: &Args, source: &Watched<'_, S>) {
     let threads = number(a, "threads", 1);
     let budget = number(a, "budget", number(a, "budget-mib", u64::MAX >> 20) << 20);
@@ -655,7 +688,12 @@ fn built<S: ByteSource + Sync>(a: &Args, source: &Watched<'_, S>) {
     let held = index.heap_bytes();
     let _held = memory.reserve("graph index", MemoryKind::Anonymous, held);
     let key = map::key(file.graph_identity().expect("an identity"), &options(a)).expect("a key");
-    let filled: usize = number(a, "names", 1);
+    let texts = Texts::of(&file).filter(|_| a.get("names").is_some_and(|names| names == "ids"));
+    let filled: usize = if texts.is_some() {
+        1
+    } else {
+        number(a, "names", 1)
+    };
     // No path: a map says nothing of the machine that made it.
     let name = Path::new(&a["eg"]).file_stem().expect("a file");
     let request = builder::Request {
@@ -665,7 +703,14 @@ fn built<S: ByteSource + Sync>(a: &Args, source: &Watched<'_, S>) {
         counted: &counted(a, "counted", Vec::new()),
         // `tree` runs Leiden without weights.
         weight: &Counted::Pairs,
+        layers: &[],
+        label: None,
+        stored: true,
         names: &|v, out| {
+            if let Some(texts) = &texts {
+                out.push_str(&texts.of_node(v));
+                return Ok(());
+            }
             std::fmt::Write::write_fmt(out, format_args!("{v:0filled$}")).expect("a text");
             Ok(())
         },
@@ -815,7 +860,8 @@ fn about_tiles(map: &MapReader<FileSource>) {
     map.for_each_tile(each).expect("the tiles");
     let each = |t: Tile| {
         let bytes = t.encode().expect("a tile");
-        let gzip = flate2::Compression::new(6);
+        // As the writer does.
+        let gzip = flate2::Compression::new(9);
         let mut gzip = flate2::write::GzEncoder::new(Vec::new(), gzip);
         gzip.write_all(&bytes).expect("a buffer");
         let gzip = gzip.finish().expect("a buffer").len();

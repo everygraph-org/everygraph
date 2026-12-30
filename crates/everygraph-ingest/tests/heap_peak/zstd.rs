@@ -241,7 +241,7 @@ fn zstd_blocks_that_declare_more_than_they_hold_get_no_decoder() {
 /// Gives `take` the plain copy of `bytes` made within `limit` bytes, and returns its
 /// result and the most it reserved: it holds no more than it reserves, but for the lists
 /// of a few entries of the reader and of the thread pool. The reader holds the names of its
-/// header there as it does in the budget of a build (`hold_in`).
+/// header there, as it does in the budget of a build.
 fn plain_copy(
     name: &str,
     bytes: &[u8],
@@ -255,8 +255,7 @@ fn plain_copy(
     counting::start();
     let source = MemorySource::new(bytes);
     let copied =
-        TextReader::open_within(source, &TextOptions::default(), &memory).and_then(|mut reader| {
-            reader.hold_in(&memory)?;
+        TextReader::open_within(source, &TextOptions::default(), &memory).and_then(|reader| {
             reader.decompress_into(&memory, false, |piece| {
                 take(piece);
                 Ok(())

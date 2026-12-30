@@ -13,16 +13,17 @@ use everygraph_core::{Memory, MemoryError, SegVec, index, widen};
 
 use super::{EgmapError, malformed};
 
-/// Level 6: zlib's default. The same bytes give the same output for one version of the
-/// codec, so a build is reproducible; a new codec version may change the bytes, not
-/// what they decode to.
+/// Level 9: a map is made once, and sent and read many times. It takes more work here than the
+/// default, 6, and none more of a reader; the levels between the two gain next to nothing. The
+/// same bytes give the same output for one version of the codec, so a build is reproducible; a new
+/// codec version may change the bytes, not what they decode to.
 ///
 /// The room that it reserves is [`bound`]'s.
 pub(super) fn compress(memory: &Memory, data: &[u8]) -> Result<SegVec<u8>, MemoryError> {
     let mut out = SegVec::new(memory, "map compression");
     out.try_resize(index(bound(widen(data.len()), 1)), 0)?;
     let room = Cursor::new(out.as_mut_slice().unwrap_or_default());
-    let mut encoder = GzEncoder::new(room, Compression::new(6));
+    let mut encoder = GzEncoder::new(room, Compression::new(9));
     let written = encoder.write_all(data).and_then(|()| encoder.finish());
     let written = written.expect("the bound of zlib").position();
     out.truncate(index(written));

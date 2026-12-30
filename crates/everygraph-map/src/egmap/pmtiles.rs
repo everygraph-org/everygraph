@@ -24,24 +24,41 @@ const TILE_TYPE_OTHER: u8 = 0;
 pub fn tile_id(z: u8, x: u32, y: u32) -> u64 {
     assert!(z <= MAX_ZOOM, "zoom {z} is above {MAX_ZOOM}");
     let n = 1_u64 << z;
-    let (mut x, mut y) = (u64::from(x), u64::from(y));
-    assert!(x < n && y < n, "tile ({x}, {y}) is outside zoom {z}");
-    let mut d = 0;
-    let mut s = n / 2;
-    while s > 0 {
-        let rx = u64::from(x & s != 0);
-        let ry = u64::from(y & s != 0);
-        d += s * s * ((3 * rx) ^ ry);
-        if ry == 0 {
-            if rx == 1 {
-                x = n - 1 - x;
-                y = n - 1 - y;
-            }
-            std::mem::swap(&mut x, &mut y);
-        }
-        s /= 2;
+    assert!(
+        u64::from(x.max(y)) < n,
+        "tile ({x}, {y}) is outside zoom {z}"
+    );
+    tiles_above(z) + OnCurve::of(z, x, y).place
+}
+
+/// A tile on the Hilbert curve of its zoom; the default is the one of zoom 0.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct OnCurve {
+    pub(crate) place: u64,
+    /// How the curve goes through its quarters: with both sides from their other end, and with the
+    /// two in each other's place.
+    flipped: bool,
+    swapped: bool,
+}
+
+impl OnCurve {
+    pub(crate) fn of(z: u8, x: u32, y: u32) -> Self {
+        let bits = (0..z).rev();
+        bits.fold(Self::default(), |tile, bit| {
+            tile.quarter(x >> bit & 1, y >> bit & 1)
+        })
     }
-    tiles_above(z) + d
+
+    /// Its quarter `(x, y)`, each 0 or 1, a tile of the next zoom.
+    pub(crate) fn quarter(self, x: u32, y: u32) -> Self {
+        let (x, y) = (x ^ u32::from(self.flipped), y ^ u32::from(self.flipped));
+        let (x, y) = if self.swapped { (y, x) } else { (x, y) };
+        Self {
+            place: self.place << 2 | u64::from((3 * x) ^ y),
+            flipped: self.flipped ^ (x == 1 && y == 0),
+            swapped: self.swapped ^ (y == 0),
+        }
+    }
 }
 
 /// The tile `(z, x, y)` of `id`, or `None` past zoom [`MAX_ZOOM`](super::MAX_ZOOM).

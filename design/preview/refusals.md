@@ -198,7 +198,8 @@ Nothing was written.
 ```
 
 - The budget is for what the opening had read of the input when it stopped. Of a large Parquet footer
-  that may be its length alone, and of a folder its first files, so the words do not say that it opens.
+  that may be its length alone, so the words do not say that it opens. Of a folder it is for all the
+  files.
 
 ## R13. An ingest whose scratch in memory outgrows its budget
 

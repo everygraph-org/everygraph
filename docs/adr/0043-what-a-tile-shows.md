@@ -107,8 +107,8 @@ All figures are exploratory.
 - The file has an array of the main members of each region, so that a click on a name goes to
   the node. A summary map leaves it out (#196).
 - The place of a main member inside a closed region does not show.
-- A name can be weak when the graph has nodes that say nothing ("List of…"). The names of a
-  column are the answer (#1031).
+- A name can be weak when the graph has nodes that say nothing ("List of…"). A map
+  whose regions have the names of a column (`docs/spec/egmap.md` § 5.3) has not that defect.
 
 ## What would change it
 

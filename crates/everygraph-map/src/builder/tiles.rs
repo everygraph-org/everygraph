@@ -22,7 +22,7 @@ use super::{BuildError, go_on};
 use crate::array::{array, whole, whole_mut};
 use crate::egmap::geometry::{Disc, covers, near, placed};
 use crate::egmap::names::cut;
-use crate::egmap::{MAX_DECODED_BYTES, MapWriter, Node, Tile, tile_id};
+use crate::egmap::{MAX_DECODED_BYTES, MapWriter, Node, OnCurve, Tile, tile_id};
 
 /// The least and the most bytes for the tiles and the pairs of a range, for each entity of the
 /// map and beside. The least cuts a zoom of the graphs of the tests into 8 ranges or fewer, and
@@ -59,8 +59,7 @@ enum List {
 
 /// The place of tile `(x, y)` on the Hilbert curve of zoom `z`.
 fn place(z: u8, x: u32, y: u32) -> u32 {
-    let first = tile_id(z, 0, 0);
-    u32::try_from(tile_id(z, x, y) - first).unwrap_or(u32::MAX)
+    u32::try_from(OnCurve::of(z, x, y).place).unwrap_or(u32::MAX)
 }
 
 /// The place `at` on the curve of zoom `z` as a tile.
@@ -75,7 +74,7 @@ fn tile_at(z: u8, at: u32) -> (u32, u32) {
 fn meet(disc: Disc, zmin: u8, z: u8, tiles: &[u32], f: &mut impl FnMut(u32, bool)) {
     for x in near(disc.0, disc.2, zmin) {
         for y in near(disc.1, disc.2, zmin) {
-            descend(disc, (zmin, x, y), z, tiles, f);
+            descend(disc, (zmin, x, y), OnCurve::of(zmin, x, y), z, tiles, f);
         }
     }
 }
@@ -83,13 +82,14 @@ fn meet(disc: Disc, zmin: u8, z: u8, tiles: &[u32], f: &mut impl FnMut(u32, bool
 fn descend(
     disc: Disc,
     (at, x, y): (u8, u32, u32),
+    curve: OnCurve,
     z: u8,
     tiles: &[u32],
     f: &mut impl FnMut(u32, bool),
 ) {
     // Its parts at zoom `z` follow one another on the curve.
     let below = 2 * u32::from(z - at);
-    let place = u64::from(place(at, x, y));
+    let place = curve.place;
     let from = |place: u64| tiles.partition_point(|&t| u64::from(t) < place << below);
     let first = from(place);
     if tiles
@@ -107,7 +107,8 @@ fn descend(
             return;
         }
         for (dx, dy) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
-            descend(disc, (at + 1, 2 * x + dx, 2 * y + dy), z, tiles, f);
+            let part = (at + 1, 2 * x + dx, 2 * y + dy);
+            descend(disc, part, curve.quarter(dx, dy), z, tiles, f);
         }
     }
 }

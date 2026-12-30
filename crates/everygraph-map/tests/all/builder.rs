@@ -12,17 +12,21 @@ use std::sync::{Arc, Mutex};
 use everygraph_community::map::measure::Counted;
 use everygraph_community::map::{MapOptions, SuperLevel};
 use everygraph_core::{
-    Budget, ByteSource, InsufficientBudget, Memory, MemoryAccountant, MemoryKind, MemorySource, par,
+    Budget, ByteSource, InsufficientBudget, Memory, MemoryAccountant, MemoryKind, MemorySource,
+    Pages, par,
 };
+use everygraph_format::columns::ColumnType;
 use everygraph_io::faults::{FaultPlan, Faults, Faulty};
-use everygraph_map::builder::{BuildError, LeftOut, Plan, Request, build};
+use everygraph_map::builder::{
+    Asked, BuildError, Layer, LayerFrom, LeftOut, Plan, Request, Stage, build,
+};
 use everygraph_map::egmap::{
     EgmapError, LayoutKind, Metadata, Origin, Region, RegionKind, Source, Weight,
 };
 use everygraph_oracle::rng::SplitMix64;
 use everygraph_oracle::tier::tier;
 
-use crate::mapped::{Graph, Mapped, least, name, random, tiles};
+use crate::mapped::{Graph, Mapped, Rows, TEXT, by, least, name, random, tiles};
 use crate::support::labels::short;
 use crate::support::map::Map;
 use crate::support::{Disc, size};
@@ -88,7 +92,7 @@ fn begins(map: &Map) -> bool {
 /// alone, `tools/recount_egmap.py`; `None`, said on standard error, where there is no
 /// `python3`.
 #[expect(clippy::print_stderr, reason = "a skipped check says so")]
-fn recounted(name: &str, maps: &[(Vec<u8>, &[u8])]) -> Option<Result<(), String>> {
+pub fn recounted(name: &str, maps: &[(Vec<u8>, &[u8])]) -> Option<Result<(), String>> {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     std::fs::create_dir_all(&dir).unwrap();
     let paths = maps.iter().enumerate().flat_map(|(i, (map, graph))| {
@@ -118,7 +122,7 @@ fn recounted(name: &str, maps: &[(Vec<u8>, &[u8])]) -> Option<Result<(), String>
 }
 
 /// Trees of small bounds, so that small graphs have deep ones.
-fn small() -> MapOptions {
+pub fn small() -> MapOptions {
     MapOptions {
         fan_out: 2..=8,
         leaf: 16,
@@ -242,8 +246,8 @@ fn a_measure_that_is_not_stored_is_asked_for_only_where_it_says_something() {
     let (whole, _) = of().map(&[1], &unlimited);
     assert!(without.map(&[1], &unlimited) == (whole.clone(), vec![]));
     let (file, left) = without.map(&[1, 2], &unlimited);
-    let left: Vec<_> = left.iter().map(|l| &l.counted).collect();
-    assert_eq!(left, [&Counted::Events]);
+    let left: Vec<_> = left.iter().map(|l| &l.what).collect();
+    assert_eq!(left, [&Asked::Measure(Counted::Events)]);
     assert!(file == whole);
 }
 
@@ -317,6 +321,55 @@ fn a_map_holds_the_same_on_each_platform() {
     };
     let expected = [0xF411_F476_2240_41A7, 0x6C0B_F421_2F09_4828];
     assert_eq!([false, true].map(of), expected);
+    // And with layers and names, of which one has fractions.
+    let (m, label) = (
+        Mapped::new(Graph::new(60, true, &random(60, 150, 5)), None, &small()),
+        by("word", 1),
+    );
+    let m = colourful(m, 1).with(|w| {
+        let third = (0..60).map(|v| Some(f64::from(v) / 3.0));
+        Rows::F64(third.collect()).of_nodes(w, "third", ColumnType::Float64);
+    });
+    let layers = ["count", "word", "third"].map(of_column);
+    let made = m.asked(&[1], |request| {
+        let request = &Request {
+            layers: &layers,
+            label: Some(&label),
+            ..*request
+        };
+        let memory = Memory::unlimited();
+        let plan = Plan::new(request, &memory, 1).unwrap();
+        let mut sink = Mem::new(Vec::new());
+        build(request, &memory, &plan, &mut sink, None::<&mut Mem>).unwrap();
+        sink.into_inner()
+    });
+    assert_eq!(digest(made), 0x2B91_8711_CF6C_F5F6);
+}
+
+/// What is stored for one graph is not taken for another, and an error gives its cause.
+#[test]
+fn the_lists_of_another_graph_are_refused() {
+    let of = |n| Mapped::new(Graph::new(n, false, &random(50, 90, 2)), None, &small());
+    let (m, other) = (of(50), of(51));
+    let memory = Memory::unlimited();
+    let error = other.asked(&[1], |other| {
+        m.asked(&[1], |request| {
+            let request = &Request {
+                lists: other.lists,
+                ..*request
+            };
+            Plan::new(request, &memory, 1).unwrap_err()
+        })
+    });
+    let said = error.to_string();
+    assert!(said.contains("of another graph"), "{said}");
+    let none = Memory::from(Arc::new(Budget::new(0)));
+    let refused = m.asked(&[1], |request| Plan::new(request, &none, 1).unwrap_err());
+    let broken = BuildError::from(open(vec![0; 200]).unwrap_err());
+    for e in [&error, &refused, &broken] {
+        assert!(std::error::Error::source(e).is_some(), "{e:?}");
+    }
+    assert!(std::error::Error::source(&BuildError::Stopped).is_none());
 }
 
 /// Two graphs with a node a little above the middle of its group, or of the highest point of one. Its
@@ -653,8 +706,22 @@ fn a_build_stays_within_its_plan_and_its_budget() {
                     assert_eq!(ledger.used(), 0, "{what}");
                     let tight = budget < u64::MAX;
                     assert_eq!([plan.ranges > 1, scratch.len() > 0], [tight; 2], "{what}");
+                    if tight {
+                        let none = build(
+                            request,
+                            &memory,
+                            &plan,
+                            &mut Mem::new(vec![]),
+                            None::<&mut Mem>,
+                        );
+                        let said = none.unwrap_err().to_string();
+                        assert!(said.contains("none is given"), "{said}: {what}");
+                    }
                     assert!(scratch.len() <= plan.scratch, "{}: {what}", scratch.len());
-                    // And no plan asks for much more than the build takes.
+                    // And no plan asks for much more than the build takes. The bounds are the
+                    // largest of these ratios, rounded up: a plan that counts twice the links, the
+                    // threads or what waits passes the first, and one that counts twice the runs,
+                    // the columns or the outer rows of the scratch space the second.
                     assert!(
                         2 * plan.peak() <= 3 * ledger.peak(),
                         "{}: {what}",
@@ -672,6 +739,12 @@ fn a_build_stays_within_its_plan_and_its_budget() {
     }
 }
 
+/// The stage of the links.
+fn links(plan: &mut Plan) -> &mut Stage {
+    let mut stages = plan.stages.iter_mut();
+    stages.find(|stage| stage.name == "links").unwrap()
+}
+
 /// A community may be one leaf, at any size: here a star. Its build stays in the least budget,
 /// its tiles leave out no node and none has more bytes than a tile can have
 /// (`docs/spec/egmap.md` § 3), and its name is that of the hub. A builder that gives a thread a
@@ -679,18 +752,24 @@ fn a_build_stays_within_its_plan_and_its_budget() {
 #[test]
 fn a_leaf_of_any_size_is_built_within_the_plan() {
     let n = tier().pick(100_001, 100_001, 1_000_001);
-    // On a directed graph no list is long, but the row of the hub is: no node is named so often.
-    for directed in [false, true] {
+    // On the directed graph each list has one entry, and the hub is in all of them: its row holds
+    // all that the lists do. With so many nodes, on one thread, it is what the least budget is for,
+    // and the part of the links is that row: 8 bytes a neighbour, of which a file without the
+    // statistics of its lists may have as many as nodes, and one more; and its start, its end and
+    // their number.
+    for (directed, n, workers) in [(false, n, 4), (true, 3 * n, 1)] {
         let star: Vec<_> = (1..n)
             .map(|v| if directed { (v, 0, 1) } else { (0, v, 1) })
             .collect();
         let m = Mapped::new(Graph::new(n, directed, &star), None, &MapOptions::default());
         let file = m.asked(&[1], |request| {
-            let ledger = Arc::new(Budget::new(least(request, 4)));
+            let ledger = Arc::new(Budget::new(least(request, workers)));
             let memory = Memory::from(ledger.clone());
-            let plan = Plan::new(request, &memory, 4).unwrap();
+            let mut plan = Plan::new(request, &memory, workers).unwrap();
+            let row = 8 * u64::from(n + 1) + 20;
+            assert!(!directed || links(&mut plan).part == row, "{row}: {plan:?}");
             let (mut sink, mut scratch) = (Mem::new(vec![]), Mem::new(vec![]));
-            let made = par::with_threads(NonZeroUsize::new(4).unwrap(), || {
+            let made = par::with_threads(NonZeroUsize::new(workers).unwrap(), || {
                 build(request, &memory, &plan, &mut sink, Some(&mut scratch))
             });
             made.unwrap().unwrap();
@@ -720,9 +799,12 @@ fn faulty<S: ByteSource + Sync>(
     faults: &Arc<Faults>,
 ) -> (Result<Vec<LeftOut>, BuildError>, Vec<u8>) {
     let memory = Memory::unlimited();
-    let mut plan = Plan::new(request, &memory, 1).unwrap();
+    let mut plan = match Plan::new(request, &memory, 1) {
+        Ok(plan) => plan,
+        Err(e) => return (Err(e), Vec::new()),
+    };
     plan.scratch = u64::MAX;
-    plan.stages[1].part = 5000;
+    links(&mut plan).part = 5000;
     let [mut sink, mut scratch] =
         [0; 2].map(|_| Faulty::sharing(Mem::new(Vec::new()), Arc::clone(faults)));
     let made = build(request, &memory, &plan, &mut sink, Some(&mut scratch));
@@ -734,20 +816,28 @@ fn faulty<S: ByteSource + Sync>(
 #[test]
 fn a_stop_or_a_failure_at_any_point_leaves_no_map() {
     let m = Mapped::new(Graph::new(60, true, &random(60, 150, 5)), None, &small());
+    let (m, label) = (colourful(m, 1), by("word", 1));
     let which = &[4, 1][..];
-    let (whole, _) = m.map(which, &Memory::unlimited());
+    let layers = ["count", "word"].map(of_column);
+    let asked = |stop: &(dyn Fn() -> bool + Sync), faults: &Arc<Faults>| {
+        m.asked(which, |request| {
+            let request = Request {
+                layers: &layers,
+                label: Some(&label),
+                stop,
+                ..*request
+            };
+            faulty(&request, faults)
+        })
+    };
+    let whole = asked(&|| false, &Faults::new(FaultPlan::NONE)).1;
+    assert!(open(whole.clone()).unwrap().metadata().layers.len() == 2);
 
     let asks = AtomicU64::new(0);
     let never = AtomicU64::new(u64::MAX);
     let stopped = |at: &AtomicU64| {
-        m.asked(which, |request| {
-            let stop = || asks.fetch_add(1, Relaxed) >= at.load(Relaxed);
-            let request = Request {
-                stop: &stop,
-                ..*request
-            };
-            faulty(&request, &Faults::new(FaultPlan::NONE))
-        })
+        let stop = || asks.fetch_add(1, Relaxed) >= at.load(Relaxed);
+        asked(&stop, &Faults::new(FaultPlan::NONE))
     };
     assert!(stopped(&never).1 == whole);
     let all = asks.load(Relaxed);
@@ -761,11 +851,11 @@ fn a_stop_or_a_failure_at_any_point_leaves_no_map() {
     }
 
     let clean = Faults::new(FaultPlan::NONE);
-    assert!(m.asked(which, |request| faulty(request, &clean)).1 == whole);
+    assert!(asked(&|| false, &clean).1 == whole);
     assert!(clean.ops() > 50, "{} operations", clean.ops());
     for k in 0..clean.ops() {
         let faults = Faults::new(FaultPlan::at(k));
-        let (made, left) = m.asked(which, |request| faulty(request, &faults));
+        let (made, left) = asked(&|| false, &faults);
         let failed = matches!(
             made,
             Err(BuildError::Map(EgmapError::Write(_) | EgmapError::Read(_)))
@@ -850,7 +940,7 @@ fn a_measure_with_a_sum_past_its_type_is_left_out_and_named() {
         let m = Mapped::new(Graph::new(n, true, rows), Some(partition), &o);
         let (with, left) = m.map(&[3, 4], &Memory::unlimited());
         let named = [LeftOut {
-            counted: m.counted[3].clone(),
+            what: Asked::Measure(m.counted[3].clone()),
             why: "a sum of it is past its type",
         }];
         assert_eq!(left, named, "{name}");
@@ -859,11 +949,37 @@ fn a_measure_with_a_sum_past_its_type_is_left_out_and_named() {
     }
 }
 
+/// The layer of the column `name` of the nodes.
+fn of_column(name: &str) -> Layer<'_> {
+    Layer {
+        title: name,
+        unit: None,
+        from: LayerFrom::Column(name),
+    }
+}
+
+/// `m` with a column of numbers, `count`, and one of 40 texts, `word`, whose `k` most common ones
+/// are stored for each region. Each ninth node has no value.
+fn colourful(m: Mapped, k: u32) -> Mapped {
+    let n = m.graph.n;
+    let count = |v: u32| (v % 9 > 0).then(|| i64::from(v));
+    let word = |v: u32| (v % 9 > 0).then(|| format!("a word {}", v % 40));
+    let m = m.with(|w| {
+        Rows::I64((0..n).map(count).collect()).of_nodes(w, "count", ColumnType::Int64);
+        Rows::Text((0..n).map(word).collect()).of_nodes(w, "word", TEXT);
+    });
+    m.summed_up("word", k)
+}
+
 /// An unlimited ledger that keeps the peaks of each stage of a build, by what the plan counts
 /// each purpose in: the state, the threads, what the budget cuts, and the directory of the tiles.
 /// A stage starts with an array of its own.
 #[derive(Default)]
-struct Stages(Mutex<(usize, [u64; 4], [[u64; 4]; 5])>);
+struct Stages {
+    held: Mutex<(usize, [u64; 4], [[u64; 4]; 7])>,
+    /// Whether its arrays are of whole pages.
+    paged: bool,
+}
 
 fn counted_in(purpose: &str) -> usize {
     match purpose {
@@ -888,12 +1004,14 @@ impl MemoryAccountant for Stages {
         _: MemoryKind,
         bytes: u64,
     ) -> Result<(), InsufficientBudget> {
-        let (stage, held, peaks) = &mut *self.0.lock().unwrap();
+        let (stage, held, peaks) = &mut *self.held.lock().unwrap();
         *stage = match purpose {
-            "map events" | "map degrees" => 1,
-            "map matrix" => 2,
-            "map discs" => 3,
-            "map tile pairs" => 4,
+            "map layer regions" | "map layer bars" => 1,
+            "map events" | "map degrees" => 2,
+            "map matrix" => 3,
+            "map discs" => 4,
+            "map tile pairs" => 5,
+            "map metadata" => 6,
             _ => *stage,
         };
         held[counted_in(purpose)] += bytes;
@@ -904,11 +1022,19 @@ impl MemoryAccountant for Stages {
     }
 
     fn release(&self, purpose: &'static str, _: MemoryKind, bytes: u64) {
-        self.0.lock().unwrap().1[counted_in(purpose)] -= bytes;
+        self.held.lock().unwrap().1[counted_in(purpose)] -= bytes;
     }
 
     fn available(&self) -> u64 {
         u64::MAX
+    }
+
+    fn pages(&self) -> Pages {
+        if self.paged {
+            everygraph_io::PAGES
+        } else {
+            Pages::HEAP
+        }
     }
 }
 
@@ -919,6 +1045,7 @@ impl MemoryAccountant for Stages {
 /// the matrix, which is more than the table of the tree only under a parent of thousands of
 /// children. What the plan has for the stored sibling graph is there up to two bytes a region more
 /// than its index takes.
+/// Where each array is of whole pages, the plan has room for these.
 #[test]
 fn each_stage_holds_what_the_plan_says() {
     let n = 4_100;
@@ -928,36 +1055,54 @@ fn each_stage_holds_what_the_plan_says() {
             let o = MapOptions { leaf, ..small() };
             let m = Mapped::new(Graph::new(n, directed, &rows), partition.clone(), &o);
             let which = if directed { &[4, 2, 1][..] } else { &[1, 2] };
-            let ledger = Arc::new(Stages::default());
-            let (plan, map) = m.asked(which, |request| {
-                let memory = Memory::new(ledger.clone());
-                let plan = Plan::new(request, &memory, 1).unwrap();
-                let mut sink = Mem::new(Vec::new());
-                build(request, &memory, &plan, &mut sink, None::<&mut Mem>).unwrap();
-                (plan, sink.into_inner())
-            });
-            let map = open(map).unwrap();
-            let regions = map.info().regions;
-            // Three bytes for a length, and one for each 7 bits of the step to an id, of which
-            // the zooms have a third of 4^17; and one segment and a half.
-            let steps = (0..9).map(|k| plan.tiles.min(((1_u64 << 34) / 3) >> (7 * k)));
-            let directory = 3 * plan.tiles + steps.sum::<u64>() + (3 << 19);
-            assert!(map.tile_count() <= plan.tiles, "{} tiles", plan.tiles);
-            // The plan takes each region for a leaf, of which there is a list of 4 bytes each.
-            let parents = read_array(&map, "regions.parent");
-            let parents: BTreeSet<&[u8; 4]> = parents.as_chunks().0.iter().collect();
-            let no_leaves = 4 * parents.len() as u64;
-            let peaks = ledger.0.lock().unwrap().2;
-            for (stage, held) in plan.stages.iter().zip(peaks) {
-                let what = format!("{regions} regions, directed {directed}: {held:?}, {stage:?}");
-                let of_tiles = if stage.name == "tiles" { directory } else { 0 };
-                let state = stage.state - of_tiles;
-                let planned = [state, stage.workers, stage.part, of_tiles];
-                assert!(held.iter().zip(planned).all(|(&h, p)| h <= p), "{what}");
-                // A byte a region, or an eighth of one a node, too many or too few fails in one of
-                // the two trees.
-                let spare = held[0] + no_leaves..held[0] + no_leaves + u64::from(n / 8);
-                assert!(spare.contains(&planned[0]), "{what}: {spare:?}");
+            // Of the first the statistics are the most of its stage, and of the second the bars;
+            // the names are found in more than the order takes, and in less.
+            let label = by("word", if directed { 1 } else { 20 });
+            let m = colourful(m, label.k);
+            // Without numbers the bars are the most of the first tree too.
+            let layers = &["word", "count"].map(of_column)[..if directed { 1 } else { 2 }];
+            for paged in [false, true] {
+                let ledger = Arc::new(Stages {
+                    paged,
+                    ..Stages::default()
+                });
+                let (plan, map) = m.asked(which, |request| {
+                    let request = &Request {
+                        layers,
+                        label: Some(&label),
+                        ..*request
+                    };
+                    let memory = Memory::new(ledger.clone());
+                    let plan = Plan::new(request, &memory, 3).unwrap();
+                    let mut sink = Mem::new(Vec::new());
+                    build(request, &memory, &plan, &mut sink, None::<&mut Mem>).unwrap();
+                    (plan, sink.into_inner())
+                });
+                let map = open(map).unwrap();
+                let regions = map.info().regions;
+                // Three bytes for a length, and one for each 7 bits of the step to an id, of which
+                // the zooms have a third of 4^17; and one segment and a half.
+                let steps = (0..9).map(|k| plan.tiles.min(((1_u64 << 34) / 3) >> (7 * k)));
+                let directory = 3 * plan.tiles + steps.sum::<u64>() + (3 << 19);
+                assert!(map.tile_count() <= plan.tiles, "{} tiles", plan.tiles);
+                // The plan takes each region for a leaf, of which there is a list of 4 bytes each.
+                let parents = read_array(&map, "regions.parent");
+                let parents: BTreeSet<&[u8; 4]> = parents.as_chunks().0.iter().collect();
+                let no_leaves = 4 * parents.len() as u64;
+                let peaks = ledger.held.lock().unwrap().2;
+                for (stage, held) in plan.stages.iter().zip(peaks) {
+                    let what =
+                        format!("{regions} regions, directed {directed}: {held:?}, {stage:?}");
+                    let has_tiles = ["tiles", "metadata"].contains(&stage.name);
+                    let of_tiles = if has_tiles { directory } else { 0 };
+                    let state = stage.state - of_tiles;
+                    let planned = [state, stage.workers, stage.part, of_tiles];
+                    assert!(held.iter().zip(planned).all(|(&h, p)| h <= p), "{what}");
+                    // A byte a region, or an eighth of one a node, too many or too few fails in one of
+                    // the two trees.
+                    let spare = held[0] + no_leaves..held[0] + no_leaves + u64::from(n / 8);
+                    assert!(paged || spare.contains(&planned[0]), "{what}: {spare:?}");
+                }
             }
         }
     }

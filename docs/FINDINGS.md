@@ -817,6 +817,57 @@ Exploratory; record: `3ee50142d:docs/FINDINGS.md`, sections M1-05 to M1-12 and M
   layout 69.6 s with 17.7 GiB, tiles 244.5 s with 29.1 GiB, 847,925 tiles of 6.84 GB. #1034
   measures the product.
 
+### The bytes of a map
+
+The maps of the builder, with its default options, one node a name of its number, or for
+wiki-clickstream the title of its page. Counts (`map_bench` of `everygraph-map`).
+
+- **The level of the gzip is 9.** Against 6, the default of zlib, a map is 5.5 to 13.3 % smaller,
+  for 40 to 57 % more instructions of its build. To check the whole file takes the same
+  instructions within 0.6 %, so a reader pays nothing. The levels 7 and 8 save at most 0.8 %.
+
+  | Graph | Level 6 | Level 9 | Smaller | Instructions of the build |
+  |---|--:|--:|--:|--:|
+  | roadNet-CA | 111.6 MB | 96.7 MB | 13.3 % | 144 → 208 G |
+  | web-google | 67.4 MB | 63.7 MB | 5.5 % | 86 → 134 G |
+  | wiki-clickstream, names as text | 37.4 MB | 34.2 MB | 8.6 % | 42 → 64 G |
+  | com-livejournal | 410.4 MB | 371.6 MB | 9.5 % | 452 → 633 G |
+  | com-orkut | 742.8 MB | 682.7 MB | 8.1 % | 541 → 800 G |
+
+- **A measure is 1.5 to 1.9 % of a map.** The one of com-livejournal, the pairs, takes 66.7 MB in
+  its arrays and 7.1 MB in the file; that of com-orkut 68.9 and 10.2 MB. Most of it is the amounts
+  from each region to those around it, 7.3 M and 7.9 M of them. Without these it is 8.1 and 5.7 MB
+  before compression, beside the 6.6 MB by arithmetic of
+  [ADR 0037](adr/0037-what-a-map-says-of-its-data.md) for com-livejournal.
+- **The pairs of siblings with a link between them are 539,217** on com-livejournal and 399,893 on
+  com-orkut, for 236,624 and 158,555 regions.
+
+### The work of a map
+
+- **The labels, the links and the tiles are the long stages:** the labels on com-livejournal, the
+  links on com-orkut. The seconds of each stage, the median of three runs in turn (exploratory: a
+  build was up to 28 % from the median on one thread, 9 % on eight).
+  The map has one measure, the pairs, and no other layer. The check of the whole file uses one
+  thread, for 11.4 s and 17.9 s.
+
+  | Graph | Threads | Order | Links | Measures | Labels | Tiles and directory | Whole build |
+  |---|--:|--:|--:|--:|--:|--:|--:|
+  | com-livejournal | 1 | 1.1 | 23.5 | 0.7 | 47.5 | 26.8 | 99.8 |
+  | com-livejournal | 8 | 0.6 | 8.7 | 0.3 | 16.1 | 9.8 | 35.5 |
+  | com-orkut | 1 | 0.9 | 47.7 | 0.4 | 22.9 | 20.4 | 91.8 |
+  | com-orkut | 8 | 0.6 | 27.2 | 0.2 | 10.3 | 6.4 | 41.7 |
+
+- **Two shorter ways for the labels gave nothing.** A node that has its name, or never gets one,
+  can leave the list that each quarter of a zoom goes through; and a search can stop where a node
+  has no quarter left. On com-livejournal the first looks at 186 M nodes in place of 244 M. The
+  instructions of the build stay within 0.03 % with either (634.8, 634.9 and 634.8 G), so neither is
+  there. The work is in the search for the names around a node that may have its own: 13 % of the
+  cycles on one thread, where the gzip of the tiles takes about a third.
+- **The curve of the tiles is followed from a quarter to its quarters,** not from the top for each
+  tile: 732 to 635 G instructions on com-livejournal, for the same bytes.
+- **Nothing was tried for the check.** 27 % of its cycles are the gzip of what it reads, and no
+  other part has more than 11 %.
+
 ### Small graphs
 
 The rules of [ADR 0017](adr/0017-layout-disc-packing.md) for a leaf and for the turn of a group,
