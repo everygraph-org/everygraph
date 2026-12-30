@@ -347,6 +347,24 @@ each run. Papers and scripts have no browser. Its page in `preview/` comes first
 
 ---
 
+# The address of a map that is served
+
+`everygraph open` and `m.show()` serve a map at `http://127.0.0.1:7461/SECRET/`: 128 random bits,
+others at each start (M11 of [`preview/map.md`](preview/map.md)).
+
+- **Why:** 127.0.0.1 is one place for all who use a computer, and a server that people reach with
+  `ssh -L` has several. A map has every identifier of its graph.
+- **All that is not under the secret is one 404,** also the root: the answer does not say that there
+  is a map.
+- **In the path,** not after a `?` as in Jupyter, and not in a cookie: the page asks for the map
+  beside itself, so its code knows nothing of the secret. The page sends no `Referer`, so a link out
+  of it does not say the address.
+- **The browser is started with another address, which leads to the page once** and is then a 404 too:
+  the other users of a computer can list the arguments of a program, and a browser has its own until
+  it ends. A file that leads there, as in Jupyter, is not read by a browser that sees no temporary
+  files, as the packaged ones of some systems.
+- **The address has a line of its own,** for it is 55 characters long.
+
 # What a call does to the graph's file
 
 - **A result is kept in the graph's file, and that is the default.** Who asks twice waits once.

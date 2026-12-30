@@ -17,6 +17,12 @@ everygraph-format = { path = "../everygraph-format" }
 everygraph-ingest = { path = "../everygraph-ingest", features = ["native"] }
 everygraph-io = { path = "../everygraph-io", features = ["tables"] }
 everygraph-kernels = { path = "../everygraph-kernels" }
+everygraph-map = { path = "../everygraph-map" }
+# The system's random source, for the secret in the address of a map that is served.
+getrandom = { version = "0.4", features = ["std"] }
+# The head of a request to the server of a map: untrusted bytes, read by the parser that hyper
+# has too.
+httparse = "1.10"
 # The host reads the engine's documents back: `float_roundtrip` reads each float exactly,
 # so a document keeps the engine's figures byte for byte.
 serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }

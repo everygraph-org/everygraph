@@ -604,7 +604,10 @@ dependencies = [
  "everygraph-ingest",
  "everygraph-io",
  "everygraph-kernels",
+ "everygraph-map",
  "everygraph-oracle",
+ "getrandom 0.4.3",
+ "httparse",
  "serde_json",
 ]
 

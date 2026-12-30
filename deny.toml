@@ -84,8 +84,9 @@ deny = [
     # through ahash (at run time, or at build time through const-random on wasm32),
     # which no result of ours reads. ahash and const-random are allowed there only.
     { crate = "rand", wrappers = ["proptest"], reason = "use everygraph_core::rng" },
-    # `jsonschema` (the CLI tests' schema check) seeds its hash tables the same way.
-    { crate = "getrandom", wrappers = ["rand_core", "ring", "ahash", "const-random-macro", "referencing", "jsonschema-value", "jsonschema"], reason = "use everygraph_core::rng" },
+    # `jsonschema` (the CLI tests' schema check) seeds its hash tables the same way. The host
+    # draws the secret in the address of a served map: nobody may foretell it, so it has no key.
+    { crate = "getrandom", wrappers = ["everygraph-host", "rand_core", "ring", "ahash", "const-random-macro", "referencing", "jsonschema-value", "jsonschema"], reason = "use everygraph_core::rng" },
     # parquet (the `--out` tables) and `jsonschema` (the CLI tests' schema check) hash the
     # same way.
     { crate = "ahash", wrappers = ["arrow-array", "arrow-select", "parquet", "jsonschema", "jsonschema-value", "referencing"], reason = "use everygraph_core::rng; std's HashMap for our own maps" },

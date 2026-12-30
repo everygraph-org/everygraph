@@ -1,0 +1,478 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The server of `everygraph open` and `Map.show()`: one map and the page that shows it, for the
+//! browser on this computer.
+//!
+//! A map has every identifier of its graph, so nothing else may read it:
+//!
+//! - **The socket is on 127.0.0.1**, which no other computer reaches.
+//! - **Every path starts with a secret,** made at each start: another user of this computer reaches
+//!   127.0.0.1 too, and knows the address only from who has it. It is in the path, so the page's
+//!   request for the map has it with no code there, and `Referrer-Policy` keeps it from what a link
+//!   leads to.
+//! - **A browser is started with another address, which leads to the page once.** The other users of
+//!   this computer can list the arguments of a program, and a browser has them until it ends.
+//! - **Two paths have an answer, the page and the map.** They are compared as they are written and
+//!   never become the name of a file: the map is a file that was open before the first request.
+//! - **A request names this computer as its `Host`.** A site that points a name of its own to
+//!   127.0.0.1 (DNS rebinding) sends that name.
+//! - **A page of another origin gets nothing.** Its `Origin` is not this server, or `Sec-Fetch-Site`
+//!   says where it comes from; and no answer has a header that lets another origin read it.
+//! - **The page asks no other server** for anything, and no page can frame it (its
+//!   `Content-Security-Policy`).
+//!
+//! All that is refused has one answer, a 404 that says nothing of why.
+//!
+//! Ranges, `ETag` and `Content-Range` are those of RFC 9110. A connection has a thread, of which
+//! there are at most `CONNECTIONS`, and holds the head of a request and one piece of the map.
+
+mod browser;
+
+use std::fmt;
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::ops::Range;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread;
+use std::time::{Duration, UNIX_EPOCH};
+
+use everygraph_core::{ByteSource, widen};
+use everygraph_io::FileSource;
+
+pub use browser::browse;
+
+/// The page: `viewer/dist/viewer.html`, which `viewer/check.sh page` writes here.
+const PAGE: &str = include_str!("viewer.html");
+/// The path of the map after the secret, which says nothing of its file. That of the page is empty.
+const MAP: &str = "map.egmap";
+/// The page with the map that it shows: where a request for the page alone is sent.
+const SHOWN: &str = "?map=map.egmap";
+
+/// The port that is tried first, and how many after it.
+const PORT: u16 = 7461;
+const PORTS: u16 = 100;
+
+/// Connections at once, more than all windows of a browser open to one server. One more is closed.
+const CONNECTIONS: usize = 64;
+/// The bytes of the head of a request, and its headers, at the most.
+const HEAD: usize = 16 << 10;
+const HEADERS: usize = 64;
+/// The bytes of a map that are read at once.
+const PIECE: usize = 64 << 10;
+/// How long a connection may send nothing, or take nothing.
+const IDLE: Duration = Duration::from_secs(60);
+
+/// What every answer says. The page has its code, its styles and its fonts in itself, and makes its
+/// worker and its figures from them; it reads the map from here.
+const ALWAYS: &str = "Cache-Control: no-store\r\n\
+    Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; \
+    style-src 'unsafe-inline'; font-src data:; img-src blob: data:; worker-src blob:; \
+    connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\n\
+    Cross-Origin-Opener-Policy: same-origin\r\n\
+    Cross-Origin-Resource-Policy: same-origin\r\n\
+    Referrer-Policy: no-referrer\r\n\
+    X-Content-Type-Options: nosniff\r\n";
+
+/// A map that is served on this computer.
+#[derive(Debug)]
+pub struct Server {
+    listener: TcpListener,
+    address: SocketAddr,
+    map: Arc<Map>,
+}
+
+/// What a path starts with: 128 bits of the system's random source, as 32 digits.
+struct Secret(String);
+
+impl Secret {
+    fn new() -> io::Result<Self> {
+        let mut bits = [0; 16];
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "a secret that can be made again is none, and no result depends on it"
+        )]
+        getrandom::fill(&mut bits)?;
+        Ok(Self(format!("{:032x}", u128::from_ne_bytes(bits))))
+    }
+
+    /// What `path` has after this secret; `None` for another path. It compares every byte, so its
+    /// time does not tell how many are right.
+    fn within<'p>(&self, path: &'p str) -> Option<&'p str> {
+        let (said, rest) = path.strip_prefix('/')?.split_once('/')?;
+        let differs = said
+            .bytes()
+            .zip(self.0.bytes())
+            .fold(0, |d, (a, b)| d | (a ^ b));
+        (said.len() == self.0.len() && differs == 0).then_some(rest)
+    }
+}
+
+/// It is in no log.
+impl fmt::Debug for Secret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Secret")
+    }
+}
+
+/// The file that is served, open since before the first request.
+#[derive(Debug)]
+struct Map {
+    secret: Secret,
+    /// What leads to the page once.
+    once: Mutex<Option<Secret>>,
+    file: FileSource,
+    /// Its length and the time of its last change: a page that was open on another map sees that
+    /// this is not the one.
+    tag: String,
+}
+
+impl Map {
+    fn once(&self) -> MutexGuard<'_, Option<Secret>> {
+        self.once.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether `path` is the address that leads to the page once, which it then no longer does.
+    fn leads_once(&self, path: &str) -> bool {
+        let is_it = |once: &mut Secret| once.within(path) == Some("");
+        self.once().take_if(is_it).is_some()
+    }
+}
+
+impl Server {
+    /// Takes a port of 127.0.0.1 for the map in `file`: 7461, or the next that is free.
+    ///
+    /// # Errors
+    ///
+    /// The file cannot be read; no port of this computer can be taken; the system gives no random
+    /// bits.
+    pub fn new(file: File) -> io::Result<Self> {
+        let changed = file.metadata()?.modified()?;
+        let since = changed.duration_since(UNIX_EPOCH).unwrap_or_default();
+        let file = FileSource::from_file(file)?;
+        let tag = format!("\"{:x}-{:x}\"", file.len(), since.as_nanos());
+        let listener = listen(PORT..PORT + PORTS)?;
+        let address = listener.local_addr()?;
+        let secret = Secret::new()?;
+        let once = Mutex::default();
+        let map = Arc::new(Map {
+            secret,
+            once,
+            file,
+            tag,
+        });
+        Ok(Self {
+            listener,
+            address,
+            map,
+        })
+    }
+
+    /// The address of the page, secret and all: who has it can read the map.
+    #[must_use]
+    pub fn url(&self) -> String {
+        format!("http://{}/{}/", self.address, self.map.secret.0)
+    }
+
+    /// An address for the arguments of a program: it leads to the page once, and is then none. One
+    /// that was given before leads nowhere from now on.
+    ///
+    /// # Errors
+    ///
+    /// The system gives no random bits.
+    pub fn url_once(&self) -> io::Result<String> {
+        let secret = Secret::new()?;
+        let url = format!("http://{}/{}/", self.address, secret.0);
+        *self.map.once() = Some(secret);
+        Ok(url)
+    }
+
+    /// Its port.
+    #[must_use]
+    pub fn port(&self) -> u16 {
+        self.address.port()
+    }
+
+    /// Answers every request, until the process ends.
+    pub fn run(&self) -> ! {
+        let open = Arc::new(AtomicUsize::new(0));
+        loop {
+            let Ok((stream, _)) = self.listener.accept() else {
+                // The process has no room for another file: one that closes makes some.
+                thread::sleep(Duration::from_millis(50));
+                continue;
+            };
+            let turn = Turn::take(&open);
+            let map = Arc::clone(&self.map);
+            if let Some(turn) = turn {
+                let answers = move || {
+                    let _turn = turn;
+                    // A browser that goes away ends its connection, and nothing else.
+                    let _ = converse(&stream, &map);
+                };
+                let _ = thread::Builder::new().name("serve".into()).spawn(answers);
+            }
+        }
+    }
+}
+
+/// Listens on the first of `ports` that is free, or on any that is.
+fn listen(ports: Range<u16>) -> io::Result<TcpListener> {
+    let on = |port| TcpListener::bind((Ipv4Addr::LOCALHOST, port));
+    ports
+        .chain([0])
+        .map(on)
+        .find(Result::is_ok)
+        .unwrap_or_else(|| on(0))
+}
+
+/// A connection among those that are open.
+struct Turn(Arc<AtomicUsize>);
+
+impl Turn {
+    fn take(open: &Arc<AtomicUsize>) -> Option<Self> {
+        let turn = Self(Arc::clone(open));
+        (open.fetch_add(1, Ordering::Relaxed) < CONNECTIONS).then_some(turn)
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// Answers the requests of a connection one after the other, until one of the two ends it.
+fn converse(mut stream: &TcpStream, map: &Map) -> io::Result<()> {
+    stream.set_read_timeout(Some(IDLE))?;
+    stream.set_write_timeout(Some(IDLE))?;
+    stream.set_nodelay(true)?;
+    let mut held = [0; HEAD];
+    let mut len = 0;
+    loop {
+        let mut headers = [httparse::EMPTY_HEADER; HEADERS];
+        let mut request = httparse::Request::new(&mut headers);
+        match request.parse(&held[..len]) {
+            Ok(httparse::Status::Complete(end)) => {
+                let is_last = is_last(&request);
+                let with_body = request.method != Some("HEAD");
+                answer(&request, map).send(stream, map, with_body, is_last)?;
+                if is_last {
+                    return Ok(());
+                }
+                held.copy_within(end..len, 0);
+                len -= end;
+            }
+            Ok(httparse::Status::Partial) if len < HEAD => {
+                let more = stream.read(&mut held[len..])?;
+                if more == 0 {
+                    return Ok(());
+                }
+                len += more;
+            }
+            _ => return Answer::said("400 Bad Request").send(stream, map, true, true),
+        }
+    }
+}
+
+/// The value of the header `name`: `None` where it is not there, an error where it is there twice
+/// or is no text, for then two readers may take two values for it.
+fn header<'r>(request: &httparse::Request<'_, 'r>, name: &str) -> Result<Option<&'r str>, ()> {
+    let mut all = (request.headers.iter()).filter(|h| h.name.eq_ignore_ascii_case(name));
+    let first = all.next().map(|h| str::from_utf8(h.value)).transpose();
+    match all.next() {
+        None => first.map_err(drop),
+        Some(_) => Err(()),
+    }
+}
+
+/// Whether the connection ends after `request`: it says so, or its body, which nothing here asks
+/// for, would be read as the next one.
+fn is_last(request: &httparse::Request<'_, '_>) -> bool {
+    let goes_on = match header(request, "Connection") {
+        Ok(None) => true,
+        Ok(Some(value)) => !(value.split(',')).any(|of| of.trim().eq_ignore_ascii_case("close")),
+        Err(()) => false,
+    };
+    let has_body = |name| header(request, name) != Ok(None);
+    !goes_on
+        || request.version != Some(1)
+        || has_body("Content-Length")
+        || has_body("Transfer-Encoding")
+}
+
+/// What `request` gets: the page, the map, or the one answer of all that is refused.
+fn answer(request: &httparse::Request<'_, '_>, map: &Map) -> Answer {
+    let refused = || Answer::said("404 Not Found");
+    let asked = request.path.unwrap_or_default();
+    let Some(path) = map.secret.within(asked) else {
+        let is_asked = request.method == Some("GET") && is_from_here(request, false);
+        return match is_asked && map.leads_once(asked) {
+            true => Answer::said("302 Found").with("Location", &format!("/{}/", map.secret.0)),
+            false => refused(),
+        };
+    };
+    let reads = matches!(request.method, Some("GET" | "HEAD"));
+    if !reads || !is_from_here(request, path == MAP) {
+        return refused();
+    }
+    match path {
+        "" => Answer::said("302 Found").with("Location", SHOWN),
+        MAP => part(request, map),
+        page if page.starts_with('?') => {
+            Answer::of("200 OK", Body::Text(PAGE)).with("Content-Type", "text/html; charset=utf-8")
+        }
+        _ => refused(),
+    }
+}
+
+/// Whether `request` comes from this computer's own browser, and one for the map from the page of
+/// this server. The port of `Host` can be another, that of a tunnel (`ssh -L`): a site that lies
+/// about its address lies by its name.
+fn is_from_here(request: &httparse::Request<'_, '_>, for_map: bool) -> bool {
+    let Ok(Some(host)) = header(request, "Host") else {
+        return false;
+    };
+    let digits = |port: &str| port.bytes().all(|b| b.is_ascii_digit());
+    let name = match host.rsplit_once(':') {
+        Some((name, port)) if digits(port) => name,
+        _ => host,
+    };
+    let is_here = ["127.0.0.1", "localhost", "[::1]"];
+    let is_here = is_here.iter().any(|here| name.eq_ignore_ascii_case(here));
+    let is_own = match header(request, "Origin") {
+        Ok(None) => true,
+        Ok(Some(origin)) => origin.strip_prefix("http://") == Some(host),
+        Err(()) => false,
+    };
+    // A browser says so also of what sends no `Origin`: an image, a script, a frame.
+    let from = header(request, "Sec-Fetch-Site");
+    let is_asked_here = !for_map || matches!(from, Ok(None | Some("same-origin" | "none")));
+    is_here && is_own && is_asked_here
+}
+
+/// The map, or the part of it that `request` asks for.
+fn part(request: &httparse::Request<'_, '_>, map: &Map) -> Answer {
+    let len = map.file.len();
+    let of_this = matches!(header(request, "If-Range"), Ok(None))
+        || header(request, "If-Range") == Ok(Some(&map.tag));
+    let asked = header(request, "Range").ok().flatten();
+    let answer = match asked
+        .filter(|_| of_this)
+        .and_then(|asked| range(asked, len))
+    {
+        None => Answer::of("200 OK", Body::Map(0..len)),
+        Some(None) => {
+            return Answer::said("416 Range Not Satisfiable")
+                .with("Content-Range", &format!("bytes */{len}"));
+        }
+        Some(Some(part)) => {
+            let of = format!("bytes {}-{}/{len}", part.start, part.end - 1);
+            Answer::of("206 Partial Content", Body::Map(part)).with("Content-Range", &of)
+        }
+    };
+    answer
+        .with("Accept-Ranges", "bytes")
+        .with("ETag", &map.tag)
+        .with("Content-Type", "application/octet-stream")
+}
+
+/// The bytes that the value `asked` of a `Range` names in a file of `len` bytes: `None` where it is
+/// not one range of bytes, and the whole file is the answer; `Some(None)` where the file has none
+/// of them.
+fn range(asked: &str, len: u64) -> Option<Option<Range<u64>>> {
+    let (from, to) = asked.strip_prefix("bytes=")?.split_once('-')?;
+    let number = |text: &str| -> Option<u64> {
+        let digits = !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+        digits.then(|| text.parse().unwrap_or(u64::MAX))
+    };
+    let part = match (from, to) {
+        ("", last) => len.saturating_sub(number(last)?)..len,
+        (from, "") => number(from)?..len,
+        (from, to) => {
+            let (from, to) = (number(from)?, number(to)?);
+            if to < from {
+                return None;
+            }
+            from..to.saturating_add(1).min(len)
+        }
+    };
+    Some((part.start < part.end).then_some(part))
+}
+
+/// An answer: its status, the headers that are its own, and its body.
+struct Answer {
+    status: &'static str,
+    headers: String,
+    body: Body,
+}
+
+enum Body {
+    Text(&'static str),
+    Map(Range<u64>),
+}
+
+impl Answer {
+    fn of(status: &'static str, body: Body) -> Self {
+        let headers = String::new();
+        Self {
+            status,
+            headers,
+            body,
+        }
+    }
+
+    /// One that is its status and nothing of the map.
+    fn said(status: &'static str) -> Self {
+        Self::of(status, Body::Text(status)).with("Content-Type", "text/plain; charset=utf-8")
+    }
+
+    fn with(mut self, name: &str, value: &str) -> Self {
+        self.headers.extend([name, ": ", value, "\r\n"]);
+        self
+    }
+
+    /// Sends it, `with_body` unless the request was for the head alone.
+    fn send(
+        self,
+        mut stream: &TcpStream,
+        map: &Map,
+        with_body: bool,
+        is_last: bool,
+    ) -> io::Result<()> {
+        let len = match &self.body {
+            Body::Text(text) => widen(text.len()),
+            Body::Map(part) => part.end - part.start,
+        };
+        let connection = if is_last { "close" } else { "keep-alive" };
+        let (status, headers) = (self.status, self.headers);
+        stream.write_all(
+            format!(
+                "HTTP/1.1 {status}\r\n{ALWAYS}{headers}Content-Length: {len}\r\n\
+                 Connection: {connection}\r\n\r\n"
+            )
+            .as_bytes(),
+        )?;
+        match self.body {
+            _ if !with_body => Ok(()),
+            Body::Text(text) => stream.write_all(text.as_bytes()),
+            Body::Map(part) => copy(&map.file, part, stream),
+        }
+    }
+}
+
+/// Sends the bytes `part` of `file`, a piece at a time.
+fn copy(file: &FileSource, mut part: Range<u64>, mut stream: &TcpStream) -> io::Result<()> {
+    let mut piece = [0; PIECE];
+    while !part.is_empty() {
+        let len = piece
+            .len()
+            .min(usize::try_from(part.end - part.start).unwrap_or(PIECE));
+        file.read_at(part.start, &mut piece[..len])
+            .map_err(io::Error::other)?;
+        stream.write_all(&piece[..len])?;
+        part.start += widen(len);
+    }
+    Ok(())
+}

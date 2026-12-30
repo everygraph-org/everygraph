@@ -12,4 +12,5 @@ mod graph;
 mod headers;
 mod progress;
 mod render;
+mod serve;
 mod text;
