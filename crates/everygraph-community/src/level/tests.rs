@@ -667,6 +667,51 @@ fn commit_keeps_the_stronger_direction() {
     assert_eq!(done, (u64::MAX, 2));
 }
 
+/// Of the nodes that join one community at once, only as many as gain together, the largest gain
+/// first: two nodes of degree 2 of the cycle lose 2·2·2/20² = 0.02 between them.
+#[test]
+fn commit_holds_back_the_moves_that_lose_together() {
+    let alone: Vec<u32> = (0..10).collect();
+    let units = |gain: f64| Gain::of(gain).0;
+    let into_9 = |node: u32, gain: f64| (node, 9, node, units(gain));
+    for (gains, joined) in [
+        // One alone always goes.
+        (&[0.001][..], 1),
+        (&[0.001, 0.02], 2),
+        (&[0.001, 0.018], 1),
+        // Three lose 0.06 and four 0.12: here the third loses what two gain.
+        (&[0.009, 0.025, 0.025], 2),
+        (&[0.011, 0.025, 0.025], 3),
+        (&[0.03, 0.03, 0.031, 0.031], 4),
+    ] {
+        let moves = gains
+            .iter()
+            .zip(1..)
+            .map(|(&gain, node)| into_9(node, gain));
+        // A move elsewhere is not theirs to pay for.
+        let moves: Vec<_> = moves.chain([(7, 6, 7, units(0.001))]).collect();
+        let (comm, active, (gain, made)) = commit_case(&alone, &moves);
+        let mut kept: Vec<_> = moves[..gains.len()].to_vec();
+        kept.sort_by_key(|m| std::cmp::Reverse(m.3));
+        kept.truncate(joined);
+        let mut want = alone.clone();
+        want[7] = 6;
+        kept.iter().for_each(|m| want[m.2 as usize] = 9);
+        assert_eq!(comm, want, "{gains:?}");
+        assert_eq!(made, joined as u64 + 1, "{gains:?}");
+        let sum: u64 = kept.iter().map(|m| m.3).sum();
+        assert_eq!(gain, sum + units(0.001), "{gains:?}");
+        // Those held back look again.
+        for m in &moves {
+            assert_eq!(
+                active[m.2 as usize],
+                !(kept.contains(m) || m.2 == 7),
+                "{gains:?}"
+            );
+        }
+    }
+}
+
 /// The sub-rounds of local moving in the deterministic mode, as `(sub-round, node)`.
 fn moving_rounds(offsets: &[u64], targets: &[u32], weights: &[u64]) -> Vec<(usize, u32)> {
     let csr = Raw::new(offsets, targets).unwrap();

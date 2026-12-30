@@ -55,13 +55,19 @@
 //! direction whose moves gain more in total (on a tie, the moves to the smaller label)
 //! and cancels the others: such a node stays, stays active, and its gain does not
 //! count. Two singletons never swap either: one only joins the other if the other's
-//! label is smaller.
+//! label is smaller. Then, of the nodes that join one community at once, only as many as gain
+//! together do, the largest gain first: each counted the community without the others. Two that
+//! join lose `2·γ·c·m·m` of what they counted; an edge between them would give some of it back,
+//! and is not looked at.
 //!
 //! What this rests on and what it does not promise. The gains are fixed-point integers
 //! of at least 0 ([`Gain`]), added with saturation, so a pair's total does not depend on
 //! the order of its moves. A CPM gain has no bound: when both totals of a pair saturate,
 //! the tie falls to the label rule. Only cycles of two communities are prevented; longer
-//! cycles (`C` to `D` to `E` to `C`) are not. A node woken by a move that is then
+//! cycles (`C` to `D` to `E` to `C`) are not, nor a join into a community that the node which
+//! drew it leaves. So a sweep can still lose, as it can in the fast mode; a level that ends below
+//! its start is given up, and keeps the communities that it began with (`leiden::level`). A node
+//! woken by a move that is then
 //! cancelled stays woken: the cancelled node stays active, so its neighbourhood is looked
 //! at again either way. Local moving ends when a sweep gains a small share of what the first one
 //! gained, or after [`MAX_SWEEPS`], and a sweep may end with cancelled nodes still active.
