@@ -188,12 +188,6 @@ impl Progress for Checkpoint<'_> {
                     <= identified.stages.first().map_or(0, Stage::least),
             "what the ledger holds once the identifiers are collected is in its stage"
         );
-        // PROTOTYPE of #1226: only the stages to the count are certain here, and only they refuse.
-        let certain = identified.stages.iter().take(2).map(|s| s.bytes).max();
-        if everygraph_core::stage::fault(50) && certain <= Some(identified.budget) {
-            self.go_on_with(identified.budget, identified.threads);
-            return Ok(identified.threads);
-        }
         self.decided(identified)?;
         Ok(identified.threads)
     }

@@ -309,9 +309,8 @@ impl<'a, W: std::io::Write + Send> SectionWriters<'a, W> {
     ) -> Result<Set<'a, Sc::Source>, DictionaryError> {
         // One more write buffer at a time below (each section is sealed before the
         // next is made).
-        let of_buffers = self._buffers.as_ref().map_or(accountant, |b| b.of());
         let _buffer = Reservation::new(
-            of_buffers,
+            accountant,
             "id dictionary write buffers",
             widen(WRITE_BUFFER),
         )?;

@@ -40,10 +40,8 @@ impl Host {
 
     fn pages(self) -> Pages {
         fn rounding() -> Rounding {
-            // PROTOTYPE of #1226: a host whose small arrays have pages too.
-            let from = std::env::var("LAB_FROM").map_or(128 << 10, |n| n.parse().unwrap());
             Rounding {
-                from,
+                from: 128 << 10,
                 page: 4 << 10,
             }
         }
@@ -220,9 +218,7 @@ impl Case {
                 Names::Types => format!("{s} n{t}"),
                 Names::TypesOfRows(types) => {
                     let type_of = |node: u64| node * 7 % types;
-                    // PROTOTYPE of #1226: `LAB_TEXT` names the nodes with text.
-                    let n = std::env::var("LAB_TEXT").unwrap_or_default();
-                    format!("type{} {n}{s} type{} {n}{t}", type_of(s), type_of(t + row))
+                    format!("type{} {s} type{} {t}", type_of(s), type_of(t + row))
                 }
             };
             text.extend_from_slice((line + &columns(row)).as_bytes());
@@ -2660,6 +2656,3 @@ fn the_document_of_a_build_says_its_sample_its_regime_and_its_kept_phases() {
     assert_eq!(doc["estimate"]["output_bytes"], exact(output));
     assert!(served.peak_bytes() > held && served.peak_bytes() < refused.peak_bytes());
 }
-
-#[path = "../../../../lab/1226-one-declaration/watch.rs"]
-mod watch;

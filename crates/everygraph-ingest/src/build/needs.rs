@@ -32,10 +32,6 @@ use crate::ids::{
 };
 use crate::table::{BlockSizes, Column, EdgeTable, Edges, SAMPLED_ROWS, Say};
 use crate::text::{IdType, ReaderBytes, SAMPLED, SCRATCH_IN_MEMORY, sampled_blocks};
-use everygraph_core::stage::{at_most, elastic};
-
-#[path = "../../../../lab/1226-one-declaration/cut.rs"]
-pub(super) mod cut;
 
 /// The input as sampled before the build.
 #[derive(Clone, Debug)]
@@ -744,8 +740,6 @@ pub struct BuildNeeds {
     /// Adjacency entries the build writes: one item each, twice with the in-adjacency
     /// of a directed graph.
     pub entries: u64,
-    /// PROTOTYPE of #1226: the table of the stages of the out-adjacency.
-    pub table: Option<everygraph_core::stage::Table>,
 }
 
 impl BuildNeeds {
@@ -783,12 +777,6 @@ pub(super) fn tallies_bytes(blocks: u64, sets: u64, block: &BlockSizes) -> u64 {
     if blocks == 0 {
         return 0;
     }
-    let blocks = blocks
-        / if everygraph_core::stage::fault(25) {
-            2
-        } else {
-            1
-        };
     blocks
         .saturating_mul(block.tally)
         .saturating_add(sets.saturating_mul(block.problems))
@@ -833,21 +821,7 @@ pub(super) struct Shape {
     pub(super) cache_rows: bool,
 }
 
-/// PROTOTYPE of #1226: `rounding`, that the plan leaves out with the fault 32.
-pub(super) fn of_plan(rounding: Rounding) -> Rounding {
-    if everygraph_core::stage::fault(32) {
-        Rounding::NONE
-    } else {
-        rounding
-    }
-}
-
 impl Shape {
-    /// The digests of its blocks (`rows::Fingerprints`).
-    fn digests(&self) -> u64 {
-        self.rounding.block(self.blocks.saturating_mul(8))
-    }
-
     /// The blocks read at once on `threads` threads.
     fn sets(&self, threads: usize) -> u64 {
         widen(threads).min(self.blocks)
@@ -958,11 +932,7 @@ impl Known {
         let sections = set.sections().map(|(_, section)| section.len()).sum();
         Self::Kept {
             nodes: set.len().into(),
-            resident: if everygraph_core::stage::fault(30) {
-                set.resident_bytes() + page_tables(sections)
-            } else {
-                (set.resident_bytes() + page_tables(sections)).max(set.reserved_bytes())
-            },
+            resident: set.resident_bytes() + page_tables(sections),
             sections,
         }
     }
@@ -977,8 +947,6 @@ pub struct Identifiers<'a> {
     /// The sets built before, and the one that is made now; what is not here is as its sample
     /// says.
     pub(super) sets: &'a [Known],
-    /// The one that is made now.
-    pub(super) set: usize,
     pub(super) blocks: u64,
     pub(super) rows: u64,
     /// The rows from an identifier to itself.
@@ -1004,7 +972,7 @@ impl Identifiers<'_> {
     /// Which set of the dictionary is made now, from 0.
     #[must_use]
     pub fn set(&self) -> usize {
-        self.set
+        self.sets.len().saturating_sub(1)
     }
 
     /// Bytes free in the build's ledger now.
@@ -1212,7 +1180,7 @@ fn staged_in(
         block: sample.block,
         rows: sample.rows,
         node_rows: sample.node_rows,
-        rounding: of_plan(rounding),
+        rounding,
         cache_rows: TUNING.cache_rows,
     };
     // Before the read, the holders that grow with the nodes have no bound.
@@ -1240,7 +1208,6 @@ fn staged_in(
         0
     };
     let read = shape.sets(threads).saturating_mul(shape.set(0));
-    let (passes, blocks_read) = (working, read);
     let (read, working) = if known {
         // The blocks read are given back. The dictionary's working set is no less than
         // what the read takes on these threads, the blocks and what is collected beside
@@ -1272,7 +1239,6 @@ fn staged_in(
     );
     // The budget that admits the build held the sample or the plain copy first.
     let before = sample.before.least.saturating_add(copy);
-    let own_identifiers = identifiers.clone();
     if !known && before > identifiers.held(rounding) {
         identifiers.needs = [sample.before].into_iter().chain(in_memory(copy)).collect();
         identifiers.arrays = 0;
@@ -1321,7 +1287,6 @@ fn staged_in(
         tuning,
         held: Held {
             digests,
-            reader: sample.reader.header,
             scratch,
             tallies: 0,
             dictionary: resident,
@@ -1355,11 +1320,6 @@ fn staged_in(
         name => per_node(name, need.least),
     };
     let [of_filling, of_writing] = cut.beyond_cut(threads, ledger, mapped);
-    let of_spills = of_filling.iter().map(|&need| planned(need));
-    let of_spills = of_spills
-        .filter(|n| n.name == SPILLS)
-        .map(|n| n.least)
-        .sum();
     filling.needs.extend(of_filling.into_iter().map(planned));
     writing.needs.extend(of_writing.into_iter().map(planned));
     filling.arrays += FILLING_ARRAYS;
@@ -1367,22 +1327,6 @@ fn staged_in(
     for stage in &mut next {
         stage.needs = stage.needs.iter().copied().map(planned).collect();
     }
-    let at = cut::At {
-        threads,
-        cut: Holders {
-            spill: of_spills,
-            ..cut.holders(threads, ledger, mapped)
-        },
-        working: [passes.collecting, passes.building],
-        read: blocks_read,
-        building: building_files.unwrap_or(0),
-        mapped: [mapped; 2],
-        items: elastic(0).up_to(working_bytes),
-    };
-    let table = cut::Held::table(&cut, &at);
-    let old = [own_identifiers, counting, filling, writing];
-    cut::compare(&table, &old, rounding);
-    let [_, counting, filling, writing] = old;
     let stages = with_transposition([identifiers, counting, filling, writing], next, rounding);
     BuildNeeds {
         stages: stages.into(),
@@ -1392,7 +1336,6 @@ fn staged_in(
         } else {
             1
         }),
-        table: Some(if known { table } else { table.of_bounds() }),
     }
 }
 
@@ -1558,8 +1501,6 @@ pub enum MappedRows {
 pub(super) struct Held {
     /// The digests, and what the reader holds.
     pub(super) digests: u64,
-    /// Of `digests`, what the reader holds.
-    pub(super) reader: u64,
     /// Of `digests`, the scratch where that is held in memory.
     pub(super) scratch: Option<u64>,
     /// What the first pass held for the tallies, given back by the cut.
@@ -1632,8 +1573,8 @@ impl Cut<'_> {
         // these threads.
         let read = shape.sets(threads).saturating_mul(shape.set(0));
         let least = (read + self.working.collecting).max(self.working.building);
-        let works_in = (self.resources.ledger).saturating_sub(held.digests + held.tallies);
-        let working = least.min(works_in);
+        let working =
+            least.min((self.resources.ledger).saturating_sub(held.digests + held.tallies));
         let [identifiers, mut counting, mut filling, mut writing] = before(
             shape,
             sizes,
@@ -1658,21 +1599,6 @@ impl Cut<'_> {
         for (stage, arrays) in stages.iter_mut().zip([0, 0, FILLING_ARRAYS, 0]) {
             stage.arrays = arrays;
         }
-        let cut = self.holders(threads, ledger, mapped);
-        let at = cut::At {
-            threads,
-            cut,
-            working: [
-                self.working.collecting.min(works_in.saturating_sub(read)),
-                self.working.building.min(works_in),
-            ],
-            read: read.min(works_in),
-            building: held.scratch.unwrap_or(0),
-            mapped: [counted, mapped],
-            items: at_most(cut.items),
-        };
-        let table = cut::Held::table(self, &at);
-        cut::compare(&table, &stages, shape.rounding);
         let stages =
             with_transposition(stages, self.transposition(threads, ledger), shape.rounding);
         let items = self.lengths.items();
@@ -1684,7 +1610,6 @@ impl Cut<'_> {
             } else {
                 1
             }),
-            table: Some(table),
         }
     }
 
@@ -1893,7 +1818,6 @@ mod tests {
                 sets: &[Known::Collected(Collected::of_read(KeyLengths::uniform(
                     nodes, 8,
                 )))],
-                set: 0,
                 blocks,
                 rows,
                 loops: 0,

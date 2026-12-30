@@ -17,7 +17,6 @@ use xxhash_rust::xxh3::xxh3_64;
 
 use super::columns::FromRow;
 use super::layout::Lengths;
-use super::needs::cut::{Held, Pass, Stage};
 use super::needs::{Identifiers, Known, MappedRows, TALLIES, tallies_bytes};
 use super::types::{Found, Sets};
 use super::{BuildError, BuildPhase, GraphOptions, ONE, Progress, SelfLoops, buffer};
@@ -50,7 +49,6 @@ pub(super) struct TableKeys<'r, E: EdgeTable> {
     /// The kind of each set, once some identifiers were found not to fit it.
     kinds: OnceLock<Vec<KeyKind>>,
     progress: &'r dyn Progress,
-    held: &'r Stage,
 }
 
 impl<'r, E: EdgeTable> TableKeys<'r, E> {
@@ -59,12 +57,13 @@ impl<'r, E: EdgeTable> TableKeys<'r, E> {
         fingerprints: &'r Fingerprints,
         threads: NonZeroUsize,
         progress: &'r dyn Progress,
-        (held, memory): (&'r Stage, &Memory),
     ) -> Result<Self, MemoryError> {
         let blocks = fingerprints.blocks();
         let table = in_flight.table;
         let bytes = Self::tallies_on(threads, table, blocks);
-        let reserved = memory.reserve(TALLIES, MemoryKind::Anonymous, bytes)?;
+        let reserved = in_flight
+            .memory
+            .reserve(TALLIES, MemoryKind::Anonymous, bytes)?;
         Ok(Self {
             table,
             in_flight,
@@ -78,7 +77,6 @@ impl<'r, E: EdgeTable> TableKeys<'r, E> {
             read: table.columns(),
             kinds: OnceLock::new(),
             progress,
-            held,
         })
     }
 
@@ -94,7 +92,6 @@ impl<'r, E: EdgeTable> TableKeys<'r, E> {
         if self.read.types.is_none() {
             return Ok(Sets::of(&self.read, Vec::new()));
         }
-        self.held.enter(Pass::Reading);
         self.in_flight.fill()?;
         let found = Mutex::new(Found::default());
         par::with_threads(self.threads(), || {
@@ -159,13 +156,10 @@ impl<'r, E: EdgeTable> TableKeys<'r, E> {
 
     /// What the tallies of every block add up to.
     pub(super) fn summarize(self) -> Result<Counts, BuildError> {
-        let (tallies, held) = self
+        let (tallies, _held) = self
             .tallies
             .into_inner()
             .unwrap_or_else(PoisonError::into_inner);
-        if everygraph_core::stage::fault(21) {
-            std::mem::forget(held);
-        }
         self.table.summarize(tallies.into_tallies())
     }
 }
@@ -222,27 +216,20 @@ impl<E: EdgeTable> KeySource for SetKeys<'_, '_, E> {
 
     fn end(&self) {
         self.keys.in_flight.give_back();
-        self.keys.held.enter(Pass::Building);
-    }
-
-    fn reads(&self) {
-        self.keys.held.enter(Pass::Reading);
     }
 
     fn collected(&self, collected: &Collected) -> Result<(), DictionaryError> {
         let keys = self.keys;
         let mut sets = self.before.to_vec();
         sets.push(Known::Collected(*collected));
-        all_sets(self.set, &mut sets);
         let memory = &keys.in_flight.memory;
         let read = Identifiers {
             sets: &sets,
-            set: self.set,
             blocks: widen(keys.blocks),
             rows: keys.rows.load(Ordering::Relaxed),
             loops: keys.loops(),
             rounding: memory.pages().rounding(),
-            available: keys.held.available(),
+            available: memory.available(),
             threads: keys.threads(),
         };
         keys.go_on_with(keys.progress.identifiers(&read)?);
@@ -251,27 +238,6 @@ impl<E: EdgeTable> KeySource for SetKeys<'_, '_, E> {
 
     fn read_chunk(&self, chunk: usize, f: &mut Batches<'_>) -> Result<(), DictionaryError> {
         self.keys.read_chunk(chunk, (self.sets, self.set), f)
-    }
-}
-
-/// PROTOTYPE of #1226: what a run with the fault 40 finds of each set, which one with the fault 41
-/// says at its first checkpoint, as if one read had found it.
-fn all_sets(set: usize, sets: &mut Vec<Known>) {
-    static READ: Mutex<Vec<Known>> = Mutex::new(Vec::new());
-    let mut read = READ.lock().unwrap_or_else(PoisonError::into_inner);
-    if everygraph_core::stage::fault(40) {
-        read.truncate(set);
-        read.extend(sets.last());
-    }
-    if everygraph_core::stage::fault(41) {
-        sets.extend(read.iter().skip(set + 1));
-    }
-    if everygraph_core::stage::fault(42) {
-        let of = read.iter().skip(set + 1).map(|known| match known {
-            Known::Collected(keys) => Known::Collected(keys.counted_alone()),
-            Known::Kept { .. } => *known,
-        });
-        sets.extend(of);
     }
 }
 
@@ -429,18 +395,15 @@ const DIGESTS: &str = "block digests";
 impl Fingerprints {
     /// Of `blocks` blocks, none read yet, beside `scratch` bytes of scratch held in memory.
     pub(super) fn new(
-        held: &Stage,
+        memory: &Memory,
         blocks: usize,
         scratch: Option<u64>,
     ) -> Result<Self, MemoryError> {
-        let memory = held.at(Held::Scratch);
         Ok(Self {
             scratch: scratch
                 .map(|b| memory.reserve(SCRATCH_IN_MEMORY, MemoryKind::Anonymous, b))
                 .transpose()?,
-            digests: NodeArray::try_from_fn(held.at(Held::Digests), DIGESTS, blocks, |_| {
-                AtomicU64::new(0)
-            })?,
+            digests: NodeArray::try_from_fn(memory, DIGESTS, blocks, |_| AtomicU64::new(0))?,
         })
     }
 
@@ -468,7 +431,7 @@ impl Fingerprints {
     /// cannot be read.
     #[cfg(feature = "native")]
     pub(super) fn read(
-        held: &Stage,
+        memory: &Memory,
         file: &impl ByteSource,
         scratch: Option<u64>,
     ) -> Result<Self, BuildError> {
@@ -476,7 +439,7 @@ impl Fingerprints {
         let whole = file.len().is_multiple_of(widen(size_of::<u64>()));
         let blocks = usize::try_from(blocks).ok().filter(|_| whole);
         let blocks = blocks.ok_or(BuildError::InputChanged)?;
-        let read = Self::new(held, blocks, scratch)?;
+        let read = Self::new(memory, blocks, scratch)?;
         let mut piece = [0; 512 * size_of::<u64>()];
         for start in (0..blocks).step_by(512) {
             let piece = &mut piece[..size_of::<u64>() * (blocks - start).min(512)];
@@ -911,10 +874,9 @@ impl<'a, 'd, E: EdgeTable, D: ByteSource + Sync, T: FromRow> Rows<'a, 'd, E, D, 
         graph: GraphOptions,
         progress: &'a dyn Progress,
         threads: usize,
-        held: &Stage,
+        memory: &Memory,
         cache: Option<Cache>,
     ) -> Result<Self, MemoryError> {
-        let memory = held.at(Held::Blocks);
         let super::Input {
             table,
             dictionary,
@@ -934,12 +896,11 @@ impl<'a, 'd, E: EdgeTable, D: ByteSource + Sync, T: FromRow> Rows<'a, 'd, E, D, 
                 pieces,
                 widen(blocks),
                 memory.pages().rounding(),
-                held.available().saturating_sub(c.counts),
+                memory.available().saturating_sub(c.counts),
             )
         });
         let cache = match kept {
             Some(bytes) => {
-                let memory = held.at(Held::Rows);
                 let reservation = memory.reserve("mapped rows", MemoryKind::Anonymous, bytes)?;
                 Some(((0..blocks).map(|_| OnceLock::new()).collect(), reservation))
             }
@@ -1438,8 +1399,7 @@ mod tests {
             .collect();
         let mut bytes: Vec<u8> = digests.iter().flat_map(|d| d.to_le_bytes()).collect();
         let memory = Memory::unlimited();
-        let held = Stage::open(memory.clone());
-        let kept = Fingerprints::new(&held, digests.len(), None).unwrap();
+        let kept = Fingerprints::new(&memory, digests.len(), None).unwrap();
         for (kept, &digest) in kept.digests.iter().zip(&digests) {
             kept.store(digest, Ordering::Relaxed);
         }
@@ -1450,7 +1410,7 @@ mod tests {
         assert!(written == bytes);
         assert!(kept.read_at(kept.len() - 3, &mut [0; 4]).is_err());
 
-        let read = |bytes: &[u8]| Fingerprints::read(&held, &MemorySource::new(bytes), None);
+        let read = |bytes: &[u8]| Fingerprints::read(&memory, &MemorySource::new(bytes), None);
         let again = read(&bytes).unwrap();
         let again = again.digests.iter().map(|d| d.load(Ordering::Relaxed));
         assert!(again.eq(digests));

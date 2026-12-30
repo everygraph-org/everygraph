@@ -10,8 +10,6 @@
 //! not of the format, which a reader needs only to read.
 
 mod collect;
-#[path = "../../../../../lab/1226-one-declaration/forms/mod.rs"]
-mod forms;
 mod needs;
 mod phases;
 mod runs;
@@ -215,9 +213,6 @@ pub trait KeySource: Sync {
     /// its outcome: the memory it held can be given back.
     fn end(&self) {}
 
-    /// PROTOTYPE of #1226: called before what reads its keys takes any memory.
-    fn reads(&self) {}
-
     /// Called once every chunk is read and its distinct keys are collected, before
     /// their dictionary is built, with what the read found of them. Called once more,
     /// with what holds whatever the keys ([`Collected::sure`]), when the build then fails
@@ -408,7 +403,6 @@ pub fn build_set<'a, Sc: Scratch>(
     };
     loop {
         scratch.set_aside(0)?;
-        source.reads();
         let mut collector = Collector::new(column, kind, &options, accountant, scratch)?;
         collector.lower(lowercase);
         collector.leave_rooms()?;

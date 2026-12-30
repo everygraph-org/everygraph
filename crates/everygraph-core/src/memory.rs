@@ -69,8 +69,6 @@ use std::sync::Arc;
 
 mod budget;
 mod reserve;
-#[path = "../../../lab/1226-one-declaration/stage.rs"]
-pub mod stage;
 mod system;
 pub mod untracked;
 
@@ -296,19 +294,6 @@ pub trait MemoryAccountant: Send + Sync {
     /// are.
     fn pages(&self) -> Pages {
         Pages::HEAP
-    }
-
-    /// The memories of the `terms` of a stage that starts here, one for each; or none, and then the
-    /// stage is held through this one. Only a ledger of the tests keeps them apart
-    /// ([`stage`]).
-    fn open(&self, terms: &'static [&'static str]) -> Vec<Memory> {
-        let _ = terms;
-        Vec::new()
-    }
-
-    /// The stage that was [opened](Self::open) here goes on to its pass `pass`.
-    fn enter(&self, pass: usize) {
-        let _ = pass;
     }
 
     /// Lowers what the accountant has claimed of a larger ledger to `claim`, or to what

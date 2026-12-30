@@ -10,7 +10,6 @@ use everygraph_core::le::{u32_at, u64_at};
 use everygraph_core::{ByteSource, MemoryAccountant, Pages, Rounding, par, usize_of, widen};
 
 use super::collect::Collector;
-use super::forms::{self, Held as Term, Pass, Stage};
 use super::needs::{
     Collected, Form, Held, Sampled, dense_enough, hash_function_lists, order_buckets, sampled_key,
     task_bytes,
@@ -26,12 +25,12 @@ use crate::ids::kind::{IdColumnType, KeyKind, Lowercase, dense_base};
 use crate::ids::lengths::{KeyLengths, KeySketch};
 use crate::ids::mphf::{Mphf, Part, PartError, build_part, part_bits_for};
 use crate::ids::scratch::{
-    Buf, Reservation, Scatter, Scratch, Spill, buf, filled, in_rounds, read_all, round_entry,
+    Buf, Reservation, Scatter, Scratch, Spill, WRITE_BUFFER, buf, filled, in_rounds, read_all,
+    round_entry,
 };
 use crate::ids::set::{Header, Repr, SectionWriters, Set};
 use crate::ids::table::{Credit, Inserted, KeyTable};
 use crate::ids::{DictionaryError, IdOrder, check_node_count};
-use everygraph_core::stage::fault;
 
 /// The bytes of an id, the payload of a record of phase D.
 const ID: usize = size_of::<u32>();
@@ -44,7 +43,6 @@ pub struct Distinct<'a, Sc: Scratch> {
     pub(super) order: IdOrder,
     pub(super) seed: u64,
     pub(super) accountant: &'a dyn MemoryAccountant,
-    pub(super) stage: Stage<'a>,
     pub(super) scratch: &'a Sc,
     /// The runs of each worker that spilled.
     pub(super) runs: Vec<Runs<Sc::Source>>,
@@ -213,22 +211,17 @@ impl<'a, Sc: Scratch> Distinct<'a, Sc> {
         // Phase C's buckets: ranges of the order value, cut at quantiles of the sample.
         let buckets = order_buckets(sampled, avg_key, task_bytes);
         // Each bucket's write buffer, and its entries in the vectors of the phases.
-        const {
-            let lists = size_of::<Spill<Sc::Writer>>() + size_of::<Sc::Source>();
-            assert!(lists + size_of::<Splitter<'_>>() + 3 * 8 <= BUCKET_SMALL);
-        }
-        self.stage.enter(Pass::Solve);
-        let at = |term| *self.stage.at(term);
-        const BUFFERS: &str = "id dictionary write buffers";
-        let buffers = Reservation::new(at(Term::Buckets), BUFFERS, forms::buffers(buckets))?;
-        let entries = forms::entries(buckets) / if fault(3) { 2 } else { 1 };
-        let _lists = Reservation::new(at(Term::Lists), BUFFERS, entries)?;
-        if fault(5) {
-            drop(Reservation::new(at(Term::Lists), BUFFERS, entries)?);
-        }
-        let _more = (fault(2) || fault(29))
-            .then(|| Reservation::new(at(Term::Function), HASH_FUNCTION, 1 << 20));
-        let _more = _more.transpose()?;
+        let per_bucket = WRITE_BUFFER
+            + size_of::<Spill<Sc::Writer>>()
+            + size_of::<Sc::Source>()
+            + size_of::<Splitter<'_>>()
+            + 3 * 8;
+        debug_assert!(per_bucket <= WRITE_BUFFER + BUCKET_SMALL);
+        let mut bucket_buffers = Reservation::new(
+            self.accountant,
+            "id dictionary write buffers",
+            buckets * widen(per_bucket),
+        )?;
         self.sample.sort(self.order);
         let splitters = self.sample.splitters(index(buckets));
         let bucket_count = splitters.len() + 1;
@@ -240,9 +233,12 @@ impl<'a, Sc: Scratch> Distinct<'a, Sc> {
         // reserved here: the parts and the start of each part's slots, and the first id
         // of each unit until phase C ends.
         let parts = 1_usize << part_bits;
-        let unit_bases = forms::unit_bases(widen(units));
-        let lists = hash_function_lists(widen(parts)) + unit_bases;
-        let mut resident = Reservation::new(at(Term::Function), HASH_FUNCTION, lists)?;
+        let unit_bases = widen(size_of::<u32>() * (units + 1));
+        let mut resident = Reservation::new(
+            self.accountant,
+            HASH_FUNCTION,
+            hash_function_lists(widen(parts)) + unit_bases,
+        )?;
         let mut mphf = Mphf::with_parts(part_bits, parts);
         let mut unit_base: Vec<u32> = Vec::with_capacity(units + 1);
         let mut total = 0_u64;
@@ -252,15 +248,14 @@ impl<'a, Sc: Scratch> Distinct<'a, Sc> {
         }
         let mut bucket_counts = vec![0_u64; bucket_count];
         in_rounds(
-            at(Term::Function),
+            self.accountant,
             HASH_FUNCTION,
             units,
             // A guess, the task reserves what it really needs as it goes: the unit's
             // share of the sampled keys, at the memory per key the task needs, and no
             // more than the budget has left, so that a lone task needs only what it uses.
             |u| {
-                (unit_sampled[u] * (100 + 2 * avg_key) + (1 << 16))
-                    .min(at(Term::Function).available())
+                (unit_sampled[u] * (100 + 2 * avg_key) + (1 << 16)).min(self.accountant.available())
             },
             |u, grant| self.unit_task(u, fine_per_unit, part_bits, unit_bits, &splitters, grant),
             |_, out: UnitOut<'a>| {
@@ -282,30 +277,22 @@ impl<'a, Sc: Scratch> Distinct<'a, Sc> {
         unit_base.push(u32::try_from(total).map_err(|_| super::too_many_nodes(total))?);
         let n = total;
 
-        // Given back before those of the ranges are made, but where the order is that of `dev`.
-        let as_dev = std::env::var_os("LAB_1226_AS_DEV").is_some();
-        let mut buffers = Some(buffers);
-        let mut bucket_sources = Vec::with_capacity(bucket_count);
-        for spill in bucket_spills {
-            bucket_sources.push(spill.seal(self.scratch)?);
-        }
-        buffers.take_if(|_| !as_dev);
-
         // Phase C: per bucket, sort by order value and assign ids; write the arrays that
         // are in id order, and send each (slot, …) to phase D's scatter.
-        if !fault(6) {
-            self.stage.enter(Pass::Sort);
-        }
         let mut scatter = Scatter::new(
             self.scratch,
-            at(Term::Writers),
+            self.accountant,
             n,
             Some(ID),
             8 + avg_key,
             task_bytes / 3,
         )?;
-        let mut out = SectionWriters::new(self.scratch, at(Term::Writers), width)?;
-        drop(buffers);
+        let mut out = SectionWriters::new(self.scratch, self.accountant, width)?;
+        let mut bucket_sources = Vec::with_capacity(bucket_count);
+        for spill in bucket_spills {
+            bucket_sources.push(spill.seal(self.scratch)?);
+        }
+        bucket_buffers.shrink_to(buckets * widen(per_bucket - WRITE_BUFFER));
         let mut bucket_base = Vec::with_capacity(bucket_count);
         let mut acc = 0_u64;
         for c in &bucket_counts {
@@ -325,7 +312,7 @@ impl<'a, Sc: Scratch> Distinct<'a, Sc> {
         };
         let mut key_offset = 0_u64;
         in_rounds(
-            at(Term::Bucket),
+            self.accountant,
             "id dictionary order bucket",
             bucket_count,
             phase_c_bytes,
@@ -387,10 +374,8 @@ impl<'a, Sc: Scratch> Distinct<'a, Sc> {
         resident.shrink_to(resident.bytes() - unit_bases);
 
         // Phase D: arrays in slot order.
-        self.stage.enter(Pass::Place);
         let slot_to_id = out.slot_to_id.as_mut().expect("a hashed form");
-        let range = if fault(7) { Term::Bucket } else { Term::Range };
-        scatter.finish(self.scratch, at(range), slot_to_id, None)?;
+        scatter.finish(self.scratch, self.accountant, slot_to_id, None)?;
 
         let header = Header {
             kind: self.kind,
@@ -475,17 +460,12 @@ impl<'a, Sc: Scratch> Distinct<'a, Sc> {
         let largest = part_sizes.iter().copied().max().unwrap_or(0);
         let parts_bytes: u64 = part_sizes.iter().map(|&p| Part::bytes_for(p)).sum();
         let hashes = part_sizes.iter().map(|&p| u64::from(p) * HASH);
-        let hashes = hashes.map(|bytes| rounding.block(bytes)).sum();
-        let records = bucket_sizes.iter().map(|&s| rounding.block(widen(s))).sum();
-        let solver = Part::solver_bytes(largest, rounding);
-        let (parts, buckets) = (widen(parts_per_unit), widen(bucket_sizes.len()));
-        let held = [hashes, solver, records, parts_bytes];
-        let bytes = forms::unit_bytes(held, parts, buckets);
-        credit.require(if fault(1) || fault(28) {
-            2 * bytes
-        } else {
-            bytes
-        })?;
+        let hashes: u64 = hashes.map(|bytes| rounding.block(bytes)).sum();
+        let records = bucket_sizes.iter().map(|&s| rounding.block(widen(s)));
+        let lists =
+            widen(parts_per_unit) * (BUF + PART_LISTS) + widen(bucket_sizes.len()) * BUCKET_LISTS;
+        let solving = hashes + Part::solver_bytes(largest, rounding);
+        credit.require(solving.max(records.sum()) + parts_bytes + lists)?;
         let mut by_part = part_sizes
             .iter()
             .map(|&s| buf(pages, index(u64::from(s))))

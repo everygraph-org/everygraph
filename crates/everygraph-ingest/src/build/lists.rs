@@ -22,7 +22,6 @@ use super::finish::{Finish, Multiplicities, Output, PairCounts, finish_round, mu
 use super::layout::{
     Costs, CutMemory, FILLING_ARRAYS, Layout, Sizing, Uncut, index_bytes, index_room, values,
 };
-use super::needs::cut::{Held as Term, Pass, Stage};
 use super::needs::{Cut, Held, MappedRows, Shape, Sizes};
 use super::rows::{BlockCounts, Ends, ItemCounts, Items, Rows, each_block};
 use super::{BuildError, BuildPhase, Duplicates, GraphOptions, Progress, Resources, Tuning, widen};
@@ -43,7 +42,6 @@ pub(super) struct Names {
 pub(super) struct Context<'a, Sc> {
     pub(super) graph: GraphOptions,
     pub(super) memory: &'a Memory,
-    pub(super) held: &'a Stage,
     pub(super) scratch: &'a Sc,
     pub(super) tuning: &'a Tuning,
     pub(super) resources: Resources,
@@ -128,15 +126,6 @@ pub(super) fn batch_bytes<T: Item>(threads: usize, tuning: &Tuning) -> u64 {
 /// column files, the statistics, the reader of a spill file, and what the writer of the graph
 /// file holds for the largest of their sections.
 pub(super) fn list_buffers(nodes: u32, items: u64, events: bool, columns: usize) -> u64 {
-    widen(super::finish::MULTIPLICITY_BUFFER)
-        + widen(columns * columns::COLUMN_BUFFER)
-        + widen(STATS_HEAP_BYTES)
-        + widen(fill::READ_BUFFER)
-        + writing_bytes(largest_section(nodes, items, events, columns))
-}
-
-/// The largest section of those lists.
-pub(super) fn largest_section(nodes: u32, items: u64, events: bool, columns: usize) -> u64 {
     // A column has 8 bytes a row, and what frames each batch is much less than a 1024th of it.
     let values = items.saturating_mul(8);
     let sections = [
@@ -151,7 +140,11 @@ pub(super) fn largest_section(nodes: u32, items: u64, events: bool, columns: usi
             _ => values.saturating_add((values >> 10) + (1 << 20)),
         },
     ];
-    sections.into_iter().max().unwrap_or(0)
+    widen(super::finish::MULTIPLICITY_BUFFER)
+        + widen(columns * columns::COLUMN_BUFFER)
+        + widen(STATS_HEAP_BYTES)
+        + widen(fill::READ_BUFFER)
+        + writing_bytes(sections.into_iter().max().unwrap_or(0))
 }
 
 /// `tuning` for items `T`: a segment of the bucket columns is one allocation.
@@ -172,7 +165,6 @@ pub(super) struct BeforeCut {
     /// The digests with what the reader holds, of that the scratch held in memory, and the
     /// dictionary's resident part.
     pub(super) digests: u64,
-    pub(super) reader: u64,
     pub(super) scratch: Option<u64>,
     pub(super) dictionary: u64,
     /// What the first pass held for the tallies of the blocks.
@@ -226,16 +218,9 @@ where
     let (graph, memory, read_on) = (cx.graph, cx.memory, cx.resources);
     let tuning = &tuned::<T>(cx.tuning);
     let (counts, pass) = par::with_threads(read_on.threads, || {
-        count::<T, _>(&*items, nodes, ends, tuning, cx.held.at(Term::Counts))
+        count::<T, _>(&*items, nodes, ends, tuning, memory)
     })??;
     let isolates = counts.isolates();
-    let more = (everygraph_core::stage::fault(26) && read_on.threads.get() > 1)
-        || (everygraph_core::stage::fault(27) && counts.lengths().items() > 10_000);
-    let more = more.then(|| {
-        let memory = cx.held.at(Term::Counts);
-        memory.reserve("more", MemoryKind::Anonymous, 4 << 10)
-    });
-    let _more = more.transpose()?;
 
     let events = graph.duplicates == Duplicates::Events;
     let costs = Costs::of::<T>(events, columns.columns());
@@ -282,7 +267,6 @@ where
         tuning: *tuning,
         held: Held {
             digests: before.digests,
-            reader: before.reader,
             scratch: before.scratch,
             tallies: before.tallies,
             dictionary: before.dictionary,
@@ -309,8 +293,7 @@ where
     cut.check_transposition(threads, ledger)?;
     let cx = &Context { resources, ..*cx };
     par::with_threads(resources.threads, || {
-        let layout = laid_out(counts, sizing, cx.held)?;
-        cx.held.enter(Pass::Filling);
+        let layout = laid_out(counts, sizing, memory)?;
         fill_cut(items, layout, (pass, isolates), cx)
     })?
 }
@@ -325,12 +308,10 @@ where
 pub(super) fn laid_out(
     counts: ItemCounts,
     sizing: Sizing,
-    held: &Stage,
+    memory: &Memory,
 ) -> Result<Layout, BuildError> {
     let sizing = sizing.checked()?;
     let counts = counts.into_items();
-    held.enter(Pass::Cutting);
-    let memory = held.at(Term::Directory);
     let (nodes, most) = sizing.lists();
     debug_assert!(
         counts.reserved_bytes()
@@ -351,7 +332,7 @@ pub(super) fn fill_cut<T: Item, I: Items<T>, Sc: Scratch>(
 ) -> Result<Filled<T, Sc::Source>, BuildError> {
     let tuning = &tuned::<T>(cx.tuning);
     let (nodes, most) = layout.sizing.lists();
-    let mut index = ListWriter::new(cx.held.at(Term::Index), 0)?;
+    let mut index = ListWriter::new(cx.memory, 0)?;
     index.reserve(nodes, most)?;
     debug_assert_eq!(
         index.reserved_bytes(),
@@ -359,7 +340,7 @@ pub(super) fn fill_cut<T: Item, I: Items<T>, Sc: Scratch>(
         "the index holds what its plan counts"
     );
     let (resident, spills, spilled_bytes) =
-        fill::fill(items, &layout, cx.held, cx.scratch, tuning)?;
+        fill::fill(items, &layout, cx.memory, cx.scratch, tuning)?;
     Ok(Filled {
         layout,
         resident,
@@ -390,15 +371,11 @@ pub(super) fn write_lists<T: Item, K: ByteSink, Sc: Scratch>(
         index,
         ..
     } = filled;
-    let (memory, scratch) = (cx.held.at(Term::Items), cx.scratch);
-    let of_lists = cx.held.at(Term::Lists);
+    let (memory, scratch) = (cx.memory, cx.scratch);
     let tuning = &tuned::<T>(cx.tuning);
     // The memory of the statistics is held from the start, so that a budget without room
     // fails before any work.
-    let more = everygraph_core::stage::fault(20)
-        .then(|| of_lists.reserve("more", MemoryKind::Anonymous, 64 << 10));
-    let _more = more.transpose()?;
-    let mut stats_held = of_lists.reserve(
+    let mut stats_held = memory.reserve(
         "adjacency statistics",
         MemoryKind::Anonymous,
         widen(STATS_HEAP_BYTES),
@@ -406,8 +383,8 @@ pub(super) fn write_lists<T: Item, K: ByteSink, Sc: Scratch>(
     let mut output = Output {
         data: writer.begin_section(names.data, Kind::ADJACENCY_DATA, None)?,
         index,
-        multiplicities: Multiplicities::new(of_lists),
-        columns: Stored::new(columns, scratch, of_lists)?,
+        multiplicities: Multiplicities::new(memory),
+        columns: Stored::new(columns, scratch, memory)?,
         counts: PairCounts::default(),
         lists: ListCounts::default(),
     };
@@ -428,16 +405,14 @@ pub(super) fn write_lists<T: Item, K: ByteSink, Sc: Scratch>(
     // reads, the resident buckets and the spill writers are given back.
     // Scratch held in memory has taken its part, which the checkpoint of the cut counted.
     debug_assert!(
-        scratch.in_memory().is_some() || cx.memory.available() >= layout.sizing.largest_step,
+        scratch.in_memory().is_some() || memory.available() >= layout.sizing.largest_step,
         "{} available, {} expected",
-        cx.memory.available(),
+        memory.available(),
         layout.sizing.largest_step
     );
-    cx.held.enter(Pass::Loading);
     for (round, spill) in (layout.sizing.resident_rounds..layout.round_count()).zip(&spills) {
         super::go_on(cx.progress)?;
-        let held = (memory, of_lists);
-        let mut items = fill::load_round::<T, _>(spill, &layout, round, held, tuning)?;
+        let mut items = fill::load_round::<T, _>(spill, &layout, round, memory, tuning)?;
         let held_from = layout.offsets[layout.rounds[round]];
         let (buckets, _lists) = finish_round(&mut items, held_from, &layout, round, how, memory)?;
         for bucket in buckets {
@@ -446,7 +421,6 @@ pub(super) fn write_lists<T: Item, K: ByteSink, Sc: Scratch>(
         cx.progress.advance(BuildPhase::Building, 1);
     }
     drop(spills);
-    cx.held.enter(Pass::Indexing);
 
     let Output {
         mut data,
@@ -483,18 +457,17 @@ pub(super) fn write_lists<T: Item, K: ByteSink, Sc: Scratch>(
         _held: stats_held,
     };
     let mut events_bytes = 0;
-    cx.held.enter(Pass::Encoding);
     if let Some((ones, file)) = &stored {
         let section_bytes = events_section_bytes(pairs.entries, pairs.events)
             .ok_or(BuildError::TooLarge("the .events section"))?;
         // The sequence, then its bytes beside it.
-        let mut held = cx.held.at(Term::Encoded).reserve(
+        let mut held = memory.reserve(
             "events section",
             MemoryKind::Anonymous,
             section_bytes.saturating_mul(2),
         )?;
         let error = Mutex::new(None);
-        let sequence = multiplicities(*ones, file, of_lists, &error)?;
+        let sequence = multiplicities(*ones, file, memory, &error)?;
         let section = encode_events(pairs.entries, pairs.events, sequence);
         if let Some(e) = error.into_inner().unwrap_or_else(PoisonError::into_inner) {
             return Err(e);
@@ -505,7 +478,7 @@ pub(super) fn write_lists<T: Item, K: ByteSink, Sc: Scratch>(
         writer.add_section(names.events, Kind::ADJACENCY_EVENTS, &section, None)?;
     }
     let shape = (pairs.entries, pairs.events);
-    values.write(columns, names.adjacency, shape, scratch, writer, of_lists)?;
+    values.write(columns, names.adjacency, shape, scratch, writer, memory)?;
     Ok(Written {
         pairs,
         events_bytes,
