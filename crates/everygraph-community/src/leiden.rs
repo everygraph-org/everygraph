@@ -21,10 +21,14 @@
 //! and each level visits its entries a bounded number of times ([`MAX_SWEEPS`]).
 //!
 //! A further iteration starts again from level 0, in the communities of the previous result.
-//! **There is none where nothing can move:** a node only moves to a community that it has an
-//! entry of positive weight to, so once no such entry leaves its community, every later
-//! iteration would give the same communities, whatever its draws. The run ends there, with the
-//! levels that it has.
+//! **There is none where no two communities can merge:** a node joins only a community that it
+//! has an entry of positive weight to. Once no such entry leaves a community, a later iteration
+//! could only take one apart, which the levels that built it did not do. The run ends there,
+//! with the levels that it has.
+//!
+//! **No level ends below its start,** so no iteration does, and no run ends below single nodes.
+//! What the communities of a level are worth is exact ([`Worth`]): where they are worth less than
+//! those that the level began with, it takes those back.
 //!
 //! [`MAX_SWEEPS`]: crate::level::MAX_SWEEPS
 

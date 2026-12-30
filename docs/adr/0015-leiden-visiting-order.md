@@ -3,8 +3,6 @@
 - **Status:** accepted
 - **Open:** #1134, what refinement reads on com-friendster at three budgets
 - **Open:** #60, Leiden out of core
-- **Open:** #455, a mode of higher quality, block order against id order on more families, and the
-  nodes that join one community at once
 - **Open:** #61, our quality against the reference tools on six families of graphs
 - **Open:** #259, where the time goes
 
@@ -35,15 +33,22 @@ found, then a quotient graph for the next level.
   a level that another one follows leaves at most `0.8·m`. There are at most
   `log(m) / log(1.25) + 2` levels, 101 for the 2^32 nodes that a graph can have, with at most
   `5·m` of these nodes on all of them together. A level makes at most 20 sweeps.
-- **No iteration is run that can move nothing.** A node moves only to a community that it has an
-  edge to. When no edge leaves a community, each later iteration would give the same communities
-  with every draw, so the run ends with those, and with the levels that it has.
+- **No iteration is run where no two communities can merge.** A node joins only a community that it
+  has an edge to. When no edge leaves a community, a later iteration could only take one apart,
+  which the levels that built it did not do. So the run ends with those, and with the levels that
+  it has.
+- **No result is worth less than single nodes, and no iteration ends below its start.** At the end
+  of the moves of a level, what its communities are worth is counted without rounding. Where that
+  is less than at the start of the level, the level takes back the communities that it began with.
+  This holds in both modes, for each objective, seed and resolution.
 - **The deterministic mode is the default** (ADR 0014).
 
 **One level**
 
 - **Local moving stops** when a sweep gains at most a tenth of what the first sweep of that level
   gained. The rule has no unit, so it holds on each level, on each graph and for each objective.
+- **A node can also leave for a community of its own,** which is worth nothing: more than the one it
+  is in, when that has grown too large for it.
 - **Refinement takes the best gain among the well-connected** (Traag et al. 2019, Algorithm A.2,
   with no draw). A node joins only when it is well connected to the rest of its community, and only
   a refined community that is.
@@ -64,6 +69,10 @@ Both, and the sentence on 0.0002, were added **after** two batches of seeds were
 the last check, on seeds that nothing had used
 ([FINDINGS](../FINDINGS.md#the-default-of-the-communities)).
 
+**A later change of the schedule** is not worse when, on each graph of the last check, its mean
+modularity is not below that of the default before by more than 0.0002, on seeds that no choice has
+seen, the same for both. This sentence was written before the first such run.
+
 **The order, in the deterministic mode.** A sweep visits the nodes in sub-rounds. All the nodes
 of a sub-round decide on the state at its start, and then their moves are applied together.
 
@@ -76,6 +85,9 @@ of a sub-round decide on the state at its start, and then their moves are applie
 - **Swap prevention.** When some nodes go from community C to D while others go from D to C, only
   the direction with the larger total gain is applied. On a tie it is the moves to the smaller
   label.
+- **Joint gain.** Each node counts the community that it joins without the others that join it at
+  once. Of those, only as many are applied as gain together, the largest gain first. The edges
+  between them are not looked at, so the sum is on the safe side.
 - **Refinement draws a sub-round for each block too,** the same blocks as local moving, with or
   without directions. One worker visits a block in the
   order of the ids. A node that is still alone decides on the state at the start of the sub-round

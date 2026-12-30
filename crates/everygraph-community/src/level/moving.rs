@@ -350,7 +350,7 @@ fn decide<'g, S: Source>(
     };
     let salt = salts[u.index()];
     // The weight to its own community, and the best of the others.
-    let (stay, best) = sums.fold(
+    let (stay, mut best) = sums.fold(
         |(stay, best): &mut (u64, Best), d, kud| {
             if d == c {
                 *stay = kud;
@@ -360,6 +360,10 @@ fn decide<'g, S: Source>(
         },
         |a, b| (a.0 + b.0, a.1.merge(salts, salt, b.1)),
     )?;
+    // Its own label, when nobody has it, is a community of its own, worth nothing.
+    if u.get() != c && sigma[u.index()].load(Relaxed) == 0 {
+        best.offer(salts, salt, (0.0, u.get(), 0));
+    }
     let Some((value, d, _)) = best.0 else {
         return Ok(None);
     };
